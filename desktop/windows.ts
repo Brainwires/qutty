@@ -106,6 +106,19 @@ export function appWindowOrder(): readonly string[] | null {
 }
 
 /**
+ * Window `id`'s runtime window (`DesktopWindowRef.window`, a `Deno.BrowserWindow`): the companion's
+ * dock over a web tile follows its moves and focus (desktop/companion-dock.ts). `undefined` when
+ * it is gone, or before desktop.ts shared the runtime's windows.
+ */
+export function appRuntimeWindow(id: string): unknown {
+  try {
+    return shared[WINDOWS_KEY]?.get(id)?.window;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Window `id`'s frame on screen (`DesktopWindowRef.getBounds`), for a tile dragged between windows
  * (desktop/tile-move.ts). `null` when it is gone, when the runtime cannot say, or before desktop.ts
  * shared the runtime's windows.

@@ -19,6 +19,7 @@
 // CompanionWindow.install}), so the whole thing is tested without a window
 // (tests/companion_floating_test.ts).
 
+import { companionDocks } from "./companion-dock.ts";
 import {
   type CompanionWindowRequest,
   type CompanionWindowState,
@@ -182,7 +183,10 @@ export const companionWindow: CompanionWindow =
     ((globalThis as Record<symbol, unknown>)[KEY] =
       new CompanionWindow()) as CompanionWindow;
 
-/** Whether window `id` is the floating companion's (not a window of the app's own). */
+/**
+ * Whether window `id` is the floating companion's, or a dock of the companion over a web tile
+ * (desktop/companion-dock.ts): not a window of the app's own.
+ */
 export function isCompanionWindow(id: string): boolean {
-  return companionWindow.is(id);
+  return companionWindow.is(id) || companionDocks.isDock(id);
 }

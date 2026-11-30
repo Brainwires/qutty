@@ -18,10 +18,18 @@
 // are said here while it shows (app/companion/use-companion-ambient.ts), and in voice mode this
 // window is the one that reads the bubble aloud; its speaker button turns voice mode on and off
 // for every window (saved in the shared settings).
+//
+// The dock (`dock`, the `/companion/dock` route): the same page laid over a workspace window's
+// companion where that is over a native web tile (desktop/companion-dock.ts, lib/companion/dock.ts).
+// It draws the companion in the window's corner (the hub says which), at the edges of its own
+// window, which the app sizes and places to the companion's place; it shows that window's bubbles
+// and questions, and draws nothing (catching no click) while the hub says it is hidden: its window
+// is not the one in use, or is minimized. The window closes it; it never closes itself.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "denext";
 import { CompanionOverlay } from "./companion-overlay.tsx";
-import { useFloatingWindow } from "./use-floating-window.ts";
+import { DOCK_HIDDEN, useFloatingWindow } from "./use-floating-window.ts";
+import type { CompanionDockState } from "../../lib/companion/dock.ts";
 import { useVoice } from "../use-voice.ts";
 import { getPtyBackend, type PtyBackend } from "../../lib/pty-client.ts";
 import {
@@ -86,7 +94,33 @@ function useReducedMotion(): boolean {
   return reduced;
 }
 
-export function FloatingCompanion() {
+/**
+ * A dock's state, from the hub: asked as the page comes up (which tells the hub the dock is
+ * ready), then followed. `null` outside a dock, and until the hub answers.
+ */
+function useDockState(
+  backend: PtyBackend | null,
+  dock: boolean,
+): CompanionDockState | null {
+  const [state, setState] = useState<CompanionDockState | null>(null);
+  useEffect(() => {
+    if (!backend || !dock) return;
+    let live = true;
+    const off = backend.onCompanionDock((s) => live && setState(s));
+    backend.companionDockReady().then(
+      (s) => live && s && setState(s),
+      () => {},
+    );
+    return () => {
+      live = false;
+      off();
+    };
+  }, [backend, dock]);
+  return state;
+}
+
+export function FloatingCompanion(props: { dock?: boolean } = {}) {
+  const dock = props.dock === true;
   const [backend, setBackend] = useState<PtyBackend | null>(null);
   const [platform, setPlatform] = useState<KeyPlatform>("other");
   const [settings, setSettings] = useSharedSettings();
@@ -104,7 +138,14 @@ export function FloatingCompanion() {
     applyChromeTheme(document.documentElement, themeById(settings.theme));
   }, [settings.theme]);
 
-  const win = useFloatingWindow(rootRef, backend, companion.floatAllSpaces);
+  const win = useFloatingWindow(
+    rootRef,
+    backend,
+    companion.floatAllSpaces,
+    dock,
+  );
+  const dockState = useDockState(backend, dock);
+  const hidden = dock && dockState?.shown !== true;
 
   // The brain, as the workspace windows set it (the same settings; asking again is a no-op).
   const { engine, model } = brainChoice(companion);
@@ -116,12 +157,15 @@ export function FloatingCompanion() {
     );
   }, [backend, brainOn, model, engine, companion.name]);
 
-  // Another mode was picked: this window goes (the workspace windows close it too).
+  // Another mode was picked: this window goes (the workspace windows close it too). A dock is
+  // its workspace window's to close.
   const floating = companion.mode === "floating";
   useEffect(() => {
-    if (!backend || floating) return;
+    if (!backend || floating || dock) return;
     backend.companionWindow({ open: false }).catch(() => {});
-  }, [backend, floating]);
+  }, [backend, floating, dock]);
+  // The quote of the day and encouragement: said here when this is where the companion is.
+  const ambientHere = dock ? companion.mode === "window" : floating;
 
   const voice = useVoice({
     backend: backend ?? undefined,
@@ -137,13 +181,15 @@ export function FloatingCompanion() {
     <div
       ref={rootRef}
       class="floating-companion"
-      data-testid="floating-companion"
+      data-testid={dock ? "companion-dock" : "floating-companion"}
+      data-dock={dock ? "true" : undefined}
+      {...{ [DOCK_HIDDEN]: hidden ? "true" : undefined }}
     >
       {backend && (
         <CompanionOverlay
           backend={backend}
           name={companion.name}
-          corner="bottom-left"
+          corner={dock ? dockState?.corner ?? companion.corner : "bottom-left"}
           brain={companion.brain}
           lively={companion.lively}
           look={companion.look}
@@ -167,7 +213,7 @@ export function FloatingCompanion() {
             nightTo: companion.nightTo,
             bubble: companion.reactBubble,
           }}
-          {...(floating
+          {...(ambientHere
             ? {
               ambient: {
                 quoteOfDay: companion.quoteOfDay,

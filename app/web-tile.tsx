@@ -25,7 +25,9 @@
 // A native view draws above all HTML. While something must show over the tile (a menu, a dialog,
 // Settings, a tile on top of it or moving, the companion's bubble: lib/web/overlays.ts) the view
 // shows a snapshot of its page instead (`setOccluded`); for what stays over the tile (the
-// companion itself) it leaves a strip of the body free instead (`inset`).
+// broadcast banner) it leaves a strip of the body free instead (`inset`). The companion is never
+// given a strip: over a web tile it is drawn in a window of its own above the page
+// (lib/companion/dock.ts), which finds the native views by `data-native-web`.
 //
 // Downloads and permission prompts, where the engine hands them over (`capabilities.downloads`,
 // `permissionRequests`: the native engine on a runtime with Denext's `downloads: "app"` /
@@ -930,6 +932,7 @@ export function WebBody(props: { view: WebTileView }) {
       <div
         class="web-view"
         ref={view.hostRef}
+        data-native-web={view.native && view.embeddable ? "true" : undefined}
         style={inset
           ? {
             top: `${inset.top}px`,

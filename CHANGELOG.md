@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.8.6 — 2026-11-30
+
+- Web tiles: the companion now sits on top of the web page instead of in a dark
+  band across the bottom of the tile. The page keeps the whole tile. When the
+  companion's corner is over a web tile, Qutty draws the companion, its speech
+  bubble, chat box and buttons in a small transparent window above the page.
+  That window follows the Qutty window when it moves, resizes or goes full
+  screen. Clicks next to the companion go through to the page, and clicking the
+  companion never takes the keyboard from the page. The companion hides while
+  another app or Qutty window is in use, and while the window is minimized, and
+  comes back when you return. Terminal and agent tiles are unchanged. Dragging
+  the companion to another corner doesn't work while it is over a web tile; pick
+  the corner in Settings → Companion, or drag it while it's over a terminal.
+
 ## 0.8.5 — 2026-11-28
 
 - The companion has a natural voice of its own: Kokoro, a neural voice that runs

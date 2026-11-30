@@ -35,6 +35,13 @@
 // Lively (app/companion/use-companion-life.ts): with nothing on screen, the companion makes small
 // faces now and then, its eyes follow the pointer, and it gets excited when the pointer comes near.
 //
+// Over a native web tile (lib/companion/dock.ts): a web view is drawn above all HTML, so where the
+// companion's place is over one it is drawn in a window of its own laid over that place (its dock,
+// app/use-companion-dock.ts, which hears where the companion is from `onSpot`). Meanwhile this
+// overlay stays where it is, unseen and inert (`docked`), so its place is still measured; the
+// web view keeps its whole tile. Where no dock can be had (`avoidWeb`) it keeps off the web views
+// instead, as it keeps off the prompt boxes.
+//
 // Floating (Settings → Companion → Floating, app/companion/floating-companion.tsx): the same
 // overlay fills a transparent window of its own (`floating`). Dragging the companion moves that
 // window (`mover`), and the window, which never takes the keyboard by itself, takes it for the
@@ -63,12 +70,7 @@ import { useCompanionLook } from "./use-companion-look.ts";
 import type { Look } from "../../lib/companion/looks.ts";
 import { DEFAULT_COMPANION_NAME } from "../../lib/companion/settings.ts";
 import { SpeechBubble } from "./speech-bubble.tsx";
-import {
-  boxOf,
-  unionBox,
-  useAreaOverlays,
-  useHtmlOverlay,
-} from "../use-html-overlay.ts";
+import { boxOf, useAreaOverlays, useHtmlOverlay } from "../use-html-overlay.ts";
 import type { AreaOverlay } from "../../lib/web/overlays.ts";
 import {
   type CompanionEvent,
@@ -104,7 +106,10 @@ import {
 } from "../../lib/companion/lip-sync.ts";
 import { useCompanionLife } from "./use-companion-life.ts";
 import { useCompanionDrag, type WindowMover } from "./use-companion-drag.ts";
-import { useCompanionDodge } from "./use-companion-dodge.ts";
+import {
+  type CompanionSpot,
+  useCompanionDodge,
+} from "./use-companion-dodge.ts";
 import { mayLiven } from "../../lib/companion/face-life.ts";
 import { mayShowHot } from "../../lib/sysstats.ts";
 import {
@@ -165,6 +170,15 @@ export interface CompanionOverlayProps {
   onOpenSettings?(): void;
   /** Drawn in the floating companion's own window (app/companion/floating-companion.tsx). */
   floating?: boolean;
+  /**
+   * Its dock over a web tile shows the companion (app/use-companion-dock.ts): this one stays in
+   * its place unseen and inert, and covers nothing.
+   */
+  docked?: boolean;
+  /** No dock can be had here: keep off the native web views as off the prompt boxes. */
+  avoidWeb?: boolean;
+  /** Where the companion settles in its corner, and whether that is over a native web view. */
+  onSpot?(spot: CompanionSpot): void;
   /** Floating: a drag moves the window. */
   mover?: WindowMover;
   /** Floating: the window takes the keyboard (the chat box opened, or was pressed). */
@@ -243,6 +257,7 @@ function useCompanionFeed(
   backend: PtyBackend,
   dispatch: Dispatch<CompanionEvent>,
   closed: Set<string>,
+  docked: boolean,
 ) {
   const [status, setStatus] = useState<CompanionStatus | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -305,7 +320,8 @@ function useCompanionFeed(
       live = false;
       for (const off of offs) off();
     };
-  }, [backend]);
+    // Back from its dock: the questions it held are read again (the open ones still wait).
+  }, [backend, docked]);
 
   /** A bubble is done (a button: `actionId`; closed: `null`): answer whoever waits for it. */
   const answer = (message: CompanionMessage, actionId: string | null) => {
@@ -553,8 +569,17 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     !props.floating,
     drag.dragging,
     props.corner,
+    {
+      avoidWeb: props.avoidWeb === true,
+      ...(props.onSpot ? { onSpot: props.onSpot } : {}),
+    },
   );
-  const feed = useCompanionFeed(backend, dispatch, closedRef.current);
+  const feed = useCompanionFeed(
+    backend,
+    dispatch,
+    closedRef.current,
+    props.docked === true,
+  );
   useTimedMoves(model.avatar, dispatch);
   useEffect(() => dispatch({ type: "show" }), []);
 
@@ -704,21 +729,20 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     sleepy: sleep.asleep,
   });
 
-  // Over a native web tile (lib/web/overlays.ts): the companion itself stays, so the page makes
-  // room for it; its bubble, chat box and notes come and go, so the page under them shows its
+  // Over a native web tile (lib/web/overlays.ts): the companion itself is drawn in its dock there
+  // (`docked`, the web view keeps its whole tile); its bubble, chat box and notes, where they reach
+  // over a web tile the companion is not over, come and go, so the page under them shows its
   // snapshot meanwhile, as every page does while the companion is dragged.
   const reactionShown = reaction !== null && face.layer === "reaction" &&
     reactions?.bubble !== false;
   const speaking = current !== undefined || review !== undefined || chatOpen ||
     reactionShown || voiceNote !== "";
-  useAreaOverlays(overlayRef, (el) => {
-    const hit = unionBox(
-      [...el.querySelectorAll("[data-companion-hit]")].map((h) => boxOf(h, 6)),
-    );
-    const areas: AreaOverlay[] = hit ? [{ kind: "keepout", box: hit }] : [];
-    if (speaking) areas.push({ kind: "cover", box: boxOf(el, 8) });
-    return areas;
-  }, [speaking, props.corner, current?.id]);
+  useAreaOverlays(
+    overlayRef,
+    (el): AreaOverlay[] =>
+      speaking && !props.docked ? [{ kind: "cover", box: boxOf(el, 8) }] : [],
+    [speaking, props.corner, current?.id, props.docked],
+  );
   useHtmlOverlay(drag.dragging);
 
   const look = useCompanionLook(backend.looks, props.look).look;
@@ -743,6 +767,8 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
       data-testid="companion-overlay"
       data-corner={props.corner}
       data-floating={props.floating ? "true" : undefined}
+      data-docked={props.docked ? "true" : undefined}
+      aria-hidden={props.docked ? "true" : undefined}
       data-dragging={drag.dragging ? "true" : undefined}
       data-companion-state={model.avatar.state}
       data-brain={status ? (status.enabled ? status.state : "off") : ""}

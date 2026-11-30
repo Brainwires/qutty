@@ -724,6 +724,7 @@ docs/agent-detection.md).
 - [x] v0.8.4: the OS voice list by language and quality, with previews.
 - [x] v0.8.5: Kokoro, a natural on-device voice for the companion (the OS voice
       until its model is downloaded).
+- [x] v0.8.6: the companion overlays a native web tile (no band).
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

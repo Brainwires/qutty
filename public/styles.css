@@ -4450,6 +4450,30 @@ html[data-floating] body {
   width: calc(100% - 12px);
   max-width: none;
 }
+/* The companion's dock over a web tile (lib/companion/dock.ts): the floating page in a window the
+   app lays exactly over the companion's place in the workspace window, so the overlay fills its
+   width and sits on the edge of its corner (the bottom, or the top in a top corner). Hidden (its
+   window is not the one in use) it draws nothing. The workspace window's own companion stays in
+   its place meanwhile, unseen and inert (`data-docked`), so its place is still measured. */
+.floating-companion[data-dock] .companion-overlay {
+  left: 0;
+  right: 0;
+  top: auto;
+  bottom: 0;
+  width: 100%;
+  max-width: none;
+}
+.floating-companion[data-dock] .companion-overlay[data-corner^="top"] {
+  top: 0;
+  bottom: auto;
+}
+.floating-companion[data-dock-hidden],
+.companion-overlay[data-docked] {
+  visibility: hidden;
+}
+.companion-overlay[data-docked] * {
+  pointer-events: none !important;
+}
 .companion-overlay .bubble,
 .companion-overlay .poke,
 .companion-overlay .companion-chat {
