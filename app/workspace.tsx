@@ -8,7 +8,10 @@
 // tile area: `ask_user` questions, `qutty-hook say`, the chat with its brain) in
 // `CompanionOverlay`, its settings and commands in `useCompanion`. With the companion Floating
 // (`useFloatingCompanion`) it lives in a window of its own once that window shows it, and this
-// window draws none. With the companion Off, `AskDialog` asks instead. Broadcast input (cluster ssh) is `useBroadcast` plus its banner and the
+// window draws none. In the window, where its place is over a native web tile (drawn above all
+// HTML), it is drawn in a window of its own laid over that place (`useCompanionDock`,
+// lib/companion/dock.ts) while this window's own stays there unseen. With the companion Off,
+// `AskDialog` asks instead. Broadcast input (cluster ssh) is `useBroadcast` plus its banner and the
 // tiles' checkboxes; an SSH tile's port forwards open in `ForwardsDialog`.
 //
 // Detachable sessions: the window shows a workspace (`useSession`): on boot it is rebuilt from the
@@ -141,6 +144,7 @@ import { anyAlertOn } from "../lib/voice/alerts.ts";
 import { flatEntries, plusLabel } from "../lib/launcher.ts";
 import { companionPlace } from "../lib/companion/settings.ts";
 import { useFloatingCompanion } from "./use-floating-companion.ts";
+import { useCompanionDock } from "./use-companion-dock.ts";
 import { useActivityBeacon } from "./companion/use-companion-ambient.ts";
 import { useVoiceSpeaker } from "./use-voice-speaker.ts";
 import { opensInSandbox } from "../lib/sandbox/settings.ts";
@@ -616,15 +620,26 @@ function WorkspaceView() {
   });
   const companionShown = companionPlaced === "window";
   const companionOnHere = companionPlaced !== "off";
+  // Over a native web tile the companion is drawn in its dock, above the page.
+  const dock = useCompanionDock({
+    backend: ready ? managerRef.current?.backend ?? null : null,
+    desktop,
+    inWindow: companionShown,
+    corner: state.settings.companion.corner,
+  });
+  const docked = companionShown && dock.docked;
+  // The companion is drawn in a window of its own (the floating one, or its dock): that window
+  // reads the answers aloud, reviews its mic's transcripts and says its own lines.
+  const elsewhere = companionPlaced === "floating" || docked;
   // The quote of the day and encouragement: in this window's companion unless the floating one
   // says them (Floating chosen and possible here; nothing until that is known).
   const { mode: companionMode } = state.settings.companion;
   const ambientHere = companionMode === "window" ||
     (companionMode === "floating" && floating.support !== null &&
       !floating.support.ok);
-  useActivityBeacon(companionPlaced === "floating");
+  useActivityBeacon(elsewhere);
   // One voice for every window: the floating companion's, else the focused or last-active one's.
-  const speaker = useVoiceSpeaker(companionPlaced === "floating");
+  const speaker = useVoiceSpeaker(elsewhere);
   const voice = useVoice({
     backend: managerRef.current?.backend,
     settings: state.settings.voice,
@@ -632,8 +647,8 @@ function WorkspaceView() {
     // The talk keys work here with the companion floating too; its review box and the spoken
     // answers are the floating window's then.
     enabled: companionOnHere,
-    review: companionShown,
-    answers: companionPlaced !== "floating" && speaker,
+    review: companionShown && !docked,
+    answers: !elsewhere && speaker,
     companionName: state.settings.companion.name,
     // A dictation goes to the focused tile: its terminal, or a web tile's page (which answers
     // once the page took the text, or did not).
@@ -1576,7 +1591,9 @@ function WorkspaceView() {
             cluster={clusterRef.current}
           />
         )}
-        {manager && !companionShown && <DictationNote state={voice.state} />}
+        {manager && (!companionShown || docked) && (
+          <DictationNote state={voice.state} />
+        )}
         {manager && companionShown && (
           <CompanionOverlay
             backend={manager.backend}
@@ -1586,6 +1603,9 @@ function WorkspaceView() {
             lively={settings.companion.lively}
             look={settings.companion.look}
             reducedMotion={reducedMotion}
+            docked={docked}
+            avoidWeb={dock.avoidWeb}
+            onSpot={dock.onSpot}
             onRefocus={refocus}
             onCorner={(corner) =>
               run({ type: "setCompanion", patch: { corner } })}
@@ -1605,7 +1625,7 @@ function WorkspaceView() {
             onReactionShown={reactions.onShown}
             onOpenSettings={() =>
               openSettings("companion", "setting-companion-brain")}
-            {...(ambientHere
+            {...(ambientHere && !docked
               ? {
                 ambient: {
                   quoteOfDay: settings.companion.quoteOfDay,

@@ -15,6 +15,11 @@
 // - takes the keyboard for the chat box (`takeKeyboard`: the window never takes it by itself);
 // - tells the hub it is ready, so the companion's bubbles and questions come here.
 //
+// As a dock over a web tile (`dock`, desktop/companion-dock.ts) the app places the window: a drag
+// of the companion moves nothing, the window stays on its Space, the hub is told the dock is ready
+// (`companionDockReady`), and while the dock is hidden (`data-dock-hidden` on the root) no click is
+// caught at all.
+//
 // Each step is feature-detected through `windowCapabilities()` and skipped where the runtime
 // can't. Off desktop (the browser demo) every call rejects and the page just draws the companion.
 // The same approach as Denext's examples/companion (lib/window-setup.ts; same author, MIT).
@@ -44,8 +49,9 @@ import type { PtyBackend } from "../../lib/pty-client.ts";
 /** What `windowCapabilities()` reports. */
 type Caps = Awaited<ReturnType<typeof windowCapabilities>>;
 
-/** The current rectangles of the click-catching elements under `root`. */
-function rectsOf(root: ParentNode): WindowBounds[] {
+/** The current rectangles of the click-catching elements under `root` (none while it is hidden). */
+function rectsOf(root: Element): WindowBounds[] {
+  if (root.hasAttribute(DOCK_HIDDEN)) return [];
   return hitRects(
     [...root.querySelectorAll(HIT_SELECTOR)].map((e) =>
       e.getBoundingClientRect()
@@ -72,7 +78,12 @@ function followRegion(root: Element): () => void {
   const changed = typeof MutationObserver === "function"
     ? new MutationObserver(observe)
     : null;
-  changed?.observe(root, { childList: true, subtree: true });
+  changed?.observe(root, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: [DOCK_HIDDEN],
+  });
   root.addEventListener("animationend", send);
   root.addEventListener("transitionend", send);
   return () => {
@@ -96,6 +107,12 @@ function followPointer(root: Element): () => void {
   globalThis.addEventListener("pointermove", onMove);
   return () => globalThis.removeEventListener("pointermove", onMove);
 }
+
+/** The root's attribute while a dock is hidden: it draws nothing and catches no click. */
+export const DOCK_HIDDEN = "data-dock-hidden";
+
+/** A dock's window is placed by the app: a drag of its companion moves nothing. */
+const STAY: WindowMover = { start() {}, moveBy() {}, end() {} };
 
 /** Keep where the window was dropped, for its next open. */
 function savePosition(at: FloatPosition): void {
@@ -157,11 +174,13 @@ export interface FloatingWindow {
  * @param root The page's root: the elements under it marked `data-companion-hit` catch clicks.
  * @param backend The hub, told the page is ready.
  * @param allSpaces Settings → Companion → On every Space.
+ * @param dock The window is a dock over a web tile (desktop/companion-dock.ts).
  */
 export function useFloatingWindow(
   root: { readonly current: HTMLElement | null },
   backend: PtyBackend | null,
   allSpaces: boolean,
+  dock = false,
 ): FloatingWindow {
   const caps = useRef<Caps | null>(null);
   const [ready, setReady] = useState(false);
@@ -185,20 +204,21 @@ export function useFloatingWindow(
     };
   }, []);
 
-  // On every Space, or the current one only.
+  // On every Space, or the current one only (a dock: its window's).
   useEffect(() => {
     if (!ready || !caps.current?.visibleOnAllWorkspaces) return;
-    void setVisibleOnAllWorkspaces(allSpaces).catch(() => {});
-  }, [ready, allSpaces]);
+    void setVisibleOnAllWorkspaces(allSpaces && !dock).catch(() => {});
+  }, [ready, allSpaces, dock]);
 
-  // The hub sends the bubbles and questions here once the page is up.
+  // The hub sends the bubbles and questions here once the page is up (a dock's page tells it
+  // itself, app/companion/floating-companion.tsx).
   useEffect(() => {
-    if (!backend) return;
+    if (!backend || dock) return;
     void backend.companionWindowReady().catch(() => {});
-  }, [backend]);
+  }, [backend, dock]);
 
   return useMemo(() => ({
-    mover: windowMover(),
+    mover: dock ? STAY : windowMover(),
     takeKeyboard: () => void focusWindow().catch(() => {}),
   }), []);
 }

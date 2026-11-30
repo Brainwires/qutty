@@ -32,6 +32,9 @@
 //   The floating companion's window (desktop/companion-window.ts: `companionWindow`,
 //   `companionWindowState`, `companionWindowReady`, `companionRefocus`, the `companionWindow`
 //   event): once its page is ready, the bubbles and questions of every workspace go there.
+//   The companion's docks over web tiles (desktop/companion-dock.ts: `companionDock`,
+//   `companionDockState`, `companionDockReady`, the `companionDock` event): once one is ready, its
+//   workspace window's bubbles and questions go there (lib/companion/dock.ts `dockTargets`).
 //   The API key brain's Anthropic key is kept in the OS keychain through this extension's own
 //   secure store (`host.secureStore`: Denext's `<app identifier>/ext/hub`, which no page can read;
 //   lib/secrets/api-keys.ts): the page sets or clears it and asks whether one is set
@@ -77,12 +80,19 @@ import {
 import { ipcChannelPath } from "./ipc.ts";
 import { askVisibleIn, hubEventTarget, workspaces } from "./workspace-host.ts";
 import { companionWindow, isCompanionWindow } from "./companion-window.ts";
-import { focusAppWindow } from "./windows.ts";
+import { companionDocks } from "./companion-dock.ts";
+import { appRuntimeWindow, focusAppWindow } from "./windows.ts";
 import {
   type CompanionWindowRequest,
   type CompanionWindowState,
   windowRequestFrom,
 } from "../lib/companion/floating.ts";
+import {
+  type CompanionDockRequest,
+  type CompanionDockState,
+  dockRequestFrom,
+  dockTargets,
+} from "../lib/companion/dock.ts";
 import { HubCore } from "../lib/hub/core.ts";
 import type { WebTileReport } from "../lib/hub/web-tiles.ts";
 import {
@@ -1103,6 +1113,7 @@ async function start(host: DesktopExtensionHost): Promise<void> {
     secureStore: () => host.secureStore,
     // With several windows each event goes where it belongs (desktop/workspace-host.ts), the
     // floating companion's window (desktop/companion-window.ts) among them.
+    // A docked window's go to its dock (lib/companion/dock.ts `dockTargets`).
     emit: (event, data) => {
       const to = hubEventTarget(
         workspaces,
@@ -1110,7 +1121,10 @@ async function start(host: DesktopExtensionHost): Promise<void> {
         data,
         companionWindow.target(),
       );
-      if (to) host.emit(event, data, to);
+      if (!to) return;
+      for (const t of dockTargets(event, to, (w) => companionDocks.dockOf(w))) {
+        host.emit(event, data, t);
+      }
     },
   });
   // The floating companion's window, opened by the host for whichever workspace window asks.
@@ -1121,6 +1135,20 @@ async function start(host: DesktopExtensionHost): Promise<void> {
       ),
     emit: (state) => host.emit("companionWindow", state),
   });
+  // The companion's docks over web tiles, one per workspace window that asks.
+  companionDocks.install({
+    open: (options) =>
+      host.openWindow(
+        options as unknown as Parameters<typeof host.openWindow>[0],
+      ),
+    parent: (id) => appRuntimeWindow(id),
+    active: () => workspaces.activeWindow(),
+    emit: (state, to) => {
+      for (const window of to) host.emit("companionDock", state, { window });
+    },
+  });
+  // A workspace window that closed takes its dock.
+  host.onWindowClosed((info) => companionDocks.close(info.id));
   await installHubFiles(hub.paths);
   service = hub;
   // The companion is optional too: without its socket the hub still serves the tiles.
@@ -1306,6 +1334,17 @@ const windowRequestInput = objectSchema<CompanionWindowRequest>(
   },
 );
 
+const dockRequestInput = objectSchema<CompanionDockRequest>(
+  (v, issues) => {
+    const request = dockRequestFrom(v);
+    if (typeof request === "string") {
+      issues.push({ message: request });
+      return { open: false };
+    }
+    return request;
+  },
+);
+
 const keySetInput = objectSchema<{ key: string }>((v, issues) => ({
   key: str(v, "key", issues, API_KEY_MAX + 64),
 }));
@@ -1347,6 +1386,7 @@ export default defineDesktopExtension({
     "say",
     "agent",
     "companionWindow",
+    "companionDock",
   ],
   setup: (host) => {
     // Never throw into the app's startup: a hub that cannot start leaves the terminals as they were.
@@ -1366,6 +1406,16 @@ export default defineDesktopExtension({
         // Only the questions of this window's tiles (and the companion's); the floating
         // companion's window gets them all.
         const window = ctx.windowId ?? "main";
+        // A dock shows its workspace window's.
+        const parent = companionDocks.parentOf(window);
+        if (parent !== undefined) {
+          return {
+            ...snap,
+            asks: snap.asks.filter((a) =>
+              askVisibleIn(workspaces, a.from, parent)
+            ),
+          };
+        }
         if (isCompanionWindow(window)) return snap;
         return {
           ...snap,
@@ -1503,6 +1553,30 @@ export default defineDesktopExtension({
     companionWindowState: {
       input: emptyInput,
       handler: (): CompanionWindowState => companionWindow.state(),
+    },
+    /**
+     * The companion over a web tile: the asking workspace window's dock opened (again: moved) or
+     * closed (desktop/companion-dock.ts).
+     */
+    companionDock: {
+      input: dockRequestInput,
+      handler: (args: unknown, ctx): CompanionDockState =>
+        companionDocks.request(
+          ctx.windowId ?? "main",
+          args as CompanionDockRequest,
+        ),
+    },
+    /** The asking workspace window's dock: ready, shown. */
+    companionDockState: {
+      input: emptyInput,
+      handler: (_args: unknown, ctx): CompanionDockState =>
+        companionDocks.state(ctx.windowId ?? "main"),
+    },
+    /** A dock's page loaded: its window's bubbles and questions go to it from now (`null`: not one). */
+    companionDockReady: {
+      input: emptyInput,
+      handler: (_args: unknown, ctx): CompanionDockState | null =>
+        companionDocks.ready(ctx.windowId),
     },
     /** The floating companion's page loaded: the bubbles and questions go to it from now. */
     companionWindowReady: {

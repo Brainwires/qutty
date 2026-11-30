@@ -10,8 +10,9 @@
  *   modal dialogs, Settings, the bar's menus, a tile being dragged or sliding to its place). While
  *   it is above zero every native view shows its snapshot instead of itself.
  * - **The areas** ({@linkcode AreaOverlay}): HTML over a known part of the tile area (the
- *   companion, its bubble, the broadcast banner, the dictation note). Only the web tiles under
- *   one are concerned.
+ *   companion's bubble, the broadcast banner, the dictation note). Only the web tiles under one
+ *   are concerned. The companion itself is not one: over a web tile it is drawn in a window of
+ *   its own above the page (lib/companion/dock.ts), and the web view keeps its whole tile.
  *
  * Client-safe, no DOM.
  *
@@ -31,7 +32,7 @@ export interface Box {
  *
  * - `cover`: something that comes and goes (the companion's bubble and chat box, a note). A
  *   native view under it shows its snapshot meanwhile.
- * - `keepout`: something that stays (the companion itself, the broadcast banner). A snapshot
+ * - `keepout`: something that stays (the broadcast banner). A snapshot
  *   would freeze the page for good, so a native view under it makes room instead: it leaves a
  *   strip of its tile free ({@linkcode keepoutInsets}).
  */

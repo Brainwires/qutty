@@ -3,8 +3,9 @@
 //
 // - `useHtmlOverlay`: something that may be anywhere (the link menu, the modal dialogs of
 //   app/modal.tsx, Settings, the bar's menus, a tile being dragged or sliding to its place).
-// - `useAreaOverlays`: something over a known part of the tile area (the companion and its
-//   bubble, the broadcast banner, the dictation note): only the web tiles under it follow.
+// - `useAreaOverlays`: something over a known part of the tile area (the companion's bubble, the
+//   broadcast banner, the dictation note): only the web tiles under it follow. The companion
+//   itself is drawn in a window of its own over a web tile (lib/companion/dock.ts).
 // - `useTileMotion`: whether a tile is sliding or resizing to a new place (its CSS transition).
 
 import { useEffect, useRef, useState } from "denext";
@@ -28,17 +29,6 @@ export function boxOf(el: Element, margin = 0): Box {
     top: r.top - margin,
     right: r.right + margin,
     bottom: r.bottom + margin,
-  };
-}
-
-/** The box around all of `boxes` (`null` for none). */
-export function unionBox(boxes: readonly Box[]): Box | null {
-  if (boxes.length === 0) return null;
-  return {
-    left: Math.min(...boxes.map((b) => b.left)),
-    top: Math.min(...boxes.map((b) => b.top)),
-    right: Math.max(...boxes.map((b) => b.right)),
-    bottom: Math.max(...boxes.map((b) => b.bottom)),
   };
 }
 

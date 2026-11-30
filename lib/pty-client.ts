@@ -95,6 +95,10 @@ import type {
   CompanionWindowRequest,
   CompanionWindowState,
 } from "./companion/floating.ts";
+import type {
+  CompanionDockRequest,
+  CompanionDockState,
+} from "./companion/dock.ts";
 import type { CompanionKeyService } from "./companion/keys.ts";
 import type { LooksBackend } from "./companion/looks.ts";
 import { createDemoLooks, type DemoLooks } from "./companion/looks-demo.ts";
@@ -441,6 +445,20 @@ export interface PtyBackend {
   companionWindowReady(): Promise<boolean>;
   /** The floating companion gives the keyboard back to the workspace window used last. */
   companionRefocus(): Promise<void>;
+  /**
+   * The companion over a web tile: this workspace window's dock opened (again: moved) or closed
+   * (desktop/companion-dock.ts). The demo has none (it has no native web view).
+   */
+  companionDock(request: CompanionDockRequest): Promise<CompanionDockState>;
+  /** This workspace window's dock: ready, shown. */
+  companionDockState(): Promise<CompanionDockState>;
+  /** This window's dock (or, in a dock, its own) changed. */
+  onCompanionDock(cb: (state: CompanionDockState) => void): () => void;
+  /**
+   * A dock's page loaded (called from that page): its workspace window's bubbles and questions go
+   * to it from now. `null` from any other window.
+   */
+  companionDockReady(): Promise<CompanionDockState | null>;
   /**
    * The companion's looks (Settings → Companion → Look): the user's look folders
    * (desktop/companion-looks.ts; the demo's, in memory: lib/companion/looks-demo.ts).
@@ -1012,6 +1030,17 @@ export function createDesktopBackend(
     },
     async companionRefocus() {
       await hub.companionRefocus({});
+    },
+    async companionDock(request) {
+      return await hub.companionDock(request);
+    },
+    async companionDockState() {
+      return await hub.companionDockState({});
+    },
+    onCompanionDock: (cb) =>
+      onDesktopEvent<CompanionDockState>("hub", "companionDock", cb),
+    async companionDockReady() {
+      return await hub.companionDockReady({});
     },
     looks: {
       list: () => looks.list({}),
@@ -1759,6 +1788,14 @@ const DEMO_NO_WINDOW: CompanionWindowState = {
   error: "Floating needs the desktop app.",
 };
 
+/** The demo's dock over a web tile: none. */
+const DEMO_NO_DOCK: CompanionDockState = {
+  parent: "main",
+  ready: false,
+  shown: false,
+  corner: "bottom-right",
+};
+
 export function createDemoBackend(): PtyBackend {
   const events = new PtyEvents();
   const shells = new Map<string, DemoShell>();
@@ -2052,6 +2089,11 @@ export function createDemoBackend(): PtyBackend {
     onCompanionWindow: () => () => {},
     companionWindowReady: () => Promise.resolve(false),
     companionRefocus: () => Promise.resolve(),
+    // No native web view in a browser page: nothing to dock over.
+    companionDock: () => Promise.resolve(DEMO_NO_DOCK),
+    companionDockState: () => Promise.resolve(DEMO_NO_DOCK),
+    onCompanionDock: () => () => {},
+    companionDockReady: () => Promise.resolve(null),
     looks: demoLooks,
     agentStart: (req) =>
       attempt(() => {

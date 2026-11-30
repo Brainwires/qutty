@@ -1,0 +1,359 @@
+// The companion's docks (lib/companion/dock.ts): for a workspace window whose companion sits over a
+// native web tile, a window of its own laid over that place, in the app's process. Its page is the
+// floating companion's with `dock` (app/companion/floating-companion.tsx, the `/companion/dock`
+// route): transparent, frameless, non-activating, on top, letting clicks through outside the
+// companion. Once it says it is ready, the hub sends it that window's bubbles and questions
+// (lib/companion/dock.ts `dockTargets`) and the window hides its own companion.
+//
+// - One dock per workspace window, opened while the window asks (app/use-companion-dock.ts: the
+//   companion's place is over a web view) and closed when it stops asking or closes.
+// - It follows its window: moved with it (the window's `move` and `resize`), drawn only while the
+//   window is the one in use (its `focus` / `blur`; or the dock itself has the keyboard, for its
+//   chat box) and not minimized; a window entering or leaving full screen gets a new dock, opened
+//   where the window is now (a dock opened before stays on the Space it was opened on).
+//   Hiding is the page's (it draws nothing and lets every click by: `shown`), never the
+//   window's: showing a hidden non-activating window takes the keyboard on macOS.
+// - It is not an app window for the rest of the app: like the floating companion's
+//   (desktop/companion-window.ts `isCompanionWindow`), tray mode, the Dock's reopen, the session
+//   and tile moves leave it out.
+//
+// No runtime API is used here: opening a window and reaching the workspace windows' runtime
+// windows are handed in ({@linkcode CompanionDocks.install}), so it is tested without a window
+// (tests/companion_dock_test.ts).
+
+import {
+  type CompanionDockRequest,
+  type CompanionDockState,
+  type DockRect,
+  dockScreenBounds,
+} from "../lib/companion/dock.ts";
+import type { CompanionCorner } from "../lib/companion/protocol.ts";
+
+/** The route of a dock's page. */
+export const COMPANION_DOCK_URL = "/companion/dock";
+
+/** The slice of a runtime window (`Deno.BrowserWindow`) a dock follows or moves. */
+export interface DockRuntimeWindow {
+  addEventListener(type: string, fn: () => void): void;
+  removeEventListener(type: string, fn: () => void): void;
+  /** The top-left of its page on screen (screen CSS pixels). */
+  getInnerPosition?(): [number, number];
+  /** Its frame on screen. */
+  getBounds?(): { x: number; y: number; width: number; height: number };
+  setBounds?(bounds: Partial<DockRect>): void;
+}
+
+/** The window `open` gave back (a `DesktopWindowRef` slice). */
+export interface OpenedDock {
+  readonly id: string;
+  /** Its runtime window (`DesktopWindowRef.window`), to move it and hear its focus. */
+  readonly window?: unknown;
+  close(): void;
+  onClosed(handler: () => void): () => void;
+}
+
+/** What {@linkcode CompanionDocks} acts through. */
+export interface CompanionDockDeps {
+  /** Open a window (`host.openWindow`); throws when it cannot. */
+  open(options: Record<string, unknown>): OpenedDock;
+  /** Workspace window `id`'s runtime window (`DesktopWindowRef.window`), if it is open. */
+  parent(id: string): unknown;
+  /** The workspace window used last (`WorkspaceRegistry.activeWindow`). */
+  active(): string | undefined;
+  /** Tell windows `to` (the workspace window and its dock) the dock's state. */
+  emit(state: CompanionDockState, to: readonly string[]): void;
+}
+
+/** Whether `w` can be followed as a runtime window. */
+function runtimeWindow(w: unknown): DockRuntimeWindow | undefined {
+  const o = w as DockRuntimeWindow | null | undefined;
+  return o && typeof o.addEventListener === "function" &&
+      typeof o.removeEventListener === "function"
+    ? o
+    : undefined;
+}
+
+/** The top-left of `w`'s page on screen (its frame's where the runtime says no more). */
+function innerOf(w: DockRuntimeWindow | undefined): [number, number] | null {
+  try {
+    const inner = w?.getInnerPosition?.();
+    if (inner && Number.isFinite(inner[0]) && Number.isFinite(inner[1])) {
+      return [inner[0], inner[1]];
+    }
+    const b = w?.getBounds?.();
+    return b ? [b.x, b.y] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The options a dock opens with, at `bounds` on screen. */
+export function dockWindowOptions(
+  bounds: DockRect | null,
+): Record<string, unknown> {
+  return {
+    url: COMPANION_DOCK_URL,
+    title: "Companion",
+    ...(bounds ?? {}),
+    resizable: false,
+    frameless: true,
+    transparent: true,
+    // A non-activating panel: showing it or clicking its bubble never takes the keyboard from the
+    // page; its page takes it only for its chat box.
+    focusable: false,
+    alwaysOnTop: "floating",
+    skipTaskbar: true,
+    // On the Space its window is on, not every Space.
+    visibleOnAllWorkspaces: false,
+    // Its blinks keep their pace while the window is covered.
+    backgroundThrottling: false,
+  };
+}
+
+/** One workspace window's dock. */
+interface Dock {
+  readonly parent: string;
+  rect: DockRect;
+  corner: CompanionCorner;
+  win: OpenedDock | undefined;
+  ready: boolean;
+  /** The workspace window is the one in use (it has the focus). */
+  parentKey: boolean;
+  /** The dock has the keyboard (its chat box). */
+  dockKey: boolean;
+  minimized: boolean;
+  /** Stop following the workspace window and the dock's window. */
+  offs: (() => void)[];
+  /** Stop following the dock's window only (it is opened again on a full-screen switch). */
+  winOffs: (() => void)[];
+  /** What was told last, and to whom (a focus change that changes nothing is not told). */
+  told: string;
+}
+
+/** The companion's docks: see the module comment. */
+export class CompanionDocks {
+  #deps: CompanionDockDeps | undefined;
+  readonly #docks = new Map<string, Dock>();
+
+  /** Act through `deps` (the hub extension's host). */
+  install(deps: CompanionDockDeps): void {
+    this.#deps = deps;
+  }
+
+  /** What workspace window `parent` and its dock follow. */
+  state(parent: string): CompanionDockState {
+    const d = this.#docks.get(parent);
+    return {
+      parent,
+      ready: d?.ready === true,
+      shown: d !== undefined && shownOf(d),
+      corner: d?.corner ?? "bottom-right",
+    };
+  }
+
+  /** Whether window `id` is a dock. */
+  isDock(id: string | undefined): boolean {
+    return id !== undefined && this.parentOf(id) !== undefined;
+  }
+
+  /** The workspace window dock `id` belongs to. */
+  parentOf(id: string): string | undefined {
+    for (const d of this.#docks.values()) {
+      if (d.win?.id === id) return d.parent;
+    }
+    return undefined;
+  }
+
+  /** The dock that shows workspace window `parent`'s companion: its id once its page is ready. */
+  dockOf(parent: string): string | undefined {
+    const d = this.#docks.get(parent);
+    return d?.ready ? d.win?.id : undefined;
+  }
+
+  /** Workspace window `parent` asks for its dock open (moved to the place given) or closed. */
+  request(parent: string, request: CompanionDockRequest): CompanionDockState {
+    if (!request.open || !request.rect || !request.corner) {
+      this.close(parent);
+      return this.state(parent);
+    }
+    const d = this.#docks.get(parent);
+    if (d) {
+      const cornerChanged = d.corner !== request.corner;
+      d.rect = request.rect;
+      d.corner = request.corner;
+      this.#place(d);
+      if (cornerChanged) this.#changed(d);
+      return this.state(parent);
+    }
+    const deps = this.#deps;
+    const parentWin = runtimeWindow(deps?.parent(parent));
+    if (!deps || !parentWin) return this.state(parent);
+    const dock: Dock = {
+      parent,
+      rect: request.rect,
+      corner: request.corner,
+      win: undefined,
+      ready: false,
+      parentKey: deps.active() === parent,
+      dockKey: false,
+      minimized: false,
+      offs: [],
+      winOffs: [],
+      told: "",
+    };
+    this.#docks.set(parent, dock);
+    const on = (type: string, fn: () => void) => {
+      parentWin.addEventListener(type, fn);
+      dock.offs.push(() => parentWin.removeEventListener(type, fn));
+    };
+    const set = (patch: Partial<Dock>) => {
+      Object.assign(dock, patch);
+      this.#changed(dock);
+    };
+    on("move", () => this.#place(dock));
+    on("resize", () => this.#place(dock));
+    on("focus", () => set({ parentKey: true }));
+    on("blur", () => set({ parentKey: false }));
+    on("minimize", () => set({ minimized: true }));
+    on("restore", () => set({ minimized: false }));
+    // A window that enters or leaves full screen is on another Space now: a new dock, there.
+    on("enterfullscreen", () => this.#reopen(dock));
+    on("leavefullscreen", () => this.#reopen(dock));
+    this.#open(dock);
+    return this.state(parent);
+  }
+
+  /** Dock `windowId`'s page loaded: its window's bubbles go there from now. `null`: not a dock. */
+  ready(windowId: string | undefined): CompanionDockState | null {
+    const parent = windowId === undefined ? undefined : this.parentOf(windowId);
+    const d = parent === undefined ? undefined : this.#docks.get(parent);
+    if (!d) return null;
+    if (!d.ready) {
+      d.ready = true;
+      this.#changed(d);
+    }
+    return this.state(d.parent);
+  }
+
+  /** Close workspace window `parent`'s dock (it stopped asking, or closed). */
+  close(parent: string): void {
+    const d = this.#docks.get(parent);
+    if (!d) return;
+    this.#docks.delete(parent);
+    for (const off of d.offs) off();
+    this.#closeWindow(d);
+    d.ready = false;
+    this.#changed(d);
+  }
+
+  /** Open `d`'s window where its workspace window's companion is. */
+  #open(d: Dock): void {
+    const deps = this.#deps;
+    if (!deps) return;
+    let win: OpenedDock;
+    try {
+      win = deps.open(dockWindowOptions(this.#bounds(d)));
+    } catch (e) {
+      console.error("companion: could not open its dock", e);
+      // No window: no dock (the next ask tries again).
+      this.close(d.parent);
+      return;
+    }
+    d.win = win;
+    d.ready = false;
+    d.dockKey = false;
+    d.winOffs.push(win.onClosed(() => {
+      // Closed from elsewhere (the app quitting): forget the dock.
+      if (d.win === win) this.close(d.parent);
+    }));
+    const rt = runtimeWindow(win.window);
+    if (rt) {
+      const focus = () => {
+        d.dockKey = true;
+        this.#changed(d);
+      };
+      const blur = () => {
+        d.dockKey = false;
+        this.#changed(d);
+      };
+      rt.addEventListener("focus", focus);
+      rt.addEventListener("blur", blur);
+      d.winOffs.push(() => {
+        rt.removeEventListener("focus", focus);
+        rt.removeEventListener("blur", blur);
+      });
+    }
+  }
+
+  /** Close `d`'s window (its dock stays, to be opened again or forgotten). */
+  #closeWindow(d: Dock): void {
+    for (const off of d.winOffs.splice(0)) off();
+    const win = d.win;
+    d.win = undefined;
+    try {
+      win?.close();
+    } catch (e) {
+      console.error("companion: could not close its dock", e);
+    }
+  }
+
+  /** A new window for `d`, where its workspace window is now. */
+  #reopen(d: Dock): void {
+    if (this.#docks.get(d.parent) !== d) return;
+    this.#closeWindow(d);
+    d.ready = false;
+    this.#changed(d);
+    this.#open(d);
+  }
+
+  /** Where `d`'s window goes on screen (`null`: the workspace window can't say). */
+  #bounds(d: Dock): DockRect | null {
+    const inner = innerOf(runtimeWindow(this.#deps?.parent(d.parent)));
+    return inner ? dockScreenBounds(inner, d.rect) : null;
+  }
+
+  /** Move `d`'s window over its workspace window's companion. */
+  #place(d: Dock): void {
+    const bounds = this.#bounds(d);
+    const rt = d.win ? runtimeWindow(d.win.window) : undefined;
+    if (!bounds || !rt?.setBounds) return;
+    try {
+      rt.setBounds(bounds);
+    } catch (e) {
+      console.error("companion: could not move its dock", e);
+    }
+  }
+
+  #changed(d: Dock): void {
+    const to = [d.parent, ...(d.win ? [d.win.id] : [])];
+    const state: CompanionDockState = {
+      parent: d.parent,
+      ready: d.ready && this.#docks.get(d.parent) === d,
+      shown: this.#docks.get(d.parent) === d && shownOf(d),
+      corner: d.corner,
+    };
+    const told = JSON.stringify([state, to]);
+    if (told === d.told) return;
+    d.told = told;
+    this.#deps?.emit(state, to);
+  }
+}
+
+/** Whether `d` draws its companion: ready, its window in use (or its own chat box), not minimized. */
+function shownOf(d: Dock): boolean {
+  return d.ready && !d.minimized && (d.parentKey || d.dockKey);
+}
+
+const KEY = Symbol.for("qutty.companionDocks");
+
+/**
+ * The app's docks, shared by the `hub` extension (which opens them and routes to them) and the
+ * modules that leave the companion's windows out of the app's (desktop/companion-window.ts
+ * `isCompanionWindow`). Kept on `globalThis`, as desktop/workspace-host.ts's `workspaces` is.
+ */
+export const companionDocks: CompanionDocks =
+  ((globalThis as Record<symbol, unknown>)[KEY] as
+    | CompanionDocks
+    | undefined) ??
+    ((globalThis as Record<symbol, unknown>)[KEY] =
+      new CompanionDocks()) as CompanionDocks;
