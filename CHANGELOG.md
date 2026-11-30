@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.6 — 2026-11-30
+
 - Web tiles: the companion now sits on top of the web page instead of in a dark
   band across the bottom of the tile. The page keeps the whole tile. When the
   companion's corner is over a web tile, Qutty draws the companion, its speech
