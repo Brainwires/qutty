@@ -60,18 +60,23 @@ function rectsOf(root: Element): WindowBounds[] {
 }
 
 /**
- * Keep the native hit region on the click-catching elements under `root`: re-sent when one is
- * added or removed (a bubble opens or closes), resizes, or ends an animation (the bubble springs
- * in scaled down, which no resize reports). Returns the stop.
+ * Call `send` now and whenever what `targets` lists under `root` may have moved: one is added or
+ * removed (a bubble opens or closes), resizes, ends an animation (the bubble springs in scaled
+ * down, which no resize reports), the dock is hidden or shown, or the window is resized (a dock
+ * fitted to what it shows grows from its corner, which moves the page's coordinates). Returns the
+ * stop.
  */
-function followRegion(root: Element): () => void {
-  const send = () => void setHitRegion(rectsOf(root)).catch(() => {});
+export function followLayout(
+  root: Element,
+  targets: () => Iterable<Element>,
+  send: () => void,
+): () => void {
   const resized = typeof ResizeObserver === "function"
     ? new ResizeObserver(send)
     : null;
   const observe = () => {
     resized?.disconnect();
-    for (const e of root.querySelectorAll(HIT_SELECTOR)) resized?.observe(e);
+    for (const e of targets()) resized?.observe(e);
     send();
   };
   observe();
@@ -86,12 +91,23 @@ function followRegion(root: Element): () => void {
   });
   root.addEventListener("animationend", send);
   root.addEventListener("transitionend", send);
+  globalThis.addEventListener("resize", send);
   return () => {
     resized?.disconnect();
     changed?.disconnect();
     root.removeEventListener("animationend", send);
     root.removeEventListener("transitionend", send);
+    globalThis.removeEventListener("resize", send);
   };
+}
+
+/** Keep the native hit region on the click-catching elements under `root`. Returns the stop. */
+function followRegion(root: Element): () => void {
+  return followLayout(
+    root,
+    () => root.querySelectorAll(HIT_SELECTOR),
+    () => void setHitRegion(rectsOf(root)).catch(() => {}),
+  );
 }
 
 /** Click-through with forwarded pointer moves, caught again while the pointer is over `root`'s hits. */

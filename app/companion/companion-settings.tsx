@@ -221,6 +221,21 @@ export function CompanionSettingsSection(props: CompanionSettingsProps) {
         <label class="field field-check">
           <input
             type="checkbox"
+            data-testid="setting-companion-blur-over-web"
+            checked={settings.blurOverWeb}
+            disabled={!shown || floats}
+            onChange={(e) =>
+              onChange({
+                blurOverWeb: (e.target as HTMLInputElement).checked,
+              })}
+          />
+          <span class="field-label">
+            Blur behind the companion over web pages
+          </span>
+        </label>
+        <label class="field field-check">
+          <input
+            type="checkbox"
             data-testid="setting-companion-lively"
             checked={settings.lively}
             disabled={!shown}

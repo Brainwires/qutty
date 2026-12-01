@@ -25,10 +25,23 @@
 // window, which the app sizes and places to the companion's place; it shows that window's bubbles
 // and questions, and draws nothing (catching no click) while the hub says it is hidden: its window
 // is not the one in use, or is minimized. The window closes it; it never closes itself.
+// Over a web page it blurs what is behind it, in the companion's own colours (Settings → Companion
+// → Blur behind the companion over web pages; app/companion/use-dock-glass.ts): its window gets a
+// native backdrop and is fitted to what it shows, and the companion's tint is drawn over that. A
+// dock takes the skin's colours (and a skin may restyle the glass, `companion-glass`); the floating
+// window keeps the chosen theme.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "denext";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "denext";
 import { CompanionOverlay } from "./companion-overlay.tsx";
 import { DOCK_HIDDEN, useFloatingWindow } from "./use-floating-window.ts";
+import { useDockGlass } from "./use-dock-glass.ts";
+import { useSkins } from "../use-skins.ts";
+import { effectiveTheme } from "../../lib/skins/skin.ts";
+import { DEFAULT_SKIN } from "../../lib/skins/settings.ts";
+import {
+  applyCompanionGlass,
+  companionGlass,
+} from "../../lib/companion/glass.ts";
 import type { CompanionDockState } from "../../lib/companion/dock.ts";
 import { useVoice } from "../use-voice.ts";
 import { getPtyBackend, type PtyBackend } from "../../lib/pty-client.ts";
@@ -133,10 +146,29 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
     setBackend(getPtyBackend());
   }, []);
 
-  // The theme's colours for the bubble and the chat box.
+  // The theme's colours for the bubble and the chat box: a dock's are the skin's when it brings
+  // some (its workspace window's), with the companion's tint for the glass.
+  const skins = useSkins(
+    dock ? backend : null,
+    dock ? settings.skin : DEFAULT_SKIN,
+  );
+  const theme = useMemo(
+    () =>
+      dock
+        ? effectiveTheme(
+          themeById(settings.theme),
+          skins.active,
+          settings.skin.colors,
+        )
+        : themeById(settings.theme),
+    [dock, settings.theme, skins.active, settings.skin.colors],
+  );
   useLayoutEffect(() => {
-    applyChromeTheme(document.documentElement, themeById(settings.theme));
-  }, [settings.theme]);
+    applyChromeTheme(document.documentElement, theme);
+    if (dock) {
+      applyCompanionGlass(document.documentElement, companionGlass(theme));
+    }
+  }, [theme, dock]);
 
   const win = useFloatingWindow(
     rootRef,
@@ -146,6 +178,14 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
   );
   const dockState = useDockState(backend, dock);
   const hidden = dock && dockState?.shown !== true;
+  const glass = useDockGlass({
+    root: rootRef,
+    backend,
+    dock,
+    state: dockState,
+    enabled: companion.blurOverWeb,
+    scheme: theme.scheme,
+  });
 
   // The brain, as the workspace windows set it (the same settings; asking again is a no-op).
   const { engine, model } = brainChoice(companion);
@@ -183,8 +223,17 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
       class="floating-companion"
       data-testid={dock ? "companion-dock" : "floating-companion"}
       data-dock={dock ? "true" : undefined}
+      data-dock-fit={glass.fit ? "true" : undefined}
       {...{ [DOCK_HIDDEN]: hidden ? "true" : undefined }}
     >
+      {glass.glass && !hidden && (
+        <div
+          class="companion-glass"
+          data-part="companion-glass"
+          data-testid="companion-glass"
+          aria-hidden="true"
+        />
+      )}
       {backend && (
         <CompanionOverlay
           backend={backend}

@@ -6,7 +6,11 @@
 
 import { assert, assertEquals } from "@std/assert";
 import {
+  DOCK_FIT_PAD,
   DOCK_HEIGHT,
+  dockFitExtent,
+  dockFitFrom,
+  dockFitRect,
   dockRect,
   dockRequestFrom,
   dockScreenBounds,
@@ -166,6 +170,117 @@ Deno.test("dock: a page's request is checked", () => {
   );
 });
 
+Deno.test("dock fit: what the page draws, from the companion's corner", () => {
+  const frame = { width: 260, height: 440 };
+  // A bottom corner, no bubble: the companion (29–122) and its buttons (141–167), and the empty
+  // bubble slot above it, in a 440-tall window.
+  const overlay = box(0, 321, 260, 440);
+  const idle = [
+    box(0, 321, 4, 325),
+    box(29, 325, 122, 436),
+    box(141, 350, 167, 424),
+  ];
+  assertEquals(dockFitExtent(overlay, idle, "bottom-right", frame), {
+    width: 167 + DOCK_FIT_PAD,
+    height: 119 + DOCK_FIT_PAD,
+  });
+  // A bubble above it: wider and taller, still within the dock.
+  assertEquals(
+    dockFitExtent(
+      box(0, 200, 260, 440),
+      [box(4, 200, 248, 321), ...idle.slice(1)],
+      "bottom-left",
+      frame,
+    ),
+    { width: 258, height: 250 },
+  );
+  // A top corner measures down from the top; fractions round up.
+  assertEquals(
+    dockFitExtent(
+      box(0, 0, 260, 119),
+      [box(29, 2, 122, 114.2), box(141, 20, 167.5, 90)],
+      "top-left",
+      frame,
+    ),
+    { width: 178, height: 125 },
+  );
+  // Never past the dock, never smaller than a companion.
+  assertEquals(
+    dockFitExtent(overlay, [box(0, 0, 400, 440)], "bottom-right", frame),
+    frame,
+  );
+  assertEquals(
+    dockFitExtent(box(0, 435, 260, 440), [box(0, 435, 5, 440)], "top-right", {
+      width: 260,
+      height: 440,
+    }),
+    { width: 24, height: 24 },
+  );
+  // Nothing drawn (empty boxes are left out).
+  assertEquals(dockFitExtent(overlay, [], "bottom-right", frame), null);
+  assertEquals(
+    dockFitExtent(overlay, [box(10, 10, 10, 50)], "bottom-right", frame),
+    null,
+  );
+});
+
+Deno.test("dock fit: the window's rectangle, anchored at the companion's corner", () => {
+  const rect = { x: 1006, y: 354, width: 260, height: 440 };
+  const extent = { width: 177, height: 129 };
+  // A bottom corner: from the bottom-left of the dock.
+  assertEquals(dockFitRect(rect, "bottom-right", extent), {
+    x: 1006,
+    y: 354 + 440 - 129,
+    width: 177,
+    height: 129,
+  });
+  // A top corner: from the top-left.
+  assertEquals(dockFitRect(rect, "top-left", extent), {
+    x: 1006,
+    y: 354,
+    width: 177,
+    height: 129,
+  });
+  // Nothing to show: 1 x 1 in that corner.
+  assertEquals(dockFitRect(rect, "bottom-left", null), {
+    x: 1006,
+    y: 793,
+    width: 1,
+    height: 1,
+  });
+  assertEquals(dockFitRect(rect, "top-right", null), {
+    x: 1006,
+    y: 354,
+    width: 1,
+    height: 1,
+  });
+  // Never past the dock.
+  assertEquals(
+    dockFitRect(rect, "bottom-right", { width: 999, height: 999 }),
+    rect,
+  );
+});
+
+Deno.test("dock fit: a page's ask is checked", () => {
+  const extent = { width: 177, height: 129 };
+  assertEquals(dockFitFrom({ fit: true, extent }), { fit: true, extent });
+  assertEquals(dockFitFrom({ fit: true }), { fit: true });
+  assertEquals(dockFitFrom({ fit: true, extent: null }), { fit: true });
+  // Off: the extent does not matter.
+  assertEquals(dockFitFrom({ fit: false, extent }), { fit: false });
+  assertEquals(typeof dockFitFrom({}), "string");
+  assertEquals(typeof dockFitFrom({ fit: "yes" }), "string");
+  assertEquals(
+    typeof dockFitFrom({ fit: true, extent: { width: 0, height: 5 } }),
+    "string",
+  );
+  assertEquals(
+    typeof dockFitFrom({ fit: true, extent: { width: 5, height: NaN } }),
+    "string",
+  );
+  assertEquals(typeof dockFitFrom({ fit: true, extent: "big" }), "string");
+});
+
 Deno.test("hub events: a docked window's questions and messages go to its dock", () => {
   const dockOf = (w: string) => (w === "window-1" ? "window-9" : undefined);
   assertEquals(dockTargets("ask", { window: "window-1" }, dockOf), [
@@ -265,6 +380,7 @@ Deno.test("docks: one per window, laid over its companion, moved with it", () =>
     ready: false,
     shown: false,
     corner: "bottom-right",
+    frame: { width: 260, height: 440 },
   });
   assertEquals(opened.length, 1);
   assertEquals(opened[0].options.url, COMPANION_DOCK_URL);
@@ -324,6 +440,7 @@ Deno.test("docks: ready routes the window's bubbles there; shown while the windo
     ready: true,
     shown: true,
     corner: "bottom-left",
+    frame: { width: 260, height: 440 },
   });
   assertEquals(docks.dockOf("main"), dockId);
   // Both the window and its dock hear of it.
@@ -346,6 +463,56 @@ Deno.test("docks: ready routes the window's bubbles there; shown while the windo
   // A new corner is told.
   docks.request("main", { open: true, rect: RECT, corner: "top-right" });
   assertEquals(told.at(-1)?.state.corner, "top-right");
+});
+
+Deno.test("docks: under a blur, fitted to what the page draws; 1 x 1 while hidden", () => {
+  const { docks, parents, opened, told } = fixture();
+  const main = parents.get("main")!;
+  docks.request("main", { open: true, rect: RECT, corner: "bottom-right" });
+  const id = opened[0].id;
+  const rt = opened[0].rt;
+  // Only a dock's own page asks.
+  assertEquals(docks.fit("main", { fit: true }), false);
+  assertEquals(docks.fit(undefined, { fit: true }), false);
+  docks.ready(id);
+  // The page measured the companion: the window is cut to it, from the bottom-left of the dock
+  // (the page's top-left is at (100, 50), the dock's at (1106, 404), 260 x 440).
+  assert(docks.fit(id, { fit: true, extent: { width: 177, height: 129 } }));
+  assertEquals(rt.bounds, { x: 1106, y: 715, width: 177, height: 129 });
+  // A bubble: it grows up and right; the companion's corner stays put.
+  docks.fit(id, { fit: true, extent: { width: 258, height: 250 } });
+  assertEquals(rt.bounds, { x: 1106, y: 594, width: 258, height: 250 });
+  // The window moves: so does its dock, still fitted.
+  main.inner = [200, 50];
+  main.fire("move");
+  assertEquals(rt.bounds, { x: 1206, y: 594, width: 258, height: 250 });
+  // Hidden: cut to 1 x 1 in the corner at once; what the page says meanwhile is ignored.
+  main.fire("blur");
+  assertEquals(rt.bounds, { x: 1206, y: 843, width: 1, height: 1 });
+  docks.fit(id, { fit: true, extent: { width: 177, height: 129 } });
+  assertEquals(rt.bounds, { x: 1206, y: 843, width: 1, height: 1 });
+  // Shown again: it grows when the page has drawn and measured, not before.
+  main.fire("focus");
+  assertEquals(rt.bounds, { x: 1206, y: 843, width: 1, height: 1 });
+  docks.fit(id, { fit: true, extent: { width: 177, height: 129 } });
+  assertEquals(rt.bounds, { x: 1206, y: 715, width: 177, height: 129 });
+  // The dock's rectangle changes: the page hears its new size.
+  docks.request("main", {
+    open: true,
+    rect: { ...RECT, height: 300 },
+    corner: "bottom-right",
+  });
+  assertEquals(told.at(-1)?.state.frame, { width: 260, height: 300 });
+  // No backdrop any more: the whole dock again.
+  docks.fit(id, { fit: false });
+  assertEquals(rt.bounds, { x: 1206, y: 404, width: 260, height: 300 });
+  // A new page (a full-screen switch) starts with none: it opens over the whole dock.
+  docks.fit(id, { fit: true, extent: { width: 177, height: 129 } });
+  main.fire("enterfullscreen");
+  assertEquals(
+    [opened[1].options.width, opened[1].options.height],
+    [260, 300],
+  );
 });
 
 Deno.test("docks: a window not in use when its dock opens starts hidden", () => {

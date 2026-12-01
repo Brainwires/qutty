@@ -97,6 +97,11 @@ export interface CompanionSettings {
   /** Floating: the companion's window shows on every Space / virtual desktop. */
   floatAllSpaces: boolean;
   /**
+   * In the window, where the companion is over a web page (its dock, lib/companion/dock.ts): a
+   * heavy blur behind it in its own colours, where the system has one (lib/companion/glass.ts).
+   */
+  blurOverWeb: boolean;
+  /**
    * Whether the brain (headless Claude Code) may run; the companion still shows messages without
    * it.
    */
@@ -152,6 +157,7 @@ export const DEFAULT_COMPANION: CompanionSettings = {
   mode: "window",
   corner: "bottom-right",
   floatAllSpaces: true,
+  blurOverWeb: true,
   brain: true,
   engine: "claude",
   model: "",
@@ -173,6 +179,7 @@ export const DEFAULT_COMPANION: CompanionSettings = {
 
 const FLAGS = [
   "floatAllSpaces",
+  "blurOverWeb",
   "brain",
   "lively",
   "nightSleepy",

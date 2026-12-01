@@ -4467,6 +4467,25 @@ html[data-floating] body {
   top: 0;
   bottom: auto;
 }
+/* Over a web page, under a blur (app/companion/use-dock-glass.ts): the dock's window has a native
+   backdrop and is cut to what the page draws, from the companion's corner, so the overlay keeps
+   the dock's whole width (the window's can be less) and nothing reflows as the window is cut.
+   The glass is the companion's tint over the backdrop, with a rounded edge: the skin part
+   `companion-glass`, coloured by `--companion-glass` and `--companion-glass-edge`
+   (lib/companion/glass.ts, from the theme's panel and accent) and rounded by
+   `--companion-glass-radius`. */
+.floating-companion[data-dock-fit] .companion-overlay {
+  right: auto;
+  width: var(--dock-frame-width, 100%);
+}
+.companion-glass {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--companion-glass-radius, 16px);
+  background: var(--companion-glass, transparent);
+  box-shadow: inset 0 0 0 1px var(--companion-glass-edge, transparent);
+  pointer-events: none;
+}
 .floating-companion[data-dock-hidden],
 .companion-overlay[data-docked] {
   visibility: hidden;

@@ -33,8 +33,10 @@
 //   `companionWindowState`, `companionWindowReady`, `companionRefocus`, the `companionWindow`
 //   event): once its page is ready, the bubbles and questions of every workspace go there.
 //   The companion's docks over web tiles (desktop/companion-dock.ts: `companionDock`,
-//   `companionDockState`, `companionDockReady`, the `companionDock` event): once one is ready, its
-//   workspace window's bubbles and questions go there (lib/companion/dock.ts `dockTargets`).
+//   `companionDockState`, `companionDockReady`, `companionDockFit`, the `companionDock` event):
+//   once one is ready, its workspace window's bubbles and questions go there
+//   (lib/companion/dock.ts `dockTargets`); a dock under a blur has its window fitted to what it
+//   shows (`companionDockFit`).
 //   The API key brain's Anthropic key is kept in the OS keychain through this extension's own
 //   secure store (`host.secureStore`: Denext's `<app identifier>/ext/hub`, which no page can read;
 //   lib/secrets/api-keys.ts): the page sets or clears it and asks whether one is set
@@ -88,8 +90,10 @@ import {
   windowRequestFrom,
 } from "../lib/companion/floating.ts";
 import {
+  type CompanionDockFit,
   type CompanionDockRequest,
   type CompanionDockState,
+  dockFitFrom,
   dockRequestFrom,
   dockTargets,
 } from "../lib/companion/dock.ts";
@@ -1345,6 +1349,15 @@ const dockRequestInput = objectSchema<CompanionDockRequest>(
   },
 );
 
+const dockFitInput = objectSchema<CompanionDockFit>((v, issues) => {
+  const fit = dockFitFrom(v);
+  if (typeof fit === "string") {
+    issues.push({ message: fit });
+    return { fit: false };
+  }
+  return fit;
+});
+
 const keySetInput = objectSchema<{ key: string }>((v, issues) => ({
   key: str(v, "key", issues, API_KEY_MAX + 64),
 }));
@@ -1577,6 +1590,15 @@ export default defineDesktopExtension({
       input: emptyInput,
       handler: (_args: unknown, ctx): CompanionDockState | null =>
         companionDocks.ready(ctx.windowId),
+    },
+    /**
+     * A dock's page put a backdrop behind itself (or took it away): its window fitted to what it
+     * shows, or covering the dock's whole rectangle again (`false`: not a dock).
+     */
+    companionDockFit: {
+      input: dockFitInput,
+      handler: (args: unknown, ctx): boolean =>
+        companionDocks.fit(ctx.windowId, args as CompanionDockFit),
     },
     /** The floating companion's page loaded: the bubbles and questions go to it from now. */
     companionWindowReady: {
