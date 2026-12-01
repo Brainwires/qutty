@@ -219,7 +219,18 @@ function entryOf(v: unknown): TerminalEntry | undefined {
   }
   const num = (x: unknown, d: number) =>
     typeof x === "number" && Number.isFinite(x) ? x : d;
-  const { minimized: _m, zoom: _z, ...entry } = v as unknown as TerminalEntry;
+  // Dropped from older snapshots (gone in 0.8.8 with the harness overlay): `guiOverlay` (a tile's
+  // own overlay choice) and `process` (the foreground process the overlay went by).
+  const {
+    minimized: _m,
+    zoom: _z,
+    guiOverlay: _g,
+    process: _p,
+    ...entry
+  } = v as unknown as TerminalEntry & {
+    guiOverlay?: unknown;
+    process?: unknown;
+  };
   const zoom = sanitizeTileZoom(v.zoom);
   return {
     ...clearSignals(entry),

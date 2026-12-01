@@ -46,12 +46,6 @@ export const SHOTS = {
       "Qutty with five terminals in the cascade layout: the focused one on the left is largest, the others step down in size",
     caption: "The cascade layout: the focused terminal is largest, the rest step back.",
   },
-  harness: {
-    src: "/screenshots/harness.webp",
-    alt:
-      "Claude Code running in a Qutty tile, framed by a header card, a prompt box and a side rail",
-    caption: "Claude Code in a terminal tile, with Qutty's frame around its own UI.",
-  },
   browser: {
     src: "/screenshots/browser.webp",
     alt: "A web tile showing a local development server's dashboard beside a terminal",

@@ -1,6 +1,6 @@
 /**
- * What typing into a tile means: `write_tile`'s text (and the harness overlay's prompt box, which
- * types into the terminal the same way) with a trailing line break taken as the Enter key.
+ * What typing into a tile means: `write_tile`'s text, with a trailing line break taken as the
+ * Enter key.
  *
  * Pure and client-safe.
  *

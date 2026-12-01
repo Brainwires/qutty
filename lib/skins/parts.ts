@@ -42,7 +42,7 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   part("cluster", "The area the tiles are laid out in."),
   part(
     "tile",
-    "A tile's frame; `.is-focused`, `[data-maximized]`, `[data-web]`, `[data-agent-tile]`, `[data-harness]`.",
+    "A tile's frame; `.is-focused`, `[data-maximized]`, `[data-web]`, `[data-agent-tile]`.",
   ),
   part("tile-head", "A tile's header (its title bar)."),
   part("tile-title", "The title in a tile's header."),
@@ -71,7 +71,7 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   ),
   part(
     "composer",
-    "A prompt box: the composer card of an agent tile or a harness overlay.",
+    "A prompt box: the composer card of an agent tile.",
   ),
   part("composer-input", "A prompt box's text field."),
   part(

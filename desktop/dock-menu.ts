@@ -1,7 +1,7 @@
 // The macOS Dock menu (a right click on Qutty's Dock icon), like iTerm2's: the open workspace
 // windows (the frontmost one checked; a click brings it forward), New Window, New Terminal, then
 // the `+` menu's agent submenus for the installed tools (app/launch-menu.tsx): Terminal ▸ (Claude
-// Code, Codex in a terminal, with Qutty's overlay) and Coding ▸ (Qutty's chat view on Claude Code,
+// Code, Codex in a plain terminal) and Coding ▸ (Qutty's chat view on Claude Code,
 // Codex), and Reopen Closed Window ▸ with the detached workspaces that still run terminals. macOS
 // adds Options, Show All Windows, Hide and Quit below it.
 //

@@ -31,9 +31,9 @@ const HIGHLIGHTS: { title: string; body: string; href: string }[] = [
     href: "/features#layouts",
   },
   {
-    title: "A GUI around agent harnesses",
+    title: "Coding agents, two ways",
     body:
-      "Claude Code, Codex, Gemini CLI, opencode and aider keep their own terminal UI, framed by a header card, a prompt box with history and saved prompts, and a side rail.",
+      "Run Claude Code, Codex, Gemini CLI, opencode or aider in a plain terminal, or open Claude Code, Codex or a local model in Qutty's chat view with the agent running headless.",
     href: "/features#agents",
   },
   {
@@ -157,10 +157,10 @@ export default async function Home() {
         </div>
         <Shot shot={SHOTS.cascade} eager />
         <div class="shots">
-          <Shot shot={SHOTS.harness} />
           <Shot shot={SHOTS.companion} />
           <Shot shot={SHOTS.browser} />
           <Shot shot={SHOTS.light} />
+          <Shot shot={SHOTS.dark} />
         </div>
       </section>
 

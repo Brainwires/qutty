@@ -726,6 +726,10 @@ docs/agent-detection.md).
       until its model is downloaded).
 - [x] v0.8.6: the companion overlays a native web tile (no band).
 - [x] v0.8.7: frosted, tinted glass behind the companion over web pages.
+- [x] v0.8.8 (unreleased): the harness overlay (app/harness-overlay.tsx) is
+      gone. Terminal ▸ is a plain terminal; the GUI for an agent is Coding ▸,
+      Qutty's chat view on a headless agent. Agent detection, hub status, the
+      Dock badge, activity dots and agent resume stay.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

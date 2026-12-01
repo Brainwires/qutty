@@ -4,7 +4,7 @@ import { RELEASES_URL } from "../../lib/release.ts";
 export const metadata = {
   title: "Changelog — Qutty",
   description:
-    "What changed in each Qutty release, from the first tiling terminal build to agent harness overlays, chat tiles and the voice companion.",
+    "What changed in each Qutty release, from the first tiling terminal build to the agent hub, chat tiles and the voice companion.",
 };
 
 export default async function Changelog() {

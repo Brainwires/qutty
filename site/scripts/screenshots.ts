@@ -15,7 +15,6 @@ import { contentType } from "@std/media-types";
 import { copy } from "@std/fs";
 import { extname, fromFileUrl, join } from "@std/path";
 import { App, ROOT, waitFor } from "../../tests/e2e/harness.ts";
-import { launchAgent } from "../../tests/e2e/agent_helpers.ts";
 import { modClick } from "../../tests/e2e/link_helpers.ts";
 import { newWebTile, printUrl } from "../../tests/e2e/web_helpers.ts";
 import { tileSel } from "../../tests/e2e/ssh_helpers.ts";
@@ -177,24 +176,6 @@ const SHOTS: Shot[] = [
       const ids = await busyTerminals(app, ["ls", "top", "date", "ls", "help"]);
       // Focus a few, so the recency order (and the sizes) step down.
       for (const i of [1, 3, 4]) await app.focusChip(ids[i]);
-    },
-  },
-  {
-    name: "harness",
-    alt: "Claude Code in a terminal tile with Qutty's frame: header card, prompt box and side rail",
-    async take(app) {
-      const shell = (await app.focusedId())!;
-      await app.run(shell, "ls");
-      const claude = await launchAgent(app, "claude");
-      await app.typeInTerminal(claude, "/help\n");
-      await waitFor(
-        () => app.exists(`${tileSel(claude)} [data-testid=harness-frame]`),
-        5000,
-        "the harness frame",
-      );
-      await app.click(`${tileSel(claude)} [data-testid=harness-input]`);
-      await app.page.keyboard.type("add a test for the layout engine's spiral pattern");
-      await app.page.mouse.move(WIDTH - 10, HEIGHT / 2);
     },
   },
   {

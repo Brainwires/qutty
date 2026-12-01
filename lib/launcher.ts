@@ -389,10 +389,10 @@ function entryNode(entry: LaunchEntry): LaunchNode {
       ? `A terminal running ${entry.shell.path}, your default shell`
       : `A terminal running ${entry.shell.path}`
     : entry.kind === "agent"
-    ? `${entry.label} in a terminal, with Qutty's overlay`
+    ? `${entry.label} in a plain terminal`
     : entry.kind === "ssh"
     ? `ssh ${entry.label} in a new terminal`
-    : `${entry.detail}, in a terminal with Qutty's overlay`;
+    : `${entry.detail}, in a plain terminal`;
   return { type: "entry", entry, detail };
 }
 
@@ -476,8 +476,8 @@ function webRows(web: LaunchTreeOptions["web"] = {}): LaunchNode[] {
 /**
  * The `+` menu as submenus, empty ones left out: Web Browser (Open, History, Bookmark Manager),
  * Shell (the default shell first, then the rest), SSH (Connections Manager, then the saved
- * hosts), Terminal (the agent tools, run in a terminal tile with Qutty's overlay, then the Ollama
- * pairs) and Coding (an agent chat tile on each installed backend, each with its presets, then
+ * hosts), Terminal (the agent tools, each in a plain terminal tile running its own terminal UI,
+ * then the Ollama pairs) and Coding (an agent chat tile on each installed backend, each with its presets, then
  * "Ollama models…"). The page's menu (app/launch-menu.tsx) and the native Shell → New Tile With
  * (lib/workspace/menus.ts) both draw it.
  */
@@ -529,7 +529,7 @@ export function launchTree(
     {
       id: "terminal",
       title: "Terminal",
-      detail: "Coding agents' own terminal apps, with Qutty's overlay",
+      detail: "Coding agents' own terminal apps, in a plain terminal",
       items: joinRuns([agents.map(entryNode), of("ollama").map(entryNode)]),
     },
     {

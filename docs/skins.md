@@ -187,7 +187,7 @@ change without notice.
 | `[data-part="chip"]`             | One tile's chip (a tab); `.is-focused` on the focused tile's, `.is-minimized`, `.is-overflow`.                                            |
 | `.chip-close`                    | A chip's close button.                                                                                                                    |
 | `[data-part="cluster"]`          | The area the tiles are laid out in.                                                                                                       |
-| `[data-part="tile"]`             | A tile's frame. States: `.is-focused`, `[data-maximized]`, `[data-web]`, `[data-agent-tile]`, `[data-harness]`.                           |
+| `[data-part="tile"]`             | A tile's frame. States: `.is-focused`, `[data-maximized]`, `[data-web]`, `[data-agent-tile]`.                                             |
 | `[data-part="tile-head"]`        | A tile's header: its title bar.                                                                                                           |
 | `[data-part="tile-title"]`       | The title in a tile's header.                                                                                                             |
 | `.tile-badge`                    | A badge in a tile's header (SSH, SANDBOX).                                                                                                |
@@ -204,7 +204,7 @@ change without notice.
 | `[data-part="agent-permission"]` | A permission question's card (Allow, Allow always, Deny); `.is-open` until answered.                                                      |
 | `[data-part="agent-welcome"]`    | An agent tile's empty state: the backend's avatar, what to ask, the folder.                                                               |
 | `[data-part="agent-jump"]`       | An agent tile's "Jump to latest" pill: centred over the bottom of the transcript, just above the prompt box (the companion keeps off it). |
-| `[data-part="composer"]`         | A prompt box: the composer card of an agent tile or a harness overlay. `[data-empty]` while nothing is typed.                             |
+| `[data-part="composer"]`         | A prompt box: the composer card of an agent tile. `[data-empty]` while nothing is typed.                                                  |
 | `[data-part="composer-input"]`   | A prompt box's text field.                                                                                                                |
 | `[data-part="composer-button"]`  | A button in a prompt box: `.agent-tool-btn` (attach, saved, history, dictate), `.agent-stop`, `.agent-send`.                              |
 | `[data-part="web-toolbar"]`      | A web tile's toolbar, in its header.                                                                                                      |
@@ -256,10 +256,9 @@ properties, which a skin may set on the part:
 
 ### The agent chat's type scale
 
-An agent tile's transcript and every prompt box (an agent tile's, a harness
-overlay's) size their text from one property, `--chat-size`: 15px by default,
-13px or 17px when Settings → Appearance → Chat text is Small or Large
-(`data-chat-size` on the document element). From it, on
+An agent tile's transcript and its prompt box size their text from one property,
+`--chat-size`: 15px by default, 13px or 17px when Settings → Appearance → Chat
+text is Small or Large (`data-chat-size` on the document element). From it, on
 `[data-part="agent-body"]` and `[data-part="composer"]`:
 
 | Property           | What it is                                                                                     |

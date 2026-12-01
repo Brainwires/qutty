@@ -21,7 +21,7 @@ import {
 import { readManifestFiles } from "../scripts/gen-agent-manifests.ts";
 import { ScreenDetector } from "../lib/hub/screen-detect.ts";
 import type { TileStatus } from "../lib/hub/protocol.ts";
-import { detectHarness, harnessSpec } from "../lib/workspace/harness.ts";
+import { harnessSpec } from "../lib/workspace/harness.ts";
 
 const AGENTS = [
   "claude",
@@ -227,12 +227,10 @@ text = "MY APPROVAL"
   assertThrows(() => parseOverride({ name: "x.yaml", path: "x", text: "" }));
 });
 
-Deno.test("harness detection: the manifests' process names and labels turn the overlay on", () => {
-  assertEquals(detectHarness({ process: "cursor-agent" })?.id, "cursor");
-  assertEquals(detectHarness({ process: "droid" })?.label, "Droid");
+Deno.test("harnessSpec: the manifests' labels and interrupt keys", () => {
   assertEquals(harnessSpec("cursor").interrupt, "\x03");
   assertEquals(harnessSpec("amp").label, "Amp");
-  assertEquals(detectHarness({ process: "zsh", hubHarness: "gemini" }), null);
+  assertEquals(harnessSpec("droid").label, "Droid");
 });
 
 // ---------------------------------------------------------------------------------------------

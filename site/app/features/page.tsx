@@ -4,7 +4,7 @@ import { Shot, type ShotInfo, SHOTS } from "../../components/ui.tsx";
 export const metadata = {
   title: "Features — Qutty",
   description:
-    "Everything Qutty does: cascade tiling with seven layouts, a GUI around Claude Code, Codex and other agent harnesses, an agent hub over MCP, a voice companion, web tiles, shells that survive quitting, SSH, six themes.",
+    "Everything Qutty does: cascade tiling with seven layouts, coding agents in a plain terminal or in Qutty's chat view, an agent hub over MCP, a voice companion, web tiles, shells that survive quitting, SSH, six themes.",
 };
 
 interface Feature {
@@ -33,16 +33,14 @@ const FEATURES: Feature[] = [
   },
   {
     id: "agents",
-    title: "A GUI around agent harnesses",
+    title: "Coding agents, two ways",
     lead:
-      "A terminal that runs Claude Code, Codex, Gemini CLI, opencode, aider or another coding-agent harness gets a frame around the harness's own terminal UI, which stays real and interactive in the middle.",
-    shot: SHOTS.harness,
+      "The + menu opens a coding agent either as its own terminal app in a plain terminal (Terminal) or in Qutty's chat view with the agent running headless (Coding).",
     points: [
-      "Floating cards in the harness's own colour, in dark and light themes.",
-      "The header card shows the harness, its model when known, the tile's agent name (click to rename), a status dot for working, idle or waiting for you, and a Messages button while other agents' messages wait.",
-      "The prompt box: Enter sends, Shift+Enter is a new line, ↑ and ↓ walk the history. Attach files, insert saved prompts, hold to dictate, interrupt and send.",
-      "The side rail jumps to the top or the latest output, maximizes the tile, and reads the screen aloud.",
-      "Qutty recognises the harness from the agent hub, the tool the tile was opened as, the program in the foreground or the title it set. When the harness quits back to the shell, the frame goes.",
+      "Terminal → Claude Code, Codex, Gemini CLI, opencode, aider and other harnesses: the agent's own terminal UI in an ordinary terminal tile, nothing drawn around it.",
+      "Coding → Claude Code, Codex, Ollama or the Anthropic API: Qutty's chat view, a transcript and a prompt box, with the agent running headless behind it.",
+      "Either way Qutty knows the agent is there: its name and whether it is working, idle or waiting for you show on the tile's header, its activity dot and the app icon's badge.",
+      "Agents in terminals are recognised from the agent hub, their process and what is on their screen. Restart Qutty and the agents that were running resume in their tiles.",
     ],
   },
   {

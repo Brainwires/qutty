@@ -193,7 +193,7 @@ suite("launcher", (test) => {
     ]);
     assertEquals(
       await app.attr(`${submenu("terminal")} ${item("agent:claude")}`, "title"),
-      "Claude Code in a terminal, with Qutty's overlay",
+      "Claude Code in a plain terminal",
     );
     // Coding: the chat tiles, no "(chat)" suffixes, then Ollama's dialog.
     await openSub(app, "coding");

@@ -3,8 +3,7 @@
 // The workspace island: owns the store, the terminal manager, the keyboard and the layout
 // measurement, and renders the switcher bar, the tile cluster and the settings popover. The
 // SSH half (connection manager, download picker, transfers, drops) lives in `useSsh`; the agent
-// hub's tiles (the agent badges) in `useHub`; the GUI around a terminal that runs a coding-agent
-// harness in app/harness-overlay.tsx (`harnessOf`, lib/workspace/harness.ts); the companion (`CompanionFace`, in a corner of the
+// hub's tiles (the agent badges) in `useHub`; the companion (`CompanionFace`, in a corner of the
 // tile area: `ask_user` questions, `qutty-hook say`, the chat with its brain) in
 // `CompanionOverlay`, its settings and commands in `useCompanion`. With the companion Floating
 // (`useFloatingCompanion`) it lives in a window of its own once that window shows it, and this
@@ -165,12 +164,6 @@ import { focusAgentTile } from "./agent-tile.tsx";
 import { focusScmTile } from "./scm-tile.tsx";
 import { useScmTiles } from "./use-scm-tiles.ts";
 import { WorktreeBadge } from "./worktree-badge.tsx";
-import {
-  type HarnessHooks,
-  type HarnessView,
-  insertIntoHarnessPrompt,
-} from "./harness-overlay.tsx";
-import { detectHarness } from "../lib/workspace/harness.ts";
 import type { LinkMenuItem } from "./link-menu.tsx";
 import { type AgentTilesView, useAgentTiles } from "./use-agent-tiles.tsx";
 import { AgentsMenu } from "./agents-panel.tsx";
@@ -242,8 +235,6 @@ function WorkspaceView() {
         r.home,
         entry?.agent?.name ?? (entry?.sandbox ? "sandbox" : undefined),
       ),
-      // What runs in the foreground: a harness, or the shell it quit back to.
-      process: r.info.process,
     });
   }, []);
 
@@ -670,8 +661,6 @@ function WorkspaceView() {
           () => "not-editable",
         );
       }
-      // A harness overlay's prompt box with the keyboard: into it.
-      if (insertIntoHarnessPrompt(id, text)) return "typed";
       const pty = manager.ptyId(id);
       if (!pty) return "no-tile";
       void manager.backend.write(pty, text).catch(() => {});
@@ -935,8 +924,8 @@ function WorkspaceView() {
       onBell: (id) => dispatch({ type: "bell", id }),
       onTitle: (id, title) => dispatch({ type: "programTitle", id, title }),
       // A program started or quit back to its shell (the backend saw the foreground group change
-      // with its output): read what runs now, focused or not, OSC 133 or not. The harness
-      // overlay goes by it.
+      // with its output): read what runs now, focused or not, OSC 133 or not (the tile's
+      // title).
       onForeground: (id) => void pollTitle(id),
       platform: plat,
       isWorkspaceShortcut: (e) =>
@@ -1113,8 +1102,8 @@ function WorkspaceView() {
   // An agent that starts waiting for the user while its tile is not focused latches attention,
   // as a bell does (the hub's status alone shows it only while it waits).
   const hubStatusRef = useRef(new Map<string, string>());
-  // A harness that (re)started a session in a tile: read its foreground process now (the harness
-  // overlay goes by it), rather than at the next poll of the focused tile.
+  // A harness that (re)started a session in a tile: read its foreground process now (the tile's
+  // title), rather than at the next poll of the focused tile.
   const hubSessionRef = useRef(new Map<string, string>());
   useEffect(() => {
     const sessions = hubSessionRef.current;
@@ -1280,45 +1269,6 @@ function WorkspaceView() {
     return out;
   }, [state.terminals, focusedId, hubTileOf, settings.activity, now]);
 
-  // The harness overlay (app/harness-overlay.tsx): which terminal runs a harness, and whether
-  // its overlay shows (the tile's own choice, else Settings → Tiles).
-  const overlayDefault = settings.harnessOverlay;
-  /** The harness tile `entry` runs now (whether or not its overlay shows). */
-  const harnessIn = useCallback((entry: (typeof state.terminals)[number]) => {
-    if (entry.web || entry.chat || entry.scm) return undefined;
-    const hub = hubTileOf(entry.id);
-    const spec = detectHarness({
-      ...(hub?.harness ? { hubHarness: hub.harness } : {}),
-      ...(entry.agent ? { agent: entry.agent.name } : {}),
-      ...(entry.process !== undefined ? { process: entry.process } : {}),
-      ...(entry.programTitle ? { programTitle: entry.programTitle } : {}),
-      exited: entry.exited,
-      ssh: entry.ssh !== undefined,
-    });
-    return spec ? { spec, ...(hub ? { hub } : {}) } : undefined;
-  }, [hubTileOf]);
-  const harnessOf = useCallback(
-    (entry: (typeof state.terminals)[number]): HarnessView | undefined =>
-      (entry.guiOverlay ?? overlayDefault) ? harnessIn(entry) : undefined,
-    [harnessIn, overlayDefault],
-  );
-  const harnessHooks = useMemo<HarnessHooks | undefined>(() => {
-    const m = managerRef.current;
-    if (!ready || !m) return undefined;
-    return {
-      manager: m,
-      rename: async (id, name) => {
-        const pty = m.ptyId(id);
-        if (!pty) throw new Error("the terminal is not running");
-        await m.backend.hubRename(pty, name);
-      },
-      setOverlay: (id, on) => dispatch({ type: "setGuiOverlay", id, on }),
-      openSettings: () => openSettings("tiles", "setting-harness-overlay"),
-      close: (id) => closeRef.current(id),
-      ...(companionOnHere ? { dictation } : {}),
-      speech,
-    };
-  }, [ready, companionOnHere, dictation, speech, openSettings]);
   // The agent detection debug command, in the page's devtools: `qutty.agentDetection()` logs (and
   // returns) what the hub detected for the focused tile: the agent, how, which manifest matcher
   // fired on its screen and the state; `qutty.agentDetection(true)` reads the user's manifests
@@ -1342,9 +1292,9 @@ function WorkspaceView() {
   }, []);
 
   /**
-   * A right click on tile `id`'s header: "GUI overlay" (on a terminal running a harness), "Don't
-   * resume this agent" (on one whose agent a restart would resume), then the windows it can move
-   * to.
+   * A right click on tile `id`'s header: "Source Control for This Folder" (on a local terminal),
+   * "Don't resume this agent" (on one whose agent a restart would resume), then the windows it can
+   * move to.
    */
   const openHeadMenu = useCallback((id: string, x: number, y: number) => {
     const entry = stateRef.current.terminals.find((t) => t.id === id);
@@ -1358,15 +1308,6 @@ function WorkspaceView() {
         action: "source-control",
         label: "Source Control for This Folder",
         run: () => scmTilesRef.current?.openFor(id),
-      });
-    }
-    if (entry && harnessIn(entry)) {
-      const on = entry.guiOverlay ?? stateRef.current.settings.harnessOverlay;
-      extra.push({
-        action: "gui-overlay",
-        label: "GUI overlay",
-        checked: on,
-        run: () => dispatch({ type: "setGuiOverlay", id, on: !on }),
       });
     }
     // A terminal whose agent a restart would resume (lib/agent/resume.ts): leave it be.
@@ -1385,7 +1326,7 @@ function WorkspaceView() {
       });
     }
     tileMove.openMenu(id, x, y, extra);
-  }, [harnessIn, hubTileOf, tileMove.openMenu]);
+  }, [hubTileOf, tileMove.openMenu]);
 
   // The PTY daemon died under us: offer to restart the shells it took and resume their agents.
   const tileIds = useCallback(
@@ -1544,8 +1485,6 @@ function WorkspaceView() {
             web={webHooks}
             agent={agentTiles.hooks}
             scm={scmTiles.hooks}
-            harnessOf={harnessOf}
-            harness={harnessHooks}
             renderHeadActions={(entry) =>
               entry.ssh && (
                 <SshHeadActions
@@ -1694,7 +1633,6 @@ function WorkspaceView() {
           onFocusToMain={(on) => run({ type: "setFocusToMain", on })}
           onActivity={(patch) => run({ type: "setActivity", patch })}
           onTileTitle={(tileTitle) => run({ type: "setTileTitle", tileTitle })}
-          onHarnessOverlay={(on) => run({ type: "setHarnessOverlay", on })}
           onDockBadge={(on) => run({ type: "setDockBadge", on })}
           onFont={(patch) => run({ type: "setFont", patch })}
           onChatTextSize={(size) => run({ type: "setChatTextSize", size })}

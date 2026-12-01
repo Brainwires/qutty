@@ -1454,7 +1454,7 @@ export default defineDesktopExtension({
         service?.core.registry.setMeta(id, { label });
       },
     },
-    /** The user renamed a terminal's agent (the harness overlay's header); the name it got. */
+    /** The user renamed a terminal's agent; the name it got. */
     rename: {
       input: renameAgentInput,
       handler: (args: unknown): Promise<string> => {
