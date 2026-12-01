@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.7 — 2026-12-01
+
 - Web tiles: the companion now sits on frosted glass in its own colours when it
   is over a web page. The page behind the companion, its buttons, and its speech
   bubble or chat box is heavily blurred and tinted from the theme (or the skin's
