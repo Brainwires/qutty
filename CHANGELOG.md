@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.8 — 2026-12-01
+
 - Terminal tiles are just terminals again. Claude Code, Codex, Gemini CLI,
   opencode, aider and other agents opened from + → Terminal (or started by hand
   in any terminal) now run in a plain terminal tile, with no header card, "Ask
