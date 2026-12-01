@@ -237,6 +237,7 @@ export function withBackendSpy(
     companionDockState: () => backend.companionDockState(),
     onCompanionDock: (cb) => backend.onCompanionDock(cb),
     companionDockReady: () => backend.companionDockReady(),
+    companionDockFit: (fit) => backend.companionDockFit(fit),
     looks: backend.looks,
     agentStart: (req) => backend.agentStart(req),
     agentSend: (id, message) => backend.agentSend(id, message),

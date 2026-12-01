@@ -643,6 +643,7 @@ suite("companion", (test) => {
       mode: "off",
       corner: "top-left",
       floatAllSpaces: true,
+      blurOverWeb: true,
       brain: false,
       engine: "claude",
       model: "",

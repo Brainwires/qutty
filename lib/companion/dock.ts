@@ -18,6 +18,10 @@
  *   window's page (`BrowserWindow.getInnerPosition()`, screen CSS pixels).
  * - Whether this system can dock it at all ({@linkcode dockSupport}).
  * - Where the hub's events go while a window's companion is docked ({@linkcode dockTargets}).
+ * - Fitted to what it shows, under a blur (lib/companion/glass.ts): how much of its rectangle the
+ *   companion, its buttons, its bubble and its chat box take ({@linkcode dockFitExtent}), and the
+ *   window's rectangle then ({@linkcode dockFitRect}): from the companion's corner of the dock's
+ *   rectangle, so the companion stays put on screen as the window grows and shrinks.
  *
  * Client-safe and pure.
  *
@@ -149,6 +153,12 @@ export interface CompanionDockRequest {
   readonly corner?: CompanionCorner;
 }
 
+/** A size in CSS px. */
+export interface DockSize {
+  readonly width: number;
+  readonly height: number;
+}
+
 /** What the hub says of a workspace window's dock (the `companionDock` event, and the asks). */
 export interface CompanionDockState {
   /** The workspace window the dock belongs to. */
@@ -159,6 +169,11 @@ export interface CompanionDockState {
   readonly shown: boolean;
   /** The corner the companion sits in. */
   readonly corner: CompanionCorner;
+  /**
+   * The size of the dock's whole rectangle ({@linkcode dockRect}), which its page lays the
+   * companion out in while its window is fitted to less of it; `null` with no dock.
+   */
+  readonly frame: DockSize | null;
 }
 
 /** The farthest a coordinate may be (screens far apart still fit). */
@@ -213,4 +228,91 @@ export function dockTargets(
   if (event === "ask" || event === "say") return [{ window: dock }];
   if (event === "companion") return [to, { window: dock }];
   return [to];
+}
+
+// ---- Fitted to what it shows (under a blur) ----------------------------------------------------
+
+/**
+ * The room left around what the dock shows, on the sides away from its corner (CSS px): the
+ * extras that stick out of the companion's head (zaps, steam, a heart) and the bubble's shadow.
+ */
+export const DOCK_FIT_PAD = 10;
+
+/** The smallest fitted dock (CSS px). */
+const MIN_FIT = 24;
+
+/**
+ * How much of the dock's rectangle (`frame`) its page shows, from the companion's corner: as wide
+ * as the rightmost of `parts` and as tall as the farthest from the corner's edge (the top in a
+ * bottom corner), with {@linkcode DOCK_FIT_PAD} beyond them, in whole pixels, within `frame`.
+ *
+ * `overlay` is the companion overlay's box and `parts` what is drawn in it (the bubble, the chat
+ * box, the companion and its buttons; empty boxes are left out), all in the page's client
+ * coordinates. The overlay sits on the window's left edge and on the edge of its corner (the
+ * bottom, or the top in a top corner), so the window can be cut to this from there. `null`:
+ * nothing is drawn.
+ */
+export function dockFitExtent(
+  overlay: DockBox,
+  parts: readonly DockBox[],
+  corner: CompanionCorner,
+  frame: DockSize,
+): DockSize | null {
+  const drawn = parts.filter((p) => p.right > p.left && p.bottom > p.top);
+  if (drawn.length === 0) return null;
+  const right = Math.max(...drawn.map((p) => p.right));
+  const far = corner.startsWith("top")
+    ? Math.max(...drawn.map((p) => p.bottom)) - overlay.top
+    : overlay.bottom - Math.min(...drawn.map((p) => p.top));
+  const fit = (n: number, max: number) =>
+    Math.min(Math.max(MIN_FIT, Math.ceil(n + DOCK_FIT_PAD)), Math.floor(max));
+  return {
+    width: fit(right - overlay.left, frame.width),
+    height: fit(far, frame.height),
+  };
+}
+
+/**
+ * The dock window's rectangle in the workspace window's page when fitted: `extent` of `rect`, from
+ * its left edge and the edge of `corner` (the bottom in a bottom corner), within `rect`. With no
+ * `extent` (the dock is hidden, or its page has not measured yet) a 1 x 1 window in that corner,
+ * so nothing of a backdrop shows.
+ */
+export function dockFitRect(
+  rect: DockRect,
+  corner: CompanionCorner,
+  extent: DockSize | null,
+): DockRect {
+  const width = Math.min(rect.width, Math.max(1, extent?.width ?? 1));
+  const height = Math.min(rect.height, Math.max(1, extent?.height ?? 1));
+  const y = corner.startsWith("top") ? rect.y : rect.y + rect.height - height;
+  return { x: rect.x, y, width, height };
+}
+
+/** What a dock's page asks of its window (the hub's `companionDockFit`). */
+export interface CompanionDockFit {
+  /**
+   * Fit the window to what the page shows (the page has a backdrop behind it), or cover the dock's
+   * whole rectangle (no backdrop: the plain transparent window).
+   */
+  readonly fit: boolean;
+  /** What the page shows now ({@linkcode dockFitExtent}); none while it shows nothing. */
+  readonly extent?: DockSize;
+}
+
+/** A {@linkcode CompanionDockFit} from a page's untrusted input, or what is wrong with it. */
+export function dockFitFrom(
+  v: Record<string, unknown>,
+): CompanionDockFit | string {
+  if (typeof v.fit !== "boolean") return "fit must be a boolean";
+  if (!v.fit || v.extent === undefined || v.extent === null) {
+    return { fit: v.fit };
+  }
+  const e = v.extent as Record<string, unknown>;
+  const size = (n: unknown): n is number =>
+    typeof n === "number" && Number.isFinite(n) && n >= 1 && n <= COORD_LIMIT;
+  if (typeof e !== "object" || !size(e.width) || !size(e.height)) {
+    return "extent must be { width, height }";
+  }
+  return { fit: true, extent: { width: e.width, height: e.height } };
 }

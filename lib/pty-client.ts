@@ -96,6 +96,7 @@ import type {
   CompanionWindowState,
 } from "./companion/floating.ts";
 import type {
+  CompanionDockFit,
   CompanionDockRequest,
   CompanionDockState,
 } from "./companion/dock.ts";
@@ -459,6 +460,12 @@ export interface PtyBackend {
    * to it from now. `null` from any other window.
    */
   companionDockReady(): Promise<CompanionDockState | null>;
+  /**
+   * A dock's page (called from that page) put a backdrop behind itself, or took it away: its
+   * window fitted to what it shows, or covering the dock's whole rectangle (lib/companion/dock.ts
+   * `dockFitRect`). `false` from any other window.
+   */
+  companionDockFit(fit: CompanionDockFit): Promise<boolean>;
   /**
    * The companion's looks (Settings → Companion → Look): the user's look folders
    * (desktop/companion-looks.ts; the demo's, in memory: lib/companion/looks-demo.ts).
@@ -1041,6 +1048,9 @@ export function createDesktopBackend(
       onDesktopEvent<CompanionDockState>("hub", "companionDock", cb),
     async companionDockReady() {
       return await hub.companionDockReady({});
+    },
+    async companionDockFit(fit) {
+      return await hub.companionDockFit(fit);
     },
     looks: {
       list: () => looks.list({}),
@@ -1794,6 +1804,7 @@ const DEMO_NO_DOCK: CompanionDockState = {
   ready: false,
   shown: false,
   corner: "bottom-right",
+  frame: null,
 };
 
 export function createDemoBackend(): PtyBackend {
@@ -2094,6 +2105,7 @@ export function createDemoBackend(): PtyBackend {
     companionDockState: () => Promise.resolve(DEMO_NO_DOCK),
     onCompanionDock: () => () => {},
     companionDockReady: () => Promise.resolve(null),
+    companionDockFit: () => Promise.resolve(false),
     looks: demoLooks,
     agentStart: (req) =>
       attempt(() => {

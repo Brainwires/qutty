@@ -119,4 +119,8 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   cls("btn-primary", "A primary button."),
   cls("btn-quiet", "A secondary button."),
   cls("empty", "The message shown when no tile is open."),
+  part(
+    "companion-glass",
+    "The companion's tinted glass over the blur behind it, where it is over a web page.",
+  ),
 ];

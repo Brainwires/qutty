@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Web tiles: the companion now sits on frosted glass in its own colours when it
+  is over a web page. The page behind the companion, its buttons, and its speech
+  bubble or chat box is heavily blurred and tinted from the theme (or the skin's
+  colours), light or dark. The glass covers only what the companion shows, and
+  grows when a bubble or the chat box opens. It is on by default: Settings →
+  Companion → "Blur behind the companion over web pages". macOS uses the
+  system's vibrancy; on KDE Plasma, KWin's blur when its Blur effect is on.
+  Elsewhere the companion stays on the plain page as before. Terminal and agent
+  tiles, and Floating, are unchanged. Skins can restyle the glass
+  (`[data-part="companion-glass"]`, docs/skins.md).
+
 ## 0.8.6 — 2026-11-30
 
 - Web tiles: the companion now sits on top of the web page instead of in a dark

@@ -230,6 +230,29 @@ change without notice.
 | `.btn-primary`                   | A primary button.                                                                                                                         |
 | `.btn-quiet`                     | A secondary button.                                                                                                                       |
 | `.empty`                         | The message shown when no tile is open.                                                                                                   |
+| `[data-part="companion-glass"]`  | The companion's tinted glass over the blur behind it, where it is over a web page (below).                                                |
+
+### The companion's glass
+
+Where the companion sits over a web page, its own window blurs what is behind it
+(Settings → Companion → Blur behind the companion over web pages: macOS
+vibrancy, or KWin's blur on KDE Plasma) and lays a tint in the companion's
+colours over the blur, `[data-part="companion-glass"]`. That window takes the
+skin's colours and stylesheet. The glass is coloured and rounded by three
+properties, which a skin may set on the part:
+
+| Property                   | What it is                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `--companion-glass`        | The tint: by default `--panel` with a little of `--accent`, half see-through (more on dark themes).    |
+| `--companion-glass-edge`   | The hairline round its edge: nearer `--accent`.                                                        |
+| `--companion-glass-radius` | How round its corners are (16px). The blur itself is square-cornered, so keep this small to hide that. |
+
+```css
+:root[data-skin="my-skin"] [data-part="companion-glass"] {
+  --companion-glass: rgba(var(--accent-rgb), 0.3);
+  --companion-glass-radius: 8px;
+}
+```
 
 ### The agent chat's type scale
 
@@ -342,5 +365,6 @@ redistribute; put the licence file in the skin's folder.
 ## Limits
 
 - A skin restyles the workspace windows. The floating companion's own window
-  keeps Qutty's look and the chosen theme.
+  keeps Qutty's look and the chosen theme; the companion's window over a web
+  page takes the skin's colours and stylesheet, for its glass.
 - Picking a skin applies it at once; there is no hover preview.

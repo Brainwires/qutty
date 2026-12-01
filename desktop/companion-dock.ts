@@ -13,6 +13,13 @@
 //   where the window is now (a dock opened before stays on the Space it was opened on).
 //   Hiding is the page's (it draws nothing and lets every click by: `shown`), never the
 //   window's: showing a hidden non-activating window takes the keyboard on macOS.
+// - Under a blur (lib/companion/glass.ts: the page put a native backdrop behind itself, which
+//   covers the whole window) the page asks for its window fitted to what it shows (`fit`): cut to
+//   that much of the dock's rectangle from the companion's corner (lib/companion/dock.ts
+//   `dockFitRect`), and to 1 x 1 in that corner while hidden, so no frosted rectangle is left
+//   where nothing is drawn. Hidden, the window is cut at once; shown again, it grows only when the
+//   page has drawn and measured the companion (the next `fit`). Moving and resizing a window never
+//   takes the keyboard.
 // - It is not an app window for the rest of the app: like the floating companion's
 //   (desktop/companion-window.ts `isCompanionWindow`), tray mode, the Dock's reopen, the session
 //   and tile moves leave it out.
@@ -22,10 +29,13 @@
 // (tests/companion_dock_test.ts).
 
 import {
+  type CompanionDockFit,
   type CompanionDockRequest,
   type CompanionDockState,
+  dockFitRect,
   type DockRect,
   dockScreenBounds,
+  type DockSize,
 } from "../lib/companion/dock.ts";
 import type { CompanionCorner } from "../lib/companion/protocol.ts";
 
@@ -122,6 +132,10 @@ interface Dock {
   /** The dock has the keyboard (its chat box). */
   dockKey: boolean;
   minimized: boolean;
+  /** Its page has a backdrop: the window is fitted to what it shows. */
+  fit: boolean;
+  /** What the page shows while shown (`null`: hidden, or not measured since it showed). */
+  extent: DockSize | null;
   /** Stop following the workspace window and the dock's window. */
   offs: (() => void)[];
   /** Stop following the dock's window only (it is opened again on a full-screen switch). */
@@ -148,6 +162,7 @@ export class CompanionDocks {
       ready: d?.ready === true,
       shown: d !== undefined && shownOf(d),
       corner: d?.corner ?? "bottom-right",
+      frame: d ? sizeOf(d.rect) : null,
     };
   }
 
@@ -178,11 +193,13 @@ export class CompanionDocks {
     }
     const d = this.#docks.get(parent);
     if (d) {
-      const cornerChanged = d.corner !== request.corner;
+      const changed = d.corner !== request.corner ||
+        d.rect.width !== request.rect.width ||
+        d.rect.height !== request.rect.height;
       d.rect = request.rect;
       d.corner = request.corner;
       this.#place(d);
-      if (cornerChanged) this.#changed(d);
+      if (changed) this.#changed(d);
       return this.state(parent);
     }
     const deps = this.#deps;
@@ -197,6 +214,8 @@ export class CompanionDocks {
       parentKey: deps.active() === parent,
       dockKey: false,
       minimized: false,
+      fit: false,
+      extent: null,
       offs: [],
       winOffs: [],
       told: "",
@@ -235,6 +254,21 @@ export class CompanionDocks {
     return this.state(d.parent);
   }
 
+  /**
+   * Dock `windowId`'s page asks for its window fitted to what it shows, or not (see the module
+   * comment). An extent while the dock is hidden is ignored: the window stays cut to 1 x 1 until
+   * it shows. `false`: not a dock.
+   */
+  fit(windowId: string | undefined, request: CompanionDockFit): boolean {
+    const parent = windowId === undefined ? undefined : this.parentOf(windowId);
+    const d = parent === undefined ? undefined : this.#docks.get(parent);
+    if (!d) return false;
+    d.fit = request.fit;
+    d.extent = request.fit && shownOf(d) ? request.extent ?? null : null;
+    this.#place(d);
+    return true;
+  }
+
   /** Close workspace window `parent`'s dock (it stopped asking, or closed). */
   close(parent: string): void {
     const d = this.#docks.get(parent);
@@ -251,6 +285,9 @@ export class CompanionDocks {
     const deps = this.#deps;
     if (!deps) return;
     let win: OpenedDock;
+    // A new page: no backdrop until it puts one there.
+    d.fit = false;
+    d.extent = null;
     try {
       win = deps.open(dockWindowOptions(this.#bounds(d)));
     } catch (e) {
@@ -309,7 +346,8 @@ export class CompanionDocks {
   /** Where `d`'s window goes on screen (`null`: the workspace window can't say). */
   #bounds(d: Dock): DockRect | null {
     const inner = innerOf(runtimeWindow(this.#deps?.parent(d.parent)));
-    return inner ? dockScreenBounds(inner, d.rect) : null;
+    const rect = d.fit ? dockFitRect(d.rect, d.corner, d.extent) : d.rect;
+    return inner ? dockScreenBounds(inner, rect) : null;
   }
 
   /** Move `d`'s window over its workspace window's companion. */
@@ -325,12 +363,19 @@ export class CompanionDocks {
   }
 
   #changed(d: Dock): void {
+    // Hidden under a backdrop: cut to nothing at once (it grows again when the page measures).
+    if (d.fit && d.extent && !shownOf(d)) {
+      d.extent = null;
+      this.#place(d);
+    }
     const to = [d.parent, ...(d.win ? [d.win.id] : [])];
+    const live = this.#docks.get(d.parent) === d;
     const state: CompanionDockState = {
       parent: d.parent,
-      ready: d.ready && this.#docks.get(d.parent) === d,
-      shown: this.#docks.get(d.parent) === d && shownOf(d),
+      ready: d.ready && live,
+      shown: live && shownOf(d),
       corner: d.corner,
+      frame: live ? sizeOf(d.rect) : null,
     };
     const told = JSON.stringify([state, to]);
     if (told === d.told) return;
@@ -342,6 +387,11 @@ export class CompanionDocks {
 /** Whether `d` draws its companion: ready, its window in use (or its own chat box), not minimized. */
 function shownOf(d: Dock): boolean {
   return d.ready && !d.minimized && (d.parentKey || d.dockKey);
+}
+
+/** A rectangle's size. */
+function sizeOf(r: DockRect): DockSize {
+  return { width: r.width, height: r.height };
 }
 
 const KEY = Symbol.for("qutty.companionDocks");
