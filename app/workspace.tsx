@@ -551,6 +551,9 @@ function WorkspaceView() {
     closeTile: closeTerminal,
     focusTile: focusTerminal,
     tileOfHub: (hubId) => agentsRef.current?.tileOfHub(hubId),
+    openCoding: (command) =>
+      agentsRef.current?.openCoding(command) ??
+        Promise.resolve({ ok: false, error: "the window is not ready" }),
     web: webControl.run,
   });
   const refocus = useCallback(() => {

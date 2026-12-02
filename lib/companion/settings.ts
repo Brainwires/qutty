@@ -7,7 +7,8 @@
  * lib/companion/face-life.ts), and its reactions (sleepy at night: lib/companion/sleepy.ts;
  * celebrate and sad over finished jobs: lib/companion/reactions.ts), and its own lines (a quote of
  * the day, encouragement now and then: lib/companion/ambient.ts), and its look (the built-in face
- * or a look of the user's: lib/companion/looks.ts).
+ * or a look of the user's: lib/companion/looks.ts), and which hub tools it may use (Settings →
+ * Companion → Tools: lib/companion/tool-policy.ts).
  *
  * Client-safe and pure.
  *
@@ -15,6 +16,12 @@
  */
 
 import { BUILTIN_LOOK_ID, isLookId, migrateLookId } from "./looks.ts";
+import {
+  type CompanionToolSettings,
+  DEFAULT_TOOL_SETTINGS,
+  legacyToolSettings,
+  sanitizeToolSettings,
+} from "./tool-policy.ts";
 import {
   COMPANION_CORNERS,
   COMPANION_MODES,
@@ -150,6 +157,11 @@ export interface CompanionSettings {
    * (`loopy`, saved by 0.8.8 and earlier) is read as the look's id now.
    */
   look: string;
+  /**
+   * Settings → Companion → Tools: which hub tools the companion may use, `answer_permission`'s
+   * mode and `web_crawl`'s robots.txt switch (lib/companion/tool-policy.ts; the hub enforces it).
+   */
+  tools: CompanionToolSettings;
 }
 
 /** The reactions' number ranges (Settings' fields). */
@@ -182,6 +194,7 @@ export const DEFAULT_COMPANION: CompanionSettings = {
   encourage: false,
   encourageEvery: "sometimes",
   look: BUILTIN_LOOK_ID,
+  tools: DEFAULT_TOOL_SETTINGS,
 };
 
 const FLAGS = [
@@ -231,6 +244,9 @@ export function sanitizeCompanion(
     out.encourageEvery = r.encourageEvery as EncourageFrequency;
   }
   if (isLookId(r.look)) out.look = migrateLookId(r.look);
+  if (r.tools !== undefined) {
+    out.tools = sanitizeToolSettings(r.tools, base.tools);
+  }
   if (COMPANION_MODELS.includes(r.model as BrainModel)) {
     out.model = r.model as BrainModel;
   }
@@ -241,6 +257,18 @@ export function sanitizeCompanion(
     out.ollamaModel = r.ollamaModel;
   }
   return out;
+}
+
+/**
+ * Stored companion settings from before Settings → Companion → Tools (no `tools`): every tool that
+ * existed then stays on, so nobody silently loses one they used; the tools added with it start at
+ * their defaults (lib/companion/tool-policy.ts `legacyToolSettings`). Applied to what is read from
+ * storage only (lib/workspace/store.ts `sanitizeSettings`), never to a patch.
+ */
+export function migrateStoredCompanion(raw: unknown): unknown {
+  if (raw === undefined) return { tools: legacyToolSettings() };
+  if (!raw || typeof raw !== "object" || "tools" in raw) return raw;
+  return { ...raw, tools: legacyToolSettings() };
 }
 
 /** The brain and model the hub is configured with (`model` "": the engine's default). */

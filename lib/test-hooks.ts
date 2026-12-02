@@ -222,6 +222,7 @@ export function withBackendSpy(
     companionSend: (text, via) => backend.companionSend(text, via),
     companionConfigure: (enabled, model, engine, name) =>
       backend.companionConfigure(enabled, model, engine, name),
+    companionTools: (tools) => backend.companionTools(tools),
     companionKeyStatus: () => backend.companionKeyStatus(),
     companionKeySet: (key) => backend.companionKeySet(key),
     companionKeyClear: () => backend.companionKeyClear(),

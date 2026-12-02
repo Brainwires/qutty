@@ -733,6 +733,9 @@ docs/agent-detection.md).
 - [x] v0.8.9: the companion is Cutie; new looks Bubbles and Mooey.
 - [x] v0.8.10: Denext 4.24; system notifications when an agent needs you; the
       Dock badge with no window open.
+- [x] v0.8.11: companion tools for Coding tiles and the web (read_chat,
+      prompt/interrupt/set/answer, web_fetch, web_crawl), with a switch per
+      tool.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

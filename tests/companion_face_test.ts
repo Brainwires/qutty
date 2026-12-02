@@ -55,6 +55,10 @@ import {
   sanitizeCompanion,
 } from "../lib/companion/settings.ts";
 import { initialState, reduce } from "../lib/workspace/store.ts";
+import {
+  defaultToolSettings,
+  legacyToolSettings,
+} from "../lib/companion/tool-policy.ts";
 
 const run = (events: FaceEvent[], from: FaceModel = INITIAL_MODEL) =>
   events.reduce(transition, from);
@@ -489,6 +493,7 @@ Deno.test("settings: the companion's fields sanitise; the store reduces them", (
     lively: true,
     ...REACTION_DEFAULTS,
     look: "cutie",
+    tools: defaultToolSettings(),
   });
   assertEquals(
     sanitizeCompanion({
@@ -513,6 +518,7 @@ Deno.test("settings: the companion's fields sanitise; the store reduces them", (
       lively: false,
       ...REACTION_DEFAULTS,
       look: "cutie",
+      tools: defaultToolSettings(),
     },
   );
   // The brain the hub is configured with: Claude Code's alias, or the Ollama model.
@@ -559,8 +565,10 @@ Deno.test("settings: the companion's fields sanitise; the store reduces them", (
     type: "hydrateSettings",
     settings: { companion: { mode: "off" } as never },
   });
+  // Stored without `tools` (saved before Settings → Companion → Tools): every existing tool on.
   assertEquals(hydrated.settings.companion, {
     ...DEFAULT_COMPANION,
     mode: "off",
+    tools: legacyToolSettings(),
   });
 });
