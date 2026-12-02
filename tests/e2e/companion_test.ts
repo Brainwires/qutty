@@ -505,13 +505,13 @@ suite("companion", (test) => {
 
     // The default.
     await companionSettings(app);
-    assertEquals(await value(), "Companion");
-    assertEquals((await app.settings()).companion.name, "Companion");
+    assertEquals(await value(), "Cutie");
+    assertEquals((await app.settings()).companion.name, "Cutie");
     await app.closeSettings();
     assertEquals(await labels(), {
       placeholder: "Ask Companion…",
       input: "Ask Companion",
-      face: "Companion",
+      face: "Cutie",
       poke: "Close the chat with Companion",
     });
     await app.press("Escape");
@@ -544,11 +544,11 @@ suite("companion", (test) => {
     await companionSettings(app);
     await rename("");
     await waitFor(
-      async () => (await app.settings()).companion.name === "Companion",
+      async () => (await app.settings()).companion.name === "Cutie",
       2000,
       "the default name back",
     );
-    assertEquals(await value(), "Companion");
+    assertEquals(await value(), "Cutie");
     await app.closeSettings();
     assertEquals((await labels()).placeholder, "Ask Companion…");
   });
@@ -639,7 +639,7 @@ suite("companion", (test) => {
     // Settings persist across a reload.
     await app.reload();
     assertEquals((await app.settings()).companion, {
-      name: "Companion",
+      name: "Cutie",
       mode: "off",
       corner: "top-left",
       floatAllSpaces: true,

@@ -421,7 +421,7 @@ function AccentDefs() {
 export interface CompanionFaceProps {
   /** The move on screen. */
   readonly state: FaceState;
-  /** Accessible name (default "Companion": Settings → Companion → Name). */
+  /** Accessible name (default "Cutie": Settings → Companion → Name). */
   readonly label?: string;
   /** The mood of the message on screen: its face, and a tinted rim on the bead (none: bare steel). */
   readonly mood?: FaceMood;

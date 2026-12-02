@@ -126,7 +126,7 @@ import type { EncourageFrequency } from "../../lib/companion/settings.ts";
 
 export interface CompanionOverlayProps {
   backend: PtyBackend;
-  /** What the companion is called (Settings → Companion → Name; default "Companion"). */
+  /** What the companion is called (Settings → Companion → Name; default "Cutie"). */
   name?: string;
   corner: CompanionCorner;
   /** Whether the brain may run (else the chat box says how to turn it on). */

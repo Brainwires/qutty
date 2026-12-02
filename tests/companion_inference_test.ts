@@ -322,7 +322,7 @@ Deno.test("brain choice: Ollama's model lookup; Settings switches the adapter an
   assertEquals(made[0], {
     engine: "ollama",
     model: "qwen3.8:27b-mlx",
-    name: "Companion",
+    name: "Cutie",
   });
   // A new name (Settings → Companion → Name) restarts the brain with it, sanitised.
   host.configure(true, "qwen3.8:27b-mlx", "ollama", "  Jarvis ");

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.8.9 — 2026-12-02
+
+- The companion is called Cutie by default. A name still set to the old default,
+  "Companion", becomes "Cutie"; a name you chose is kept.
+
 - The companion's built-in look is now called Cutie (it was Loopy, a name left
   over from when it was a paper clip). A saved choice of Loopy is read as Cutie,
   so nothing changes on screen.

@@ -1,6 +1,6 @@
 /**
  * Settings → Companion, as persisted with the workspace settings (lib/workspace/store.ts): its name
- * (default "Companion"), where it is drawn (in the window, in a floating window of its own, or off),
+ * (default "Cutie"), where it is drawn (in the window, in a floating window of its own, or off),
  * which corner, whether the floating window shows on every Space, whether its brain may run, which brain
  * (Claude Code, a local Ollama model, or Anthropic's API with the user's key) and its model,
  * whether the companion is lively (idle expressions, eyes that follow the pointer:
@@ -62,7 +62,10 @@ export function isOllamaModelName(name: string): boolean {
 }
 
 /** The companion's name when the user has not given it one. */
-export const DEFAULT_COMPANION_NAME = "Companion";
+export const DEFAULT_COMPANION_NAME = "Cutie";
+
+/** The default name before 0.8.9; a saved one is moved to {@linkcode DEFAULT_COMPANION_NAME}. */
+const OLD_DEFAULT_COMPANION_NAME = "Companion";
 
 /** The longest name the companion may have, in characters. */
 export const COMPANION_NAME_MAX = 24;
@@ -78,7 +81,10 @@ export function companionName(raw: unknown): string {
   // deno-lint-ignore no-control-regex
   const clean = raw.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim();
   const name = Array.from(clean).slice(0, COMPANION_NAME_MAX).join("").trim();
-  return name || DEFAULT_COMPANION_NAME;
+  if (!name || name === OLD_DEFAULT_COMPANION_NAME) {
+    return DEFAULT_COMPANION_NAME;
+  }
+  return name;
 }
 
 export interface CompanionSettings {
