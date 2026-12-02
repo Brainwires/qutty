@@ -14,7 +14,7 @@
  * @module
  */
 
-import { BUILTIN_LOOK_ID, isLookId } from "./looks.ts";
+import { BUILTIN_LOOK_ID, isLookId, migrateLookId } from "./looks.ts";
 import {
   COMPANION_CORNERS,
   COMPANION_MODES,
@@ -138,9 +138,10 @@ export interface CompanionSettings {
   /** How often {@linkcode CompanionSettings.encourage} speaks up. */
   encourageEvery: EncourageFrequency;
   /**
-   * What the companion looks like (Settings → Companion → Look): the built-in face
-   * (`loopy`, {@linkcode BUILTIN_LOOK_ID}) or the id of a look in the looks folder
-   * (lib/companion/looks.ts). One that is missing or broken shows the built-in face.
+   * What the companion looks like (Settings → Companion → Look): a built-in look (`cutie`,
+   * {@linkcode BUILTIN_LOOK_ID}; `bubbles`, `mooey`) or the id of a look in the looks folder
+   * (lib/companion/looks.ts). One that is missing or broken shows Cutie. An old built-in id
+   * (`loopy`, saved by 0.8.8 and earlier) is read as the look's id now.
    */
   look: string;
 }
@@ -223,7 +224,7 @@ export function sanitizeCompanion(
   if (ENCOURAGE_FREQUENCIES.includes(r.encourageEvery as EncourageFrequency)) {
     out.encourageEvery = r.encourageEvery as EncourageFrequency;
   }
-  if (isLookId(r.look)) out.look = r.look;
+  if (isLookId(r.look)) out.look = migrateLookId(r.look);
   if (COMPANION_MODELS.includes(r.model as BrainModel)) {
     out.model = r.model as BrainModel;
   }

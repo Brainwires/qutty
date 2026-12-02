@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The companion's built-in look is now called Cutie (it was Loopy, a name left
+  over from when it was a paper clip). A saved choice of Loopy is read as Cutie,
+  so nothing changes on screen.
+- Two new looks for the companion, beside Cutie in Settings → Companion → Look:
+  Bubbles, Cutie's ball made of little bubbles packed together, which wobble
+  gently with Lively on; and Mooey, a cow with caramel spots, floppy ears, small
+  horns and a big pink muzzle. Both wear Cutie's face, so every mood, the hot
+  face, sleeping, talking, the little idle expressions and the eyes that follow
+  the pointer work on them too. Each look has its own colours, on light and dark
+  themes, and over a web page the frosted glass behind the companion takes the
+  look's colour. The picker's thumbnails are now drawn by the looks themselves.
+  A look of your own can no longer use the id `cutie`, `bubbles` or `mooey`.
+
 ## 0.8.8 — 2026-12-01
 
 - Terminal tiles are just terminals again. Claude Code, Codex, Gemini CLI,

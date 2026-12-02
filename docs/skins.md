@@ -247,10 +247,37 @@ properties, which a skin may set on the part:
 | `--companion-glass-edge`   | The hairline round its edge: nearer `--accent`.                                                        |
 | `--companion-glass-radius` | How round its corners are (16px). The blur itself is square-cornered, so keep this small to hide that. |
 
+With the Bubbles or Mooey look (Settings → Companion → Look), the look's own
+colour (a sky blue, a soft pink) takes the place of `--accent` in the default
+tint and edge; with Cutie it is the theme's `--accent`.
+
 ```css
 :root[data-skin="my-skin"] [data-part="companion-glass"] {
   --companion-glass: rgba(var(--accent-rgb), 0.3);
   --companion-glass-radius: 8px;
+}
+```
+
+### The companion's built-in looks
+
+The companion's face is drawn the same on each built-in look; the body under it
+is the look's own (`data-look-id` on `.companion-avatar`: `cutie`, `bubbles`,
+`mooey`). A skin may recolour the flat parts of the Bubbles and Mooey bodies by
+setting these on `.companion-avatar[data-look-id="…"]` (their shading gradients
+are the look's own):
+
+| Property                        | What it is                                       |
+| ------------------------------- | ------------------------------------------------ |
+| `--companion-bubbles-edge`      | Bubbles: the outline of each bubble.             |
+| `--companion-bubbles-shine`     | Bubbles: the highlight on each bubble.           |
+| `--companion-mooey-spot`        | Mooey: the spots and the tuft between the horns. |
+| `--companion-mooey-pink`        | Mooey: the inside of the ears.                   |
+| `--companion-mooey-nostril`     | Mooey: the nostrils.                             |
+| `--companion-mooey-muzzle-edge` | Mooey: the outline of the muzzle.                |
+
+```css
+:root[data-skin="my-skin"] .companion-avatar[data-look-id="mooey"] {
+  --companion-mooey-spot: #3a3330;
 }
 ```
 

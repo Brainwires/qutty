@@ -660,7 +660,7 @@ suite("companion", (test) => {
       quoteOfDay: true,
       encourage: false,
       encourageEvery: "sometimes",
-      look: "loopy",
+      look: "cutie",
     });
     assertEquals(await app.exists(OVERLAY), false);
   });

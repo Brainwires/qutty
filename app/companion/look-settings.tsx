@@ -1,32 +1,50 @@
-// Settings → Companion → Look: what the companion looks like. The built-in Loopy first, then the
-// looks in the looks folder (desktop/companion-looks.ts), each with its `idle` picture; "Open looks
-// folder", "Reload looks" and "Create a look…" (the starter look copied into the folder and
-// opened); the folders that are not usable looks, with why; and a note when the chosen look cannot
-// be had (the companion then wears Loopy). docs/companion-looks.md is the procedure.
+// Settings → Companion → Look: what the companion looks like. The built-in looks first (Cutie,
+// Bubbles, Mooey; lib/companion/looks.ts BUILTIN_LOOKS), each with its thumbnail drawn by the face
+// itself, then the looks in the looks folder (desktop/companion-looks.ts), each with its `idle`
+// picture; "Open looks folder", "Reload looks" and "Create a look…" (the starter look copied into
+// the folder and opened); the folders that are not usable looks, with why; and a note when the
+// chosen look cannot be had (the companion then wears Cutie). docs/companion-looks.md is the
+// procedure.
 
-import { useEffect, useState } from "denext";
+import { type ReactNode, useEffect, useState } from "denext";
 import type { CompanionSettings } from "../../lib/companion/settings.ts";
 import {
-  BUILTIN_LOOK_ID,
   BUILTIN_LOOK_NAME,
+  BUILTIN_LOOKS,
+  builtinLook,
+  type BuiltinLookId,
   type LookListing,
   type LooksBackend,
 } from "../../lib/companion/looks.ts";
+import { CompanionFace } from "./companion-face.tsx";
 import {
   reloadLooks,
   useCompanionLook,
   useLooksVersion,
 } from "./use-companion-look.ts";
 
-/** One choice in the picker. */
+/**
+ * A built-in look's thumbnail: the look itself, resting (the face's CSS is scoped under
+ * `.companion-overlay`, so the thumbnail wears that class too; public/styles.css
+ * `.companion-look-thumb` keeps it in the button).
+ */
+function BuiltinThumbnail({ id, name }: { id: BuiltinLookId; name: string }) {
+  return (
+    <span class="companion-overlay companion-look-thumb" aria-hidden="true">
+      <CompanionFace state="idle" builtin={id} label={name} />
+    </span>
+  );
+}
+
+/** One choice in the picker: its thumbnail (`children`) and name. */
 function LookChoice(props: {
   id: string;
   name: string;
-  thumbnail: string;
   title: string;
   active: boolean;
   disabled: boolean;
   onPick(): void;
+  children: ReactNode;
 }) {
   return (
     <button
@@ -42,7 +60,7 @@ function LookChoice(props: {
       disabled={props.disabled}
       onClick={props.onPick}
     >
-      <img src={props.thumbnail} alt="" draggable={false} />
+      {props.children}
       <span>{props.name}</span>
     </button>
   );
@@ -78,7 +96,8 @@ export function LookSettings(props: {
       (e) => setError(e instanceof Error ? e.message : String(e)),
     ).finally(() => setBusy(false));
   };
-  const custom = settings.look !== BUILTIN_LOOK_ID;
+  const builtin = builtinLook(settings.look);
+  const custom = builtin === null;
   const missing = custom && listing !== null &&
     !listing.looks.some((l) => l.id === settings.look);
   const note = chosen.error
@@ -95,21 +114,24 @@ export function LookSettings(props: {
           role="radiogroup"
           aria-label="Look"
         >
-          <LookChoice
-            id={BUILTIN_LOOK_ID}
-            name={BUILTIN_LOOK_NAME}
-            thumbnail="/favicon.png"
-            title={`${BUILTIN_LOOK_NAME}: Qutty's own companion`}
-            active={!custom}
-            disabled={!props.shown}
-            onPick={() => onChange({ look: BUILTIN_LOOK_ID })}
-          />
+          {BUILTIN_LOOKS.map((l) => (
+            <LookChoice
+              key={l.id}
+              id={l.id}
+              name={l.name}
+              title={`${l.name}: ${l.description}`}
+              active={builtin?.id === l.id}
+              disabled={!props.shown}
+              onPick={() => onChange({ look: l.id })}
+            >
+              <BuiltinThumbnail id={l.id} name={l.name} />
+            </LookChoice>
+          ))}
           {listing?.looks.map((l) => (
             <LookChoice
               key={l.id}
               id={l.id}
               name={l.name}
-              thumbnail={l.thumbnail}
               title={[
                 l.name,
                 l.author && `by ${l.author}`,
@@ -119,7 +141,9 @@ export function LookSettings(props: {
               active={settings.look === l.id}
               disabled={!props.shown}
               onPick={() => onChange({ look: l.id })}
-            />
+            >
+              <img src={l.thumbnail} alt="" draggable={false} />
+            </LookChoice>
           ))}
         </div>
         {note && (

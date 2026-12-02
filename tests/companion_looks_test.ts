@@ -14,10 +14,16 @@ import { copy } from "@std/fs";
 import { fromFileUrl, join } from "@std/path";
 import {
   BUILTIN_LOOK_ID,
+  BUILTIN_LOOK_NAME,
+  BUILTIN_LOOKS,
+  builtinLook,
   fallbackChain,
+  isLookId,
   isLookImageName,
+  LOOK_ID_ALIASES,
   LOOK_IMAGES,
   LOOK_LIMITS,
+  migrateLookId,
   parseLookManifest,
   pickLookImage,
   sanitizeLookCss,
@@ -556,7 +562,10 @@ Deno.test("Create a look: the starter look is written, usable, and documents eve
 Deno.test("the look setting: a look id is kept, anything else is not", () => {
   assertEquals(DEFAULT_COMPANION.look, BUILTIN_LOOK_ID);
   assertEquals(sanitizeCompanion({ look: "pixel-blob" }).look, "pixel-blob");
-  assertEquals(sanitizeCompanion({ look: BUILTIN_LOOK_ID }).look, "loopy");
+  assertEquals(sanitizeCompanion({ look: BUILTIN_LOOK_ID }).look, "cutie");
+  for (const look of ["bubbles", "mooey"]) {
+    assertEquals(sanitizeCompanion({ look }).look, look);
+  }
   for (const look of ["", "../x", "Has Space", 7, null, "a".repeat(60)]) {
     assertEquals(
       sanitizeCompanion({ look }).look,
@@ -567,4 +576,51 @@ Deno.test("the look setting: a look id is kept, anything else is not", () => {
   // A bad value leaves the saved choice alone.
   const saved = sanitizeCompanion({ look: "pixel-blob" });
   assertEquals(sanitizeCompanion({ look: "../x" }, saved).look, "pixel-blob");
+});
+
+Deno.test("the look setting: Loopy, saved by 0.8.8 and earlier, is read as Cutie", () => {
+  assertEquals(sanitizeCompanion({ look: "loopy" }).look, "cutie");
+  // Over a saved choice too, and the whole companion block saved by 0.8.8.
+  const saved = sanitizeCompanion({ look: "mooey" });
+  assertEquals(sanitizeCompanion({ look: "loopy" }, saved).look, "cutie");
+  assertEquals(
+    sanitizeCompanion({ ...DEFAULT_COMPANION, look: "loopy" }),
+    DEFAULT_COMPANION,
+  );
+  // Only the old built-in id moves; the rest stay as saved.
+  assertEquals(migrateLookId("loopy"), "cutie");
+  for (const id of ["cutie", "bubbles", "mooey", "pixel-blob", "loopy-2"]) {
+    assertEquals(migrateLookId(id), id);
+  }
+  // An inherited name is no alias.
+  assertEquals(migrateLookId("constructor"), "constructor");
+});
+
+Deno.test("the built-in looks: Cutie first, then Bubbles and Mooey, each with its own colour", () => {
+  assertEquals(BUILTIN_LOOKS.map((l) => l.id), ["cutie", "bubbles", "mooey"]);
+  assertEquals(BUILTIN_LOOKS.map((l) => l.name), ["Cutie", "Bubbles", "Mooey"]);
+  assertEquals(BUILTIN_LOOK_ID, "cutie");
+  assertEquals(BUILTIN_LOOK_NAME, "Cutie");
+  for (const l of BUILTIN_LOOKS) {
+    assert(isLookId(l.id), l.id);
+    assert(l.description.length > 0, l.id);
+    assertEquals(builtinLook(l.id), l);
+  }
+  // Cutie keeps the theme's accent; the others bring their own colour, each different.
+  assertEquals(builtinLook("cutie")?.tint, null);
+  const tints = BUILTIN_LOOKS.flatMap((l) => l.tint ? [l.tint] : []);
+  assertEquals(tints.length, 2);
+  assertEquals(new Set(tints).size, 2);
+  for (const t of tints) assertMatch(t, /^#[0-9a-f]{6}$/);
+  // An alias names its look; a user look's id, or none, names no built-in look.
+  assertEquals(builtinLook("loopy")?.id, "cutie");
+  assertEquals(builtinLook("pixel-blob"), null);
+  assertEquals(builtinLook(undefined), null);
+  // No user look may take a built-in look's id, nor an old one.
+  for (const id of [...BUILTIN_LOOKS.map((l) => l.id), "loopy"]) {
+    const r = parseLookManifest({ id, name: "Mine" });
+    assert(!r.ok, id);
+    assertMatch(r.error, /built-in look's id/);
+  }
+  for (const id of Object.keys(LOOK_ID_ALIASES)) assert(builtinLook(id), id);
 });
