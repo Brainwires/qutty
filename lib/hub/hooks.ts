@@ -114,6 +114,72 @@ export function notificationStatus(type: unknown): TileStatus | undefined {
   }
 }
 
+/**
+ * Why a tile waits on the user, as the event that put it there said: a permission prompt (a
+ * Coding tile's tool call, Codex's `PermissionRequest`, Claude Code's `permission_prompt`
+ * notification and its `message`), a question (`ask_user`, an elicitation dialog), or a finished
+ * turn (its last reply, when the agent sends it). The hub records it just before the status
+ * changes; the system notifications (lib/hub/notify.ts) word themselves from it.
+ */
+export type WaitDetail =
+  | {
+    kind: "permission";
+    tool?: string;
+    input?: Record<string, unknown>;
+    /** Claude Code's notification text ("Claude needs your permission to use Bash"). */
+    message?: string;
+  }
+  | { kind: "ask"; text: string }
+  | { kind: "finished"; reply?: string };
+
+/** A string field of a hook's input, when it is one. */
+function textField(
+  input: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const v = input[key];
+  return typeof v === "string" && v !== "" ? v : undefined;
+}
+
+/** What hook `event` says about why its tile waits (`undefined`: nothing). */
+export function hookWaitDetail(
+  event: string,
+  input: Record<string, unknown>,
+): WaitDetail | undefined {
+  switch (event) {
+    case "Notification": {
+      const message = textField(input, "message");
+      const type = input.notification_type;
+      if (type === "permission_prompt") {
+        return { kind: "permission", ...(message ? { message } : {}) };
+      }
+      const elicitation = type === "elicitation_dialog" ||
+        type === "elicitation_url_dialog";
+      return elicitation && message
+        ? { kind: "ask", text: message }
+        : undefined;
+    }
+    case "PermissionRequest": {
+      const tool = textField(input, "tool_name");
+      const raw = input.tool_input;
+      const toolInput = raw && typeof raw === "object" && !Array.isArray(raw)
+        ? raw as Record<string, unknown>
+        : undefined;
+      return {
+        kind: "permission",
+        ...(tool ? { tool } : {}),
+        ...(toolInput ? { input: toolInput } : {}),
+      };
+    }
+    case "Stop": {
+      const reply = textField(input, "last_assistant_message");
+      return { kind: "finished", ...(reply ? { reply } : {}) };
+    }
+    default:
+      return undefined;
+  }
+}
+
 /** `additionalContext` for `event`, or `{}` when there is nothing to add. */
 export function contextOutput(event: HookEvent, text: string): HookOutput {
   return text === ""

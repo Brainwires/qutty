@@ -144,6 +144,7 @@ import {
   windowCapabilities,
 } from "denext/desktop/window";
 import { appCapabilities, setBadge } from "denext/desktop/app";
+import { checkPermission, requestPermission } from "denext/mobile";
 
 export type {
   SshCommand,
@@ -371,6 +372,22 @@ export interface PtyBackend {
    * that cannot show one ignores it, and so does the demo.
    */
   setAppBadge(count: number): Promise<void>;
+  /**
+   * Settings → Agents for the system notifications the backend posts for waiting agents
+   * (desktop/agent-notify.ts): notify, bounce the Dock icon for permission prompts, and the
+   * badge setting (the backend keeps the badge with no window open). The demo ignores it.
+   */
+  hubNotifySettings(settings: AgentNotifySettings): Promise<void>;
+  /**
+   * This window has the focus or lost it: the backend notifies only while no window has it.
+   * `badge`: this page sets the app icon's badge (a workspace window).
+   */
+  hubWindowActive(active: boolean, badge: boolean): Promise<void>;
+  /**
+   * The OS's permission for notifications (`request`: prompt when it was never asked):
+   * `unsupported` where there are none (the demo, a runtime without them).
+   */
+  notifyPermission(request: boolean): Promise<NotifyPermission>;
   /** A new `ask_user` question (each id once, also when the event stream replays). */
   onHubAsk(cb: (request: AskRequest) => void): () => void;
   /** A question was answered (here or elsewhere) or its tile went away. */
@@ -657,6 +674,31 @@ export interface DesktopBridgeDeps {
   system?: Pick<SystemStatsClient, "stats">;
   /** The app icon's badge (default `denext/desktop/app`'s `setBadge` and `appCapabilities`). */
   badge?: AppBadgeDeps;
+  /** The notification permission (default `denext/mobile`'s `checkPermission` / `requestPermission`). */
+  permission?: NotifyPermissionDeps;
+}
+
+/** Settings → Agents, as the backend's notifications take them. */
+export interface AgentNotifySettings {
+  notify: boolean;
+  bounce: boolean;
+  badge: boolean;
+}
+
+/** The notification permission, as Settings → Agents shows it. */
+export type NotifyPermission = "granted" | "denied" | "prompt" | "unsupported";
+
+/** The `denext/mobile` calls behind {@linkcode PtyBackend.notifyPermission}. */
+export interface NotifyPermissionDeps {
+  check(name: "notifications"): Promise<string>;
+  request(name: "notifications"): Promise<string>;
+}
+
+/** A `denext/mobile` permission state as Settings → Agents shows it. */
+function notifyPermissionOf(state: string): NotifyPermission {
+  if (state === "granted" || state === "limited") return "granted";
+  if (state === "denied" || state === "blocked") return "denied";
+  return "prompt";
 }
 
 /** The `denext/desktop/app` calls behind {@linkcode PtyBackend.setAppBadge}. */
@@ -695,6 +737,8 @@ export function createDesktopBackend(
   const looks = desktopExtension<typeof looksExtension>("looks");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
+  const permissionDeps = deps.permission ??
+    { check: checkPermission, request: requestPermission };
   // Asked once; a runtime with no badge (or that fails to say) is left alone.
   let badgeWorks: Promise<boolean> | undefined;
   const events = new PtyEvents();
@@ -965,6 +1009,27 @@ export function createDesktopBackend(
       );
       if (!(await badgeWorks)) return;
       await badgeDeps.setBadge(count > 0 ? count : null).catch(() => {});
+    },
+    async hubNotifySettings(settings) {
+      await hub.notifySettings({
+        notify: settings.notify,
+        bounce: settings.bounce,
+        badge: settings.badge,
+      });
+    },
+    async hubWindowActive(active, badge) {
+      await hub.windowActive({ active, badge });
+    },
+    async notifyPermission(request) {
+      try {
+        return notifyPermissionOf(
+          await (request
+            ? permissionDeps.request("notifications")
+            : permissionDeps.check("notifications")),
+        );
+      } catch {
+        return "unsupported";
+      }
     },
     onHubAsk: (cb) => {
       listenHub();
@@ -2074,8 +2139,11 @@ export function createDemoBackend(): PtyBackend {
     hubDetection: (ptyId) => hub.detection(ptyId),
     hubWebTiles: (tiles) => hub.setWebTiles(tiles),
     onHubTiles: (cb) => hubTiles.on(cb),
-    // The browser has no app icon to badge.
+    // The browser has no app icon to badge, and no backend to post notifications.
     setAppBadge: () => Promise.resolve(),
+    hubNotifySettings: () => Promise.resolve(),
+    hubWindowActive: () => Promise.resolve(),
+    notifyPermission: () => Promise.resolve("unsupported"),
     onHubAsk: (cb) => hubAsks.on(cb),
     onHubAskClosed: (cb) => hubAskClosed.on(cb),
     integrationStatus: () => hub.integrationStatus(),

@@ -1,0 +1,17 @@
+# LF everywhere, a Windows checkout included: the shell scripts, the hub shims and the fixtures
+# that tests compare byte for byte must not gain a CR.
+* text=auto eol=lf
+
+# Binaries: never converted or diffed as text.
+*.png binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.wav binary
+*.f16 binary
+*.woff2 binary
+*.dll binary
+*.dylib binary
+*.so binary
+*.onnx binary
+*.bin binary

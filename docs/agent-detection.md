@@ -124,6 +124,12 @@ you. So does an agent that went from **busy** to **idle** (its turn finished),
 until you look at its tile: the tile has the focus in the front window. Settings
 → Agents → Waiting agents turns it off.
 
+The same tiles get a system notification when they start waiting while Qutty is
+in the background: one per wait, removed once the agent moves on or you look at
+the tile. Coding tiles count too (a Coding tile runs Claude Code or Codex
+headless behind Qutty's own chat view). Settings → Agents → Waiting agents →
+"Notify when an agent needs you" turns them off.
+
 The screen is read only for a tile whose foreground process is a known agent, or
 whose hub harness is one (for example `ollama launch claude`, which is `ollama`
 to the OS). It is read on output, at most four times a second. When the agent

@@ -57,6 +57,8 @@ export async function fixture(
     createAgent?: HubServiceOptions["createAgent"];
     /** The config files (default: the real ones, in the temporary home). */
     fs?: HubServiceOptions["fs"];
+    /** The tiles after each change (the system notifications' feed). */
+    tilesChanged?: HubServiceOptions["tilesChanged"];
   } = {},
 ): Promise<Fixture> {
   // /tmp, not $TMPDIR: macOS's is long, and sun_path holds 104 bytes.
@@ -73,6 +75,7 @@ export async function fixture(
     ...(opts.codexHooks ? { codexHooks: opts.codexHooks } : {}),
     ...(opts.createAgent ? { createAgent: opts.createAgent } : {}),
     ...(opts.fs ? { fs: opts.fs } : {}),
+    ...(opts.tilesChanged ? { tilesChanged: opts.tilesChanged } : {}),
   });
   return {
     hub,

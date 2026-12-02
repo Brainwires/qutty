@@ -288,6 +288,13 @@ export interface Settings extends FontSettings {
    * whose agent waits for the user (lib/hub/badge.ts).
    */
   dockBadge: boolean;
+  /**
+   * Settings → Agents → Waiting agents: a system notification when an agent starts waiting on the
+   * user while Qutty is in the background (lib/hub/notify.ts, desktop/agent-notify.ts).
+   */
+  notifyAgents: boolean;
+  /** Settings → Agents → Waiting agents: bounce the Dock icon too, for permission prompts only. */
+  bounceForPermission: boolean;
   /** Settings → Appearance → Chat text: the agent chat's type scale ({@linkcode ChatTextSize}). */
   chatTextSize: ChatTextSize;
 }
@@ -384,6 +391,10 @@ export type WorkspaceAction =
   | { type: "title"; id: string; title: string }
   /** Settings → Agents: the app icon's badge of waiting agents on or off. */
   | { type: "setDockBadge"; on: boolean }
+  /** Settings → Agents: "Notify when an agent needs you". */
+  | { type: "setNotifyAgents"; on: boolean }
+  /** Settings → Agents: "Bounce the Dock icon for permission prompts". */
+  | { type: "setBounceForPermission"; on: boolean }
   /** Settings → Appearance → Chat text: the agent chat's type scale. */
   | { type: "setChatTextSize"; size: ChatTextSize }
   | { type: "activity"; id: string }
@@ -494,6 +505,8 @@ export const DEFAULT_SETTINGS: Settings = {
   sharedZoom: 1,
   agentPresets: [],
   dockBadge: true,
+  notifyAgents: true,
+  bounceForPermission: false,
   chatTextSize: "medium",
   ...DEFAULT_FONT_SETTINGS,
 };
@@ -637,6 +650,10 @@ export function sanitizeSettings(
   // `harnessOverlay` (Settings → Tiles → "Show a GUI around agent harnesses", gone in 0.8.8) is
   // left behind with any other key this version does not know.
   if (typeof r.dockBadge === "boolean") out.dockBadge = r.dockBadge;
+  if (typeof r.notifyAgents === "boolean") out.notifyAgents = r.notifyAgents;
+  if (typeof r.bounceForPermission === "boolean") {
+    out.bounceForPermission = r.bounceForPermission;
+  }
   if (CHAT_TEXT_SIZES.includes(r.chatTextSize as ChatTextSize)) {
     out.chatTextSize = r.chatTextSize as ChatTextSize;
   }
@@ -1216,6 +1233,18 @@ function reduceCore(
       return withSettings(state, {
         ...state.settings,
         dockBadge: action.on === true,
+      });
+    case "setNotifyAgents":
+      if (state.settings.notifyAgents === action.on) return state;
+      return withSettings(state, {
+        ...state.settings,
+        notifyAgents: action.on === true,
+      });
+    case "setBounceForPermission":
+      if (state.settings.bounceForPermission === action.on) return state;
+      return withSettings(state, {
+        ...state.settings,
+        bounceForPermission: action.on === true,
       });
     case "setChatTextSize":
       if (
