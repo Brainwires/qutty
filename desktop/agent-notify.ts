@@ -8,11 +8,11 @@
 //   view). The hub's snapshot is app-wide, so there is one notification per waiting tile however
 //   many windows are open, and none are needed for them to work: with every window closed (tray
 //   mode) the hub still runs and still posts.
-// - Frontmost: Denext 4.22 has no app activate / deactivate event for the backend, so each
-//   workspace window's page reports whether it has the focus (`windowActive`: the DOM's focus and
-//   blur, which macOS sends when the app is activated or deactivated, and which the badge's
-//   "seen" already follows). The app counts as frontmost while any window says so; a closed
-//   window says nothing. Notifications are only posted while it is not.
+// - Frontmost, posting and clicks are the app's shared notifier's (desktop/notifier.ts), which the
+//   download notifications (desktop/downloads.ts) use too: each window's page reports whether it
+//   has the focus (`windowActive`), the app counts as frontmost while any window says so, and
+//   notifications are only posted while it is not. Clicks on tags starting `qutty-wait-` come
+//   here.
 // - Settings → Agents (`notifySettings`, sent by every page): notify (default on), bounce the Dock
 //   icon for permission prompts (default off), and the badge setting.
 // - A click activates Qutty, brings the tile's workspace window forward (or reopens it), focuses
@@ -26,6 +26,7 @@ import type {
   DesktopNotificationClick,
   DesktopNotifyOptions,
 } from "denext/desktop";
+import { SystemNotifier, systemNotifier } from "./notifier.ts";
 import type { TileInfo } from "../lib/hub/protocol.ts";
 import { waitingCount } from "../lib/hub/badge.ts";
 import {
@@ -53,34 +54,37 @@ export interface AgentNotifierDeps {
   seen(id: string): void;
 }
 
-/** A window that reported its focus. */
-interface ReportingWindow {
-  active: boolean;
-  /** Its page sets the app icon's badge (a workspace window). */
-  badge: boolean;
-}
+/** The prefix of the waiting agents' notification tags (lib/hub/notify.ts `notificationTag`). */
+const WAIT_TAG_PREFIX = "qutty-wait-";
 
 export class AgentNotifier {
   #deps: AgentNotifierDeps | undefined;
+  #system: SystemNotifier;
   #settings: NotifySettings = { ...DEFAULT_NOTIFY_SETTINGS };
   #waits = new WaitNotifications();
   #tiles: readonly TileInfo[] = [];
-  #windows = new Map<string, ReportingWindow>();
+  /** The windows that reported their focus: whether each one's page sets the badge. */
+  #windows = new Map<string, boolean>();
   /** The notifications up, by tile id. */
   #shown = new Map<string, Promise<{ close(): void } | undefined>>();
   /** The badge the backend set last (`undefined`: a page has it). */
   #badge: number | undefined;
-  #warned = false;
+
+  /** `system`: the app's shared notifier (a private one in tests). */
+  constructor(system: SystemNotifier = new SystemNotifier()) {
+    this.#system = system;
+    system.onClick(WAIT_TAG_PREFIX, (click) => this.clicked(click));
+  }
 
   /** Start posting through `deps` (the hub started). */
   install(deps: AgentNotifierDeps): void {
     this.#deps = deps;
+    this.#system.install(deps.notify);
   }
 
-  /** Whether a Qutty window has the focus. */
+  /** Whether a Qutty window has the focus (the shared notifier's frontmost signal). */
   get active(): boolean {
-    for (const w of this.#windows.values()) if (w.active) return true;
-    return false;
+    return this.#system.active;
   }
 
   /** The settings now. */
@@ -98,12 +102,14 @@ export class AgentNotifier {
   /** Window `id`'s page has the focus or lost it; `badge`: it sets the app icon's badge. */
   windowActive(id: string, active: boolean, badge: boolean): void {
     const had = this.#badgeWindows();
-    this.#windows.set(id, { active, badge });
+    this.#system.windowActive(id, active);
+    this.#windows.set(id, badge);
     if (!had && badge) this.#badge = undefined;
   }
 
   /** Window `id` closed for good. */
   windowClosed(id: string): void {
+    this.#system.windowClosed(id);
     if (!this.#windows.delete(id)) return;
     this.#syncBadge();
   }
@@ -133,7 +139,7 @@ export class AgentNotifier {
   }
 
   #badgeWindows(): boolean {
-    for (const w of this.#windows.values()) if (w.badge) return true;
+    for (const badge of this.#windows.values()) if (badge) return true;
     return false;
   }
 
@@ -147,21 +153,15 @@ export class AgentNotifier {
     });
     for (const id of plan.close) this.#close(id);
     for (const p of plan.post) {
-      const posted = deps.notify({
+      const posted = this.#system.post({
         title: p.title,
         body: p.body,
         tag: p.tag,
         data: { tile: p.tileId },
-      }).then((n) => n, (e) => {
-        // Notifications denied, or none on this runtime: no notification, nothing else changes.
-        this.#waits.dropped(p.tileId);
-        if (!this.#warned) {
-          this.#warned = true;
-          console.warn(
-            `notifications: not posted (${e instanceof Error ? e.message : e})`,
-          );
-        }
-        return undefined;
+      }).then((n) => {
+        // Not posted (denied, or none on this runtime): nothing else changes.
+        if (!n) this.#waits.dropped(p.tileId);
+        return n;
       });
       this.#shown.set(p.tileId, posted);
       if (p.permission && this.#settings.bounce) {
@@ -200,13 +200,15 @@ export class AgentNotifier {
 const KEY = Symbol.for("qutty.agentNotifier");
 
 /**
- * The app's notifier, shared by the hub extension's start and its methods. Kept on `globalThis`,
- * as desktop/tray.ts's `trayMode` is, in case the loader gave the extensions two copies.
+ * The app's agent notifier, on the shared {@linkcode systemNotifier}, shared by the hub
+ * extension's start and its methods. Kept on `globalThis`, as desktop/tray.ts's `trayMode` is, in
+ * case the loader gave the extensions two copies.
  */
 export const agentNotifier: AgentNotifier =
   ((globalThis as Record<symbol, unknown>)[KEY] as AgentNotifier | undefined) ??
-    ((globalThis as Record<symbol, unknown>)[KEY] =
-      new AgentNotifier()) as AgentNotifier;
+    ((globalThis as Record<symbol, unknown>)[KEY] = new AgentNotifier(
+      systemNotifier,
+    )) as AgentNotifier;
 
 /** `Deno.dock`, as far as the notifier uses it (feature-detected: absent off macOS). */
 interface DockLike {

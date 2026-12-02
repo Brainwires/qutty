@@ -1,8 +1,9 @@
 // What every web tile in a window shares, and every window too (lib/web/synced.ts: each on its
 // own localStorage key, followed across windows): the bookmarks, the visited pages, the zoom
 // each site was left at and the permissions each site was always allowed or denied
-// (lib/web/site-permissions.ts). Plus which of the browser dialogs (the bookmark manager, History) is
-// open: the bar, the star and the `+` menu open them, the workspace shows them.
+// (lib/web/site-permissions.ts). Plus which of the browser dialogs (the bookmark manager, History,
+// the Download Manager) is open: the bar, the star, the `+` menu and the native menus open them,
+// the workspace shows them.
 
 import { useEffect, useState } from "denext";
 import {
@@ -54,10 +55,14 @@ export function useSynced<T>(store: SyncedStore<T>): T {
   return value;
 }
 
-/** A browser dialog: the bookmark manager (on a folder, or with a bookmark picked), History. */
+/**
+ * A browser dialog: the bookmark manager (on a folder, or with a bookmark picked), History, the
+ * Download Manager.
+ */
 export type WebDialog =
   | { kind: "bookmarks"; folderId?: string; selectId?: string }
-  | { kind: "history" };
+  | { kind: "history" }
+  | { kind: "downloads" };
 
 let dialog: WebDialog | null = null;
 const dialogListeners = new Set<(d: WebDialog | null) => void>();

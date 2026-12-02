@@ -67,6 +67,7 @@ export interface SwitcherBarProps {
     | "agentPresets"
     | "onBookmarks"
     | "onHistory"
+    | "onDownloads"
     | "onSourceControl"
   >;
   /** The picker opened (the workspace refreshes its entries). */
@@ -522,6 +523,14 @@ export function SwitcherBar(props: SwitcherBarProps) {
               onHistory: () => {
                 setMenu("none");
                 props.launch.onHistory?.();
+              },
+            }
+            : {})}
+          {...(props.launch.onDownloads
+            ? {
+              onDownloads: () => {
+                setMenu("none");
+                props.launch.onDownloads?.();
               },
             }
             : {})}

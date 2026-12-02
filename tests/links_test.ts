@@ -284,6 +284,7 @@ Deno.test("sanitizeLinks and editorChoice", () => {
     web: "tile",
     home: "https://www.google.com/",
     bookmarksBar: true,
+    notifyDownloads: true,
   });
   assertEquals(sanitizeLinks({ bookmarksBar: false }).bookmarksBar, false);
   assertEquals(sanitizeLinks({ bookmarksBar: "no" }).bookmarksBar, true);

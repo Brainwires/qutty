@@ -69,6 +69,8 @@ export interface LaunchMenuProps {
   onBookmarks?(): void;
   /** Web Browser → History: the pages web tiles visited (app/history-dialog.tsx). */
   onHistory?(): void;
+  /** Web Browser → Downloads: every web tile's downloads (app/downloads-dialog.tsx). */
+  onDownloads?(): void;
   /**
    * "Source Control": a Source Control tile for the focused terminal's repository; "Worktrees…"
    * (`show`): the same at its worktrees (app/scm-tile.tsx).
@@ -99,6 +101,8 @@ function commandIcon(cmd: LaunchCommand): LaunchIconKind {
       return "history";
     case "webBookmarks":
       return "bookmarks";
+    case "webDownloads":
+      return "downloads";
     case "connections":
       return "connections";
     case "agentChat":
@@ -138,6 +142,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
           open: props.onWebPage !== undefined,
           history: props.onHistory !== undefined,
           bookmarks: props.onBookmarks !== undefined,
+          downloads: props.onDownloads !== undefined,
         },
         chat: props.onAgentChat !== undefined,
         ollama: props.ollama !== undefined,
@@ -149,6 +154,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
       props.onWebPage !== undefined,
       props.onHistory !== undefined,
       props.onBookmarks !== undefined,
+      props.onDownloads !== undefined,
       props.onAgentChat !== undefined,
       props.ollama !== undefined,
       props.apiKeyChat === true,
@@ -316,6 +322,8 @@ export function LaunchMenu(props: LaunchMenuProps) {
         return props.onHistory?.();
       case "webBookmarks":
         return props.onBookmarks?.();
+      case "webDownloads":
+        return props.onDownloads?.();
       case "connections":
         return props.onConnections();
       case "agentChat":
@@ -584,6 +592,7 @@ type LaunchIconKind =
   | "sandbox"
   | "web"
   | "bookmarks"
+  | "downloads"
   | "history"
   | "chat"
   | "scm"
@@ -657,6 +666,12 @@ function LaunchIcon(props: { kind: LaunchIconKind }) {
         <svg {...common}>
           <circle cx="8" cy="8" r="5.5" {...stroke} />
           <path d="M8 5v3l2 1.5" {...stroke} />
+        </svg>
+      );
+    case "downloads":
+      return (
+        <svg {...common}>
+          <path d="M8 2.5v7M5 7l3 3 3-3M3.5 12.5h9" {...stroke} />
         </svg>
       );
     case "web":

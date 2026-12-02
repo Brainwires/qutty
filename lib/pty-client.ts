@@ -34,6 +34,11 @@ import { createDemoLinks } from "./links-demo.ts";
 import type skinsExtension from "../desktop/skins.ts";
 import type { SkinsClient } from "./skins/skin.ts";
 import { createDemoSkins } from "./skins/demo.ts";
+import {
+  createDesktopDownloads,
+  type DownloadsClient,
+} from "./web/downloads-client.ts";
+import { createDemoDownloads } from "./web/downloads-demo.ts";
 import type { ScmClient } from "./scm/types.ts";
 import { createDesktopScm } from "./scm/client.ts";
 import { createDemoScm } from "./scm/demo.ts";
@@ -276,6 +281,11 @@ export interface PtyBackend {
 
   /** The user's skins folder: list it, read one skin, copy a template in, open it. */
   skins: SkinsClient;
+
+  // --- Downloads (desktop/downloads.ts) ------------------------------------------------------
+
+  /** Every web tile's downloads, app-wide: the Download Manager's list and its actions. */
+  downloads: DownloadsClient;
 
   // --- Source Control (desktop/scm.ts) -------------------------------------------------------
 
@@ -919,6 +929,7 @@ export function createDesktopBackend(
       openFolder: () => skins.openFolder({}),
     },
     scm: createDesktopScm(desktopExtension, onDesktopEvent),
+    downloads: createDesktopDownloads(desktopExtension, onDesktopEvent),
     sysSample: async () => fromSystemStats(await stats.stats()),
     onData: (id, cb) => {
       listen();
@@ -2103,6 +2114,7 @@ export function createDemoBackend(): PtyBackend {
     linkEdit: (request) => links.edit(request),
     skins,
     scm: createDemoScm(),
+    downloads: createDemoDownloads(),
     sysSample: () => Promise.resolve(demoSample()),
     info(id) {
       return attempt(() => {

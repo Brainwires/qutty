@@ -318,6 +318,8 @@ export type LaunchCommand =
   | { kind: "webHistory" }
   /** Web Browser → Bookmark Manager (app/bookmark-manager.tsx). */
   | { kind: "webBookmarks" }
+  /** Web Browser → Downloads: every web tile's downloads (app/downloads-dialog.tsx). */
+  | { kind: "webDownloads" }
   /** SSH → Connections Manager (app/connections-dialog.tsx). */
   | { kind: "connections" }
   /** Coding → an agent chat tile (app/agent-tile.tsx) on `agent`, with a preset's id or none. */
@@ -357,7 +359,12 @@ export interface LaunchGroup {
 /** What the submenus offer besides the backend's entries. */
 export interface LaunchTreeOptions {
   /** Web Browser's rows: Open (the native web engine), History and Bookmark Manager (any engine). */
-  web?: { open?: boolean; history?: boolean; bookmarks?: boolean };
+  web?: {
+    open?: boolean;
+    history?: boolean;
+    bookmarks?: boolean;
+    downloads?: boolean;
+  };
   /** Agent chat tiles can open: Coding lists the installed backends. */
   chat?: boolean;
   /** Ollama is installed: Coding → Ollama and "Ollama models…". */
@@ -470,11 +477,20 @@ function webRows(web: LaunchTreeOptions["web"] = {}): LaunchNode[] {
         { kind: "webBookmarks" },
       )]
       : []),
+    ...(web.downloads
+      ? [commandNode(
+        "downloads",
+        "Downloads",
+        "Every web tile's downloads, running and past",
+        { kind: "webDownloads" },
+      )]
+      : []),
   ];
 }
 
 /**
- * The `+` menu as submenus, empty ones left out: Web Browser (Open, History, Bookmark Manager),
+ * The `+` menu as submenus, empty ones left out: Web Browser (Open, History, Bookmark Manager,
+ * Downloads),
  * Shell (the default shell first, then the rest), SSH (Connections Manager, then the saved
  * hosts), Terminal (the agent tools, each in a plain terminal tile running its own terminal UI,
  * then the Ollama pairs) and Coding (an agent chat tile on each installed backend, each with its presets, then

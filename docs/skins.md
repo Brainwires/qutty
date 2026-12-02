@@ -211,6 +211,7 @@ change without notice.
 | `.web-btn`                       | A button in a web tile's toolbar.                                                                                                         |
 | `[data-part="web-address"]`      | A web tile's address field.                                                                                                               |
 | `[data-part="web-chrome"]`       | A web tile's bars under its header (bookmarks, find).                                                                                     |
+| `[data-part="web-downloads"]`    | A web tile's download bar, under its header: one `.web-download` row per download, "Show all" on the first.                               |
 | `.menu`                          | A menu or popover: the bar's menus, a tile's menus, context menus.                                                                        |
 | `.menu-item`                     | A row in a menu; `.is-active` when it is the current choice.                                                                              |
 | `.menu-heading`                  | A heading inside a menu.                                                                                                                  |
@@ -220,6 +221,8 @@ change without notice.
 | `[data-part="launch-submenu"]`   | A `+` menu submenu (a `.menu`), beside the menu; `[data-sub]` names it: `web`, `shell`, `ssh`, `terminal`, …                              |
 | `[data-part="dialog-backdrop"]`  | The dimmed layer behind a dialog.                                                                                                         |
 | `[data-part="dialog"]`           | A dialog (Settings, Connections, …).                                                                                                      |
+| `[data-part="download-manager"]` | The Download Manager's list: every web tile's downloads, in every window, newest first.                                                   |
+| `[data-part="download-row"]`     | One download in the Download Manager; `[data-state]` is `waiting`, `running`, `paused`, `done`, `failed`, `cancelled` or `removed`.       |
 | `.settings-dialog`               | The Settings dialog.                                                                                                                      |
 | `.settings-tab`                  | A category in the Settings sidebar; `.is-active` on the open one.                                                                         |
 | `[data-part="settings-group"]`   | A titled group of settings.                                                                                                               |

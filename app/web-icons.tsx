@@ -22,6 +22,7 @@ const PATHS = {
   clock: "M8 13a5 5 0 1 1 0-10 5 5 0 0 1 0 10zM8 5v3l2 1.5",
   plus: "M8 3.5v9M3.5 8h9",
   page: "M4 2.5h5l3 3v8H4zM9 2.5v3h3",
+  download: "M8 2.5v7M5 7l3 3 3-3M3.5 12.5h9",
 } as const;
 
 export type WebIconName = keyof typeof PATHS;

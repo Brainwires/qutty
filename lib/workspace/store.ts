@@ -1465,7 +1465,8 @@ function reduceCore(
       if (
         links.editor === before.editor && links.command === before.command &&
         links.web === before.web && links.home === before.home &&
-        links.bookmarksBar === before.bookmarksBar
+        links.bookmarksBar === before.bookmarksBar &&
+        links.notifyDownloads === before.notifyDownloads
       ) {
         return state;
       }

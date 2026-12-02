@@ -34,7 +34,10 @@
 // `permissions: "app"`): each download step comes as a `download` event into the tile's list
 // (lib/web/downloads.ts), which the download bar under the header shows; "Show in Finder" reveals
 // the saved file through the backend (`revealFile`, desktop/links.ts), never the item's own
-// `reveal()` (a page may not reveal a file saved through the save panel). Each permission request
+// `reveal()` (a page may not reveal a file saved through the save panel). Every step also goes to
+// the backend (`reportDownload`, desktop/downloads.ts), which keeps the app-wide list the Download
+// Manager shows, and whose Pause / Resume / Cancel come back here (`controlWebDownload`). Each
+// permission request
 // is answered from what the site was always allowed or denied (lib/web/site-permissions.ts, the
 // synced `sitePermissionsStore`), else it waits in the permission bar until Allow or Deny; a page
 // load and the view closing drop what still waits (refused).
@@ -117,6 +120,8 @@ export interface WebTileHooks {
   copy?(text: string): void;
   /** Show a saved download in Finder (the file manager): the backend's `linkOpen` `reveal`. */
   revealFile?(path: string): void;
+  /** A step of one of tile `id`'s downloads, for the app-wide list (desktop/downloads.ts). */
+  reportDownload?(id: string, download: WebDownload): void;
   /** The OS, for the words the tile uses ("Show in Finder"). */
   platform?: "mac" | "other";
 }
@@ -242,6 +247,25 @@ const pageFocus = new Map<string, () => void>();
 const webCommands = new Map<string, (cmd: WebKeyCommand) => void>();
 /** How each mounted web tile goes to a URL (the bookmark manager, History). */
 const webNavigators = new Map<string, (url: string) => void>();
+/** How each mounted web tile pauses, resumes or cancels one of its downloads. */
+const webDownloadControls = new Map<
+  string,
+  (id: number, action: "pause" | "resume" | "cancel") => void
+>();
+
+/**
+ * Pause, resume or cancel download `download` of web tile `id` (the Download Manager, through the
+ * backend); `false` when it is not a mounted web tile here.
+ */
+export function controlWebDownload(
+  id: string,
+  download: number,
+  action: "pause" | "resume" | "cancel",
+): boolean {
+  const fn = webDownloadControls.get(id);
+  fn?.(download, action);
+  return !!fn;
+}
 
 /**
  * Run browser command `cmd` (lib/workspace/keys.ts `routeKey`) on web tile `id`; `false` when
@@ -434,6 +458,8 @@ export function useWebTile(
   const [starOpen, setStarOpen] = useState(false);
   const [pageMenu, setPageMenu] = useState<PageMenu | null>(null);
   const [downloads, setDownloads] = useState<readonly WebDownload[]>([]);
+  const downloadsRef = useRef(downloads);
+  downloadsRef.current = downloads;
   // The permission requests waiting for an answer, oldest first (the bar asks about the first).
   const [prompts, setPrompts] = useState<readonly WebPermissionRequest[]>([]);
   const promptsRef = useRef(prompts);
@@ -540,10 +566,10 @@ export function useWebTile(
           }
         }),
         v.on("keyup", (e) => replayForwardedKey(e, "keyup", true)),
-        v.on(
-          "download",
-          (d) => setDownloads((list) => applyDownload(list, d)),
-        ),
+        v.on("download", (d) => {
+          setDownloads((list) => applyDownload(list, d));
+          hooksRef.current?.reportDownload?.(id, d);
+        }),
         v.on("permission-request", (req) => {
           const said = decideRequest(
             sitePermissionsStore.get(),
@@ -594,17 +620,16 @@ export function useWebTile(
       live = false;
       for (const off of offs) off();
       zoomRef.current = 1;
-      // The view closes: its waiting requests are refused and its downloads end.
+      // The view closes: its waiting requests are refused and its downloads end (the runtime
+      // ends them; the app-wide list hears it from here, since the view says nothing more).
       setPrompts([]);
-      setDownloads((list) =>
-        list.reduce(
-          (acc, d) =>
-            downloadOver(d)
-              ? acc
-              : applyDownload(acc, { ...d, state: "cancelled", paused: false }),
-          list,
-        )
-      );
+      const ended = downloadsRef.current.filter((d) => !downloadOver(d)).map((
+        d,
+      ): WebDownload => ({ ...d, state: "cancelled", paused: false }));
+      for (const d of ended) hooksRef.current?.reportDownload?.(id, d);
+      if (ended.length) {
+        setDownloads((list) => ended.reduce(applyDownload, list));
+      }
       if (viewRef.current) hooksRef.current?.onView?.(id, null);
       void viewRef.current?.close();
       viewRef.current = null;
@@ -676,6 +701,9 @@ export function useWebTile(
     setPrompts(left);
   };
 
+  const downloadActionRef = useRef<
+    (id: number, action: DownloadAction) => void
+  >(() => {});
   const downloadAction = (id: number, action: DownloadAction) => {
     if (action === "dismiss") {
       return setDownloads((list) => dismissDownload(list, id));
@@ -824,13 +852,19 @@ export function useWebTile(
   runRef.current = runCommand;
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
+  downloadActionRef.current = downloadAction;
   useEffect(() => {
     if (!isWeb) return;
     webCommands.set(id, (cmd) => runRef.current(cmd));
     webNavigators.set(id, (u) => void navigateRef.current(u));
+    webDownloadControls.set(
+      id,
+      (download, action) => downloadActionRef.current(download, action),
+    );
     return () => {
       webCommands.delete(id);
       webNavigators.delete(id);
+      webDownloadControls.delete(id);
     };
   }, [id, isWeb]);
 
