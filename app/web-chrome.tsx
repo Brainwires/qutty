@@ -2,7 +2,8 @@
 //
 // - The toolbar in the tile's header (`WebToolbar`): Back and Forward (a right click, or a press
 //   held until the button fills, lists the pages each goes to), Reload / Stop, Home, the address
-//   pill and Open in the default browser. The pill shows a lock (https) or "Not secure" (http),
+//   pill, Open in the default browser, and Downloads (once there are any, in any tile: the
+//   Download Manager, app/downloads-dialog.tsx). The pill shows a lock (https) or "Not secure" (http),
 //   the page's host emphasized while the field is not being edited, a zoom pill when the page is
 //   not at 100% (a click puts it back), and the star (☆ / ★): a click bookmarks the page on the
 //   bar and opens its popover (name, folder, Remove). While the field is edited it suggests
@@ -15,7 +16,8 @@
 //   the camera, the microphone, the location …: Allow / Deny, and Remember, which keeps the answer
 //   for that site: Settings → Links → Site permissions lists them) and the download bar (one row
 //   per download: its name, a progress bar, Pause / Resume where the runtime can, Cancel, Show in
-//   Finder once saved, and a dismiss once it is over).
+//   Finder once saved, and a dismiss once it is over; "Show all" on the first opens the Download
+//   Manager).
 //
 // The bars are part of the tile's chrome, above the body, never over it: a native web view draws
 // above all HTML, so anything laid over the body would be hidden under the page. Each bar takes
@@ -50,6 +52,7 @@ import {
   visitsStore,
 } from "./web-stores.ts";
 import { focusBodyOf, type WebTileView } from "./web-tile.tsx";
+import { useDownloadEntries } from "./use-downloads.ts";
 
 const rectOf = (el: Element): Anchor => {
   const r = el.getBoundingClientRect();
@@ -180,6 +183,7 @@ export function WebToolbar(props: { view: WebTileView }) {
         icon="external"
         run={view.openExternal}
       />
+      <DownloadsButton />
       {navMenu && (
         <PopupMenu
           at={navMenu.anchor}
@@ -610,23 +614,44 @@ function PermissionBar(props: { view: WebTileView }) {
   );
 }
 
+/** The toolbar's Downloads button: shown once any web tile has downloaded something. */
+function DownloadsButton() {
+  const any = useDownloadEntries().length > 0;
+  if (!any) return null;
+  return (
+    <ToolButton
+      testid="web-downloads-button"
+      label="Downloads"
+      icon="download"
+      run={() => openWebDialog({ kind: "downloads" })}
+    />
+  );
+}
+
 /** The page's downloads, one small row each. */
 function DownloadBar(props: { view: WebTileView }) {
   const { view } = props;
   return (
-    <div class="web-downloads" data-testid="web-downloads">
-      {view.downloads.map((d) => (
+    <div
+      class="web-downloads"
+      data-testid="web-downloads"
+      data-part="web-downloads"
+    >
+      {view.downloads.map((d, i) => (
         <DownloadRow
           key={d.id}
           view={view}
           item={d}
+          showAll={i === 0}
         />
       ))}
     </div>
   );
 }
 
-function DownloadRow(props: { view: WebTileView; item: WebDownload }) {
+function DownloadRow(
+  props: { view: WebTileView; item: WebDownload; showAll: boolean },
+) {
   const { view, item: d } = props;
   const can = downloadButtons(d, view.downloadPause);
   const fraction = downloadFraction(d);
@@ -685,6 +710,17 @@ function DownloadRow(props: { view: WebTileView; item: WebDownload }) {
       {can.cancel && text("web-download-cancel", "Cancel", act("cancel"))}
       {can.reveal &&
         text("web-download-reveal", view.revealLabel, act("reveal"))}
+      {props.showAll && (
+        <button
+          type="button"
+          class="web-download-all"
+          data-testid="web-downloads-all"
+          title="Every download, in the Download Manager"
+          onClick={() => openWebDialog({ kind: "downloads" })}
+        >
+          Show all
+        </button>
+      )}
       {can.dismiss && (
         <button
           type="button"

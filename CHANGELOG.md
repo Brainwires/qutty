@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.8.12 — 2026-12-02
+
+- Web tiles: a Download Manager. + → Web Browser → Downloads (also Shell → New
+  Tile With → Web Browser → Downloads in the menu bar), "Show all" on a web
+  tile's download bar, or the Downloads button that appears in a web tile's
+  toolbar once something was downloaded, opens a list of every download from
+  every web tile and window, running and past, newest first, with a search. Each
+  row shows the file's name, the site it came from, its size, and while it runs
+  a progress bar with the speed and the time left; it says whether it is
+  running, paused, done, failed, cancelled or removed from disk, and offers
+  Open, Show in Finder, Pause / Resume, Cancel, Retry (downloads the address
+  again in a new web tile) and Remove from list. "Clear finished" empties the
+  list of everything that is not running. The last 200 downloads are kept across
+  restarts; a file you deleted since shows "Removed". A download still runs in
+  its web tile, so closing the tile or its window stops it (the list shows it
+  cancelled).
+- Notifications when a download finishes or fails while Qutty is in the
+  background: "Download finished: report.pdf" (click to show it in Finder) or
+  "Download failed: big.zip — network error" (click to open the Download
+  Manager). Settings → Links → "Notify when a download finishes" (on by default)
+  turns them off.
+
 ## 0.8.11 — 2026-12-02
 
 - The companion can now work with Coding tiles directly. It reads a Coding

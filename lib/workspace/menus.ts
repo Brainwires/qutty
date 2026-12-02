@@ -76,6 +76,7 @@ export const ITEM = {
   webPage: "qutty:launch-web",
   bookmarks: "qutty:web:bookmarks",
   history: "qutty:web:history",
+  downloads: "qutty:web:downloads",
   findInPage: "qutty:web:find",
   devTools: "qutty:web:devtools",
   agentChat: "qutty:launch-agent-chat",
@@ -246,7 +247,9 @@ export interface LaunchMenuInput {
   ollama: boolean;
   /** Web Browser → Open (the native web engine). */
   webPage: boolean;
-  /** Web Browser → History and Bookmark Manager (web tiles can be shown: any engine). */
+  /**
+   * Web Browser → History, Bookmark Manager and Downloads (web tiles can be shown: any engine).
+   */
   webDialogs?: boolean;
   /** Coding: agent tiles (app/agent-tile.tsx) on the installed backends. */
   agentChat?: boolean;
@@ -285,6 +288,8 @@ function launchNodeItem(
       return { id: ITEM.history, label: node.label };
     case "webBookmarks":
       return { id: ITEM.bookmarks, label: node.label };
+    case "webDownloads":
+      return { id: ITEM.downloads, label: node.label };
     case "connections":
       return { id: ITEM.connections, label: node.label };
     case "ollamaModels":
@@ -313,6 +318,7 @@ function launchItems(
       open: launch?.webPage === true,
       history: launch?.webDialogs === true,
       bookmarks: launch?.webDialogs === true,
+      downloads: launch?.webDialogs === true,
     },
     chat: launch?.agentChat === true,
     ollama: launch?.ollama === true,
@@ -659,8 +665,11 @@ export type MenuAction =
   /** Start launch entry `entryId` (as the `+` menu does). */
   | { kind: "launch"; entryId: string }
   | { kind: "webPage" }
-  /** The web tiles' bookmark manager or History (app/web-stores.ts `openWebDialog`). */
-  | { kind: "webDialog"; dialog: "bookmarks" | "history" }
+  /**
+   * The web tiles' bookmark manager, History or Download Manager (app/web-stores.ts
+   * `openWebDialog`).
+   */
+  | { kind: "webDialog"; dialog: "bookmarks" | "history" | "downloads" }
   | { kind: "ollama" }
   /** Move the focused tile to window `to` (`"new"`: a new window). */
   | { kind: "moveTile"; to: string }
@@ -723,6 +732,7 @@ export function menuAction(id: string): MenuAction | null {
   if (id === ITEM.webPage) return { kind: "webPage" };
   if (id === ITEM.bookmarks) return { kind: "webDialog", dialog: "bookmarks" };
   if (id === ITEM.history) return { kind: "webDialog", dialog: "history" };
+  if (id === ITEM.downloads) return { kind: "webDialog", dialog: "downloads" };
   if (id === ITEM.agentChat) return { kind: "agentChat" };
   if (id.startsWith(CHAT_PREFIX)) {
     const agent = chatAgent(id.slice(CHAT_PREFIX.length));

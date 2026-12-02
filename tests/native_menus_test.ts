@@ -195,7 +195,7 @@ Deno.test("native menus: New Tile With has the + menu's submenus: Web Browser, S
     .items!;
   // Hosts whose id Denext would not take are left out.
   assertEquals(tree(sub), [
-    { "Web Browser ▸": ["Open", "History", "Bookmark Manager"] },
+    { "Web Browser ▸": ["Open", "History", "Bookmark Manager", "Downloads"] },
     { "Shell ▸": ["zsh (default)", "bash"] },
     { "SSH ▸": ["Connections Manager", "-", "web"] },
   ]);
@@ -203,6 +203,7 @@ Deno.test("native menus: New Tile With has the + menu's submenus: Web Browser, S
     ITEM.webPage,
     ITEM.history,
     ITEM.bookmarks,
+    ITEM.downloads,
   ]);
   assertEquals(sub[1].items![0].id, launchItemId("shell:/bin/zsh"));
   // Connections Manager keeps its id and ⌘⇧O.
@@ -432,6 +433,10 @@ Deno.test("native menus: clicks map to what the page does", () => {
   assertEquals(menuAction(ITEM.history), {
     kind: "webDialog",
     dialog: "history",
+  });
+  assertEquals(menuAction(ITEM.downloads), {
+    kind: "webDialog",
+    dialog: "downloads",
   });
   assertEquals(menuAction(ITEM.ollama), { kind: "ollama" });
   // The backend's items, a heading, junk: not the page's.

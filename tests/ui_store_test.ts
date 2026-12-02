@@ -397,6 +397,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     web: "tile",
     home: "https://www.google.com/",
     bookmarksBar: true,
+    notifyDownloads: true,
   });
   assertEquals(
     sanitizeSettings({
@@ -408,6 +409,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
       web: "tile",
       home: DEFAULT_HOME_PAGE,
       bookmarksBar: true,
+      notifyDownloads: true,
     },
   );
   assertEquals(
@@ -439,6 +441,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     web: "browser",
     home: DEFAULT_HOME_PAGE,
     bookmarksBar: true,
+    notifyDownloads: true,
   });
 });
 

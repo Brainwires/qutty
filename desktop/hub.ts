@@ -235,6 +235,7 @@ import { terminalSessions } from "./pty.ts";
 import type { TileInfo } from "../lib/hub/protocol.ts";
 import type { WaitDetail } from "../lib/hub/hooks.ts";
 import { agentNotifier, runtimeDock } from "./agent-notify.ts";
+import { systemNotifier } from "./notifier.ts";
 import type { NotifySettings } from "../lib/hub/notify.ts";
 import { trayMode } from "./tray.ts";
 
@@ -1271,7 +1272,8 @@ function installNotifier(host: DesktopExtensionHost, hub: HubService): void {
       );
     },
   });
-  host.onNotificationClick((click) => agentNotifier.clicked(click));
+  // Every click of the app's notifications, routed by tag (desktop/notifier.ts).
+  systemNotifier.listen(host);
   host.onWindowClosed((info) => agentNotifier.windowClosed(info.id));
 }
 

@@ -150,6 +150,7 @@ Deno.test("desktop: kind, extension name, and no bridge traffic at creation", ()
     "looks",
     "session",
     "scm",
+    "downloads",
   ]);
   assertEquals(bridge.calls, []);
   assertEquals(bridge.subscribeCount, 0, "subscribes lazily");

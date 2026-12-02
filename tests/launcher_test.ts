@@ -266,7 +266,7 @@ Deno.test("launchTree: Web Browser, Shell, SSH, Terminal, Coding, in that order"
   const groups = launchTree(
     launchSections(ALL, [{ alias: "web-1" }], OLLAMA),
     {
-      web: { open: true, history: true, bookmarks: true },
+      web: { open: true, history: true, bookmarks: true, downloads: true },
       chat: true,
       ollama: true,
       anthropic: true,
@@ -278,7 +278,7 @@ Deno.test("launchTree: Web Browser, Shell, SSH, Terminal, Coding, in that order"
     },
   );
   assertEquals(treeLabels(groups), [
-    { "Web Browser": ["Open", "History", "Bookmark Manager"] },
+    { "Web Browser": ["Open", "History", "Bookmark Manager", "Downloads"] },
     { Shell: ["zsh", "bash"] },
     { SSH: ["Connections Manager", "-", "web-1"] },
     {
