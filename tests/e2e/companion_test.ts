@@ -14,6 +14,7 @@ import { tileSel } from "./ssh_helpers.ts";
 import { launchAgent } from "./agent_helpers.ts";
 import { QUTTY_HEAD_PARTS, quttyHead } from "../companion_face_shape.ts";
 import type { FaceMood } from "../../lib/companion/face-machine.ts";
+import { defaultToolSettings } from "../../lib/companion/tool-policy.ts";
 
 const OVERLAY = "[data-testid=companion-overlay]";
 const BUBBLE = "[data-testid=companion-bubble]";
@@ -661,6 +662,8 @@ suite("companion", (test) => {
       encourage: false,
       encourageEvery: "sometimes",
       look: "loopy",
+      // A fresh profile: the shipped tool defaults (lib/companion/tool-policy.ts).
+      tools: defaultToolSettings(),
     });
     assertEquals(await app.exists(OVERLAY), false);
   });

@@ -55,6 +55,7 @@ import {
   sanitizeCompanion,
 } from "../lib/companion/settings.ts";
 import { initialState, reduce } from "../lib/workspace/store.ts";
+import { defaultToolSettings } from "../lib/companion/tool-policy.ts";
 
 const run = (events: FaceEvent[], from: FaceModel = INITIAL_MODEL) =>
   events.reduce(transition, from);
@@ -487,6 +488,7 @@ Deno.test("settings: the companion's fields sanitise; the store reduces them", (
     lively: true,
     ...REACTION_DEFAULTS,
     look: "loopy",
+    tools: defaultToolSettings(),
   });
   assertEquals(
     sanitizeCompanion({
@@ -511,6 +513,7 @@ Deno.test("settings: the companion's fields sanitise; the store reduces them", (
       lively: false,
       ...REACTION_DEFAULTS,
       look: "loopy",
+      tools: defaultToolSettings(),
     },
   );
   // The brain the hub is configured with: Claude Code's alias, or the Ollama model.

@@ -91,6 +91,7 @@ import type {
   SayEvent,
 } from "./companion/protocol.ts";
 import type { BrainEngine } from "./companion/settings.ts";
+import type { CompanionToolSettings } from "./companion/tool-policy.ts";
 import type {
   CompanionWindowRequest,
   CompanionWindowState,
@@ -407,6 +408,11 @@ export interface PtyBackend {
     engine?: BrainEngine,
     name?: string,
   ): Promise<CompanionStatus>;
+  /**
+   * Settings → Companion → Tools (lib/companion/tool-policy.ts): which hub tools the companion
+   * may use; the hub enforces it. The settings the hub now has.
+   */
+  companionTools(tools: CompanionToolSettings): Promise<CompanionToolSettings>;
   /**
    * Whether the API key brain's Anthropic key is saved (the hub keeps it in the OS keychain; the
    * key itself never comes back to the page).
@@ -996,6 +1002,9 @@ export function createDesktopBackend(
         engine,
         ...(name !== undefined ? { name } : {}),
       });
+    },
+    async companionTools(tools) {
+      return await hub.companionTools(tools);
     },
     async companionKeyStatus() {
       return await hub.companionKeyStatus({});
@@ -2085,6 +2094,8 @@ export function createDemoBackend(): PtyBackend {
     companionSend: (text, via) => hub.companion.send(text, via),
     companionConfigure: (enabled, model, engine, name) =>
       hub.companion.configure(enabled, model, engine, name),
+    // The browser demo's hub has no Coding tiles or network tools: it keeps what it is sent.
+    companionTools: (tools) => Promise.resolve(tools),
     companionKeyStatus: () => hub.companion.keyStatus(),
     companionKeySet: (key) => hub.companion.keySet(key),
     companionKeyClear: () => hub.companion.keyClear(),

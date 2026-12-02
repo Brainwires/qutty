@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Release notes &amp; changes &mdash; Example Blog</title>
+    <meta name="description" content="What changed in version 2.">
+    <style>
+    body {
+      color: red;
+    }
+    .nav {
+      display: none;
+    }
+    </style>
+    <script>
+    window.tracking = "do not read me";
+    </script>
+  </head>
+  <body>
+    <header class="site-header">
+      <nav class="site-nav">
+      <a href="/">Home</a> <a href="/blog/">Blog</a> <a href="/about">About</a>
+    </nav>
+    </header>
+    <div class="cookie-banner">We use cookies. <button>Accept</button></div>
+    <main>
+      <article class="post">
+        <h1>Version 2 is out</h1>
+        <p
+          class="byline">By <a href="/people/ada">Ada</a> &middot; 2 December 2026</p>
+        <p>Version 2 brings <strong>faster builds</strong>, a <em>new</em> plugin API and
+        fewer bugs. Read the <a href="../docs/upgrade.html#start">upgrade guide</a> first.</p>
+        <p>This release took a year. Most of that time went into the build pipeline, which now
+        caches every step it can and runs the rest in parallel; the plugin API was rewritten on
+        top of it so that plugins see the same stable objects the core does. Nothing in your
+        configuration needs to change unless you used the watch flag, which the new incremental
+        builds replace. Thank you to the forty-two people who sent patches, reports and ideas.</p>
+        <h2>What changed</h2>
+        <ul>
+          <li>Builds are twice as fast
+        <li>The <code>--watch</code> flag is gone
+        <li>Plugins get a <a href="https://plugins.example.org/api">stable API</a>
+      </ul>
+      <h2>Upgrading</h2>
+      <ol>
+        <li>Update the package.</li>
+        <li>Run the migration.</li>
+      </ol>
+      <pre><code>npm install example@2
+npx example migrate</code></pre>
+      <blockquote><p>It just works.</p></blockquote>
+      <table>
+        <tr><th>Build</th><th>Time</th></tr>
+        <tr><td>v1</td><td>40s</td></tr>
+        <tr><td>v2</td><td>20s</td></tr>
+      </table>
+      <p>Questions? Mail <a href="mailto:team@example.com">the team</a>.<br>Thanks for reading.</p>
+    </article>
+    <aside class="related"><h3>Related</h3><a href="/blog/v1">Version 1</a></aside>
+  </main>
+  <footer class="site-footer"><p>&copy; 2026 Example. <a href="/privacy">Privacy</a></p></footer>
+</body>
+</html>

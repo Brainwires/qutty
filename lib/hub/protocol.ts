@@ -188,6 +188,15 @@ export const COMPANION_TOOLS = [
   "web_scroll",
   "web_eval",
   "web_screenshot",
+  // Background fetches, no tile (lib/hub/fetch-tools.ts).
+  "web_fetch",
+  "web_crawl",
+  // Coding tiles, through their sessions (lib/hub/agent-tools.ts).
+  "read_chat",
+  "prompt_agent",
+  "interrupt_agent",
+  "answer_permission",
+  "set_agent",
 ] as const;
 
 /**
@@ -195,6 +204,10 @@ export const COMPANION_TOOLS = [
  * tile never types into another tile; it asks that tile's agent (`send_message`) or the
  * companion. Web tiles likewise: a tile's agent may read a page (`read_page`, like
  * `read_screen`); only the companion acts on one. Unknown tools are nobody's.
+ *
+ * On top of this, the companion's own use of every tool can be switched off in Settings →
+ * Companion → Tools (lib/companion/tool-policy.ts); the hub's handler checks that
+ * (lib/hub/tools.ts `createHubHandler`), so it never changes what a tile may call.
  */
 export function canCall(identity: HubIdentity, tool: string): boolean {
   if ((TILE_TOOLS as readonly string[]).includes(tool)) return true;

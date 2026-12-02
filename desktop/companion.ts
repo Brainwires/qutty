@@ -35,6 +35,11 @@ import {
   companionMcpConfig,
 } from "../lib/companion/brain.ts";
 import { CompanionRuntime } from "../lib/companion/runtime.ts";
+import {
+  type CompanionToolSettings,
+  defaultToolSettings,
+  toolsOnKey,
+} from "../lib/companion/tool-policy.ts";
 import type { CompanionTools } from "../lib/companion/inference-brain.ts";
 import {
   type BrainEngine,
@@ -183,6 +188,11 @@ export class CompanionHost {
   #model: string | undefined;
   #engine: BrainEngine = "claude";
   #name: string = DEFAULT_COMPANION_NAME;
+  /**
+   * Settings → Companion → Tools, as the page last sent them (the hub's handler enforces them).
+   * Until a page has, the shipped defaults: the stricter side.
+   */
+  #tools: CompanionToolSettings = defaultToolSettings();
 
   constructor(opts: CompanionHostOptions) {
     this.#opts = opts;
@@ -318,6 +328,27 @@ export class CompanionHost {
     }
     this.runtime.setEnabled(enabled);
     return this.runtime.status();
+  }
+
+  /** What the companion is called (Settings → Companion → Name). */
+  get name(): string {
+    return this.#name;
+  }
+
+  /** Settings → Companion → Tools now. */
+  get tools(): CompanionToolSettings {
+    return this.#tools;
+  }
+
+  /**
+   * The page's Settings → Companion → Tools. When the set of tools that are on changes, the
+   * brain's session is restarted: a brain reads `tools/list` once, when it starts.
+   */
+  setTools(tools: CompanionToolSettings): CompanionToolSettings {
+    const changed = toolsOnKey(tools) !== toolsOnKey(this.#tools);
+    this.#tools = tools;
+    if (changed) this.runtime.restart();
+    return this.#tools;
   }
 
   // --- `qutty-hook say` ------------------------------------------------------------------------

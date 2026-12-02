@@ -75,9 +75,24 @@ export interface HubEnv {
  */
 export type ControlCommand =
   | { kind: "spawn"; command?: string; profile?: string }
+  | CodingCommand
   | { kind: "close"; tileId: string }
   | { kind: "focus"; tileId: string }
   | WebCommand;
+
+/**
+ * Open a Coding tile (the companion's `spawn_tile` with `kind: "coding"`), the way + ▾ → Coding
+ * does: its agent (absent: Claude Code), its folder (`~` is the home folder), a preset of Settings
+ * → Agents (its name or id) and a model. The page answers with the new session's hub id
+ * (`agent-3`).
+ */
+export interface CodingCommand {
+  kind: "coding";
+  agent?: "claude" | "codex" | "ollama" | "anthropic";
+  folder: string;
+  preset?: string;
+  model?: string;
+}
 
 /**
  * A web tile command (the companion's web tools, lib/hub/web-tools.ts): `op` for the page's tile
@@ -466,10 +481,10 @@ export class HubCore {
   async control(command: ControlCommand): Promise<{ tileId?: string }> {
     if (command.kind === "web") throw new HubError("use webControl");
     // A web tile is closed or focused by its page.
-    const place = command.kind === "spawn"
+    const place = command.kind === "spawn" || command.kind === "coding"
       ? undefined
       : this.webTiles.place(this.tile(command.tileId).id);
-    if (command.kind !== "spawn" && place) {
+    if (command.kind !== "spawn" && command.kind !== "coding" && place) {
       const r = await this.#env.control({
         kind: "web",
         op: { op: command.kind },

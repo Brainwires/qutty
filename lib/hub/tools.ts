@@ -2,7 +2,9 @@
  * The hub's MCP tools, on `@rullama/mcp-server`'s `McpToolRegistry`, and the `McpHandler` every
  * connection is served with. Who is calling comes from the connection (`ctx.connection.identity`,
  * set by the socket the client came through), never from the arguments. Every tool is listed for
- * everyone; a tile calling a companion-only tool gets an error result (see `canCall`).
+ * the tiles; a tile calling a companion-only tool gets an error result (see `canCall`). The
+ * companion is listed only the tools Settings → Companion → Tools leaves on, and a call to one
+ * that is off is refused and audited (`HubHandlerOptions.companionTools`).
  *
  * @module
  */
@@ -41,6 +43,14 @@ import {
   WEB_TOOLS,
   webToolHost,
 } from "./web-tools.ts";
+import { AGENT_TOOLS, type AgentToolHost } from "./agent-tools.ts";
+import { FETCH_TOOLS, type FetchToolHost } from "./fetch-tools.ts";
+import {
+  type CompanionToolSettings,
+  toolOn,
+} from "../companion/tool-policy.ts";
+import { AGENT_KINDS } from "../agent/adapter.ts";
+import { isModelName } from "../agent/claude-stream.ts";
 
 /** The server name agents see (`mcp__qutty__…` in Claude Code). */
 const SERVER_NAME = "qutty";
@@ -141,10 +151,29 @@ export const TOOL_HINTS: Readonly<Record<string, ToolHints>> = {
   web_scroll: LOCAL,
   web_eval: BROWSES,
   web_screenshot: READS,
+  // Background fetches read the web (no tile changes), but reach it.
+  web_fetch: { readOnlyHint: true, openWorldHint: true },
+  web_crawl: { readOnlyHint: true, openWorldHint: true },
+  read_chat: READS,
+  prompt_agent: TYPES,
+  interrupt_agent: TYPES,
+  answer_permission: TYPES,
+  set_agent: TYPES,
 };
 
+/** What the companion's newer tools act through (absent: they answer that they are unavailable). */
+export interface ToolRegistryExtras {
+  /** The Coding tiles' sessions (lib/hub/agent-tools.ts). */
+  agents?: AgentToolHost;
+  /** The network, for `web_fetch` / `web_crawl` (lib/hub/fetch-tools.ts). */
+  fetch?: FetchToolHost;
+}
+
 /** Build the tool registry for `core`; each tool is listed with its {@linkcode TOOL_HINTS}. */
-export function buildToolRegistry(core: HubCore): McpToolRegistry {
+export function buildToolRegistry(
+  core: HubCore,
+  extras: ToolRegistryExtras = {},
+): McpToolRegistry {
   const reg = new McpToolRegistry();
   const web = webToolHost({
     tiles: core.webTiles,
@@ -410,20 +439,77 @@ export function buildToolRegistry(core: HubCore): McpToolRegistry {
   );
   add(
     "spawn_tile",
-    "(Companion only.) Open a new tile: the login shell, or a `+` picker entry (profile: " +
-      '"shell:/bin/bash", "agent:claude", "ssh:myhost"). With command, that line is typed into ' +
-      "the new tile and run. Returns the new tile's id and name.",
+    "(Companion only.) Open a new tile. kind terminal (the default): the login shell, or a `+` " +
+      'picker entry (profile: "shell:/bin/bash", "agent:claude", "ssh:myhost"); with command, ' +
+      'that line is typed into the new tile and run. kind coding: a Coding tile (agent: "claude" ' +
+      '(default), "codex", "ollama" or "anthropic"; folder: where it works, "~" for home; ' +
+      "preset: a Settings → Agents preset's name; model), as + ▾ → Coding opens one: talk to it " +
+      "with prompt_agent. kind web: a web tile on url (as open_web). Returns the new tile's id " +
+      "and name.",
     obj({
+      kind: { type: "string", enum: ["terminal", "coding", "web"] },
       command: {
         type: "string",
-        description: "A shell command line to run in it",
+        description: "terminal: a shell command line to run in it",
       },
       profile: {
         type: "string",
-        description: "A + picker entry id (default: the login shell)",
+        description: "terminal: a + picker entry id (default: the login shell)",
       },
+      agent: { type: "string", enum: [...AGENT_KINDS] },
+      folder: {
+        type: "string",
+        description: "coding: the folder it works in (absolute, or ~/…)",
+      },
+      preset: {
+        type: "string",
+        description: "coding: a Settings → Agents preset (its name)",
+      },
+      model: { type: "string", description: "coding: a model alias or name" },
+      url: { type: "string", description: "web: an address or a search" },
     }),
     async (a) => {
+      const kind = optStr(a, "kind", 16) ?? "terminal";
+      if (kind === "web") {
+        const open = WEB_TOOLS.find((t) => t.name === "open_web")!;
+        const url = optStr(a, "url", 8192);
+        return {
+          kind: "web",
+          ...(await open.run(url !== undefined ? { url } : {}, web) as Record<
+            string,
+            unknown
+          >),
+        };
+      }
+      if (kind === "coding") {
+        const agent = optStr(a, "agent", 16);
+        if (
+          agent !== undefined &&
+          !(AGENT_KINDS as readonly string[]).includes(agent)
+        ) {
+          throw new HubError(`"agent" is one of ${AGENT_KINDS.join(", ")}`);
+        }
+        const model = optStr(a, "model", 80);
+        if (model !== undefined && !isModelName(model)) {
+          throw new HubError(`"${model}" is not a model name`);
+        }
+        const folder = str(a, "folder", 4096);
+        const preset = optStr(a, "preset", 64);
+        const { tileId } = await core.control({
+          kind: "coding",
+          folder,
+          ...(agent ? { agent: agent as (typeof AGENT_KINDS)[number] } : {}),
+          ...(preset ? { preset } : {}),
+          ...(model ? { model } : {}),
+        });
+        const tile = tileId ? core.registry.get(tileId) : undefined;
+        return tile
+          ? { kind: "coding", tile: tile.id, name: tile.name }
+          : { kind: "coding", tile: tileId ?? null };
+      }
+      if (kind !== "terminal") {
+        throw new HubError('"kind" is terminal, coding or web');
+      }
       const command = optStr(a, "command");
       const profile = optStr(a, "profile");
       const { tileId } = await core.control({
@@ -473,6 +559,24 @@ export function buildToolRegistry(core: HubCore): McpToolRegistry {
   for (const tool of WEB_TOOLS) {
     add(tool.name, tool.description, tool.schema, (a) => tool.run(a, web));
   }
+
+  // --- background fetches (lib/hub/fetch-tools.ts) and Coding tiles (lib/hub/agent-tools.ts) ---
+  for (const tool of FETCH_TOOLS) {
+    add(tool.name, tool.description, tool.schema, (a, _who, ctx) => {
+      if (!extras.fetch) {
+        throw new HubError(`${tool.name} is not available here`);
+      }
+      return tool.run(a, extras.fetch, ctx.signal);
+    });
+  }
+  for (const tool of AGENT_TOOLS) {
+    add(tool.name, tool.description, tool.schema, (a, _who, ctx) => {
+      if (!extras.agents) {
+        throw new HubError(`${tool.name} is not available here`);
+      }
+      return tool.run(a, extras.agents, ctx.signal);
+    });
+  }
   return reg;
 }
 
@@ -490,6 +594,18 @@ export interface HubHandlerOptions {
   audit?(call: PrivilegedCall): void;
   /** The agent tiles: `approve_tool` is theirs alone (their `--permission-prompt-tool`). */
   agents?: HubAgentTiles;
+  /**
+   * Settings → Companion → Tools (lib/companion/tool-policy.ts): the tools the companion may use.
+   * A tool that is off is left out of the companion's `tools/list` and refused (and audited) when
+   * it calls it anyway. Tiles are never affected. Absent: every tool is the companion's.
+   */
+  companionTools?: () => CompanionToolSettings;
+}
+
+/** Why a call the companion's settings refuse was refused (the model reads it). */
+function disabledToolMessage(name: string): string {
+  return `${name} is turned off: the user disabled it in Settings → Companion → Tools. Do not ` +
+    "retry it; tell the user it is off if you need it.";
 }
 
 /**
@@ -548,8 +664,9 @@ export function createHubHandler(
     args: Record<string, unknown>,
     ok: boolean,
     error?: string,
+    always = false,
   ) => {
-    if (!privileged(name) || !opts.audit) return;
+    if ((!always && !privileged(name)) || !opts.audit) return;
     try {
       opts.audit({
         tool: name,
@@ -566,6 +683,10 @@ export function createHubHandler(
     listTools: (ctx) => {
       const listed = tools.listTools();
       const who = ctx?.connection?.identity as HubIdentity | undefined;
+      if (who?.role === "companion" && opts.companionTools) {
+        const policy = opts.companionTools();
+        return listed.filter((t) => toolOn(policy, t.name));
+      }
       return who?.role === "tile" && opts.agents?.has(who.tileId)
         ? [...listed, APPROVE_TOOL_DEF]
         : listed;
@@ -593,6 +714,15 @@ export function createHubHandler(
           `${name} is for the companion only. Ask the tile's agent (send_message) or the ` +
             "companion to do it.",
         );
+      }
+      // The user's switches for the companion (Settings → Companion → Tools): every companion
+      // call goes through here (its socket and the in-process brains alike).
+      if (
+        who.role === "companion" && opts.companionTools &&
+        !toolOn(opts.companionTools(), name)
+      ) {
+        audit(name, who, args, false, "refused: turned off in Settings", true);
+        return fail(disabledToolMessage(name));
       }
       try {
         const result = await tools.dispatch(name, args, ctx);
@@ -632,15 +762,20 @@ export function createHubHandler(
  * companion socket.
  */
 export function companionToolbox(handler: McpHandler): CompanionTools {
+  const context = () => {
+    const ctx = new RequestContext(null);
+    ctx.connection = {
+      id: "companion-in-process",
+      transport: "in-process",
+      identity: { role: "companion" } satisfies HubIdentity,
+    };
+    return ctx;
+  };
   return {
-    list: () => handler.listTools(),
+    // As the companion: the tools its settings turned off are not listed.
+    list: () => handler.listTools(context()),
     async call(name, args, signal) {
-      const ctx = new RequestContext(null);
-      ctx.connection = {
-        id: "companion-in-process",
-        transport: "in-process",
-        identity: { role: "companion" } satisfies HubIdentity,
-      };
+      const ctx = context();
       ctx.signal = signal;
       try {
         const r = await handler.callTool(name, args, ctx);
