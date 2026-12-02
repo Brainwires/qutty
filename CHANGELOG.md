@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Notifications when an agent needs you. While Qutty is in the background, an
+  agent that starts waiting on you now posts a system notification, titled with
+  the agent and its tile ("Claude Code — api-server") and saying why: "needs
+  permission: Bash `npm test`", "asks: …", or "finished: …" with the first line
+  of its reply. Commands and replies are cut short, and anything that looks like
+  a token is hidden. There is one notification per wait; it goes away once the
+  agent moves on, the tile closes, or you look at the tile. Clicking it brings
+  Qutty forward on that tile. It covers Coding tiles (a Coding tile runs Claude
+  Code or Codex headless behind Qutty's own chat view) and agents in terminals,
+  the same ones the app icon's badge counts, in every window and with every
+  window closed. macOS asks for permission the first time; if you say no,
+  Settings → Agents shows how to turn them on. Settings → Agents → "Notify when
+  an agent needs you" (on by default) turns them off, and "Bounce the Dock icon
+  for permission prompts" (off by default) also bounces the Dock icon.
+- The app icon's badge now stays up to date with every window closed (the app in
+  the menu bar).
+
 ## 0.8.8 — 2026-12-01
 
 - Terminal tiles are just terminals again. Claude Code, Codex, Gemini CLI,

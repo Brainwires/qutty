@@ -23,10 +23,12 @@ import {
   contextOutput,
   formatMessages,
   type HookOutput,
+  hookWaitDetail,
   isHookEvent,
   notificationStatus,
   sessionIntro,
   stopOutput,
+  type WaitDetail,
 } from "./hooks.ts";
 import type { ScrollbackPage } from "./mirror.ts";
 import type { TileWorktree } from "../scm/worktree-info.ts";
@@ -66,6 +68,11 @@ export interface HubEnv {
   worktreeOf?(cwd: string): TileWorktree | undefined;
   /** A message for the companion was queued (the companion runtime picks it up). */
   companionMail?(): void;
+  /**
+   * Why tile `tileId` is about to wait on the user (a hook's permission prompt or last reply, an
+   * `ask_user` question): told just before its status changes, for the system notifications.
+   */
+  waitDetail?(tileId: string, detail: WaitDetail): void;
 }
 
 /**
@@ -76,7 +83,11 @@ export interface HubEnv {
 export type ControlCommand =
   | { kind: "spawn"; command?: string; profile?: string }
   | { kind: "close"; tileId: string }
-  | { kind: "focus"; tileId: string }
+  /**
+   * `owner` (the tile's workspace) sends it to that workspace's window rather than the active one:
+   * a click on a system notification (desktop/agent-notify.ts).
+   */
+  | { kind: "focus"; tileId: string; owner?: string }
   | WebCommand;
 
 /**
@@ -337,6 +348,7 @@ export class HubCore {
       ? this.registry.get(from.tileId)
       : undefined;
     if (asker && asker.kind !== "web") {
+      this.#env.waitDetail?.(asker.id, { kind: "ask", text });
       open.before = this.#askBefore(asker.id) ?? asker.status;
       this.registry.setStatus(asker.id, "waiting");
     }
@@ -511,6 +523,9 @@ export class HubCore {
       this.registry.setSession(tileId, session);
     }
     const take = () => this.mailboxes.take(tileId, "delivered");
+    // Why it is about to wait, ahead of the status change (the system notifications' text).
+    const detail = hookWaitDetail(event, input);
+    if (detail) this.#env.waitDetail?.(tileId, detail);
     switch (event) {
       case "SessionStart": {
         const self = this.registry.get(tileId)!;

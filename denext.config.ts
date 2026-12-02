@@ -157,6 +157,12 @@ export default {
       // macOS or Linux: no `--allow-run=security`, no `--allow-sys` (Windows, whose store is the
       // PasswordVault through PowerShell, gets `--allow-run=powershell.exe`).
       secureStore: true,
+      // System notifications (the OS's own: UNUserNotificationCenter on macOS) for agents that
+      // wait on the user while Qutty is in the background. The hub posts them from the app's
+      // process with Denext's backend `notify` (desktop/agent-notify.ts), so they work with every
+      // window closed; the pages only ask for the permission (Settings → Agents shows a hint
+      // when it is denied). macOS asks the user once.
+      notifications: true,
     },
     // The PTY daemon's starter (desktop/ptyd-sidecar.ts): at each launch, unless a daemon of this
     // protocol version answers, it starts `qutty-ptyd` (desktop/ptyd.ts) as a headless child of

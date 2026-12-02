@@ -390,7 +390,11 @@ function WorkspaceView() {
   );
   useDockBadge(
     managerRef.current,
-    state.settings.dockBadge,
+    {
+      badge: state.settings.dockBadge,
+      notify: state.settings.notifyAgents,
+      bounce: state.settings.bounceForPermission,
+    },
     state.focusedId ? hubTileOf(state.focusedId) : undefined,
   );
 
@@ -1634,6 +1638,9 @@ function WorkspaceView() {
           onActivity={(patch) => run({ type: "setActivity", patch })}
           onTileTitle={(tileTitle) => run({ type: "setTileTitle", tileTitle })}
           onDockBadge={(on) => run({ type: "setDockBadge", on })}
+          onNotifyAgents={(on) => run({ type: "setNotifyAgents", on })}
+          onBounceForPermission={(on) =>
+            run({ type: "setBounceForPermission", on })}
           onFont={(patch) => run({ type: "setFont", patch })}
           onChatTextSize={(size) => run({ type: "setChatTextSize", size })}
           onZoomTogether={(on) => run({ type: "setZoomTogether", on })}

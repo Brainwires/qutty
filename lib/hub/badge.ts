@@ -18,21 +18,26 @@
  *
  * The hub's snapshot holds every tile of the app (every window, and workspaces running with
  * their window closed), and every window gets the same `tiles` event, so every page works out
- * the same count: the badge is app-wide and their calls agree.
+ * the same count: the badge is app-wide and their calls agree. With no window open the backend
+ * keeps it up to date itself (desktop/agent-notify.ts).
  *
  * @module
  */
 
 import type { TileInfo } from "./protocol.ts";
 
+/**
+ * Whether tile `t`'s agent waits for the user (the rule above). The system notifications
+ * (lib/hub/notify.ts) use it too, so they and the badge agree.
+ */
+export function isWaiting(t: TileInfo): boolean {
+  return t.kind !== "web" && (t.status === "waiting" || t.attention === true);
+}
+
 /** How many tiles have an agent waiting for the user. */
 export function waitingCount(tiles: readonly TileInfo[]): number {
   let n = 0;
-  for (const t of tiles) {
-    if (t.kind !== "web" && (t.status === "waiting" || t.attention === true)) {
-      n++;
-    }
-  }
+  for (const t of tiles) if (isWaiting(t)) n++;
   return n;
 }
 

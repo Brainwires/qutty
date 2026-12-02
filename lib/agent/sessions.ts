@@ -40,6 +40,7 @@ import {
   withNotice,
 } from "./transcript.ts";
 import type { TileStatus } from "../hub/protocol.ts";
+import type { WaitDetail } from "../hub/hooks.ts";
 
 /** What the page asks for when it opens (or reopens) an agent tile. */
 export interface AgentStartRequest {
@@ -97,6 +98,11 @@ export interface AgentHubSide {
   setStatus(id: string, status: TileStatus, note?: string): void;
   /** Rename the tile (throws with the reason when the name is unusable); the name. */
   rename(id: string, name: string): string;
+  /**
+   * Why the tile is about to wait on the user (a permission question, a finished turn's reply),
+   * told just before its status changes: the system notifications' text.
+   */
+  waitDetail?(id: string, detail: WaitDetail): void;
 }
 
 export interface AgentSessionsDeps {
@@ -197,6 +203,11 @@ export class AgentSessions {
 
   has(id: string): boolean {
     return this.#sessions.has(id);
+  }
+
+  /** The workspace session `id` belongs to (`undefined`: none given, or no such session). */
+  ownerOf(id: string): string | undefined {
+    return this.#sessions.get(id)?.owner;
   }
 
   /** Session `id` as the page draws it. */
@@ -332,6 +343,13 @@ export class AgentSessions {
         s.broker.withdrawAll();
         const last = s.transcript.rows.at(-1);
         const failed = last?.type === "footer" && last.outcome === "failed";
+        if (!failed) {
+          const reply = lastReply(s.transcript.rows);
+          this.#deps.hub?.waitDetail?.(s.id, {
+            kind: "finished",
+            ...(reply ? { reply } : {}),
+          });
+        }
         this.#deps.hub?.setStatus(
           s.id,
           failed ? "waiting" : "idle",
@@ -373,6 +391,11 @@ export class AgentSessions {
       input: req.input,
       ...(req.toolUseId ? { toolUseId: req.toolUseId } : {}),
       at: this.#now(),
+    });
+    this.#deps.hub?.waitDetail?.(s.id, {
+      kind: "permission",
+      tool: req.toolName,
+      input: req.input,
     });
     this.#deps.hub?.setStatus(s.id, "waiting", "permission");
     const decision = await answer;
@@ -527,4 +550,14 @@ export class AgentSessions {
     s.seq++;
     this.#deps.emit({ id: s.id, seq: s.seq, snapshot: this.#snapshot(s) });
   }
+}
+
+/** The assistant's last text in the turn that just ended (`undefined`: it said nothing). */
+function lastReply(rows: readonly Row[]): string | undefined {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.type === "user") return undefined;
+    if (row.type === "text" && row.text.trim() !== "") return row.text;
+  }
+  return undefined;
 }

@@ -45,6 +45,7 @@ import {
 import type { CompanionDockState } from "../../lib/companion/dock.ts";
 import { useVoice } from "../use-voice.ts";
 import { getPtyBackend, type PtyBackend } from "../../lib/pty-client.ts";
+import { useWindowActive } from "../use-dock-badge.ts";
 import {
   loadSettings,
   sanitizeSettings,
@@ -145,6 +146,8 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
     setPlatform(detectPlatform());
     setBackend(getPtyBackend());
   }, []);
+  // Its window having the focus keeps Qutty frontmost for the agent notifications.
+  useWindowActive(backend, false);
 
   // The theme's colours for the bubble and the chat box: a dock's are the skin's when it brings
   // some (its workspace window's), with the companion's tint for the glass.
