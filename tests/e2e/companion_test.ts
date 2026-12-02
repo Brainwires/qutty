@@ -470,7 +470,7 @@ suite("companion", (test) => {
     );
   });
 
-  test("settings: the name given in Settings → Companion is the chat's and the face's; it persists; empty is Companion", async (app) => {
+  test("settings: the name given in Settings → Companion is the chat's and the face's; it persists; empty is Cutie", async (app) => {
     const NAME = "[data-testid=setting-companion-name]";
     const FACE = `${OVERLAY} svg.companion-avatar`;
     const value = () =>
@@ -505,14 +505,14 @@ suite("companion", (test) => {
 
     // The default.
     await companionSettings(app);
-    assertEquals(await value(), "Companion");
-    assertEquals((await app.settings()).companion.name, "Companion");
+    assertEquals(await value(), "Cutie");
+    assertEquals((await app.settings()).companion.name, "Cutie");
     await app.closeSettings();
     assertEquals(await labels(), {
-      placeholder: "Ask Companion…",
-      input: "Ask Companion",
-      face: "Companion",
-      poke: "Close the chat with Companion",
+      placeholder: "Ask Cutie…",
+      input: "Ask Cutie",
+      face: "Cutie",
+      poke: "Close the chat with Cutie",
     });
     await app.press("Escape");
 
@@ -540,17 +540,17 @@ suite("companion", (test) => {
     assertEquals(await labels(), jarvis);
     await app.press("Escape");
 
-    // Emptied: back to Companion.
+    // Emptied: back to Cutie.
     await companionSettings(app);
     await rename("");
     await waitFor(
-      async () => (await app.settings()).companion.name === "Companion",
+      async () => (await app.settings()).companion.name === "Cutie",
       2000,
       "the default name back",
     );
-    assertEquals(await value(), "Companion");
+    assertEquals(await value(), "Cutie");
     await app.closeSettings();
-    assertEquals((await labels()).placeholder, "Ask Companion…");
+    assertEquals((await labels()).placeholder, "Ask Cutie…");
   });
 
   test("settings: the corner moves the companion; Off hides it (the ask card returns); brain off disables the chat", async (app) => {
@@ -639,7 +639,7 @@ suite("companion", (test) => {
     // Settings persist across a reload.
     await app.reload();
     assertEquals((await app.settings()).companion, {
-      name: "Companion",
+      name: "Cutie",
       mode: "off",
       corner: "top-left",
       floatAllSpaces: true,
@@ -660,7 +660,7 @@ suite("companion", (test) => {
       quoteOfDay: true,
       encourage: false,
       encourageEvery: "sometimes",
-      look: "loopy",
+      look: "cutie",
     });
     assertEquals(await app.exists(OVERLAY), false);
   });

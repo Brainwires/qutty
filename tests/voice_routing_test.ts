@@ -96,7 +96,7 @@ Deno.test("routing: the summary phrase addressed by the companion's own name", (
       yes,
     );
   }
-  // The old name is not an address any more, nor is another name.
+  // The old name (Loopy) is not an address any more, nor is another name.
   for (const no of ["Loopy, what's going on?", "Hey Friday, status report"]) {
     assertEquals(isSummaryRequest(no, "Jarvis"), false, no);
     assertEquals(

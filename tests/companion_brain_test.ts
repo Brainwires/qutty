@@ -158,7 +158,7 @@ Deno.test("claude flags: stream-json both ways, partial messages, only the hub's
   // The default name, and no paper clip any more.
   assert(
     COMPANION_SYSTEM_PROMPT.startsWith(
-      "You are Companion, the companion of Qutty",
+      "You are Cutie, the companion of Qutty",
     ),
   );
   assert(!/paper clip/i.test(COMPANION_SYSTEM_PROMPT));

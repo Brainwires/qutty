@@ -1,9 +1,9 @@
 // Companion looks against the demo backend: the test look (tests/fixtures/looks/pixel-blob, read
 // from a temp looks folder through desktop/companion-looks.ts, the desktop's own code) put in the
 // demo's looks folder, picked in Settings → Companion → Look; the overlay then draws its pictures
-// (an `<img>` from a data: URL) for the mood on screen, with its scoped look.css, and Loopy comes
-// back when Loopy is picked again. Also "Create a look…" in the demo, and a chosen look that is
-// gone (the companion keeps Loopy, Settings says why).
+// (an `<img>` from a data: URL) for the mood on screen, with its scoped look.css, and Cutie comes
+// back when Cutie is picked again. Also "Create a look…" in the demo, and a chosen look that is
+// gone (the companion keeps Cutie, Settings says why).
 
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { copy } from "@std/fs";
@@ -11,10 +11,10 @@ import { join } from "@std/path";
 import { type App, ROOT, suite, waitFor } from "./harness.ts";
 import { LookStore } from "../../desktop/companion-looks.ts";
 import type { Look } from "../../lib/companion/looks.ts";
+import { CHOICE, pickLook as pick } from "./look_helpers.ts";
 
 const OVERLAY = "[data-testid=companion-overlay]";
 const PICTURE = `${OVERLAY} [data-testid=companion-look-picture]`;
-const CHOICE = "[data-testid=setting-companion-look]";
 /** Where the screenshots go (gitignored): the pictures the PR shows. */
 const SHOT_DIR = join(ROOT, "tests/e2e/__screenshots__");
 
@@ -85,25 +85,6 @@ function drawn(app: App) {
   );
 }
 
-/** Pick look `id` in Settings → Companion → Look. */
-async function pick(app: App, id: string): Promise<void> {
-  await app.openSettings("companion");
-  const sel = `${CHOICE}[data-value="${id}"]`;
-  await waitFor(() => app.exists(sel), 3000, `the ${id} choice`);
-  await app.click(sel);
-  await waitFor(
-    () =>
-      app.eval(
-        (s: string) =>
-          document.querySelector(s)?.getAttribute("aria-checked") === "true",
-        sel,
-      ),
-    2000,
-    `${id} picked`,
-  );
-  await app.closeSettings();
-}
-
 /** Say something in `mood`, and wait for the look to draw `picture` for it. */
 async function sayMood(
   app: App,
@@ -133,13 +114,13 @@ async function sayMood(
 }
 
 suite("companion looks", (test) => {
-  test("a picked look draws its picture for each mood, and Loopy comes back", async (app) => {
+  test("a picked look draws its picture for each mood, and Cutie comes back", async (app) => {
     const look = await pixelBlob();
     await addLook(app, look);
     await waitFor(
       async () => (await drawn(app)).svg,
       3000,
-      "Loopy at first",
+      "Cutie at first",
     );
     await pick(app, "pixel-blob");
     const idle = await waitFor(
@@ -174,18 +155,18 @@ suite("companion looks", (test) => {
     await sayMood(app, look, "success", "happy");
     await sayMood(app, look, "confused", "thinking");
 
-    await pick(app, "loopy");
+    await pick(app, "cutie");
     await waitFor(
       async () => {
         const d = await drawn(app);
         return d.svg && d.look === null && d.src === null;
       },
       3000,
-      "Loopy again",
+      "Cutie again",
     );
   });
 
-  test("Create a look adds the starter look; a look that is gone keeps Loopy", async (app) => {
+  test("Create a look adds the starter look; a look that is gone keeps Cutie", async (app) => {
     await app.openSettings("companion");
     await app.click("[data-testid=companion-looks-create]");
     await waitFor(
@@ -202,10 +183,10 @@ suite("companion looks", (test) => {
     );
 
     // After a reload the demo's folder is empty again: the saved look is gone, so the companion
-    // keeps Loopy and Settings says why.
+    // keeps Cutie and Settings says why.
     assertEquals((await app.settings()).companion.look, "my-look");
     await app.reload();
-    await waitFor(async () => (await drawn(app)).svg, 4000, "Loopy");
+    await waitFor(async () => (await drawn(app)).svg, 4000, "Cutie");
     assertEquals((await drawn(app)).look, null);
     await app.openSettings("companion");
     const note = await waitFor(
@@ -218,6 +199,6 @@ suite("companion looks", (test) => {
       "the note",
     );
     assertStringIncludes(note, "my-look");
-    assertStringIncludes(note, "Loopy");
+    assertStringIncludes(note, "Cutie");
   });
 });

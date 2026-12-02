@@ -730,6 +730,7 @@ docs/agent-detection.md).
       is a plain terminal; the GUI for an agent is Coding ▸, Qutty's chat view
       on a headless agent. Agent detection, hub status, the Dock badge, activity
       dots and agent resume stay.
+- [x] v0.8.9: the companion is Cutie; new looks Bubbles and Mooey.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

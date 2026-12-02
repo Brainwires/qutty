@@ -1,7 +1,19 @@
 # Companion looks
 
-Qutty's companion comes with one look, **Loopy**, the steel bead with the big
-eyes. You can give it a different look: a folder of pictures, one per mood. No
+Qutty's companion comes with three looks, in Settings → Companion → Look:
+
+- **Cutie**, the steel bead with the big eyes (the default).
+- **Bubbles**, Cutie made of little bubbles packed into a ball. With Lively on,
+  the bubbles wobble gently (they keep still with reduced motion).
+- **Mooey**, a cow: a round cream head with caramel spots, floppy ears, small
+  horns and a big pink muzzle.
+
+All three wear the same face, so every mood, the hot face, sleeping, the voice
+turn, the little idle expressions and the eyes that follow the pointer work on
+each. Each has its own colours, which the blurred glass behind the companion
+over a web page picks up (Cutie's are the theme's).
+
+You can also give it a look of your own: a folder of pictures, one per mood. No
 programming is needed, only a drawing program.
 
 ## Make a look in five steps
@@ -20,11 +32,11 @@ programming is needed, only a drawing program.
    `idle.svg`. Then open `look.json` in a text editor and change `"name"` (and
    `"author"`).
 4. **Reload.** Back in Settings → Companion → Look, click **Reload looks**.
-5. **Pick it.** Your look now shows beside Loopy, with its `idle` picture as the
-   thumbnail. Click it.
+5. **Pick it.** Your look now shows after the built-in ones, with its `idle`
+   picture as the thumbnail. Click it.
 
 That's a complete look. The companion pops in, bobs, hops, nods off and folds
-away with your picture, just as Loopy does. Add more pictures whenever you like
+away with your picture, just as Cutie does. Add more pictures whenever you like
 and click **Reload looks** again.
 
 ## The pictures
@@ -90,11 +102,11 @@ With fewer than two frames the companion bobs gently while it talks instead
 ```
 
 - `id`: lower-case letters, digits and dashes. Two looks can't share one, and
-  `loopy` is taken.
+  `cutie`, `bubbles`, `mooey` and `loopy` (Cutie's old id) are taken.
 - `name` is required; `author`, `version` and `description` show when you hover
   over the look in Settings.
 - `size` is optional: how big the companion is drawn, in pixels, from 48 to 240
-  on each side. Without it a look is drawn the size of Loopy (93 × 111).
+  on each side. Without it a look is drawn the size of Cutie (93 × 111).
 
 ## look.css (optional)
 
@@ -127,7 +139,7 @@ look stays out of the list with the reason.
 
 A folder that isn't a usable look is listed under **Not usable** in Settings,
 with why. If the look you picked goes missing or breaks, the companion goes back
-to Loopy and Settings says so.
+to Cutie and Settings says so.
 
 ## An example
 

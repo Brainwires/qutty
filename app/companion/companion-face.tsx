@@ -7,6 +7,9 @@
 // `.companion-face`; the idle life (Lively: micro-expressions, the eyes on the pointer) off
 // `data-expr` and the `--companion-gaze-*` offsets, as transforms of the face's parts.
 //
+// The bead is Cutie's, the default built-in look; the other built-in looks (Bubbles, Mooey) put the
+// same face on their own body instead (`builtin`, app/companion/look-bodies.tsx).
+//
 // Pure: no hooks, no timers — app/companion/companion-overlay.tsx owns the state machine and the
 // squash on poke.
 //
@@ -20,6 +23,11 @@ import type { FaceMood, FaceState } from "../../lib/companion/face-machine.ts";
 import { LEVEL_STEPS, mouthShape } from "../../lib/companion/lip-sync.ts";
 import type { MicroExpression } from "../../lib/companion/face-life.ts";
 import { DEFAULT_COMPANION_NAME } from "../../lib/companion/settings.ts";
+import {
+  BUILTIN_LOOK_ID,
+  type BuiltinLookId,
+} from "../../lib/companion/looks.ts";
+import { LookBody, LookDefs } from "./look-bodies.tsx";
 
 /** One face: the brows, the eyes' shape and pupils, the mouth, and any extras. */
 export interface Face {
@@ -413,7 +421,7 @@ function AccentDefs() {
 export interface CompanionFaceProps {
   /** The move on screen. */
   readonly state: FaceState;
-  /** Accessible name (default "Companion": Settings → Companion → Name). */
+  /** Accessible name (default "Cutie": Settings → Companion → Name). */
   readonly label?: string;
   /** The mood of the message on screen: its face, and a tinted rim on the bead (none: bare steel). */
   readonly mood?: FaceMood;
@@ -449,6 +457,12 @@ export interface CompanionFaceProps {
   readonly asleep?: boolean;
   /** Qutty's own: the companion stretches as it wakes up (`data-stretch`). */
   readonly stretching?: boolean;
+  /**
+   * Qutty's own: the built-in look (`data-look-id`; Settings → Companion → Look): the face on
+   * Cutie's steel bead (the default), on Bubbles' packed bubbles or on Mooey's cow head
+   * (app/companion/look-bodies.tsx). The face itself is the same on every look.
+   */
+  readonly builtin?: BuiltinLookId;
 }
 
 /** The mouth to draw: the lip-sync shape while speaking, else the mood's. */
@@ -491,6 +505,7 @@ export function CompanionFace(
     hot,
     asleep,
     stretching,
+    builtin = BUILTIN_LOOK_ID,
   }: CompanionFaceProps,
 ) {
   const current = mood ?? "neutral";
@@ -508,6 +523,7 @@ export function CompanionFace(
       data-expr={expression}
       data-asleep={asleep && current === "sleepy" ? "" : undefined}
       data-stretch={stretching ? "" : undefined}
+      data-look-id={builtin}
       style={{ "--companion-listen": listen }}
       viewBox={`${VB_X} ${VB_Y} ${VB_W} ${VB_H}`}
       width={String(VB_W * COMPANION_SCALE)}
@@ -524,15 +540,20 @@ export function CompanionFace(
         </radialGradient>
       </defs>
       <AccentDefs />
+      {builtin !== "cutie" && <LookDefs look={builtin} />}
       <g class="companion-face">
         <g class="companion-head">
-          <circle
-            class="companion-bead"
-            cx="80"
-            cy="76"
-            r="29"
-            fill="url(#companion-bead)"
-          />
+          {builtin === "cutie"
+            ? (
+              <circle
+                class="companion-bead"
+                cx="80"
+                cy="76"
+                r="29"
+                fill="url(#companion-bead)"
+              />
+            )
+            : <LookBody look={builtin} />}
           {isHot && <HotFlush />}
           <g class="companion-brows">
             <path d={face.brows[0]} />

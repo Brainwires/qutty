@@ -67,7 +67,7 @@ import type { Dispatch } from "denext";
 import { CompanionFace, type CompanionFaceProps } from "./companion-face.tsx";
 import { LookFace } from "./look-face.tsx";
 import { useCompanionLook } from "./use-companion-look.ts";
-import type { Look } from "../../lib/companion/looks.ts";
+import { builtinLook, type Look } from "../../lib/companion/looks.ts";
 import { DEFAULT_COMPANION_NAME } from "../../lib/companion/settings.ts";
 import { SpeechBubble } from "./speech-bubble.tsx";
 import { boxOf, useAreaOverlays, useHtmlOverlay } from "../use-html-overlay.ts";
@@ -126,7 +126,7 @@ import type { EncourageFrequency } from "../../lib/companion/settings.ts";
 
 export interface CompanionOverlayProps {
   backend: PtyBackend;
-  /** What the companion is called (Settings → Companion → Name; default "Companion"). */
+  /** What the companion is called (Settings → Companion → Name; default "Cutie"). */
   name?: string;
   corner: CompanionCorner;
   /** Whether the brain may run (else the chat box says how to turn it on). */
@@ -197,9 +197,9 @@ export interface CompanionOverlayProps {
   /** Voice mode's speaker button beside the mic (absent: no button). */
   voiceMode?: VoiceModeToggle;
   /**
-   * Settings → Companion → Look: the built-in face (`loopy`, absent) or a look's id from the looks
-   * folder (lib/companion/looks.ts), drawn instead once fetched; one that cannot be had leaves
-   * the built-in face.
+   * Settings → Companion → Look: a built-in look (`cutie` or absent, `bubbles`, `mooey`) or a
+   * look's id from the looks folder (lib/companion/looks.ts), drawn instead once fetched; one that
+   * cannot be had leaves Cutie.
    */
   look?: string;
 }
@@ -855,6 +855,7 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
             hot={showHot}
             asleep={face.layer === "sleepy"}
             stretching={sleep.stretching}
+            builtin={builtinLook(props.look)?.id}
           />
           <button
             ref={pokeRef}

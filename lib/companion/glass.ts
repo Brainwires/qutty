@@ -84,15 +84,21 @@ const rgba = (hex: string, alpha: number) =>
  * (`--accent`) in it, half see-through so the blur shows; its edge a hairline nearer the wire.
  * Dark themes take a little more of both, so the glass reads over bright pages. A token that is
  * not `#rrggbb` (a broken skin) falls back to the companion's own teal on paper.
+ *
+ * @param tint The look's own colour (lib/companion/looks.ts `BuiltinLook.tint`: Bubbles' blue,
+ *   Mooey's pink), in place of the theme's accent; none (Cutie, a user look): the accent.
  */
 export function companionGlass(
   theme: Pick<ColorTheme, "scheme" | "chrome">,
+  tint?: string | null,
 ): CompanionGlass {
   const g = GLASS[theme.scheme];
   const panel = HEX.test(theme.chrome["--panel"])
     ? theme.chrome["--panel"]
     : "#ffffff";
-  const accent = HEX.test(theme.chrome["--accent"])
+  const accent = tint && HEX.test(tint)
+    ? tint
+    : HEX.test(theme.chrome["--accent"])
     ? theme.chrome["--accent"]
     : "#17a08a";
   return {

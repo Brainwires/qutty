@@ -43,6 +43,7 @@ import {
   companionGlass,
 } from "../../lib/companion/glass.ts";
 import type { CompanionDockState } from "../../lib/companion/dock.ts";
+import { builtinLook } from "../../lib/companion/looks.ts";
 import { useVoice } from "../use-voice.ts";
 import { getPtyBackend, type PtyBackend } from "../../lib/pty-client.ts";
 import {
@@ -147,7 +148,8 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
   }, []);
 
   // The theme's colours for the bubble and the chat box: a dock's are the skin's when it brings
-  // some (its workspace window's), with the companion's tint for the glass.
+  // some (its workspace window's), with the companion's tint for the glass (the built-in look's
+  // own colour, else the theme's accent).
   const skins = useSkins(
     dock ? backend : null,
     dock ? settings.skin : DEFAULT_SKIN,
@@ -163,12 +165,16 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
         : themeById(settings.theme),
     [dock, settings.theme, skins.active, settings.skin.colors],
   );
+  const lookTint = builtinLook(companion.look)?.tint ?? null;
   useLayoutEffect(() => {
     applyChromeTheme(document.documentElement, theme);
     if (dock) {
-      applyCompanionGlass(document.documentElement, companionGlass(theme));
+      applyCompanionGlass(
+        document.documentElement,
+        companionGlass(theme, lookTint),
+      );
     }
-  }, [theme, dock]);
+  }, [theme, dock, lookTint]);
 
   const win = useFloatingWindow(
     rootRef,
