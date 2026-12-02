@@ -117,6 +117,23 @@ export function LinksSettingsSection(props: LinksSettingsProps) {
         />
         <span class="field-label">Show bookmarks bar</span>
       </label>
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-links-notify-downloads"
+          checked={settings.notifyDownloads}
+          onChange={(e) =>
+            onChange({
+              notifyDownloads: (e.target as HTMLInputElement).checked,
+            })}
+        />
+        <span class="field-label">Notify when a download finishes</span>
+      </label>
+      <span class="field-hint">
+        A system notification when a web tile's download finishes or fails while
+        Qutty is in the background. Clicking it shows the file, or the Download
+        Manager.
+      </span>
       <label class="field">
         <span class="field-label">Open files with a line in</span>
         <select

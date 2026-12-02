@@ -179,19 +179,29 @@ export function downloadStatus(d: WebDownload): string {
         : "Done";
     case "cancelled":
       return "Cancelled";
-    case "interrupted":
-      return d.reason === "network"
-        ? "Failed: network error"
-        : d.reason === "server"
-        ? "Failed: server error"
-        : d.reason === "file"
-        ? "Failed: couldn't write the file"
-        : "Failed";
+    case "interrupted": {
+      const why = failureReason(d.reason);
+      return why ? `Failed: ${why}` : "Failed";
+    }
     case "progressing": {
       const got = formatBytes(d.receivedBytes);
       const of = d.totalBytes ? ` of ${formatBytes(d.totalBytes)}` : "";
       return `${d.paused ? "Paused, " : ""}${got}${of}`;
     }
+  }
+}
+
+/** Why a download failed, in words (`""` when the runtime did not say anything more useful). */
+export function failureReason(reason: string | undefined): string {
+  switch (reason) {
+    case "network":
+      return "network error";
+    case "server":
+      return "server error";
+    case "file":
+      return "couldn't write the file";
+    default:
+      return "";
   }
 }
 

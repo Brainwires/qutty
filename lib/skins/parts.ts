@@ -82,6 +82,10 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   cls("web-btn", "A button in a web tile's toolbar."),
   part("web-address", "A web tile's address field."),
   part("web-chrome", "A web tile's bars under its header (bookmarks, find)."),
+  part(
+    "web-downloads",
+    "A web tile's download bar, under its header (one row per download).",
+  ),
   cls("menu", "A menu or popover (bar menus, tile menus, context menus)."),
   cls(
     "menu-item",
@@ -103,6 +107,14 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   ),
   part("dialog-backdrop", "The dimmed layer behind a dialog."),
   part("dialog", "A dialog (Settings, Connections, …)."),
+  part(
+    "download-manager",
+    "The Download Manager's list (every web tile's downloads).",
+  ),
+  part(
+    "download-row",
+    "One download in the Download Manager; `[data-state]` says what it is doing.",
+  ),
   cls("settings-dialog", "The Settings dialog."),
   cls("settings-tab", "A category in the Settings sidebar."),
   part("settings-group", "A titled group of settings."),

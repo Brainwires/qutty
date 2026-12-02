@@ -159,6 +159,8 @@ import {
 import { openWebDialog, useWebDialog } from "./web-stores.ts";
 import { BookmarkManager } from "./bookmark-manager.tsx";
 import { HistoryDialog } from "./history-dialog.tsx";
+import { DownloadsDialog } from "./downloads-dialog.tsx";
+import { useDownloads } from "./use-downloads.ts";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import { focusAgentTile } from "./agent-tile.tsx";
 import { focusScmTile } from "./scm-tile.tsx";
@@ -397,6 +399,10 @@ function WorkspaceView() {
     },
     state.focusedId ? hubTileOf(state.focusedId) : undefined,
   );
+  // Every web tile's downloads, app-wide (the backend's; the Download Manager shows them).
+  useDownloads(managerRef.current?.backend ?? null, {
+    notify: state.settings.links.notifyDownloads,
+  });
 
   const closeTerminal = useCallback((id: string) => {
     // An agent tile's session ends with it.
@@ -475,6 +481,9 @@ function WorkspaceView() {
     revealFile: (path) =>
       void managerRef.current?.backend.linkOpen({ kind: "reveal", path })
         .catch((err) => console.warn("web tile: reveal failed", err)),
+    reportDownload: (id, download) =>
+      void managerRef.current?.backend.downloads.report(id, download)
+        .catch((err) => console.warn("web tile: download not reported", err)),
     platform,
   }), [
     webEngine,
@@ -1397,6 +1406,7 @@ function WorkspaceView() {
             ? {
               onBookmarks: () => openWebDialog({ kind: "bookmarks" }),
               onHistory: () => openWebDialog({ kind: "history" }),
+              onDownloads: () => openWebDialog({ kind: "downloads" }),
             }
             : {}),
           ...(ollama.status.installed
@@ -1708,6 +1718,20 @@ function WorkspaceView() {
       {webDialog?.kind === "history" && (
         <HistoryDialog
           open={openFromDialog}
+          onClose={() => {
+            openWebDialog(null);
+            refocus();
+          }}
+        />
+      )}
+      {webDialog?.kind === "downloads" && (
+        <DownloadsDialog
+          backend={manager?.backend ?? null}
+          canPause={webEngine?.capabilities.downloadPause === true}
+          {...(webEngine?.capabilities.downloads
+            ? { retry: (url: string) => void openWebTile(url) }
+            : {})}
+          platform={platform}
           onClose={() => {
             openWebDialog(null);
             refocus();

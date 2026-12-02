@@ -178,6 +178,7 @@ export function withBackendSpy(
     },
     skins: backend.skins,
     scm: backend.scm,
+    downloads: backend.downloads,
     sysSample: () => backend.sysSample(),
     onData: (id, cb) => backend.onData(id, cb),
     onExit: (id, cb) => backend.onExit(id, cb),

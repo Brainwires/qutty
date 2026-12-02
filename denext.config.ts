@@ -119,6 +119,11 @@ export default {
         // files, folders and the editor, through hidden PTYs as well (Denext's `shell`
         // capability only opens paths inside the app's own folders).
         "./desktop/links.ts",
+        // The web tiles' downloads (`desktop/downloads.ts`): the app-wide list the Download
+        // Manager shows, every window's, kept in `downloads.json` in the app-support folder
+        // (through libc); Open and Show in Finder go through the links' hidden PTYs; the
+        // "Download finished / failed" notifications go through the shared notifier.
+        "./desktop/downloads.ts",
         // User skins (`desktop/skins.ts`): the skins folder in the app-support folder, each
         // skin checked and its stylesheet sanitized with its assets inlined before the page
         // gets it (docs/skins.md). Reads only, plus the template copy through libc; the folder

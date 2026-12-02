@@ -92,7 +92,7 @@ export interface NativeMenuHandlers {
   launch(entry: LaunchEntry): void;
   openWebPage(): void;
   /** The web tiles' bookmark manager or History. */
-  openWebDialog(dialog: "bookmarks" | "history"): void;
+  openWebDialog(dialog: "bookmarks" | "history" | "downloads"): void;
   openOllama(): void;
   /** Move the focused tile to window `to` (`"new"`: a new window). */
   moveTile(to: string): void;
