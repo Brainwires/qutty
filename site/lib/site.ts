@@ -6,7 +6,7 @@ export const SITE_ORIGIN = "https://qutty.org";
 export const TAGLINE = "The terminal you're using gets the most space.";
 
 export const DESCRIPTION =
-  "Qutty is a tiling terminal for macOS and Linux, built for coding agents. The focused terminal gets the most space, agents in your tiles can talk to each other, and Claude Code, Codex and other harnesses get a GUI around their terminal. Free and open source (MIT).";
+  "Qutty is a tiling terminal for macOS and Linux, built for coding agents. The focused terminal gets the most space, agents in your tiles can talk to each other, and Claude Code, Codex and other harnesses run in a plain terminal or in Qutty's chat view. Free and open source (MIT).";
 
 export const GITHUB_URL = "https://github.com/Brainwires/qutty";
 export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;

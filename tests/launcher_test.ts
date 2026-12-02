@@ -313,7 +313,7 @@ Deno.test("launchTree: Web Browser, Shell, SSH, Terminal, Coding, in that order"
   };
   assertEquals(
     detail(3, "Claude Code"),
-    "Claude Code in a terminal, with Qutty's overlay",
+    "Claude Code in a plain terminal",
   );
   assertEquals(
     detail(4, "Claude Code"),

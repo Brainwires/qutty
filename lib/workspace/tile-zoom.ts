@@ -1,8 +1,8 @@
 /**
  * Per-tile zoom: View → Zoom In / Zoom Out / Actual Size (⌘= / ⌘- / ⌘0, Ctrl elsewhere) act on
  * the focused tile only. A terminal tile scales its own font (a factor over Settings' terminal
- * font size; the PTY refits to the new cell), an agent tile and a harness overlay's prompt scale
- * their content by the same factor, and a web tile zooms its page (remembered per site, as before:
+ * font size; the PTY refits to the new cell), an agent tile scales its content by the same
+ * factor, and a web tile zooms its page (remembered per site, as before:
  * lib/web/zoom.ts). The steps are the browsers' (lib/web/zoom.ts `stepZoom`), so a terminal at
  * 125% and a page at 125% read the same.
  *

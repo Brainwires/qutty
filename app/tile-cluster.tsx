@@ -46,12 +46,6 @@
 // maximize), the others behind it; a maximized tile does not drag. A web tile hears when another
 // tile covers it from above (`setOccluded`, for a native engine that draws above HTML).
 //
-// The harness overlay (`harnessOf` says a terminal runs a coding-agent harness and the overlay is
-// on for it; app/harness-overlay.tsx): the header shows the harness's card and the body frames the
-// terminal with a side rail and a prompt box. The terminal's host is the body frame's first child
-// either way, so the overlay coming or going never remounts the xterm; the host's ResizeObserver
-// refits the terminal as the prompt box grows. Such a tile is never scaled.
-//
 // With the native web engine (whose views draw above all HTML) a tile that is being dragged,
 // entering, leaving or sliding to a new place counts as an open overlay (`useHtmlOverlay`): every
 // web view shows its snapshot while tiles move, so no tile passes under a page.
@@ -86,12 +80,6 @@ import { AgentBody, AgentHead, type AgentTileHooks } from "./agent-tile.tsx";
 import { ScmBody, type ScmTileHooks } from "./scm-tile.tsx";
 import { HARNESS_COLORS } from "../lib/agent/avatar.ts";
 import { agentHarness } from "../lib/agent/tile.ts";
-import {
-  HarnessControls,
-  HarnessHead,
-  type HarnessHooks,
-  type HarnessView,
-} from "./harness-overlay.tsx";
 
 /** The workspace's additions to a tile (SSH tiles, agent badges). */
 interface TileExtras {
@@ -111,10 +99,6 @@ interface TileExtras {
   agent?: AgentTileHooks;
   /** What Source Control tiles (an entry with `scm`) are drawn with (app/scm-tile.tsx). */
   scm?: ScmTileHooks;
-  /** The harness a terminal runs, when its overlay shows (app/harness-overlay.tsx). */
-  harnessOf?(entry: TerminalEntry): HarnessView | undefined;
-  /** What harness overlays are drawn with. */
-  harness?: HarnessHooks;
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
   /** A header dragged out of the window may move its tile to another window. */
@@ -199,8 +183,6 @@ export function TileCluster(props: TileClusterProps) {
           web={props.web}
           agent={props.agent}
           scm={props.scm}
-          harnessOf={props.harnessOf}
-          harness={props.harness}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -389,30 +371,21 @@ function TerminalTile(props: TerminalTileProps) {
   const agent = entry.chat ? props.agent : undefined;
   // A Source Control tile: its panel (no terminal either).
   const scm = entry.scm ? props.scm : undefined;
-  // A terminal running a harness, framed by its overlay.
-  const harnessView = !web && !agent && !scm && props.harness
-    ? props.harnessOf?.(entry)
-    : undefined;
-  const harness = harnessView && props.harness;
-  // The tile's zoom: a terminal's font (the terminal manager), an agent tile's or a harness
-  // prompt's content (`--tile-zoom`, styles.css). A web tile's page zooms itself.
+  // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
+  // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
   const zoom = web ? 1 : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
-  // The harness's (or the agent tile's backend's) brand colour, for its cards (the theme's accent
-  // when it has none).
+  // The agent tile's backend's brand colour, for its cards.
   const tileStyle = {
     ...style,
-    ...(harnessView?.spec.color ? { "--harness": harnessView.spec.color } : {}),
     ...(agent ? { "--harness": HARNESS_COLORS[agentHarness(entry.chat)] } : {}),
     ...(zoomed ? { "--tile-zoom": String(zoom) } : {}),
   };
-  // A web or agent tile's body is never scaled: it has no terminal to keep at one size. Nor is a
-  // harness overlay's (its frame is not the plain body the scale maths measures).
-  const full = web || agent || scm || harnessView ? null : props.full;
+  // A web or agent tile's body is never scaled: it has no terminal to keep at one size.
+  const full = web || agent || scm ? null : props.full;
   const classes = ["tile", `is-${phase}`];
   if (agent) classes.push("is-agent");
   if (scm) classes.push("is-scm");
-  if (harnessView) classes.push("is-harness");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -451,7 +424,6 @@ function TerminalTile(props: TerminalTileProps) {
       data-web={web ? "true" : undefined}
       data-agent-tile={agent ? "true" : undefined}
       data-scm-tile={scm ? "true" : undefined}
-      data-harness={harnessView?.spec.id}
       data-sandbox={entry.sandbox ? "true" : undefined}
       data-tint={tint}
       data-broadcast={broadcasting ? "true" : undefined}
@@ -543,9 +515,6 @@ function TerminalTile(props: TerminalTileProps) {
           </span>
           {web && <WebToolbar view={web} />}
           {agent && <AgentHead entry={entry} hooks={agent} />}
-          {harness && harnessView && (
-            <HarnessHead entry={entry} view={harnessView} hooks={harness} />
-          )}
           <span class="tile-meta" data-part="tile-meta">
             {props.renderHeadActions?.(entry)}
             {props.agentOf?.(id)?.resumed && (
@@ -650,30 +619,13 @@ function TerminalTile(props: TerminalTileProps) {
           : scm
           ? <ScmBody entry={entry} hooks={scm} focused={focused} />
           : (
-            // The terminal's frame: just its host (`display: contents`), or, with the harness
-            // overlay, the host as a card beside the side rail, over the prompt box.
             <div
-              class={`term-frame${harnessView ? " harness-frame" : ""}`}
-              data-testid={harnessView ? "harness-frame" : undefined}
-            >
-              <div
-                class="tile-body"
-                data-part="tile-body"
-                data-testid="tile-body"
-                ref={hostRef}
-                style={full ? scaledBodyStyle(full, rect, focused) : undefined}
-              />
-              {harness && harnessView && (
-                <HarnessControls
-                  entry={entry}
-                  view={harnessView}
-                  hooks={harness}
-                  maximized={props.maximized}
-                  onMaximize={() => props.onMaximize(id)}
-                  onRestore={() => props.onRestore(id)}
-                />
-              )}
-            </div>
+              class="tile-body"
+              data-part="tile-body"
+              data-testid="tile-body"
+              ref={hostRef}
+              style={full ? scaledBodyStyle(full, rect, focused) : undefined}
+            />
           )}
         {full && (
           // Hidden (CSS) rather than unmounted once focused: the pointerdown that focuses the

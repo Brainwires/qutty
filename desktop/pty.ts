@@ -1060,7 +1060,7 @@ export class PtyHost {
     const taps = this.#taps();
     if (taps?.data) tap("data", () => taps.data!(t.id, data));
     // A program that quits back to its shell is followed by the shell's prompt: output that
-    // finds another foreground group tells the page at once (a harness tile's overlay goes),
+    // finds another foreground group tells the page at once (the tile's title follows),
     // with or without the shell's OSC 133 marks. One cheap OS query per flush.
     let fg: number | undefined;
     if (this.#foreground && !t.finalized) {

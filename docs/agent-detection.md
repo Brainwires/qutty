@@ -81,11 +81,11 @@ all = ["enter to select", "esc to cancel"]
 | Field             | Meaning                                                                                                                                                                                                                  |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `id`              | Lower-case letters, digits, `.`, `_`, `-`. Without one, the file name is used. The hub calls the tile's harness by it (`claude`, `codex`, …).                                                                            |
-| `label`           | The agent's name in the overlay.                                                                                                                                                                                         |
+| `label`           | The agent's display name.                                                                                                                                                                                                |
 | `process.names`   | Foreground process names (the base name, any case).                                                                                                                                                                      |
 | `process.argv`    | Regular expressions tested against each of the foreground process's first three arguments. A CLI written in Node or Python is `node` or `python3` to the OS, so `node /opt/homebrew/bin/gemini` is matched on `argv[1]`. |
 | `lines`           | How many lines at the bottom of the screen are read (default 15, at most 60).                                                                                                                                            |
-| `interrupt`       | What the overlay's Interrupt button sends: `esc` (the default) or `ctrl-c`.                                                                                                                                              |
+| `interrupt`       | The key that interrupts the agent: `esc` (the default) or `ctrl-c`.                                                                                                                                                      |
 | `working`         | Matchers for "working": spinners, `esc to interrupt`, …                                                                                                                                                                  |
 | `blocked`         | Matchers for "waiting for you": the agent's approval or question UI.                                                                                                                                                     |
 | `idle`            | Matchers for its prompt. These are optional: a screen nothing matches counts as idle.                                                                                                                                    |
@@ -115,8 +115,8 @@ A plain string is short for `{ "text": "…" }`.
 3. **Then `idle`.** Anything else is idle too.
 
 The first matcher that fires decides the state. The state goes into the same
-status that the tile badges, the overlay and the companion use: working is
-**busy**, blocked is **waiting**, idle is **idle**.
+status that the tile badges and the companion use: working is **busy**, blocked
+is **waiting**, idle is **idle**.
 
 Every tile whose agent is **waiting** counts on the app icon's badge (the Dock
 on macOS): the number of terminals, in every window, with an agent waiting for

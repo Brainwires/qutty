@@ -71,8 +71,8 @@ export interface TileMoveApi {
   /** Another window's tile dragged over this one. */
   hover: DropHover | null;
   /**
-   * Open the header menu of tile `id` at (`x`, `y`): `extra` items first (the harness overlay's
-   * "GUI overlay"), then the windows it can move to.
+   * Open the header menu of tile `id` at (`x`, `y`): `extra` items first ("Source Control for
+   * This Folder", "Don't resume this agent"), then the windows it can move to.
    */
   openMenu(id: string, x: number, y: number, extra?: LinkMenuItem[]): void;
   menu: TileMoveMenu | null;

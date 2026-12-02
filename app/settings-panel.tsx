@@ -104,8 +104,6 @@ export interface SettingsPanelProps {
   onInactiveTiles(mode: InactiveTiles): void;
   /** Settings → Layout: whether the focused tile moves to the main spot. */
   onFocusToMain(on: boolean): void;
-  /** Settings → Tiles → "Show a GUI around agent harnesses". */
-  onHarnessOverlay(on: boolean): void;
   /** Settings → Agents → "Badge the app icon with waiting agents". */
   onDockBadge(on: boolean): void;
   /** Settings → Tiles. */
@@ -719,10 +717,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
       <TileSettingsSection
         activity={settings.activity}
         tileTitle={settings.tileTitle}
-        harnessOverlay={settings.harnessOverlay}
         onActivity={props.onActivity}
         onTileTitle={props.onTileTitle}
-        onHarnessOverlay={props.onHarnessOverlay}
       />
     ),
     links: (

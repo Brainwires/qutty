@@ -17,7 +17,7 @@
 // Dragging the companion (app/companion/use-companion-drag.ts) moves it to another corner: past a
 // few pixels a press is a drag, not a click; on release it snaps to the nearest corner, which is
 // saved as Settings → Companion → Corner (`onCorner`). In its corner it keeps off the prompt boxes
-// and the harness overlay's rail (app/companion/use-companion-dodge.ts): over one, it moves beside
+// and the agent tiles' rails (app/companion/use-companion-dodge.ts): over one, it moves beside
 // or above it, so a drop over a prompt box settles next to it.
 //
 // The bubble never takes the keyboard by itself (a question can arrive mid-typing); after a
@@ -563,7 +563,7 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     onDrop: (corner) => props.onCorner?.(corner),
     ...(props.mover ? { mover: props.mover } : {}),
   });
-  // Off the prompt boxes and the harness rail (app/companion/use-companion-dodge.ts).
+  // Off the prompt boxes and the agent tiles' rails (app/companion/use-companion-dodge.ts).
   useCompanionDodge(
     overlayRef,
     !props.floating,

@@ -1,4 +1,4 @@
-// Keeping the companion off the prompt boxes and the harness overlay's rail, the DOM side of
+// Keeping the companion off the prompt boxes and the agent tiles' rails, the DOM side of
 // lib/companion/dodge.ts. The overlay rests in its corner of the tile area; where the companion
 // (its stage: the face and the buttons beside it) would cover a prompt box (`data-part="composer"`)
 // or anything marked `data-companion-avoid`, it moves off it (`--companion-dodge-x` / `-y`, a

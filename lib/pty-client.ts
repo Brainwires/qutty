@@ -345,8 +345,8 @@ export interface PtyBackend {
   /** Tell the hub terminal `ptyId`'s title (agents see it in `list_peers`). */
   hubSetLabel(ptyId: string, label: string): Promise<void>;
   /**
-   * Rename terminal `ptyId`'s hub tile (the harness overlay's header): the name it got; rejects
-   * with the reason (taken, unusable).
+   * Rename terminal `ptyId`'s hub tile: the name it got; rejects with the reason (taken,
+   * unusable).
    */
   hubRename(ptyId: string, name: string): Promise<string>;
   /** Terminal `ptyId`'s "Don't resume this agent" (its tile's header menu). */

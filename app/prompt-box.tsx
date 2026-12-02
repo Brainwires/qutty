@@ -1,6 +1,5 @@
-// The prompt box and the side rail, shared by the agent tile (app/agent-tile.tsx: a chat with a
-// coding agent) and the harness overlay (app/harness-overlay.tsx: the GUI around a harness's own
-// terminal UI). The parts without a DOM are lib/agent/prompt-box.ts.
+// The prompt box and the side rail of the agent tile (app/agent-tile.tsx: a chat with a coding
+// agent). The parts without a DOM are lib/agent/prompt-box.ts.
 //
 // - `PromptBox`: the composer, a card in the UI font. One line at first, it grows with its text
 //   to eight lines (then scrolls); Enter sends, Shift+Enter is a new line; ↑ at the text's start
@@ -15,7 +14,7 @@
 // - `SideRail`: jump to the top, jump to the latest, maximize / restore the tile, and read aloud
 //   (the companion's voice; again to stop).
 //
-// Each instance names its test ids with a prefix (`agent-input`, `harness-input`). No new
+// Each instance names its test ids with a prefix (`agent-input`). No new
 // shortcuts: inside the box the usual text keys. No timers: the caret goes where an insert left it
 // in a layout effect.
 
@@ -75,7 +74,7 @@ export function useDismiss(
 // ---------------------------------------------------------------------------------------------
 
 /** A side rail button (an icon; a press does not take the keyboard from where it is). */
-export function RailButton(
+function RailButton(
   props: {
     testid: string;
     label: string;
@@ -126,8 +125,6 @@ export function SideRail(
   props: {
     /** Test ids: `<prefix>-rail`, `<prefix>-top`, … */
     testPrefix: string;
-    /** Extra classes (the harness overlay's rail sits beside the terminal, not over it). */
-    class?: string;
     speech: Speech | undefined;
     /** What Read aloud reads (`""`: nothing to read); called when it is pressed. */
     speakText(): string;
@@ -144,7 +141,7 @@ export function SideRail(
   const { speech, testPrefix: p } = props;
   return (
     <div
-      class={`agent-rail${props.class ? ` ${props.class}` : ""}`}
+      class="agent-rail"
       data-testid={`${p}-rail`}
       data-companion-avoid=""
     >
@@ -205,14 +202,8 @@ const TEXT_NAME =
   /\.(txt|md|markdown|json|jsonc|ya?ml|toml|ini|csv|tsv|log|xml|html?|css|scss|less|[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|php|sh|zsh|bash|fish|sql|lua|pl|r|ex|exs|erl|hs|ml|scala|clj|vue|svelte|dockerfile|gitignore|env)$/i;
 
 /** A dropped or pasted file as an attachment, or why not. */
-async function attachmentOf(
-  file: File,
-  images: boolean,
-): Promise<AgentAttachment | string> {
+async function attachmentOf(file: File): Promise<AgentAttachment | string> {
   if (IMAGE_TYPES.test(file.type)) {
-    if (!images) {
-      return `${file.name}: a picture cannot be typed into a terminal`;
-    }
     if (file.size > MAX_IMAGE) {
       return `${file.name} is too large (3 MB at most)`;
     }
@@ -239,9 +230,7 @@ async function attachmentOf(
       data: await file.text(),
     };
   }
-  return images
-    ? `${file.name}: only images and text files can be attached`
-    : `${file.name}: only text files can be attached`;
+  return `${file.name}: only images and text files can be attached`;
 }
 
 /** A stored list of prompts (none where storage is blocked). */
@@ -324,8 +313,6 @@ export interface Capture {
 export interface PromptBoxProps {
   /** Test ids: `<prefix>-input`, `<prefix>-send`, … */
   testPrefix: string;
-  /** Extra classes on the box. */
-  class?: string;
   /** Sending does nothing yet (the agent has not started). */
   disabled: boolean;
   /** Short: "Ask Claude…". */
@@ -337,8 +324,6 @@ export interface PromptBoxProps {
   sendTitle: string;
   /** Messages waiting to be sent (an agent tile's queue), above the text. */
   queue?: readonly string[];
-  /** Pictures can be attached (an agent tile; a terminal takes text only). */
-  images: boolean;
   /** This tile's own prompts, oldest first (↑ brings them back first). */
   own(): string[];
   /** Send the prompt (trimmed) and its attachments. */
@@ -433,7 +418,7 @@ export function PromptBox(props: PromptBoxProps) {
     const out: AgentAttachment[] = [];
     const notes: string[] = [];
     for (const f of Array.from(list)) {
-      const a = await attachmentOf(f, props.images);
+      const a = await attachmentOf(f);
       if (typeof a === "string") notes.push(a);
       else out.push(a);
     }
@@ -552,9 +537,7 @@ export function PromptBox(props: PromptBoxProps) {
   const empty = !text && files.length === 0;
   return (
     <div
-      class={`agent-prompt${props.class ? ` ${props.class}` : ""}${
-        dragging ? " is-dragging" : ""
-      }`}
+      class={`agent-prompt${dragging ? " is-dragging" : ""}`}
       data-part="composer"
       data-testid={`${p}-prompt`}
       data-empty={empty ? "true" : undefined}
@@ -650,9 +633,7 @@ export function PromptBox(props: PromptBoxProps) {
         <span class="agent-tool-group" data-group="compose">
           <ToolButton
             testid={`${p}-attach`}
-            label={props.images
-              ? "Attach files (or drop or paste them)"
-              : "Attach text files (or drop them): typed after the prompt"}
+            label="Attach files (or drop or paste them)"
             onClick={() => fileRef.current?.click()}
           >
             <path d="M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.2-4.2" />

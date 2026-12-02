@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.8.8 — 2026-12-01
+
+- Terminal tiles are just terminals again. Claude Code, Codex, Gemini CLI,
+  opencode, aider and other agents opened from + → Terminal (or started by hand
+  in any terminal) now run in a plain terminal tile, with no header card, "Ask
+  Claude…" prompt box or side rail drawn around them. For a GUI, use + → Coding:
+  Qutty's chat view, with the agent running headless behind it. Settings → Tiles
+  → "Show a GUI around agent harnesses" and the "GUI overlay" item in a tile's
+  header menu are gone; a saved choice for either is simply ignored, and saved
+  workspaces open as before. Qutty still recognises the agents in your
+  terminals: their name and status on the tile's header, the activity dots, the
+  app icon's badge for agents waiting on you, the companion, and resuming them
+  after a restart all work as before. The Terminal menu's tooltips now say "in a
+  plain terminal".
+
 ## 0.8.7 — 2026-12-01
 
 - Web tiles: the companion now sits on frosted glass in its own colours when it

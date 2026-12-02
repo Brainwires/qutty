@@ -2,8 +2,8 @@
 // `+` opens), and the arrow beside it opens a menu of what a new tile can be, in submenus
 // (lib/launcher.ts `launchTree`): Web Browser ▸ (Open, History, Bookmark Manager), Shell ▸ (the
 // default shell first, then the other installed shells), SSH ▸ (Connections Manager, then the
-// saved hosts), Terminal ▸ (the agent tools, Claude Code, Codex, ..., in a terminal with Qutty's
-// overlay, and Ollama's recent harness × model pairs) and Coding ▸ (Qutty's chat view on Claude
+// saved hosts), Terminal ▸ (the agent tools, Claude Code, Codex, ..., each in a plain terminal,
+// and Ollama's recent harness × model pairs) and Coding ▸ (Qutty's chat view on Claude
 // Code, Codex, Ollama, the Anthropic API, each with its presets, and "Ollama models…"
 // (app/ollama-dialog.tsx) when Ollama is installed). Below them: "Run in sandbox" while the window
 // has a shared sandbox, Source Control and Worktrees….

@@ -1,6 +1,6 @@
 // An agent tile's insides (the frame — position, phase, header, close — is app/tile-cluster.tsx's,
-// shared with the terminals and web tiles): a coding agent's chat, in the harness overlay's card
-// look (the styles under "The agent tile's card look" in public/styles.css).
+// shared with the terminals and web tiles): a coding agent's chat, in a card look (the styles
+// under "The agent tile's card look" in public/styles.css).
 //
 // - The header card (`AgentHead`): the agent's avatar (app/agent-avatar.tsx, in its backend's
 //   colour), its name (its hub name; click to edit), the backend, the model picker (the backend's
@@ -30,7 +30,7 @@
 //   take one), saved prompts (inserted at the caret; the current prompt saved), the history menu,
 //   hold-to-dictate (with the companion), Stop (or Escape) and Send; typing while the agent works
 //   queues the message. History and saved prompts live in localStorage. The rail and the box
-//   are app/prompt-box.tsx, shared with the harness overlay (app/harness-overlay.tsx).
+//   are app/prompt-box.tsx.
 //
 // Focus: the focused tile's prompt box takes the keyboard (`focusAgentTile`, and an effect once it
 // renders focused), as a terminal does. No new shortcuts: inside the box the usual text keys.
@@ -443,11 +443,8 @@ function Chevron() {
   );
 }
 
-/**
- * The agent's name: text until clicked, then a field (Enter or leaving it renames). The harness
- * overlay's header has one too (`testid` `harness-name`).
- */
-export function NameField(
+/** The agent's name: text until clicked, then a field (Enter or leaving it renames). */
+function NameField(
   props: {
     name: string;
     onRename(name: string): Promise<void>;
@@ -1229,7 +1226,7 @@ function Markdown(props: { text: string; openUrl(url: string): void }) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The prompt box (app/prompt-box.tsx, shared with the harness overlay)
+// The prompt box (app/prompt-box.tsx)
 // ---------------------------------------------------------------------------------------------
 
 function Prompt(
@@ -1263,7 +1260,6 @@ function Prompt(
         ? "Queue (Enter): sent when this turn is done"
         : "Send (Enter)"}
       queue={t?.queue ?? []}
-      images
       own={() =>
         (t?.rows ?? []).flatMap((r) => r.type === "user" ? [r.text] : [])}
       onSend={(text, files) => {

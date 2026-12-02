@@ -413,7 +413,8 @@ function serializeLlms(pages: PageInfo[]): string {
 > A tiling terminal for macOS and Linux, built for coding agents. The focused terminal gets the
 > most space (the cascade layout), agents in different tiles can message each other and read
 > each other's screens over a per-terminal MCP server, and Claude Code, Codex, Gemini CLI,
-> opencode and aider get a GUI around their own terminal UI. Free and open source (MIT).
+> opencode and aider run in a plain terminal, or Claude Code and Codex in Qutty's chat view with
+> the agent running headless. Free and open source (MIT).
 
 Every page is also served as Markdown: append \`.md\` to its path, or send
 \`Accept: text/markdown\`.

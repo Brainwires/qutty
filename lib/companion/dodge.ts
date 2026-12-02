@@ -1,7 +1,6 @@
 /**
  * Keeping the companion off the controls it would cover (app/companion/use-companion-dodge.ts is
- * the DOM side): the prompt box of an agent tile or a harness overlay, and the overlay's side
- * rail. The companion rests in a corner of the tile area; where that corner's place overlaps one
+ * the DOM side): an agent tile's prompt box and its side rail. The companion rests in a corner of the tile area; where that corner's place overlaps one
  * of them, it moves the shortest way that clears it (by a small gap) and stays in
  * the area: above a prompt box that runs along the bottom, beside a rail that runs down the side.
  * A drag that drops it over one ends the same way, since a drop snaps to a corner first.

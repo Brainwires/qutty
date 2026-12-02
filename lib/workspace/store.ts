@@ -124,7 +124,7 @@ export const INACTIVE_TILE_MODES: readonly InactiveTiles[] = [
 
 /**
  * Settings → Appearance → Chat text: the type scale of agent tiles' transcripts and of every prompt
- * box (an agent tile's, a harness overlay's). Not the terminal's font (Settings → Font). The app
+ * box (an agent tile's). Not the terminal's font (Settings → Font). The app
  * puts it on <html> as `data-chat-size`; public/styles.css turns it into `--chat-size` (13 / 15 /
  * 17 px body text) and the sizes derived from it.
  */
@@ -208,13 +208,6 @@ export interface TerminalEntry extends TileSignals {
   chat?: AgentChat;
   /** Set for a Source Control tile (app/scm-tile.tsx): the repository it shows, no PTY. */
   scm?: ScmTile;
-  /** The foreground process, from the last `info` poll (`claude`, `zsh`; harness detection). */
-  process?: string;
-  /**
-   * This tile's choice of the harness overlay (its header menu's "GUI overlay"); unset: Settings →
-   * Tiles → "Show a GUI around agent harnesses".
-   */
-  guiOverlay?: boolean;
   /**
    * Minimized to the switcher bar: left out of the layout and of focus cycling, its shell (or
    * page) still running. Restoring it (its chip, `focus`, `restoreTile`) tiles it again.
@@ -281,11 +274,6 @@ export interface Settings extends FontSettings {
   tileTitle: TileTitle;
   /** Settings → Layout: the view a new workspace starts in (each one keeps its own after). */
   defaultView: ViewMode;
-  /**
-   * Settings → Tiles: a terminal running a coding-agent harness gets the GUI overlay
-   * (app/harness-overlay.tsx), unless its own header menu turned it off.
-   */
-  harnessOverlay: boolean;
   /**
    * View → "Zoom All Tiles Together": zooming changes one shared level (`sharedZoom`) that every
    * tile in every window shows, instead of the focused tile's own zoom.
@@ -392,11 +380,8 @@ export type WorkspaceAction =
     message?: string;
   }
   | { type: "restarted"; id: string; now: number }
-  /** The `info` poll's title, and its foreground process (harness detection). */
-  | { type: "title"; id: string; title: string; process?: string }
-  /** Tile `id`'s header menu: the harness overlay on or off for it (`undefined`: as Settings say). */
-  | { type: "setGuiOverlay"; id: string; on: boolean | undefined }
-  | { type: "setHarnessOverlay"; on: boolean }
+  /** The `info` poll's title. */
+  | { type: "title"; id: string; title: string }
   /** Settings → Agents: the app icon's badge of waiting agents on or off. */
   | { type: "setDockBadge"; on: boolean }
   /** Settings → Appearance → Chat text: the agent chat's type scale. */
@@ -505,7 +490,6 @@ export const DEFAULT_SETTINGS: Settings = {
   activity: { ...DEFAULT_ACTIVITY },
   tileTitle: "program",
   defaultView: "tiled",
-  harnessOverlay: true,
   zoomTogether: false,
   sharedZoom: 1,
   agentPresets: [],
@@ -650,9 +634,8 @@ export function sanitizeSettings(
     out.inactiveTiles = r.inactiveTiles as InactiveTiles;
   }
   if (typeof r.focusToMain === "boolean") out.focusToMain = r.focusToMain;
-  if (typeof r.harnessOverlay === "boolean") {
-    out.harnessOverlay = r.harnessOverlay;
-  }
+  // `harnessOverlay` (Settings → Tiles → "Show a GUI around agent harnesses", gone in 0.8.8) is
+  // left behind with any other key this version does not know.
   if (typeof r.dockBadge === "boolean") out.dockBadge = r.dockBadge;
   if (CHAT_TEXT_SIZES.includes(r.chatTextSize as ChatTextSize)) {
     out.chatTextSize = r.chatTextSize as ChatTextSize;
@@ -1227,20 +1210,7 @@ function reduceCore(
       ) {
         return state;
       }
-      return updateTerminal(state, action.id, {
-        title: action.title,
-        ...(action.process !== undefined ? { process: action.process } : {}),
-      });
-    case "setGuiOverlay":
-      return updateTerminal(state, action.id, {
-        guiOverlay: typeof action.on === "boolean" ? action.on : undefined,
-      });
-    case "setHarnessOverlay":
-      if (state.settings.harnessOverlay === action.on) return state;
-      return withSettings(state, {
-        ...state.settings,
-        harnessOverlay: action.on === true,
-      });
+      return updateTerminal(state, action.id, { title: action.title });
     case "setDockBadge":
       if (state.settings.dockBadge === action.on) return state;
       return withSettings(state, {
