@@ -9,7 +9,7 @@
 // brain may run, which brain (headless Claude Code with its model, a local Ollama model that can
 // call tools, from the Ollama helper's tracked models, or Anthropic's API with the user's key,
 // which the hub keeps in the OS keychain: app/companion/api-key-field.tsx) and the brain's status,
-// and "Companion activity": the companion's privileged actions from the audit log, newest first
+// the tools it may use (app/companion/tool-settings.tsx), and "Companion activity": the companion's privileged actions from the audit log, newest first
 // (the full log is companion-audit.jsonl in the app-support folder).
 
 import { useEffect, useState } from "denext";
@@ -38,6 +38,7 @@ import { ReactionSettings } from "./reaction-settings.tsx";
 import { MessageSettings } from "./message-settings.tsx";
 import { ApiKeyField } from "./api-key-field.tsx";
 import { LookSettings } from "./look-settings.tsx";
+import { ToolSettings } from "./tool-settings.tsx";
 import { SettingsGroup, SettingsLink } from "../settings-ui.tsx";
 import type { FloatingSupport } from "../../lib/companion/floating.ts";
 
@@ -302,6 +303,13 @@ export function CompanionSettingsSection(props: CompanionSettingsProps) {
             : "Status unknown"}. It starts on first use and acts on tiles
           through the agent hub.
         </span>
+      </SettingsGroup>
+      <SettingsGroup title="Tools" testid="companion-tool-settings">
+        <ToolSettings
+          tools={settings.tools}
+          name={settings.name}
+          onChange={(tools) => onChange({ tools })}
+        />
       </SettingsGroup>
       <SettingsGroup title="Activity">
         <div class="field">

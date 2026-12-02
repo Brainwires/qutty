@@ -7,7 +7,12 @@
 import { useEffect, useRef } from "denext";
 import { flatEntries, type LaunchSection } from "../lib/launcher.ts";
 import type { ControlRequest, PtyBackend } from "../lib/pty-client.ts";
-import type { ControlResult, WebCommand } from "../lib/hub/core.ts";
+import type {
+  CodingCommand,
+  ControlResult,
+  WebCommand,
+} from "../lib/hub/core.ts";
+import type { CodingResult } from "./use-agent-tiles.tsx";
 import type { TerminalManager } from "../lib/terminal-manager.ts";
 import type { TerminalProfile } from "../lib/ssh-ui.ts";
 import type { TerminalEntry } from "../lib/workspace/store.ts";
@@ -34,6 +39,8 @@ export interface UseCompanionOptions {
   tileOfHub?(hubId: string): string | undefined;
   /** Carry out a web tile command (app/use-web-control.ts). */
   web?(command: WebCommand): Promise<ControlResult>;
+  /** Open a Coding tile for the companion (app/use-agent-tiles.tsx `openCoding`). */
+  openCoding?(command: CodingCommand): Promise<CodingResult>;
 }
 
 /** The workspace terminal whose PTY is `ptyId`. */
@@ -74,6 +81,13 @@ export function useCompanion(opts: UseCompanionOptions): void {
       () => {},
     );
   }, [backend, enabled, model, engine, name]);
+
+  // Settings → Companion → Tools: the hub enforces them.
+  const tools = opts.settings.tools;
+  useEffect(() => {
+    if (!backend) return;
+    void backend.companionTools(tools).catch(() => {});
+  }, [backend, tools]);
 
   useEffect(() => {
     if (!backend) return;
@@ -118,6 +132,13 @@ export function useCompanion(opts: UseCompanionOptions): void {
           return pty
             ? { ok: true, tileId: pty }
             : { ok: false, error: "the new tile did not start" };
+        }
+        case "coding": {
+          if (!o.openCoding) {
+            return { ok: false, error: "this window cannot open Coding tiles" };
+          }
+          const r = await o.openCoding(command);
+          return r.ok ? { ok: true, tileId: r.hubId } : r;
         }
         case "close":
         case "focus": {

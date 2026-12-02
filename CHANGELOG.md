@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## 0.8.11 — 2026-12-02
+
+- The companion can now work with Coding tiles directly. It reads a Coding
+  tile's conversation as messages (prompts, replies, tool calls and results,
+  permission questions, each turn's cost) with `read_chat`, sends it a message
+  with `prompt_agent`, stops it with `interrupt_agent`, answers its permission
+  questions with `answer_permission`, and changes its model or permission mode
+  with `set_agent`. `spawn_tile` can also open a Coding tile (agent, folder,
+  preset, model) or a web tile.
+- New background web tools for the companion: `web_fetch` reads a page as
+  markdown or text without opening a tile, and `web_crawl` follows a site's
+  links (up to 200 pages, robots.txt honoured, one request a second by default,
+  and it can be cancelled). They send no cookies and identify themselves as
+  Qutty.
+- Settings → Companion → Tools: a switch for every tool the companion can use,
+  grouped as Terminals, Web, Coding tiles, and Hub and messaging, with "Turn all
+  on" and "Defaults". A tool that is off is not offered to the companion, and a
+  call to it is refused and logged under Activity. `answer_permission` has a
+  mode: "Ask me first" (the default: the companion asks you in its bubble, and
+  your click decides) or "Decide on its own". `web_crawl` has a "Respect
+  robots.txt" switch. Switching off a tile tool such as `send_message` only
+  stops the companion using it: agents in tiles keep their tools.
+- New installs start with the most invasive tools off: `answer_permission`,
+  `web_eval`, `web_crawl`, `close_tile`, `set_agent`, `interrupt_agent` and
+  `web_type`. `write_tile` stays on, because "restart the dev server" and voice
+  commands to the companion type into terminals with it. If you are upgrading,
+  every tool you had stays on; only the new ones start at their defaults. See
+  docs/companion-tools.md.
+
 ## 0.8.10 — 2026-12-02
 
 - Denext 4.24.0 (runtime 3.0.0-denext.30).

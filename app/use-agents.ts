@@ -282,8 +282,11 @@ export class AgentStore {
     if ("snapshot" in u) {
       this.#adopt(tileId, u.snapshot);
       this.#events.named(tileId, u.snapshot.name);
+      // The session's model and mode are the header's (the companion's set_agent changes them
+      // in the hub; `undefined` clears the entry's).
       this.#events.meta(tileId, {
-        ...(u.snapshot.spec.model ? { model: u.snapshot.spec.model } : {}),
+        model: u.snapshot.spec.model,
+        mode: u.snapshot.spec.permissionMode,
         session: u.snapshot.transcript.sessionId,
       });
       return;

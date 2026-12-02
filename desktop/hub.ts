@@ -224,6 +224,13 @@ import {
   type OverrideFile,
 } from "../lib/agent/detect/overrides.ts";
 import { agentsChanged, setAgentResumeProvider } from "./agent-resume.ts";
+import {
+  agentToolHost,
+  type CompanionToolDeps,
+  companionToolsInput,
+  fetchToolHost,
+} from "./companion-tools.ts";
+import type { CompanionToolSettings } from "../lib/companion/tool-policy.ts";
 import { terminalSessions } from "./pty.ts";
 import type { TileInfo } from "../lib/hub/protocol.ts";
 import type { WaitDetail } from "../lib/hub/hooks.ts";
@@ -517,7 +524,19 @@ export class HubService {
         waitDetail: (id, detail) => this.#waitDetails.set(id, detail),
       },
     });
-    const handler = createHubHandler(this.core, buildToolRegistry(this.core), {
+    // The companion's Coding tile and background web tools (desktop/companion-tools.ts).
+    const toolDeps: CompanionToolDeps = {
+      core: this.core,
+      agents: () => this.agents,
+      settings: () => this.companion.tools,
+      name: () => this.companion.name,
+    };
+    const toolRegistry = buildToolRegistry(this.core, {
+      agents: agentToolHost(toolDeps),
+      fetch: fetchToolHost(toolDeps),
+    });
+    const handler = createHubHandler(this.core, toolRegistry, {
+      companionTools: () => this.companion.tools,
       audit: (call) => this.companion.record(call),
       agents: {
         has: (id) => this.agents.has(id),
@@ -1646,6 +1665,15 @@ export default defineDesktopExtension({
           name,
         );
       },
+    },
+    /**
+     * Settings → Companion → Tools: which hub tools the companion may use (enforced by the hub's
+     * handler; desktop/companion-tools.ts). The settings it now has.
+     */
+    companionTools: {
+      input: companionToolsInput,
+      handler: (args: unknown): CompanionToolSettings =>
+        requireService().companion.setTools(args as CompanionToolSettings),
     },
     /** Whether the API key brain's Anthropic key is in the keychain (never the key). */
     companionKeyStatus: {

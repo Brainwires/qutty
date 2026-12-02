@@ -4767,6 +4767,19 @@ html[data-floating] body {
   flex: 1;
   margin-bottom: 8px;
 }
+/* Settings → Companion → Tools: a heading per group, a tool's own options indented under it. */
+.companion-tool-group-title {
+  margin: 14px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.75;
+}
+.companion-tool .field-label code {
+  font-size: 12px;
+}
+.companion-tool-option {
+  margin-left: 18px;
+}
 .companion-activity {
   display: flex;
   flex-direction: column;

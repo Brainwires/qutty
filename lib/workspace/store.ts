@@ -32,6 +32,7 @@ import { isEntryId, type PlusOpens, sanitizePlusOpens } from "../launcher.ts";
 import {
   type CompanionSettings,
   DEFAULT_COMPANION,
+  migrateStoredCompanion,
   sanitizeCompanion,
 } from "../companion/settings.ts";
 import {
@@ -680,8 +681,12 @@ export function sanitizeSettings(
   if (r.windowClose !== undefined) {
     out.windowClose = sanitizeWindowClose(r.windowClose);
   }
-  if (r.companion !== undefined) {
-    out.companion = sanitizeCompanion(r.companion, out.companion);
+  // Settings saved before Settings → Companion → Tools keep every companion tool they had on.
+  if (r.companion !== undefined || Object.keys(r).length > 0) {
+    out.companion = sanitizeCompanion(
+      migrateStoredCompanion(r.companion),
+      out.companion,
+    );
   }
   if (r.activity !== undefined) {
     out.activity = sanitizeActivity(r.activity, out.activity);

@@ -45,7 +45,29 @@ export interface AgentTilesView {
   refreshApiKey(): void;
   /** The folder question, while it is open. */
   dialog: ReactNode;
+  /**
+   * The companion's `spawn_tile` with `kind: "coding"`: open a Coding tile in `folder` without the
+   * folder question, as + ▾ → Coding would (a preset by name or id; `model` over the preset's),
+   * and wait for its session: its hub id (`agent-3`), or why it did not open.
+   */
+  openCoding(o: CodingRequest): Promise<CodingResult>;
 }
+
+/** What the companion asks for when it opens a Coding tile. */
+export interface CodingRequest {
+  agent?: AgentKind;
+  folder: string;
+  preset?: string;
+  model?: string;
+}
+
+/** The new Coding tile's session, or why there is none. */
+export type CodingResult =
+  | { ok: true; hubId: string }
+  | { ok: false; error: string };
+
+/** How long a Coding tile the companion opened may take to get its session. */
+const CODING_WAIT_MS = 15_000;
 
 export function useAgentTiles(o: {
   backend: PtyBackend | null;
@@ -232,6 +254,55 @@ export function useAgentTiles(o: {
   ]);
 
   const presets = state.settings.agentPresets;
+  const codingRef = useRef({ store, presets, worktree, run, nextId: o.nextId });
+  codingRef.current = { store, presets, worktree, run, nextId: o.nextId };
+  const openCoding = useCallback(
+    async (req: CodingRequest): Promise<CodingResult> => {
+      const c = codingRef.current;
+      if (!c.store) return { ok: false, error: "the window is not ready" };
+      const agent = req.agent && req.agent !== "claude" ? req.agent : undefined;
+      const preset = req.preset
+        ? c.presets.find((p) =>
+          (p.agent ?? undefined) === agent &&
+          (p.id === req.preset ||
+            p.name.toLowerCase() === req.preset!.toLowerCase())
+        )
+        : undefined;
+      if (req.preset && !preset) {
+        const names = c.presets.filter((p) => (p.agent ?? undefined) === agent)
+          .map((p) => p.name);
+        return {
+          ok: false,
+          error: `no ${agentDefaultName(agent)} preset "${req.preset}"${
+            names.length ? ` (Settings → Agents has: ${names.join(", ")})` : ""
+          }`,
+        };
+      }
+      // In a worktree workspace a folder outside the worktree gives way to the worktree's.
+      const folder = c.worktree && !isInside(req.folder, c.worktree) &&
+          req.folder !== c.worktree
+        ? c.worktree
+        : req.folder;
+      const chat = presetChat(folder, agent, preset);
+      const id = c.nextId();
+      c.run({
+        type: "add",
+        id,
+        now: Date.now(),
+        chat: req.model ? { ...chat, model: req.model } : chat,
+        title: agentDefaultName(agent),
+      });
+      const deadline = Date.now() + CODING_WAIT_MS;
+      while (Date.now() < deadline) {
+        const s = c.store.get(id);
+        if (s?.snap) return { ok: true, hubId: s.snap.id };
+        if (s?.failed) return { ok: false, error: s.failed };
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return { ok: false, error: "the Coding tile did not start" };
+    },
+    [],
+  );
   const dialog = asking && (
     <AgentLaunchDialog
       initialCwd={asking.cwd}
@@ -269,6 +340,7 @@ export function useAgentTiles(o: {
     apiKey,
     refreshApiKey,
     dialog,
+    openCoding,
   };
 }
 
