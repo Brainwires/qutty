@@ -83,6 +83,7 @@ const FEATURES: Feature[] = [
       "It browses: ask it to look something up and it opens a web tile, reads the page, follows links and fills forms, asking you before anything like a purchase or a sign-in.",
       "Answers and alerts can be read aloud, and scripts can make it talk with qutty-hook say.",
       "Every privileged action is logged and listed in Settings.",
+      "Three looks built in: Cutie, a round steel bead; Bubbles, a ball of little bubbles; and Mooey, a cow. Or draw your own, one picture per mood.",
     ],
   },
   {

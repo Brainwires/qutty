@@ -3,8 +3,8 @@
 // transparent window of its own on top of the others, grayed out with the reason where the system
 // cannot float it, with whether that window shows on every Space; or off, when `ask_user`
 // questions use the ask dialog instead), its corner in the window,
-// whether it is lively (idle expressions, eyes that follow the pointer), its look (the built-in
-// Loopy or a look from the looks folder: app/companion/look-settings.tsx), its reactions (sleepy at
+// whether it is lively (idle expressions, eyes that follow the pointer), its look (Cutie, Bubbles,
+// Mooey or a look from the looks folder: app/companion/look-settings.tsx), its reactions (sleepy at
 // night, celebrate and sad over finished jobs: app/companion/reaction-settings.tsx), whether its
 // brain may run, which brain (headless Claude Code with its model, a local Ollama model that can
 // call tools, from the Ollama helper's tracked models, or Anthropic's API with the user's key,

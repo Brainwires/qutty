@@ -4341,6 +4341,94 @@ kbd {
   }
 }
 
+/* ---- Built-in looks (app/companion/look-bodies.tsx; lib/companion/looks.ts BUILTIN_LOOKS): the
+   drawn face on another body, `data-look-id` on the avatar. Cutie is the steel bead above; Bubbles
+   and Mooey draw their own body under the same face, so every mood, the hot face and the lively
+   moves are the face's. Each body is `.companion-bead`, so the mood rim and the listening glow
+   ring it as they ring Cutie's bead. Colours are custom properties a skin may change
+   (docs/skins.md); the gradients are the look's own. Both bodies are light, outlined in the bead's
+   dark edge, so they read on light and dark themes alike, as Cutie does. */
+.companion-overlay .companion-avatar[data-look-id="bubbles"] {
+  --companion-bubbles-edge: #3f7fa6;
+  --companion-bubbles-shine: rgba(255, 255, 255, 0.92);
+}
+.companion-overlay .companion-avatar .companion-bubbles-core {
+  fill: url(#companion-bubbles-core);
+  stroke: none;
+}
+.companion-overlay .companion-avatar .companion-bubble-ball {
+  fill: url(#companion-bubble-sky);
+  stroke: var(--companion-bubbles-edge);
+  stroke-width: 0.7;
+}
+.companion-overlay .companion-avatar .companion-bubble-ball.is-lilac {
+  fill: url(#companion-bubble-lilac);
+}
+.companion-overlay .companion-avatar .companion-bubble-ball.is-mint {
+  fill: url(#companion-bubble-mint);
+}
+.companion-overlay .companion-avatar .companion-bubble-shine {
+  stroke: var(--companion-bubbles-shine);
+}
+/* With Lively on, each bubble wobbles a little, out of step with its neighbours (the reduced-motion
+   rules above, `.companion-avatar *`, keep them still). */
+.companion-overlay .companion-bubble {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.companion-overlay .companion-avatar[data-lively] .companion-bubble {
+  animation: companion-bubble-wobble 3.4s ease-in-out infinite;
+  animation-delay: var(--bubble-delay, 0s);
+}
+@keyframes companion-bubble-wobble {
+  0%,
+  100% {
+    transform: none;
+  }
+  35% {
+    transform: scale(1.05, 0.96);
+  }
+  70% {
+    transform: scale(0.97, 1.04);
+  }
+}
+
+.companion-overlay .companion-avatar[data-look-id="mooey"] {
+  --companion-mooey-spot: #b98163;
+  --companion-mooey-pink: #f3b0c0;
+  --companion-mooey-nostril: #a5566a;
+  --companion-mooey-muzzle-edge: #b56b7e;
+}
+.companion-overlay .companion-avatar .companion-mooey-head,
+.companion-overlay .companion-avatar .companion-mooey-ear {
+  fill: url(#companion-mooey-head);
+}
+.companion-overlay .companion-avatar .companion-mooey-ear-in {
+  fill: var(--companion-mooey-pink);
+  stroke: none;
+}
+.companion-overlay .companion-avatar .companion-mooey-horns path {
+  fill: url(#companion-mooey-horn);
+  stroke-width: 0.9;
+}
+.companion-overlay .companion-avatar .companion-mooey-spots path {
+  fill: var(--companion-mooey-spot);
+  stroke: none;
+}
+.companion-overlay .companion-avatar .companion-mooey-tuft {
+  stroke: var(--companion-mooey-spot);
+  stroke-width: 1.2;
+}
+.companion-overlay .companion-avatar .companion-mooey-muzzle {
+  fill: url(#companion-mooey-muzzle);
+  stroke: var(--companion-mooey-muzzle-edge);
+  stroke-width: 0.9;
+}
+.companion-overlay .companion-avatar .companion-mooey-nostrils ellipse {
+  fill: var(--companion-mooey-nostril);
+  stroke: none;
+}
+
 /* Settings → Companion → Look: the picker, a thumbnail and name per look. */
 .companion-look-picker {
   display: flex;
@@ -4386,6 +4474,26 @@ kbd {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+}
+/* A built-in look's thumbnail: the look itself, resting, in the 56 px square. It wears
+   `.companion-overlay` for the face's scoped rules; none of the overlay's placement. */
+.companion-look-choice .companion-look-thumb {
+  position: relative;
+  z-index: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  max-width: none;
+  overflow: visible;
+  transform: none;
+  transition: none;
+  pointer-events: none;
+}
+.companion-look-choice .companion-look-thumb .companion-avatar {
+  width: 47px;
+  height: 56px;
 }
 
 /* Where the overlay sits: a corner of the tile area, laid out like the example's window (the

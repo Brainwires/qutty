@@ -450,8 +450,10 @@ const REACTION_DEFAULTS = {
   encourageEvery: "sometimes" as const,
 };
 
-Deno.test("settings: the companion's name: trimmed, capped, Companion when empty or not a string", () => {
-  assertEquals(DEFAULT_COMPANION_NAME, "Companion");
+Deno.test("settings: the companion's name: trimmed, capped, Cutie when empty or not a string; the old default Companion becomes Cutie", () => {
+  assertEquals(companionName("Companion"), "Cutie");
+  assertEquals(companionName(" Companion "), "Cutie");
+  assertEquals(DEFAULT_COMPANION_NAME, "Cutie");
   assertEquals(companionName("  Jarvis  "), "Jarvis");
   assertEquals(companionName("Mr\t Robot\n"), "Mr Robot");
   assertEquals(companionName("bell\u0007here"), "bell here");
@@ -462,24 +464,24 @@ Deno.test("settings: the companion's name: trimmed, capped, Companion when empty
   // The cut does not leave a trailing space.
   assertEquals(companionName(`${"a".repeat(23)} b`), "a".repeat(23));
   for (const empty of ["", "   ", "\n\t", undefined, null, 42, {}, ["Jo"]]) {
-    assertEquals(companionName(empty), "Companion", String(empty));
+    assertEquals(companionName(empty), "Cutie", String(empty));
   }
   // Through the settings: kept, sanitised, defaulted; absent from a patch leaves it as it was.
   assertEquals(sanitizeCompanion({ name: " Jarvis " }).name, "Jarvis");
-  assertEquals(sanitizeCompanion({ name: "" }).name, "Companion");
-  assertEquals(sanitizeCompanion({ name: 7 }).name, "Companion");
-  assertEquals(sanitizeCompanion({}).name, "Companion");
+  assertEquals(sanitizeCompanion({ name: "" }).name, "Cutie");
+  assertEquals(sanitizeCompanion({ name: 7 }).name, "Cutie");
+  assertEquals(sanitizeCompanion({}).name, "Cutie");
   const named = sanitizeCompanion({ name: "Jarvis" });
   assertEquals(sanitizeCompanion({ lively: false }, named).name, "Jarvis");
-  assertEquals(sanitizeCompanion({ name: "  " }, named).name, "Companion");
+  assertEquals(sanitizeCompanion({ name: "  " }, named).name, "Cutie");
   // Settings saved before the name existed load with the default.
   const { name: _gone, ...older } = DEFAULT_COMPANION;
-  assertEquals(sanitizeCompanion(older).name, "Companion");
+  assertEquals(sanitizeCompanion(older).name, "Cutie");
 });
 
 Deno.test("settings: the companion's fields sanitise; the store reduces them", () => {
   assertEquals(DEFAULT_COMPANION, {
-    name: "Companion",
+    name: "Cutie",
     mode: "window",
     corner: "bottom-right",
     floatAllSpaces: true,
@@ -490,7 +492,7 @@ Deno.test("settings: the companion's fields sanitise; the store reduces them", (
     ollamaModel: "",
     lively: true,
     ...REACTION_DEFAULTS,
-    look: "loopy",
+    look: "cutie",
     tools: defaultToolSettings(),
   });
   assertEquals(
@@ -504,7 +506,7 @@ Deno.test("settings: the companion's fields sanitise; the store reduces them", (
       lively: false,
     }),
     {
-      name: "Companion",
+      name: "Cutie",
       mode: "off",
       corner: "top-left",
       floatAllSpaces: true,
@@ -515,7 +517,7 @@ Deno.test("settings: the companion's fields sanitise; the store reduces them", (
       ollamaModel: "qwen3.8:27b-mlx",
       lively: false,
       ...REACTION_DEFAULTS,
-      look: "loopy",
+      look: "cutie",
       tools: defaultToolSettings(),
     },
   );

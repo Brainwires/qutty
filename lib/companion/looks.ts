@@ -1,7 +1,9 @@
 /**
- * Companion looks: what the companion looks like (Settings → Companion → Look). The built-in look,
- * Loopy, is the hand-drawn face (app/companion/companion-face.tsx). A user look is a folder of
- * pictures in the app-support folder's `companions/` (desktop/companion-looks.ts reads it):
+ * Companion looks: what the companion looks like (Settings → Companion → Look). The built-in looks
+ * ({@linkcode BUILTIN_LOOKS}: Cutie, Bubbles, Mooey) are the hand-drawn face
+ * (app/companion/companion-face.tsx) on three bodies (app/companion/look-bodies.tsx). A user look
+ * is a folder of pictures in the app-support folder's `companions/` (desktop/companion-looks.ts
+ * reads it):
  *
  * - `look.json`: `{ "id", "name", "author", "version", "description", "size"?: { "w", "h" } }`;
  * - one picture per mood, named by the mood (`idle.png`, `happy.svg`, `thinking.gif`, …), SVG,
@@ -22,10 +24,75 @@
 import type { FaceMood, FaceState } from "./face-machine.ts";
 import { LEVEL_STEPS } from "./lip-sync.ts";
 
-/** The built-in look's id (the hand-drawn face). No user look may take it. */
-export const BUILTIN_LOOK_ID = "loopy";
-/** The built-in look's name, as Settings lists it. */
-export const BUILTIN_LOOK_NAME = "Loopy";
+/** A built-in look: the drawn face on its own body, in its own colours. */
+interface BuiltinLook {
+  readonly id: string;
+  /** Its name, as Settings lists it. */
+  readonly name: string;
+  /** What it is, in a few words (the picker's tooltip). */
+  readonly description: string;
+  /**
+   * Its colour for the glass behind the companion over a web page (lib/companion/glass.ts), in
+   * place of the theme's accent; `null` keeps the theme's (Cutie, the theme's own companion).
+   */
+  readonly tint: string | null;
+}
+
+/**
+ * The built-in looks, in the picker's order. Each is the same drawn face (every mood, the hot
+ * face, the voice turn, the lively micro-expressions, the eyes on the pointer) on its own body.
+ */
+export const BUILTIN_LOOKS = [
+  {
+    id: "cutie",
+    name: "Cutie",
+    description: "Qutty's own companion: a round steel bead with big eyes",
+    tint: null,
+  },
+  {
+    id: "bubbles",
+    name: "Bubbles",
+    description: "Cutie made of little bubbles packed into a ball",
+    tint: "#4fb3dc",
+  },
+  {
+    id: "mooey",
+    name: "Mooey",
+    description: "A cow: soft spots, floppy ears, small horns and a big muzzle",
+    tint: "#e08aa2",
+  },
+] as const satisfies readonly BuiltinLook[];
+
+/** A built-in look's id. */
+export type BuiltinLookId = typeof BUILTIN_LOOKS[number]["id"];
+
+/** The default look's id: Cutie. No user look may take a built-in look's id. */
+export const BUILTIN_LOOK_ID: BuiltinLookId = "cutie";
+/** The default look's name, as Settings lists it. */
+export const BUILTIN_LOOK_NAME = "Cutie";
+
+/**
+ * Ids a built-in look was saved under before, to the look's id now: `loopy` is Cutie (its name
+ * until 0.8.9). Migrated on load ({@linkcode migrateLookId}) and still taken: no user look may use
+ * one.
+ */
+export const LOOK_ID_ALIASES: Readonly<Record<string, BuiltinLookId>> = {
+  loopy: "cutie",
+};
+
+/** A saved look id as it is now: an old built-in id ({@linkcode LOOK_ID_ALIASES}) migrated. */
+export function migrateLookId(id: string): string {
+  return Object.hasOwn(LOOK_ID_ALIASES, id) ? LOOK_ID_ALIASES[id] : id;
+}
+
+/** The built-in look `id` names (through its aliases), or `null` for a user look's id. */
+export function builtinLook(
+  id: string | undefined,
+): (typeof BUILTIN_LOOKS)[number] | null {
+  if (id === undefined) return null;
+  const now = migrateLookId(id);
+  return BUILTIN_LOOKS.find((l) => l.id === now) ?? null;
+}
 
 /** A look's id (and its folder's name): lower-case letters, digits and dashes. */
 const LOOK_ID = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
@@ -64,7 +131,7 @@ export const LOOK_LIMITS = {
   maxSize: 240,
 } as const;
 
-/** The default drawn size: Loopy's own box (app/companion/companion-face.tsx). */
+/** The default drawn size: the built-in looks' box (app/companion/companion-face.tsx). */
 export const LOOK_DEFAULT_SIZE = { w: 93, h: 111 } as const;
 
 /** One picture a look may have: its name (the file's, without the extension), use and fallback. */
@@ -228,11 +295,8 @@ export function parseLookManifest(
         'look.json\'s "id" must be lower-case letters, digits and dashes (like "my-look")',
     };
   }
-  if (r.id === BUILTIN_LOOK_ID) {
-    return {
-      ok: false,
-      error: `"${BUILTIN_LOOK_ID}" is the built-in look's id`,
-    };
+  if (builtinLook(r.id)) {
+    return { ok: false, error: `"${r.id}" is a built-in look's id` };
   }
   const name = text(r.name, 40);
   if (!name) return { ok: false, error: 'look.json needs a "name"' };

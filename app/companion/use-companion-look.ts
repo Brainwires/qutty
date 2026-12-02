@@ -1,4 +1,4 @@
-// The look the companion wears (Settings → Companion → Look): the built-in face, or a look from
+// The look the companion wears (Settings → Companion → Look): a built-in look, or a look from
 // the looks folder fetched whole from the backend (desktop/companion-looks.ts) and kept for the
 // page's life. "Reload looks" (`reloadLooks`) forgets the kept ones in every window: this one by
 // an event, the others (the floating companion's) by a `storage` event, as they follow the
@@ -7,6 +7,7 @@
 import { useEffect, useState } from "denext";
 import {
   BUILTIN_LOOK_ID,
+  builtinLook,
   type Look,
   type LooksBackend,
 } from "../../lib/companion/looks.ts";
@@ -62,7 +63,7 @@ export function useLooksVersion(): number {
 }
 
 /**
- * Look `id`: `look` once fetched (`null` for the built-in face, while fetching, or when it could
+ * Look `id`: `look` once fetched (`null` for a built-in look, while fetching, or when it could
  * not be had), and `error` saying why not.
  */
 export function useCompanionLook(
@@ -73,7 +74,7 @@ export function useCompanionLook(
     { id: string; look: Look | null; error: string | null }
   >({ id: BUILTIN_LOOK_ID, look: null, error: null });
   const version = useLooksVersion();
-  const wanted = id && id !== BUILTIN_LOOK_ID ? id : null;
+  const wanted = id && !builtinLook(id) ? id : null;
   useEffect(() => {
     if (!wanted || !looks) {
       setState({ id: BUILTIN_LOOK_ID, look: null, error: null });

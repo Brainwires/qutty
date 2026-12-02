@@ -400,7 +400,7 @@ export interface PtyBackend {
   /**
    * Settings → Companion: whether the brain may run, which one (default Claude Code), its
    * model (`""`: the default), and the companion's name (its system prompt's; default
-   * "Companion").
+   * "Cutie").
    */
   companionConfigure(
     enabled: boolean,
