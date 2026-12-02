@@ -3,28 +3,49 @@
 // app-wide `tiles` event and sets the badge whenever its count changes; every page gets the same
 // snapshot and the same synced settings, so they all set the same number. Settings → Agents →
 // "Badge the app icon with waiting agents" off clears it. The backend skips a runtime with no
-// badge (`appCapabilities().badge`), and the browser demo has none.
+// badge (`appCapabilities().badge`), and the browser demo has none. With no window open the
+// backend keeps the badge itself (desktop/agent-notify.ts).
 //
 // It also tells the hub what the user has seen: while this window has the focus, its focused
 // tile's finished turn (`attention`) is cleared in the hub (`hubSeen`), as soon as it is set or
 // when the tile or the window gets the focus. The flag lives in the hub, so every window agrees.
+//
+// And it feeds the system notifications for waiting agents, which the backend posts
+// (desktop/agent-notify.ts): whether this window has the focus (`hubWindowActive`: Qutty is
+// frontmost while any window has it), Settings → Agents (`hubNotifySettings`), and the first use
+// of the notification permission: once an agent runs and notifications are on, macOS is asked
+// (a prompt only when it never was).
 
-import { useEffect, useState } from "denext";
+import { useEffect, useRef, useState } from "denext";
 import type { TileInfo } from "../lib/hub/protocol.ts";
 import { badgeCount } from "../lib/hub/badge.ts";
 import type { TerminalManager } from "../lib/terminal-manager.ts";
+import type { PtyBackend } from "../lib/pty-client.ts";
 
 /** Whether this window has the focus now. */
 function windowFocused(): boolean {
   return typeof document !== "undefined" && document.hasFocus();
 }
 
-export function useDockBadge(
-  manager: TerminalManager | null,
-  enabled: boolean,
-  /** The hub tile of this window's focused tile (`undefined`: none, or no agent hub). */
-  focused: TileInfo | undefined,
-): void {
+/** Settings → Agents → Waiting agents. */
+export interface WaitingAgentSettings {
+  /** "Badge the app icon with waiting agents". */
+  badge: boolean;
+  /** "Notify when an agent needs you". */
+  notify: boolean;
+  /** "Bounce the Dock icon for permission prompts". */
+  bounce: boolean;
+}
+
+/**
+ * Whether this window has the focus, told to the backend as it changes (`hubWindowActive`): Qutty
+ * is frontmost while one of its windows has it, and no notification is posted then. `badge`: this
+ * page sets the app icon's badge (a workspace window; the floating companion's does not).
+ */
+export function useWindowActive(
+  backend: Pick<PtyBackend, "hubWindowActive"> | null,
+  badge: boolean,
+): boolean {
   const [active, setActive] = useState(windowFocused);
   useEffect(() => {
     const sync = () => setActive(windowFocused());
@@ -36,6 +57,20 @@ export function useDockBadge(
       globalThis.removeEventListener("blur", sync);
     };
   }, []);
+  useEffect(() => {
+    if (!backend) return;
+    void backend.hubWindowActive(active, badge).catch(() => {});
+  }, [backend, active, badge]);
+  return active;
+}
+
+export function useDockBadge(
+  manager: TerminalManager | null,
+  settings: WaitingAgentSettings,
+  /** The hub tile of this window's focused tile (`undefined`: none, or no agent hub). */
+  focused: TileInfo | undefined,
+): void {
+  const active = useWindowActive(manager?.backend ?? null, true);
 
   // The user is looking at the focused tile: its finished turn has been seen.
   const seenId = active && focused?.attention ? focused.id : null;
@@ -68,10 +103,31 @@ export function useDockBadge(
     };
   }, [manager]);
 
-  const count = tiles === null ? null : badgeCount(tiles, enabled);
+  const count = tiles === null ? null : badgeCount(tiles, settings.badge);
   // Set once the tiles are known (a reload puts the current count back), then on each change.
   useEffect(() => {
     if (!manager || count === null) return;
     void manager.backend.setAppBadge(count).catch(() => {});
   }, [manager, count]);
+
+  // The backend's notifications follow Settings → Agents (every window sends the same).
+  const { badge, notify, bounce } = settings;
+  useEffect(() => {
+    if (!manager) return;
+    void manager.backend.hubNotifySettings({ badge, notify, bounce }).catch(
+      () => {},
+    );
+  }, [manager, badge, notify, bounce]);
+
+  // The first use: an agent runs and notifications are on. macOS prompts only when it never asked
+  // (Denext shares one prompt between the windows); a refusal is left be (Settings shows a hint).
+  const agentRuns = tiles?.some((t) => t.kind !== "web" && t.harness) ?? false;
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!manager || !notify || !agentRuns || asked.current) return;
+    asked.current = true;
+    void manager.backend.notifyPermission(false).then((state) =>
+      state === "prompt" ? manager.backend.notifyPermission(true) : state
+    ).catch(() => {});
+  }, [manager, notify, agentRuns]);
 }

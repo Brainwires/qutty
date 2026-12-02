@@ -56,7 +56,13 @@ import {
   StreamServerListener,
   StreamServerTransport,
 } from "@rullama/mcp-server";
-import { asValidation, emptyInput, objectSchema, str } from "./schema.ts";
+import {
+  asValidation,
+  emptyInput,
+  type Issue,
+  objectSchema,
+  str,
+} from "./schema.ts";
 import { resolveProgram, setPtyTaps, writeTerminal } from "./pty.ts";
 import { denoWorktreeFs, worktreeOf } from "../lib/scm/worktree-info.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
@@ -219,6 +225,11 @@ import {
 } from "../lib/agent/detect/overrides.ts";
 import { agentsChanged, setAgentResumeProvider } from "./agent-resume.ts";
 import { terminalSessions } from "./pty.ts";
+import type { TileInfo } from "../lib/hub/protocol.ts";
+import type { WaitDetail } from "../lib/hub/hooks.ts";
+import { agentNotifier, runtimeDock } from "./agent-notify.ts";
+import type { NotifySettings } from "../lib/hub/notify.ts";
+import { trayMode } from "./tray.ts";
 
 export type { AskRequest, HubSnapshot, IntegrationStatus, IntegrationTarget };
 
@@ -390,6 +401,11 @@ export interface HubServiceOptions {
     spec: AgentSessionSpec,
     tile: { id: string; env: Record<string, string> },
   ) => AgentAdapter;
+  /**
+   * The tiles after each change, once per tick with the `tiles` event (the system notifications,
+   * desktop/agent-notify.ts). Runs with every window closed too.
+   */
+  tilesChanged?: (tiles: readonly TileInfo[]) => void;
 }
 
 /** The hub: sockets, MCP sessions, mirrors and the {@linkcode HubCore}. */
@@ -435,12 +451,16 @@ export class HubService {
   #manifests: ManifestSet = mergeManifests(builtinManifests(), []);
   #foreground: (id: string) => Promise<ForegroundProcess | undefined>;
   #appSupportDir: string | undefined;
+  /** Why each waiting tile waits (lib/hub/hooks.ts `WaitDetail`), until it gets busy or closes. */
+  #waitDetails = new Map<string, WaitDetail>();
+  #tilesChanged: ((tiles: readonly TileInfo[]) => void) | undefined;
 
   constructor(opts: HubServiceOptions) {
     this.paths = hubPaths(opts.home);
     this.files = integrationFiles(opts.home, this.paths);
     this.socketDir = opts.socketDir;
     this.#emit = opts.emit;
+    this.#tilesChanged = opts.tilesChanged;
     this.#fs = opts.fs ?? desktopFs;
     this.#shellBrains = opts.shellBrains ?? defaultShellBrainDeps({
       cwd: `${this.paths.dir}/shell-agent`,
@@ -481,6 +501,7 @@ export class HubService {
       },
       changed: () => this.#queueTiles(),
       companionMail: () => this.companion.runtime.mailArrived(),
+      waitDetail: (id, detail) => this.#waitDetails.set(id, detail),
     });
     this.agents = agentSessions({
       emit: (update: AgentUpdate) => this.#emit("agent", update),
@@ -493,6 +514,7 @@ export class HubService {
         setStatus: (id, status, note) =>
           this.core.registry.setStatus(id, status, note),
         rename: (id, name) => this.core.registry.rename(id, name).name,
+        waitDetail: (id, detail) => this.#waitDetails.set(id, detail),
       },
     });
     const handler = createHubHandler(this.core, buildToolRegistry(this.core), {
@@ -610,10 +632,27 @@ export class HubService {
     this.#tilesQueued = true;
     queueMicrotask(() => {
       this.#tilesQueued = false;
-      this.#emit("tiles", this.core.snapshot());
+      const snapshot = this.core.snapshot();
+      this.#emit("tiles", snapshot);
       // The shell keeper's live record follows (desktop/kept-shells.ts, debounced there).
       agentsChanged();
+      // A tile that got busy again (or closed) no longer waits for the reason it did.
+      const live = new Map(snapshot.tiles.map((t) => [t.id, t]));
+      for (const id of this.#waitDetails.keys()) {
+        if (live.get(id)?.status !== "busy" && live.has(id)) continue;
+        this.#waitDetails.delete(id);
+      }
+      try {
+        this.#tilesChanged?.(snapshot.tiles);
+      } catch (e) {
+        console.error("hub: the tiles' listener failed", e);
+      }
     });
+  }
+
+  /** Why tile `id` waits on the user, as its last event said (lib/hub/hooks.ts `WaitDetail`). */
+  waitDetail(id: string): WaitDetail | undefined {
+    return this.#waitDetails.get(id);
   }
 
   /** The socket path of terminal `id` (desktop/ipc.ts: `<socketDir>/<id>.sock` on macOS / Linux). */
@@ -1130,7 +1169,10 @@ async function start(host: DesktopExtensionHost): Promise<void> {
         host.emit(event, data, t);
       }
     },
+    // The system notifications follow every tile of the app, windows or not.
+    tilesChanged: (tiles) => agentNotifier.tiles(tiles),
   });
+  installNotifier(host, hub);
   // The floating companion's window, opened by the host for whichever workspace window asks.
   companionWindow.install({
     open: (options) =>
@@ -1183,6 +1225,37 @@ async function start(host: DesktopExtensionHost): Promise<void> {
   });
 }
 
+/**
+ * The system notifications for waiting agents (desktop/agent-notify.ts): posted through
+ * `host.notify`, a click brings the tile up, and the Dock (macOS) bounces and badges where the
+ * runtime's `Deno.dock` can.
+ */
+function installNotifier(host: DesktopExtensionHost, hub: HubService): void {
+  const dock = runtimeDock();
+  agentNotifier.install({
+    notify: (options) => host.notify(options),
+    detail: (id) => hub.waitDetail(id),
+    ...(typeof dock?.bounce === "function"
+      ? { bounce: () => dock.bounce!(false) }
+      : {}),
+    ...(typeof dock?.setBadge === "function"
+      ? { setBadge: (n: number) => dock.setBadge!(n > 0 ? String(n) : "") }
+      : {}),
+    seen: (id) => hub.core.registry.setAttention(id, false),
+    show: (id) => {
+      const owner = workspaces.workspaceOfPty(id) ?? hub.agents.ownerOf(id);
+      if (owner === undefined) return;
+      // Focus its window (reopened when its workspace runs detached), which activates the app.
+      trayMode.showWorkspace(owner);
+      void hub.companion.control({ kind: "focus", tileId: id, owner }).catch(
+        () => {},
+      );
+    },
+  });
+  host.onNotificationClick((click) => agentNotifier.clicked(click));
+  host.onWindowClosed((info) => agentNotifier.windowClosed(info.id));
+}
+
 const noResumeInput = objectSchema<{ id: string; on: boolean }>(
   (v, issues) => {
     if (typeof v.on !== "boolean") {
@@ -1195,6 +1268,31 @@ const noResumeInput = objectSchema<{ id: string; on: boolean }>(
 const seenInput = objectSchema<{ id: string }>((v, issues) => ({
   id: str(v, "id", issues, 64),
 }));
+
+/** A boolean field, or an issue. */
+function bool(
+  v: Record<string, unknown>,
+  key: string,
+  issues: Issue[],
+): boolean {
+  if (typeof v[key] !== "boolean") {
+    issues.push({ message: `${key} must be a boolean`, path: [key] });
+  }
+  return v[key] === true;
+}
+
+const notifySettingsInput = objectSchema<NotifySettings>((v, issues) => ({
+  notify: bool(v, "notify", issues),
+  bounce: bool(v, "bounce", issues),
+  badge: bool(v, "badge", issues),
+}));
+
+const windowActiveInput = objectSchema<{ active: boolean; badge: boolean }>(
+  (v, issues) => ({
+    active: bool(v, "active", issues),
+    badge: bool(v, "badge", issues),
+  }),
+);
 
 const detectionInput = objectSchema<{ id: string; reload: boolean }>(
   (v, issues) => ({ id: str(v, "id", issues, 64), reload: v.reload === true }),
@@ -1482,6 +1580,25 @@ export default defineDesktopExtension({
       handler: (args: unknown): void => {
         const { id } = args as { id: string };
         requireService().core.registry.setAttention(id, false);
+      },
+    },
+    /**
+     * Settings → Agents for the system notifications (desktop/agent-notify.ts): notify, bounce the
+     * Dock icon for permission prompts, and the badge (kept by the backend with no window open).
+     */
+    notifySettings: {
+      input: notifySettingsInput,
+      handler: (args: unknown): void => agentNotifier.setSettings(args),
+    },
+    /**
+     * The calling window's page has the focus or lost it (Qutty is frontmost while any window
+     * has it); `badge`: its page sets the app icon's badge.
+     */
+    windowActive: {
+      input: windowActiveInput,
+      handler: (args: unknown, ctx): void => {
+        const { active, badge } = args as { active: boolean; badge: boolean };
+        agentNotifier.windowActive(ctx.windowId ?? "main", active, badge);
       },
     },
     /**

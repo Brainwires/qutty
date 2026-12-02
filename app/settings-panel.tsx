@@ -63,6 +63,7 @@ import type { LaunchSection, PlusOpens } from "../lib/launcher.ts";
 import { ThemePreview } from "./theme-preview.tsx";
 import { AgentIntegration } from "./agent-integration.tsx";
 import { AgentPresetsSection } from "./agent-presets-settings.tsx";
+import { AgentNotifySettings } from "./agent-notify-settings.tsx";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 import { CompanionSettingsSection } from "./companion/companion-settings.tsx";
 import type { CompanionSettings } from "../lib/companion/settings.ts";
@@ -106,6 +107,10 @@ export interface SettingsPanelProps {
   onFocusToMain(on: boolean): void;
   /** Settings → Agents → "Badge the app icon with waiting agents". */
   onDockBadge(on: boolean): void;
+  /** Settings → Agents → "Notify when an agent needs you". */
+  onNotifyAgents(on: boolean): void;
+  /** Settings → Agents → "Bounce the Dock icon for permission prompts". */
+  onBounceForPermission(on: boolean): void;
   /** Settings → Tiles. */
   onActivity(patch: Partial<ActivitySettings>): void;
   onTileTitle(tileTitle: TileTitle): void;
@@ -773,6 +778,13 @@ export function SettingsPanel(props: SettingsPanelProps) {
             counting once the tile has the focus). Every window's terminals
             count.
           </span>
+          <AgentNotifySettings
+            backend={props.backend}
+            notify={settings.notifyAgents}
+            bounce={settings.bounceForPermission}
+            onNotify={props.onNotifyAgents}
+            onBounce={props.onBounceForPermission}
+          />
         </SettingsGroup>
         <SettingsGroup title="Presets" testid="presets-section">
           <AgentPresetsSection

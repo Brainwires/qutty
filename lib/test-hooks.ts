@@ -210,6 +210,9 @@ export function withBackendSpy(
       spy.badges.push(count);
       return backend.setAppBadge(count);
     },
+    hubNotifySettings: (settings) => backend.hubNotifySettings(settings),
+    hubWindowActive: (active, badge) => backend.hubWindowActive(active, badge),
+    notifyPermission: (request) => backend.notifyPermission(request),
     onHubAsk: (cb) => backend.onHubAsk(cb),
     onHubAskClosed: (cb) => backend.onHubAskClosed(cb),
     integrationStatus: () => backend.integrationStatus(),
