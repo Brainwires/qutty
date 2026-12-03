@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.8.13 — 2026-12-02
+
+- Runtime 3.0.0-denext.36 (the fork's security release), pinned in deno.json
+  with its integrity hash; Denext stays at 4.24.0.
+
 ## 0.8.12 — 2026-12-02
 
 - Web tiles: a Download Manager. + → Web Browser → Downloads (also Shell → New

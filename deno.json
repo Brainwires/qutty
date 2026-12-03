@@ -1,6 +1,6 @@
 {
   "//": "Denext comes from JSR. To dogfood a local checkout instead, add \"links\": [\"../denext\"].",
-  "version": "0.8.12",
+  "version": "0.8.13",
   "license": "MIT",
   "tasks": {
     "dev": "deno run -A jsr:@denext/denext@^4.24.0/cli dev .",
@@ -135,5 +135,11 @@
       "jsr:@rullama/provider-speech",
       "jsr:@rullama/tool-builtins"
     ]
+  },
+  "denext": {
+    "runtime": {
+      "version": "3.0.0-denext.36",
+      "integrity": "sha256-c88239f194639203312ac22a3461a7af6afa76ac8bba82c9f93b5158d208f37d"
+    }
   }
 }
