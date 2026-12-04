@@ -1,5 +1,5 @@
 // Install on demand (app/use-installer.ts, app/install-dialog.tsx), against the demo backend
-// (lib/install-demo.ts: Claude Code and Codex installed, the other tools not; a fake installer that
+// (lib/install-demo.ts: Claude Code, Codex and Antigravity installed, the other tools not; a fake installer that
 // prints the command and a result, nothing downloaded or run; Hermes Agent's install fails): a
 // not-installed tool stays in the `+` menu with an "Install…" hint and a tooltip naming its
 // installer, picking it asks first, Cancel does nothing, Install opens a terminal tile running the
@@ -42,39 +42,43 @@ suite("install", (test) => {
     await app.click("[data-testid=bar-new-menu]");
     await app.click('[data-testid=launch-sub][data-sub="terminal"]');
     const sub = submenu("terminal");
-    await waitFor(() => app.exists(`${sub} ${item("agent:agy")}`), 3000, "agy");
+    await waitFor(
+      () => app.exists(`${sub} ${item("agent:aider")}`),
+      3000,
+      "aider",
+    );
     // Installed: no hint. Not installed: the hint, flagged with its tool, the installer named.
     assertEquals(
       await app.attr(`${sub} ${item("agent:claude")}`, "data-install"),
       null,
     );
     assertEquals(
-      await app.attr(`${sub} ${item("agent:agy")}`, "data-install"),
-      "agy",
+      await app.attr(`${sub} ${item("agent:aider")}`, "data-install"),
+      "aider",
     );
     assert(
       await app.exists(
-        `${sub} ${item("agent:agy")} [data-testid=launch-install]`,
+        `${sub} ${item("agent:aider")} [data-testid=launch-install]`,
       ),
     );
     assertEquals(
-      await app.attr(`${sub} ${item("agent:agy")}`, "title"),
-      "Not installed: click to install it with Google's Antigravity CLI installer",
+      await app.attr(`${sub} ${item("agent:aider")}`, "title"),
+      "Not installed: click to install it with Aider's standalone installer (uv)",
     );
     // Picking it asks first, with the exact command and where it goes.
-    await app.click(`${sub} ${item("agent:agy")}`);
+    await app.click(`${sub} ${item("agent:aider")}`);
     await waitFor(() => app.exists(DIALOG), 3000, "the install dialog");
     assertEquals(
       await text(app, "[data-testid=install-title]"),
-      "Antigravity isn't installed",
+      "Aider isn't installed",
     );
     assertEquals(
       (await text(app, "[data-testid=install-command]")).trim(),
-      "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+      "curl -LsSf https://aider.chat/install.sh | sh",
     );
     assert(
       (await text(app, "[data-testid=install-where]")).includes(
-        "~/.local/bin/agy",
+        "~/.local/bin/aider",
       ),
     );
     // Cancel: nothing opens, nothing is installed.
@@ -85,8 +89,8 @@ suite("install", (test) => {
     await app.click("[data-testid=bar-new-menu]");
     await app.click('[data-testid=launch-sub][data-sub="terminal"]');
     assertEquals(
-      await app.attr(`${sub} ${item("agent:agy")}`, "data-install"),
-      "agy",
+      await app.attr(`${sub} ${item("agent:aider")}`, "data-install"),
+      "aider",
     );
     await app.press("Escape");
     await app.press("Escape");
@@ -94,23 +98,22 @@ suite("install", (test) => {
 
   test("Install: the command runs in a terminal tile, then the tool opens", async (app) => {
     const before = await chipIdSet(app);
-    await pickEntry(app, "agent:agy");
+    await pickEntry(app, "agent:aider");
     await waitFor(() => app.exists(DIALOG), 3000, "the install dialog");
     await app.click("[data-testid=install-confirm]");
-    // Two tiles: the installer's (it stays, with its output) and Antigravity's.
+    // Two tiles: the installer's (it stays, with its output) and Aider's.
     // (The bar's chip order is not creation order: each tile is found by what it shows.)
     const ids = await newChips(app, before, 2);
-    const command =
-      "$ curl -fsSL https://antigravity.google/cli/install.sh | bash";
+    const command = "$ curl -LsSf https://aider.chat/install.sh | sh";
     const texts = () => Promise.all(ids.map((id) => app.readTerminalText(id)));
     const installer = await waitFor(
       async () => ids[(await texts()).findIndex((t) => t.includes(command))],
       8000,
       "the installer's tile with its command",
     );
-    await app.waitForText(installer, "✓ Antigravity installed");
-    const agy = ids.find((id) => id !== installer)!;
-    await app.waitForText(agy, "✻ Antigravity", 8000);
+    await app.waitForText(installer, "✓ Aider installed");
+    const aider = ids.find((id) => id !== installer)!;
+    await app.waitForText(aider, "✻ Aider", 8000);
     assertEquals(await app.exists(DIALOG), false);
     // Found again: the menu lists it as installed now.
     await app.click("[data-testid=bar-new-menu]");
@@ -118,11 +121,11 @@ suite("install", (test) => {
     await waitFor(
       async () =>
         (await app.attr(
-          `${submenu("terminal")} ${item("agent:agy")}`,
+          `${submenu("terminal")} ${item("agent:aider")}`,
           "data-install",
         )) === null,
       3000,
-      "agy installed",
+      "aider installed",
     );
     await app.press("Escape");
     await app.press("Escape");

@@ -1541,6 +1541,12 @@ Deno.test("launcher: Coding ▸ Antigravity when `agy` is installed", () => {
         "Claude Code",
         "Qutty's chat view; Claude Code runs headless",
       ],
+      // Codex is not installed here: listed, offered for install.
+      [
+        "agent-chat-codex",
+        "Codex",
+        "Not installed: click to install Codex",
+      ],
       [
         "agent-chat-antigravity",
         "Antigravity",
@@ -1548,9 +1554,15 @@ Deno.test("launcher: Coding ▸ Antigravity when `agy` is installed", () => {
       ],
     ],
   );
-  const row = rows[1];
+  const row = rows[2];
   assert(row.type === "command");
   assertEquals(row.command, { kind: "agentChat", agent: "antigravity" });
-  // Not installed: no row.
-  assertEquals(coding(found.agents.slice(0, 1)).length, 1);
+  assertEquals(row.install, undefined);
+  // Not installed: still listed, flagged with `agy` (its CLI) to install.
+  const missing = coding(found.agents.slice(0, 1)).find((n) =>
+    n.type === "command" && n.id === "agent-chat-antigravity"
+  );
+  assert(missing?.type === "command");
+  assertEquals(missing.install, "agy");
+  assertEquals(missing.command, { kind: "agentChat", agent: "antigravity" });
 });

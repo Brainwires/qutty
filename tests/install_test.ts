@@ -229,22 +229,28 @@ Deno.test("demo installer: shows the command and a result, then the tool is foun
     const be = createDemoBackend();
     const before = await be.launchables();
     assertEquals(before.install?.os, "darwin");
-    assertEquals(redetected(before, "agy"), undefined);
-    const spec = INSTALLS.agy;
+    // Antigravity is installed in the demo (its Coding tile runs there): Aider is not.
+    assertEquals(redetected(before, "aider"), undefined);
+    const spec = INSTALLS.aider;
     const method = spec.os.darwin![0];
     const p = installProfile(spec, method);
     const ok = await runDemo(be, time, p.program, p.args!);
     assert(ok.out.includes(`$ ${method.command}`), ok.out);
-    assert(ok.out.includes("✓ Antigravity installed"), ok.out);
+    assert(ok.out.includes("✓ Aider installed"), ok.out);
     assertEquals(ok.exitCode, 0);
     // Found again, by its absolute path, in the table's order.
     const after = await be.launchables();
-    const agy = redetected(after, "agy");
+    const aider = redetected(after, "aider");
     assertEquals(
-      agy?.kind === "agent" && agy.agent.path,
-      "/Users/demo/.local/bin/agy",
+      aider?.kind === "agent" && aider.agent.path,
+      "/Users/demo/.local/bin/aider",
     );
-    assertEquals(after.agents.map((a) => a.name), ["claude", "codex", "agy"]);
+    assertEquals(after.agents.map((a) => a.name), [
+      "claude",
+      "codex",
+      "agy",
+      "aider",
+    ]);
     // The demo's failing install: exit 1, nothing found.
     const hermes = INSTALLS.hermes;
     const hp = installProfile(hermes, hermes.os.darwin![0]);

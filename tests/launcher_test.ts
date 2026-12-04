@@ -304,6 +304,7 @@ Deno.test("launchTree: Web Browser, Shell, SSH, Terminal, Coding, in that order"
         "Reviewer",
         "Codex",
         "Fast",
+        "Antigravity",
         "Ollama",
         "Anthropic API",
         "-",
@@ -344,6 +345,7 @@ Deno.test("launchTree: Web Browser, Shell, SSH, Terminal, Coding, in that order"
       { kind: "agentChat", agent: "claude", presetId: "p1" },
       { kind: "agentChat", agent: "codex" },
       { kind: "agentChat", agent: "codex", presetId: "p2" },
+      { kind: "agentChat", agent: "antigravity" },
       { kind: "agentChat", agent: "ollama" },
       { kind: "agentChat", agent: "anthropic" },
       { kind: "ollamaModels" },
@@ -368,7 +370,7 @@ Deno.test("launchTree: not-installed tools stay listed, flagged with the tool to
   // Nothing loaded yet, no web engine, no agent tiles: SSH → Connections Manager alone (nothing
   // is offered for install before the backend has said what is there).
   assertEquals(treeLabels(launchTree([])), [{ SSH: ["Connections Manager"] }]);
-  // Claude Code alone, agent tiles on: every other tool listed, Codex's chat too.
+  // Claude Code alone, agent tiles on: every other tool listed, Codex's and Antigravity's chats too.
   const groups = launchTree(launchSections(FOUND, []), {
     chat: true,
     install: { os: "darwin", helpers: ["curl", "bash", "sh"] },
@@ -388,7 +390,7 @@ Deno.test("launchTree: not-installed tools stay listed, flagged with the tool to
         "OpenClaw",
       ],
     },
-    { Coding: ["Claude Code", "Codex"] },
+    { Coding: ["Claude Code", "Codex", "Antigravity"] },
   ]);
   assertEquals(installRows(groups), {
     "Terminal/Codex": "codex",
@@ -399,6 +401,7 @@ Deno.test("launchTree: not-installed tools stay listed, flagged with the tool to
     "Terminal/Hermes Agent": "hermes",
     "Terminal/OpenClaw": "openclaw",
     "Coding/Codex": "codex",
+    "Coding/Antigravity": "agy",
   });
   // A missing tool's entry is flagged and launches by its bare name; installed ones are not.
   const terminal = groups[2].items;

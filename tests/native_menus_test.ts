@@ -813,6 +813,7 @@ Deno.test("native menus: a tool that is not installed is listed, offered for ins
       "Coding ▸": [
         "Claude Code (Install…)",
         "Codex",
+        "Antigravity (Install…)",
         "Ollama (Install…)",
         "-",
         "Ollama models… (Install…)",

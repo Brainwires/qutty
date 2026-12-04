@@ -253,14 +253,16 @@ Deno.test("backends: each OS's commands, a failure as unknown", async () => {
     "gsettings get org.gnome.desktop.interface enable-animations": "true\n",
   });
   const read: string[] = [];
-  const linux = linuxBackend(
-    (p) => {
-      read.push(p);
-      return undefined;
-    },
-    "/home/u",
-    undefined,
-  );
+  const readFile = (p: string) => {
+    read.push(p);
+    return undefined;
+  };
+  // Hermetic: the injected home, never the process's HOME or XDG_CONFIG_HOME.
+  const linux = linuxBackend({
+    readFile,
+    home: "/home/u",
+    configHome: undefined,
+  });
   assertEquals(await linux(gnome.runner), {
     textScale: 1.5,
     highContrast: false,
@@ -268,6 +270,17 @@ Deno.test("backends: each OS's commands, a failure as unknown", async () => {
     reduceMotion: false,
   });
   assertEquals(read, ["/home/u/.config/kdeglobals"]);
+  // XDG_CONFIG_HOME, when injected, wins over home.
+  await linuxBackend({ readFile, home: "/home/u", configHome: "/cfg" })(
+    gnome.runner,
+  );
+  assertEquals(read.at(-1), "/cfg/kdeglobals");
+  // Neither: nothing is read.
+  read.length = 0;
+  await linuxBackend({ readFile, home: undefined, configHome: undefined })(
+    gnome.runner,
+  );
+  assertEquals(read, []);
 
   const win = fakeRunner({
     "reg query HKCU\\Software\\Microsoft\\Accessibility /v TextScaleFactor":
