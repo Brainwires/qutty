@@ -94,6 +94,8 @@ try {
         $ok = (Invoke-Launch "persist" "persist-1" "persist self-test: first launch: OK") -and
         (Invoke-Launch "persist" "persist-2" "persist self-test: OK")
       }
+      # The terminal check is QUTTY_PTY_SELFTEST=1 (desktop/pty.ts).
+      "pty" { $ok = Invoke-Launch "1" "pty" "pty self-test: OK" }
       default { $ok = Invoke-Launch $t $t "$t self-test: OK" }
     }
     if (-not $ok) { $failed += $t }

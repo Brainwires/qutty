@@ -1,12 +1,16 @@
 # Qutty on Windows
 
-**Status: in progress.** The goal is that Qutty builds from source and works on
-Windows: `git clone`, build, run. The work happens on the `train/windows-port`
-branch, one phase at a time.
+**Status: builds from source (Phases 0 to E done).** Qutty builds and runs from
+source on Windows 10 and 11 (x64): `git clone`, build, run. The steps are in the
+README ([Windows (build from source)](../README.md#windows-build-from-source)),
+and CI runs them on a clean Windows machine for every change. What is left is
+under [Follow-ups](#follow-ups); what a person should check on a real PC is
+under [Test it on a real PC](#test-it-on-a-real-pc).
 
 **There is no Windows release**, and none is planned until Qutty has a
-code-signing certificate for Windows. CI tests Windows; the release workflow
-builds only macOS and Linux.
+code-signing certificate for Windows. CI builds and tests Windows; the release
+workflow builds only macOS and Linux, and neither the website nor Homebrew
+offers Windows.
 
 ## Phases
 
@@ -17,19 +21,140 @@ builds only macOS and Linux.
 - **Phase A, terminals (done, see below).** ConPTY through the runtime's
   `Deno.openPty`, Windows shells, programs through `PATHEXT`, the foreground
   process, kills, and the shell daemon over a named pipe.
-- **Phase B, the agent hub (done for source builds, see below).** Every tile and
-  the companion reach the hub over TCP on 127.0.0.1 with a token each (an
-  interim until named pipes can be granted), through the qutty-relay shims. See
+- **Phase B, the agent hub (done, see below).** Every tile and the companion
+  reach the hub over TCP on 127.0.0.1 with a token each (an interim until named
+  pipes can be granted), through the qutty-relay shims. See
   [Phase B: the agent hub](#phase-b-the-agent-hub).
 - **Phase C, shell integration (done).** Open, reveal in Explorer, the Recycle
   Bin, links, skins, source control, SSH, Ollama. See
   [Phase C: what works](#phase-c-what-works).
-- **Phase D, desktop chrome (done for source builds, see below).** Windows
-  Terminal's keys, the menus in each window's menu bar with Windows' names, the
-  tray, the OS's words in the UI; what Denext cannot do yet is off, cleanly. See
+- **Phase D, desktop chrome (done, see below).** Windows Terminal's keys, the
+  menus in each window's menu bar with Windows' names, the tray, the OS's words
+  in the UI; what Denext cannot do yet is off, cleanly. See
   [Phase D: the desktop chrome](#phase-d-the-desktop-chrome).
-- **Phase E, build from source (planned).** The steps, the `.msi` packager, a
-  smoke test.
+- **Phase E, build from source (done).** The README's recipe, a CI job that
+  follows it on a clean runner with the app's own self-tests, a local unsigned
+  package, and the voice library. See
+  [Phase E: building from source](#phase-e-building-from-source).
+
+## Follow-ups
+
+- **Coding tiles (+ → Coding) on Windows.** The Coding tile's Claude Code and
+  Codex sessions still start through `/bin/bash`, and its folder check wants a
+  `/` path (the agent files, being rewritten). Until then agents run in terminal
+  tiles, where the hub works.
+- **The hub on named pipes**, once Denext can grant the app's own per-user pipes
+  in a build (ask D1). The same grant brings back **kept shells across a quit**:
+  the PTY daemon's pipe cannot be opened by any Windows build today (below).
+- **Signing and a release:** a code-signing certificate, then Windows in
+  release.yml, the website's download buttons and an installer (`.msi`, which
+  the packager can already build with WiX 5). The package would also bundle the
+  relay and the voice library.
+- **Denext asks for the taskbar:** an overlay icon for the waiting-agents badge,
+  taskbar progress for downloads, a jump list, and an AppUserModelID for toasts
+  from an unpacked build (see [Gaps](#gaps-asks-for-denext)).
+- Smaller: resuming an agent after a restart types a POSIX line (a PowerShell
+  one is a follow-up), the shell agent, the Docker sandbox, the hub in WSL
+  tiles.
+
+## Test it on a real PC
+
+CI runs on a server image with no screen, so these need a person with a Windows
+10 or 11 PC (x64). Follow the README's recipe first, then:
+
+1. **The recipe itself.** Every winget line installs, `deno task relay:build`
+   finishes, `deno task desktop` opens a window. Note anything you had to do
+   that the README does not say.
+2. **The smoke test:**
+   `powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1` ends
+   with `self-tests OK: menus, hub, pty`.
+3. **Terminals.** + offers your shells (Windows Terminal's profiles if you have
+   it: PowerShell, Command Prompt, Git Bash, your WSL distros). Each starts and
+   takes typing; `exit` shows the banner with Ctrl+Shift+W; Enter restarts.
+4. **Keys** (README table): Ctrl+Shift+T / W / N, Ctrl+Tab, Ctrl+Alt+1..9 (and
+   on a German or French keyboard, AltGr+7 still types `{`), Ctrl+Shift+Enter,
+   Ctrl+= / - / 0. Plain Ctrl+C interrupts, Ctrl+V reaches the program.
+5. **Copy and paste:** select text, Ctrl+Shift+C, then Ctrl+Shift+V pastes it
+   (once, not twice). Paste a multi-line text into PowerShell: it arrives as one
+   paste.
+6. **Menus:** each window's menu bar shows Shell, View, Window, Help with
+   `Ctrl+Shift+T`-style accelerators; Help → About Qutty shows the version.
+7. **Tray:** closing the last window with a terminal running leaves Qutty in the
+   tray; its menu reopens the window; Exit quits.
+8. **Agents in a terminal tile:** + → Terminal → Claude Code (or Codex). The
+   tile shows the agent's name and state; in Claude Code `/mcp` lists `qutty`,
+   and two agents in two tiles can message each other.
+9. **The companion:** it floats over the windows with a see-through background
+   (not a black box); clicks pass through it where it is transparent.
+10. **Links and Explorer:** Ctrl-click a path such as `C:\Windows\win.ini` in a
+    terminal opens it; Show in Explorer selects the file.
+11. **A notification:** with Qutty in the background, let an agent finish a
+    turn: a toast (or note that none showed: a source build may have none).
+12. **Voice (if you built it):** Settings → Voice shows the audio library's
+    version; download the Whisper model; hold the push-to-talk key and speak.
+13. **The unsigned package:**
+    `deno task desktop:package:windows --no-sign
+    --format zip`, start
+    `dist\Qutty-x64\Qutty-x64.exe`; copy the zip to another PC and note what
+    SmartScreen says.
+
+Report what you saw, with the log from the terminal you started Qutty in, in a
+GitHub issue.
+
+## Phase E: building from source
+
+The recipe is the README's
+([Windows (build from source)](../README.md#windows-build-from-source)): Git for
+Windows, Deno 2.9.8, rustup with the MSVC toolchain and the Visual Studio Build
+Tools' C++ workload; `deno task relay:build`; `deno task desktop`. The Denext
+CLI needs no install (the tasks run it from JSR), and WebView2 ships with
+Windows.
+
+**What `deno task desktop` is.** `denext desktop run` exports the app, compiles
+it with the pinned desktop runtime into a temporary bundle and starts that, in
+the project folder. The bundle has the same least-privilege grants a package has
+(`desktop.extraPermissions` plus Denext's baseline), not `deno run -A`. So:
+
+- the agent hub's TCP endpoint works: Denext's baseline lets the app listen on
+  loopback;
+- the relay is found in the checkout through the working directory
+  (`desktop/hub-relay.ts`: the module's own URL is inside the bundle);
+- the PTY daemon's named pipe cannot be opened (ask D1), so shells run in the
+  app and end at quit, in every Windows build for now.
+
+**The CI job** ("Build from source (Windows)", ci.yml) runs on a clean runner:
+setup-deno and rustup stand in for the winget lines (it checks the versions,
+`deno upgrade --version 2.9.8` and `rustup default` run as written), then
+`deno task relay:build`, the self-tests on the source build
+(`scripts/windows-selftests.ps1`: `menus`, `hub`, `pty`), the kept-shells
+self-test as an informational step (it fails until ask D1), the unsigned package
+(`deno task desktop:package:windows --no-sign --format zip`) and the `pty`
+self-test on the packaged `Qutty-x64.exe`. It picks the self-hosted
+`windows-x64` pool like the unit job; the `windows_runner` dispatch input runs
+both on GitHub's `windows-2025` instead.
+
+**The self-tests** (`QUTTY_PTY_SELFTEST`, headless, under a throwaway
+`USERPROFILE` / `APPDATA` / `LOCALAPPDATA` / `TEMP`, ended by path afterwards):
+
+| Test      | What it checks                                                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `menus`   | the menu bar as Windows has it: Shell, View, Window, Help, the Ctrl accelerators (`desktop/menus-selftest.ts`)                                   |
+| `hub`     | the relay installed as `qutty-mcp.exe` / `qutty-hook.exe`, a SessionStart hook and an MCP session over TCP + a token (`desktop/hub-selftest.ts`) |
+| `pty`     | a ConPTY shell (the default one) starts and computes 6*7 (`desktop/pty.ts`)                                                                      |
+| `persist` | a shell kept in the daemon across a quit (two launches); fails until ask D1                                                                      |
+
+### Voice
+
+The voice library (`rullama-audio-ffi`: microphone capture, Whisper, playback,
+Kokoro speech) builds on Windows x64: the README's optional step clones Rullama
+next to Qutty at release.yml's `RULLAMA_REF` and runs `deno task audio:lib`,
+which installs `rullama_audio_ffi.dll` into `%APPDATA%\org.qutty.Qutty\audio`.
+It needs CMake (whisper.cpp), LLVM's libclang (whisper-rs' bindings) and the
+network once (a static ONNX Runtime). CI's "Voice library (Windows)" job builds
+it that way (about seven minutes from a cold cache) and loads it with
+`scripts/check-audio-lib.ts` (ABI 2, speech). Whether a microphone records and
+the speakers play is for a real PC. Without the library Qutty runs as usual and
+Settings → Voice says it is not installed.
 
 ## Phase D: the desktop chrome
 
@@ -57,8 +182,8 @@ the exit banner all show it.
 | SSH connections                     | ⌘⇧O   | Ctrl+Shift+O | Ctrl+Shift+O      |
 | Broadcast input on / off            | ⌘⇧I   | Ctrl+Shift+I | Ctrl+Shift+I      |
 | Zoom the tile in / out / reset      | ⌘= ⌘- | Ctrl+= - 0   | Ctrl+= / - / 0    |
-| Copy the terminal's selection       | ⌘C    | (as before)  | Ctrl+Shift+C      |
-| Paste into the terminal             | ⌘V    | (as before)  | Ctrl+Shift+V      |
+| Copy the terminal's selection       | ⌘C    | Ctrl+Shift+C | Ctrl+Shift+C      |
+| Paste into the terminal             | ⌘V    | Ctrl+Shift+V | Ctrl+Shift+V      |
 | Settings                            | ⌘,    | (menu only)  | Ctrl+,            |
 
 Where they come from: new tab, close pane, new window, next / previous tab, tab
@@ -71,6 +196,9 @@ types no other character (AltGr+7 types `{` on a German keyboard, and that goes
 to the terminal). Ctrl+Shift+C copies with the web view's clipboard;
 Ctrl+Shift+V is the web view's own paste (as plain text), which xterm takes like
 any paste (bracketed, and held for confirmation when it is big and broadcast).
+Linux has the same two keys since Phase E (GNOME Terminal's and Konsole's);
+WebKitGTK has no Ctrl+Shift+V paste of its own, so there the clipboard is read
+and handed to xterm's paste, with the same bracketing.
 
 The web tiles keep the browser's keys with Ctrl (Ctrl+L, Ctrl+R, Ctrl+F, …), as
 on Linux; ⌘. (stop) is macOS only. The push-to-talk keys are Ctrl+Shift+M or
@@ -117,10 +245,10 @@ The accelerators are spelled with Ctrl, so the menu shows `Ctrl+Shift+T`.
 ### Windows, companion, notifications
 
 - **Frame:** the native title bar. Denext's hidden title bar is macOS only, so
-  on Windows the page makes no room for traffic lights and has no drag strip.
-  Frames (position, size, display) are Denext's window store, per window key,
-  across monitors; sizes are in device-independent pixels where the runtime says
-  so (`dipGeometry`).
+  on Windows (and Linux, since Phase E) the page makes no room for traffic
+  lights and has no drag strip. Frames (position, size, display) are Denext's
+  window store, per window key, across monitors; sizes are in device-independent
+  pixels where the runtime says so (`dipGeometry`).
 - **The floating companion and its docks:** transparent, frameless, always on
   top, not in the taskbar, not focusable. Click-through follows
   `windowCapabilities()` (`hitRegion`, else `clickThrough` with
@@ -152,9 +280,10 @@ Manager (API keys), the taskbar, Ctrl-click.
   the workspaces).
 - An AppUserModelID for toasts from an unpacked (source) build, or a statement
   of what the runtime registers.
-- Not verified on a Windows machine yet: whether the runtime draws the
+- The menus as the runtime gets them are checked in CI (the `menus` self-test).
+  Not verified on a Windows machine yet: whether the menu bar draws the
   accelerators as given, Chromium's Ctrl+Shift+V paste in the web view, and the
-  companion's transparency. Phase E's smoke test covers them.
+  companion's transparency ([Test it on a real PC](#test-it-on-a-real-pc)).
 
 ## Phase B: the agent hub
 
@@ -173,8 +302,9 @@ program of any user on the PC can reach the port, but nothing gets past it
 without a token, and the tokens are only in the tiles' environments. This is an
 interim: once Denext can grant the hub's own named pipes (per-user names) in a
 packaged build (ask D1), the tiles move to pipes, as the shell daemon already
-has. `Deno.listen` needs a `net` grant, which the source builds have (`-A`); a
-packaged Windows build would need one for 127.0.0.1.
+has. `Deno.listen` on 127.0.0.1 is in Denext's baseline grant (it lets an app
+listen on loopback), so this works in `deno task desktop` and in a package; CI's
+`hub` self-test runs it end to end.
 
 **The shims: qutty-relay.** The bash + `nc -U` shims cannot run on Windows. A
 small Rust program, `tools/qutty-relay` (no dependencies, about 0.3 MB), takes
@@ -186,8 +316,10 @@ quietly (0, nothing printed) outside Qutty or when the hub is gone. A copy in
 use (an agent from an earlier run still holds `qutty-mcp.exe`) is kept and
 replaced at a later start. Where the hub looks for the built relay:
 `QUTTY_RELAY`, then the checkout's
-`tools\qutty-relay\target\release\qutty-relay.exe`. Without it the hub still
-runs, but no agent can reach it, and the log says how to build it.
+`tools\qutty-relay\target\release\qutty-relay.exe`, found from the module's URL
+or, in the bundle `deno task desktop` compiles, from the working directory when
+that is a Qutty checkout. Without it the hub still runs, but no agent can reach
+it, and the log says how to build it. A package does not carry the relay yet.
 
 **The commands the agents run.** Each harness runs hook commands through its own
 shell on Windows, so each gets its own spelling (Jane Doe's profile as the
@@ -299,8 +431,9 @@ What Windows CI checks: the unit job runs real ConPTY terminals with cmd.exe and
 PowerShell, a batch file with hostile arguments, the registry reads, and the
 shell daemon over a real named pipe (`tests/pty_windows_test.ts`,
 `tests/ptyd_pipe_test.ts`), next to the parsers and the detection over fixture
-files, which run on every OS (`tests/win_shells_test.ts`). The whole app has not
-been run on Windows in CI yet: that is Phase E's smoke test.
+files, which run on every OS (`tests/win_shells_test.ts`). The whole app's
+terminal path runs in Phase E's CI job (the `pty` self-test, on the source build
+and on the package).
 
 ### Shells
 
@@ -383,7 +516,8 @@ shells run in `qutty-ptyd`, a second headless process of the app's own
 executable, and the next launch finds them. CI checks the daemon itself on
 Windows (a shell kept over a named pipe, found again with its output and its
 variables); the path through the whole app is the `persist` self-test below,
-which has not run in CI yet.
+which CI runs as an informational step: it fails until the app can open the pipe
+(the last item below).
 
 - It is served on a named pipe, `\\.\pipe\org.qutty.Qutty.<user>.ptyd-<v>`
   (`<user>` is a hash of the profile folder, `<v>` the protocol version),
@@ -401,16 +535,17 @@ which has not run in CI yet.
   runs from the install folder before it replaces the files, and the daemon is
   the app's executable. Quit Qutty before you upgrade and expect new shells
   afterwards. (On macOS and Linux the daemon survives an update.)
-- **Source builds only, for now.** `deno task desktop:dev` and
-  `deno task desktop` run with broad permissions, so the pipe works. A packaged
-  build cannot open it: the runtime checks a pipe path like a unix socket path
-  (read and write access to it and the network grant `unix:<path>`), the pipe's
-  name has the per-user hash in it, and `desktop.extraPermissions` can neither
-  name a per-user path nor differ by OS. Qutty therefore bakes no grant for it;
-  in a packaged Windows build the daemon does not start and the shells run in
-  the app (they end at quit), which is the app's ordinary fallback. This waits
-  on Denext (ask D1): a network grant that expands a per-user token, or one for
-  the app's own `localIpcPath` names.
+- **Not in any Windows build yet.** The app cannot open the pipe: the runtime
+  checks a pipe path like a unix socket path (read and write access to it and
+  the network grant `unix:<path>`), the pipe's name has the per-user hash in it,
+  and `desktop.extraPermissions` can neither name a per-user path nor differ by
+  OS. Qutty therefore bakes no grant for it. `deno task desktop` does not help:
+  `denext desktop run` compiles the app with the same grants as a package (Phase
+  E found this; it is not `deno run -A`). So the daemon does not start and the
+  shells run in the app (they end at quit), which is the app's ordinary
+  fallback; the log says `pty: no PTY daemon`. This waits on Denext (ask D1): a
+  network grant that expands a per-user token, or one for the app's own
+  `localIpcPath` names.
 
 ### Limits of Phase A
 
@@ -422,49 +557,27 @@ which has not run in CI yet.
   own configuration.
 - A Windows Terminal profile's own arguments and starting folder are not used,
   only its program.
-- A packaged build keeps no shells across a quit (see above).
+- No Windows build keeps shells across a quit yet (see above).
 
 ### Self-tests
 
-The app's own checks (`QUTTY_PTY_SELFTEST=1`, `persist`, `detach`) are ported:
-what they type is each shell's own syntax (PowerShell, cmd.exe or a POSIX shell,
-`lib/shells/windows.ts`), and nothing in them needs libc. They are not part of
-CI yet, and have not been run on a Windows machine; Phase E's smoke test is
-where they get wired in. To run one by hand, headless, under a temporary profile
-so your own app data and kept shells are untouched (the daemon's pipe is named
-after the profile folder, so it is a different pipe; `DENO_DIR` keeps Deno's
-cache where it is):
+The app's own checks (`QUTTY_PTY_SELFTEST=1`, `persist`, `detach`, `menus`,
+`hub`) are ported: what they type is each shell's own syntax (PowerShell,
+cmd.exe or a POSIX shell, `lib/shells/windows.ts`), and nothing in them needs
+libc. `scripts/windows-selftests.ps1` runs them headless under a throwaway
+profile, so your own app data and kept shells are untouched (the daemon's pipe
+is named after the profile folder, so it is a different pipe; `DENO_DIR` keeps
+Deno's cache where it is), and CI runs that script
+([Phase E](#phase-e-building-from-source)):
 
 ```powershell
-$env:DENO_DIR = (deno info --json | ConvertFrom-Json).denoDir
-$h = (New-Item -ItemType Directory (Join-Path $env:TEMP "qutty-selftest")).FullName
-$env:USERPROFILE = $h
-$env:APPDATA = "$h\AppData\Roaming"; $env:LOCALAPPDATA = "$h\AppData\Local"
-$env:DENEXT_DESKTOP_HEADLESS = "1"
-$env:QUTTY_PTY_SELFTEST = "1"        # a shell starts and computes 6*7
-deno task desktop
-$env:QUTTY_PTY_SELFTEST = "persist"  # run twice: a kept shell keeps its variable
-deno task desktop; deno task desktop
-$env:QUTTY_PTY_SELFTEST = "detach"   # a window closes and reopens on its shell
-deno task desktop
+powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1                 # menus, hub, pty
+powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests persist  # fails until ask D1
 ```
 
-Each logs `… self-test: OK` and exits 0, or `FAILED` and exits 1.
-
-## Building from source
-
-Phase E fills this in. `deno task test` passes on Windows, with the suites that
-are still POSIX-only ignored.
-
-The agent hub's shims need Rust ([rustup](https://rustup.rs), the MSVC
-toolchain), which the voice library needs already:
-
-```powershell
-deno task relay:build   # cargo build --release of tools/qutty-relay
-```
-
-Qutty installs the result into `%USERPROFILE%\.qutty\bin` at its next start. Set
-`QUTTY_RELAY` to use a relay built elsewhere.
+Each test logs `… self-test: OK` and exits 0, or `FAILED` and exits 1. `detach`
+(a window closes and reopens on its shell) has not been tried headless and is
+not in the script.
 
 ## For contributors
 
