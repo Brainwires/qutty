@@ -127,6 +127,12 @@ export interface ClaudeAgentConfig {
    * Claude Code that refuses the flag.
    */
   permissionVia?: PermissionVia;
+  /**
+   * A file holding `spec.systemPrompt`, given as `--append-system-prompt-file` instead of the
+   * prompt itself (Windows: npm's `claude.cmd` cannot take a multi-line argument;
+   * lib/agent/spawn.ts `needsPromptFile`).
+   */
+  systemPromptFile?: string;
 }
 
 /** How Claude Code's permission questions reach Qutty. */
@@ -177,7 +183,9 @@ export function claudeAgentFlags(cfg: ClaudeAgentConfig): string[] {
       ? ["--permission-mode", spec.permissionMode]
       : []),
     ...(spec.systemPrompt?.trim()
-      ? ["--append-system-prompt", spec.systemPrompt]
+      ? cfg.systemPromptFile
+        ? ["--append-system-prompt-file", cfg.systemPromptFile]
+        : ["--append-system-prompt", spec.systemPrompt]
       : []),
     ...(spec.allowedTools?.length
       ? ["--allowedTools", spec.allowedTools.join(",")]

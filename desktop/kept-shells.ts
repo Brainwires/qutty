@@ -37,6 +37,7 @@ import {
   shutdownDaemon,
 } from "./ptyd-client.ts";
 import { removeFile } from "./os/remove.ts";
+import { shellFlavor } from "../lib/shells/windows.ts";
 import { TileMover } from "./tile-move.ts";
 import { withArrivals } from "../lib/workspace/session.ts";
 import {
@@ -518,7 +519,9 @@ export class ShellKeeper implements QuitKeeper {
             historyPrelude(r.history, "restored after the shells ended"),
           );
           moved.set(r.ptyId, started.id);
-          if (chosen.has(r)) this.#resumeIn(d, started.id, r, n++);
+          if (chosen.has(r)) {
+            this.#resumeIn(d, started.id, r, n++, started.shell);
+          }
         } catch (err) {
           console.warn(`pty: could not restore a shell of ${ws.name}`, err);
         }
@@ -551,13 +554,31 @@ export class ShellKeeper implements QuitKeeper {
     return new Set(picked.map((c) => c.r));
   }
 
-  /** Type `r`'s resume command into its fresh shell `id`, the `n`th resume (staggered). */
-  #resumeIn(d: KeeperDeps, id: string, r: ShellRespawn, n: number): void {
+  /**
+   * Type `r`'s resume command into its fresh shell `id` (the executable `shell`: the line is
+   * written for it, lib/shells/windows.ts `shellFlavor`), the `n`th resume (staggered).
+   */
+  #resumeIn(
+    d: KeeperDeps,
+    id: string,
+    r: ShellRespawn,
+    n: number,
+    shell?: string,
+  ): void {
     const agent = r.agent;
     const agents = d.agents?.();
     const write = d.write;
     if (!agent || !agents || !write) return;
-    const line = resumeLine(agent, agents.hubArgs(agent.harness), r.program);
+    const line = resumeLine(
+      agent,
+      agents.hubArgs(agent.harness),
+      r.program,
+      shell ? shellFlavor(shell) : "posix",
+    );
+    if (line === undefined) {
+      console.warn(`pty: the agent in ${id} cannot be resumed in its shell`);
+      return;
+    }
     const later = d.later ??
       ((fn: () => void, ms: number) => void setTimeout(fn, ms));
     later(() => {

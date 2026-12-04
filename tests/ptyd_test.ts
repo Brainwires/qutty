@@ -18,6 +18,8 @@ import {
 } from "../lib/ptyd/protocol.ts";
 import { parseKept, respawnPlan, retarget } from "../lib/ptyd/kept.ts";
 import { LIVE_FILE } from "../lib/ptyd/live.ts";
+import { resumeLine } from "../lib/agent/resume.ts";
+import { shellFlavor } from "../lib/shells/windows.ts";
 import { PtyDaemon } from "../desktop/ptyd.ts";
 import { PtydClient } from "../desktop/ptyd-client.ts";
 import {
@@ -792,6 +794,22 @@ function resumingLaunch(
   return { app, files, deps, typed, resumed, asked };
 }
 
+/** The resume line typed into terminal `pty` for Claude Code session `session` in `cwd`. */
+function resumeIn(
+  app: { sessions: TerminalSessions },
+  pty: string,
+  cwd: string,
+  session: string,
+): string | undefined {
+  const shell = app.sessions.host.describe(pty)?.shell ?? "";
+  return resumeLine(
+    { harness: "claude", session, cwd },
+    ["--hub"],
+    undefined,
+    shellFlavor(shell),
+  );
+}
+
 Deno.test(
   "keeper: after a restart each fresh shell resumes the agent that ran in it",
   async () => {
@@ -800,7 +818,8 @@ Deno.test(
     await until("the resumes", () => r.resumed.length === 2);
     const ptys = r.app.workspaces.ptysOf("ws-a");
     assertEquals(r.typed.map(([id]) => id), ptys);
-    assertEquals(r.typed[0][1], "cd -- /repo1 && claude --hub --resume s1\r");
+    // The line is written for the shell that started (cmd.exe or PowerShell on Windows).
+    assertEquals(r.typed[0][1], resumeIn(r.app, ptys[0], "/repo1", "s1"));
     assertEquals(r.resumed, ptys);
     assertEquals(r.asked, []);
     await r.app.sessions.disposeAll();
@@ -925,7 +944,7 @@ Deno.test(
     await until("the resumes", () => r.resumed.length === 2);
     const ptys = r.app.workspaces.ptysOf("ws-a");
     assertEquals(ptys.length, 2);
-    assertEquals(r.typed[1][1], "cd -- /repo2 && claude --hub --resume s2\r");
+    assertEquals(r.typed[1][1], resumeIn(r.app, ptys[1], "/repo2", "s2"));
     // The workspace's layout is back: its snapshot, on the fresh shells.
     const snap = r.app.workspaces.snapshotOf("ws-a") as {
       tiles: Record<string, { ptyId: string }>;

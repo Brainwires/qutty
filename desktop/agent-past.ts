@@ -15,7 +15,11 @@
 //
 // Nothing here writes anywhere.
 
-import { claudeProjectSlug } from "../lib/agent/claude-history.ts";
+import {
+  claudeConfigDir,
+  claudeProjectDir,
+} from "../lib/agent/claude-history.ts";
+import { joinLike } from "../lib/os-path.ts";
 import {
   claudeSessionFile,
   claudeSessionInfo,
@@ -67,15 +71,14 @@ export async function claudePastSessions(
   cwd: string,
   opts: { home: string; configDir?: string },
 ): Promise<PastSession[]> {
-  const config = opts.configDir || `${opts.home.replace(/\/+$/, "")}/.claude`;
-  const dir = `${config}/projects/${claudeProjectSlug(cwd)}`;
+  const dir = claudeProjectDir(claudeConfigDir(opts.home, opts.configDir), cwd);
   const files: { id: string; path: string; mtime: number }[] = [];
   try {
     for await (const e of Deno.readDir(dir)) {
       if (!e.isFile) continue;
       const id = claudeSessionFile(e.name);
       if (!id) continue;
-      const path = `${dir}/${e.name}`;
+      const path = joinLike(dir, e.name);
       const info = await Deno.stat(path).catch(() => undefined);
       files.push({ id, path, mtime: info?.mtime?.getTime() ?? 0 });
     }
@@ -198,7 +201,8 @@ async function walkFiles(cwd: string): Promise<FileList> {
     const next: string[] = [];
     for (const rel of queue) {
       try {
-        for await (const e of Deno.readDir(rel ? `${cwd}/${rel}` : cwd)) {
+        // `rel` has `/` separators (the Windows file APIs take both).
+        for await (const e of Deno.readDir(rel ? joinLike(cwd, rel) : cwd)) {
           const path = rel ? `${rel}/${e.name}` : e.name;
           if (e.isDirectory) {
             if (!e.name.startsWith(".") && !WALK_SKIP.has(e.name)) {

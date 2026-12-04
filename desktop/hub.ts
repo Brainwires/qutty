@@ -2040,7 +2040,7 @@ export default defineDesktopExtension({
       handler: (args: unknown) =>
         asValidation(async (): Promise<PastSessions> => {
           const { agent, cwd: raw } = args as { agent: AgentKind; cwd: string };
-          const home = Deno.env.get("HOME") ?? "/";
+          const home = homeDir() ?? "/";
           const cwd = await agentFolder(raw, home);
           return await pastSessions(agent, cwd, {
             home,
@@ -2057,7 +2057,7 @@ export default defineDesktopExtension({
       input: filesInput,
       handler: (args: unknown) =>
         asValidation(async (): Promise<FileList> => {
-          const home = Deno.env.get("HOME") ?? "/";
+          const home = homeDir() ?? "/";
           const cwd = await agentFolder((args as { cwd: string }).cwd, home);
           return await folderFiles(cwd);
         }),

@@ -18,6 +18,9 @@
  * @module
  */
 
+import { isWindowsAbsolute, toSlashes } from "../os-path.ts";
+import { normalizeAgentPath } from "./paths.ts";
+
 /** The `@` word at the caret: where its `@` is and what follows it. */
 export interface MentionQuery {
   /** The `@`'s offset in the text. */
@@ -241,10 +244,21 @@ export function plainMentions(text: string): string {
   );
 }
 
-/** A mentioned path's `file://` URI, from the tile's folder. */
+/**
+ * A mentioned path's `file://` URI, from the tile's folder: `file:///w/app/x.ts`; on Windows
+ * `file:///C:/w/app/x.ts` (the drive as it is, each segment encoded) or, for a UNC folder,
+ * `file://server/share/x.ts`. A mention is written with `/` (git's paths); a Windows folder
+ * takes it either way.
+ */
 export function fileUri(path: string, cwd: string): string {
-  const abs = path.startsWith("/")
-    ? path
-    : `${cwd.replace(/\/+$/, "")}/${path.replace(/^\.\//, "")}`;
-  return `file://${abs.split("/").map(encodeURIComponent).join("/")}`;
+  const abs = normalizeAgentPath(path, cwd) ?? path;
+  const enc = (parts: string[]) => parts.map(encodeURIComponent).join("/");
+  if (isWindowsAbsolute(abs)) {
+    const parts = toSlashes(abs).split("/");
+    // `//server/share/x` splits as "", "", "server", …; `C:/x` as "C:", "x".
+    return parts[0] === ""
+      ? `file://${parts[2]}/${enc(parts.slice(3))}`
+      : `file:///${parts[0]}/${enc(parts.slice(1))}`;
+  }
+  return `file://${enc(abs.split("/"))}`;
 }

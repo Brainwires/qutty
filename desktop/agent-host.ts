@@ -30,9 +30,11 @@ import { isAgentMode } from "../lib/agent/acp.ts";
 import { type Row, sanitizeRows } from "../lib/agent/transcript.ts";
 import { cleanSystemPrompt, cleanTools } from "../lib/agent/presets.ts";
 import {
+  claudeConfigDir,
   claudeTranscriptPath,
   historyRows,
 } from "../lib/agent/claude-history.ts";
+import { isAbsolutePath, isWindowsAbsolute, joinLike } from "../lib/os-path.ts";
 import type { RevertFs, RevertTarget } from "../lib/agent/changes.ts";
 import { ClaudeAgentAdapter } from "./agent-claude.ts";
 import { CodexAgentAdapter } from "./agent-codex.ts";
@@ -208,18 +210,34 @@ export const agentStartInput = objectSchema<AgentStartInput>((v, issues) => {
   };
 });
 
-/** A folder the page names (`~`, `~/x`, absolute), made absolute and checked; throws if not one. */
-export async function agentFolder(raw: string, home: string): Promise<string> {
+/**
+ * A folder the page names (`~`, `~/x`, `~\x`, absolute: `/x`, `C:\x`, `C:/x`, `\\server\share\x`)
+ * made absolute, without a trailing separator (a root keeps its own: `/`, `C:\`). A Windows path
+ * is written with `\` throughout, as the CLIs see their folder (Codex lists its threads by it).
+ * `undefined` when it is not absolute.
+ */
+export function folderPath(raw: string, home: string): string | undefined {
   const trimmed = raw.trim();
-  const cwd = trimmed === "~"
+  let cwd = trimmed === "~"
     ? home
-    : trimmed.startsWith("~/")
-    ? `${home.replace(/\/+$/, "")}/${trimmed.slice(2)}`
+    : /^~[\\/]/.test(trimmed)
+    ? joinLike(home, trimmed.slice(2))
     : trimmed;
-  if (!cwd.startsWith("/")) throw new Error(`not an absolute folder: ${raw}`);
+  if (!isAbsolutePath(cwd)) return undefined;
+  if (isWindowsAbsolute(cwd)) {
+    cwd = cwd.replaceAll("/", "\\");
+    if (/^[A-Za-z]:\\+$/.test(cwd)) return `${cwd.slice(0, 2)}\\`;
+  }
+  return cwd.length > 1 ? cwd.replace(/[\\/]+$/, "") || "/" : cwd;
+}
+
+/** A folder the page names, made absolute ({@linkcode folderPath}) and checked; throws if not one. */
+export async function agentFolder(raw: string, home: string): Promise<string> {
+  const cwd = folderPath(raw, home);
+  if (!cwd) throw new Error(`not an absolute folder: ${raw}`);
   const info = await Deno.stat(cwd).catch(() => undefined);
   if (!info?.isDirectory) throw new Error(`no such folder: ${raw}`);
-  return cwd.length > 1 ? cwd.replace(/\/+$/, "") : cwd;
+  return cwd;
 }
 
 /** `agentPastSessions`' input: the backend and the folder. */
@@ -297,7 +315,7 @@ export async function claudeHistory(
   opts: { home: string; configDir?: string },
 ): Promise<Row[]> {
   if (!isSessionId(sessionId)) return [];
-  const config = opts.configDir || `${opts.home.replace(/\/+$/, "")}/.claude`;
+  const config = claudeConfigDir(opts.home, opts.configDir);
   const read = async (path: string): Promise<Row[] | undefined> => {
     const info = await Deno.stat(path).catch(() => undefined);
     if (!info?.isFile || info.size > MAX_HISTORY_BYTES) return undefined;
@@ -306,11 +324,10 @@ export async function claudeHistory(
   const direct = await read(claudeTranscriptPath(config, cwd, sessionId));
   if (direct) return direct;
   try {
-    for await (const e of Deno.readDir(`${config}/projects`)) {
+    const projects = joinLike(config, "projects");
+    for await (const e of Deno.readDir(projects)) {
       if (!e.isDirectory) continue;
-      const rows = await read(
-        `${config}/projects/${e.name}/${sessionId}.jsonl`,
-      );
+      const rows = await read(joinLike(projects, e.name, `${sessionId}.jsonl`));
       if (rows) return rows;
     }
   } catch {

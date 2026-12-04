@@ -107,7 +107,7 @@ async function terminalShells(d: WinShellDeps): Promise<FoundShell[]> {
 }
 
 /** Git Bash: `bin\bash.exe` under the folder Git for Windows records (or its usual place). */
-async function gitBash(d: WinShellDeps): Promise<string | undefined> {
+export async function gitBash(d: WinShellDeps): Promise<string | undefined> {
   const dirs: string[] = [];
   for (const root of ["HKLM", "HKCU"] as const) {
     try {
