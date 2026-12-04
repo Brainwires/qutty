@@ -133,11 +133,12 @@ Deno.test("throttle: about 4 a second, the newest one last", () => {
     t.push(normal(i / 100));
   }
   time.advance(PROGRESS_INTERVAL_MS);
-  assertEquals(sent.length, 9, "one per 250 ms over 2 s, and the first");
+  // At 0, 250, …, 2000 ms, then the last one (asked for at 2000) at 2250.
+  assertEquals(sent.length, 10, "one per 250 ms");
   assertEquals(sent.at(-1), normal(0.41), "the last one asked for goes");
   // Nothing new: nothing more.
   time.advance(1000);
-  assertEquals(sent.length, 9);
+  assertEquals(sent.length, 10);
 });
 
 Deno.test("throttle: a burst that ends where it started sends nothing more", () => {
