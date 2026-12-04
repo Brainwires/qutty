@@ -7,8 +7,10 @@
  * usage and timing, errors, and the end of the process.
  *
  * Permissions: Claude Code asks through the hub (its `--permission-prompt-tool` is the hub's
- * `approve_tool`, lib/hub/tools.ts), so its adapter never sees them. An adapter that runs tools
- * in-process (the demo, a future API adapter) asks through `hooks.approve` instead. Either way
+ * `approve_tool`, lib/hub/tools.ts), so its adapter does not see them; a Claude Code that
+ * refuses that flag asks over its stdio control protocol (`can_use_tool`), which its adapter
+ * answers through `hooks.approve`. An adapter that runs tools in-process (the demo, the
+ * inference loop) or whose harness asks it (Codex) asks through `hooks.approve` too. Either way
  * the question reaches the session layer (lib/agent/sessions.ts), which shows it in the tile.
  *
  * Implementations: Claude Code in desktop/agent-claude.ts (its wire format in
@@ -89,6 +91,11 @@ export interface AgentSessionSpec {
    * `Read`, `Bash(git diff:*)`). Adapters that cannot take them ignore them.
    */
   allowedTools?: string[];
+  /**
+   * How hard the model thinks (Claude Code's `--effort`, Codex's `turn/start` `effort`); the
+   * backend's default when absent. Adapters that cannot take one ignore it.
+   */
+  effort?: string;
 }
 
 /** A file attached to a message. */
@@ -145,7 +152,36 @@ export interface PermissionRequest {
   toolUseId?: string;
 }
 
-/** The user's answer: once, for the rest of the session (this tool), or no. */
+/**
+ * A usage or rate limit as the backend reports it (Claude Code's `rate_limit_event`, Codex's
+ * `account/rateLimits/updated`): the tile header's banner.
+ */
+export interface UsageLimit {
+  /** `ok`: under the warning line; `warning`: close to it; `rejected`: hit. */
+  status: "ok" | "warning" | "rejected";
+  /** How much of the window is used (0-100), when known. */
+  usedPercent?: number;
+  /** The window in a few words (`5-hour`, `weekly`, `weekly Opus`). */
+  window?: string;
+  /** When the window resets (epoch ms). */
+  resetsAt?: number;
+  /** The backend's own words, when it gave only text (a result's "usage limit reached"). */
+  message?: string;
+}
+
+/** An API call being retried (Claude Code's `system/api_retry`, Codex's `error` with `willRetry`). */
+export interface ApiRetry {
+  attempt?: number;
+  maxRetries?: number;
+  /** When the next attempt goes (epoch ms). */
+  retryAt?: number;
+  /** What failed (`rate_limit`, `overloaded`, an HTTP status). */
+  error?: string;
+  /** It is a rate limit (429): the banner says "Rate limited". */
+  rateLimited: boolean;
+}
+
+/** The user's answer: once, for the rest of the session (a scoped rule), or no. */
 export type PermissionDecision = "allow" | "always" | "deny";
 
 /** Everything an agent session reports. `at` is epoch ms. */
@@ -229,10 +265,63 @@ export type AgentEvent =
   | { kind: "error"; message: string; at: number }
   /** A diagnostic line (logged, never shown). */
   | { kind: "log"; message: string; at: number }
+  /**
+   * A plain-text line from the agent's process that reads like an error (`Error: …`): the next
+   * error row shows the last one.
+   */
+  | { kind: "stderr"; text: string; at: number }
+  /** A line of the backend's own in the transcript (compaction, a warning, a retry). */
+  | {
+    kind: "notice";
+    text: string;
+    /** What it is about: a retry notice replaces the one before it. */
+    topic?: NoticeTopic;
+    tone?: "info" | "warning" | "error";
+    at: number;
+  }
+  /**
+   * The backend's login: `ok: false` when it is not logged in or its login expired (the login
+   * card), `ok: true` once it is (Codex's `account/read`, a turn that went through).
+   */
+  | { kind: "auth"; ok: boolean; message?: string; at: number }
+  /** A usage or rate limit changed. */
+  | { kind: "limit"; limit: UsageLimit; at: number }
+  /** An API call is being retried (`retry: undefined`: no longer). */
+  | { kind: "retry"; retry?: ApiRetry; at: number }
+  /**
+   * How full the model's context is: tokens in it (`usedTokens`) and its size (`windowTokens`),
+   * either when known. `usedTokens: 0` after a compaction.
+   */
+  | { kind: "context"; usedTokens?: number; windowTokens?: number; at: number }
+  /** The CLI's version (`claude --version`), and whether it is newer than Qutty was tested on. */
+  | {
+    kind: "cli";
+    /** Which CLI (lib/agent/cli-version.ts `TESTED_CLI`). */
+    cli: "claude" | "codex";
+    version: string;
+    /** The newest version tested (lib/agent/cli-version.ts). */
+    tested: string;
+    newer: boolean;
+    at: number;
+  }
+  /**
+   * An event or notification of a type the adapter does not know (counted for the tile's debug
+   * info; `name` is its type or method).
+   */
+  | { kind: "unknown"; name: string; count: number; at: number }
+  /** How the backend's permission questions reach Qutty (the debug info). */
+  | { kind: "permissionVia"; via: string; at: number }
   /** The agent's process ended. */
   | { kind: "exit"; reason: string; at: number }
   /** The models this backend offers (the header's picker; Codex and Ollama list their own). */
-  | { kind: "models"; models: { id: string; label: string }[]; at: number };
+  | {
+    kind: "models";
+    models: { id: string; label: string; efforts?: string[] }[];
+    at: number;
+  };
+
+/** What a notice is about (a notice of the same topic in a row replaces the one before). */
+export type NoticeTopic = "retry" | "compact" | "warning" | "version";
 
 /** Where an adapter sends its events. */
 export interface AgentSink {

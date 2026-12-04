@@ -38,6 +38,7 @@ import {
 } from "../lib/workspace/store.ts";
 import { themeById, type ThemeId, THEMES } from "../lib/workspace/themes.ts";
 import type { SkinSettings } from "../lib/skins/settings.ts";
+import { UI_SIZES, type UiSize } from "../lib/workspace/ui-scale.ts";
 import { SkinSettingsSection } from "./skin-settings.tsx";
 import type { SkinsApi } from "./use-skins.ts";
 import {
@@ -117,6 +118,12 @@ export interface SettingsPanelProps {
   onFont(patch: Partial<FontSettings>): void;
   /** Settings → Appearance → Chat text: the agent chat's type scale. */
   onChatTextSize(size: ChatTextSize): void;
+  /** Settings → Appearance → Interface size. */
+  onUiSize(size: UiSize): void;
+  /** Settings → Appearance → "Follow system text size". */
+  onFollowSystemTextSize(on: boolean): void;
+  /** The system text size as read from the OS (1: default), or `null` when unknown. */
+  systemTextScale: number | null;
   /** Settings → Appearance → Zoom (also View → "Zoom All Tiles Together"). */
   onZoomTogether(on: boolean): void;
   onTheme(theme: ThemeId): void;
@@ -184,6 +191,14 @@ const CHAT_TEXT_LABELS: Record<ChatTextSize, string> = {
   small: "Small",
   medium: "Medium",
   large: "Large",
+};
+
+/** Settings → Appearance → Interface size's choices. */
+const UI_SIZE_LABELS: Record<UiSize, string> = {
+  compact: "Compact",
+  default: "Default",
+  large: "Large",
+  larger: "Larger",
 };
 
 const SHORTCUTS: [string, string][] = [
@@ -529,6 +544,56 @@ export function SettingsPanel(props: SettingsPanelProps) {
     ),
     appearance: (
       <>
+        <SettingsGroup title="Interface size" testid="ui-size-section">
+          <div class="field">
+            <span class="field-label">Interface size</span>
+            <div
+              class="segmented"
+              role="radiogroup"
+              aria-label="Interface size"
+            >
+              {UI_SIZES.map((size) => (
+                <button
+                  type="button"
+                  key={size}
+                  role="radio"
+                  aria-checked={size === settings.uiSize}
+                  class={size === settings.uiSize ? "is-active" : ""}
+                  data-testid="setting-ui-size"
+                  data-value={size}
+                  onClick={() => props.onUiSize(size)}
+                >
+                  {UI_SIZE_LABELS[size]}
+                </button>
+              ))}
+            </div>
+            <span class="field-hint">
+              The switcher bar, tile headers, menus and dialogs. Terminals keep
+              their font (Font, below) and agent chats their chat text size.
+            </span>
+          </div>
+          <label class="field field-check">
+            <input
+              type="checkbox"
+              data-testid="setting-follow-system-text"
+              checked={settings.followSystemTextSize}
+              onChange={(e) =>
+                props.onFollowSystemTextSize(
+                  (e.target as HTMLInputElement).checked,
+                )}
+            />
+            <span class="field-label">Follow system text size</span>
+          </label>
+          <span class="field-hint">
+            {settings.followSystemTextSize
+              ? `The system's text size scales the interface too (${
+                props.systemTextScale === null
+                  ? "no system text size found here"
+                  : `now ${Math.round(props.systemTextScale * 100)}%`
+              }).`
+              : "The interface keeps the size above, whatever the system's text size."}
+          </span>
+        </SettingsGroup>
         <SettingsGroup title="Theme" testid="theme-section">
           <ThemePicker current={settings.theme} onTheme={props.onTheme} />
         </SettingsGroup>

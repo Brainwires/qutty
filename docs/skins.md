@@ -174,6 +174,10 @@ change without notice.
 | `--frame-order-minimize`, `--frame-order-maximize`, `--frame-order-close` | Each window button's place in the group, 1 to 3 (the buttons' `order`).                                                                       |
 | The theme tokens (`--ink`, `--panel`, `--text`, `--accent`, …)            | The colours. Each of `--accent`, `--red`, `--hi`, `--text-2`, `--panel`, `--shadow` also has an `-rgb` form (`rgba(var(--accent-rgb), 0.2)`). |
 | `data-chat-size="small"`, `"medium"` or `"large"`                         | Settings → Appearance → Chat text: the agent chat's type scale (below).                                                                       |
+| `data-ui-size="compact"`, `"default"`, `"large"` or `"larger"`            | Settings → Appearance → Interface size: the chrome's size (below).                                                                            |
+| `--ui-scale`, `--tile-head-h`, `--bar-h`, `--bar-w`                       | The chrome's scale (1 is Compact) and the sizes the layout measures by, in whole px (below).                                                  |
+| `data-contrast="more"`                                                    | The OS asks for more contrast (Increase contrast, high contrast). The app's own stylesheet strengthens lines and secondary text.              |
+| `data-transparency="reduce"`                                              | The OS asks for less transparency. Translucent surfaces are drawn opaque.                                                                     |
 
 ### Parts
 
@@ -204,6 +208,11 @@ change without notice.
 | `[data-part="agent-permission"]` | A permission question's card (Allow, Allow always, Deny); `.is-open` until answered.                                                      |
 | `[data-part="agent-welcome"]`    | An agent tile's empty state: the backend's avatar, what to ask, the folder.                                                               |
 | `[data-part="agent-jump"]`       | An agent tile's "Jump to latest" pill: centred over the bottom of the transcript, just above the prompt box (the companion keeps off it). |
+| `[data-part="agent-banner"]`     | An agent tile's banner over the transcript: a usage limit close or hit, or a retry. `[data-tone="warning"]` or `"error"`.                 |
+| `[data-part="agent-context"]`    | An agent tile's context meter in its header ("Context 62%"); `[data-level="ok"]`, `"high"` (80%+) or `"full"` (95%+).                     |
+| `[data-part="agent-effort"]`     | An agent tile's effort pill in its header (a `.agent-model` pill like the model and mode pickers).                                        |
+| `[data-part="agent-auth"]`       | An agent tile's "Not logged in" card at the end of the transcript, with Log in and Retry.                                                 |
+| `[data-part="agent-debug"]`      | An agent tile's debug info in its More menu: the CLI's version, the permission path, the events it did not recognise.                     |
 | `[data-part="composer"]`         | A prompt box: the composer card of an agent tile. `[data-empty]` while nothing is typed.                                                  |
 | `[data-part="composer-input"]`   | A prompt box's text field.                                                                                                                |
 | `[data-part="composer-button"]`  | A button in a prompt box: `.agent-tool-btn` (attach, saved, history, dictate), `.agent-stop`, `.agent-send`.                              |
@@ -233,31 +242,37 @@ change without notice.
 | `.btn-primary`                   | A primary button.                                                                                                                         |
 | `.btn-quiet`                     | A secondary button.                                                                                                                       |
 | `.empty`                         | The message shown when no tile is open.                                                                                                   |
-| `[data-part="companion-glass"]`  | The companion's tinted glass over the blur behind it, where it is over a web page (below).                                                |
+| `[data-part="companion-glass"]`  | The rounded glass card behind the companion, where it is over a web page (below).                                                         |
 
-### The companion's glass
+### The companion's glass card
 
-Where the companion sits over a web page, its own window blurs what is behind it
-(Settings → Companion → Blur behind the companion over web pages: macOS
-vibrancy, or KWin's blur on KDE Plasma) and lays a tint in the companion's
-colours over the blur, `[data-part="companion-glass"]`. That window takes the
-skin's colours and stylesheet. The glass is coloured and rounded by three
-properties, which a skin may set on the part:
+Where the companion sits over a web page, its own window draws a rounded glass
+card behind it, its buttons, and its bubble or chat box while one shows
+(Settings → Companion → Glass card behind the companion over web pages),
+`[data-part="companion-glass"]`. The card is plain CSS in the companion's
+colours: light on a light theme, dark on a dark one, so it reads on a white page
+and on a dark one alike. It does not blur the page (another window draws the
+page, which `backdrop-filter` can't see). That window takes the skin's colours
+and stylesheet. A skin may set these properties on the part:
 
-| Property                   | What it is                                                                                             |
-| -------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `--companion-glass`        | The tint: by default `--panel` with a little of `--accent`, half see-through (more on dark themes).    |
-| `--companion-glass-edge`   | The hairline round its edge: nearer `--accent`.                                                        |
-| `--companion-glass-radius` | How round its corners are (16px). The blur itself is square-cornered, so keep this small to hide that. |
+| Property                   | What it is                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--companion-glass`        | The fill: by default `--panel` with a little of `--accent`, 74% opaque on a light theme, 62% on a dark one.    |
+| `--companion-glass-edge`   | The 1px hairline round its edge: nearer `--accent` on a light theme, a faint light rim on a dark one.          |
+| `--companion-glass-sheen`  | The highlight over the fill (a CSS image): by default a white gradient fading out from the top.                |
+| `--companion-glass-shadow` | Its `box-shadow`: an inner top highlight and a soft drop shadow. The window leaves 12px round the card for it. |
+| `--companion-glass-radius` | How round its corners are (24px; a small card is rounded less, at most a fifth of its shorter side).           |
 
-With the Bubbles or Mooey look (Settings → Companion → Look), the look's own
-colour (a sky blue, a soft pink) takes the place of `--accent` in the default
-tint and edge; with Cutie it is the theme's `--accent`.
+The card always keeps at least 12px from the web tile's edges. With the Bubbles
+or Mooey look (Settings → Companion → Look), the look's own colour (a sky blue,
+a soft pink) takes the place of `--accent` in the default fill and edge; with
+Cutie it is the theme's `--accent`.
 
 ```css
 :root[data-skin="my-skin"] [data-part="companion-glass"] {
   --companion-glass: rgba(var(--accent-rgb), 0.3);
-  --companion-glass-radius: 8px;
+  --companion-glass-sheen: none;
+  --companion-glass-radius: 12px;
 }
 ```
 
@@ -308,11 +323,26 @@ Scrollbars are styled with the `::-webkit-scrollbar` pseudo-elements under your
 skin's root selector (`:root[data-skin="my-skin"] ::-webkit-scrollbar-thumb`).
 The terminal's own scrollbar is drawn by xterm and follows the theme.
 
+### The interface size
+
+The app's chrome (the switcher bar and its chips, tile headers, toolbar buttons,
+menus, dialogs, a web tile's address field and bookmarks bar, the Agents panel)
+sizes itself from one number, `--ui-scale`: 1 at Compact (the older, smaller
+look), 1.125 at Default, 1.25 at Large and 1.4 at Larger, times the system's
+text size while Settings → Appearance → "Follow system text size" is on. Every
+px in the app's chrome is written `calc(<n>px * var(--ui-scale))`; do the same
+in a skin so it follows the setting (Classic does). Three sizes are set as whole
+px beside it, because the layout code measures by them: `--tile-head-h` (a tile
+header's height: 29px at Default), `--bar-h` (the bar's height on the top or
+bottom edge) and `--bar-w` (its width on a side). Use them; do not set them. The
+terminal's font and the agent chat's type scale are separate settings and do not
+follow `--ui-scale`.
+
 ### Two things to leave alone
 
-- A tile's **border stays 1px wide** and its **header 26px tall**. The layout
-  works out a terminal's size from both (and "scale inactive tiles" draws with
-  them). Draw a thicker frame with `box-shadow: inset …`, an overlay
+- A tile's **border stays 1px wide** and its **header `--tile-head-h` tall**.
+  The layout works out a terminal's size from both (and "scale inactive tiles"
+  draws with them). Draw a thicker frame with `box-shadow: inset …`, an overlay
   (`[data-part="tile"]::after`) or a background, as Classic does.
 - Keep the window buttons reachable. You can hide one with `display: none`, but
   leave a way to close a tile.

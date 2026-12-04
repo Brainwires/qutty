@@ -147,6 +147,7 @@ Deno.test("desktop: kind, extension name, and no bridge traffic at creation", ()
     "ollama",
     "links",
     "skins",
+    "a11y",
     "looks",
     "session",
     "scm",

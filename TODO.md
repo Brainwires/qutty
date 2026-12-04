@@ -739,6 +739,10 @@ docs/agent-detection.md).
 - [x] v0.8.12: Download Manager, download notifications, app-icon download
       progress (waits on Denext setProgress).
 - [x] v0.8.13: runtime 3.0.0-denext.36 (security release), pinned in deno.json.
+- [x] v0.8.14: Coding tiles wave 1 (login card, usage-limit banner, context
+      meter, scoped Allow always, CLI version guard, retry/error notices,
+      effort), Interface size + following system accessibility settings, Mooey's
+      narrower head.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

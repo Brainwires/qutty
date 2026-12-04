@@ -34,6 +34,7 @@ import { arrivalPlace, isOutside } from "../lib/workspace/tile-move.ts";
 import type { MovedTile } from "../lib/workspace/session.ts";
 import { SHELL_PROFILE } from "../lib/ssh-ui.ts";
 import type { LinkMenuItem } from "./link-menu.tsx";
+import { liveUiMetrics } from "./use-ui-scale.ts";
 
 /** What the cluster's drag hooks tell about a header drag that may leave the window. */
 export interface WindowDrag {
@@ -184,6 +185,7 @@ export function useTileMove(opts: {
       keepsPlaces: keepsPlaces(o.state),
       tiles: o.tiles,
       cluster: { left: box?.left ?? 0, top: box?.top ?? 0 },
+      headH: liveUiMetrics().headH,
       bounds: o.bounds,
       ...(size ? { size } : {}),
     });

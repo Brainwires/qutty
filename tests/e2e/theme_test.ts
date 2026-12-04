@@ -190,6 +190,7 @@ suite("theme", (test) => {
       ].map((h) => h.textContent)
     );
     assertEquals(groups, [
+      "Interface size",
       "Theme",
       "Skin",
       "Font",

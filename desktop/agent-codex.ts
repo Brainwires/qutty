@@ -9,7 +9,7 @@
 // JSON-RPC message is one line each way. Approvals arrive as the server's requests and are asked
 // in the tile through `hooks.approve` (the session layer), not through the hub's `approve_tool`.
 
-import { ExitLog } from "./agent-claude.ts";
+import { cliVersionEvent, ExitLog } from "./agent-claude.ts";
 import { PtyHost, resolveProgram } from "./pty.ts";
 import type { PtyDataEvent, PtyExitEvent } from "./pty.ts";
 import type {
@@ -61,6 +61,14 @@ export class CodexAgentAdapter implements AgentAdapter {
     if (!codex) {
       throw new Error("Codex is not installed (no `codex` on PATH)");
     }
+    void cliVersionEvent("codex", codex).then((e) => {
+      if (e && !this.#stopped) sink.event(e);
+    });
+    sink.event({
+      kind: "permissionVia",
+      via: "Codex approval requests (Allow always: acceptForSession)",
+      at: Date.now(),
+    });
     let ready: () => void = () => {};
     let failed: (e: Error) => void = () => {};
     const started = new Promise<void>((resolve, reject) => {
@@ -79,6 +87,7 @@ export class CodexAgentAdapter implements AgentAdapter {
       sink: {
         event: (e) => {
           if (e.kind === "log") this.#log.remember(e.message);
+          else if (e.kind === "stderr") this.#log.remember(e.text);
           sink.event(e);
         },
       },

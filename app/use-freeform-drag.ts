@@ -22,6 +22,7 @@ import {
   resizeRect,
 } from "../lib/workspace/freeform.ts";
 import type { WindowDrag } from "./use-tile-move.ts";
+import { liveUiMetrics } from "./use-ui-scale.ts";
 
 /** What a free-form tile needs from the cluster. */
 export interface FreeformTiles {
@@ -108,7 +109,7 @@ export function useFreeformDrag(opts: {
       if (!ff) return;
       current = edge
         ? resizeRect(from, edge, dx, dy, ff.bounds, ff.min)
-        : moveRect(from, dx, dy, ff.bounds, ff.min);
+        : moveRect(from, dx, dy, ff.bounds, ff.min, liveUiMetrics().headH);
       setLive(current);
       if (edge && ev.timeStamp - lastFit >= FIT_THROTTLE_MS) {
         lastFit = ev.timeStamp;

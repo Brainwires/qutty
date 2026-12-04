@@ -23,7 +23,7 @@ import { withSkinFont } from "../lib/skins/skin.ts";
 import { agentDefaultName, type AgentKind } from "../lib/agent/adapter.ts";
 import { type AgentStore, type AgentSummary, useAgents } from "./use-agents.ts";
 import { AgentLaunchDialog, type AgentTileHooks } from "./agent-tile.tsx";
-import type { AgentChat } from "../lib/agent/tile.ts";
+import { type AgentChat, loginCommand } from "../lib/agent/tile.ts";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 
 export interface AgentTilesView {
@@ -218,6 +218,25 @@ export function useAgentTiles(o: {
             sandbox: false,
           });
         }
+      },
+      login: (id) => {
+        const t = state.terminals.find((e) => e.id === id);
+        if (!t?.chat) return;
+        const cmd = loginCommand(t.chat.agent);
+        if (!cmd) return;
+        const cwd = store.get(id)?.snap?.spec.cwd ?? t.chat.cwd;
+        // The CLI's own login, as a plain command (no hub wiring): Qutty never sees the
+        // credentials, the CLI keeps them where it always does.
+        openTile({
+          kind: "agent",
+          program: cmd.program,
+          name: cmd.program,
+          label: cmd.label,
+          args: cmd.args,
+          cwd,
+          plain: true,
+          sandbox: false,
+        });
       },
       rename: async (id, name) => {
         const got = await store.rename(id, name);

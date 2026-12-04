@@ -530,7 +530,7 @@ Deno.test("agent kinds: the tile's chat and the start request keep the backend",
   assert("issues" in bad && bad.issues?.[0].path?.[0] === "agent");
 });
 
-Deno.test("codex: Allow always is Codex's acceptForSession for that request only; a later command still asks", async () => {
+Deno.test("codex: Allow always is Codex's acceptForSession for that request only; Claude Code's is a scoped rule", async () => {
   for (const agent of ["codex", undefined] as const) {
     const sessions = new AgentSessions({
       emit() {},
@@ -561,16 +561,25 @@ Deno.test("codex: Allow always is Codex's acceptForSession for that request only
       return d;
     });
     await Promise.resolve();
+    // Neither lets a different command through: Codex keeps no rule here, Claude Code's rule
+    // is the command `ls`.
+    assertEquals(settled, false);
+    assertEquals(asking().length, 1);
+    assert(sessions.answer(snap.id, asking()[0], "deny"));
+    assertEquals(await second, "deny");
+    // `ls` again: Claude Code's rule answers it; Codex asks (its own rule lives in Codex).
+    const third = sessions.approve(snap.id, {
+      toolName: "Bash",
+      input: { command: "ls" },
+    });
+    await new Promise((r) => setTimeout(r, 0));
     if (agent === "codex") {
-      // No rule per tool name: a different command is asked again.
-      assertEquals(settled, false);
       assertEquals(asking().length, 1);
-      assert(sessions.answer(snap.id, asking()[0], "deny"));
-      assertEquals(await second, "deny");
+      assert(sessions.answer(snap.id, asking()[0], "allow"));
+      assertEquals(await third, "allow");
     } else {
-      // Claude Code: "Allow always" is remembered for the tool, as before.
-      assertEquals(await second, "allow");
       assertEquals(asking().length, 0);
+      assertEquals(await third, "allow");
     }
     sessions.stopAll();
   }

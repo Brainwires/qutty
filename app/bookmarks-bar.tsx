@@ -38,6 +38,7 @@ import {
 } from "./web-menu.tsx";
 import { WebIcon } from "./web-icons.tsx";
 import { bookmarksStore, openWebDialog, useSynced } from "./web-stores.ts";
+import { liveUiMetrics } from "./use-ui-scale.ts";
 
 /** Where a bookmark opens. */
 export type OpenWhere = "here" | "tile" | "browser";
@@ -115,7 +116,7 @@ const rectOf = (el: Element): Anchor => {
   return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
 };
 
-/** Room kept at the end for the » button (px). */
+/** Room kept at the end for the » button (px at Compact; times the interface's scale). */
 const OVERFLOW_W = 26;
 
 export function BookmarksBar(props: BookmarksBarProps) {
@@ -146,7 +147,9 @@ export function BookmarksBar(props: BookmarksBarProps) {
     let n = els.length;
     for (let i = 0; i < els.length; i++) {
       const right = els[i].offsetLeft + els[i].offsetWidth;
-      const room = i === els.length - 1 ? width : width - OVERFLOW_W;
+      const room = i === els.length - 1
+        ? width
+        : width - OVERFLOW_W * liveUiMetrics().scale;
       if (right > room) {
         n = i;
         break;

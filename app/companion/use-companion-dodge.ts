@@ -19,7 +19,7 @@ import {
   dodgeOffset,
   type Offset,
 } from "../../lib/companion/dodge.ts";
-import { overNativeWeb } from "../../lib/companion/dock.ts";
+import { overNativeWeb, webUnder } from "../../lib/companion/dock.ts";
 
 /** What the companion keeps off. */
 const AVOID = '[data-part="composer"], [data-companion-avoid]';
@@ -36,6 +36,8 @@ export interface CompanionSpot {
   readonly overlay: Box;
   /** The companion is over a native web view. */
   readonly overWeb: boolean;
+  /** The box of the web view it is over most (the dock keeps inside it), or `null`. */
+  readonly web: Box | null;
 }
 
 const boxOf = (el: Element): Box => {
@@ -152,6 +154,7 @@ export function useCompanionDodge(
           dy: at.dy - drawn.dy,
         }),
         overWeb: overNativeWeb(shift(home, at), webs),
+        web: webUnder(shift(home, at), webs),
       });
     };
     const schedule = () => {

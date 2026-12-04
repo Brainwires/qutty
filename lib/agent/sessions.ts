@@ -55,6 +55,8 @@ export interface AgentStartRequest {
   systemPrompt?: string;
   /** A preset's tools allowed without asking. */
   allowedTools?: string[];
+  /** How hard the model thinks (`--effort`, Codex's `effort`). */
+  effort?: string;
   /** The tile's name (the hub name), when it had one. */
   name?: string;
   /** The session this tile had: attach to it when it still runs. */
@@ -128,6 +130,8 @@ interface Session {
   starting?: Promise<boolean>;
   broker: PermissionBroker;
   queue: AgentMessage[];
+  /** The last message sent (Retry sends it again). */
+  last?: AgentMessage;
   stopped: boolean;
 }
 
@@ -161,6 +165,7 @@ export class AgentSessions {
       ...(req.permissionMode ? { permissionMode: req.permissionMode } : {}),
       ...(req.systemPrompt ? { systemPrompt: req.systemPrompt } : {}),
       ...(req.allowedTools?.length ? { allowedTools: req.allowedTools } : {}),
+      ...(req.effort ? { effort: req.effort } : {}),
     };
     const hub = this.#deps.hub?.open(id, {
       cwd: req.cwd,
@@ -189,10 +194,11 @@ export class AgentSessions {
       env: hub?.env ?? {},
       transcript,
       seq: 0,
-      // Codex keeps "Allow always" itself (`acceptForSession`, for that command): a rule here
-      // per tool name would let every later command through.
+      // Codex keeps "Allow always" itself (`acceptForSession`, for that request); the others
+      // remember a scoped rule here (lib/agent/permission-rules.ts).
       broker: new PermissionBroker(id, {
         rememberAlways: req.agent !== "codex",
+        cwd: req.cwd,
       }),
       queue: [],
       stopped: false,
@@ -270,7 +276,21 @@ export class AgentSessions {
     });
   }
 
+  /**
+   * Send the last message again (the login card's Retry, once the user logged in): the agent
+   * starts over (resumed), so it reads the new login. False when there is nothing to retry or a
+   * turn runs.
+   */
+  retry(id: string): boolean {
+    const s = this.#sessions.get(id);
+    if (!s || s.stopped || !s.last || s.transcript.running) return false;
+    this.#stopAdapter(s);
+    void this.#dispatch(s, s.last);
+    return true;
+  }
+
   async #dispatch(s: Session, message: AgentMessage): Promise<void> {
+    s.last = message;
     this.#emit(s, {
       kind: "user",
       text: message.text,
@@ -443,7 +463,12 @@ export class AgentSessions {
    */
   restart(
     id: string,
-    patch: { model?: string; permissionMode?: PermissionMode; fresh?: boolean },
+    patch: {
+      model?: string;
+      permissionMode?: PermissionMode;
+      effort?: string;
+      fresh?: boolean;
+    },
   ): AgentSnapshot | undefined {
     const s = this.#sessions.get(id);
     if (!s || s.stopped) return undefined;
@@ -456,6 +481,10 @@ export class AgentSessions {
       else delete spec.model;
     }
     if (patch.permissionMode) spec.permissionMode = patch.permissionMode;
+    if (patch.effort !== undefined) {
+      if (patch.effort) spec.effort = patch.effort;
+      else delete spec.effort;
+    }
     s.spec = spec;
     const now = this.#now();
     if (patch.fresh) {
@@ -476,6 +505,8 @@ export class AgentSessions {
         },
         patch.model !== undefined
           ? `Model: ${patch.model || "default"}`
+          : patch.effort !== undefined
+          ? `Effort: ${patch.effort || "default"}`
           : `Mode: ${s.spec.permissionMode ?? "default"}`,
         now,
       );

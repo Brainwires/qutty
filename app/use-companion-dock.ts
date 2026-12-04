@@ -1,7 +1,8 @@
 // A workspace window's half of the companion's dock over a web tile (lib/companion/dock.ts): with
 // the companion in the window, whether this system can dock it (`dockSupport` over the runtime's
 // window capabilities), the dock asked open while the companion's place is over a native web view
-// (`onSpot`, from app/companion/use-companion-dodge.ts) and moved as that place moves, closed
+// (`onSpot`, from app/companion/use-companion-dodge.ts), kept inside that web tile's edges
+// (lib/companion/dock.ts `dockRect`), and moved as that place moves, closed
 // otherwise, and whether it shows the companion now (`docked`), in which case this window's own
 // companion stays in its place unseen.
 //
@@ -43,6 +44,15 @@ function sameAsk(a: CompanionDockRequest, b: CompanionDockRequest): boolean {
   return a.open === b.open && a.corner === b.corner &&
     a.rect?.x === b.rect?.x && a.rect?.y === b.rect?.y &&
     a.rect?.width === b.rect?.width && a.rect?.height === b.rect?.height;
+}
+
+/** Two boxes the same to the pixel (or both none). */
+function sameBox(a: CompanionSpot["web"], b: CompanionSpot["web"]): boolean {
+  if (!a || !b) return a === b;
+  return Math.round(a.left) === Math.round(b.left) &&
+    Math.round(a.top) === Math.round(b.top) &&
+    Math.round(a.right) === Math.round(b.right) &&
+    Math.round(a.bottom) === Math.round(b.bottom);
 }
 
 export function useCompanionDock(opts: UseCompanionDockOptions): CompanionDock {
@@ -89,7 +99,7 @@ export function useCompanionDock(opts: UseCompanionDockOptions): CompanionDock {
     ? dockRect(spot.overlay, corner, {
       width: globalThis.innerWidth,
       height: globalThis.innerHeight,
-    })
+    }, spot.web)
     : null;
   const ask: CompanionDockRequest = rect
     ? { open: true, rect, corner }
@@ -123,7 +133,8 @@ export function useCompanionDock(opts: UseCompanionDockOptions): CompanionDock {
         Math.round(was.overlay.left) === Math.round(next.overlay.left) &&
         Math.round(was.overlay.top) === Math.round(next.overlay.top) &&
         Math.round(was.overlay.right) === Math.round(next.overlay.right) &&
-        Math.round(was.overlay.bottom) === Math.round(next.overlay.bottom)
+        Math.round(was.overlay.bottom) === Math.round(next.overlay.bottom) &&
+        sameBox(was.web, next.web)
         ? was
         : next
     );

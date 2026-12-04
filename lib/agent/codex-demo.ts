@@ -8,7 +8,15 @@
  *   and a markdown answer, then the turn's end;
  * - a prompt with `slow`: the same, a step every 400 ms (time to interrupt it);
  * - a prompt with `fail`: the turn fails (`turn.status: failed`);
- * - a prompt with `hello`: a one-line answer, no tools.
+ * - a prompt with `hello`: a one-line answer, no tools;
+ * - a prompt with `login`: the first time (per {@linkcode DemoAccount}), a 401 (`error` and a
+ *   failed turn with `codexErrorInfo: unauthorized`): the login card; again (Retry), an answer;
+ * - a prompt with `limits`: `account/rateLimits/updated` (91% of the weekly window), an `error`
+ *   that will retry (`rateLimitExceeded`), `thread/compacted`, a notification the client does not
+ *   know, a `warning`, then an answer.
+ *
+ * `account/read` answers a ChatGPT account, `account/rateLimits/read` a window 12% used, and each
+ * turn's `thread/tokenUsage/updated` has the context window (the header's meter).
  *
  * Client-safe.
  *
@@ -23,6 +31,7 @@ import type {
   AgentSink,
 } from "./adapter.ts";
 import { CodexAppServer } from "./codex-app-server.ts";
+import { DemoAccount } from "./demo.ts";
 
 /** The demo's folder for paths. */
 const DEMO_CWD = "/Users/demo/project";
@@ -54,9 +63,13 @@ export class FakeCodexServer {
   readonly requests: { method: string; params: Json }[] = [];
   /** Answer `thread/resume` with this error (tests). */
   resumeError: string | undefined;
+  /** `account/read` says no one is logged in (tests). */
+  loggedOut = false;
+  #account: DemoAccount;
 
-  constructor(out: (line: string) => void) {
+  constructor(out: (line: string) => void, account = new DemoAccount()) {
     this.#out = out;
+    this.#account = account;
   }
 
   #send(v: unknown): void {
@@ -123,6 +136,31 @@ export class FakeCodexServer {
             { id: "internal", displayName: "Internal", hidden: true },
           ],
           nextCursor: null,
+        });
+      case "account/read":
+        return ok(
+          this.loggedOut ? { account: null, requiresOpenaiAuth: true } : {
+            account: {
+              type: "chatgpt",
+              email: "demo@example.com",
+              planType: "plus",
+              workspaceName: null,
+            },
+            requiresOpenaiAuth: true,
+          },
+        );
+      case "account/rateLimits/read":
+        return ok({
+          rateLimits: {
+            limitId: "codex",
+            primary: {
+              usedPercent: 12,
+              windowDurationMins: 300,
+              resetsAt: Math.floor(Date.now() / 1000) + 3600,
+            },
+            secondary: null,
+            rateLimitReachedType: null,
+          },
         });
       case "thread/start":
       case "thread/resume": {
@@ -247,7 +285,8 @@ export class FakeCodexServer {
         ...base,
         tokenUsage: {
           total: { outputTokens: this.#tokens },
-          last: { outputTokens: 180 },
+          last: { outputTokens: 180, totalTokens: 64_000 + this.#tokens },
+          modelContextWindow: 256_000,
         },
       });
       this.#notify("turn/completed", {
@@ -272,6 +311,58 @@ export class FakeCodexServer {
     }
     if (lower.includes("hello") && !lower.includes("slow")) {
       await message("Hello! I am the demo Codex.");
+      return end("completed");
+    }
+    if (lower.includes("login")) {
+      if (this.#account.failOnce("codex")) {
+        const error = {
+          message: "401 Unauthorized: you are not logged in (demo)",
+          codexErrorInfo: "unauthorized",
+          additionalDetails: null,
+        };
+        this.#notify("error", { ...base, error, willRetry: false });
+        if (!live()) return;
+        this.#running = undefined;
+        this.#notify("turn/completed", {
+          threadId,
+          turn: { id: turnId, status: "failed", error, durationMs: 300 },
+        });
+        return;
+      }
+      await message("You are logged in now.");
+      return end("completed");
+    }
+    if (lower.includes("limits")) {
+      this.#notify("account/rateLimits/updated", {
+        rateLimits: {
+          limitId: "codex",
+          primary: null,
+          secondary: {
+            usedPercent: 91,
+            windowDurationMins: 10080,
+            resetsAt: Math.floor(Date.now() / 1000) + 3 * 86_400,
+          },
+          rateLimitReachedType: null,
+        },
+      });
+      this.#notify("error", {
+        ...base,
+        error: {
+          message: "Rate limit reached; retrying (demo)",
+          codexErrorInfo: "rateLimitExceeded",
+          additionalDetails: null,
+        },
+        willRetry: true,
+      });
+      await this.#sleep(step);
+      if (!live()) return;
+      this.#notify("thread/compacted", { ...base });
+      this.#notify("thread/futureThing", { ...base });
+      this.#notify("warning", {
+        threadId,
+        message: "Demo warning: the sandbox is read-only",
+      });
+      await message("Still here after the compaction.");
       return end("completed");
     }
     const reasoning = id();
@@ -359,6 +450,11 @@ export class DemoCodexAdapter implements AgentAdapter {
   readonly images = true;
   #client: CodexAppServer | undefined;
   #server: FakeCodexServer | undefined;
+  #account: DemoAccount;
+
+  constructor(opts: { account?: DemoAccount } = {}) {
+    this.#account = opts.account ?? new DemoAccount();
+  }
 
   async start(
     spec: AgentSessionSpec,
@@ -367,8 +463,9 @@ export class DemoCodexAdapter implements AgentAdapter {
   ): Promise<void> {
     let client: CodexAppServer | undefined = undefined;
     // The server answers on a later tick, as a process would.
-    const server = new FakeCodexServer((line) =>
-      queueMicrotask(() => client?.line(line))
+    const server = new FakeCodexServer(
+      (line) => queueMicrotask(() => client?.line(line)),
+      this.#account,
     );
     client = new CodexAppServer({
       write: (line) => {
