@@ -37,7 +37,13 @@ export type ViewAction =
   /** Free-form rects for tiles that have none yet (a new tile placed); others are left alone. */
   | { type: "freeformSeed"; rects: Record<string, Rect> }
   /** A free-form arrange command over the shown tiles in an area of `bounds` (tiled: no-op). */
-  | { type: "arrange"; how: ArrangeHow; bounds: Rect };
+  | {
+    type: "arrange";
+    how: ArrangeHow;
+    bounds: Rect;
+    /** A tile header's height (px; the Default interface size's when absent). */
+    headH?: number;
+  };
 
 function withFreeform(
   state: WorkspaceState,
@@ -60,6 +66,7 @@ function arrange(
   state: WorkspaceState,
   how: ArrangeHow,
   bounds: Rect,
+  headH?: number,
 ): WorkspaceState {
   if (state.view !== "freeform" || bounds.w <= 0 || bounds.h <= 0) return state;
   const { gap, minTileW, minTileH } = state.settings.layout;
@@ -69,7 +76,7 @@ function arrange(
   // Cascade keeps the z-order (the front tile lowest and rightmost); the strips go in recency
   // order, the focused tile first (top or left).
   const rects = how === "cascade"
-    ? cascadeRects(back, bounds, min, gap)
+    ? cascadeRects(back, bounds, min, gap, headH)
     : stripRects(
       [...back].reverse(),
       bounds,
@@ -117,6 +124,6 @@ export function reduceView(
       return withFreeform(state, seedRects(state.freeform, known));
     }
     case "arrange":
-      return arrange(state, action.how, action.bounds);
+      return arrange(state, action.how, action.bounds, action.headH);
   }
 }

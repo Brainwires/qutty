@@ -128,6 +128,8 @@ export interface TileClusterProps extends TileExtras {
   reducedMotion: boolean;
   /** Show inactive tiles scaled down at the main tile's size instead of resizing them. */
   scaleInactive: boolean;
+  /** A tile header's height (px, the interface size's `--tile-head-h`). */
+  headH: number;
   /** Tiles keep their places: a header drag onto another tile swaps the two (absent: no swap). */
   onSwap?: (a: string, b: string) => void;
   onFocus(id: string): void;
@@ -146,7 +148,9 @@ export function TileCluster(props: TileClusterProps) {
   // The tiles are in slot order: the first is the main one (the focused one, unless tiles keep
   // their places).
   const mainRect = props.tiles[0]?.rect;
-  const full = props.scaleInactive && mainRect ? tileBodySize(mainRect) : null;
+  const full = props.scaleInactive && mainRect
+    ? tileBodySize(mainRect, props.headH)
+    : null;
   const swap = useSwapDrag({
     tiles: props.tiles,
     onSwap: props.onSwap,
@@ -167,6 +171,7 @@ export function TileCluster(props: TileClusterProps) {
           now={props.now}
           reducedMotion={props.reducedMotion}
           full={full}
+          headH={props.headH}
           onFocus={props.onFocus}
           onClose={props.onClose}
           maximized={entry.id === props.maximizedId}
@@ -216,6 +221,8 @@ interface TerminalTileProps extends TileExtras {
   reducedMotion: boolean;
   /** Scale mode: the focused tile's body size, which every body is laid out at; else `null`. */
   full: Size | null;
+  /** A tile header's height (px). */
+  headH: number;
   onFocus(id: string): void;
   onClose(id: string): void;
   /** Shown alone in monocle: the toggle reads Restore. */
@@ -234,9 +241,14 @@ interface TerminalTileProps extends TileExtras {
  * Scale mode: the body at the full size, letterboxed into the tile's own body; the focused tile's
  * body is its own size (the full size when it is in the main slot).
  */
-function scaledBodyStyle(full: Size, rect: Rect, focused: boolean) {
-  const fit = focused ? null : letterbox(tileBodySize(rect), full);
-  const size = focused ? tileBodySize(rect) : full;
+function scaledBodyStyle(
+  full: Size,
+  rect: Rect,
+  focused: boolean,
+  headH: number,
+) {
+  const fit = focused ? null : letterbox(tileBodySize(rect, headH), full);
+  const size = focused ? tileBodySize(rect, headH) : full;
   return {
     width: `${size.w}px`,
     height: `${size.h}px`,
@@ -624,7 +636,9 @@ function TerminalTile(props: TerminalTileProps) {
               data-part="tile-body"
               data-testid="tile-body"
               ref={hostRef}
-              style={full ? scaledBodyStyle(full, rect, focused) : undefined}
+              style={full
+                ? scaledBodyStyle(full, rect, focused, props.headH)
+                : undefined}
             />
           )}
         {full && (

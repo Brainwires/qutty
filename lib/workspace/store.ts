@@ -99,6 +99,7 @@ import {
   type ViewMode,
 } from "./freeform.ts";
 import { reduceView, type ViewAction } from "./view.ts";
+import { isUiSize, type UiSize } from "./ui-scale.ts";
 import { appendId, sanitizeOrder, swapIds } from "./tile-order.ts";
 import {
   clampTileZoom,
@@ -298,6 +299,13 @@ export interface Settings extends FontSettings {
   bounceForPermission: boolean;
   /** Settings → Appearance → Chat text: the agent chat's type scale ({@linkcode ChatTextSize}). */
   chatTextSize: ChatTextSize;
+  /**
+   * Settings → Appearance → Interface size: the app chrome's size (lib/workspace/ui-scale.ts).
+   * Settings saved before it existed get the Default size, larger than the old look (Compact).
+   */
+  uiSize: UiSize;
+  /** Settings → Appearance → "Follow system text size": the OS's text size scales the chrome too. */
+  followSystemTextSize: boolean;
 }
 
 /** The whole workspace. */
@@ -398,6 +406,10 @@ export type WorkspaceAction =
   | { type: "setBounceForPermission"; on: boolean }
   /** Settings → Appearance → Chat text: the agent chat's type scale. */
   | { type: "setChatTextSize"; size: ChatTextSize }
+  /** Settings → Appearance → Interface size. */
+  | { type: "setUiSize"; size: UiSize }
+  /** Settings → Appearance → "Follow system text size". */
+  | { type: "setFollowSystemTextSize"; on: boolean }
   | { type: "activity"; id: string }
   /** A bell rang in tile `id` (or its agent started waiting for the user). */
   | { type: "bell"; id: string }
@@ -509,6 +521,8 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyAgents: true,
   bounceForPermission: false,
   chatTextSize: "medium",
+  uiSize: "default",
+  followSystemTextSize: true,
   ...DEFAULT_FONT_SETTINGS,
 };
 
@@ -657,6 +671,11 @@ export function sanitizeSettings(
   }
   if (CHAT_TEXT_SIZES.includes(r.chatTextSize as ChatTextSize)) {
     out.chatTextSize = r.chatTextSize as ChatTextSize;
+  }
+  // Absent (settings from before Interface size): the Default size, not the old Compact look.
+  if (isUiSize(r.uiSize)) out.uiSize = r.uiSize;
+  if (typeof r.followSystemTextSize === "boolean") {
+    out.followSystemTextSize = r.followSystemTextSize;
   }
   if (typeof r.zoomTogether === "boolean") out.zoomTogether = r.zoomTogether;
   if (r.sharedZoom !== undefined) {
@@ -1259,6 +1278,17 @@ function reduceCore(
       return withSettings(state, {
         ...state.settings,
         chatTextSize: action.size,
+      });
+    case "setUiSize":
+      if (state.settings.uiSize === action.size || !isUiSize(action.size)) {
+        return state;
+      }
+      return withSettings(state, { ...state.settings, uiSize: action.size });
+    case "setFollowSystemTextSize":
+      if (state.settings.followSystemTextSize === action.on) return state;
+      return withSettings(state, {
+        ...state.settings,
+        followSystemTextSize: action.on === true,
       });
     case "webPage": {
       const entry = state.terminals.find((t) => t.id === action.id);

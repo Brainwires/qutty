@@ -174,6 +174,10 @@ change without notice.
 | `--frame-order-minimize`, `--frame-order-maximize`, `--frame-order-close` | Each window button's place in the group, 1 to 3 (the buttons' `order`).                                                                       |
 | The theme tokens (`--ink`, `--panel`, `--text`, `--accent`, …)            | The colours. Each of `--accent`, `--red`, `--hi`, `--text-2`, `--panel`, `--shadow` also has an `-rgb` form (`rgba(var(--accent-rgb), 0.2)`). |
 | `data-chat-size="small"`, `"medium"` or `"large"`                         | Settings → Appearance → Chat text: the agent chat's type scale (below).                                                                       |
+| `data-ui-size="compact"`, `"default"`, `"large"` or `"larger"`            | Settings → Appearance → Interface size: the chrome's size (below).                                                                            |
+| `--ui-scale`, `--tile-head-h`, `--bar-h`, `--bar-w`                       | The chrome's scale (1 is Compact) and the sizes the layout measures by, in whole px (below).                                                  |
+| `data-contrast="more"`                                                    | The OS asks for more contrast (Increase contrast, high contrast). The app's own stylesheet strengthens lines and secondary text.              |
+| `data-transparency="reduce"`                                              | The OS asks for less transparency. Translucent surfaces are drawn opaque.                                                                     |
 
 ### Parts
 
@@ -313,11 +317,26 @@ Scrollbars are styled with the `::-webkit-scrollbar` pseudo-elements under your
 skin's root selector (`:root[data-skin="my-skin"] ::-webkit-scrollbar-thumb`).
 The terminal's own scrollbar is drawn by xterm and follows the theme.
 
+### The interface size
+
+The app's chrome (the switcher bar and its chips, tile headers, toolbar buttons,
+menus, dialogs, a web tile's address field and bookmarks bar, the Agents panel)
+sizes itself from one number, `--ui-scale`: 1 at Compact (the older, smaller
+look), 1.125 at Default, 1.25 at Large and 1.4 at Larger, times the system's
+text size while Settings → Appearance → "Follow system text size" is on. Every
+px in the app's chrome is written `calc(<n>px * var(--ui-scale))`; do the same
+in a skin so it follows the setting (Classic does). Three sizes are set as whole
+px beside it, because the layout code measures by them: `--tile-head-h` (a tile
+header's height: 29px at Default), `--bar-h` (the bar's height on the top or
+bottom edge) and `--bar-w` (its width on a side). Use them; do not set them. The
+terminal's font and the agent chat's type scale are separate settings and do not
+follow `--ui-scale`.
+
 ### Two things to leave alone
 
-- A tile's **border stays 1px wide** and its **header 26px tall**. The layout
-  works out a terminal's size from both (and "scale inactive tiles" draws with
-  them). Draw a thicker frame with `box-shadow: inset …`, an overlay
+- A tile's **border stays 1px wide** and its **header `--tile-head-h` tall**.
+  The layout works out a terminal's size from both (and "scale inactive tiles"
+  draws with them). Draw a thicker frame with `box-shadow: inset …`, an overlay
   (`[data-part="tile"]::after`) or a background, as Classic does.
 - Keep the window buttons reachable. You can hide one with `display: none`, but
   leave a way to close a tile.

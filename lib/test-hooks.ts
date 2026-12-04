@@ -19,6 +19,7 @@
 //   `endWindow` calls, in order.
 
 import type { PtyBackend } from "./pty-client.ts";
+import { sanitizeOsA11y } from "./workspace/os-a11y.ts";
 import type { LinkEditRequest, LinkOpenRequest } from "./links.ts";
 import type {
   TerminalDebugState,
@@ -177,6 +178,12 @@ export function withBackendSpy(
       return backend.linkEdit(request);
     },
     skins: backend.skins,
+    // The e2e suite plays an OS accessibility reading by setting `window.__e2eOsA11y` and
+    // focusing the window (app/use-ui-scale.ts reads again on focus).
+    osA11y: () => {
+      const fake = (globalThis as { __e2eOsA11y?: unknown }).__e2eOsA11y;
+      return fake ? Promise.resolve(sanitizeOsA11y(fake)) : backend.osA11y();
+    },
     scm: backend.scm,
     downloads: backend.downloads,
     sysSample: () => backend.sysSample(),

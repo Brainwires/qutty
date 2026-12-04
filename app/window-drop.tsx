@@ -7,6 +7,7 @@ import type { ViewMode } from "../lib/workspace/freeform.ts";
 import { arrivalPlace } from "../lib/workspace/tile-move.ts";
 import type { DropHover } from "./use-tile-move.ts";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
+import { liveUiMetrics } from "./use-ui-scale.ts";
 
 export function WindowDrop(props: {
   hover: DropHover;
@@ -25,6 +26,7 @@ export function WindowDrop(props: {
     keepsPlaces: props.keepsPlaces,
     tiles: props.tiles,
     cluster: { left: box?.left ?? 0, top: box?.top ?? 0 },
+    headH: liveUiMetrics().headH,
     bounds: props.bounds,
   });
   const rect = place.rect ??

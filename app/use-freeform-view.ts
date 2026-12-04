@@ -19,6 +19,7 @@ import {
   type WorkspaceState,
 } from "../lib/workspace/store.ts";
 import type { FreeformTiles } from "./use-freeform-drag.ts";
+import { liveUiMetrics } from "./use-ui-scale.ts";
 
 export interface ViewApi {
   /** The tiles the cluster draws, in recency order. */
@@ -36,22 +37,24 @@ export function useFreeformView(opts: {
   /** The tiles not minimized, most recent first. */
   shown: string[];
   bounds: Rect;
+  /** A tile header's height (px, the interface size's). */
+  headH: number;
   /** The tiled view's layout. */
   layout: LayoutResult;
   run(action: WorkspaceAction): void;
   /** Focus tile `id` (and give it the keyboard), restoring it when minimized. */
   focus(id: string): void;
 }): ViewApi {
-  const { state, shown, bounds, run } = opts;
+  const { state, shown, bounds, run, headH } = opts;
   const freeformOn = state.view === "freeform";
   const min = freeformMin(state);
   const { gap } = state.settings.layout;
   const placement = useMemo(
     () =>
       freeformOn && bounds.w > 0 && bounds.h > 0
-        ? placeFreeform(state.freeform, shown, bounds, min, gap)
+        ? placeFreeform(state.freeform, shown, bounds, min, gap, headH)
         : null,
-    [freeformOn, state.freeform, shown, bounds, min.w, min.h, gap],
+    [freeformOn, state.freeform, shown, bounds, min.w, min.h, gap, headH],
   );
 
   // A tile shown free-form for the first time (a new tile, one never placed) keeps the place
@@ -115,7 +118,12 @@ export function useFreeformView(opts: {
       : c === "tileHorizontally"
       ? "rows"
       : "columns";
-    run({ type: "arrange", how, bounds: boundsRef.current });
+    run({
+      type: "arrange",
+      how,
+      bounds: boundsRef.current,
+      headH: liveUiMetrics().headH,
+    });
   }, [run, setView]);
 
   const menuItem = useCallback((id: string) => {

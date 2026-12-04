@@ -141,6 +141,8 @@ export function arrivalPlace(opts: {
   /** The cluster's area. */
   bounds: Rect;
   size?: { w: number; h: number };
+  /** A tile header's height (px; the Default interface size's when absent). */
+  headH?: number;
 }): ArrivalPlace {
   const { at } = opts;
   if (!at) return {};
@@ -152,7 +154,7 @@ export function arrivalPlace(opts: {
     return {
       rect: {
         x: Math.round(x - w / 2),
-        y: Math.round(y - HEAD_H / 2),
+        y: Math.round(y - (opts.headH ?? HEAD_H) / 2),
         w: Math.round(w),
         h: Math.round(h),
       },
