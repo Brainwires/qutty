@@ -4,8 +4,6 @@
 
 ## 0.8.16 — 2026-12-04
 
-## 0.8.15 — 2026-12-04
-
 - Coding tiles: the agent's questions are a card now. Claude Code's
   AskUserQuestion shows each question with its options (one, or several where it
   allows), their descriptions and an Other field; Answer sends what you picked
@@ -32,6 +30,9 @@
 - Coding ▸ Codex: Revert in the Changes tab works for Codex's changes (their
   diffs applied in reverse; a file Codex created is removed), and a command's
   output streams into its row as it runs.
+
+## 0.8.15 — 2026-12-04
+
 - Coding ▸ Antigravity: Qutty's chat view on Google's Antigravity CLI (`agy`),
   which runs headless as an Agent Client Protocol (ACP) server (`agy acp`). The
   row shows when `agy` is installed. The transcript, permission cards (an edit's
