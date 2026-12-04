@@ -295,7 +295,8 @@ Deno.test("companion window: transparent, frameless, non-activating, on top, off
       o.resizable,
       o.visibleOnAllWorkspaces,
     ],
-    [true, true, false, "floating", true, true, false, true],
+    // "status": one level above a workspace window set Always on Top ("floating").
+    [true, true, false, "status", true, true, false, true],
   );
   // No key: never in Reopen Closed Window, never restored at launch.
   assertEquals("key" in o, false);

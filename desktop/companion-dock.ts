@@ -38,6 +38,7 @@ import {
   type DockSize,
 } from "../lib/companion/dock.ts";
 import type { CompanionCorner } from "../lib/companion/protocol.ts";
+import { COMPANION_LEVEL } from "../lib/workspace/pin.ts";
 
 /** The route of a dock's page. */
 export const COMPANION_DOCK_URL = "/companion/dock";
@@ -111,7 +112,8 @@ export function dockWindowOptions(
     // A non-activating panel: showing it or clicking its bubble never takes the keyboard from the
     // page; its page takes it only for its chat box.
     focusable: false,
-    alwaysOnTop: "floating",
+    // Above its window even when that window is set Always on Top (lib/workspace/pin.ts).
+    alwaysOnTop: COMPANION_LEVEL,
     skipTaskbar: true,
     // On the Space its window is on, not every Space.
     visibleOnAllWorkspaces: false,

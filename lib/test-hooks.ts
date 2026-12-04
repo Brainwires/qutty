@@ -16,7 +16,8 @@
 //   hears it too.
 // - `window.__e2e.requestClose(reason)`: a click on the window's close button (or a quit), asked
 //   of the page's close guard; `window.__e2e.windowCalls`: the session's `closeWindow` /
-//   `endWindow` calls, in order.
+//   `endWindow` calls, in order, and its Always on Top calls (`pin:on`, `pin:off`): under test the
+//   demo's window can be put on top (the call is only recorded).
 
 import type { PtyBackend } from "./pty-client.ts";
 import { sanitizeOsA11y } from "./workspace/os-a11y.ts";
@@ -45,7 +46,10 @@ export interface BackendSpy {
   resizes: PtyResize[];
   /** `linkOpen` and `linkEdit` calls (`kind: "edit"` marks the latter). */
   links: (LinkOpenRequest | ({ kind: "edit" } & LinkEditRequest))[];
-  /** The session's window calls: `close` (`closeWindow`), `end` / `end:confirm` (`endWindow`). */
+  /**
+   * The session's window calls: `close` (`closeWindow`), `end` / `end:confirm` (`endWindow`),
+   * `pin:on` / `pin:off` (`setPinned`).
+   */
   windowCalls: string[];
   /** The page's close guards (the session's `guardClose`, held here instead of by Denext). */
   closeGuards: Set<CloseGuard>;
@@ -108,6 +112,11 @@ function withSessionSpy(
     guardClose: (handler) => {
       spy.closeGuards.add(handler);
       return Promise.resolve(() => void spy.closeGuards.delete(handler));
+    },
+    pinSupport: () => Promise.resolve({ supported: true }),
+    setPinned: (on) => {
+      spy.windowCalls.push(on ? "pin:on" : "pin:off");
+      return Promise.resolve();
     },
     dockCommands: {
       take: async () => [

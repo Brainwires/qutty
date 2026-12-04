@@ -25,6 +25,7 @@ import {
   type CompanionWindowState,
   FLOATING_SIZE,
 } from "../lib/companion/floating.ts";
+import { COMPANION_LEVEL } from "../lib/workspace/pin.ts";
 
 /** The route the floating companion's page is. */
 export const COMPANION_WINDOW_URL = "/companion";
@@ -63,7 +64,9 @@ export function companionWindowOptions(
     // A non-activating panel: showing it or clicking its bubble never takes the keyboard from the
     // terminal; the page takes it only for its chat box (`focusWindow`).
     focusable: false,
-    alwaysOnTop: "floating",
+    // One level above a workspace window set Always on Top (lib/workspace/pin.ts). On macOS,
+    // on every Space (`allSpaces`), a level this high also shows it over full-screen apps.
+    alwaysOnTop: COMPANION_LEVEL,
     skipTaskbar: true,
     visibleOnAllWorkspaces: all,
     // Linux Wayland: a layer-shell surface, the only window that stays on top there.

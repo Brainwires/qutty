@@ -667,6 +667,13 @@ kbd {
   font: calc(11px * var(--ui-scale))/1 var(--mono);
   color: var(--amber);
 }
+/* Always on Top is on (app/switcher-bar.tsx): a quiet pin, accent-tinted; a click turns it off. */
+.bar-pin {
+  color: rgba(var(--accent-rgb), 0.8);
+}
+.bar-pin:hover {
+  color: var(--accent);
+}
 
 /* The system meter (app/sys-meter.tsx): "CPU ▬ 23%  GPU ▬ 61%", two mini bars. */
 .sys-meter {
@@ -946,7 +953,8 @@ kbd {
   width: calc(10px * var(--ui-scale));
   text-align: center;
 }
-.menu-item:disabled {
+.menu-item:disabled,
+.menu-item[aria-disabled="true"] {
   opacity: 0.42;
   cursor: default;
   background: transparent;

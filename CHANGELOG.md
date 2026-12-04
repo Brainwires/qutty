@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Always on Top for a workspace window: Window → Always on Top in the menu bar
+  (a checkmark for the window in front) or at the end of the layout menu, on
+  macOS, Windows and Linux. While it is on, a pin sits in the switcher bar
+  (`[data-part="pin"]` for skins) and a click on it turns it off. Each workspace
+  remembers it across reloads, reopened windows and launches. No keyboard
+  shortcut. macOS: the floating window level (it stays on its own Space, so
+  another app's full-screen window is not covered). Windows: topmost. Linux: X11
+  keeps the window above; on Wayland the compositor decides (GNOME ignores it,
+  KDE Plasma needs a window rule), and the tooltip says so. Greyed out, with
+  why, where the runtime cannot do it (docs/always-on-top.md).
+- The floating companion and its docks over web tiles float one level higher
+  (`"status"` on macOS), so a pinned window never covers them. On macOS, with
+  the floating companion on every Space, it now also shows over other apps'
+  full-screen windows.
+
 ## 0.8.18 — 2026-12-04
 
 - Windows: Qutty builds and runs from source on Windows x64 (README → "Windows
