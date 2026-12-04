@@ -47,6 +47,7 @@ import {
 } from "./schema.ts";
 import { PtyHost, resolveProgram } from "./pty.ts";
 import { ensureDir, renamePath, writeFileAtomic } from "./libc.ts";
+import { join } from "@std/path";
 import type { PtyDataEvent, PtyExitEvent } from "./pty.ts";
 import { unlinkPath } from "./hub-socket.ts";
 import {
@@ -348,10 +349,10 @@ class VoiceService {
       }
       return lib.state() === CaptureState.idle ? "" : lib.take();
     }
-    const dir = `${this.#appSupportDir}/audio`;
+    const dir = join(this.#appSupportDir, "audio");
     ensureDir(this.#appSupportDir, 0o755);
     ensureDir(dir, 0o700);
-    const wav = `${dir}/capture-${Deno.pid}.wav`;
+    const wav = join(dir, `capture-${Deno.pid}.wav`);
     const ms = lib.stopCaptureToWav(wav);
     try {
       if (ms < 300) return "";
@@ -489,10 +490,10 @@ class VoiceService {
       sample_rate: 24_000,
     });
     if (turn !== this.#speaking) return; // stopped while it was fetched
-    const dir = `${this.#appSupportDir}/audio`;
+    const dir = join(this.#appSupportDir, "audio");
     ensureDir(this.#appSupportDir, 0o755);
     ensureDir(dir, 0o700);
-    const wav = `${dir}/speech-${Deno.pid}.wav`;
+    const wav = join(dir, `speech-${Deno.pid}.wav`);
     writeFileAtomic(wav, wavBytes, 0o600);
     try {
       lib.playWav(wav);

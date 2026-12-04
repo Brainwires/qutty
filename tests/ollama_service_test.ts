@@ -7,6 +7,7 @@ import { assert, assertEquals } from "@std/assert";
 import {
   type CommandRunner,
   OllamaService,
+  ollamaWindowsDir,
   serverOrigin,
 } from "../desktop/ollama.ts";
 
@@ -151,4 +152,52 @@ Deno.test("ollama service: the server's address from OLLAMA_HOST", () => {
   assertEquals(serverOrigin("gpu-box:11434"), "http://gpu-box:11434");
   assertEquals(serverOrigin("https://ollama.lan"), "https://ollama.lan:443");
   assertEquals(serverOrigin("bad host/x"), "http://127.0.0.1:11434");
+});
+
+Deno.test("ollama service on Windows: Ollama's own folder, its tray app opened through the shell", async () => {
+  assertEquals(
+    ollamaWindowsDir(String.raw`C:\Users\me\AppData\Local`),
+    String.raw`C:\Users\me\AppData\Local\Programs\Ollama`,
+  );
+  assertEquals(ollamaWindowsDir(""), undefined);
+  const dir = await Deno.makeTempDir({ prefix: "qutty-ollama-win-" });
+  try {
+    const app = `${dir}/ollama app.exe`;
+    await Deno.writeTextFile(app, "");
+    const opened: string[] = [];
+    const runner = realOllama();
+    const s = new OllamaService({
+      runner,
+      find,
+      os: "windows",
+      appPath: app,
+      openApp: (path) => void opened.push(path),
+    });
+    assertEquals((await s.status()).app, true);
+    assertEquals(await s.openApp(), true);
+    assertEquals(opened, [app]);
+    assert(!runner.calls.some((c) => c.startsWith("open")), "nothing ran");
+    // No app installed: nothing to open. Linux never has one.
+    const none = new OllamaService({
+      runner,
+      find,
+      os: "windows",
+      appPath: `${dir}/missing.exe`,
+      openApp: () => void opened.push("wrong"),
+    });
+    assertEquals([(await none.status()).app, await none.openApp()], [
+      false,
+      false,
+    ]);
+    const linux = new OllamaService({
+      runner,
+      find,
+      os: "linux",
+      appPath: app,
+    });
+    assertEquals((await linux.status()).app, false);
+    assertEquals(opened, [app]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

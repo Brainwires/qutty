@@ -151,8 +151,12 @@ function readLogicalLine(term: Terminal, y: number): LogicalLine | undefined {
   return { text, cells };
 }
 
-/** A remote path resolved against the SSH tile's directory (`~/…` and absolute stay as they are). */
+/**
+ * A remote path resolved against the SSH tile's directory (`~/…` and absolute stay as they are).
+ * A Windows-shaped one (`C:\…`, `src\a.cs`) is not a path on the remote POSIX host: none.
+ */
 function remotePath(path: string, cwd: string | undefined): string | undefined {
+  if (path.includes("\\") || /^[A-Za-z]:/.test(path)) return undefined;
   if (path.startsWith("/") || path === "~" || path.startsWith("~/")) {
     return path;
   }

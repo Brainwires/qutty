@@ -54,6 +54,16 @@ Deno.test("ollama launch: argv for a harness on a model, and for a pull", () => 
     program: "/o",
     args: ["pull", "mimo-v2.6"],
   });
+  // Windows has no /bin/sh to chain pull and launch: it launches, which offers the pull itself.
+  const win = String.raw`C:\Users\me\AppData\Local\Programs\Ollama\ollama.exe`;
+  assertEquals(ollamaCommand(win, "claude", "m:1", true), {
+    program: win,
+    args: ["launch", "claude", "--model", "m:1"],
+  });
+  assertEquals(
+    ollamaCommand("/usr/local/bin/ollama", "claude", "m:1", true).program,
+    "/bin/sh",
+  );
   // Desktop and GUI integrations are not offered.
   for (const gui of ["chatgpt", "hermes-desktop", "vscode", "claude-desktop"]) {
     assertEquals(isHarnessName(gui), false, gui);

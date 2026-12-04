@@ -15,7 +15,6 @@ import { join } from "@std/path";
 import { skinsDir, SkinStore } from "../desktop/skins.ts";
 import { checkSkin, MAX_ASSET_BYTES } from "../lib/skins/skin.ts";
 import type { CommandRunner } from "../desktop/ollama.ts";
-import { posixOnly } from "./os_helpers.ts";
 
 const FIXTURES = join(import.meta.dirname!, "fixtures/skins");
 
@@ -70,10 +69,20 @@ Deno.test("skins folder: where it is", () => {
   assertEquals(skinsDir("", "/home/x"), "/home/x/.qutty/skins");
   assertEquals(skinsDir(undefined, undefined), undefined);
   assertEquals(skinsDir(undefined, "relative"), undefined);
+  // Windows: the folder's own separator, never a mix.
+  assertEquals(
+    skinsDir(String.raw`C:\Users\x\AppData\Roaming\org.qutty.Qutty`, undefined),
+    String.raw`C:\Users\x\AppData\Roaming\org.qutty.Qutty\skins`,
+  );
+  assertEquals(
+    skinsDir(undefined, String.raw`C:\Users\x`),
+    String.raw`C:\Users\x\.qutty\skins`,
+  );
+  assertEquals(skinsDir(undefined, String.raw`Users\x`), undefined);
 });
 
 Deno.test("skins folder: the fixtures list as one skin and one problem", {
-  ignore: posixOnly,
+  sanitizeResources: false,
 }, async () => {
   await withStore((store, dir) => {
     const list = store.list();
@@ -93,7 +102,7 @@ Deno.test("skins folder: the fixtures list as one skin and one problem", {
 
 Deno.test(
   "skins folder: a skin is read with its assets inlined, and passes the page's check",
-  { ignore: posixOnly },
+  { sanitizeResources: false },
   async () => {
     await withStore((store) => {
       const skin = store.get("neon");
@@ -116,7 +125,7 @@ Deno.test(
 );
 
 Deno.test("skins folder: every way a folder is not a skin", {
-  ignore: posixOnly,
+  sanitizeResources: false,
 }, async () => {
   await withStore(async (store, dir, root) => {
     await Deno.remove(join(dir, "neon"), { recursive: true });
@@ -172,7 +181,12 @@ Deno.test("skins folder: every way a folder is not a skin", {
       { id: "symlink", name: "x" },
       "a { background: url(leak.png); }",
     );
-    await Deno.symlink(join(root, "secret.png"), join(link, "leak.png"));
+    // Windows makes symlinks only with Developer Mode or as an administrator: without, the link is
+    // missing and the skin fails on that instead.
+    const linked = await Deno.symlink(
+      join(root, "secret.png"),
+      join(link, "leak.png"),
+    ).then(() => true, () => Deno.build.os !== "windows");
     // Colours and frame options only: no stylesheet at all is fine.
     await addSkin(dir, "colours", {
       id: "colours",
@@ -214,7 +228,10 @@ Deno.test("skins folder: every way a folder is not a skin", {
     assertStringIncludes(why["big-json"], "skin.json is larger than");
     assertStringIncludes(why["big-css"], "skin.css is larger than");
     assertStringIncludes(why["big-asset"], "larger than");
-    assertStringIncludes(why["symlink"], "outside the skin folder");
+    assertStringIncludes(
+      why["symlink"],
+      linked ? "outside the skin folder" : "was not found",
+    );
   });
 });
 
@@ -230,7 +247,7 @@ Deno.test("skins folder: missing altogether lists nothing", () => {
 
 Deno.test(
   "skins folder: Start from Classic writes a checked copy under a free id",
-  { ignore: posixOnly },
+  { sanitizeResources: false },
   async () => {
     await withStore(async (store, dir, root) => {
       const req = {
@@ -287,7 +304,7 @@ Deno.test(
 );
 
 Deno.test("skins folder: made on demand, and opened through the runner", {
-  ignore: posixOnly,
+  sanitizeResources: false,
 }, async () => {
   const root = await Deno.realPath(
     await Deno.makeTempDir({ prefix: "qutty-skins-" }),
@@ -311,6 +328,14 @@ Deno.test("skins folder: made on demand, and opened through the runner", {
       failed = e.message
     );
     assertStringIncludes(failed, "cannot open");
+    // Windows opens it through the shell (ShellExecuteW), without a runner.
+    const opened: string[] = [];
+    await new SkinStore({
+      dir,
+      os: "windows",
+      shellOpen: (path) => void opened.push(path),
+    }).openFolder();
+    assertEquals(opened, [dir]);
   } finally {
     await Deno.remove(root, { recursive: true });
   }

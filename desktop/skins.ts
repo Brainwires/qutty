@@ -22,8 +22,10 @@ import { encodeBase64 } from "@std/encoding";
 import { emptyInput, objectSchema, str } from "./schema.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
 import { resolveProgram } from "./pty.ts";
-import { type CommandRunner, PtyRunner } from "./ollama.ts";
+import { type CommandRunner, helperRunner } from "./ollama.ts";
 import { openCommand } from "./links.ts";
+import { shellOpen } from "./os/win32.ts";
+import { isAbsolutePath, joinLike, parentDir } from "../lib/os-path.ts";
 import {
   assetMediaType,
   type AssetResolver,
@@ -56,12 +58,23 @@ function readText(path: string, max: number, what: string): string {
 export class SkinStore {
   readonly dir: string;
   #runner: CommandRunner | undefined;
-  #os: "darwin" | "linux";
+  #os: "darwin" | "linux" | "windows";
+  #shellOpen: (path: string) => void;
 
-  constructor(opts: { dir: string; runner?: CommandRunner; os?: string }) {
+  constructor(
+    opts: {
+      dir: string;
+      runner?: CommandRunner;
+      os?: string;
+      /** Windows: open a folder (default: `ShellExecuteW`). */
+      shellOpen?: (path: string) => void;
+    },
+  ) {
     this.dir = opts.dir;
     this.#runner = opts.runner;
-    this.#os = (opts.os ?? Deno.build.os) === "darwin" ? "darwin" : "linux";
+    const os = opts.os ?? Deno.build.os;
+    this.#os = os === "darwin" || os === "windows" ? os : "linux";
+    this.#shellOpen = opts.shellOpen ?? ((path) => shellOpen(path));
   }
 
   /** The skin folders' names, sorted (dot folders and files left out). */
@@ -89,9 +102,10 @@ export class SkinStore {
       const type = assetMediaType(path);
       if (!type) return { error: `"${path}" is not an image or font file` };
       try {
-        // A symlink must not lead out of the skin's folder.
-        const real = Deno.realPathSync(`${root}/${path}`);
-        if (!real.startsWith(`${root}/`)) {
+        // A symlink must not lead out of the skin's folder (`root` is a real path, so it has
+        // the OS's separator, as `real` has).
+        const real = Deno.realPathSync(joinLike(root, path));
+        if (!real.startsWith(joinLike(root, ""))) {
           return { error: `"${path}" is outside the skin folder` };
         }
         const stat = Deno.statSync(real);
@@ -133,11 +147,11 @@ export class SkinStore {
       return { ok: false, error: `"${folder}" is a built-in skin's id` };
     }
     try {
-      const root = Deno.realPathSync(`${this.dir}/${folder}`);
+      const root = Deno.realPathSync(joinLike(this.dir, folder));
       let manifest: string;
       try {
         manifest = readText(
-          `${root}/skin.json`,
+          joinLike(root, "skin.json"),
           MAX_MANIFEST_BYTES,
           "skin.json",
         );
@@ -149,7 +163,7 @@ export class SkinStore {
       }
       let css = "";
       try {
-        css = readText(`${root}/skin.css`, MAX_CSS_SOURCE, "skin.css");
+        css = readText(joinLike(root, "skin.css"), MAX_CSS_SOURCE, "skin.css");
       } catch (err) {
         // A skin of only colours and frame options has no stylesheet.
         if (!(err instanceof Deno.errors.NotFound)) throw err;
@@ -187,7 +201,7 @@ export class SkinStore {
 
   /** Make the skins folder (and the app-support folder above it) when missing. */
   ensure(): void {
-    ensureDir(this.dir.slice(0, this.dir.lastIndexOf("/")), 0o755);
+    ensureDir(parentDir(this.dir), 0o755);
     ensureDir(this.dir, 0o755);
   }
 
@@ -199,17 +213,22 @@ export class SkinStore {
     const folders = this.#folders();
     const { id, files } = skinCopy(req, (id) => folders.includes(id));
     this.ensure();
-    const dir = `${this.dir}/${id}`;
+    const dir = joinLike(this.dir, id);
     ensureDir(dir, 0o755);
     const enc = new TextEncoder();
-    writeFileAtomic(`${dir}/skin.json`, enc.encode(files.manifest), 0o644);
-    writeFileAtomic(`${dir}/skin.css`, enc.encode(files.css), 0o644);
+    writeFileAtomic(
+      joinLike(dir, "skin.json"),
+      enc.encode(files.manifest),
+      0o644,
+    );
+    writeFileAtomic(joinLike(dir, "skin.css"), enc.encode(files.css), 0o644);
     return { id, dir };
   }
 
   /** Show the skins folder in the file manager. */
   async openFolder(): Promise<void> {
     this.ensure();
+    if (this.#os === "windows") return this.#shellOpen(this.dir);
     if (!this.#runner) throw new Error("cannot open folders here");
     const [program, ...args] = openCommand(this.#os, "open", this.dir);
     const path = program.startsWith("/")
@@ -221,13 +240,18 @@ export class SkinStore {
   }
 }
 
-/** Where user skins live: in the app-support folder, else in `~/.qutty`. */
+/**
+ * Where user skins live: in the app-support folder, else in `~/.qutty`. A Windows folder
+ * (`C:\Users\x`) gets backslashes, a POSIX one slashes; a relative home is not used.
+ */
 export function skinsDir(
   appSupportDir: string | undefined,
   home: string | undefined,
 ): string | undefined {
-  if (appSupportDir) return `${appSupportDir}/skins`;
-  return home && home.startsWith("/") ? `${home}/.qutty/skins` : undefined;
+  if (appSupportDir) return joinLike(appSupportDir, "skins");
+  return home && isAbsolutePath(home)
+    ? joinLike(home, ".qutty", "skins")
+    : undefined;
 }
 
 let store: SkinStore | undefined;
@@ -252,9 +276,8 @@ const templateInput = objectSchema<SkinTemplateRequest>((v, issues) => ({
 export default defineDesktopExtension({
   name: "skins",
   setup: (host) => {
-    if (Deno.build.os === "windows") return;
     const dir = skinsDir(host.appSupportDir, homeDir());
-    if (dir) store = new SkinStore({ dir, runner: new PtyRunner() });
+    if (dir) store = new SkinStore({ dir, runner: helperRunner() });
   },
   methods: {
     /** The user's skins (manifests) and the folders that are not usable skins. */

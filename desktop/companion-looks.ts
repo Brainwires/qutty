@@ -1,7 +1,8 @@
 // Companion looks, the desktop side: a desktop extension (`looks`) beside `hub`. The user's looks
 // are folders in `companions/` under the app-support folder (Denext's per-app data folder:
 // `~/Library/Application Support/org.qutty.Qutty/companions` on macOS,
-// `$XDG_DATA_HOME/org.qutty.Qutty/companions`, by default `~/.local/share/…`, on Linux). Each folder
+// `$XDG_DATA_HOME/org.qutty.Qutty/companions`, by default `~/.local/share/…`, on Linux,
+// `%APPDATA%\org.qutty.Qutty\companions` on Windows). Each folder
 // holds a `look.json`, pictures named by mood and maybe a `look.css` (lib/companion/looks.ts;
 // docs/companion-looks.md).
 //
@@ -15,14 +16,16 @@
 // have are skipped, so a look cannot reach outside its folder; each file's size is checked before
 // it is read (lib/companion/look-build.ts checks the rest). The page never gets a path to load:
 // the pictures arrive as `data:` URLs. Opening a folder runs `/usr/bin/open` (`xdg-open`) in a
-// hidden PTY, as desktop/links.ts does.
+// hidden PTY, as desktop/links.ts does; on Windows it is `ShellExecuteW` (desktop/os/win32.ts).
 
 import { defineDesktopExtension } from "denext/desktop";
 import { join } from "@std/path";
 import { emptyInput, objectSchema, str } from "./schema.ts";
 import { resolveProgram } from "./pty.ts";
-import { type CommandRunner, PtyRunner } from "./ollama.ts";
+import { type CommandRunner, helperRunner } from "./ollama.ts";
 import { openCommand } from "./links.ts";
+import { shellOpen } from "./os/win32.ts";
+import { type HostOs, hostOs } from "./os/env.ts";
 import { buildLook, isLookFileName } from "../lib/companion/look-build.ts";
 import {
   isLookId,
@@ -74,15 +77,22 @@ async function readFolderFiles(
 export class LookStore {
   readonly dir: string;
   #runner: CommandRunner | undefined;
-  #os: "darwin" | "linux";
+  #os: HostOs;
+  #shellOpen: (path: string) => void;
 
   constructor(
     dir: string,
-    opts: { runner?: CommandRunner; os?: "darwin" | "linux" } = {},
+    opts: {
+      runner?: CommandRunner;
+      os?: HostOs;
+      /** Windows: open a folder (default: `ShellExecuteW`). */
+      shellOpen?: (path: string) => void;
+    } = {},
   ) {
     this.dir = dir;
     this.#runner = opts.runner;
-    this.#os = opts.os ?? (Deno.build.os === "darwin" ? "darwin" : "linux");
+    this.#os = opts.os ?? hostOs;
+    this.#shellOpen = opts.shellOpen ?? ((path) => shellOpen(path));
   }
 
   /** The look folders' names (real folders, not links), sorted; none when there is no folder. */
@@ -191,6 +201,10 @@ export class LookStore {
 
   /** Open `path` (the looks folder by default, made first) in the file manager. */
   async open(path: string = this.dir): Promise<void> {
+    if (this.#os === "windows") {
+      await Deno.mkdir(this.dir, { recursive: true });
+      return this.#shellOpen(path);
+    }
     if (!this.#runner) throw new Error("opening folders is not available");
     await Deno.mkdir(this.dir, { recursive: true });
     const [program, ...args] = openCommand(this.#os, "open", path);
@@ -217,9 +231,9 @@ const idInput = objectSchema<{ id: string }>((v, issues) => ({
 export default defineDesktopExtension({
   name: "looks",
   setup: (host) => {
-    if (host.os === "windows" || !host.appSupportDir) return;
+    if (!host.appSupportDir) return;
     store = new LookStore(join(host.appSupportDir, LOOKS_FOLDER), {
-      runner: new PtyRunner(),
+      runner: helperRunner(),
     });
   },
   methods: {

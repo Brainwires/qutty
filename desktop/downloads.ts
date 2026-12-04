@@ -32,7 +32,8 @@ import {
 } from "denext/desktop";
 import { objectSchema, str } from "./schema.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
-import { PtyRunner } from "./ollama.ts";
+import { helperRunner } from "./ollama.ts";
+import { joinLike } from "../lib/os-path.ts";
 import { LinkService } from "./links.ts";
 import { type SystemNotifier, systemNotifier } from "./notifier.ts";
 import { trayMode } from "./tray.ts";
@@ -287,7 +288,7 @@ function requireService(): DownloadService {
 /** The history's file and the files' checks, through Deno's fs and libc. */
 function historyIo(dir: string | undefined) {
   const encoder = new TextEncoder();
-  const file = dir ? `${dir}/${HISTORY_FILE}` : undefined;
+  const file = dir ? joinLike(dir, HISTORY_FILE) : undefined;
   return {
     read: () =>
       file ? Deno.readTextFile(file).catch(() => null) : Promise.resolve(null),
@@ -382,8 +383,7 @@ const emptyObject = objectSchema<Record<string, never>>(() => ({}));
 export default defineDesktopExtension({
   name: "downloads",
   setup: (host) => {
-    if (Deno.build.os === "windows") return;
-    const links = new LinkService({ runner: new PtyRunner() });
+    const links = new LinkService({ runner: helperRunner() });
     const history = new DownloadHistory(historyIo(host.appSupportDir));
     // Read in the background; a step reported meanwhile is kept with what is read.
     const ready = history.load().catch((e) =>

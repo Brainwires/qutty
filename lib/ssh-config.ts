@@ -11,6 +11,12 @@
 // The document model keeps every line verbatim and only rewrites the lines it models, so a
 // round trip through `parseSshConfig` + `serializeSshConfig` never loses a comment, a `Match`
 // block, an unknown directive or the user's indentation.
+//
+// A Windows home (`C:\Users\x`) works the same way: `%USERPROFILE%\.ssh\config` is
+// Win32-OpenSSH's own, and the paths here are spelled with slashes (`C:/Users/x/.ssh/qutty.conf`),
+// which both Deno and Windows take.
+
+import { isAbsolutePath, isWindowsAbsolute, toSlashes } from "./os-path.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Shapes shared with the page
@@ -570,12 +576,37 @@ const MAX_INCLUDE_DEPTH = 8;
 
 const hasGlob = (s: string) => /[*?\[]/.test(s);
 
-/** An `Include` value as an absolute path: `~` is the home, a relative one is under `~/.ssh`. */
+/**
+ * Whether `home` is a Windows home (`C:\Users\x`, `C:/Users/x`, `\\server\x`): then ssh is
+ * Win32-OpenSSH, whose config paths take either separator and a drive.
+ */
+const windowsHome = (home: string) => isWindowsAbsolute(home);
+
+/**
+ * An `Include` value as an absolute path: `~` is the home, a relative one is under `~/.ssh`. With
+ * a Windows home, every backslash is a slash (in the value and the result), `~\…` is the home
+ * too, and a drive path (`C:/…`, `C:\…`) is absolute; the result is `C:/Users/x/.ssh/…`, one
+ * spelling to compare and to glob.
+ */
 export function resolveIncludePath(value: string, home: string): string {
+  if (windowsHome(home)) {
+    const h = toSlashes(home).replace(/\/+$/, "");
+    const v = toSlashes(value);
+    if (v === "~") return h;
+    if (v.startsWith("~/")) return `${h}/${v.slice(2)}`;
+    if (isAbsolutePath(v) || v.startsWith("//")) return v;
+    return `${h}/.ssh/${v}`;
+  }
   if (value.startsWith("~/")) return `${home}/${value.slice(2)}`;
   if (value === "~") return home;
   if (value.startsWith("/")) return value;
   return `${home}/.ssh/${value}`;
+}
+
+/** Whether two config paths name one file: exactly, or on Windows with either separator and any case. */
+function samePath(a: string, b: string, home: string): boolean {
+  if (!windowsHome(home)) return a === b;
+  return toSlashes(a).toLowerCase() === toSlashes(b).toLowerCase();
 }
 
 /**
@@ -590,10 +621,12 @@ export async function loadSshHosts(
   fs: SshConfigFs,
 ): Promise<SshHost[]> {
   const quttyConf = quttyConfPath(home);
-  const visited = new Set<string>([quttyConf]);
+  // One key per file: on Windows a glob answers `C:\…` for the `C:/…` asked, in any case.
+  const key = (p: string) => windowsHome(home) ? toSlashes(p).toLowerCase() : p;
+  const visited = new Set<string>([key(quttyConf)]);
   const visit = async (path: string, depth: number): Promise<SshHost[]> => {
-    if (visited.has(path) || depth > MAX_INCLUDE_DEPTH) return [];
-    visited.add(path);
+    if (visited.has(key(path)) || depth > MAX_INCLUDE_DEPTH) return [];
+    visited.add(key(path));
     const text = await fs.readText(path);
     if (text === undefined) return [];
     const doc = parseSshConfig(text);
@@ -617,16 +650,21 @@ export async function loadSshHosts(
   return hosts;
 }
 
-export const userConfigPath = (home: string): string => `${home}/.ssh/config`;
+/** The home as config paths start with it: a Windows one with slashes (`C:/Users/x`). */
+const configHome = (home: string): string =>
+  windowsHome(home) ? toSlashes(home).replace(/\/+$/, "") : home;
+
+export const userConfigPath = (home: string): string =>
+  `${configHome(home)}/.ssh/config`;
 export const quttyConfPath = (home: string): string =>
-  `${home}/.ssh/qutty.conf`;
+  `${configHome(home)}/.ssh/qutty.conf`;
 const QUTTY_INCLUDE_LINE = "Include ~/.ssh/qutty.conf";
 
-/** A glob as a RegExp over a whole path (`*` and `?` do not cross `/`). */
-function globToRegExp(glob: string): RegExp {
+/** A glob as a RegExp over a whole path (`*` and `?` do not cross `/`); `i`: without case. */
+function globToRegExp(glob: string, flags = ""): RegExp {
   const re = glob.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, "[^/]*")
     .replace(/\?/g, "[^/]");
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, flags);
 }
 
 /**
@@ -643,8 +681,11 @@ export function hasQuttyInclude(text: string, home: string): boolean {
     if (d?.lkey !== "include") continue;
     for (const w of splitWords(d.value)) {
       const resolved = resolveIncludePath(w, home);
-      if (resolved === target) return true;
-      if (hasGlob(resolved) && globToRegExp(resolved).test(target)) return true;
+      if (samePath(resolved, target, home)) return true;
+      const flags = windowsHome(home) ? "i" : "";
+      if (hasGlob(resolved) && globToRegExp(resolved, flags).test(target)) {
+        return true;
+      }
     }
   }
   return false;

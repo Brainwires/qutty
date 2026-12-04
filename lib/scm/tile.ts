@@ -7,6 +7,7 @@
  */
 
 import type { ScmChange, ScmGroup } from "./types.ts";
+import { isAbsolutePath } from "../os-path.ts";
 
 /** What a Source Control tile keeps. */
 export interface ScmTile {
@@ -24,7 +25,7 @@ const MAX_PATH = 4096;
 export function sanitizeScmTile(v: unknown): ScmTile | undefined {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
   const r = v as Record<string, unknown>;
-  const root = typeof r.root === "string" && r.root.startsWith("/") &&
+  const root = typeof r.root === "string" && isAbsolutePath(r.root) &&
       r.root.length <= MAX_PATH && !r.root.includes("\0")
     ? r.root
     : null;
@@ -36,9 +37,9 @@ export function sanitizeScmTile(v: unknown): ScmTile | undefined {
   };
 }
 
-/** A folder's last name (`/src/qutty` → `qutty`). */
+/** A folder's last name (`/src/qutty` → `qutty`, `C:\src\qutty` → `qutty`). */
 export function repoName(root: string): string {
-  return root.replace(/\/+$/, "").split("/").pop() || root;
+  return root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || root;
 }
 
 /** The tile's title: "Source Control — qutty". */

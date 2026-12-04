@@ -6,6 +6,10 @@
 // tile to the same host, and every scp/sftp transfer, attaches to the socket instead of
 // authenticating again. The transfers pass `ControlMaster no` + `BatchMode yes`, so they can
 // never prompt (a prompt in a hidden PTY would hang): without a live master they fail at once.
+//
+// Windows' OpenSSH (Win32-OpenSSH, `C:\Windows\System32\OpenSSH`) has no ControlMaster: there the
+// connection options carry no ControlPath, nothing is multiplexed, and every transfer and listing
+// authenticates on its own, with `BatchMode yes` (keys or ssh-agent; never a prompt).
 
 import {
   type SshHostMeta,
@@ -14,6 +18,7 @@ import {
   targetProblem,
 } from "./ssh-config.ts";
 import { forwardArgs, type SshForward } from "./ssh-forward.ts";
+import { isAbsolutePath } from "./os-path.ts";
 
 // ---------------------------------------------------------------------------------------------
 // ControlPath
@@ -29,9 +34,19 @@ const HASH_LEN = 40;
 /**
  * The ControlPath for connections from this home: `~/.ssh/qutty-%C` (next to the user's own
  * sockets, in a 0700 folder), or `/tmp/qutty-%C` when the home path would push the expanded
- * socket name past the limit (a long username).
+ * socket name past the limit (a long username). On Windows none (`undefined`): Win32-OpenSSH has
+ * no ControlMaster, so there is nothing to share and no `/tmp`.
  */
-export function controlPathFor(home: string): string {
+export function controlPathFor(home: string, os?: "posix"): string;
+export function controlPathFor(
+  home: string,
+  os: "posix" | "windows",
+): string | undefined;
+export function controlPathFor(
+  home: string,
+  os: "posix" | "windows" = "posix",
+): string | undefined {
+  if (os === "windows") return undefined;
   const own = `${home}/.ssh/qutty-%C`;
   return controlPathFits(own) ? own : "/tmp/qutty-%C";
 }
@@ -48,7 +63,11 @@ export function controlPathFits(path: string): boolean {
 
 /** What every ssh/scp/sftp from Qutty shares. */
 export interface SshConnectionOptions {
-  controlPath: string;
+  /**
+   * The shared master's socket (`ControlPath`); without one (Windows) nothing is multiplexed: no
+   * Control options at all, and no socket length check.
+   */
+  controlPath?: string;
   /** An alternative config file (`-F`): the tests, with a temporary home, use it. */
   configFile?: string;
 }
@@ -83,6 +102,11 @@ function sharedArgs(
   opts: SshConnectionOptions,
   master: "auto" | "no",
 ): string[] {
+  const batch = master === "no"
+    ? ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+    : [];
+  const config = opts.configFile ? ["-F", opts.configFile] : [];
+  if (opts.controlPath === undefined) return [...batch, ...config];
   if (!controlPathFits(opts.controlPath)) {
     throw new Error("ControlPath is too long for a unix socket");
   }
@@ -91,10 +115,8 @@ function sharedArgs(
     `ControlMaster=${master}`,
     "-o",
     `ControlPath=${opts.controlPath}`,
-    ...(master === "auto"
-      ? ["-o", "ControlPersist=10m"]
-      : ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]),
-    ...(opts.configFile ? ["-F", opts.configFile] : []),
+    ...(master === "auto" ? ["-o", "ControlPersist=10m"] : batch),
+    ...config,
   ];
 }
 
@@ -145,6 +167,11 @@ export function controlArgv(
   cmd: ControlOp,
 ): string[] {
   assertTarget(target);
+  if (opts.controlPath === undefined) {
+    throw new Error(
+      "there is no shared connection to control (no ControlPath)",
+    );
+  }
   return [
     ...sharedArgs(opts, "no"),
     ...portArgs(target, "-p"),
@@ -221,8 +248,9 @@ export function scpArgv(
   ];
 }
 
+/** A local path that is absolute: `/…`, or on Windows `C:\…` (Win32-OpenSSH's scp reads a drive letter as local). */
 function assertAbsolute(path: string): string {
-  if (!path.startsWith("/")) throw new Error("local paths must be absolute");
+  if (!isAbsolutePath(path)) throw new Error("local paths must be absolute");
   return path;
 }
 

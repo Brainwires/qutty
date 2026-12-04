@@ -19,6 +19,10 @@
 // permission at all. So, like desktop/ollama.ts, every command runs in a hidden PTY
 // (`PtyRunner`), always as an argv (no shell): `/usr/bin/open` (macOS), `xdg-open` / `dbus-send`
 // (Linux), or the editor's own program.
+//
+// On Windows nothing runs for open and reveal: a URL or a file goes to `ShellExecuteW`, a reveal
+// to `explorer /select,` (desktop/os/win32.ts), and the editor runs as a plain process
+// (desktop/run-command.ts). Paths follow Windows' rules there (lib/links.ts `resolvePath`).
 
 import { defineDesktopExtension } from "denext/desktop";
 import {
@@ -29,9 +33,12 @@ import {
   str,
   strList,
 } from "./schema.ts";
-import { resolveProgram } from "./pty.ts";
 import { ITEM, REPO_URL } from "../lib/workspace/menus.ts";
-import { type CommandRunner, PtyRunner } from "./ollama.ts";
+import { type CommandRunner, helperRunner } from "./ollama.ts";
+import { findProgram } from "./run-command.ts";
+import { revealInExplorer, shellOpen } from "./os/win32.ts";
+import { type HostOs, hostOs } from "./os/env.ts";
+import { isAbsolutePath } from "../lib/os-path.ts";
 import {
   EDITOR_PRESETS,
   editorArgv,
@@ -66,12 +73,25 @@ const RUNS_ON_OPEN = new Set([
 /** Whether a default-app open of `path` (a file with `mode`) would run it. */
 export function runsOnOpen(path: string, mode: number | null): boolean {
   if (mode !== null && (mode & 0o111) !== 0) return true;
-  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  const name = path.slice(
+    Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1,
+  ).toLowerCase();
   const dot = name.lastIndexOf(".");
   return dot > 0 && RUNS_ON_OPEN.has(name.slice(dot + 1));
 }
 
-type Os = "darwin" | "linux";
+type Os = HostOs;
+
+/** Windows' shell calls (desktop/os/win32.ts), injectable for tests. */
+export interface WindowsShell {
+  open(target: string): void;
+  reveal(path: string): void;
+}
+
+const WIN_SHELL: WindowsShell = {
+  open: (target) => shellOpen(target),
+  reveal: (path) => revealInExplorer(path),
+};
 
 /** What a path is, or `null` when it does not exist (`Deno.stat`, injectable for tests). */
 type StatFn = (
@@ -89,9 +109,12 @@ async function realStat(path: string) {
   }
 }
 
-/** The argv that opens a URL or a path, or reveals a path, on `os`. Pure; the path is one argument. */
+/**
+ * The argv that opens a URL or a path, or reveals a path, on macOS or Linux. Pure; the path is one
+ * argument. (Windows runs nothing: {@linkcode WindowsShell}.)
+ */
 export function openCommand(
-  os: Os,
+  os: "darwin" | "linux",
   action: "url" | "open" | "reveal",
   target: string,
 ): string[] {
@@ -121,6 +144,7 @@ export class LinkService {
   #find: (name: string) => Promise<string | undefined>;
   #os: Os;
   #home: string | undefined;
+  #shell: WindowsShell;
 
   constructor(opts: {
     runner: CommandRunner;
@@ -128,12 +152,25 @@ export class LinkService {
     find?: (name: string) => Promise<string | undefined>;
     os?: Os;
     home?: string;
+    /** Windows: the shell calls (default: desktop/os/win32.ts). */
+    shell?: WindowsShell;
   }) {
     this.#runner = opts.runner;
     this.#stat = opts.stat ?? realStat;
-    this.#find = opts.find ?? resolveProgram;
-    this.#os = opts.os ?? (Deno.build.os === "darwin" ? "darwin" : "linux");
+    this.#find = opts.find ?? ((name) => findProgram(name));
+    this.#os = opts.os ?? hostOs;
     this.#home = opts.home ?? homeDir();
+    this.#shell = opts.shell ?? WIN_SHELL;
+  }
+
+  /** A path resolved by this OS's rules (lib/links.ts `resolvePath`). */
+  #resolvePath(path: string, cwd: string | undefined): string | undefined {
+    return resolvePath(
+      path,
+      cwd,
+      this.#home,
+      this.#os === "windows" ? "windows" : "posix",
+    );
   }
 
   /** Each path resolved against `cwd` and the home folder, if it exists. */
@@ -142,7 +179,7 @@ export class LinkService {
     paths: string[],
   ): Promise<(LinkTarget | null)[]> {
     return await Promise.all(paths.map(async (p) => {
-      const path = resolvePath(p, cwd, this.#home);
+      const path = this.#resolvePath(p, cwd);
       if (!path) return null;
       const s = await this.#stat(path);
       if (!s || (!s.isFile && !s.isDirectory)) return null;
@@ -155,18 +192,21 @@ export class LinkService {
     if (req.kind === "url") {
       if (!isOpenableUrl(req.url)) throw new Error("not a URL Qutty opens");
       // The normalized href: what was checked is what is opened.
-      return await this.#run(
-        openCommand(this.#os, "url", new URL(req.url).href),
-      );
+      const href = new URL(req.url).href;
+      if (this.#os === "windows") return this.#shell.open(href);
+      return await this.#run(openCommand(this.#os, "url", href));
     }
-    const path = resolvePath(req.path, undefined, this.#home);
-    if (!path || !req.path.startsWith("/")) {
+    const path = this.#resolvePath(req.path, undefined);
+    if (!path || !isAbsolutePath(req.path)) {
       throw new Error("the path must be absolute");
     }
     const s = await this.#stat(path);
     if (!s) throw new Error(`${path} does not exist`);
     const reveal = req.kind === "reveal" || s.isDirectory ||
       runsOnOpen(path, s.mode);
+    if (this.#os === "windows") {
+      return reveal ? this.#shell.reveal(path) : this.#shell.open(path);
+    }
     if (!reveal) return await this.#run(openCommand(this.#os, "open", path));
     try {
       await this.#run(openCommand(this.#os, "reveal", path));
@@ -208,7 +248,7 @@ export class LinkService {
 
   async #run(argv: string[]): Promise<void> {
     const [program, ...args] = argv;
-    const path = program.startsWith("/") ? program : await this.#find(program);
+    const path = isAbsolutePath(program) ? program : await this.#find(program);
     if (!path) throw new Error(`${program} is not installed`);
     const r = await this.#runner.run(path, args, { timeoutMs: RUN_TIMEOUT_MS });
     if (r.code !== 0) {
@@ -267,10 +307,7 @@ const editInput = objectSchema<LinkEditRequest>((v, issues) => {
 export default defineDesktopExtension({
   name: "links",
   setup: (host) => {
-    if (Deno.build.os === "windows") return;
-    service = new LinkService({
-      runner: new PtyRunner(),
-    });
+    service = new LinkService({ runner: helperRunner() });
     host.onAppMenuItem((id) => {
       if (id !== ITEM.repo) return;
       service?.open({ kind: "url", url: REPO_URL }).catch((err) =>

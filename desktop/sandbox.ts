@@ -44,12 +44,13 @@ import {
   type SandboxStatus,
 } from "../lib/sandbox/lifecycle.ts";
 import {
+  DEFAULT_SANDBOX,
   type SandboxSettings,
   sanitizeSandbox,
 } from "../lib/sandbox/settings.ts";
 import { hubPaths } from "../lib/hub/launch.ts";
 import { getgid, getuid } from "./hub-socket.ts";
-import { homeDir } from "./os/env.ts";
+import { homeDir, hostOs } from "./os/env.ts";
 
 export type { SandboxStatus };
 
@@ -291,11 +292,39 @@ const windowOf = (ctx: { windowId?: string }) => {
   return workspaces.workspaceOfWindow(window) ?? window;
 };
 
+/** What Settings → Sandbox says on Windows, where the Docker sandbox stays off for now. */
+export const WINDOWS_SANDBOX_MESSAGE =
+  "The Docker sandbox is not available on Windows yet: tiles run on this PC.";
+
+/**
+ * The status every sandbox call answers on Windows: `unavailable` with
+ * {@linkcode WINDOWS_SANDBOX_MESSAGE} (Settings shows it and keeps "Shared container" disabled),
+ * never an error. Windows has no `docker exec` tile path or hub TCP setup verified yet.
+ */
+export function windowsSandboxStatus(workspace: string): SandboxStatus {
+  return {
+    phase: "unavailable",
+    message: WINDOWS_SANDBOX_MESSAGE,
+    container: containerName(workspace),
+    image: DEFAULT_SANDBOX.image,
+  };
+}
+
+/** Run `act` on the calling window's controller; on Windows, the "not yet" status instead. */
+function onController(
+  ctx: { windowId?: string },
+  act: (c: SandboxController) => SandboxStatus | Promise<SandboxStatus>,
+): SandboxStatus | Promise<SandboxStatus> {
+  if (hostOs === "windows") return windowsSandboxStatus(windowOf(ctx));
+  return act(requireService().controller(windowOf(ctx)));
+}
+
 export default defineDesktopExtension({
   name: "sandbox",
   setup: () => {
     const home = homeDir();
-    if (!home || Deno.build.os === "windows") return;
+    // Windows: off for now (the methods answer `windowsSandboxStatus`).
+    if (!home || hostOs === "windows") return;
     void hostConfigDirs(home).then((hostConfigs) => {
       const linux = Deno.build.os === "linux";
       service = new SandboxService({
@@ -321,53 +350,51 @@ export default defineDesktopExtension({
     /** The window's sandbox status (Settings → Sandbox polls it while shown). */
     status: {
       input: emptyInput,
-      handler: (_args: unknown, ctx): SandboxStatus =>
-        requireService().controller(windowOf(ctx)).status(),
+      handler: (_args: unknown, ctx) => onController(ctx, (c) => c.status()),
     },
     /** The page's settings for its window (sent on load and on every change). */
     configure: {
       input: configureInput,
-      handler: (args: unknown, ctx): SandboxStatus =>
-        requireService().controller(windowOf(ctx)).configure(
-          (args as { settings: SandboxSettings }).settings,
+      handler: (args: unknown, ctx) =>
+        onController(
+          ctx,
+          (c) => c.configure((args as { settings: SandboxSettings }).settings),
         ),
     },
     /** Docker installed and running? (Settings asks when shown.) */
     check: {
       input: emptyInput,
-      handler: async (_args: unknown, ctx): Promise<SandboxStatus> => {
-        const c = requireService().controller(windowOf(ctx));
-        await c.check();
-        return c.status();
-      },
+      handler: (_args: unknown, ctx) =>
+        onController(ctx, async (c) => {
+          await c.check();
+          return c.status();
+        }),
     },
     /** Start the window's container (a first pull can take minutes: no timeout). */
     ensure: {
       input: emptyInput,
       timeoutMs: false,
-      handler: async (_args: unknown, ctx): Promise<SandboxStatus> => {
-        const c = requireService().controller(windowOf(ctx));
-        await c.ensure();
-        return c.status();
-      },
+      handler: (_args: unknown, ctx) =>
+        onController(ctx, async (c) => {
+          await c.ensure();
+          return c.status();
+        }),
     },
     restart: {
       input: emptyInput,
       timeoutMs: false,
-      handler: (_args: unknown, ctx): Promise<SandboxStatus> =>
-        requireService().controller(windowOf(ctx)).restart(),
+      handler: (_args: unknown, ctx) => onController(ctx, (c) => c.restart()),
     },
     stop: {
       input: emptyInput,
       timeoutMs: 120_000,
-      handler: (_args: unknown, ctx): Promise<SandboxStatus> =>
-        requireService().controller(windowOf(ctx)).stop(),
+      handler: (_args: unknown, ctx) => onController(ctx, (c) => c.stop()),
     },
     resetVolume: {
       input: emptyInput,
       timeoutMs: 120_000,
-      handler: (_args: unknown, ctx): Promise<SandboxStatus> =>
-        requireService().controller(windowOf(ctx)).resetVolume(),
+      handler: (_args: unknown, ctx) =>
+        onController(ctx, (c) => c.resetVolume()),
     },
   },
 });
