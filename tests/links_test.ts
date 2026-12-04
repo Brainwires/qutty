@@ -363,5 +363,5 @@ Deno.test("isWindowsPage: from navigator", () => {
   );
   assertEquals(isWindowsPage({ platform: "MacIntel" }), false);
   assertEquals(isWindowsPage({ platform: "Linux x86_64" }), false);
-  assertEquals(isWindowsPage(undefined), false);
+  assertEquals(isWindowsPage({}), false);
 });
