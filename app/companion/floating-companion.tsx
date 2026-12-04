@@ -14,7 +14,8 @@
 // tile alerts stay with the workspace windows. Its look is the settings' too (Settings → Companion
 // → Look), and "Reload looks" reaches it through the same storage
 // (app/companion/use-companion-look.ts). The hot face and the reactions to finished jobs stay in
-// the window too: they follow a window's own tiles. The quote of the day and encouragement
+// the window too: they follow a window's own tiles. Thinking along while Coding agents work comes
+// from the hub's tiles, which are app-wide, so it shows here as in the window. The quote of the day and encouragement
 // are said here while it shows (app/companion/use-companion-ambient.ts), and in voice mode this
 // window is the one that reads the bubble aloud; its speaker button turns voice mode on and off
 // for every window (saved in the shared settings).
@@ -272,6 +273,7 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
             nightTo: companion.nightTo,
             bubble: companion.reactBubble,
           }}
+          thinkAgents={companion.thinkAgents}
           {...(ambientHere
             ? {
               ambient: {

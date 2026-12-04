@@ -9,7 +9,7 @@
 //
 // Waking up plays a stretch (`stretching`, public/styles.css "The companion wakes"), left out with
 // reduced motion. Anything that needs the companion's face (`busy`: a message, thinking, a voice
-// turn, a reaction) wakes it too.
+// turn, a reaction, the hot face, Coding agents at work) wakes it too.
 
 import { useEffect, useRef, useState } from "denext";
 import {

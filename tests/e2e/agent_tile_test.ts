@@ -19,62 +19,8 @@ import { type App, suite, waitFor } from "./harness.ts";
 import { tileSel } from "./ssh_helpers.ts";
 import { linkCalls } from "./link_helpers.ts";
 import { withPages } from "./web_helpers.ts";
+import { openAgent, prompt } from "./agent_helpers.ts";
 import { pickInSub } from "./launch_helpers.ts";
-
-/**
- * Open Coding → Claude Code (or `item`, another backend's) from the + menu in `cwd`; the new
- * tile's id, once focused.
- */
-async function openAgent(
-  app: App,
-  cwd = "~/project",
-  item = "launch-agent-chat",
-): Promise<string> {
-  await pickInSub(app, "coding", `[data-testid=${item}]`);
-  await waitFor(
-    () => app.exists("[data-testid=agent-launch-cwd]"),
-    3000,
-    "the folder question",
-  );
-  await app.eval((v: string) => {
-    const el = document.querySelector<HTMLInputElement>(
-      "[data-testid=agent-launch-cwd]",
-    )!;
-    el.value = v;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  }, cwd);
-  await app.click("[data-testid=agent-launch-open]");
-  const id = await waitFor(
-    () =>
-      app.eval(() =>
-        document.querySelector<HTMLElement>(
-          "[data-testid=tile][data-agent-tile=true][data-focused=true]",
-        )?.dataset.id ?? null
-      ),
-    5000,
-    "a focused agent tile",
-  );
-  // Its session opened (the prompt box is enabled) and has the keyboard.
-  await waitFor(
-    () =>
-      app.eval((s: string) => {
-        const el = document.querySelector<HTMLTextAreaElement>(s);
-        return !!el && !el.disabled && document.activeElement === el;
-      }, `${tileSel(id)} [data-testid=agent-input]`),
-    5000,
-    "the prompt box to take the keyboard",
-  );
-  return id;
-}
-
-/** Type `text` into agent tile `id`'s prompt box and press Enter. */
-async function prompt(app: App, id: string, text: string): Promise<void> {
-  await app.eval((s: string) => {
-    document.querySelector<HTMLTextAreaElement>(s)!.focus();
-  }, `${tileSel(id)} [data-testid=agent-input]`);
-  await app.page.keyboard.type(text);
-  await app.press("Enter");
-}
 
 /** The tile's row types, top to bottom (tool rows as `tool:<name>`, groups as `group`). */
 function rowKinds(app: App, id: string): Promise<string[]> {

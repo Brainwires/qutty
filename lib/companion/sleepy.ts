@@ -2,8 +2,8 @@
  * Sleepy at night (Settings → Companion → Reactions): between the night's hours (default 00:00
  * to 06:00, local time) and once the pointer has not moved for a while, the companion dozes off in
  * the example's `sleepy` mood (droopy eyes, z's) and its idle life slows down. The pointer moving
- * near it, or anything to say (a question, a reply, a reaction, thinking, a voice turn), wakes it
- * with a stretch; the pointer moving elsewhere only keeps it from falling asleep.
+ * near it, or anything to say (a question, a reply, a reaction, thinking, a voice turn, the hot
+ * face, Coding agents at work: lib/companion/face-priority.ts), wakes it with a stretch; the pointer moving elsewhere only keeps it from falling asleep.
  *
  * Client-safe and pure; app/companion/use-companion-sleep.ts is the DOM side.
  *
@@ -67,7 +67,7 @@ export interface SleepContext {
   readonly lastActivity: number;
   /**
    * Something is on the companion's face for a reason (a message, thinking, a voice turn, a
-   * reaction).
+   * reaction, the hot face, Coding agents at work).
    */
   readonly busy: boolean;
 }

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Companion: Cutie thinks along while your Coding agents work. While any Coding
+  tile's agent is running a turn, the companion wears its thinking face (head
+  back, eyes up, the dots), and goes back to normal a moment after the last one
+  finishes or stops to wait for you. Its tooltip says how many are working ("2
+  Coding agents working"). Questions, messages, its own thinking, the voice
+  turn, reactions and the hot face still come first; it wakes the companion from
+  sleep, and the idle expressions pause meanwhile. It works in the window, over
+  web tiles and in the floating window. Agents in terminal tiles don't count.
+  Turn it off in Settings → Companion → Reactions → "Think while Coding agents
+  work" (on by default).
+
 ## 0.8.14 — 2026-12-04
 
 - Web tiles: the companion over a web page now sits on a rounded glass card
