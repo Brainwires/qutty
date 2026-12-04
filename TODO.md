@@ -767,6 +767,10 @@ docs/agent-detection.md).
       past session (Claude, Codex, ACP), copy / export / find in the transcript,
       windowed long transcripts, MCP status, hook notices, new-worktree launch,
       same-file warning.
+- [x] v0.8.18: Windows build from source (no Windows release until signing):
+      ConPTY tiles, shells, hub over loopback TCP + token with the qutty-relay
+      exe, helpers, Windows keys/menus/tray/wording, README recipe proven by a
+      Windows CI build + self-tests; Linux Ctrl+Shift+C/V and OS wording.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

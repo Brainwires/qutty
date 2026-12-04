@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.8.18 — 2026-12-04
+
+- Windows: Qutty builds and runs from source on Windows x64 (README → "Windows
+  (build from source)", docs/windows.md). There is no Windows download until the
+  app can be code-signed. Terminal tiles run on ConPTY with PowerShell, cmd, Git
+  Bash and WSL found automatically; the agent hub reaches tiles over a loopback
+  TCP port with a per-tile token, through a small `qutty-relay.exe` (built with
+  `deno task relay:build`) in place of the bash shims; Claude Code, Codex and
+  the other agents in terminal tiles get Qutty's MCP tools and hooks. Keys
+  follow Windows Terminal (Ctrl+Shift+T / W / C / V, Ctrl+Alt+1–9), each window
+  has a menu bar with Exit and About, and the words follow Windows (Show in
+  Explorer, Recycle Bin). CI builds Qutty from the README's recipe on a clean
+  Windows runner and runs its self-tests there. Not on Windows yet: Coding
+  tiles, kept shells (waits for a Denext pipe grant), the taskbar badge, the
+  shell agent, the Docker sandbox.
+- Linux: Ctrl+Shift+C / Ctrl+Shift+V copy and paste in the terminal (as in GNOME
+  Terminal and Konsole); the exit banner names Ctrl+W and the download
+  notification the file manager instead of ⌘W and Finder; no empty gap for
+  macOS's window buttons above the bar.
+
 ## 0.8.17 — 2026-12-04
 
 - Coding tiles: a `/` menu in the prompt box. Typing `/` lists the agent's slash
