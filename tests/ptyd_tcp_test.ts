@@ -354,6 +354,10 @@ Deno.test({
       await new Promise((r) => setTimeout(r, 200));
       assertEquals(first.ended(), false, logs.join("; "));
 
+      // The app's connection, open from here on (a client that spoke and left with nothing
+      // running would end the daemon: its ordinary lifetime).
+      const app = await connectPtyd(path);
+
       // A wrong token, or a request with no token: closed, unanswered.
       const hello = `${JSON.stringify({ id: 1, op: "hello", v: 1 })}\n`;
       assertEquals(
@@ -369,7 +373,6 @@ Deno.test({
       assert(answer.includes('"re":1') && answer.includes('"ok":true'), answer);
       assertEquals(first.ended(), false, logs.join("; "));
 
-      const app = await connectPtyd(path);
       const hi = await app.hello();
       assertEquals(hi.v, PTYD_PROTOCOL);
       assertEquals(hi.features, ["info"]);
