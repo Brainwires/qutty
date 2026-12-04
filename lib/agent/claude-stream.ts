@@ -636,7 +636,7 @@ export class ClaudeStreamParser {
   #tasks = new TaskList();
   /** The commands and MCP servers last reported (`init` repeats them each turn). */
   #commandsKey = "";
-  #mcpKey = "";
+  #mcpKey = "[]";
 
   constructor(now: () => number = Date.now, opts: ClaudeParserOptions = {}) {
     this.#now = now;

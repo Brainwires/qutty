@@ -153,6 +153,8 @@ Deno.test("parser: an edit turn — session, thinking, tools with their details,
   const events = all.filter((e) => e.kind !== "context");
   assertEquals(events.map((e) => e.kind), [
     "session",
+    // Its `system/init` lists its MCP servers (the hub's `qutty`, connected).
+    "mcp",
     // Its `system/init` says the permission mode (`default`).
     "permissionMode",
     "thinking",

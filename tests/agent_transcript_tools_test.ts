@@ -289,7 +289,7 @@ Deno.test("windowRange: measured and estimated heights mix", () => {
   assertEquals(r.start, 2);
   assertEquals(r.before, 240.5);
   heights.prune(new Set(["a"]));
-  assertEquals(heights.size, 0);
+  assertEquals(heights.size, 1); // "a" kept, "b" gone
 });
 
 Deno.test("the rows' index: a delta's row found by id; a patched copy keeps the index", () => {
