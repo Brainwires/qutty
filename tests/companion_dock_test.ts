@@ -6,8 +6,13 @@
 
 import { assert, assertEquals } from "@std/assert";
 import {
+  DOCK_CARD_RADIUS,
   DOCK_FIT_PAD,
   DOCK_HEIGHT,
+  DOCK_INSET,
+  DOCK_SHADOW_PAD,
+  dockCardBox,
+  dockCardRadius,
   dockFitExtent,
   dockFitFrom,
   dockFitRect,
@@ -17,6 +22,7 @@ import {
   dockSupport,
   dockTargets,
   overNativeWeb,
+  webUnder,
 } from "../lib/companion/dock.ts";
 import {
   COMPANION_DOCK_URL,
@@ -73,20 +79,103 @@ Deno.test("dock: its rectangle in the page, from the overlay's box and corner", 
     dockRect(box(14, 100, 274, 200), "top-right", { width: 600, height: 310 }),
     { x: 14, y: 100, width: 260, height: 210 },
   );
-  // Cut at the page's sides; whole pixels outward.
+  // Moved in at the page's sides; whole pixels outward.
   assertEquals(
     dockRect(box(-10.5, 500, 250.2, 790.6), "bottom-left", viewport),
-    { x: 0, y: 791 - DOCK_HEIGHT, width: 251, height: DOCK_HEIGHT },
+    { x: 0, y: 791 - DOCK_HEIGHT, width: 262, height: DOCK_HEIGHT },
   );
   // No room at all.
   assertEquals(
-    dockRect(box(1270, 500, 1300, 790), "bottom-right", viewport),
+    dockRect(box(1270, 500, 1290, 790), "bottom-right", viewport),
     null,
   );
   assertEquals(
     dockRect(box(14, 795, 274, 900), "top-left", viewport),
     null,
   );
+});
+
+Deno.test("dock: the web view the companion is over most", () => {
+  const stage = box(900, 600, 1000, 680);
+  const right = box(920, 0, 1200, 800);
+  assertEquals(webUnder(stage, [box(0, 0, 920, 800), right]), right);
+  // Empty boxes and views beside it are left out.
+  assertEquals(
+    webUnder(stage, [box(950, 650, 950, 650), box(0, 0, 900, 800)]),
+    null,
+  );
+  assertEquals(webUnder(stage, []), null);
+});
+
+Deno.test("dock: kept at least DOCK_INSET inside the web tile, in all four corners", () => {
+  const viewport = { width: 1280, height: 800 };
+  const inset = DOCK_INSET;
+  const below = (r: { y: number; height: number }, tile: { bottom: number }) =>
+    tile.bottom - (r.y + r.height);
+  // Bottom right: the overlay sits 6px off the tile's bottom; the dock is lifted to 12px.
+  const br = box(640, 400, 1280, 800);
+  const brRect = dockRect(
+    box(1006, 690, 1266, 794),
+    "bottom-right",
+    viewport,
+    br,
+  )!;
+  assertEquals(brRect, { x: 1006, y: 412, width: 260, height: 376 });
+  assertEquals(below(brRect, br), inset);
+  assert(br.right - (brRect.x + brRect.width) >= inset);
+  // Bottom left, the tile's edge 20px in: moved right to 12px inside it.
+  const bl = box(20, 400, 640, 800);
+  assertEquals(
+    dockRect(box(14, 690, 274, 794), "bottom-left", viewport, bl),
+    { x: 20 + inset, y: 412, width: 260, height: 376 },
+  );
+  // Top right: moved down to 12px under the tile's top, cut 12px above its bottom.
+  assertEquals(
+    dockRect(
+      box(1006, 6, 1266, 120),
+      "top-right",
+      viewport,
+      box(640, 0, 1280, 400),
+    ),
+    { x: 1006, y: inset, width: 260, height: 400 - 2 * inset },
+  );
+  // Top left: moved in on both of its sides.
+  assertEquals(
+    dockRect(box(4, 6, 264, 120), "top-left", viewport, box(0, 0, 640, 400)),
+    { x: inset, y: inset, width: 260, height: 400 - 2 * inset },
+  );
+  // A narrow tile: cut 12px inside its far side too.
+  assertEquals(
+    dockRect(
+      box(1006, 690, 1266, 794),
+      "bottom-right",
+      viewport,
+      box(1100, 400, 1280, 800),
+    ),
+    { x: 1100 + inset, y: 412, width: 1266 - 1112, height: 376 },
+  );
+  // A tile past the page's edge: the page's edge counts.
+  assertEquals(
+    dockRect(
+      box(1006, 690, 1266, 794),
+      "bottom-right",
+      viewport,
+      box(640, 400, 1300, 820),
+    ),
+    { x: 1006, y: 412, width: 260, height: 376 },
+  );
+  // A tile with no room for a companion.
+  assertEquals(
+    dockRect(
+      box(1006, 690, 1266, 794),
+      "bottom-right",
+      viewport,
+      box(1240, 400, 1280, 800),
+    ),
+    null,
+  );
+  // The shadow's room fits in the inset, so the fitted window stays inside the tile.
+  assert(DOCK_SHADOW_PAD <= DOCK_INSET);
 });
 
 Deno.test("dock: on screen, from the top-left of the window's page", () => {
@@ -170,56 +259,79 @@ Deno.test("dock: a page's request is checked", () => {
   );
 });
 
-Deno.test("dock fit: what the page draws, from the companion's corner", () => {
+Deno.test("dock fit: the glass card round what the page draws", () => {
+  assertEquals(
+    dockCardBox([box(51, 331, 144, 442), box(163, 356, 189, 430)]),
+    box(
+      51 - DOCK_FIT_PAD,
+      331 - DOCK_FIT_PAD,
+      189 + DOCK_FIT_PAD,
+      442 + DOCK_FIT_PAD,
+    ),
+  );
+  // Empty boxes are left out; nothing drawn, no card.
+  assertEquals(
+    dockCardBox([box(0, 0, 0, 0), box(10, 10, 20, 20)]),
+    box(0, 0, 30, 30),
+  );
+  assertEquals(dockCardBox([]), null);
+  // Its corners: thick where it is big enough, less on a small card, never square.
+  assertEquals(dockCardRadius(158, 131), DOCK_CARD_RADIUS);
+  assertEquals(dockCardRadius(100, 60), 12);
+  assertEquals(dockCardRadius(20, 20), 8);
+});
+
+Deno.test("dock fit: how much of the dock the card takes, from the companion's corner", () => {
   const frame = { width: 260, height: 440 };
-  // A bottom corner, no bubble: the companion (29–122) and its buttons (141–167), and the empty
-  // bubble slot above it, in a 440-tall window.
-  const overlay = box(0, 321, 260, 440);
-  const idle = [
-    box(0, 321, 4, 325),
-    box(29, 325, 122, 436),
-    box(141, 350, 167, 424),
-  ];
-  assertEquals(dockFitExtent(overlay, idle, "bottom-right", frame), {
-    width: 167 + DOCK_FIT_PAD,
-    height: 119 + DOCK_FIT_PAD,
+  const pad = DOCK_SHADOW_PAD;
+  // A bottom corner, no bubble, in a window with room for the shadow: the dock's rectangle starts
+  // 12px in from the page's left and bottom; the companion (51–144) and its buttons (163–189) are
+  // laid out 10px further in, the card 10px round them.
+  const view = box(0, 0, 260 + 2 * pad, 440 + 2 * pad);
+  const idle = [box(51, 331, 144, 442), box(163, 356, 189, 430)];
+  assertEquals(dockFitExtent(view, idle, "bottom-right", frame, pad), {
+    width: 199 - pad,
+    height: 452 - 321,
   });
+  // The same with no shadow room (under a native backdrop): the same extent.
+  assertEquals(
+    dockFitExtent(
+      box(0, 0, 260, 440),
+      [box(39, 319, 132, 430), box(151, 344, 177, 418)],
+      "bottom-right",
+      frame,
+    ),
+    { width: 187, height: 131 },
+  );
   // A bubble above it: wider and taller, still within the dock.
   assertEquals(
     dockFitExtent(
-      box(0, 200, 260, 440),
-      [box(4, 200, 248, 321), ...idle.slice(1)],
+      view,
+      [box(26, 180, 266, 300), ...idle],
       "bottom-left",
       frame,
+      pad,
     ),
-    { width: 258, height: 250 },
+    { width: 260, height: 282 },
   );
   // A top corner measures down from the top; fractions round up.
   assertEquals(
-    dockFitExtent(
-      box(0, 0, 260, 119),
-      [box(29, 2, 122, 114.2), box(141, 20, 167.5, 90)],
-      "top-left",
-      frame,
-    ),
-    { width: 178, height: 125 },
+    dockFitExtent(view, [box(51, 24, 144, 134.2)], "top-left", frame, pad),
+    { width: 142, height: 133 },
   );
   // Never past the dock, never smaller than a companion.
   assertEquals(
-    dockFitExtent(overlay, [box(0, 0, 400, 440)], "bottom-right", frame),
+    dockFitExtent(view, [box(0, 0, 400, 600)], "bottom-right", frame, pad),
     frame,
   );
   assertEquals(
-    dockFitExtent(box(0, 435, 260, 440), [box(0, 435, 5, 440)], "top-right", {
-      width: 260,
-      height: 440,
-    }),
+    dockFitExtent(view, [box(12, 12, 13, 13)], "top-right", frame, pad),
     { width: 24, height: 24 },
   );
   // Nothing drawn (empty boxes are left out).
-  assertEquals(dockFitExtent(overlay, [], "bottom-right", frame), null);
+  assertEquals(dockFitExtent(view, [], "bottom-right", frame, pad), null);
   assertEquals(
-    dockFitExtent(overlay, [box(10, 10, 10, 50)], "bottom-right", frame),
+    dockFitExtent(view, [box(10, 10, 10, 50)], "bottom-right", frame, pad),
     null,
   );
 });
@@ -259,6 +371,20 @@ Deno.test("dock fit: the window's rectangle, anchored at the companion's corner"
     dockFitRect(rect, "bottom-right", { width: 999, height: 999 }),
     rect,
   );
+  // With room for the card's shadow: that much more on every side.
+  assertEquals(dockFitRect(rect, "bottom-right", extent, 12), {
+    x: 1006 - 12,
+    y: 354 + 440 - 129 - 12,
+    width: 177 + 24,
+    height: 129 + 24,
+  });
+  // Nothing to show: still 1 x 1, no room.
+  assertEquals(dockFitRect(rect, "top-left", null, 12), {
+    x: 1006,
+    y: 354,
+    width: 1,
+    height: 1,
+  });
 });
 
 Deno.test("dock fit: a page's ask is checked", () => {
@@ -279,6 +405,17 @@ Deno.test("dock fit: a page's ask is checked", () => {
     "string",
   );
   assertEquals(typeof dockFitFrom({ fit: true, extent: "big" }), "string");
+  // The shadow's room: a whole number up to DOCK_INSET.
+  assertEquals(dockFitFrom({ fit: true, extent, pad: 12 }), {
+    fit: true,
+    extent,
+    pad: 12,
+  });
+  assertEquals(dockFitFrom({ fit: true, pad: 0 }), { fit: true, pad: 0 });
+  assertEquals(dockFitFrom({ fit: false, pad: 12 }), { fit: false });
+  for (const pad of [-1, 13, 2.5, "12", NaN]) {
+    assertEquals(typeof dockFitFrom({ fit: true, pad }), "string", `${pad}`);
+  }
 });
 
 Deno.test("hub events: a docked window's questions and messages go to its dock", () => {
@@ -465,7 +602,7 @@ Deno.test("docks: ready routes the window's bubbles there; shown while the windo
   assertEquals(told.at(-1)?.state.corner, "top-right");
 });
 
-Deno.test("docks: under a blur, fitted to what the page draws; 1 x 1 while hidden", () => {
+Deno.test("docks: on its glass card, fitted to what the page draws; 1 x 1 while hidden", () => {
   const { docks, parents, opened, told } = fixture();
   const main = parents.get("main")!;
   docks.request("main", { open: true, rect: RECT, corner: "bottom-right" });
@@ -503,7 +640,14 @@ Deno.test("docks: under a blur, fitted to what the page draws; 1 x 1 while hidde
     corner: "bottom-right",
   });
   assertEquals(told.at(-1)?.state.frame, { width: 260, height: 300 });
-  // No backdrop any more: the whole dock again.
+  // With room for the card's shadow: 12px more on every side, the card's corner still put.
+  docks.fit(id, { fit: true, extent: { width: 177, height: 129 }, pad: 12 });
+  assertEquals(rt.bounds, { x: 1194, y: 563, width: 201, height: 153 });
+  // Hidden: 1 x 1 in the corner, no room.
+  main.fire("blur");
+  assertEquals(rt.bounds, { x: 1206, y: 703, width: 1, height: 1 });
+  main.fire("focus");
+  // No card any more: the whole dock again.
   docks.fit(id, { fit: false });
   assertEquals(rt.bounds, { x: 1206, y: 404, width: 260, height: 300 });
   // A new page (a full-screen switch) starts with none: it opens over the whole dock.

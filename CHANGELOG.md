@@ -49,6 +49,20 @@
 
 ## 0.8.14 — 2026-12-04
 
+- Web tiles: the companion over a web page now sits on a rounded glass card
+  instead of a flat, square, dark rectangle. The card has thick rounded corners,
+  a soft shadow, a fine edge and a gentle sheen, in the companion's colours:
+  light on a light theme, dark on a dark one, so it looks right on a pure white
+  page and on a dark one. It wraps the companion and its buttons, and grows to
+  take in the speech bubble or chat box when one opens. It keeps at least 12px
+  from the web tile's edges, so it no longer sits on the tile's bottom border.
+  Clicks outside the card still reach the page. The macOS blur behind it is off
+  for now (it showed as a flat grey block, because the companion's window is
+  never the active one); it comes back once the runtime can keep it active and
+  round its corners. The setting is now called Settings → Companion → "Glass
+  card behind the companion over web pages" (still on by default, and your
+  choice is kept). Skins can restyle the card's fill, edge, sheen, shadow and
+  corner radius (`[data-part="companion-glass"]`, docs/skins.md).
 - Coding tiles: "Not logged in" is a card now, not a dead-end error. When Claude
   Code or Codex says it is not logged in (or its login expired), the tile shows
   "Not logged in to Claude Code" (or Codex) with Log in, which runs the CLI's

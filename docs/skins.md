@@ -247,31 +247,37 @@ change without notice.
 | `.btn-primary`                   | A primary button.                                                                                                                              |
 | `.btn-quiet`                     | A secondary button.                                                                                                                            |
 | `.empty`                         | The message shown when no tile is open.                                                                                                        |
-| `[data-part="companion-glass"]`  | The companion's tinted glass over the blur behind it, where it is over a web page (below).                                                     |
+| `[data-part="companion-glass"]`  | The rounded glass card behind the companion, where it is over a web page (below).                                                                 |
 
-### The companion's glass
+### The companion's glass card
 
-Where the companion sits over a web page, its own window blurs what is behind it
-(Settings → Companion → Blur behind the companion over web pages: macOS
-vibrancy, or KWin's blur on KDE Plasma) and lays a tint in the companion's
-colours over the blur, `[data-part="companion-glass"]`. That window takes the
-skin's colours and stylesheet. The glass is coloured and rounded by three
-properties, which a skin may set on the part:
+Where the companion sits over a web page, its own window draws a rounded glass
+card behind it, its buttons, and its bubble or chat box while one shows
+(Settings → Companion → Glass card behind the companion over web pages),
+`[data-part="companion-glass"]`. The card is plain CSS in the companion's
+colours: light on a light theme, dark on a dark one, so it reads on a white page
+and on a dark one alike. It does not blur the page (another window draws the
+page, which `backdrop-filter` can't see). That window takes the skin's colours
+and stylesheet. A skin may set these properties on the part:
 
-| Property                   | What it is                                                                                             |
-| -------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `--companion-glass`        | The tint: by default `--panel` with a little of `--accent`, half see-through (more on dark themes).    |
-| `--companion-glass-edge`   | The hairline round its edge: nearer `--accent`.                                                        |
-| `--companion-glass-radius` | How round its corners are (16px). The blur itself is square-cornered, so keep this small to hide that. |
+| Property                   | What it is                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--companion-glass`        | The fill: by default `--panel` with a little of `--accent`, 74% opaque on a light theme, 62% on a dark one.    |
+| `--companion-glass-edge`   | The 1px hairline round its edge: nearer `--accent` on a light theme, a faint light rim on a dark one.          |
+| `--companion-glass-sheen`  | The highlight over the fill (a CSS image): by default a white gradient fading out from the top.                |
+| `--companion-glass-shadow` | Its `box-shadow`: an inner top highlight and a soft drop shadow. The window leaves 12px round the card for it. |
+| `--companion-glass-radius` | How round its corners are (24px; a small card is rounded less, at most a fifth of its shorter side).           |
 
-With the Bubbles or Mooey look (Settings → Companion → Look), the look's own
-colour (a sky blue, a soft pink) takes the place of `--accent` in the default
-tint and edge; with Cutie it is the theme's `--accent`.
+The card always keeps at least 12px from the web tile's edges. With the Bubbles
+or Mooey look (Settings → Companion → Look), the look's own colour (a sky blue,
+a soft pink) takes the place of `--accent` in the default fill and edge; with
+Cutie it is the theme's `--accent`.
 
 ```css
 :root[data-skin="my-skin"] [data-part="companion-glass"] {
   --companion-glass: rgba(var(--accent-rgb), 0.3);
-  --companion-glass-radius: 8px;
+  --companion-glass-sheen: none;
+  --companion-glass-radius: 12px;
 }
 ```
 
