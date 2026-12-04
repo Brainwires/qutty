@@ -139,7 +139,15 @@ Deno.test("input: a plain prompt, attachments as image and text blocks, the inte
 });
 
 Deno.test("parser: an edit turn — session, thinking, tools with their details, text, the end", () => {
-  const events = parse(fixture("edit-turn"));
+  const all = parse(fixture("edit-turn"));
+  // How full the context is: each API message's usage, then the result's window.
+  assertEquals(
+    all.flatMap((e) =>
+      e.kind === "context" ? [e.usedTokens ?? e.windowTokens] : []
+    ),
+    [25472, 25786, 26094, 1_000_000],
+  );
+  const events = all.filter((e) => e.kind !== "context");
   assertEquals(events.map((e) => e.kind), [
     "session",
     "thinking",
@@ -247,7 +255,8 @@ Deno.test("parser: subagent lines, terminal noise and bad JSON", () => {
       "Error: something broke\n{not json\n",
   );
   assertEquals(events, [
-    { kind: "log", message: "Error: something broke", at: 7 },
+    // A plain line that reads like an error is kept for the next error row.
+    { kind: "stderr", text: "Error: something broke", at: 7 },
     { kind: "log", message: "{not json", at: 7 },
   ]);
 });

@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Coding tiles: "Not logged in" is a card now, not a dead-end error. When Claude
+  Code or Codex says it is not logged in (or its login expired), the tile shows
+  "Not logged in to Claude Code" (or Codex) with Log in, which runs the CLI's
+  own login in a terminal tile in the same folder (`claude auth login`,
+  `codex login`; Qutty never sees or stores the credentials), and Retry, which
+  sends your last message again once you are logged in. Codex's login is checked
+  when the tile starts.
+- Coding tiles: a banner over the transcript when a usage limit gets close or is
+  hit ("You've used 90% of your weekly limit · resets Dec 3 8am"), and while a
+  request is retried ("Rate limited, retrying in 4s"), from Claude Code's
+  rate-limit events and Codex's rate-limit updates. Retries also leave a
+  "Retrying (2/10)…" line in the transcript.
+- Coding tiles: a context meter in the header ("Context 62%"), and a "Context
+  compacted" line when Claude Code or Codex compacts the conversation.
+- Coding tiles: "Allow always" remembers less. It used to allow the whole tool
+  for the rest of the session, so one "Allow always" on a shell command let
+  every later command through. It now remembers the command (`npm test` and its
+  arguments, as Claude Code's `Bash(npm test:*)`), the file, or the folder of
+  edits, and the button says which: "Always allow `npm test`", "Always allow
+  edits in src/". A command that chains or substitutes (`;`, `&&`, `|`, `$(`,
+  backticks, redirects, newlines) is never allowed always. Codex keeps its own
+  "Allow for session".
+- Coding tiles: an effort pill in the header (Claude Code's `--effort`, Codex's
+  reasoning effort, with the levels each model offers).
+- Coding tiles: warnings and errors Codex reports, and the last error-like
+  output line of a CLI, now show in the transcript instead of only in the log.
+- Coding tiles: a note when the installed Claude Code or Codex is newer than the
+  version Qutty was tested with, and Debug info in the tile's menu (the CLI
+  version, how permission questions arrive, any events Qutty did not recognise).
+  If a Claude Code release drops `--permission-prompt-tool`, the tile restarts
+  it without the flag and answers its permission questions over its own control
+  protocol.
+
 ## 0.8.13 — 2026-12-02
 
 - Runtime 3.0.0-denext.36 (the fork's security release), pinned in deno.json

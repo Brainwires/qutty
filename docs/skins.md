@@ -204,6 +204,11 @@ change without notice.
 | `[data-part="agent-permission"]` | A permission question's card (Allow, Allow always, Deny); `.is-open` until answered.                                                      |
 | `[data-part="agent-welcome"]`    | An agent tile's empty state: the backend's avatar, what to ask, the folder.                                                               |
 | `[data-part="agent-jump"]`       | An agent tile's "Jump to latest" pill: centred over the bottom of the transcript, just above the prompt box (the companion keeps off it). |
+| `[data-part="agent-banner"]`     | An agent tile's banner over the transcript: a usage limit close or hit, or a retry. `[data-tone="warning"]` or `"error"`.                 |
+| `[data-part="agent-context"]`    | An agent tile's context meter in its header ("Context 62%"); `[data-level="ok"]`, `"high"` (80%+) or `"full"` (95%+).                     |
+| `[data-part="agent-effort"]`     | An agent tile's effort pill in its header (a `.agent-model` pill like the model and mode pickers).                                        |
+| `[data-part="agent-auth"]`       | An agent tile's "Not logged in" card at the end of the transcript, with Log in and Retry.                                                 |
+| `[data-part="agent-debug"]`      | An agent tile's debug info in its More menu: the CLI's version, the permission path, the events it did not recognise.                     |
 | `[data-part="composer"]`         | A prompt box: the composer card of an agent tile. `[data-empty]` while nothing is typed.                                                  |
 | `[data-part="composer-input"]`   | A prompt box's text field.                                                                                                                |
 | `[data-part="composer-button"]`  | A button in a prompt box: `.agent-tool-btn` (attach, saved, history, dictate), `.agent-stop`, `.agent-send`.                              |

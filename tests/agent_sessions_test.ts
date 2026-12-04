@@ -81,6 +81,48 @@ class FakeAdapter implements AgentAdapter {
   }
 }
 
+Deno.test("Retry after a failed login: the agent starts over (resumed) and the last message goes again", async () => {
+  const { sessions, adapters, flush } = setup();
+  sessions.start({ cwd: "/w", effort: "high" });
+  // Nothing sent yet: nothing to retry.
+  assertEquals(sessions.retry("agent-1"), false);
+  sessions.send("agent-1", { text: "fix the bug" });
+  await flush();
+  const first = adapters[0];
+  assertEquals(first.spec?.effort, "high");
+  first.emit({ kind: "session", sessionId: "11111111-2222", at: 0 });
+  first.emit({
+    kind: "auth",
+    ok: false,
+    message: "Not logged in · Please run /login",
+    at: 0,
+  });
+  first.end(false);
+  assertEquals(
+    sessions.snapshot("agent-1")?.transcript.auth?.message,
+    "Not logged in · Please run /login",
+  );
+  assert(sessions.retry("agent-1"));
+  await flush();
+  assert(first.stopped, "the old process ends (it read the old login)");
+  const second = adapters[1];
+  assertEquals(second.spec?.resumeId, "11111111-2222");
+  assertEquals(second.sent.map((m) => m.text), ["fix the bug"]);
+  // While that turn runs, Retry does nothing.
+  assertEquals(sessions.retry("agent-1"), false);
+  second.end(true);
+  assertEquals(sessions.snapshot("agent-1")?.transcript.auth, undefined);
+  // The effort pill: the session goes on with another effort, then the default.
+  const snap = sessions.restart("agent-1", { effort: "low" })!;
+  assertEquals(snap.spec.effort, "low");
+  const last = snap.transcript.rows.at(-1);
+  assert(last?.type === "notice" && last.text === "Effort: low");
+  assertEquals(
+    sessions.restart("agent-1", { effort: "" })!.spec.effort,
+    undefined,
+  );
+});
+
 /** Sessions on fake adapters, with the real hub core behind them. */
 function setup() {
   const env = new FakeEnv();
@@ -228,7 +270,7 @@ Deno.test("permission round trip through the hub: approve_tool → the tile → 
   assertEquals(no.behavior, "deny");
   assert(no.message.includes("denied"));
 
-  // Allow always: the next call to that tool is answered without asking.
+  // Allow always: the next call the rule covers (the same file) is answered without asking.
   const always = handler.callTool(
     "approve_tool",
     { tool_name: "Write", input: { file_path: "/w/a" } },
@@ -245,15 +287,29 @@ Deno.test("permission round trip through the hub: approve_tool → the tile → 
   const again = JSON.parse(resultText(
     await handler.callTool(
       "approve_tool",
-      { tool_name: "Write", input: { file_path: "/w/b" } },
+      { tool_name: "Write", input: { file_path: "/w/a" } },
       ctxFor(tile("agent-1")),
     ),
   ));
   assertEquals(again, {
     behavior: "allow",
-    updatedInput: { file_path: "/w/b" },
+    updatedInput: { file_path: "/w/a" },
   });
   assertEquals(updates.length, before);
+  // Another file in the folder is asked again (the rule is the file, not Write).
+  const other = handler.callTool(
+    "approve_tool",
+    { tool_name: "Write", input: { file_path: "/w/b" } },
+    ctxFor(tile("agent-1")),
+  );
+  await flush();
+  assertEquals(sessions.snapshot("agent-1")!.transcript.asking.length, 1);
+  sessions.answer(
+    "agent-1",
+    sessions.snapshot("agent-1")!.transcript.asking[0],
+    "deny",
+  );
+  assertEquals(JSON.parse(resultText(await other)).behavior, "deny");
 });
 
 Deno.test("interrupt: open questions are denied, the queue dropped, the adapter told", async () => {

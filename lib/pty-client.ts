@@ -125,7 +125,12 @@ import type {
   PermissionMode,
 } from "./agent/adapter.ts";
 import { agentDefaultName } from "./agent/adapter.ts";
-import { DemoAgentAdapter, DemoFiles, DemoHistory } from "./agent/demo.ts";
+import {
+  DemoAccount,
+  DemoAgentAdapter,
+  DemoFiles,
+  DemoHistory,
+} from "./agent/demo.ts";
 import { DemoCodexAdapter } from "./agent/codex-demo.ts";
 import {
   revertFiles,
@@ -1948,12 +1953,18 @@ export function createDemoBackend(): PtyBackend {
   const agentUpdates = fanout<AgentUpdate>();
   const agentFiles = new DemoFiles();
   const agentHistory = new DemoHistory();
+  // A `login` prompt finds each backend logged out once (the login card), then logged in.
+  const agentAccount = new DemoAccount();
   const agents = new AgentSessions({
     emit: agentUpdates.emit,
     createAdapter: (spec) =>
       spec.agent === "codex"
-        ? new DemoCodexAdapter()
-        : new DemoAgentAdapter({ files: agentFiles, history: agentHistory }),
+        ? new DemoCodexAdapter({ account: agentAccount })
+        : new DemoAgentAdapter({
+          files: agentFiles,
+          history: agentHistory,
+          account: agentAccount,
+        }),
     hub: {
       open: (id, info) => ({
         env: {},

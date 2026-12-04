@@ -13,7 +13,15 @@
  * - a prompt with `fail`: the turn fails with an API error;
  * - a prompt with `hello`: a one-line answer, no tools;
  * - a prompt `link <url>`: a one-line answer linking to `<url>`, no tools;
- * - a prompt with `write`: after the edit, a `Write` that creates `summary.md` (asking too).
+ * - a prompt with `write`: after the edit, a `Write` that creates `summary.md` (asking too);
+ * - a prompt with `login`: the first time (per {@linkcode DemoAccount}), Claude Code's "Not logged
+ *   in" (an assistant `error: authentication_failed` and a failed result): the login card; again
+ *   (Retry), a one-line answer;
+ * - a prompt with `limits`: a `rate_limit_event` (90% of the weekly limit), an `api_retry` (a
+ *   429), a `compact_boundary`, an event type the parser does not know, then a one-line answer.
+ *
+ * Every API message reports its `usage` and each result its `modelUsage` (a 200k window), so the
+ * header's context meter shows.
  *
  * The session's permission mode counts as Claude Code's would: `plan` only looks, `acceptEdits`
  * and `bypassPermissions` edit without asking.
@@ -67,6 +75,21 @@ export class DemoFiles implements RevertFs {
   remove(path: string): Promise<void> {
     this.#files.delete(path);
     return Promise.resolve();
+  }
+}
+
+/**
+ * The demo's accounts (shared by a demo backend's sessions): a `login` prompt finds the backend
+ * logged out once, then logged in (as after the user ran its login).
+ */
+export class DemoAccount {
+  #failed = new Set<string>();
+
+  /** True the first time for `backend` (it is "not logged in"), false after. */
+  failOnce(backend: string): boolean {
+    if (this.#failed.has(backend)) return false;
+    this.#failed.add(backend);
+    return true;
   }
 }
 
@@ -137,10 +160,15 @@ export class DemoAgentAdapter implements AgentAdapter {
   #timers = new Set<ReturnType<typeof setTimeout>>();
   #files: DemoFiles;
   #history: DemoHistory | undefined;
+  #account: DemoAccount;
 
-  constructor(opts: { files?: DemoFiles; history?: DemoHistory } = {}) {
+  constructor(
+    opts: { files?: DemoFiles; history?: DemoHistory; account?: DemoAccount } =
+      {},
+  ) {
     this.#files = opts.files ?? new DemoFiles();
     this.#history = opts.history;
+    this.#account = opts.account ?? new DemoAccount();
   }
 
   // deno-lint-ignore require-await
@@ -244,7 +272,20 @@ export class DemoAgentAdapter implements AgentAdapter {
       const id = `msg_demo_${++this.#msg}`;
       this.#line({
         type: "stream_event",
-        event: { type: "message_start", message: { id, role: "assistant" } },
+        event: {
+          type: "message_start",
+          message: {
+            id,
+            role: "assistant",
+            // The context grows a little with each message (the header's meter).
+            usage: {
+              input_tokens: 8,
+              cache_creation_input_tokens: 400,
+              cache_read_input_tokens: 40_000 + this.#msg * 600,
+              output_tokens: 1,
+            },
+          },
+        },
       });
       return id;
     };
@@ -333,6 +374,18 @@ export class DemoAgentAdapter implements AgentAdapter {
         duration_ms: Date.now() - started,
         total_cost_usd: this.#cost,
         usage: { output_tokens: outputTokens },
+        modelUsage: {
+          [this.#spec?.model ?? "claude-opus-5-5"]: {
+            inputTokens: 8,
+            outputTokens,
+            cacheReadInputTokens: 40_000,
+            cacheCreationInputTokens: 400,
+            webSearchRequests: 0,
+            costUSD: 0.0021,
+            contextWindow: 200_000,
+            maxOutputTokens: 64_000,
+          },
+        },
         result,
       });
     };
@@ -341,6 +394,52 @@ export class DemoAgentAdapter implements AgentAdapter {
     if (!live()) return;
     if (prompt.includes("fail")) {
       return end(true, "API Error: 529 overloaded (demo)", 0);
+    }
+    if (prompt.includes("login")) {
+      if (this.#account.failOnce("claude")) {
+        const text = "Not logged in · Please run /login";
+        this.#line({
+          type: "assistant",
+          message: {
+            id: `msg_demo_${++this.#msg}`,
+            content: [{ type: "text", text }],
+          },
+          error: "authentication_failed",
+        });
+        return end(true, text, 0);
+      }
+      await text("You are logged in now.");
+      return end(false, "You are logged in now.", 9);
+    }
+    if (prompt.includes("limits")) {
+      this.#line({
+        type: "rate_limit_event",
+        rate_limit_info: {
+          status: "allowed_warning",
+          utilization: 0.9,
+          rateLimitType: "seven_day",
+          resetsAt: Math.floor(Date.now() / 1000) + 3 * 86_400,
+        },
+      });
+      this.#line({
+        type: "system",
+        subtype: "api_retry",
+        attempt: 1,
+        max_retries: 10,
+        retry_delay_ms: 2000,
+        error_status: 429,
+        error: "rate_limit",
+      });
+      await this.#sleep(step);
+      if (!live()) return;
+      this.#line({
+        type: "system",
+        subtype: "compact_boundary",
+        compact_metadata: { trigger: "auto", pre_tokens: 154_000 },
+      });
+      this.#line({ type: "future_event", detail: "demo" });
+      await text("Still here after the compaction.");
+      return end(false, "Still here after the compaction.", 9);
     }
     const link = /^link (\S+)$/i.exec(message.text.trim());
     if (link) {
