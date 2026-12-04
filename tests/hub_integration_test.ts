@@ -280,39 +280,43 @@ async function assertStale(h: Home) {
   assertStringIncludes(codex.note ?? "", "Out of date");
 }
 
-Deno.test("codex: install appends a marked block; idempotent; uninstall restores the bytes", async () => {
-  await withHome(async (h) => {
-    h.write(".codex/config.toml", CODEX);
-    await h.install("codex");
-    const text = h.read(".codex/config.toml")!;
-    assert(text.startsWith(CODEX));
-    assertStringIncludes(
-      text,
-      `[mcp_servers.qutty]\ncommand = "${h.paths.mcp}"\nargs = []\n` +
-        `env_vars = ["QUTTY_SOCK", "QUTTY_TILE_ID", "QUTTY_HUB", "QUTTY_TILE_TOKEN"]\n`,
-    );
-    // One hook group per event, and its trust keyed by Codex's (resolved) config path.
-    const config = `${Deno.realPathSync(`${h.home}/.codex`)}/config.toml`;
-    for (const e of CODEX_HOOK_EVENTS) {
+Deno.test(
+  "codex: install appends a marked block; idempotent; uninstall restores the bytes",
+  { ignore: posixOnly },
+  async () => {
+    await withHome(async (h) => {
+      h.write(".codex/config.toml", CODEX);
+      await h.install("codex");
+      const text = h.read(".codex/config.toml")!;
+      assert(text.startsWith(CODEX));
       assertStringIncludes(
         text,
-        `\n[[hooks.${e}]]\nhooks = [{ type = "command", command = "${h.paths.hook} codex", timeout = ${
-          e === "Interrupt" ? 3 : 15
-        } }]\n`,
+        `[mcp_servers.qutty]\ncommand = "${h.paths.mcp}"\nargs = []\n` +
+          `env_vars = ["QUTTY_SOCK", "QUTTY_TILE_ID", "QUTTY_HUB", "QUTTY_TILE_TOKEN"]\n`,
       );
-      assertStringIncludes(
-        text,
-        `\n[hooks.state."${codexHookKey(config, e, 0)}"]\ntrusted_hash = "${
-          codexHookHash(h.paths, e)
-        }"\n`,
-      );
-    }
-    await h.install("codex");
-    assertEquals(h.read(".codex/config.toml"), text);
-    assertEquals(h.read(".codex/config.toml.qutty-backup"), CODEX);
-    await installedThenRestored(h, CODEX);
-  });
-});
+      // One hook group per event, and its trust keyed by Codex's (resolved) config path.
+      const config = `${Deno.realPathSync(`${h.home}/.codex`)}/config.toml`;
+      for (const e of CODEX_HOOK_EVENTS) {
+        assertStringIncludes(
+          text,
+          `\n[[hooks.${e}]]\nhooks = [{ type = "command", command = "${h.paths.hook} codex", timeout = ${
+            e === "Interrupt" ? 3 : 15
+          } }]\n`,
+        );
+        assertStringIncludes(
+          text,
+          `\n[hooks.state."${codexHookKey(config, e, 0)}"]\ntrusted_hash = "${
+            codexHookHash(h.paths, e)
+          }"\n`,
+        );
+      }
+      await h.install("codex");
+      assertEquals(h.read(".codex/config.toml"), text);
+      assertEquals(h.read(".codex/config.toml.qutty-backup"), CODEX);
+      await installedThenRestored(h, CODEX);
+    });
+  },
+);
 
 Deno.test("codex: a file without a final newline, an absent file, and a foreign qutty table", async () => {
   await withHome(async (h) => {
@@ -353,43 +357,54 @@ Deno.test("codex: content the user added after Qutty's block survives uninstall"
   });
 });
 
-Deno.test("codex: Qutty's hook groups go after the user's own, and their trust keys say so", async () => {
-  await withHome(async (h) => {
-    const mine = CODEX +
-      `\n[[hooks.Stop]]\nhooks = [{ type = "command", command = "say done" }]\n` +
-      `\n[[hooks.Stop]]\nmatcher = ""\nhooks = [{ type = "command", command = "true" }]\n` +
-      `\n[hooks.state."/elsewhere/config.toml:stop:0:0"]\ntrusted_hash = "sha256:00"\n`;
-    h.write(".codex/config.toml", mine);
-    await h.install("codex");
-    const text = h.read(".codex/config.toml")!;
-    assert(text.startsWith(mine));
-    const config = `${Deno.realPathSync(`${h.home}/.codex`)}/config.toml`;
-    assertStringIncludes(text, `"${codexHookKey(config, "Stop", 2)}"`);
-    assertStringIncludes(text, `"${codexHookKey(config, "SessionStart", 0)}"`);
-    assertEquals((await codexStatus(h)).note, undefined);
-    await installedThenRestored(h, mine);
-  });
-});
+Deno.test(
+  "codex: Qutty's hook groups go after the user's own, and their trust keys say so",
+  { ignore: posixOnly },
+  async () => {
+    await withHome(async (h) => {
+      const mine = CODEX +
+        `\n[[hooks.Stop]]\nhooks = [{ type = "command", command = "say done" }]\n` +
+        `\n[[hooks.Stop]]\nmatcher = ""\nhooks = [{ type = "command", command = "true" }]\n` +
+        `\n[hooks.state."/elsewhere/config.toml:stop:0:0"]\ntrusted_hash = "sha256:00"\n`;
+      h.write(".codex/config.toml", mine);
+      await h.install("codex");
+      const text = h.read(".codex/config.toml")!;
+      assert(text.startsWith(mine));
+      const config = `${Deno.realPathSync(`${h.home}/.codex`)}/config.toml`;
+      assertStringIncludes(text, `"${codexHookKey(config, "Stop", 2)}"`);
+      assertStringIncludes(
+        text,
+        `"${codexHookKey(config, "SessionStart", 0)}"`,
+      );
+      assertEquals((await codexStatus(h)).note, undefined);
+      await installedThenRestored(h, mine);
+    });
+  },
+);
 
-Deno.test("codex: a hook group added before Qutty's block makes it out of date; Install refreshes it", async () => {
-  await withHome(async (h) => {
-    h.write(".codex/config.toml", CODEX);
-    await h.install("codex");
-    const config = `${Deno.realPathSync(`${h.home}/.codex`)}/config.toml`;
-    const theirs =
-      `\n[[hooks.Stop]]\nhooks = [{ type = "command", command = "say done" }]\n`;
-    h.write(
-      ".codex/config.toml",
-      CODEX + theirs + h.read(".codex/config.toml")!.slice(CODEX.length),
-    );
-    await assertStale(h);
-    await h.install("codex");
-    const text = h.read(".codex/config.toml")!;
-    assertEquals(text.split("# >>> qutty").length, 2);
-    assertStringIncludes(text, `"${codexHookKey(config, "Stop", 1)}"`);
-    await installedThenRestored(h, CODEX + theirs);
-  });
-});
+Deno.test(
+  "codex: a hook group added before Qutty's block makes it out of date; Install refreshes it",
+  { ignore: posixOnly },
+  async () => {
+    await withHome(async (h) => {
+      h.write(".codex/config.toml", CODEX);
+      await h.install("codex");
+      const config = `${Deno.realPathSync(`${h.home}/.codex`)}/config.toml`;
+      const theirs =
+        `\n[[hooks.Stop]]\nhooks = [{ type = "command", command = "say done" }]\n`;
+      h.write(
+        ".codex/config.toml",
+        CODEX + theirs + h.read(".codex/config.toml")!.slice(CODEX.length),
+      );
+      await assertStale(h);
+      await h.install("codex");
+      const text = h.read(".codex/config.toml")!;
+      assertEquals(text.split("# >>> qutty").length, 2);
+      assertStringIncludes(text, `"${codexHookKey(config, "Stop", 1)}"`);
+      await installedThenRestored(h, CODEX + theirs);
+    });
+  },
+);
 
 Deno.test("codex: an older Qutty's block (server only) is out of date and refreshed in place", async () => {
   await withHome(async (h) => {
@@ -427,35 +442,43 @@ Deno.test("codex: inline hooks, inline trust and invalid TOML are refused untouc
   }
 });
 
-Deno.test("codex: a config.toml Qutty created is refreshed, not duplicated, by a second Install", async () => {
-  await withHome(async (h) => {
-    await h.install("codex");
-    const once = h.read(".codex/config.toml")!;
-    await h.install("codex");
-    assertEquals(h.read(".codex/config.toml"), once);
-    await h.uninstall("codex");
-    assertEquals(h.read(".codex/config.toml"), undefined);
-  });
-});
+Deno.test(
+  "codex: a config.toml Qutty created is refreshed, not duplicated, by a second Install",
+  { ignore: posixOnly },
+  async () => {
+    await withHome(async (h) => {
+      await h.install("codex");
+      const once = h.read(".codex/config.toml")!;
+      await h.install("codex");
+      assertEquals(h.read(".codex/config.toml"), once);
+      await h.uninstall("codex");
+      assertEquals(h.read(".codex/config.toml"), undefined);
+    });
+  },
+);
 
-Deno.test("status: shows exactly what Install writes, with ~ for the home folder", async () => {
-  await withHome(async (h) => {
-    const [claude, codex] = await integrationStatus(
-      denoConfigFs,
-      h.files,
-      h.paths,
-    );
-    assertEquals(claude.changes.map((c) => c.path), [
-      "~/.claude.json",
-      "~/.claude/settings.json",
-    ]);
-    assertStringIncludes(claude.changes[0].adds, h.paths.mcp);
-    assertStringIncludes(claude.changes[1].adds, "SessionStart");
-    assertEquals(codex.changes[0].path, "~/.codex/config.toml");
-    assertStringIncludes(codex.changes[0].adds, "[mcp_servers.qutty]");
-    assertEquals([claude.installed, codex.installed], [false, false]);
-  });
-});
+Deno.test(
+  "status: shows exactly what Install writes, with ~ for the home folder",
+  { ignore: posixOnly },
+  async () => {
+    await withHome(async (h) => {
+      const [claude, codex] = await integrationStatus(
+        denoConfigFs,
+        h.files,
+        h.paths,
+      );
+      assertEquals(claude.changes.map((c) => c.path), [
+        "~/.claude.json",
+        "~/.claude/settings.json",
+      ]);
+      assertStringIncludes(claude.changes[0].adds, h.paths.mcp);
+      assertStringIncludes(claude.changes[1].adds, "SessionStart");
+      assertEquals(codex.changes[0].path, "~/.codex/config.toml");
+      assertStringIncludes(codex.changes[0].adds, "[mcp_servers.qutty]");
+      assertEquals([claude.installed, codex.installed], [false, false]);
+    });
+  },
+);
 
 Deno.test("file modes are kept", { ignore: posixOnly }, async () => {
   await withHome(async (h) => {

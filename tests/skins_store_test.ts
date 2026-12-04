@@ -15,6 +15,7 @@ import { join } from "@std/path";
 import { skinsDir, SkinStore } from "../desktop/skins.ts";
 import { checkSkin, MAX_ASSET_BYTES } from "../lib/skins/skin.ts";
 import type { CommandRunner } from "../desktop/ollama.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const FIXTURES = join(import.meta.dirname!, "fixtures/skins");
 
@@ -71,7 +72,9 @@ Deno.test("skins folder: where it is", () => {
   assertEquals(skinsDir(undefined, "relative"), undefined);
 });
 
-Deno.test("skins folder: the fixtures list as one skin and one problem", async () => {
+Deno.test("skins folder: the fixtures list as one skin and one problem", {
+  ignore: posixOnly,
+}, async () => {
   await withStore((store, dir) => {
     const list = store.list();
     assertEquals(list.dir, dir);
@@ -88,27 +91,33 @@ Deno.test("skins folder: the fixtures list as one skin and one problem", async (
   });
 });
 
-Deno.test("skins folder: a skin is read with its assets inlined, and passes the page's check", async () => {
-  await withStore((store) => {
-    const skin = store.get("neon");
-    assertEquals(skin.source, "user");
-    assertEquals(skin.manifest.name, "Neon");
-    assertEquals(skin.manifest.theme?.tokens["--accent"], "#39ff14");
-    // The relative url() is a data: URL now; no path is left for the page to fetch.
-    assertStringIncludes(skin.css, 'url("data:image/png;base64,iVBORw0KGgo');
-    assertFalse(skin.css.includes("assets/dot.png"));
-    assertStringIncludes(skin.css, "@keyframes neon-pulse");
-    const checked = checkSkin(skin);
-    assert(checked.ok, checked.ok ? "" : checked.error);
-    assertEquals(checked.value.css, skin.css);
-    // A skin that is refused, and one that is not there.
-    assertThrows(() => store.get("remote-url"), Error, "is not allowed");
-    assertThrows(() => store.get("nope"), Error, "no skin");
-    assertThrows(() => store.get("../neon"), Error, "no skin");
-  });
-});
+Deno.test(
+  "skins folder: a skin is read with its assets inlined, and passes the page's check",
+  { ignore: posixOnly },
+  async () => {
+    await withStore((store) => {
+      const skin = store.get("neon");
+      assertEquals(skin.source, "user");
+      assertEquals(skin.manifest.name, "Neon");
+      assertEquals(skin.manifest.theme?.tokens["--accent"], "#39ff14");
+      // The relative url() is a data: URL now; no path is left for the page to fetch.
+      assertStringIncludes(skin.css, 'url("data:image/png;base64,iVBORw0KGgo');
+      assertFalse(skin.css.includes("assets/dot.png"));
+      assertStringIncludes(skin.css, "@keyframes neon-pulse");
+      const checked = checkSkin(skin);
+      assert(checked.ok, checked.ok ? "" : checked.error);
+      assertEquals(checked.value.css, skin.css);
+      // A skin that is refused, and one that is not there.
+      assertThrows(() => store.get("remote-url"), Error, "is not allowed");
+      assertThrows(() => store.get("nope"), Error, "no skin");
+      assertThrows(() => store.get("../neon"), Error, "no skin");
+    });
+  },
+);
 
-Deno.test("skins folder: every way a folder is not a skin", async () => {
+Deno.test("skins folder: every way a folder is not a skin", {
+  ignore: posixOnly,
+}, async () => {
   await withStore(async (store, dir, root) => {
     await Deno.remove(join(dir, "neon"), { recursive: true });
     await Deno.remove(join(dir, "remote-url"), { recursive: true });
@@ -219,57 +228,67 @@ Deno.test("skins folder: missing altogether lists nothing", () => {
   assertThrows(() => store.get("neon"), Error, "no skin");
 });
 
-Deno.test("skins folder: Start from Classic writes a checked copy under a free id", async () => {
-  await withStore(async (store, dir, root) => {
-    const req = {
-      id: "my-classic",
-      name: "My Classic",
-      from: "classic",
-      manifest: await Deno.readTextFile(
-        join(import.meta.dirname!, "../public/skins/classic/skin.json"),
-      ),
-      css: await Deno.readTextFile(
-        join(import.meta.dirname!, "../public/skins/classic/skin.css"),
-      ),
-    };
-    const first = store.template(req);
-    assertEquals(first, { id: "my-classic", dir: join(dir, "my-classic") });
-    assertEquals(
-      [...Deno.readDirSync(first.dir)].map((e) => e.name).sort(),
-      ["skin.css", "skin.json"],
-    );
-    // The copy is a usable skin, its selectors pointed at its own id, comments kept for editing.
-    const skin = store.get("my-classic");
-    assertEquals(skin.manifest.name, "My Classic");
-    assertStringIncludes(skin.css, ':root[data-skin="my-classic"]');
-    assertFalse(skin.css.includes('data-skin="classic"'));
-    assertStringIncludes(
-      await Deno.readTextFile(join(first.dir, "skin.css")),
-      "/* Classic:",
-    );
-    // Again: the next free id.
-    assertEquals(store.template(req).id, "my-classic-2");
-    assertEquals(
-      store.list().skins.map((m) => m.id),
-      ["my-classic", "my-classic-2", "neon"],
-    );
-    // Nothing is written for a package that is not a skin.
-    assertThrows(
-      () =>
-        store.template({ ...req, id: "evil", css: "@import url(//x/a.css);" }),
-      Error,
-      "@import",
-    );
-    assertThrows(() => store.template({ ...req, id: "../up" }), Error);
-    assertFalse([...Deno.readDirSync(dir)].some((e) => e.name === "evil"));
-    assertEquals(
-      [...Deno.readDirSync(root)].map((e) => e.name).sort(),
-      ["skins"],
-    );
-  });
-});
+Deno.test(
+  "skins folder: Start from Classic writes a checked copy under a free id",
+  { ignore: posixOnly },
+  async () => {
+    await withStore(async (store, dir, root) => {
+      const req = {
+        id: "my-classic",
+        name: "My Classic",
+        from: "classic",
+        manifest: await Deno.readTextFile(
+          join(import.meta.dirname!, "../public/skins/classic/skin.json"),
+        ),
+        css: await Deno.readTextFile(
+          join(import.meta.dirname!, "../public/skins/classic/skin.css"),
+        ),
+      };
+      const first = store.template(req);
+      assertEquals(first, { id: "my-classic", dir: join(dir, "my-classic") });
+      assertEquals(
+        [...Deno.readDirSync(first.dir)].map((e) => e.name).sort(),
+        ["skin.css", "skin.json"],
+      );
+      // The copy is a usable skin, its selectors pointed at its own id, comments kept for editing.
+      const skin = store.get("my-classic");
+      assertEquals(skin.manifest.name, "My Classic");
+      assertStringIncludes(skin.css, ':root[data-skin="my-classic"]');
+      assertFalse(skin.css.includes('data-skin="classic"'));
+      assertStringIncludes(
+        await Deno.readTextFile(join(first.dir, "skin.css")),
+        "/* Classic:",
+      );
+      // Again: the next free id.
+      assertEquals(store.template(req).id, "my-classic-2");
+      assertEquals(
+        store.list().skins.map((m) => m.id),
+        ["my-classic", "my-classic-2", "neon"],
+      );
+      // Nothing is written for a package that is not a skin.
+      assertThrows(
+        () =>
+          store.template({
+            ...req,
+            id: "evil",
+            css: "@import url(//x/a.css);",
+          }),
+        Error,
+        "@import",
+      );
+      assertThrows(() => store.template({ ...req, id: "../up" }), Error);
+      assertFalse([...Deno.readDirSync(dir)].some((e) => e.name === "evil"));
+      assertEquals(
+        [...Deno.readDirSync(root)].map((e) => e.name).sort(),
+        ["skins"],
+      );
+    });
+  },
+);
 
-Deno.test("skins folder: made on demand, and opened through the runner", async () => {
+Deno.test("skins folder: made on demand, and opened through the runner", {
+  ignore: posixOnly,
+}, async () => {
   const root = await Deno.realPath(
     await Deno.makeTempDir({ prefix: "qutty-skins-" }),
   );

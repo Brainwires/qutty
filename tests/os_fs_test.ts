@@ -113,20 +113,29 @@ Deno.test(
 );
 
 Deno.test(
-  "fs-win32: writeFileAtomic replaces a file another handle has open",
+  "fs-win32: a target held open without FILE_SHARE_DELETE fails cleanly after the retries",
   { ...opts, ignore: windowsOnly },
   async () => {
     const root = await Deno.makeTempDir({ prefix: "qutty-win32-" });
     try {
       const file = join(root, "held.json");
       await Deno.writeTextFile(file, "old");
-      // Deno opens files with FILE_SHARE_DELETE, as a well-behaved reader does.
+      // Deno's open does not share delete access, so nothing may replace the file meanwhile:
+      // ERROR_ACCESS_DENIED (5) once the bounded retries run out.
       const reader = await Deno.open(file, { read: true });
       try {
-        win32fs.writeFileAtomic(file, bytes("new"), 0o600);
+        const err = assertThrows(() =>
+          win32fs.writeFileAtomic(file, bytes("new"), 0o600)
+        );
+        assert(String(err).includes("error 5"), String(err));
       } finally {
         reader.close();
       }
+      // The old file is intact and the temp file is gone.
+      assertEquals(await Deno.readTextFile(file), "old");
+      assertEquals(await names(root), ["held.json"]);
+      // Once the reader lets go, the same write goes through.
+      win32fs.writeFileAtomic(file, bytes("new"), 0o600);
       assertEquals(await Deno.readTextFile(file), "new");
     } finally {
       await Deno.remove(root, { recursive: true });

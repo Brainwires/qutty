@@ -18,6 +18,7 @@ import {
 } from "../desktop/ipc.ts";
 import { ptydSocketPath } from "../desktop/ptyd-client.ts";
 import { ptydSocketName, ptydSocketVersion } from "../lib/ptyd/protocol.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 Deno.test("ipc path: a unix socket in the private folder on macOS and Linux", () => {
   for (const os of ["darwin", "linux"] as const) {
@@ -28,7 +29,9 @@ Deno.test("ipc path: a unix socket in the private folder on macOS and Linux", ()
   }
 });
 
-Deno.test("ipc path: the daemon's socket keeps its versioned name", () => {
+Deno.test("ipc path: the daemon's socket keeps its versioned name", {
+  ignore: posixOnly,
+}, () => {
   const path = ptydSocketPath("/tmp/qutty-501", 2);
   assertEquals(path, `/tmp/qutty-501/${ptydSocketName(2)}`);
   assertEquals(ptydSocketVersion(path.slice(path.lastIndexOf("/") + 1)), 2);

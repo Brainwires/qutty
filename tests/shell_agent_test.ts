@@ -804,26 +804,30 @@ Deno.test("Claude Code headless: no tools, no MCP, nothing kept; the result line
 // The shipped scripts
 // ---------------------------------------------------------------------------------------------
 
-Deno.test("scripts: lib/hub/shell-scripts.ts matches resources (run scripts/gen-hub-scripts.ts)", () => {
-  const root = new URL("../resources/", import.meta.url);
-  assertEquals(
-    QUTTY_AGENT_SCRIPT,
-    Deno.readTextFileSync(new URL("bin/qutty-agent", root)),
-  );
-  assertEquals(
-    QUTTY_ZSH_PLUGIN,
-    Deno.readTextFileSync(new URL("shell/qutty.zsh", root)),
-  );
-  assertEquals(
-    QUTTY_BASH_PLUGIN,
-    Deno.readTextFileSync(new URL("shell/qutty.bash", root)),
-  );
-  assert(QUTTY_AGENT_SCRIPT.startsWith("#!/usr/bin/env bash\n"));
-  assert(
-    (Deno.statSync(new URL("bin/qutty-agent", root)).mode ?? 0o755) & 0o100,
-    "qutty-agent is executable",
-  );
-});
+Deno.test(
+  "scripts: lib/hub/shell-scripts.ts matches resources (run scripts/gen-hub-scripts.ts)",
+  { ignore: posixOnly },
+  () => {
+    const root = new URL("../resources/", import.meta.url);
+    assertEquals(
+      QUTTY_AGENT_SCRIPT,
+      Deno.readTextFileSync(new URL("bin/qutty-agent", root)),
+    );
+    assertEquals(
+      QUTTY_ZSH_PLUGIN,
+      Deno.readTextFileSync(new URL("shell/qutty.zsh", root)),
+    );
+    assertEquals(
+      QUTTY_BASH_PLUGIN,
+      Deno.readTextFileSync(new URL("shell/qutty.bash", root)),
+    );
+    assert(QUTTY_AGENT_SCRIPT.startsWith("#!/usr/bin/env bash\n"));
+    assert(
+      (Deno.statSync(new URL("bin/qutty-agent", root)).mode ?? 0o755) & 0o100,
+      "qutty-agent is executable",
+    );
+  },
+);
 
 // ---------------------------------------------------------------------------------------------
 // The rc opt-in, on a temp HOME
