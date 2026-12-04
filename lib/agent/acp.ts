@@ -39,8 +39,17 @@
  *   `allow_once`, `allow_always`, `reject_once`, `reject_always`) wants `{outcome: {outcome:
  *   "selected", optionId}}` or `{outcome: {outcome: "cancelled"}}`; `fs/read_text_file` (`path`,
  *   `line`, `limit`) and `fs/write_text_file` (`path`, `content`) when the client said it has
- *   them. `terminal/*` and `elicitation/create` are not offered (the capabilities are off) and
- *   are answered "method not found", as is any request the client does not know.
+ *   them. `terminal/*` is not offered (the capability is off) and is answered "method not
+ *   found", as is any request the client does not know.
+ * - Elicitation (stable in v1 since the schema's 1.22.0, `elicitation.rs`): with
+ *   `clientCapabilities.elicitation.form` the agent may ask `elicitation/create` (`{mode:
+ *   "form", message, requestedSchema, sessionId, toolCallId?}` or a `requestId` scope), answered
+ *   `{action: "accept" | "decline" | "cancel", content}`. Only `form` is offered (Qutty opens no
+ *   elicitation pages).
+ * - Sub-agents (`docs/protocol/v1/subagents`): with `clientCapabilities.subagents` the agent
+ *   reports a child session on the parent's with `subagent_update` (`{sessionId: <child>, title,
+ *   description, state: {state: "running" | "idle" | "requires_action" | "unknown"}}`), and the
+ *   child's own `session/update`s carry its session id.
  * - Settings: `session/set_mode` (`modeId`), `session/set_config_option` (`configId`, `value`:
  *   answers the whole `configOptions`), and the older `session/set_model` (`modelId`). None
  *   needs a restart.
@@ -59,8 +68,13 @@
  *   agent's later questions the rule covers; the agent's own `allow_always` is used only when it
  *   offers no `allow_once`, because its scope is the agent's to choose. A command the raw input
  *   does not name is never offered "Allow always".
- * - A plan is one notice row, replaced as its entries move on. Slash commands and modes are
- *   reported for the header and the prompt box.
+ * - A plan (`{entries: [{content, priority, status: "pending" | "in_progress" | "completed"}]}`)
+ *   is the transcript's checklist, and one notice row replaced as its entries move on; a
+ *   markdown plan (`plan_update`'s `{type: "markdown", content}`) is a plan card. Slash commands
+ *   and modes are reported for the header and the prompt box.
+ * - An elicitation's form is a question card (lib/agent/interactive.ts `schemaQuestions`).
+ * - A sub-agent is a row (`Agent(title)`) with the child session's text, thinking and tool calls
+ *   nested under it; it is done once the child goes idle.
  * - A resumed session's replayed history (`session/load`) is not shown again: the tile keeps
  *   its own transcript.
  * - Not logged in (error -32000, or the agent's words): the login card. The client never calls
@@ -74,19 +88,27 @@
  * @module
  */
 
-import type {
-  AgentCommandInfo,
-  AgentEvent,
-  AgentHooks,
-  AgentLivePatch,
-  AgentMessage,
-  AgentModeInfo,
-  AgentSessionSpec,
-  AgentSink,
-  PermissionDecision,
-  PermissionRequest,
-  ToolDetail,
+import {
+  type AgentCommandInfo,
+  type AgentEvent,
+  type AgentHooks,
+  type AgentLivePatch,
+  type AgentMessage,
+  type AgentModeInfo,
+  type AgentSessionSpec,
+  type AgentSink,
+  askUser,
+  type PermissionDecision,
+  type PermissionRequest,
+  type ToolDetail,
 } from "./adapter.ts";
+import {
+  acpPlanItems,
+  planLine,
+  QUESTION_TOOL,
+  schemaContent,
+  schemaQuestions,
+} from "./interactive.ts";
 import { UnknownEvents } from "./cli-version.ts";
 import { isAuthError, isModelName, plainLine } from "./claude-stream.ts";
 
@@ -742,14 +764,7 @@ function effortName(choice: AcpChoice): string | undefined {
 
 /** A plan's entries in one line: `Plan (1/3): ✓ Read notes · ▸ Change it · ○ Check`. */
 export function acpPlanText(entries: unknown): string | undefined {
-  const items = list(entries).filter((e) => str(e.content));
-  if (items.length === 0) return undefined;
-  const done = items.filter((e) => e.status === "completed").length;
-  const mark = (s: unknown) =>
-    s === "completed" ? "✓" : s === "in_progress" ? "▸" : "○";
-  return `Plan (${done}/${items.length}): ${
-    items.map((e) => `${mark(e.status)} ${str(e.content)!.trim()}`).join(" · ")
-  }`;
+  return planLine(acpPlanItems(entries));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -788,6 +803,20 @@ interface Pending {
 /** The turn under way. */
 interface Turn {
   started: number;
+}
+
+/** A sub-agent session the agent announced (`subagent_update`). */
+interface AcpSub {
+  /** Its session id. */
+  child: string;
+  /** Its row's id (the parent of its rows). */
+  row: string;
+  title: string;
+  /** Its run of text or thinking chunks under way. */
+  run?: { kind: "text" | "thinking"; id: string };
+  runs: number;
+  /** It went idle (its row is done). */
+  done: boolean;
 }
 
 /** `session/update` kinds the client knowingly skips (the rest it does not read are unknown). */
@@ -860,6 +889,8 @@ export class AcpClient {
   /** What the session has cost so far (USD), when the agent says. */
   #cost: number | undefined;
   #plan: string | undefined;
+  /** The sub-agent sessions announced, by session id. */
+  #subs = new Map<string, AcpSub>();
 
   constructor(opts: AcpClientOptions) {
     this.#opts = opts;
@@ -1004,6 +1035,9 @@ export class AcpClient {
           writeTextFile: this.#opts.fs !== undefined,
         },
         terminal: false,
+        // Question cards answer forms; sub-agents nest under their row.
+        elicitation: { form: {} },
+        subagents: {},
       },
       clientInfo: {
         name: "qutty",
@@ -1466,6 +1500,8 @@ export class AcpClient {
             });
           }
           break;
+        case "elicitation/create":
+          return await this.#answer(id, await this.#elicitation(params));
         case "fs/write_text_file":
           if (this.#opts.fs) {
             const path = this.#filePath(params);
@@ -1512,6 +1548,40 @@ export class AcpClient {
       .join("\n");
   }
 
+  /** `elicitation/create`: a form is a question card; anything else is declined. */
+  async #elicitation(params: Json): Promise<unknown> {
+    const mode = str(params.mode) ?? "form";
+    const message = str(params.message) ?? "";
+    if (mode !== "form") {
+      this.#log(`declined a ${mode} elicitation`);
+      return { action: "decline" };
+    }
+    const schema = params.requestedSchema;
+    const questions = schemaQuestions(schema, message || `${this.#label} asks`);
+    const sub = this.#subOf(str(params.sessionId));
+    const toolCallId = str(params.toolCallId);
+    const turn = this.#turn;
+    const answer = await askUser(this.#opts.hooks, {
+      toolName: QUESTION_TOOL,
+      input: { questions, message },
+      ...(toolCallId
+        ? { toolUseId: sub ? `${sub.child}/${toolCallId}` : toolCallId }
+        : {}),
+    });
+    if (answer.decision === "deny") {
+      // Withdrawn with its turn: cancelled; dismissed: declined.
+      return {
+        action: this.#cancelling || this.#turn !== turn ? "cancel" : "decline",
+      };
+    }
+    if (questions.length === 1 && questions[0].id === "") {
+      const ok = answer.answers?.[""]?.[0] !== "Decline";
+      return ok ? { action: "accept", content: {} } : { action: "decline" };
+    }
+    const content = schemaContent(schema, answer.answers ?? {});
+    return content ? { action: "accept", content } : { action: "decline" };
+  }
+
   /** A permission question: asked in the tile, answered with one of the agent's options. */
   async #permission(params: Json): Promise<AcpPermissionOutcome> {
     const call = isObj(params.toolCall) ? params.toolCall : {};
@@ -1520,7 +1590,11 @@ export class AcpClient {
       throw new AcpError(INVALID_PARAMS, "toolCall.toolCallId is required");
     }
     // The question may be the first the client hears of the call: its row goes first.
-    const tool = this.#toolUpdate(call, this.#now());
+    const tool = this.#toolUpdate(
+      call,
+      this.#now(),
+      this.#subOf(str(params.sessionId)),
+    );
     const turn = this.#turn;
     const decision = await this.#opts.hooks.approve(acpPermissionRequest(tool));
     // A question withdrawn (denied) because its turn was cancelled or ended: ACP wants it
@@ -1550,9 +1624,13 @@ export class AcpClient {
 
   #notification(method: string, p: Json): void {
     if (method === "session/update") {
-      // Another session's (a subagent's own): not this tile's.
       const id = str(p.sessionId);
-      if (id && this.#sessionId && id !== this.#sessionId) return;
+      if (id && this.#sessionId && id !== this.#sessionId) {
+        // A sub-agent's session: nested under its row. Another session's: not this tile's.
+        const sub = this.#subOf(id);
+        if (sub && isObj(p.update)) this.#subUpdate(sub, p.update);
+        return;
+      }
       if (isObj(p.update)) this.#update(p.update);
       return;
     }
@@ -1598,8 +1676,16 @@ export class AcpClient {
         return this.#planUpdate(u.entries, at);
       case "plan_update": {
         const plan = isObj(u.plan) ? u.plan : {};
+        if (plan.type === "markdown" && str(plan.content)) {
+          this.#run = undefined;
+          const id = `plan-${this.#nonce}-${str(plan.planId) ?? "1"}`;
+          this.#emit({ kind: "plan", id, text: str(plan.content)!, at });
+          return;
+        }
         return this.#planUpdate(plan.entries, at);
       }
+      case "subagent_update":
+        return this.#subagent(u, at);
       case "available_commands_update": {
         const commands: AgentCommandInfo[] = list(u.availableCommands).flatMap(
           (c) => {
@@ -1680,34 +1766,127 @@ export class AcpClient {
     }
   }
 
-  /** A plan as one notice row (the next one right after replaces it). */
+  /** A plan: the checklist, and one notice row (the next one right after replaces it). */
   #planUpdate(entries: unknown, at: number): void {
     this.#run = undefined;
-    const text = acpPlanText(entries);
+    const items = acpPlanItems(entries);
+    this.#emit({ kind: "todos", items, at });
+    const text = planLine(items);
     if (!text || text === this.#plan) return;
     this.#plan = text;
     this.#emit({ kind: "notice", text, topic: "plan", at });
   }
 
-  /** A tool call or an update of one: its row started, renamed, finished. */
-  #toolUpdate(u: Json, at: number): AcpTool {
-    const id = str(u.toolCallId) ?? "";
+  /** A known sub-agent session (`undefined`: this session, or one the agent did not announce). */
+  #subOf(sessionId: string | undefined): AcpSub | undefined {
+    return sessionId && sessionId !== this.#sessionId
+      ? this.#subs.get(sessionId)
+      : undefined;
+  }
+
+  /** `subagent_update`: the sub-agent's row, started, renamed, finished when it goes idle. */
+  #subagent(u: Json, at: number): void {
+    const child = str(u.sessionId);
+    if (!child || child === this.#sessionId) return;
+    this.#run = undefined;
+    let sub = this.#subs.get(child);
+    const title = str(u.title) ?? str(u.description);
+    if (!sub) {
+      if (this.#subs.size >= 50) return;
+      sub = {
+        child,
+        row: `sub-${this.#nonce}-${this.#subs.size + 1}`,
+        title: title ?? "sub-agent",
+        runs: 0,
+        done: false,
+      };
+      this.#subs.set(child, sub);
+      this.#emit({ kind: "toolStart", id: sub.row, name: "Agent", at });
+    } else if (title) sub.title = title;
+    const description = str(u.description);
+    this.#emit({
+      kind: "toolInput",
+      id: sub.row,
+      name: "Agent",
+      input: {
+        description: sub.title,
+        ...(description && description !== sub.title
+          ? { prompt: description }
+          : {}),
+      },
+      at,
+    });
+    const state = isObj(u.state) ? str(u.state.state) : undefined;
+    if (state === "idle" && !sub.done) {
+      sub.done = true;
+      this.#emit({
+        kind: "toolResult",
+        id: sub.row,
+        text: "",
+        isError: false,
+        at,
+      });
+    } else if (state === "running") sub.done = false;
+  }
+
+  /** A sub-agent session's update: its text, thinking and tool calls under its row. */
+  #subUpdate(sub: AcpSub, u: Json): void {
+    const at = this.#now();
+    const kind = str(u.sessionUpdate) ?? "";
+    switch (kind) {
+      case "agent_message_chunk":
+      case "agent_thought_chunk": {
+        const delta = blockText(u.content);
+        if (!delta) return;
+        const what = kind === "agent_message_chunk" ? "text" : "thinking";
+        const named = str(u.messageId);
+        const id = named
+          ? `${sub.child}/${what}-${named}`
+          : sub.run?.kind === what
+          ? sub.run.id
+          : `${sub.child}/${what}-${++sub.runs}`;
+        sub.run = { kind: what, id };
+        this.#emit({ kind: what, id, delta, parent: sub.row, at });
+        return;
+      }
+      case "tool_call":
+      case "tool_call_update":
+        sub.run = undefined;
+        this.#toolUpdate(u, at, sub);
+        return;
+      case "subagent_update":
+        // A sub-agent of the sub-agent: drawn under this tile too, at the top (rare).
+        return this.#subagent(u, at);
+    }
+  }
+
+  /** A tool call or an update of one: its row started, renamed, finished (a sub-agent's nested). */
+  #toolUpdate(u: Json, at: number, sub?: AcpSub): AcpTool {
+    const raw = str(u.toolCallId) ?? "";
+    const id = sub && raw ? `${sub.child}/${raw}` : raw;
+    const parent = sub ? { parent: sub.row } : {};
     const tool = mergeAcpTool(this.#tools.get(id), u);
     if (!id) return tool;
-    this.#run = undefined;
+    if (!sub) this.#run = undefined;
     this.#tools.set(id, tool);
     const shape = acpToolShape(tool);
     const key = JSON.stringify(shape);
     const shown = this.#shown.get(id);
     if (shown === undefined) {
-      this.#emit({ kind: "toolStart", id, name: shape.name, at });
+      this.#emit({ kind: "toolStart", id, name: shape.name, ...parent, at });
     }
     if (shown !== key) {
       this.#shown.set(id, key);
-      this.#emit({ kind: "toolInput", id, ...shape, at });
+      this.#emit({ kind: "toolInput", id, ...shape, ...parent, at });
     }
     if (tool.status === "completed" || tool.status === "failed") {
-      this.#emit({ kind: "toolResult", id, ...acpToolResult(tool), at });
+      this.#emit({
+        kind: "toolResult",
+        id,
+        ...acpToolResult(tool),
+        ...parent,
+        at,
+      });
     }
     return tool;
   }

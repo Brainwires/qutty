@@ -436,7 +436,9 @@ Deno.test("codex: raw lines (chunked, escape codes, MCP calls, unknown requests,
   assertEquals(failed?.status, "error");
   assertEquals(failed?.result, "Exit code 1");
   // A server request Qutty does not answer: a JSON-RPC error back.
-  client.line('{"id":77,"method":"item/tool/requestUserInput","params":{}}');
+  client.line(
+    '{"id":77,"method":"item/permissions/requestApproval","params":{}}',
+  );
   await waitUntil(() => lines.some((l) => l.includes('"id":77')));
   assertEquals(JSON.parse(lines.at(-1)!).error.code, -32601);
   // A command approval: Bash with the command, answered `decline`.
@@ -551,7 +553,7 @@ Deno.test("codex: Allow always is Codex's acceptForSession for that request only
     assertEquals(asking().length, 1);
     assert(sessions.answer(snap.id, asking()[0], "always"));
     // The adapter gets "always" (Codex's client sends `acceptForSession`).
-    assertEquals(await first, "always");
+    assertEquals((await first).decision, "always");
     let settled = false;
     const second = sessions.approve(snap.id, {
       toolName: "Bash",
@@ -566,7 +568,7 @@ Deno.test("codex: Allow always is Codex's acceptForSession for that request only
     assertEquals(settled, false);
     assertEquals(asking().length, 1);
     assert(sessions.answer(snap.id, asking()[0], "deny"));
-    assertEquals(await second, "deny");
+    assertEquals((await second).decision, "deny");
     // `ls` again: Claude Code's rule answers it; Codex asks (its own rule lives in Codex).
     const third = sessions.approve(snap.id, {
       toolName: "Bash",
@@ -576,10 +578,10 @@ Deno.test("codex: Allow always is Codex's acceptForSession for that request only
     if (agent === "codex") {
       assertEquals(asking().length, 1);
       assert(sessions.answer(snap.id, asking()[0], "allow"));
-      assertEquals(await third, "allow");
+      assertEquals((await third).decision, "allow");
     } else {
       assertEquals(asking().length, 0);
-      assertEquals(await third, "allow");
+      assertEquals((await third).decision, "allow");
     }
     sessions.stopAll();
   }
@@ -618,9 +620,19 @@ Deno.test("codex: a change to several files is one diff per file in the Changes 
     ["/p/a.txt", 1, 1],
     ["/p/b.txt", 1, 0],
   ]);
-  // Known only as diffs: revert refuses instead of "succeeding" with nothing undone.
+  // Known only as diffs: revert applies each diff in reverse.
   assertEquals(revertPlan(files[0].changes, "A\n"), {
+    ok: true,
+    content: "a\n",
+  });
+  // A file the change added goes away again.
+  assertEquals(revertPlan(files[1].changes, "new\n"), {
+    ok: true,
+    content: null,
+  });
+  // Changed since in the hunk's lines: nothing is written.
+  assertEquals(revertPlan(files[0].changes, "B\n"), {
     ok: false,
-    reason: "the agent's change is only known as a diff",
+    reason: "the file changed since the agent's change",
   });
 });

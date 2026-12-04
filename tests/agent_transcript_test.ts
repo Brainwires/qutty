@@ -354,7 +354,16 @@ Deno.test("titles and summaries: Bash, Glob, MCP tools, output lines", () => {
     "**/*.ts in src",
   );
   assertEquals(toolName("mcp__qutty__read_screen"), "read_screen (qutty)");
-  assertEquals(toolTitle("TodoWrite", { todos: [1, 2, 3] }).arg, "3 todos");
+  assertEquals(
+    toolTitle("TodoWrite", {
+      todos: [
+        { content: "a", status: "completed", activeForm: "Doing a" },
+        { content: "b", status: "in_progress", activeForm: "Doing b" },
+        { content: "c", status: "pending", activeForm: "Doing c" },
+      ],
+    }).arg,
+    "1/3 done · Doing b",
+  );
   const out = (stdout: string): Extract<Row, { type: "tool" }> => ({
     type: "tool",
     id: "x",

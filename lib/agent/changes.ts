@@ -12,7 +12,11 @@
  * - otherwise each edit is undone in reverse order (its `new_string` back to its `old_string`),
  *   which leaves changes made by anyone else elsewhere in the file alone; when an edit's text is
  *   no longer there (or a whole-file write cannot be undone), nothing is written and the reason
- *   is reported.
+ *   is reported;
+ * - a change known only as a diff (Codex's file changes) is undone by applying its diff in
+ *   reverse: each hunk's new lines, found where the hunk says (or the nearest place they still
+ *   are), go back to its old lines; a file the change created is removed once nothing else is
+ *   left in it. When a hunk's lines are no longer there, nothing is written.
  *
  * Only files inside the session's folder can be reverted.
  *
@@ -155,12 +159,23 @@ export function sessionChanges(
         typeof f?.path === "string" && Array.isArray(f.patch)
       ).map((f) => ({
         raw: f.path,
-        change: { rowId: r.id, tool: "Edit", edits: [], patch: f.patch },
+        change: {
+          rowId: r.id,
+          tool: "Edit",
+          edits: [],
+          patch: f.patch,
+          // A file the change added did not exist before (its revert removes it).
+          ...(isCreation(f.patch) ? { original: null } : {}),
+        },
       }))
       : [];
     if (parts.length === 0) {
       const raw = str(r.input?.file_path);
       if (!raw) continue;
+      // A new file known only as its diff (Codex's): it did not exist before.
+      const created = r.detail?.original === undefined &&
+        r.name === "Write" && typeof r.input?.content !== "string" &&
+        isCreation(r.detail?.patch);
       parts.push({
         raw,
         change: {
@@ -173,6 +188,8 @@ export function sessionChanges(
           ...(r.detail?.patch?.length ? { patch: r.detail.patch } : {}),
           ...(r.detail?.original !== undefined
             ? { original: r.detail.original }
+            : created
+            ? { original: null }
             : {}),
         },
       });
@@ -229,6 +246,62 @@ function afterChange(
   return text;
 }
 
+/** Whether a diff creates its file (one hunk from line 0, every line added). */
+function isCreation(patch: ToolDetail["patch"]): boolean {
+  return !!patch && patch.length === 1 && patch[0].oldStart === 0 &&
+    patch[0].lines.length > 0 &&
+    patch[0].lines.every((l) => l.startsWith("+"));
+}
+
+/**
+ * `text` with `patch` taken back: each hunk (last first) has its new lines (context and `+`)
+ * replaced with its old ones (context and `-`), found at the hunk's line or the nearest place they
+ * still are. `undefined` when a hunk's lines are not in the text.
+ */
+export function unapplyPatch(
+  text: string,
+  patch: NonNullable<ToolDetail["patch"]>,
+): string | undefined {
+  const lines = text.split("\n");
+  for (let h = patch.length - 1; h >= 0; h--) {
+    const hunk = patch[h];
+    const newer: string[] = [];
+    const older: string[] = [];
+    for (const l of hunk.lines) {
+      const sign = l[0];
+      const body = l.slice(1);
+      if (sign === "+") newer.push(body);
+      else if (sign === "-") older.push(body);
+      else {
+        newer.push(sign === " " ? body : l);
+        older.push(sign === " " ? body : l);
+      }
+    }
+    const want = Math.max(0, hunk.newStart - 1);
+    if (newer.length === 0) {
+      // Only removals: they go back after line `newStart`.
+      lines.splice(Math.min(hunk.newStart, lines.length), 0, ...older);
+      continue;
+    }
+    const at = findBlock(lines, newer, want);
+    if (at < 0) return undefined;
+    lines.splice(at, newer.length, ...older);
+  }
+  return lines.join("\n");
+}
+
+/** Where `block` is in `lines`, nearest `near` first (-1: nowhere). */
+function findBlock(lines: readonly string[], block: string[], near: number) {
+  const fits = (i: number) =>
+    i >= 0 && i + block.length <= lines.length &&
+    block.every((b, j) => lines[i + j] === b);
+  for (let d = 0; d <= lines.length; d++) {
+    if (fits(near - d)) return near - d;
+    if (d > 0 && fits(near + d)) return near + d;
+  }
+  return -1;
+}
+
 /** What reverting a file comes to: its content to write (`null`: remove it), or why not. */
 export type RevertPlan =
   | { ok: true; content: string | null }
@@ -264,17 +337,28 @@ export function revertPlan(
   let text = current;
   for (let i = changes.length - 1; i >= 0; i--) {
     const c = changes[i];
+    // Known only as a diff (Codex's changes): the diff applied in reverse.
+    if (c.edits.length === 0 && c.content === undefined && c.patch?.length) {
+      const back = unapplyPatch(text, c.patch);
+      if (back === undefined) {
+        return {
+          ok: false,
+          reason: "the file changed since the agent's change",
+        };
+      }
+      text = back;
+      continue;
+    }
     if (c.tool === "Write") {
       return {
         ok: false,
         reason: "the file changed since the agent wrote it",
       };
     }
-    // Known only as a diff (Codex's changes): nothing exact to undo.
     if (c.edits.length === 0) {
       return {
         ok: false,
-        reason: "the agent's change is only known as a diff",
+        reason: "the agent's change is not known well enough to undo",
       };
     }
     for (let j = c.edits.length - 1; j >= 0; j--) {
@@ -292,6 +376,10 @@ export function revertPlan(
       }
       text = back;
     }
+  }
+  // A file the session created, with nothing else in it now: removed.
+  if (first.original === null && text === "") {
+    return { ok: true, content: null };
   }
   return { ok: true, content: text };
 }

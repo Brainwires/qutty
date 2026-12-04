@@ -16,7 +16,11 @@
  * - a prompt with `login`: the first time (per {@linkcode DemoAccount}), error -32000
  *   ("Authentication required"): the login card; again (Retry), an answer;
  * - a prompt with `limits`: a `usage_update` (the context meter), a `session/update` kind, a
- *   notification and a request the client does not know, then an answer.
+ *   notification and a request the client does not know, then an answer;
+ * - a prompt with `question`: `elicitation/create`, a form (a colour to pick, a note), then an
+ *   answer saying what came back;
+ * - a prompt with `subagent`: a `subagent_update` announcing a child session, the child's own
+ *   updates (a thought, a read, a line), the child idle, then an answer.
  *
  * `session/new` answers four modes (`default`, `accept-edits`, `plan`, `auto`) and two config
  * options (the model and the thinking level), then sends its slash commands; `session/set_mode`
@@ -389,6 +393,90 @@ export class FakeAcpAgent {
         return fail(ACP_AUTH_REQUIRED, "Authentication required (demo)");
       }
       await say("You are logged in now.");
+      return end();
+    }
+    if (lower.includes("question")) {
+      const answer = await this.ask("elicitation/create", {
+        sessionId: this.#session,
+        mode: "form",
+        message: "A couple of details before I change anything",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            color: {
+              type: "string",
+              title: "Colour",
+              description: "Which colour should the greeting be?",
+              oneOf: [
+                { value: "green", title: "Green" },
+                { value: "blue", title: "Blue" },
+              ],
+            },
+            note: {
+              type: "string",
+              title: "Note",
+              description: "Anything else?",
+            },
+          },
+          required: ["color"],
+        },
+      });
+      if (!live()) return;
+      const content = (answer.content ?? {}) as Json;
+      await say(
+        answer.action === "accept"
+          ? `You picked ${String(content.color)}${
+            content.note ? ` (${String(content.note)})` : ""
+          }.`
+          : `You said ${String(answer.action ?? "nothing")}.`,
+      );
+      return end();
+    }
+    if (lower.includes("subagent")) {
+      const child = "5e551000-0000-4000-8000-00000000c41d";
+      this.update({
+        sessionUpdate: "subagent_update",
+        sessionId: child,
+        title: "Count the lines",
+        description: "Counts the lines in notes.md",
+        state: { state: "running" },
+      });
+      const childUpdate = (update: Json) =>
+        this.#send({
+          method: "session/update",
+          params: { sessionId: child, update },
+        });
+      childUpdate({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "I should read the file." },
+      });
+      await this.#sleep(step);
+      if (!live()) return;
+      childUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "call_1",
+        title: "Read notes.md",
+        kind: "read",
+        status: "completed",
+        locations: [{ path: `${DEMO_CWD}/notes.md` }],
+        rawInput: { path: `${DEMO_CWD}/notes.md` },
+        content: [{
+          type: "content",
+          content: { type: "text", text: OLD_NOTES },
+        }],
+      });
+      childUpdate({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "notes.md has 2 lines." },
+      });
+      await this.#sleep(step);
+      if (!live()) return;
+      this.update({
+        sessionUpdate: "subagent_update",
+        sessionId: child,
+        state: { state: "idle" },
+      });
+      await say("The sub-agent says notes.md has 2 lines.");
       return end();
     }
     if (lower.includes("limits")) {

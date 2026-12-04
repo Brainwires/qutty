@@ -662,7 +662,7 @@ suite("agent tile", (test) => {
     assertEquals(edits, ["denied", "done", "done"]);
   });
 
-  test("Escape interrupts a turn; a message typed meanwhile waits in the queue", async (app) => {
+  test("Escape interrupts a turn; the queue stays (edited, one removed) until Send now", async (app) => {
     const id = await openAgent(app);
     await prompt(app, id, "slow job");
     await waitFor(
@@ -676,23 +676,65 @@ suite("agent tile", (test) => {
     );
     // Typed while it works: queued, not sent.
     await prompt(app, id, "hello after");
+    await prompt(app, id, "hello extra");
+    const queue = `${tileSel(id)} [data-testid=agent-queue]`;
+    const queued = () =>
+      app.eval(
+        (s: string) =>
+          [...document.querySelectorAll(`${s} .agent-queued-text`)].map((e) =>
+            e.textContent
+          ),
+        queue,
+      );
     await waitFor(
-      () => app.exists(`${tileSel(id)} [data-testid=agent-queue]`),
+      async () => (await queued()).length === 2,
       3000,
       "the queue",
     );
     assert(await app.exists(`${tileSel(id)} [data-testid=agent-stop]`));
+    // Edit the first before it goes, remove the second.
+    await app.click(`${queue} [data-testid=agent-queued-edit]`);
+    await app.eval((s: string) => {
+      const el = document.querySelector<HTMLTextAreaElement>(s)!;
+      el.value = "hello edited";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }, `${queue} [data-testid=agent-queued-input]`);
+    await app.click(`${queue} [data-testid=agent-queued-save]`);
+    await waitFor(
+      async () => (await queued())[0] === "hello edited",
+      3000,
+      "the edited message",
+    );
+    await app.click(
+      `${queue} [data-testid=agent-queued]:nth-child(2) [data-testid=agent-queued-remove]`,
+    );
+    await waitFor(
+      async () => (await queued()).length === 1,
+      3000,
+      "one message left",
+    );
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.focus();
+    }, `${tileSel(id)} [data-testid=agent-input]`);
     await app.press("Escape");
     assertEquals(await waitForFooter(app, id), "interrupted");
-    // The interrupt dropped the queue; nothing else ran.
-    assert(!(await app.exists(`${tileSel(id)} [data-testid=agent-queue]`)));
+    // The interrupt kept the queue, paused: nothing else ran.
+    await waitFor(
+      async () => (await app.attr(queue, "data-paused")) === "true",
+      3000,
+      "the paused queue",
+    );
     const kinds = await rowKinds(app, id);
     assert(kinds.includes("notice"), `${kinds}`);
     assertEquals(kinds.filter((k) => k === "user").length, 1);
+    // Send now: it goes.
+    await app.click(`${tileSel(id)} [data-testid=agent-queue-send]`);
+    assertEquals(await waitForFooter(app, id, 2), "done");
+    assert(!(await app.exists(queue)));
     // A queued message runs once the turn ends on its own.
     await prompt(app, id, "hello one");
     await prompt(app, id, "hello two");
-    assertEquals(await waitForFooter(app, id, 3), "done");
+    assertEquals(await waitForFooter(app, id, 4), "done");
     const users = await app.eval(
       (s: string) =>
         [...document.querySelectorAll(`${s} .agent-user-text`)].map((e) =>
@@ -700,7 +742,190 @@ suite("agent tile", (test) => {
         ),
       tileSel(id),
     );
-    assertEquals(users, ["slow job", "hello one", "hello two"]);
+    assertEquals(users, [
+      "slow job",
+      "hello edited",
+      "hello one",
+      "hello two",
+    ]);
+  });
+
+  test("a question card: an option, a multiple choice with Other, Answer; the agent hears it", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "ask me a question");
+    const card = `${tileSel(id)} [data-testid=agent-question]`;
+    await waitFor(
+      () => app.exists(`${card}.is-open`),
+      5000,
+      "the question card",
+    );
+    // It waits for the user: Needs you.
+    assertEquals(
+      await app.attr(`${tileSel(id)} [data-testid=agent-dot]`, "data-group"),
+      "needs",
+    );
+    const q = (n: number) => `${card} fieldset:nth-of-type(${n})`;
+    // Answer stays off until every question has an answer.
+    await app.click(`${q(1)} [data-label=goodbye]`);
+    assert(
+      await app.eval(
+        (s: string) => document.querySelector<HTMLButtonElement>(s)!.disabled,
+        `${card} [data-testid=agent-question-submit]`,
+      ),
+    );
+    await app.click(`${q(2)} [data-label="notes.md"]`);
+    await app.click(`${q(2)} [data-testid=agent-question-other]`);
+    await app.page.keyboard.type("CHANGELOG.md");
+    await app.click(`${card} [data-testid=agent-question-submit]`);
+    assertEquals(await waitForFooter(app, id), "done");
+    assertEquals(await app.attr(card, "data-decision"), "allow");
+    const done = await app.eval(
+      (s: string) =>
+        [...document.querySelectorAll(`${s} [data-testid=agent-question-done]`)]
+          .map((e) => e.textContent?.replace(/^\W+/, "").trim()),
+      card,
+    );
+    assertEquals(done, ["goodbye", "notes.md, CHANGELOG.md"]);
+    const reply = await app.eval(
+      (s: string) =>
+        [...document.querySelectorAll(`${s} .agent-text`)].at(-1)
+          ?.textContent ?? "",
+      tileSel(id),
+    );
+    assert(
+      reply.includes('"Which files should I touch?"="notes.md, CHANGELOG.md"'),
+      reply,
+    );
+  });
+
+  test("a plan card: the plan as markdown; Approve + accept edits; the header's mode follows", async (app) => {
+    const id = await openAgent(app);
+    const mode = `${tileSel(id)} [data-testid=agent-mode]`;
+    await app.click(mode);
+    await app.click(`[data-testid=agent-modes] [data-mode=plan]`);
+    await waitFor(
+      async () => (await app.attr(mode, "data-mode")) === "plan",
+      3000,
+      "plan mode",
+    );
+    await prompt(app, id, "propose a change");
+    const card = `${tileSel(id)} [data-testid=agent-plan]`;
+    await waitFor(
+      () => app.exists(`${card} [data-testid=agent-plan-approve-edits]`),
+      5000,
+      "the plan card",
+    );
+    assert(await app.exists(`${card} [data-testid=agent-plan-body] .md-h`));
+    assertEquals(
+      await app.eval(
+        (s: string) => document.querySelectorAll(s).length,
+        `${card} [data-testid=agent-plan-body] .md-li`,
+      ),
+      3,
+    );
+    await app.click(`${card} [data-testid=agent-plan-approve-edits]`);
+    assertEquals(await waitForFooter(app, id), "done");
+    assertEquals(await app.attr(card, "data-decision"), "allow");
+    assert(
+      (await textIn(app, id, "[data-testid=agent-plan-done]")).includes(
+        "Approved (accept edits)",
+      ),
+    );
+    // Claude Code left plan mode: the header says so (no restart).
+    await waitFor(
+      async () => (await app.attr(mode, "data-mode")) === "acceptEdits",
+      3000,
+      "the header in accept edits",
+    );
+  });
+
+  test("the checklist: TodoWrite's steps in a sticky panel over the transcript; it collapses", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "work through the todo list");
+    const panel = `${tileSel(id)} [data-testid=agent-todos]`;
+    await waitFor(() => app.exists(panel), 5000, "the checklist");
+    assertEquals(await waitForFooter(app, id), "done");
+    assertEquals(
+      [await app.attr(panel, "data-done"), await app.attr(panel, "data-total")],
+      ["3", "3"],
+    );
+    const marks = await app.eval(
+      (s: string) =>
+        [...document.querySelectorAll<HTMLElement>(
+          `${s} [data-testid=agent-todo]`,
+        )]
+          .map((e) => e.dataset.status),
+      panel,
+    );
+    assertEquals(marks, ["completed", "completed", "completed"]);
+    // Each TodoWrite is a compact row: how far it had got, not raw JSON.
+    const rows = await app.eval(
+      (s: string) =>
+        [
+          ...document.querySelectorAll(
+            `${s} [data-testid=agent-tool][data-tool=TodoWrite] .agent-tool-arg`,
+          ),
+        ].map((e) => e.textContent),
+      tileSel(id),
+    );
+    assertEquals(rows, [
+      "(0/3 done · Reading notes.md)",
+      "(1/3 done · Changing the greeting)",
+      "(2/3 done · Checking the diff)",
+      "(3/3 done)",
+    ]);
+    // Collapsed: the count and nothing else.
+    await app.click(`${panel} [data-testid=agent-todos-head]`);
+    assertEquals(await app.attr(panel, "data-open"), null);
+    assert(!(await app.exists(`${panel} [data-testid=agent-todo]`)));
+    // The first TodoWrite row expands to the list as it was then.
+    const head = `${
+      tileSel(id)
+    } [data-testid=agent-tool][data-tool=TodoWrite] [data-testid=agent-tool-head]`;
+    await app.eval((s: string) => {
+      document.querySelector(s)!.scrollIntoView({ block: "center" });
+    }, head);
+    await app.click(head);
+    await waitFor(
+      () =>
+        app.exists(
+          `${
+            tileSel(id)
+          } [data-testid=agent-tool][data-tool=TodoWrite] [data-testid=agent-todo][data-status=in_progress]`,
+        ),
+      3000,
+      "the first row's snapshot",
+    );
+  });
+
+  test("a subagent: its work nested under the Task, collapsed to how many tools; expanded", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "use a subagent");
+    assertEquals(await waitForFooter(app, id), "done");
+    const task = `${tileSel(id)} [data-testid=agent-subagent]`;
+    assertEquals(await app.attr(task, "data-status"), "done");
+    assertEquals(
+      (await textIn(app, id, "[data-testid=agent-subagent-progress]"))
+        .replace(/^\W+/, "").trim(),
+      "1 tool",
+    );
+    // The subagent's rows are not in the transcript's own list.
+    const kinds = await rowKinds(app, id);
+    assert(!kinds.includes("tool:Read"), `${kinds}`);
+    assert(!(await app.exists(`${task} [data-testid=agent-subagent-log]`)));
+    await app.click(`${task} [data-testid=agent-subagent-head]`);
+    const log = `${task} [data-testid=agent-subagent-log]`;
+    await waitFor(() => app.exists(log), 3000, "the subagent's work");
+    assert(await app.exists(`${log} [data-testid=agent-tool][data-tool=Read]`));
+    assert(await app.exists(`${log} [data-type=thinking]`));
+    const said = await app.eval(
+      (s: string) =>
+        [...document.querySelectorAll(`${s} .agent-text`)].map((e) =>
+          e.textContent?.replace(/^●\s*/, "").trim()
+        ),
+      log,
+    );
+    assertEquals(said, ["Reading notes.md.", "notes.md has 2 lines."]);
   });
 
   test("the Agents panel: Needs you, Working, To review; a click focuses", async (app) => {

@@ -26,7 +26,18 @@
  *   `file.numLines`.
  * - `result`: `duration_ms`, `usage.output_tokens` (this turn), `total_cost_usd` (the session so
  *   far), `is_error`, `subtype`, `result` (the final text).
- * - Lines with a string `parent_tool_use_id` belong to a subagent; they are left out.
+ * - Lines with a string `parent_tool_use_id` belong to a subagent (the Agent / Task tool call
+ *   that started it, code.claude.com/docs/en/headless "Follow subagent messages"): its
+ *   `tool_use` / `tool_result` blocks by default, its text and thinking too with
+ *   `CLAUDE_CODE_FORWARD_SUBAGENT_TEXT` (which the tile sets: an environment variable an older
+ *   Claude Code ignores, where the `--forward-subagent-text` flag would be refused). Their events
+ *   carry `parent`, and the tile nests them under that call. Stream events are the main
+ *   session's only (their `parent_tool_use_id` is always null).
+ * - The permission mode: `system/init` and `system/status` carry `permissionMode` (the SDK's
+ *   `SDKSystemMessage` / `SDKStatusMessage`); a change is reported (`permissionMode`), so the
+ *   header follows Claude Code out of plan mode.
+ * - To-dos: TodoWrite's input is the whole list (the transcript reads it); the Task tools
+ *   (TaskCreate, TaskUpdate) are kept as one list here (lib/agent/interactive.ts `TaskList`).
  *
  * Read from the Agent SDK's TypeScript reference (code.claude.com/docs/en/agent-sdk/typescript)
  * and the message schemas inside Claude Code 2.1.304 (the zod schemas its SDK output is checked
@@ -64,17 +75,27 @@
  * @module
  */
 
-import type {
-  AgentEvent,
-  AgentMessage,
-  AgentSessionSpec,
-  PermissionDecision,
-  PermissionRequest,
-  ToolDetail,
-  UsageLimit,
+import {
+  type AgentEvent,
+  type AgentMessage,
+  type AgentSessionSpec,
+  PERMISSION_MODES,
+  type PermissionAnswer,
+  type PermissionDecision,
+  type PermissionMode,
+  type PermissionRequest,
+  type ToolDetail,
+  type UsageLimit,
 } from "./adapter.ts";
 import { UnknownEvents } from "./cli-version.ts";
 import { approveToolReply } from "./permissions.ts";
+import { TaskList } from "./interactive.ts";
+
+/**
+ * The environment variable that makes Claude Code forward a subagent's text and thinking too
+ * (code.claude.com/docs/en/headless, "Follow subagent messages").
+ */
+export const FORWARD_SUBAGENT_TEXT = "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT";
 
 /** The hub's MCP server name (`mcp__qutty__approve_tool` in Claude Code). */
 const HUB_SERVER = "qutty";
@@ -177,6 +198,8 @@ export function claudeAgentArgv(
     program: "/usr/bin/env",
     args: [
       ...Object.entries(cfg.env).map(([k, v]) => `${k}=${v}`),
+      // A subagent's text and thinking too, nested under its tool call in the tile.
+      `${FORWARD_SUBAGENT_TEXT}=1`,
       "/bin/bash",
       "-c",
       script,
@@ -217,19 +240,21 @@ export function interruptLine(requestId: string): string {
 
 /**
  * The answer to a `can_use_tool` control request (the stdio permission protocol) as an input
- * line.
+ * line: the same `PermissionResult` as the hub's tool answers (an AskUserQuestion's answers, a
+ * plan's next mode).
  */
 export function permissionResponseLine(
   requestId: string,
-  decision: PermissionDecision,
+  answer: PermissionDecision | PermissionAnswer,
   input: Record<string, unknown>,
+  toolName?: string,
 ): string {
   return JSON.stringify({
     type: "control_response",
     response: {
       subtype: "success",
       request_id: requestId,
-      response: approveToolReply(decision, input),
+      response: approveToolReply(answer, input, toolName),
     },
   }) + "\n";
 }
@@ -458,6 +483,10 @@ export class ClaudeStreamParser {
   #used = -1;
   /** This turn already reported a failed login (its result says it again). */
   #authFailed = false;
+  /** The permission mode Claude Code last said it is in. */
+  #mode: string | undefined;
+  /** The Task tools' list (TaskCreate, TaskUpdate). */
+  #tasks = new TaskList();
 
   constructor(now: () => number = Date.now, opts: ClaudeParserOptions = {}) {
     this.#now = now;
@@ -545,7 +574,42 @@ export class ClaudeStreamParser {
       out.push(plainLine(raw, at));
       return out;
     }
-    if (!isObj(v) || typeof v.parent_tool_use_id === "string") return out;
+    if (!isObj(v)) return out;
+    // A subagent's line: its events carry the tool call that started it.
+    const parent = typeof v.parent_tool_use_id === "string" &&
+        v.parent_tool_use_id
+      ? v.parent_tool_use_id
+      : undefined;
+    if (parent) {
+      if (v.type === "assistant") this.#assistant(v.message, at, out, parent);
+      else if (v.type === "user") this.#user(v, at, out, parent);
+      return out;
+    }
+    switch (v.type) {
+      case "system":
+        this.#systemLine(v, at, out);
+        // The mode it runs in (after the session it belongs to).
+        if (
+          (v.subtype === "init" || v.subtype === "status") &&
+          typeof v.permissionMode === "string"
+        ) this.#permissionMode(v.permissionMode, at, out);
+        break;
+      case "stream_event":
+        this.#streamEvent(v.event, at, out);
+        break;
+      case "assistant":
+        this.#assistant(v.message, at, out);
+        if (isObj(v.message)) this.#usage(v.message.usage, at, out);
+        if (typeof v.error === "string") this.#assistantError(v, at, out);
+        break;
+      default:
+        this.#otherLine(v, at, out);
+    }
+    return out;
+  }
+
+  /** A `system` line. */
+  #systemLine(v: Json, at: number, out: AgentEvent[]): void {
     switch (v.type) {
       case "system":
         if (v.subtype === "init" && typeof v.session_id === "string") {
@@ -588,15 +652,12 @@ export class ClaudeStreamParser {
             });
           }
         }
-        break;
-      case "stream_event":
-        this.#streamEvent(v.event, at, out);
-        break;
-      case "assistant":
-        this.#assistant(v.message, at, out);
-        if (isObj(v.message)) this.#usage(v.message.usage, at, out);
-        if (typeof v.error === "string") this.#assistantError(v, at, out);
-        break;
+    }
+  }
+
+  /** A line that is not `system`, `stream_event` or `assistant`. */
+  #otherLine(v: Json, at: number, out: AgentEvent[]): void {
+    switch (v.type) {
       case "rate_limit_event": {
         const limit = claudeLimit(v.rate_limit_info);
         if (limit) out.push({ kind: "limit", limit, at });
@@ -651,7 +712,16 @@ export class ClaudeStreamParser {
           this.#unknownEvent(v.type, at, out);
         }
     }
-    return out;
+  }
+
+  /** A `permissionMode` Claude Code reported: a change is the header's. */
+  #permissionMode(mode: string, at: number, out: AgentEvent[]): void {
+    if (mode === this.#mode) return;
+    this.#mode = mode;
+    // Modes the tile has no pill for (`auto`, `dontAsk`) are left as the header shows them.
+    if (PERMISSION_MODES.includes(mode as PermissionMode)) {
+      out.push({ kind: "permissionMode", mode: mode as PermissionMode, at });
+    }
   }
 
   /** `system`/`compact_boundary`: a notice, and the context is (nearly) empty again. */
@@ -809,19 +879,28 @@ export class ClaudeStreamParser {
     }
   }
 
-  #assistant(message: unknown, at: number, out: AgentEvent[]): void {
+  #assistant(
+    message: unknown,
+    at: number,
+    out: AgentEvent[],
+    parent?: string,
+  ): void {
     if (!isObj(message) || !Array.isArray(message.content)) return;
     const msg = typeof message.id === "string" ? message.id : "";
+    const sub = parent ? { parent } : {};
     for (const block of message.content) {
       if (!isObj(block)) continue;
       if (block.type === "tool_use" && typeof block.id === "string") {
-        out.push({
-          kind: "toolInput",
-          id: block.id,
-          name: typeof block.name === "string" ? block.name : "tool",
-          input: isObj(block.input) ? block.input : {},
-          at,
-        });
+        const name = typeof block.name === "string" ? block.name : "tool";
+        const input = isObj(block.input) ? block.input : {};
+        // A subagent's call has no stream event: its row starts here.
+        if (parent) {
+          out.push({ kind: "toolStart", id: block.id, name, ...sub, at });
+        }
+        out.push({ kind: "toolInput", id: block.id, name, input, ...sub, at });
+        if (!parent && this.#tasks.input(block.id, name, input)) {
+          out.push({ kind: "todos", items: this.#tasks.items(), at });
+        }
       } else if (
         block.type === "text" && typeof block.text === "string" &&
         !this.#streamedText.has(msg) && block.text
@@ -829,7 +908,13 @@ export class ClaudeStreamParser {
         // Without partial messages each block arrives whole, one per line.
         const n = (this.#wholeText.get(msg) ?? 0) + 1;
         this.#wholeText.set(msg, n);
-        out.push({ kind: "text", id: `${msg}:t${n}`, delta: block.text, at });
+        out.push({
+          kind: "text",
+          id: `${msg}:t${n}`,
+          delta: block.text,
+          ...sub,
+          at,
+        });
       } else if (
         block.type === "thinking" && typeof block.thinking === "string" &&
         block.thinking && !this.#streamedThinking.has(msg)
@@ -838,13 +923,14 @@ export class ClaudeStreamParser {
           kind: "thinking",
           id: `${msg}:thinking`,
           delta: block.thinking,
+          ...sub,
           at,
         });
       }
     }
   }
 
-  #user(v: Json, at: number, out: AgentEvent[]): void {
+  #user(v: Json, at: number, out: AgentEvent[], parent?: string): void {
     const message = v.message;
     if (!isObj(message) || !Array.isArray(message.content)) return;
     for (const block of message.content) {
@@ -853,15 +939,29 @@ export class ClaudeStreamParser {
         block.type === "tool_result" && typeof block.tool_use_id === "string"
       ) {
         const detail = toolDetail(v.tool_use_result);
+        const text = clip(resultText(block.content));
+        const isError = block.is_error === true;
         out.push({
           kind: "toolResult",
           id: block.tool_use_id,
-          text: clip(resultText(block.content)),
-          isError: block.is_error === true,
+          text,
+          isError,
           ...(detail ? { detail } : {}),
+          ...(parent ? { parent } : {}),
           at,
         });
+        if (
+          !parent &&
+          this.#tasks.result(
+            block.tool_use_id,
+            text,
+            v.tool_use_result,
+            isError,
+          )
+        ) out.push({ kind: "todos", items: this.#tasks.items(), at });
       } else if (
+        // A subagent's own prompt (its first line) is not the user's interrupt.
+        !parent &&
         block.type === "text" && typeof block.text === "string" &&
         block.text.startsWith("[Request interrupted")
       ) {

@@ -127,8 +127,13 @@ import {
   type AgentSnapshot,
   type AgentStartRequest,
   type AgentUpdate,
+  type QueueOp,
 } from "./agent/sessions.ts";
-import type { AgentMessage, PermissionDecision } from "./agent/adapter.ts";
+import type {
+  AgentMessage,
+  AnswerDetail,
+  PermissionDecision,
+} from "./agent/adapter.ts";
 import { agentDefaultName } from "./agent/adapter.ts";
 import {
   DemoAccount,
@@ -531,12 +536,18 @@ export interface PtyBackend {
   agentSend(id: string, message: AgentMessage): Promise<boolean>;
   /** Stop the turn under way. */
   agentInterrupt(id: string): Promise<boolean>;
-  /** Answer a permission question. */
+  /**
+   * Answer a permission question (with a question card's answers, a plan's next mode, a
+   * refusal's note).
+   */
   agentAnswer(
     id: string,
     requestId: string,
     decision: PermissionDecision,
+    detail?: AnswerDetail,
   ): Promise<boolean>;
+  /** Change the queue of messages waiting (edit, remove, clear, send now). */
+  agentQueue(id: string, op: QueueOp): Promise<boolean>;
   /**
    * Another model or effort (`""`: the default) or mode, the sandbox, or a new session (`fresh`).
    * A backend that can change them while it runs (an ACP agent) is not started over.
@@ -1180,8 +1191,16 @@ export function createDesktopBackend(
     async agentInterrupt(id) {
       return await hub.agentInterrupt({ id });
     },
-    async agentAnswer(id, requestId, decision) {
-      return await hub.agentAnswer({ id, requestId, decision });
+    async agentAnswer(id, requestId, decision, detail) {
+      return await hub.agentAnswer({
+        id,
+        requestId,
+        decision,
+        ...(detail ? { detail } : {}),
+      });
+    },
+    async agentQueue(id, op) {
+      return await hub.agentQueue({ id, op });
     },
     async agentRestart(id, patch) {
       return await hub.agentRestart({ id, ...patch }) as AgentSnapshot | null;
@@ -1994,7 +2013,7 @@ export function createDemoBackend(): PtyBackend {
     emit: agentUpdates.emit,
     createAdapter: (spec) =>
       spec.agent === "codex"
-        ? new DemoCodexAdapter({ account: agentAccount })
+        ? new DemoCodexAdapter({ account: agentAccount, files: agentFiles })
         : spec.agent === "antigravity"
         ? new DemoAcpAdapter({ account: agentAccount })
         : new DemoAgentAdapter({
@@ -2284,8 +2303,9 @@ export function createDemoBackend(): PtyBackend {
       }),
     agentSend: (id, message) => attempt(() => agents.send(id, message)),
     agentInterrupt: (id) => agents.interrupt(id),
-    agentAnswer: (id, requestId, decision) =>
-      attempt(() => agents.answer(id, requestId, decision)),
+    agentAnswer: (id, requestId, decision, detail) =>
+      attempt(() => agents.answer(id, requestId, decision, detail)),
+    agentQueue: (id, op) => attempt(() => agents.queue(id, op)),
     agentRestart: (id, patch) =>
       attempt(() => agents.restart(id, patch) ?? null),
     agentRetry: (id) => attempt(() => agents.retry(id)),
