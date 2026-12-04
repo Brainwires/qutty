@@ -14,7 +14,7 @@
  *   `excited` face for a moment, at most once every 20 s, and only while the companion is idle.
  *
  * None of it ever replaces a mood the companion shows for a reason (a question, a reply, thinking,
- * a voice turn): {@linkcode mayLiven} says when the companion is free.
+ * a voice turn, Coding agents at work): {@linkcode mayLiven} says when the companion is free.
  *
  * Client-safe and pure.
  *
@@ -42,8 +42,9 @@ export interface LifeContext {
   /** The companion is being dragged to another corner (lib/companion/drag.ts). */
   readonly dragging?: boolean;
   /**
-   * A face above the idle life holds the companion: a reaction, the hot face, or sleep
-   * (lib/companion/face-priority.ts). No micro-expressions and no excitement then.
+   * A face above the idle life holds the companion: a reaction, the hot face, thinking along with
+   * busy Coding agents, or sleep (lib/companion/face-priority.ts). No micro-expressions and no
+   * excitement then.
    */
   readonly held?: boolean;
 }

@@ -52,7 +52,9 @@
 // finishes (app/companion/use-companion-reaction.ts), and sleepy at night
 // (app/companion/use-companion-sleep.ts). Which face shows when several want the companion is one
 // pure function, lib/companion/face-priority.ts: a question > a message > thinking / voice > a
-// reaction > hot > excited > sleepy > the idle life.
+// reaction > hot > Coding agents at work > excited > sleepy > the idle life. While a Coding tile's
+// agent runs a turn (app/companion/use-companion-agents.ts, Think while Coding agents work), the
+// companion stands idle wearing its thinking face (`think`: only drawn, its moves are its own).
 //
 // Its own lines (Settings → Companion, app/companion/use-companion-ambient.ts): the quote of the
 // day at startup and on a new day's first interaction, and now and then an encouraging line (off by
@@ -122,6 +124,8 @@ import { useCompanionSleep } from "./use-companion-sleep.ts";
 import { useCompanionReaction } from "./use-companion-reaction.ts";
 import { useCompanionAmbient } from "./use-companion-ambient.ts";
 import { useBubbleSpeech } from "./use-bubble-speech.ts";
+import { useCompanionAgents } from "./use-companion-agents.ts";
+import { agentsHint } from "../../lib/companion/agents-busy.ts";
 import type { EncourageFrequency } from "../../lib/companion/settings.ts";
 
 export interface CompanionOverlayProps {
@@ -162,6 +166,11 @@ export interface CompanionOverlayProps {
     readonly nightTo: number;
     readonly bubble: boolean;
   };
+  /**
+   * Settings → Companion → Reactions → Think while Coding agents work: the companion wears its
+   * thinking face while a Coding tile's agent runs a turn (app/companion/use-companion-agents.ts).
+   */
+  thinkAgents?: boolean;
   /** The latest finished job worth a reaction (app/use-reactions.ts); a new `id` plays it. */
   reaction?: Reaction;
   /** A reaction played (it was not dropped for a face above it). */
@@ -666,6 +675,8 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     hot: props.hot === true,
     free: mayLiven({ ...base, awake: true }),
   });
+  // Coding agents at work: the companion thinks along (below hot, over the idle faces).
+  const agents = useCompanionAgents(backend, props.thinkAgents !== false);
   const inputs: Omit<FaceInputs, "reaction" | "excited" | "sleepy"> = {
     message: current
       ? (current.kind === "ask" || current.mood === "attention"
@@ -675,6 +686,7 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     thinking: thinking || faceState === "think",
     voice: faceVoiceTurn !== undefined,
     hot: hotWanted,
+    agents: agents.on,
   };
   const canReact = mayStartReaction({
     ...inputs,
@@ -696,7 +708,7 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     to: reactions?.nightTo ?? 0,
     // Anything above sleepy wakes it (excitement cannot start while it sleeps).
     busy: inputs.message !== null || inputs.thinking || inputs.voice ||
-      inputs.hot || reaction !== null,
+      inputs.hot || inputs.agents || reaction !== null,
     stage: squashRef,
     reducedMotion: props.reducedMotion,
   });
@@ -717,7 +729,7 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
   const life = useCompanionLife({
     ...base,
     dragging: drag.dragging,
-    held: reaction !== null || hotWanted || sleep.asleep,
+    held: reaction !== null || hotWanted || agents.on || sleep.asleep,
     stage: squashRef,
     reducedMotion: props.reducedMotion,
     dispatch,
@@ -753,6 +765,9 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     if (showHot) onHotShown.current?.();
   }, [showHot]);
 
+  // "2 Coding agents working", on the companion's tooltip.
+  const agentsNote = agentsHint(agents.busy);
+
   const status = feed.status;
   const statusLabel = status
     ? `${status.adapter}: ${
@@ -775,6 +790,7 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
       data-voice={voicePhase}
       data-speaking={voice?.speaking ? "true" : "false"}
       data-face={face.layer}
+      data-agents-busy={agents.busy > 0 ? String(agents.busy) : undefined}
       data-look={look?.id}
     >
       {look?.css && <style data-testid="companion-look-css">{look.css}</style>}
@@ -844,7 +860,11 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
           <Avatar
             look={look}
             label={name}
-            state={model.avatar.state}
+            state={face.think &&
+                (model.avatar.state === "idle" ||
+                  model.avatar.state === "blink")
+              ? "think"
+              : model.avatar.state}
             mood={faceMood(current, model.avatar.state) ?? face.mood}
             voice={faceVoiceTurn}
             level={faceVoiceTurn === "listening"
@@ -866,9 +886,10 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
               ? `Close the chat with ${name}`
               : `Talk to ${name}`}
             aria-expanded={chatOpen}
-            title={chatOpen
+            title={(chatOpen
               ? `Close the chat (drag to move ${name})`
-              : `Talk to ${name} (drag to move it)`}
+              : `Talk to ${name} (drag to move it)`) +
+              (agentsNote && ` · ${agentsNote}`)}
             onClick={poke}
           />
         </div>

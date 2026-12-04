@@ -13,12 +13,15 @@ import {
   AgentSessions,
   type AgentStartRequest,
   type AgentUpdate,
+  type QueueOp,
 } from "../lib/agent/sessions.ts";
+import { sanitizeAnswers } from "../lib/agent/interactive.ts";
 import {
   AGENT_KINDS,
   type AgentAdapter,
   type AgentKind,
   type AgentSessionSpec,
+  type AnswerDetail,
   PERMISSION_MODES,
   type PermissionMode,
 } from "../lib/agent/adapter.ts";
@@ -344,7 +347,12 @@ export const sendAgentInput = objectSchema<{ id: string; message: unknown }>(
 );
 
 export const answerAgentInput = objectSchema<
-  { id: string; requestId: string; decision: "allow" | "always" | "deny" }
+  {
+    id: string;
+    requestId: string;
+    decision: "allow" | "always" | "deny";
+    detail?: AnswerDetail;
+  }
 >((v, issues) => {
   const decision = (["allow", "always", "deny"] as const).find((d) =>
     d === v.decision
@@ -355,12 +363,58 @@ export const answerAgentInput = objectSchema<
       path: ["decision"],
     });
   }
+  // A question card's answers, a plan's next mode, a refusal's note.
+  const raw = typeof v.detail === "object" && v.detail !== null
+    ? v.detail as Record<string, unknown>
+    : {};
+  const answers = sanitizeAnswers(raw.answers);
+  const mode = PERMISSION_MODES.find((m) => m === raw.mode);
+  const message = typeof raw.message === "string" && raw.message.trim()
+    ? raw.message.slice(0, 4000)
+    : undefined;
+  const detail: AnswerDetail = {
+    ...(answers ? { answers } : {}),
+    ...(mode ? { mode } : {}),
+    ...(message ? { message } : {}),
+  };
   return {
     id: str(v, "id", issues, 64),
     requestId: str(v, "requestId", issues, 128),
     decision: decision ?? "deny",
+    ...(Object.keys(detail).length > 0 ? { detail } : {}),
   };
 });
+
+/** `agentQueue`'s input: the session and the change to its queue. */
+export const queueAgentInput = objectSchema<{ id: string; op: QueueOp }>(
+  (v, issues) => {
+    const id = str(v, "id", issues, 64);
+    const raw = typeof v.op === "object" && v.op !== null
+      ? v.op as Record<string, unknown>
+      : {};
+    const index = typeof raw.index === "number" && Number.isInteger(raw.index)
+      ? raw.index
+      : -1;
+    const was = typeof raw.was === "string" ? raw.was : "";
+    switch (raw.op) {
+      case "clear":
+      case "sendNow":
+        return { id, op: { op: raw.op } };
+      case "remove":
+        return { id, op: { op: "remove", index, was } };
+      case "edit":
+        if (typeof raw.text === "string" && raw.text.length <= 100_000) {
+          return { id, op: { op: "edit", index, was, text: raw.text } };
+        }
+    }
+    issues.push({
+      message:
+        "op is edit (index, was, text), remove (index, was), clear or sendNow",
+      path: ["op"],
+    });
+    return { id, op: { op: "clear" } };
+  },
+);
 
 export const restartAgentInput = objectSchema<
   { id: string } & AgentRestartPatch

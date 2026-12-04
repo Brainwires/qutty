@@ -74,6 +74,11 @@ So six pictures (`idle`, `happy`, `sad`, `surprised`, `thinking`, `sleepy`)
 already cover every mood. A good order to draw them in is the order of the
 table.
 
+`thinking` also shows while a Coding tile's agent runs a turn (Settings →
+Companion → Reactions → Think while Coding agents work, on by default). It gives
+way to everything the companion does for a reason of its own, the hot face too,
+and goes back a moment after the last agent stops or waits for you.
+
 `listening`, `thinking` and `speaking` also cover the voice turn: when the look
 has no `listening` picture, the companion keeps the mood's picture and swells
 gently with your voice instead.

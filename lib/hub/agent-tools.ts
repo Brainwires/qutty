@@ -238,6 +238,16 @@ function rowMessages(
       }];
     case "notice":
       return [{ ...base, kind: "notice", text: row.text }];
+    case "plan": {
+      // A plan the agent wrote out (Codex's): what it said.
+      const c = cut(`Plan:\n\n${row.text}`, MAX_REPLY);
+      return [{
+        ...base,
+        kind: "assistant",
+        text: c.text,
+        ...(c.cut ? { truncated: true as const } : {}),
+      }];
+    }
     case "error":
       return [{ ...base, kind: "error", text: row.text }];
     case "footer":

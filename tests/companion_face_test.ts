@@ -445,6 +445,7 @@ const REACTION_DEFAULTS = {
   reactMinS: 20,
   reactAnyCommand: false,
   reactBubble: true,
+  thinkAgents: true,
   quoteOfDay: true,
   encourage: false,
   encourageEvery: "sometimes" as const,

@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+## 0.8.16 — 2026-12-04
+
+- Companion: Cutie thinks along while your Coding agents work. While any Coding
+  tile's agent is running a turn, the companion wears its thinking face (head
+  back, eyes up, the dots), and goes back to normal a moment after the last one
+  finishes or stops to wait for you. Its tooltip says how many are working ("2
+  Coding agents working"). Questions, messages, its own thinking, the voice
+  turn, reactions and the hot face still come first; it wakes the companion from
+  sleep, and the idle expressions pause meanwhile. It works in the window, over
+  web tiles and in the floating window. Agents in terminal tiles don't count.
+  Turn it off in Settings → Companion → Reactions → "Think while Coding agents
+  work" (on by default).
+
+- Coding tiles: the agent's questions are a card now. Claude Code's
+  AskUserQuestion shows each question with its options (one, or several where it
+  allows), their descriptions and an Other field; Answer sends what you picked
+  back to Claude as its answers (it used to get nothing). The same card answers
+  Codex's questions (`requestUserInput`) and the forms MCP servers ask for
+  through Codex, and an ACP agent's forms (`elicitation/create`).
+- Coding tiles: a plan card for Claude Code's plan mode: the plan as markdown,
+  Approve, Approve + accept edits (Claude goes on without asking for edits), and
+  Keep planning with a note. The header's mode follows Claude out of plan mode.
+  Codex's written plans and an ACP agent's markdown plans show as plan cards to
+  read.
+- Coding tiles: a to-do checklist at the top of the transcript that stays put
+  while you scroll (click to collapse it), from Claude Code's TodoWrite and Task
+  tools, Codex's plan updates and an ACP agent's plan. Each TodoWrite row is a
+  one-line summary ("1/3 done · Running the tests") instead of raw JSON.
+- Coding tiles: a subagent's work (Claude Code's Task, Codex's sub-agent
+  threads, an ACP agent's sub-agent sessions) is nested under the call that
+  started it, collapsed to "3 tools…" and opened with a click (or by itself
+  while it waits for you), with the subagent's answer at the end. Claude Code
+  now forwards its subagents' text and thinking to the tile.
+- Coding tiles: queued messages can be edited or removed before they go; Send
+  now stops the turn and sends them, Clear drops them. Stopping a turn (Esc)
+  keeps the queue, paused, instead of throwing it away.
+- Coding ▸ Codex: Revert in the Changes tab works for Codex's changes (their
+  diffs applied in reverse; a file Codex created is removed), and a command's
+  output streams into its row as it runs.
+
 ## 0.8.15 — 2026-12-04
 
 - Coding ▸ Antigravity: Qutty's chat view on Google's Antigravity CLI (`agy`),

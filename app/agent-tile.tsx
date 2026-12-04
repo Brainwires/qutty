@@ -23,7 +23,9 @@
 //   (quiet, collapsed), tool calls as cards with a status icon and a summary that expand to the
 //   diff, the command and its output, or the input and result; permission questions with Allow,
 //   Allow always and Deny, inside the tool call they are about; a footer per turn (done · tok/s ·
-//   time · cost). Empty, a centred intro: the backend's avatar, "Ask Claude anything", the folder.
+//   time · cost). The agent's questions are question cards and its plans plan cards; its to-do
+//   list or plan steps are a sticky checklist over the transcript; a subagent's work nests under
+//   its tool call, collapsed to "3 tools…" (app/agent-interactive.tsx). Empty, a centred intro: the backend's avatar, "Ask Claude anything", the folder.
 //   It sticks to the bottom unless you scrolled up ("Jump to latest": a pill centred over the
 //   transcript's bottom edge, just above the prompt box, in a zero-height dock between the two so
 //   it follows the box as it grows; the companion keeps off it, `data-companion-avoid`).
@@ -66,10 +68,13 @@ import {
   bannerText,
   contextPercent,
   diffLines,
+  type DisplayItem,
   displayItems,
   footerText,
   formatDuration,
   type Row,
+  SUBAGENT_TOOLS,
+  subagentProgress,
   toolSummary,
   toolTitle,
   type Transcript,
@@ -101,6 +106,19 @@ import {
   parseMarkdown,
 } from "../lib/agent/markdown.ts";
 import { lastReply } from "../lib/agent/prompt-box.ts";
+import {
+  isPlanApproval,
+  isQuestion,
+  todoWriteItems,
+} from "../lib/agent/interactive.ts";
+import {
+  type CardAnswer,
+  PlanCard,
+  planOf,
+  QuestionCard,
+  TodoList,
+  TodoPanel,
+} from "./agent-interactive.tsx";
 import { harnessSpec, promptPlaceholder } from "../lib/workspace/harness.ts";
 import type { TerminalEntry } from "../lib/workspace/store.ts";
 import { type AgentStore, type AgentTileState } from "./use-agents.ts";
@@ -819,13 +837,9 @@ export function AgentBody(
             hooks={{
               accept: (marks) =>
                 hooks.store.markReviewed(id, marks),
-              // Codex reports its file changes as diffs, not edits Qutty can undo.
-              ...(agentOf(entry, state) !== "codex"
-                ? {
-                  revert: (paths: string[]) =>
-                    hooks.store.revert(id, paths),
-                }
-                : {}),
+              // Codex's changes are known as diffs: they revert by applying them in reverse.
+              revert: (paths: string[]) =>
+                hooks.store.revert(id, paths),
               ...(hooks.openInEditor
                 ? { openInEditor: hooks.openInEditor }
                 : {}),
@@ -840,6 +854,9 @@ export function AgentBody(
         onScroll={onScroll}
         hidden={showChanges}
       >
+        {t?.todos && t.todos.items.length > 0 && (
+          <TodoPanel items={t.todos.items} />
+        )}
         <div class="agent-log" data-testid="agent-log">
           {state?.failed && (
             <div class="agent-row agent-error" data-testid="agent-failed">
@@ -984,10 +1001,23 @@ function Rows(
     agent: AgentKind | undefined;
   },
 ) {
+  return <Items {...props} items={displayItems(props.t.rows)} />;
+}
+
+/** Display items (the transcript's, or a subagent's under its tool call). */
+function Items(
+  props: {
+    items: readonly DisplayItem[];
+    t: Transcript;
+    hooks: AgentTileHooks;
+    tileId: string;
+    agent: AgentKind | undefined;
+  },
+) {
   const { t } = props;
   return (
     <>
-      {displayItems(t.rows).map((item) =>
+      {props.items.map((item) =>
         item.kind === "group"
           ? (
             <ToolGroup
@@ -1006,10 +1036,96 @@ function Rows(
               tileId={props.tileId}
               agent={props.agent}
               {...(item.permission ? { question: item.permission } : {})}
+              {...(item.children ? { children: item.children } : {})}
             />
           )
       )}
     </>
+  );
+}
+
+/** Whether any question under these items is still open (a collapsed subagent opens for it). */
+function asksInside(items: readonly DisplayItem[], t: Transcript): boolean {
+  return items.some((i) =>
+    i.kind === "row" &&
+    ((i.permission && !i.permission.decision &&
+      t.asking.includes(i.permission.id)) ||
+      (i.row.type === "permission" && !i.row.decision &&
+        t.asking.includes(i.row.id)) ||
+      (i.children !== undefined && asksInside(i.children, t)))
+  );
+}
+
+/**
+ * A subagent's tool call (Claude Code's Task / Agent, a Codex sub-agent, an ACP sub-agent): its
+ * description, its progress ("3 tools…"), and what it did nested under it once expanded (open by
+ * itself while it asks a question); its final answer at the end.
+ */
+function SubagentRow(
+  props: {
+    row: Extract<Row, { type: "tool" }>;
+    items: readonly DisplayItem[];
+    t: Transcript;
+    hooks: AgentTileHooks;
+    tileId: string;
+    agent: AgentKind | undefined;
+    question?: ReactNode;
+  },
+) {
+  const { row, t } = props;
+  const [open, setOpen] = useState(false);
+  const asking = asksInside(props.items, t);
+  const shown = open || asking;
+  const title = toolTitle(row.name, row.input, t.cwd);
+  const running = row.status === "running";
+  return (
+    <div
+      class="agent-row agent-tool agent-subagent"
+      data-part="agent-subagent"
+      data-testid="agent-subagent"
+      data-tool={row.name}
+      data-status={row.status}
+      data-open={shown ? "true" : undefined}
+    >
+      <button
+        type="button"
+        class="agent-tool-head"
+        data-testid="agent-subagent-head"
+        aria-expanded={shown}
+        onClick={() => setOpen(!open)}
+      >
+        <span class="agent-mark agent-tool-dot" data-status={row.status}>
+          ●
+        </span>
+        <span class="agent-tool-name">{title.name}</span>
+        {title.arg && <span class="agent-tool-arg">({title.arg})</span>}
+        <Chevron />
+      </button>
+      {props.question}
+      <div class="agent-tool-sum" data-testid="agent-subagent-progress">
+        <span class="agent-elbow">⎿</span>{" "}
+        {subagentProgress(props.items, running)}
+        {row.dropped ? ` · ${row.dropped} earlier rows not kept` : ""}
+        {!running && row.status !== "done" ? ` · ${toolSummary(row)}` : ""}
+      </div>
+      {shown && (
+        <div class="agent-subagent-log" data-testid="agent-subagent-log">
+          <Items
+            items={props.items}
+            t={t}
+            hooks={props.hooks}
+            tileId={props.tileId}
+            agent={props.agent}
+          />
+          {row.status === "done" && row.result?.trim() && (
+            <div class="agent-row agent-text agent-subagent-result">
+              <span class="agent-mark agent-bullet">●</span>
+              <Markdown text={row.result} openUrl={props.hooks.openUrl} />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1022,10 +1138,21 @@ function RowView(
     agent: AgentKind | undefined;
     /** The tool call's permission question, drawn under its head. */
     question?: Extract<Row, { type: "permission" }>;
+    /** A subagent's tool call: what it did. */
+    children?: DisplayItem[];
   },
 ) {
   const { row, hooks } = props;
   const q = props.question;
+  const answer = (id: string): CardAnswer => (d, detail) =>
+    hooks.store.answer(props.tileId, id, d, detail);
+  const openQ = (r: Extract<Row, { type: "permission" }>) =>
+    !r.decision && props.t.asking.includes(r.id);
+  const markdown = (text: string) => (
+    <Markdown text={text} openUrl={hooks.openUrl} />
+  );
+  // Claude Code goes on in another mode once a plan is approved (`setMode`).
+  const claude = props.agent === undefined || props.agent === "claude";
   switch (row.type) {
     case "user":
       return (
@@ -1060,27 +1187,91 @@ function RowView(
       );
     case "thinking":
       return <Thinking row={row} />;
-    case "tool":
+    case "tool": {
+      // The agent's question, as a card in its call's place.
+      if (q && isQuestion(q.toolName, q.input)) {
+        return <QuestionCard row={q} open={openQ(q)} onAnswer={answer(q.id)} />;
+      }
+      if (isPlanApproval(row.name)) {
+        return (
+          <PlanCard
+            text={planOf(q, row.input)}
+            {...(q ? { question: q } : {})}
+            open={q ? openQ(q) : false}
+            modes={claude}
+            {...(q ? { onAnswer: answer(q.id) } : {})}
+            markdown={markdown}
+          />
+        );
+      }
+      const permission = q && (
+        <Permission
+          row={q}
+          t={props.t}
+          agent={props.agent}
+          inline
+          onAnswer={(d) => hooks.store.answer(props.tileId, q.id, d)}
+        />
+      );
+      if (props.children?.length || SUBAGENT_TOOLS.has(row.name)) {
+        return (
+          <SubagentRow
+            row={row}
+            items={props.children ?? []}
+            t={props.t}
+            hooks={hooks}
+            tileId={props.tileId}
+            agent={props.agent}
+            question={permission}
+          />
+        );
+      }
       return (
         <ToolRow row={row} t={props.t}>
-          {q && (
-            <Permission
-              row={q}
-              t={props.t}
-              agent={props.agent}
-              inline
-              onAnswer={(d) => hooks.store.answer(props.tileId, q.id, d)}
-            />
-          )}
+          {permission}
         </ToolRow>
       );
+    }
     case "permission":
+      if (isQuestion(row.toolName, row.input)) {
+        return (
+          <QuestionCard
+            row={row}
+            open={openQ(row)}
+            onAnswer={answer(row.id)}
+            {...(typeof row.input.server === "string"
+              ? { from: row.input.server }
+              : {})}
+          />
+        );
+      }
+      if (isPlanApproval(row.toolName)) {
+        return (
+          <PlanCard
+            text={planOf(row, undefined)}
+            question={row}
+            open={openQ(row)}
+            modes={claude}
+            onAnswer={answer(row.id)}
+            markdown={markdown}
+          />
+        );
+      }
       return (
         <Permission
           row={row}
           t={props.t}
           agent={props.agent}
           onAnswer={(d) => hooks.store.answer(props.tileId, row.id, d)}
+        />
+      );
+    case "plan":
+      return (
+        <PlanCard
+          text={row.text}
+          open={false}
+          modes={false}
+          markdown={markdown}
         />
       );
     case "error":
@@ -1239,6 +1430,17 @@ function ToolGroup(
 function ToolDetailView(props: { row: Extract<Row, { type: "tool" }> }) {
   const { row } = props;
   const d = row.detail;
+  // The to-do list as it was then (the panel over the transcript has it as it is now).
+  const todos = row.name === "TodoWrite"
+    ? todoWriteItems(row.input)
+    : undefined;
+  if (todos) {
+    return (
+      <div class="agent-detail" data-testid="agent-detail">
+        <TodoList items={todos} />
+      </div>
+    );
+  }
   if (d?.patch && d.patch.length > 0) {
     return (
       <pre class="agent-detail agent-diff" data-testid="agent-diff">
@@ -1576,6 +1778,14 @@ function Prompt(
         ? "Queue (Enter): sent when this turn is done"
         : "Send (Enter)"}
       queue={t?.queue ?? []}
+      queueActions={{
+        paused: t?.queuePaused ?? false,
+        edit: (index, was, text) =>
+          store.queue(id, { op: "edit", index, was, text }),
+        remove: (index, was) => store.queue(id, { op: "remove", index, was }),
+        sendNow: () => store.queue(id, { op: "sendNow" }),
+        clear: () => store.queue(id, { op: "clear" }),
+      }}
       own={() =>
         (t?.rows ?? []).flatMap((r) => r.type === "user" ? [r.text] : [])}
       onSend={(text, files) => {

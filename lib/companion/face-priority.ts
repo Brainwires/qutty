@@ -7,13 +7,16 @@
  *   > thinking / a voice turn
  *   > a reaction (sad or celebrate, brief: lib/companion/reactions.ts)
  *   > hot (lib/sysstats.ts)
+ *   > agents (a Coding tile's agent runs a turn: the thinking face; lib/companion/agents-busy.ts)
  *   > excited (the pointer came near: lib/companion/face-life.ts)
  *   > sleepy (at night: lib/companion/sleepy.ts)
  *   > idle life (micro-expressions, the eyes on the pointer)
  *
  * A face lower in the list never covers one above it; a reaction that arrives while a higher face
  * is up is dropped (it is brief news, stale a moment later), and anything above sleepy wakes
- * the companion.
+ * the companion. The agents' thinking face is the companion's own thinking face, drawn while it
+ * stands idle; everything the companion does for a reason of its own covers it, and the faces it
+ * makes only when idle (excited, sleepy, the idle life) give way to it.
  *
  * Client-safe and pure.
  *
@@ -31,6 +34,7 @@ export const FACE_LAYERS = [
   "voice",
   "reaction",
   "hot",
+  "agents",
   "excited",
   "sleepy",
   "life",
@@ -50,6 +54,11 @@ export interface FaceInputs {
   readonly reaction: ReactionKind | null;
   /** The machine is hot (and Settings allows the hot face). */
   readonly hot: boolean;
+  /**
+   * A Coding tile's agent runs a turn (and Settings allows the face): the companion thinks along
+   * (lib/companion/agents-busy.ts).
+   */
+  readonly agents: boolean;
   /** The pointer's excitement is on. */
   readonly excited: boolean;
   /** The companion sleeps (at night, idle). */
@@ -69,6 +78,7 @@ export function topLayer(i: FaceInputs): FaceLayer {
   if (i.voice) return "voice";
   if (i.reaction) return "reaction";
   if (i.hot) return "hot";
+  if (i.agents) return "agents";
   if (i.excited) return "excited";
   if (i.sleepy) return "sleepy";
   return "life";
@@ -88,10 +98,16 @@ export function wakesCompanion(i: FaceInputs): boolean {
 export interface FaceChoice {
   readonly layer: FaceLayer;
   /**
-   * The mood to wear when no message gives one (the reaction's, excited, sleepy); `undefined`
-   * leaves the overlay's own (a message's mood, thinking) or none.
+   * The mood to wear when no message gives one (the reaction's, thinking along with the agents,
+   * excited, sleepy); `undefined` leaves the overlay's own (a message's mood, thinking) or none.
    */
   readonly mood: FaceMood | undefined;
+  /**
+   * Draw the thinking move (head back, eyes up, the dots) while the companion stands idle: it
+   * thinks along with the agents. Only drawn; the companion's own moves (face-machine.ts) are not
+   * touched, so its own thinking and the hot face work as before.
+   */
+  readonly think: boolean;
   /** The hot face. */
   readonly hot: boolean;
   /** The idle life (micro-expressions, delight) may show. */
@@ -103,10 +119,18 @@ export function chooseFace(i: FaceInputs): FaceChoice {
   const layer = topLayer(i);
   const mood: FaceMood | undefined = layer === "reaction"
     ? (i.reaction === "celebrate" ? "success" : "sad")
+    : layer === "agents"
+    ? "thinking"
     : layer === "excited"
     ? "excited"
     : layer === "sleepy"
     ? "sleepy"
     : undefined;
-  return { layer, mood, hot: layer === "hot", life: layer === "life" };
+  return {
+    layer,
+    mood,
+    think: layer === "agents",
+    hot: layer === "hot",
+    life: layer === "life",
+  };
 }

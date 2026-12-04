@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "denext";
 import {
   agentDefaultName,
   type AgentMessage,
+  type AnswerDetail,
   type PermissionDecision,
 } from "../lib/agent/adapter.ts";
 import type { RevertResult } from "../lib/agent/changes.ts";
@@ -19,6 +20,7 @@ import type {
   AgentRestartPatch,
   AgentSnapshot,
   AgentUpdate,
+  QueueOp,
 } from "../lib/agent/sessions.ts";
 import {
   reduceTranscript,
@@ -303,6 +305,7 @@ export class AgentStore {
     const e = u.event;
     const transcript = reduceTranscript(s.snap.transcript, e);
     let review = s.review;
+    let spec = s.snap.spec;
     switch (e.kind) {
       case "session":
         if (e.sessionId !== s.snap.transcript.sessionId) {
@@ -311,6 +314,13 @@ export class AgentStore {
         break;
       case "user":
         review = false;
+        break;
+      case "permissionMode":
+        // Claude Code left plan mode (a plan approved): the header's mode follows it.
+        if (e.mode !== spec.permissionMode) {
+          spec = { ...spec, permissionMode: e.mode };
+          this.#events.meta(tileId, { mode: e.mode });
+        }
         break;
       case "modes":
         // The agent changed its own mode (a plan it left): the tile reopens in it.
@@ -338,7 +348,7 @@ export class AgentStore {
     this.#set(tileId, {
       ...s,
       review,
-      snap: { ...s.snap, seq: u.seq, transcript },
+      snap: { ...s.snap, seq: u.seq, spec, transcript },
     });
   }
 
@@ -359,11 +369,28 @@ export class AgentStore {
     if (id) void this.#backend.agentInterrupt(id).catch(() => {});
   }
 
-  answer(tileId: string, requestId: string, decision: PermissionDecision) {
+  /**
+   * Answer a question (with a question card's answers, the mode a plan was approved into, a
+   * refusal's note).
+   */
+  answer(
+    tileId: string,
+    requestId: string,
+    decision: PermissionDecision,
+    detail?: AnswerDetail,
+  ) {
     const id = this.agentOf(tileId);
     if (id) {
-      void this.#backend.agentAnswer(id, requestId, decision).catch(() => {});
+      void this.#backend.agentAnswer(id, requestId, decision, detail).catch(
+        () => {},
+      );
     }
+  }
+
+  /** Change the queue of waiting messages (edit, remove, clear, send now). */
+  queue(tileId: string, op: QueueOp): void {
+    const id = this.agentOf(tileId);
+    if (id) void this.#backend.agentQueue(id, op).catch(() => {});
   }
 
   /**

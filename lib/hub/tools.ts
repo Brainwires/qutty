@@ -29,6 +29,7 @@ import { tileInput } from "./tile-input.ts";
 import { MAX_READ_LINES } from "./mirror.ts";
 import type { CompanionTools } from "../companion/inference-brain.ts";
 import type {
+  PermissionAnswer,
   PermissionDecision,
   PermissionRequest,
 } from "../agent/adapter.ts";
@@ -585,8 +586,14 @@ export function buildToolRegistry(
 export interface HubAgentTiles {
   /** Whether tile `tileId` is an agent tile. */
   has(tileId: string): boolean;
-  /** Ask the user, in the tile, whether its agent may run a tool. */
-  approve(tileId: string, req: PermissionRequest): Promise<PermissionDecision>;
+  /**
+   * Ask the user, in the tile, whether its agent may run a tool: the decision, or the whole
+   * answer (an AskUserQuestion's answers, the mode a plan was approved into).
+   */
+  approve(
+    tileId: string,
+    req: PermissionRequest,
+  ): Promise<PermissionDecision | PermissionAnswer>;
 }
 
 /** Options of {@linkcode createHubHandler}. */
@@ -705,8 +712,10 @@ export function createHubHandler(
         }
         const req = approveToolArgs(args);
         if (!req) return fail('"tool_name" must be the name of a tool');
-        const decision = await opts.agents.approve(who.tileId, req);
-        return ok(JSON.stringify(approveToolReply(decision, req.input)));
+        const answer = await opts.agents.approve(who.tileId, req);
+        return ok(
+          JSON.stringify(approveToolReply(answer, req.input, req.toolName)),
+        );
       }
       if (!tools.hasTool(name)) return fail(`unknown tool: ${name}`);
       if (!canCall(who, name)) {
