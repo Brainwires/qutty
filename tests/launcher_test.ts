@@ -447,6 +447,7 @@ Deno.test("launchTree: not-installed tools stay listed, flagged with the tool to
       "Terminal/Hermes Agent": "hermes",
       "Terminal/OpenClaw": "openclaw",
       "Coding/Codex": "codex",
+      "Coding/Antigravity": "agy",
       "Coding/Ollama": "ollama",
       "Coding/Ollama models…": "ollama",
     },
