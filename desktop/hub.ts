@@ -94,6 +94,8 @@ import {
 } from "./hub-socket.ts";
 import { DenoTcpListener } from "./hub-tcp.ts";
 import { installRelay } from "./hub-relay.ts";
+import { hubSelfTest } from "./hub-selftest.ts";
+import { runSelfTest } from "./persist-selftest.ts";
 import { isAbsolutePath, joinLike, parentDir } from "../lib/os-path.ts";
 import { ipcChannelPath } from "./ipc.ts";
 import { askVisibleIn, hubEventTarget, workspaces } from "./workspace-host.ts";
@@ -1299,6 +1301,10 @@ async function start(host: DesktopExtensionHost): Promise<void> {
     ended: (id) => hub.ended(id),
   });
   hub.installResumeProvider();
+  // `QUTTY_PTY_SELFTEST=hub`: a tile served through the installed shims (desktop/hub-selftest.ts).
+  if (Deno.env.get("QUTTY_PTY_SELFTEST") === "hub") {
+    runSelfTest("hub", () => hubSelfTest(hub));
+  }
   globalThis.addEventListener("unload", () => {
     hub.stop().catch(() => {/* exiting */});
   });
