@@ -1,18 +1,24 @@
 /**
- * The blur behind the companion where it is docked over a web page (Settings → Companion → Blur
- * behind the companion over web pages; lib/companion/dock.ts): the native backdrop its dock's
- * window puts behind the page, and the companion's own tint the page lays over it, so the glass
- * reads as the companion's rather than the system's grey.
+ * The glass card behind the companion where it is docked over a web page (Settings → Companion →
+ * Glass card behind the companion over web pages; lib/companion/dock.ts): a rounded card the dock's
+ * page draws in CSS behind the companion, its buttons, and its bubble or chat box, in the
+ * companion's own colours, so it reads on a pure white page and on a dark one alike.
  *
- * - The backdrop ({@linkcode glassBackdrop}): macOS vibrancy, a heavy material picked by the
- *   theme's scheme (`hud` on a dark theme, `popover` on a light one); on Linux, KWin's blur
- *   (`appCapabilities().windowBlur`; Denext's `"acrylic"` asks the runtime for it); elsewhere none,
- *   and the dock stays the plain transparent window.
- * - The tint ({@linkcode companionGlass}): from the companion's palette, which is the theme's (the
- *   bubble's paper is `--panel`, its wire `--accent`; public/styles.css `.companion-overlay`), so
- *   it follows light and dark and a skin's colours. Set as `--companion-glass` and
- *   `--companion-glass-edge` on the document ({@linkcode applyCompanionGlass}); the glass is the
- *   `[data-part="companion-glass"]` skin part, which a skin may restyle (docs/skins.md).
+ * - The card ({@linkcode companionGlass}): its fill from the companion's palette, which is the
+ *   theme's (the bubble's paper is `--panel`, its wire `--accent`; public/styles.css
+ *   `.companion-overlay`), or the look's own colour. A light theme gets a light, nearly opaque
+ *   frosted card, a dark theme a dark one; both with a sheen from the top (the glass's highlight),
+ *   a hairline edge and a soft drop shadow. Set as `--companion-glass`, `--companion-glass-edge`,
+ *   `--companion-glass-sheen` and `--companion-glass-shadow` on the document
+ *   ({@linkcode applyCompanionGlass}); the card is the `[data-part="companion-glass"]` skin part,
+ *   which a skin may restyle (docs/skins.md). The page's CSS can't blur the web page (another
+ *   window draws it; `backdrop-filter` sees nothing behind the dock's window), so the card is
+ *   opaque enough to stand without a blur.
+ * - A native backdrop under it ({@linkcode glassBackdrop}): macOS vibrancy, OFF for now. The
+ *   runtime draws its material in the window's inactive state (the dock's window is never key) and
+ *   square-cornered, a flat dark rectangle; it comes back only where the runtime can keep the
+ *   material active and round its corners ({@linkcode VIBRANCY_STATE_CAP} and
+ *   {@linkcode VIBRANCY_CORNER_RADIUS_CAP} both reported by `windowCapabilities()`).
  *
  * Client-safe and pure.
  *
@@ -20,58 +26,119 @@
  */
 
 import { type ColorTheme, mixHex, rgbTriplet } from "../workspace/themes.ts";
+import { DOCK_CARD_RADIUS } from "./dock.ts";
+
+/**
+ * The `windowCapabilities()` flag that says `setWindowBackdrop("vibrancy", { state })` can keep
+ * the material active in a window that is never key. Denext's name for it (targeting the runtime's
+ * 3.0.0-denext.38); not in Denext 4.24's types, so it is read structurally. Update it here if
+ * Denext renames it.
+ */
+export const VIBRANCY_STATE_CAP = "vibrancyState";
+
+/**
+ * The `windowCapabilities()` flag that says `setWindowBackdrop("vibrancy", { cornerRadius })`
+ * rounds the material's corners. Denext's name for it, as {@linkcode VIBRANCY_STATE_CAP}.
+ */
+export const VIBRANCY_CORNER_RADIUS_CAP = "vibrancyCornerRadius";
 
 /** The native backdrop behind a dock's page (`setWindowBackdrop`'s arguments). */
-export type GlassBackdrop =
-  | { readonly backdrop: "vibrancy"; readonly material: "hud" | "popover" }
-  | { readonly backdrop: "acrylic" };
+export interface GlassBackdrop {
+  readonly backdrop: "vibrancy";
+  readonly material: "hud" | "popover";
+  /** Kept active whether or not the window is key (the dock's never is). */
+  readonly state: "active";
+  /** The material's corners, as round as the card's (CSS px). */
+  readonly cornerRadius: number;
+}
 
-/** What {@linkcode glassBackdrop} reads of `windowCapabilities()` and `appCapabilities()`. */
+/** What {@linkcode glassBackdrop} reads of `windowCapabilities()`. */
 export interface GlassCaps {
   /** `windowCapabilities().vibrancy`: macOS vibrancy. */
   readonly vibrancy?: unknown;
-  /** `appCapabilities().windowBlur`: KWin blurs behind translucent windows (Linux). */
-  readonly windowBlur?: unknown;
+  /** `windowCapabilities()[VIBRANCY_STATE_CAP]`. */
+  readonly [VIBRANCY_STATE_CAP]?: unknown;
+  /** `windowCapabilities()[VIBRANCY_CORNER_RADIUS_CAP]`. */
+  readonly [VIBRANCY_CORNER_RADIUS_CAP]?: unknown;
+}
+
+/** The slice of `windowCapabilities()` the glass reads, from whatever the runtime reports. */
+export function glassCapsOf(caps: unknown): GlassCaps {
+  const c = (caps ?? {}) as Record<string, unknown>;
+  return {
+    vibrancy: c.vibrancy,
+    [VIBRANCY_STATE_CAP]: c[VIBRANCY_STATE_CAP],
+    [VIBRANCY_CORNER_RADIUS_CAP]: c[VIBRANCY_CORNER_RADIUS_CAP],
+  };
 }
 
 /**
- * The backdrop a dock's window gets on this system, for a theme of `scheme`, or `null` (none: the
- * plain transparent window).
+ * The native backdrop a dock's window gets on this system, for a theme of `scheme`, or `null`
+ * (none: the CSS card alone, in the plain transparent window).
  *
- * - macOS: vibrancy. `hud` on a dark theme: the heaviest, darkest blur AppKit has, made for
- *   panels floating over other content. `popover` on a light one: as heavy a blur, and light
- *   (`hud` stays dark whatever the appearance, which a light tint can't lift).
- * - Linux with KWin's blur: `"acrylic"`, which the runtime turns into KWin's blur behind the
- *   window (its strength is KWin's Blur effect's setting).
+ * Only macOS vibrancy, and only where the runtime reports all three of `vibrancy`,
+ * {@linkcode VIBRANCY_STATE_CAP} and {@linkcode VIBRANCY_CORNER_RADIUS_CAP}: then a heavy material
+ * picked by the scheme (`hud` on a dark theme, `popover` on a light one), kept active, its corners
+ * as round as the card's. No runtime reports the last two yet, so today this is always `null`.
  */
 export function glassBackdrop(
   caps: GlassCaps | null,
   scheme: ColorTheme["scheme"],
 ): GlassBackdrop | null {
-  if (caps?.vibrancy === true) {
-    return {
-      backdrop: "vibrancy",
-      material: scheme === "dark" ? "hud" : "popover",
-    };
+  if (
+    caps?.vibrancy !== true || caps[VIBRANCY_STATE_CAP] !== true ||
+    caps[VIBRANCY_CORNER_RADIUS_CAP] !== true
+  ) {
+    return null;
   }
-  if (caps?.windowBlur === "kwin-x11" || caps?.windowBlur === "kwin-wayland") {
-    return { backdrop: "acrylic" };
-  }
-  return null;
+  return {
+    backdrop: "vibrancy",
+    material: scheme === "dark" ? "hud" : "popover",
+    state: "active",
+    cornerRadius: DOCK_CARD_RADIUS,
+  };
 }
 
-/** The companion's tint over the backdrop: CSS colours. */
+/** The companion's glass card: CSS values. */
 export interface CompanionGlass {
   /** The fill (`--companion-glass`). */
   readonly tint: string;
   /** The hairline round its edge (`--companion-glass-edge`). */
   readonly edge: string;
+  /** The highlight from its top, over the fill (`--companion-glass-sheen`, a CSS image). */
+  readonly sheen: string;
+  /** Its drop shadow and inner top highlight (`--companion-glass-shadow`, a `box-shadow`). */
+  readonly shadow: string;
 }
 
-/** How much of the companion's wire colour is in the tint, and how opaque it is, per scheme. */
+/**
+ * Per scheme: how much of the companion's wire colour is in the fill and how opaque it is; the
+ * edge's colour (`edgeTo`: what the wire is mixed with) and opacity; the sheen's and the shadow's.
+ * The shadows reach at most 12px past the card (lib/companion/dock.ts `DOCK_SHADOW_PAD`).
+ */
 const GLASS = {
-  dark: { accent: 0.16, alpha: 0.55, edgeAccent: 0.5, edgeAlpha: 0.45 },
-  light: { accent: 0.12, alpha: 0.5, edgeAccent: 0.45, edgeAlpha: 0.35 },
+  dark: {
+    accent: 0.14,
+    alpha: 0.62,
+    edgeAccent: 0.3,
+    edgeTo: "#ffffff",
+    edgeAlpha: 0.22,
+    sheen:
+      "linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0) 45%)",
+    shadow:
+      "inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 5px 10px -3px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3)",
+  },
+  light: {
+    accent: 0.1,
+    alpha: 0.74,
+    edgeAccent: 0.45,
+    edgeTo: null,
+    edgeAlpha: 0.4,
+    sheen:
+      "linear-gradient(180deg, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0) 45%)",
+    shadow:
+      "inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 5px 10px -3px rgba(0, 0, 0, 0.22), 0 1px 3px rgba(0, 0, 0, 0.1)",
+  },
 } as const;
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -80,10 +147,11 @@ const rgba = (hex: string, alpha: number) =>
   `rgba(${rgbTriplet(hex)}, ${alpha})`;
 
 /**
- * The companion's tint for `theme`: the bubble's paper (`--panel`) with a little of its wire
- * (`--accent`) in it, half see-through so the blur shows; its edge a hairline nearer the wire.
- * Dark themes take a little more of both, so the glass reads over bright pages. A token that is
- * not `#rrggbb` (a broken skin) falls back to the companion's own teal on paper.
+ * The companion's glass card for `theme`: the bubble's paper (`--panel`) with a little of its wire
+ * (`--accent`) in it; on a light theme a light card, 74% opaque, on a dark theme a dark one, 62%;
+ * its edge a hairline (nearer the wire on a light theme, a faint light rim on a dark one), a sheen
+ * from the top and a soft shadow. A token that is not `#rrggbb` (a broken skin) falls back to the
+ * companion's own teal on paper.
  *
  * @param tint The look's own colour (lib/companion/looks.ts `BuiltinLook.tint`: Bubbles' blue,
  *   Mooey's pink), in place of the theme's accent; none (Cutie, a user look): the accent.
@@ -103,7 +171,9 @@ export function companionGlass(
     : "#17a08a";
   return {
     tint: rgba(mixHex(accent, panel, g.accent), g.alpha),
-    edge: rgba(mixHex(accent, panel, g.edgeAccent), g.edgeAlpha),
+    edge: rgba(mixHex(accent, g.edgeTo ?? panel, g.edgeAccent), g.edgeAlpha),
+    sheen: g.sheen,
+    shadow: g.shadow,
   };
 }
 
@@ -112,11 +182,16 @@ export interface GlassTarget {
   style: { setProperty(name: string, value: string): void };
 }
 
-/** Put the tint on the document element: `--companion-glass`, `--companion-glass-edge`. */
+/**
+ * Put the card's look on the document element: `--companion-glass`, `--companion-glass-edge`,
+ * `--companion-glass-sheen`, `--companion-glass-shadow`.
+ */
 export function applyCompanionGlass(
   el: GlassTarget,
   glass: CompanionGlass,
 ): void {
   el.style.setProperty("--companion-glass", glass.tint);
   el.style.setProperty("--companion-glass-edge", glass.edge);
+  el.style.setProperty("--companion-glass-sheen", glass.sheen);
+  el.style.setProperty("--companion-glass-shadow", glass.shadow);
 }

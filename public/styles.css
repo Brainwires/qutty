@@ -4542,10 +4542,14 @@ kbd {
 }
 /* The floating companion's own window (app/companion/floating-companion.tsx): a transparent page,
    the companion at its bottom left with the bubble and the chat box above it. The window lets
-   clicks through outside them (app/companion/use-floating-window.ts). */
+   clicks through outside them (app/companion/use-floating-window.ts). Transparent from the first
+   paint (`:has`, before the page's script marks <html>) and whatever a skin gives the body: only
+   what the companion draws shows. */
 html[data-floating],
-html[data-floating] body {
-  background: transparent;
+html[data-floating] body,
+html:has(.floating-companion),
+html:has(.floating-companion) body {
+  background: transparent !important;
 }
 .floating-companion {
   position: fixed;
@@ -4575,24 +4579,48 @@ html[data-floating] body {
   top: 0;
   bottom: auto;
 }
-/* Over a web page, under a blur (app/companion/use-dock-glass.ts): the dock's window has a native
-   backdrop and is cut to what the page draws, from the companion's corner, so the overlay keeps
-   the dock's whole width (the window's can be less) and nothing reflows as the window is cut.
-   The glass is the companion's tint over the backdrop, with a rounded edge: the skin part
-   `companion-glass`, coloured by `--companion-glass` and `--companion-glass-edge`
-   (lib/companion/glass.ts, from the theme's panel and accent) and rounded by
-   `--companion-glass-radius`. */
+/* Over a web page, on its glass card (app/companion/use-dock-glass.ts): the dock's window is cut to
+   the card from the companion's corner, with `--dock-pad` round it for the card's shadow, so the
+   overlay keeps the dock's whole width (the window's can be less), `--dock-pad` and the card's own
+   room (`--dock-card-pad`) in from the window's corner edges, and nothing reflows as the window is
+   cut. The card is the skin part `companion-glass`, laid round what the companion draws (its box
+   set by the page): filled by `--companion-glass` under `--companion-glass-sheen`, edged by
+   `--companion-glass-edge`, shadowed by `--companion-glass-shadow` (lib/companion/glass.ts, from
+   the theme's panel and accent) and rounded by `--companion-glass-radius` (no more than
+   `--dock-card-radius-cap`, which the page sets from the card's size). It catches clicks; the
+   window lets them through everywhere else. Under a native backdrop (`data-dock-native`) the card
+   fills the window, which is the backdrop's size. */
 .floating-companion[data-dock-fit] .companion-overlay {
+  left: calc(var(--dock-pad, 0px) + var(--dock-card-pad, 0px));
   right: auto;
-  width: var(--dock-frame-width, 100%);
+  bottom: calc(var(--dock-pad, 0px) + var(--dock-card-pad, 0px));
+  width: calc(
+    var(--dock-frame-width, 100%) - 2 * var(--dock-card-pad, 0px)
+  );
+}
+.floating-companion[data-dock-fit] .companion-overlay[data-corner^="top"] {
+  top: calc(var(--dock-pad, 0px) + var(--dock-card-pad, 0px));
+  bottom: auto;
 }
 .companion-glass {
   position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--companion-glass-edge, transparent);
+  border-radius: min(
+    var(--companion-glass-radius, 24px),
+    var(--dock-card-radius-cap, 24px)
+  );
+  background: var(--companion-glass-sheen, none),
+    var(--companion-glass, transparent);
+  box-shadow: var(--companion-glass-shadow, none);
+  pointer-events: auto;
+}
+.floating-companion:not([data-dock-native]) .companion-glass:not([data-placed]) {
+  visibility: hidden;
+}
+.floating-companion[data-dock-native] .companion-glass {
   inset: 0;
-  border-radius: var(--companion-glass-radius, 16px);
-  background: var(--companion-glass, transparent);
-  box-shadow: inset 0 0 0 1px var(--companion-glass-edge, transparent);
-  pointer-events: none;
+  box-shadow: none;
 }
 .floating-companion[data-dock-hidden],
 .companion-overlay[data-docked] {
