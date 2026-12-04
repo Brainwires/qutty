@@ -10,6 +10,10 @@
 // lib/workspace/mdi-menu.ts); the tiled view's patterns sit between them. In the free-form view the
 // button reads Free-form. With the native menus on (desktop app), the Tiles list is the Window
 // menu's and leaves this menu; the View choice and the patterns, with their previews, stay.
+//
+// The layout menu also has the window's Always on Top (lib/workspace/pin.ts; greyed out, with
+// why, where the runtime cannot), and while it is on a pin glyph sits in the bar
+// (`[data-part="pin"]`), which turns it off.
 
 import {
   type ReactNode,
@@ -38,6 +42,11 @@ import { LaunchMenu, type LaunchMenuProps } from "./launch-menu.tsx";
 import { SysMeter } from "./sys-meter.tsx";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import type { Smoothed } from "../lib/sysstats.ts";
+import {
+  PIN_LABEL,
+  type PinSupport,
+  pinTooltip,
+} from "../lib/workspace/pin.ts";
 
 export interface SwitcherBarProps {
   state: WorkspaceState;
@@ -94,6 +103,8 @@ export interface SwitcherBarProps {
   stats?: Smoothed;
   /** The Workspaces menu (desktop app), before the settings button. */
   workspaces?: ReactNode;
+  /** The window's Always on Top (app/use-window-pin.ts); absent: no item, no glyph. */
+  pin?: { pinned: boolean; support: PinSupport; onToggle(): void };
 }
 
 /**
@@ -766,6 +777,20 @@ export function SwitcherBar(props: SwitcherBarProps) {
           </div>
         )}
         {props.stats && <SysMeter stats={props.stats} vertical={vertical} />}
+        {props.pin?.pinned && (
+          <button
+            type="button"
+            class="bar-btn bar-pin"
+            data-part="pin"
+            data-testid="bar-pin"
+            aria-pressed="true"
+            aria-label={`${PIN_LABEL}: on`}
+            title={pinTooltip(true, props.pin.support)}
+            onClick={props.pin.onToggle}
+          >
+            <PinGlyph />
+          </button>
+        )}
         <div class="menu-anchor">
           <button
             type="button"
@@ -837,6 +862,15 @@ export function SwitcherBar(props: SwitcherBarProps) {
                   <span class="menu-label">{PATTERN_INFO[p].label}</span>
                 </button>
               ))}
+              {props.pin && (
+                <PinMenuSection
+                  {...props.pin}
+                  onPick={() => {
+                    setMenu("none");
+                    props.pin?.onToggle();
+                  }}
+                />
+              )}
               {!props.nativeMenus && (
                 <TilesMenuSection
                   view={view}
@@ -885,6 +919,53 @@ export function SwitcherBar(props: SwitcherBarProps) {
         </button>
       </div>
     </nav>
+  );
+}
+
+/**
+ * The layout menu's Window section: Always on Top, a checkbox, greyed out with why where the
+ * runtime cannot. `aria-disabled` rather than `disabled`: a disabled button shows no tooltip in
+ * every WebView, and the tooltip is the why.
+ */
+function PinMenuSection(props: {
+  pinned: boolean;
+  support: PinSupport;
+  onPick(): void;
+}) {
+  const { supported } = props.support;
+  const on = supported && props.pinned;
+  return (
+    <div class="menu-section" data-testid="window-menu">
+      <div class="menu-sep" role="separator" />
+      <div class="menu-heading">Window</div>
+      <button
+        type="button"
+        role="menuitemcheckbox"
+        aria-checked={on}
+        aria-disabled={supported ? undefined : "true"}
+        class={`menu-item${on ? " is-active" : ""}`}
+        data-testid="pin-item"
+        title={pinTooltip(props.pinned, props.support)}
+        onClick={() => {
+          if (supported) props.onPick();
+        }}
+      >
+        <span class="menu-check" aria-hidden="true">{on ? "✓" : ""}</span>
+        <span class="menu-label">{PIN_LABEL}</span>
+      </button>
+    </div>
+  );
+}
+
+/** Always on Top's mark in the bar: a pushpin. */
+function PinGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <path
+        d="M10.2 1.8l4 4-1.4.6-2.6 2.6.3 3.2-1.3 1.3-2.7-2.7-3.6 3.6-.9-.9 3.6-3.6L2.9 7.2l1.3-1.3 3.2.3L10 3.6z"
+        fill="currentColor"
+      />
+    </svg>
   );
 }
 

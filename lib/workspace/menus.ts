@@ -7,8 +7,8 @@
  *
  * The bar, macOS: Qutty (About, Settings… ⌘,, Hide, Hide Others, Show All, Quit: the page's
  * `setAppMenu`), Shell, Edit (the standard roles: the page's `setAppMenu`), View, Window (Denext's:
- * Minimize, Zoom, Reopen Closed Window, the open windows, then this window's tiles, then Bring All
- * to Front), Help. Linux and Windows: Shell (with Settings… at its end), View, Window, Help, in
+ * Minimize, Zoom, Reopen Closed Window, the open windows, then this window's tiles and Always on
+ * Top, then Bring All to Front), Help. Linux and Windows: Shell (with Settings… at its end), View, Window, Help, in
  * each window's own menu bar. They get no Edit menu and no roles: a GTK accelerator wins over the
  * page, so Edit's Ctrl+C / Ctrl+V / Ctrl+A would never reach the shell. Windows names things its
  * way: Shell ends with Settings… (Ctrl+,, Windows Terminal's) and Exit, and Help has About Qutty;
@@ -57,6 +57,7 @@ import {
 } from "./store.ts";
 import type { TileControl } from "./tile-controls.ts";
 import { CLOSE_AND_END_ITEM } from "./windows.ts";
+import { pinMenuLabel, type PinSupport } from "./pin.ts";
 import {
   type LaunchNode,
   type LaunchSection,
@@ -113,6 +114,8 @@ export const ITEM = {
   about: "qutty:help:about",
   /** Shell → Exit (Windows; macOS quits from the app menu). */
   exit: "qutty:app:exit",
+  /** Window → Always on Top (lib/workspace/pin.ts): the window's own item, no shortcut. */
+  alwaysOnTop: "qutty:window:always-on-top",
 } as const;
 
 /** Where Help → "Qutty on GitHub" goes. */
@@ -561,6 +564,14 @@ export interface NativeMenuInput {
   webFocused?: boolean;
   /** Every tile, in the switcher bar's order (⌘1 is the first). */
   tiles: readonly MenuTile[];
+  /** Window → Always on Top: on or off, and whether it can be (absent: no item). */
+  pin?: WindowPinInput;
+}
+
+/** Window → Always on Top's input: the window's state and what the runtime can do. */
+export interface WindowPinInput {
+  pinned: boolean;
+  support: PinSupport;
 }
 
 /**
@@ -571,6 +582,7 @@ export interface NativeMenuInput {
 export function menuInput(
   state: WorkspaceState,
   broadcast: boolean,
+  pin?: WindowPinInput,
 ): NativeMenuInput {
   const byId = new Map(state.terminals.map((t) => [t.id, t]));
   const tiles: MenuTile[] = barOrderIds(state).flatMap((id) => {
@@ -596,6 +608,7 @@ export function menuInput(
       t.id === state.focusedId && t.web !== undefined
     ),
     tiles,
+    ...(pin ? { pin } : {}),
   };
 }
 
@@ -672,9 +685,11 @@ export interface MoveMenuInput {
 }
 
 /**
- * The window's own Window-menu items: its tiles (⌘1–⌘9), next / previous / last tile, and with
+ * The window's own Window-menu items: its tiles (⌘1–⌘9), next / previous / last tile, with
  * `moves` "Move Tile to <window>" for each other window and "Move Tile to New Window" (as the tile
- * header's menu; flat items, since the window items have no submenus).
+ * header's menu; flat items, since the window items have no submenus), and last, with `input.pin`,
+ * Always on Top: a checkmark item with no shortcut, greyed out (and saying so: a native item has
+ * no tooltip) where the runtime cannot keep the window on top.
  */
 export function windowMenuItems(
   input: NativeMenuInput,
@@ -689,7 +704,8 @@ export function windowMenuItems(
       ? { accelerator: platformAccelerator(`CmdOrCtrl+${i + 1}`, platform)! }
       : {}),
   })).filter((t) => plain(t.id!, MAX_ID) && plain(t.label!, MAX_LABEL));
-  if (tiles.length === 0) return [];
+  const pin = pinItem(input.pin);
+  if (tiles.length === 0) return pin;
   const many = input.tiles.filter((t) => !t.minimized).length > 1;
   const nav = (id: string, label: string): DesktopWindowMenuAppItem => {
     const accelerator = acceleratorOf(id, platform);
@@ -719,7 +735,19 @@ export function windowMenuItems(
     nav(ITEM.previousTile, "Previous Tile"),
     nav(ITEM.lastTile, "Last Used Tile"),
     ...(move.length > 0 ? [{ type: "separator" as const }, ...move] : []),
+    ...(pin.length > 0 ? [{ type: "separator" as const }, ...pin] : []),
   ];
+}
+
+/** Window → Always on Top (none without `pin`). */
+function pinItem(pin: WindowPinInput | undefined): DesktopWindowMenuAppItem[] {
+  if (!pin) return [];
+  return [{
+    id: ITEM.alwaysOnTop,
+    label: pinMenuLabel(pin.support),
+    checked: pin.support.supported && pin.pinned,
+    enabled: pin.support.supported,
+  }];
 }
 
 /** What a click on a native item asks the key window's page to do. */
@@ -759,7 +787,9 @@ export type MenuAction =
   /** Source Control for the focused terminal (`show`: at its worktrees). */
   | { kind: "sourceControl"; show?: "worktrees" }
   /** A browser command for the focused web tile (app/web-tile.tsx `runWebCommand`). */
-  | { kind: "web"; command: WebKeyCommand };
+  | { kind: "web"; command: WebKeyCommand }
+  /** Window → Always on Top on / off (lib/workspace/pin.ts). */
+  | { kind: "alwaysOnTop" };
 
 const KEY_ITEMS: Record<string, KeyCommand> = {
   [ITEM.newTile]: { kind: "newTerminal" },
@@ -820,6 +850,7 @@ export function menuAction(id: string): MenuAction | null {
     return { kind: "agentChat", ...(agent ? { agent } : {}), presetId };
   }
   if (id === ITEM.zoomTogether) return { kind: "zoomTogether" };
+  if (id === ITEM.alwaysOnTop) return { kind: "alwaysOnTop" };
   if (id === ITEM.sourceControl || id === ITEM.launchSourceControl) {
     return { kind: "sourceControl" };
   }
@@ -858,13 +889,14 @@ export function menuAction(id: string): MenuAction | null {
 
 /**
  * Whether the page acts on `action` now. While a modal dialog has the keyboard only its own
- * shortcut's item (Connections…, which closes it) works, as with the keys.
+ * shortcut's item (Connections…, which closes it) works, as with the keys, and Always on Top (the
+ * window's, not the workspace's: the dialog stays up in the window, on top or not).
  */
 export function menuActionAllowed(
   action: MenuAction,
   modalOpen: boolean,
 ): boolean {
-  return !modalOpen ||
+  return !modalOpen || action.kind === "alwaysOnTop" ||
     (action.kind === "key" && action.command.kind === "openConnections");
 }
 

@@ -741,7 +741,8 @@ Deno.test("docks: transparent, frameless, non-activating, on top, on its window'
   assertEquals(o.frameless, true);
   assertEquals(o.transparent, true);
   assertEquals(o.focusable, false);
-  assertEquals(o.alwaysOnTop, "floating");
+  // Above its window even when that window is set Always on Top ("floating").
+  assertEquals(o.alwaysOnTop, "status");
   assertEquals(o.skipTaskbar, true);
   assertEquals(o.visibleOnAllWorkspaces, false);
   assertEquals(o.resizable, false);

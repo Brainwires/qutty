@@ -171,6 +171,7 @@ import {
   closeWindow,
   onCloseRequested,
   openWindow,
+  setAlwaysOnTop,
   setWindowTitle,
   windowCapabilities,
 } from "denext/desktop/window";
@@ -802,6 +803,7 @@ export function createDesktopBackend(
       setWindowTitle,
       onCloseRequested,
       windowCapabilities,
+      setAlwaysOnTop: (on: boolean) => setAlwaysOnTop(on),
     };
   const pty = desktopExtension<typeof ptyExtension>("pty");
   const ssh = desktopExtension<typeof sshExtension>("ssh");

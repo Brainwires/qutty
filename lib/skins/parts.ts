@@ -36,6 +36,10 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   ),
   part("bar", "The switcher bar (a toolbar on any edge of the window)."),
   cls("bar-btn", "A button in the bar (+, layout, settings, …)."),
+  part(
+    "pin",
+    "The pin in the bar while the window is Always on Top (a `.bar-btn`; a click turns it off).",
+  ),
   part("chips", "The strip of tile chips in the bar."),
   part("chip", "One tile's chip (a tab); `.is-focused` on the focused tile's."),
   cls("chip-close", "A chip's close button."),
