@@ -362,7 +362,15 @@ function clickGuardScript(): void {
           : ""
       }`
       : String(t);
-  for (const type of ["pointerdown", "pointerup", "click", "keydown"]) {
+  for (
+    const type of [
+      "pointerdown",
+      "pointerup",
+      "click",
+      "contextmenu",
+      "keydown",
+    ]
+  ) {
     addEventListener(type, (e) => {
       const at = e instanceof MouseEvent ? ` at ${e.clientX},${e.clientY}` : "";
       const key = e instanceof KeyboardEvent ? ` ${e.key}` : "";
@@ -397,7 +405,10 @@ function clickGuardScript(): void {
     swallow = true;
     block(e);
   }, true);
-  for (const type of ["mousedown", "pointerup", "mouseup", "click"]) {
+  // A right press that missed opens no context menu either (`App.rightClick`).
+  for (
+    const type of ["mousedown", "pointerup", "mouseup", "click", "contextmenu"]
+  ) {
     addEventListener(type, (e) => {
       if (swallow) block(e);
     }, true);
@@ -925,7 +936,27 @@ export class App {
    * (whatever the press set off, such as a tile moving, happens meanwhile), then release at the
    * same point. `click()` presses and releases at once, before anything can move.
    */
-  async slowClick(selector: string, holdMs = 250): Promise<void> {
+  slowClick(selector: string, holdMs = 250): Promise<void> {
+    return this.#aimedPress(selector, "left", holdMs);
+  }
+
+  /**
+   * A real right click (press and release of the right button) at the centre of `selector`,
+   * aimed as `click` aims: once the element has stopped moving and nothing covers it; a press
+   * that lands elsewhere (the element moved after the check) is swallowed, its context menu
+   * included, and aimed again. A tile that just entered (or arrived from another window) still
+   * scales and slides into place: a point measured meanwhile lands beside its header.
+   */
+  rightClick(selector: string): Promise<void> {
+    return this.#aimedPress(selector, "right", 0);
+  }
+
+  /** Press `button` on `selector`, hold it `holdMs`, release (`slowClick`, `rightClick`). */
+  async #aimedPress(
+    selector: string,
+    button: "left" | "right",
+    holdMs: number,
+  ): Promise<void> {
     // The press must land on `selector`, as `click`'s does: the element can move between the
     // point check and the press (the chip strip's smooth scroll toward the focused chip starts a
     // frame or more late), and a press that lands on something else is swallowed whole by the
@@ -936,22 +967,29 @@ export class App {
       const pt = await this.#clickablePoint(selector);
       await mouse.move(pt.x, pt.y);
       const armed = await this.#armClickGuard(selector);
-      await mouse.down();
+      await mouse.down({ button });
       landed = armed ? await this.#disarmClickGuard() : "ok";
       if (landed === "ok") {
         await new Promise((r) => setTimeout(r, holdMs));
-        await mouse.up();
+        await mouse.up({ button });
         return;
       }
       // Swallowed (the guard drops the release too): let go and aim again.
-      await mouse.up();
+      await mouse.up({ button });
       console.warn(
-        `e2e: a held press on ${selector} landed on ${landed}; aiming again`,
+        `e2e: a ${button} press on ${selector} landed on ${landed}; aiming again`,
       );
     }
     throw new Error(
-      `pressing ${selector}: the press kept landing elsewhere (last on ${landed})`,
+      `pressing ${selector} (${button}): the press kept landing elsewhere (last on ${landed})`,
     );
+  }
+
+  /** The page's last presses, keys and focus changes, with times (for a failure's message). */
+  pageTrace(): Promise<string[]> {
+    return this.eval(() =>
+      (globalThis as { __clickGuard?: ClickGuard }).__clickGuard?.trace ?? []
+    ).catch(() => []);
   }
 
   /** Arm the page's click guard for `selector` (false: the page has no guard). */

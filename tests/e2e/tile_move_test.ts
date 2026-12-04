@@ -6,17 +6,17 @@
 
 import { assert, assertEquals } from "@std/assert";
 import { type App, suite, waitFor } from "./harness.ts";
-import { rightClick } from "./link_helpers.ts";
 
-/** The middle of tile `id`'s header (its title). */
-async function headerPoint(app: App, id: string) {
-  return await app.eval((tid: string) => {
-    const el = document.querySelector(
-      `[data-testid=tile][data-id="${tid}"] [data-testid=tile-title]`,
-    )!;
-    const r = el.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  }, id);
+/**
+ * Right-click tile `id`'s header (its title) to open its menu. The tile must be shown (a tile
+ * that just entered, or arrived from another window, starts at 0.96 scale and grows into place)
+ * and still: a point measured mid-growth lands below the header once it settles, in the
+ * terminal, which has no such menu. `App.rightClick` waits for that and checks where it landed.
+ */
+async function openHeaderMenu(app: App, id: string): Promise<void> {
+  await app.rightClick(
+    `[data-testid=tile][data-id="${id}"][data-phase=shown] [data-testid=tile-title]`,
+  );
 }
 
 /** The tile ids of a page, in creation order. */
@@ -30,11 +30,43 @@ function tileIds(app: App): Promise<string[]> {
 
 /** The actions of the open "Move to Window" menu. */
 async function menuActions(app: App): Promise<string[]> {
-  await waitFor(
-    () => app.exists("[data-testid=tile-move-menu]"),
-    3000,
-    "the Move to Window menu",
-  );
+  try {
+    await waitFor(
+      () => app.exists("[data-testid=tile-move-menu]"),
+      3000,
+      "the Move to Window menu",
+    );
+  } catch (err) {
+    // Say what the page saw: its tiles (phase, focus, rect), what is under each title's middle,
+    // and its last presses.
+    const tiles = await app.eval(() =>
+      [...document.querySelectorAll<HTMLElement>("[data-testid=tile]")].map(
+        (el) => {
+          const r = el.getBoundingClientRect();
+          const t = el.querySelector("[data-testid=tile-title]")
+            ?.getBoundingClientRect();
+          const under = t
+            ? document.elementFromPoint(t.x + t.width / 2, t.y + t.height / 2)
+            : null;
+          return `${el.dataset.id} phase=${el.dataset.phase} focused=${el.dataset.focused} rect=${
+            [r.x, r.y, r.width, r.height].map(Math.round).join(",")
+          } under-title=${
+            under
+              ? `${under.tagName.toLowerCase()}.${
+                [...under.classList].join(".")
+              }`
+              : "nothing"
+          }`;
+        },
+      )
+    ).catch((e) => [`(no tiles: ${e})`]);
+    const trace = await app.pageTrace();
+    throw new Error(
+      `${(err as Error).message}\n  tiles:\n    ${
+        tiles.join("\n    ")
+      }\n  page trace:\n    ${trace.join("\n    ")}`,
+    );
+  }
   return await app.eval(() =>
     [
       ...document.querySelectorAll<HTMLElement>(
@@ -59,7 +91,7 @@ suite("tile move", (test) => {
         assertEquals(peerBefore.length, 1);
 
         // The header's menu lists the other window.
-        await rightClick(app, await headerPoint(app, moving));
+        await openHeaderMenu(app, moving);
         assertEquals(await menuActions(app), ["source-control", "move:demo-B"]);
         await app.click(
           '[data-testid=tile-move-menu-item][data-action="move:demo-B"]',
@@ -114,7 +146,7 @@ suite("tile move", (test) => {
       // Alone: a right click on a header lists no window (no other window, no tear-off in the
       // demo), only the terminal's own "Source Control for This Folder".
       const [only] = await app.ensureTerminals(1);
-      await rightClick(app, await headerPoint(app, only));
+      await openHeaderMenu(app, only);
       assertEquals(await menuActions(app), ["source-control"]);
       await app.press("Escape");
       await waitFor(
@@ -128,7 +160,7 @@ suite("tile move", (test) => {
         await app.page.bringToFront();
         await app.ensureTerminals(2);
         const moving = (await tileIds(app))[1];
-        await rightClick(app, await headerPoint(app, moving));
+        await openHeaderMenu(app, moving);
         assertEquals(await menuActions(app), ["source-control", "move:demo-D"]);
         await app.click(
           '[data-testid=tile-move-menu-item][data-action="move:demo-D"]',
@@ -141,7 +173,7 @@ suite("tile move", (test) => {
         await peer.page.bringToFront();
         await peer.run(arrived, "echo went-over");
         // And back again, to the first window.
-        await rightClick(peer, await headerPoint(peer, arrived));
+        await openHeaderMenu(peer, arrived);
         assertEquals(await menuActions(peer), [
           "source-control",
           "move:demo-C",
