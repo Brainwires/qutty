@@ -32,7 +32,7 @@
  *   or to the internal network's gateway with the network off; Docker Desktop provides the name
  *   by itself;
  * - on Windows (Docker Desktop, Linux containers; lib/sandbox/windows.ts): `-v` binds of the
- *   Windows paths, the project at `/work`, the hub's Linux files (`~/.qutty/sandbox`) at
+ *   Windows paths, the project at its own path in WSL's form (`/mnt/c/…`), the hub's Linux files (`~/.qutty/sandbox`) at
  *   `/opt/qutty`, the shims as `/usr/local/bin` wrappers; a project inside WSL is created by that
  *   distro's docker CLI ({@linkcode SandboxSpec.windows}).
  *
@@ -42,10 +42,11 @@
 import type { SandboxSettings } from "./settings.ts";
 import {
   bindSource,
+  reservedProjectDir,
   SANDBOX_HUB_DIR,
   volumeArg,
-  WINDOWS_PROJECT_DIR,
   windowsProject,
+  windowsProjectDir,
 } from "./windows.ts";
 
 /** The volume every window's sandbox keeps `$HOME` (`/root`) on. */
@@ -145,6 +146,11 @@ export function sandboxSpec(
       ? windowsProject(settings.project)
       : undefined;
     if (project?.kind === "refused") throw new Error(project.message);
+    const dir = settings.project
+      ? windowsProjectDir(settings.project)
+      : undefined;
+    const reserved = dir === undefined ? undefined : reservedProjectDir(dir);
+    if (reserved) throw new Error(reserved);
     windows = project?.kind === "wsl" ? { distro: project.distro } : {};
   }
   const user = (facts.linux || windows?.distro !== undefined) && facts.user &&
@@ -248,7 +254,9 @@ export function runArgs(
       mount(dir, `${HOST_CONFIG_DIR}/${baseName(dir)}`, true)
     ),
   ];
-  const projectDir = spec.windows ? WINDOWS_PROJECT_DIR : spec.project;
+  const projectDir = spec.windows
+    ? windowsProjectDir(spec.project) ?? ""
+    : spec.project;
   return [
     "run",
     "-d",
@@ -285,7 +293,7 @@ export function runArgs(
 
 /**
  * Windows' binds (`-v source:target[:ro]`): the hub's Linux files at {@linkcode SANDBOX_HUB_DIR},
- * the project at {@linkcode WINDOWS_PROJECT_DIR}, the host agent configs under
+ * the project at its own path in WSL's form ({@linkcode windowsProjectDir}), the host agent configs under
  * {@linkcode HOST_CONFIG_DIR}. Each source as the CLI that creates the container sees it
  * (lib/sandbox/windows.ts `bindSource`); one that cannot be mounted throws.
  */
@@ -303,7 +311,7 @@ function windowsMounts(spec: SandboxSpec): string[] {
     ...(spec.project
       ? volumeArg(
         source(spec.project),
-        WINDOWS_PROJECT_DIR,
+        windowsProjectDir(spec.project)!,
         !spec.projectWritable,
       )
       : []),

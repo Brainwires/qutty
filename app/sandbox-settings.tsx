@@ -94,7 +94,7 @@ function useSandboxStatus(backend: PtyBackend | null, settingsKey: string) {
 export interface SandboxSettingsProps {
   settings: SandboxSettings;
   backend: PtyBackend | null;
-  /** Windows (Docker Desktop): the project is at /work inside, given as a Windows path. */
+  /** Windows (Docker Desktop): the project is given as a Windows path (inside: `/mnt/c/…`). */
   windows?: boolean;
   onChange(patch: Partial<SandboxSettings>): void;
 }
@@ -201,7 +201,7 @@ export function SandboxSettingsSection(props: SandboxSettingsProps) {
         />
         <span class="field-hint">
           {props.windows
-            ? "Mounted at /work inside; empty for none. A folder on a drive, or in WSL (\\\\wsl$\\…); not a network share. Tiles run as root inside, and Docker Desktop keeps the files they create yours; in a WSL folder they run as your WSL user."
+            ? "Mounted inside at its WSL-style path (C:\\src\\app → /mnt/c/src/app); empty for none. A folder on a drive, or in WSL (\\\\wsl$\\…); not a network share. Tiles run as root inside, and Docker Desktop keeps the files they create yours; in a WSL folder they run as your WSL user."
             : "Mounted at the same path inside; empty for none. Tiles run as root inside; on Linux they run as you, so the files they create are yours."}
         </span>
       </label>

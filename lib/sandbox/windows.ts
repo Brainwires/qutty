@@ -8,8 +8,9 @@
  *   which mode ({@linkcode windowsDockerState}): Linux containers are required, so Windows
  *   containers mode is refused with how to switch.
  * - **Bind mounts.** `-v <source>:<target>[:ro]`, which Docker Desktop's CLI accepts with a drive
- *   path (`C:\Users\Jane Doe\proj:/work`): no shell, so a space needs no quoting. The project is
- *   at {@linkcode WINDOWS_PROJECT_DIR}, the hub's Linux files at {@linkcode SANDBOX_HUB_DIR}.
+ *   path (`C:\Users\Jane Doe\proj:/mnt/c/Users/Jane Doe/proj`): no shell, so a space needs no
+ *   quoting. The project is at its own path in WSL's form ({@linkcode windowsProjectDir}), as
+ *   macOS mounts it at its host path; the hub's Linux files at {@linkcode SANDBOX_HUB_DIR}.
  *   A project inside WSL (`\\wsl$\<distro>\…`, `\\wsl.localhost\<distro>\…`) cannot be mounted by
  *   `docker.exe`; its container is created by the docker CLI inside that distro (Docker
  *   Desktop's WSL integration, the same engine) with the distro's own path, and the other mounts
@@ -32,8 +33,6 @@ import { claudeHooksSettings, claudeMcpConfig } from "../hub/launch.ts";
 import { dshPatch, opencodeConfig, wiringPaths } from "../hub/wiring.ts";
 import { QUTTY_HOOK_SCRIPT, QUTTY_MCP_SCRIPT } from "../hub/scripts.ts";
 
-/** Where a Windows project is mounted inside the container. */
-export const WINDOWS_PROJECT_DIR = "/work";
 /** Where `~/.qutty/sandbox` (the hub's Linux files) is mounted inside. */
 export const SANDBOX_HUB_DIR = "/opt/qutty";
 /** The host folder (under `~/.qutty`) that holds the hub's Linux files. */
@@ -217,30 +216,74 @@ function located(
 }
 
 /**
- * Where a sandboxed tile starts (Windows): the requested folder's place under
- * {@linkcode WINDOWS_PROJECT_DIR} when it is inside the project (a host path, or a container
- * path the page kept from a sandboxed tile), else the project folder, else the sandbox home.
+ * Where a Windows project is mounted inside the container: a unique, stable path from its host
+ * path, as macOS mounts a project at its own path (so agents' per-folder state in the shared home
+ * volume, such as Claude Code's `~/.claude/projects/<slug>` and Codex's threads by folder, stays
+ * apart per project). A drive folder takes WSL's form (`C:\Users\Jane Doe\my app` →
+ * `/mnt/c/Users/Jane Doe/my app`, what a WSL user sees too); a WSL folder its own Linux path.
+ * `undefined` for a path that cannot be mounted.
+ */
+export function windowsProjectDir(project: string): string | undefined {
+  const p = windowsProject(project);
+  if (p.kind === "drive") return wslMountPath(p.path);
+  if (p.kind === "wsl") return p.linuxPath;
+  return undefined;
+}
+
+/**
+ * The container folders a project may not be mounted at, over or under: `/`, the homes (the home
+ * volume), the hub's files, the host agent configs and the system's own folders.
+ */
+const RESERVED_DIRS = [
+  "/root",
+  "/home/qutty",
+  SANDBOX_HUB_DIR,
+  "/mnt/host",
+  "/bin",
+  "/dev",
+  "/etc",
+  "/lib",
+  "/proc",
+  "/sbin",
+  "/sys",
+  "/usr",
+];
+
+/** Why `dir` (a {@linkcode windowsProjectDir}) cannot be the project's place inside, if so. */
+export function reservedProjectDir(dir: string): string | undefined {
+  const clash = dir === "/"
+    ? "/"
+    : RESERVED_DIRS.find((r) =>
+      dir === r || dir.startsWith(`${r}/`) || r.startsWith(`${dir}/`)
+    );
+  return clash === undefined
+    ? undefined
+    : `The project folder would be mounted at ${dir}, which the sandbox needs for itself (${clash}). Pick a folder elsewhere.`;
+}
+
+/**
+ * Where a sandboxed tile starts (Windows): the requested folder's place under the project's
+ * {@linkcode windowsProjectDir} when it is inside the project (a host path, or a container path
+ * the page kept from a sandboxed tile), else the project folder, else the sandbox home.
  */
 export function windowsWorkdir(
   project: string,
   cwd: string | undefined,
   home: string,
 ): string {
-  if (!project) return home;
-  if (
-    cwd !== undefined &&
-    (cwd === WINDOWS_PROJECT_DIR || cwd.startsWith(`${WINDOWS_PROJECT_DIR}/`))
-  ) {
+  const target = project ? windowsProjectDir(project) : undefined;
+  if (target === undefined) return home;
+  if (cwd !== undefined && (cwd === target || cwd.startsWith(`${target}/`))) {
     return cwd;
   }
   const root = located(project);
   const here = cwd === undefined ? undefined : located(cwd);
-  if (!root || !here || root.fs !== here.fs) return WINDOWS_PROJECT_DIR;
+  if (!root || !here || root.fs !== here.fs) return target;
   const fold = (s: string) => root.caseless ? s.toLowerCase() : s;
   const base = root.path.replace(/\/$/, "");
-  if (fold(here.path) === fold(base)) return WINDOWS_PROJECT_DIR;
-  if (!fold(here.path).startsWith(`${fold(base)}/`)) return WINDOWS_PROJECT_DIR;
-  return `${WINDOWS_PROJECT_DIR}/${here.path.slice(base.length + 1)}`;
+  if (fold(here.path) === fold(base)) return target;
+  if (!fold(here.path).startsWith(`${fold(base)}/`)) return target;
+  return `${target}/${here.path.slice(base.length + 1)}`;
 }
 
 /** The POSIX shells a picked Windows shell may name inside (Git Bash's `bash.exe` → `bash`). */

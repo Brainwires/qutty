@@ -105,20 +105,23 @@ CI runs on a server image with no screen, so these need a person with a Windows
        containers. In Linux containers mode the status turns ready.
     2. Set the project to a folder with a space in its path
        (`C:\Users\<you>\src\my app`), mode Shared container, open a sandboxed
-       terminal: it starts in `/work`, `ls` lists the project, and a file made
-       inside (`touch /work/x`) shows in Explorer as yours.
+       terminal: it starts in `/mnt/c/Users/<you>/src/my app` (the project's own
+       path in WSL's form), `ls` lists the project, and a file made inside
+       (`touch x`) shows in Explorer as yours. A second project gets its own
+       folder inside, so `claude --resume` there lists only that project's
+       sessions.
     3. In that tile `ls -l /usr/local/bin/qutty-*` shows the two wrappers, and
        `qutty-hook say hi` makes the companion speak (the hub reached at
        `host.docker.internal` over the token). Run
        `netstat -ano | findstr <port>` (the port in `echo $QUTTY_HUB`) in
        PowerShell on the host: the hub listens on `127.0.0.1` only.
-    4.
-       - → sandboxed Claude Code: `/mcp` lists `qutty`, `list_peers` shows the
-         host tiles too.
+    4. A sandboxed Claude Code from the + menu: `/mcp` lists `qutty`, and
+       `list_peers` shows the host tiles too.
     5. A project in WSL (`\\wsl$\Ubuntu\home\<you>\proj`, with Docker Desktop's
        WSL integration on for that distro): the sandbox starts, `id` in a tile
-       shows your WSL user's ids, and a file made in `/work` belongs to you in
-       WSL. With the integration off, Settings says how to turn it on.
+       shows your WSL user's ids, it starts in `/home/<you>/proj`, and a file
+       made there belongs to you in WSL. With the integration off, Settings says
+       how to turn it on.
     6. A network share (`\\server\share\proj`) is refused with why.
     7. Quit Qutty: the container stops (`docker ps` no longer lists
        `qutty-sandbox-main`); with "Keep running" on, it stays.
@@ -472,20 +475,27 @@ containers**.
     -e HOME=/root -e IS_SANDBOX=1
     --mount type=volume,source=qutty-sandbox-home,target=/root
     -v "C:\Users\Jane Doe\.qutty\sandbox:/opt/qutty:ro"
-    -v "C:\Users\Jane Doe\src\my app:/work"
-    -w /work node:22-bookworm sh -c <entry script> qutty-sandbox /opt/qutty/bin
+    -v "C:\Users\Jane Doe\src\my app:/mnt/c/Users/Jane Doe/src/my app"
+    -w "/mnt/c/Users/Jane Doe/src/my app"
+    node:22-bookworm sh -c <entry script> qutty-sandbox /opt/qutty/bin
   ```
 
-  (the quotes show where each argument starts and ends; none are passed). The
-  project is at `/work`, and a tile opened in a subfolder starts at
-  `/work/<subfolder>`. A project inside WSL (`\\wsl$\<distro>\…` or
-  `\\wsl.localhost\<distro>\…`) cannot be mounted by `docker.exe`: its container
-  is created by the docker CLI inside that distro
-  (`wsl.exe -d <distro> --exec docker run …`, the same engine through Docker
-  Desktop's WSL integration), with the distro's own path and the other mounts as
-  `/mnt/c/…`. If that distro has no docker, Settings says to turn on Docker
-  Desktop → Settings → Resources → WSL integration for it. A network share
-  (`\\server\share\…`) is refused, with that reason.
+  (the quotes show where each argument starts and ends; none are passed). Each
+  project is mounted at its own path, as macOS mounts a project at its host
+  path: a drive folder in WSL's form (`C:\…` → `/mnt/c/…`, what a WSL user sees
+  too), a WSL folder at its Linux path. The home volume is shared by every
+  project, so this keeps the agents' per-folder state apart (Claude Code's
+  `~/.claude/projects/<folder>`, Codex's threads by folder): resuming in one
+  project never offers another's sessions. A tile opened in a subfolder starts
+  in the same subfolder inside. A WSL folder the sandbox needs for itself (`/`,
+  `/root`, `/home/qutty`, `/opt`, `/mnt`, `/usr`, …) is refused. A project
+  inside WSL (`\\wsl$\<distro>\…` or `\\wsl.localhost\<distro>\…`) cannot be
+  mounted by `docker.exe`: its container is created by the docker CLI inside
+  that distro (`wsl.exe -d <distro> --exec docker run …`, the same engine
+  through Docker Desktop's WSL integration), with the distro's own path and the
+  other mounts as `/mnt/c/…`. If that distro has no docker, Settings says to
+  turn on Docker Desktop → Settings → Resources → WSL integration for it. A
+  network share (`\\server\share\…`) is refused, with that reason.
 - **User.** Windows has no uid or gid (`getuid`/`getgid` are POSIX only and are
   not called). On a drive folder the tiles run as root, as on macOS: Docker
   Desktop's file sharing gives the files they make to your Windows user,

@@ -17,9 +17,10 @@
 // - Denext 4.12 has no window-closed hook: a second window's container stops when the app quits.
 // - Windows needs Docker Desktop in Linux containers mode (lib/sandbox/windows.ts has the rules):
 //   docker.exe from PATH or Docker Desktop's folders, `-v` binds of Windows paths (the project at
-//   `/work`), a WSL project created through that distro's docker, and the hub reached at
-//   `host.docker.internal`, which Docker Desktop forwards to the hub's 127.0.0.1 listener. The
-//   tiles run as root (a WSL project's: as the distro's user); `getuid`/`getgid` are POSIX only.
+//   its WSL-style path, `/mnt/c/…`), a WSL project created through that distro's docker, and the
+//   hub reached at `host.docker.internal`, which Docker Desktop forwards to the hub's 127.0.0.1
+//   listener. The tiles run as root (a WSL project's: as the distro's user); `getuid`/`getgid`
+//   are POSIX only.
 //
 // Nothing here may throw into the app's startup: without Docker the sandbox is `unavailable`
 // and Settings says why.
@@ -309,9 +310,9 @@ export class SandboxService {
 
 /**
  * The {@linkcode SandboxCommand} for a tile of a running sandbox. On Windows the folder is the
- * project's place under `/work`, a picked shell is used only when it is a POSIX one (Git Bash's
- * `bash.exe`: `bash`; PowerShell or cmd: the container's default), and an agent's command is its
- * bare name (`claude.cmd` → `claude`).
+ * project's place under its WSL-style path (`/mnt/c/…`), a picked shell is used only when it is
+ * a POSIX one (Git Bash's `bash.exe`: `bash`; PowerShell or cmd: the container's default), and an
+ * agent's command is its bare name (`claude.cmd` → `claude`).
  */
 export function sandboxPrepared(
   file: string,

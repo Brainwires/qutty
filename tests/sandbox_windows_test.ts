@@ -16,15 +16,16 @@ import {
   bindSource,
   containerCommand,
   containerShell,
+  reservedProjectDir,
   SANDBOX_HUB_DIR,
   sandboxHubFiles,
   sandboxHubPaths,
   WINDOWS_DOCKER_MESSAGES,
   WINDOWS_INFO_ARGS,
-  WINDOWS_PROJECT_DIR,
   windowsDockerCandidates,
   windowsDockerState,
   windowsProject,
+  windowsProjectDir,
   windowsWorkdir,
   WSL_DEFAULT_USER,
   wslMountPath,
@@ -300,11 +301,11 @@ Deno.test("windows sandbox: docker run argv for a project path with spaces", () 
     "-v",
     "C:\\Users\\Jane Doe\\.qutty\\sandbox:/opt/qutty:ro",
     "-v",
-    "C:\\Users\\Jane Doe\\src\\my app:/work",
+    "C:\\Users\\Jane Doe\\src\\my app:/mnt/c/Users/Jane Doe/src/my app",
     "-v",
     "C:\\Users\\Jane Doe\\.claude:/mnt/host/.claude:ro",
     "-w",
-    "/work",
+    "/mnt/c/Users/Jane Doe/src/my app",
     "img",
     "sh",
     "-c",
@@ -325,13 +326,13 @@ Deno.test("windows sandbox: docker run argv for a project path with spaces", () 
       network: false,
     }, winFacts()),
   );
-  assert(ro.includes("D:\\p:/work:ro"));
+  assert(ro.includes("D:\\p:/mnt/d/p:ro"));
   assertEquals(ro.slice(ro.indexOf("--network"), ro.indexOf("--network") + 2), [
     "--network",
     "none",
   ]);
   const none = runArgs(sandboxSpec(SHARED, winFacts()));
-  assertEquals(none.filter((a) => a.endsWith(":/work")), []);
+  assertEquals(none.filter((a) => a.includes(":/mnt/")), []);
   assertEquals(none[none.indexOf("-w") + 1], "/root");
 });
 
@@ -344,7 +345,7 @@ Deno.test("windows sandbox: a WSL project is created through its distro, as the 
   assertEquals(spec.user, { uid: 1000, gid: 1000 });
   const args = runArgs(spec);
   assert(args.includes("/mnt/c/Users/Jane Doe/.qutty/sandbox:/opt/qutty:ro"));
-  assert(args.includes("/home/jane/my app:/work"));
+  assert(args.includes("/home/jane/my app:/home/jane/my app"));
   assert(args.includes("org.qutty.user=1000:1000"));
   assert(
     args.includes("type=volume,source=qutty-sandbox-home,target=/home/qutty"),
@@ -357,10 +358,69 @@ Deno.test("windows sandbox: a WSL project is created through its distro, as the 
   );
   assertEquals(
     sandboxSpec(
-      { ...SHARED, project: "\\\\wsl$\\Ubuntu\\root\\p" },
+      { ...SHARED, project: "\\\\wsl$\\Ubuntu\\srv\\p" },
       winFacts({ user: { uid: 0, gid: 0 } }),
     ).user,
     undefined,
+  );
+});
+
+Deno.test("windows sandbox: each project has its own, stable place inside", () => {
+  // Drive folders in WSL's form (the drive letter in lower case, the rest as given).
+  assertEquals(
+    windowsProjectDir("C:\\Users\\Jane Doe\\src\\my app"),
+    "/mnt/c/Users/Jane Doe/src/my app",
+  );
+  assertEquals(
+    windowsProjectDir("c:/Users/Jane Doe/src/my app/"),
+    "/mnt/c/Users/Jane Doe/src/my app",
+  );
+  assertEquals(windowsProjectDir("D:\\other app"), "/mnt/d/other app");
+  // WSL folders at their own Linux path; shares nowhere.
+  assertEquals(
+    windowsProjectDir("\\\\wsl$\\Ubuntu\\home\\jane\\p"),
+    "/home/jane/p",
+  );
+  assertEquals(windowsProjectDir("\\\\nas\\share\\p"), undefined);
+  // Two projects never share a folder (so neither do their agents' sessions).
+  const a = runArgs(
+    sandboxSpec({ ...SHARED, project: "C:\\src\\a" }, winFacts()),
+  );
+  const b = runArgs(
+    sandboxSpec({ ...SHARED, project: "C:\\src\\b" }, winFacts()),
+  );
+  assertEquals(a[a.indexOf("-w") + 1], "/mnt/c/src/a");
+  assertEquals(b[b.indexOf("-w") + 1], "/mnt/c/src/b");
+  // A WSL folder where the sandbox keeps its own things is refused.
+  for (
+    const dir of [
+      "/",
+      "/root",
+      "/root/p",
+      "/home/qutty",
+      "/opt",
+      "/opt/qutty/x",
+      "/mnt",
+      "/usr/src",
+    ]
+  ) assert(reservedProjectDir(dir), dir);
+  for (
+    const dir of [
+      "/home/jane/p",
+      "/mnt/c/src",
+      "/mnt/h/x",
+      "/srv/p",
+      "/optional",
+    ]
+  ) assertEquals(reservedProjectDir(dir), undefined, dir);
+  assertThrows(
+    () =>
+      sandboxSpec(
+        { ...SHARED, project: "\\\\wsl$\\Ubuntu\\root\\p" },
+        winFacts(),
+      ),
+    Error,
+    "needs for itself",
   );
 });
 
@@ -476,25 +536,28 @@ Deno.test("windows sandbox: a distro without docker says how to turn WSL integra
 
 Deno.test("windows sandbox: where a tile starts, what it runs", () => {
   const project = "C:\\Users\\Jane Doe\\src\\My App";
+  const inside = "/mnt/c/Users/Jane Doe/src/My App";
   assertEquals(windowsWorkdir("", "C:\\x", "/root"), "/root");
-  assertEquals(
-    windowsWorkdir(project, undefined, "/root"),
-    WINDOWS_PROJECT_DIR,
-  );
-  assertEquals(windowsWorkdir(project, project, "/root"), "/work");
+  assertEquals(windowsWorkdir("\\\\nas\\p", "C:\\x", "/root"), "/root");
+  assertEquals(windowsWorkdir(project, undefined, "/root"), inside);
+  assertEquals(windowsWorkdir(project, project, "/root"), inside);
   assertEquals(
     windowsWorkdir(project, `${project}\\lib\\x y`, "/root"),
-    "/work/lib/x y",
+    `${inside}/lib/x y`,
   );
   // Windows compares without case; a sibling with the same prefix is not inside.
   assertEquals(
     windowsWorkdir(project, "c:/users/jane doe/src/my app/Lib", "/root"),
-    "/work/Lib",
+    `${inside}/Lib`,
   );
-  assertEquals(windowsWorkdir(project, `${project} 2`, "/root"), "/work");
-  assertEquals(windowsWorkdir(project, "D:\\elsewhere", "/root"), "/work");
+  assertEquals(windowsWorkdir(project, `${project} 2`, "/root"), inside);
+  assertEquals(windowsWorkdir(project, "D:\\elsewhere", "/root"), inside);
   // A container path a sandboxed tile reported is kept.
-  assertEquals(windowsWorkdir(project, "/work/src", "/root"), "/work/src");
+  assertEquals(
+    windowsWorkdir(project, `${inside}/src`, "/root"),
+    `${inside}/src`,
+  );
+  assertEquals(windowsWorkdir(project, "/work/src", "/root"), inside);
   // WSL: `\\wsl$` and `\\wsl.localhost` are the same folder; Linux paths keep their case.
   const wsl = "\\\\wsl$\\Ubuntu\\home\\jane\\p";
   assertEquals(
@@ -503,11 +566,15 @@ Deno.test("windows sandbox: where a tile starts, what it runs", () => {
       "\\\\wsl.localhost\\Ubuntu\\home\\jane\\p\\src",
       "/home/qutty",
     ),
-    "/work/src",
+    "/home/jane/p/src",
   );
   assertEquals(
     windowsWorkdir(wsl, "\\\\wsl$\\Ubuntu\\home\\jane\\P\\src", "/home/qutty"),
-    "/work",
+    "/home/jane/p",
+  );
+  assertEquals(
+    windowsWorkdir(wsl, "/home/jane/p/x", "/home/qutty"),
+    "/home/jane/p/x",
   );
 
   assertEquals(containerShell("C:\\Program Files\\Git\\bin\\bash.exe"), "bash");
@@ -547,7 +614,7 @@ Deno.test("windows sandbox: a tile's docker exec, with the hub on 127.0.0.1 only
   });
   // No extra listen address: Docker Desktop forwards host.docker.internal to 127.0.0.1.
   assertEquals(cmd.alsoOn, []);
-  assertEquals(cmd.cwd, "/work/src");
+  assertEquals(cmd.cwd, "/mnt/c/Users/Jane Doe/p/src");
   const argv = cmd.argv(["QUTTY_HUB", "QUTTY_TILE_TOKEN"], []);
   assertEquals(argv.slice(argv.indexOf("ctr")), [
     "ctr",
@@ -584,8 +651,8 @@ Deno.test("windows sandbox: a tile's docker exec, with the hub on 127.0.0.1 only
   assertEquals(mac.cwd, "/Users/me/p/src");
   assertEquals(mac.argv([], []).slice(-2), ["zsh", "-l"]);
   assertEquals(
-    execArgs("ctr", { workdir: "/work", envNames: [], command: ["x"] })
-      .includes("/work"),
+    execArgs("ctr", { workdir: "/mnt/c/p", envNames: [], command: ["x"] })
+      .includes("/mnt/c/p"),
     true,
   );
 });
@@ -651,7 +718,7 @@ Deno.test({
       const { env, args } = f.hub.spawning("pty-9", {
         program: "claude",
         agent: "claude",
-        cwd: "/work",
+        cwd: "/mnt/c/p",
         cols: 80,
         rows: 24,
         sandbox: { alsoOn: [] },
