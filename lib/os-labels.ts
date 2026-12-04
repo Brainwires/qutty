@@ -73,6 +73,19 @@ export function appIconPlace(platform: KeyPlatform): string {
     : "the launcher";
 }
 
+/**
+ * What the app does to get attention for a permission prompt (Denext's `bounce`): macOS bounces
+ * the Dock icon, Windows flashes the taskbar button (`FlashWindowEx`), Linux marks the window
+ * urgent (GTK's urgency hint, which the desktop shows its own way).
+ */
+export function attentionLabel(platform: KeyPlatform): string {
+  return platform === "mac"
+    ? "Bounce the Dock icon"
+    : platform === "win"
+    ? "Flash the taskbar button"
+    : "Mark the window as urgent";
+}
+
 /** The modifier of a link click (and of the shortcut keys' labels): ⌘, or Ctrl. */
 export function clickModifier(platform: KeyPlatform): string {
   return platform === "mac" ? "⌘" : "Ctrl";

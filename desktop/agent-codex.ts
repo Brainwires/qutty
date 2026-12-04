@@ -8,10 +8,15 @@
 // prints a ready line and runs `codex app-server` with its stdin a pipe from the terminal. Each
 // JSON-RPC message is one line each way. Approvals arrive as the server's requests and are asked
 // in the tile through `hooks.approve` (the session layer), not through the hub's `approve_tool`.
+//
+// On Windows `codex app-server` runs as a plain child process with piped stdio instead
+// (desktop/agent-process.ts, lib/agent/spawn.ts): `codex.exe` directly, npm's `codex.cmd` through
+// cmd.exe.
 
-import { cliVersionEvent, ExitLog } from "./agent-claude.ts";
-import { PtyHost, resolveProgram } from "./pty.ts";
-import type { PtyDataEvent, PtyExitEvent } from "./pty.ts";
+import { cliVersionEvent, envGet, ExitLog } from "./agent-claude.ts";
+import { resolveProgram } from "./pty.ts";
+import { type AgentProcess, startAgentProcess } from "./agent-process.ts";
+import { codexAgentLaunch } from "../lib/agent/spawn.ts";
 import type {
   AgentAdapter,
   AgentHooks,
@@ -19,11 +24,7 @@ import type {
   AgentSessionSpec,
   AgentSink,
 } from "../lib/agent/adapter.ts";
-import {
-  CODEX_READY,
-  codexAgentArgv,
-  CodexAppServer,
-} from "../lib/agent/codex-app-server.ts";
+import { CODEX_READY, CodexAppServer } from "../lib/agent/codex-app-server.ts";
 import type { PastSession } from "../lib/agent/past-sessions.ts";
 
 /** How long Codex may take to get its terminal ready and answer the handshake. */
@@ -43,8 +44,7 @@ export class CodexAgentAdapter implements AgentAdapter {
   readonly label = "Codex";
   readonly images = true;
   #opts: CodexAgentOptions;
-  #host: PtyHost | undefined;
-  #id: string | undefined;
+  #proc: AgentProcess | undefined;
   #client: CodexAppServer | undefined;
   #log = new ExitLog("Codex");
   #stopped = false;
@@ -95,7 +95,7 @@ export class CodexAgentAdapter implements AgentAdapter {
     }
   }
 
-  /** Start `codex app-server` in a hidden PTY and run `run` on its client once it is ready. */
+  /** Start `codex app-server` (desktop/agent-process.ts) and run `run` on its client once it is ready. */
   async #launch<T>(
     codex: string,
     spec: AgentSessionSpec,
@@ -110,13 +110,10 @@ export class CodexAgentAdapter implements AgentAdapter {
       failed = reject;
     });
     let isReady = false;
-    let raw = "";
     const client = new CodexAppServer({
       write: async (line) => {
-        if (!this.#host || !this.#id) {
-          throw new Error("the session is not running");
-        }
-        await this.#host.write(this.#id, `${line}\n`);
+        if (!this.#proc) throw new Error("the session is not running");
+        await this.#proc.write(`${line}\n`);
       },
       sink: {
         event: (e) => {
@@ -129,39 +126,35 @@ export class CodexAgentAdapter implements AgentAdapter {
       ...(this.#opts.version ? { version: this.#opts.version } : {}),
     });
     this.#client = client;
-    const host = new PtyHost((event, data) => {
-      if (event === "data") {
-        const chunk = (data as PtyDataEvent).data;
-        if (!isReady) {
-          raw += chunk;
-          const at = raw.indexOf(CODEX_READY);
-          if (at < 0) return;
+    this.#proc = await startAgentProcess(
+      codexAgentLaunch(
+        { codex, env: this.#opts.env },
+        Deno.build.os,
+        envGet,
+      ),
+      spec.cwd,
+      CODEX_READY,
+      {
+        ready: () => {
           isReady = true;
-          const rest = raw.slice(at + CODEX_READY.length);
-          raw = "";
           ready();
-          client.push(rest);
-          return;
-        }
-        client.push(chunk);
-        return;
-      }
-      const exit = data as PtyExitEvent;
-      const reason = this.#log.reason(exit);
-      this.#host = undefined;
-      client.close(reason);
-      if (!isReady) failed(new Error(reason));
-      else if (!this.#stopped) {
-        sink.event({ kind: "exit", reason, at: Date.now() });
-      }
-    });
-    this.#host = host;
-    const { program, args } = codexAgentArgv({ codex, env: this.#opts.env });
-    const spawned = await host.spawn(
-      { cols: 400, rows: 50, program, args, cwd: spec.cwd },
-      { owner: "agent" },
+        },
+        data: (chunk) => client.push(chunk),
+        stderr: (text) => {
+          this.#log.remember(text);
+          sink.event({ kind: "stderr", text, at: Date.now() });
+        },
+        exit: (exit) => {
+          const reason = this.#log.reason(exit);
+          this.#proc = undefined;
+          client.close(reason);
+          if (!isReady) failed(new Error(reason));
+          else if (!this.#stopped) {
+            sink.event({ kind: "exit", reason, at: Date.now() });
+          }
+        },
+      },
     );
-    this.#id = spawned.id;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(
@@ -180,7 +173,7 @@ export class CodexAgentAdapter implements AgentAdapter {
   }
 
   async send(message: AgentMessage): Promise<void> {
-    if (!this.#client || !this.#host) {
+    if (!this.#client || !this.#proc) {
       throw new Error("the session is not running");
     }
     await this.#client.send(message);
@@ -193,6 +186,6 @@ export class CodexAgentAdapter implements AgentAdapter {
   stop(): void {
     this.#stopped = true;
     this.#client?.close("stopped");
-    if (this.#host && this.#id) this.#host.kill(this.#id);
+    this.#proc?.kill();
   }
 }

@@ -116,6 +116,7 @@ import {
 import { UnknownEvents } from "./cli-version.ts";
 import { isAuthError, isModelName, plainLine } from "./claude-stream.ts";
 import { fileUri, mentionedPaths } from "./mentions.ts";
+import { isAbsolutePath } from "../os-path.ts";
 import { acpSessionList, type PastSession } from "./past-sessions.ts";
 import { emptyTranscript, reduceTranscript } from "./transcript.ts";
 
@@ -229,7 +230,7 @@ export function acpPrompt(
       blocks.push({
         type: "resource_link",
         uri: fileUri(path, cwd),
-        name: path.split("/").pop() || path,
+        name: path.split(/[\\/]/).pop() || path,
       });
     }
   }
@@ -1599,7 +1600,7 @@ export class AcpClient {
 
   #filePath(params: Json): string {
     const path = str(params.path);
-    if (!path || !path.startsWith("/")) {
+    if (!path || !isAbsolutePath(path)) {
       throw new AcpError(INVALID_PARAMS, "path must be an absolute path");
     }
     return path;

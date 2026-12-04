@@ -480,3 +480,12 @@ Qutty installs the result into `%USERPROFILE%\.qutty\bin` at its next start. Set
   POSIX signals takes `{ ignore: posixOnly }` from `tests/os_helpers.ts`; a
   Windows-only one takes `windowsOnly`. A terminal no longer needs either: a
   test that starts a shell names one the OS has (`%ComSpec%` on Windows).
+
+## Coding tiles
+
+Coding tiles (Claude Code, Codex, Antigravity, Ollama, Anthropic API) work on a
+source build. Each CLI runs as a piped child process instead of in a hidden PTY:
+an `.exe` directly, npm's `.cmd` shims through cmd.exe with Qutty's escaped
+command line. Windows paths, Claude Code's `%USERPROFILE%\.claude\projects`
+slugs and the resume line per shell (PowerShell, cmd.exe) are handled. Details
+and limits: [Coding tiles → Windows](coding-tiles.md#windows).

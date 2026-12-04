@@ -33,7 +33,8 @@ import {
   type WorktreeMark,
   worktreeQuery,
 } from "../lib/scm/worktrees.ts";
-import { isInside, sessionChanges } from "../lib/agent/changes.ts";
+import { sessionChanges } from "../lib/agent/changes.ts";
+import { relativeTo } from "../lib/agent/paths.ts";
 import type { ScmTileHooks } from "./scm-tile.tsx";
 import type { AgentTilesView } from "./use-agent-tiles.tsx";
 
@@ -171,7 +172,9 @@ export function useScmTiles(o: {
           if (!tr) continue;
           const cwd = tr.cwd ?? t.chat.cwd;
           for (const f of sessionChanges(tr.rows, cwd, st?.reviewed)) {
-            if (isInside(f.path, root)) out.add(f.path.slice(root.length + 1));
+            // Git's paths: `/`-separated, relative to the repository's top.
+            const rel = relativeTo(f.path, root);
+            if (rel && rel !== ".") out.add(rel);
           }
         }
         return out;

@@ -400,7 +400,7 @@ export async function resolveProgram(
  * search folders. A Finder-launched app's `PATH` is minimal, and an npm-installed tool
  * (`#!/usr/bin/env node`) needs to find `node` next to it or in Homebrew's folder.
  */
-function programPath(file: string): string {
+export function programPath(file: string): string {
   const dir = IS_WINDOWS
     ? winDirName(file)
     : file.slice(0, file.lastIndexOf("/")) || "/";

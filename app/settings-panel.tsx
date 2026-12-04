@@ -837,6 +837,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
             bounce={settings.bounceForPermission}
             onNotify={props.onNotifyAgents}
             onBounce={props.onBounceForPermission}
+            platform={props.platform}
           />
         </SettingsGroup>
         <SettingsGroup title="Presets" testid="presets-section">

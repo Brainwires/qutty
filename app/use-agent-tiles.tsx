@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "denext";
 import { isInside } from "../lib/agent/changes.ts";
+import { isAbsolutePath } from "../lib/os-path.ts";
 import type { ReactNode } from "denext";
 import type { PtyBackend } from "../lib/pty-client.ts";
 import type { TerminalManager } from "../lib/terminal-manager.ts";
@@ -345,7 +346,7 @@ export function useAgentTiles(o: {
     agent: AgentKind | undefined,
   ): Promise<{ path: string } | { error: string }> => {
     if (!backend) return { error: "The window is not ready." };
-    if (!cwd.startsWith("/")) {
+    if (!isAbsolutePath(cwd)) {
       return {
         error: "Give the folder as a full path to make a worktree of it.",
       };

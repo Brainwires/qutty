@@ -409,3 +409,62 @@ is written and the reason is shown.
 - Which mode Claude Code goes on in after a plain Approve is not documented; the
   header shows `default` until Claude Code's next `permissionMode` says
   otherwise.
+
+## Windows
+
+Coding tiles run on a Windows source build (docs/windows.md). What differs:
+
+- **How the CLI starts.** macOS and Linux run each CLI in a hidden PTY behind a
+  bash wrapper. Windows has no bash and ConPTY rewrites what passes through it,
+  so the CLI runs as a plain child process with piped stdio
+  (`desktop/agent-process.ts`, `lib/agent/spawn.ts`): stdout carries the JSON
+  lines, stderr the diagnostics, and the tile's hub variables (`QUTTY_HUB`,
+  `QUTTY_TILE_TOKEN`) go in its environment. The CLI is found through `PATHEXT`
+  on `PATH` and the per-user install folders (`%USERPROFILE%\.local\bin`,
+  `%APPDATA%\npm`, …). An `.exe` (`claude.exe`, `codex.exe`, `agy.exe`) starts
+  directly. A batch file (npm's `claude.cmd`, `codex.cmd`) starts as `cmd.exe`
+  with a command line Qutty builds itself (every argument quoted, `%` defused,
+  safe against BatBadBut) and passes raw. Stopping a tile closes the CLI's stdin
+  and ends its process tree (`taskkill /T`).
+- **Multi-line system prompt.** cmd.exe cannot carry a line break in an
+  argument. With npm's `claude.cmd`, a preset's multi-line system prompt goes in
+  a temporary file (`--append-system-prompt-file`, in Claude Code 2.1.304 and
+  later) that is removed when the session ends. `claude.exe` takes it inline.
+- **Ollama and Anthropic API tiles.** Their Bash tool runs in Git Bash
+  (`bash.exe -lc`) when Git for Windows is installed, else in PowerShell
+  (`pwsh`, then Windows PowerShell). The model is still told the tool is bash.
+- **Paths.** Folders may be `C:\…`, `C:/…` or `\\server\share\…`; `~\x` works
+  like `~/x`. Paths in the Changes tab, the permission rules and the in-process
+  tools take either separator and ignore ASCII case (`lib/agent/paths.ts`). A
+  path Windows would read differently from its text never gets or matches an
+  "Allow always" rule: a `\\?\` path with `..` or `/`, a `\\.\` device path, an
+  alternate data stream (`a.txt::$DATA`), a name ending in `.` or a space.
+- **Bash rules.** Claude Code's Bash tool runs Git Bash on Windows, but another
+  agent's command may reach cmd.exe or PowerShell, so a command with `^`,
+  `%VAR%` or `(…)` is never scoped by "Allow always", on every OS.
+- **Past sessions.** Claude Code keeps them under
+  `%USERPROFILE%\.claude\projects\<slug>` (or `%CLAUDE_CONFIG_DIR%`). The slug
+  is Claude Code's own rule on every OS: each character but an ASCII letter or
+  digit becomes `-` (`C:\src\app` → `C--src-app`), and a slug over 200
+  characters is cut and given a hash.
+- **`@` files.** `git ls-files` (or the bounded walk) lists the folder's files
+  with `/`, and a mention is inserted that way, relative to the folder.
+- **Resume after a restart.** The resume line is typed for the tile's shell:
+  `Set-Location -LiteralPath '…'; if ($?) { & claude … }` in PowerShell,
+  `cd /d … && claude …` in cmd.exe. A word with `%` cannot be typed safely into
+  cmd.exe, so that agent is not resumed there.
+- **Permission prompts.** "Flash the taskbar button" instead of "Bounce the Dock
+  icon" (Linux: "Mark the window as urgent").
+
+Limits on Windows:
+
+- Windows PowerShell 5.1 passes an argument with `"` in it to a program mangled.
+  Codex's hub overrides (`-c mcp_servers.qutty.command="…"`) have them, so a
+  Codex resumed in a Windows PowerShell 5.1 tile may lose the hub wiring;
+  PowerShell 7 is fine.
+- Without Git Bash, the Ollama and Anthropic API tiles' Bash tool runs
+  PowerShell while the model writes bash.
+- The unit tests drive a fake `claude.cmd` and this Deno as an `.exe` through
+  the real piped spawn on the Windows CI leg
+  (`tests/agent_windows_spawn_test.ts`); no real Claude Code, Codex or
+  Antigravity session has been run on Windows.

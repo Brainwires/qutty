@@ -39,6 +39,7 @@ import type {
   PermissionMode,
   ToolDetail,
 } from "./adapter.ts";
+import { normalizeAgentPath } from "./paths.ts";
 
 /** What the tools do to the machine (the desktop: Deno's file system and a shell). */
 export interface CodingHost {
@@ -140,17 +141,12 @@ const MAX_OUTPUT = 30_000;
 const clip = (s: string) =>
   s.length > MAX_OUTPUT ? `${s.slice(0, MAX_OUTPUT)}\n… (cut)` : s;
 
-/** `path` made absolute against `cwd`. */
+/**
+ * `path` made absolute against `cwd`, normalized (a Windows path too: a drive or UNC root, either
+ * separator; lib/agent/paths.ts). One that cannot be made absolute is given back as it was.
+ */
 export function resolvePath(cwd: string, path: string): string {
-  if (path.startsWith("/")) return path;
-  const parts = `${cwd.replace(/\/+$/, "")}/${path}`.split("/");
-  const out: string[] = [];
-  for (const p of parts) {
-    if (p === "" || p === ".") continue;
-    if (p === "..") out.pop();
-    else out.push(p);
-  }
-  return `/${out.join("/")}`;
+  return normalizeAgentPath(path, cwd) ?? path;
 }
 
 /** The 1-based line `index` (a character offset) falls on. */
