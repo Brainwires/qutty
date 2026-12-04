@@ -72,8 +72,14 @@ Deno.test({
         return false;
       }
     });
+    // A probe first, as the `ptyd` sidecar sends one to see whether a daemon answers (a connection
+    // that says nothing and closes): the fresh daemon must still be there for the app.
+    await (await connectPtyd(path)).close();
+    await new Promise((r) => setTimeout(r, 300));
     first = await connectPtyd(path);
-    assertEquals((await first.hello()).v, PTYD_PROTOCOL);
+    const hello = await first.hello();
+    assertEquals(hello.v, PTYD_PROTOCOL);
+    assertEquals(hello.features, ["info"]);
     const pty = await first.open("pty-1", {
       cmd: "/bin/sh",
       args: [],

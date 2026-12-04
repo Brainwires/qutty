@@ -230,7 +230,11 @@ const SPAWN = {
 Deno.test("ptyd: spawn, output, input, resize, exit over the client", async () => {
   const { ptys, connect } = daemon();
   const c = connect();
-  assertEquals(await c.hello(), { v: PTYD_PROTOCOL, pid: 4242 });
+  assertEquals(await c.hello(), {
+    v: PTYD_PROTOCOL,
+    pid: 4242,
+    features: ["info"],
+  });
   const pty = await c.open("pty-1", SPAWN);
   const fake = ptys.opened[0];
   assertEquals(fake.options.env, { A: "1" });

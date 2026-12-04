@@ -1096,7 +1096,7 @@ export class PtyHost {
     }
     // Windows has nothing else to ask: the shell is what is known.
     if (IS_WINDOWS) return ptyInfoFromForeground(id, t.pid, t.shell, null);
-    // An older runtime (here, or in the daemon): ask the OS.
+    // An older runtime (here, or in the daemon), or a daemon from before `info`: ask the OS.
     const fg = await foregroundOf(t.pid);
     // No foreground process group yet (the shell is still starting): the shell is what runs.
     // Linux reports argv[0] ("/bin/sh", or "-zsh" for a login shell); macOS the bare name.

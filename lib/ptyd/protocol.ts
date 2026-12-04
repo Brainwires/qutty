@@ -12,10 +12,13 @@
  *   PTYD_PROTOCOL}; the socket's name carries it (`ptyd-<v>.sock`, the pipe `ptyd-<v>`), so
  *   daemons of two versions never share one.
  *
- * Version 2 added `info` (a terminal's foreground process, from the daemon's own runtime: the
- * app reaches a daemon terminal by pid only, and Windows has no `/proc` to ask about one). A
- * version 1 daemon (an older Qutty's kept shells) still answers `hello` and `shutdown`, so this
- * version finds it and offers to end it (desktop/kept-shells.ts).
+ * Optional ops ({@linkcode PTYD_FEATURES}) are added without a new version, so the shells an
+ * older Qutty kept are still found after an upgrade: a daemon that has one lists it in its
+ * `hello` answer's `features` (a field an older app ignores), and a daemon that lacks it answers
+ * the request with `unknown op`, which the app takes as "not supported" (it then does what it
+ * did before). `info` is the first: a terminal's foreground process, from the daemon's own
+ * runtime (the app reaches a daemon terminal by pid only, and Windows has no `/proc` to ask
+ * about one).
  *
  * Also here, pure and shared by both sides: the line framing ({@linkcode LineDecoder}), the
  * replay ring ({@linkcode ReplayRing}) and the plain-text history of a replay ({@linkcode
@@ -24,8 +27,22 @@
  * @module
  */
 
-/** The protocol version: bump it when an op or event changes shape, or an op is added. */
-export const PTYD_PROTOCOL = 2;
+/**
+ * The protocol version: bump it when an op or event changes shape. A new, optional op does not
+ * bump it (see {@linkcode PTYD_FEATURES}): a bump strands the shells the previous version kept.
+ */
+export const PTYD_PROTOCOL = 1;
+
+/** The optional ops this daemon has, as its `hello` answer lists them (`features`). */
+export const PTYD_FEATURES: readonly string[] = ["info"];
+
+/**
+ * Whether a failed request's error says the daemon does not know the op (an older daemon asked
+ * for an optional one): its answer is `unknown op "<op>"`.
+ */
+export function isUnknownOp(err: unknown): boolean {
+  return err instanceof Error && err.message.includes("unknown op");
+}
 
 /** The socket's file name in the user's private folder, for protocol `v`. */
 export function ptydSocketName(v: number = PTYD_PROTOCOL): string {
@@ -129,7 +146,8 @@ export type PtydRequest =
 
 /** The answers' results, by op. */
 export interface PtydResults {
-  hello: { v: number; pid: number };
+  /** `features`: the optional ops it has (absent from a daemon older than the first of them). */
+  hello: { v: number; pid: number; features?: string[] };
   shutdown: Record<string, never>;
   list: { sessions: PtydSession[] };
   spawn: { pid: number };

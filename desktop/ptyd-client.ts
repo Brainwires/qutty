@@ -11,6 +11,7 @@ import type { DenoPty, DenoPtyOptions, DenoPtyStatus } from "./pty.ts";
 import type { PtydConnection } from "./ptyd.ts";
 import {
   encodeLine,
+  isUnknownOp,
   LineDecoder,
   parseForeground,
   PTYD_PROTOCOL,
@@ -87,15 +88,15 @@ export class RemotePty implements DenoPty {
   }
 
   /**
-   * Its foreground process, asked of the daemon's runtime (the `info` op): `fg` is `null` while
-   * there is none. `undefined` when the daemon cannot tell (its runtime has no
-   * `Deno.Pty.foreground()`) or does not answer: the PTY host then asks the OS by pid, where it
-   * can (desktop/pty.ts).
+   * Its foreground process, asked of the daemon's runtime (the optional `info` op): `fg` is
+   * `null` while there is none. `undefined` when the daemon cannot tell (an older daemon without
+   * the op, which is asked at most once; a runtime without `Deno.Pty.foreground()`) or does not
+   * answer: the PTY host then asks the OS by pid, where it can (desktop/pty.ts).
    */
   async foregroundInfo(): Promise<
     { fg: PtydForeground | null; tty?: string } | undefined
   > {
-    if (this.#ended) return undefined;
+    if (this.#ended || !this.#client.has("info")) return undefined;
     try {
       const r = await this.#client.request("info", { sid: this.sid });
       if (r.supported !== true) return undefined;
@@ -103,7 +104,9 @@ export class RemotePty implements DenoPty {
         fg: parseForeground(r.fg),
         ...(typeof r.tty === "string" && r.tty !== "" ? { tty: r.tty } : {}),
       };
-    } catch {
+    } catch (err) {
+      // A daemon from before `info` (an older Qutty's, still holding its kept shells).
+      if (isUnknownOp(err)) this.#client.lacks("info");
       return undefined;
     }
   }
@@ -154,6 +157,10 @@ export class PtydClient {
   readonly #early = new Map<string, Record<string, unknown>[]>();
   #chain: Promise<void> = Promise.resolve();
   #closed = false;
+  /** The optional ops the daemon's `hello` listed (`undefined`: not asked yet). */
+  #features: Set<string> | undefined;
+  /** Optional ops the daemon answered `unknown op` for. */
+  readonly #lacking = new Set<string>();
   readonly #onClose = new Set<() => void>();
   readonly done: Promise<void>;
 
@@ -193,9 +200,32 @@ export class PtydClient {
     return answer as Promise<PtydResults[K]>;
   }
 
-  /** `hello`: the daemon's protocol version and pid. */
-  hello(): Promise<{ v: number; pid: number }> {
-    return this.request("hello", { v: PTYD_PROTOCOL });
+  /**
+   * `hello`: the daemon's protocol version and pid, and the optional ops it has (`features`;
+   * none from a daemon older than the first of them). The client remembers them ({@linkcode
+   * has}).
+   */
+  async hello(): Promise<{ v: number; pid: number; features: string[] }> {
+    const r = await this.request("hello", { v: PTYD_PROTOCOL });
+    const features = Array.isArray(r.features)
+      ? r.features.filter((f): f is string => typeof f === "string")
+      : [];
+    this.#features = new Set(features);
+    return { v: r.v, pid: r.pid, features };
+  }
+
+  /**
+   * Whether the daemon may have optional op `op`: what its `hello` listed, once asked; before
+   * that, yes until a request for it came back `unknown op` ({@linkcode lacks}).
+   */
+  has(op: string): boolean {
+    if (this.#lacking.has(op)) return false;
+    return this.#features === undefined || this.#features.has(op);
+  }
+
+  /** The daemon answered `unknown op` for `op`: it is not asked again. */
+  lacks(op: string): void {
+    this.#lacking.add(op);
   }
 
   /** Every terminal the daemon holds. */

@@ -25,7 +25,9 @@
 //
 // Lifetime: it exits when it holds no running terminal and no client is connected: when the last
 // client disconnects with no terminal left, when the last terminal exits with no client
-// connected, or (once, at start) when no client came within a minute. No polling timer.
+// connected, or (once, a minute after its start) when no app is connected and nothing runs. A
+// connection that never sends a request (a probe: is a daemon there?) does not count as a client
+// that came and went before that check. No polling timer.
 
 import {
   type DenoPty,
@@ -38,6 +40,7 @@ import {
   encodeLine,
   LineDecoder,
   parseRequest,
+  PTYD_FEATURES,
   PTYD_PROTOCOL,
   PTYD_REPLAY_BYTES,
   type PtydEvent,
@@ -133,6 +136,8 @@ export class PtyDaemon {
   #onIdle: (() => void) | undefined;
   #state: unknown = null;
   #idle = false;
+  /** The start check ran ({@linkcode idleCheck}): from then on a probe's disconnect counts too. */
+  #startChecked = false;
   #shuttingDown = false;
   readonly #utf8 = new TextEncoder();
 
@@ -159,11 +164,16 @@ export class PtyDaemon {
     this.#clients.add(client);
     const lines = new LineDecoder();
     const reader = conn.readable.getReader();
+    /** Whether it ever sent a line (a probe connects and closes without one). */
+    let spoke = false;
     try {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        for (const line of lines.push(value)) await this.#handle(client, line);
+        for (const line of lines.push(value)) {
+          spoke = true;
+          await this.#handle(client, line);
+        }
       }
     } catch {
       /* a broken client: drop it */
@@ -177,12 +187,23 @@ export class PtyDaemon {
         if (s.clients.size === 0 && !s.kept && !s.exit) signal(s, "SIGHUP");
       }
       client.close();
-      this.#checkIdle();
+      // A probe (a connection that never sent a line: the `ptyd` sidecar asking whether a
+      // daemon answers, another daemon starting, an app looking for other versions) is not an
+      // app that came and went. While the daemon still waits for its first app it must not end
+      // it: the sidecar's probe often arrives before the app's own connection, and a fresh
+      // daemon that exited on it would leave the app with no daemon ("shells run in the app").
+      // The start check ends a daemon no app ever came to; after it, any disconnect counts.
+      if (spoke || this.#startChecked) this.#checkIdle();
     }
   }
 
-  /** The once-at-start check: no client came, nothing runs. */
+  /**
+   * The once-at-start check, a while after the daemon began to listen: no app is connected and
+   * nothing runs (only probes came, or nobody), so it ends. With an app connected it does
+   * nothing, and that app's disconnect ends the daemon later.
+   */
   idleCheck(): void {
+    this.#startChecked = true;
     this.#checkIdle();
   }
 
@@ -212,7 +233,12 @@ export class PtyDaemon {
   async #run(client: Client, req: PtydRequest): Promise<object> {
     switch (req.op) {
       case "hello":
-        return { v: PTYD_PROTOCOL, pid: this.#pid };
+        // `features`: the optional ops (an app from before them ignores the field).
+        return {
+          v: PTYD_PROTOCOL,
+          pid: this.#pid,
+          features: [...PTYD_FEATURES],
+        };
       case "shutdown":
         this.#shutdown();
         return {};
@@ -507,8 +533,8 @@ async function runPipeDaemon(opts: PtyDaemonRun): Promise<void> {
   const finished = new Promise<void>((r) => (done = r));
   const daemon = new PtyDaemon({ openPty: open, onIdle: () => done() });
   const firstClient = setTimeout(() => daemon.idleCheck(), FIRST_CLIENT_MS);
+  // (The start check is not called off by a connection: the first one is often a probe.)
   const server = await serveIpc(path, (conn) => {
-    clearTimeout(firstClient);
     void daemon.serve(conn);
   }).catch((err) => {
     clearTimeout(firstClient);
@@ -563,7 +589,7 @@ export async function runPtyDaemon(opts: PtyDaemonRun): Promise<void> {
       void conn.close();
       return;
     }
-    clearTimeout(firstClient);
+    // (The start check is not called off by a connection: the first one is often a probe.)
     void daemon.serve(conn);
   });
   const firstClient = setTimeout(() => daemon.idleCheck(), FIRST_CLIENT_MS);

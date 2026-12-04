@@ -105,7 +105,7 @@ its tests pin the escaping. Windows CI also starts a real batch file with
 
 - No libc and no `/proc`: the foreground process (a tile's title, the agent
   detection) comes from the runtime's `Deno.Pty.foreground()`. For a shell that
-  runs in the daemon, the daemon answers (its `info` request, protocol 2).
+  runs in the daemon, the daemon answers (its `info` request).
 - Windows has no foreground process group, so the backend does not tell the page
   the moment a program starts or quits back to its shell (the `fg` mark on
   output, macOS and Linux only): a tile's title can lag behind.

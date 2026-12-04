@@ -1,13 +1,18 @@
-// Protocol 2 of the PTY daemon (lib/ptyd/protocol.ts), over the in-memory transport and a fake
-// `Deno.openPty`: the `info` op (a terminal's foreground process from the daemon's own runtime,
-// which is all Windows has), Windows program paths in `spawn`, and kills on an OS without signals.
+// The PTY daemon's optional `info` op (lib/ptyd/protocol.ts), over the in-memory transport and a
+// fake `Deno.openPty`: a terminal's foreground process from the daemon's own runtime (all Windows
+// has), added without a new protocol version, so an app and a daemon of different ages still work
+// together (an old daemon with a new app, a new daemon with an old app) and kept shells survive
+// an upgrade (those cases are in tests/ptyd_compat_test.ts); Windows program paths in `spawn`;
+// and kills on an OS without signals.
 // Runs on every OS. The real pipe and real shells are in tests/ptyd_pipe_test.ts (Windows).
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import {
   parseForeground,
   parseRequest,
+  PTYD_FEATURES,
   PTYD_PROTOCOL,
+  ptydSocketName,
 } from "../lib/ptyd/protocol.ts";
 import { PtyDaemon } from "../desktop/ptyd.ts";
 import { PtydClient } from "../desktop/ptyd-client.ts";
@@ -38,8 +43,11 @@ const SPAWN = {
   rows: 24,
 };
 
-Deno.test("ptyd protocol 2: info is a request; a Windows program path is absolute too", () => {
-  assertEquals(PTYD_PROTOCOL, 2);
+Deno.test("ptyd protocol: info is a request; a Windows program path is absolute too", () => {
+  // An optional op: the version (and with it the socket's name) stays what older apps look for.
+  assertEquals(PTYD_PROTOCOL, 1);
+  assertEquals(ptydSocketName(), "ptyd-1.sock");
+  assertEquals(PTYD_FEATURES, ["info"]);
   assertEquals(parseRequest('{"id":1,"op":"info","sid":"pty-1"}'), {
     id: 1,
     req: { op: "info", sid: "pty-1" },
@@ -69,7 +77,7 @@ Deno.test("ptyd protocol 2: info is a request; a Windows program path is absolut
   }
 });
 
-Deno.test("ptyd protocol 2: an info answer's foreground process is checked", () => {
+Deno.test("ptyd protocol: an info answer's foreground process is checked", () => {
   const pwsh = {
     pgid: null,
     pid: 7,
