@@ -7,11 +7,14 @@
 //   gives up: a daemon of this version runs), listens on 127.0.0.1 with a port the OS picks
 //   (`Deno.listen`, in Denext's loopback baseline grant, as the hub's endpoint,
 //   desktop/hub-tcp.ts), and writes `ptyd-<v>.port` with the port and a new token. Each
-//   connection must send the token first (`admitToken`). At its exit it removes the port file,
-//   then lets go of the lock.
+//   connection must pass the handshake (`serverHandshake`: both sides prove the token with an
+//   HMAC, neither sends it) before a request is read. At its exit it removes the port file, then
+//   lets go of the lock.
 // - The app ({@linkcode connectTcpPtyd}) reads the port file, connects only when the lock is held
 //   (a port file whose lock is free is stale: its daemon died, and the port may be another
-//   program's now), and sends the token as its first line.
+//   program's now), and runs the handshake (`clientHandshake`): it checks the daemon's proof
+//   before it sends anything but a nonce, so even a process that took the port in the moment
+//   after the lock check learns nothing (no token, no terminal's environment).
 //
 // The lock is `Deno.FsFile.tryLock` on the lock file opened for reading (the baseline's broad
 // read grant: the packaged app has no `--allow-write`), which the OS releases when its holder
@@ -31,13 +34,14 @@ import { QUTTY_APP_ID } from "./ipc.ts";
 import { joinLike } from "../lib/os-path.ts";
 import { PTYD_PROTOCOL } from "../lib/ptyd/protocol.ts";
 import {
-  admitToken,
+  clientHandshake,
   formatPortFile,
   newPtydToken,
   portFileState,
   ptydLockPathFor,
   ptydPortFileName,
   ptydPortFileVersion,
+  serverHandshake,
   type TokenConnection,
 } from "../lib/ptyd/tcp.ts";
 
@@ -247,7 +251,7 @@ export async function listenTcpDaemon(
   try {
     const token = newPtydToken();
     const listener = DenoTcpListener.listen("127.0.0.1", 0, (conn) => {
-      void admitToken(conn, token).then((admitted) => {
+      void serverHandshake(conn, token).then((admitted) => {
         if (admitted) onConnection(admitted);
       });
     });
@@ -288,8 +292,9 @@ function baseName(path: string): string {
 
 /**
  * Connect to the daemon whose port file is `portFile`: rejects when there is none, the file is not
- * a record of its version, or its lock is free (stale); else connects to its port and sends the
- * token as the first line. The answer is a byte connection for `PtydClient`.
+ * a record of its version, or its lock is free (stale), or the daemon there does not prove the
+ * token; else connects to its port and runs the handshake. The answer is a byte connection for
+ * `PtydClient`, ready for protocol 1.
  */
 export async function connectTcpPtyd(
   portFile: string,
@@ -310,12 +315,5 @@ export async function connectTcpPtyd(
   try {
     conn.setNoDelay(true);
   } catch { /* not needed */ }
-  const endpoint = new DenoConnection(conn);
-  try {
-    await endpoint.write(utf8.encode(`${found.record.token}\n`));
-  } catch (err) {
-    await endpoint.close();
-    throw err;
-  }
-  return endpoint;
+  return await clientHandshake(new DenoConnection(conn), found.record.token);
 }

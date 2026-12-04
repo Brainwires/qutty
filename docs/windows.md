@@ -540,11 +540,20 @@ self-test below, which CI requires on the source build and on the package.
   port file `ptyd-<v>.port` (`<v>` the protocol version:
   `{ v, port, token,
   pid }`) in the per-user state folder
-  `%LOCALAPPDATA%\org.qutty.Qutty\ptyd` (local, not roaming). A connection's
-  first line must be the file's token (32 random bytes, new at each daemon
-  start); any other first line, or none within 5 seconds, closes the connection
-  before the daemon reads a request. Then the protocol is the same as on macOS
-  and Linux (protocol 1, `features`).
+  `%LOCALAPPDATA%\org.qutty.Qutty\ptyd` (local, not roaming). The token (32
+  random bytes, new at each daemon start) never crosses the connection: both
+  sides prove they know it, as Denext's detached sidecars do. The app sends
+  `hello <nonce>`; the daemon answers `challenge <its nonce> <proof>`; the app
+  checks that proof before it sends anything else, then sends `auth <proof>`;
+  the daemon checks it and answers `ok`. A proof is HMAC-SHA256 with the token
+  over `qutty-ptyd-v1|<server or client>|<app nonce>|<daemon nonce>` (WebCrypto,
+  checked with `crypto.subtle.verify`), so a proof from another connection or
+  for the other side does not pass. A failed proof, a malformed or overlong line
+  (over 256 bytes), or no handshake within 5 seconds closes the connection
+  before a request is read. Then the protocol is the same as on macOS and Linux
+  (protocol 1, `features`). A process that took the port (between the app's lock
+  check and its connect) gets a nonce and nothing secret: no token, no
+  terminal's environment.
 - **The folder admits only you.** It is made with a protected ACL that has one
   entry, full control for the current user's SID, inherited by the files in it
   (not the Administrators or SYSTEM that a profile folder also admits). Where

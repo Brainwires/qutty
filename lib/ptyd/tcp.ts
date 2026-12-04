@@ -1,7 +1,7 @@
 /**
  * The PTY daemon's loopback TCP transport (Windows), the parts that are pure: which transport an
- * OS uses, the port file the app finds the daemon by, its staleness, the token, and the token
- * check a connection must pass before the daemon serves it. desktop/ptyd-tcp.ts does the I/O.
+ * OS uses, the port file the app finds the daemon by, its staleness, the token, and the
+ * handshake that proves it both ways before the daemon serves a connection. desktop/ptyd-tcp.ts does the I/O.
  *
  * Why TCP: on Windows the daemon was served on a named pipe, which no Denext-compiled build may
  * open until Denext can grant the app's own per-user pipes (ask D1, docs/windows.md). Until then
@@ -15,10 +15,14 @@
  *   whole life (released by the OS when it exits, crashed or killed). Only the lock's holder
  *   writes the port file, so two daemons of one version never run, and a port file whose lock
  *   is free is stale (its daemon died): nobody connects to it, and the next daemon replaces it.
- * - **The token**: 32 random bytes as 64 hex digits, new at every daemon start. A client's first
- *   line on the connection is the token; any other first line (or none in time) closes the
- *   connection before the daemon reads a request. Then the protocol is the same as on the other
- *   transports (lib/ptyd/protocol.ts: `hello`, `PTYD_FEATURES`, protocol 1).
+ * - **The token**: 32 random bytes as 64 hex digits, new at every daemon start, and never sent.
+ *   Both sides prove they know it ({@linkcode serverHandshake}, {@linkcode clientHandshake}): the
+ *   app sends a nonce, the daemon answers with its own nonce and an HMAC-SHA256 over both, the
+ *   app checks it before it sends anything else (so a process that took the port after the lock
+ *   check gets a nonce, nothing secret), then sends its own HMAC, and the daemon checks that
+ *   before it reads a request. Within 5 seconds, lines of at most 256 bytes; anything else closes
+ *   the connection. Then the protocol is the same as on the other transports
+ *   (lib/ptyd/protocol.ts: `hello`, `PTYD_FEATURES`, protocol 1).
  *
  * The port file is as private as its folder: the daemon makes the folder with an ACL that admits
  * only the current user where it can (desktop/os/acl-win32.ts), and otherwise it is as private as
@@ -165,16 +169,6 @@ export function portFileState(
   return lockHeld ? { state: "live", record } : { state: "stale", record };
 }
 
-/** Whether `given` is the token `expected`, compared in constant time for equal lengths. */
-export function tokenMatches(given: string, expected: string): boolean {
-  if (given.length !== expected.length || expected.length === 0) return false;
-  let diff = 0;
-  for (let i = 0; i < expected.length; i++) {
-    diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
 /** A byte connection (the daemon's `PtydConnection`, desktop/ptyd.ts). */
 export interface TokenConnection {
   readonly readable: ReadableStream<Uint8Array>;
@@ -182,75 +176,249 @@ export interface TokenConnection {
   close(): Promise<void>;
 }
 
-/** How long a connection has to send its token. */
-const TOKEN_LINE_MS = 5_000;
-/** The longest first line taken as a token (a token is 64 characters). */
-const MAX_TOKEN_LINE = 256;
+// ---------------------------------------------------------------------------------------------
+// The handshake: both sides prove the token, neither sends it
+// ---------------------------------------------------------------------------------------------
+
+/** What every MAC starts with (Denext's detached sidecars use the same shape). */
+const MAC_LABEL = "qutty-ptyd-v1";
+/** How long the whole handshake may take. */
+const HANDSHAKE_MS = 5_000;
+/** The longest handshake line either side takes (the longest is about 110 characters). */
+const MAX_HANDSHAKE_LINE = 256;
+/** A nonce: 16 random bytes as 32 lowercase hex digits. */
+const NONCE_RE = /^[0-9a-f]{32}$/;
+/** A MAC: HMAC-SHA256 as 64 lowercase hex digits. */
+const MAC_HEX = "[0-9a-f]{64}";
+
+const utf8 = new TextEncoder();
+
+function hex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function unhex(text: string): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(text.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(text.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+/** A fresh nonce: 16 random bytes as 32 lowercase hex digits. */
+export function newPtydNonce(): string {
+  return hex(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+/** The token (64 hex digits) as an HMAC-SHA256 key. */
+function macKey(token: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    "raw",
+    unhex(token),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+}
+
+/** What a side's MAC covers: the label, its role and both nonces. */
+function macInput(role: "server" | "client", nonceC: string, nonceS: string) {
+  return utf8.encode(`${MAC_LABEL}|${role}|${nonceC}|${nonceS}`);
+}
 
 /**
- * Admit `conn` when its first line is `token` (the client's `<token>\n`, a CR before the LF
- * allowed): resolves with the connection from the byte after that line on (what the client sent
- * with the token is kept), for the daemon to serve. A wrong token, a line too long, the stream's
- * end or no line within `timeoutMs`: the connection is closed and the result is `undefined`.
+ * The proof `role` sends: `HMAC-SHA256(token, "qutty-ptyd-v1|<role>|<client nonce>|<server
+ * nonce>")`, as 64 hex digits. The role keeps one side's proof from passing as the other's, and
+ * both nonces keep a proof from one connection from passing on another.
  */
-export async function admitToken(
+export async function ptydMac(
+  token: string,
+  role: "server" | "client",
+  nonceC: string,
+  nonceS: string,
+): Promise<string> {
+  const key = await macKey(token);
+  return hex(
+    new Uint8Array(
+      await crypto.subtle.sign("HMAC", key, macInput(role, nonceC, nonceS)),
+    ),
+  );
+}
+
+/** Whether `mac` is `role`'s proof for these nonces (`crypto.subtle.verify`: constant time). */
+async function macValid(
+  token: string,
+  role: "server" | "client",
+  nonceC: string,
+  nonceS: string,
+  mac: string,
+): Promise<boolean> {
+  if (!new RegExp(`^${MAC_HEX}$`).test(mac)) return false;
+  const key = await macKey(token);
+  return await crypto.subtle.verify(
+    "HMAC",
+    key,
+    unhex(mac),
+    macInput(role, nonceC, nonceS),
+  );
+}
+
+/** The handshake's lines off `conn`, within one deadline, then the rest of the stream. */
+class HandshakeLines {
+  readonly #conn: TokenConnection;
+  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
+  readonly #late: Promise<"late">;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #buf = new Uint8Array(0);
+
+  constructor(conn: TokenConnection, timeoutMs: number) {
+    this.#conn = conn;
+    this.#reader = conn.readable.getReader();
+    this.#late = new Promise((resolve) => {
+      this.#timer = setTimeout(() => resolve("late"), timeoutMs);
+    });
+  }
+
+  /** The next line (a CR before the LF dropped), or `undefined`: late, too long, or the end. */
+  async line(): Promise<string | undefined> {
+    for (;;) {
+      const nl = this.#buf.indexOf(10);
+      if (nl >= 0) {
+        const line = new TextDecoder().decode(this.#buf.subarray(0, nl));
+        this.#buf = this.#buf.slice(nl + 1);
+        return line.replace(/\r$/, "");
+      }
+      if (this.#buf.length > MAX_HANDSHAKE_LINE) return undefined;
+      let next: ReadableStreamReadResult<Uint8Array> | "late";
+      try {
+        next = await Promise.race([this.#reader.read(), this.#late]);
+      } catch {
+        return undefined;
+      }
+      if (next === "late" || next.done) return undefined;
+      const joined = new Uint8Array(this.#buf.length + next.value.length);
+      joined.set(this.#buf);
+      joined.set(next.value, this.#buf.length);
+      this.#buf = joined;
+    }
+  }
+
+  /** The handshake failed: close the connection. */
+  async fail(): Promise<void> {
+    clearTimeout(this.#timer);
+    this.#reader.cancel().catch(() => {});
+    await this.#conn.close().catch(() => {});
+  }
+
+  /** The handshake passed: the connection from the byte after its last line on. */
+  done(): TokenConnection {
+    clearTimeout(this.#timer);
+    const reader = this.#reader;
+    const conn = this.#conn;
+    const first = this.#buf.length > 0 ? this.#buf : undefined;
+    const readable = new ReadableStream<Uint8Array>({
+      start(c) {
+        if (first) c.enqueue(first);
+      },
+      async pull(c) {
+        try {
+          const { value, done } = await reader.read();
+          if (done) c.close();
+          else c.enqueue(value);
+        } catch (err) {
+          c.error(err);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    });
+    return {
+      readable,
+      write: (bytes) => conn.write(bytes),
+      close: () => conn.close(),
+    };
+  }
+}
+
+async function send(conn: TokenConnection, line: string): Promise<void> {
+  const bytes = utf8.encode(`${line}\n`);
+  let off = 0;
+  while (off < bytes.length) off += await conn.write(bytes.subarray(off));
+}
+
+/**
+ * The daemon's side of the handshake on `conn`, for the port file's `token`:
+ *
+ * 1. client → `hello <client nonce>`
+ * 2. daemon → `challenge <server nonce> <daemon's proof>` ({@linkcode ptydMac}, role `server`)
+ * 3. client → `auth <client's proof>` (role `client`), sent only once it checked the daemon's
+ * 4. daemon → `ok`; then protocol 1 (lib/ptyd/protocol.ts).
+ *
+ * Resolves with the connection from the byte after the client's `auth` line on, for the daemon to
+ * serve. A wrong proof, a malformed or overlong line, the stream's end, or no `auth` within
+ * `timeoutMs` (5 s) closes the connection before any request is read: `undefined`.
+ */
+export async function serverHandshake(
   conn: TokenConnection,
   token: string,
-  timeoutMs: number = TOKEN_LINE_MS,
+  timeoutMs: number = HANDSHAKE_MS,
 ): Promise<TokenConnection | undefined> {
-  const reader = conn.readable.getReader();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<"late">((resolve) => {
-    timer = setTimeout(() => resolve("late"), timeoutMs);
-  });
-  let buf = new Uint8Array(0);
-  let rest: Uint8Array | undefined;
-  let line: string | undefined;
+  const lines = new HandshakeLines(conn, timeoutMs);
   try {
-    while (line === undefined) {
-      const next = await Promise.race([reader.read(), late]);
-      if (next === "late" || next.done) break;
-      const joined = new Uint8Array(buf.length + next.value.length);
-      joined.set(buf);
-      joined.set(next.value, buf.length);
-      buf = joined;
-      const nl = buf.indexOf(10);
-      if (nl >= 0) {
-        line = new TextDecoder().decode(buf.subarray(0, nl)).replace(/\r$/, "");
-        rest = buf.subarray(nl + 1);
-      } else if (buf.length > MAX_TOKEN_LINE) break;
-    }
-  } catch {
-    line = undefined;
-  } finally {
-    clearTimeout(timer);
-  }
-  if (line === undefined || !tokenMatches(line, token)) {
-    reader.cancel().catch(() => {});
-    await conn.close().catch(() => {});
-    return undefined;
-  }
-  const first = rest && rest.length > 0 ? rest : undefined;
-  const readable = new ReadableStream<Uint8Array>({
-    start(c) {
-      if (first) c.enqueue(first);
-    },
-    async pull(c) {
-      try {
-        const { value, done } = await reader.read();
-        if (done) c.close();
-        else c.enqueue(value);
-      } catch (err) {
-        c.error(err);
+    const hello = /^hello ([0-9a-f]{32})$/.exec((await lines.line()) ?? "");
+    if (hello && NONCE_RE.test(hello[1])) {
+      const nonceC = hello[1];
+      const nonceS = newPtydNonce();
+      await send(
+        conn,
+        `challenge ${nonceS} ${await ptydMac(token, "server", nonceC, nonceS)}`,
+      );
+      const auth = new RegExp(`^auth (${MAC_HEX})$`).exec(
+        (await lines.line()) ?? "",
+      );
+      if (auth && await macValid(token, "client", nonceC, nonceS, auth[1])) {
+        await send(conn, "ok");
+        return lines.done();
       }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
-  return {
-    readable,
-    write: (bytes) => conn.write(bytes),
-    close: () => conn.close(),
-  };
+    }
+  } catch { /* a broken connection: closed below */ }
+  await lines.fail();
+  return undefined;
+}
+
+/**
+ * The app's side of the handshake ({@linkcode serverHandshake}) on `conn`, for the port file's
+ * `token`: it sends a nonce, checks the daemon's proof (a process that took the port does not know
+ * the token and fails here, having got nothing but the nonce), sends its own proof, and waits for
+ * `ok`. Resolves with the connection ready for protocol 1; rejects (and closes it) otherwise.
+ */
+export async function clientHandshake(
+  conn: TokenConnection,
+  token: string,
+  timeoutMs: number = HANDSHAKE_MS,
+): Promise<TokenConnection> {
+  const lines = new HandshakeLines(conn, timeoutMs);
+  let why = "no answer";
+  try {
+    const nonceC = newPtydNonce();
+    await send(conn, `hello ${nonceC}`);
+    const challenge = new RegExp(`^challenge ([0-9a-f]{32}) (${MAC_HEX})$`)
+      .exec((await lines.line()) ?? "");
+    if (challenge) {
+      const [, nonceS, mac] = challenge;
+      if (await macValid(token, "server", nonceC, nonceS, mac)) {
+        await send(
+          conn,
+          `auth ${await ptydMac(token, "client", nonceC, nonceS)}`,
+        );
+        if ((await lines.line()) === "ok") return lines.done();
+        why = "the daemon refused the app's proof";
+      } else why = "the daemon did not prove the token";
+    } else why = "no challenge from the daemon";
+  } catch (err) {
+    why = err instanceof Error ? err.message : String(err);
+  }
+  await lines.fail();
+  throw new Error(`ptyd: handshake failed: ${why}`);
 }

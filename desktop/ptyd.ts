@@ -21,8 +21,9 @@
 // named pipes (ask D1): the port and a random token are in `ptyd-<v>.port` in the per-user state
 // folder (`%LOCALAPPDATA%\org.qutty.Qutty\ptyd`, an ACL for this user alone where Windows lets
 // it), the daemon holds the lock `ptyd-<v>.lock` there for its life (so one daemon of a version
-// runs, and a port file whose lock is free is stale), and a connection whose first line is not
-// the token is closed (lib/ptyd/tcp.ts, desktop/ptyd-tcp.ts). The same protocol follows.
+// runs, and a port file whose lock is free is stale), and both sides prove the token (an HMAC
+// over both sides' nonces; it is never sent) before the daemon reads a request (lib/ptyd/tcp.ts,
+// desktop/ptyd-tcp.ts). The same protocol follows.
 //
 // With the pipe (`WINDOWS_PTYD_TRANSPORT`, lib/ptyd/tcp.ts) it is the named pipe
 // `\\.\pipe\org.qutty.Qutty.<user hash>.ptyd-<v>`, served through
@@ -582,7 +583,7 @@ async function runTcpDaemon(opts: PtyDaemonRun): Promise<void> {
   let done!: () => void;
   const finished = new Promise<void>((r) => (done = r));
   const daemon = new PtyDaemon({ openPty: open, onIdle: () => done() });
-  // (A connection that passed the token goes to the daemon; a probe is one that says no more.)
+  // (A connection that passed the handshake goes to the daemon; a probe is one that says no more.)
   const server = await listenTcpDaemon(opts.dir, (conn) => {
     void daemon.serve(conn);
   }, opts.tcpFiles ? { files: opts.tcpFiles } : {});

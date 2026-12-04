@@ -1,6 +1,6 @@
 // The PTY daemon's loopback TCP transport (Windows; lib/ptyd/tcp.ts, desktop/ptyd-tcp.ts): the
-// transport each OS picks, the port file (its format, parsing and staleness), the token and its
-// check, and a daemon served for real over 127.0.0.1 with fake terminals. The transport runs on
+// transport each OS picks, the port file (its format, parsing and staleness), the token and the
+// handshake that proves it both ways (wrong tokens, a fake daemon, replays), and a daemon served for real over 127.0.0.1 with fake terminals. The transport runs on
 // every OS here (Deno's sockets and file locks); only the app on Windows uses it. The state
 // folder's ACL is checked on Windows only.
 
@@ -13,18 +13,20 @@ import {
 } from "@std/assert";
 import { join } from "@std/path";
 import {
-  admitToken,
+  clientHandshake,
   formatPortFile,
+  newPtydNonce,
   newPtydToken,
   parsePortFile,
   portFileState,
   ptydLockFileName,
   ptydLockPathFor,
+  ptydMac,
   ptydPortFileName,
   ptydPortFileVersion,
   type PtydPortRecord,
   ptydTransport,
-  tokenMatches,
+  serverHandshake,
   WINDOWS_PTYD_TRANSPORT,
 } from "../lib/ptyd/tcp.ts";
 import { PTYD_PROTOCOL } from "../lib/ptyd/protocol.ts";
@@ -41,6 +43,7 @@ import {
   ptydStateDirPath,
 } from "../desktop/ptyd-tcp.ts";
 import { makePrivateFolder } from "../desktop/os/acl-win32.ts";
+import { DenoConnection } from "../desktop/hub-tcp.ts";
 import { fakeOpenPty, pipePair } from "./ptyd_helpers.ts";
 import { until } from "./session_helpers.ts";
 import { windowsOnly } from "./os_helpers.ts";
@@ -167,49 +170,196 @@ Deno.test("port file: missing, invalid, stale (its lock is free) or live", () =>
 });
 
 // ---------------------------------------------------------------------------------------------
-// The token
+// The token and the handshake
 // ---------------------------------------------------------------------------------------------
 
-Deno.test("token: 64 hex digits, new each time; compared whole", () => {
+const OTHER = "cd".repeat(32);
+
+Deno.test("token and nonces: hex, new each time", () => {
   const a = newPtydToken();
-  const b = newPtydToken();
   assertMatch(a, /^[0-9a-f]{64}$/);
-  assertNotEquals(a, b);
-  assert(tokenMatches(a, a));
-  assert(!tokenMatches(b, a));
-  assert(!tokenMatches(a.slice(0, 63), a));
-  assert(!tokenMatches(`${a}0`, a));
-  assert(!tokenMatches("", ""));
+  assertNotEquals(a, newPtydToken());
+  const n = newPtydNonce();
+  assertMatch(n, /^[0-9a-f]{32}$/);
+  assertNotEquals(n, newPtydNonce());
 });
 
-Deno.test("token check: the right first line admits, keeping what came with it", async () => {
-  const [daemon, app] = pipePair();
-  const admitted = admitToken(daemon, TOKEN, 2000);
-  // The token in two pieces, the first request in the same chunk as its end.
-  await app.write(utf8.encode(TOKEN.slice(0, 10)));
-  await app.write(utf8.encode(`${TOKEN.slice(10)}\r\n{"id":1}\n`));
-  const conn = await admitted;
-  assert(conn);
-  const reader = conn.readable.getReader();
-  const { value } = await reader.read();
-  assertEquals(new TextDecoder().decode(value), '{"id":1}\n');
-  await app.write(utf8.encode("more"));
-  assertEquals(new TextDecoder().decode((await reader.read()).value), "more");
-  reader.releaseLock();
-  await conn.close();
+Deno.test("handshake proofs: bound to the token, the role and both nonces", async () => {
+  const nc = "1".repeat(32);
+  const ns = "2".repeat(32);
+  const mac = await ptydMac(TOKEN, "server", nc, ns);
+  assertMatch(mac, /^[0-9a-f]{64}$/);
+  assertEquals(await ptydMac(TOKEN, "server", nc, ns), mac);
+  assertNotEquals(await ptydMac(OTHER, "server", nc, ns), mac);
+  assertNotEquals(await ptydMac(TOKEN, "client", nc, ns), mac);
+  assertNotEquals(await ptydMac(TOKEN, "server", "3".repeat(32), ns), mac);
+  assertNotEquals(await ptydMac(TOKEN, "server", nc, "3".repeat(32)), mac);
 });
 
-Deno.test("token check: a wrong token, no token in time, or a line too long closes the connection", async () => {
+/** Read a stream until it ends (or `ms`): what it carried. */
+async function drain(
+  readable: ReadableStream<Uint8Array>,
+  ms = 3000,
+): Promise<string> {
+  const reader = readable.getReader();
+  const timer = setTimeout(() => reader.cancel().catch(() => {}), ms);
+  let text = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+  } catch {
+    /* cancelled */
+  } finally {
+    clearTimeout(timer);
+  }
+  return text;
+}
+
+/** A line reader over the far end of a pipe pair, for a hand-played side of the handshake. */
+function lineReader(readable: ReadableStream<Uint8Array>) {
+  const reader = readable.getReader();
+  let buf = "";
+  return {
+    async line(): Promise<string | undefined> {
+      for (;;) {
+        const nl = buf.indexOf("\n");
+        if (nl >= 0) {
+          const l = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          return l;
+        }
+        const { value, done } = await reader.read();
+        if (done) return undefined;
+        buf += new TextDecoder().decode(value);
+      }
+    },
+    /** What arrived after the last line taken, until the stream ends. */
+    async rest(): Promise<string> {
+      let text = buf;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return text;
+        text += new TextDecoder().decode(value);
+      }
+    },
+  };
+}
+
+Deno.test("handshake: both sides prove the token; protocol bytes then flow both ways", async () => {
+  const [daemonEnd, appEnd] = pipePair();
+  const [served, ready] = await Promise.all([
+    serverHandshake(daemonEnd, TOKEN, 2000),
+    clientHandshake(appEnd, TOKEN, 2000),
+  ]);
+  assert(served);
+  await ready.write(utf8.encode('{"id":1}\n'));
+  const r = served.readable.getReader();
+  assertEquals(new TextDecoder().decode((await r.read()).value), '{"id":1}\n');
+  await served.write(utf8.encode('{"re":1}\n'));
+  const a = ready.readable.getReader();
+  assertEquals(new TextDecoder().decode((await a.read()).value), '{"re":1}\n');
+  r.releaseLock();
+  a.releaseLock();
+  await served.close();
+});
+
+Deno.test("handshake: a fake daemon that lacks the token gets only a nonce, and the app gives up", async () => {
+  const [fakeEnd, appEnd] = pipePair();
+  const fake = lineReader(fakeEnd.readable);
+  const client = clientHandshake(appEnd, TOKEN, 2000);
+  const hello = await fake.line();
+  assertMatch(hello ?? "", /^hello [0-9a-f]{32}$/);
+  // It answers as best it can: a proof made with the wrong token.
+  const nc = hello!.slice(6);
+  const ns = newPtydNonce();
+  await fakeEnd.write(
+    utf8.encode(`challenge ${ns} ${await ptydMac(OTHER, "server", nc, ns)}\n`),
+  );
+  await assertRejects(() => client, Error, "did not prove the token");
+  // Nothing else came: no proof of the app's, no token, no request.
+  const rest = await fake.rest();
+  assertEquals(rest, "");
+  assert(!hello!.includes(TOKEN));
+});
+
+Deno.test("handshake: a replayed daemon answer (another connection's nonce) is rejected", async () => {
+  // A real exchange, recorded.
+  const nc1 = newPtydNonce();
+  const ns1 = newPtydNonce();
+  const recorded = `challenge ${ns1} ${await ptydMac(
+    TOKEN,
+    "server",
+    nc1,
+    ns1,
+  )}\n`;
+  // Played back to a new connection, whose client nonce differs.
+  const [fakeEnd, appEnd] = pipePair();
+  const fake = lineReader(fakeEnd.readable);
+  const client = clientHandshake(appEnd, TOKEN, 2000);
+  assertMatch((await fake.line()) ?? "", /^hello [0-9a-f]{32}$/);
+  await fakeEnd.write(utf8.encode(recorded));
+  await assertRejects(() => client, Error, "did not prove the token");
+  assertEquals(await fake.rest(), "");
+});
+
+Deno.test("handshake: a replayed app proof (another connection's nonce) is rejected", async () => {
+  const [daemonEnd, fakeEnd] = pipePair();
+  const fake = lineReader(fakeEnd.readable);
+  const served = serverHandshake(daemonEnd, TOKEN, 2000);
+  const nc = newPtydNonce();
+  await fakeEnd.write(utf8.encode(`hello ${nc}\n`));
+  const challenge = /^challenge ([0-9a-f]{32}) ([0-9a-f]{64})$/.exec(
+    (await fake.line()) ?? "",
+  );
+  assert(challenge);
+  // An app proof from an earlier connection: right token, old server nonce.
+  const old = await ptydMac(TOKEN, "client", nc, newPtydNonce());
+  await fakeEnd.write(utf8.encode(`auth ${old}\n{"id":1,"op":"list"}\n`));
+  assertEquals(await served, undefined);
+  assertEquals(await fake.rest(), "", "closed with no answer");
+});
+
+Deno.test("handshake: a wrong token on either side fails before any request", async () => {
+  // The app has the wrong token: the daemon's proof does not check out; the app sends nothing more.
+  {
+    const [daemonEnd, appEnd] = pipePair();
+    const served = serverHandshake(daemonEnd, TOKEN, 2000);
+    await assertRejects(
+      () => clientHandshake(appEnd, OTHER, 2000),
+      Error,
+      "did not prove the token",
+    );
+    assertEquals(await served, undefined);
+  }
+  // The app's proof, made with the wrong token by hand, after a right-looking start: no request
+  // gets through.
+  {
+    const [daemonEnd, fakeEnd] = pipePair();
+    const fake = lineReader(fakeEnd.readable);
+    const served = serverHandshake(daemonEnd, TOKEN, 2000);
+    const nc = newPtydNonce();
+    await fakeEnd.write(utf8.encode(`hello ${nc}\n`));
+    const [, ns] = /^challenge ([0-9a-f]{32}) /.exec(
+      (await fake.line()) ?? "",
+    )!;
+    const wrong = await ptydMac(OTHER, "client", nc, ns);
+    await fakeEnd.write(utf8.encode(`auth ${wrong}\n{"id":1,"op":"list"}\n`));
+    assertEquals(await served, undefined);
+    assertEquals(await fake.rest(), "");
+  }
+});
+
+Deno.test("handshake: the old raw token, no line in time, a malformed or overlong line closes the connection", async () => {
   for (
     const [what, send, ms] of [
-      [
-        "a wrong token",
-        `${"cd".repeat(32)}\n{"id":1,"op":"hello","v":1}\n`,
-        2000,
-      ],
+      ["the token sent raw", `${TOKEN}\n{"id":1,"op":"hello","v":1}\n`, 2000],
       ["a request instead", '{"id":1,"op":"hello","v":1}\n', 2000],
+      ["a short nonce", "hello abc\n", 2000],
       ["nothing", "", 100],
-      ["no line end", TOKEN, 100],
+      ["no line end", `hello ${"1".repeat(32)}`, 100],
       ["a line too long", "x".repeat(300), 2000],
     ] as const
   ) {
@@ -219,19 +369,21 @@ Deno.test("token check: a wrong token, no token in time, or a line too long clos
       ...daemon,
       close: () => ((closed = true), daemon.close()),
     };
-    const admitted = admitToken(watched, TOKEN, ms);
+    const served = serverHandshake(watched, TOKEN, ms);
     if (send) await app.write(utf8.encode(send));
-    assertEquals(await admitted, undefined, what);
+    assertEquals(await served, undefined, what);
     assert(closed, `${what}: closed`);
+    assertEquals(await drain(app.readable, 500), "", `${what}: nothing sent`);
   }
 });
 
-Deno.test("token check: the stream's end before the line is no admission", async () => {
-  const [daemon, app] = pipePair();
-  const admitted = admitToken(daemon, TOKEN, 2000);
-  await app.write(utf8.encode(TOKEN.slice(0, 20)));
-  await app.close();
-  assertEquals(await admitted, undefined);
+Deno.test("handshake: the app gives up when the daemon says nothing in time", async () => {
+  const [, appEnd] = pipePair();
+  await assertRejects(
+    () => clientHandshake(appEnd, TOKEN, 100),
+    Error,
+    "no challenge",
+  );
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -349,7 +501,7 @@ Deno.test({
         logs.join("; "),
       );
 
-      // A probe (the token, then nothing): the fresh daemon stays for its app.
+      // A probe (the handshake, then nothing): the fresh daemon stays for its app.
       await (await connectPtyd(path)).close();
       await new Promise((r) => setTimeout(r, 200));
       assertEquals(first.ended(), false, logs.join("; "));
@@ -358,19 +510,36 @@ Deno.test({
       // running would end the daemon: its ordinary lifetime).
       const app = await connectPtyd(path);
 
-      // A wrong token, or a request with no token: closed, unanswered.
+      // A request with no handshake (or the token sent raw, as before): closed, unanswered.
       const hello = `${JSON.stringify({ id: 1, op: "hello", v: 1 })}\n`;
+      assertEquals(await rawExchange(record.port, hello), "");
       assertEquals(
-        await rawExchange(record.port, `${"cd".repeat(32)}\n${hello}`),
+        await rawExchange(record.port, `${record.token}\n${hello}`),
         "",
       );
-      assertEquals(await rawExchange(record.port, hello), "");
-      // The right one, with the request in the same packet: answered.
-      const answer = await rawExchange(
-        record.port,
-        `${record.token}\n${hello}`,
+      // An app with the wrong token: the daemon's proof fails, and it gives up.
+      await assertRejects(
+        async () =>
+          await clientHandshake(
+            new DenoConnection(
+              await Deno.connect({ hostname: "127.0.0.1", port: record.port }),
+            ),
+            OTHER,
+          ),
+        Error,
+        "did not prove the token",
       );
+      // The right token: the request after the handshake is answered.
+      const raw = await clientHandshake(
+        new DenoConnection(
+          await Deno.connect({ hostname: "127.0.0.1", port: record.port }),
+        ),
+        record.token,
+      );
+      await raw.write(utf8.encode(hello));
+      const answer = await drain(raw.readable, 1000);
       assert(answer.includes('"re":1') && answer.includes('"ok":true'), answer);
+      await raw.close();
       assertEquals(first.ended(), false, logs.join("; "));
 
       const hi = await app.hello();
