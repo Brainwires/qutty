@@ -122,16 +122,13 @@ import type { InstallLogEntry } from "./install.ts";
 import { createDemoInstalls, type DemoInstallRun } from "./install-demo.ts";
 import { baseName } from "./ssh-ui.ts";
 import {
+  type AgentRestartPatch,
   AgentSessions,
   type AgentSnapshot,
   type AgentStartRequest,
   type AgentUpdate,
 } from "./agent/sessions.ts";
-import type {
-  AgentMessage,
-  PermissionDecision,
-  PermissionMode,
-} from "./agent/adapter.ts";
+import type { AgentMessage, PermissionDecision } from "./agent/adapter.ts";
 import { agentDefaultName } from "./agent/adapter.ts";
 import {
   DemoAccount,
@@ -140,6 +137,7 @@ import {
   DemoHistory,
 } from "./agent/demo.ts";
 import { DemoCodexAdapter } from "./agent/codex-demo.ts";
+import { DemoAcpAdapter } from "./agent/acp-demo.ts";
 import {
   revertFiles,
   type RevertResult,
@@ -539,15 +537,13 @@ export interface PtyBackend {
     requestId: string,
     decision: PermissionDecision,
   ): Promise<boolean>;
-  /** Another model or effort (`""`: the default) or mode, or a new session (`fresh`). */
+  /**
+   * Another model or effort (`""`: the default) or mode, the sandbox, or a new session (`fresh`).
+   * A backend that can change them while it runs (an ACP agent) is not started over.
+   */
   agentRestart(
     id: string,
-    patch: {
-      model?: string;
-      permissionMode?: PermissionMode;
-      effort?: string;
-      fresh?: boolean;
-    },
+    patch: AgentRestartPatch,
   ): Promise<AgentSnapshot | null>;
   /** Send the last message again, the agent started over (after a login); false: nothing to. */
   agentRetry(id: string): Promise<boolean>;
@@ -1342,6 +1338,7 @@ const DEMO_LAUNCHABLES: Launchables = {
       path: "/Users/demo/.local/bin/claude",
     },
     { name: "codex", label: "Codex", path: "/opt/homebrew/bin/codex" },
+    { name: "agy", label: "Antigravity", path: "/Users/demo/.local/bin/agy" },
   ],
 };
 
@@ -1984,8 +1981,9 @@ export function createDemoBackend(): PtyBackend {
     (globalThis as { __e2eCompanionTool?: unknown }).__e2eCompanionTool =
       hub.companion.tool;
   }
-  // Agent tiles: the real session layer on the scripted Claude Code (lib/agent/demo.ts) or the
-  // scripted Codex (lib/agent/codex-demo.ts: the real JSON-RPC client), each session a tile of
+  // Agent tiles: the real session layer on the scripted Claude Code (lib/agent/demo.ts), the
+  // scripted Codex (lib/agent/codex-demo.ts: the real JSON-RPC client) or the scripted ACP agent
+  // (lib/agent/acp-demo.ts: the real ACP client; Antigravity's tiles), each session a tile of
   // the demo hub. The in-process backends (Ollama, the API) run the Claude Code script.
   const agentUpdates = fanout<AgentUpdate>();
   const agentFiles = new DemoFiles();
@@ -1997,6 +1995,8 @@ export function createDemoBackend(): PtyBackend {
     createAdapter: (spec) =>
       spec.agent === "codex"
         ? new DemoCodexAdapter({ account: agentAccount })
+        : spec.agent === "antigravity"
+        ? new DemoAcpAdapter({ account: agentAccount })
         : new DemoAgentAdapter({
           files: agentFiles,
           history: agentHistory,

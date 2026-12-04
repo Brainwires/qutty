@@ -10,14 +10,16 @@
  * `approve_tool`, lib/hub/tools.ts), so its adapter does not see them; a Claude Code that
  * refuses that flag asks over its stdio control protocol (`can_use_tool`), which its adapter
  * answers through `hooks.approve`. An adapter that runs tools in-process (the demo, the
- * inference loop) or whose harness asks it (Codex) asks through `hooks.approve` too. Either way
+ * inference loop) or whose harness asks it (Codex, an ACP agent) asks through `hooks.approve` too. Either way
  * the question reaches the session layer (lib/agent/sessions.ts), which shows it in the tile.
  *
  * Implementations: Claude Code in desktop/agent-claude.ts (its wire format in
  * lib/agent/claude-stream.ts), Codex in desktop/agent-codex.ts (`codex app-server`'s JSON-RPC in
- * lib/agent/codex-app-server.ts), an in-process loop over Ollama or Anthropic's API in
- * lib/agent/inference-agent.ts (its file and shell tools ask through `hooks.approve`), and the
- * scripted demos in lib/agent/demo.ts and lib/agent/codex-demo.ts.
+ * lib/agent/codex-app-server.ts), any Agent Client Protocol agent in desktop/agent-acp.ts (the
+ * protocol in lib/agent/acp.ts; Antigravity's `agy acp` is the first), an in-process loop over
+ * Ollama or Anthropic's API in lib/agent/inference-agent.ts (its file and shell tools ask through
+ * `hooks.approve`), and the scripted demos in lib/agent/demo.ts, lib/agent/codex-demo.ts and
+ * lib/agent/acp-demo.ts.
  *
  * Client-safe and pure (types and small helpers only).
  *
@@ -39,14 +41,21 @@ export const PERMISSION_MODES: readonly PermissionMode[] = [
 ];
 
 /**
- * Which backend a session runs on: Claude Code, Codex, or the in-process loop over a local Ollama
- * model or Anthropic's API with the user's key. Absent means Claude Code.
+ * Which backend a session runs on: Claude Code, Codex, Antigravity (Google's `agy`, over the Agent
+ * Client Protocol), or the in-process loop over a local Ollama model or Anthropic's API with the
+ * user's key. Absent means Claude Code.
  */
-export type AgentKind = "claude" | "codex" | "ollama" | "anthropic";
+export type AgentKind =
+  | "claude"
+  | "codex"
+  | "antigravity"
+  | "ollama"
+  | "anthropic";
 
 export const AGENT_KINDS: readonly AgentKind[] = [
   "claude",
   "codex",
+  "antigravity",
   "ollama",
   "anthropic",
 ];
@@ -56,6 +65,8 @@ export function agentLabel(kind: AgentKind | undefined): string {
   switch (kind ?? "claude") {
     case "codex":
       return "Codex";
+    case "antigravity":
+      return "Antigravity";
     case "ollama":
       return "Ollama";
     case "anthropic":
@@ -65,7 +76,10 @@ export function agentLabel(kind: AgentKind | undefined): string {
   }
 }
 
-/** A new tile's name (its hub name until renamed): `claude`, `codex`, `ollama`, `api`. */
+/**
+ * A new tile's name (its hub name until renamed): `claude`, `codex`, `antigravity`, `ollama`,
+ * `api`.
+ */
 export function agentDefaultName(kind: AgentKind | undefined): string {
   return kind === "anthropic" ? "api" : kind ?? "claude";
 }
@@ -96,6 +110,41 @@ export interface AgentSessionSpec {
    * backend's default when absent. Adapters that cannot take one ignore it.
    */
   effort?: string;
+  /**
+   * The agent's own session mode, by its id (an ACP agent's `session/set_mode`: Antigravity's
+   * `default`, `accept-edits`, `plan`, `auto`); the agent's default when absent. Backends with
+   * Claude Code's modes use `permissionMode` instead.
+   */
+  agentMode?: string;
+  /** Run the agent's commands in its own sandbox (Antigravity's `--sandbox`). */
+  sandbox?: boolean;
+}
+
+/**
+ * What a session can change while it runs ({@linkcode AgentAdapter.configure}): `""` is "the
+ * backend's default" for the model and the effort.
+ */
+export interface AgentLivePatch {
+  model?: string;
+  effort?: string;
+  agentMode?: string;
+}
+
+/** A mode the agent offers (the header's mode menu, when the backend lists its own). */
+export interface AgentModeInfo {
+  id: string;
+  label: string;
+  /** What it does, in a few words. */
+  hint?: string;
+}
+
+/** A slash command the agent offers (ACP's `available_commands_update`). */
+export interface AgentCommandInfo {
+  /** Its name, without the slash (`plan`). */
+  name: string;
+  description: string;
+  /** What to type after it, when it takes input. */
+  hint?: string;
 }
 
 /** A file attached to a message. */
@@ -297,7 +346,7 @@ export type AgentEvent =
   | {
     kind: "cli";
     /** Which CLI (lib/agent/cli-version.ts `TESTED_CLI`). */
-    cli: "claude" | "codex";
+    cli: "claude" | "codex" | "agy";
     version: string;
     /** The newest version tested (lib/agent/cli-version.ts). */
     tested: string;
@@ -318,10 +367,20 @@ export type AgentEvent =
     kind: "models";
     models: { id: string; label: string; efforts?: string[] }[];
     at: number;
-  };
+  }
+  /**
+   * The modes the agent offers and the one it is in (an ACP agent's `modes`, and its
+   * `current_mode_update`: `modes` absent keeps the list).
+   */
+  | { kind: "modes"; modes?: AgentModeInfo[]; current?: string; at: number }
+  /** The slash commands the agent offers (kept for the prompt box's menu). */
+  | { kind: "commands"; commands: AgentCommandInfo[]; at: number };
 
-/** What a notice is about (a notice of the same topic in a row replaces the one before). */
-export type NoticeTopic = "retry" | "compact" | "warning" | "version";
+/**
+ * What a notice is about (a `retry` or `plan` notice right after one of the same topic replaces
+ * it).
+ */
+export type NoticeTopic = "retry" | "compact" | "warning" | "version" | "plan";
 
 /** Where an adapter sends its events. */
 export interface AgentSink {
@@ -352,6 +411,12 @@ export interface AgentAdapter {
   send(message: AgentMessage): Promise<void>;
   /** Stop the turn under way (the session stays). */
   interrupt(): Promise<void>;
+  /**
+   * Change the model, effort or mode of the running session without starting over (an ACP
+   * agent's `session/set_mode`, `session/set_config_option`). Resolves false when it cannot:
+   * the session layer then starts the agent over, resumed. Absent: always start over.
+   */
+  configure?(patch: AgentLivePatch): Promise<boolean>;
   /** End the session (an `exit` event may still follow). */
   stop(): void;
 }

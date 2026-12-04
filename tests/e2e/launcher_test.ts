@@ -1,6 +1,6 @@
 // The `+` split button's picker, against the demo backend (DEMO_LAUNCHABLES in lib/pty-client.ts:
-// zsh (default), bash, fish; Claude Code and Codex; the demo SSH hosts; Ollama): its submenus
-// (Web Browser, Shell, SSH, Terminal, Coding) and what each lists, the keyboard (↑/↓, → / Enter
+// zsh (default), bash, fish; Claude Code, Codex and Antigravity; the demo SSH hosts; Ollama): its
+// submenus (Web Browser, Shell, SSH, Terminal, Coding) and what each lists, the keyboard (↑/↓, → / Enter
 // into a submenu, ← / Escape out of it), the pointer (a submenu opens after a short rest, and a
 // diagonal move into it keeps it open), launching a shell, an agent tool (its tile closes when it
 // exits) and an SSH host, Escape, the bar on a vertical edge, and what plain `+` opens.
@@ -197,7 +197,13 @@ suite("launcher", (test) => {
     );
     // Coding: the chat tiles, no "(chat)" suffixes, then Ollama's dialog.
     await openSub(app, "coding");
-    const coding = ["Claude Code", "Codex", "Ollama", "Ollama models…"];
+    const coding = [
+      "Claude Code",
+      "Codex",
+      "Antigravity",
+      "Ollama",
+      "Ollama models…",
+    ];
     await waitFor(
       async () => (await subLabels(app, "coding")).join() === coding.join(),
       3000,

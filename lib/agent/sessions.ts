@@ -9,9 +9,9 @@
  * session, a rename). The hub side (`AgentHubSide`) makes each session a hub tile: its socket and
  * name, and its status (busy while a turn runs, waiting on a question or an error, idle after).
  *
- * The desktop app runs it in the hub extension with the Claude Code, Codex and inference adapters
- * (desktop/hub.ts, desktop/agent-host.ts); the demo backend runs it in the page with the scripted
- * adapters (lib/agent/demo.ts, lib/agent/codex-demo.ts).
+ * The desktop app runs it in the hub extension with the Claude Code, Codex, ACP and inference
+ * adapters (desktop/hub.ts, desktop/agent-host.ts); the demo backend runs it in the page with the
+ * scripted adapters (lib/agent/demo.ts, lib/agent/codex-demo.ts, lib/agent/acp-demo.ts).
  *
  * Pure (no Deno APIs): the adapters and the hub come in through {@linkcode AgentSessionsDeps}.
  *
@@ -23,6 +23,7 @@ import {
   agentDefaultName,
   type AgentEvent,
   type AgentKind,
+  type AgentLivePatch,
   type AgentMessage,
   type AgentSessionSpec,
   type PermissionDecision,
@@ -42,6 +43,20 @@ import {
 import type { TileStatus } from "../hub/protocol.ts";
 import type { WaitDetail } from "../hub/hooks.ts";
 
+/**
+ * What `restart` changes: another model, effort (`""`: the default) or mode, the sandbox, or a
+ * new session (`fresh`).
+ */
+export interface AgentRestartPatch {
+  model?: string;
+  permissionMode?: PermissionMode;
+  effort?: string;
+  /** An ACP agent's session mode. */
+  agentMode?: string;
+  sandbox?: boolean;
+  fresh?: boolean;
+}
+
 /** What the page asks for when it opens (or reopens) an agent tile. */
 export interface AgentStartRequest {
   /** The backend (absent: Claude Code). */
@@ -57,6 +72,10 @@ export interface AgentStartRequest {
   allowedTools?: string[];
   /** How hard the model thinks (`--effort`, Codex's `effort`). */
   effort?: string;
+  /** The agent's own session mode (an ACP agent's). */
+  agentMode?: string;
+  /** Run the agent's commands in its own sandbox (Antigravity's `--sandbox`). */
+  sandbox?: boolean;
   /** The tile's name (the hub name), when it had one. */
   name?: string;
   /** The session this tile had: attach to it when it still runs. */
@@ -166,6 +185,8 @@ export class AgentSessions {
       ...(req.systemPrompt ? { systemPrompt: req.systemPrompt } : {}),
       ...(req.allowedTools?.length ? { allowedTools: req.allowedTools } : {}),
       ...(req.effort ? { effort: req.effort } : {}),
+      ...(req.agentMode ? { agentMode: req.agentMode } : {}),
+      ...(req.sandbox ? { sandbox: true } : {}),
     };
     const hub = this.#deps.hub?.open(id, {
       cwd: req.cwd,
@@ -382,6 +403,12 @@ export class AgentSessions {
         }
         return;
       }
+      case "modes":
+        // The agent's mode is the session's: a restart, or the tile reopened, goes on in it.
+        if (e.current && e.current !== s.spec.agentMode) {
+          s.spec = { ...s.spec, agentMode: e.current };
+        }
+        return;
       case "exit":
         s.adapter = undefined;
         s.broker.withdrawAll();
@@ -459,21 +486,31 @@ export class AgentSessions {
 
   /**
    * Start over with another model or mode (the session goes on, resumed), or as a new session
-   * (`fresh`: an empty transcript).
+   * (`fresh`: an empty transcript). An adapter that can change the model, effort or its own mode
+   * while it runs (`configure`: an ACP agent) is not started over for those: the turn under way
+   * and the queue go on.
    */
-  restart(
-    id: string,
-    patch: {
-      model?: string;
-      permissionMode?: PermissionMode;
-      effort?: string;
-      fresh?: boolean;
-    },
-  ): AgentSnapshot | undefined {
+  restart(id: string, patch: AgentRestartPatch): AgentSnapshot | undefined {
     const s = this.#sessions.get(id);
     if (!s || s.stopped) return undefined;
-    this.#stopAdapter(s);
-    s.queue = [];
+    const adapter = s.adapter;
+    const live: AgentLivePatch | undefined =
+      !patch.fresh && !s.starting && adapter?.configure &&
+        patch.permissionMode === undefined && patch.sandbox === undefined &&
+        (patch.model !== undefined || patch.effort !== undefined ||
+          patch.agentMode !== undefined)
+        ? {
+          ...(patch.model !== undefined ? { model: patch.model } : {}),
+          ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
+          ...(patch.agentMode !== undefined
+            ? { agentMode: patch.agentMode }
+            : {}),
+        }
+        : undefined;
+    if (!live) {
+      this.#stopAdapter(s);
+      s.queue = [];
+    }
     const spec = { ...s.spec };
     if (patch.fresh) delete spec.resumeId;
     if (patch.model !== undefined) {
@@ -485,6 +522,14 @@ export class AgentSessions {
       if (patch.effort) spec.effort = patch.effort;
       else delete spec.effort;
     }
+    if (patch.agentMode !== undefined) {
+      if (patch.agentMode) spec.agentMode = patch.agentMode;
+      else delete spec.agentMode;
+    }
+    if (patch.sandbox !== undefined) {
+      if (patch.sandbox) spec.sandbox = true;
+      else delete spec.sandbox;
+    }
     s.spec = spec;
     const now = this.#now();
     if (patch.fresh) {
@@ -494,25 +539,42 @@ export class AgentSessions {
         now,
       );
     } else {
-      const { running: _x, ...t } = s.transcript;
       s.transcript = withNotice(
         {
-          ...t,
-          running: false,
-          asking: [],
-          queue: [],
+          ...(live ? s.transcript : halted(s.transcript)),
           ...(s.spec.model ? { model: s.spec.model } : {}),
+          // The mode the header shows at once (the agent confirms it).
+          ...(patch.agentMode ? { mode: patch.agentMode } : {}),
         },
         patch.model !== undefined
           ? `Model: ${patch.model || "default"}`
           : patch.effort !== undefined
           ? `Effort: ${patch.effort || "default"}`
+          : patch.agentMode !== undefined
+          ? `Mode: ${patch.agentMode || "default"}`
+          : patch.sandbox !== undefined
+          ? `Sandbox: ${patch.sandbox ? "on" : "off"}`
           : `Mode: ${s.spec.permissionMode ?? "default"}`,
         now,
       );
     }
-    this.#deps.hub?.setStatus(s.id, "idle");
+    if (!live) this.#deps.hub?.setStatus(s.id, "idle");
     this.#emitSnapshot(s);
+    if (live && adapter?.configure) {
+      // It could not (the agent does not offer the value, or refused): start over, resumed, as
+      // any other backend does.
+      const startOver = () => {
+        if (s.stopped || s.adapter !== adapter) return;
+        this.#stopAdapter(s);
+        s.queue = [];
+        s.transcript = halted(s.transcript);
+        this.#deps.hub?.setStatus(s.id, "idle");
+        this.#emitSnapshot(s);
+      };
+      adapter.configure(live).then((ok) => {
+        if (!ok) startOver();
+      }, startOver);
+    }
     return this.#snapshot(s);
   }
 
@@ -581,6 +643,11 @@ export class AgentSessions {
     s.seq++;
     this.#deps.emit({ id: s.id, seq: s.seq, snapshot: this.#snapshot(s) });
   }
+}
+
+/** `t` with no turn under way: its agent was stopped (its questions and queue went with it). */
+function halted(t: Transcript): Transcript {
+  return { ...t, running: false, asking: [], queue: [] };
 }
 
 /** The assistant's last text in the turn that just ended (`undefined`: it said nothing). */

@@ -461,6 +461,8 @@ function chatDetail(agent: AgentKind): string {
       return "Qutty's chat view; Claude Code runs headless";
     case "codex":
       return "Qutty's chat view; Codex runs headless (app-server)";
+    case "antigravity":
+      return "Qutty's chat view; Antigravity runs headless (agy acp)";
     case "ollama":
       return "Qutty's chat view on a local Ollama model";
     case "anthropic":
@@ -619,22 +621,33 @@ export function launchTree(
   ).map(entryNode);
   const loaded = of("shells").length > 0;
   /** The tool Coding's `agent` row needs, when it is known not to be installed. */
+  /** The CLI a Coding backend runs (Antigravity's is `agy`; the others share their name). */
+  const chatTool = (agent: AgentKind): string =>
+    agent === "antigravity" ? "agy" : agent;
   const chatMissing = (agent: AgentKind): string | undefined =>
     agent === "ollama"
       ? opts.ollamaMissing ? "ollama" : undefined
       : agent === "anthropic" || !loaded ||
-          agents.some((e) => e.kind === "agent" && e.agent.name === agent)
+          agents.some((e) =>
+            e.kind === "agent" && e.agent.name === chatTool(agent)
+          )
       ? undefined
-      : agent;
+      : chatTool(agent);
   const chats: AgentKind[] = opts.chat
-    ? (["claude", "codex", "ollama", "anthropic"] as const).filter((a) =>
-      a === "ollama"
-        ? opts.ollama === true || opts.ollamaMissing === true
-        : a === "anthropic"
-        ? opts.anthropic === true
-        // Claude Code and Codex: installed, or offered for install once the backend answered.
-        : loaded || agents.some((e) => e.kind === "agent" && e.agent.name === a)
-    )
+    ? (["claude", "codex", "antigravity", "ollama", "anthropic"] as const)
+      .filter((a) =>
+        a === "ollama"
+          ? opts.ollama === true || opts.ollamaMissing === true
+          : a === "anthropic"
+          ? opts.anthropic === true
+          // Claude Code, Codex and Antigravity (its CLI is `agy`): installed, or offered for install
+          // once the backend answered.
+          : loaded ||
+            agents.some((e) =>
+              e.kind === "agent" &&
+              e.agent.name === chatTool(a)
+            )
+      )
     : [];
   const ollamaModels = commandNode(
     "ollama",
