@@ -36,7 +36,7 @@ import {
   ptydSocketPath,
   shutdownDaemon,
 } from "./ptyd-client.ts";
-import { unlinkPath } from "./hub-socket.ts";
+import { removeFile } from "./os/remove.ts";
 import { TileMover } from "./tile-move.ts";
 import { withArrivals } from "../lib/workspace/session.ts";
 import {
@@ -689,7 +689,7 @@ export function desktopKeeperDeps(
       ensureDir(path.slice(0, path.lastIndexOf("/")), 0o755);
       writeFileAtomic(path, encoder.encode(text), 0o600);
     },
-    remove: (path) => void unlinkPath(path),
+    remove: (path) => void removeFile(path),
     ...(host.confirm ? { confirm: (o) => host.confirm!(o) } : {}),
     agents: agentResumeProvider,
     write: (id, text) => sessions.host.write(id, text),

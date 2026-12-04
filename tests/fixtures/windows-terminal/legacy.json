@@ -1,0 +1,13 @@
+// An older settings.json: `profiles` is the list itself, and `defaultProfile` names a profile.
+{
+  "defaultProfile": "cmd",
+  "profiles": [
+    {
+      "name": "PowerShell",
+      "commandline": "powershell.exe"
+    },
+    {
+      "name": "cmd"
+    }
+  ]
+}
