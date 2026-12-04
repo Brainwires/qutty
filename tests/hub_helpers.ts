@@ -8,6 +8,7 @@ import {
 } from "../lib/hub/core.ts";
 import { ScreenMirror } from "../lib/hub/mirror.ts";
 import type { ConfigFs } from "../lib/hub/integration.ts";
+import { parentDir } from "../lib/os-path.ts";
 import type {
   AskRequest,
   HubIdentity,
@@ -109,9 +110,10 @@ export const denoConfigFs: ConfigFs = {
     }
   },
   async write(path, text, mode) {
-    await Deno.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+    await Deno.mkdir(parentDir(path), { recursive: true });
     await Deno.writeTextFile(path, text, { mode });
-    await Deno.chmod(path, mode);
+    // Windows has no modes.
+    if (Deno.build.os !== "windows") await Deno.chmod(path, mode);
   },
   async remove(path) {
     await Deno.remove(path);

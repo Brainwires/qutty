@@ -123,7 +123,7 @@ export interface WebTileHooks {
   /** A step of one of tile `id`'s downloads, for the app-wide list (desktop/downloads.ts). */
   reportDownload?(id: string, download: WebDownload): void;
   /** The OS, for the words the tile uses ("Show in Finder"). */
-  platform?: "mac" | "other";
+  platform?: "mac" | "other" | "win";
 }
 
 /** Where a web tile is, as its frame knows it (app/tile-cluster.tsx). */

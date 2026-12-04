@@ -12,12 +12,25 @@
 // Each launch logs `persist self-test: ...` and exits 0 (1 on failure):
 //
 //   HOME=$H QUTTY_PTYD_DIR=$H/ptyd QUTTY_PTY_SELFTEST=persist Qutty.app/Contents/MacOS/laufey_webview
+//
+// On Windows the temporary home is `USERPROFILE` (with `APPDATA` and `LOCALAPPDATA` under it): the
+// daemon's pipe is named after the profile folder, so the run never meets the user's own daemon,
+// and there is no `QUTTY_PTYD_DIR`. The lines typed are the default shell's own (PowerShell,
+// cmd.exe or a POSIX shell: lib/shells/windows.ts). docs/windows.md has the commands.
 
 import type { TerminalSessions } from "./terminal-sessions.ts";
 import type { ShellKeeper } from "./kept-shells.ts";
 import { workspaces } from "./workspace-host.ts";
 import { writeFileAtomic } from "./libc.ts";
-import { unlinkPath } from "./hub-socket.ts";
+import { removeFile } from "./os/remove.ts";
+import { homeDir } from "./os/env.ts";
+import {
+  computeLine,
+  joinLines,
+  printVarLine,
+  setVarLine,
+  shellFlavor,
+} from "../lib/shells/windows.ts";
 
 const TIMEOUT_MS = 30_000;
 const WORKSPACE = "persist-selftest";
@@ -56,11 +69,11 @@ export async function persistSelfTest(
   sessions: TerminalSessions,
   keeper: ShellKeeper,
 ): Promise<void> {
-  const home = Deno.env.get("HOME") ?? "";
+  const home = homeDir() ?? "";
   const markerPath = `${home}/.qutty-persist-selftest.json`;
   await keeper.ready;
   const marker = await Deno.readTextFile(markerPath).then(
-    (t) => JSON.parse(t) as { token: string; pty: string },
+    (t) => JSON.parse(t) as { token: string; pty: string; shell?: string },
     () => undefined,
   );
   if (!marker) {
@@ -77,13 +90,21 @@ export async function persistSelfTest(
     }
     log(`${started.id} (pid ${started.pid}) runs in the daemon`);
     await until("prompt", () => replayOf(sessions, started.id).length > 0);
+    // The variable, then a computed mark (`QP_SET_42`: the typed line does not contain it).
+    const flavor = shellFlavor(started.shell);
     await sessions.host.write(
       started.id,
-      `export QUTTY_PERSIST=${token}; echo QP_SET\r`,
+      `${
+        joinLines(
+          flavor,
+          setVarLine(flavor, "QUTTY_PERSIST", token),
+          computeLine(flavor, "QP_SET_", 6, 7),
+        )
+      }\r`,
     );
     await until(
       "the export",
-      () => replayOf(sessions, started.id).includes("QP_SET\r\n"),
+      () => replayOf(sessions, started.id).includes("QP_SET_42"),
     );
     const kept = await keeper.keepForNextLaunch();
     log(`quit keeping ${kept} shell(s)`);
@@ -91,7 +112,9 @@ export async function persistSelfTest(
     // Through libc: the packaged app has no --allow-write.
     writeFileAtomic(
       markerPath,
-      new TextEncoder().encode(JSON.stringify({ token, pty: started.id })),
+      new TextEncoder().encode(
+        JSON.stringify({ token, pty: started.id, shell: started.shell }),
+      ),
       0o600,
     );
     log("first launch: OK");
@@ -109,7 +132,7 @@ export async function persistSelfTest(
   log(`adopted ${marker.pty} with ${before.length} chars of replay`);
   await sessions.host.write(
     marker.pty,
-    `printf 'QP<%s>\\n' "$QUTTY_PERSIST"\r`,
+    `${printVarLine(shellFlavor(marker.shell ?? ""), "QP", "QUTTY_PERSIST")}\r`,
   );
   await until(
     "the variable",
@@ -118,6 +141,6 @@ export async function persistSelfTest(
   log(`the shell still has QUTTY_PERSIST=${marker.token}`);
   workspaces.end(WORKSPACE);
   await until("the shell's end", () => !sessions.host.isRunning(marker.pty));
-  unlinkPath(markerPath);
+  removeFile(markerPath);
   log("OK");
 }

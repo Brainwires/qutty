@@ -19,6 +19,7 @@ import {
 import { OLLAMA_HARNESSES } from "../lib/ollama/harnesses.ts";
 import { PtyHost, setPtyTaps } from "../desktop/pty.ts";
 import { Recorder } from "./pty_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const paths = hubPaths("/Users/me");
 const tile = {
@@ -151,6 +152,48 @@ Deno.test("wiring: dsh gets a launcher patch passing the hub variables by name",
   assertEquals(plain[0].config.command, "/Users/me/.qutty/bin/qutty-mcp");
 });
 
+Deno.test("wiring on Windows: backslash files, the relay exe, the TCP pair passed on, `;` lists", () => {
+  const win = hubPaths("C:\\Users\\Jane Doe");
+  const tcp = {
+    QUTTY_HUB: "127.0.0.1:50123",
+    QUTTY_TILE_TOKEN: "t0k",
+    QUTTY_TILE_ID: "pty-3",
+  };
+  const exe = "C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-mcp.exe";
+  assertEquals(wiringPaths(win), {
+    opencodeConfig: "C:\\Users\\Jane Doe\\.qutty\\opencode.json",
+    dshPatch: "C:\\Users\\Jane Doe\\.qutty\\dsh-qutty.yml",
+    openclawConfig: "C:\\Users\\Jane Doe\\.qutty\\openclaw.json",
+  });
+  assertEquals(JSON.parse(opencodeConfig(win)).mcp.qutty.command, [exe]);
+  // Copilot and Kimi start their servers with a minimal environment: the pair is written in.
+  const kimi = JSON.parse(hubWiring("kimi", win, tcp).args[1]);
+  assertEquals(kimi.mcpServers.qutty, { command: exe, args: [], env: tcp });
+  // dsh's YAML holds the exe as a JSON string (valid YAML).
+  const plain = parseYaml(dshPatch(win).replaceAll("!!js ", "")) as {
+    config: { command: string };
+  }[];
+  assertEquals(plain[0].config.command, exe);
+  // OpenClaw: the user's config under the profile; include roots as a `;` list.
+  const user = openclawUserConfig("C:\\Users\\Jane Doe", win);
+  assertEquals(user, "C:\\Users\\Jane Doe\\.openclaw\\openclaw.json");
+  assertEquals(
+    openclawUserConfig("C:\\Users\\Jane Doe", win, {
+      OPENCLAW_CONFIG_PATH: "D:\\oc\\mine.json",
+    }),
+    "D:\\oc\\mine.json",
+  );
+  assertEquals(
+    hubWiring("openclaw", win, tcp, {}, {
+      OPENCLAW_INCLUDE_ROOTS: "D:\\shared",
+    }, { openclawUserConfig: user }).env,
+    {
+      OPENCLAW_CONFIG_PATH: "C:\\Users\\Jane Doe\\.qutty\\openclaw.json",
+      OPENCLAW_INCLUDE_ROOTS: "D:\\shared;C:\\Users\\Jane Doe\\.openclaw",
+    },
+  );
+});
+
 Deno.test("wiring: every wired harness is an ollama launch harness or a picker tool", () => {
   const names = new Set(OLLAMA_HARNESSES.map((h) => h.name));
   for (const h of WIRED_HARNESSES) assert(names.has(h), h);
@@ -163,7 +206,7 @@ Deno.test("wiring: every wired harness is an ollama launch harness or a picker t
 Deno.test({
   name:
     "pty: an `ollama launch` tile gets the hub's arguments after `--`; another, before its own",
-  ignore: Deno.build.os === "windows",
+  ignore: posixOnly,
   sanitizeResources: false,
   sanitizeOps: false,
   async fn() {

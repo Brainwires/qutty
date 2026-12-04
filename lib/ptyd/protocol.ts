@@ -1,6 +1,7 @@
 /**
  * The PTY daemon's wire protocol (desktop/ptyd.ts serves it, desktop/ptyd-client.ts speaks it):
- * newline-delimited JSON over a unix socket in the user's private folder (`/tmp/qutty-<uid>/`).
+ * newline-delimited JSON over a unix socket in the user's private folder (`/tmp/qutty-<uid>/`)
+ * on macOS and Linux, over the user's named pipe on Windows (desktop/ipc.ts).
  *
  * - A request is `{ id, op, ...args }`; its answer `{ re: id, ok: true, ...result }` or
  *   `{ re: id, ok: false, error }`.
@@ -8,8 +9,16 @@
  *   as UTF-8) and `{ ev: "exit", sid, code, signal }` (the program ended).
  * - `hello` and `shutdown` keep their shape in every version, so an app can tell an older or newer
  *   daemon apart (`hello` answers its `v`) and end it. Every other op belongs to {@linkcode
- *   PTYD_PROTOCOL}; the socket's name carries it (`ptyd-<v>.sock`), so daemons of two versions
- *   never share one.
+ *   PTYD_PROTOCOL}; the socket's name carries it (`ptyd-<v>.sock`, the pipe `ptyd-<v>`), so
+ *   daemons of two versions never share one.
+ *
+ * Optional ops ({@linkcode PTYD_FEATURES}) are added without a new version, so the shells an
+ * older Qutty kept are still found after an upgrade: a daemon that has one lists it in its
+ * `hello` answer's `features` (a field an older app ignores), and a daemon that lacks it answers
+ * the request with `unknown op`, which the app takes as "not supported" (it then does what it
+ * did before). `info` is the first: a terminal's foreground process, from the daemon's own
+ * runtime (the app reaches a daemon terminal by pid only, and Windows has no `/proc` to ask
+ * about one).
  *
  * Also here, pure and shared by both sides: the line framing ({@linkcode LineDecoder}), the
  * replay ring ({@linkcode ReplayRing}) and the plain-text history of a replay ({@linkcode
@@ -18,8 +27,22 @@
  * @module
  */
 
-/** The protocol version: bump it when an op or event changes shape. */
+/**
+ * The protocol version: bump it when an op or event changes shape. A new, optional op does not
+ * bump it (see {@linkcode PTYD_FEATURES}): a bump strands the shells the previous version kept.
+ */
 export const PTYD_PROTOCOL = 1;
+
+/** The optional ops this daemon has, as its `hello` answer lists them (`features`). */
+export const PTYD_FEATURES: readonly string[] = ["info"];
+
+/**
+ * Whether a failed request's error says the daemon does not know the op (an older daemon asked
+ * for an optional one): its answer is `unknown op "<op>"`.
+ */
+export function isUnknownOp(err: unknown): boolean {
+  return err instanceof Error && err.message.includes("unknown op");
+}
 
 /** The socket's file name in the user's private folder, for protocol `v`. */
 export function ptydSocketName(v: number = PTYD_PROTOCOL): string {
@@ -59,6 +82,40 @@ export interface PtydSession {
   attached: boolean;
 }
 
+/**
+ * A terminal's foreground process as the daemon's runtime tells it (`Deno.Pty.foreground()`, the
+ * shape of desktop/pty.ts `DenoPtyForeground`).
+ */
+export interface PtydForeground {
+  /** The terminal's foreground process group (`null` on Windows, which has none). */
+  pgid: number | null;
+  pid: number;
+  name: string;
+  /** Its arguments, the program first (`null` when the OS refuses). */
+  argv: string[] | null;
+  /** Its working directory (`null` when the OS refuses). */
+  cwd: string | null;
+}
+
+/**
+ * An `info` answer's `fg`, checked (the client's side: the daemon is another process): `null`
+ * for anything that is not a foreground process.
+ */
+export function parseForeground(v: unknown): PtydForeground | null {
+  if (!isObject(v) || typeof v.name !== "string" || !Number.isInteger(v.pid)) {
+    return null;
+  }
+  return {
+    pgid: Number.isInteger(v.pgid) ? v.pgid as number : null,
+    pid: v.pid as number,
+    name: v.name,
+    argv: Array.isArray(v.argv) && v.argv.every((a) => typeof a === "string")
+      ? v.argv as string[]
+      : null,
+    cwd: typeof v.cwd === "string" ? v.cwd : null,
+  };
+}
+
 /** What `spawn` starts (the app has built the whole environment already). */
 export interface PtydSpawn {
   sid: string;
@@ -79,6 +136,7 @@ export type PtydRequest =
   | { op: "attach"; sid: string }
   | { op: "detach"; sid: string }
   | { op: "peek"; sid: string; maxBytes: number }
+  | { op: "info"; sid: string }
   | { op: "write"; sid: string; data: string; binary?: boolean }
   | { op: "resize"; sid: string; cols: number; rows: number }
   | { op: "kill"; sid: string; signal: string }
@@ -88,13 +146,20 @@ export type PtydRequest =
 
 /** The answers' results, by op. */
 export interface PtydResults {
-  hello: { v: number; pid: number };
+  /** `features`: the optional ops it has (absent from a daemon older than the first of them). */
+  hello: { v: number; pid: number; features?: string[] };
   shutdown: Record<string, never>;
   list: { sessions: PtydSession[] };
   spawn: { pid: number };
   attach: { replay: string; truncated: boolean; exit?: PtydExit };
   detach: Record<string, never>;
   peek: { text: string; truncated: boolean };
+  /**
+   * `supported`: the daemon's runtime can tell (false: ask the OS by pid instead). `fg`: the
+   * foreground process (`null`: none yet, or the terminal ended). `tty`: the terminal device
+   * (`null` on Windows).
+   */
+  info: { supported: boolean; fg: PtydForeground | null; tty: string | null };
   write: Record<string, never>;
   resize: Record<string, never>;
   kill: Record<string, never>;
@@ -131,6 +196,14 @@ const isStrings = (v: unknown, max: number): v is string[] =>
   v.every((s) => typeof s === "string" && !s.includes("\0"));
 
 /**
+ * An absolute program path: `/bin/zsh`, or on Windows a drive path (`C:\…`) or a UNC one
+ * (`\\server\share\…`). The app resolves the program before it asks (desktop/pty.ts).
+ */
+const isProgramPath = (v: unknown): v is string =>
+  typeof v === "string" && !v.includes("\0") &&
+  (v.startsWith("/") || /^[A-Za-z]:[\\/]/.test(v) || /^\\\\[^\\]/.test(v));
+
+/**
  * A request line, checked: `{ id, req }`, or `{ id, error }` for a malformed one (`id` is `null`
  * when even that is missing).
  */
@@ -159,9 +232,7 @@ export function parseRequest(
       return { id, req: { op: v.op } };
     case "spawn": {
       if (!isSid(v.sid)) return bad("sid");
-      if (typeof v.cmd !== "string" || !v.cmd.startsWith("/")) {
-        return bad("cmd");
-      }
+      if (!isProgramPath(v.cmd)) return bad("cmd");
       if (!isStrings(v.args, 4096)) return bad("args");
       if (v.cwd !== undefined && typeof v.cwd !== "string") return bad("cwd");
       if (
@@ -186,6 +257,7 @@ export function parseRequest(
     case "attach":
     case "detach":
     case "release":
+    case "info":
       return isSid(v.sid) ? { id, req: { op: v.op, sid: v.sid } } : bad("sid");
     case "peek":
       return isSid(v.sid) && Number.isInteger(v.maxBytes) &&

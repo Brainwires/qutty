@@ -14,11 +14,12 @@ import {
   type LinkSettings,
   type WebLinkTarget,
 } from "../lib/links.ts";
+import { clickModifier, fileManagerName } from "../lib/os-labels.ts";
 
 export interface LinksSettingsProps {
   settings: LinkSettings;
   backend: PtyBackend | null;
-  platform: "mac" | "other";
+  platform: "mac" | "other" | "win";
   onChange(patch: Partial<LinkSettings>): void;
 }
 
@@ -48,7 +49,7 @@ export function LinksSettingsSection(props: LinksSettingsProps) {
   const ordered = [...EDITOR_PRESETS].sort((a, b) =>
     Number(installed?.includes(b.id)) - Number(installed?.includes(a.id))
   );
-  const mod = props.platform === "mac" ? "⌘" : "Ctrl";
+  const mod = clickModifier(props.platform);
 
   return (
     <div class="links-settings" data-testid="links-settings">
@@ -157,8 +158,7 @@ export function LinksSettingsSection(props: LinksSettingsProps) {
         <span class="field-hint">
           {mod}-click a path printed as <code>file:line:col</code>{" "}
           (compilers, test runners, stack traces). Other files open in their
-          default app, folders in{" "}
-          {props.platform === "mac" ? "Finder" : "the file manager"}.
+          default app, folders in {fileManagerName(props.platform)}.
         </span>
       </label>
       {settings.editor === "custom" && (

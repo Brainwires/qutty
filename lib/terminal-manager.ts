@@ -44,7 +44,11 @@
 import { FitAddon, type ITheme, Terminal, WebglAddon } from "./xterm.ts";
 import type { PtyBackend, PtyExit, PtyProcessInfo } from "./pty-client.ts";
 import type { JoinedPty } from "./workspace/session.ts";
-import type { KeyLike } from "./workspace/keys.ts";
+import {
+  type KeyLike,
+  shortcutLabel,
+  terminalClipboardKey,
+} from "./workspace/keys.ts";
 import {
   compileKeyBindings,
   keyBindingData,
@@ -147,8 +151,11 @@ export interface TerminalManagerEvents {
    * can tell (`PtyBackend.onForeground`).
    */
   onForeground?(id: string): void;
-  /** Which modifier opens links: ⌘ on macOS, Ctrl elsewhere (default `mac`). */
-  platform?: "mac" | "other";
+  /**
+   * Which modifier opens links: ⌘ on macOS, Ctrl elsewhere (default `mac`); `win` also takes
+   * Windows Terminal's Ctrl+Shift+C / Ctrl+Shift+V and its close key in the exit banner.
+   */
+  platform?: "mac" | "other" | "win";
   /**
    * A big paste into a broadcasting tile is held: confirm it, then call `sendHeldPaste`. Without
    * this handler such a paste reaches the source tile only.
@@ -475,6 +482,27 @@ export class TerminalManager {
     term.attachCustomKeyEventHandler((e) => {
       // Workspace shortcuts bubble to the window listener; xterm must not swallow them.
       if (this.#events.isWorkspaceShortcut(e)) return false;
+      // Windows and Linux: Ctrl+Shift+C / Ctrl+Shift+V (Windows Terminal's, GNOME Terminal's and
+      // Konsole's; plain Ctrl+C / V stay ^C / ^V). Copy writes the selection. On Windows paste is
+      // the web view's own (Ctrl+Shift+V pastes as plain text there), whose `paste` event xterm
+      // takes; WebKitGTK has no such key, so on Linux the clipboard is read and handed to xterm's
+      // paste. Either way it is bracketed and marked as a paste like any other.
+      const platform = this.#events.platform ?? "mac";
+      const clip = terminalClipboardKey(e, platform);
+      if (clip === "paste" && platform === "win") return false;
+      if (clip === "paste") {
+        if (e.type === "keydown") this.#pasteClipboard(m);
+        e.preventDefault();
+        return false;
+      }
+      if (clip === "copy") {
+        const text = e.type === "keydown" ? term.getSelection() : "";
+        if (text) {
+          void globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
+        }
+        e.preventDefault();
+        return false;
+      }
       // Keys the user bound in macOS (DefaultKeyBinding.dict), e.g. ⌘⌫, which xterm.js would
       // otherwise drop: send what the binding means, like every native app does.
       const bound = keyBindingData(this.#keyBindings, e);
@@ -508,6 +536,28 @@ export class TerminalManager {
         );
       }
     });
+  }
+
+  /**
+   * The clipboard's text into `m` as a paste (Linux's Ctrl+Shift+V): through xterm's own paste,
+   * so it is bracketed when the program asked for it, and marked as a paste for broadcast.
+   */
+  #pasteClipboard(m: Managed): void {
+    void globalThis.navigator?.clipboard?.readText().then((text) => {
+      if (!text || m.disposed) return;
+      m.origin = "paste";
+      m.term.paste(text);
+      m.origin = null;
+    }, () => {});
+  }
+
+  /** The exit banner for `m` (lib/ssh-ui.ts), with the OS's close-tile key (⌘W, Ctrl+W, …). */
+  #exitBanner(m: Managed, exit: Parameters<typeof exitBanner>[1]): string {
+    return exitBanner(
+      m.profile,
+      exit,
+      shortcutLabel("Mod+W", this.#events.platform ?? "mac"),
+    );
   }
 
   /** Pass a program title on, at most once per `TITLE_THROTTLE_MS` (the latest one wins). */
@@ -586,7 +636,7 @@ export class TerminalManager {
     }
     if (pty.exit) {
       m.exited = true;
-      m.term.write(`\r\n${DIM}${exitBanner(m.profile, pty.exit)}${RESET}\r\n`);
+      m.term.write(`\r\n${DIM}${this.#exitBanner(m, pty.exit)}${RESET}\r\n`);
       return;
     }
     this.#wire(m, pty.id);
@@ -815,7 +865,7 @@ export class TerminalManager {
     m.unsubs.push(this.#backend.onExit(ptyId, (exit) => {
       if (m.disposed || m.ptyId !== ptyId) return;
       m.exited = true;
-      m.term.write(`\r\n${DIM}${exitBanner(m.profile, exit)}${RESET}\r\n`);
+      m.term.write(`\r\n${DIM}${this.#exitBanner(m, exit)}${RESET}\r\n`);
       this.#events.onExit(m.id, exit);
     }));
   }

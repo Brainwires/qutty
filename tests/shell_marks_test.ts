@@ -10,6 +10,7 @@ import {
   type ShellMark,
   stepMarks,
 } from "../lib/shell-marks.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 Deno.test("parseOsc133: the four marks and their parameters", () => {
   assertEquals(parseOsc133("A"), { kind: "prompt" });
@@ -175,7 +176,7 @@ function marksIn(text: string): string[] {
 Deno.test({
   name:
     "qutty.zsh: C with the line before a command, D with its exit and A after",
-  ignore: !(await have("zsh")),
+  ignore: posixOnly || !(await have("zsh")),
   async fn() {
     const out = await runShell(
       "zsh",
@@ -230,7 +231,7 @@ async function typedBash(
 
 Deno.test({
   name: "qutty.bash: D with the exit, the line and the duration, then A",
-  ignore: !(await have("bash")),
+  ignore: posixOnly || !(await have("bash")),
   async fn() {
     const out = await typedBash([
       "cargo() { return 2; }",

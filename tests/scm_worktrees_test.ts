@@ -184,6 +184,40 @@ Deno.test("worktree info: the main checkout, a linked worktree, detached, and no
   assertEquals(worktreeOf("relative", fs), undefined);
 });
 
+Deno.test("worktree info: Windows folders (drive, forward slashes, UNC), git's gitdir: with /", () => {
+  // The walk uses `/`; what git writes in a linked worktree's `.git` file has `/` too.
+  const fs = fakeFs(["C:/src/qutty/.git", "//nas/share/repo/.git"], {
+    "C:/src/qutty/.git/HEAD": "ref: refs/heads/main\n",
+    "D:/wt/feature/.git": "gitdir: C:/src/qutty/.git/worktrees/feature\n",
+    "C:/src/qutty/.git/worktrees/feature/HEAD": "ref: refs/heads/feat/x\n",
+    "C:/rel/.git": "gitdir: ../src/qutty/.git/worktrees/feature\n",
+    "//nas/share/repo/.git/HEAD": "ref: refs/heads/trunk\n",
+  });
+  assertEquals(worktreeOf("C:\\src\\qutty\\lib\\scm", fs), {
+    path: "C:\\src\\qutty",
+    branch: "main",
+    linked: false,
+  });
+  assertEquals(worktreeOf("C:/src/qutty/lib", fs), {
+    path: "C:/src/qutty",
+    branch: "main",
+    linked: false,
+  });
+  assertEquals(worktreeOf("D:\\wt\\feature\\src", fs), {
+    path: "D:\\wt\\feature",
+    branch: "feat/x",
+    linked: true,
+  });
+  assertEquals(worktreeOf("C:\\rel", fs)?.linked, true);
+  assertEquals(worktreeOf("\\\\nas\\share\\repo\\docs", fs), {
+    path: "\\\\nas\\share\\repo",
+    branch: "trunk",
+    linked: false,
+  });
+  assertEquals(worktreeOf("E:\\nothing\\here", fs), undefined);
+  assertEquals(worktreeOf("C:relative", fs), undefined);
+});
+
 Deno.test("hub registry: each tile's worktree and branch, updated when its folder changes, none in the sandbox", () => {
   const fs = fakeFs(["/r/.git"], {
     "/r/.git/HEAD": "ref: refs/heads/main\n",

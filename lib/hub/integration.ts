@@ -41,9 +41,11 @@ import {
   codexMcpEntry,
   hookCommand,
   type HubPaths,
+  isWindowsHub,
   tomlInline,
   tomlString,
 } from "./launch.ts";
+import { joinLike, parentDir, toSlashes } from "../os-path.ts";
 import {
   installShellRc,
   isShellTarget,
@@ -93,14 +95,14 @@ export function integrationFiles(
   home: string,
   paths: HubPaths,
 ): IntegrationFiles {
-  const h = home.replace(/\/+$/, "");
+  const h = home.length > 1 ? home.replace(/[\\/]+$/, "") : home;
   return {
     home: h,
-    claudeJson: `${h}/.claude.json`,
-    claudeSettings: `${h}/.claude/settings.json`,
-    codexConfig: `${h}/.codex/config.toml`,
+    claudeJson: joinLike(h, ".claude.json"),
+    claudeSettings: joinLike(h, ".claude", "settings.json"),
+    codexConfig: joinLike(h, ".codex", "config.toml"),
     hermesConfig: hermesConfigPath(h),
-    state: `${paths.dir}/integration.json`,
+    state: joinLike(paths.dir, "integration.json"),
   };
 }
 
@@ -383,12 +385,15 @@ async function codexKeySource(
   fs: ConfigFs,
   files: IntegrationFiles,
 ): Promise<string> {
-  const dir = files.codexConfig.slice(0, files.codexConfig.lastIndexOf("/"));
+  const dir = parentDir(files.codexConfig);
   const real = await fs.realPath(dir);
-  if (real !== dir) return `${real}/config.toml`;
+  if (real !== dir) return joinLike(real, "config.toml");
   // Not there yet (Install creates it): resolve the home folder it will be made in.
-  const parent = dir.slice(0, dir.lastIndexOf("/"));
-  return `${await fs.realPath(parent)}${dir.slice(parent.length)}/config.toml`;
+  const parent = parentDir(dir);
+  return joinLike(
+    `${await fs.realPath(parent)}${dir.slice(parent.length)}`,
+    "config.toml",
+  );
 }
 
 /** A `[mcp_servers.qutty]` table outside Qutty's block: the user's own. */
@@ -530,8 +535,41 @@ function codexBlockState(
 // Status, Install, Uninstall
 // ---------------------------------------------------------------------------------------------
 
+/** `p` with the home folder shown as `~` (`~/.claude.json`; on Windows too, with `/`). */
 const tilde = (files: IntegrationFiles, p: string) =>
-  p.startsWith(`${files.home}/`) ? `~${p.slice(files.home.length)}` : p;
+  p.startsWith(`${files.home}/`) || p.startsWith(`${files.home}\\`)
+    ? `~${toSlashes(p.slice(files.home.length))}`
+    : p;
+
+/** Why `target` cannot be installed with `paths` (`undefined`: it can). */
+function integrationUnavailable(
+  paths: HubPaths,
+  target: IntegrationTarget,
+): string | undefined {
+  if (!isWindowsHub(paths)) return undefined;
+  if (isShellTarget(target)) {
+    return "The shell agent is not available on Windows yet.";
+  }
+  if (target === "hermes") {
+    return "Hermes is not available on Windows yet (it runs in WSL, which the hub does not reach yet).";
+  }
+  return undefined;
+}
+
+/** A row that cannot be installed on this OS (nothing read, nothing to change). */
+function unavailableRow(
+  paths: HubPaths,
+  target: IntegrationTarget,
+  label: string,
+): IntegrationStatus {
+  return {
+    target,
+    label,
+    installed: false,
+    unavailable: integrationUnavailable(paths, target),
+    changes: [],
+  };
+}
 
 const TARGET_LABELS: Record<"claude" | "codex", string> = {
   claude: "Claude Code",
@@ -614,13 +652,21 @@ export async function integrationStatus(
         adds: codexBlock(paths, codexKeys, codexGroupsNow).slice(1),
       }],
     },
-    await hermesStatus(
-      fs,
-      files.hermesConfig,
-      tilde(files, files.hermesConfig),
-      paths,
-    ),
-    ...await shellRcStatus(fs, files.home, paths),
+    ...(isWindowsHub(paths)
+      ? [
+        unavailableRow(paths, "hermes", "Hermes Agent"),
+        unavailableRow(paths, "zsh", "Shell agent (zsh)"),
+        unavailableRow(paths, "bash", "Shell agent (bash)"),
+      ]
+      : [
+        await hermesStatus(
+          fs,
+          files.hermesConfig,
+          tilde(files, files.hermesConfig),
+          paths,
+        ),
+        ...await shellRcStatus(fs, files.home, paths),
+      ]),
   ];
 }
 
@@ -666,6 +712,8 @@ export async function installIntegration(
   paths: HubPaths,
   target: IntegrationTarget,
 ): Promise<void> {
+  const unavailable = integrationUnavailable(paths, target);
+  if (unavailable) throw new Error(unavailable);
   if (isShellTarget(target)) {
     return await installShellRc(fs, files.home, paths, target);
   }

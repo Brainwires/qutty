@@ -53,7 +53,7 @@ import {
 import { makeTitle } from "../lib/workspace/format.ts";
 import {
   commandForKey,
-  detectPlatform,
+  detectKeyPlatform,
   forwardAccelerators,
   isModifierRelease,
   isTalkKey,
@@ -943,7 +943,7 @@ function WorkspaceView() {
 
   // Boot: environment, persisted settings, the terminal manager, the first terminal.
   useEffect(() => {
-    const plat = detectPlatform();
+    const plat = detectKeyPlatform();
     setPlatform(plat);
     setDesktop(isDesktop());
     if (isDesktop()) void detectWebEngine().then(setWebEngine);
@@ -1553,7 +1553,7 @@ function WorkspaceView() {
             <WorkspacesMenu
               session={session}
               now={now}
-              newWindowLabel={platform === "mac" ? "⌘N" : "Ctrl+N"}
+              newWindowLabel={shortcutLabel("Mod+N", platform)}
               onWorktrees={() => scmTiles.openForFocused("worktrees")}
             />
           </>
@@ -1728,7 +1728,7 @@ function WorkspaceView() {
               data-testid="empty-new"
               onClick={newTerminal}
             >
-              New terminal <kbd>{platform === "mac" ? "⌘T" : "Ctrl+T"}</kbd>
+              New terminal <kbd>{shortcutLabel("Mod+T", platform)}</kbd>
             </button>
           </div>
         )}

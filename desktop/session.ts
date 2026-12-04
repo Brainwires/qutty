@@ -56,6 +56,9 @@ import {
 import { appWindowBounds, appWindowOrder, closeAppWindow } from "./windows.ts";
 import { isCompanionWindow } from "./companion-window.ts";
 import { CLOSE_AND_END_ITEM } from "../lib/workspace/windows.ts";
+import type { KeyPlatform } from "../lib/workspace/keys.ts";
+import { platformOfOs, quitVerb } from "../lib/os-labels.ts";
+import { hostOs } from "./os/env.ts";
 import type { PtyReplay } from "./terminal-sessions.ts";
 import {
   snapshotHasTile,
@@ -221,15 +224,19 @@ function question(title: string, message: string, detail: string, yes: string) {
   };
 }
 
-/** The quit question: Quit Anyway (0) or Cancel (1). */
-export function quitQuestion(busy: readonly BusyTile[]): DesktopConfirmOptions {
+/** The quit question: Quit Anyway (0) or Cancel (1). Windows says Exit (lib/os-labels.ts). */
+export function quitQuestion(
+  busy: readonly BusyTile[],
+  platform: KeyPlatform = "mac",
+): DesktopConfirmOptions {
+  const verb = quitVerb(platform);
   return question(
-    "Quit Qutty?",
+    `${verb} Qutty?`,
     headline(busy),
-    `Quitting ends every terminal, in every window, including ${
-      namesOf(busy)
-    }.`,
-    "Quit Anyway",
+    `${
+      verb === "Exit" ? "Exiting" : "Quitting"
+    } ends every terminal, in every window, including ${namesOf(busy)}.`,
+    `${verb} Anyway`,
   );
 }
 
@@ -259,10 +266,11 @@ export const CANCEL_QUIT = 2;
 export function keepQuestion(
   shells: number,
   busy: readonly BusyTile[],
+  platform: KeyPlatform = "mac",
 ): DesktopConfirmOptions {
   const what = shells === 1 ? "A shell is" : `${shells} shells are`;
   return {
-    title: "Quit Qutty?",
+    title: `${quitVerb(platform)} Qutty?`,
     message: busy.length > 0 ? headline(busy) : `${what} running`,
     detail:
       (busy.length > 0
@@ -292,6 +300,7 @@ export function keepQuestion(
 export function guardQuit(
   host: Pick<DesktopExtensionHost, "onBeforeQuit" | "confirm">,
   keeper: QuitKeeper = shellKeeper(),
+  platform: KeyPlatform = "mac",
 ): () => void {
   let asking = false;
   // A quit that goes ahead is a clean exit: the live session record goes (desktop/kept-shells.ts).
@@ -309,12 +318,13 @@ export function guardQuit(
       asking = true;
       try {
         const busy = decision.allow ? [] : decision.busy;
-        const choice = await host.confirm(keepQuestion(shells, busy)).catch(
-          (err) => {
-            console.warn("session: could not ask before quitting", err);
-            return KEEP_SHELLS;
-          },
-        );
+        const choice = await host.confirm(keepQuestion(shells, busy, platform))
+          .catch(
+            (err) => {
+              console.warn("session: could not ask before quitting", err);
+              return KEEP_SHELLS;
+            },
+          );
         if (choice === CANCEL_QUIT || choice === null) return false;
         if (choice === KEEP_SHELLS) await keeper.keepForNextLaunch();
         return true;
@@ -326,7 +336,7 @@ export function guardQuit(
     if (asking) return false;
     asking = true;
     try {
-      return await host.confirm(quitQuestion(decision.busy)) === 0;
+      return await host.confirm(quitQuestion(decision.busy, platform)) === 0;
     } catch (err) {
       console.warn(
         "session: could not ask before quitting (quit again to quit)",
@@ -536,7 +546,7 @@ export default defineDesktopExtension({
       const window = workspaces.windowOf(lost.workspace);
       if (window) host.emit("shellsLost", lost, { window, retain: false });
     });
-    guardQuit(host);
+    guardQuit(host, shellKeeper(), platformOfOs(hostOs));
     const ask = createAskEnd(host);
     endWindow = createEndWindow(ask);
     closeAndEndFromMenu(host, ask);

@@ -21,6 +21,12 @@
 //   `QUTTY_TILE_TOKEN`: one TCP listener on 127.0.0.1 (plus the bridge gateway on native Linux),
 //   a connection admitted only when its first line is a live token (`StreamServerListener`'s
 //   pre-auth), which then names the tile; the next line is routed as above.
+// - Windows: no unix sockets and no libc, so every tile (and the companion) gets that TCP
+//   endpoint instead, `QUTTY_HUB=127.0.0.1:<port>` + its own `QUTTY_TILE_TOKEN`, the listener
+//   being `Deno.listen` (desktop/hub-tcp.ts). The shims are the qutty-relay executables
+//   (`qutty-mcp.exe`, `qutty-hook.exe`, desktop/hub-relay.ts). The per-process folder (the
+//   companion's MCP config) is under `%TEMP%\qutty`. An interim until Denext can grant the hub's
+//   named pipes in a packaged build (docs/windows.md, Phase B).
 // - The screen mirror: a headless xterm per terminal, fed the PTY's output (lib/hub/mirror.ts).
 // - The page: `snapshot` + the `tiles` event (badges), `ask` / `askClosed` (ask_user), `answer`,
 //   `control` (companion commands, answered with `controlDone`; a web tile's go to the window
@@ -75,16 +81,22 @@ import {
 } from "../lib/hub/codex-trust.ts";
 import {
   ConnectionQueue,
-  FdConnection,
   FdReactor,
   FdTcpListener,
   FdUnixListener,
+  type HubConnection,
   makeDir,
   privateUserDir,
   processAlive,
   removeDir,
+  type TcpEndpointListener,
   unlinkPath,
 } from "./hub-socket.ts";
+import { DenoTcpListener } from "./hub-tcp.ts";
+import { installRelay } from "./hub-relay.ts";
+import { hubSelfTest } from "./hub-selftest.ts";
+import { runSelfTest } from "./persist-selftest.ts";
+import { isAbsolutePath, joinLike, parentDir } from "../lib/os-path.ts";
 import { ipcChannelPath } from "./ipc.ts";
 import { askVisibleIn, hubEventTarget, workspaces } from "./workspace-host.ts";
 import { companionWindow, isCompanionWindow } from "./companion-window.ts";
@@ -139,6 +151,7 @@ import {
   claudeMcpConfig,
   type HubPaths,
   hubPaths,
+  isWindowsHub,
 } from "../lib/hub/launch.ts";
 import {
   dshPatch,
@@ -250,6 +263,7 @@ import { agentNotifier, runtimeDock } from "./agent-notify.ts";
 import { systemNotifier } from "./notifier.ts";
 import type { NotifySettings } from "../lib/hub/notify.ts";
 import { trayMode } from "./tray.ts";
+import { homeDir, hostOs } from "./os/env.ts";
 
 export type { AskRequest, HubSnapshot, IntegrationStatus, IntegrationTarget };
 
@@ -278,7 +292,8 @@ async function writeIfChanged(
 ): Promise<void> {
   if (await readText(path) === text) {
     const st = await Deno.stat(path).catch(() => undefined);
-    if (st && ((st.mode ?? 0) & 0o777) === mode) return;
+    // No modes on Windows (`mode` is null there): the same text is enough.
+    if (st && (st.mode === null || (st.mode & 0o777) === mode)) return;
   }
   writeFileAtomic(path, encoder.encode(text), mode);
 }
@@ -287,8 +302,18 @@ async function writeIfChanged(
 export async function installHubFiles(paths: HubPaths): Promise<void> {
   ensureDir(paths.dir, 0o755);
   ensureDir(paths.bin, 0o755);
-  await writeIfChanged(paths.mcp, QUTTY_MCP_SCRIPT, 0o755);
-  await writeIfChanged(paths.hook, QUTTY_HOOK_SCRIPT, 0o755);
+  const windows = isWindowsHub(paths);
+  if (windows) {
+    // The qutty-relay executable as `qutty-mcp.exe` and `qutty-hook.exe`.
+    const relay = installRelay([paths.mcp, paths.hook]);
+    if (!relay.ok) console.error(`hub: ${relay.reason}`);
+    else if (relay.kept) {
+      console.warn(`hub: kept the relay in use: ${relay.kept.join("; ")}`);
+    }
+  } else {
+    await writeIfChanged(paths.mcp, QUTTY_MCP_SCRIPT, 0o755);
+    await writeIfChanged(paths.hook, QUTTY_HOOK_SCRIPT, 0o755);
+  }
   await writeIfChanged(paths.claudeMcpConfig, claudeMcpConfig(paths), 0o644);
   await writeIfChanged(paths.claudeHooks, claudeHooksSettings(paths), 0o644);
   // The other harnesses' per-session files (lib/hub/wiring.ts).
@@ -304,6 +329,8 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
     0o644,
   );
   // The shell agent: its client, and the plugins an rc file sources (Settings → Agent integration).
+  // Not on Windows yet: the client is bash, the plugins zsh and bash.
+  if (windows) return;
   const shell = shellAgentPaths(paths);
   ensureDir(shell.dir, 0o755);
   await writeIfChanged(shell.agent, QUTTY_AGENT_SCRIPT, 0o755);
@@ -313,7 +340,7 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
 
 /** The home folder `paths` were made for (`~/.qutty` is in it). */
 function homeOf(paths: HubPaths): string {
-  return paths.dir.replace(/\/\.qutty$/, "");
+  return parentDir(paths.dir);
 }
 
 /** Whether a file exists (read permission is the app's baseline). */
@@ -328,9 +355,10 @@ function fileExists(path: string): boolean {
 /**
  * Create (or check) the per-user socket folder `<base>/qutty-<uid>` (0700, owned by us, not a
  * link: `/tmp` is shared), remove the folders of dead processes, and create this process's own.
- * Returns the process folder.
+ * Returns the process folder. On Windows `%TEMP%\qutty\<pid>` (desktop/hub-socket.ts
+ * `privateUserDir`): no sockets, the companion's MCP config.
  */
-export async function prepareSocketDir(base = "/tmp"): Promise<string> {
+export async function prepareSocketDir(base?: string): Promise<string> {
   const userDir = await privateUserDir(base);
   for await (const entry of Deno.readDir(userDir)) {
     const pid = Number(entry.name);
@@ -338,14 +366,14 @@ export async function prepareSocketDir(base = "/tmp"): Promise<string> {
       continue;
     }
     if (processAlive(pid)) continue;
-    const dead = `${userDir}/${entry.name}`;
+    const dead = joinLike(userDir, entry.name);
     for await (const f of Deno.readDir(dead)) {
-      if (f.isDirectory) await removeCompanionDir(`${dead}/${f.name}`);
-      else unlinkPath(`${dead}/${f.name}`);
+      if (f.isDirectory) await removeCompanionDir(joinLike(dead, f.name));
+      else unlinkPath(joinLike(dead, f.name));
     }
     removeDir(dead);
   }
-  const own = `${userDir}/${Deno.pid}`;
+  const own = joinLike(userDir, String(Deno.pid));
   makeDir(own, 0o700);
   return own;
 }
@@ -354,7 +382,7 @@ export async function prepareSocketDir(base = "/tmp"): Promise<string> {
 const desktopFs: ConfigFs = {
   read: readText,
   write(path, text, mode) {
-    ensureDir(path.slice(0, path.lastIndexOf("/")), 0o700);
+    ensureDir(parentDir(path), 0o700);
     writeFileAtomic(path, encoder.encode(text), mode);
     return Promise.resolve();
   },
@@ -391,6 +419,11 @@ export interface HubServiceOptions {
   home: string;
   /** The per-process socket folder ({@linkcode prepareSocketDir}). */
   socketDir: string;
+  /**
+   * How the tiles and the companion reach the hub: a unix socket each (macOS, Linux), or the TCP
+   * endpoint with a token each (the default on Windows; tests use it elsewhere too).
+   */
+  localTransport?: "unix" | "tcp";
   emit: HubEmit;
   /** Type into a terminal (default: the PTY extension's host). */
   write?: (id: string, text: string) => Promise<void>;
@@ -444,16 +477,18 @@ export class HubService {
   #reactor = new FdReactor();
   #server: McpServer;
   #listeners = new Map<string, FdUnixListener>();
-  #conns = new Map<string, Set<FdConnection>>();
+  #conns = new Map<string, Set<HubConnection>>();
   #mirrors = new Map<string, ScreenMirror>();
   #installed: { claude?: boolean; codex?: boolean } = {};
   #companionListener: FdUnixListener | undefined;
   #tilesQueued = false;
   /** The TCP endpoint's listeners (127.0.0.1 first) and their accepted connections. */
-  #tcp: FdTcpListener[] = [];
+  #tcp: TcpEndpointListener[] = [];
   #tcpQueue: ConnectionQueue | undefined;
-  /** Sandboxed tiles' tokens → tile ids. */
-  #tokens = new Map<string, string>();
+  /** Tokens → who they admit: sandboxed tiles, and on Windows every tile and the companion. */
+  #tokens = new Map<string, HubIdentity>();
+  /** The tiles and the companion reach the hub over TCP + token (Windows), not unix sockets. */
+  #localTcp: boolean;
   /** The shell agent: its backends, each tile's conversation, the requests Ctrl-C may cancel. */
   #shellBrains: ShellBrainDeps;
   #shellTalks = new Map<string, ShellConversation>();
@@ -479,11 +514,13 @@ export class HubService {
     this.paths = hubPaths(opts.home);
     this.files = integrationFiles(opts.home, this.paths);
     this.socketDir = opts.socketDir;
+    this.#localTcp = (opts.localTransport ??
+      (Deno.build.os === "windows" ? "tcp" : "unix")) === "tcp";
     this.#emit = opts.emit;
     this.#tilesChanged = opts.tilesChanged;
     this.#fs = opts.fs ?? desktopFs;
     this.#shellBrains = opts.shellBrains ?? defaultShellBrainDeps({
-      cwd: `${this.paths.dir}/shell-agent`,
+      cwd: joinLike(this.paths.dir, "shell-agent"),
     });
     this.#codexHooks = opts.codexHooks ?? (() => this.#installedCodexHooks());
     const write = opts.write ?? writeTerminal;
@@ -570,6 +607,7 @@ export class HubService {
       anthropicKey: () => this.keys.get("anthropic"),
       emit: (event, data) => this.#emit(event, data),
       listen: (path) => {
+        if (this.#localTcp) return this.#tokenEnv({ role: "companion" });
         this.#companionListener = FdUnixListener.listen(
           path,
           this.#reactor,
@@ -607,13 +645,13 @@ export class HubService {
   async reloadDetection(): Promise<ManifestSet["errors"]> {
     const files: OverrideFile[] = [];
     const dir = this.#appSupportDir
-      ? `${this.#appSupportDir}/agent-detection`
+      ? joinLike(this.#appSupportDir, "agent-detection")
       : undefined;
     if (dir) {
       try {
         for await (const e of Deno.readDir(dir)) {
           if (!e.isFile || !/\.(json|toml)$/i.test(e.name)) continue;
-          const path = `${dir}/${e.name}`;
+          const path = joinLike(dir, e.name);
           const text = await Deno.readTextFile(path).catch(() => undefined);
           if (text !== undefined) files.push({ name: e.name, path, text });
         }
@@ -711,12 +749,7 @@ export class HubService {
     },
   ): { env: Record<string, string>; pathPrepend?: string; args: string[] } {
     if (info.sandbox) return this.#spawningSandboxed(id, info, info.sandbox);
-    const path = this.socketPath(id);
-    const identity: HubIdentity = { role: "tile", tileId: id };
-    const listener = FdUnixListener.listen(path, this.#reactor, (conn) => {
-      void this.#serve(conn, identity);
-    });
-    this.#listeners.set(id, listener);
+    const env = this.#tileEndpoint(id);
     this.#mirrors.set(id, new ScreenMirror(info.cols, info.rows));
     this.core.addTile({
       id,
@@ -724,7 +757,6 @@ export class HubService {
       ...(info.agent ? { harness: info.agent } : {}),
       ...(info.ollamaModel ? { model: info.ollamaModel } : {}),
     });
-    const env = { QUTTY_SOCK: path, QUTTY_TILE_ID: id };
     const userEnv = Deno.env.toObject();
     const openclaw = info.agent === "openclaw"
       ? openclawUserConfig(homeOf(this.paths), this.paths, userEnv)
@@ -756,7 +788,7 @@ export class HubService {
   ): { env: Record<string, string>; args: string[] } {
     const { port } = this.tcpEndpoint(sandbox.alsoOn);
     const token = newToken();
-    this.#tokens.set(token, id);
+    this.#tokens.set(token, { role: "tile", tileId: id });
     this.#mirrors.set(id, new ScreenMirror(info.cols, info.rows));
     this.core.addTile({
       id,
@@ -783,8 +815,8 @@ export class HubService {
   }
 
   ended(id: string): void {
-    for (const [token, tile] of this.#tokens) {
-      if (tile === id) this.#tokens.delete(token);
+    for (const [token, who] of this.#tokens) {
+      if (who.role === "tile" && who.tileId === id) this.#tokens.delete(token);
     }
     this.#listeners.get(id)?.close();
     this.#listeners.delete(id);
@@ -806,14 +838,7 @@ export class HubService {
     id: string,
     info: { cwd: string; name?: string; agent?: AgentKind },
   ): { env: Record<string, string>; name: string } {
-    const path = this.socketPath(id);
-    const identity: HubIdentity = { role: "tile", tileId: id };
-    this.#listeners.set(
-      id,
-      FdUnixListener.listen(path, this.#reactor, (conn) => {
-        void this.#serve(conn, identity);
-      }),
-    );
+    const env = this.#tileEndpoint(id);
     const tile = this.core.addTile({
       id,
       cwd: info.cwd,
@@ -825,7 +850,34 @@ export class HubService {
         name = this.core.registry.rename(id, info.name).name;
       } catch { /* taken: keep the default */ }
     }
-    return { env: { QUTTY_SOCK: path, QUTTY_TILE_ID: id }, name };
+    return { env, name };
+  }
+
+  /**
+   * Tile `id`'s way to the hub, as its environment: its own unix socket (`QUTTY_SOCK`), or on
+   * Windows a token for the TCP endpoint (`QUTTY_HUB=127.0.0.1:<port>`, `QUTTY_TILE_TOKEN`).
+   */
+  #tileEndpoint(id: string): Record<string, string> {
+    const identity: HubIdentity = { role: "tile", tileId: id };
+    if (this.#localTcp) {
+      return { ...this.#tokenEnv(identity), QUTTY_TILE_ID: id };
+    }
+    const path = this.socketPath(id);
+    this.#listeners.set(
+      id,
+      FdUnixListener.listen(path, this.#reactor, (conn) => {
+        void this.#serve(conn, identity);
+      }),
+    );
+    return { QUTTY_SOCK: path, QUTTY_TILE_ID: id };
+  }
+
+  /** A fresh token admitting `identity` over the TCP endpoint on 127.0.0.1, as the shims' env. */
+  #tokenEnv(identity: HubIdentity): Record<string, string> {
+    const { port } = this.tcpEndpoint();
+    const token = newToken();
+    this.#tokens.set(token, identity);
+    return { QUTTY_HUB: `127.0.0.1:${port}`, QUTTY_TILE_TOKEN: token };
   }
 
   /** An agent tile's transcript as a screen mirror (`read_screen`, `read_scrollback`). */
@@ -863,7 +915,12 @@ export class HubService {
   /** Close every socket, stop the companion and remove this process's socket folder. */
   async stop(): Promise<void> {
     this.agents.stopAll();
-    for (const id of [...this.#listeners.keys()]) this.ended(id);
+    const tiles = new Set(this.#listeners.keys());
+    for (const who of this.#tokens.values()) {
+      if (who.role === "tile") tiles.add(who.tileId);
+    }
+    for (const id of tiles) this.ended(id);
+    this.#tokens.clear();
     this.#companionListener?.close();
     for (const c of this.#conns.get("companion") ?? []) void c.close();
     await this.companion.stop();
@@ -876,7 +933,7 @@ export class HubService {
   // --- connections ---------------------------------------------------------------------------
 
   /** Serve one unix-socket connection as `identity`. */
-  #serve(conn: FdConnection, identity: HubIdentity): Promise<void> {
+  #serve(conn: HubConnection, identity: HubIdentity): Promise<void> {
     return this.#serveTransport(
       conn,
       StreamServerTransport.from(conn),
@@ -887,7 +944,7 @@ export class HubService {
 
   /** A hook or `say` line (one-shot, answered and closed), else an MCP session. */
   async #serveTransport(
-    conn: FdConnection,
+    conn: HubConnection,
     transport: StreamServerTransport,
     identity: HubIdentity,
     kind: "unix" | "tcp",
@@ -1004,11 +1061,14 @@ export class HubService {
    * connection is admitted only when its first line is a live tile's token.
    */
   tcpEndpoint(alsoOn: readonly string[] = []): { port: number } {
+    // libc on macOS and Linux; `Deno.listen` on Windows (desktop/hub-tcp.ts).
+    const listen = (host: string, port: number, queue: ConnectionQueue) =>
+      Deno.build.os === "windows"
+        ? DenoTcpListener.listen(host, port, queue.push)
+        : FdTcpListener.listen(host, port, this.#reactor, queue.push);
     if (!this.#tcpQueue) {
       const queue = new ConnectionQueue();
-      this.#tcp.push(
-        FdTcpListener.listen("127.0.0.1", 0, this.#reactor, queue.push),
-      );
+      this.#tcp.push(listen("127.0.0.1", 0, queue));
       this.#tcpQueue = queue;
       void this.#serveTcp(queue);
     }
@@ -1016,9 +1076,7 @@ export class HubService {
     for (const host of alsoOn) {
       if (this.#tcp.some((l) => l.host === host)) continue;
       try {
-        this.#tcp.push(
-          FdTcpListener.listen(host, port, this.#reactor, this.#tcpQueue.push),
-        );
+        this.#tcp.push(listen(host, port, this.#tcpQueue));
       } catch (e) {
         console.error(`hub: cannot listen on ${host}:${port}`, e);
       }
@@ -1032,9 +1090,9 @@ export class HubService {
       transport: "tcp",
       preAuthTimeoutMs: HOOK_LINE_MS,
       preAuth: (line) => {
-        const tileId = line === null ? undefined : this.#tokens.get(line);
-        return tileId
-          ? { ok: true, identity: { role: "tile", tileId } }
+        const identity = line === null ? undefined : this.#tokens.get(line);
+        return identity
+          ? { ok: true, identity }
           : { ok: false, reason: "unknown tile token" };
       },
     });
@@ -1055,7 +1113,9 @@ export class HubService {
 
   /** The token a sandboxed tile authenticates with (tests). */
   tokenOf(tileId: string): string | undefined {
-    for (const [token, id] of this.#tokens) if (id === tileId) return token;
+    for (const [token, who] of this.#tokens) {
+      if (who.role === "tile" && who.tileId === tileId) return token;
+    }
     return undefined;
   }
 
@@ -1097,7 +1157,7 @@ export class HubService {
     const config = this.files.codexConfig;
     return await listCodexHooks({
       codex,
-      codexHome: config.slice(0, config.lastIndexOf("/")),
+      codexHome: parentDir(config),
       home: this.files.home,
     });
   }
@@ -1178,9 +1238,8 @@ let service: HubService | undefined;
 let startError: string | undefined;
 
 async function start(host: DesktopExtensionHost): Promise<void> {
-  const home = Deno.env.get("HOME");
-  if (!home || !home.startsWith("/")) throw new Error("no home folder");
-  if (Deno.build.os === "windows") throw new Error("not supported on Windows");
+  const home = homeDir();
+  if (!home || !isAbsolutePath(home)) throw new Error("no home folder");
   const socketDir = await prepareSocketDir();
   const hub = new HubService({
     home,
@@ -1253,6 +1312,10 @@ async function start(host: DesktopExtensionHost): Promise<void> {
     ended: (id) => hub.ended(id),
   });
   hub.installResumeProvider();
+  // `QUTTY_PTY_SELFTEST=hub`: a tile served through the installed shims (desktop/hub-selftest.ts).
+  if (Deno.env.get("QUTTY_PTY_SELFTEST") === "hub") {
+    runSelfTest("hub", () => hubSelfTest(hub));
+  }
   globalThis.addEventListener("unload", () => {
     hub.stop().catch(() => {/* exiting */});
   });
@@ -1271,7 +1334,8 @@ function installNotifier(host: DesktopExtensionHost, hub: HubService): void {
     ...(typeof dock?.bounce === "function"
       ? { bounce: () => dock.bounce!(false) }
       : {}),
-    ...(typeof dock?.setBadge === "function"
+    // Windows: Deno.dock's badge would be a "(N) " title prefix; no taskbar overlay icon yet.
+    ...(typeof dock?.setBadge === "function" && hostOs !== "windows"
       ? { setBadge: (n: number) => dock.setBadge!(n > 0 ? String(n) : "") }
       : {}),
     seen: (id) => hub.core.registry.setAttention(id, false),
@@ -1852,7 +1916,7 @@ export default defineDesktopExtension({
         asValidation(async () => {
           const input = args as AgentStartInput;
           const agents = requireService().agents;
-          const home = Deno.env.get("HOME") ?? "/";
+          const home = homeDir() ?? "/";
           // A resumed session's history from Claude Code's own transcript file (read only),
           // unless the tile attaches to its session still running here.
           const live = input.attach !== undefined && agents.has(input.attach);

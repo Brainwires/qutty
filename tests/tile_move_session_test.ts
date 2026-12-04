@@ -16,12 +16,13 @@ import sessionExt, {
 } from "../desktop/session.ts";
 import { workspaces } from "../desktop/workspace-host.ts";
 import { snapshotHasTile } from "../lib/workspace/session.ts";
-import { HAS_SH, marker, POSIX, warmUp } from "./pty_helpers.ts";
+import { HAS_SH, marker, warmUp } from "./pty_helpers.ts";
 import { ctxOf, fakeExtensionHost, until } from "./session_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 await warmUp();
 
-const ignore = !POSIX || !HAS_SH;
+const ignore = posixOnly || !HAS_SH;
 const SH = { cols: 80, rows: 24, shell: "/bin/sh", cwd: "/tmp" };
 const pty = ptyExt.methods;
 const session = sessionExt.methods;

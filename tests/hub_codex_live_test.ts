@@ -25,6 +25,7 @@ import type { HubIdentity } from "../lib/hub/protocol.ts";
 import { Recorder } from "./pty_helpers.ts";
 import { resultText } from "./hub_helpers.ts";
 import { connect, fixture, HAS_NC } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const LIVE = Deno.env.get("QUTTY_LIVE_CODEX") === "1";
 const MODEL = Deno.env.get("QUTTY_CODEX_MODEL") ?? "gpt-6-luna";
@@ -47,7 +48,7 @@ const PROMPT =
 Deno.test({
   name:
     "live Codex: joins the hub through the picker's flags; hooks deliver a message; it replies",
-  ignore: !LIVE || !HAS_NC,
+  ignore: posixOnly || !LIVE || !HAS_NC,
   sanitizeResources: false,
   sanitizeOps: false,
   async fn() {

@@ -7,6 +7,8 @@
 
 import { useEffect, useState } from "denext";
 import type { KeyPlatform } from "../../lib/workspace/keys.ts";
+// Where a saved key lives, said the way the OS names it.
+import { keychainName } from "../../lib/os-labels.ts";
 
 export interface ApiKeyFieldProps {
   /** The service's name (`Deepgram`, `Anthropic`). */
@@ -20,13 +22,6 @@ export interface ApiKeyFieldProps {
   /** The browser demo: the key is kept in memory, not in a keychain. */
   demo: boolean;
   platform: KeyPlatform;
-}
-
-/** Where a saved key lives, said the way the OS names it. */
-function keychainName(platform: KeyPlatform): string {
-  return platform === "mac"
-    ? "the macOS Keychain"
-    : "the system keyring (Secret Service)";
 }
 
 export function ApiKeyField(props: ApiKeyFieldProps) {

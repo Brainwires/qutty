@@ -11,6 +11,7 @@ import {
   LineDecoder,
   parseRequest,
   plainHistory,
+  PTYD_PROTOCOL,
   ptydSocketName,
   ptydSocketVersion,
   ReplayRing,
@@ -24,6 +25,7 @@ import {
   type PtyDataEvent,
   type PtyExitEvent,
   PtyHost,
+  ptySignal,
 } from "../desktop/pty.ts";
 import { TerminalSessions } from "../desktop/terminal-sessions.ts";
 import { WorkspaceRegistry } from "../desktop/workspace-host.ts";
@@ -36,6 +38,14 @@ import {
 import { guardQuit, keepQuestion } from "../desktop/session.ts";
 import { fakeOpenPty, pipePair } from "./ptyd_helpers.ts";
 import { fakeExtensionHost, until } from "./session_helpers.ts";
+
+// The PTYs here are fakes, but the PTY host checks that a shell is a file and a folder exists:
+// one of each that this OS has.
+const WINDOWS = Deno.build.os === "windows";
+const SH = WINDOWS
+  ? Deno.env.get("ComSpec") ?? "C:\\Windows\\System32\\cmd.exe"
+  : "/bin/sh";
+const TMP = WINDOWS ? Deno.env.get("TEMP") ?? "C:\\Windows\\Temp" : "/tmp";
 
 // ---------------------------------------------------------------------------------------------
 // The protocol's pure parts
@@ -220,7 +230,11 @@ const SPAWN = {
 Deno.test("ptyd: spawn, output, input, resize, exit over the client", async () => {
   const { ptys, connect } = daemon();
   const c = connect();
-  assertEquals(await c.hello(), { v: 1, pid: 4242 });
+  assertEquals(await c.hello(), {
+    v: PTYD_PROTOCOL,
+    pid: 4242,
+    features: ["info"],
+  });
   const pty = await c.open("pty-1", SPAWN);
   const fake = ptys.opened[0];
   assertEquals(fake.options.env, { A: "1" });
@@ -257,92 +271,104 @@ Deno.test("ptyd: output printed before the spawn's answer is not lost", async ()
   await c.close();
 });
 
-Deno.test("ptyd: a terminal its app did not let go ends with the app's connection", async () => {
-  const { d, ptys, connect, idle } = daemon();
-  const c = connect();
-  await c.open("pty-1", SPAWN);
-  await c.close();
-  await until("hang-up", () => ptys.opened[0].ended);
-  assertEquals(ptys.opened[0].signals, ["SIGHUP"]);
-  await until("idle", () => idle() === 1);
-  assertEquals(d.running, 0);
-});
+Deno.test(
+  "ptyd: a terminal its app did not let go ends with the app's connection",
+  async () => {
+    const { d, ptys, connect, idle } = daemon();
+    const c = connect();
+    await c.open("pty-1", SPAWN);
+    await c.close();
+    await until("hang-up", () => ptys.opened[0].ended);
+    assertEquals(ptys.opened[0].signals, [ptySignal("SIGHUP")]);
+    await until("idle", () => idle() === 1);
+    assertEquals(d.running, 0);
+  },
+);
 
-Deno.test("ptyd: a kept terminal outlives its app; the next one adopts it with its replay", async () => {
-  const { d, ptys, connect, idle } = daemon();
-  const first = connect();
-  const pty = await first.open("pty-7", SPAWN);
-  ptys.opened[0].print("$ export X=1\r\n");
-  await until("output", () => d.running === 1);
-  pty.detach();
-  await first.request("setState", { state: { kept: true } });
-  await first.close();
-  await new Promise((r) => setTimeout(r, 20));
-  assertEquals(ptys.opened[0].ended, false);
-  assertEquals(idle(), 0, "a kept shell keeps the daemon up");
-  // Output while nobody is attached goes to the replay.
-  ptys.opened[0].print("later\r\n");
+Deno.test(
+  "ptyd: a kept terminal outlives its app; the next one adopts it with its replay",
+  async () => {
+    const { d, ptys, connect, idle } = daemon();
+    const first = connect();
+    const pty = await first.open("pty-7", SPAWN);
+    ptys.opened[0].print("$ export X=1\r\n");
+    await until("output", () => d.running === 1);
+    pty.detach();
+    await first.request("setState", { state: { kept: true } });
+    await first.close();
+    await new Promise((r) => setTimeout(r, 20));
+    assertEquals(ptys.opened[0].ended, false);
+    assertEquals(idle(), 0, "a kept shell keeps the daemon up");
+    // Output while nobody is attached goes to the replay.
+    ptys.opened[0].print("later\r\n");
 
-  const next = connect();
-  assertEquals((await next.request("getState", {})).state, { kept: true });
-  const [s] = await next.list();
-  assertEquals([s.sid, s.attached], ["pty-7", false]);
-  const adopted = await next.adopt(s.sid, s.pid);
-  assertEquals(adopted.replay, "$ export X=1\r\nlater\r\n");
-  assertEquals(adopted.truncated, false);
-  const w = adopted.pty.writable.getWriter();
-  await w.write(new TextEncoder().encode("echo $X\r"));
-  assertEquals(ptys.opened[0].input, "echo $X\r");
-  // Ended while attached: the exit comes through.
-  ptys.opened[0].exit(0);
-  assertEquals((await adopted.pty.status).code, 0);
-  await next.request("release", { sid: "pty-7" });
-  await next.close();
-  await until("idle", () => idle() === 1);
-});
+    const next = connect();
+    assertEquals((await next.request("getState", {})).state, { kept: true });
+    const [s] = await next.list();
+    assertEquals([s.sid, s.attached], ["pty-7", false]);
+    const adopted = await next.adopt(s.sid, s.pid);
+    assertEquals(adopted.replay, "$ export X=1\r\nlater\r\n");
+    assertEquals(adopted.truncated, false);
+    const w = adopted.pty.writable.getWriter();
+    await w.write(new TextEncoder().encode("echo $X\r"));
+    assertEquals(ptys.opened[0].input, "echo $X\r");
+    // Ended while attached: the exit comes through.
+    ptys.opened[0].exit(0);
+    assertEquals((await adopted.pty.status).code, 0);
+    await next.request("release", { sid: "pty-7" });
+    await next.close();
+    await until("idle", () => idle() === 1);
+  },
+);
 
-Deno.test("ptyd: a kept terminal that ended while detached reports its exit at the attach", async () => {
-  const { ptys, connect } = daemon();
-  const first = connect();
-  const pty = await first.open("pty-1", SPAWN);
-  pty.detach();
-  await first.request("list", {});
-  await first.close();
-  ptys.opened[0].print("bye\r\n");
-  ptys.opened[0].exit(1);
-  const next = connect();
-  let [s] = await next.list();
-  for (let i = 0; i < 100 && !s.exit; i++) {
-    await new Promise((r) => setTimeout(r, 10));
-    [s] = await next.list();
-  }
-  assertEquals(s.exit, { code: 1, signal: null });
-  const adopted = await next.adopt(s.sid, s.pid);
-  assertEquals(adopted.exit, { code: 1, signal: null });
-  assertEquals((await adopted.pty.status).code, 1);
-  await next.close();
-});
+Deno.test(
+  "ptyd: a kept terminal that ended while detached reports its exit at the attach",
+  async () => {
+    const { ptys, connect } = daemon();
+    const first = connect();
+    const pty = await first.open("pty-1", SPAWN);
+    pty.detach();
+    await first.request("list", {});
+    await first.close();
+    ptys.opened[0].print("bye\r\n");
+    ptys.opened[0].exit(1);
+    const next = connect();
+    let [s] = await next.list();
+    for (let i = 0; i < 100 && !s.exit; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      [s] = await next.list();
+    }
+    assertEquals(s.exit, { code: 1, signal: null });
+    const adopted = await next.adopt(s.sid, s.pid);
+    assertEquals(adopted.exit, { code: 1, signal: null });
+    assertEquals((await adopted.pty.status).code, 1);
+    await next.close();
+  },
+);
 
-Deno.test("ptyd: errors are answered; shutdown ends every shell and the daemon", async () => {
-  const { ptys, connect, idle } = daemon();
-  const c = connect();
-  await assertRejects(
-    () => c.request("write", { sid: "nope", data: "x" }),
-    Error,
-    "no such terminal",
-  );
-  await c.open("pty-1", SPAWN);
-  await assertRejects(() => c.open("pty-1", SPAWN), Error, "sid in use");
-  await assertRejects(
-    () => c.request("setState", { state: "x".repeat(5 * 1024 * 1024) }),
-    Error,
-    "too large",
-  );
-  await c.request("shutdown", {});
-  await until("shells ended", () => ptys.opened[0].ended);
-  await until("idle", () => idle() === 1);
-  await c.close();
-});
+Deno.test(
+  "ptyd: errors are answered; shutdown ends every shell and the daemon",
+  async () => {
+    const { ptys, connect, idle } = daemon();
+    const c = connect();
+    await assertRejects(
+      () => c.request("write", { sid: "nope", data: "x" }),
+      Error,
+      "no such terminal",
+    );
+    await c.open("pty-1", SPAWN);
+    await assertRejects(() => c.open("pty-1", SPAWN), Error, "sid in use");
+    await assertRejects(
+      () => c.request("setState", { state: "x".repeat(5 * 1024 * 1024) }),
+      Error,
+      "too large",
+    );
+    await c.request("shutdown", {});
+    await until("shells ended", () => ptys.opened[0].ended);
+    await until("idle", () => idle() === 1);
+    await c.close();
+  },
+);
 
 Deno.test("ptyd: with no client and nothing running, the start check ends it", () => {
   const { d, idle } = daemon();
@@ -354,101 +380,107 @@ Deno.test("ptyd: with no client and nothing running, the start check ends it", (
 // The PTY host over the daemon, and the keeper
 // ---------------------------------------------------------------------------------------------
 
-Deno.test("PtyHost: a terminal in the daemon runs like a local one; adopt and release", async () => {
-  const { ptys, connect } = daemon();
-  const c = connect();
-  const events: (PtyDataEvent | PtyExitEvent)[] = [];
-  const host = new PtyHost((_e, d) => void events.push(d), {
-    openPty: () => {
-      throw new Error("not local");
-    },
-  });
-  const t = await host.spawn(
-    { cols: 80, rows: 24, shell: "/bin/sh", cwd: "/" },
-    {
-      open: (id, o) => c.open(id, o),
-      prelude: "old text\r\n",
-    },
-  );
-  assert(host.isRemote(t.id));
-  ptys.opened[0].print("new");
-  await until(
-    "output",
-    () => events.some((e) => "data" in e && e.data.includes("new")),
-  );
-  const text = events.map((e) => "data" in e ? e.data : "").join("");
-  assertEquals(text, "old text\r\nnew");
-  await host.write(t.id, "ls\r");
-  assertEquals(ptys.opened[0].input, "ls\r");
-  // Let go: no exit, the daemon keeps it.
-  host.release(t.id);
-  assertEquals(host.isRunning(t.id), false);
-  await c.request("list", {});
-  assertEquals(ptys.opened[0].ended, false);
+Deno.test(
+  "PtyHost: a terminal in the daemon runs like a local one; adopt and release",
+  async () => {
+    const { ptys, connect } = daemon();
+    const c = connect();
+    const events: (PtyDataEvent | PtyExitEvent)[] = [];
+    const host = new PtyHost((_e, d) => void events.push(d), {
+      openPty: () => {
+        throw new Error("not local");
+      },
+    });
+    const t = await host.spawn(
+      { cols: 80, rows: 24, shell: SH, cwd: "/" },
+      {
+        open: (id, o) => c.open(id, o),
+        prelude: "old text\r\n",
+      },
+    );
+    assert(host.isRemote(t.id));
+    ptys.opened[0].print("new");
+    await until(
+      "output",
+      () => events.some((e) => "data" in e && e.data.includes("new")),
+    );
+    const text = events.map((e) => "data" in e ? e.data : "").join("");
+    assertEquals(text, "old text\r\nnew");
+    await host.write(t.id, "ls\r");
+    assertEquals(ptys.opened[0].input, "ls\r");
+    // Let go: no exit, the daemon keeps it.
+    host.release(t.id);
+    assertEquals(host.isRunning(t.id), false);
+    await c.request("list", {});
+    assertEquals(ptys.opened[0].ended, false);
 
-  // Another host adopts it under its id; later spawns get ids after it.
-  const adopted = await c.adopt(t.id, ptys.opened[0].pid);
-  const host2 = new PtyHost((_e, d) => void events.push(d), {
-    openPty: (o) => fakeOpenPty().open(o),
-  });
-  host2.adopt("pty-41", adopted.pty, {
-    shell: "/bin/sh",
-    cwd: "/",
-    replay: adopted.replay,
-  });
-  const next = await host2.spawn({
-    cols: 80,
-    rows: 24,
-    shell: "/bin/sh",
-    cwd: "/",
-  });
-  assertEquals(next.id, "pty-42");
-  host2.kill("pty-41");
-  await until(
-    "exit",
-    () => events.some((e) => "exitCode" in e && e.id === "pty-41"),
-  );
-  host2.killAllNow();
-  await c.close();
-});
+    // Another host adopts it under its id; later spawns get ids after it.
+    const adopted = await c.adopt(t.id, ptys.opened[0].pid);
+    const host2 = new PtyHost((_e, d) => void events.push(d), {
+      openPty: (o) => fakeOpenPty().open(o),
+    });
+    host2.adopt("pty-41", adopted.pty, {
+      shell: SH,
+      cwd: "/",
+      replay: adopted.replay,
+    });
+    const next = await host2.spawn({
+      cols: 80,
+      rows: 24,
+      shell: SH,
+      cwd: "/",
+    });
+    assertEquals(next.id, "pty-42");
+    host2.kill("pty-41");
+    await until(
+      "exit",
+      () => events.some((e) => "exitCode" in e && e.id === "pty-41"),
+    );
+    host2.killAllNow();
+    await c.close();
+  },
+);
 
-Deno.test("PtyHost: output after the foreground group changed says so (a program quit back to its shell)", async () => {
-  const local = fakeOpenPty();
-  const events: PtyDataEvent[] = [];
-  const groups = new Map<number, number>();
-  const host = new PtyHost(
-    (e, d) => void (e === "data" && events.push(d as PtyDataEvent)),
-    { openPty: local.open, foreground: (pid) => groups.get(pid) },
-  );
-  const t = await host.spawn({
-    cols: 80,
-    rows: 24,
-    shell: "/bin/sh",
-    cwd: "/",
-  });
-  const pty = local.opened[0];
-  const print = async (s: string) => {
-    const n = events.length;
-    pty.print(s);
-    await until(JSON.stringify(s), () => events.length > n);
-    return events.at(-1)!;
-  };
-  // No group yet, then the shell's: the first one known is not a change.
-  assertEquals((await print("starting\r\n")).fg, undefined);
-  groups.set(pty.pid, 100);
-  assertEquals((await print("$ ")).fg, undefined);
-  // A harness starts (its own group), runs, and quits back to the shell's prompt.
-  groups.set(pty.pid, 200);
-  assertEquals((await print("✻ Claude Code\r\n")).fg, 200);
-  assertEquals((await print("working…\r\n")).fg, undefined);
-  groups.set(pty.pid, 100);
-  assertEquals((await print("$ ")).fg, 100);
-  // The OS will not say (the program is gone): nothing reported.
-  groups.delete(pty.pid);
-  assertEquals((await print("x")).fg, undefined);
-  host.kill(t.id);
-  await until("the exit", () => pty.ended);
-});
+Deno.test(
+  "PtyHost: output after the foreground group changed says so (a program quit back to its shell)",
+  async () => {
+    const local = fakeOpenPty();
+    const events: PtyDataEvent[] = [];
+    const groups = new Map<number, number>();
+    const host = new PtyHost(
+      (e, d) => void (e === "data" && events.push(d as PtyDataEvent)),
+      { openPty: local.open, foreground: (pid) => groups.get(pid) },
+    );
+    const t = await host.spawn({
+      cols: 80,
+      rows: 24,
+      shell: SH,
+      cwd: "/",
+    });
+    const pty = local.opened[0];
+    const print = async (s: string) => {
+      const n = events.length;
+      pty.print(s);
+      await until(JSON.stringify(s), () => events.length > n);
+      return events.at(-1)!;
+    };
+    // No group yet, then the shell's: the first one known is not a change.
+    assertEquals((await print("starting\r\n")).fg, undefined);
+    groups.set(pty.pid, 100);
+    assertEquals((await print("$ ")).fg, undefined);
+    // A harness starts (its own group), runs, and quits back to the shell's prompt.
+    groups.set(pty.pid, 200);
+    assertEquals((await print("✻ Claude Code\r\n")).fg, 200);
+    assertEquals((await print("working…\r\n")).fg, undefined);
+    groups.set(pty.pid, 100);
+    assertEquals((await print("$ ")).fg, 100);
+    // The OS will not say (the program is gone): nothing reported.
+    groups.delete(pty.pid);
+    assertEquals((await print("x")).fg, undefined);
+    host.kill(t.id);
+    await until("the exit", () => pty.ended);
+  },
+);
 
 Deno.test("foregroundGroup: undefined for a process that does not exist", () => {
   assertEquals(foregroundGroup(2 ** 30), undefined);
@@ -506,137 +538,143 @@ function launch(
   return { workspaces, sessions, keeper, deps, local, fake, exit };
 }
 
-Deno.test("keeper: a kept workspace comes back on its running shells at the next launch", async () => {
-  const dmn = daemon();
-  const files = memoryFiles();
-  const one = launch(dmn, files);
-  await one.keeper.start(one.deps);
-  assertEquals(one.keeper.keepShells, true);
-  one.workspaces.join("main", "ws-a");
-  const t = await one.sessions.spawn({
-    cols: 90,
-    rows: 20,
-    shell: "/bin/sh",
-    cwd: "/",
-  }, {
-    id: "main",
-  });
-  assert(
-    one.sessions.host.isRemote(t.id),
-    "the tile's shell runs in the daemon",
-  );
-  // A sandboxed tile stays in the app.
-  dmn.ptys.opened[0].print("$ cd /tmp\r\n");
-  one.workspaces.save("ws-a", SNAPSHOT_FOR(t.id));
-  await until("output", () => dmn.d.running === 1);
-  assertEquals(one.keeper.keepable(), 1);
-  assertEquals(await one.keeper.keepForNextLaunch(), 1);
-  assertEquals(one.sessions.remoteIds(), []);
-  const file = JSON.parse(files.files.get(`/app/${KEPT_FILE}`)!);
-  assertEquals(file.workspaces[0].id, "ws-a");
-  assertEquals(file.workspaces[0].terms[0].ptyId, t.id);
-  assert(file.workspaces[0].terms[0].history.includes("$ cd /tmp"));
-  // The app quits: its connection ends; the kept shell does not.
-  await one.fake.quit();
-  await one.exit();
-  await new Promise((r) => setTimeout(r, 20));
-  assertEquals(dmn.ptys.opened[0].ended, false);
+Deno.test(
+  "keeper: a kept workspace comes back on its running shells at the next launch",
+  async () => {
+    const dmn = daemon();
+    const files = memoryFiles();
+    const one = launch(dmn, files);
+    await one.keeper.start(one.deps);
+    assertEquals(one.keeper.keepShells, true);
+    one.workspaces.join("main", "ws-a");
+    const t = await one.sessions.spawn({
+      cols: 90,
+      rows: 20,
+      shell: SH,
+      cwd: "/",
+    }, {
+      id: "main",
+    });
+    assert(
+      one.sessions.host.isRemote(t.id),
+      "the tile's shell runs in the daemon",
+    );
+    // A sandboxed tile stays in the app.
+    dmn.ptys.opened[0].print("$ cd /tmp\r\n");
+    one.workspaces.save("ws-a", SNAPSHOT_FOR(t.id));
+    await until("output", () => dmn.d.running === 1);
+    assertEquals(one.keeper.keepable(), 1);
+    assertEquals(await one.keeper.keepForNextLaunch(), 1);
+    assertEquals(one.sessions.remoteIds(), []);
+    const file = JSON.parse(files.files.get(`/app/${KEPT_FILE}`)!);
+    assertEquals(file.workspaces[0].id, "ws-a");
+    assertEquals(file.workspaces[0].terms[0].ptyId, t.id);
+    assert(file.workspaces[0].terms[0].history.includes("$ cd /tmp"));
+    // The app quits: its connection ends; the kept shell does not.
+    await one.fake.quit();
+    await one.exit();
+    await new Promise((r) => setTimeout(r, 20));
+    assertEquals(dmn.ptys.opened[0].ended, false);
 
-  const two = launch(dmn, files);
-  await two.keeper.start(two.deps);
-  assertEquals(two.workspaces.ptysOf("ws-a"), [t.id]);
-  assertEquals(
-    files.files.has(`/app/${KEPT_FILE}`),
-    false,
-    "the record is used up",
-  );
-  // The restored window joins and gets the tile back on the same shell, with its replay.
-  const joined = two.workspaces.join("main", "ws-a");
-  assertEquals((joined.snapshot as typeof SNAPSHOT).tiles.t1.ptyId, t.id);
-  await until(
-    "the replay",
-    () =>
-      two.sessions.attachWorkspace("ws-a", "main")[0]?.data.includes(
-        "$ cd /tmp",
-      ) === true,
-  );
-  const [replay] = two.sessions.attachWorkspace("ws-a", "main");
-  assertEquals(replay.id, t.id);
-  assertEquals([replay.cols, replay.rows], [90, 20]);
-  assert(replay.data.includes("$ cd /tmp"));
-  // "End Shells" at this quit: the daemon ends it once the app is gone.
-  await two.fake.quit();
-  await until("the shell's end", () => dmn.ptys.opened[0].ended);
-  await two.exit();
-  await until("the daemon's end", () => dmn.idle() === 1);
-});
+    const two = launch(dmn, files);
+    await two.keeper.start(two.deps);
+    assertEquals(two.workspaces.ptysOf("ws-a"), [t.id]);
+    assertEquals(
+      files.files.has(`/app/${KEPT_FILE}`),
+      false,
+      "the record is used up",
+    );
+    // The restored window joins and gets the tile back on the same shell, with its replay.
+    const joined = two.workspaces.join("main", "ws-a");
+    assertEquals((joined.snapshot as typeof SNAPSHOT).tiles.t1.ptyId, t.id);
+    await until(
+      "the replay",
+      () =>
+        two.sessions.attachWorkspace("ws-a", "main")[0]?.data.includes(
+          "$ cd /tmp",
+        ) === true,
+    );
+    const [replay] = two.sessions.attachWorkspace("ws-a", "main");
+    assertEquals(replay.id, t.id);
+    assertEquals([replay.cols, replay.rows], [90, 20]);
+    assert(replay.data.includes("$ cd /tmp"));
+    // "End Shells" at this quit: the daemon ends it once the app is gone.
+    await two.fake.quit();
+    await until("the shell's end", () => dmn.ptys.opened[0].ended);
+    await two.exit();
+    await until("the daemon's end", () => dmn.idle() === 1);
+  },
+);
 
-Deno.test("keeper: a quit right after a tile moved to another window keeps the moved tile", async () => {
-  const dmn = daemon();
-  const files = memoryFiles();
-  const one = launch(dmn, files);
-  await one.keeper.start(one.deps);
-  one.workspaces.join("main", "ws-a");
-  one.workspaces.join("other", "ws-b");
-  const t = await one.sessions.spawn({
-    cols: 80,
-    rows: 24,
-    shell: "/bin/sh",
-    cwd: "/",
-  }, { id: "main" });
-  await until("the shell", () => dmn.d.running === 1);
-  one.workspaces.save("ws-a", {
-    v: 1,
-    seq: 1,
-    terminals: [MOVED_ENTRY("t1")],
-    mru: ["t1"],
-    tiles: { t1: { ptyId: t.id, profile: { kind: "shell" } } },
-  });
-  // The move (desktop/tile-move.ts): the source snapshot loses the tile, the terminal changes
-  // workspace, and the target holds it as a pending arrival until its page saves it. The quit
-  // comes before that save.
-  one.workspaces.save("ws-a", {
-    v: 1,
-    seq: 1,
-    terminals: [],
-    mru: [],
-    tiles: {},
-  });
-  one.workspaces.movePty(t.id, "ws-b");
-  one.workspaces.addArrival("ws-b", "m-1", {
-    tile: {
-      entry: MOVED_ENTRY("t1"),
-      tile: { ptyId: t.id, profile: { kind: "shell" } },
-    },
-  });
-  assertEquals(await one.keeper.keepForNextLaunch(), 1);
-  const file = JSON.parse(files.files.get(`/app/${KEPT_FILE}`)!);
-  const kept = file.workspaces.find((w: { id: string }) => w.id === "ws-b");
-  assertEquals(kept.terms.map((x: { ptyId: string }) => x.ptyId), [t.id]);
-  const keptTiles = Object.values(
-    kept.snapshot.tiles as Record<string, { ptyId?: string }>,
-  );
-  assertEquals(
-    keptTiles.map((x) => x.ptyId),
-    [t.id],
-    "the moved tile is in the record",
-  );
-  await one.fake.quit();
-  await one.exit();
+Deno.test(
+  "keeper: a quit right after a tile moved to another window keeps the moved tile",
+  async () => {
+    const dmn = daemon();
+    const files = memoryFiles();
+    const one = launch(dmn, files);
+    await one.keeper.start(one.deps);
+    one.workspaces.join("main", "ws-a");
+    one.workspaces.join("other", "ws-b");
+    const t = await one.sessions.spawn({
+      cols: 80,
+      rows: 24,
+      shell: SH,
+      cwd: "/",
+    }, { id: "main" });
+    await until("the shell", () => dmn.d.running === 1);
+    one.workspaces.save("ws-a", {
+      v: 1,
+      seq: 1,
+      terminals: [MOVED_ENTRY("t1")],
+      mru: ["t1"],
+      tiles: { t1: { ptyId: t.id, profile: { kind: "shell" } } },
+    });
+    // The move (desktop/tile-move.ts): the source snapshot loses the tile, the terminal changes
+    // workspace, and the target holds it as a pending arrival until its page saves it. The quit
+    // comes before that save.
+    one.workspaces.save("ws-a", {
+      v: 1,
+      seq: 1,
+      terminals: [],
+      mru: [],
+      tiles: {},
+    });
+    one.workspaces.movePty(t.id, "ws-b");
+    one.workspaces.addArrival("ws-b", "m-1", {
+      tile: {
+        entry: MOVED_ENTRY("t1"),
+        tile: { ptyId: t.id, profile: { kind: "shell" } },
+      },
+    });
+    assertEquals(await one.keeper.keepForNextLaunch(), 1);
+    const file = JSON.parse(files.files.get(`/app/${KEPT_FILE}`)!);
+    const kept = file.workspaces.find((w: { id: string }) => w.id === "ws-b");
+    assertEquals(kept.terms.map((x: { ptyId: string }) => x.ptyId), [t.id]);
+    const keptTiles = Object.values(
+      kept.snapshot.tiles as Record<string, { ptyId?: string }>,
+    );
+    assertEquals(
+      keptTiles.map((x) => x.ptyId),
+      [t.id],
+      "the moved tile is in the record",
+    );
+    await one.fake.quit();
+    await one.exit();
 
-  // The next launch: the target window comes back with the tile on its running shell.
-  const two = launch(dmn, files);
-  await two.keeper.start(two.deps);
-  assertEquals(two.workspaces.ptysOf("ws-b"), [t.id]);
-  const joined = two.workspaces.join("other", "ws-b");
-  const tiles = Object.values(
-    (joined.snapshot as { tiles: Record<string, { ptyId?: string }> }).tiles,
-  );
-  assertEquals(tiles.map((x) => x.ptyId), [t.id]);
-  await two.fake.quit();
-  await until("the shell's end", () => dmn.ptys.opened[0].ended);
-  await two.exit();
-});
+    // The next launch: the target window comes back with the tile on its running shell.
+    const two = launch(dmn, files);
+    await two.keeper.start(two.deps);
+    assertEquals(two.workspaces.ptysOf("ws-b"), [t.id]);
+    const joined = two.workspaces.join("other", "ws-b");
+    const tiles = Object.values(
+      (joined.snapshot as { tiles: Record<string, { ptyId?: string }> }).tiles,
+    );
+    assertEquals(tiles.map((x) => x.ptyId), [t.id]);
+    await two.fake.quit();
+    await until("the shell's end", () => dmn.ptys.opened[0].ended);
+    await two.exit();
+  },
+);
 
 /** A tile entry as a snapshot (or a moved tile) holds it. */
 function MOVED_ENTRY(id: string) {
@@ -656,39 +694,42 @@ function SNAPSHOT_FOR(pty: string) {
   return { v: 1, tiles: { t1: { ptyId: pty, profile: { kind: "shell" } } } };
 }
 
-Deno.test("keeper: with the daemon gone, the shell tiles start again in their folder with their history", async () => {
-  const record = {
-    v: 1,
-    savedAt: 1,
-    workspaces: [{
-      id: "ws-a",
-      name: "Workspace 3",
-      snapshot: SNAPSHOT_FOR("pty-5"),
-      terms: [{
-        ptyId: "pty-5",
-        shell: "/bin/sh",
-        cwd: "/tmp",
-        cols: 70,
-        rows: 20,
-        history: "$ make\nok",
+Deno.test(
+  "keeper: with the daemon gone, the shell tiles start again in their folder with their history",
+  async () => {
+    const record = {
+      v: 1,
+      savedAt: 1,
+      workspaces: [{
+        id: "ws-a",
+        name: "Workspace 3",
+        snapshot: SNAPSHOT_FOR("pty-5"),
+        terms: [{
+          ptyId: "pty-5",
+          shell: SH,
+          cwd: TMP,
+          cols: 70,
+          rows: 20,
+          history: "$ make\nok",
+        }],
       }],
-    }],
-  };
-  // No daemon at all, and a fresh one with nothing kept (the sidecar started it after a reboot).
-  for (const dmn of [undefined, daemon()]) {
-    const files = memoryFiles({
-      [`/app/${KEPT_FILE}`]: JSON.stringify(record),
-    });
-    const app = launch(dmn, files);
-    await app.keeper.start(app.deps);
-    const [pty] = app.workspaces.ptysOf("ws-a");
-    assert(pty !== undefined && pty !== "pty-5");
-    const opened = dmn ? dmn.ptys.opened : app.local.opened;
-    assertEquals(opened[0].options.cwd, "/tmp");
-    await restoredWorkspace(app, pty, files.files);
-    await app.exit();
-  }
-});
+    };
+    // No daemon at all, and a fresh one with nothing kept (the sidecar started it after a reboot).
+    for (const dmn of [undefined, daemon()]) {
+      const files = memoryFiles({
+        [`/app/${KEPT_FILE}`]: JSON.stringify(record),
+      });
+      const app = launch(dmn, files);
+      await app.keeper.start(app.deps);
+      const [pty] = app.workspaces.ptysOf("ws-a");
+      assert(pty !== undefined && pty !== "pty-5");
+      const opened = dmn ? dmn.ptys.opened : app.local.opened;
+      assertEquals(opened[0].options.cwd, TMP);
+      await restoredWorkspace(app, pty, files.files);
+      await app.exit();
+    }
+  },
+);
 
 /** A kept record of `n` shell tiles, each of which ran Claude Code on session `s<i>`. */
 function agentRecord(n: number) {
@@ -710,8 +751,8 @@ function agentRecord(n: number) {
       },
       terms: ids.map((i) => ({
         ptyId: `pty-${i}`,
-        shell: "/bin/sh",
-        cwd: "/tmp",
+        shell: SH,
+        cwd: TMP,
         cols: 80,
         rows: 24,
         agent: { harness: "claude", session: `s${i}`, cwd: `/repo${i}` },
@@ -751,41 +792,47 @@ function resumingLaunch(
   return { app, files, deps, typed, resumed, asked };
 }
 
-Deno.test("keeper: after a restart each fresh shell resumes the agent that ran in it", async () => {
-  const r = resumingLaunch(agentRecord(2));
-  await r.app.keeper.start(r.deps);
-  await until("the resumes", () => r.resumed.length === 2);
-  const ptys = r.app.workspaces.ptysOf("ws-a");
-  assertEquals(r.typed.map(([id]) => id), ptys);
-  assertEquals(r.typed[0][1], "cd -- /repo1 && claude --hub --resume s1\r");
-  assertEquals(r.resumed, ptys);
-  assertEquals(r.asked, []);
-  await r.app.sessions.disposeAll();
-});
+Deno.test(
+  "keeper: after a restart each fresh shell resumes the agent that ran in it",
+  async () => {
+    const r = resumingLaunch(agentRecord(2));
+    await r.app.keeper.start(r.deps);
+    await until("the resumes", () => r.resumed.length === 2);
+    const ptys = r.app.workspaces.ptysOf("ws-a");
+    assertEquals(r.typed.map(([id]) => id), ptys);
+    assertEquals(r.typed[0][1], "cd -- /repo1 && claude --hub --resume s1\r");
+    assertEquals(r.resumed, ptys);
+    assertEquals(r.asked, []);
+    await r.app.sessions.disposeAll();
+  },
+);
 
-Deno.test("keeper: more than eight agents ask first; the setting off resumes none", async () => {
-  // "Resume All".
-  const all = resumingLaunch(agentRecord(10), [1]);
-  await all.app.keeper.start(all.deps);
-  await until("the resumes", () => all.typed.length === 10);
-  assertEquals(all.asked, [
-    "10 coding agents were running when Qutty last quit",
-  ]);
-  await all.app.sessions.disposeAll();
-  // "Resume 8": the other two shells still come back, without their agent.
-  const eight = resumingLaunch(agentRecord(10), [0]);
-  await eight.app.keeper.start(eight.deps);
-  await until("the resumes", () => eight.typed.length === 8);
-  assertEquals(eight.app.workspaces.ptysOf("ws-a").length, 10);
-  await eight.app.sessions.disposeAll();
-  // The setting off.
-  const off = resumingLaunch(agentRecord(2));
-  off.files.files.set(`/app/${PREFS_FILE}`, '{"resumeAgents":false}');
-  await off.app.keeper.start(off.deps);
-  assertEquals(off.app.workspaces.ptysOf("ws-a").length, 2);
-  assertEquals(off.typed, []);
-  await off.app.sessions.disposeAll();
-});
+Deno.test(
+  "keeper: more than eight agents ask first; the setting off resumes none",
+  async () => {
+    // "Resume All".
+    const all = resumingLaunch(agentRecord(10), [1]);
+    await all.app.keeper.start(all.deps);
+    await until("the resumes", () => all.typed.length === 10);
+    assertEquals(all.asked, [
+      "10 coding agents were running when Qutty last quit",
+    ]);
+    await all.app.sessions.disposeAll();
+    // "Resume 8": the other two shells still come back, without their agent.
+    const eight = resumingLaunch(agentRecord(10), [0]);
+    await eight.app.keeper.start(eight.deps);
+    await until("the resumes", () => eight.typed.length === 8);
+    assertEquals(eight.app.workspaces.ptysOf("ws-a").length, 10);
+    await eight.app.sessions.disposeAll();
+    // The setting off.
+    const off = resumingLaunch(agentRecord(2));
+    off.files.files.set(`/app/${PREFS_FILE}`, '{"resumeAgents":false}');
+    await off.app.keeper.start(off.deps);
+    assertEquals(off.app.workspaces.ptysOf("ws-a").length, 2);
+    assertEquals(off.typed, []);
+    await off.app.sessions.disposeAll();
+  },
+);
 
 /** The respawned workspace: its snapshot on the new PTY, its dimmed history, the record used up. */
 async function restoredWorkspace(
@@ -819,7 +866,7 @@ Deno.test("keeper: the setting is saved, and off means shells run in the app", a
   const t = await app.sessions.spawn({
     cols: 80,
     rows: 24,
-    shell: "/bin/sh",
+    shell: SH,
     cwd: "/",
   }, {
     id: "main",
@@ -869,75 +916,83 @@ Deno.test("quit: the keep question, its default and its three answers", async ()
   }
 });
 
-Deno.test("keeper: after an unclean exit (no quit, no daemon) the live record brings the tiles and their agents back", async () => {
-  // A crash or power loss: no quit wrote kept-shells.json; the live record is there.
-  const r = resumingLaunch(agentRecord(2), [], LIVE_FILE);
-  await r.app.keeper.start(r.deps);
-  await until("the resumes", () => r.resumed.length === 2);
-  const ptys = r.app.workspaces.ptysOf("ws-a");
-  assertEquals(ptys.length, 2);
-  assertEquals(r.typed[1][1], "cd -- /repo2 && claude --hub --resume s2\r");
-  // The workspace's layout is back: its snapshot, on the fresh shells.
-  const snap = r.app.workspaces.snapshotOf("ws-a") as {
-    tiles: Record<string, { ptyId: string }>;
-  };
-  assertEquals(Object.values(snap.tiles).map((t) => t.ptyId), ptys);
-  // The live record now follows this session (its terminals, no agent known to the hub yet).
-  await until("the live record", () => {
-    const text = r.files.files.get(`/app/${LIVE_FILE}`);
-    return text !== undefined && text.includes(ptys[0]) &&
-      !text.includes('"s1"');
-  });
-  // A clean exit removes it: the next launch is not taken for a crash.
-  r.app.keeper.cleanExit();
-  assertEquals(r.files.files.has(`/app/${LIVE_FILE}`), false);
-  await r.app.sessions.disposeAll();
-});
+Deno.test(
+  "keeper: after an unclean exit (no quit, no daemon) the live record brings the tiles and their agents back",
+  async () => {
+    // A crash or power loss: no quit wrote kept-shells.json; the live record is there.
+    const r = resumingLaunch(agentRecord(2), [], LIVE_FILE);
+    await r.app.keeper.start(r.deps);
+    await until("the resumes", () => r.resumed.length === 2);
+    const ptys = r.app.workspaces.ptysOf("ws-a");
+    assertEquals(ptys.length, 2);
+    assertEquals(r.typed[1][1], "cd -- /repo2 && claude --hub --resume s2\r");
+    // The workspace's layout is back: its snapshot, on the fresh shells.
+    const snap = r.app.workspaces.snapshotOf("ws-a") as {
+      tiles: Record<string, { ptyId: string }>;
+    };
+    assertEquals(Object.values(snap.tiles).map((t) => t.ptyId), ptys);
+    // The live record now follows this session (its terminals, no agent known to the hub yet).
+    await until("the live record", () => {
+      const text = r.files.files.get(`/app/${LIVE_FILE}`);
+      return text !== undefined && text.includes(ptys[0]) &&
+        !text.includes('"s1"');
+    });
+    // A clean exit removes it: the next launch is not taken for a crash.
+    r.app.keeper.cleanExit();
+    assertEquals(r.files.files.has(`/app/${LIVE_FILE}`), false);
+    await r.app.sessions.disposeAll();
+  },
+);
 
-Deno.test("keeper: the live record is written as agents change, and an exited agent's entry goes", async () => {
-  const files = memoryFiles();
-  const app = launch(undefined, files);
-  const pending: (() => void)[] = [];
-  const sessions = new Map<string, string>();
-  let changed: () => void = () => {};
-  const deps: KeeperDeps = {
-    ...app.deps,
-    agents: () => ({
-      agentOf: (id) =>
-        sessions.has(id)
-          ? { harness: "claude", session: sessions.get(id), cwd: "/repo" }
-          : {},
-      hubArgs: () => [],
-      resumed: () => {},
-    }),
-    write: () => Promise.resolve(),
-    later: (fn) => void pending.push(fn),
-    watchAgents: (fn) => void (changed = fn),
-  };
-  await app.keeper.start(deps);
-  app.workspaces.join("main", "ws-a");
-  const t = await app.sessions.spawn(
-    { cols: 80, rows: 24, shell: "/bin/sh" },
-    { id: "main" },
-  );
-  const live = () =>
-    JSON.parse(files.files.get(`/app/${LIVE_FILE}`) ?? "null") as {
-      workspaces: { terms: { ptyId: string; agent?: { session: string } }[] }[];
-    } | null;
-  // A page save and a SessionStart in the same moment: one write.
-  app.workspaces.save("ws-a", SNAPSHOT_FOR(t.id));
-  sessions.set(t.id, "sess-1");
-  changed();
-  changed();
-  assertEquals(pending.length, 1, "the changes are coalesced");
-  pending.shift()!();
-  assertEquals(live()!.workspaces[0].terms[0].agent?.session, "sess-1");
-  // The agent quits back to its shell (the hub forgets its session): its entry goes.
-  sessions.delete(t.id);
-  changed();
-  pending.shift()!();
-  assertEquals(live()!.workspaces[0].terms[0].ptyId, t.id);
-  assertEquals(live()!.workspaces[0].terms[0].agent, undefined);
-  await app.sessions.disposeAll();
-  await app.fake.quit();
-});
+Deno.test(
+  "keeper: the live record is written as agents change, and an exited agent's entry goes",
+  async () => {
+    const files = memoryFiles();
+    const app = launch(undefined, files);
+    const pending: (() => void)[] = [];
+    const sessions = new Map<string, string>();
+    let changed: () => void = () => {};
+    const deps: KeeperDeps = {
+      ...app.deps,
+      agents: () => ({
+        agentOf: (id) =>
+          sessions.has(id)
+            ? { harness: "claude", session: sessions.get(id), cwd: "/repo" }
+            : {},
+        hubArgs: () => [],
+        resumed: () => {},
+      }),
+      write: () => Promise.resolve(),
+      later: (fn) => void pending.push(fn),
+      watchAgents: (fn) => void (changed = fn),
+    };
+    await app.keeper.start(deps);
+    app.workspaces.join("main", "ws-a");
+    const t = await app.sessions.spawn(
+      { cols: 80, rows: 24, shell: SH },
+      { id: "main" },
+    );
+    const live = () =>
+      JSON.parse(files.files.get(`/app/${LIVE_FILE}`) ?? "null") as {
+        workspaces: {
+          terms: { ptyId: string; agent?: { session: string } }[];
+        }[];
+      } | null;
+    // A page save and a SessionStart in the same moment: one write.
+    app.workspaces.save("ws-a", SNAPSHOT_FOR(t.id));
+    sessions.set(t.id, "sess-1");
+    changed();
+    changed();
+    assertEquals(pending.length, 1, "the changes are coalesced");
+    pending.shift()!();
+    assertEquals(live()!.workspaces[0].terms[0].agent?.session, "sess-1");
+    // The agent quits back to its shell (the hub forgets its session): its entry goes.
+    sessions.delete(t.id);
+    changed();
+    pending.shift()!();
+    assertEquals(live()!.workspaces[0].terms[0].ptyId, t.id);
+    assertEquals(live()!.workspaces[0].terms[0].agent, undefined);
+    await app.sessions.disposeAll();
+    await app.fake.quit();
+  },
+);

@@ -108,7 +108,7 @@ function demoConfigFiles(): Map<string, string> {
 }
 
 /** {@linkcode ConfigFs} over a map of path → text (no symlinks; every file is 0644). */
-function memoryFs(files: Map<string, string>): ConfigFs {
+export function memoryFs(files: Map<string, string>): ConfigFs {
   return {
     read: (path) => Promise.resolve(files.get(path)),
     write(path, text) {

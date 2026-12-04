@@ -18,6 +18,7 @@
 import type { DesktopRuntime, MenuSnapshotItem } from "denext/desktop";
 import { customMenus, ITEM } from "../lib/workspace/menus.ts";
 import { MDI_ITEM_IDS } from "../lib/workspace/mdi-menu.ts";
+import { platformOfOs } from "../lib/os-labels.ts";
 
 const TIMEOUT_MS = 45_000;
 
@@ -78,10 +79,13 @@ export function snapshotEntries(
   });
 }
 
-/** Whether `accelerator` is ⌘T / Ctrl+T, as Denext is given it or as the OS reads it back. */
+/**
+ * Whether `accelerator` is ⌘T / Ctrl+T (Windows: Ctrl+Shift+T, Windows Terminal's), as Denext is
+ * given it or as the OS reads it back.
+ */
 export function isNewTileKey(accelerator: string | undefined): boolean {
   return accelerator === "CmdOrCtrl+T" || accelerator === "Super+T" ||
-    accelerator === "Ctrl+T";
+    accelerator === "Ctrl+T" || accelerator === "Ctrl+Shift+T";
 }
 
 /** The bar as text, one entry per line (custom ids without Denext's prefixes). */
@@ -212,7 +216,7 @@ export async function menusSelfTest(app: DesktopRuntime): Promise<void> {
     }`,
   );
   // The custom menus again (desktop/menus.ts set them at launch): the bars are built anew.
-  const platform = Deno.build.os === "darwin" ? "mac" : "other";
+  const platform = platformOfOs(Deno.build.os);
   for (const { id, menu } of customMenus(platform)) app.setMenu(id, menu);
   // The bar as the OS holds it, where the runtime reads it back; else as Denext handed it over.
   const readBack = (): NativeEntry[] | undefined => {

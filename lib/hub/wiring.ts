@@ -34,7 +34,8 @@
  * @module
  */
 
-import { hubArgsFor, type HubPaths } from "./launch.ts";
+import { hubArgsFor, type HubPaths, isWindowsHub } from "./launch.ts";
+import { isAbsolutePath, joinLike, parentDir } from "../os-path.ts";
 
 /** The hub variables a tile has (`QUTTY_SOCK` + `QUTTY_TILE_ID`, or the sandbox's TCP pair). */
 export const HUB_ENV_NAMES = [
@@ -62,9 +63,9 @@ export interface WiringPaths {
 
 export function wiringPaths(paths: HubPaths): WiringPaths {
   return {
-    opencodeConfig: `${paths.dir}/opencode.json`,
-    dshPatch: `${paths.dir}/dsh-qutty.yml`,
-    openclawConfig: `${paths.dir}/openclaw.json`,
+    opencodeConfig: joinLike(paths.dir, "opencode.json"),
+    dshPatch: joinLike(paths.dir, "dsh-qutty.yml"),
+    openclawConfig: joinLike(paths.dir, "openclaw.json"),
   };
 }
 
@@ -79,9 +80,9 @@ export function openclawUserConfig(
 ): string {
   const own = wiringPaths(paths).openclawConfig;
   const set = env.OPENCLAW_CONFIG_PATH;
-  return set && set.startsWith("/") && set !== own
+  return set && isAbsolutePath(set) && set !== own
     ? set
-    : `${home.replace(/\/+$/, "")}/.openclaw/openclaw.json`;
+    : joinLike(home, ".openclaw", "openclaw.json");
 }
 
 /**
@@ -195,15 +196,19 @@ export function hubWiring(
       // and be under an allowed include root (by default only our config's own folder).
       const user = facts.openclawUserConfig;
       if (!user) return { args: [], env: {} };
+      // A path list: `;` between Windows paths (which have a `:` of their own), `:` elsewhere.
+      const delimiter = isWindowsHub(paths) ? ";" : ":";
       const roots = [
-        ...(userEnv.OPENCLAW_INCLUDE_ROOTS ?? "").split(":").filter(Boolean),
-        user.slice(0, user.lastIndexOf("/")) || "/",
+        ...(userEnv.OPENCLAW_INCLUDE_ROOTS ?? "").split(delimiter).filter(
+          Boolean,
+        ),
+        parentDir(user),
       ];
       return {
         args: ["chat"],
         env: {
           OPENCLAW_CONFIG_PATH: w.openclawConfig,
-          OPENCLAW_INCLUDE_ROOTS: [...new Set(roots)].join(":"),
+          OPENCLAW_INCLUDE_ROOTS: [...new Set(roots)].join(delimiter),
         },
       };
     }

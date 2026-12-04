@@ -21,6 +21,7 @@ import type {
 } from "denext/desktop";
 import type { WorkspaceInfo, WorkspaceRegistry } from "./workspace-host.ts";
 import { newWorkspaceId, workspaceWindow } from "../lib/workspace/windows.ts";
+import { platformOfOs, quitLabel } from "../lib/os-labels.ts";
 
 type Os = "darwin" | "windows" | "linux";
 
@@ -51,7 +52,7 @@ export function terminals(n: number): string {
  * The tray menu for the workspaces `list` (`WorkspaceRegistry.list()`: open ones first): New
  * Window, one entry per workspace with running terminals ("Workspace 2 — 3 terminals", the open ones
  * checked, or marked "(open)" on Linux, whose tray hosts may not draw a check), at most `max` of
- * them, then Quit Qutty.
+ * them, then Quit Qutty (Windows: Exit).
  */
 export function trayMenu(
   list: readonly WorkspaceInfo[],
@@ -82,7 +83,7 @@ export function trayMenu(
       ? [{ id: "qutty:tray:more", label: `${more} more…`, disabled: true }]
       : []),
     "separator",
-    { id: TRAY_QUIT, label: "Quit Qutty" },
+    { id: TRAY_QUIT, label: quitLabel(platformOfOs(os)) },
   ];
 }
 

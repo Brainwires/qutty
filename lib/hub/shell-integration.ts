@@ -18,6 +18,7 @@
 
 import type { ConfigFs } from "./integration.ts";
 import { type HubPaths, shellQuote } from "./launch.ts";
+import { joinLike } from "../os-path.ts";
 import type { IntegrationStatus, ShellTarget } from "./protocol.ts";
 
 /** The shell agent's files under `~/.qutty`. */
@@ -33,13 +34,13 @@ export interface ShellAgentPaths {
 }
 
 export function shellAgentPaths(paths: HubPaths): ShellAgentPaths {
-  const dir = `${paths.dir}/shell`;
+  const dir = joinLike(paths.dir, "shell");
   return {
-    agent: `${paths.bin}/qutty-agent`,
+    agent: joinLike(paths.bin, "qutty-agent"),
     dir,
-    zsh: `${dir}/qutty.zsh`,
-    bash: `${dir}/qutty.bash`,
-    state: `${paths.dir}/shell-integration.json`,
+    zsh: joinLike(dir, "qutty.zsh"),
+    bash: joinLike(dir, "qutty.bash"),
+    state: joinLike(paths.dir, "shell-integration.json"),
   };
 }
 

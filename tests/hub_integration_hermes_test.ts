@@ -19,6 +19,7 @@ import {
   removeHermes,
 } from "../lib/hub/integration-hermes.ts";
 import { denoConfigFs } from "./hub_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const paths = hubPaths("/Users/me");
 
@@ -87,61 +88,65 @@ Deno.test("hermes: a foreign qutty server, a flow-style map, invalid YAML are re
   assertEquals(hermesInstalled("a: 1\n", paths), "absent");
 });
 
-Deno.test("hermes: through the installer on a temporary HOME (backup, status, uninstall)", async () => {
-  const home = await Deno.makeTempDir({ prefix: "qutty-hermes-" });
-  try {
-    const p = hubPaths(home);
-    const files = integrationFiles(home, p);
-    const cfg = `${home}/.hermes/config.yaml`;
-    assertEquals(files.hermesConfig, cfg);
-    const original = "model:\n  default: qwen3.8:27b-mlx\n";
-    Deno.mkdirSync(`${home}/.hermes`);
-    Deno.writeTextFileSync(cfg, original);
-    Deno.chmodSync(cfg, 0o600);
+Deno.test(
+  "hermes: through the installer on a temporary HOME (backup, status, uninstall)",
+  { ignore: posixOnly },
+  async () => {
+    const home = await Deno.makeTempDir({ prefix: "qutty-hermes-" });
+    try {
+      const p = hubPaths(home);
+      const files = integrationFiles(home, p);
+      const cfg = `${home}/.hermes/config.yaml`;
+      assertEquals(files.hermesConfig, cfg);
+      const original = "model:\n  default: qwen3.8:27b-mlx\n";
+      Deno.mkdirSync(`${home}/.hermes`);
+      Deno.writeTextFileSync(cfg, original);
+      Deno.chmodSync(cfg, 0o600);
 
-    let status = await integrationStatus(denoConfigFs, files, p);
-    const row = status.find((s) => s.target === "hermes")!;
-    assertEquals([row.label, row.installed], ["Hermes Agent", false]);
-    assertEquals(row.changes[0].path, "~/.hermes/config.yaml");
+      let status = await integrationStatus(denoConfigFs, files, p);
+      const row = status.find((s) => s.target === "hermes")!;
+      assertEquals([row.label, row.installed], ["Hermes Agent", false]);
+      assertEquals(row.changes[0].path, "~/.hermes/config.yaml");
 
-    await installIntegration(denoConfigFs, files, p, "hermes");
-    await installIntegration(denoConfigFs, files, p, "hermes");
-    status = await integrationStatus(denoConfigFs, files, p);
-    assertEquals(status.find((s) => s.target === "hermes")!.installed, true);
-    assertEquals(Deno.readTextFileSync(`${cfg}.qutty-backup`), original);
-    assertEquals((Deno.statSync(cfg).mode ?? 0) & 0o777, 0o600, "mode kept");
-    // Claude Code and Codex are untouched.
-    assert(!status.find((s) => s.target === "claude")!.installed);
+      await installIntegration(denoConfigFs, files, p, "hermes");
+      await installIntegration(denoConfigFs, files, p, "hermes");
+      status = await integrationStatus(denoConfigFs, files, p);
+      assertEquals(status.find((s) => s.target === "hermes")!.installed, true);
+      assertEquals(Deno.readTextFileSync(`${cfg}.qutty-backup`), original);
+      assertEquals((Deno.statSync(cfg).mode ?? 0) & 0o777, 0o600, "mode kept");
+      // Claude Code and Codex are untouched.
+      assert(!status.find((s) => s.target === "claude")!.installed);
 
-    await uninstallIntegration(denoConfigFs, files, p, "hermes");
-    assertEquals(Deno.readTextFileSync(cfg), original);
+      await uninstallIntegration(denoConfigFs, files, p, "hermes");
+      assertEquals(Deno.readTextFileSync(cfg), original);
 
-    // No config yet: Install creates it, Uninstall removes it again.
-    Deno.removeSync(cfg);
-    Deno.removeSync(`${cfg}.qutty-backup`);
-    await installIntegration(denoConfigFs, files, p, "hermes");
-    assert(servers(Deno.readTextFileSync(cfg)).qutty);
-    await uninstallIntegration(denoConfigFs, files, p, "hermes");
-    assertEquals(
-      await Deno.stat(cfg).then(() => true, () => false),
-      false,
-      "the created file is gone",
-    );
+      // No config yet: Install creates it, Uninstall removes it again.
+      Deno.removeSync(cfg);
+      Deno.removeSync(`${cfg}.qutty-backup`);
+      await installIntegration(denoConfigFs, files, p, "hermes");
+      assert(servers(Deno.readTextFileSync(cfg)).qutty);
+      await uninstallIntegration(denoConfigFs, files, p, "hermes");
+      assertEquals(
+        await Deno.stat(cfg).then(() => true, () => false),
+        false,
+        "the created file is gone",
+      );
 
-    // A foreign entry: Install refuses, the file stays as it was.
-    const foreign = "mcp_servers:\n  qutty:\n    command: mine\n";
-    Deno.writeTextFileSync(cfg, foreign);
-    await assertRejects(
-      () => installIntegration(denoConfigFs, files, p, "hermes"),
-      Error,
-      "already configures",
-    );
-    assertEquals(Deno.readTextFileSync(cfg), foreign);
-    status = await integrationStatus(denoConfigFs, files, p);
-    assert(
-      status.find((s) => s.target === "hermes")!.note?.includes("qutty"),
-    );
-  } finally {
-    await Deno.remove(home, { recursive: true });
-  }
-});
+      // A foreign entry: Install refuses, the file stays as it was.
+      const foreign = "mcp_servers:\n  qutty:\n    command: mine\n";
+      Deno.writeTextFileSync(cfg, foreign);
+      await assertRejects(
+        () => installIntegration(denoConfigFs, files, p, "hermes"),
+        Error,
+        "already configures",
+      );
+      assertEquals(Deno.readTextFileSync(cfg), foreign);
+      status = await integrationStatus(denoConfigFs, files, p);
+      assert(
+        status.find((s) => s.target === "hermes")!.note?.includes("qutty"),
+      );
+    } finally {
+      await Deno.remove(home, { recursive: true });
+    }
+  },
+);

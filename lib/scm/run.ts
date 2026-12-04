@@ -26,13 +26,50 @@ export const OUT_MARK = "@@QUTTY-SCM-STDOUT@@";
 /** The line after the base64. */
 export const END_MARK = "@@QUTTY-SCM-END@@";
 
+/**
+ * The environment every git run gets: no prompt, no editor, no pager, no optional locks. The
+ * wrapper exports it; on Windows (desktop/scm.ts `PipeProgramRunner`) it is the process's.
+ */
+export const GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_EDITOR: "true",
+  GIT_SEQUENCE_EDITOR: "true",
+  GIT_MERGE_AUTOEDIT: "no",
+  GIT_PAGER: "cat",
+  PAGER: "cat",
+  TERM: "dumb",
+  GIT_OPTIONAL_LOCKS: "0",
+};
+
+/** Options before every git command that make output predictable whatever the user's config says. */
+export const GIT_FIXED_ARGS: readonly string[] = [
+  "-c",
+  "core.quotePath=false",
+  "-c",
+  "color.ui=false",
+];
+
+/**
+ * `GIT_SSH_COMMAND` for a run without a terminal (Windows' pipes): `ssh -o BatchMode=yes`, so an
+ * ssh remote that would ask (a passphrase, an unknown host key) fails at once with "Permission
+ * denied" / "Host key verification failed" (lib/scm/run.ts `authFailure`) instead of waiting on a
+ * console nobody sees. `undefined` (leave it) when the user set `GIT_SSH_COMMAND` or `GIT_SSH`
+ * themselves (PuTTY's plink, say): theirs is used as is.
+ */
+export function batchSshCommand(
+  env: (name: string) => string | undefined,
+): string | undefined {
+  return env("GIT_SSH_COMMAND") || env("GIT_SSH")
+    ? undefined
+    : "ssh -o BatchMode=yes";
+}
+
 /** The wrapper (`sh -c <WRAPPER> sh <git> <stdin> <args…>`). */
 const WRAPPER = [
   `d=$(mktemp -d "\${TMPDIR:-/tmp}/qutty-scm.XXXXXX") || exit 125`,
   `trap 'rm -rf "$d"' EXIT`,
   `trap 'exit 129' HUP INT TERM`,
-  `export GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true`,
-  `export GIT_MERGE_AUTOEDIT=no GIT_PAGER=cat PAGER=cat TERM=dumb GIT_OPTIONAL_LOCKS=0`,
+  `export ${Object.entries(GIT_ENV).map(([k, v]) => `${k}=${v}`).join(" ")}`,
   `g=$1; i=$2; shift 2`,
   `if [ -n "$i" ]; then printf '%s' "$i" | "$g" "$@" >"$d/o"; else "$g" "$@" </dev/null >"$d/o"; fi`,
   `c=$?`,
@@ -52,13 +89,17 @@ export function wrapperArgs(
   args: readonly string[],
   stdin = "",
 ): string[] {
-  // Options that make output predictable whatever the user's config says.
   // Only git knows `-c name=value`; `trash` and the like would take it for a file.
   const isGit = /(?:^|[\\/])git(?:\.exe)?$/i.test(git);
-  const fixed = isGit
-    ? ["-c", "core.quotePath=false", "-c", "color.ui=false"]
-    : [];
-  return ["-c", WRAPPER, "sh", git, stdin, ...fixed, ...args];
+  return [
+    "-c",
+    WRAPPER,
+    "sh",
+    git,
+    stdin,
+    ...(isGit ? GIT_FIXED_ARGS : []),
+    ...args,
+  ];
 }
 
 const ESCAPES =

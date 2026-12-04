@@ -6,7 +6,9 @@
 // - Every `ollama` command and every library fetch (`curl`) runs in a hidden PTY of this module
 //   (the pattern desktop/ssh.ts uses for scp, through desktop/sandbox.ts's `PtyDockerCli`), so
 //   the app needs no `run` and no `net` permission. The tiles themselves (`ollama launch …`,
-//   `ollama pull …`) are ordinary program spawns through the PTY extension.
+//   `ollama pull …`) are ordinary program spawns through the PTY extension. On Windows the
+//   commands run as plain processes instead (desktop/run-command.ts): Ollama's installer puts
+//   `ollama.exe` in `%LOCALAPPDATA%\Programs\Ollama`, and `curl.exe` ships with Windows.
 // - Cheap to poll: `ollama --version`, `ollama list` and `ollama ps` per call; `ollama show` only
 //   for a model not seen before (cached by name and digest, so a re-pulled model is read again).
 // - Library pages are cached for LIBRARY_TTL_MS (a few hours) per URL; a failed fetch keeps the
@@ -16,8 +18,10 @@
 
 import { defineDesktopExtension } from "denext/desktop";
 import { emptyInput, objectSchema, optBool, optStr, str } from "./schema.ts";
-import { resolveProgram } from "./pty.ts";
 import { PtyDockerCli } from "./sandbox.ts";
+import { findProgram, ProcessRunner } from "./run-command.ts";
+import { shellOpen } from "./os/win32.ts";
+import { type HostOs, hostOs } from "./os/env.ts";
 import {
   emptyStatus,
   isModelName,
@@ -46,6 +50,31 @@ export type { LibraryPageResult, LibraryResult, OllamaStatus };
 
 /** Where the macOS app lives when installed (Settings offers to open it). */
 const OLLAMA_APP = "/Applications/Ollama.app";
+
+/** Where Ollama's Windows installer puts it (per user): `ollama.exe` and `ollama app.exe`. */
+export function ollamaWindowsDir(
+  localAppData: string | undefined = Deno.env.get("LOCALAPPDATA"),
+): string | undefined {
+  return localAppData
+    ? `${localAppData.replace(/[\\/]+$/, "")}\\Programs\\Ollama`
+    : undefined;
+}
+
+/**
+ * The app that starts Ollama's server, for Settings' "Open Ollama": `Ollama.app` on macOS,
+ * `ollama app.exe` (the tray app) on Windows, none on Linux (a systemd service there).
+ */
+function defaultAppPath(os: HostOs): string | undefined {
+  if (os === "darwin") return OLLAMA_APP;
+  const dir = os === "windows" ? ollamaWindowsDir() : undefined;
+  return dir ? `${dir}\\ollama app.exe` : undefined;
+}
+
+/** A program on `PATH`, or (Windows) `ollama` in Ollama's own folder. */
+function findOllamaProgram(name: string): Promise<string | undefined> {
+  const dir = name === "ollama" ? ollamaWindowsDir() : undefined;
+  return findProgram(name, dir ? [dir] : []);
+}
 
 /** What runs a program and returns its exit code and output (a hidden PTY; tests fake it). */
 export interface CommandRunner {
@@ -76,6 +105,14 @@ export class PtyRunner implements CommandRunner {
   }
 }
 
+/**
+ * How the helpers run programs: plain processes on Windows (desktop/run-command.ts), hidden PTYs
+ * elsewhere. desktop/links.ts, skins.ts, companion-looks.ts and downloads.ts use it too.
+ */
+export function helperRunner(os: HostOs = hostOs): CommandRunner {
+  return os === "windows" ? new ProcessRunner() : new PtyRunner();
+}
+
 async function exists(path: string): Promise<boolean> {
   try {
     await Deno.stat(path);
@@ -89,7 +126,9 @@ async function exists(path: string): Promise<boolean> {
 export class OllamaService {
   #runner: CommandRunner;
   #find: (name: string) => Promise<string | undefined>;
-  #appPath: string;
+  #appPath: string | undefined;
+  #os: HostOs;
+  #openApp: (path: string) => void;
   /** `ollama show` facts by `name@digest`. */
   #details = new Map<string, OllamaModelDetails>();
   /** Library pages by URL. */
@@ -101,10 +140,22 @@ export class OllamaService {
     runner: CommandRunner;
     find?: (name: string) => Promise<string | undefined>;
     appPath?: string;
+    /** The OS (default: this one): which app there is and how it opens. */
+    os?: HostOs;
+    /** Windows: open the app (default: `ShellExecuteW`). */
+    openApp?: (path: string) => void;
   }) {
     this.#runner = opts.runner;
-    this.#find = opts.find ?? resolveProgram;
-    this.#appPath = opts.appPath ?? OLLAMA_APP;
+    this.#find = opts.find ?? findOllamaProgram;
+    this.#os = opts.os ?? hostOs;
+    this.#appPath = opts.appPath ?? defaultAppPath(this.#os);
+    this.#openApp = opts.openApp ?? ((path) => shellOpen(path));
+  }
+
+  /** Whether the app that starts the server is installed (macOS and Windows). */
+  async #hasApp(): Promise<boolean> {
+    return this.#os !== "linux" && this.#appPath !== undefined &&
+      await exists(this.#appPath);
   }
 
   /** A fresh reading (one at a time). */
@@ -118,7 +169,7 @@ export class OllamaService {
   async #read(): Promise<OllamaStatus> {
     const now = Date.now();
     const status = emptyStatus(now);
-    status.app = Deno.build.os === "darwin" && await exists(this.#appPath);
+    status.app = await this.#hasApp();
     status.harnesses = await Promise.all(
       OLLAMA_HARNESSES.map(async (h) => ({
         name: h.name,
@@ -247,10 +298,17 @@ export class OllamaService {
     };
   }
 
-  /** Open the Ollama app (macOS), which starts its server. */
+  /** Open the Ollama app (macOS; `ollama app.exe` on Windows), which starts its server. */
   async openApp(): Promise<boolean> {
-    if (Deno.build.os !== "darwin" || !(await exists(this.#appPath))) {
-      return false;
+    if (this.#appPath === undefined || !(await this.#hasApp())) return false;
+    if (this.#os === "windows") {
+      try {
+        this.#openApp(this.#appPath);
+        return true;
+      } catch (e) {
+        console.error("ollama: could not open the app", e);
+        return false;
+      }
     }
     const r = await this.#runner.run("/usr/bin/open", ["-a", this.#appPath], {
       timeoutMs: 10_000,
@@ -301,9 +359,7 @@ const nameInput = objectSchema<{ name: string }>((v, issues) => ({
 export default defineDesktopExtension({
   name: "ollama",
   setup: () => {
-    if (Deno.build.os === "windows") return;
-
-    service = new OllamaService({ runner: new PtyRunner() });
+    service = new OllamaService({ runner: helperRunner() });
   },
   methods: {
     /** Installed? version, server, models (with `show` facts), loaded models, harnesses. */
@@ -329,7 +385,7 @@ export default defineDesktopExtension({
       handler: (args: unknown): Promise<LibraryPageResult> =>
         requireService().libraryModel((args as { name: string }).name),
     },
-    /** Open Ollama.app (macOS), the way to start its server. */
+    /** Open Ollama.app (macOS) or `ollama app.exe` (Windows), the way to start its server. */
     openApp: {
       input: emptyInput,
       handler: (): Promise<boolean> => requireService().openApp(),

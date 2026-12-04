@@ -17,11 +17,28 @@
 // then the ready fds are accepted / read without blocking. Writes go through `send` on the
 // thread pool as well (a client that reads slowly blocks a pool thread, never the event loop),
 // with SIGPIPE suppressed (SO_NOSIGPIPE on macOS, MSG_NOSIGNAL on Linux).
+//
+// Windows uses none of the sockets here (its tiles reach the hub over desktop/hub-tcp.ts). The
+// folder, file and process helpers (`makeDir`, `unlinkPath`, `removeDir`, `chmodPath`,
+// `processAlive`, `privateUserDir`) work there too, over kernel32; `getuid` / `getgid` throw.
 
 import type { ByteStreamEndpoint, StreamConnection } from "@rullama/mcp-server";
 import { errno } from "./libc.ts";
+import {
+  deleteFile,
+  ensureDir as ensureDirWin32,
+  processRunning,
+  removeDirectory,
+} from "./os/fs-win32.ts";
+import { tempDir } from "./os/env.ts";
 
 const IS_DARWIN = Deno.build.os === "darwin";
+/**
+ * Windows has no libc here: the file and process helpers below go to kernel32
+ * (desktop/os/fs-win32.ts, opened on first use), the sockets are not used (the hub serves Windows
+ * tiles over TCP with `Deno.listen`, desktop/hub-tcp.ts), and the uid helpers throw.
+ */
+const IS_WINDOWS = Deno.build.os === "windows";
 const LIBC_PATH = IS_DARWIN ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
 const MODE_T = IS_DARWIN ? "u16" : "u32";
 
@@ -110,28 +127,52 @@ function readableNow(fd: number): boolean {
 
 /** The real user id (`Deno.uid()` needs `--allow-sys`, which the app does not have). */
 export function getuid(): number {
+  if (IS_WINDOWS) throw new Error("getuid: there are no uids on Windows");
   return libc().getuid();
 }
 
 /** The real group id (`Deno.gid()` needs `--allow-sys` too). */
 export function getgid(): number {
+  if (IS_WINDOWS) throw new Error("getgid: there are no gids on Windows");
   return libc().getgid();
 }
 
-/** `mkdir(path, mode)`; true when it was created (false: it exists, or failed). */
+/**
+ * `mkdir(path, mode)`; true when it was created (false: it exists, or failed). On Windows
+ * `CreateDirectoryW` (the mode is ignored: a new folder inherits its parent's ACL).
+ */
 export function makeDir(path: string, mode: number): boolean {
+  if (IS_WINDOWS) {
+    const existed = isDir(path);
+    ensureDirWin32(path, mode);
+    return !existed && isDir(path);
+  }
   return libc().mkdir(cstr(path), mode) === 0;
 }
 
+function isDir(path: string): boolean {
+  try {
+    return Deno.statSync(path).isDirectory;
+  } catch {
+    return false;
+  }
+}
+
+/** `chmod(path, mode)`. Windows has no modes: a no-op that succeeds. */
 export function chmodPath(path: string, mode: number): boolean {
+  if (IS_WINDOWS) return true;
   return libc().chmod(cstr(path), mode) === 0;
 }
 
+/** Remove the file at `path` (`unlink`; `DeleteFileW` on Windows). */
 export function unlinkPath(path: string): boolean {
+  if (IS_WINDOWS) return deleteFile(path);
   return libc().unlink(cstr(path)) === 0;
 }
 
+/** Remove the empty folder at `path` (`rmdir`; `RemoveDirectoryW` on Windows). */
 export function removeDir(path: string): boolean {
+  if (IS_WINDOWS) return removeDirectory(path);
   return libc().rmdir(cstr(path)) === 0;
 }
 
@@ -139,18 +180,30 @@ export function removeDir(path: string): boolean {
  * The user's private socket folder, `<base>/qutty-<uid>` (made 0700 when missing): the agent
  * hub's per-launch folders and the PTY daemon's socket live there. Throws when it is not a real
  * folder of this user that nobody else may enter.
+ *
+ * On Windows `<base>\qutty`, `<base>` defaulting to the user's own temp folder (`%TEMP%`,
+ * desktop/os/env.ts `tempDir`), which its ACL keeps private to the user. It holds the hub's
+ * per-launch folders (the companion's MCP config), no sockets.
  */
-export async function privateUserDir(base = "/tmp"): Promise<string> {
-  return await privateDir(`${base}/qutty-${getuid()}`);
+export async function privateUserDir(base?: string): Promise<string> {
+  if (IS_WINDOWS) return await privateDir(`${base ?? tempDir()}\\qutty`);
+  return await privateDir(`${base ?? "/tmp"}/qutty-${getuid()}`);
 }
 
 /**
  * `dir`, made 0700 when missing; throws when it is not a real folder of this user that nobody
- * else may enter.
+ * else may enter. On Windows: a real folder, not a link (who may enter it is its ACL's say,
+ * inherited from the user's temp folder).
  */
 export async function privateDir(dir: string): Promise<string> {
   makeDir(dir, 0o700);
   const st = await Deno.lstat(dir);
+  if (IS_WINDOWS) {
+    if (!st.isDirectory || st.isSymlink) {
+      throw new Error(`${dir} is not a folder; not using it`);
+    }
+    return dir;
+  }
   if (
     !st.isDirectory || st.isSymlink || st.uid !== getuid() ||
     ((st.mode ?? 0) & 0o077) !== 0
@@ -220,8 +273,12 @@ export function connectUnix(path: string, reactor: FdReactor): FdConnection {
   return new FdConnection(fd, reactor);
 }
 
-/** Whether process `pid` exists (`kill(pid, 0)`; EPERM still means it exists). */
+/**
+ * Whether process `pid` exists (`kill(pid, 0)`; EPERM still means it exists). On Windows
+ * `OpenProcess` + `GetExitCodeProcess`.
+ */
 export function processAlive(pid: number): boolean {
+  if (IS_WINDOWS) return processRunning(pid);
   if (libc().kill(pid, 0) === 0) return true;
   return errno() !== ESRCH;
 }
@@ -374,10 +431,31 @@ export class FdReactor {
 const READ_CHUNK = 64 * 1024;
 
 /**
+ * An accepted hub connection as a byte endpoint: a libc socket here ({@linkcode FdConnection}),
+ * or a `Deno.listen` TCP connection on Windows (desktop/hub-tcp.ts).
+ */
+export interface HubConnection extends ByteStreamEndpoint {
+  /** A number naming the connection in logs and ids: the fd, or a counter for a Deno one. */
+  readonly fd: number;
+  readonly readable: ReadableStream<Uint8Array>;
+  write(bytes: Uint8Array): Promise<number>;
+  /** Close it (idempotent). */
+  close(): Promise<void>;
+}
+
+/** A listening TCP endpoint: {@linkcode FdTcpListener}, or desktop/hub-tcp.ts on Windows. */
+export interface TcpEndpointListener {
+  readonly host: string;
+  readonly port: number;
+  /** Stop listening. Connections already accepted stay open. */
+  close(): void;
+}
+
+/**
  * One accepted connection as a byte endpoint (`readable`, `write`, `close`): hand it to
  * `StreamServerTransport.from` for newline-delimited JSON-RPC.
  */
-export class FdConnection implements ByteStreamEndpoint {
+export class FdConnection implements HubConnection {
   readonly fd: number;
   readonly readable: ReadableStream<Uint8Array>;
   #reactor: FdReactor;
@@ -595,7 +673,7 @@ function sockaddrIn(host: string, port: number): Uint8Array {
  * gateway). Port 0 picks a free one ({@linkcode port} says which). Anyone who can reach the
  * address can connect: the hub admits a connection only with a tile's token as its first line.
  */
-export class FdTcpListener {
+export class FdTcpListener implements TcpEndpointListener {
   readonly host: string;
   readonly port: number;
   readonly fd: number;
@@ -653,11 +731,11 @@ export class FdTcpListener {
 export class ConnectionQueue implements AsyncIterable<StreamConnection> {
   #waiting: ((r: IteratorResult<StreamConnection>) => void)[] = [];
   #buffered: StreamConnection[] = [];
-  #byId = new Map<string, FdConnection>();
+  #byId = new Map<string, HubConnection>();
   #ended = false;
 
   /** Queue an accepted connection (bound: pass it to a listener as its callback). */
-  push = (conn: FdConnection): void => {
+  push = (conn: HubConnection): void => {
     if (this.#ended) return void conn.close();
     const id = `tcp-${conn.fd}-${++connectionSeq}`;
     this.#byId.set(id, conn);
@@ -676,7 +754,7 @@ export class ConnectionQueue implements AsyncIterable<StreamConnection> {
   };
 
   /** The connection behind a yielded `info.id` (forgotten once taken). */
-  take(id: string): FdConnection | undefined {
+  take(id: string): HubConnection | undefined {
     const conn = this.#byId.get(id);
     this.#byId.delete(id);
     return conn;

@@ -19,6 +19,12 @@ import type { DesktopRuntime } from "denext/desktop";
 import { workspaces } from "./workspace-host.ts";
 import { terminalSessions } from "./pty.ts";
 import { workspaceWindow } from "../lib/workspace/windows.ts";
+import {
+  computeLine,
+  joinLines,
+  shellFlavor,
+  sleepLine,
+} from "../lib/shells/windows.ts";
 
 const TIMEOUT_MS = 30_000;
 const WORKSPACE = "main";
@@ -53,7 +59,18 @@ export async function detachSelfTest(app: DesktopRuntime): Promise<void> {
   );
   await until("prompt", () => replayOf(pty, "main").length > 0);
   log(`the page started ${pty} in workspace "${WORKSPACE}"`);
-  await sessions.host.write(pty, "sleep 2; echo QUTTY_DETACHED_$((6*7))\r");
+  // What is typed is the shell's own syntax (PowerShell or cmd.exe on Windows).
+  const flavor = shellFlavor(sessions.host.describe(pty)?.shell ?? "");
+  await sessions.host.write(
+    pty,
+    `${
+      joinLines(
+        flavor,
+        sleepLine(flavor, 2),
+        computeLine(flavor, "QUTTY_DETACHED_", 6, 7),
+      )
+    }\r`,
+  );
 
   app.windows.get("main")?.close();
   await until(
@@ -99,7 +116,10 @@ export async function detachSelfTest(app: DesktopRuntime): Promise<void> {
     );
   }
   log("the replay has the output printed while detached");
-  await sessions.host.write(pty, "echo QUTTY_BACK_$((7*6))\r");
+  await sessions.host.write(
+    pty,
+    `${computeLine(flavor, "QUTTY_BACK_", 7, 6)}\r`,
+  );
   await until(
     "answer after reattach",
     () => replayOf(pty, ref.id).includes("QUTTY_BACK_42"),

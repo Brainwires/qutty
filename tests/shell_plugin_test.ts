@@ -16,6 +16,7 @@ import { PtyHost, setPtyTaps } from "../desktop/pty.ts";
 import type { ShellBrain } from "../lib/hub/shell-agent.ts";
 import { HAS_ZSH, marker, Recorder } from "./pty_helpers.ts";
 import { type Fixture, fixture, HAS_NC, tapHub } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const ROOT = new URL("../", import.meta.url).pathname;
 const BASH = ["/bin/bash", "/usr/bin/bash"].find((p) => {
@@ -220,7 +221,7 @@ async function ordinaryLinesRun(s: Shell): Promise<void> {
   assertEquals(s.brain.prompts.length, calls, "no request for ordinary lines");
 }
 
-const ignoreAll = !HAS_NC || Deno.build.os === "windows";
+const ignoreAll = posixOnly || !HAS_NC;
 
 Deno.test({
   name:

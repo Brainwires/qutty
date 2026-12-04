@@ -6,8 +6,9 @@
 
 import { assertEquals } from "@std/assert";
 import { FdReactor } from "../desktop/hub-socket.ts";
+import { posixOnly } from "./os_helpers.ts";
 
-const ignore = Deno.build.os === "windows";
+const ignore = posixOnly;
 
 const libc = ignore ? undefined : Deno.dlopen(
   Deno.build.os === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6",

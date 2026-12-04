@@ -13,6 +13,11 @@
  *   review stores; it reads trust from the user's config and the session flags). The hash is
  *   the one Codex computes ({@linkcode codexHookHash}), so a changed command is not trusted.
  *
+ * On Windows (a home folder that is a Windows path: `C:\Users\Jane Doe`) the paths use
+ * backslashes, the shims are the qutty-relay executables (`qutty-mcp.exe`, `qutty-hook.exe`,
+ * tools/qutty-relay), and each hook command is written for the shell its harness runs hooks
+ * with ({@linkcode hookCommand}). The MCP `command` entries are the exe's absolute path, as is.
+ *
  * Pure: desktop/hub.ts writes the files and asks for the arguments.
  *
  * @module
@@ -20,6 +25,7 @@
 
 import { CODEX_HOOK_EVENTS, HOOK_EVENTS } from "./hooks.ts";
 import { sha256Hex } from "./sha256.ts";
+import { isWindowsAbsolute, joinLike, toSlashes } from "../os-path.ts";
 
 /** The hub's paths for a home folder. */
 export interface HubPaths {
@@ -37,22 +43,40 @@ export interface HubPaths {
   claudeHooks: string;
 }
 
+/**
+ * The hub's paths under `home`, joined with the separator `home` uses (a Windows home gets
+ * backslashes and the `.exe` shims).
+ */
 export function hubPaths(home: string): HubPaths {
-  const dir = `${home.replace(/\/+$/, "")}/.qutty`;
-  const bin = `${dir}/bin`;
+  const exe = isWindowsAbsolute(home) ? ".exe" : "";
+  const dir = joinLike(home, ".qutty");
+  const bin = joinLike(dir, "bin");
   return {
     dir,
     bin,
-    mcp: `${bin}/qutty-mcp`,
-    hook: `${bin}/qutty-hook`,
-    claudeMcpConfig: `${dir}/claude-mcp.json`,
-    claudeHooks: `${dir}/claude-hooks.json`,
+    mcp: joinLike(bin, `qutty-mcp${exe}`),
+    hook: joinLike(bin, `qutty-hook${exe}`),
+    claudeMcpConfig: joinLike(dir, "claude-mcp.json"),
+    claudeHooks: joinLike(dir, "claude-hooks.json"),
   };
+}
+
+/** Whether `paths` are a Windows home's (backslash paths, the qutty-relay shims). */
+export function isWindowsHub(paths: HubPaths): boolean {
+  return isWindowsAbsolute(paths.dir);
 }
 
 /** A word for `sh -c` (Claude Code runs a hook's `command` through the shell). */
 export function shellQuote(s: string): string {
   return /^[A-Za-z0-9_./=:-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * A PowerShell single-quoted string: literal (no `$` expansion); a quote is doubled. PowerShell
+ * also reads the typographic single quotes (U+2018 to U+201B) as quotes, so those are doubled too.
+ */
+export function powershellQuote(s: string): string {
+  return `'${s.replace(/['‘’‚‛]/g, (c) => c + c)}'`;
 }
 
 /** The MCP server entry (Claude Code's `mcpServers.qutty`). */
@@ -70,9 +94,21 @@ export function claudeMcpConfig(paths: HubPaths): string {
     "\n";
 }
 
-/** The hook command (`qutty-hook claude`): how Qutty's hook entries are recognised too. */
+/**
+ * The hook command (`qutty-hook claude`): how Qutty's hook entries are recognised too.
+ *
+ * On Windows each harness runs hooks through its own shell, so the command is written for it:
+ * - Claude Code runs them with Git Bash: a POSIX word with forward slashes,
+ *   `'C:/Users/Jane Doe/.qutty/bin/qutty-hook.exe' claude`;
+ * - Codex runs them with the session's shell, PowerShell on Windows (`powershell -NoProfile
+ *   -Command`, openai/codex `codex-rs/hooks/src/engine/command_runner.rs`, the shell from
+ *   `shell_detect.rs` `default_user_shell`): the call operator and a literal string,
+ *   `& 'C:\Users\Jane Doe\.qutty\bin\qutty-hook.exe' codex`.
+ */
 export function hookCommand(paths: HubPaths, harness = "claude"): string {
-  return `${shellQuote(paths.hook)} ${harness}`;
+  if (!isWindowsHub(paths)) return `${shellQuote(paths.hook)} ${harness}`;
+  if (harness === "codex") return `& ${powershellQuote(paths.hook)} codex`;
+  return `${shellQuote(toSlashes(paths.hook))} ${harness}`;
 }
 
 /** One matcher group running `qutty-hook` (no matcher: every tool / every source). */
@@ -142,6 +178,13 @@ function codexEventLabel(event: CodexHookEvent): string {
 export const CODEX_SESSION_FLAGS_SOURCE = "/<session-flags>/config.toml";
 
 /**
+ * The same on Windows, where Codex resolves its synthetic layer path against `C:\`
+ * (`synthetic_layer_path` in openai/codex `codex-rs/hooks/src/engine/discovery.rs`).
+ */
+export const CODEX_SESSION_FLAGS_SOURCE_WINDOWS =
+  "C:\\<session-flags>\\config.toml";
+
+/**
  * The key Codex keeps a hook's trust under: `<config file>:<event>:<group>:<handler>`, the file
  * being {@linkcode CODEX_SESSION_FLAGS_SOURCE} or the user's config.toml path.
  */
@@ -198,6 +241,9 @@ export function codexHubArgs(paths: HubPaths): string[] {
     `mcp_servers.qutty.env_vars=${tomlInline(entry.env_vars)}`,
   ];
   const state: Record<string, { trusted_hash: string }> = {};
+  const source = isWindowsHub(paths)
+    ? CODEX_SESSION_FLAGS_SOURCE_WINDOWS
+    : CODEX_SESSION_FLAGS_SOURCE;
   for (const event of CODEX_HOOK_EVENTS) {
     args.push(
       "-c",
@@ -205,7 +251,7 @@ export function codexHubArgs(paths: HubPaths): string[] {
         tomlInline([{ hooks: [codexHookHandler(paths, event)] }])
       }`,
     );
-    state[codexHookKey(CODEX_SESSION_FLAGS_SOURCE, event, 0)] = {
+    state[codexHookKey(source, event, 0)] = {
       trusted_hash: codexHookHash(paths, event),
     };
   }

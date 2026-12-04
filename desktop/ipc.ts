@@ -13,11 +13,17 @@
 // grant; the packaged app bakes no `--allow-write`, and a `unix:` grant must be an absolute path
 // with no folder token (Denext 4.22), so a per-user folder cannot be granted at package time. FFI
 // is already full trust and needs neither. On Windows, which has neither libc nor unix sockets for
-// Qutty, a pipe path goes through `connectLocalIpc` ({@linkcode connectIpc}); the hub and the
-// daemon are not served on Windows yet (TODO.md, the Windows port). Pure apart from the connect.
+// Qutty, a pipe goes through Denext's local IPC both ways: `connectLocalIpc` ({@linkcode
+// connectIpc}), which takes only a pipe this user serves, and `listenLocalIpc` ({@linkcode
+// serveIpc}), whose pipe the runtime creates as the first instance of its name with an ACL that
+// admits this user only (never node:net's `readableAll` / `writableAll`). The PTY daemon is
+// served that way (desktop/ptyd.ts). The hub's tiles are not, for now: on Windows they reach it
+// over TCP + a token each (desktop/hub-tcp.ts), until Denext can grant the hub's own pipes in a
+// packaged build (docs/windows.md, Phase B). Pure apart from the connect and the listen.
 
 import {
   connectLocalIpc,
+  listenLocalIpc,
   type LocalIpcConnection,
   localIpcPath,
 } from "denext/desktop";
@@ -118,4 +124,28 @@ export async function connectIpc(
   connect: typeof connectLocalIpc = connectLocalIpc,
 ): Promise<IpcEndpoint> {
   return ipcEndpoint(await connect(path, { timeoutMs: 2000 }));
+}
+
+/** A channel being served ({@linkcode serveIpc}). */
+export interface IpcServer {
+  /** The pipe (or socket) path it listens on. */
+  readonly path: string;
+  /** Stop listening and end the open connections. */
+  close(): Promise<void>;
+}
+
+/**
+ * Serve the channel at `path` over Denext's local IPC (a Windows pipe): `onConnection` gets each
+ * accepted connection as an {@linkcode IpcEndpoint}. Rejects with `AddrInUse` when another
+ * process already serves the name (a pipe is claimed by its first instance), so a pipe is never
+ * shared or taken over. A unix socket is served through libc instead (desktop/hub-socket.ts
+ * `FdUnixListener`, see the module docs).
+ */
+export async function serveIpc(
+  path: string,
+  onConnection: (conn: IpcEndpoint) => void,
+  listen: typeof listenLocalIpc = listenLocalIpc,
+): Promise<IpcServer> {
+  const server = await listen(path, (conn) => onConnection(ipcEndpoint(conn)));
+  return { path: server.path, close: () => server.close() };
 }
