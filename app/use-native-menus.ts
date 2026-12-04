@@ -58,11 +58,12 @@ import {
 import type { TileControl } from "../lib/workspace/tile-controls.ts";
 import type { LayoutPattern } from "../lib/layout/mod.ts";
 import {
-  flatEntries,
+  findEntry,
   type LaunchEntry,
   type LaunchSection,
 } from "../lib/launcher.ts";
 import type { AgentKind } from "../lib/agent/adapter.ts";
+import type { InstallHost } from "../lib/install.ts";
 
 /**
  * Whether this page drives native menus: the desktop app on a runtime that sets per-window
@@ -120,6 +121,10 @@ export interface NativeMenusOptions {
   sections: readonly LaunchSection[];
   /** Coding → Ollama and "Ollama models…" in the launch submenu. */
   ollama: boolean;
+  /** Ollama is known not to be installed: its rows are offered for install. */
+  ollamaMissing?: boolean;
+  /** The OS and installers found (lib/install.ts). */
+  install?: InstallHost;
   /** Web Browser → Open in the launch submenu (the native web engine). */
   webPage: boolean;
   /** Web Browser → History and Bookmark Manager in the launch submenu (a web engine). */
@@ -238,6 +243,8 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
       shellMenu(platform, {
         sections: opts.sections,
         ollama: opts.ollama,
+        ollamaMissing: opts.ollamaMissing === true,
+        ...(opts.install ? { install: opts.install } : {}),
         webPage: opts.webPage,
         webDialogs: opts.webDialogs,
         agentChat: opts.agentChat,
@@ -249,6 +256,8 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
       platform,
       opts.sections,
       opts.ollama,
+      opts.ollamaMissing,
+      opts.install,
       opts.webPage,
       opts.webDialogs,
       opts.agentChat,
@@ -329,9 +338,8 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return;
         }
         case "launch": {
-          const entry = flatEntries(o.sections).find((e) =>
-            e.id === action.entryId
-          );
+          // A not-installed tool's item too (its pick offers the install).
+          const entry = findEntry(o.sections, action.entryId);
           if (entry) h.launch(entry);
           return;
         }

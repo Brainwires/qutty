@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+-
+  - → Terminal → Antigravity: Google's agent CLI (`agy`) in a plain terminal
+    tile, with a detection manifest so its tile shows working and waiting (low
+    confidence: from the CLI's own strings, not a watched screen).
+- Install on demand: every tool in + → Terminal and + → Coding stays listed when
+  it is not installed, dimmed with an "Install…" hint whose tooltip names the
+  installer. Picking one asks first ("Claude Code isn't installed. Install it
+  now?") and shows the exact official command and where it installs; Install
+  runs it in a terminal tile you can watch, finds the tool again and opens what
+  you picked (a Coding tile still asks for its folder). A failed install keeps
+  its tile and links the vendor's install docs. Tools with nothing to run here
+  (Ollama for macOS is an app download; Gemini CLI without npm or Homebrew) open
+  their install page instead. The commands are fixed, from each vendor's docs;
+  each install is logged with its time, tool, command and result in
+  `install-log.jsonl` in Qutty's app-support folder. Shell → New Tile With does
+  the same; the Dock menu still lists installed tools only.
+
 ## 0.8.13 — 2026-12-02
 
 - Runtime 3.0.0-denext.36 (the fork's security release), pinned in deno.json

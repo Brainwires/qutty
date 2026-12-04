@@ -66,6 +66,13 @@ import {
   type ShellProbe,
   userBinDirs,
 } from "../lib/launcher.ts";
+import {
+  INSTALL_HELPERS,
+  type InstallLogEntry,
+  type InstallOs,
+  installSpec,
+  isTableCommand,
+} from "../lib/install.ts";
 
 export type { Launchables };
 
@@ -217,6 +224,15 @@ const resizeInput = objectSchema<{ id: string; cols: number; rows: number }>((
   rows: dim(v, "rows", issues),
 }));
 
+const installLogInput = objectSchema<Omit<InstallLogEntry, "at">>((
+  v,
+  issues,
+) => ({
+  tool: str(v, "tool", issues, 32),
+  command: str(v, "command", issues, 512),
+  result: str(v, "result", issues, 200),
+}));
+
 // ---------------------------------------------------------------------------------------------
 // libc over FFI: the executable check and macOS's process queries (the file writes and errno are
 // desktop/libc.ts's)
@@ -349,12 +365,80 @@ export async function findLaunchables(
   } catch { /* no /etc/shells: only the default shell */ }
   const probes = await Promise.all(parseEtcShells(text).map(probeShell));
   const shells = buildShells(probes, await probeShell(defaultShellPath()));
+  const home = Deno.env.get("HOME");
   const found = new Map<string, string>();
   for (const tool of AGENT_TOOLS) {
-    const path = await resolveProgram(tool.name);
+    const path = await resolveProgram(tool.name) ??
+      await inToolDirs(tool.name, tool.dirs ?? [], home);
     if (path) found.set(tool.name, path);
   }
-  return { shells, agents: buildAgents(found) };
+  const helpers: string[] = [];
+  for (const name of INSTALL_HELPERS) {
+    if (await resolveProgram(name)) helpers.push(name);
+  }
+  return {
+    shells,
+    agents: buildAgents(found),
+    install: { os: installOs(), helpers },
+  };
+}
+
+/** `name` in one of a tool's own install folders under `home` (`.opencode/bin`). */
+async function inToolDirs(
+  name: string,
+  dirs: readonly string[],
+  home: string | undefined,
+): Promise<string | undefined> {
+  if (!home || !home.startsWith("/")) return undefined;
+  for (const dir of dirs) {
+    const candidate = `${home.replace(/\/+$/, "")}/${dir}/${name}`;
+    if (await isExecutable(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** This OS, as the install table keys it. */
+function installOs(): InstallOs {
+  const os = Deno.build.os;
+  return os === "windows" ? "windows" : os === "darwin" ? "darwin" : "linux";
+}
+
+// ---------------------------------------------------------------------------------------------
+// The install log (`<app support>/install-log.jsonl`)
+// ---------------------------------------------------------------------------------------------
+
+/** Where installs are logged (set by the extension's `setup`; none in tests). */
+let installLogPath: string | undefined;
+
+/** The longest `result` a log line keeps. */
+const MAX_INSTALL_RESULT = 200;
+
+/**
+ * Append one install to the log: its time, tool, command and result. Only the table's own
+ * commands (lib/install.ts) are logged; anything else is refused.
+ */
+export async function logInstall(
+  entry: Omit<InstallLogEntry, "at">,
+  path = installLogPath,
+  now = Date.now(),
+): Promise<void> {
+  if (!installSpec(entry.tool) || !isTableCommand(entry.tool, entry.command)) {
+    throw new Error("not an install command from the table");
+  }
+  if (!path) return;
+  const line: InstallLogEntry = {
+    at: now,
+    tool: entry.tool,
+    command: entry.command,
+    result: entry.result.slice(0, MAX_INSTALL_RESULT),
+  };
+  await Deno.mkdir(path.slice(0, path.lastIndexOf("/")) || "/", {
+    recursive: true,
+  });
+  await Deno.writeTextFile(path, `${JSON.stringify(line)}\n`, {
+    append: true,
+    mode: 0o600,
+  });
 }
 
 async function isExecutable(path: string): Promise<boolean> {
@@ -1435,6 +1519,9 @@ export default defineDesktopExtension({
   setup: (h: DesktopExtensionHost) => {
     const sessions = terminalSessions();
     sessions.connect(h);
+    if (h.appSupportDir) {
+      installLogPath = `${h.appSupportDir}/install-log.jsonl`;
+    }
     // The shells kept by the last quit come back, and new tiles' shells run in the PTY daemon
     // (desktop/kept-shells.ts). Only in the app (a test's host has no app-support folder).
     if (h.appSupportDir) {
@@ -1522,6 +1609,12 @@ export default defineDesktopExtension({
     launchables: {
       input: emptyInput,
       handler: (): Promise<Launchables> => findLaunchables(),
+    },
+    // One install from the `+` menu (lib/install.ts), for the install log.
+    installLog: {
+      input: installLogInput,
+      handler: (args: unknown): Promise<void> =>
+        logInstall(args as Omit<InstallLogEntry, "at">),
     },
     // The user's macOS key bindings (~/Library/KeyBindings/DefaultKeyBinding.dict), which the
     // terminal honors the way native text fields do (lib/key-bindings.ts). null when absent.

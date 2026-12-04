@@ -35,6 +35,7 @@ const AGENTS = [
   "qwen",
   "kimi",
   "droid",
+  "agy",
 ];
 const STATES: ScreenState[] = ["working", "blocked", "idle"];
 
@@ -71,7 +72,7 @@ Deno.test("agent detection: the bundled manifests are the resources' files, and 
   assertEquals(
     builtinManifests().filter((m) => m.confidence === "low").map((m) => m.id)
       .sort(),
-    ["amp", "copilot", "cursor", "droid"],
+    ["agy", "amp", "copilot", "cursor", "droid"],
   );
 });
 

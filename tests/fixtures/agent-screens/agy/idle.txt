@@ -1,0 +1,6 @@
+  > add a --dry-run flag to the sync command
+
+  ● Added --dry-run to cmd/sync.go; the sync tests pass.
+
+  >
+  Press ? to see keyboard shortcuts.

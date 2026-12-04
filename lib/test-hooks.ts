@@ -157,6 +157,7 @@ export function withBackendSpy(
     info: (id) => backend.info(id),
     keyBindings: () => backend.keyBindings(),
     launchables: () => backend.launchables(),
+    installLog: (entry) => backend.installLog(entry),
     sandboxStatus: () => backend.sandboxStatus(),
     sandboxConfigure: (s) => backend.sandboxConfigure(s),
     sandboxCheck: () => backend.sandboxCheck(),
