@@ -94,6 +94,8 @@ function useSandboxStatus(backend: PtyBackend | null, settingsKey: string) {
 export interface SandboxSettingsProps {
   settings: SandboxSettings;
   backend: PtyBackend | null;
+  /** Windows (Docker Desktop): the project is at /work inside, given as a Windows path. */
+  windows?: boolean;
   onChange(patch: Partial<SandboxSettings>): void;
 }
 
@@ -188,7 +190,9 @@ export function SandboxSettingsSection(props: SandboxSettingsProps) {
           class="field-select field-text"
           data-testid="setting-sandbox-project"
           value={project}
-          placeholder="/Users/you/src/project"
+          placeholder={props.windows
+            ? "C:\\Users\\you\\src\\project"
+            : "/Users/you/src/project"}
           disabled={!on}
           spellcheck={false}
           onInput={(e) => setProject((e.target as HTMLInputElement).value)}
@@ -196,8 +200,9 @@ export function SandboxSettingsSection(props: SandboxSettingsProps) {
             onChange({ project: (e.target as HTMLInputElement).value })}
         />
         <span class="field-hint">
-          Mounted at the same path inside; empty for none. Tiles run as root
-          inside; on Linux they run as you, so the files they create are yours.
+          {props.windows
+            ? "Mounted at /work inside; empty for none. A folder on a drive, or in WSL (\\\\wsl$\\…); not a network share. Tiles run as root inside, and Docker Desktop keeps the files they create yours; in a WSL folder they run as your WSL user."
+            : "Mounted at the same path inside; empty for none. Tiles run as root inside; on Linux they run as you, so the files they create are yours."}
         </span>
       </label>
       {check("projectWritable", "The sandbox may change the project folder")}

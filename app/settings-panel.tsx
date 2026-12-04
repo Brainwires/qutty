@@ -798,6 +798,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <SandboxSettingsSection
           settings={settings.sandbox}
           backend={props.backend}
+          windows={props.platform === "win"}
           onChange={props.onSandbox}
         />
       </SettingsGroup>

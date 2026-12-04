@@ -222,12 +222,14 @@ Ctrl+<key> always reaches the terminal (Ctrl+C is ^C).
 - Coding tiles (+ → Coding): run the agents in a terminal tile instead (+ →
   Terminal → Claude Code, Codex, …), where the agent hub works;
 - the shell agent (`qutty-agent` and its zsh / bash plugins);
-- the Docker sandbox;
 - the agent hub inside WSL tiles (a WSL shell works; its agents do not reach the
   hub);
 - Hermes (it runs in WSL);
 - shells kept across a quit (the PTY daemon's pipe waits on a Denext grant): the
   shells end at quit.
+
+The Docker sandbox needs Docker Desktop in Linux containers mode
+([docs/windows.md](docs/windows.md#the-docker-sandbox)).
 
 **Troubleshooting.**
 

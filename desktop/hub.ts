@@ -264,6 +264,11 @@ import { systemNotifier } from "./notifier.ts";
 import type { NotifySettings } from "../lib/hub/notify.ts";
 import { trayMode } from "./tray.ts";
 import { homeDir, hostOs } from "./os/env.ts";
+import {
+  SANDBOX_HUB_HOST_DIR,
+  sandboxHubFiles,
+  sandboxHubPaths,
+} from "../lib/sandbox/windows.ts";
 
 export type { AskRequest, HubSnapshot, IntegrationStatus, IntegrationTarget };
 
@@ -330,12 +335,30 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
   );
   // The shell agent: its client, and the plugins an rc file sources (Settings → Agent integration).
   // Not on Windows yet: the client is bash, the plugins zsh and bash.
-  if (windows) return;
+  if (windows) {
+    await installSandboxHubFiles(paths);
+    return;
+  }
   const shell = shellAgentPaths(paths);
   ensureDir(shell.dir, 0o755);
   await writeIfChanged(shell.agent, QUTTY_AGENT_SCRIPT, 0o755);
   await writeIfChanged(shell.zsh, QUTTY_ZSH_PLUGIN, 0o644);
   await writeIfChanged(shell.bash, QUTTY_BASH_PLUGIN, 0o644);
+}
+
+/**
+ * Windows: the hub's Linux files for the Docker sandbox in `~/.qutty\sandbox` (mounted read-only
+ * at `/opt/qutty` in the container; lib/sandbox/windows.ts): the bash shims and the configs that
+ * name them, with LF line ends.
+ */
+async function installSandboxHubFiles(paths: HubPaths): Promise<void> {
+  const root = joinLike(paths.dir, SANDBOX_HUB_HOST_DIR);
+  ensureDir(root, 0o755);
+  ensureDir(joinLike(root, "bin"), 0o755);
+  for (const f of sandboxHubFiles()) {
+    const mode = f.path.startsWith("bin/") ? 0o755 : 0o644;
+    await writeIfChanged(joinLike(root, ...f.path.split("/")), f.text, mode);
+  }
 }
 
 /** The home folder `paths` were made for (`~/.qutty` is in it). */
@@ -801,7 +824,10 @@ export class HubService {
       QUTTY_TILE_TOKEN: token,
       QUTTY_TILE_ID: id,
     };
-    const wiring = hubWiring(info.agent, this.paths, env);
+    // Windows: the container's own Linux paths (`/opt/qutty`, lib/sandbox/windows.ts), not the
+    // host's `.exe` shims; macOS and Linux mount `~/.qutty` at its host path.
+    const paths = isWindowsHub(this.paths) ? sandboxHubPaths() : this.paths;
+    const wiring = hubWiring(info.agent, paths, env);
     return { env: { ...wiring.env, ...env }, args: wiring.args };
   }
 

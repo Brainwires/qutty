@@ -30,15 +30,26 @@
  *   also listens on that gateway;
  * - on native Linux, gets `host.docker.internal` mapped to the bridge gateway (`host-gateway`),
  *   or to the internal network's gateway with the network off; Docker Desktop provides the name
- *   by itself.
+ *   by itself;
+ * - on Windows (Docker Desktop, Linux containers; lib/sandbox/windows.ts): `-v` binds of the
+ *   Windows paths, the project at `/work`, the hub's Linux files (`~/.qutty/sandbox`) at
+ *   `/opt/qutty`, the shims as `/usr/local/bin` wrappers; a project inside WSL is created by that
+ *   distro's docker CLI ({@linkcode SandboxSpec.windows}).
  *
  * @module
  */
 
 import type { SandboxSettings } from "./settings.ts";
+import {
+  bindSource,
+  SANDBOX_HUB_DIR,
+  volumeArg,
+  WINDOWS_PROJECT_DIR,
+  windowsProject,
+} from "./windows.ts";
 
 /** The volume every window's sandbox keeps `$HOME` (`/root`) on. */
-const HOME_VOLUME = "qutty-sandbox-home";
+export const HOME_VOLUME = "qutty-sandbox-home";
 /** The home folder inside the sandbox (root's). */
 const SANDBOX_HOME = "/root";
 /** The home folder when the tiles run as the host user (native Linux). */
@@ -86,6 +97,12 @@ export interface SandboxSpec {
   linux: boolean;
   /** The host user the tiles run as (native Linux, not root); root when absent. */
   user?: HostUser;
+  /**
+   * Windows (Docker Desktop): `quttyDir` is `~/.qutty/sandbox`, and the binds are `-v` of
+   * Windows paths. `distro`: the project is inside this WSL distro, so the container is created
+   * by the docker CLI in it. Absent on macOS and Linux.
+   */
+  windows?: { distro?: string };
 }
 
 /** A host user's ids. */
@@ -113,11 +130,25 @@ export function sandboxSpec(
     hostConfigs: string[];
     linux: boolean;
     volume?: string;
-    /** The app's user (`getuid`/`getgid`); used on native Linux only, and not for root. */
+    /**
+     * The app's user (`getuid`/`getgid`; on Windows, a WSL project's distro user): used on
+     * native Linux and for a WSL project only, and not for root.
+     */
     user?: HostUser;
+    /** Windows with Docker Desktop. A project that cannot be mounted throws (its message). */
+    windows?: boolean;
   },
 ): SandboxSpec {
-  const user = facts.linux && facts.user && facts.user.uid !== 0
+  let windows: { distro?: string } | undefined;
+  if (facts.windows) {
+    const project = settings.project
+      ? windowsProject(settings.project)
+      : undefined;
+    if (project?.kind === "refused") throw new Error(project.message);
+    windows = project?.kind === "wsl" ? { distro: project.distro } : {};
+  }
+  const user = (facts.linux || windows?.distro !== undefined) && facts.user &&
+      facts.user.uid !== 0
     ? { uid: facts.user.uid, gid: facts.user.gid }
     : undefined;
   return {
@@ -131,6 +162,7 @@ export function sandboxSpec(
     hostConfigs: settings.hostAgentConfigs ? [...facts.hostConfigs] : [],
     linux: facts.linux,
     ...(user ? { user } : {}),
+    ...(windows ? { windows } : {}),
   };
 }
 
@@ -158,6 +190,16 @@ export function specHash(spec: SandboxSpec): string {
  */
 const ENTRY_SCRIPT =
   'mkdir -p /usr/local/bin; for f in "$1"/*; do ln -sf "$f" /usr/local/bin/ 2>/dev/null; done; ' +
+  "trap 'exit 0' TERM; while :; do sleep 3600 & wait $!; done";
+
+/**
+ * Windows: the shims are wrappers in `/usr/local/bin` that run the mounted bash scripts with
+ * `bash` (a bind mount from Windows may not keep the execute bit), then the same wait.
+ */
+const WINDOWS_ENTRY_SCRIPT =
+  'mkdir -p /usr/local/bin; for f in "$1"/*; do n="${f##*/}"; ' +
+  `printf '#!/bin/sh\\nexec bash %s "$@"\\n' "$f" > "/usr/local/bin/$n"; ` +
+  'chmod 755 "/usr/local/bin/$n"; done; ' +
   "trap 'exit 0' TERM; while :; do sleep 3600 & wait $!; done";
 
 /**
@@ -197,6 +239,16 @@ export function runArgs(
     "--mount",
     `type=bind,source=${source},target=${target}${readonly ? ",readonly" : ""}`,
   ];
+  const mounts = spec.windows ? windowsMounts(spec) : [
+    ...mount(spec.quttyDir, spec.quttyDir, true),
+    ...(spec.project
+      ? mount(spec.project, spec.project, !spec.projectWritable)
+      : []),
+    ...spec.hostConfigs.flatMap((dir) =>
+      mount(dir, `${HOST_CONFIG_DIR}/${baseName(dir)}`, true)
+    ),
+  ];
+  const projectDir = spec.windows ? WINDOWS_PROJECT_DIR : spec.project;
   return [
     "run",
     "-d",
@@ -218,22 +270,46 @@ export function runArgs(
     "IS_SANDBOX=1",
     "--mount",
     `type=volume,source=${spec.volume},target=${home}`,
-    ...mount(spec.quttyDir, spec.quttyDir, true),
-    ...(spec.project
-      ? mount(spec.project, spec.project, !spec.projectWritable)
-      : []),
-    ...spec.hostConfigs.flatMap((dir) =>
-      mount(dir, `${HOST_CONFIG_DIR}/${baseName(dir)}`, true)
-    ),
+    ...mounts,
     ...networkArgs(spec, opts.hubGateway),
     "-w",
-    spec.project || home,
+    spec.project ? projectDir : home,
     spec.image,
     "sh",
     "-c",
-    ENTRY_SCRIPT,
+    spec.windows ? WINDOWS_ENTRY_SCRIPT : ENTRY_SCRIPT,
     "qutty-sandbox",
-    `${spec.quttyDir}/bin`,
+    spec.windows ? `${SANDBOX_HUB_DIR}/bin` : `${spec.quttyDir}/bin`,
+  ];
+}
+
+/**
+ * Windows' binds (`-v source:target[:ro]`): the hub's Linux files at {@linkcode SANDBOX_HUB_DIR},
+ * the project at {@linkcode WINDOWS_PROJECT_DIR}, the host agent configs under
+ * {@linkcode HOST_CONFIG_DIR}. Each source as the CLI that creates the container sees it
+ * (lib/sandbox/windows.ts `bindSource`); one that cannot be mounted throws.
+ */
+function windowsMounts(spec: SandboxSpec): string[] {
+  const distro = spec.windows?.distro;
+  const source = (path: string) => {
+    const s = bindSource(path, distro);
+    if (s === undefined) {
+      throw new Error(`cannot mount ${path} in the sandbox`);
+    }
+    return s;
+  };
+  return [
+    ...volumeArg(source(spec.quttyDir), SANDBOX_HUB_DIR, true),
+    ...(spec.project
+      ? volumeArg(
+        source(spec.project),
+        WINDOWS_PROJECT_DIR,
+        !spec.projectWritable,
+      )
+      : []),
+    ...spec.hostConfigs.flatMap((dir) =>
+      volumeArg(source(dir), `${HOST_CONFIG_DIR}/${baseName(dir)}`, true)
+    ),
   ];
 }
 
@@ -344,8 +420,19 @@ export function execArgs(
 const KEEPALIVE_SCRIPT =
   'while read -r l; do [ "$l" = keep ] && exit 0; done; kill -TERM 1';
 
-export function keepaliveArgs(name: string): string[] {
-  return ["exec", "-i", name, "sh", "-c", KEEPALIVE_SCRIPT];
+/** Windows: the line typed through ConPTY may keep its carriage return. */
+const WINDOWS_KEEPALIVE_SCRIPT =
+  'while read -r l; do case "$l" in keep | keep?) exit 0 ;; esac; done; kill -TERM 1';
+
+export function keepaliveArgs(name: string, windows = false): string[] {
+  return [
+    "exec",
+    "-i",
+    name,
+    "sh",
+    "-c",
+    windows ? WINDOWS_KEEPALIVE_SCRIPT : KEEPALIVE_SCRIPT,
+  ];
 }
 
 /** `docker inspect` of the container: `running|config-hash|startedAt|image|user`. */
@@ -419,6 +506,7 @@ export function parseGateways(out: string): string[] {
 }
 
 function baseName(path: string): string {
-  const trimmed = path.replace(/\/+$/, "");
-  return trimmed.slice(trimmed.lastIndexOf("/") + 1) || path;
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const at = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return trimmed.slice(at + 1) || path;
 }

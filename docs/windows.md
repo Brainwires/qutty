@@ -54,8 +54,9 @@ offers Windows.
   taskbar progress for downloads, a jump list, and an AppUserModelID for toasts
   from an unpacked build (see [Gaps](#gaps-asks-for-denext)).
 - Smaller: resuming an agent after a restart types a POSIX line (a PowerShell
-  one is a follow-up), the shell agent, the Docker sandbox, the hub in WSL
-  tiles.
+  one is a follow-up), the shell agent, the hub in WSL tiles. The Docker sandbox
+  works with Docker Desktop but has not been run on a real PC yet (item 14
+  below).
 
 ## Test it on a real PC
 
@@ -97,6 +98,30 @@ CI runs on a server image with no screen, so these need a person with a Windows
     --format zip`, start
     `dist\Qutty-x64\Qutty-x64.exe`; copy the zip to another PC and note what
     SmartScreen says.
+14. **The Docker sandbox** (Docker Desktop, WSL 2 backend). See
+    [The Docker sandbox](#the-docker-sandbox) for what each step relies on.
+    1. With Docker Desktop quit, Settings → Sandbox says "Docker Desktop is not
+       running"; switched to Windows containers, it says to switch to Linux
+       containers. In Linux containers mode the status turns ready.
+    2. Set the project to a folder with a space in its path
+       (`C:\Users\<you>\src\my app`), mode Shared container, open a sandboxed
+       terminal: it starts in `/work`, `ls` lists the project, and a file made
+       inside (`touch /work/x`) shows in Explorer as yours.
+    3. In that tile `ls -l /usr/local/bin/qutty-*` shows the two wrappers, and
+       `qutty-hook say hi` makes the companion speak (the hub reached at
+       `host.docker.internal` over the token). Run
+       `netstat -ano | findstr <port>` (the port in `echo $QUTTY_HUB`) in
+       PowerShell on the host: the hub listens on `127.0.0.1` only.
+    4.
+       - → sandboxed Claude Code: `/mcp` lists `qutty`, `list_peers` shows the
+         host tiles too.
+    5. A project in WSL (`\\wsl$\Ubuntu\home\<you>\proj`, with Docker Desktop's
+       WSL integration on for that distro): the sandbox starts, `id` in a tile
+       shows your WSL user's ids, and a file made in `/work` belongs to you in
+       WSL. With the integration off, Settings says how to turn it on.
+    6. A network share (`\\server\share\proj`) is refused with why.
+    7. Quit Qutty: the container stops (`docker ps` no longer lists
+       `qutty-sandbox-main`); with "Keep running" on, it stays.
 
 Report what you saw, with the log from the terminal you started Qutty in, in a
 GitHub issue.
@@ -355,8 +380,10 @@ Notepad). The per-process folder (the companion's MCP config) is
 
 - the shell agent (`qutty-agent` and the zsh / bash plugins);
 - Hermes (it runs in WSL);
-- the hub inside WSL tiles (Linux tools there cannot run the Windows relay);
-- the Docker sandbox (Phase C: off).
+- the hub inside WSL tiles (Linux tools there cannot run the Windows relay).
+
+The Docker sandbox's tiles reach the hub too, over the same TCP endpoint: see
+[The Docker sandbox](#the-docker-sandbox).
 
 What Windows CI checks: the relay is built (`deno task relay:build`) and run
 against a test hub (`tests/relay_test.ts`: its two names, an MCP session, hook
@@ -414,11 +441,91 @@ Programs are found on `PATH` with `PATHEXT` (`git` finds `git.exe`, `code` finds
 - **Skins, companion looks, downloads, voice.** Their folders are under
   `%APPDATA%\org.qutty.Qutty`, built with Windows separators. "Open folder" and
   a download's Open / Show in Explorer go through the shell.
-- **Docker sandbox.** Off on Windows for now. Settings → Sandbox says "not
-  available on Windows yet", and tiles run on the PC.
+- **Docker sandbox.** Works with Docker Desktop in Linux containers mode; see
+  [The Docker sandbox](#the-docker-sandbox).
 
 The shell calls run without COM initialization. Plain files, folders and URLs
 work. A shell extension that needs an apartment may fail, and its error says so.
+
+## The Docker sandbox
+
+Settings → Sandbox → Shared container runs sandboxed tiles in one Docker
+container per workspace, as on macOS (`lib/sandbox/windows.ts` holds the Windows
+rules, `desktop/sandbox.ts` runs them). It needs **Docker Desktop with Linux
+containers**.
+
+- **Finding Docker.** `docker.exe` on `PATH`, else
+  `%ProgramFiles%\Docker\Docker\resources\bin` or the per-user
+  `%LOCALAPPDATA%\Programs\Docker\Docker\resources\bin`. `docker info` tells the
+  states apart, and Settings says which: not installed, not running ("Start
+  Docker Desktop…"), or Windows containers mode ("…Switch to Linux containers").
+  Every docker command runs in a hidden ConPTY, like the rest of the app's
+  programs; a sandboxed tile is `docker exec -it …` through the same PTY path as
+  any program (no change to `desktop/pty.ts`).
+- **Mounts.** `-v <Windows path>:<target>`, which Docker Desktop's CLI takes as
+  is. No shell sits in between, so a space needs no quoting. For
+  `C:\Users\Jane Doe\src\my app` the container is created with:
+
+  ```
+  docker run -d --init --name qutty-sandbox-main --hostname qutty-sandbox
+    --label org.qutty.sandbox=1 --label org.qutty.config=<hash> --user 0:0
+    -e HOME=/root -e IS_SANDBOX=1
+    --mount type=volume,source=qutty-sandbox-home,target=/root
+    -v "C:\Users\Jane Doe\.qutty\sandbox:/opt/qutty:ro"
+    -v "C:\Users\Jane Doe\src\my app:/work"
+    -w /work node:22-bookworm sh -c <entry script> qutty-sandbox /opt/qutty/bin
+  ```
+
+  (the quotes show where each argument starts and ends; none are passed). The
+  project is at `/work`, and a tile opened in a subfolder starts at
+  `/work/<subfolder>`. A project inside WSL (`\\wsl$\<distro>\…` or
+  `\\wsl.localhost\<distro>\…`) cannot be mounted by `docker.exe`: its container
+  is created by the docker CLI inside that distro
+  (`wsl.exe -d <distro> --exec docker run …`, the same engine through Docker
+  Desktop's WSL integration), with the distro's own path and the other mounts as
+  `/mnt/c/…`. If that distro has no docker, Settings says to turn on Docker
+  Desktop → Settings → Resources → WSL integration for it. A network share
+  (`\\server\share\…`) is refused, with that reason.
+- **User.** Windows has no uid or gid (`getuid`/`getgid` are POSIX only and are
+  not called). On a drive folder the tiles run as root, as on macOS: Docker
+  Desktop's file sharing gives the files they make to your Windows user,
+  whatever their uid inside. On a folder inside WSL the Linux file system keeps
+  the uid, so the tiles run as the distro's default user (`id -u` / `id -g`
+  asked once through `wsl.exe`; 1000:1000 when that cannot be asked), set up
+  inside as on native Linux, with their home at `/home/qutty`.
+- **The hub.** A sandboxed tile gets `QUTTY_HUB=host.docker.internal:<port>` and
+  its own `QUTTY_TILE_TOKEN`, passed to `docker exec` by name (never on a
+  command line). Docker Desktop forwards `host.docker.internal` to the host's
+  loopback: its backend opens the connection on the host, as any program would,
+  so the hub's TCP endpoint stays on `127.0.0.1` only. It is never bound to
+  `0.0.0.0` or to a LAN address, and every connection still has to send a live
+  tile's token first. This is the same path the macOS sandbox has always used.
+  Turning the sandbox's network off (`--network none`) cuts the hub off too, as
+  on macOS.
+- **The shims inside.** The hub's own `~/.qutty` holds Windows files
+  (qutty-relay `.exe`s, configs with backslash paths). For the container the hub
+  also writes `~/.qutty\sandbox`: the bash shims `qutty-mcp` and `qutty-hook`
+  (they reach the hub over bash's `/dev/tcp`, else `nc`), and the Claude Code,
+  Codex, OpenCode and dsh configs that name them, all with LF line ends and
+  Linux paths. It is mounted read-only at `/opt/qutty`. The container's entry
+  script makes `/usr/local/bin/qutty-mcp` and `qutty-hook` wrappers that run
+  those scripts with `bash`, so a mount that loses the execute bit does not
+  matter. No Linux build of qutty-relay is needed. The image needs `bash`, as on
+  macOS.
+- **Shells and agents.** A picked Git Bash (or another POSIX shell) runs as its
+  name inside. PowerShell, cmd and WSL picks get the container's default shell
+  (bash, else sh). An agent runs by its bare name (`claude.cmd` → `claude`).
+- **Stopping with the app.** The keepalive (`docker exec -i … sh`) ends when the
+  app's hidden ConPTY closes. "Keep running" types `keep` and Enter into it, and
+  the script accepts the line with its carriage return.
+
+**What CI checks:** the pure parts only (`tests/sandbox_windows_test.ts`): the
+docker argv for paths with spaces, `\\wsl$`, `\\wsl.localhost` and shares; the
+Docker-state messages; the user choice; where a tile starts; the hub's container
+paths and Linux files (and, on the Windows runner, the files the hub writes and
+the wiring a sandboxed agent gets). GitHub's Windows runner has Docker in
+Windows containers mode only, so no Linux container runs there; item 14 of
+[Test it on a real PC](#test-it-on-a-real-pc) is the real check.
 
 ## Phase A: terminals
 
