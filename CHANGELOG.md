@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.19 — 2026-12-04
+
 - Always on Top for a workspace window: Window → Always on Top in the menu bar
   (a checkmark for the window in front) or at the end of the layout menu, on
   macOS, Windows and Linux. While it is on, a pin sits in the switcher bar

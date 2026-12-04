@@ -771,6 +771,9 @@ docs/agent-detection.md).
       ConPTY tiles, shells, hub over loopback TCP + token with the qutty-relay
       exe, helpers, Windows keys/menus/tray/wording, README recipe proven by a
       Windows CI build + self-tests; Linux Ctrl+Shift+C/V and OS wording.
+- [x] v0.8.19: Always on Top per window (Window menu, layout menu, bar pin;
+      saved per workspace; macOS, Windows, Linux X11; Wayland per compositor);
+      the companion floats one level higher.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip
