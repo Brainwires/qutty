@@ -4,7 +4,11 @@
 
 import { assertEquals, assertStringIncludes } from "@std/assert";
 import { join } from "@std/path";
-import { installRelay, relayCandidates } from "../desktop/hub-relay.ts";
+import {
+  installRelay,
+  quttyCheckout,
+  relayCandidates,
+} from "../desktop/hub-relay.ts";
 
 Deno.test("relay candidates: QUTTY_RELAY, then the checkout's cargo output", () => {
   assertEquals(
@@ -26,6 +30,40 @@ Deno.test("relay candidates: QUTTY_RELAY, then the checkout's cargo output", () 
     relayCandidates({ moduleUrl: "https://example.com/desktop/hub-relay.ts" }),
     [],
   );
+  // `deno task desktop` runs a compiled bundle in the project folder: the checkout is the cwd.
+  assertEquals(
+    relayCandidates({
+      moduleUrl:
+        "file:///C:/Users/me/AppData/Local/Temp/deno-compile-Qutty.exe/desktop/hub-relay.ts",
+      checkout: "C:\\src\\qutty",
+    }),
+    [
+      "C:/Users/me/AppData/Local/Temp/deno-compile-Qutty.exe/tools/qutty-relay/target/release/qutty-relay.exe",
+      "C:\\src\\qutty\\tools\\qutty-relay\\target\\release\\qutty-relay.exe",
+    ],
+  );
+});
+
+Deno.test("quttyCheckout: only a folder with Qutty's deno.json and the relay's sources", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "qutty-checkout-" });
+  try {
+    assertEquals(quttyCheckout(dir), undefined);
+    Deno.writeTextFileSync(
+      join(dir, "deno.json"),
+      JSON.stringify({ desktop: { app: { identifier: "org.qutty.Qutty" } } }),
+    );
+    assertEquals(quttyCheckout(dir), undefined, "no relay sources");
+    Deno.mkdirSync(join(dir, "tools", "qutty-relay"), { recursive: true });
+    Deno.writeTextFileSync(join(dir, "tools", "qutty-relay", "Cargo.toml"), "");
+    assertEquals(quttyCheckout(dir), dir);
+    Deno.writeTextFileSync(
+      join(dir, "deno.json"),
+      JSON.stringify({ desktop: { app: { identifier: "com.example.Other" } } }),
+    );
+    assertEquals(quttyCheckout(dir), undefined, "another app");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("installRelay: copies the first relay found to each shim, once; none found says how to build one", async () => {

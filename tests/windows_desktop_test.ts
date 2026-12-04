@@ -158,21 +158,25 @@ Deno.test("windows keys: AltGr (Ctrl+Alt) typing a character goes to the termina
   });
 });
 
-Deno.test("windows keys: the terminal's copy and paste are Ctrl+Shift+C / V, on Windows only", () => {
+Deno.test("windows keys: the terminal's copy and paste are Ctrl+Shift+C / V, on Windows and Linux", () => {
   const shift = { shiftKey: true };
-  assertEquals(terminalClipboardKey(ctrl("KeyC", shift), "win"), "copy");
-  assertEquals(terminalClipboardKey(ctrl("KeyV", shift), "win"), "paste");
-  assertEquals(terminalClipboardKey(ctrl("KeyC"), "win"), null, "^C");
-  assertEquals(terminalClipboardKey(ctrl("KeyV"), "win"), null, "^V");
-  assertEquals(
-    terminalClipboardKey(ctrl("KeyC", { shiftKey: true, altKey: true }), "win"),
-    null,
-  );
-  assertEquals(terminalClipboardKey(ctrl("KeyX", shift), "win"), null);
-  for (const p of ["mac", "other"] as const) {
-    assertEquals(terminalClipboardKey(ctrl("KeyC", shift), p), null, p);
-    assertEquals(terminalClipboardKey(ctrl("KeyV", shift), p), null, p);
+  for (const p of ["win", "other"] as const) {
+    assertEquals(terminalClipboardKey(ctrl("KeyC", shift), p), "copy", p);
+    assertEquals(terminalClipboardKey(ctrl("KeyV", shift), p), "paste", p);
+    assertEquals(terminalClipboardKey(ctrl("KeyC"), p), null, `${p} ^C`);
+    assertEquals(terminalClipboardKey(ctrl("KeyV"), p), null, `${p} ^V`);
+    assertEquals(
+      terminalClipboardKey(ctrl("KeyC", { shiftKey: true, altKey: true }), p),
+      null,
+    );
+    assertEquals(terminalClipboardKey(ctrl("KeyX", shift), p), null);
   }
+  // Not a Linux workspace key: Ctrl+Shift+C / V reach the terminal's handler.
+  assertEquals(commandForKey(ctrl("KeyC", shift), "other"), null);
+  assertEquals(commandForKey(ctrl("KeyV", shift), "other"), null);
+  // macOS has Edit's ⌘C / ⌘V; Ctrl+Shift+C stays the terminal's.
+  assertEquals(terminalClipboardKey(ctrl("KeyC", shift), "mac"), null);
+  assertEquals(terminalClipboardKey(ctrl("KeyV", shift), "mac"), null);
 });
 
 Deno.test("windows keys: the scheme is detected from navigator, and Ctrl ends a cycle", () => {
@@ -278,11 +282,15 @@ Deno.test("windows keys: labels and Settings → Keys per OS", () => {
   const linux = shortcutDocs("other");
   const windows = shortcutDocs("win");
   assertEquals(mac.length, 14);
-  assertEquals(linux.length, 14);
+  assertEquals(linux.length, 16);
   assertEquals(mac[0], ["⌘T", "New terminal"]);
   assertEquals(mac[5], ["⌘`", "Jump to last used"]);
   assertEquals(linux[0], ["Ctrl+T", "New terminal"]);
   assertEquals(linux[6], ["Ctrl+Enter", "Maximize / restore the focused tile"]);
+  assertEquals(linux.slice(-2), [
+    ["Ctrl+Shift+C", "Copy the terminal's selection"],
+    ["Ctrl+Shift+V", "Paste into the terminal"],
+  ]);
   assertEquals(windows, [
     ["Ctrl+Shift+T", "New terminal"],
     ["Ctrl+Shift+W", "Close focused"],
@@ -614,6 +622,11 @@ Deno.test("os labels: About Qutty, the exit banner and a download's notification
     exitBanner(shell, exit),
     "[process exited (code 1) — press Enter to restart or ⌘W to close]",
   );
+  // Linux: its own close key (Ctrl+W), never ⌘W.
+  assertEquals(
+    exitBanner(shell, exit, shortcutLabel("Mod+W", "other")),
+    "[process exited (code 1) — press Enter to restart or Ctrl+W to close]",
+  );
 
   const entry: DownloadEntry = {
     key: "k1",
@@ -634,6 +647,10 @@ Deno.test("os labels: About Qutty, the exit banner and a download's notification
   assertEquals(
     downloadNotice(entry, "finished").body,
     "Click to show it in Finder",
+  );
+  assertEquals(
+    downloadNotice(entry, "finished", "other").body,
+    "Click to show it in the file manager",
   );
 });
 

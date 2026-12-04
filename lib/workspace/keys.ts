@@ -378,7 +378,7 @@ const WORKSPACE_SHORTCUTS: readonly (readonly [string, string])[] = [
 
 /**
  * Settings → Keys for `platform`: each shortcut's label ({@linkcode shortcutLabel}) and what it
- * does, the ones with no key there left out; on Windows the terminal's copy and paste
+ * does, the ones with no key there left out; on Windows and Linux the terminal's copy and paste
  * ({@linkcode terminalClipboardKey}) too.
  */
 export function shortcutDocs(platform: KeyPlatform): [string, string][] {
@@ -388,7 +388,7 @@ export function shortcutDocs(platform: KeyPlatform): [string, string][] {
     shortcutLabel(keys, platform),
     what,
   ]);
-  if (platform === "win") {
+  if (platform !== "mac") {
     out.push(
       ["Ctrl+Shift+C", "Copy the terminal's selection"],
       ["Ctrl+Shift+V", "Paste into the terminal"],
@@ -534,15 +534,16 @@ export function forwardAccelerators(
 export type TerminalClipboardKey = "copy" | "paste";
 
 /**
- * Whether a keydown in a terminal is its copy or paste key: on Windows, Windows Terminal's
- * Ctrl+Shift+C / Ctrl+Shift+V (plain Ctrl+C / Ctrl+V reach the program as ^C and ^V). `null`
- * elsewhere: macOS has Edit's ⌘C / ⌘V, and Linux keeps what it has.
+ * Whether a keydown in a terminal is its copy or paste key: on Windows and Linux Ctrl+Shift+C /
+ * Ctrl+Shift+V (Windows Terminal's, and GNOME Terminal's and Konsole's; plain Ctrl+C / Ctrl+V
+ * reach the program as ^C and ^V). Neither is a Linux workspace key (Ctrl+Shift+L / B / O / I) or
+ * a push-to-talk key (Ctrl+Shift+M / K). `null` on macOS, which has Edit's ⌘C / ⌘V.
  */
 export function terminalClipboardKey(
   e: KeyLike,
   platform: KeyPlatform,
 ): TerminalClipboardKey | null {
-  if (platform !== "win") return null;
+  if (platform === "mac") return null;
   if (!e.ctrlKey || !e.shiftKey || e.altKey || e.metaKey) return null;
   if (e.code === "KeyC") return "copy";
   if (e.code === "KeyV") return "paste";

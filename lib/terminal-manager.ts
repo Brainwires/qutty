@@ -482,11 +482,19 @@ export class TerminalManager {
     term.attachCustomKeyEventHandler((e) => {
       // Workspace shortcuts bubble to the window listener; xterm must not swallow them.
       if (this.#events.isWorkspaceShortcut(e)) return false;
-      // Windows: Windows Terminal's Ctrl+Shift+C / Ctrl+Shift+V (plain Ctrl+C / V stay ^C / ^V).
-      // Copy writes the selection; paste is the web view's own (Ctrl+Shift+V pastes as plain text
-      // there), whose `paste` event xterm takes, bracketed and marked as a paste like any other.
-      const clip = terminalClipboardKey(e, this.#events.platform ?? "mac");
-      if (clip === "paste") return false;
+      // Windows and Linux: Ctrl+Shift+C / Ctrl+Shift+V (Windows Terminal's, GNOME Terminal's and
+      // Konsole's; plain Ctrl+C / V stay ^C / ^V). Copy writes the selection. On Windows paste is
+      // the web view's own (Ctrl+Shift+V pastes as plain text there), whose `paste` event xterm
+      // takes; WebKitGTK has no such key, so on Linux the clipboard is read and handed to xterm's
+      // paste. Either way it is bracketed and marked as a paste like any other.
+      const platform = this.#events.platform ?? "mac";
+      const clip = terminalClipboardKey(e, platform);
+      if (clip === "paste" && platform === "win") return false;
+      if (clip === "paste") {
+        if (e.type === "keydown") this.#pasteClipboard(m);
+        e.preventDefault();
+        return false;
+      }
       if (clip === "copy") {
         const text = e.type === "keydown" ? term.getSelection() : "";
         if (text) {
@@ -530,11 +538,26 @@ export class TerminalManager {
     });
   }
 
-  /** The exit banner for `m` (lib/ssh-ui.ts), with Windows' close-tile key there. */
+  /**
+   * The clipboard's text into `m` as a paste (Linux's Ctrl+Shift+V): through xterm's own paste,
+   * so it is bracketed when the program asked for it, and marked as a paste for broadcast.
+   */
+  #pasteClipboard(m: Managed): void {
+    void globalThis.navigator?.clipboard?.readText().then((text) => {
+      if (!text || m.disposed) return;
+      m.origin = "paste";
+      m.term.paste(text);
+      m.origin = null;
+    }, () => {});
+  }
+
+  /** The exit banner for `m` (lib/ssh-ui.ts), with the OS's close-tile key (⌘W, Ctrl+W, …). */
   #exitBanner(m: Managed, exit: Parameters<typeof exitBanner>[1]): string {
-    return this.#events.platform === "win"
-      ? exitBanner(m.profile, exit, shortcutLabel("Mod+W", "win"))
-      : exitBanner(m.profile, exit);
+    return exitBanner(
+      m.profile,
+      exit,
+      shortcutLabel("Mod+W", this.#events.platform ?? "mac"),
+    );
   }
 
   /** Pass a program title on, at most once per `TITLE_THROTTLE_MS` (the latest one wins). */
