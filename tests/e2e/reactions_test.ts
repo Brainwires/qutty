@@ -8,13 +8,15 @@
 // line beside the companion, short and non-build commands left alone; agents' notes; never over an
 // ask_user question; reduced motion (no hop); sleepy at night, staying asleep while the pointer
 // moves far away, waking with a stretch when it comes near, dozing off again, woken by a message,
-// awake by day; the Settings toggles. Takes the screenshots the PR shows
+// awake by day; thinking along while a Coding tile's agent runs a turn (and not with Think while
+// Coding agents work off); the Settings toggles. Takes the screenshots the PR shows
 // (companion-reactions-*.png, copied to `COMPANION_REACTIONS_SHOT_DIR` when set).
 
 import { assert, assertEquals, assertMatch } from "@std/assert";
 import { join } from "@std/path";
 import { type App, ROOT, suite, waitFor } from "./harness.ts";
-import { launchAgent } from "./agent_helpers.ts";
+import { launchAgent, openAgent, prompt } from "./agent_helpers.ts";
+import { tileSel } from "./ssh_helpers.ts";
 
 const OVERLAY = "[data-testid=companion-overlay]";
 const COMPANION = `${OVERLAY} svg.companion-avatar`;
@@ -355,6 +357,58 @@ suite("companion reactions", (test) => {
       [s.celebrate, s.sad, s.reactBubble, s.nightSleepy],
       [true, false, false, false],
     );
+  });
+
+  test("a Coding agent at work: the companion thinks along, then goes back; off in Settings: not", async (app) => {
+    await waitFor(
+      async () => ["idle", "blink"].includes((await looks(app)).state ?? ""),
+      3000,
+      "The companion landed",
+    );
+    const id = await openAgent(app);
+    await prompt(app, id, "slow plan");
+    await waitFor(
+      async () => (await looks(app)).face === "agents",
+      5000,
+      "the agents' thinking face",
+    );
+    const busy = await looks(app);
+    assertEquals([busy.mood, busy.state], ["thinking", "think"]);
+    assertEquals(await app.attr(OVERLAY, "data-agents-busy"), "1");
+    assertMatch(
+      (await app.attr("[data-testid=companion-poke]", "title")) ?? "",
+      /· 1 Coding agent working$/,
+    );
+    // Its own moves are untouched: it only wears the face.
+    assertEquals(await app.attr(OVERLAY, "data-companion-state"), "idle");
+    // The turn ends: back to its idle face once the face has settled.
+    await waitFor(
+      () => app.exists(`${tileSel(id)} [data-testid=agent-footer]`),
+      15000,
+      "the turn's end",
+    );
+    await waitFor(
+      async () => (await looks(app)).face !== "agents",
+      5000,
+      "the companion back from thinking",
+    );
+    const after = await looks(app);
+    assert(after.state !== "think", JSON.stringify(after));
+    assertEquals(await app.attr(OVERLAY, "data-agents-busy"), null);
+    // Off in Settings: the next turn leaves the face alone.
+    await app.openSettings("companion");
+    await app.click("[data-testid=setting-companion-thinkAgents]");
+    await app.closeSettings();
+    assertEquals((await app.settings()).companion.thinkAgents, false);
+    await prompt(app, id, "slow plan");
+    await waitFor(
+      () => app.exists(`${tileSel(id)} [data-testid=agent-working]`),
+      3000,
+      "working again",
+    );
+    await pause(1200);
+    assert((await looks(app)).face !== "agents");
+    assertEquals(await app.attr(OVERLAY, "data-agents-busy"), null);
   });
 
   test("screenshots: sleepy, celebrate and sad", async (app) => {

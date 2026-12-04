@@ -5,7 +5,8 @@
  * (Claude Code, a local Ollama model, or Anthropic's API with the user's key) and its model,
  * whether the companion is lively (idle expressions, eyes that follow the pointer:
  * lib/companion/face-life.ts), and its reactions (sleepy at night: lib/companion/sleepy.ts;
- * celebrate and sad over finished jobs: lib/companion/reactions.ts), and its own lines (a quote of
+ * celebrate and sad over finished jobs: lib/companion/reactions.ts; thinking while Coding agents
+ * work: lib/companion/agents-busy.ts), and its own lines (a quote of
  * the day, encouragement now and then: lib/companion/ambient.ts), and its look (the built-in face
  * or a look of the user's: lib/companion/looks.ts), and which hub tools it may use (Settings →
  * Companion → Tools: lib/companion/tool-policy.ts).
@@ -143,6 +144,11 @@ export interface CompanionSettings {
   /** Reactions: a short line beside the companion saying what finished. */
   reactBubble: boolean;
   /**
+   * Reactions: the thinking face while a Coding tile's agent runs a turn
+   * (lib/companion/agents-busy.ts).
+   */
+  thinkAgents: boolean;
+  /**
    * A quote of the day in the bubble: at startup, and at the first use after midnight (once a
    * day across every window; lib/companion/ambient.ts).
    */
@@ -191,6 +197,7 @@ export const DEFAULT_COMPANION: CompanionSettings = {
   reactMinS: 20,
   reactAnyCommand: false,
   reactBubble: true,
+  thinkAgents: true,
   quoteOfDay: true,
   encourage: false,
   encourageEvery: "sometimes",
@@ -208,6 +215,7 @@ const FLAGS = [
   "sad",
   "reactAnyCommand",
   "reactBubble",
+  "thinkAgents",
   "quoteOfDay",
   "encourage",
 ] as const;

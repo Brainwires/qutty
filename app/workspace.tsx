@@ -1674,6 +1674,7 @@ function WorkspaceView() {
               nightTo: settings.companion.nightTo,
               bubble: settings.companion.reactBubble,
             }}
+            thinkAgents={settings.companion.thinkAgents}
             {...(reactions.reaction ? { reaction: reactions.reaction } : {})}
             onReactionShown={reactions.onShown}
             onOpenSettings={() =>

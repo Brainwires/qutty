@@ -416,11 +416,12 @@ const NONE: FaceInputs = {
   voice: false,
   reaction: null,
   hot: false,
+  agents: false,
   excited: false,
   sleepy: false,
 };
 
-Deno.test("topLayer: attention > message > thinking/voice > reaction > hot > excited > sleepy > life", () => {
+Deno.test("topLayer: attention > message > thinking/voice > reaction > hot > agents > excited > sleepy > life", () => {
   assertEquals(FACE_LAYERS, [
     "attention",
     "message",
@@ -428,6 +429,7 @@ Deno.test("topLayer: attention > message > thinking/voice > reaction > hot > exc
     "voice",
     "reaction",
     "hot",
+    "agents",
     "excited",
     "sleepy",
     "life",
@@ -438,6 +440,7 @@ Deno.test("topLayer: attention > message > thinking/voice > reaction > hot > exc
     voice: true,
     reaction: "sad",
     hot: true,
+    agents: true,
     excited: true,
     sleepy: true,
   };
@@ -451,6 +454,7 @@ Deno.test("topLayer: attention > message > thinking/voice > reaction > hot > exc
     voice: { voice: false },
     reaction: { reaction: null },
     hot: { hot: false },
+    agents: { agents: false },
     excited: { excited: false },
     sleepy: { sleepy: false },
   };
@@ -467,6 +471,7 @@ Deno.test("chooseFace: each layer's mood, the hot face and the idle life", () =>
   assertEquals(chooseFace(NONE), {
     layer: "life",
     mood: undefined,
+    think: false,
     hot: false,
     life: true,
   });
@@ -481,6 +486,7 @@ Deno.test("chooseFace: each layer's mood, the hot face and the idle life", () =>
   assertEquals(chooseFace({ ...NONE, hot: true, excited: true }), {
     layer: "hot",
     mood: undefined,
+    think: false,
     hot: true,
     life: false,
   });
@@ -496,9 +502,50 @@ Deno.test("chooseFace: each layer's mood, the hot face and the idle life", () =>
   );
 });
 
+Deno.test("chooseFace: Coding agents at work: the thinking face, below hot, over the idle faces", () => {
+  const agents = { ...NONE, agents: true };
+  assertEquals(chooseFace(agents), {
+    layer: "agents",
+    mood: "thinking",
+    think: true,
+    hot: false,
+    life: false,
+  });
+  // The idle faces give way to it.
+  for (
+    const idle of [{ excited: true }, { sleepy: true }, {
+      excited: true,
+      sleepy: true,
+    }]
+  ) {
+    assertEquals(
+      chooseFace({ ...agents, ...idle }).layer,
+      "agents",
+      JSON.stringify(idle),
+    );
+  }
+  // Everything the companion does for a reason of its own covers it, the hot face too.
+  const over: [Partial<FaceInputs>, string][] = [
+    [{ message: "attention" }, "attention"],
+    [{ message: "other" }, "message"],
+    [{ thinking: true }, "thinking"],
+    [{ voice: true }, "voice"],
+    [{ reaction: "sad" }, "reaction"],
+    [{ hot: true }, "hot"],
+  ];
+  for (const [o, layer] of over) {
+    const face = chooseFace({ ...agents, ...o });
+    assertEquals(face.layer, layer, JSON.stringify(o));
+    assertEquals(face.think, false, JSON.stringify(o));
+  }
+  assertEquals(chooseFace({ ...agents, hot: true }).hot, true);
+});
+
 Deno.test("mayStartReaction: never over a question, a message, thinking or voice", () => {
   assert(mayStartReaction(NONE));
   assert(mayStartReaction({ ...NONE, hot: true, sleepy: true, excited: true }));
+  // Thinking along with busy Coding agents gives way to a reaction.
+  assert(mayStartReaction({ ...NONE, agents: true }));
   // Another reaction playing is replaced (rate limits keep that rare).
   assert(mayStartReaction({ ...NONE, reaction: "celebrate" }));
   for (
@@ -520,6 +567,7 @@ Deno.test("wakesCompanion: anything above sleepy", () => {
       { voice: true },
       { reaction: "celebrate" as const },
       { hot: true },
+      { agents: true },
       { excited: true },
     ]
   ) {
@@ -543,6 +591,7 @@ Deno.test("sanitizeCompanion: the reactions' fields, checked and clamped", () =>
       reactMinS: DEFAULT_COMPANION.reactMinS,
       reactAnyCommand: DEFAULT_COMPANION.reactAnyCommand,
       reactBubble: DEFAULT_COMPANION.reactBubble,
+      thinkAgents: DEFAULT_COMPANION.thinkAgents,
     },
     {
       nightSleepy: true,
@@ -553,6 +602,7 @@ Deno.test("sanitizeCompanion: the reactions' fields, checked and clamped", () =>
       reactMinS: 20,
       reactAnyCommand: false,
       reactBubble: true,
+      thinkAgents: true,
     },
   );
   const s = sanitizeCompanion({
@@ -564,6 +614,7 @@ Deno.test("sanitizeCompanion: the reactions' fields, checked and clamped", () =>
     reactMinS: 0,
     reactAnyCommand: true,
     reactBubble: false,
+    thinkAgents: false,
   });
   assertEquals(s.nightSleepy, false);
   assertEquals(s.nightFrom, 1320);
@@ -573,5 +624,9 @@ Deno.test("sanitizeCompanion: the reactions' fields, checked and clamped", () =>
   assertEquals(s.reactMinS, 1);
   assertEquals(s.reactAnyCommand, true);
   assertEquals(s.reactBubble, false);
+  assertEquals(s.thinkAgents, false);
+  // Only a boolean is taken; anything else keeps what it was.
+  assertEquals(sanitizeCompanion({ thinkAgents: "no" }).thinkAgents, true);
+  assertEquals(sanitizeCompanion({ thinkAgents: 0 }, s).thinkAgents, false);
   assertEquals(sanitizeCompanion({ reactMinS: Number.NaN }).reactMinS, 20);
 });
