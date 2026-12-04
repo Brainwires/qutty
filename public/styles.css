@@ -6863,6 +6863,261 @@ pre.agent-detail {
   margin: 3px 0 2px calc(1.6ch + 2px);
 }
 
+/* The agent's questions (a question card): its options as buttons, "Other" as a field. */
+.agent-question,
+.agent-plan {
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: rgba(var(--hi-rgb), 0.025);
+}
+.agent-question.is-open,
+.agent-plan.is-open {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line-2));
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.agent-question-msg {
+  margin-bottom: 6px;
+  color: var(--text-2);
+}
+.agent-question-q {
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.agent-question-q:last-of-type {
+  margin-bottom: 0;
+}
+.agent-question-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+.agent-question-text .agent-mark {
+  position: static;
+  color: var(--accent);
+}
+.agent-question-chip {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: var(--chat-text-sm);
+  font-weight: 500;
+}
+.agent-question-options {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+}
+.agent-question-option {
+  appearance: none;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+  align-items: baseline;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-question-option:hover {
+  border-color: var(--line-2);
+  background: rgba(var(--hi-rgb), 0.04);
+}
+.agent-question-option[data-on="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.agent-question-box {
+  color: var(--accent);
+}
+.agent-question-hint {
+  grid-column: 2;
+  color: var(--text-3);
+  font-size: var(--chat-text-sm);
+}
+.agent-question-option.is-other {
+  cursor: text;
+}
+.agent-question-option.is-other:not(:has(.agent-question-box)) {
+  grid-template-columns: 1fr;
+}
+.agent-question-other {
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+/* A plan card: the plan as markdown, then Approve / Keep planning. */
+.agent-plan-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+.agent-plan-title .agent-mark {
+  position: static;
+  color: var(--accent);
+}
+.agent-plan-body {
+  margin-top: 6px;
+  max-height: 28em;
+  overflow: auto;
+}
+.agent-plan-note {
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+.agent-plan[data-decision="deny"] .agent-perm-done {
+  color: var(--text-2);
+}
+
+/* The checklist over the transcript: it stays at the top while the transcript scrolls. */
+.agent-todos {
+  position: sticky;
+  top: -8px;
+  z-index: 2;
+  margin: -8px 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 0 0 10px 10px;
+  background: rgb(var(--panel-rgb));
+  box-shadow: 0 4px 12px rgba(var(--shadow-rgb), 0.18);
+}
+.agent-todos-head {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 600 var(--chat-text-sm) / 1.6 var(--agent-prose, inherit);
+  text-align: left;
+  cursor: pointer;
+}
+.agent-todos-now {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--text-2);
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-todos-caret {
+  margin-left: auto;
+  color: var(--text-3);
+}
+.agent-todo-list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-todo {
+  display: flex;
+  gap: 8px;
+  padding: 1px 0;
+  color: var(--text-2);
+}
+.agent-todo-mark {
+  flex: none;
+  width: 1.2ch;
+  color: var(--text-3);
+}
+.agent-todo[data-status="in_progress"] {
+  color: var(--text);
+  font-weight: 600;
+}
+.agent-todo[data-status="in_progress"] .agent-todo-mark {
+  color: var(--accent);
+}
+.agent-todo[data-status="completed"] .agent-todo-text {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+.agent-todo[data-status="completed"] .agent-todo-mark {
+  color: var(--agent-green, var(--green, var(--text-3)));
+}
+
+/* A subagent's tool call: what it did, nested under it. */
+.agent-subagent-log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 2px calc(1.6ch + 2px);
+  padding-left: 10px;
+  border-left: 2px solid var(--line-2);
+}
+
+/* The queue: each message editable before it goes; Send now and Clear. */
+.agent-queued {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.agent-queued-text {
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-queued-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.agent-queued-actions .agent-link-btn,
+.agent-queue-bar .agent-link-btn {
+  margin: 0;
+}
+.agent-queued.is-editing {
+  align-items: flex-end;
+}
+.agent-queued-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--text);
+  font: inherit;
+  resize: none;
+}
+.agent-queue-bar {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 4px;
+}
+.agent-queue[data-paused="true"] .agent-queue-bar > .agent-dim {
+  color: var(--tint-yellow, var(--amber));
+}
+
 /* The agent's avatar (app/agent-avatar.tsx): the header, the Agents panel. */
 .agent-avatar {
   flex: none;

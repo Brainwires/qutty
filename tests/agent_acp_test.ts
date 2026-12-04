@@ -480,6 +480,8 @@ Deno.test("acp: the handshake, a new session, its modes, models and commands", a
     clientCapabilities: {
       fs: { readTextFile: false, writeTextFile: false },
       terminal: false,
+      elicitation: { form: {} },
+      subagents: {},
     },
     clientInfo: { name: "qutty", title: "Qutty", version: "9.9.9" },
   });

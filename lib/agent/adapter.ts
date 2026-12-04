@@ -233,6 +233,39 @@ export interface ApiRetry {
 /** The user's answer: once, for the rest of the session (a scoped rule), or no. */
 export type PermissionDecision = "allow" | "always" | "deny";
 
+/**
+ * The user's whole answer to a question: the decision, and what a question card adds to it
+ * (lib/agent/interactive.ts): a question's answers (AskUserQuestion, Codex's user input, an
+ * elicitation), the permission mode a plan was approved into (ExitPlanMode), or a note for the
+ * agent with a refusal (Keep planning's feedback).
+ */
+export interface PermissionAnswer {
+  decision: PermissionDecision;
+  /** Each question's answers, by the question's id (several for a multi-select). */
+  answers?: Record<string, string[]>;
+  /** The permission mode to go on in (a plan approved with "accept edits"). */
+  mode?: PermissionMode;
+  /** What the agent is told with a refusal (instead of "the user denied this"). */
+  message?: string;
+}
+
+/** What the page adds to an answer (the decision is separate): `PermissionAnswer` less it. */
+export type AnswerDetail = Omit<PermissionAnswer, "decision">;
+
+/** A to-do or plan step's status, in every backend's terms. */
+export type TodoStatus = "pending" | "in_progress" | "completed";
+
+/** One entry of the agent's to-do list or plan (the transcript's checklist). */
+export interface TodoItem {
+  /** What it is. */
+  text: string;
+  status: TodoStatus;
+  /** What it says while under way (Claude Code's `activeForm`: "Running the tests"). */
+  active?: string;
+  /** The backend's id for it (Claude Code's task id). */
+  id?: string;
+}
+
 /** Everything an agent session reports. `at` is epoch ms. */
 export type AgentEvent =
   /** The session's identity, as the agent reports it (each turn; repeats are harmless). */
@@ -250,25 +283,43 @@ export type AgentEvent =
     attachments?: { name: string; kind: "image" | "text" }[];
     at: number;
   }
-  /** Messages typed while a turn ran, waiting for it to end (the whole list each time). */
-  | { kind: "queue"; items: string[]; at: number }
-  /** More of the assistant's text; `id` names the text block (one row per block). */
-  | { kind: "text"; id: string; delta: string; at: number }
+  /**
+   * Messages typed while a turn ran, waiting for it to end (the whole list each time). `paused`:
+   * an interrupt kept them, and they wait for the user (Send now, or Clear) instead of the turn's
+   * end.
+   */
+  | { kind: "queue"; items: string[]; paused?: boolean; at: number }
+  /**
+   * More of the assistant's text; `id` names the text block (one row per block). `parent`, on
+   * this and the tool and thinking events: the subagent's tool call it belongs to (Claude Code's
+   * `parent_tool_use_id`, a Codex sub-agent thread's spawning call), drawn nested under it.
+   */
+  | { kind: "text"; id: string; delta: string; parent?: string; at: number }
   /**
    * More thinking (`delta` may be empty: Claude Code shows only that it thinks, and how many
    * tokens so far).
    */
-  | { kind: "thinking"; id: string; delta: string; tokens?: number; at: number }
+  | {
+    kind: "thinking";
+    id: string;
+    delta: string;
+    tokens?: number;
+    parent?: string;
+    at: number;
+  }
   /** A tool call began (its input may come later). */
-  | { kind: "toolStart"; id: string; name: string; at: number }
+  | { kind: "toolStart"; id: string; name: string; parent?: string; at: number }
   /** A tool call's whole input. */
   | {
     kind: "toolInput";
     id: string;
     name: string;
     input: Record<string, unknown>;
+    parent?: string;
     at: number;
   }
+  /** More of a running command's output, as it comes (Codex's `outputDelta`). */
+  | { kind: "toolOutput"; id: string; delta: string; at: number }
   /** A tool call's result. */
   | {
     kind: "toolResult";
@@ -276,6 +327,7 @@ export type AgentEvent =
     text: string;
     isError: boolean;
     detail?: ToolDetail;
+    parent?: string;
     at: number;
   }
   /** The agent asks before running a tool; answered through the session layer. */
@@ -292,8 +344,21 @@ export type AgentEvent =
     kind: "permissionDone";
     requestId: string;
     decision: PermissionDecision;
+    /** A question card's answers, by question id. */
+    answers?: Record<string, string[]>;
+    /** The mode a plan was approved into. */
+    mode?: PermissionMode;
     at: number;
   }
+  /**
+   * The agent's permission mode changed while it runs (Claude Code left plan mode: its
+   * `permissionMode` in `system/init` / `system/status`, or a plan approved).
+   */
+  | { kind: "permissionMode"; mode: PermissionMode; at: number }
+  /** The agent's to-do list or plan, whole (Claude Code's TodoWrite, Codex's and ACP's plan). */
+  | { kind: "todos"; items: TodoItem[]; at: number }
+  /** A plan the agent wrote out (Codex's `plan` item), drawn as a plan card. */
+  | { kind: "plan"; id: string; text: string; at: number }
   /** The turn was interrupted (Escape, Stop). */
   | { kind: "interrupted"; at: number }
   /** A turn ended. */
@@ -391,6 +456,22 @@ export interface AgentSink {
 export interface AgentHooks {
   /** Ask the user about a tool call (adapters that run tools themselves). */
   approve(req: PermissionRequest): Promise<PermissionDecision>;
+  /**
+   * Ask the user, wanting the whole answer: a question card's answers (`toolName`
+   * `AskUserQuestion`, `input.questions`: lib/agent/interactive.ts `UserQuestion`s), or a plan's
+   * approval (`ExitPlanMode`). Absent (an older host): {@linkcode askUser} falls back to `approve`.
+   */
+  ask?(req: PermissionRequest): Promise<PermissionAnswer>;
+}
+
+/** Ask through `hooks.ask`, else `hooks.approve` (the decision alone). */
+export function askUser(
+  hooks: AgentHooks,
+  req: PermissionRequest,
+): Promise<PermissionAnswer> {
+  return hooks.ask
+    ? hooks.ask(req)
+    : hooks.approve(req).then((decision) => ({ decision }));
 }
 
 /**

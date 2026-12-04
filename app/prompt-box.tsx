@@ -310,6 +310,18 @@ export interface Capture {
   take(id: string): Promise<File | string>;
 }
 
+/**
+ * What the queue of waiting messages can do (an agent tile's): edit or remove one before it goes,
+ * send it now, clear it. `paused`: an interrupt kept it, and it waits for Send now.
+ */
+export interface QueueActions {
+  paused: boolean;
+  edit(index: number, was: string, text: string): void;
+  remove(index: number, was: string): void;
+  sendNow(): void;
+  clear(): void;
+}
+
 export interface PromptBoxProps {
   /** Test ids: `<prefix>-input`, `<prefix>-send`, … */
   testPrefix: string;
@@ -324,6 +336,8 @@ export interface PromptBoxProps {
   sendTitle: string;
   /** Messages waiting to be sent (an agent tile's queue), above the text. */
   queue?: readonly string[];
+  /** Editing the queue (absent: it is shown only). */
+  queueActions?: QueueActions;
   /** This tile's own prompts, oldest first (↑ brings them back first). */
   own(): string[];
   /** Send the prompt (trimmed) and its attachments. */
@@ -340,6 +354,85 @@ export interface PromptBoxProps {
   dropZone: string;
   /** The box's text area, for the caller (focus it). */
   inputRef?: { current: HTMLTextAreaElement | null };
+}
+
+/** One queued message: edit it in place, or remove it, before it goes. */
+function QueuedMessage(
+  props: {
+    index: number;
+    text: string;
+    testPrefix: string;
+    actions?: QueueActions;
+  },
+) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const { actions } = props;
+  const p = props.testPrefix;
+  if (editing !== null && actions) {
+    const save = () => {
+      actions.edit(props.index, props.text, editing);
+      setEditing(null);
+    };
+    return (
+      <div class="agent-queued is-editing" data-testid={`${p}-queued`}>
+        <textarea
+          class="agent-queued-input"
+          data-testid={`${p}-queued-input`}
+          rows={Math.min(6, editing.split("\n").length)}
+          value={editing}
+          onInput={(e) => setEditing((e.target as HTMLTextAreaElement).value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              e.stopPropagation();
+              save();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setEditing(null);
+            }
+          }}
+        />
+        <button
+          type="button"
+          class="agent-link-btn"
+          data-testid={`${p}-queued-save`}
+          onClick={save}
+        >
+          Save
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div class="agent-queued" data-testid={`${p}-queued`}>
+      <span class="agent-dim">queued ›</span>{" "}
+      <span class="agent-queued-text">{props.text}</span>
+      {actions && (
+        <span class="agent-queued-actions">
+          <button
+            type="button"
+            class="agent-link-btn"
+            data-testid={`${p}-queued-edit`}
+            title="Edit before it goes"
+            onClick={() => setEditing(props.text)}
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            class="agent-link-btn"
+            data-testid={`${p}-queued-remove`}
+            aria-label="Remove from the queue"
+            title="Remove from the queue"
+            onClick={() => actions.remove(props.index, props.text)}
+          >
+            ×
+          </button>
+        </span>
+      )}
+    </div>
+  );
 }
 
 /** A tile's prompt box. */
@@ -544,12 +637,47 @@ export function PromptBox(props: PromptBoxProps) {
       ref={promptRef}
     >
       {queue.length > 0 && (
-        <div class="agent-queue" data-testid={`${p}-queue`}>
+        <div
+          class="agent-queue"
+          data-testid={`${p}-queue`}
+          data-part="agent-queue"
+          data-paused={props.queueActions?.paused ? "true" : undefined}
+        >
           {queue.map((q, i) => (
-            <div class="agent-queued" key={i}>
-              <span class="agent-dim">queued ›</span> {q}
-            </div>
+            <QueuedMessage
+              key={`${i}-${q}`}
+              index={i}
+              text={q}
+              testPrefix={p}
+              {...(props.queueActions ? { actions: props.queueActions } : {})}
+            />
           ))}
+          {props.queueActions && (
+            <div class="agent-queue-bar">
+              <span class="agent-dim">
+                {props.queueActions.paused
+                  ? "Stopped: the queue waits."
+                  : `${queue.length} queued`}
+              </span>
+              <button
+                type="button"
+                class="agent-link-btn"
+                data-testid={`${p}-queue-send`}
+                title="Send the queued messages now (a turn under way stops first)"
+                onClick={props.queueActions.sendNow}
+              >
+                Send now
+              </button>
+              <button
+                type="button"
+                class="agent-link-btn"
+                data-testid={`${p}-queue-clear`}
+                onClick={props.queueActions.clear}
+              >
+                Clear
+              </button>
+            </div>
+          )}
         </div>
       )}
       {(files.length > 0 || note) && (

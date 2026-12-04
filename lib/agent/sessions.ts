@@ -2,7 +2,9 @@
  * The agent tiles' sessions, one per tile, between the page and the adapters: each session has an
  * id (`agent-3`, its hub tile id too), an adapter started on its first message, a transcript kept
  * here as well as in the page (a page that comes back attaches to it; `read_screen` reads it), a
- * queue of the messages typed while a turn runs, and its permission questions.
+ * queue of the messages typed while a turn runs (editable until they go; an interrupt keeps it,
+ * paused, for Send now or Clear), and its permission questions (with the question cards' and
+ * plan cards' answers: lib/agent/interactive.ts).
  *
  * Everything the page sees is an {@linkcode AgentUpdate}: an event (numbered per session, so a
  * page that attaches mid-stream drops what its snapshot already has) or a whole snapshot (a new
@@ -26,11 +28,14 @@ import {
   type AgentLivePatch,
   type AgentMessage,
   type AgentSessionSpec,
+  type AnswerDetail,
+  type PermissionAnswer,
   type PermissionDecision,
   type PermissionMode,
   type PermissionRequest,
   sanitizeMessage,
 } from "./adapter.ts";
+import { isPlanApproval } from "./interactive.ts";
 import { PermissionBroker } from "./permissions.ts";
 import {
   emptyTranscript,
@@ -105,6 +110,17 @@ export type AgentUpdate =
   /** The session ended for good (its tile closed). */
   | { id: string; seq: number; closed: true };
 
+/**
+ * A change to the queue from the page: edit or remove the message at `index` (`text` is what the
+ * page saw there: a queue that moved on since is left alone), clear it, or send it now (a turn
+ * under way is interrupted and the queue goes on after it; a paused queue goes on).
+ */
+export type QueueOp =
+  | { op: "edit"; index: number; was: string; text: string }
+  | { op: "remove"; index: number; was: string }
+  | { op: "clear" }
+  | { op: "sendNow" };
+
 /** The hub's side of an agent tile. */
 export interface AgentHubSide {
   /**
@@ -149,6 +165,8 @@ interface Session {
   starting?: Promise<boolean>;
   broker: PermissionBroker;
   queue: AgentMessage[];
+  /** The queue waits for the user (an interrupt kept it). */
+  queuePaused: boolean;
   /** The last message sent (Retry sends it again). */
   last?: AgentMessage;
   stopped: boolean;
@@ -222,6 +240,7 @@ export class AgentSessions {
         cwd: req.cwd,
       }),
       queue: [],
+      queuePaused: false,
       stopped: false,
     };
     this.#sessions.set(id, s);
@@ -273,6 +292,50 @@ export class AgentSessions {
     return true;
   }
 
+  /** Change the queue (edit, remove, clear, send now); false when nothing changed. */
+  queue(id: string, op: QueueOp): boolean {
+    const s = this.#sessions.get(id);
+    if (!s || s.stopped) return false;
+    switch (op.op) {
+      case "edit":
+      case "remove": {
+        const m = s.queue[op.index];
+        if (!m || m.text !== op.was) return false;
+        if (op.op === "remove") s.queue.splice(op.index, 1);
+        else {
+          const text = op.text.slice(0, 100_000);
+          if (!text.trim() && !m.attachments?.length) {
+            s.queue.splice(op.index, 1);
+          } else s.queue[op.index] = { ...m, text };
+        }
+        if (s.queue.length === 0) s.queuePaused = false;
+        this.#queueChanged(s);
+        return true;
+      }
+      case "clear":
+        if (s.queue.length === 0) return false;
+        s.queue = [];
+        s.queuePaused = false;
+        this.#queueChanged(s);
+        return true;
+      case "sendNow": {
+        if (s.queue.length === 0) return false;
+        s.queuePaused = false;
+        if (s.transcript.running && s.adapter) {
+          // The turn under way stops; its end sends the queue on.
+          this.#queueChanged(s);
+          void this.#interruptTurn(s);
+          return true;
+        }
+        if (s.transcript.running) return false;
+        const next = s.queue.shift()!;
+        this.#queueChanged(s);
+        void this.#dispatch(s, next);
+        return true;
+      }
+    }
+  }
+
   /**
    * Text typed into the tile from outside (the companion's `write_tile`): a prompt once it ends
    * with Enter. Throws when it does not.
@@ -290,9 +353,11 @@ export class AgentSessions {
   }
 
   #queueChanged(s: Session): void {
+    if (s.queue.length === 0) s.queuePaused = false;
     this.#emit(s, {
       kind: "queue",
       items: s.queue.map((m) => m.text),
+      ...(s.queuePaused ? { paused: true } : {}),
       at: this.#now(),
     });
   }
@@ -350,7 +415,8 @@ export class AgentSessions {
         if (s.adapter === adapter && !s.stopped) this.#adapterEvent(s, e);
       },
     }, {
-      approve: (req) => this.#ask(s, req),
+      approve: (req) => this.#ask(s, req).then((a) => a.decision),
+      ask: (req) => this.#ask(s, req),
     }).then(
       () => true,
       (e) => {
@@ -396,13 +462,20 @@ export class AgentSessions {
           failed ? "waiting" : "idle",
           failed ? "error" : undefined,
         );
-        const next = s.queue.shift();
+        // A paused queue (an interrupt kept it) waits for Send now.
+        const next = s.queuePaused ? undefined : s.queue.shift();
         if (next) {
           this.#queueChanged(s);
           void this.#dispatch(s, next);
         }
         return;
       }
+      case "permissionMode":
+        // The mode the agent went on in (a plan approved): a restart goes on in it.
+        if (e.mode !== s.spec.permissionMode) {
+          s.spec = { ...s.spec, permissionMode: e.mode };
+        }
+        return;
       case "modes":
         // The agent's mode is the session's: a restart, or the tile reopened, goes on in it.
         if (e.current && e.current !== s.spec.agentMode) {
@@ -421,16 +494,19 @@ export class AgentSessions {
     }
   }
 
-  /** A permission question from the agent (the hub's `approve_tool`, or an adapter). */
-  approve(id: string, req: PermissionRequest): Promise<PermissionDecision> {
+  /**
+   * A permission question from the agent (the hub's `approve_tool`, or an adapter): the whole
+   * answer (a question card's answers, the mode a plan was approved into).
+   */
+  approve(id: string, req: PermissionRequest): Promise<PermissionAnswer> {
     const s = this.#sessions.get(id);
-    if (!s || s.stopped) return Promise.resolve("deny");
+    if (!s || s.stopped) return Promise.resolve({ decision: "deny" });
     return this.#ask(s, req);
   }
 
-  async #ask(s: Session, req: PermissionRequest): Promise<PermissionDecision> {
-    const { requestId, answer } = s.broker.ask(req);
-    if (!requestId) return answer;
+  async #ask(s: Session, req: PermissionRequest): Promise<PermissionAnswer> {
+    const { requestId, reply } = s.broker.ask(req);
+    if (!requestId) return reply;
     this.#emit(s, {
       kind: "permission",
       requestId,
@@ -445,34 +521,65 @@ export class AgentSessions {
       input: req.input,
     });
     this.#deps.hub?.setStatus(s.id, "waiting", "permission");
-    const decision = await answer;
+    const answer = await reply;
     if (!s.stopped) {
       this.#emit(s, {
         kind: "permissionDone",
         requestId,
-        decision,
+        decision: answer.decision,
+        ...(answer.answers ? { answers: answer.answers } : {}),
+        ...(answer.mode ? { mode: answer.mode } : {}),
         at: this.#now(),
       });
+      // A plan approved: Claude Code leaves plan mode, into the mode picked (else the default;
+      // its next `system/init` says which it is in, and the header follows).
+      if (
+        isPlanApproval(req.toolName) && answer.decision !== "deny" &&
+        (s.spec.agent ?? "claude") === "claude"
+      ) {
+        this.#adapterEvent(s, {
+          kind: "permissionMode",
+          mode: answer.mode ?? "default",
+          at: this.#now(),
+        });
+      }
       if (s.transcript.running && s.transcript.asking.length === 0) {
         this.#deps.hub?.setStatus(s.id, "busy");
       }
     }
-    return decision;
+    return answer;
   }
 
-  /** The user answered question `requestId`. */
-  answer(id: string, requestId: string, decision: PermissionDecision): boolean {
-    return this.#sessions.get(id)?.broker.answer(requestId, decision) ?? false;
+  /**
+   * The user answered question `requestId` (with a question card's answers, the mode a plan was
+   * approved into, a note with a refusal).
+   */
+  answer(
+    id: string,
+    requestId: string,
+    decision: PermissionDecision,
+    detail?: AnswerDetail,
+  ): boolean {
+    return this.#sessions.get(id)?.broker.answer(requestId, decision, detail) ??
+      false;
   }
 
-  /** Stop the turn under way (Escape, Stop): its questions are denied, the queue dropped. */
+  /**
+   * Stop the turn under way (Escape, Stop): its questions are denied; the queue stays, paused
+   * (Send now sends it, Clear drops it).
+   */
   async interrupt(id: string): Promise<boolean> {
     const s = this.#sessions.get(id);
     if (!s || s.stopped) return false;
-    if (s.queue.length > 0) {
-      s.queue = [];
+    if (s.queue.length > 0 && !s.queuePaused) {
+      s.queuePaused = true;
       this.#queueChanged(s);
     }
+    return await this.#interruptTurn(s);
+  }
+
+  /** Interrupt the turn under way (its questions denied); false when none runs. */
+  async #interruptTurn(s: Session): Promise<boolean> {
     s.broker.withdrawAll();
     if (!s.transcript.running || !s.adapter) return false;
     this.#emit(s, { kind: "interrupted", at: this.#now() });
@@ -510,6 +617,7 @@ export class AgentSessions {
     if (!live) {
       this.#stopAdapter(s);
       s.queue = [];
+      s.queuePaused = false;
     }
     const spec = { ...s.spec };
     if (patch.fresh) delete spec.resumeId;
@@ -567,6 +675,7 @@ export class AgentSessions {
         if (s.stopped || s.adapter !== adapter) return;
         this.#stopAdapter(s);
         s.queue = [];
+        s.queuePaused = false;
         s.transcript = halted(s.transcript);
         this.#deps.hub?.setStatus(s.id, "idle");
         this.#emitSnapshot(s);
@@ -647,7 +756,8 @@ export class AgentSessions {
 
 /** `t` with no turn under way: its agent was stopped (its questions and queue went with it). */
 function halted(t: Transcript): Transcript {
-  return { ...t, running: false, asking: [], queue: [] };
+  const { queuePaused: _p, ...rest } = t;
+  return { ...rest, running: false, asking: [], queue: [] };
 }
 
 /** The assistant's last text in the turn that just ended (`undefined`: it said nothing). */

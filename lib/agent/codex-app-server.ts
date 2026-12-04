@@ -49,6 +49,28 @@
  * - Effort: `turn/start` takes `effort` ("for this turn and subsequent turns"; a string), and
  *   `model/list` lists each model's `supportedReasoningEfforts[].reasoningEffort`.
  *
+ * Interactive tools, from `codex-rs/app-server-protocol` at rust-v0.167.0 (`common.rs`,
+ * `v2/item.rs`, `v2/mcp.rs`, `v2/turn.rs`), not from a recorded session:
+ *
+ * - `item/tool/requestUserInput` (the server asks; "EXPERIMENTAL", raised in Plan collaboration
+ *   mode): `{threadId, turnId, itemId, questions: [{id, header, question, isOther, isSecret,
+ *   options: [{label, description}] | null}], isBlocking}`, answered `{answers: {[id]: {answers:
+ *   string[]}}}`. It needs no capability. Asked as a question card; dismissed, it is answered
+ *   with no answers.
+ * - `mcpServer/elicitation/request`: `{threadId, turnId, serverName, mode, message, …}`; `form`
+ *   (and `openai/form`) carry `requestedSchema`, answered `{action: "accept" | "decline" |
+ *   "cancel", content, _meta}`. A form is a question card (lib/agent/interactive.ts
+ *   `schemaQuestions`); `url` and `openai/userVerification` are declined (Qutty opens no
+ *   elicitation pages).
+ * - `turn/plan/updated`: `{explanation, plan: [{step, status: "pending" | "inProgress" |
+ *   "completed"}]}`: the checklist, and one plan line in the transcript. The `plan` item
+ *   (`{id, text}`, markdown) is a plan card.
+ * - `item/commandExecution/outputDelta`'s `delta` is UTF-8 text: it streams into the command's
+ *   row as it comes.
+ * - Sub-agents: a `collabAgentToolCall` item (`tool: "spawnAgent"`, …) names the threads it talks
+ *   to in `receiverThreadIds`; those threads' items are drawn nested under it (their ids
+ *   prefixed with the thread's, so they cannot collide with the parent's).
+ *
  * Notifications the client neither reads nor knowingly skips are counted as unknown (the tile's
  * debug info), and the first of each is logged.
  *
@@ -62,19 +84,28 @@
  * @module
  */
 
-import type {
-  AgentEvent,
-  AgentHooks,
-  AgentMessage,
-  AgentSessionSpec,
-  AgentSink,
-  PermissionDecision,
-  PermissionMode,
-  ToolDetail,
-  UsageLimit,
+import {
+  type AgentEvent,
+  type AgentHooks,
+  type AgentMessage,
+  type AgentSessionSpec,
+  type AgentSink,
+  askUser,
+  type PermissionDecision,
+  type PermissionMode,
+  type ToolDetail,
+  type UsageLimit,
 } from "./adapter.ts";
 import { UnknownEvents } from "./cli-version.ts";
 import { isAuthError, plainLine } from "./claude-stream.ts";
+import {
+  codexPlanItems,
+  planLine,
+  QUESTION_TOOL,
+  schemaContent,
+  schemaQuestions,
+  type UserQuestion,
+} from "./interactive.ts";
 
 /** Printed by the hidden PTY's wrapper once the terminal is in raw mode, before Codex starts. */
 export const CODEX_READY = '{"type":"qutty_codex_ready"}';
@@ -360,8 +391,15 @@ function toolResult(
     }
     case "webSearch":
     case "imageView":
-    case "collabAgentToolCall":
       return { text: "", isError: failed };
+    case "collabAgentToolCall": {
+      // What the sub-agents said last (their `agentsStates`).
+      const states = isObj(item.agentsStates) ? item.agentsStates : {};
+      const text = Object.values(states).filter(isObj).map((s) =>
+        str(s.message) ?? ""
+      ).filter(Boolean).join("\n\n");
+      return { text, isError: failed || item.status === "interrupted" };
+    }
   }
   return undefined;
 }
@@ -463,7 +501,6 @@ const SKIPPED_NOTIFICATIONS = new Set([
   "thread/readState/changed",
   "thread/queue/changed",
   "turn/diff/updated",
-  "turn/plan/updated",
   "turn/moderationMetadata",
   "item/plan/delta",
   "item/fileChange/outputDelta",
@@ -536,6 +573,10 @@ export class CodexAppServer {
   #unknown = new UnknownEvents();
   /** This turn already reported a failed login. */
   #authFailed = false;
+  /** Sub-agent threads → the `collabAgentToolCall` item that talks to them (their rows' parent). */
+  #subThreads = new Map<string, string>();
+  /** The plan line last shown (a repeat is not shown again). */
+  #plan: string | undefined;
 
   constructor(opts: CodexClientOptions) {
     this.#opts = opts;
@@ -838,14 +879,28 @@ export class CodexAppServer {
 
   // --- the server's requests ---------------------------------------------------------------
 
+  /** An item's id as the tile knows it: a sub-agent thread's are prefixed with the thread's. */
+  #key(threadId: unknown, itemId: string): string {
+    const t = str(threadId);
+    return t && this.#threadId && t !== this.#threadId &&
+        this.#subThreads.has(t)
+      ? `${t}/${itemId}`
+      : itemId;
+  }
+
   async #serverRequest(
     id: number | string,
     method: string,
     params: Json,
   ): Promise<void> {
     switch (method) {
+      case "item/tool/requestUserInput":
+        return this.#answer(id, await this.#userInput(params));
+      case "mcpServer/elicitation/request":
+        return this.#answer(id, await this.#elicitation(params));
       case "item/commandExecution/requestApproval": {
-        const itemId = str(params.itemId);
+        const rawId = str(params.itemId);
+        const itemId = rawId ? this.#key(params.threadId, rawId) : undefined;
         const item = itemId ? this.#items.get(itemId) : undefined;
         const command = str(params.command) ?? str(item?.command) ?? "";
         const decision = await this.#opts.hooks.approve({
@@ -860,7 +915,8 @@ export class CodexAppServer {
         return this.#answer(id, { decision: DECISIONS[decision] });
       }
       case "item/fileChange/requestApproval": {
-        const itemId = str(params.itemId);
+        const rawId = str(params.itemId);
+        const itemId = rawId ? this.#key(params.threadId, rawId) : undefined;
         const item = itemId ? this.#items.get(itemId) : undefined;
         const shape = item ? toolShape(item) : undefined;
         const decision = await this.#opts.hooks.approve({
@@ -884,13 +940,97 @@ export class CodexAppServer {
     }
   }
 
+  /** `item/tool/requestUserInput`: a question card; its answers by question id. */
+  async #userInput(params: Json): Promise<unknown> {
+    const raw = Array.isArray(params.questions)
+      ? params.questions.filter(isObj)
+      : [];
+    const questions: UserQuestion[] = raw.flatMap((q) => {
+      const id = str(q.id);
+      const question = str(q.question);
+      if (!id || !question) return [];
+      const options = Array.isArray(q.options)
+        ? q.options.filter(isObj).flatMap((o) =>
+          str(o.label)
+            ? [{
+              label: str(o.label)!,
+              ...(str(o.description)
+                ? { description: str(o.description)! }
+                : {}),
+            }]
+            : []
+        )
+        : [];
+      return [{
+        id,
+        question,
+        ...(str(q.header) ? { header: str(q.header)! } : {}),
+        options,
+        // Free text when Codex offers "Other", or when there is nothing to pick.
+        ...(q.isOther === true || options.length === 0 ? {} : { other: false }),
+        ...(q.isSecret === true ? { secret: true } : {}),
+      }];
+    });
+    const itemId = str(params.itemId);
+    const answer = await askUser(this.#opts.hooks, {
+      toolName: QUESTION_TOOL,
+      input: { questions },
+      ...(itemId ? { toolUseId: this.#key(params.threadId, itemId) } : {}),
+    });
+    const answers: Record<string, { answers: string[] }> = {};
+    if (answer.decision !== "deny") {
+      for (const q of questions) {
+        const a = (answer.answers?.[q.id] ?? []).filter((s) => s.trim());
+        if (a.length > 0) answers[q.id] = { answers: a };
+      }
+    }
+    return { answers };
+  }
+
+  /** `mcpServer/elicitation/request`: a form is a question card; anything else is declined. */
+  async #elicitation(params: Json): Promise<unknown> {
+    const mode = str(params.mode) ?? "form";
+    const message = str(params.message) ?? "";
+    const server = str(params.serverName) ?? "an MCP server";
+    if (mode !== "form" && mode !== "openai/form" && mode !== "openaiForm") {
+      this.#log(`declined ${mode} elicitation from ${server}`);
+      return { action: "decline", content: null, _meta: null };
+    }
+    const schema = params.requestedSchema;
+    const questions = schemaQuestions(schema, message || `${server} asks`);
+    const answer = await askUser(this.#opts.hooks, {
+      toolName: QUESTION_TOOL,
+      input: { questions, message, server },
+    });
+    if (answer.decision === "deny") {
+      return { action: "decline", content: null, _meta: null };
+    }
+    // A plain confirmation (no fields): its Accept / Decline.
+    if (questions.length === 1 && questions[0].id === "") {
+      const ok = answer.answers?.[""]?.[0] !== "Decline";
+      return {
+        action: ok ? "accept" : "decline",
+        content: ok ? {} : null,
+        _meta: null,
+      };
+    }
+    const content = schemaContent(schema, answer.answers ?? {});
+    return content
+      ? { action: "accept", content, _meta: null }
+      : { action: "decline", content: null, _meta: null };
+  }
+
   // --- notifications -----------------------------------------------------------------------
 
   #notification(method: string, p: Json): void {
     const at = this.#now();
-    if (
-      str(p.threadId) && this.#threadId && str(p.threadId) !== this.#threadId
-    ) return; // another thread (a subagent's)
+    const thread = str(p.threadId);
+    if (thread && this.#threadId && thread !== this.#threadId) {
+      // A sub-agent's thread: its items go under the call that talks to it; the rest is its own.
+      const parent = this.#subThreads.get(thread);
+      if (parent) this.#subNotification(method, p, { parent, thread }, at);
+      return;
+    }
     switch (method) {
       case "turn/started": {
         const turn = isObj(p.turn) ? p.turn : {};
@@ -930,13 +1070,16 @@ export class CodexAppServer {
         }
         return;
       }
-      case "item/commandExecution/outputDelta": {
-        const itemId = str(p.itemId);
-        if (!itemId) return;
-        this.#output.set(
-          itemId,
-          (this.#output.get(itemId) ?? "") + (str(p.delta) ?? ""),
-        );
+      case "item/commandExecution/outputDelta":
+        return this.#outputDelta(str(p.itemId), str(p.delta) ?? "", at);
+      case "turn/plan/updated": {
+        const items = codexPlanItems(p.plan);
+        this.#emit({ kind: "todos", items, at });
+        const line = planLine(items);
+        if (line && line !== this.#plan) {
+          this.#plan = line;
+          this.#emit({ kind: "notice", text: line, topic: "plan", at });
+        }
         return;
       }
       case "thread/tokenUsage/updated": {
@@ -1033,30 +1176,106 @@ export class CodexAppServer {
     });
   }
 
-  #itemStarted(item: Json, at: number): void {
-    const id = str(item.id);
-    if (!id) return;
+  /** More of a command's output: kept (a completed item without its own), and shown live. */
+  #outputDelta(itemId: string | undefined, delta: string, at: number): void {
+    if (!itemId || !delta) return;
+    this.#output.set(itemId, (this.#output.get(itemId) ?? "") + delta);
+    this.#emit({ kind: "toolOutput", id: itemId, delta, at });
+  }
+
+  /** A sub-agent thread's notification: its items, nested under the call that talks to it. */
+  #subNotification(
+    method: string,
+    p: Json,
+    sub: { parent: string; thread: string },
+    at: number,
+  ): void {
+    const key = (id: string) => `${sub.thread}/${id}`;
+    switch (method) {
+      case "item/started":
+        return this.#itemStarted(isObj(p.item) ? p.item : {}, at, sub);
+      case "item/completed":
+        return this.#itemCompleted(isObj(p.item) ? p.item : {}, at, sub);
+      case "item/agentMessage/delta": {
+        const itemId = str(p.itemId);
+        const delta = str(p.delta);
+        if (!itemId || !delta) return;
+        this.#streamed.add(key(itemId));
+        this.#emit({
+          kind: "text",
+          id: key(itemId),
+          delta,
+          parent: sub.parent,
+          at,
+        });
+        return;
+      }
+      case "item/commandExecution/outputDelta": {
+        const itemId = str(p.itemId);
+        return this.#outputDelta(
+          itemId ? key(itemId) : undefined,
+          str(p.delta) ?? "",
+          at,
+        );
+      }
+    }
+  }
+
+  /** The threads a sub-agent call talks to: their items nest under it from now. */
+  #collab(item: Json, id: string): void {
+    if (item.type !== "collabAgentToolCall") return;
+    for (
+      const t of Array.isArray(item.receiverThreadIds)
+        ? item.receiverThreadIds
+        : []
+    ) {
+      if (
+        typeof t === "string" && t !== this.#threadId &&
+        !this.#subThreads.has(t)
+      ) {
+        this.#subThreads.set(t, id);
+      }
+    }
+  }
+
+  #itemStarted(
+    item: Json,
+    at: number,
+    sub?: { parent: string; thread: string },
+  ): void {
+    const raw = str(item.id);
+    if (!raw) return;
+    const id = sub ? `${sub.thread}/${raw}` : raw;
+    const parent = sub ? { parent: sub.parent } : {};
     this.#items.set(id, item);
+    if (!sub) this.#collab(item, id);
     if (item.type === "reasoning") {
-      this.#emit({ kind: "thinking", id, delta: "", at });
+      this.#emit({ kind: "thinking", id, delta: "", ...parent, at });
       return;
     }
     const shape = toolShape(item);
     if (!shape) return;
-    this.#emit({ kind: "toolStart", id, name: shape.name, at });
-    this.#emit({ kind: "toolInput", id, ...shape, at });
+    this.#emit({ kind: "toolStart", id, name: shape.name, ...parent, at });
+    this.#emit({ kind: "toolInput", id, ...shape, ...parent, at });
   }
 
-  #itemCompleted(item: Json, at: number): void {
-    const id = str(item.id);
-    if (!id) return;
+  #itemCompleted(
+    item: Json,
+    at: number,
+    sub?: { parent: string; thread: string },
+  ): void {
+    const raw = str(item.id);
+    if (!raw) return;
+    const id = sub ? `${sub.thread}/${raw}` : raw;
+    const parent = sub ? { parent: sub.parent } : {};
     const seen = this.#items.get(id);
     this.#items.delete(id);
+    if (!sub) this.#collab(item, id);
     switch (item.type) {
       case "agentMessage": {
         const text = str(item.text);
         if (!this.#streamed.delete(id) && text) {
-          this.#emit({ kind: "text", id, delta: text, at });
+          this.#emit({ kind: "text", id, delta: text, ...parent, at });
         }
         return;
       }
@@ -1067,15 +1286,20 @@ export class CodexAppServer {
           ...(Array.isArray(item.content) ? item.content : []),
         ].filter((s): s is string => typeof s === "string" && s.length > 0);
         if (parts.length > 0) {
-          this.#emit({ kind: "thinking", id, delta: parts.join("\n\n"), at });
+          this.#emit({
+            kind: "thinking",
+            id,
+            delta: parts.join("\n\n"),
+            ...parent,
+            at,
+          });
         }
         return;
       }
       case "plan": {
+        // The plan Codex wrote out (Plan mode): a plan card.
         const text = str(item.text);
-        if (text) {
-          this.#emit({ kind: "text", id, delta: `**Plan**\n\n${text}`, at });
-        }
+        if (text && !sub) this.#emit({ kind: "plan", id, text, at });
         return;
       }
     }
@@ -1087,11 +1311,11 @@ export class CodexAppServer {
       return;
     }
     if (!seen) {
-      this.#emit({ kind: "toolStart", id, name: shape.name, at });
+      this.#emit({ kind: "toolStart", id, name: shape.name, ...parent, at });
     }
     // The completed item's input is the whole one (a file change's diffs may have grown).
-    this.#emit({ kind: "toolInput", id, ...shape, at });
-    this.#emit({ kind: "toolResult", id, ...result, at });
+    this.#emit({ kind: "toolInput", id, ...shape, ...parent, at });
+    this.#emit({ kind: "toolResult", id, ...result, ...parent, at });
   }
 
   #turnCompleted(turn: Json, at: number): void {
@@ -1137,5 +1361,6 @@ export class CodexAppServer {
     }
     this.#streamed.clear();
     this.#output.clear();
+    this.#plan = undefined;
   }
 }

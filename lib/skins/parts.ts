@@ -64,6 +64,26 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   ),
   part("agent-tool", "A tool call's card in an agent tile's transcript."),
   part("agent-permission", "A permission question's card (Allow / Deny)."),
+  part(
+    "agent-question",
+    "The agent's question card: options, Other, Answer / Dismiss; `.is-open`.",
+  ),
+  part(
+    "agent-plan",
+    "A plan card: the plan, Approve / Keep planning; `.is-open`, `[data-decision]`.",
+  ),
+  part(
+    "agent-todos",
+    "The to-do checklist over an agent tile's transcript (sticky); `[data-open]`.",
+  ),
+  part(
+    "agent-subagent",
+    "A subagent's tool call with its work nested under it; `[data-open]`, `[data-status]`.",
+  ),
+  part(
+    "agent-queue",
+    'The queued messages over the prompt box (edit, remove, Send now, Clear); `[data-paused="true"]`.',
+  ),
   part("agent-welcome", "An agent tile's empty state (its avatar and folder)."),
   part(
     "agent-jump",

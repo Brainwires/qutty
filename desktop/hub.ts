@@ -193,12 +193,14 @@ import type {
   AgentSessions,
   AgentStartRequest,
   AgentUpdate,
+  QueueOp,
 } from "../lib/agent/sessions.ts";
 import {
   type AgentAdapter,
   agentDefaultName,
   type AgentKind,
   type AgentSessionSpec,
+  type AnswerDetail,
 } from "../lib/agent/adapter.ts";
 import {
   agentSessions,
@@ -208,6 +210,7 @@ import {
   answerAgentInput,
   claudeHistory,
   idInput,
+  queueAgentInput,
   renameAgentInput,
   restartAgentInput,
   revertAgentInput,
@@ -1880,8 +1883,22 @@ export default defineDesktopExtension({
           id: string;
           requestId: string;
           decision: "allow" | "always" | "deny";
+          detail?: AnswerDetail;
         };
-        return requireService().agents.answer(a.id, a.requestId, a.decision);
+        return requireService().agents.answer(
+          a.id,
+          a.requestId,
+          a.decision,
+          a.detail,
+        );
+      },
+    },
+    /** Change the queue of messages waiting (edit, remove, clear, send now). */
+    agentQueue: {
+      input: queueAgentInput,
+      handler: (args: unknown): boolean => {
+        const { id, op } = args as { id: string; op: QueueOp };
+        return requireService().agents.queue(id, op);
       },
     },
     /** Another model, mode or effort (the session resumes), or a new session. */

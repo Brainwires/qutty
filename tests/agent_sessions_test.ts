@@ -312,7 +312,7 @@ Deno.test("permission round trip through the hub: approve_tool → the tile → 
   assertEquals(JSON.parse(resultText(await other)).behavior, "deny");
 });
 
-Deno.test("interrupt: open questions are denied, the queue dropped, the adapter told", async () => {
+Deno.test("interrupt: open questions are denied, the queue kept (paused), the adapter told", async () => {
   const { sessions, adapters, flush } = setup();
   sessions.start({ cwd: "/w" });
   sessions.send("agent-1", { text: "work" });
@@ -325,7 +325,14 @@ Deno.test("interrupt: open questions are denied, the queue dropped, the adapter 
   assertEquals(await answer, "deny");
   assertEquals(a.interrupts, 1);
   const t = sessions.snapshot("agent-1")!.transcript;
-  assertEquals([t.running, t.queue, t.asking], [false, [], []]);
+  // The queue waits for Send now (it did not go out when the turn ended).
+  assertEquals([t.running, t.queue, t.queuePaused, t.asking], [
+    false,
+    ["later"],
+    true,
+    [],
+  ]);
+  assertEquals(a.sent.map((m) => m.text), ["work"]);
   const footer = t.rows.at(-1)!;
   assert(footer.type === "footer");
   assertEquals(footer.outcome, "interrupted");
@@ -511,7 +518,8 @@ Deno.test("an adapter that cannot start rejects the hub's question as deny", asy
     "no claude",
   );
   assertEquals(
-    await sessions.approve("agent-9", { toolName: "Bash", input: {} }),
+    (await sessions.approve("agent-9", { toolName: "Bash", input: {} }))
+      .decision,
     "deny",
   );
 });
