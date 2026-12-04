@@ -409,6 +409,8 @@ const KNOWN_SYSTEM = new Set([
 
 /** Line types the parser knowingly skips. */
 const SKIPPED_TYPES = new Set([
+  // The hidden PTY wrapper's own ready line (AGENT_READY), not Claude Code's.
+  "qutty_agent_ready",
   "control_response",
   "control_cancel_request",
   "keep_alive",
@@ -618,7 +620,6 @@ export class ClaudeStreamParser {
             at,
           });
         }
-        this.#window(v.modelUsage, at, out);
         out.push({
           kind: "turnEnd",
           isError: v.is_error === true || v.subtype !== "success",
@@ -637,6 +638,8 @@ export class ClaudeStreamParser {
             : {}),
           at,
         });
+        // The context window's size, after the turn's end (what ended it comes first).
+        this.#window(v.modelUsage, at, out);
         this.#streamedText.clear();
         this.#streamedThinking.clear();
         this.#wholeText.clear();
