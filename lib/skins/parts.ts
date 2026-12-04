@@ -147,6 +147,6 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   cls("empty", "The message shown when no tile is open."),
   part(
     "companion-glass",
-    "The companion's tinted glass over the blur behind it, where it is over a web page.",
+    "The rounded glass card behind the companion, where it is over a web page.",
   ),
 ];

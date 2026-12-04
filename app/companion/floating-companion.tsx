@@ -25,11 +25,10 @@
 // window, which the app sizes and places to the companion's place; it shows that window's bubbles
 // and questions, and draws nothing (catching no click) while the hub says it is hidden: its window
 // is not the one in use, or is minimized. The window closes it; it never closes itself.
-// Over a web page it blurs what is behind it, in the companion's own colours (Settings → Companion
-// → Blur behind the companion over web pages; app/companion/use-dock-glass.ts): its window gets a
-// native backdrop and is fitted to what it shows, and the companion's tint is drawn over that. A
-// dock takes the skin's colours (and a skin may restyle the glass, `companion-glass`); the floating
-// window keeps the chosen theme.
+// Over a web page it draws a rounded glass card behind the companion, in its own colours (Settings
+// → Companion → Glass card behind the companion over web pages; app/companion/use-dock-glass.ts),
+// and its window is fitted to the card. A dock takes the skin's colours (and a skin may restyle
+// the card, `companion-glass`); the floating window keeps the chosen theme.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "denext";
 import { CompanionOverlay } from "./companion-overlay.tsx";
@@ -233,6 +232,7 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
       data-testid={dock ? "companion-dock" : "floating-companion"}
       data-dock={dock ? "true" : undefined}
       data-dock-fit={glass.fit ? "true" : undefined}
+      data-dock-native={glass.native ? "true" : undefined}
       {...{ [DOCK_HIDDEN]: hidden ? "true" : undefined }}
     >
       {glass.glass && !hidden && (
@@ -240,6 +240,7 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
           class="companion-glass"
           data-part="companion-glass"
           data-testid="companion-glass"
+          data-companion-hit=""
           aria-hidden="true"
         />
       )}

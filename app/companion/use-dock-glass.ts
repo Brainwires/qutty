@@ -1,35 +1,48 @@
-// The blur behind the companion where it is docked over a web page (Settings → Companion → Blur
-// behind the companion over web pages; lib/companion/glass.ts): the dock's page
-// (app/companion/floating-companion.tsx with `dock`) puts a native backdrop behind itself and has
-// its window fitted to what it shows (desktop/companion-dock.ts `fit`).
+// The glass card behind the companion where it is docked over a web page (Settings → Companion →
+// Glass card behind the companion over web pages; lib/companion/glass.ts): the dock's page
+// (app/companion/floating-companion.tsx with `dock`) draws a rounded card in CSS behind the
+// companion, its buttons, and its bubble or chat box while one shows (`[data-part="companion-glass"]`),
+// and has its window fitted to it (desktop/companion-dock.ts `fit`).
 //
-// The page's CSS can't blur the web page: that is drawn by another window. So the dock's own
-// window gets the backdrop (`setWindowBackdrop`: macOS vibrancy; on Linux, KWin's blur), which
-// covers the whole window. To keep it from showing as a frosted rectangle, the window is cut to
-// what the page draws (the companion and its buttons, growing to the bubble or the chat box while
-// one shows) from the companion's corner, and to 1 x 1 while the dock is hidden; the page lays the
-// companion out at the dock's whole width meanwhile (`--dock-frame-width`), so cutting the window
-// never reflows it. The companion's tint and rounded edge are the glass element over the
-// backdrop (`[data-part="companion-glass"]`).
+// The page's CSS can't blur the web page: that is drawn by another window, which
+// `backdrop-filter` doesn't see. So the card is a tint opaque enough to stand on its own. Its box
+// is measured here: round what the page draws (lib/companion/dock.ts `dockCardBox`), as
+// `left` / `width` / `height` and `bottom` (`top` in a top corner) on the card, so it stays put as
+// the window grows from its corner. The window is cut to the card from the companion's corner,
+// with `DOCK_SHADOW_PAD` round it so the card's shadow isn't clipped, and to 1 x 1 while the dock
+// is hidden; the page lays the companion out at the dock's whole width meanwhile
+// (`--dock-frame-width`), `--dock-pad` + `DOCK_FIT_PAD` in from the window's corner edges, so
+// cutting the window never reflows it. Outside the card the window stays fully transparent and
+// lets clicks through (app/companion/use-floating-window.ts; the card itself catches them).
 //
-// Turning the backdrop on and off: once, when the dock's page is ready (and again when the setting
-// changes), never as the dock shows and hides. On macOS putting vibrancy on or off moves the web
-// view into or out of an effect view, so it is not done on every show; hiding cuts the window to
-// 1 x 1 instead (desktop/companion-dock.ts), and moving or resizing a window never takes the
-// keyboard. In order: the window is fitted first, then the backdrop put on (no frame of a
-// full-size frosted window); off, the backdrop goes first, then the window covers the dock again.
-// A theme of the other scheme changes only the material. No timer anywhere.
+// A native backdrop under the card (macOS vibrancy) is OFF for now: the runtime draws it inactive
+// (the dock's window is never key) and square, a flat dark rectangle. It comes back only where
+// `windowCapabilities()` reports both of lib/companion/glass.ts's `VIBRANCY_STATE_CAP` and
+// `VIBRANCY_CORNER_RADIUS_CAP` (Denext's `vibrancyState` and `vibrancyCornerRadius`, after 4.24):
+// then it is put on once, when the dock's page is ready (and again when the setting changes),
+// never as the dock shows and hides, kept active and rounded like the card, with no shadow room
+// (the material covers the whole window, so the card then fills it). In order: the window is
+// fitted first, then the backdrop put on; off, the backdrop goes first, then the window covers the
+// dock again. A theme of the other scheme changes only the material. No timer anywhere.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "denext";
 import { setWindowBackdrop, windowCapabilities } from "denext/desktop/window";
-import { appCapabilities } from "denext/desktop/app";
 import {
   type CompanionDockState,
+  DOCK_FIT_PAD,
+  DOCK_SHADOW_PAD,
   type DockBox,
+  dockCardBox,
+  dockCardRadius,
   dockFitExtent,
   type DockSize,
 } from "../../lib/companion/dock.ts";
-import { glassBackdrop, type GlassCaps } from "../../lib/companion/glass.ts";
+import {
+  type GlassBackdrop,
+  glassBackdrop,
+  type GlassCaps,
+  glassCapsOf,
+} from "../../lib/companion/glass.ts";
 import type { CompanionCorner } from "../../lib/companion/protocol.ts";
 import type { ColorTheme } from "../../lib/workspace/themes.ts";
 import type { PtyBackend } from "../../lib/pty-client.ts";
@@ -37,6 +50,18 @@ import { followLayout } from "./use-floating-window.ts";
 
 /** The custom property the dock's overlay takes its width from while its window is fitted. */
 const FRAME_WIDTH = "--dock-frame-width";
+/** The room the fitted window has round the dock's rectangle (the card's shadow). */
+const PAD = "--dock-pad";
+/** The room inside the card round what it holds. */
+const CARD_PAD = "--dock-card-pad";
+/** The most the card's corners may be rounded for its size (lib/companion/dock.ts). */
+const RADIUS_CAP = "--dock-card-radius-cap";
+
+/** The card's attribute once it is laid out (unseen before). */
+const PLACED = "data-placed";
+
+/** The card's element under the page's root. */
+const CARD = '[data-part="companion-glass"]';
 
 const boxOf = (r: DOMRect): DockBox => ({
   left: r.left,
@@ -56,20 +81,86 @@ function drawnParts(overlay: Element): Element[] {
   );
 }
 
+/** Whether `e` shows anything (an empty bubble slot keeps a few pixels of padding, but no card). */
+function showsSomething(e: Element): boolean {
+  return e.childElementCount > 0 || (e.textContent ?? "").trim() !== "";
+}
+
+/** What the page under `root` draws now, and the window's page box. */
+function measure(
+  root: Element,
+): { view: DockBox; parts: DockBox[] } | null {
+  const overlay = root.querySelector(".companion-overlay");
+  if (!overlay) return null;
+  const doc = root.ownerDocument.documentElement;
+  return {
+    view: { left: 0, top: 0, right: doc.clientWidth, bottom: doc.clientHeight },
+    parts: drawnParts(overlay).filter(showsSomething).map((e) =>
+      boxOf(e.getBoundingClientRect())
+    ),
+  };
+}
+
 /** How much of the dock's rectangle the page under `root` draws now (lib/companion/dock.ts). */
 function drawnExtent(
   root: Element,
   corner: CompanionCorner,
   frame: DockSize,
+  pad: number,
 ): DockSize | null {
-  const overlay = root.querySelector(".companion-overlay");
-  if (!overlay) return null;
-  return dockFitExtent(
-    boxOf(overlay.getBoundingClientRect()),
-    drawnParts(overlay).map((e) => boxOf(e.getBoundingClientRect())),
-    corner,
-    frame,
-  );
+  const m = measure(root);
+  return m ? dockFitExtent(m.view, m.parts, corner, frame, pad) : null;
+}
+
+/**
+ * Lay the card under `root` round what the page draws (`native`: it fills the window, under the
+ * backdrop, and the CSS does that).
+ */
+function placeCard(
+  root: Element,
+  corner: CompanionCorner,
+  native: boolean,
+): void {
+  const card = root.querySelector<HTMLElement>(CARD);
+  if (!card) return;
+  const m = native ? null : measure(root);
+  const box = m ? dockCardBox(m.parts) : null;
+  const s = card.style;
+  if (!box || !m) {
+    for (const p of ["left", "top", "bottom", "width", "height"]) {
+      s.removeProperty(p);
+    }
+    s.removeProperty(RADIUS_CAP);
+    card.removeAttribute(PLACED);
+    return;
+  }
+  const width = box.right - box.left;
+  const height = box.bottom - box.top;
+  s.left = `${box.left}px`;
+  s.width = `${width}px`;
+  s.height = `${height}px`;
+  if (corner.startsWith("top")) {
+    s.top = `${box.top - m.view.top}px`;
+    s.removeProperty("bottom");
+  } else {
+    s.bottom = `${m.view.bottom - box.bottom}px`;
+    s.removeProperty("top");
+  }
+  s.setProperty(RADIUS_CAP, `${dockCardRadius(width, height)}px`);
+  card.setAttribute(PLACED, "true");
+}
+
+/** `setWindowBackdrop`'s options for `plan`, with the fields Denext 4.24's types don't have yet. */
+function backdropOptions(
+  plan: GlassBackdrop,
+): Parameters<typeof setWindowBackdrop>[1] {
+  // `state` and `cornerRadius` come with Denext after 4.24 (see VIBRANCY_STATE_CAP in
+  // lib/companion/glass.ts); this only runs where `windowCapabilities()` reports them.
+  return {
+    material: plan.material,
+    state: plan.state,
+    cornerRadius: plan.cornerRadius,
+  } as Parameters<typeof setWindowBackdrop>[1];
 }
 
 export interface UseDockGlassOptions {
@@ -80,29 +171,33 @@ export interface UseDockGlassOptions {
   dock: boolean;
   /** The dock's state, from the hub. */
   state: CompanionDockState | null;
-  /** Settings → Companion → Blur behind the companion over web pages. */
+  /** Settings → Companion → Glass card behind the companion over web pages. */
   enabled: boolean;
   /** The theme's scheme: the macOS material (lib/companion/glass.ts `glassBackdrop`). */
   scheme: ColorTheme["scheme"];
 }
 
 export interface DockGlass {
-  /** The window is fitted to what the page draws: lay the overlay out at the dock's width. */
+  /** The window is fitted to the card: lay the overlay out at the dock's width, inset. */
   fit: boolean;
-  /** The backdrop is behind the page: draw the companion's tint over it. */
+  /** Draw the card. */
   glass: boolean;
+  /** A native backdrop is behind the page: the card fills the window over it. */
+  native: boolean;
 }
 
-/** The blur behind a dock's companion; see the module comment. */
+/** The glass card behind a dock's companion; see the module comment. */
 export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
   const { root, backend, dock, state, enabled, scheme } = opts;
   const [caps, setCaps] = useState<GlassCaps | null>(null);
-  const [glass, setGlass] = useState(false);
-  /** The backdrop's steps, one after another (on, material, off). */
+  const [native, setNative] = useState(false);
+  /** The runtime said no to the backdrop: the card alone from now. */
+  const [refused, setRefused] = useState(false);
+  /** The window's steps, one after another (fit, backdrop on, material, off). */
   const chain = useRef<Promise<void>>(Promise.resolve());
   const run = (step: () => Promise<void>) => {
     chain.current = chain.current.then(step).catch((e) =>
-      console.warn("companion: could not change the blur behind it", e)
+      console.warn("companion: could not change the glass behind it", e)
     );
   };
 
@@ -110,12 +205,8 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
   useEffect(() => {
     if (!dock) return;
     let live = true;
-    Promise.all([
-      windowCapabilities(),
-      appCapabilities().catch(() => null),
-    ]).then(
-      ([w, a]) =>
-        live && setCaps({ vibrancy: w.vibrancy, windowBlur: a?.windowBlur }),
+    windowCapabilities().then(
+      (w) => live && setCaps(glassCapsOf(w)),
       () => {/* off desktop: no backdrop */},
     );
     return () => {
@@ -123,77 +214,90 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
     };
   }, [dock]);
 
-  const plan = glassBackdrop(caps, scheme);
   const frame = state?.frame ?? null;
-  const kind = dock && enabled && backend && state?.ready && frame
-    ? plan?.backdrop ?? null
-    : null;
-  const material = plan?.backdrop === "vibrancy" ? plan.material : null;
-  const latest = useRef({ material, corner: state?.corner, frame });
-  latest.current = { material, corner: state?.corner, frame };
+  const card = dock && enabled && backend !== null && state?.ready === true &&
+    frame !== null;
+  const plan = card && !refused ? glassBackdrop(caps, scheme) : null;
+  const kind = plan?.backdrop ?? null;
+  const material = plan?.material ?? null;
+  // Room for the card's shadow, but none under a backdrop (the material fills the window).
+  const pad = kind ? 0 : DOCK_SHADOW_PAD;
+  const latest = useRef({ material, corner: state?.corner, frame, pad, plan });
+  latest.current = { material, corner: state?.corner, frame, pad, plan };
   const shown = state?.shown === true;
   const shownRef = useRef(shown);
   shownRef.current = shown;
 
-  // The overlay keeps the dock's whole width while the window is cut to less of it.
+  // The overlay keeps the dock's whole width while the window is cut to less of it, inset by the
+  // shadow's room and the card's.
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    if (kind && frame) el.style.setProperty(FRAME_WIDTH, `${frame.width}px`);
-    else el.style.removeProperty(FRAME_WIDTH);
-  }, [kind, frame?.width]);
+    if (card && frame) {
+      el.style.setProperty(FRAME_WIDTH, `${frame.width}px`);
+      el.style.setProperty(PAD, `${pad}px`);
+      el.style.setProperty(CARD_PAD, `${DOCK_FIT_PAD}px`);
+    } else {
+      el.style.removeProperty(FRAME_WIDTH);
+      el.style.removeProperty(PAD);
+      el.style.removeProperty(CARD_PAD);
+    }
+  }, [card, frame?.width, pad]);
 
-  // On: fit the window to what is drawn, then put the backdrop behind it. Off (the setting, the
-  // page going): the backdrop first, then the whole dock again.
+  // On: fit the window to the card, then (where the runtime can) put the backdrop behind it. Off
+  // (the setting, the page going): the backdrop first, then the whole dock again.
   const applied = useRef<string | null>(null);
   useEffect(() => {
-    if (!kind || !backend) return;
+    if (!card || !backend) return;
     let on = false;
     run(async () => {
-      const { corner, frame: f } = latest.current;
+      const { corner, frame: f, pad: p, plan: b } = latest.current;
       const el = root.current;
       const extent = shownRef.current && el && corner && f
-        ? drawnExtent(el, corner, f)
+        ? drawnExtent(el, corner, f, p)
         : null;
       await backend.companionDockFit(
-        extent ? { fit: true, extent } : { fit: true },
+        extent ? { fit: true, extent, pad: p } : { fit: true, pad: p },
       );
-      const m = latest.current.material;
-      on = await setWindowBackdrop(kind, m ? { material: m } : {});
+      if (!kind || !b) return;
+      on = await setWindowBackdrop(kind, backdropOptions(b));
       if (!on) {
-        await backend.companionDockFit({ fit: false });
+        setRefused(true);
         return;
       }
-      applied.current = m;
-      setGlass(true);
+      applied.current = b.material;
+      setNative(true);
     });
     return () => {
-      setGlass(false);
+      setNative(false);
       run(async () => {
-        if (!on) return;
-        applied.current = null;
-        await setWindowBackdrop("none");
+        if (on) {
+          applied.current = null;
+          await setWindowBackdrop("none");
+        }
         await backend.companionDockFit({ fit: false });
       });
     };
-  }, [kind, backend]);
+  }, [card, kind, backend]);
 
   // A theme of the other scheme: the other material (the backdrop stays).
   useEffect(() => {
-    if (!glass || !material) return;
+    const b = latest.current.plan;
+    if (!native || !material || !b) return;
     run(async () => {
       if (applied.current === null || applied.current === material) return;
-      if (await setWindowBackdrop("vibrancy", { material })) {
+      if (await setWindowBackdrop("vibrancy", backdropOptions(b))) {
         applied.current = material;
       }
     });
-  }, [glass, material]);
+  }, [native, material]);
 
-  // Shown: fitted to what is drawn, again as it changes. Hidden, the hub has cut the window.
+  // Shown: the card laid round what is drawn and the window fitted to it, again as it changes.
+  // Hidden, the hub has cut the window.
   const corner = state?.corner;
   useEffect(() => {
     const el = root.current;
-    if (!glass || !shown || !backend || !el || !corner || !frame) return;
+    if (!card || !shown || !backend || !el || !corner || !frame) return;
     let last = "";
     return followLayout(
       el,
@@ -202,15 +306,17 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
         return overlay ? [overlay, ...drawnParts(overlay)] : [];
       },
       () => {
-        const extent = drawnExtent(el, corner, frame);
-        const key = extent ? `${extent.width}x${extent.height}` : "";
+        placeCard(el, corner, native);
+        const extent = drawnExtent(el, corner, frame, pad);
+        const key = extent ? `${extent.width}x${extent.height}+${pad}` : "";
         if (key === last) return;
         last = key;
-        backend.companionDockFit(extent ? { fit: true, extent } : { fit: true })
-          .catch(() => {});
+        backend.companionDockFit(
+          extent ? { fit: true, extent, pad } : { fit: true, pad },
+        ).catch(() => {});
       },
     );
-  }, [glass, shown, backend, corner, frame?.width, frame?.height]);
+  }, [card, shown, backend, corner, frame?.width, frame?.height, pad, native]);
 
-  return { fit: kind !== null, glass };
+  return { fit: card, glass: card, native };
 }

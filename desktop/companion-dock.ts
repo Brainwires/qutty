@@ -13,13 +13,13 @@
 //   where the window is now (a dock opened before stays on the Space it was opened on).
 //   Hiding is the page's (it draws nothing and lets every click by: `shown`), never the
 //   window's: showing a hidden non-activating window takes the keyboard on macOS.
-// - Under a blur (lib/companion/glass.ts: the page put a native backdrop behind itself, which
-//   covers the whole window) the page asks for its window fitted to what it shows (`fit`): cut to
-//   that much of the dock's rectangle from the companion's corner (lib/companion/dock.ts
-//   `dockFitRect`), and to 1 x 1 in that corner while hidden, so no frosted rectangle is left
-//   where nothing is drawn. Hidden, the window is cut at once; shown again, it grows only when the
-//   page has drawn and measured the companion (the next `fit`). Moving and resizing a window never
-//   takes the keyboard.
+// - On its glass card (lib/companion/glass.ts, app/companion/use-dock-glass.ts) the page asks for
+//   its window fitted to what it shows (`fit`): cut to that much of the dock's rectangle from the
+//   companion's corner, with room round it for the card's shadow (`pad`; lib/companion/dock.ts
+//   `dockFitRect`), and to 1 x 1 in that corner while hidden, so nothing is left where nothing is
+//   drawn (and, under a native backdrop, no frosted rectangle). Hidden, the window is cut at once;
+//   shown again, it grows only when the page has drawn and measured the companion (the next
+//   `fit`). Moving and resizing a window never takes the keyboard.
 // - It is not an app window for the rest of the app: like the floating companion's
 //   (desktop/companion-window.ts `isCompanionWindow`), tray mode, the Dock's reopen, the session
 //   and tile moves leave it out.
@@ -132,10 +132,12 @@ interface Dock {
   /** The dock has the keyboard (its chat box). */
   dockKey: boolean;
   minimized: boolean;
-  /** Its page has a backdrop: the window is fitted to what it shows. */
+  /** Its page draws its glass card: the window is fitted to what it shows. */
   fit: boolean;
   /** What the page shows while shown (`null`: hidden, or not measured since it showed). */
   extent: DockSize | null;
+  /** The room the fitted window has round the card (its shadow). */
+  pad: number;
   /** Stop following the workspace window and the dock's window. */
   offs: (() => void)[];
   /** Stop following the dock's window only (it is opened again on a full-screen switch). */
@@ -216,6 +218,7 @@ export class CompanionDocks {
       minimized: false,
       fit: false,
       extent: null,
+      pad: 0,
       offs: [],
       winOffs: [],
       told: "",
@@ -265,6 +268,7 @@ export class CompanionDocks {
     if (!d) return false;
     d.fit = request.fit;
     d.extent = request.fit && shownOf(d) ? request.extent ?? null : null;
+    d.pad = request.fit ? request.pad ?? 0 : 0;
     this.#place(d);
     return true;
   }
@@ -285,9 +289,10 @@ export class CompanionDocks {
     const deps = this.#deps;
     if (!deps) return;
     let win: OpenedDock;
-    // A new page: no backdrop until it puts one there.
+    // A new page: no card until it draws one.
     d.fit = false;
     d.extent = null;
+    d.pad = 0;
     try {
       win = deps.open(dockWindowOptions(this.#bounds(d)));
     } catch (e) {
@@ -346,7 +351,9 @@ export class CompanionDocks {
   /** Where `d`'s window goes on screen (`null`: the workspace window can't say). */
   #bounds(d: Dock): DockRect | null {
     const inner = innerOf(runtimeWindow(this.#deps?.parent(d.parent)));
-    const rect = d.fit ? dockFitRect(d.rect, d.corner, d.extent) : d.rect;
+    const rect = d.fit
+      ? dockFitRect(d.rect, d.corner, d.extent, d.pad)
+      : d.rect;
     return inner ? dockScreenBounds(inner, rect) : null;
   }
 
@@ -363,7 +370,7 @@ export class CompanionDocks {
   }
 
   #changed(d: Dock): void {
-    // Hidden under a backdrop: cut to nothing at once (it grows again when the page measures).
+    // Hidden while fitted: cut to nothing at once (it grows again when the page measures).
     if (d.fit && d.extent && !shownOf(d)) {
       d.extent = null;
       this.#place(d);
