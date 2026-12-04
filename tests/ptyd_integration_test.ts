@@ -14,6 +14,7 @@ import {
   type RemotePty,
 } from "../desktop/ptyd-client.ts";
 import { runtimeOpenPty } from "../desktop/pty.ts";
+import { PTYD_PROTOCOL } from "../lib/ptyd/protocol.ts";
 import { privateDir } from "../desktop/hub-socket.ts";
 import { until } from "./session_helpers.ts";
 import { posixOnly } from "./os_helpers.ts";
@@ -72,7 +73,7 @@ Deno.test({
       }
     });
     first = await connectPtyd(path);
-    assertEquals((await first.hello()).v, 1);
+    assertEquals((await first.hello()).v, PTYD_PROTOCOL);
     const pty = await first.open("pty-1", {
       cmd: "/bin/sh",
       args: [],
