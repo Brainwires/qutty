@@ -3,7 +3,8 @@
 // local IPC), real cmd.exe terminals through `Deno.openPty` (ConPTY). A client starts a shell and
 // sets a variable, lets it go and disconnects; a second client finds it, attaches with its
 // replay and the shell still has the variable; `info` answers from the daemon's runtime; a kill
-// ends it without a signal, and the daemon exits on its own.
+// ends it without a signal, and the daemon exits on its own. The pipe is behind a switch until
+// Denext can grant it in a build (lib/ptyd/tcp.ts `WINDOWS_PTYD_TRANSPORT`): the test asks for it.
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { runPtyDaemon } from "../desktop/ptyd.ts";
@@ -59,8 +60,8 @@ Deno.test({
   fn: async () => {
     // A pipe of this run's own: never the user's real daemon.
     const user = `t${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
-    assertEquals(await ptydDir(), "");
-    const path = ptydSocketPath("", PTYD_PROTOCOL, user);
+    assertEquals(await ptydDir("pipe"), "");
+    const path = ptydSocketPath("", PTYD_PROTOCOL, user, "pipe");
     assert(isPipePath(path), path);
     assert(path.endsWith(`.${user}.ptyd-${PTYD_PROTOCOL}`), path);
 
@@ -74,6 +75,7 @@ Deno.test({
     const running = runPtyDaemon({
       dir: "",
       user,
+      transport: "pipe",
       log: (m) => void logs.push(m),
       onListening: listening,
     }).finally(() => (ended = true));
@@ -97,9 +99,14 @@ Deno.test({
 
     // A second daemon for the same pipe leaves the first alone.
     const again: string[] = [];
-    await runPtyDaemon({ dir: "", user, log: (m) => void again.push(m) });
+    await runPtyDaemon({
+      dir: "",
+      user,
+      transport: "pipe",
+      log: (m) => void again.push(m),
+    });
     assert(again.some((m) => m.includes("already serves")), again.join("; "));
-    assertEquals(await otherDaemons("", user), []);
+    assertEquals(await otherDaemons("", user, "pipe"), []);
 
     const pty = await first.open("pty-1", {
       cmd: CMD,

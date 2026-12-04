@@ -161,9 +161,10 @@ copied to another PC (or unzipped from a download), SmartScreen says "Windows
 protected your PC": choose **More info → Run anyway**, or unblock the files
 first (`Get-ChildItem -Recurse Qutty-x64 | Unblock-File`). Only do that for a
 build you made yourself. Antivirus may also scan the new `.exe` on its first
-start, which makes it slow once. The package does not carry the agent hub's
-relay yet: its agents reach the hub only when it is started from the checkout
-folder (as above). `deno task desktop` is the way to run Qutty for now
+start, which makes it slow once. The package carries the agent hub's relay
+(`qutty-relay.exe` beside the `.exe`; build it first with
+`deno task relay:build`), so its agents reach the hub from any folder.
+`deno task desktop` is the way to run Qutty for now
 ([docs/windows.md](docs/windows.md)).
 
 **Voice (optional).** Push-to-talk and the companion's on-device voice (Whisper,
@@ -193,10 +194,12 @@ where Qutty finds it at its next start. The models are downloaded from Settings
 | The companion's per-process files                            | `%TEMP%\qutty\<pid>`                                                        |
 | API keys                                                     | Windows Credential Manager                                                  |
 | Agent integration (only when you install it from Settings)   | `%USERPROFILE%\.claude.json`, `.claude\settings.json`, `.codex\config.toml` |
+| The shell daemon's port file (kept shells)                   | `%LOCALAPPDATA%\org.qutty.Qutty\ptyd` (only you can open it)                |
 | Deno's cache, the Denext runtime                             | `%LOCALAPPDATA%\deno`                                                       |
 
 Closing a window keeps its terminals running while Qutty runs (in the tray);
-quitting ends them (kept shells across a quit are not on Windows yet, below).
+quitting ends them, or keeps them in the shell daemon for the next start when
+you choose "Keep Shells Running" (they end when you sign out).
 
 **Keys.** Windows Terminal's: the app's commands are Ctrl+Shift, so plain
 Ctrl+<key> always reaches the terminal (Ctrl+C is ^C).
@@ -226,8 +229,6 @@ Ctrl+<key> always reaches the terminal (Ctrl+C is ^C).
 - the agent hub inside WSL tiles (a WSL shell works; its agents do not reach the
   hub);
 - Hermes (it runs in WSL);
-- shells kept across a quit (the PTY daemon's pipe waits on a Denext grant): the
-  shells end at quit.
 
 **Troubleshooting.**
 

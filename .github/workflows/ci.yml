@@ -181,20 +181,22 @@ jobs:
         run: |
           deno task relay:build
           Get-Item tools/qutty-relay/target/release/qutty-relay.exe | Select-Object Name, Length
+      # menus, hub, pty and persist: persist is the PTY daemon's round trip (kept shells over
+      # 127.0.0.1, a port file and a token: desktop/ptyd-tcp.ts), required like the others.
       - name: Self-tests on the source build (deno task desktop)
         run: powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1
-      # Kept shells: the app cannot open the PTY daemon's pipe yet (a Denext grant, docs/windows.md
-      # "Follow-ups"), so this one reports without failing the job until that lands.
-      - name: Kept-shells self-test (known gap, informational)
-        continue-on-error: true
-        run: powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests persist -TimeoutSec 300
       - name: deno task desktop:package:windows --no-sign --format zip
         run: |
           deno task desktop:package:windows --no-sign --format zip
           Get-ChildItem dist | Select-Object Name, Length
-          Get-Item dist/Qutty-x64/Qutty-x64.exe, dist/Qutty-x64-windows.zip | Select-Object FullName, Length
-      - name: Self-test on the package (a ConPTY shell in the packaged app)
-        run: powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe -Tests pty
+          Get-Item dist/Qutty-x64/Qutty-x64.exe, dist/Qutty-x64/qutty-relay.exe, dist/Qutty-x64-windows.zip | Select-Object FullName, Length
+          # The zip carries the relay too.
+          $names = tar -tf dist/Qutty-x64-windows.zip
+          if (-not ($names | Where-Object { $_ -match 'Qutty-x64[\\/]qutty-relay\.exe$' })) { throw "the zip has no qutty-relay.exe" }
+      # The package started outside the checkout: the hub test finds only the relay it carries,
+      # and the PTY daemon is the packaged executable's own.
+      - name: Self-tests on the package (menus, hub with the bundled relay, pty, persist)
+        run: powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe
 
   # The voice library (rullama-audio-ffi: Whisper, Kokoro) on Windows, built as README.md's optional
   # voice step does (Rullama cloned next to Qutty, `deno task audio:lib`), then loaded and asked

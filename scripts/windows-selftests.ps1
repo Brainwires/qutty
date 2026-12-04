@@ -3,7 +3,7 @@
 # you on a PC after following the README's recipe:
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1    # the source build
-#   powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe -Tests pty
+#   powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe
 #
 # Each test starts the app with QUTTY_PTY_SELFTEST set, with no window shown, and waits for its
 # "<name> self-test: OK" line and exit code 0:
@@ -12,19 +12,23 @@
 #   menus    the native menu bar as the runtime gets it (desktop/menus-selftest.ts)
 #   hub      a tile's hook and MCP round trips through the installed qutty-relay, over the hub's
 #            TCP endpoint and a token (desktop/hub-selftest.ts; needs `deno task relay:build`)
-#   persist  a shell kept in the PTY daemon over its named pipe across a quit: two launches
-#            (desktop/persist-selftest.ts). Not in the default set: the app cannot open the
-#            daemon's pipe yet on Windows (it waits on Denext, docs/windows.md); `-Tests persist`.
+#   persist  the PTY daemon's round trip: a shell kept in the daemon across a quit, found again by
+#            the next launch (two launches, desktop/persist-selftest.ts). On Windows the daemon
+#            listens on 127.0.0.1 with a port file and a token in the profile's LOCALAPPDATA
+#            (desktop/ptyd-tcp.ts).
+#
+# With -Exe (a package) the app starts in the throwaway folder, not in this checkout, and without
+# QUTTY_RELAY, so the hub test finds only the relay the package carries beside its .exe.
 #
 # USERPROFILE, APPDATA, LOCALAPPDATA and TEMP point into a fresh folder, so your own app data,
-# ~\.qutty and kept shells are never touched (the daemon's pipe is named after the profile
-# folder); DENO_DIR stays where it is. Whatever the tests leave running under that folder is ended
-# at the end, by its path.
+# ~\.qutty and kept shells are never touched (the daemon's port file and lock are in that
+# LOCALAPPDATA); DENO_DIR stays where it is. Whatever the tests leave running under that folder,
+# or from -Exe, is ended at the end, by its path.
 
 param(
   # The app to start; default: the source build, `deno task desktop`.
   [string]$Exe = "",
-  [string[]]$Tests = @("menus", "hub", "pty"),
+  [string[]]$Tests = @("menus", "hub", "pty", "persist"),
   # The first launch downloads the runtime and the dependencies: minutes on a fresh machine.
   [int]$TimeoutSec = 900
 )
@@ -36,7 +40,7 @@ New-Item -ItemType Directory -Force $root | Out-Null
 $denoDir = (deno info --json | Out-String | ConvertFrom-Json).denoDir
 $saved = @{}
 foreach ($n in "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "DENO_DIR", "QUTTY_PTY_SELFTEST",
-  "DENEXT_DESKTOP_HEADLESS", "LAUFEY_HEADLESS") {
+  "DENEXT_DESKTOP_HEADLESS", "LAUFEY_HEADLESS", "QUTTY_RELAY", "QUTTY_PTYD_DIR") {
   $saved[$n] = [Environment]::GetEnvironmentVariable($n)
 }
 
@@ -60,7 +64,8 @@ function Invoke-Launch([string]$test, [string]$label, [string]$expect) {
   Write-Host "::group::$label"
   $start = Get-Date
   if ($Exe) {
-    $p = Start-Process -FilePath $Exe -PassThru -NoNewWindow -WorkingDirectory $repo `
+    # Not in the checkout: the package must bring what it needs (the relay beside its .exe).
+    $p = Start-Process -FilePath $Exe -PassThru -NoNewWindow -WorkingDirectory $root `
       -RedirectStandardOutput $out -RedirectStandardError $err
   } else {
     $p = Start-Process -FilePath "deno" -ArgumentList "task", "desktop" -PassThru -NoNewWindow `
@@ -87,6 +92,11 @@ try {
   $env:DENO_DIR = $denoDir
   $env:DENEXT_DESKTOP_HEADLESS = "1"
   $env:LAUFEY_HEADLESS = "1"
+  Remove-Item Env:QUTTY_PTYD_DIR -ErrorAction SilentlyContinue
+  if ($Exe) {
+    $Exe = (Resolve-Path $Exe).Path
+    Remove-Item Env:QUTTY_RELAY -ErrorAction SilentlyContinue
+  }
   foreach ($t in $Tests) {
     Use-Profile $t
     switch ($t) {
@@ -101,8 +111,10 @@ try {
     if (-not $ok) { $failed += $t }
   }
 } finally {
-  # Whatever still runs from the throwaway folder (the PTY daemon, a hung app): ended by its path.
-  Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, "OrdinalIgnoreCase") } |
+  # Whatever still runs from the throwaway folder or from -Exe (the PTY daemon is the app's own
+  # executable; a hung app): ended by its path.
+  Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and ($_.ExecutablePath.StartsWith($root, "OrdinalIgnoreCase") -or
+        ($Exe -and $_.ExecutablePath -ieq $Exe)) } |
     ForEach-Object {
       Write-Host "ending $($_.ProcessId) $($_.ExecutablePath)"
       Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue

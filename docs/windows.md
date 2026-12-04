@@ -20,7 +20,9 @@ offers Windows.
   POSIX-only test suites marked `posixOnly`; a Windows unit-test job in CI.
 - **Phase A, terminals (done, see below).** ConPTY through the runtime's
   `Deno.openPty`, Windows shells, programs through `PATHEXT`, the foreground
-  process, kills, and the shell daemon over a named pipe.
+  process, kills, and the shell daemon, which keeps shells across a quit (on
+  127.0.0.1 with a port file and a token, an interim until named pipes can be
+  granted).
 - **Phase B, the agent hub (done, see below).** Every tile and the companion
   reach the hub over TCP on 127.0.0.1 with a token each (an interim until named
   pipes can be granted), through the qutty-relay shims. See
@@ -43,13 +45,14 @@ offers Windows.
   Codex sessions still start through `/bin/bash`, and its folder check wants a
   `/` path (the agent files, being rewritten). Until then agents run in terminal
   tiles, where the hub works.
-- **The hub on named pipes**, once Denext can grant the app's own per-user pipes
-  in a build (ask D1). The same grant brings back **kept shells across a quit**:
-  the PTY daemon's pipe cannot be opened by any Windows build today (below).
+- **The hub and the shell daemon on named pipes**, once Denext can grant the
+  app's own per-user pipes in a build (ask D1). Until then both listen on
+  127.0.0.1 behind a token; the daemon's pipe code is kept behind a switch
+  (`WINDOWS_PTYD_TRANSPORT` in `lib/ptyd/tcp.ts`).
 - **Signing and a release:** a code-signing certificate, then Windows in
   release.yml, the website's download buttons and an installer (`.msi`, which
-  the packager can already build with WiX 5). The package would also bundle the
-  relay and the voice library.
+  the packager can already build with WiX 5). The package carries the relay
+  already; it would also bundle the voice library.
 - **Denext asks for the taskbar:** an overlay icon for the waiting-agents badge,
   taskbar progress for downloads, a jump list, and an AppUserModelID for toasts
   from an unpacked build (see [Gaps](#gaps-asks-for-denext)).
@@ -67,7 +70,7 @@ CI runs on a server image with no screen, so these need a person with a Windows
    that the README does not say.
 2. **The smoke test:**
    `powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1` ends
-   with `self-tests OK: menus, hub, pty`.
+   with `self-tests OK: menus, hub, pty, persist`.
 3. **Terminals.** + offers your shells (Windows Terminal's profiles if you have
    it: PowerShell, Command Prompt, Git Bash, your WSL distros). Each starts and
    takes typing; `exit` shows the banner with Ctrl+Shift+W; Enter restarts.
@@ -96,7 +99,15 @@ CI runs on a server image with no screen, so these need a person with a Windows
     `deno task desktop:package:windows --no-sign
     --format zip`, start
     `dist\Qutty-x64\Qutty-x64.exe`; copy the zip to another PC and note what
-    SmartScreen says.
+    SmartScreen says. `dist\Qutty-x64\qutty-relay.exe` is in the folder, and on
+    the other PC (no checkout) an agent in a terminal tile still lists `qutty`
+    in `/mcp`.
+14. **Kept shells:** Settings → Terminal → "Keep shells running after quitting"
+    on; run something in a tile (`ping -t localhost`), quit with "Keep Shells
+    Running", start Qutty again: the tile comes back with the command still
+    running. `%LOCALAPPDATA%\org.qutty.Qutty\ptyd\ptyd-1.port` exists while the
+    daemon runs, and `icacls` on that folder lists only you. Sign out and back
+    in: the tiles start fresh shells with their history dimmed.
 
 Report what you saw, with the log from the terminal you started Qutty in, in a
 GitHub issue.
@@ -118,18 +129,20 @@ the project folder. The bundle has the same least-privilege grants a package has
 - the agent hub's TCP endpoint works: Denext's baseline lets the app listen on
   loopback;
 - the relay is found in the checkout through the working directory
-  (`desktop/hub-relay.ts`: the module's own URL is inside the bundle);
-- the PTY daemon's named pipe cannot be opened (ask D1), so shells run in the
-  app and end at quit, in every Windows build for now.
+  (`desktop/hub-relay.ts`: the module's own URL is inside the bundle); a package
+  carries its own beside its `.exe`;
+- the PTY daemon listens on 127.0.0.1 (Denext's baseline grants loopback both
+  ways), so kept shells work in a source build and in a package.
 
 **The CI job** ("Build from source (Windows)", ci.yml) runs on a clean runner:
 setup-deno and rustup stand in for the winget lines (it checks the versions,
 `deno upgrade --version 2.9.8` and `rustup default` run as written), then
 `deno task relay:build`, the self-tests on the source build
-(`scripts/windows-selftests.ps1`: `menus`, `hub`, `pty`), the kept-shells
-self-test as an informational step (it fails until ask D1), the unsigned package
-(`deno task desktop:package:windows --no-sign --format zip`) and the `pty`
-self-test on the packaged `Qutty-x64.exe`. It picks the self-hosted
+(`scripts/windows-selftests.ps1`: `menus`, `hub`, `pty`, `persist`), the
+unsigned package (`deno task desktop:package:windows --no-sign --format zip`,
+checked to carry `qutty-relay.exe`) and the same four self-tests on the packaged
+`Qutty-x64.exe`, started outside the checkout so its `hub` test can only use the
+relay the package carries. Every step is required. It picks the self-hosted
 `windows-x64` pool like the unit job; the `windows_runner` dispatch input runs
 both on GitHub's `windows-2025` instead.
 
@@ -141,7 +154,7 @@ both on GitHub's `windows-2025` instead.
 | `menus`   | the menu bar as Windows has it: Shell, View, Window, Help, the Ctrl accelerators (`desktop/menus-selftest.ts`)                                   |
 | `hub`     | the relay installed as `qutty-mcp.exe` / `qutty-hook.exe`, a SessionStart hook and an MCP session over TCP + a token (`desktop/hub-selftest.ts`) |
 | `pty`     | a ConPTY shell (the default one) starts and computes 6*7 (`desktop/pty.ts`)                                                                      |
-| `persist` | a shell kept in the daemon across a quit (two launches); fails until ask D1                                                                      |
+| `persist` | the PTY daemon's round trip: a shell kept in the daemon across a quit (two launches), over 127.0.0.1, the port file and the token                |
 
 ### Voice
 
@@ -314,12 +327,16 @@ It does what the bash shims do: relays MCP's lines both ways, sends a hook's
 JSON and prints the hub's reply, `qutty-hook say …` for the companion, and exits
 quietly (0, nothing printed) outside Qutty or when the hub is gone. A copy in
 use (an agent from an earlier run still holds `qutty-mcp.exe`) is kept and
-replaced at a later start. Where the hub looks for the built relay:
-`QUTTY_RELAY`, then the checkout's
+replaced at a later start. Where the hub looks for the built relay: the
+package's own `qutty-relay.exe` beside its `.exe` (the package script copies it
+into the bundle, before the tree manifest and the signing, so both cover it:
+Denext's `desktop.bundle.libraries` puts native libraries there the same way but
+takes only libraries), then `QUTTY_RELAY`, then the checkout's
 `tools\qutty-relay\target\release\qutty-relay.exe`, found from the module's URL
 or, in the bundle `deno task desktop` compiles, from the working directory when
 that is a Qutty checkout. Without it the hub still runs, but no agent can reach
-it, and the log says how to build it. A package does not carry the relay yet.
+it, and the log says how to build it. Packaging stops when the relay is not
+built (`deno task relay:build` first).
 
 **The commands the agents run.** Each harness runs hook commands through its own
 shell on Windows, so each gets its own spelling (Jane Doe's profile as the
@@ -514,16 +531,48 @@ its tests pin the escaping. Windows CI also starts a real batch file with
 Keeping shells across a quit is built the same way as on macOS and Linux: the
 shells run in `qutty-ptyd`, a second headless process of the app's own
 executable, and the next launch finds them. CI checks the daemon itself on
-Windows (a shell kept over a named pipe, found again with its output and its
-variables); the path through the whole app is the `persist` self-test below,
-which CI runs as an informational step: it fails until the app can open the pipe
-(the last item below).
+Windows (a shell kept over loopback TCP and over a named pipe, found again with
+its output and its variables); the path through the whole app is the `persist`
+self-test below, which CI requires on the source build and on the package.
 
-- It is served on a named pipe, `\\.\pipe\org.qutty.Qutty.<user>.ptyd-<v>`
-  (`<user>` is a hash of the profile folder, `<v>` the protocol version),
-  through Denext's local IPC. The pipe is created with an ACL that admits this
-  user only, a second server can never share or replace it, and the app's side
-  refuses a pipe that another user serves.
+- **For now it listens on 127.0.0.1**, on a port Windows picks, as the agent hub
+  does (`lib/ptyd/tcp.ts`, `desktop/ptyd-tcp.ts`). The app finds it through the
+  port file `ptyd-<v>.port` (`<v>` the protocol version:
+  `{ v, port, token,
+  pid }`) in the per-user state folder
+  `%LOCALAPPDATA%\org.qutty.Qutty\ptyd` (local, not roaming). The token (32
+  random bytes, new at each daemon start) never crosses the connection: both
+  sides prove they know it, as Denext's detached sidecars do. The app sends
+  `hello <nonce>`; the daemon answers `challenge <its nonce> <proof>`; the app
+  checks that proof before it sends anything else, then sends `auth <proof>`;
+  the daemon checks it and answers `ok`. A proof is HMAC-SHA256 with the token
+  over `qutty-ptyd-v1|<server or client>|<app nonce>|<daemon nonce>` (WebCrypto,
+  checked with `crypto.subtle.verify`), so a proof from another connection or
+  for the other side does not pass. A failed proof, a malformed or overlong line
+  (over 256 bytes), or no handshake within 5 seconds closes the connection
+  before a request is read. Then the protocol is the same as on macOS and Linux
+  (protocol 1, `features`). A process that took the port (between the app's lock
+  check and its connect) gets a nonce and nothing secret: no token, no
+  terminal's environment.
+- **The folder admits only you.** It is made with a protected ACL that has one
+  entry, full control for the current user's SID, inherited by the files in it
+  (not the Administrators or SYSTEM that a profile folder also admits). Where
+  that cannot be set, the folder keeps the ACL it inherits, the log says so, and
+  the token is as private as your profile. Any program of any user can reach the
+  port, but nothing gets past it without the token.
+- **One daemon per version, and stale files.** The daemon holds an exclusive
+  lock on `ptyd-<v>.lock` beside the port file for its whole life (the OS
+  releases it when the daemon exits, crashed or killed), and only the lock's
+  holder writes the port file. A second daemon (two launches at once) finds the
+  lock taken and exits; the app connects only when the lock is held, so a port
+  file left by a daemon that died (whose port may belong to another program by
+  now) is never connected to, and the next daemon replaces it. At its exit the
+  daemon removes the port file, then lets go of the lock.
+- **The named pipe stays behind a switch** for when Denext can grant the app's
+  own pipes (ask D1): `\\.\pipe\org.qutty.Qutty.<user>.ptyd-<v>` (`<user>` is a
+  hash of the profile folder), served through Denext's local IPC with an ACL
+  that admits this user only. `QUTTY_PTYD_TRANSPORT=pipe` tries it for one run;
+  `WINDOWS_PTYD_TRANSPORT` in `lib/ptyd/tcp.ts` makes it the default.
 - It is started detached, which on Windows means outside the app's job object
   (`CREATE_BREAKAWAY_FROM_JOB`) and in a process group of its own, so the app's
   exit does not take it.
@@ -535,17 +584,16 @@ which CI runs as an informational step: it fails until the app can open the pipe
   runs from the install folder before it replaces the files, and the daemon is
   the app's executable. Quit Qutty before you upgrade and expect new shells
   afterwards. (On macOS and Linux the daemon survives an update.)
-- **Not in any Windows build yet.** The app cannot open the pipe: the runtime
-  checks a pipe path like a unix socket path (read and write access to it and
-  the network grant `unix:<path>`), the pipe's name has the per-user hash in it,
-  and `desktop.extraPermissions` can neither name a per-user path nor differ by
-  OS. Qutty therefore bakes no grant for it. `deno task desktop` does not help:
-  `denext desktop run` compiles the app with the same grants as a package (Phase
-  E found this; it is not `deno run -A`). So the daemon does not start and the
-  shells run in the app (they end at quit), which is the app's ordinary
-  fallback; the log says `pty: no PTY daemon`. This waits on Denext (ask D1): a
-  network grant that expands a per-user token, or one for the app's own
-  `localIpcPath` names.
+- **Why not the pipe today.** No build can open it: the runtime checks a pipe
+  path like a unix socket path (read and write access to it and the network
+  grant `unix:<path>`), the pipe's name has the per-user hash in it, and
+  `desktop.extraPermissions` can neither name a per-user path nor differ by OS.
+  `deno task desktop` does not help: `denext desktop run` compiles the app with
+  the same grants as a package. Loopback TCP needs none of that: Denext's
+  baseline grants 127.0.0.1 both ways, and the files go through kernel32 like
+  every file the app writes. If the daemon still cannot start, the shells run in
+  the app (they end at quit), the app's ordinary fallback; the log says
+  `pty: no PTY daemon`.
 
 ### Limits of Phase A
 
@@ -557,7 +605,6 @@ which CI runs as an informational step: it fails until the app can open the pipe
   own configuration.
 - A Windows Terminal profile's own arguments and starting folder are not used,
   only its program.
-- No Windows build keeps shells across a quit yet (see above).
 
 ### Self-tests
 
@@ -565,14 +612,15 @@ The app's own checks (`QUTTY_PTY_SELFTEST=1`, `persist`, `detach`, `menus`,
 `hub`) are ported: what they type is each shell's own syntax (PowerShell,
 cmd.exe or a POSIX shell, `lib/shells/windows.ts`), and nothing in them needs
 libc. `scripts/windows-selftests.ps1` runs them headless under a throwaway
-profile, so your own app data and kept shells are untouched (the daemon's pipe
-is named after the profile folder, so it is a different pipe; `DENO_DIR` keeps
-Deno's cache where it is), and CI runs that script
+profile, so your own app data and kept shells are untouched (the daemon's port
+file and lock are in the throwaway `LOCALAPPDATA`, so it is a different daemon;
+`DENO_DIR` keeps Deno's cache where it is), and CI runs that script
 ([Phase E](#phase-e-building-from-source)):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1                 # menus, hub, pty
-powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests persist  # fails until ask D1
+powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1                 # menus, hub, pty, persist
+powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests persist  # the daemon's round trip alone
+powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe  # the package
 ```
 
 Each test logs `… self-test: OK` and exits 0, or `FAILED` and exits 1. `detach`

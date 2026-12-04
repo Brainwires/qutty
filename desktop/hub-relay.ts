@@ -3,26 +3,43 @@
 // its mode from its own name). macOS and Linux keep the bash shims (lib/hub/scripts.ts).
 //
 // Where the built relay is looked for, in order:
-// 1. `QUTTY_RELAY` (a developer's build anywhere);
-// 2. this checkout's `tools/qutty-relay/target/release/qutty-relay.exe`, where
+// 1. the package's own, beside its executable (`Qutty-x64.exe` and `qutty-relay.exe` in one
+//    folder): scripts/package-windows.ts copies it into the bundle, as Denext puts the bundled
+//    native libraries beside the `.exe` (`desktop.bundle.libraries`, which takes libraries only);
+// 2. `QUTTY_RELAY` (a developer's build anywhere);
+// 3. this checkout's `tools/qutty-relay/target/release/qutty-relay.exe`, where
 //    `deno task relay:build` (cargo) puts it, found from this module's URL;
-// 3. the same path under the working directory, when that is a Qutty checkout: `deno task desktop`
+// 4. the same path under the working directory, when that is a Qutty checkout: `deno task desktop`
 //    (`denext desktop run`) compiles the app into a temporary bundle, where the module's URL is
 //    inside the bundle, and starts it in the project folder.
 //
-// Windows has no release yet (docs/windows.md); a packaged build would bundle the relay.
+// Windows has no release yet (docs/windows.md); a local package carries the relay.
 // Without a relay the hub still runs, and the tiles still get its environment, but no agent can
 // reach it: the start logs how to build one.
 
 import { writeFileAtomic } from "./libc.ts";
 import { fileUrlPath } from "../lib/links.ts";
-import { joinLike } from "../lib/os-path.ts";
+import { joinLike, parentDir } from "../lib/os-path.ts";
 
 /** The relay's file name as cargo builds it on Windows. */
 export const RELAY_EXE = "qutty-relay.exe";
 
+/**
+ * The relay a package carries beside its executable `execPath` (`Deno.execPath()`), or
+ * `undefined` when there is no executable or it is the Deno CLI (`deno run`: its folder is not
+ * Qutty's).
+ */
+export function bundledRelay(execPath: string | undefined): string | undefined {
+  if (!execPath) return undefined;
+  const name = execPath.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (name === "" || name === "deno" || name === "deno.exe") return undefined;
+  return joinLike(parentDir(execPath), RELAY_EXE);
+}
+
 /** Where the relay may be (see the module docs), first match wins. */
 export function relayCandidates(opts: {
+  /** The package's relay ({@linkcode bundledRelay}). */
+  bundled?: string;
   /** `QUTTY_RELAY`. */
   env?: string;
   /** This module's URL (`import.meta.url`): the checkout's cargo output is found from it. */
@@ -31,7 +48,8 @@ export function relayCandidates(opts: {
   checkout?: string;
 }): string[] {
   const out: string[] = [];
-  if (opts.env) out.push(opts.env);
+  if (opts.bundled) out.push(opts.bundled);
+  if (opts.env && !out.includes(opts.env)) out.push(opts.env);
   if (opts.moduleUrl?.startsWith("file:")) {
     const path = fileUrlPath(
       new URL(
@@ -104,6 +122,7 @@ export type RelayInstall =
 export function installRelay(
   targets: readonly string[],
   candidates: readonly string[] = relayCandidates({
+    bundled: bundledRelay(readExecPath()),
     env: readEnv("QUTTY_RELAY"),
     moduleUrl: import.meta.url,
     checkout: quttyCheckout(),
@@ -146,6 +165,15 @@ export function installRelay(
   return failed.length > 0
     ? { ok: true, from, kept: failed }
     : { ok: true, from };
+}
+
+/** `Deno.execPath()`, or `undefined` without the read grant it needs. */
+function readExecPath(): string | undefined {
+  try {
+    return Deno.execPath();
+  } catch {
+    return undefined;
+  }
 }
 
 function readEnv(name: string): string | undefined {

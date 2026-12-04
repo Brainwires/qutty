@@ -5,7 +5,8 @@
 // over a unix socket, or on Windows a named pipe (lib/ptyd/protocol.ts): the app spawns, writes,
 // resizes and kills terminals here, gets their output while attached, and at its next launch
 // lists them and attaches again with their replay. The app also keeps its workspaces here (an opaque `state`), so the next
-// launch rebuilds every tile on its running shell.
+// launch rebuilds every tile on its running shell. On Windows it is served on loopback TCP for
+// now (below), the named pipe behind a switch.
 //
 // How it runs: the app's `ptyd` sidecar (desktop/ptyd-sidecar.ts, `desktop.sidecars`) starts it
 // as a child of the app's own executable (`denextSidecar.spawnSelf`, a headless launch: no window,
@@ -16,7 +17,16 @@
 // checked to be this user's), mode 0600, and every connection's peer must be this uid
 // (`getpeereid` / `SO_PEERCRED`). No network: unix sockets only.
 //
-// On Windows it is the named pipe `\\.\pipe\org.qutty.Qutty.<user hash>.ptyd-<v>`, served through
+// On Windows it listens on 127.0.0.1 (a port the OS picks) until Denext can grant the app's own
+// named pipes (ask D1): the port and a random token are in `ptyd-<v>.port` in the per-user state
+// folder (`%LOCALAPPDATA%\org.qutty.Qutty\ptyd`, an ACL for this user alone where Windows lets
+// it), the daemon holds the lock `ptyd-<v>.lock` there for its life (so one daemon of a version
+// runs, and a port file whose lock is free is stale), and both sides prove the token (an HMAC
+// over both sides' nonces; it is never sent) before the daemon reads a request (lib/ptyd/tcp.ts,
+// desktop/ptyd-tcp.ts). The same protocol follows.
+//
+// With the pipe (`WINDOWS_PTYD_TRANSPORT`, lib/ptyd/tcp.ts) it is the named pipe
+// `\\.\pipe\org.qutty.Qutty.<user hash>.ptyd-<v>`, served through
 // Denext's `listenLocalIpc` (desktop/ipc.ts `serveIpc`): the runtime creates the pipe as the
 // first instance of its name with an ACL that admits this user only, and the app's
 // `connectLocalIpc` refuses a pipe another user serves. The terminals are ConPTYs; every kill
@@ -51,7 +61,10 @@ import {
   ReplayRing,
 } from "../lib/ptyd/protocol.ts";
 import { MAX_STATE_CHARS } from "../lib/ptyd/protocol.ts";
-import { connectIpc, ipcChannelPath, ipcTransport, serveIpc } from "./ipc.ts";
+import { connectIpc, ipcChannelPath, serveIpc } from "./ipc.ts";
+import type { PtydTransport } from "../lib/ptyd/tcp.ts";
+import { currentPtydTransport } from "./ptyd-client.ts";
+import { type DaemonFiles, listenTcpDaemon } from "./ptyd-tcp.ts";
 
 /** A byte stream to one client: an accepted socket, or an in-memory pair in tests. */
 export interface PtydConnection {
@@ -496,7 +509,10 @@ const FIRST_CLIENT_MS = 60_000;
 
 /** What {@linkcode runPtyDaemon} is given. */
 export interface PtyDaemonRun {
-  /** The user's private socket folder (`/tmp/qutty-<uid>`; unused on Windows). */
+  /**
+   * The user's private socket folder (`/tmp/qutty-<uid>`); on Windows over TCP the state folder
+   * with the port file and the lock; unused with the named pipe.
+   */
   dir: string;
   /**
    * Windows: the per-user part of the pipe's name (default: Denext's hash of the profile
@@ -505,8 +521,15 @@ export interface PtyDaemonRun {
   user?: string;
   openPty?: OpenPty;
   log?: (message: string) => void;
-  /** Called once the socket (or the pipe) listens. */
+  /** Called once the socket (or the pipe, or the TCP port) listens. */
   onListening?: () => void;
+  /**
+   * The transport (default: this OS's, desktop/ptyd-client.ts `currentPtydTransport`). The tests
+   * pick one: the pipe on Windows, TCP on any OS.
+   */
+  transport?: PtydTransport;
+  /** TCP: the state folder's file calls (default: the OS's, desktop/ptyd-tcp.ts). */
+  tcpFiles?: DaemonFiles;
 }
 
 /**
@@ -549,14 +572,48 @@ async function runPipeDaemon(opts: PtyDaemonRun): Promise<void> {
 }
 
 /**
+ * {@linkcode runPtyDaemon} over loopback TCP (Windows, until the pipe can be granted): the lock and
+ * the port file in the state folder `dir`, a port on 127.0.0.1 and a token (desktop/ptyd-tcp.ts).
+ * When another daemon of this version holds the lock it is left alone.
+ */
+async function runTcpDaemon(opts: PtyDaemonRun): Promise<void> {
+  const log = opts.log ?? ((m: string) => console.error(`ptyd: ${m}`));
+  const open = opts.openPty ?? runtimeOpenPty();
+  if (!open) throw new Error("this runtime has no Deno.openPty");
+  let done!: () => void;
+  const finished = new Promise<void>((r) => (done = r));
+  const daemon = new PtyDaemon({ openPty: open, onIdle: () => done() });
+  // (A connection that passed the handshake goes to the daemon; a probe is one that says no more.)
+  const server = await listenTcpDaemon(opts.dir, (conn) => {
+    void daemon.serve(conn);
+  }, opts.tcpFiles ? { files: opts.tcpFiles } : {});
+  if (!server) {
+    log(`a daemon already serves ${opts.dir} (its lock is held)`);
+    return;
+  }
+  const firstClient = setTimeout(() => daemon.idleCheck(), FIRST_CLIENT_MS);
+  log(
+    `serving 127.0.0.1:${server.port} (${server.portFile}, pid ${Deno.pid}, protocol ${PTYD_PROTOCOL})`,
+  );
+  opts.onListening?.();
+  await finished;
+  clearTimeout(firstClient);
+  server.close();
+  log("idle: exiting");
+}
+
+/**
  * Run the daemon in this process until it is idle: listen on `ptyd-<v>.sock` in `dir` (the user's
- * private folder), admit only this uid's connections; on Windows, on the user's named pipe
+ * private folder), admit only this uid's connections; on Windows on loopback TCP with the port
+ * file in the state folder `dir` ({@linkcode runTcpDaemon}), or on the user's named pipe
  * `ptyd-<v>` ({@linkcode runPipeDaemon}). Resolves when the daemon has exited its loop (the
  * caller then ends the process); resolves at once when a daemon of this version already answers
  * there.
  */
 export async function runPtyDaemon(opts: PtyDaemonRun): Promise<void> {
-  if (ipcTransport() === "local-ipc") return await runPipeDaemon(opts);
+  const transport = opts.transport ?? currentPtydTransport();
+  if (transport === "pipe") return await runPipeDaemon(opts);
+  if (transport === "tcp") return await runTcpDaemon(opts);
   const log = opts.log ?? ((m: string) => console.error(`ptyd: ${m}`));
   const {
     FdReactor,
