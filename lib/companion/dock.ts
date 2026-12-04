@@ -13,15 +13,18 @@
  * - Whether the companion's place is over a web view ({@linkcode overNativeWeb}).
  * - The dock's rectangle in the workspace window's page ({@linkcode dockRect}): the companion
  *   overlay's own box (its width), as tall as the bubble and the chat box need above (or below,
- *   in a top corner) the companion, inside the page.
+ *   in a top corner) the companion, kept {@linkcode DOCK_INSET} inside the web tile it is over
+ *   ({@linkcode webUnder}) on all four sides, inside the page.
  * - On screen ({@linkcode dockScreenBounds}): that rectangle from the top-left of the workspace
  *   window's page (`BrowserWindow.getInnerPosition()`, screen CSS pixels).
  * - Whether this system can dock it at all ({@linkcode dockSupport}).
  * - Where the hub's events go while a window's companion is docked ({@linkcode dockTargets}).
- * - Fitted to what it shows, under a blur (lib/companion/glass.ts): how much of its rectangle the
- *   companion, its buttons, its bubble and its chat box take ({@linkcode dockFitExtent}), and the
- *   window's rectangle then ({@linkcode dockFitRect}): from the companion's corner of the dock's
- *   rectangle, so the companion stays put on screen as the window grows and shrinks.
+ * - Fitted to what it shows, on its glass card (lib/companion/glass.ts): the card round the
+ *   companion, its buttons, its bubble and its chat box ({@linkcode dockCardBox}), how much of the
+ *   dock's rectangle it takes ({@linkcode dockFitExtent}), and the window's rectangle then
+ *   ({@linkcode dockFitRect}): from the companion's corner of the dock's rectangle, so the
+ *   companion stays put on screen as the window grows and shrinks, with room round the card for
+ *   its shadow ({@linkcode DOCK_SHADOW_PAD}).
  *
  * Client-safe and pure.
  *
@@ -77,27 +80,74 @@ export function overNativeWeb(
 }
 
 /**
+ * The least room (CSS px) between the dock's rectangle (where its glass card is drawn) and the
+ * edges of the web tile it is over, on every side: the card never touches the tile's border.
+ */
+export const DOCK_INSET = 12;
+
+/**
+ * The web view the companion's `stage` is over: of `views` (empty ones left out), the one it
+ * overlaps most; `null` over none.
+ */
+export function webUnder(
+  stage: DockBox,
+  views: readonly DockBox[],
+): DockBox | null {
+  let best: DockBox | null = null;
+  let most = 0;
+  for (const v of views) {
+    const w = Math.min(stage.right, v.right) - Math.max(stage.left, v.left);
+    const h = Math.min(stage.bottom, v.bottom) - Math.max(stage.top, v.top);
+    if (w > 0 && h > 0 && w * h > most) {
+      most = w * h;
+      best = v;
+    }
+  }
+  return best;
+}
+
+/**
  * The dock's rectangle in the workspace window's page (CSS px), for the companion overlay drawn
- * at `overlay` in `corner` of a page `viewport` big: the overlay's width, and {@linkcode
- * DOCK_HEIGHT} from the companion's edge (the bottom in a bottom corner, the top in a top one)
- * towards the middle, cut at the page's edge. `null` when there is no room.
+ * at `overlay` in `corner` of a page `viewport` big, over the web tile `tile` (its box; none: only
+ * the page bounds it): the overlay's width, and {@linkcode DOCK_HEIGHT} from the companion's edge
+ * (the bottom in a bottom corner, the top in a top one) towards the middle. It is moved in from
+ * the tile's edges on the corner's sides until it is at least {@linkcode DOCK_INSET} inside them,
+ * and cut that far inside them on the other sides, so it never comes nearer a tile edge than that;
+ * and it is cut at the page's edge. `null` when there is no room.
  */
 export function dockRect(
   overlay: DockBox,
   corner: CompanionCorner,
   viewport: { readonly width: number; readonly height: number },
+  tile: DockBox | null = null,
 ): DockRect | null {
-  const left = Math.max(0, Math.floor(overlay.left));
-  const right = Math.min(viewport.width, Math.ceil(overlay.right));
+  const inset = tile ? DOCK_INSET : 0;
+  const bound = {
+    left: Math.max(0, tile?.left ?? 0) + inset,
+    top: Math.max(0, tile?.top ?? 0) + inset,
+    right: Math.min(viewport.width, tile?.right ?? viewport.width) - inset,
+    bottom: Math.min(viewport.height, tile?.bottom ?? viewport.height) -
+      inset,
+  };
+  const width = Math.ceil(overlay.right) - Math.floor(overlay.left);
+  let left: number;
+  let right: number;
+  if (corner.endsWith("left")) {
+    left = Math.max(bound.left, Math.floor(overlay.left));
+    right = Math.min(bound.right, left + width);
+  } else {
+    right = Math.min(bound.right, Math.ceil(overlay.right));
+    left = Math.max(bound.left, right - width);
+  }
   if (right - left < MIN_DOCK) return null;
   let top: number;
   let bottom: number;
   if (corner.startsWith("top")) {
-    top = Math.max(0, Math.floor(overlay.top));
-    bottom = Math.min(viewport.height, top + DOCK_HEIGHT);
+    top = Math.max(bound.top, Math.floor(overlay.top));
+    bottom = Math.min(bound.bottom, top + DOCK_HEIGHT);
   } else {
-    bottom = Math.min(viewport.height, Math.ceil(overlay.bottom));
-    top = Math.max(0, bottom - DOCK_HEIGHT);
+    bottom = Math.min(bound.bottom, Math.ceil(overlay.bottom));
+    top = Math.max(bound.top, bottom - DOCK_HEIGHT);
   }
   if (bottom - top < MIN_DOCK) return null;
   return { x: left, y: top, width: right - left, height: bottom - top };
@@ -230,74 +280,122 @@ export function dockTargets(
   return [to];
 }
 
-// ---- Fitted to what it shows (under a blur) ----------------------------------------------------
+// ---- Fitted to what it shows, on its glass card -----------------------------------------------
 
 /**
- * The room left around what the dock shows, on the sides away from its corner (CSS px): the
- * extras that stick out of the companion's head (zaps, steam, a heart) and the bubble's shadow.
+ * The room inside the glass card round what it holds (CSS px): the companion, its buttons, the
+ * bubble and the chat box, and the extras that stick out of the companion's head (zaps, steam, a
+ * heart). The dock's page lays the companion out this far in from the dock's rectangle.
  */
 export const DOCK_FIT_PAD = 10;
+
+/**
+ * The room round the dock's rectangle for the glass card's drop shadow (CSS px): the fitted
+ * window is this much bigger than the card's rectangle on every side. At most {@linkcode
+ * DOCK_INSET}, so the window stays inside the tile.
+ */
+export const DOCK_SHADOW_PAD = 12;
+
+/** How round the glass card's corners are (CSS px), where the card is big enough. */
+export const DOCK_CARD_RADIUS = 24;
 
 /** The smallest fitted dock (CSS px). */
 const MIN_FIT = 24;
 
 /**
- * How much of the dock's rectangle (`frame`) its page shows, from the companion's corner: as wide
- * as the rightmost of `parts` and as tall as the farthest from the corner's edge (the top in a
- * bottom corner), with {@linkcode DOCK_FIT_PAD} beyond them, in whole pixels, within `frame`.
+ * The glass card's box (the page's client coordinates): round `parts`, what the page draws (empty
+ * boxes are left out), with {@linkcode DOCK_FIT_PAD} on every side. `null`: nothing is drawn.
+ */
+export function dockCardBox(parts: readonly DockBox[]): DockBox | null {
+  const drawn = parts.filter((p) => p.right > p.left && p.bottom > p.top);
+  if (drawn.length === 0) return null;
+  return {
+    left: Math.min(...drawn.map((p) => p.left)) - DOCK_FIT_PAD,
+    top: Math.min(...drawn.map((p) => p.top)) - DOCK_FIT_PAD,
+    right: Math.max(...drawn.map((p) => p.right)) + DOCK_FIT_PAD,
+    bottom: Math.max(...drawn.map((p) => p.bottom)) + DOCK_FIT_PAD,
+  };
+}
+
+/**
+ * How round the glass card's corners are for a card `width` x `height` (CSS px): {@linkcode
+ * DOCK_CARD_RADIUS}, or a fifth of its shorter side when that is less (never under 8), so a small
+ * card is not a pill.
+ */
+export function dockCardRadius(width: number, height: number): number {
+  const short = Math.max(0, Math.min(width, height));
+  return Math.max(8, Math.min(DOCK_CARD_RADIUS, Math.floor(short / 5)));
+}
+
+/**
+ * How much of the dock's rectangle (`frame`) the glass card round `parts` takes, from the
+ * companion's corner: as wide as the card's right edge and as tall as its edge farthest from the
+ * corner's (its top in a bottom corner), in whole pixels, within `frame`.
  *
- * `overlay` is the companion overlay's box and `parts` what is drawn in it (the bubble, the chat
- * box, the companion and its buttons; empty boxes are left out), all in the page's client
- * coordinates. The overlay sits on the window's left edge and on the edge of its corner (the
- * bottom, or the top in a top corner), so the window can be cut to this from there. `null`:
- * nothing is drawn.
+ * `view` is the dock window's page (its client box) and `pad` the room the window has round the
+ * dock's rectangle ({@linkcode DOCK_SHADOW_PAD}, or none): the rectangle starts `pad` in from the
+ * page's left edge and from the edge of its corner (the bottom, or the top in a top corner), which
+ * the window is cut from. `null`: nothing is drawn.
  */
 export function dockFitExtent(
-  overlay: DockBox,
+  view: DockBox,
   parts: readonly DockBox[],
   corner: CompanionCorner,
   frame: DockSize,
+  pad = 0,
 ): DockSize | null {
-  const drawn = parts.filter((p) => p.right > p.left && p.bottom > p.top);
-  if (drawn.length === 0) return null;
-  const right = Math.max(...drawn.map((p) => p.right));
+  const card = dockCardBox(parts);
+  if (!card) return null;
   const far = corner.startsWith("top")
-    ? Math.max(...drawn.map((p) => p.bottom)) - overlay.top
-    : overlay.bottom - Math.min(...drawn.map((p) => p.top));
+    ? card.bottom - (view.top + pad)
+    : view.bottom - pad - card.top;
   const fit = (n: number, max: number) =>
-    Math.min(Math.max(MIN_FIT, Math.ceil(n + DOCK_FIT_PAD)), Math.floor(max));
+    Math.min(Math.max(MIN_FIT, Math.ceil(n)), Math.floor(max));
   return {
-    width: fit(right - overlay.left, frame.width),
+    width: fit(card.right - (view.left + pad), frame.width),
     height: fit(far, frame.height),
   };
 }
 
 /**
  * The dock window's rectangle in the workspace window's page when fitted: `extent` of `rect`, from
- * its left edge and the edge of `corner` (the bottom in a bottom corner), within `rect`. With no
- * `extent` (the dock is hidden, or its page has not measured yet) a 1 x 1 window in that corner,
- * so nothing of a backdrop shows.
+ * its left edge and the edge of `corner` (the bottom in a bottom corner), within `rect`, and `pad`
+ * more on every side (the card's shadow). With no `extent` (the dock is hidden, or its page has
+ * not measured yet) a 1 x 1 window in that corner, so nothing shows.
  */
 export function dockFitRect(
   rect: DockRect,
   corner: CompanionCorner,
   extent: DockSize | null,
+  pad = 0,
 ): DockRect {
   const width = Math.min(rect.width, Math.max(1, extent?.width ?? 1));
   const height = Math.min(rect.height, Math.max(1, extent?.height ?? 1));
   const y = corner.startsWith("top") ? rect.y : rect.y + rect.height - height;
-  return { x: rect.x, y, width, height };
+  const p = extent ? pad : 0;
+  return {
+    x: rect.x - p,
+    y: y - p,
+    width: width + 2 * p,
+    height: height + 2 * p,
+  };
 }
 
 /** What a dock's page asks of its window (the hub's `companionDockFit`). */
 export interface CompanionDockFit {
   /**
-   * Fit the window to what the page shows (the page has a backdrop behind it), or cover the dock's
-   * whole rectangle (no backdrop: the plain transparent window).
+   * Fit the window to what the page shows (it draws its glass card), or cover the dock's whole
+   * rectangle (no card: the plain transparent window).
    */
   readonly fit: boolean;
   /** What the page shows now ({@linkcode dockFitExtent}); none while it shows nothing. */
   readonly extent?: DockSize;
+  /**
+   * The room round it for the card's shadow ({@linkcode DOCK_SHADOW_PAD}; CSS px, at most
+   * {@linkcode DOCK_INSET}): the page lays the dock's rectangle out that far in from the window's
+   * edges. None: 0.
+   */
+  readonly pad?: number;
 }
 
 /** A {@linkcode CompanionDockFit} from a page's untrusted input, or what is wrong with it. */
@@ -305,8 +403,20 @@ export function dockFitFrom(
   v: Record<string, unknown>,
 ): CompanionDockFit | string {
   if (typeof v.fit !== "boolean") return "fit must be a boolean";
-  if (!v.fit || v.extent === undefined || v.extent === null) {
-    return { fit: v.fit };
+  if (!v.fit) return { fit: false };
+  let pad: number | undefined;
+  if (v.pad !== undefined && v.pad !== null) {
+    if (
+      typeof v.pad !== "number" || !Number.isInteger(v.pad) || v.pad < 0 ||
+      v.pad > DOCK_INSET
+    ) {
+      return `pad must be a whole number from 0 to ${DOCK_INSET}`;
+    }
+    pad = v.pad;
+  }
+  const withPad = pad === undefined ? {} : { pad };
+  if (v.extent === undefined || v.extent === null) {
+    return { fit: true, ...withPad };
   }
   const e = v.extent as Record<string, unknown>;
   const size = (n: unknown): n is number =>
@@ -314,5 +424,9 @@ export function dockFitFrom(
   if (typeof e !== "object" || !size(e.width) || !size(e.height)) {
     return "extent must be { width, height }";
   }
-  return { fit: true, extent: { width: e.width, height: e.height } };
+  return {
+    fit: true,
+    extent: { width: e.width, height: e.height },
+    ...withPad,
+  };
 }

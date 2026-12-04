@@ -11,6 +11,7 @@
  */
 
 import type { Rect } from "./mod.ts";
+import { DEFAULT_UI_METRICS } from "../workspace/ui-scale.ts";
 
 /** A width and height in px. */
 export interface Size {
@@ -20,16 +21,28 @@ export interface Size {
 
 /**
  * What a tile's chrome takes from its rect before the terminal body: the 1px border on each
- * side, and the 26px header (its 1px rule included, `box-sizing: border-box`). Mirrors `.tile`
- * / `.tile-head` in public/styles.css (an e2e test checks the two agree).
+ * side, and the header of `headH` px (its 1px rule included, `box-sizing: border-box`; the
+ * interface size's `--tile-head-h`, lib/workspace/ui-scale.ts). Mirrors `.tile` / `.tile-head`
+ * in public/styles.css (an e2e test checks the two agree).
  */
-export const TILE_BODY_INSET: Readonly<Size> = { w: 2, h: 2 + 26 };
+export function tileBodyInset(
+  headH: number = DEFAULT_UI_METRICS.headH,
+): Readonly<Size> {
+  return { w: 2, h: 2 + headH };
+}
+
+/** {@linkcode tileBodyInset} at the Default interface size. */
+export const TILE_BODY_INSET: Readonly<Size> = tileBodyInset();
 
 /** The terminal body's size inside a tile of the given rect (never negative). */
-export function tileBodySize(rect: Rect): Size {
+export function tileBodySize(
+  rect: Rect,
+  headH: number = DEFAULT_UI_METRICS.headH,
+): Size {
+  const inset = tileBodyInset(headH);
   return {
-    w: Math.max(0, finiteOr(rect.w, 0) - TILE_BODY_INSET.w),
-    h: Math.max(0, finiteOr(rect.h, 0) - TILE_BODY_INSET.h),
+    w: Math.max(0, finiteOr(rect.w, 0) - inset.w),
+    h: Math.max(0, finiteOr(rect.h, 0) - inset.h),
   };
 }
 

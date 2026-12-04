@@ -231,9 +231,14 @@ export function CompanionSettingsSection(props: CompanionSettingsProps) {
               })}
           />
           <span class="field-label">
-            Blur behind the companion over web pages
+            Glass card behind the companion over web pages
           </span>
         </label>
+        <span class="field-hint" data-testid="companion-glass-hint">
+          Over a web tile, the companion, its buttons and its bubble sit on a
+          rounded card in its own colours, light or dark with the theme, so it
+          reads on any page. Off: the companion stands on the page itself.
+        </span>
         <label class="field field-check">
           <input
             type="checkbox"

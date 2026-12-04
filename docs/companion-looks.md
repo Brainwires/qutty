@@ -5,8 +5,9 @@ Qutty's companion comes with three looks, in Settings → Companion → Look:
 - **Cutie**, the steel bead with the big eyes (the default).
 - **Bubbles**, Cutie made of little bubbles packed into a ball. With Lively on,
   the bubbles wobble gently (they keep still with reduced motion).
-- **Mooey**, a cow: a round cream head with caramel spots, floppy ears, small
-  horns and a big pink muzzle.
+- **Mooey**, a cow: a cream head a little taller than wide, narrower at the
+  forehead and fuller at the cheeks, with caramel spots, floppy ears, small
+  horns and a wide pink muzzle for a chin.
 
 All three wear the same face, so every mood, the hot face, sleeping, the voice
 turn, the little idle expressions and the eyes that follow the pointer work on

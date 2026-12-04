@@ -1,14 +1,26 @@
 import { assert, assertAlmostEquals, assertEquals } from "@std/assert";
 import { computeLayout, DEFAULT_LAYOUT_OPTIONS, PATTERN_INFO } from "./mod.ts";
 import type { LayoutPattern } from "./mod.ts";
-import { letterbox, TILE_BODY_INSET, tileBodySize } from "./scale.ts";
+import {
+  letterbox,
+  TILE_BODY_INSET,
+  tileBodyInset,
+  tileBodySize,
+} from "./scale.ts";
 
 Deno.test("tileBodySize: the rect minus the border and header", () => {
-  assertEquals(TILE_BODY_INSET, { w: 2, h: 28 });
+  // The Default interface size's 29px header (Compact's is 26px).
+  assertEquals(TILE_BODY_INSET, { w: 2, h: 31 });
   assertEquals(tileBodySize({ x: 5, y: 9, w: 800, h: 600 }), {
+    w: 798,
+    h: 569,
+  });
+  assertEquals(tileBodyInset(26), { w: 2, h: 28 });
+  assertEquals(tileBodySize({ x: 5, y: 9, w: 800, h: 600 }, 26), {
     w: 798,
     h: 572,
   });
+  assertEquals(tileBodySize({ x: 0, y: 0, w: 800, h: 600 }, 36).h, 562);
   // Position does not matter; a rect smaller than the chrome gives 0, never negative.
   assertEquals(
     tileBodySize({ x: 0, y: 0, w: 800, h: 600 }),

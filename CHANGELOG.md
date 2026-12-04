@@ -2,6 +2,84 @@
 
 ## Unreleased
 
+## 0.8.14 — 2026-12-04
+
+- Web tiles: the companion over a web page now sits on a rounded glass card
+  instead of a flat, square, dark rectangle. The card has thick rounded corners,
+  a soft shadow, a fine edge and a gentle sheen, in the companion's colours:
+  light on a light theme, dark on a dark one, so it looks right on a pure white
+  page and on a dark one. It wraps the companion and its buttons, and grows to
+  take in the speech bubble or chat box when one opens. It keeps at least 12px
+  from the web tile's edges, so it no longer sits on the tile's bottom border.
+  Clicks outside the card still reach the page. The macOS blur behind it is off
+  for now (it showed as a flat grey block, because the companion's window is
+  never the active one); it comes back once the runtime can keep it active and
+  round its corners. The setting is now called Settings → Companion → "Glass
+  card behind the companion over web pages" (still on by default, and your
+  choice is kept). Skins can restyle the card's fill, edge, sheen, shadow and
+  corner radius (`[data-part="companion-glass"]`, docs/skins.md).
+- Coding tiles: "Not logged in" is a card now, not a dead-end error. When Claude
+  Code or Codex says it is not logged in (or its login expired), the tile shows
+  "Not logged in to Claude Code" (or Codex) with Log in, which runs the CLI's
+  own login in a terminal tile in the same folder (`claude auth login`,
+  `codex login`; Qutty never sees or stores the credentials), and Retry, which
+  sends your last message again once you are logged in. Codex's login is checked
+  when the tile starts.
+- Coding tiles: a banner over the transcript when a usage limit gets close or is
+  hit ("You've used 90% of your weekly limit · resets Dec 3 8am"), and while a
+  request is retried ("Rate limited, retrying in 4s"), from Claude Code's
+  rate-limit events and Codex's rate-limit updates. Retries also leave a
+  "Retrying (2/10)…" line in the transcript.
+- Coding tiles: a context meter in the header ("Context 62%"), and a "Context
+  compacted" line when Claude Code or Codex compacts the conversation.
+- Coding tiles: "Allow always" remembers less. It used to allow the whole tool
+  for the rest of the session, so one "Allow always" on a shell command let
+  every later command through. It now remembers the command (`npm test` and its
+  arguments, as Claude Code's `Bash(npm test:*)`), the file, or the folder of
+  edits, and the button says which: "Always allow `npm test`", "Always allow
+  edits in src/". A command that chains or substitutes (`;`, `&&`, `|`, `$(`,
+  backticks, redirects, newlines) is never allowed always. Codex keeps its own
+  "Allow for session".
+- Coding tiles: an effort pill in the header (Claude Code's `--effort`, Codex's
+  reasoning effort, with the levels each model offers).
+- Coding tiles: warnings and errors Codex reports, and the last error-like
+  output line of a CLI, now show in the transcript instead of only in the log.
+- Coding tiles: a note when the installed Claude Code or Codex is newer than the
+  version Qutty was tested with, and Debug info in the tile's menu (the CLI
+  version, how permission questions arrive, any events Qutty did not recognise).
+  If a Claude Code release drops `--permission-prompt-tool`, the tile restarts
+  it without the flag and answers its permission questions over its own control
+  protocol.
+- Larger interface by default. The switcher bar, its tile chips and buttons,
+  tile headers (title, buttons, a web tile's address field), the bookmarks bar,
+  menus, the Settings dialog, the Agents panel and the Source Control tile are
+  now about 12% bigger, close to a native macOS window: 13px text instead of
+  11.5px, a 29px tile header instead of 26px, a 43px bar instead of 38px.
+  **Existing installs get the new size too.** For the old look, pick Settings →
+  Appearance → Interface size → Compact.
+- Settings → Appearance → Interface size: Compact (the old size), Default, Large
+  or Larger. The terminal's font (Settings → Font) and the agent chat's text
+  (Chat text) keep their own sizes.
+- "Follow system text size" (Settings → Appearance, on by default): the system's
+  text size scales the interface too. On macOS that is System Settings →
+  Accessibility → Display → Text size, including the size set for Qutty alone;
+  on Linux GNOME's Large Text / text scaling factor, or KDE's forced font DPI.
+  Qutty reads it again whenever a window gains focus.
+- Accessibility: with Increase contrast on (or high contrast), the interface's
+  lines and secondary text are stronger and the focused tile and chip get a
+  solid ring; with Reduce transparency on, menus, dialogs, the prompt box and
+  the companion's glass card are opaque; Reduce motion is followed also where
+  the web view does not report it; Windows' forced colours keep real borders on
+  the bar's chips and buttons.
+- Skins: new document properties `--ui-scale`, `--tile-head-h`, `--bar-h` and
+  `--bar-w`, and the attributes `data-ui-size`, `data-contrast` and
+  `data-transparency` (docs/skins.md). A tile's header is now `--tile-head-h`
+  tall instead of a fixed 26px; Classic follows the interface size.
+- Companion: Mooey's head is no longer a ball. It is a little taller than wide,
+  narrower at the forehead and fuller at the cheeks, with a wide pink muzzle for
+  a chin, ears a little lower and the horns on top. The face, the spots, the hot
+  flush and the picker's thumbnail follow the new outline.
+
 ## 0.8.13 — 2026-12-02
 
 - Runtime 3.0.0-denext.36 (the fork's security release), pinned in deno.json

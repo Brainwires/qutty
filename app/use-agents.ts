@@ -202,6 +202,7 @@ export class AgentStore {
         ...(chat.mode ? { permissionMode: chat.mode } : {}),
         ...(chat.systemPrompt ? { systemPrompt: chat.systemPrompt } : {}),
         ...(chat.allowedTools ? { allowedTools: chat.allowedTools } : {}),
+        ...(chat.effort ? { effort: chat.effort } : {}),
         ...(chat.agentId ? { attach: chat.agentId } : {}),
         ...(entry.title && entry.title !== agentDefaultName(chat.agent)
           ? { name: entry.title }
@@ -287,6 +288,7 @@ export class AgentStore {
       this.#events.meta(tileId, {
         model: u.snapshot.spec.model,
         mode: u.snapshot.spec.permissionMode,
+        effort: u.snapshot.spec.effort,
         session: u.snapshot.transcript.sessionId,
       });
       return;
@@ -351,15 +353,23 @@ export class AgentStore {
     }
   }
 
-  /** Another model (`""`: the default) or permission mode, or a new session. */
+  /** Another model or effort (`""`: the default) or permission mode, or a new session. */
   restart(
     tileId: string,
-    patch: { model?: string; permissionMode?: PermissionMode; fresh?: boolean },
+    patch: {
+      model?: string;
+      permissionMode?: PermissionMode;
+      effort?: string;
+      fresh?: boolean;
+    },
   ): void {
     const id = this.agentOf(tileId);
     if (!id) return;
     if (patch.model !== undefined) {
       this.#events.meta(tileId, { model: patch.model || undefined });
+    }
+    if (patch.effort !== undefined) {
+      this.#events.meta(tileId, { effort: patch.effort || undefined });
     }
     if (patch.permissionMode) {
       this.#events.meta(tileId, { mode: patch.permissionMode });
@@ -370,6 +380,12 @@ export class AgentStore {
       if (s?.reviewed) this.#set(tileId, { ...s, reviewed: {} });
     }
     void this.#backend.agentRestart(id, patch).catch(() => {});
+  }
+
+  /** Send the last message again, the agent started over (the login card's Retry). */
+  retry(tileId: string): void {
+    const id = this.agentOf(tileId);
+    if (id) void this.#backend.agentRetry(id).catch(() => {});
   }
 
   /** The Changes tab: file `path`'s changes up to row `rowId` are reviewed (accepted, reverted). */

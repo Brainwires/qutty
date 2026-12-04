@@ -1883,7 +1883,7 @@ export default defineDesktopExtension({
         return requireService().agents.answer(a.id, a.requestId, a.decision);
       },
     },
-    /** Another model or mode (the session resumes), or a new session. */
+    /** Another model, mode or effort (the session resumes), or a new session. */
     agentRestart: {
       input: restartAgentInput,
       handler: (args: unknown) => {
@@ -1891,10 +1891,17 @@ export default defineDesktopExtension({
           id: string;
           model?: string;
           permissionMode?: AgentStartRequest["permissionMode"];
+          effort?: string;
           fresh?: boolean;
         };
         return requireService().agents.restart(id, patch) ?? null;
       },
+    },
+    /** Send the last message again, the agent started over (the login card's Retry). */
+    agentRetry: {
+      input: idInput,
+      handler: (args: unknown): boolean =>
+        requireService().agents.retry((args as { id: string }).id),
     },
     /** Rename the agent tile (its hub name); the name it got. */
     agentRename: {

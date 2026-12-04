@@ -14,7 +14,7 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from "./adapter.ts";
-import { isModelName, isSessionId } from "./claude-stream.ts";
+import { CLAUDE_EFFORTS, isModelName, isSessionId } from "./claude-stream.ts";
 import type { Transcript } from "./transcript.ts";
 import type { AgentHarness } from "./avatar.ts";
 import { cleanSystemPrompt, cleanTools, MAX_PRESET_NAME } from "./presets.ts";
@@ -44,6 +44,8 @@ export interface AgentChat {
   systemPrompt?: string;
   /** The preset's tools allowed without asking. */
   allowedTools?: string[];
+  /** The effort picked in the header (absent: the backend's default). */
+  effort?: string;
 }
 
 /** A stored / untrusted `chat`, or `undefined`. */
@@ -79,7 +81,60 @@ export function sanitizeChat(raw: unknown): AgentChat | undefined {
     ...(preset ? { preset } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
     ...(allowedTools ? { allowedTools } : {}),
+    ...(typeof r.effort === "string" && /^[a-z]{1,16}$/.test(r.effort)
+      ? { effort: r.effort }
+      : {}),
   };
+}
+
+/** Codex's efforts when its `model/list` did not list a model's own. */
+const CODEX_EFFORTS: readonly string[] = ["low", "medium", "high"];
+
+/**
+ * The efforts the header's effort pill offers (`""` first: the backend's default): Claude Code's
+ * `--effort` levels, the Codex model's `supportedReasoningEfforts` (the picked model's, else the
+ * first listed's), none for the in-process backends (no pill).
+ */
+export function agentEfforts(
+  agent: AgentKind | undefined,
+  listed?: readonly AgentModel[],
+  model?: string,
+): readonly string[] {
+  switch (agent ?? "claude") {
+    case "claude":
+      return ["", ...CLAUDE_EFFORTS];
+    case "codex": {
+      const own = listed?.find((m) => m.id === (model ?? "") && m.efforts) ??
+        listed?.find((m) => m.efforts);
+      return ["", ...(own?.efforts ?? CODEX_EFFORTS)];
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * The CLI command that logs a backend in, run in a terminal tile by the login card: Claude Code's
+ * `claude auth login` (its OAuth in the browser; `claude /login` would start a whole session),
+ * Codex's `codex login` (its browser login; `codex login --device-auth` signs in from another
+ * device). Qutty never sees the credentials: the CLI keeps them where it always does.
+ * `undefined`: the backend has no CLI login.
+ */
+export function loginCommand(
+  agent: AgentKind | undefined,
+): { program: string; args: string[]; label: string } | undefined {
+  switch (agent ?? "claude") {
+    case "claude":
+      return {
+        program: "claude",
+        args: ["auth", "login"],
+        label: "Claude Code login",
+      };
+    case "codex":
+      return { program: "codex", args: ["login"], label: "Codex login" };
+    default:
+      return undefined;
+  }
 }
 
 /** The header's names for the permission modes. */
@@ -130,6 +185,8 @@ export interface AgentModel {
   /** What goes to `--model` (`""`: the user's default). */
   id: string;
   label: string;
+  /** The efforts it takes, when the backend lists them (Codex). */
+  efforts?: string[];
 }
 
 /**

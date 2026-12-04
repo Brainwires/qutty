@@ -10,7 +10,15 @@
  * @module
  */
 
-import type { AgentEvent, PermissionDecision, ToolDetail } from "./adapter.ts";
+import type {
+  AgentEvent,
+  ApiRetry,
+  NoticeTopic,
+  PermissionDecision,
+  ToolDetail,
+  UsageLimit,
+} from "./adapter.ts";
+import { versionNotice } from "./cli-version.ts";
 
 /** One row of the transcript. `at` is epoch ms. */
 export type Row =
@@ -43,8 +51,23 @@ export type Row =
     decision?: PermissionDecision;
     at: number;
   }
-  | { type: "error"; id: string; text: string; at: number }
-  | { type: "notice"; id: string; text: string; at: number }
+  | {
+    type: "error";
+    id: string;
+    text: string;
+    /** The agent's last error-like output line before it (when the text does not say it). */
+    detail?: string;
+    at: number;
+  }
+  | {
+    type: "notice";
+    id: string;
+    text: string;
+    /** What it is about (a retry notice replaces the one just before it). */
+    topic?: NoticeTopic;
+    tone?: "info" | "warning" | "error";
+    at: number;
+  }
   /** The end of a turn: how it went, how long, how fast, what it cost. */
   | {
     type: "footer";
@@ -79,8 +102,24 @@ export interface Transcript {
   interrupted: boolean;
   /** What the session had cost when the last turn ended (Claude Code reports it cumulative). */
   costUsd?: number;
-  /** The models the backend offers, when it lists its own (Codex, Ollama). */
-  models?: { id: string; label: string }[];
+  /** The models the backend offers, when it lists its own (Codex, Ollama), and their efforts. */
+  models?: { id: string; label: string; efforts?: string[] }[];
+  /** The backend is not logged in (the login card): what it said. Cleared by a turn that works. */
+  auth?: { message: string; at: number };
+  /** The latest usage or rate limit the backend reported (the header's banner). */
+  limit?: UsageLimit & { at: number };
+  /** An API call being retried right now (the banner). */
+  retry?: ApiRetry;
+  /** How full the context is (the header's meter), when the backend says. */
+  context?: { usedTokens?: number; windowTokens?: number };
+  /** The CLI's version, and whether it is newer than Qutty was tested with. */
+  cli?: { version: string; tested: string; newer: boolean };
+  /** Event types the adapter did not know, and how often (the debug info). */
+  unknown?: Record<string, number>;
+  /** How permission questions reach Qutty (the debug info: `mcp`, `stdio`, `harness`). */
+  permissionVia?: string;
+  /** The agent's last error-like plain output line (the next error row shows it). */
+  lastStderr?: string;
   /** For row ids. */
   next: number;
 }
@@ -130,9 +169,126 @@ function rowId(t: Transcript, prefix: string): [string, Transcript] {
   return [`${prefix}${t.next}`, { ...t, next: t.next + 1 }];
 }
 
+/** `t` without its retry (a retried call went through). */
+function withoutRetry(t: Transcript): Transcript {
+  if (!t.retry) return t;
+  const { retry: _r, ...rest } = t;
+  return rest;
+}
+
+/** The last error-like line, for an error row saying `text`, when the text does not say it. */
+function stderrDetail(t: Transcript, text: string): string | undefined {
+  const line = t.lastStderr;
+  return line && !text.includes(line) ? line : undefined;
+}
+
 /** The transcript after `e`. */
 export function reduceTranscript(t: Transcript, e: AgentEvent): Transcript {
+  const next = reduceEvent(t, e);
+  // Text or a tool call: a retried request went through.
+  return (e.kind === "text" || e.kind === "toolStart") && next.retry
+    ? withoutRetry(next)
+    : next;
+}
+
+/** What the backend reported besides the conversation: the header's state, notices. */
+function reduceStatus(
+  t: Transcript,
+  e: Extract<
+    AgentEvent,
+    {
+      kind:
+        | "stderr"
+        | "notice"
+        | "auth"
+        | "limit"
+        | "retry"
+        | "context"
+        | "cli"
+        | "unknown"
+        | "permissionVia";
+    }
+  >,
+): Transcript {
   switch (e.kind) {
+    case "stderr":
+      return { ...t, lastStderr: e.text };
+    case "notice": {
+      const last = t.rows.at(-1);
+      const row = {
+        type: "notice" as const,
+        text: e.text,
+        ...(e.topic ? { topic: e.topic } : {}),
+        ...(e.tone ? { tone: e.tone } : {}),
+        at: e.at,
+      };
+      // A retry after a retry: one row that counts up.
+      if (
+        e.topic === "retry" && last?.type === "notice" && last.topic === "retry"
+      ) {
+        return {
+          ...t,
+          rows: [...t.rows.slice(0, -1), { ...row, id: last.id }],
+        };
+      }
+      const [id, n] = rowId(t, "n");
+      return push(n, { ...row, id });
+    }
+    case "auth": {
+      const { auth: _a, ...rest } = t;
+      return e.ok ? rest : {
+        ...rest,
+        auth: { message: e.message ?? "Not logged in", at: e.at },
+      };
+    }
+    case "limit":
+      return { ...t, limit: { ...e.limit, at: e.at } };
+    case "retry":
+      return e.retry ? { ...t, retry: e.retry } : withoutRetry(t);
+    case "context":
+      return {
+        ...t,
+        context: {
+          ...t.context,
+          ...(e.usedTokens !== undefined ? { usedTokens: e.usedTokens } : {}),
+          ...(e.windowTokens !== undefined
+            ? { windowTokens: e.windowTokens }
+            : {}),
+        },
+      };
+    case "cli": {
+      const cli = { version: e.version, tested: e.tested, newer: e.newer };
+      const withCli = { ...t, cli };
+      if (!e.newer || t.cli?.version === e.version) return withCli;
+      const [id, n] = rowId(withCli, "n");
+      return push(n, {
+        type: "notice",
+        id,
+        text: versionNotice(e.cli, e.version),
+        topic: "version",
+        tone: "info",
+        at: e.at,
+      });
+    }
+    case "unknown":
+      return { ...t, unknown: { ...t.unknown, [e.name]: e.count } };
+    case "permissionVia":
+      return { ...t, permissionVia: e.via };
+  }
+}
+
+function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
+  switch (e.kind) {
+    case "stderr":
+    case "notice":
+    case "auth":
+    case "limit":
+    case "retry":
+    case "context":
+    case "cli":
+    case "unknown":
+    case "permissionVia":
+      return reduceStatus(t, e);
     case "session":
       if (
         t.sessionId === e.sessionId && t.model === (e.model ?? t.model) &&
@@ -145,8 +301,8 @@ export function reduceTranscript(t: Transcript, e: AgentEvent): Transcript {
         ...(e.cwd ? { cwd: e.cwd } : {}),
       };
     case "user": {
-      const [id, n] = rowId(t, "u");
-      const { error: _e, ...rest } = n;
+      const [id, n] = rowId(withoutRetry(t), "u");
+      const { error: _e, lastStderr: _l, ...rest } = n;
       return push({
         ...rest,
         running: true,
@@ -300,12 +456,17 @@ export function reduceTranscript(t: Transcript, e: AgentEvent): Transcript {
       let error = t.error;
       if (outcome === "failed") {
         error = e.result || `The turn failed (${e.subtype ?? "error"}).`;
-        rows = [...rows, {
-          type: "error",
-          id: `e${next++}`,
-          text: error,
-          at: e.at,
-        }];
+        // A failed login: the login card says it (no error row under it).
+        if (!t.auth) {
+          const detail = stderrDetail(t, error);
+          rows = [...rows, {
+            type: "error",
+            id: `e${next++}`,
+            text: error,
+            ...(detail ? { detail } : {}),
+            at: e.at,
+          }];
+        }
       }
       rows = [...rows, {
         type: "footer",
@@ -318,9 +479,18 @@ export function reduceTranscript(t: Transcript, e: AgentEvent): Transcript {
         ...(costUsd !== undefined ? { costUsd } : {}),
         at: e.at,
       }];
-      const { turnStartedAt: _s, error: _e, ...rest } = t;
+      const {
+        turnStartedAt: _s,
+        error: _e,
+        retry: _r,
+        lastStderr: _l,
+        auth,
+        ...rest
+      } = t;
       return {
         ...rest,
+        // A turn that went through: the login works.
+        ...(auth && outcome !== "done" ? { auth } : {}),
         rows: rows.length > MAX_ROWS
           ? rows.slice(rows.length - MAX_ROWS)
           : rows,
@@ -334,11 +504,13 @@ export function reduceTranscript(t: Transcript, e: AgentEvent): Transcript {
     }
     case "error": {
       const [id, n] = rowId(t, "e");
-      const { turnStartedAt: _s, ...rest } = n;
+      const { turnStartedAt: _s, lastStderr: _l, ...rest } = n;
+      const detail = stderrDetail(t, e.message);
       return push({ ...rest, error: e.message, running: false }, {
         type: "error",
         id,
         text: e.message,
+        ...(detail ? { detail } : {}),
         at: e.at,
       });
     }
@@ -357,6 +529,105 @@ export function reduceTranscript(t: Transcript, e: AgentEvent): Transcript {
     case "log":
       return t;
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The header's state in words
+// ---------------------------------------------------------------------------------------------
+
+/** How full the context is (0-100), or `undefined` when the backend has not said. */
+export function contextPercent(
+  t: Pick<Transcript, "context">,
+): number | undefined {
+  const used = t.context?.usedTokens;
+  const size = t.context?.windowTokens;
+  if (!used || !size) return undefined;
+  return Math.min(100, Math.max(0, Math.round((used / size) * 100)));
+}
+
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+/** `8am`, `8:30pm` (local time). */
+function clock(d: Date): string {
+  const h = d.getHours();
+  const m = d.getMinutes();
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}${m ? `:${String(m).padStart(2, "0")}` : ""}${
+    h < 12 ? "am" : "pm"
+  }`;
+}
+
+/** When a limit resets, in a few words: `8am` today, else `Dec 3 8am` (local time). */
+export function resetText(at: number, now: number): string {
+  const d = new Date(at);
+  const today = new Date(now);
+  const sameDay = d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  return sameDay
+    ? clock(d)
+    : `${MONTHS[d.getMonth()]} ${d.getDate()} ${clock(d)}`;
+}
+
+/** Seconds as `4s`, `2m 05s`. */
+function waitText(ms: number): string {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return s < 60
+    ? `${s}s`
+    : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
+
+/**
+ * The header's banner: a retry under way ("Rate limited, retrying in 4s"), else a limit close to
+ * or past its line ("You've used 90% of your weekly limit · resets Dec 3 8am"). `undefined`:
+ * nothing to say.
+ */
+export function bannerText(
+  t: Pick<Transcript, "limit" | "retry">,
+  now: number,
+): { text: string; tone: "warning" | "error" } | undefined {
+  const r = t.retry;
+  if (r) {
+    const wait = r.retryAt !== undefined && r.retryAt > now
+      ? ` in ${waitText(r.retryAt - now)}`
+      : "";
+    const what = r.rateLimited
+      ? "Rate limited"
+      : `API error${r.error ? ` (${r.error.replace(/_/g, " ")})` : ""}`;
+    const n = r.attempt !== undefined
+      ? ` (${r.attempt}${r.maxRetries !== undefined ? `/${r.maxRetries}` : ""})`
+      : "";
+    return { text: `${what}, retrying${wait}${n}`, tone: "warning" };
+  }
+  const l = t.limit;
+  if (!l || l.status === "ok") return undefined;
+  const window = l.window ? `${l.window} ` : "";
+  const resets = l.resetsAt !== undefined && l.resetsAt > now
+    ? ` · resets ${resetText(l.resetsAt, now)}`
+    : "";
+  if (l.status === "rejected") {
+    const text = l.message && !l.window
+      ? l.message
+      : `You've hit your ${window}limit`;
+    return { text: `${text}${resets}`, tone: "error" };
+  }
+  const used = l.usedPercent !== undefined ? `${l.usedPercent}%` : "most";
+  return {
+    text: `You've used ${used} of your ${window}limit${resets}`,
+    tone: "warning",
+  };
 }
 
 /** A notice row (the session layer's own lines: "Resumed session …", "New session"). */
@@ -650,7 +921,9 @@ function permissionText(
  * an agent tile): the last `maxLines` lines.
  */
 export function transcriptText(
-  t: Pick<Transcript, "rows" | "cwd" | "running" | "queue" | "asking">,
+  t:
+    & Pick<Transcript, "rows" | "cwd" | "running" | "queue" | "asking">
+    & Partial<Pick<Transcript, "auth">>,
   maxLines = 200,
 ): string[] {
   const lines: string[] = [];
@@ -695,7 +968,7 @@ export function transcriptText(
         if (!attached.has(r.id)) lines.push("", question(r));
         break;
       case "error":
-        lines.push("", `! ${r.text}`);
+        lines.push("", `! ${r.text}`, ...(r.detail ? [`  ${r.detail}`] : []));
         break;
       case "notice":
         lines.push("", `· ${r.text}`);
@@ -704,6 +977,9 @@ export function transcriptText(
         lines.push(`  ${footerText(r)}`);
         break;
     }
+  }
+  if (t.auth) {
+    lines.push("", `! Not logged in: ${firstLine(t.auth.message)} [Log in]`);
   }
   if (t.running) lines.push("", "✻ Working…");
   for (const q of t.queue) lines.push(`  (queued) ${firstLine(q)}`);
@@ -740,8 +1016,14 @@ export function savedRows(rows: readonly Row[], maxChars = SAVED_CHARS): Row[] {
   for (let i = rows.length - 1; i >= 0; i--) {
     let r = rows[i];
     if (r.type === "permission" && !r.decision) continue;
-    if (r.type === "text" || r.type === "user" || r.type === "error") {
+    if (r.type === "text" || r.type === "user") {
       r = { ...r, text: clipText(r.text) };
+    } else if (r.type === "error") {
+      r = {
+        ...r,
+        text: clipText(r.text),
+        ...(r.detail ? { detail: clipText(r.detail, 500) } : {}),
+      };
     } else if (r.type === "thinking") {
       r = { ...r, text: clipText(r.text, 2000) };
     } else if (r.type === "tool") {

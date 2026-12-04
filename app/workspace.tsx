@@ -167,6 +167,7 @@ import { focusScmTile } from "./scm-tile.tsx";
 import { useScmTiles } from "./use-scm-tiles.ts";
 import { WorktreeBadge } from "./worktree-badge.tsx";
 import type { LinkMenuItem } from "./link-menu.tsx";
+import { useUiScale } from "./use-ui-scale.ts";
 import { type AgentTilesView, useAgentTiles } from "./use-agent-tiles.tsx";
 import { AgentsMenu } from "./agents-panel.tsx";
 import {
@@ -215,7 +216,7 @@ function WorkspaceView() {
   const [ready, setReady] = useState(false);
   const [desktop, setDesktop] = useState(false);
   const [platform, setPlatform] = useState<KeyPlatform>("mac");
-  const [reducedMotion, setReducedMotion] = useState(false);
+  const [mqReducedMotion, setReducedMotion] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** A Settings deep link: the `data-testid` of the control to show once the dialog is open. */
   const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
@@ -997,6 +998,16 @@ function WorkspaceView() {
     if (ready) managerRef.current?.setTheme(theme.terminal);
   }, [ready, theme]);
 
+  // Settings → Appearance → Interface size and the OS accessibility settings: `--ui-scale` and the
+  // chrome's sizes on <html>, `data-contrast` / `data-transparency` (app/use-ui-scale.ts).
+  const ui = useUiScale({
+    backend: ready ? managerRef.current?.backend ?? null : null,
+    size: state.settings.uiSize,
+    follow: state.settings.followSystemTextSize,
+  });
+  // Reduce motion: the media query, or the OS's own reading where the web view does not report it.
+  const reducedMotion = mqReducedMotion || ui.os.reduceMotion === true;
+
   // Settings → Appearance → Chat text: `data-chat-size` on <html>, which public/styles.css turns
   // into the agent chat's type scale (`--chat-size` and the sizes derived from it).
   const chatTextSize = state.settings.chatTextSize;
@@ -1188,6 +1199,7 @@ function WorkspaceView() {
     state,
     shown,
     bounds,
+    headH: ui.metrics.headH,
     layout,
     run,
     focus: focusTerminal,
@@ -1483,6 +1495,7 @@ function WorkspaceView() {
             reducedMotion={reducedMotion}
             scaleInactive={settings.inactiveTiles === "scale" &&
               !view.freeform}
+            headH={ui.metrics.headH}
             onSwap={keep && !view.freeform
               ? (a, b) => run({ type: "swapTiles", a, b })
               : undefined}
@@ -1656,6 +1669,10 @@ function WorkspaceView() {
             run({ type: "setBounceForPermission", on })}
           onFont={(patch) => run({ type: "setFont", patch })}
           onChatTextSize={(size) => run({ type: "setChatTextSize", size })}
+          onUiSize={(size) => run({ type: "setUiSize", size })}
+          onFollowSystemTextSize={(on) =>
+            run({ type: "setFollowSystemTextSize", on })}
+          systemTextScale={ui.os.textScale}
           onZoomTogether={(on) => run({ type: "setZoomTogether", on })}
           onTheme={(theme) => run({ type: "setTheme", theme })}
           skins={skins}

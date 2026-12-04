@@ -8,7 +8,9 @@
 // side rail (top, latest, maximize, read aloud), a reply's link following Settings → Links, the
 // permission mode in the header (and a question drawn under its tool call), the Changes tab
 // (Open in editor, Revert asked first, Accept), presets from Settings in the + menu, avatars, and
-// a resumed session's history read from the demo's "Claude Code transcript file".
+// a resumed session's history read from the demo's "Claude Code transcript file", and (both
+// backends) the login card with Log in and Retry, the limits banner, retry / compaction notices,
+// the context meter, the effort pill and the debug info's unknown events.
 //
 // E2E_SCREENSHOTS=<dir> saves a picture of a finished turn there.
 
@@ -141,6 +143,112 @@ function waitForFooter(app: App, id: string, n = 1): Promise<string> {
     8000,
     `turn ${n} to end`,
   );
+}
+
+/** The text of the first `sel` inside agent tile `id` (`""` when there is none). */
+function textIn(app: App, id: string, sel: string): Promise<string> {
+  return app.eval(
+    (s: string) => document.querySelector(s)?.textContent ?? "",
+    `${tileSel(id)} ${sel}`,
+  );
+}
+
+/** The notice rows' topics in agent tile `id`, top to bottom. */
+function noticeTopics(app: App, id: string): Promise<string[]> {
+  return app.eval(
+    (s: string) =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          `${s} [data-testid=agent-row][data-type=notice]`,
+        ),
+      ].map((e) => e.dataset.topic ?? ""),
+    tileSel(id),
+  );
+}
+
+/**
+ * The login card's round trip on agent tile `id`: a `login` prompt finds the backend logged out
+ * (the card, no error row), Log in opens a terminal tile (the CLI's own login), Retry sends the
+ * message again and the card goes.
+ */
+async function loginRoundTrip(app: App, id: string): Promise<void> {
+  await prompt(app, id, "login please");
+  await waitFor(
+    () => app.exists(`${tileSel(id)} [data-testid=agent-auth]`),
+    5000,
+    "the login card",
+  );
+  assertEquals(await waitForFooter(app, id), "failed");
+  assert(
+    !(await app.exists(
+      `${tileSel(id)} [data-testid=agent-row][data-type=error]`,
+    )),
+  );
+  assert(
+    (await textIn(app, id, "[data-testid=agent-auth]")).includes(
+      "Not logged in",
+    ),
+  );
+  const before = (await app.tiles()).map((t) => t.id);
+  await app.click(`${tileSel(id)} [data-testid=agent-login]`);
+  const term = await waitFor(
+    async () =>
+      (await app.tiles()).map((t) => t.id).find((t) => !before.includes(t)) ??
+        null,
+    3000,
+    "the login terminal tile",
+  );
+  assert(!(await app.exists(`${tileSel(term)}[data-agent-tile=true]`)));
+  await app.click(`${tileSel(id)} [data-testid=agent-retry]`);
+  assertEquals(await waitForFooter(app, id, 2), "done");
+  await waitFor(
+    async () => !(await app.exists(`${tileSel(id)} [data-testid=agent-auth]`)),
+    3000,
+    "the login card gone",
+  );
+  const users = await app.eval(
+    (s: string) =>
+      [...document.querySelectorAll(`${s} .agent-user-text`)].map((e) =>
+        e.textContent
+      ),
+    tileSel(id),
+  );
+  assertEquals(users, ["login please", "login please"]);
+}
+
+/**
+ * The limits turn on agent tile `id`: the banner (a weekly limit), the retry and compaction
+ * notices, the context meter, and the debug info naming the event the adapter did not know.
+ */
+async function limitsTurn(
+  app: App,
+  id: string,
+  expect: { percent: number; unknown: string; topics: string[] },
+): Promise<void> {
+  await prompt(app, id, "limits");
+  assertEquals(await waitForFooter(app, id), "done");
+  const banner = await textIn(app, id, "[data-testid=agent-banner]");
+  assert(
+    banner.startsWith(`You've used ${expect.percent}% of your weekly limit`),
+    banner,
+  );
+  assert(banner.includes("· resets "), banner);
+  assertEquals(
+    await app.attr(`${tileSel(id)} [data-testid=agent-banner]`, "data-tone"),
+    "warning",
+  );
+  assertEquals(await noticeTopics(app, id), expect.topics);
+  const ctx = await textIn(app, id, "[data-testid=agent-context]");
+  assert(/^Context \d+%$/.test(ctx), ctx);
+  await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+  await app.click("[data-testid=agent-debug]");
+  const unknown = await app.eval(
+    () =>
+      document.querySelector("[data-testid=agent-debug-unknown]")
+        ?.textContent ?? "",
+  );
+  assert(unknown.includes(`${expect.unknown} ×1`), unknown);
+  await app.press("Escape");
 }
 
 /** The Agents panel's groups: `{ group: [tile ids] }`. */
@@ -286,10 +394,63 @@ suite("agent tile", (test) => {
     if (shots) await app.screenshot(`${shots}/agent-tile-turn.png`);
   });
 
+  test("not logged in: the login card, Log in opens the CLI's login in a terminal tile, Retry", async (app) => {
+    const id = await openAgent(app);
+    await loginRoundTrip(app, id);
+  });
+
+  test("Codex not logged in: the same card and Retry", async (app) => {
+    const id = await openAgent(app, "~/project", "launch-agent-chat-codex");
+    await loginRoundTrip(app, id);
+  });
+
+  test("limits: the banner, retry and compaction notices, the context meter, the debug info", async (app) => {
+    const id = await openAgent(app);
+    await limitsTurn(app, id, {
+      percent: 90,
+      unknown: "future_event",
+      topics: ["retry", "compact"],
+    });
+    // The effort pill: Claude Code's levels; picking one restarts the session with it.
+    await app.click(`${tileSel(id)} [data-testid=agent-effort]`);
+    const efforts = await app.eval(() =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          "[data-testid=agent-efforts] [data-effort]",
+        ),
+      ].map((b) => b.dataset.effort)
+    );
+    assertEquals(efforts, ["", "low", "medium", "high", "xhigh", "max"]);
+    await app.click("[data-testid=agent-efforts] [data-effort=high]");
+    await waitFor(
+      async () =>
+        (await app.attr(
+          `${tileSel(id)} [data-testid=agent-effort]`,
+          "data-effort",
+        )) === "high",
+      3000,
+      "effort: high",
+    );
+  });
+
+  test("Codex limits: the banner, notices, the context meter, the debug info", async (app) => {
+    const id = await openAgent(app, "~/project", "launch-agent-chat-codex");
+    await limitsTurn(app, id, {
+      percent: 91,
+      unknown: "thread/futureThing",
+      topics: ["retry", "compact", "warning"],
+    });
+  });
+
   test("Deny refuses the edit; Allow always is not asked again", async (app) => {
     const id = await openAgent(app);
     await prompt(app, id, "edit the notes");
     await waitForQuestion(app, id);
+    // "Allow always" says what it remembers: this file, not every edit.
+    assertEquals(
+      await textIn(app, id, "[data-testid=agent-allow-always]"),
+      "Always allow edits to notes.md",
+    );
     await app.click(`${tileSel(id)} [data-testid=agent-deny]`);
     assertEquals(await waitForFooter(app, id), "done");
     assertEquals(

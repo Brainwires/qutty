@@ -32,6 +32,12 @@ import type linksExtension from "../desktop/links.ts";
 import type { LinkEditRequest, LinkOpenRequest, LinkTarget } from "./links.ts";
 import { createDemoLinks } from "./links-demo.ts";
 import type skinsExtension from "../desktop/skins.ts";
+import type a11yExtension from "../desktop/os-a11y.ts";
+import {
+  type OsA11y,
+  sanitizeOsA11y,
+  UNKNOWN_A11Y,
+} from "./workspace/os-a11y.ts";
 import type { SkinsClient } from "./skins/skin.ts";
 import { createDemoSkins } from "./skins/demo.ts";
 import {
@@ -125,7 +131,12 @@ import type {
   PermissionMode,
 } from "./agent/adapter.ts";
 import { agentDefaultName } from "./agent/adapter.ts";
-import { DemoAgentAdapter, DemoFiles, DemoHistory } from "./agent/demo.ts";
+import {
+  DemoAccount,
+  DemoAgentAdapter,
+  DemoFiles,
+  DemoHistory,
+} from "./agent/demo.ts";
 import { DemoCodexAdapter } from "./agent/codex-demo.ts";
 import {
   revertFiles,
@@ -282,6 +293,11 @@ export interface PtyBackend {
 
   /** The user's skins folder: list it, read one skin, copy a template in, open it. */
   skins: SkinsClient;
+
+  // --- OS accessibility settings (desktop/os-a11y.ts) ----------------------------------------
+
+  /** The OS's text size, contrast, transparency and motion settings (lib/workspace/os-a11y.ts). */
+  osA11y(): Promise<OsA11y>;
 
   // --- Downloads (desktop/downloads.ts) ------------------------------------------------------
 
@@ -519,11 +535,18 @@ export interface PtyBackend {
     requestId: string,
     decision: PermissionDecision,
   ): Promise<boolean>;
-  /** Another model (`""`: the default) or mode, or a new session (`fresh`). */
+  /** Another model or effort (`""`: the default) or mode, or a new session (`fresh`). */
   agentRestart(
     id: string,
-    patch: { model?: string; permissionMode?: PermissionMode; fresh?: boolean },
+    patch: {
+      model?: string;
+      permissionMode?: PermissionMode;
+      effort?: string;
+      fresh?: boolean;
+    },
   ): Promise<AgentSnapshot | null>;
+  /** Send the last message again, the agent started over (after a login); false: nothing to. */
+  agentRetry(id: string): Promise<boolean>;
   /** Rename the agent tile (its hub name); the name it got (rejects with the reason). */
   agentRename(id: string, name: string): Promise<string>;
   /**
@@ -750,6 +773,7 @@ export function createDesktopBackend(
   const ollama = desktopExtension<typeof ollamaExtension>("ollama");
   const links = desktopExtension<typeof linksExtension>("links");
   const skins = desktopExtension<typeof skinsExtension>("skins");
+  const a11y = desktopExtension<typeof a11yExtension>("a11y");
   const looks = desktopExtension<typeof looksExtension>("looks");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
@@ -934,6 +958,7 @@ export function createDesktopBackend(
       template: (request) => skins.template(request),
       openFolder: () => skins.openFolder({}),
     },
+    osA11y: async () => sanitizeOsA11y(await a11y.read({})),
     scm: createDesktopScm(desktopExtension, onDesktopEvent),
     downloads: createDesktopDownloads(desktopExtension, onDesktopEvent),
     sysSample: async () => fromSystemStats(await stats.stats()),
@@ -1157,6 +1182,9 @@ export function createDesktopBackend(
     },
     async agentRestart(id, patch) {
       return await hub.agentRestart({ id, ...patch }) as AgentSnapshot | null;
+    },
+    async agentRetry(id) {
+      return await hub.agentRetry({ id });
     },
     async agentRename(id, name) {
       return await hub.agentRename({ id, name });
@@ -1938,12 +1966,18 @@ export function createDemoBackend(): PtyBackend {
   const agentUpdates = fanout<AgentUpdate>();
   const agentFiles = new DemoFiles();
   const agentHistory = new DemoHistory();
+  // A `login` prompt finds each backend logged out once (the login card), then logged in.
+  const agentAccount = new DemoAccount();
   const agents = new AgentSessions({
     emit: agentUpdates.emit,
     createAdapter: (spec) =>
       spec.agent === "codex"
-        ? new DemoCodexAdapter()
-        : new DemoAgentAdapter({ files: agentFiles, history: agentHistory }),
+        ? new DemoCodexAdapter({ account: agentAccount })
+        : new DemoAgentAdapter({
+          files: agentFiles,
+          history: agentHistory,
+          account: agentAccount,
+        }),
     hub: {
       open: (id, info) => ({
         env: {},
@@ -2122,6 +2156,7 @@ export function createDemoBackend(): PtyBackend {
     linkEditors: () => links.editors(),
     linkEdit: (request) => links.edit(request),
     skins,
+    osA11y: () => Promise.resolve({ ...UNKNOWN_A11Y }),
     scm: createDemoScm(),
     downloads: createDemoDownloads(),
     sysSample: () => Promise.resolve(demoSample()),
@@ -2221,6 +2256,7 @@ export function createDemoBackend(): PtyBackend {
       attempt(() => agents.answer(id, requestId, decision)),
     agentRestart: (id, patch) =>
       attempt(() => agents.restart(id, patch) ?? null),
+    agentRetry: (id) => attempt(() => agents.retry(id)),
     agentRename: (id, name) => attempt(() => agents.rename(id, name)),
     agentRevert: async (id, files) => {
       const snap = agents.snapshot(id);

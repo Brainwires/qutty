@@ -5,8 +5,11 @@
  *
  * The broker keeps the open questions of one session, answers them, withdraws them (an
  * interrupt, the session ending: denied) and remembers "Allow always" for the rest of the
- * session, per tool — unless the harness remembers it itself (Codex: "Allow always" is its
- * `acceptForSession` for that one request, so a later, different command still asks). {@linkcode approveToolArgs} reads `approve_tool`'s arguments and
+ * session as a scoped rule (lib/agent/permission-rules.ts: a command or command prefix, a file
+ * or a folder of edits, else the tool) — unless the harness remembers it itself (Codex: "Allow
+ * always" is its `acceptForSession` for that one request, so a later, different command still
+ * asks). A question that cannot be scoped (a chained shell command) is never remembered: its
+ * "always" counts as one Allow. {@linkcode approveToolArgs} reads `approve_tool`'s arguments and
  * {@linkcode approveToolReply} writes the answer Claude Code expects.
  *
  * Pure.
@@ -15,6 +18,11 @@
  */
 
 import type { PermissionDecision, PermissionRequest } from "./adapter.ts";
+import {
+  type AlwaysRule,
+  alwaysRule,
+  ruleMatches,
+} from "./permission-rules.ts";
 
 /** An open question. */
 export interface OpenPermission {
@@ -28,26 +36,36 @@ export class PermissionBroker {
     string,
     { request: PermissionRequest; resolve(d: PermissionDecision): void }
   >();
-  #always = new Set<string>();
+  #always: AlwaysRule[] = [];
   #next = 0;
   #prefix: string;
-
   #remember: boolean;
+  #cwd: string | undefined;
 
   /**
    * @param prefix Request ids start with it (unique per session).
-   * @param opts.rememberAlways Answer later questions about a tool allowed always at once
-   *   (default). Off where the harness keeps its own, narrower rule (Codex's `acceptForSession`):
-   *   "always" then goes to the harness and nothing is remembered here.
+   * @param opts.rememberAlways Answer later questions an "Allow always" rule covers at once
+   *   (default). Off where the harness keeps its own rule (Codex's `acceptForSession`): "always"
+   *   then goes to the harness and nothing is remembered here.
+   * @param opts.cwd The session's folder (relative paths, folder rules).
    */
-  constructor(prefix = "perm", opts: { rememberAlways?: boolean } = {}) {
+  constructor(
+    prefix = "perm",
+    opts: { rememberAlways?: boolean; cwd?: string } = {},
+  ) {
     this.#prefix = prefix;
     this.#remember = opts.rememberAlways ?? true;
+    this.#cwd = opts.cwd;
   }
 
-  /** Whether "Allow always" was picked for this tool. */
-  allowedAlways(toolName: string): boolean {
-    return this.#always.has(toolName);
+  /** Whether an "Allow always" rule covers `request`. */
+  allowedAlways(request: PermissionRequest): boolean {
+    return this.#always.some((r) => ruleMatches(r, request, this.#cwd));
+  }
+
+  /** The rules remembered so far (oldest first). */
+  rules(): readonly AlwaysRule[] {
+    return this.#always;
   }
 
   /**
@@ -58,7 +76,7 @@ export class PermissionBroker {
     requestId?: string;
     answer: Promise<PermissionDecision>;
   } {
-    if (this.#always.has(request.toolName)) {
+    if (this.allowedAlways(request)) {
       return { answer: Promise.resolve("allow") };
     }
     const requestId = `${this.#prefix}-${++this.#next}`;
@@ -74,7 +92,8 @@ export class PermissionBroker {
     if (!open) return false;
     this.#open.delete(requestId);
     if (decision === "always" && this.#remember) {
-      this.#always.add(open.request.toolName);
+      const rule = alwaysRule(open.request, this.#cwd);
+      if (rule) this.#always.push(rule);
     }
     open.resolve(decision);
     return true;

@@ -7,8 +7,10 @@
 //   seeded layout, so it is the same every time), each with a soft highlight, over a darker core
 //   that shows between them. With Lively on they wobble gently (public/styles.css, "Built-in
 //   looks"; still with reduced motion).
-// - Mooey: a cow's head. A rounded cream head with caramel spots, floppy ears, two small horns, a
-//   tuft, and a big soft pink muzzle with nostrils, the face's mouth on it.
+// - Mooey: a cow's head. A cream head a little taller than wide (not a ball: narrower at the
+//   forehead, fuller at the cheeks, `MOOEY_HEAD`) with caramel spots, floppy ears out to the sides,
+//   two small horns on top, a tuft, and a wide soft pink muzzle with nostrils that makes the chin,
+//   the face's mouth on it.
 //
 // Each body carries `.companion-bead`, as Cutie's bead does, so the mood rim, the listening glow and
 // the tests' measures of the head work on every look. Shapes here, colours from the gradients below
@@ -92,7 +94,7 @@ export function LookDefs({ look }: { look: BuiltinLookId }) {
           <stop offset="1" stop-color="#fff6de" />
         </linearGradient>
         <clipPath id="companion-mooey-clip">
-          <ellipse cx="80" cy="75" rx="30" ry="29" />
+          <path d={MOOEY_HEAD} />
         </clipPath>
       </defs>
     );
@@ -136,15 +138,26 @@ const mirror = (d: string) =>
       `${cmd}${+(160 - Number(x)).toFixed(2)} ${y}`,
   );
 
+/**
+ * Mooey's head: about 51 wide by 59.5 tall (0.86), narrower at the forehead (y 45) and fullest at
+ * the cheeks (x 54.5 to 105.5 around y 80 to 86), rounding down into the chin, which the muzzle
+ * covers. Inside the bead's box, so the shared face sits on it: the brows (x 61 to 99) and the
+ * cheeks' blush (x 56 to 104 at y 85) stay on the head. Also the clip of the spots and the hot
+ * flush (public/styles.css).
+ */
+export const MOOEY_HEAD =
+  "M80 45 C91 45 100 49 102.5 58 C104.8 66 105.9 76 105.5 86 C105 97 95 104.5 80 104.5 " +
+  "C65 104.5 55 97 54.5 86 C54.1 76 55.2 66 57.5 58 C60 49 69 45 80 45 Z";
+
 const HORN =
   "M63.6 51.6 C61 47.4 60.2 42.4 61.6 38.6 C64.8 41.6 68.2 45.2 70.2 48.8 Z";
 const SPOTS = [
   // Around the left eye.
   "M49 59 C51 50.5 61 47 68.5 50.5 C75 53.5 74.6 61.5 70.6 66 C66.6 70.4 57.4 70.6 51.6 68.4 C49 66 48.4 62 49 59 Z",
   // The right of the crown.
-  "M93.6 48.6 C99.6 45.6 108.4 49.4 110.6 55.6 C111.6 60.8 106.4 63.4 102.2 60.4 C98.2 57.4 91.6 53.8 93.6 48.6 Z",
+  "M88.6 49.6 C94.6 46.6 103.4 50.4 105.6 56.6 C106.6 61.8 101.4 64.4 97.2 61.4 C93.2 58.4 86.6 54.8 88.6 49.6 Z",
   // A small one low on the left cheek (mostly under the muzzle).
-  "M50.6 84.4 C51.6 80 58 79 60 83 C61.2 87.2 56.4 90.4 53 89.4 C51.4 88.6 50.4 86.4 50.6 84.4 Z",
+  "M53.6 84.4 C54.6 80 61 79 63 83 C64.2 87.2 59.4 90.4 56 89.4 C54.4 88.6 53.4 86.4 53.6 84.4 Z",
 ] as const;
 
 /** Mooey: ears and horns behind the head, the head and its spots, the tuft, the muzzle. */
@@ -152,35 +165,35 @@ function MooeyBody() {
   return (
     <g class="companion-bead companion-mooey">
       <g class="companion-mooey-ears">
-        <g transform="rotate(-24 47.5 60)">
+        <g transform="rotate(-20 51 64)">
           <ellipse
             class="companion-mooey-ear"
-            cx="47.5"
-            cy="60"
-            rx="8.4"
+            cx="51"
+            cy="64"
+            rx="8.8"
             ry="4.8"
           />
           <ellipse
             class="companion-mooey-ear-in"
-            cx="46.8"
-            cy="60.2"
-            rx="5.2"
+            cx="50.1"
+            cy="64.2"
+            rx="5.4"
             ry="2.6"
           />
         </g>
-        <g transform="rotate(24 112.5 60)">
+        <g transform="rotate(20 109 64)">
           <ellipse
             class="companion-mooey-ear"
-            cx="112.5"
-            cy="60"
-            rx="8.4"
+            cx="109"
+            cy="64"
+            rx="8.8"
             ry="4.8"
           />
           <ellipse
             class="companion-mooey-ear-in"
-            cx="113.2"
-            cy="60.2"
-            rx="5.2"
+            cx="109.9"
+            cy="64.2"
+            rx="5.4"
             ry="2.6"
           />
         </g>
@@ -189,7 +202,7 @@ function MooeyBody() {
         <path d={HORN} />
         <path d={mirror(HORN)} />
       </g>
-      <ellipse class="companion-mooey-head" cx="80" cy="75" rx="30" ry="29" />
+      <path class="companion-mooey-head" d={MOOEY_HEAD} />
       <g class="companion-mooey-spots" clip-path="url(#companion-mooey-clip)">
         {SPOTS.map((d, i) => <path key={i} d={d} />)}
       </g>
@@ -200,24 +213,24 @@ function MooeyBody() {
       <ellipse
         class="companion-mooey-muzzle"
         cx="80"
-        cy="92.5"
-        rx="21.5"
-        ry="12.2"
+        cy="92.3"
+        rx="22.5"
+        ry="12.6"
       />
       <g class="companion-mooey-nostrils">
         <ellipse
-          cx="67.4"
+          cx="66.8"
           cy="93"
           rx="2.1"
           ry="1.4"
-          transform="rotate(-28 67.4 93)"
+          transform="rotate(-28 66.8 93)"
         />
         <ellipse
-          cx="92.6"
+          cx="93.2"
           cy="93"
           rx="2.1"
           ry="1.4"
-          transform="rotate(28 92.6 93)"
+          transform="rotate(28 93.2 93)"
         />
       </g>
     </g>

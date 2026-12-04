@@ -111,7 +111,8 @@ export interface CompanionSettings {
   floatAllSpaces: boolean;
   /**
    * In the window, where the companion is over a web page (its dock, lib/companion/dock.ts): a
-   * heavy blur behind it in its own colours, where the system has one (lib/companion/glass.ts).
+   * rounded glass card behind it in its own colours (lib/companion/glass.ts; Settings → Companion
+   * → Glass card behind the companion over web pages). The key keeps its old name (it was a blur).
    */
   blurOverWeb: boolean;
   /**

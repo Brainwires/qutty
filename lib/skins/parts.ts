@@ -70,6 +70,20 @@ export const SKIN_PARTS: readonly SkinPart[] = [
     "An agent tile's \"Jump to latest\" pill, over the transcript's bottom edge.",
   ),
   part(
+    "agent-banner",
+    'An agent tile\'s limits banner over the transcript; `[data-tone="warning" | "error"]`.',
+  ),
+  part(
+    "agent-context",
+    'An agent tile\'s context meter in its header; `[data-level="ok" | "high" | "full"]`.',
+  ),
+  part("agent-effort", "An agent tile's effort pill in its header."),
+  part(
+    "agent-auth",
+    'An agent tile\'s "Not logged in" card (Log in, Retry).',
+  ),
+  part("agent-debug", "An agent tile's debug info, in its menu."),
+  part(
     "composer",
     "A prompt box: the composer card of an agent tile.",
   ),
@@ -133,6 +147,6 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   cls("empty", "The message shown when no tile is open."),
   part(
     "companion-glass",
-    "The companion's tinted glass over the blur behind it, where it is over a web page.",
+    "The rounded glass card behind the companion, where it is over a web page.",
   ),
 ];

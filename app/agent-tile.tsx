@@ -5,9 +5,17 @@
 // - The header card (`AgentHead`): the agent's avatar (app/agent-avatar.tsx, in its backend's
 //   colour), its name (its hub name; click to edit), the backend, the model picker (the backend's
 //   models, lib/agent/tile.ts `agentModels`) and the permission mode (ask / accept edits / plan /
-//   bypass: the session restarts, resumed) as pill selects, a status pill, and a menu: Open in
-//   terminal (`claude --resume <session>` or `codex resume <thread>` in a normal tile, in the same
-//   folder: the real TUI), New session, Close.
+//   bypass: the session restarts, resumed) and the effort (Claude Code's `--effort`, Codex's
+//   reasoning effort) as pill selects, how full the context is ("Context 62%", when the backend
+//   says), a status pill, and a menu: Open in terminal (`claude --resume <session>` or
+//   `codex resume <thread>` in a normal tile, in the same folder: the real TUI), New session,
+//   Debug info (the CLI's version, how permission questions arrive, the event types the adapter
+//   did not know), Close.
+// - Over the transcript, a banner when a usage limit is close or hit ("You've used 90% of your
+//   weekly limit · resets Dec 3 8am") or a call is being retried ("Rate limited, retrying in 4s").
+// - Not logged in (the CLI said so): a card at the transcript's end with Log in (the CLI's own
+//   login in a terminal tile: `claude auth login`, `codex login`) and Retry (the last message
+//   again, the agent started over so it reads the new login).
 // - The body (`AgentBody`): the transcript (lib/agent/transcript.ts rows), prose in the UI font and
 //   code in the terminal's — the user's prompts as bubbles, the assistant's markdown, thinking
 //   (quiet, collapsed), tool calls as cards with a status icon and a summary that expand to the
@@ -53,6 +61,8 @@ import {
   type PermissionMode,
 } from "../lib/agent/adapter.ts";
 import {
+  bannerText,
+  contextPercent,
   diffLines,
   displayItems,
   footerText,
@@ -63,14 +73,22 @@ import {
   type Transcript,
 } from "../lib/agent/transcript.ts";
 import {
+  agentEfforts,
   agentGroup,
   agentHarness,
   agentModels,
   groupText,
+  loginCommand,
   MODE_LABELS,
   modeHint,
   modelLabel,
 } from "../lib/agent/tile.ts";
+import {
+  alwaysLabel,
+  alwaysRule,
+  ruleText,
+} from "../lib/agent/permission-rules.ts";
+import { shortTokens } from "../lib/agent/claude-stream.ts";
 import { sessionChanges } from "../lib/agent/changes.ts";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 import {
@@ -106,6 +124,11 @@ export interface AgentTileHooks {
   openUrl(url: string): void;
   /** Run `claude --resume <session>` in a terminal tile in the agent's folder. */
   openInTerminal(tileId: string): void;
+  /**
+   * Run the backend's own login (`claude auth login`, `codex login`) in a terminal tile in the
+   * agent's folder (absent: no login card button).
+   */
+  login?: (tileId: string) => void;
   /** Open a file at a line in the editor Settings → Links picks (the Changes tab). */
   openInEditor?: (path: string, line?: number) => void;
   /** The tile's name changed in its header. */
@@ -210,18 +233,24 @@ export function AgentHead(
   const t = state?.snap?.transcript;
   const group = state?.failed ? "needs" : agentGroup(t, state?.review ?? false);
   const elapsed = useElapsed(t?.running ? t.turnStartedAt : undefined);
-  const [menu, setMenu] = useState<"none" | "model" | "mode" | "more">(
-    "none",
-  );
+  const [menu, setMenu] = useState<
+    "none" | "model" | "mode" | "effort" | "more"
+  >("none");
+  /** The More menu shows the debug info. */
+  const [debug, setDebug] = useState(false);
   /** Bypass picked: asking to confirm it in the menu. */
   const [bypass, setBypass] = useState(false);
   const anchor = useRef<HTMLSpanElement | null>(null);
   useDismiss(menu !== "none", anchor, () => {
     setMenu("none");
     setBypass(false);
+    setDebug(false);
   });
   const model = entry.chat?.model ?? state?.snap?.spec.model;
   const agent = agentOf(entry, state);
+  const effort = entry.chat?.effort ?? state?.snap?.spec.effort ?? "";
+  const efforts = agentEfforts(agent, t?.models, model);
+  const ctx = t ? contextPercent(t) : undefined;
   // Ollama and the API run in Qutty: no terminal UI to open the session in.
   const hasTerminal = agent === undefined || agent === "claude" ||
     agent === "codex";
@@ -279,7 +308,36 @@ export function AgentHead(
         {MODE_LABELS[mode]}
         <Chevron />
       </button>
+      {efforts.length > 0 && (
+        <button
+          type="button"
+          class="agent-model agent-effort"
+          data-testid="agent-effort"
+          data-effort={effort}
+          data-part="agent-effort"
+          title="Effort: how hard the model thinks"
+          aria-haspopup="menu"
+          aria-expanded={menu === "effort"}
+          onClick={() => setMenu(menu === "effort" ? "none" : "effort")}
+        >
+          {effort ? `effort: ${effort}` : "effort"}
+          <Chevron />
+        </button>
+      )}
       <span class="agent-head-gap" />
+      {ctx !== undefined && (
+        <span
+          class="agent-context"
+          data-testid="agent-context"
+          data-part="agent-context"
+          data-level={ctx >= 95 ? "full" : ctx >= 80 ? "high" : "ok"}
+          title={`${shortTokens(t?.context?.usedTokens ?? 0)} of ${
+            shortTokens(t?.context?.windowTokens ?? 0)
+          } tokens in the context`}
+        >
+          Context {ctx}%
+        </span>
+      )}
       <span
         class="agent-status"
         data-testid="agent-status"
@@ -331,6 +389,27 @@ export function AgentHead(
                 {(model ?? "") === m.id ? "●" : ""}
               </span>
               <span class="menu-label">{m.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {menu === "effort" && (
+        <div class="menu agent-menu" role="menu" data-testid="agent-efforts">
+          {efforts.map((e) => (
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={effort === e}
+              class={`menu-item${effort === e ? " is-active" : ""}`}
+              data-effort={e}
+              key={e || "default"}
+              onClick={() => {
+                setMenu("none");
+                if (effort !== e) hooks.store.restart(id, { effort: e });
+              }}
+            >
+              <span class="menu-check">{effort === e ? "●" : ""}</span>
+              <span class="menu-label">{e || "default"}</span>
             </button>
           ))}
         </div>
@@ -404,6 +483,18 @@ export function AgentHead(
           >
             <span class="menu-label">New session</span>
           </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="menu-item"
+            data-testid="agent-debug"
+            aria-expanded={debug}
+            onClick={() =>
+              setDebug(!debug)}
+          >
+            <span class="menu-label">Debug info</span>
+          </button>
+          {debug && t && <DebugInfo t={t} />}
           <div class="menu-sep" />
           <button
             type="button"
@@ -420,6 +511,36 @@ export function AgentHead(
         </div>
       )}
     </span>
+  );
+}
+
+/** The More menu's debug info: the CLI, the permission path, the events not recognised. */
+function DebugInfo(props: { t: Transcript }) {
+  const { t } = props;
+  const unknown = Object.entries(t.unknown ?? {});
+  return (
+    <div
+      class="agent-debug"
+      data-testid="agent-debug-info"
+      data-part="agent-debug"
+    >
+      <div>
+        CLI: {t.cli
+          ? `${t.cli.version} (tested up to ${t.cli.tested}${
+            t.cli.newer ? ", newer" : ""
+          })`
+          : "unknown"}
+      </div>
+      <div>Session: {t.sessionId ?? "not started"}</div>
+      {t.permissionVia && <div>Permissions: {t.permissionVia}</div>}
+      <div data-testid="agent-debug-unknown">
+        Unrecognised events: {unknown.length === 0
+          ? "none"
+          : unknown.map(([name, n]) =>
+            `${name} ×${n}`
+          ).join(", ")}
+      </div>
+    </div>
   );
 }
 
@@ -569,6 +690,8 @@ export function AgentBody(
     ? sessionChanges(t.rows, cwd, state?.reviewed)
     : [];
   const showChanges = tab === "changes" && changedAny;
+  const agent = agentOf(entry, state);
+  const banner = t ? bannerText(t, Date.now()) : undefined;
 
   return (
     <div
@@ -612,6 +735,17 @@ export function AgentBody(
               <span class="agent-tab-count">{pending.length}</span>
             )}
           </button>
+        </div>
+      )}
+      {banner && (
+        <div
+          class="agent-banner"
+          role="status"
+          data-testid="agent-banner"
+          data-part="agent-banner"
+          data-tone={banner.tone}
+        >
+          {banner.text}
         </div>
       )}
       {showChanges && (
@@ -666,7 +800,16 @@ export function AgentBody(
               </div>
             </div>
           )}
-          {t && <Rows t={t} hooks={hooks} tileId={id} />}
+          {t && <Rows t={t} hooks={hooks} tileId={id} agent={agent} />}
+          {t?.auth && (
+            <AuthCard
+              agent={agent}
+              message={t.auth.message}
+              running={t.running}
+              {...(hooks.login ? { onLogin: () => hooks.login!(id) } : {})}
+              onRetry={() => hooks.store.retry(id)}
+            />
+          )}
           {t?.running && (
             <div class="agent-working" data-testid="agent-working">
               <span class="agent-spinner" aria-hidden="true">✻</span>{" "}
@@ -713,8 +856,71 @@ export function AgentBody(
   );
 }
 
+/** "Not logged in": the backend's own login in a terminal tile, then Retry. */
+function AuthCard(
+  props: {
+    agent: AgentKind | undefined;
+    message: string;
+    running: boolean;
+    onLogin?: () => void;
+    onRetry(): void;
+  },
+) {
+  const label = agentLabel(props.agent);
+  const cmd = loginCommand(props.agent);
+  return (
+    <div
+      class="agent-row agent-auth"
+      role="alert"
+      data-testid="agent-auth"
+      data-part="agent-auth"
+    >
+      <div class="agent-auth-title">Not logged in to {label}</div>
+      <div class="agent-auth-text">
+        {props.message}
+        {cmd && (
+          <>
+            {" "}Log in runs <code>{[cmd.program, ...cmd.args].join(" ")}</code>
+            {" "}
+            in a terminal tile; once it says you are logged in, Retry.
+          </>
+        )}
+      </div>
+      <div class="agent-auth-actions">
+        {cmd && props.onLogin && (
+          <button
+            type="button"
+            class="btn-primary agent-btn"
+            data-testid="agent-login"
+            onClick={props.onLogin}
+          >
+            Log in
+          </button>
+        )}
+        <button
+          type="button"
+          class="btn-quiet agent-btn"
+          data-testid="agent-retry"
+          disabled={props.running}
+          title="Send the last message again"
+          onClick={props.onRetry}
+        >
+          Retry
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** The transcript's rows, a run of look-only tool calls as one. */
-function Rows(props: { t: Transcript; hooks: AgentTileHooks; tileId: string }) {
+function Rows(
+  props: {
+    t: Transcript;
+    hooks: AgentTileHooks;
+    tileId: string;
+    agent: AgentKind | undefined;
+  },
+) {
   const { t } = props;
   return (
     <>
@@ -735,6 +941,7 @@ function Rows(props: { t: Transcript; hooks: AgentTileHooks; tileId: string }) {
               t={t}
               hooks={props.hooks}
               tileId={props.tileId}
+              agent={props.agent}
               {...(item.permission ? { question: item.permission } : {})}
             />
           )
@@ -749,6 +956,7 @@ function RowView(
     t: Transcript;
     hooks: AgentTileHooks;
     tileId: string;
+    agent: AgentKind | undefined;
     /** The tool call's permission question, drawn under its head. */
     question?: Extract<Row, { type: "permission" }>;
   },
@@ -796,6 +1004,7 @@ function RowView(
             <Permission
               row={q}
               t={props.t}
+              agent={props.agent}
               inline
               onAnswer={(d) => hooks.store.answer(props.tileId, q.id, d)}
             />
@@ -807,6 +1016,7 @@ function RowView(
         <Permission
           row={row}
           t={props.t}
+          agent={props.agent}
           onAnswer={(d) => hooks.store.answer(props.tileId, row.id, d)}
         />
       );
@@ -818,7 +1028,14 @@ function RowView(
           data-type="error"
         >
           <span class="agent-mark">!</span>
-          <div>{row.text}</div>
+          <div>
+            {row.text}
+            {row.detail && (
+              <pre class="agent-error-detail" data-testid="agent-error-detail">
+                {row.detail}
+              </pre>
+            )}
+          </div>
         </div>
       );
     case "notice":
@@ -827,6 +1044,8 @@ function RowView(
           class="agent-row agent-notice"
           data-testid="agent-row"
           data-type="notice"
+          data-topic={row.topic}
+          data-tone={row.tone}
         >
           · {row.text}
         </div>
@@ -1048,6 +1267,7 @@ function Permission(
   props: {
     row: Extract<Row, { type: "permission" }>;
     t: Transcript;
+    agent: AgentKind | undefined;
     /** Drawn inside its tool call's row (the title is the row's already). */
     inline?: boolean;
     onAnswer(d: PermissionDecision): void;
@@ -1055,6 +1275,7 @@ function Permission(
 ) {
   const { row } = props;
   const title = toolTitle(row.toolName, row.input, props.t.cwd);
+  const always = permissionAlways(row, props.t.cwd, props.agent);
   const open = !row.decision && props.t.asking.includes(row.id);
   const preview = row.toolName === "Bash"
     ? String(row.input.command ?? "")
@@ -1096,15 +1317,17 @@ function Permission(
             >
               Allow
             </button>
-            <button
-              type="button"
-              class="btn-quiet agent-btn"
-              data-testid="agent-allow-always"
-              title={`Allow ${title.name} for the rest of this session`}
-              onClick={() => props.onAnswer("always")}
-            >
-              Allow always
-            </button>
+            {always && (
+              <button
+                type="button"
+                class="btn-quiet agent-btn"
+                data-testid="agent-allow-always"
+                title={always.title}
+                onClick={() => props.onAnswer("always")}
+              >
+                {always.label}
+              </button>
+            )}
             <button
               type="button"
               class="btn-quiet agent-btn is-danger"
@@ -1120,7 +1343,9 @@ function Permission(
             <span class="agent-elbow">⎿</span> {row.decision === "deny"
               ? "Denied"
               : row.decision === "always"
-              ? `Allowed (always, for ${title.name})`
+              ? `Allowed (${
+                always?.label.replace(/^Always allow/, "always:") ?? "always"
+              })`
               : row.decision === "allow"
               ? "Allowed"
               : "Withdrawn"}
@@ -1128,6 +1353,31 @@ function Permission(
         )}
     </div>
   );
+}
+
+/**
+ * The "Allow always" button for a question: what it remembers, scoped (lib/agent/
+ * permission-rules.ts), or Codex's own `acceptForSession`. `undefined`: not offered (a chained
+ * command cannot be scoped safely).
+ */
+function permissionAlways(
+  row: Extract<Row, { type: "permission" }>,
+  cwd: string | undefined,
+  agent: AgentKind | undefined,
+): { label: string; title: string } | undefined {
+  if (agent === "codex") {
+    return {
+      label: "Allow for session",
+      title:
+        "Codex's own rule (acceptForSession): it stops asking about this request for the session",
+    };
+  }
+  const rule = alwaysRule({ toolName: row.toolName, input: row.input }, cwd);
+  if (!rule) return undefined;
+  return {
+    label: alwaysLabel(rule, cwd),
+    title: `Allow ${ruleText(rule, cwd)} for the rest of this session`,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------

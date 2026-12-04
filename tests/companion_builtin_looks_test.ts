@@ -10,6 +10,7 @@ import {
   CompanionFace,
   type CompanionFaceProps,
 } from "../app/companion/companion-face.tsx";
+import { MOOEY_HEAD } from "../app/companion/look-bodies.tsx";
 import { MOODS } from "../lib/companion/face-machine.ts";
 import { BUILTIN_LOOKS } from "../lib/companion/looks.ts";
 import {
@@ -132,6 +133,23 @@ Deno.test("built-in looks: Mooey has ears, horns, spots and a muzzle with nostri
   // The spots stay on the head.
   assert(html.includes('clip-path="url(#companion-mooey-clip)"'));
   assert(html.includes('id="companion-mooey-clip"'));
+  // The head is Mooey's own outline, not a ball, and the spots' clip follows it.
+  assert(html.includes(`<path class="companion-mooey-head" d="${MOOEY_HEAD}"`));
+  assertEquals(html.split(`d="${MOOEY_HEAD}"`).length - 1, 2);
+});
+
+Deno.test("built-in looks: Mooey's head is narrower than tall, inside the bead's box", () => {
+  const nums = MOOEY_HEAD.match(/-?[\d.]+/g)!.map(Number);
+  const xs = nums.filter((_, i) => i % 2 === 0);
+  const ys = nums.filter((_, i) => i % 2 === 1);
+  const width = Math.max(...xs) - Math.min(...xs);
+  const height = Math.max(...ys) - Math.min(...ys);
+  // The control points bound the curve; the outline itself is about 0.86.
+  const ratio = width / height;
+  assert(ratio > 0.8 && ratio < 0.9, String(ratio));
+  // Within Cutie's bead box (centre (80, 76), radius 29, plus a little), so the face fits.
+  assert(Math.min(...xs) >= 50 && Math.max(...xs) <= 110);
+  assert(Math.min(...ys) >= 44 && Math.max(...ys) <= 106);
 });
 
 Deno.test("built-in looks: Bubbles packs the same bubbles every time, inside Cutie's ball", async () => {
