@@ -1347,6 +1347,18 @@ async function start(host: DesktopExtensionHost): Promise<void> {
   });
 }
 
+/** The runtime draws its badge as a taskbar overlay icon (Windows), not a window-title prefix. */
+function badgeIsOverlay(): boolean {
+  try {
+    const desktop = (Deno as unknown as {
+      desktop?: { platformFeatures?: () => { badge?: unknown } };
+    }).desktop;
+    return desktop?.platformFeatures?.().badge === "overlay";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The system notifications for waiting agents (desktop/agent-notify.ts): posted through
  * `host.notify`, a click brings the tile up, and the Dock (macOS) bounces and badges where the
@@ -1360,8 +1372,10 @@ function installNotifier(host: DesktopExtensionHost, hub: HubService): void {
     ...(typeof dock?.bounce === "function"
       ? { bounce: () => dock.bounce!(false) }
       : {}),
-    // Windows: Deno.dock's badge would be a "(N) " title prefix; no taskbar overlay icon yet.
-    ...(typeof dock?.setBadge === "function" && hostOs !== "windows"
+    // Windows: only once the runtime draws a taskbar overlay icon (`platformFeatures().badge` is
+    // "overlay"); its fallback is a "(N) " window-title prefix, which Qutty leaves off.
+    ...(typeof dock?.setBadge === "function" &&
+        (hostOs !== "windows" || badgeIsOverlay())
       ? { setBadge: (n: number) => dock.setBadge!(n > 0 ? String(n) : "") }
       : {}),
     seen: (id) => hub.core.registry.setAttention(id, false),
