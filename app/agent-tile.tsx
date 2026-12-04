@@ -5,17 +5,19 @@
 // - The header card (`AgentHead`): the agent's avatar (app/agent-avatar.tsx, in its backend's
 //   colour), its name (its hub name; click to edit), the backend, the model picker (the backend's
 //   models, lib/agent/tile.ts `agentModels`) and the permission mode (ask / accept edits / plan /
-//   bypass: the session restarts, resumed) and the effort (Claude Code's `--effort`, Codex's
-//   reasoning effort) as pill selects, how full the context is ("Context 62%", when the backend
-//   says), a status pill, and a menu: Open in terminal (`claude --resume <session>` or
-//   `codex resume <thread>` in a normal tile, in the same folder: the real TUI), New session,
-//   Debug info (the CLI's version, how permission questions arrive, the event types the adapter
-//   did not know), Close.
+//   bypass: the session restarts, resumed; an ACP agent's own modes instead, switched while it
+//   runs) and the effort (Claude Code's `--effort`, Codex's reasoning effort, an ACP agent's
+//   thinking level) as pill selects, how full the context is ("Context 62%", when the backend
+//   says), a status pill, and a menu: Open in terminal (`claude --resume <session>`,
+//   `codex resume <thread>` or `agy --conversation <id>` in a normal tile, in the same folder:
+//   the real TUI), New session, Sandbox (Antigravity's `--sandbox`: the agent starts over,
+//   resumed), Debug info (the CLI's version, how permission questions arrive, the event types
+//   the adapter did not know), Close.
 // - Over the transcript, a banner when a usage limit is close or hit ("You've used 90% of your
 //   weekly limit · resets Dec 3 8am") or a call is being retried ("Rate limited, retrying in 4s").
 // - Not logged in (the CLI said so): a card at the transcript's end with Log in (the CLI's own
-//   login in a terminal tile: `claude auth login`, `codex login`) and Retry (the last message
-//   again, the agent started over so it reads the new login).
+//   login in a terminal tile: `claude auth login`, `codex login`, `agy acp --login`) and Retry
+//   (the last message again, the agent started over so it reads the new login).
 // - The body (`AgentBody`): the transcript (lib/agent/transcript.ts rows), prose in the UI font and
 //   code in the terminal's — the user's prompts as bubbles, the assistant's markdown, thinking
 //   (quiet, collapsed), tool calls as cards with a status icon and a summary that expand to the
@@ -77,6 +79,7 @@ import {
   agentGroup,
   agentHarness,
   agentModels,
+  agentModes,
   groupText,
   loginCommand,
   MODE_LABELS,
@@ -182,6 +185,9 @@ function backendLook(
   kind: AgentKind | undefined,
 ): { id: string; label: string; glyph: string } {
   if (kind === "ollama") return { id: "ollama", label: "Ollama", glyph: "◆" };
+  if (kind === "antigravity") {
+    return { id: "antigravity", label: "Antigravity", glyph: "▲" };
+  }
   return harnessSpec(kind === "codex" ? "codex" : "claude");
 }
 
@@ -253,9 +259,15 @@ export function AgentHead(
   const ctx = t ? contextPercent(t) : undefined;
   // Ollama and the API run in Qutty: no terminal UI to open the session in.
   const hasTerminal = agent === undefined || agent === "claude" ||
-    agent === "codex";
+    agent === "codex" || agent === "antigravity";
   const mode: PermissionMode = entry.chat?.mode ??
     state?.snap?.spec.permissionMode ?? "default";
+  // A backend with modes of its own (an ACP agent's): what it listed, and the one it is in.
+  const ownModes = agentModes(agent, t?.modes);
+  const ownMode = t?.mode ?? entry.chat?.agentMode ??
+    state?.snap?.spec.agentMode ?? ownModes?.[0]?.id ?? "";
+  const ownModeInfo = ownModes?.find((m) => m.id === ownMode);
+  const sandbox = entry.chat?.sandbox ?? state?.snap?.spec.sandbox ?? false;
   const pickMode = (m: PermissionMode) => {
     setMenu("none");
     setBypass(false);
@@ -296,8 +308,10 @@ export function AgentHead(
         type="button"
         class="agent-model agent-mode"
         data-testid="agent-mode"
-        data-mode={mode}
-        title={`Permission mode: ${modeHint(mode, agent)}`}
+        data-mode={ownModes ? ownMode : mode}
+        title={ownModes
+          ? `Mode${ownModeInfo?.hint ? `: ${ownModeInfo.hint}` : ""}`
+          : `Permission mode: ${modeHint(mode, agent)}`}
         aria-haspopup="menu"
         aria-expanded={menu === "mode"}
         onClick={() => {
@@ -305,7 +319,7 @@ export function AgentHead(
           setMenu(menu === "mode" ? "none" : "mode");
         }}
       >
-        {MODE_LABELS[mode]}
+        {ownModes ? ownModeInfo?.label ?? ownMode : MODE_LABELS[mode]}
         <Chevron />
       </button>
       {efforts.length > 0 && (
@@ -414,7 +428,32 @@ export function AgentHead(
           ))}
         </div>
       )}
-      {menu === "mode" && (
+      {menu === "mode" && ownModes && (
+        <div class="menu agent-menu" role="menu" data-testid="agent-modes">
+          {ownModes.map((m) => (
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={ownMode === m.id}
+              class={`menu-item${ownMode === m.id ? " is-active" : ""}`}
+              data-mode={m.id}
+              key={m.id}
+              title={m.hint}
+              onClick={() => {
+                setMenu("none");
+                if (m.id !== ownMode) {
+                  hooks.store.restart(id, { agentMode: m.id });
+                }
+              }}
+            >
+              <span class="menu-check">{ownMode === m.id ? "●" : ""}</span>
+              <span class="menu-label">{m.label}</span>
+              {m.hint && <span class="menu-hint">{m.hint}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {menu === "mode" && !ownModes && (
         <div class="menu agent-menu" role="menu" data-testid="agent-modes">
           {PERMISSION_MODES.map((m) => (
             <button
@@ -483,6 +522,23 @@ export function AgentHead(
           >
             <span class="menu-label">New session</span>
           </button>
+          {agent === "antigravity" && (
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={sandbox}
+              class={`menu-item${sandbox ? " is-active" : ""}`}
+              data-testid="agent-sandbox"
+              title="Run Antigravity's commands in its sandbox (agy acp --sandbox); it starts over, resumed"
+              onClick={() => {
+                setMenu("none");
+                hooks.store.restart(id, { sandbox: !sandbox });
+              }}
+            >
+              <span class="menu-check">{sandbox ? "●" : ""}</span>
+              <span class="menu-label">Sandbox</span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
@@ -533,6 +589,13 @@ function DebugInfo(props: { t: Transcript }) {
       </div>
       <div>Session: {t.sessionId ?? "not started"}</div>
       {t.permissionVia && <div>Permissions: {t.permissionVia}</div>}
+      {t.commands && (
+        <div data-testid="agent-debug-commands">
+          Slash commands: {t.commands.length === 0
+            ? "none"
+            : t.commands.map((c) => `/${c.name}`).join(" ")}
+        </div>
+      )}
       <div data-testid="agent-debug-unknown">
         Unrecognised events: {unknown.length === 0
           ? "none"
@@ -1277,7 +1340,10 @@ function Permission(
   const title = toolTitle(row.toolName, row.input, props.t.cwd);
   const always = permissionAlways(row, props.t.cwd, props.agent);
   const open = !row.decision && props.t.asking.includes(row.id);
-  const preview = row.toolName === "Bash"
+  // An adapter's own preview (an ACP agent's edit: its diff), else what the tool's input says.
+  const preview = typeof row.input.preview === "string"
+    ? row.input.preview
+    : row.toolName === "Bash"
     ? String(row.input.command ?? "")
     : row.toolName === "Edit"
     ? `- ${String(row.input.old_string ?? "")}\n+ ${

@@ -10,7 +10,10 @@
 // (Open in editor, Revert asked first, Accept), presets from Settings in the + menu, avatars, and
 // a resumed session's history read from the demo's "Claude Code transcript file", and (both
 // backends) the login card with Log in and Retry, the limits banner, retry / compaction notices,
-// the context meter, the effort pill and the debug info's unknown events.
+// the context meter, the effort pill and the debug info's unknown events. Coding → Antigravity
+// runs the demo's ACP agent (lib/agent/acp-demo.ts) through the real ACP client: its rows, its
+// permission question, its plan, its own modes switched in the header, its Sandbox, its login
+// card and what the client did not know.
 //
 // E2E_SCREENSHOTS=<dir> saves a picture of a finished turn there.
 
@@ -274,6 +277,177 @@ async function panelGroups(app: App): Promise<Record<string, string[]>> {
 }
 
 suite("agent tile", (test) => {
+  test("+ menu → Coding → Antigravity: its ACP session streams rows, asks, applies the change", async (app) => {
+    const id = await openAgent(
+      app,
+      "~/project",
+      "launch-agent-chat-antigravity",
+    );
+    assertEquals(
+      await app.attr(`${tileSel(id)} [data-testid=agent-name]`, "value"),
+      "antigravity",
+    );
+    assertEquals(
+      await textIn(app, id, "[data-testid=agent-backend]"),
+      "Antigravity",
+    );
+    await prompt(app, id, "change the greeting in notes.md");
+    await waitForQuestion(app, id);
+    // The question shows the edit's diff, and "Allow always" says what Qutty would remember.
+    const preview = await textIn(app, id, ".agent-perm-preview");
+    assert(preview.includes("+goodbye from a file"), preview);
+    assertEquals(
+      await textIn(app, id, "[data-testid=agent-allow-always]"),
+      "Always allow edits to notes.md",
+    );
+    await app.click(`${tileSel(id)} [data-testid=agent-allow]`);
+    assertEquals(await waitForFooter(app, id), "done");
+    const kinds = await rowKinds(app, id);
+    assertEquals(kinds.slice(0, 3), ["user", "thinking", "text"]);
+    assert(
+      kinds.includes("tool:Read") && kinds.includes("tool:Edit") &&
+        kinds.includes("tool:Bash"),
+      `${kinds}`,
+    );
+    const sum = await editSummary(app, id);
+    assert(sum.includes("Applied 1-line change"), sum);
+    // Its plan: a line when it started, another when it was done.
+    assertEquals(await noticeTopics(app, id), ["plan", "plan"]);
+    // The model picker lists the session's own models; the context meter shows its usage.
+    await app.click(`${tileSel(id)} [data-testid=agent-model]`);
+    const models = await app.eval(() =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          "[data-testid=agent-models] [data-model]",
+        ),
+      ].map((b) => b.dataset.model)
+    );
+    assertEquals(models, ["", "gemini-demo-pro", "gemini-demo-flash"]);
+    await app.press("Escape");
+    const ctx = await textIn(app, id, "[data-testid=agent-context]");
+    assert(/^Context \d+%$/.test(ctx), ctx);
+    // Open in terminal: `agy --conversation <id>` in a terminal tile.
+    await openInTerminal(app, id);
+  });
+
+  test("Antigravity: the agent's own modes in the header switch without a restart; the effort; Sandbox", async (app) => {
+    const id = await openAgent(
+      app,
+      "~/project",
+      "launch-agent-chat-antigravity",
+    );
+    const mode = `${tileSel(id)} [data-testid=agent-mode]`;
+    const modes = () =>
+      app.eval(() =>
+        [
+          ...document.querySelectorAll<HTMLElement>(
+            "[data-testid=agent-modes] [data-mode]",
+          ),
+        ].map((b) => b.dataset.mode)
+      );
+    // Before the agent runs: its usual modes, not Claude Code's.
+    assertEquals(await app.attr(mode, "data-mode"), "default");
+    await app.click(mode);
+    assertEquals(await modes(), ["default", "accept-edits", "plan", "auto"]);
+    await app.press("Escape");
+    // A turn starts the session: the modes are the ones it listed (its names).
+    await prompt(app, id, "hello");
+    assertEquals(await waitForFooter(app, id), "done");
+    await app.click(mode);
+    assertEquals(await modes(), ["default", "accept-edits", "plan", "auto"]);
+    await app.click("[data-testid=agent-modes] [data-mode=accept-edits]");
+    await waitFor(
+      async () => (await app.attr(mode, "data-mode")) === "accept-edits",
+      3000,
+      "mode: accept-edits",
+    );
+    assertEquals(
+      (await textIn(app, id, "[data-testid=agent-mode]")).trim(),
+      "Accept Edits",
+    );
+    // In accept-edits the agent edits without asking.
+    await prompt(app, id, "change the greeting");
+    assertEquals(await waitForFooter(app, id, 2), "done");
+    assertEquals(
+      await app.count(`${tileSel(id)} [data-testid=agent-permission]`),
+      0,
+    );
+    assertEquals(
+      await app.attr(
+        `${tileSel(id)} [data-testid=agent-tool][data-tool=Edit]`,
+        "data-status",
+      ),
+      "done",
+    );
+    // The effort pill: the thinking levels the session listed.
+    await app.click(`${tileSel(id)} [data-testid=agent-effort]`);
+    const efforts = await app.eval(() =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          "[data-testid=agent-efforts] [data-effort]",
+        ),
+      ].map((b) => b.dataset.effort)
+    );
+    assertEquals(efforts, ["", "low", "medium", "high"]);
+    await app.click("[data-testid=agent-efforts] [data-effort=high]");
+    await waitFor(
+      async () =>
+        (await app.attr(
+          `${tileSel(id)} [data-testid=agent-effort]`,
+          "data-effort",
+        )) === "high",
+      3000,
+      "effort: high",
+    );
+    // Sandbox in the menu: off, then on (the agent starts over with it), and it keeps its mode.
+    const sandbox = "[data-testid=agent-sandbox]";
+    await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+    assertEquals(await app.attr(sandbox, "aria-checked"), "false");
+    await app.click(sandbox);
+    await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+    await waitFor(
+      async () => (await app.attr(sandbox, "aria-checked")) === "true",
+      3000,
+      "Sandbox on",
+    );
+    await app.press("Escape");
+    await prompt(app, id, "hello");
+    assertEquals(await waitForFooter(app, id, 3), "done");
+    assertEquals(await app.attr(mode, "data-mode"), "accept-edits");
+  });
+
+  test("Antigravity not logged in: the same card and Retry", async (app) => {
+    const id = await openAgent(
+      app,
+      "~/project",
+      "launch-agent-chat-antigravity",
+    );
+    await loginRoundTrip(app, id);
+  });
+
+  test("Antigravity: what the ACP client did not know, and the slash commands, in the debug info", async (app) => {
+    const id = await openAgent(
+      app,
+      "~/project",
+      "launch-agent-chat-antigravity",
+    );
+    await prompt(app, id, "limits");
+    assertEquals(await waitForFooter(app, id), "done");
+    await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+    await app.click("[data-testid=agent-debug]");
+    const text = (sel: string) =>
+      app.eval(
+        (s: string) => document.querySelector(s)?.textContent ?? "",
+        sel,
+      );
+    const unknown = await text("[data-testid=agent-debug-unknown]");
+    assert(unknown.includes("session/update future_update ×1"), unknown);
+    assert(unknown.includes("x/future_request ×1"), unknown);
+    const commands = await text("[data-testid=agent-debug-commands]");
+    assert(commands.includes("/plan /compact"), commands);
+    await app.press("Escape");
+  });
+
   test("+ menu → Coding → Codex: its JSON-RPC session streams rows, asks, applies the change", async (app) => {
     const id = await openAgent(app, "~/project", "launch-agent-chat-codex");
     assertEquals(

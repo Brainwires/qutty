@@ -1,13 +1,15 @@
 // The agent tiles in the hub extension (desktop/hub.ts): the sessions (lib/agent/sessions.ts) on
-// Claude Code (desktop/agent-claude.ts), Codex (desktop/agent-codex.ts) or a model Qutty calls
-// itself (desktop/agent-inference.ts: Ollama, Anthropic's API), and the page's requests,
-// validated. Each session is a hub tile of its own (its socket, name and status: the hub's
-// `#agentTileOpen`), so its Claude Code is a hub peer like any agent tile, and its permission
-// questions come back through the hub's `approve_tool` to the tile; Codex's and the in-process
-// tools' come through the adapter's `hooks.approve`.
+// Claude Code (desktop/agent-claude.ts), Codex (desktop/agent-codex.ts), an ACP agent
+// (desktop/agent-acp.ts: Antigravity) or a model Qutty calls itself (desktop/agent-inference.ts:
+// Ollama, Anthropic's API), and the page's requests, validated. Each session is a hub tile of its
+// own (its socket, name and status: the hub's `#agentTileOpen`), so its Claude Code is a hub peer
+// like any agent tile, and its permission questions come back through the hub's `approve_tool` to
+// the tile; Codex's, an ACP agent's and the in-process tools' come through the adapter's
+// `hooks.approve`.
 
 import {
   type AgentHubSide,
+  type AgentRestartPatch,
   AgentSessions,
   type AgentStartRequest,
   type AgentUpdate,
@@ -21,6 +23,7 @@ import {
   type PermissionMode,
 } from "../lib/agent/adapter.ts";
 import { isModelName, isSessionId } from "../lib/agent/claude-stream.ts";
+import { isAgentMode } from "../lib/agent/acp.ts";
 import { type Row, sanitizeRows } from "../lib/agent/transcript.ts";
 import { cleanSystemPrompt, cleanTools } from "../lib/agent/presets.ts";
 import {
@@ -30,6 +33,7 @@ import {
 import type { RevertFs, RevertTarget } from "../lib/agent/changes.ts";
 import { ClaudeAgentAdapter } from "./agent-claude.ts";
 import { CodexAgentAdapter } from "./agent-codex.ts";
+import { AcpAgentAdapter, antigravityProfile } from "./agent-acp.ts";
 import { anthropicAgent, deferredOllamaAgent } from "./agent-inference.ts";
 import { type Issue, objectSchema, str } from "./schema.ts";
 
@@ -41,8 +45,10 @@ export interface AgentSessionsOptions {
   hubArgs(): string[];
   /** The Anthropic API key (the hub's keychain entry; `null`: none saved). */
   anthropicKey?(): Promise<string | null>;
-  /** Qutty's version (Codex's client info). */
+  /** Qutty's version (Codex's and an ACP agent's client info). */
   version?: string;
+  /** The hub's MCP server executable, given to an ACP agent in `session/new`. */
+  hubMcp?(): string | undefined;
   /** Another backend (tests). */
   createAdapter?: (
     spec: AgentSessionSpec,
@@ -54,7 +60,10 @@ export interface AgentSessionsOptions {
 export function createAgentAdapter(
   spec: AgentSessionSpec,
   tile: { id: string; env: Record<string, string> },
-  opts: Pick<AgentSessionsOptions, "hubArgs" | "anthropicKey" | "version">,
+  opts: Pick<
+    AgentSessionsOptions,
+    "hubArgs" | "anthropicKey" | "version" | "hubMcp"
+  >,
 ): AgentAdapter {
   const inference = {
     anthropicKey: opts.anthropicKey ?? (() => Promise.resolve(null)),
@@ -65,6 +74,15 @@ export function createAgentAdapter(
         env: tile.env,
         ...(opts.version ? { version: opts.version } : {}),
       });
+    case "antigravity": {
+      const hubMcp = opts.hubMcp?.();
+      return new AcpAgentAdapter({
+        profile: antigravityProfile,
+        env: tile.env,
+        ...(hubMcp ? { hubMcp } : {}),
+        ...(opts.version ? { version: opts.version } : {}),
+      });
+    }
     case "ollama":
       return deferredOllamaAgent(spec, inference);
     case "anthropic":
@@ -94,6 +112,8 @@ export interface AgentStartInput {
   systemPrompt?: string;
   allowedTools?: string[];
   effort?: string;
+  agentMode?: string;
+  sandbox?: boolean;
   name?: string;
   attach?: string;
   rows?: unknown;
@@ -111,6 +131,19 @@ const optEffort = (v: Record<string, unknown>, issues: Issue[]) => {
     return undefined;
   }
   return v.effort;
+};
+
+/** An ACP agent's session mode id (`accept-edits`). */
+const optAgentMode = (v: Record<string, unknown>, issues: Issue[]) => {
+  if (v.agentMode === undefined || v.agentMode === "") return undefined;
+  if (typeof v.agentMode !== "string" || !isAgentMode(v.agentMode)) {
+    issues.push({
+      message: "agentMode must be a mode id",
+      path: ["agentMode"],
+    });
+    return undefined;
+  }
+  return v.agentMode;
 };
 
 const optModel = (v: Record<string, unknown>, issues: Issue[]) => {
@@ -150,11 +183,14 @@ export const agentStartInput = objectSchema<AgentStartInput>((v, issues) => {
   const systemPrompt = cleanSystemPrompt(v.systemPrompt);
   const allowedTools = cleanTools(v.allowedTools);
   const effort = optEffort(v, issues);
+  const agentMode = optAgentMode(v, issues);
   return {
     ...(agent && agent !== "claude" ? { agent } : {}),
     cwd: str(v, "cwd", issues, 4096),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
+    ...(agentMode ? { agentMode } : {}),
+    ...(v.sandbox === true ? { sandbox: true } : {}),
     ...(resumeId ? { resumeId } : {}),
     ...(mode ? { permissionMode: mode } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
@@ -204,6 +240,8 @@ export async function agentStartRequest(
     ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
     ...(input.allowedTools ? { allowedTools: input.allowedTools } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
+    ...(input.agentMode ? { agentMode: input.agentMode } : {}),
+    ...(input.sandbox ? { sandbox: true } : {}),
     ...(input.name ? { name: input.name } : {}),
     ...(input.attach ? { attach: input.attach } : {}),
     ...(fromFile.length > 0
@@ -325,15 +363,10 @@ export const answerAgentInput = objectSchema<
 });
 
 export const restartAgentInput = objectSchema<
-  {
-    id: string;
-    model?: string;
-    permissionMode?: PermissionMode;
-    effort?: string;
-    fresh?: boolean;
-  }
+  { id: string } & AgentRestartPatch
 >((v, issues) => {
   const mode = optMode(v, issues);
+  const agentMode = optAgentMode(v, issues);
   // `""` is "the default model" (and the default effort).
   const model = v.model === "" ? "" : optModel(v, issues);
   const effort = optEffort(v, issues);
@@ -342,6 +375,8 @@ export const restartAgentInput = objectSchema<
     ...(model !== undefined ? { model } : {}),
     ...(mode ? { permissionMode: mode } : {}),
     ...(effort !== undefined ? { effort } : {}),
+    ...(agentMode ? { agentMode } : {}),
+    ...(typeof v.sandbox === "boolean" ? { sandbox: v.sandbox } : {}),
     ...(v.fresh === true ? { fresh: true } : {}),
   };
 });

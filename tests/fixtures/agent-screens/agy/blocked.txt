@@ -1,0 +1,9 @@
+  > run the sync tests
+
+  Run this command?
+
+    go test ./cmd/sync/...
+
+  > Yes, run
+    Yes, and always allow 'go test'
+    No, and tell agy what to do differently

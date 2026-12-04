@@ -11,9 +11,9 @@ for you, idle) in two ways:
 
 A manifest is data: which process is the agent, and which text on screen means
 which state. Qutty bundles manifests for Claude Code, Codex, Gemini CLI,
-opencode, aider, GitHub Copilot CLI, Cursor Agent, Amp, Qwen Code, Kimi Code CLI
-and Droid (`resources/agent-detection/` in the source). You can fix one, or add
-an agent, with a file of your own.
+Antigravity, opencode, aider, GitHub Copilot CLI, Cursor Agent, Amp, Qwen Code,
+Kimi Code CLI and Droid (`resources/agent-detection/` in the source). You can
+fix one, or add an agent, with a file of your own.
 
 ## Where your manifests go
 

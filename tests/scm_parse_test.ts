@@ -308,6 +308,25 @@ prunable gitdir file points to non-existent location
   assertEquals(parseWorktrees("worktree /bare\nbare\n")[0].bare, true);
 });
 
+Deno.test("scm run: git gets its -c options, other programs (trash) get their arguments as given", () => {
+  const git = wrapperArgs("/usr/bin/git", ["status"], "");
+  assertEquals(git.slice(5), [
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "color.ui=false",
+    "status",
+  ]);
+  assertEquals(wrapperArgs("/usr/bin/trash", ["/r/a", "/r/b"], "").slice(5), [
+    "/r/a",
+    "/r/b",
+  ]);
+  assertEquals(wrapperArgs("/usr/bin/gio", ["trash", "/r/a"], "").slice(5), [
+    "trash",
+    "/r/a",
+  ]);
+});
+
 Deno.test("scm run: the wrapper's argv and its output back as stderr and exact stdout", () => {
   const args = wrapperArgs("/usr/bin/git", ["status", "--", "a; rm -rf /"], "");
   assertEquals(args[0], "-c");

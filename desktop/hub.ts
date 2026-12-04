@@ -189,6 +189,7 @@ import { HubError } from "../lib/hub/core.ts";
 import { hubArgsFor } from "../lib/hub/launch.ts";
 import type { ScrollbackPage } from "../lib/hub/mirror.ts";
 import type {
+  AgentRestartPatch,
   AgentSessions,
   AgentStartRequest,
   AgentUpdate,
@@ -514,6 +515,7 @@ export class HubService {
     this.agents = agentSessions({
       emit: (update: AgentUpdate) => this.#emit("agent", update),
       hubArgs: () => hubArgsFor("claude", this.paths, this.#installed),
+      hubMcp: () => this.paths.mcp,
       anthropicKey: () => this.keys.get("anthropic"),
       ...(opts.createAgent ? { createAdapter: opts.createAgent } : {}),
       hub: {
@@ -1886,13 +1888,7 @@ export default defineDesktopExtension({
     agentRestart: {
       input: restartAgentInput,
       handler: (args: unknown) => {
-        const { id, ...patch } = args as {
-          id: string;
-          model?: string;
-          permissionMode?: AgentStartRequest["permissionMode"];
-          effort?: string;
-          fresh?: boolean;
-        };
+        const { id, ...patch } = args as { id: string } & AgentRestartPatch;
         return requireService().agents.restart(id, patch) ?? null;
       },
     },

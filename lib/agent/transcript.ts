@@ -11,7 +11,9 @@
  */
 
 import type {
+  AgentCommandInfo,
   AgentEvent,
+  AgentModeInfo,
   ApiRetry,
   NoticeTopic,
   PermissionDecision,
@@ -104,6 +106,12 @@ export interface Transcript {
   costUsd?: number;
   /** The models the backend offers, when it lists its own (Codex, Ollama), and their efforts. */
   models?: { id: string; label: string; efforts?: string[] }[];
+  /** The modes the agent offers, when it lists its own (an ACP agent's session modes). */
+  modes?: AgentModeInfo[];
+  /** The agent's mode now (one of `modes`), as it last said. */
+  mode?: string;
+  /** The slash commands the agent offers (an ACP agent's `available_commands_update`). */
+  commands?: AgentCommandInfo[];
   /** The backend is not logged in (the login card): what it said. Cleared by a turn that works. */
   auth?: { message: string; at: number };
   /** The latest usage or rate limit the backend reported (the header's banner). */
@@ -222,9 +230,11 @@ function reduceStatus(
         ...(e.tone ? { tone: e.tone } : {}),
         at: e.at,
       };
-      // A retry after a retry: one row that counts up.
+      // A retry after a retry: one row that counts up. A plan after a plan: the plan as it is.
       if (
-        e.topic === "retry" && last?.type === "notice" && last.topic === "retry"
+        (e.topic === "retry" || e.topic === "plan") &&
+        last?.type === "notice" &&
+        last.topic === e.topic
       ) {
         return {
           ...t,
@@ -526,6 +536,14 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
     }
     case "models":
       return { ...t, models: e.models.slice(0, 100) };
+    case "modes":
+      return {
+        ...t,
+        ...(e.modes ? { modes: e.modes.slice(0, 50) } : {}),
+        ...(e.current ? { mode: e.current } : {}),
+      };
+    case "commands":
+      return { ...t, commands: e.commands.slice(0, 200) };
     case "log":
       return t;
   }
@@ -685,7 +703,8 @@ export function toolTitle(
       arg = path ? relPath(path, cwd) : undefined;
       break;
     case "Bash":
-      arg = str(i.command);
+      // A command the agent did not spell out (an ACP `execute` call): what it said of it.
+      arg = str(i.command) ?? str(i.description);
       break;
     case "Glob":
     case "Grep":

@@ -11,9 +11,11 @@
 import {
   AGENT_KINDS,
   type AgentKind,
+  type AgentModeInfo,
   PERMISSION_MODES,
   type PermissionMode,
 } from "./adapter.ts";
+import { isAgentMode } from "./acp.ts";
 import { CLAUDE_EFFORTS, isModelName, isSessionId } from "./claude-stream.ts";
 import type { Transcript } from "./transcript.ts";
 import type { AgentHarness } from "./avatar.ts";
@@ -46,6 +48,10 @@ export interface AgentChat {
   allowedTools?: string[];
   /** The effort picked in the header (absent: the backend's default). */
   effort?: string;
+  /** The agent's own mode picked in the header (an ACP agent's; absent: its default). */
+  agentMode?: string;
+  /** Sandbox picked in the header's menu (Antigravity's `--sandbox`). */
+  sandbox?: boolean;
 }
 
 /** A stored / untrusted `chat`, or `undefined`. */
@@ -84,6 +90,10 @@ export function sanitizeChat(raw: unknown): AgentChat | undefined {
     ...(typeof r.effort === "string" && /^[a-z]{1,16}$/.test(r.effort)
       ? { effort: r.effort }
       : {}),
+    ...(typeof r.agentMode === "string" && isAgentMode(r.agentMode)
+      ? { agentMode: r.agentMode }
+      : {}),
+    ...(r.sandbox === true ? { sandbox: true } : {}),
   };
 }
 
@@ -91,9 +101,58 @@ export function sanitizeChat(raw: unknown): AgentChat | undefined {
 const CODEX_EFFORTS: readonly string[] = ["low", "medium", "high"];
 
 /**
+ * Antigravity's efforts until its session lists the model's own thinking levels (`agy --help`:
+ * `--effort low|medium|high|xhigh|max`).
+ */
+const ANTIGRAVITY_EFFORTS: readonly string[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+/**
+ * Antigravity's session modes until its session lists its own (`agy --help`'s `--mode`, and
+ * `default`, which asks).
+ */
+const ANTIGRAVITY_MODES: readonly AgentModeInfo[] = [
+  {
+    id: "default",
+    label: "default",
+    hint: "Asks before edits and commands",
+  },
+  {
+    id: "accept-edits",
+    label: "accept edits",
+    hint: "Edits files without asking; asks before commands",
+  },
+  { id: "plan", label: "plan", hint: "Looks and plans only" },
+  {
+    id: "auto",
+    label: "auto",
+    hint: "Edits in the folder, runs commands in its sandbox; asks to leave it",
+  },
+];
+
+/**
+ * The modes the header's mode menu offers for a backend with modes of its own (an ACP agent's
+ * session modes: what its session listed, else the backend's usual ones); `undefined` for the
+ * backends with Claude Code's permission modes.
+ */
+export function agentModes(
+  agent: AgentKind | undefined,
+  listed?: readonly AgentModeInfo[],
+): readonly AgentModeInfo[] | undefined {
+  if (agent !== "antigravity") return undefined;
+  return listed && listed.length > 0 ? listed : ANTIGRAVITY_MODES;
+}
+
+/**
  * The efforts the header's effort pill offers (`""` first: the backend's default): Claude Code's
  * `--effort` levels, the Codex model's `supportedReasoningEfforts` (the picked model's, else the
- * first listed's), none for the in-process backends (no pill).
+ * first listed's), the thinking levels an Antigravity session lists, none for the in-process
+ * backends (no pill).
  */
 export function agentEfforts(
   agent: AgentKind | undefined,
@@ -108,6 +167,10 @@ export function agentEfforts(
         listed?.find((m) => m.efforts);
       return ["", ...(own?.efforts ?? CODEX_EFFORTS)];
     }
+    case "antigravity": {
+      const own = listed?.find((m) => m.efforts);
+      return ["", ...(own?.efforts ?? ANTIGRAVITY_EFFORTS)];
+    }
     default:
       return [];
   }
@@ -117,8 +180,9 @@ export function agentEfforts(
  * The CLI command that logs a backend in, run in a terminal tile by the login card: Claude Code's
  * `claude auth login` (its OAuth in the browser; `claude /login` would start a whole session),
  * Codex's `codex login` (its browser login; `codex login --device-auth` signs in from another
- * device). Qutty never sees the credentials: the CLI keeps them where it always does.
- * `undefined`: the backend has no CLI login.
+ * device), Antigravity's `agy acp --login` ("Log in with Google interactively, then exit": the
+ * login its ACP server offers as its terminal auth method). Qutty never sees the credentials: the
+ * CLI keeps them where it always does. `undefined`: the backend has no CLI login.
  */
 export function loginCommand(
   agent: AgentKind | undefined,
@@ -132,6 +196,12 @@ export function loginCommand(
       };
     case "codex":
       return { program: "codex", args: ["login"], label: "Codex login" };
+    case "antigravity":
+      return {
+        program: "agy",
+        args: ["acp", "--login"],
+        label: "Antigravity login",
+      };
     default:
       return undefined;
   }

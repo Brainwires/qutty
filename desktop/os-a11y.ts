@@ -57,12 +57,29 @@ export const macBackend: A11yBackend = async (runner) => {
     : parseMacUniversalAccess(xml, QUTTY_APP_ID);
 };
 
-/** Linux: GNOME's gsettings (when there is a gsettings) and KDE's kdeglobals. */
-export function linuxBackend(
-  readFile: (path: string) => string | undefined = readText,
-  home: string | undefined = Deno.env.get("HOME"),
-  configHome: string | undefined = Deno.env.get("XDG_CONFIG_HOME"),
-): A11yBackend {
+/** Where the Linux backend finds kdeglobals: `$XDG_CONFIG_HOME`, else `$HOME/.config`. */
+export interface LinuxA11yDeps {
+  readFile: (path: string) => string | undefined;
+  home: string | undefined;
+  configHome: string | undefined;
+}
+
+/** The process's own: its environment and the real file system. */
+function linuxDeps(): LinuxA11yDeps {
+  return {
+    readFile: readText,
+    home: Deno.env.get("HOME"),
+    configHome: Deno.env.get("XDG_CONFIG_HOME"),
+  };
+}
+
+/**
+ * Linux: GNOME's gsettings (when there is a gsettings) and KDE's kdeglobals. The environment is
+ * read only when no `deps` are given: an injected `home` / `configHome` (even `undefined`) is
+ * used as is.
+ */
+export function linuxBackend(deps: LinuxA11yDeps = linuxDeps()): A11yBackend {
+  const { readFile, home, configHome } = deps;
   return async (runner) => {
     const get = (schema: string, key: string) =>
       output(runner, "gsettings", ["get", schema, key]);

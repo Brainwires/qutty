@@ -99,7 +99,7 @@ export type ControlCommand =
  */
 export interface CodingCommand {
   kind: "coding";
-  agent?: "claude" | "codex" | "ollama" | "anthropic";
+  agent?: "claude" | "codex" | "antigravity" | "ollama" | "anthropic";
   folder: string;
   preset?: string;
   model?: string;

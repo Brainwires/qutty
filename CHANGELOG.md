@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.8.15 — 2026-12-04
+
+- Coding ▸ Antigravity: Qutty's chat view on Google's Antigravity CLI (`agy`),
+  which runs headless as an Agent Client Protocol (ACP) server (`agy acp`). The
+  row shows when `agy` is installed. The transcript, permission cards (an edit's
+  card shows its diff), the Changes tab, the context meter and the login card
+  work as in the other Coding tiles. "Allow always" keeps Qutty's scoped rule
+  (the command, the file or the folder), not the agent's own. Not logged in: Log
+  in runs `agy acp --login` in a terminal tile; Qutty never sees the
+  credentials. Its plan shows as one line that follows its progress.
+- Coding ▸ Antigravity: the header's mode pill lists the agent's own modes
+  (default, accept edits, plan, auto) and switches them while it runs, with no
+  restart; so do the model picker and the effort pill, from the models and
+  thinking levels the session lists. Sandbox in the tile's menu runs it with
+  `--sandbox`.
+- The ACP client is generic (`lib/agent/acp.ts`, protocol version 1): another
+  ACP agent needs only its command line. See docs/coding-tiles.md.
+-
+  - ▾ → Terminal lists Antigravity (`agy`'s own terminal UI) when it is
+    installed.
+
 ## 0.8.14 — 2026-12-04
 
 - Web tiles: the companion over a web page now sits on a rounded glass card
@@ -79,6 +100,25 @@
   narrower at the forehead and fuller at the cheeks, with a wide pink muzzle for
   a chin, ears a little lower and the horns on top. The face, the spots, the hot
   flush and the picker's thumbnail follow the new outline.
+-
+  - → Terminal → Antigravity: Google's agent CLI (`agy`) in a plain terminal
+    tile, with a detection manifest so its tile shows working and waiting (low
+    confidence: from the CLI's own strings, not a watched screen).
+- Install on demand: every tool in + → Terminal and + → Coding stays listed when
+  it is not installed, dimmed with an "Install…" hint whose tooltip names the
+  installer. Picking one asks first ("Claude Code isn't installed. Install it
+  now?") and shows the exact official command and where it installs; Install
+  runs it in a terminal tile you can watch, finds the tool again and opens what
+  you picked (a Coding tile still asks for its folder). A failed install keeps
+  its tile and links the vendor's install docs. Tools with nothing to run here
+  (Ollama for macOS is an app download; Gemini CLI without npm or Homebrew) open
+  their install page instead. The commands are fixed, from each vendor's docs;
+  each install is logged with its time, tool, command and result in
+  `install-log.jsonl` in Qutty's app-support folder. Shell → New Tile With does
+  the same; the Dock menu still lists installed tools only.
+- Source Control: Discard on untracked files works again. Qutty passed git's
+  `-c` options to the `trash` command too, so it failed instead of moving the
+  files to the Trash.
 
 ## 0.8.13 — 2026-12-02
 
