@@ -6993,7 +6993,11 @@ pre.agent-detail {
   color: var(--text-2);
 }
 
-/* The checklist over the transcript: it stays at the top while the transcript scrolls. */
+/* The checklist over the transcript: it stays at the top while the transcript scrolls (a row
+   scrolled to lands below it). */
+.agent-scroll:has(> .agent-todos) {
+  scroll-padding-top: 48px;
+}
 .agent-todos {
   position: sticky;
   top: -8px;

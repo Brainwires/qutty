@@ -436,7 +436,9 @@ Deno.test("codex: raw lines (chunked, escape codes, MCP calls, unknown requests,
   assertEquals(failed?.status, "error");
   assertEquals(failed?.result, "Exit code 1");
   // A server request Qutty does not answer: a JSON-RPC error back.
-  client.line('{"id":77,"method":"item/tool/requestUserInput","params":{}}');
+  client.line(
+    '{"id":77,"method":"item/permissions/requestApproval","params":{}}',
+  );
   await waitUntil(() => lines.some((l) => l.includes('"id":77')));
   assertEquals(JSON.parse(lines.at(-1)!).error.code, -32601);
   // A command approval: Bash with the command, answered `decline`.

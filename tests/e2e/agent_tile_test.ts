@@ -874,23 +874,28 @@ suite("agent tile", (test) => {
       "(2/3 done · Checking the diff)",
       "(3/3 done)",
     ]);
-    await app.click(
-      `${
-        tileSel(id)
-      } [data-testid=agent-tool][data-tool=TodoWrite] [data-testid=agent-tool-head]`,
-    );
-    assert(
-      await app.exists(
-        `${
-          tileSel(id)
-        } [data-testid=agent-tool][data-tool=TodoWrite] [data-testid=agent-todo][data-status=in_progress]`,
-      ),
-      "the first row's snapshot",
-    );
     // Collapsed: the count and nothing else.
     await app.click(`${panel} [data-testid=agent-todos-head]`);
     assertEquals(await app.attr(panel, "data-open"), null);
     assert(!(await app.exists(`${panel} [data-testid=agent-todo]`)));
+    // The first TodoWrite row expands to the list as it was then.
+    const head = `${
+      tileSel(id)
+    } [data-testid=agent-tool][data-tool=TodoWrite] [data-testid=agent-tool-head]`;
+    await app.eval((s: string) => {
+      document.querySelector(s)!.scrollIntoView({ block: "center" });
+    }, head);
+    await app.click(head);
+    await waitFor(
+      () =>
+        app.exists(
+          `${
+            tileSel(id)
+          } [data-testid=agent-tool][data-tool=TodoWrite] [data-testid=agent-todo][data-status=in_progress]`,
+        ),
+      3000,
+      "the first row's snapshot",
+    );
   });
 
   test("a subagent: its work nested under the Task, collapsed to how many tools; expanded", async (app) => {
@@ -920,7 +925,7 @@ suite("agent tile", (test) => {
         ),
       log,
     );
-    assertEquals(said, ["Reading.", "notes.md has 2 lines."]);
+    assertEquals(said, ["Reading notes.md.", "notes.md has 2 lines."]);
   });
 
   test("the Agents panel: Needs you, Working, To review; a click focuses", async (app) => {
