@@ -14,6 +14,7 @@
  */
 
 import type { Rect } from "../layout/mod.ts";
+import { DEFAULT_UI_METRICS } from "./ui-scale.ts";
 
 /** How a workspace shows its tiles. */
 export type ViewMode = "tiled" | "freeform";
@@ -70,12 +71,19 @@ export const EDGES: readonly Edge[] = [
   "sw",
 ];
 
-/** A tile header's height (styles.css `.tile-head`): what must stay reachable. */
-export const HEAD_H = 26;
+/**
+ * A tile header's height (styles.css `.tile-head`, `--tile-head-h`) at the Default interface
+ * size: what must stay reachable. The app passes the live one (lib/workspace/ui-scale.ts).
+ */
+export const HEAD_H = DEFAULT_UI_METRICS.headH;
 /** How much of a tile's width stays inside the area when it is dragged off a side. */
 export const KEEP_W = 80;
-/** The step between cascaded tiles: a header and a bit, so every title shows. */
-export const CASCADE_STEP = 28;
+/** The step between cascaded tiles with a `head` px header: a header and a bit, so every title shows. */
+function cascadeStep(head: number = HEAD_H): number {
+  return head + 2;
+}
+/** {@linkcode cascadeStep} at the Default interface size. */
+export const CASCADE_STEP = cascadeStep();
 /** A new tile's share of the area (each side). */
 const NEW_SHARE = 0.6;
 /** A cascaded arrangement's largest share of the area (each side). */
@@ -108,14 +116,19 @@ function fitMin(min: MinSize, bounds: Rect): MinSize {
  * its header stays reachable: the top edge inside the area, and at least {@linkcode KEEP_W} px of
  * its width over the area.
  */
-export function clampRect(r: Rect, bounds: Rect, min: MinSize): Rect {
+export function clampRect(
+  r: Rect,
+  bounds: Rect,
+  min: MinSize,
+  head: number = HEAD_H,
+): Rect {
   const m = fitMin(min, bounds);
   const w = clamp(r.w, m.w, bounds.w);
   const h = clamp(r.h, m.h, bounds.h);
   const keep = Math.min(KEEP_W, w);
   return rounded({
     x: clamp(r.x, keep - w, bounds.w - keep),
-    y: clamp(r.y, 0, bounds.h - Math.min(HEAD_H, h)),
+    y: clamp(r.y, 0, bounds.h - Math.min(head, h)),
     w,
     h,
   });
@@ -128,8 +141,14 @@ export function moveRect(
   dy: number,
   bounds: Rect,
   min: MinSize,
+  head: number = HEAD_H,
 ): Rect {
-  return clampRect({ ...start, x: start.x + dx, y: start.y + dy }, bounds, min);
+  return clampRect(
+    { ...start, x: start.x + dx, y: start.y + dy },
+    bounds,
+    min,
+    head,
+  );
 }
 
 /**
@@ -186,14 +205,14 @@ export function cascadeNext(
   bounds: Rect,
   min: MinSize,
   gap = 0,
+  head: number = HEAD_H,
 ): Rect {
   const { w, h } = newSize(bounds, min);
   const home = { x: gap, y: gap };
-  let { x, y } = last
-    ? { x: last.x + CASCADE_STEP, y: last.y + CASCADE_STEP }
-    : home;
+  const step = cascadeStep(head);
+  let { x, y } = last ? { x: last.x + step, y: last.y + step } : home;
   if (x + w > bounds.w - gap || y + h > bounds.h - gap) ({ x, y } = home);
-  return clampRect({ x, y, w, h }, bounds, min);
+  return clampRect({ x, y, w, h }, bounds, min, head);
 }
 
 /**
@@ -207,7 +226,9 @@ export function cascadeRects(
   bounds: Rect,
   min: MinSize,
   gap = 0,
+  head: number = HEAD_H,
 ): Record<string, Rect> {
+  const CASCADE_STEP = cascadeStep(head);
   const m = fitMin(min, bounds);
   const n = ids.length;
   const room = (side: number, lo: number) =>
@@ -234,6 +255,7 @@ export function cascadeRects(
       { x: gap + k * CASCADE_STEP, y: gap + k * CASCADE_STEP, w, h },
       bounds,
       min,
+      head,
     );
   });
   return out;
@@ -408,6 +430,7 @@ export function placeFreeform(
   bounds: Rect,
   min: MinSize,
   gap: number,
+  head: number = HEAD_H,
 ): FreeformPlacement {
   const set = new Set(shown);
   const order = [
@@ -420,8 +443,8 @@ export function placeFreeform(
   for (const id of order) {
     const stored = ff.rects[id];
     const r = stored
-      ? clampRect(stored, bounds, min)
-      : (placed[id] = cascadeNext(below, bounds, min, gap));
+      ? clampRect(stored, bounds, min, head)
+      : (placed[id] = cascadeNext(below, bounds, min, gap, head));
     rects[id] = r;
     below = r;
   }

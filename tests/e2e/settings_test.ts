@@ -86,6 +86,68 @@ suite("settings", (test) => {
     assert(await panelOpen(app), "still open after inside clicks");
   });
 
+  test("appearance: Interface size changes the chrome's size; the system text size scales it", async (app) => {
+    await app.ensureTerminals(2);
+    const chrome = () =>
+      app.eval(() => {
+        const head = document.querySelector<HTMLElement>(
+          "[data-testid=tile][data-phase=shown] .tile-head",
+        )!;
+        const bar = document.querySelector<HTMLElement>("[data-part=bar]")!;
+        const root = document.documentElement;
+        return {
+          head: head.getBoundingClientRect().height,
+          headFont: parseFloat(getComputedStyle(head).fontSize),
+          bar: bar.getBoundingClientRect().height,
+          size: root.dataset.uiSize ?? "",
+          scale: Number(root.style.getPropertyValue("--ui-scale")),
+        };
+      });
+    // The new Default: a 29px header with 13px text (Compact is the old 26px / 11.5px).
+    assertEquals(DEFAULT_SETTINGS.uiSize, "default");
+    let c = await chrome();
+    assertEquals([c.size, c.scale, c.head], ["default", 1.125, 29]);
+    assert(Math.abs(c.headFont - 12.9375) < 0.01, `${c.headFont}`);
+    await app.openSettings("appearance");
+    await app.click("[data-testid=setting-ui-size][data-value=compact]");
+    await waitFor(async () => (await chrome()).head === 26, 3000, "26px");
+    c = await chrome();
+    assertEquals([c.size, c.scale, c.headFont], ["compact", 1, 11.5]);
+    assertEquals((await app.settings()).uiSize, "compact");
+    await app.click("[data-testid=setting-ui-size][data-value=larger]");
+    await waitFor(async () => (await chrome()).head === 36, 3000, "36px");
+    const larger = await chrome();
+    assert(larger.bar > c.bar, `bar ${larger.bar} > ${c.bar}`);
+    assertEquals(
+      await app.attr(
+        "[data-testid=setting-ui-size][data-value=larger]",
+        "aria-checked",
+      ),
+      "true",
+    );
+    // An OS text size (macOS XXL: 21/17) multiplies the size while "Follow system text size"
+    // is on (the default), and stops when it is off.
+    await app.click("[data-testid=setting-ui-size][data-value=default]");
+    await app.eval(() => {
+      (globalThis as { __e2eOsA11y?: unknown }).__e2eOsA11y = {
+        textScale: 21 / 17,
+      };
+      globalThis.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(
+      async () => (await chrome()).head === Math.round(26 * 1.125 * 21 / 17),
+      3000,
+      "the header at the system text size",
+    );
+    await app.click("[data-testid=setting-follow-system-text]");
+    await waitFor(async () => (await chrome()).head === 29, 3000, "29px");
+    assertEquals((await app.settings()).followSystemTextSize, false);
+    await app.closeSettings();
+    await app.eval(() => {
+      delete (globalThis as { __e2eOsA11y?: unknown }).__e2eOsA11y;
+    });
+  });
+
   test("dialog: fits the window, wide on big ones and nearly all of it on small ones", async (app) => {
     for (const [w, h] of [[1400, 900], [640, 480]]) {
       await app.setViewport(w, h);

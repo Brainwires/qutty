@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Larger interface by default. The switcher bar, its tile chips and buttons,
+  tile headers (title, buttons, a web tile's address field), the bookmarks bar,
+  menus, the Settings dialog, the Agents panel and the Source Control tile are
+  now about 12% bigger, close to a native macOS window: 13px text instead of
+  11.5px, a 29px tile header instead of 26px, a 43px bar instead of 38px.
+  **Existing installs get the new size too.** For the old look, pick Settings →
+  Appearance → Interface size → Compact.
+- Settings → Appearance → Interface size: Compact (the old size), Default, Large
+  or Larger. The terminal's font (Settings → Font) and the agent chat's text
+  (Chat text) keep their own sizes.
+- "Follow system text size" (Settings → Appearance, on by default): the system's
+  text size scales the interface too. On macOS that is System Settings →
+  Accessibility → Display → Text size, including the size set for Qutty alone;
+  on Linux GNOME's Large Text / text scaling factor, or KDE's forced font DPI.
+  Qutty reads it again whenever a window gains focus.
+- Accessibility: with Increase contrast on (or high contrast), the interface's
+  lines and secondary text are stronger and the focused tile and chip get a
+  solid ring; with Reduce transparency on, menus, dialogs, the prompt box and
+  the companion's glass card are opaque; Reduce motion is followed also where
+  the web view does not report it; Windows' forced colours keep real borders on
+  the bar's chips and buttons.
+- Skins: new document properties `--ui-scale`, `--tile-head-h`, `--bar-h` and
+  `--bar-w`, and the attributes `data-ui-size`, `data-contrast` and
+  `data-transparency` (docs/skins.md). A tile's header is now `--tile-head-h`
+  tall instead of a fixed 26px; Classic follows the interface size.
+
 ## 0.8.13 — 2026-12-02
 
 - Runtime 3.0.0-denext.36 (the fork's security release), pinned in deno.json

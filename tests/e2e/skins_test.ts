@@ -145,7 +145,7 @@ suite("skins", (test) => {
     assertEquals(f.headWeight, "700");
     assertEquals(f.radius, "0px");
     // The geometry the layout counts on is untouched.
-    assertEquals([before.headHeight, f.headHeight], ["26px", "26px"]);
+    assertEquals([before.headHeight, f.headHeight], ["29px", "29px"]);
     assertEquals(f.borderWidth, "1px");
     assertEquals(f.background, "#ffffff");
     // Its window buttons still work.

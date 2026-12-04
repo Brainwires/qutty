@@ -32,6 +32,12 @@ import type linksExtension from "../desktop/links.ts";
 import type { LinkEditRequest, LinkOpenRequest, LinkTarget } from "./links.ts";
 import { createDemoLinks } from "./links-demo.ts";
 import type skinsExtension from "../desktop/skins.ts";
+import type a11yExtension from "../desktop/os-a11y.ts";
+import {
+  type OsA11y,
+  sanitizeOsA11y,
+  UNKNOWN_A11Y,
+} from "./workspace/os-a11y.ts";
 import type { SkinsClient } from "./skins/skin.ts";
 import { createDemoSkins } from "./skins/demo.ts";
 import {
@@ -282,6 +288,11 @@ export interface PtyBackend {
 
   /** The user's skins folder: list it, read one skin, copy a template in, open it. */
   skins: SkinsClient;
+
+  // --- OS accessibility settings (desktop/os-a11y.ts) ----------------------------------------
+
+  /** The OS's text size, contrast, transparency and motion settings (lib/workspace/os-a11y.ts). */
+  osA11y(): Promise<OsA11y>;
 
   // --- Downloads (desktop/downloads.ts) ------------------------------------------------------
 
@@ -750,6 +761,7 @@ export function createDesktopBackend(
   const ollama = desktopExtension<typeof ollamaExtension>("ollama");
   const links = desktopExtension<typeof linksExtension>("links");
   const skins = desktopExtension<typeof skinsExtension>("skins");
+  const a11y = desktopExtension<typeof a11yExtension>("a11y");
   const looks = desktopExtension<typeof looksExtension>("looks");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
@@ -934,6 +946,7 @@ export function createDesktopBackend(
       template: (request) => skins.template(request),
       openFolder: () => skins.openFolder({}),
     },
+    osA11y: async () => sanitizeOsA11y(await a11y.read({})),
     scm: createDesktopScm(desktopExtension, onDesktopEvent),
     downloads: createDesktopDownloads(desktopExtension, onDesktopEvent),
     sysSample: async () => fromSystemStats(await stats.stats()),
@@ -2122,6 +2135,7 @@ export function createDemoBackend(): PtyBackend {
     linkEditors: () => links.editors(),
     linkEdit: (request) => links.edit(request),
     skins,
+    osA11y: () => Promise.resolve({ ...UNKNOWN_A11Y }),
     scm: createDemoScm(),
     downloads: createDemoDownloads(),
     sysSample: () => Promise.resolve(demoSample()),

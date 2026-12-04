@@ -137,6 +137,10 @@ export default {
         // like the links (an argv under a small sh wrapper that keeps its output exact), and a
         // debounced `Deno.watchFs` of the repositories the tiles show (reads only).
         "./desktop/scm.ts",
+        // The OS accessibility settings (`desktop/os-a11y.ts`): the system text size, contrast,
+        // transparency and motion, read when a window gains focus (`defaults` on macOS,
+        // `gsettings` and kdeglobals on Linux) through a hidden PTY like the links. Reads only.
+        "./desktop/os-a11y.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

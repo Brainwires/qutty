@@ -8,7 +8,8 @@
    theme instead.
 
    Two things a skin must leave alone, which this one does: a tile's border stays 1px and its
-   header 26px tall (the layout of scaled tiles counts on both). */
+   header `--tile-head-h` tall (the layout of scaled tiles counts on both). Its sizes follow
+   Settings → Appearance → Interface size: every px of the chrome is a multiple of `--ui-scale`. */
 
 :root[data-skin="classic"] {
   /* The 3D palette, from the face colour. With the paired tokens: #c0c0c0, white, #dfdfdf,
@@ -51,7 +52,7 @@
 }
 
 :root[data-skin="classic"] body {
-  font: 11px/1.35 var(--c-font);
+  font: calc(11px * var(--ui-scale))/1.35 var(--c-font);
 }
 :root[data-skin="classic"] :focus-visible {
   outline: 1px dotted var(--c-dark);
@@ -79,11 +80,11 @@
   background: var(--c-face);
   border-color: var(--c-shadow);
   box-shadow: inset 0 1px var(--c-hi), inset 1px 0 var(--c-hi);
-  gap: 4px;
+  gap: calc(4px * var(--ui-scale));
 }
 :root[data-skin="classic"] .bar-btn {
-  height: 22px;
-  min-width: 22px;
+  height: calc(22px * var(--ui-scale));
+  min-width: calc(22px * var(--ui-scale));
   border: 0;
   border-radius: 0;
   color: var(--c-text);
@@ -102,13 +103,13 @@
 }
 /* Chips: task buttons. The focused tile's is pressed in. */
 :root[data-skin="classic"] [data-part="chip"] {
-  height: 22px;
-  padding: 0 4px 0 6px;
+  height: calc(22px * var(--ui-scale));
+  padding: 0 calc(4px * var(--ui-scale)) 0 calc(6px * var(--ui-scale));
   border: 0;
   border-radius: 0;
   background: var(--c-face);
   color: var(--c-text);
-  font: 11px/1 var(--c-font);
+  font: calc(11px * var(--ui-scale))/1 var(--c-font);
   box-shadow: var(--c-raised);
   transition: transform var(--tile-ms) var(--ease);
 }
@@ -132,11 +133,11 @@
   opacity: 1;
 }
 :root[data-skin="classic"] .chip-close {
-  width: 14px;
-  height: 14px;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
   border-radius: 0;
   color: var(--c-text);
-  font: 700 12px/1 var(--c-font);
+  font: 700 calc(12px * var(--ui-scale))/1 var(--c-font);
 }
 :root[data-skin="classic"] .chip-close:hover {
   background: var(--c-face);
@@ -173,16 +174,16 @@
   --line: color-mix(in srgb, var(--c-title-off-text) 40%, transparent);
   --line-2: color-mix(in srgb, var(--c-title-off-text) 55%, transparent);
   --hi-rgb: 255, 255, 255;
-  gap: 6px;
-  padding: 0 5px 1px 7px;
+  gap: calc(6px * var(--ui-scale));
+  padding: 0 calc(5px * var(--ui-scale)) 1px calc(7px * var(--ui-scale));
   border-bottom-color: var(--c-face);
   background-color: var(--c-face);
   background-image: var(--c-bar);
   background-repeat: no-repeat;
   background-position: 2px 2px;
-  background-size: calc(100% - 4px) 21px;
+  background-size: calc(100% - 4px) calc(100% - 4px);
   color: var(--text);
-  font: 700 11px/1 var(--c-font);
+  font: 700 calc(11px * var(--ui-scale))/1 var(--c-font);
 }
 :root[data-skin="classic"] .tile.is-focused:not(.is-agent) [data-part="tile-head"] {
   --c-bar: linear-gradient(90deg, var(--c-title-a), var(--c-title-b));
@@ -219,7 +220,7 @@
   font-weight: 700;
 }
 :root[data-skin="classic"] .tile-badge {
-  padding: 2px 3px;
+  padding: calc(2px * var(--ui-scale)) calc(3px * var(--ui-scale));
   border: 0;
   border-radius: 0;
   background: var(--c-face);
@@ -234,7 +235,7 @@
   color: inherit;
 }
 :root[data-skin="classic"] [data-part="tile-zoom"] {
-  height: 14px;
+  height: calc(14px * var(--ui-scale));
   border-radius: 0;
   background: var(--c-face);
   color: var(--c-text);
@@ -246,20 +247,20 @@
   display: flex;
   align-items: center;
   flex: none;
-  gap: 2px;
+  gap: calc(2px * var(--ui-scale));
 }
 :root[data-skin="classic"] [data-part="tile-button"] {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 16px;
-  height: 14px;
+  width: calc(16px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
   padding: 0;
   border: 0;
   border-radius: 0;
   background: var(--c-face);
   color: var(--c-text);
-  font: 700 13px/1 var(--c-font);
+  font: 700 calc(13px * var(--ui-scale))/1 var(--c-font);
   opacity: 1;
   box-shadow: var(--c-raised);
   transition: none;
@@ -272,8 +273,8 @@
   box-shadow: var(--c-pressed);
 }
 :root[data-skin="classic"] [data-part="tile-button"] svg {
-  width: 9px;
-  height: 9px;
+  width: calc(9px * var(--ui-scale));
+  height: calc(9px * var(--ui-scale));
   stroke-width: 1.8;
 }
 
@@ -291,12 +292,12 @@
 :root[data-skin="classic"] .agent-backend,
 :root[data-skin="classic"] .tile.is-agent .agent-model,
 :root[data-skin="classic"] .tile.is-agent .agent-status {
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   border: 0;
   border-radius: 0;
   background: var(--c-face);
   color: var(--c-text);
-  font: 11px/1 var(--c-font);
+  font: calc(11px * var(--ui-scale))/1 var(--c-font);
   box-shadow: var(--c-thin-raised);
 }
 :root[data-skin="classic"] .tile.is-agent .agent-model[aria-expanded="true"] {
@@ -304,7 +305,7 @@
 }
 :root[data-skin="classic"] .tile.is-agent .agent-name {
   border-radius: 0;
-  font: 700 12px/1 var(--c-font);
+  font: 700 calc(12px * var(--ui-scale))/1 var(--c-font);
 }
 :root[data-skin="classic"] .tile.is-agent .agent-more {
   border-radius: 0;
@@ -319,7 +320,7 @@
   border: 0;
   border-radius: 0;
   background: var(--c-face);
-  font: 11px/1 var(--c-font);
+  font: calc(11px * var(--ui-scale))/1 var(--c-font);
 }
 :root[data-skin="classic"] .tile.is-agent .agent-tab[aria-selected="true"] {
   box-shadow: var(--c-thin-sunken);
@@ -362,7 +363,7 @@
 }
 :root[data-skin="classic"] .tile.is-agent .agent-btn {
   border-radius: 0;
-  font: 11px/1 var(--c-font);
+  font: calc(11px * var(--ui-scale))/1 var(--c-font);
 }
 :root[data-skin="classic"] .tile.is-agent .agent-perm-actions .btn-primary {
   background: var(--c-face);
@@ -396,7 +397,7 @@
   box-shadow: var(--c-raised);
 }
 :root[data-skin="classic"] [data-part="composer"] .agent-input-row {
-  padding: 4px 5px;
+  padding: calc(4px * var(--ui-scale)) calc(5px * var(--ui-scale));
   background: var(--tile);
   box-shadow: var(--c-sunken);
 }
@@ -455,7 +456,7 @@
   --line: var(--c-shadow);
   --line-2: var(--c-shadow);
   --hi-rgb: 0, 0, 0;
-  height: 18px;
+  height: calc(18px * var(--ui-scale));
   border: 0;
   border-radius: 0;
   background: var(--tile);
@@ -472,7 +473,7 @@
 /* ---- Menus ------------------------------------------------------------------------------ */
 
 :root[data-skin="classic"] .menu {
-  padding: 3px;
+  padding: calc(3px * var(--ui-scale));
   border: 0;
   border-radius: 0;
   background: var(--c-face);
@@ -481,9 +482,9 @@
 }
 :root[data-skin="classic"] .menu-item {
   border-radius: 0;
-  padding: 5px 8px;
+  padding: calc(5px * var(--ui-scale)) calc(8px * var(--ui-scale));
   color: var(--c-text);
-  font: 11px/1 var(--c-font);
+  font: calc(11px * var(--ui-scale))/1 var(--c-font);
 }
 /* The row under the pointer is the selection: the accent behind it, and its text tokens turned
    to the accent's ink so secondary text inside it follows. */
@@ -509,11 +510,11 @@
 }
 :root[data-skin="classic"] .menu-heading {
   color: var(--c-text-3);
-  font: 700 10px/1 var(--c-font);
+  font: 700 calc(10px * var(--ui-scale))/1 var(--c-font);
 }
 :root[data-skin="classic"] .menu-sep {
   height: 2px;
-  margin: 3px 2px;
+  margin: calc(3px * var(--ui-scale)) calc(2px * var(--ui-scale));
   background: linear-gradient(var(--c-shadow) 50%, var(--c-hi) 50%);
 }
 
@@ -524,7 +525,7 @@
   animation: none;
 }
 :root[data-skin="classic"] [data-part="dialog"] {
-  padding: 3px;
+  padding: calc(3px * var(--ui-scale));
   border: 0;
   border-radius: 0;
   background: var(--c-face);
@@ -539,15 +540,16 @@
   --text: var(--c-title-text);
   --text-2: var(--c-title-text);
   --text-3: var(--c-title-text);
-  min-height: 22px;
-  padding: 2px 3px 2px 6px;
+  min-height: calc(22px * var(--ui-scale));
+  padding: calc(2px * var(--ui-scale)) calc(3px * var(--ui-scale)) calc(2px *
+    var(--ui-scale)) calc(6px * var(--ui-scale));
   border-bottom: 0;
   background: linear-gradient(90deg, var(--c-title-a), var(--c-title-b));
   color: var(--c-title-text);
 }
 :root[data-skin="classic"] .modal-head h2,
 :root[data-skin="classic"] .settings-head h2 {
-  font: 700 11px/1 var(--c-font);
+  font: 700 calc(11px * var(--ui-scale))/1 var(--c-font);
   letter-spacing: 0;
 }
 :root[data-skin="classic"] .modal-foot {
@@ -562,9 +564,9 @@
 }
 :root[data-skin="classic"] .settings-tab {
   border-radius: 0;
-  padding: 4px 8px;
+  padding: calc(4px * var(--ui-scale)) calc(8px * var(--ui-scale));
   color: var(--c-text);
-  font: 11px/1.3 var(--c-font);
+  font: calc(11px * var(--ui-scale))/1.3 var(--c-font);
 }
 :root[data-skin="classic"] .settings-tab:hover {
   background: transparent;
@@ -583,19 +585,19 @@
 }
 :root[data-skin="classic"] .settings-group-title {
   color: var(--c-text);
-  font: 700 11px/1.2 var(--c-font);
+  font: 700 calc(11px * var(--ui-scale))/1.2 var(--c-font);
 }
 /* The Settings dialog's close button: a window button on its title bar. */
 :root[data-skin="classic"] .settings-close {
-  top: 7px;
-  right: 7px;
-  width: 16px;
-  min-width: 16px;
-  height: 14px;
+  top: calc(7px * var(--ui-scale));
+  right: calc(7px * var(--ui-scale));
+  width: calc(16px * var(--ui-scale));
+  min-width: calc(16px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
   padding: 0;
   background: var(--c-face);
   color: var(--c-text);
-  font: 700 12px/1 var(--c-font);
+  font: 700 calc(12px * var(--ui-scale))/1 var(--c-font);
   box-shadow: var(--c-raised);
 }
 :root[data-skin="classic"] .settings-close:hover {
@@ -626,14 +628,14 @@
   border-radius: 0;
   background: var(--c-face);
   color: var(--c-text);
-  font: 11px/1.2 var(--c-font);
+  font: calc(11px * var(--ui-scale))/1.2 var(--c-font);
   box-shadow: var(--c-raised);
   transition: none;
 }
 :root[data-skin="classic"] .btn-primary,
 :root[data-skin="classic"] .btn-quiet {
-  min-height: 21px;
-  padding: 4px 12px;
+  min-height: calc(21px * var(--ui-scale));
+  padding: calc(4px * var(--ui-scale)) calc(12px * var(--ui-scale));
 }
 /* The default button: a black line around it. */
 :root[data-skin="classic"] .btn-primary {
@@ -661,7 +663,7 @@
   color: var(--red);
 }
 :root[data-skin="classic"] .segmented {
-  gap: 2px;
+  gap: calc(2px * var(--ui-scale));
   border: 0;
   border-radius: 0;
   overflow: visible;
@@ -699,8 +701,8 @@
 /* ---- Scrollbars: a wide grey bar, a raised thumb, arrow buttons -------------------------- */
 
 :root[data-skin="classic"] ::-webkit-scrollbar {
-  width: 16px;
-  height: 16px;
+  width: calc(16px * var(--ui-scale));
+  height: calc(16px * var(--ui-scale));
 }
 :root[data-skin="classic"] ::-webkit-scrollbar-track {
   background: var(--c-checker);
@@ -714,8 +716,8 @@
 }
 :root[data-skin="classic"] ::-webkit-scrollbar-button {
   display: block;
-  width: 16px;
-  height: 16px;
+  width: calc(16px * var(--ui-scale));
+  height: calc(16px * var(--ui-scale));
   background-color: var(--c-face);
   background-repeat: no-repeat;
   background-position: center;
