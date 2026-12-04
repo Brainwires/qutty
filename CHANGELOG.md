@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Companion: Mooey's head is no longer a ball. It is a little taller than wide,
+  narrower at the forehead and fuller at the cheeks, with a wide pink muzzle for
+  a chin, ears a little lower and the horns on top. The face, the spots, the hot
+  flush and the picker's thumbnail follow the new outline.
+
 ## 0.8.13 — 2026-12-02
 
 - Runtime 3.0.0-denext.36 (the fork's security release), pinned in deno.json
