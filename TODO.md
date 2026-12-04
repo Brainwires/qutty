@@ -774,6 +774,9 @@ docs/agent-detection.md).
 - [x] v0.8.19: Always on Top per window (Window menu, layout menu, bar pin;
       saved per workspace; macOS, Windows, Linux X11; Wayland per compositor);
       the companion floats one level higher.
+- [x] v0.8.20: Windows (source builds) completes: Coding tiles, kept shells over
+      authenticated TCP, packaged relay, shell agent (PowerShell, Git Bash,
+      WSL), hub in WSL tiles, Hermes, Docker sandbox, taskbar badge gate.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip
