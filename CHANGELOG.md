@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Source Control: Discard on untracked files works again. Qutty passed git's
+  `-c` options to the `trash` command too, so it failed instead of moving the
+  files to the Trash.
+
 ## 0.8.13 — 2026-12-02
 
 - Runtime 3.0.0-denext.36 (the fork's security release), pinned in deno.json
