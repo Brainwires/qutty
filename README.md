@@ -24,6 +24,9 @@ Website: <https://qutty.org>
   windows inside the workspace.
 - **Minimize, Maximize and Restore** on every tile: a minimized tile waits in
   the switcher bar with its shell running.
+- **Always on Top** per window (Window menu, or the layout menu), remembered by
+  its workspace across launches
+  ([docs/always-on-top.md](docs/always-on-top.md)).
 - **Activity at a glance**: an unfocused tile shows new output, a running
   command, a bell, a failed or a finished command on its header and border,
   titled by what the program calls itself.

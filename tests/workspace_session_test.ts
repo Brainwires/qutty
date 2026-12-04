@@ -295,6 +295,7 @@ Deno.test("session client: join attaches the PTY events first and adopts every t
       setWindowTitle: (t) => (calls.push(`title:${t}`), Promise.resolve()),
       onCloseRequested: (fn) => (guards.push(fn), () => calls.push("unguard")),
       windowCapabilities: () => Promise.resolve({ closeGuard }),
+      setAlwaysOnTop: (on) => (calls.push(`top:${on}`), Promise.resolve()),
     },
     listen: () => calls.push("listen"),
     adopt: (id, seq) => calls.push(`adopt:${id}@${seq}`),

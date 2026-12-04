@@ -30,6 +30,12 @@ import {
   workspaceTitle,
   workspaceWindow,
 } from "./workspace/windows.ts";
+import {
+  PIN_NOT_DESKTOP,
+  type PinCapabilities,
+  type PinSupport,
+  pinSupportOf,
+} from "./workspace/pin.ts";
 
 export type {
   DockCommand,
@@ -122,6 +128,16 @@ export interface SessionBackend {
    * (the demo, an older runtime): the window then just closes.
    */
   guardClose(handler: CloseGuard): Promise<(() => void) | null>;
+  /**
+   * Window → Always on Top (lib/workspace/pin.ts): what this window can do, from the runtime's
+   * window capabilities.
+   */
+  pinSupport(): Promise<PinSupport>;
+  /**
+   * Keep this window above other apps' windows (macOS's floating level, Windows' topmost, X11's
+   * "above"), or stop. Rejects where the runtime cannot.
+   */
+  setPinned(on: boolean): Promise<void>;
   /** This window took the focus. */
   focus(): Promise<void>;
   /**
@@ -178,8 +194,13 @@ export interface SessionWindowDeps {
       event: { reason: "close" | "quit" },
     ) => boolean | Promise<boolean>,
   ): () => void;
-  /** `denext/desktop/window`'s `windowCapabilities` (its `closeGuard` only). */
-  windowCapabilities(): Promise<{ closeGuard: boolean }>;
+  /**
+   * `denext/desktop/window`'s `windowCapabilities` (its `closeGuard`, and what Always on Top
+   * reads: lib/workspace/pin.ts `PinCapabilities`).
+   */
+  windowCapabilities(): Promise<{ closeGuard: boolean } & PinCapabilities>;
+  /** `denext/desktop/window`'s `setAlwaysOnTop` (at its default `"floating"` level). */
+  setAlwaysOnTop(alwaysOnTop: boolean): Promise<void>;
 }
 
 /**
@@ -271,6 +292,10 @@ export function createDesktopSession(deps: {
       if (caps?.closeGuard !== true) return null;
       return win.onCloseRequested(({ reason }) => handler(reason));
     },
+    // A runtime that does not answer is tried: a failed `setPinned` greys the item out then.
+    pinSupport: () =>
+      win.windowCapabilities().then(pinSupportOf, () => pinSupportOf(null)),
+    setPinned: (on) => win.setAlwaysOnTop(on),
     focus: () => ext.focus({}),
     keepShells: () => ext.keepShells({}),
     setKeepShells: (on) => ext.setKeepShells({ on }),
@@ -370,6 +395,10 @@ export function createDemoSession(moves?: DemoTileMoves): SessionBackend & {
     endWindow: () => Promise.resolve(),
     closeWindow: () => Promise.resolve(),
     guardClose: () => Promise.resolve(null),
+    // The page is no window of its own: the item is shown greyed out, saying why.
+    pinSupport: () =>
+      Promise.resolve({ supported: false, reason: PIN_NOT_DESKTOP }),
+    setPinned: () => Promise.reject(new Error(PIN_NOT_DESKTOP)),
     focus: () => Promise.resolve(),
     // The demo's shells never outlive the page; the setting is only remembered.
     keepShells: () => Promise.resolve(keepShells),

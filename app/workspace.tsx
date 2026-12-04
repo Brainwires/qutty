@@ -100,6 +100,7 @@ import { useTileMove } from "./use-tile-move.ts";
 import { WindowDrop } from "./window-drop.tsx";
 import type { TileArrival } from "../lib/session-client.ts";
 import { useWindowClose } from "./use-window-close.ts";
+import { useWindowPin } from "./use-window-pin.ts";
 import { CloseWindowDialog } from "./close-window-dialog.tsx";
 import type { WindowClose } from "../lib/workspace/windows.ts";
 import { useFreeformView } from "./use-freeform-view.ts";
@@ -609,6 +610,19 @@ function WorkspaceView() {
     onRemember: rememberClose,
     onCancel: refocus,
   });
+  // Window → Always on Top (lib/workspace/pin.ts): the native Window menu's item, the layout
+  // menu's and the bar's pin glyph.
+  const windowPin = useWindowPin({
+    session: ready ? managerRef.current?.backend.session : undefined,
+    workspaceId: session.workspace?.id ?? null,
+  });
+  const pinInput = useMemo(
+    () =>
+      windowPin.available
+        ? { pinned: windowPin.pinned, support: windowPin.support }
+        : undefined,
+    [windowPin.available, windowPin.pinned, windowPin.support],
+  );
   // Install on demand: a Terminal or Coding row whose tool is not installed asks, installs it in
   // a tile, finds it again and opens what was picked (app/use-installer.ts).
   const installer = useInstaller({
@@ -1315,6 +1329,7 @@ function WorkspaceView() {
     presets: state.settings.agentPresets,
     sourceControl: true,
     modalOpen,
+    ...(pinInput ? { pin: pinInput } : {}),
     ...(tileMove.enabled && managerRef.current?.backend.session.moves
       ? { moves: managerRef.current.backend.session.moves }
       : {}),
@@ -1338,6 +1353,7 @@ function WorkspaceView() {
       },
       onFocus: launcher.refresh,
       toggleZoomTogether: tileZoom.toggleTogether,
+      toggleAlwaysOnTop: windowPin.toggle,
     },
   });
   useDockCommands({
@@ -1538,6 +1554,9 @@ function WorkspaceView() {
         onPattern={(pattern) => run({ type: "setLayout", patch: { pattern } })}
         onMenuItem={view.menuItem}
         nativeMenus={nativeMenus}
+        {...(pinInput
+          ? { pin: { ...pinInput, onToggle: windowPin.toggle } }
+          : {})}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}
         {...(monitor.meter ? { stats: sys.stats } : {})}
