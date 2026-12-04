@@ -52,11 +52,49 @@
 import {
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "denext";
+import {
+  CLEAR_CONFIRM_ROWS,
+  commandText,
+  filterCommands,
+  localCommand,
+  menuCommands,
+  slashQuery,
+} from "../lib/agent/commands.ts";
+import { mentionQuery, mentionText, rankFiles } from "../lib/agent/mentions.ts";
+import {
+  exportFileName,
+  rowText,
+  transcriptMarkdown,
+} from "../lib/agent/export.ts";
+import { findMatches, stepMatch } from "../lib/agent/find.ts";
+import {
+  ItemHeights,
+  offsetOf,
+  WINDOW_MIN_ITEMS,
+  windowRange,
+} from "../lib/agent/window.ts";
+import {
+  agoText,
+  type PastSession,
+  type PastSessions,
+} from "../lib/agent/past-sessions.ts";
+import { detectPlatform, webCommandForKey } from "../lib/workspace/keys.ts";
+import {
+  clearFind,
+  CopyButton,
+  copyText,
+  FindBar,
+  FindOpen,
+  paintFind,
+} from "./agent-find.tsx";
+import type { Completion } from "./prompt-box.tsx";
 import {
   type AgentKind,
   agentLabel,
@@ -270,8 +308,28 @@ export function AgentHead(
     setBypass(false);
     setDebug(false);
   });
+  // The prompt's `/model` opens the model picker.
+  useEffect(() =>
+    hooks.store.onSignal(id, (s) => {
+      if (s !== "model") return;
+      setBypass(false);
+      setMenu("model");
+    }), [hooks.store, id]);
   const model = entry.chat?.model ?? state?.snap?.spec.model;
   const agent = agentOf(entry, state);
+  /** The conversation as Markdown (Copy conversation, Export). */
+  const markdown = () =>
+    transcriptMarkdown(t?.rows ?? [], {
+      title: entry.title,
+      agent: agentLabel(agent),
+      ...((t?.cwd ?? entry.chat?.cwd)
+        ? { cwd: t?.cwd ?? entry.chat?.cwd }
+        : {}),
+      ...(t?.sessionId ? { sessionId: t.sessionId } : {}),
+      ...(t?.model ? { model: t.model } : {}),
+      at: Date.now(),
+    });
+  const empty = !t || t.rows.length === 0;
   const effort = entry.chat?.effort ?? state?.snap?.spec.effort ?? "";
   const efforts = agentEfforts(agent, t?.models, model);
   const ctx = t ? contextPercent(t) : undefined;
@@ -540,6 +598,54 @@ export function AgentHead(
           >
             <span class="menu-label">New session</span>
           </button>
+          <div class="menu-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            class="menu-item"
+            data-testid="agent-find-open"
+            title="Find in the conversation (⌘F / Ctrl+F while the tile has the keyboard)"
+            onClick={() => {
+              setMenu("none");
+              hooks.store.signal(id, "find");
+            }}
+          >
+            <span class="menu-label">Find…</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="menu-item"
+            data-testid="agent-copy-markdown"
+            disabled={empty}
+            onClick={() => {
+              setMenu("none");
+              void copyText(markdown());
+            }}
+          >
+            <span class="menu-label">Copy conversation as Markdown</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="menu-item"
+            data-testid="agent-export"
+            disabled={empty}
+            onClick={() => {
+              setMenu("none");
+              const at = Date.now();
+              void hooks.store.saveText(
+                markdown(),
+                exportFileName(entry.title, at),
+                "text/markdown",
+              ).catch((e) =>
+                console.warn("agent tile: export failed", e)
+              );
+            }}
+          >
+            <span class="menu-label">Export conversation…</span>
+          </button>
+          <div class="menu-sep" />
           {agent === "antigravity" && (
             <button
               type="button"
@@ -563,12 +669,12 @@ export function AgentHead(
             class="menu-item"
             data-testid="agent-debug"
             aria-expanded={debug}
-            onClick={() =>
-              setDebug(!debug)}
+            onClick={() => setDebug(!debug)}
           >
             <span class="menu-label">Debug info</span>
           </button>
           {debug && t && <DebugInfo t={t} />}
+          {t?.mcp && t.mcp.length > 0 && <McpList servers={t.mcp} />}
           <div class="menu-sep" />
           <button
             type="button"
@@ -585,6 +691,38 @@ export function AgentHead(
         </div>
       )}
     </span>
+  );
+}
+
+/** The More menu's MCP servers: each one's name and how it is, as the agent last said. */
+function McpList(
+  props: { servers: readonly { name: string; status: string }[] },
+) {
+  const tone = (s: string) =>
+    /^(connected|ready)$/.test(s)
+      ? "ok"
+      : /fail|error|cancel/.test(s)
+      ? "error"
+      : /auth|login/i.test(s)
+      ? "warning"
+      : "idle";
+  return (
+    <div class="agent-mcp" data-testid="agent-mcp" data-part="agent-mcp">
+      <div class="menu-heading">MCP servers</div>
+      {props.servers.map((s) => (
+        <div
+          class="agent-mcp-row"
+          data-testid="agent-mcp-server"
+          data-status={s.status}
+          data-tone={tone(s.status)}
+          key={s.name}
+        >
+          <span class="agent-mcp-dot" aria-hidden="true" />
+          <span class="agent-mcp-name">{s.name}</span>
+          <span class="agent-mcp-status">{s.status || "unknown"}</span>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -716,13 +854,116 @@ export function AgentBody(
   const t = state?.snap?.transcript;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const logRef = useRef<HTMLDivElement | null>(null);
   const [stuck, setStuck] = useState(true);
   const stuckRef = useRef(true);
+
+  // The rows as drawn, and the window of them a long transcript draws (lib/agent/window.ts).
+  const items = useMemo(() => t ? displayItems(t.rows) : [], [t?.rows]);
+  const heights = useRef<ItemHeights | null>(null);
+  heights.current ??= new ItemHeights();
+  const [view, setView] = useState({ top: 0, height: 0 });
+  const [, setMeasured] = useState(0);
+  const windowed = items.length > WINDOW_MIN_ITEMS;
+  const keyOf = (i: number) => {
+    const it = items[i];
+    return it.kind === "group" ? it.id : it.row.id;
+  };
+  const heightOf = (i: number) => heights.current!.get(keyOf(i));
+
+  // Find: the bar, its matches (rows, in drawing order) and the current one.
+  const [find, setFind] = useState({
+    open: false,
+    query: "",
+    index: 0,
+    tick: 0,
+  });
+  const found = useMemo(
+    () => find.open ? findMatches(items, find.query, t?.cwd) : undefined,
+    [find.open, find.query, items, t?.cwd],
+  );
+  const matchCount = found?.matches.length ?? 0;
+  const matchIndex = matchCount > 0
+    ? Math.min(Math.max(0, find.index), matchCount - 1)
+    : -1;
+  const current = matchIndex >= 0 ? found!.matches[matchIndex] : undefined;
+  const openFind = useCallback(() => {
+    setFind((f) => ({ ...f, open: true, tick: f.tick + 1 }));
+  }, []);
+  const stepFind = (dir: 1 | -1) =>
+    setFind((f) => ({ ...f, index: stepMatch(matchIndex, matchCount, dir) }));
+  const closeFind = () => {
+    setFind((f) => ({ ...f, open: false }));
+    clearFind(id);
+    focusAgentTile(id);
+  };
+  useEffect(
+    () => hooks.store.onSignal(id, (s) => s === "find" && openFind()),
+    [hooks.store, id, openFind],
+  );
+  useEffect(() => () => clearFind(id), [id]);
+
+  const viewport = view.height || scrollRef.current?.clientHeight || 800;
+  const range = windowed
+    ? windowRange({
+      count: items.length,
+      heightOf,
+      // Stuck to the bottom: the last items, whatever the scroll said before they came.
+      scrollTop: stuckRef.current
+        ? Math.max(0, offsetOf(items.length, heightOf) - viewport)
+        : view.top,
+      viewport,
+      ...(current ? { pin: current.item } : {}),
+    })
+    : { start: 0, end: items.length, before: 0, after: 0 };
 
   // Stick to the bottom as rows arrive, unless scrolled up.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stuckRef.current) el.scrollTop = el.scrollHeight;
+  });
+  // A windowed transcript measures the items it drew (the gap to the next one included).
+  useLayoutEffect(() => {
+    const log = logRef.current;
+    if (!windowed || !log) return;
+    const top = log.querySelector<HTMLElement>(
+      ":scope > [data-testid=agent-spacer][data-edge=top]",
+    );
+    const bottom = log.querySelector<HTMLElement>(
+      ":scope > [data-testid=agent-spacer][data-edge=bottom]",
+    );
+    if (!top || !bottom) return;
+    let el = top.nextElementSibling as HTMLElement | null;
+    let changed = false;
+    for (let i = range.start; i < range.end && el && el !== bottom; i++) {
+      const next = el.nextElementSibling as HTMLElement | null;
+      const h = (next ?? bottom).offsetTop - el.offsetTop;
+      if (h > 0 && heights.current!.set(keyOf(i), h)) changed = true;
+      el = next;
+    }
+    if (heights.current!.size > items.length * 2) {
+      heights.current!.prune(new Set(items.map((_, i) => keyOf(i))));
+    }
+    if (changed) setMeasured((n) => n + 1);
+  });
+  // Find: paint the matches drawn, and bring the current one into view when it changes.
+  const shownMatch = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!find.open) return;
+    const el = paintFind(
+      id,
+      logRef.current,
+      find.query,
+      found?.matches.map((m) => m.rowId) ?? [],
+      current?.rowId,
+    );
+    const key = current ? `${find.query}\n${current.rowId}` : undefined;
+    if (el && key !== shownMatch.current) {
+      shownMatch.current = key;
+      stuckRef.current = false;
+      setStuck(false);
+      el.scrollIntoView({ block: "center" });
+    }
   });
   const onScroll = () => {
     const el = scrollRef.current;
@@ -730,6 +971,12 @@ export function AgentBody(
     const at = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
     stuckRef.current = at;
     if (at !== stuck) setStuck(at);
+    // A windowed transcript draws again once the scroll moved far enough to need other items.
+    if (
+      windowed &&
+      (Math.abs(el.scrollTop - view.top) > 200 ||
+        el.clientHeight !== view.height)
+    ) setView({ top: el.scrollTop, height: el.clientHeight });
   };
   const jump = () => {
     const el = scrollRef.current;
@@ -782,12 +1029,41 @@ export function AgentBody(
       ref={rootRef}
       style={style}
       onKeyDown={(e) => {
+        // The web tiles' Find keys (⌘F, ⌘G, ⇧⌘G; Ctrl off macOS), here only while the tile has
+        // the keyboard: lib/workspace/keys.ts routes them to a focused web tile, never here.
+        const cmd = webCommandForKey(
+          e as unknown as KeyboardEvent,
+          detectPlatform(),
+        );
+        if (cmd?.kind === "find") {
+          e.preventDefault();
+          e.stopPropagation();
+          openFind();
+          return;
+        }
+        if (cmd?.kind === "findNext" && find.open) {
+          e.preventDefault();
+          e.stopPropagation();
+          stepFind(cmd.dir);
+          return;
+        }
         if (e.key === "Escape" && t?.running) {
           e.preventDefault();
           hooks.store.interrupt(id);
         }
       }}
     >
+      {find.open && !showChanges && (
+        <FindBar
+          query={find.query}
+          index={matchIndex}
+          count={matchCount}
+          focusTick={find.tick}
+          onQuery={(q) => setFind((f) => ({ ...f, query: q, index: 0 }))}
+          onStep={stepFind}
+          onClose={closeFind}
+        />
+      )}
       {changedAny && (
         <div class="agent-tabs" role="tablist" data-testid="agent-tabs">
           <button
@@ -857,47 +1133,75 @@ export function AgentBody(
         {t?.todos && t.todos.items.length > 0 && (
           <TodoPanel items={t.todos.items} />
         )}
-        <div class="agent-log" data-testid="agent-log">
-          {state?.failed && (
-            <div class="agent-row agent-error" data-testid="agent-failed">
-              ! {state.failed}
-            </div>
-          )}
-          {!state?.failed && (!t || t.rows.length === 0) && (
-            <div
-              class="agent-welcome"
-              data-testid="agent-welcome"
-              data-part="agent-welcome"
-            >
-              <BackendAvatar glyph={backend.glyph} size="big" />
-              <div class="agent-welcome-title">
-                {t
-                  ? `${promptPlaceholder(backend).replace(/…$/, "")} anything`
-                  : `Starting ${entry.title}…`}
+        <FindOpen.Provider value={found?.expand ?? NO_IDS}>
+          <div class="agent-log" data-testid="agent-log" ref={logRef}>
+            {state?.failed && (
+              <div class="agent-row agent-error" data-testid="agent-failed">
+                ! {state.failed}
               </div>
-              <div class="agent-welcome-cwd">
-                {t ? `in ${entry.chat?.cwd ?? t.cwd ?? "~"}` : "starting…"}
+            )}
+            {!state?.failed && (!t || t.rows.length === 0) && (
+              <div
+                class="agent-welcome"
+                data-testid="agent-welcome"
+                data-part="agent-welcome"
+              >
+                <BackendAvatar glyph={backend.glyph} size="big" />
+                <div class="agent-welcome-title">
+                  {t
+                    ? `${promptPlaceholder(backend).replace(/…$/, "")} anything`
+                    : `Starting ${entry.title}…`}
+                </div>
+                <div class="agent-welcome-cwd">
+                  {t ? `in ${entry.chat?.cwd ?? t.cwd ?? "~"}` : "starting…"}
+                </div>
               </div>
-            </div>
-          )}
-          {t && <Rows t={t} hooks={hooks} tileId={id} agent={agent} />}
-          {t?.auth && (
-            <AuthCard
-              agent={agent}
-              message={t.auth.message}
-              running={t.running}
-              {...(hooks.login ? { onLogin: () => hooks.login!(id) } : {})}
-              onRetry={() => hooks.store.retry(id)}
-            />
-          )}
-          {t?.running && (
-            <div class="agent-working" data-testid="agent-working">
-              <span class="agent-spinner" aria-hidden="true">✻</span>{" "}
-              {t.asking.length > 0 ? "Waiting for you…" : "Working…"}{" "}
-              <span class="agent-dim">{formatDuration(elapsed)}</span>
-            </div>
-          )}
-        </div>
+            )}
+            {windowed && (
+              <div
+                class="agent-spacer"
+                data-testid="agent-spacer"
+                data-edge="top"
+                aria-hidden="true"
+                style={{ height: `${range.before}px` }}
+              />
+            )}
+            {t && (
+              <Items
+                items={windowed ? items.slice(range.start, range.end) : items}
+                t={t}
+                hooks={hooks}
+                tileId={id}
+                agent={agent}
+              />
+            )}
+            {windowed && (
+              <div
+                class="agent-spacer"
+                data-testid="agent-spacer"
+                data-edge="bottom"
+                aria-hidden="true"
+                style={{ height: `${range.after}px` }}
+              />
+            )}
+            {t?.auth && (
+              <AuthCard
+                agent={agent}
+                message={t.auth.message}
+                running={t.running}
+                {...(hooks.login ? { onLogin: () => hooks.login!(id) } : {})}
+                onRetry={() => hooks.store.retry(id)}
+              />
+            )}
+            {t?.running && (
+              <div class="agent-working" data-testid="agent-working">
+                <span class="agent-spinner" aria-hidden="true">✻</span>{" "}
+                {t.asking.length > 0 ? "Waiting for you…" : "Working…"}{" "}
+                <span class="agent-dim">{formatDuration(elapsed)}</span>
+              </div>
+            )}
+          </div>
+        </FindOpen.Provider>
       </div>
       <SideRail
         testPrefix="agent"
@@ -928,6 +1232,8 @@ export function AgentBody(
         id={id}
         hooks={hooks}
         transcript={t}
+        agent={agent}
+        cwd={cwd}
         disabled={!state?.snap}
         placeholder={promptPlaceholder(backend)}
         onSent={jump}
@@ -992,17 +1298,8 @@ function AuthCard(
   );
 }
 
-/** The transcript's rows, a run of look-only tool calls as one. */
-function Rows(
-  props: {
-    t: Transcript;
-    hooks: AgentTileHooks;
-    tileId: string;
-    agent: AgentKind | undefined;
-  },
-) {
-  return <Items {...props} items={displayItems(props.t.rows)} />;
-}
+/** No ids (Find opens nothing). */
+const NO_IDS: ReadonlySet<string> = new Set();
 
 /** Display items (the transcript's, or a subagent's under its tool call). */
 function Items(
@@ -1022,6 +1319,7 @@ function Items(
           ? (
             <ToolGroup
               key={item.id}
+              id={item.id}
               label={item.label}
               rows={item.rows}
               t={t}
@@ -1074,8 +1372,9 @@ function SubagentRow(
 ) {
   const { row, t } = props;
   const [open, setOpen] = useState(false);
+  const opened = useContext(FindOpen);
   const asking = asksInside(props.items, t);
-  const shown = open || asking;
+  const shown = open || asking || opened.has(row.id);
   const title = toolTitle(row.name, row.input, t.cwd);
   const running = row.status === "running";
   return (
@@ -1086,6 +1385,7 @@ function SubagentRow(
       data-tool={row.name}
       data-status={row.status}
       data-open={shown ? "true" : undefined}
+      data-row-id={row.id}
     >
       <button
         type="button"
@@ -1161,7 +1461,9 @@ function RowView(
           data-testid="agent-row"
           data-type="user"
           data-part="agent-message"
+          data-row-id={row.id}
         >
+          <CopyButton text={() => rowText(row)} label="Copy message" />
           <span class="agent-mark">&gt;</span>
           <div class="agent-user-text">
             {row.text}
@@ -1180,7 +1482,9 @@ function RowView(
           data-testid="agent-row"
           data-type="text"
           data-part="agent-message"
+          data-row-id={row.id}
         >
+          <CopyButton text={() => rowText(row)} label="Copy message" />
           <span class="agent-mark agent-bullet">●</span>
           <Markdown text={row.text} openUrl={hooks.openUrl} />
         </div>
@@ -1195,6 +1499,7 @@ function RowView(
       if (isPlanApproval(row.name)) {
         return (
           <PlanCard
+            rowId={row.id}
             text={planOf(q, row.input)}
             {...(q ? { question: q } : {})}
             open={q ? openQ(q) : false}
@@ -1248,6 +1553,7 @@ function RowView(
       if (isPlanApproval(row.toolName)) {
         return (
           <PlanCard
+            rowId={row.id}
             text={planOf(row, undefined)}
             question={row}
             open={openQ(row)}
@@ -1268,6 +1574,7 @@ function RowView(
     case "plan":
       return (
         <PlanCard
+          rowId={row.id}
           text={row.text}
           open={false}
           modes={false}
@@ -1280,6 +1587,7 @@ function RowView(
           class="agent-row agent-error"
           data-testid="agent-row"
           data-type="error"
+          data-row-id={row.id}
         >
           <span class="agent-mark">!</span>
           <div>
@@ -1300,6 +1608,7 @@ function RowView(
           data-type="notice"
           data-topic={row.topic}
           data-tone={row.tone}
+          data-row-id={row.id}
         >
           · {row.text}
         </div>
@@ -1310,6 +1619,7 @@ function RowView(
           class="agent-row agent-footer"
           data-testid="agent-footer"
           data-outcome={row.outcome}
+          data-row-id={row.id}
         >
           {footerText(row)}
         </div>
@@ -1318,13 +1628,16 @@ function RowView(
 }
 
 function Thinking(props: { row: Extract<Row, { type: "thinking" }> }) {
-  const [open, setOpen] = useState(false);
+  const [toggled, setOpen] = useState(false);
   const { row } = props;
+  const opened = useContext(FindOpen);
+  const open = toggled || opened.has(row.id);
   return (
     <div
       class="agent-row agent-thinking"
       data-testid="agent-row"
       data-type="thinking"
+      data-row-id={row.id}
     >
       <button
         type="button"
@@ -1353,7 +1666,9 @@ function ToolRow(
   },
 ) {
   const { row } = props;
-  const [open, setOpen] = useState(false);
+  const [toggled, setOpen] = useState(false);
+  const found = useContext(FindOpen).has(row.id);
+  const open = toggled || found;
   const title = toolTitle(row.name, row.input, props.t.cwd);
   return (
     <div
@@ -1363,6 +1678,7 @@ function ToolRow(
       data-tool={row.name}
       data-status={row.status}
       data-open={open ? "true" : undefined}
+      data-row-id={row.id}
     >
       <button
         type="button"
@@ -1382,19 +1698,22 @@ function ToolRow(
       <div class="agent-tool-sum" data-testid="agent-tool-summary">
         <span class="agent-elbow">⎿</span> {toolSummary(row)}
       </div>
-      {open && <ToolDetailView row={row} />}
+      {open && <ToolDetailView row={row} full={found} />}
     </div>
   );
 }
 
 function ToolGroup(
   props: {
+    id: string;
     label: string;
     rows: Extract<Row, { type: "tool" }>[];
     t: Transcript;
   },
 ) {
-  const [open, setOpen] = useState(false);
+  const [toggled, setOpen] = useState(false);
+  const opened = useContext(FindOpen);
+  const open = toggled || opened.has(props.id);
   return (
     <div
       class="agent-row agent-tool agent-group"
@@ -1426,8 +1745,10 @@ function ToolGroup(
   );
 }
 
-/** What a tool row expands to. */
-function ToolDetailView(props: { row: Extract<Row, { type: "tool" }> }) {
+/** What a tool row expands to (`full`: long output shown whole, Find has a match in it). */
+function ToolDetailView(
+  props: { row: Extract<Row, { type: "tool" }>; full?: boolean },
+) {
   const { row } = props;
   const d = row.detail;
   // The to-do list as it was then (the panel over the transcript has it as it is now).
@@ -1461,14 +1782,14 @@ function ToolDetailView(props: { row: Extract<Row, { type: "tool" }> }) {
     return (
       <div class="agent-detail" data-testid="agent-detail">
         <pre class="agent-cmd">$ {cmd}</pre>
-        <Clipped text={out} />
+        <Clipped text={out} full={props.full} />
       </div>
     );
   }
   if (row.name === "Write" && typeof row.input?.content === "string") {
     return (
       <div class="agent-detail" data-testid="agent-detail">
-        <Clipped text={row.input.content} />
+        <Clipped text={row.input.content} full={props.full} />
       </div>
     );
   }
@@ -1498,16 +1819,18 @@ function ToolDetailView(props: { row: Extract<Row, { type: "tool" }> }) {
       {row.input && Object.keys(row.input).length > 0 && (
         <pre class="agent-args">{JSON.stringify(row.input, null, 2)}</pre>
       )}
-      {row.result !== undefined && <Clipped text={row.result} />}
+      {row.result !== undefined && (
+        <Clipped text={row.result} full={props.full} />
+      )}
     </div>
   );
 }
 
 /** Long output, cut to its first lines until "show all". */
-function Clipped(props: { text: string }) {
+function Clipped(props: { text: string; full?: boolean }) {
   const [all, setAll] = useState(false);
   const lines = props.text.replace(/\n$/, "").split("\n");
-  const cut = !all && lines.length > OUTPUT_LINES;
+  const cut = !all && !props.full && lines.length > OUTPUT_LINES;
   return (
     <>
       <pre class="agent-out">
@@ -1563,6 +1886,7 @@ function Permission(
       data-part="agent-permission"
       data-decision={row.decision ?? ""}
       data-inline={props.inline ? "true" : undefined}
+      data-row-id={row.id}
     >
       <div class="agent-perm-q">
         <span class="agent-mark">?</span>
@@ -1755,66 +2079,173 @@ function Prompt(
     disabled: boolean;
     /** "Ask Claude…", by the tile's backend. */
     placeholder: string;
+    agent: AgentKind | undefined;
+    /** The tile's folder (the `@` picker's files). */
+    cwd: string | undefined;
     onSent(): void;
   },
 ) {
-  const { id, hooks, transcript: t } = props;
+  const { id, hooks, transcript: t, cwd } = props;
   const running = t?.running ?? false;
   const store = hooks.store;
   const onInsert = useCallback(
     (cb: (s: string) => void) => store.onInsert(id, cb),
     [store, id],
   );
+  /** `/clear` on a long transcript: asking first. */
+  const [confirmClear, setConfirmClear] = useState(false);
+  /** Bumped when a folder's file list arrives (the `@` picker draws again). */
+  const [, setFilesTick] = useState(0);
+  const filesArrived = () => setFilesTick((n) => n + 1);
+  const complete = (text: string, caret: number): Completion | undefined => {
+    const slash = slashQuery(text, caret);
+    if (slash !== undefined) {
+      const word = /^\S*/.exec(text)![0];
+      const list = filterCommands(
+        menuCommands(props.agent, t?.commands),
+        slash,
+      );
+      return {
+        kind: "command",
+        start: 0,
+        end: word.length,
+        items: list.slice(0, 50).map((c) => ({
+          key: `${c.source}:${c.name}`,
+          label: c.source === "subagent" ? `@agent-${c.name}` : `/${c.name}`,
+          ...(c.description || c.hint
+            ? { detail: [c.description, c.hint].filter(Boolean).join(" · ") }
+            : {}),
+          insert: commandText(c),
+        })),
+        empty: "No matching commands (Enter sends it as it is)",
+      };
+    }
+    const mention = cwd ? mentionQuery(text, caret) : undefined;
+    if (!mention || !cwd) return undefined;
+    const list = store.filesNow(cwd);
+    if (!list) void store.files(cwd).then(filesArrived, () => {});
+    const rest = /^\S*/.exec(text.slice(caret))![0];
+    return {
+      kind: "file",
+      start: mention.start,
+      end: caret + rest.length,
+      items: rankFiles(list?.files ?? [], mention.query, 50).map((f) => {
+        const slash = f.lastIndexOf("/");
+        return {
+          key: f,
+          label: f.slice(slash + 1),
+          ...(slash > 0 ? { detail: f.slice(0, slash) } : {}),
+          insert: mentionText(f),
+        };
+      }),
+      empty: list ? "No matching files" : "Listing the folder's files…",
+    };
+  };
   return (
-    <PromptBox
-      testPrefix="agent"
-      disabled={props.disabled}
-      placeholder={running ? "Queue a message…" : props.placeholder}
-      hint={running
-        ? "Enter to queue, Esc to stop"
-        : "Enter to send, Shift+Enter for a new line"}
-      sendLabel={running ? "Queue" : "Send"}
-      sendTitle={running
-        ? "Queue (Enter): sent when this turn is done"
-        : "Send (Enter)"}
-      queue={t?.queue ?? []}
-      queueActions={{
-        paused: t?.queuePaused ?? false,
-        edit: (index, was, text) =>
-          store.queue(id, { op: "edit", index, was, text }),
-        remove: (index, was) => store.queue(id, { op: "remove", index, was }),
-        sendNow: () => store.queue(id, { op: "sendNow" }),
-        clear: () => store.queue(id, { op: "clear" }),
-      }}
-      own={() =>
-        (t?.rows ?? []).flatMap((r) => r.type === "user" ? [r.text] : [])}
-      onSend={(text, files) => {
-        store.send(id, {
-          text,
-          ...(files.length > 0 ? { attachments: files } : {}),
-        });
-        props.onSent();
-      }}
-      onEscape={() => {
-        if (!running) return false;
-        store.interrupt(id);
-        return true;
-      }}
-      {...(running
-        ? {
-          stop: {
-            label: "Stop",
-            title: "Stop (Esc)",
-            testid: "agent-stop",
-            run: () => store.interrupt(id),
-          },
-        }
-        : {})}
-      onInsert={onInsert}
-      {...(hooks.dictation ? { dictation: hooks.dictation } : {})}
-      {...(hooks.capture ? { capture: hooks.capture } : {})}
-      dropZone=".agent-body"
-    />
+    <>
+      {confirmClear && (
+        <div
+          class="agent-confirm"
+          role="alertdialog"
+          data-testid="agent-clear-confirm"
+          data-part="agent-confirm"
+        >
+          <span>
+            Start a new session? This conversation ({t?.rows.length ?? 0}{" "}
+            rows) leaves the tile.
+          </span>
+          <button
+            type="button"
+            class="btn-primary agent-btn"
+            data-testid="agent-clear-yes"
+            onClick={() => {
+              setConfirmClear(false);
+              store.restart(id, { fresh: true });
+              focusAgentTile(id);
+            }}
+          >
+            New session
+          </button>
+          <button
+            type="button"
+            class="btn-quiet agent-btn"
+            data-testid="agent-clear-no"
+            onClick={() => {
+              setConfirmClear(false);
+              focusAgentTile(id);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+      <PromptBox
+        complete={complete}
+        onFocusInput={() => {
+          // The `@` picker's list, refreshed when it is older than a few seconds (if it was ever
+          // asked for: a folder nobody picks files in is never listed).
+          if (cwd && store.filesNow(cwd)) {
+            store.refreshFiles(cwd)?.then(filesArrived, () => {});
+          }
+        }}
+        testPrefix="agent"
+        disabled={props.disabled}
+        placeholder={running ? "Queue a message…" : props.placeholder}
+        hint={running
+          ? "Enter to queue, Esc to stop"
+          : "Enter to send, Shift+Enter for a new line"}
+        sendLabel={running ? "Queue" : "Send"}
+        sendTitle={running
+          ? "Queue (Enter): sent when this turn is done"
+          : "Send (Enter)"}
+        queue={t?.queue ?? []}
+        queueActions={{
+          paused: t?.queuePaused ?? false,
+          edit: (index, was, text) =>
+            store.queue(id, { op: "edit", index, was, text }),
+          remove: (index, was) => store.queue(id, { op: "remove", index, was }),
+          sendNow: () => store.queue(id, { op: "sendNow" }),
+          clear: () => store.queue(id, { op: "clear" }),
+        }}
+        own={() =>
+          (t?.rows ?? []).flatMap((r) => r.type === "user" ? [r.text] : [])}
+        onSend={(text, files) => {
+          // `/clear` and `/model` are Qutty's; anything else (`/compact` too) goes to the agent.
+          const local = files.length === 0 ? localCommand(text) : undefined;
+          if (local === "model") return store.signal(id, "model");
+          if (local === "clear") {
+            if ((t?.rows.length ?? 0) > CLEAR_CONFIRM_ROWS) {
+              setConfirmClear(true);
+            } else store.restart(id, { fresh: true });
+            return;
+          }
+          store.send(id, {
+            text,
+            ...(files.length > 0 ? { attachments: files } : {}),
+          });
+          props.onSent();
+        }}
+        onEscape={() => {
+          if (!running) return false;
+          store.interrupt(id);
+          return true;
+        }}
+        {...(running
+          ? {
+            stop: {
+              label: "Stop",
+              title: "Stop (Esc)",
+              testid: "agent-stop",
+              run: () => store.interrupt(id),
+            },
+          }
+          : {})}
+        onInsert={onInsert}
+        {...(hooks.dictation ? { dictation: hooks.dictation } : {})}
+        {...(hooks.capture ? { capture: hooks.capture } : {})}
+        dropZone=".agent-body"
+      />
+    </>
   );
 }
 
@@ -1822,7 +2253,18 @@ function Prompt(
 // Launching
 // ---------------------------------------------------------------------------------------------
 
-/** "Claude Code (chat)": which folder the agent works in, and with which preset (role). */
+/** What the launch dialog opens beyond the folder and preset. */
+export interface LaunchChoice {
+  /** Resume this past session (its id), its history shown. */
+  resume?: string;
+  /** Run the tile in a new git worktree of the folder's repository. */
+  worktree?: boolean;
+}
+
+/**
+ * "Claude Code (chat)": which folder the agent works in, with which preset (role), and either a
+ * past session of that folder to resume or a new worktree to run in.
+ */
 export function AgentLaunchDialog(
   props: {
     initialCwd: string;
@@ -1832,7 +2274,16 @@ export function AgentLaunchDialog(
     presets: readonly AgentPreset[];
     /** The preset picked in the `+` menu. */
     initialPreset?: string;
-    onOpen(cwd: string, presetId?: string): void;
+    /** The folder's past sessions on the backend (absent: none offered). */
+    listPast?(cwd: string): Promise<PastSessions>;
+    /** Whether "Create a new worktree" is offered (git worktrees, the desktop app). */
+    worktrees?: boolean;
+    /** Open the tile; resolves with why it could not (the worktree failed), shown in the dialog. */
+    onOpen(
+      cwd: string,
+      presetId?: string,
+      choice?: LaunchChoice,
+    ): void | Promise<string | undefined>;
     onCancel(): void;
   },
 ) {
@@ -1842,11 +2293,53 @@ export function AgentLaunchDialog(
       ? props.initialPreset!
       : "",
   );
+  const [past, setPast] = useState<
+    { cwd: string; list?: PastSessions; error?: string } | null
+  >(null);
+  const [resume, setResume] = useState<string | null>(null);
+  const [worktree, setWorktree] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const ref = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     ref.current?.focus();
     ref.current?.select();
   }, []);
+  /** Ask for the folder's past sessions (the section opened, or the folder changed). */
+  const loadPast = (folder: string) => {
+    if (!props.listPast || !folder.trim()) return;
+    setPast({ cwd: folder });
+    setResume(null);
+    props.listPast(folder.trim()).then(
+      (list) => setPast((p) => p?.cwd === folder ? { cwd: folder, list } : p),
+      (e) =>
+        setPast((p) =>
+          p?.cwd === folder
+            ? { cwd: folder, error: e instanceof Error ? e.message : String(e) }
+            : p
+        ),
+    );
+  };
+  const submit = async () => {
+    if (!cwd.trim() || busy) return;
+    const choice: LaunchChoice = {
+      ...(resume ? { resume } : {}),
+      ...(worktree && !resume ? { worktree: true } : {}),
+    };
+    setBusy(true);
+    setError("");
+    try {
+      const failed = await props.onOpen(
+        cwd.trim(),
+        preset || undefined,
+        choice,
+      );
+      if (failed) setError(failed);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const now = Date.now();
   return (
     <Modal
       label="New agent"
@@ -1857,7 +2350,7 @@ export function AgentLaunchDialog(
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (cwd.trim()) props.onOpen(cwd.trim(), preset || undefined);
+          void submit();
         }}
       >
         <div class="agent-launch-title">✻ {agentLabel(props.agent)} (chat)</div>
@@ -1872,6 +2365,10 @@ export function AgentLaunchDialog(
           spellcheck={false}
           value={cwd}
           onInput={(e) => setCwd((e.target as HTMLInputElement).value)}
+          onBlur={() => {
+            // The past sessions shown are the folder's.
+            if (past && past.cwd !== cwd) loadPast(cwd);
+          }}
         />
         {props.presets.length > 0 && (
           <>
@@ -1892,6 +2389,100 @@ export function AgentLaunchDialog(
             </select>
           </>
         )}
+        {props.listPast && (
+          <>
+            <button
+              type="button"
+              class="agent-launch-past-toggle"
+              data-testid="agent-launch-past-toggle"
+              aria-expanded={past !== null}
+              onClick={() => {
+                if (past) {
+                  setPast(null);
+                  setResume(null);
+                } else loadPast(cwd);
+              }}
+            >
+              {past ? "▾" : "▸"} Resume a past session
+            </button>
+            {past && (
+              <div
+                class="agent-launch-past"
+                role="radiogroup"
+                aria-label="Past sessions"
+                data-testid="agent-launch-past"
+                data-part="agent-launch-past"
+              >
+                {!past.list && !past.error && (
+                  <div class="agent-launch-past-note">Looking…</div>
+                )}
+                {past.error && (
+                  <div class="agent-launch-past-note">{past.error}</div>
+                )}
+                {past.list?.sessions.length === 0 && (
+                  <div
+                    class="agent-launch-past-note"
+                    data-testid="agent-launch-past-empty"
+                  >
+                    {past.list.note ?? "No past sessions in this folder."}
+                  </div>
+                )}
+                {past.list?.sessions.map((s: PastSession) => (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={resume === s.id}
+                    class={`agent-launch-past-item${
+                      resume === s.id ? " is-active" : ""
+                    }`}
+                    data-testid="agent-launch-past-item"
+                    data-session={s.id}
+                    key={s.id}
+                    title={s.title}
+                    onClick={() => setResume(resume === s.id ? null : s.id)}
+                  >
+                    <span class="agent-launch-past-title">{s.title}</span>
+                    <span class="agent-launch-past-meta">
+                      {[
+                        agoText(s.at, now),
+                        s.messages !== undefined
+                          ? `${s.messages} message${
+                            s.messages === 1 ? "" : "s"
+                          }`
+                          : "",
+                      ].filter(Boolean).join(" · ")}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+        {props.worktrees && (
+          <label
+            class="agent-launch-check"
+            title="Make a new branch and worktree of the folder's repository (Source Control's worktree folder) and run the tile there"
+          >
+            <input
+              type="checkbox"
+              data-testid="agent-launch-worktree"
+              checked={worktree && !resume}
+              disabled={!!resume}
+              onChange={(e) =>
+                setWorktree((e.target as HTMLInputElement).checked)}
+            />
+            Create a new worktree
+          </label>
+        )}
+        {error && (
+          <div
+            class="agent-launch-error"
+            role="alert"
+            data-testid="agent-launch-error"
+          >
+            {error}
+          </div>
+        )}
         <div class="agent-launch-actions">
           <button
             type="button"
@@ -1905,8 +2496,9 @@ export function AgentLaunchDialog(
             type="submit"
             class="btn-primary"
             data-testid="agent-launch-open"
+            disabled={busy}
           >
-            Open
+            {resume ? "Resume" : "Open"}
           </button>
         </div>
       </form>

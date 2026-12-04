@@ -17,6 +17,10 @@
 // Each instance names its test ids with a prefix (`agent-input`). No new
 // shortcuts: inside the box the usual text keys. No timers: the caret goes where an insert left it
 // in a layout effect.
+//
+// Completions (`complete`): an agent tile's `/` command menu and `@` file picker. While one is
+// open over the box, ↑ / ↓ move in it, Enter or Tab inserts the entry, Escape closes it (until
+// what is typed starts another); the keys do what they always do otherwise.
 
 import {
   type ReactNode,
@@ -233,6 +237,27 @@ async function attachmentOf(file: File): Promise<AgentAttachment | string> {
   return `${file.name}: only images and text files can be attached`;
 }
 
+/** One entry of a completion menu. */
+export interface CompletionItem {
+  key: string;
+  label: string;
+  /** A line of what it is (a command's description, a file's folder). */
+  detail?: string;
+  /** What replaces the typed word. */
+  insert: string;
+}
+
+/** A completion menu over the box: the word at `start`..`end` and what can replace it. */
+export interface Completion {
+  /** What it completes (`command`, `file`): the menu's `data-kind`. */
+  kind: string;
+  start: number;
+  end: number;
+  items: CompletionItem[];
+  /** Shown when nothing matches ("No matching files"). */
+  empty?: string;
+}
+
 /** A stored list of prompts (none where storage is blocked). */
 function loadPrompts(key: string, max: number): string[] {
   try {
@@ -354,6 +379,10 @@ export interface PromptBoxProps {
   dropZone: string;
   /** The box's text area, for the caller (focus it). */
   inputRef?: { current: HTMLTextAreaElement | null };
+  /** The completion menu for the text and the caret (`undefined`: none). */
+  complete?(text: string, caret: number): Completion | undefined;
+  /** The box took the keyboard (the `@` picker's files are refreshed). */
+  onFocusInput?(): void;
 }
 
 /** One queued message: edit it in place, or remove it, before it goes. */
@@ -459,6 +488,23 @@ export function PromptBox(props: PromptBoxProps) {
   /** Where the caret goes once the text set with it renders. */
   const caret = useRef<number | null>(null);
   const pressAt = useRef<number | undefined>(undefined);
+  /** The caret, for the completion menu; the entry it highlights; the menu closed by Escape. */
+  const [caretAt, setCaretAt] = useState(0);
+  const [active, setActive] = useState(0);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const comp = props.complete?.(text, caretAt);
+  const compKey = comp ? `${comp.kind}:${comp.start}` : null;
+  const showComp = comp !== undefined && compKey !== dismissed &&
+    menu === "none";
+  const compItems = showComp ? comp.items : [];
+  const activeIndex = Math.min(active, Math.max(0, compItems.length - 1));
+  const syncCaret = (el: HTMLTextAreaElement) => {
+    const at = el.selectionEnd ?? el.value.length;
+    if (at !== caretAt) {
+      setCaretAt(at);
+      setActive(0);
+    }
+  };
 
   // Grow with the text, up to the CSS's max-height (eight lines; then it scrolls), and put the
   // caret where an insert left it. The height is in ems, so it follows the tile's zoom.
@@ -479,8 +525,19 @@ export function PromptBox(props: PromptBoxProps) {
   /** Show `value` with the caret at `at` (its end by default) and the keyboard in the box. */
   const place = (value: string, at = value.length) => {
     caret.current = at;
+    setCaretAt(at);
     setText(value);
     inputRef.current?.focus({ preventScroll: true });
+  };
+  /** The completion's entry `item` in place of the typed word. */
+  const acceptCompletion = (item: CompletionItem) => {
+    if (!comp) return;
+    const before = text.slice(0, comp.start);
+    const after = text.slice(comp.end);
+    const ins = after.startsWith(" ") ? item.insert.trimEnd() : item.insert;
+    recall.current = -1;
+    setActive(0);
+    place(before + ins + after, before.length + ins.length);
   };
   /** `s` typed at the caret (over the selection). */
   const insert = (s: string) => {
@@ -712,8 +769,19 @@ export function PromptBox(props: PromptBoxProps) {
           value={text}
           onInput={(e) => {
             recall.current = -1;
-            setText((e.target as HTMLTextAreaElement).value);
+            const el = e.target as HTMLTextAreaElement;
+            setText(el.value);
+            setCaretAt(el.selectionEnd ?? el.value.length);
+            setActive(0);
+            // A menu closed with Escape stays closed only while its word is being typed.
+            if (
+              dismissed &&
+              !props.complete?.(el.value, el.selectionEnd ?? 0)
+            ) setDismissed(null);
           }}
+          onKeyUp={(e) => syncCaret(e.target as HTMLTextAreaElement)}
+          onClick={(e) => syncCaret(e.target as HTMLTextAreaElement)}
+          onFocus={() => props.onFocusInput?.()}
           onPaste={(e) => {
             const cd = (e as unknown as ClipboardEvent).clipboardData;
             if (cd && cd.files.length > 0) {
@@ -724,6 +792,32 @@ export function PromptBox(props: PromptBoxProps) {
           onKeyDown={(e) => {
             const ev = e as unknown as KeyboardEvent;
             if (ev.isComposing) return;
+            if (showComp) {
+              const plain = !e.shiftKey && !e.altKey && !e.metaKey &&
+                !e.ctrlKey;
+              const n = compItems.length;
+              if (n > 0 && plain && e.key === "ArrowDown") {
+                e.preventDefault();
+                setActive((activeIndex + 1) % n);
+                return;
+              }
+              if (n > 0 && plain && e.key === "ArrowUp") {
+                e.preventDefault();
+                setActive((activeIndex - 1 + n) % n);
+                return;
+              }
+              if (n > 0 && plain && (e.key === "Enter" || e.key === "Tab")) {
+                e.preventDefault();
+                acceptCompletion(compItems[activeIndex]);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setDismissed(compKey);
+                return;
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
               e.preventDefault();
               send();
@@ -873,6 +967,36 @@ export function PromptBox(props: PromptBoxProps) {
             </svg>
           </button>
         </span>
+        {showComp && (
+          <div
+            class="menu agent-menu agent-pop agent-complete"
+            role="listbox"
+            data-testid={`${p}-complete`}
+            data-kind={comp.kind}
+            data-part="agent-complete"
+          >
+            {compItems.length === 0 && (
+              <div class="agent-pop-empty">{comp.empty ?? "No matches"}</div>
+            )}
+            {compItems.map((item, i) => (
+              <button
+                type="button"
+                role="option"
+                aria-selected={i === activeIndex}
+                class={`menu-item${i === activeIndex ? " is-active" : ""}`}
+                data-testid={`${p}-complete-item`}
+                data-key={item.key}
+                key={item.key}
+                title={item.detail ?? item.label}
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => acceptCompletion(item)}
+              >
+                <span class="menu-label">{item.label}</span>
+                {item.detail && <span class="menu-hint">{item.detail}</span>}
+              </button>
+            ))}
+          </div>
+        )}
         {menu === "saved" && (
           <div
             class="menu agent-menu agent-pop"

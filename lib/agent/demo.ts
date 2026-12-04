@@ -103,9 +103,48 @@ export class DemoAccount {
   }
 }
 
+/** The demo's one past Claude Code session (the launch dialog's "Resume a past session"). */
+const DEMO_PAST_CLAUDE = "demo-past-0000-4000-8000-000000000001";
+
+/** The past session's "transcript file" lines (a day old). */
+function pastLines(): string[] {
+  const at = (min: number) =>
+    new Date(Date.now() - 86_400_000 + min * 60_000).toISOString();
+  return [
+    { type: "summary", summary: "Summarise notes.md", leafUuid: "x" },
+    {
+      type: "user",
+      timestamp: at(0),
+      sessionId: DEMO_PAST_CLAUDE,
+      message: { role: "user", content: "Summarise notes.md for me" },
+    },
+    {
+      type: "assistant",
+      timestamp: at(1),
+      sessionId: DEMO_PAST_CLAUDE,
+      message: {
+        id: "msg_past_1",
+        role: "assistant",
+        content: [{
+          type: "text",
+          text: "notes.md has two lines: a greeting and a second line.",
+        }],
+      },
+    },
+  ].map((l) => JSON.stringify(l));
+}
+
 /** The demo's "transcript files": each session's lines, as Claude Code writes them. */
 export class DemoHistory {
-  #sessions = new Map<string, string[]>();
+  #sessions = new Map<string, string[]>([[DEMO_PAST_CLAUDE, pastLines()]]);
+
+  /** Every session's id and "file", newest first. */
+  list(): { id: string; file: string }[] {
+    return [...this.#sessions].reverse().map(([id, lines]) => ({
+      id,
+      file: lines.join("\n"),
+    }));
+  }
 
   append(sessionId: string, line: Record<string, unknown>): void {
     let lines = this.#sessions.get(sessionId);
@@ -280,6 +319,14 @@ export class DemoAgentAdapter implements AgentAdapter {
       session_id: this.#session,
       model: this.#spec?.model ?? "claude-opus-5-5",
       permissionMode: mode,
+      // The `/` menu's agent entries, and the header menu's MCP servers.
+      slash_commands: ["compact", "context", "review", "release-notes"],
+      skills: ["release-notes"],
+      agents: ["code-reviewer"],
+      mcp_servers: [
+        { name: "qutty", status: "connected" },
+        { name: "docs", status: "needs-auth" },
+      ],
     });
     const msgStart = () => {
       const id = `msg_demo_${++this.#msg}`;
@@ -453,6 +500,15 @@ export class DemoAgentAdapter implements AgentAdapter {
       this.#line({ type: "future_event", detail: "demo" });
       await text("Still here after the compaction.");
       return end(false, "Still here after the compaction.", 9);
+    }
+    // `/compact` (Claude Code compacts, and says so), and a slash command run as text.
+    if (/^\/compact\b/.test(message.text.trim())) {
+      this.#line({
+        type: "system",
+        subtype: "compact_boundary",
+        compact_metadata: { trigger: "manual", pre_tokens: 52_000 },
+      });
+      return end(false, "", 0);
     }
     const link = /^link (\S+)$/i.exec(message.text.trim());
     if (link) {

@@ -137,6 +137,21 @@ function changeCounts(c: FileChange): [number, number] {
 }
 
 /**
+ * The files a finished edit row changed (absolute): its `file_path`, or each file of a change to
+ * several (Codex's). `[]` for any other row.
+ */
+export function editedPaths(r: Row, cwd?: string): string[] {
+  if (r.type !== "tool" || !EDIT_TOOLS.has(r.name) || r.status !== "done") {
+    return [];
+  }
+  const many = (r.detail?.files ?? []).map((f) => f?.path).filter((
+    p,
+  ): p is string => typeof p === "string" && p !== "");
+  const raw = many.length > 0 ? many : [str(r.input?.file_path) ?? ""];
+  return [...new Set(raw.filter(Boolean).map((p) => absPath(p, cwd)))];
+}
+
+/**
  * The files the session changed, in the order of their first change: the finished `Edit`,
  * `MultiEdit` and `Write` rows. `after` leaves out, per path, the changes up to and including a
  * row id (what was accepted or reverted already).

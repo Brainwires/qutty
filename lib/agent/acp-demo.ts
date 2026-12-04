@@ -41,6 +41,7 @@ import type {
 } from "./adapter.ts";
 import { ACP_AUTH_REQUIRED, ACP_PROTOCOL_VERSION, AcpClient } from "./acp.ts";
 import { DemoAccount } from "./demo.ts";
+import type { PastSession } from "./past-sessions.ts";
 
 /** The demo's folder for paths. */
 const DEMO_CWD = "/Users/demo/project";
@@ -49,6 +50,9 @@ const OLD_NOTES = "hello from a file\nsecond line\n";
 const NEW_NOTES = "goodbye from a file\nsecond line\n";
 
 type Json = Record<string, unknown>;
+
+/** The demo agent's one past session (the launch dialog's "Resume a past session"). */
+export const DEMO_PAST_SESSION = "demo-acp-past-0000-0001";
 
 const MODES = [
   {
@@ -266,6 +270,16 @@ export class FakeAcpAgent {
         }
         ok({ sessionId: this.#session, ...this.#sessionState() });
         return this.#announce();
+      case "session/list":
+        return ok({
+          sessions: [{
+            sessionId: DEMO_PAST_SESSION,
+            cwd: (params.cwd as string | undefined) ?? DEMO_CWD,
+            title: "Tidy up notes.md",
+            updatedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+          }],
+          nextCursor: null,
+        });
       case "session/resume":
       case "session/load":
         if (this.resumeError) return fail(-32002, this.resumeError);
@@ -652,5 +666,29 @@ export class DemoAcpAdapter implements AgentAdapter {
     this.#agent?.stop();
     this.#client?.close("stopped");
     this.#client = undefined;
+  }
+
+  /** The demo agent's past sessions, through the real client's `session/list`. */
+  async listSessions(cwd: string): Promise<PastSession[] | undefined> {
+    let client: AcpClient | undefined = undefined;
+    const agent = new FakeAcpAgent(
+      (line) => queueMicrotask(() => client?.line(line)),
+      this.#account,
+    );
+    client = new AcpClient({
+      write: (line) => {
+        queueMicrotask(() => agent.receive(line));
+        return Promise.resolve();
+      },
+      sink: { event: () => {} },
+      hooks: { approve: () => Promise.resolve("deny") },
+      label: "Antigravity",
+    });
+    try {
+      return await client.listSessions(cwd);
+    } finally {
+      agent.stop();
+      client.close("stopped");
+    }
   }
 }

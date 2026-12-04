@@ -247,7 +247,7 @@ change without notice.
 | `.btn-primary`                   | A primary button.                                                                                                                              |
 | `.btn-quiet`                     | A secondary button.                                                                                                                            |
 | `.empty`                         | The message shown when no tile is open.                                                                                                        |
-| `[data-part="companion-glass"]`  | The rounded glass card behind the companion, where it is over a web page (below).                                                                 |
+| `[data-part="companion-glass"]`  | The rounded glass card behind the companion, where it is over a web page (below).                                                              |
 
 ### The companion's glass card
 
