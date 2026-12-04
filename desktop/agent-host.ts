@@ -93,10 +93,25 @@ export interface AgentStartInput {
   permissionMode?: PermissionMode;
   systemPrompt?: string;
   allowedTools?: string[];
+  effort?: string;
   name?: string;
   attach?: string;
   rows?: unknown;
 }
+
+/** An effort level (`high`; `""`: the default): a short lowercase word. */
+const optEffort = (v: Record<string, unknown>, issues: Issue[]) => {
+  if (v.effort === undefined) return undefined;
+  if (v.effort === "") return "";
+  if (typeof v.effort !== "string" || !/^[a-z]{1,16}$/.test(v.effort)) {
+    issues.push({
+      message: "effort must be an effort level",
+      path: ["effort"],
+    });
+    return undefined;
+  }
+  return v.effort;
+};
 
 const optModel = (v: Record<string, unknown>, issues: Issue[]) => {
   if (v.model === undefined || v.model === "") return undefined;
@@ -134,10 +149,12 @@ export const agentStartInput = objectSchema<AgentStartInput>((v, issues) => {
   }
   const systemPrompt = cleanSystemPrompt(v.systemPrompt);
   const allowedTools = cleanTools(v.allowedTools);
+  const effort = optEffort(v, issues);
   return {
     ...(agent && agent !== "claude" ? { agent } : {}),
     cwd: str(v, "cwd", issues, 4096),
     ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
     ...(resumeId ? { resumeId } : {}),
     ...(mode ? { permissionMode: mode } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
@@ -186,6 +203,7 @@ export async function agentStartRequest(
     ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
     ...(input.allowedTools ? { allowedTools: input.allowedTools } : {}),
+    ...(input.effort ? { effort: input.effort } : {}),
     ...(input.name ? { name: input.name } : {}),
     ...(input.attach ? { attach: input.attach } : {}),
     ...(fromFile.length > 0
@@ -311,16 +329,19 @@ export const restartAgentInput = objectSchema<
     id: string;
     model?: string;
     permissionMode?: PermissionMode;
+    effort?: string;
     fresh?: boolean;
   }
 >((v, issues) => {
   const mode = optMode(v, issues);
-  // `""` is "the default model".
+  // `""` is "the default model" (and the default effort).
   const model = v.model === "" ? "" : optModel(v, issues);
+  const effort = optEffort(v, issues);
   return {
     id: str(v, "id", issues, 64),
     ...(model !== undefined ? { model } : {}),
     ...(mode ? { permissionMode: mode } : {}),
+    ...(effort !== undefined ? { effort } : {}),
     ...(v.fresh === true ? { fresh: true } : {}),
   };
 });

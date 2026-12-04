@@ -519,11 +519,18 @@ export interface PtyBackend {
     requestId: string,
     decision: PermissionDecision,
   ): Promise<boolean>;
-  /** Another model (`""`: the default) or mode, or a new session (`fresh`). */
+  /** Another model or effort (`""`: the default) or mode, or a new session (`fresh`). */
   agentRestart(
     id: string,
-    patch: { model?: string; permissionMode?: PermissionMode; fresh?: boolean },
+    patch: {
+      model?: string;
+      permissionMode?: PermissionMode;
+      effort?: string;
+      fresh?: boolean;
+    },
   ): Promise<AgentSnapshot | null>;
+  /** Send the last message again, the agent started over (after a login); false: nothing to. */
+  agentRetry(id: string): Promise<boolean>;
   /** Rename the agent tile (its hub name); the name it got (rejects with the reason). */
   agentRename(id: string, name: string): Promise<string>;
   /**
@@ -1157,6 +1164,9 @@ export function createDesktopBackend(
     },
     async agentRestart(id, patch) {
       return await hub.agentRestart({ id, ...patch }) as AgentSnapshot | null;
+    },
+    async agentRetry(id) {
+      return await hub.agentRetry({ id });
     },
     async agentRename(id, name) {
       return await hub.agentRename({ id, name });
@@ -2221,6 +2231,7 @@ export function createDemoBackend(): PtyBackend {
       attempt(() => agents.answer(id, requestId, decision)),
     agentRestart: (id, patch) =>
       attempt(() => agents.restart(id, patch) ?? null),
+    agentRetry: (id) => attempt(() => agents.retry(id)),
     agentRename: (id, name) => attempt(() => agents.rename(id, name)),
     agentRevert: async (id, files) => {
       const snap = agents.snapshot(id);

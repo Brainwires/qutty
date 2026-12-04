@@ -6850,6 +6850,75 @@ pre.agent-detail {
   font-size: 11px;
 }
 
+/* Coding tiles, wave 1: the limits banner, the context meter, the login card, debug info. */
+.agent-banner {
+  flex: none;
+  margin: 0 8px 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--tint-yellow, var(--amber));
+  border-radius: 6px;
+  background: rgba(243, 195, 122, 0.08);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.agent-banner[data-tone="error"] {
+  border-color: rgba(var(--red-rgb), 0.6);
+  background: rgba(var(--red-rgb), 0.1);
+}
+.agent-context {
+  flex: none;
+  color: var(--text-3);
+  font: 10.5px/1 var(--mono);
+  white-space: nowrap;
+}
+.agent-context[data-level="high"] {
+  color: var(--tint-yellow, var(--amber));
+}
+.agent-context[data-level="full"] {
+  color: var(--red);
+}
+.agent-auth {
+  padding: 8px 10px;
+  border: 1px solid var(--tint-yellow, var(--amber));
+  border-radius: 6px;
+  background: rgba(243, 195, 122, 0.06);
+}
+.agent-auth-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.agent-auth-text {
+  margin-top: 2px;
+  color: var(--text-2);
+}
+.agent-auth-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.agent-notice[data-tone="warning"] {
+  color: var(--tint-yellow, var(--amber));
+}
+.agent-notice[data-tone="error"] {
+  color: var(--agent-red, var(--red));
+}
+.agent-error-detail {
+  margin: 2px 0 0;
+  color: var(--text-3);
+  font: inherit;
+  white-space: pre-wrap;
+}
+.agent-debug {
+  padding: 4px 10px 6px;
+  max-width: 340px;
+  color: var(--text-3);
+  font: 10.5px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 /* Transcript | Changes, over the body once the session changed a file. */
 .agent-tabs {
   flex: none;

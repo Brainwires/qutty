@@ -28,6 +28,37 @@
  *   far), `is_error`, `subtype`, `result` (the final text).
  * - Lines with a string `parent_tool_use_id` belong to a subagent; they are left out.
  *
+ * Read from the Agent SDK's TypeScript reference (code.claude.com/docs/en/agent-sdk/typescript)
+ * and the message schemas inside Claude Code 2.1.304 (the zod schemas its SDK output is checked
+ * against), not from a recorded session:
+ *
+ * - `rate_limit_event`: `rate_limit_info` `{status: "allowed" | "allowed_warning" | "rejected",
+ *   resetsAt?: <epoch s>, rateLimitType?: "five_hour" | "seven_day" | "seven_day_opus" |
+ *   "seven_day_sonnet" | "seven_day_overage_included" | "overage", utilization?: <0-1, "usually">,
+ *   isUsingOverage?, overageStatus?, overageResetsAt?}`, sent when it changes.
+ * - `system`/`api_retry`: `{attempt, max_retries, retry_delay_ms, error_status: <HTTP> | null,
+ *   error: "rate_limit" | "overloaded" | …}`.
+ * - `system`/`compact_boundary`: `compact_metadata: {trigger: "manual" | "auto", pre_tokens}`
+ *   (the transcript file's copy says `compactMetadata` / `preTokens`).
+ * - `system`/`model_fallback`: `{original_model, fallback_model, content}`.
+ * - `assistant`: an optional `error` (`authentication_failed`, `oauth_org_not_allowed`,
+ *   `billing_error`, `rate_limit`, …); its text is what Claude Code would print ("Not logged in ·
+ *   Please run /login"). `message.usage` (`input_tokens`, `cache_creation_input_tokens`,
+ *   `cache_read_input_tokens`, `output_tokens`): how full the context is.
+ * - `result`: `modelUsage: {<model>: {contextWindow, …}}`, the context window's size.
+ * - Permissions without `--permission-prompt-tool <mcp tool>`: `--permission-prompt-tool stdio`
+ *   (what the SDK passes for `canUseTool`) or the default `--permission-prompts host` make Claude
+ *   Code ask on stdout: `{type: "control_request", request_id, request: {subtype: "can_use_tool",
+ *   tool_name, input, tool_use_id, permission_suggestions?, blocked_path?, decision_reason?}}`,
+ *   answered on stdin with `{type: "control_response", response: {subtype: "success", request_id,
+ *   response: <PermissionResult>}}` (`{behavior: "allow", updatedInput}` or `{behavior: "deny",
+ *   message}`). Its `--help` lists `--permission-prompt-tool` no longer, but 2.1.304 still parses
+ *   it ("MCP tool to use for permission prompts (only works with --print)").
+ * - `--effort low|medium|high|xhigh|max` (`claude --help`).
+ *
+ * Other line types and `system` subtypes are counted as unknown (the tile's debug info), and the
+ * first of each is logged.
+ *
  * Pure.
  *
  * @module
@@ -37,8 +68,13 @@ import type {
   AgentEvent,
   AgentMessage,
   AgentSessionSpec,
+  PermissionDecision,
+  PermissionRequest,
   ToolDetail,
+  UsageLimit,
 } from "./adapter.ts";
+import { UnknownEvents } from "./cli-version.ts";
+import { approveToolReply } from "./permissions.ts";
 
 /** The hub's MCP server name (`mcp__qutty__approve_tool` in Claude Code). */
 const HUB_SERVER = "qutty";
@@ -62,7 +98,26 @@ export interface ClaudeAgentConfig {
   hubArgs: readonly string[];
   /** The tile's hub variables (`QUTTY_SOCK`, `QUTTY_TILE_ID`). */
   env: Readonly<Record<string, string>>;
+  /**
+   * How permission questions reach Qutty: the hub's MCP tool (`mcp`, the default:
+   * `--permission-prompt-tool mcp__qutty__approve_tool`), or Claude Code's stdio control protocol
+   * (`stdio`: no `--permission-prompt-tool`, its `--permission-prompts host` default), for a
+   * Claude Code that refuses the flag.
+   */
+  permissionVia?: PermissionVia;
 }
+
+/** How Claude Code's permission questions reach Qutty. */
+export type PermissionVia = "mcp" | "stdio";
+
+/** The efforts Claude Code's `--effort` takes. */
+export const CLAUDE_EFFORTS: readonly string[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
 
 /** A model alias or name Claude Code takes (`opus`, `sonnet[1m]`, `claude-opus-5-5`). */
 export function isModelName(s: string): boolean {
@@ -86,9 +141,13 @@ export function claudeAgentFlags(cfg: ClaudeAgentConfig): string[] {
     "--verbose",
     "--include-partial-messages",
     ...cfg.hubArgs,
-    "--permission-prompt-tool",
-    PERMISSION_TOOL,
+    ...((cfg.permissionVia ?? "mcp") === "mcp"
+      ? ["--permission-prompt-tool", PERMISSION_TOOL]
+      : []),
     ...(spec.model && isModelName(spec.model) ? ["--model", spec.model] : []),
+    ...(spec.effort && CLAUDE_EFFORTS.includes(spec.effort)
+      ? ["--effort", spec.effort]
+      : []),
     ...(spec.resumeId && isSessionId(spec.resumeId)
       ? ["--resume", spec.resumeId]
       : []),
@@ -156,6 +215,42 @@ export function interruptLine(requestId: string): string {
   }) + "\n";
 }
 
+/**
+ * The answer to a `can_use_tool` control request (the stdio permission protocol) as an input
+ * line.
+ */
+export function permissionResponseLine(
+  requestId: string,
+  decision: PermissionDecision,
+  input: Record<string, unknown>,
+): string {
+  return JSON.stringify({
+    type: "control_response",
+    response: {
+      subtype: "success",
+      request_id: requestId,
+      response: approveToolReply(decision, input),
+    },
+  }) + "\n";
+}
+
+/** Whether Claude Code refused `--permission-prompt-tool` (its argument parser's words). */
+export function rejectsPermissionFlag(text: string): boolean {
+  return /unknown option '--permission-prompt-tool'/.test(text);
+}
+
+/** A Claude Code permission question over stdio (`can_use_tool`). */
+export interface ControlPermission extends PermissionRequest {
+  /** The control request's id (the answer echoes it). */
+  requestId: string;
+}
+
+/** What {@linkcode ClaudeStreamParser} reports besides events. */
+export interface ClaudeParserOptions {
+  /** A `can_use_tool` control request (answer it with {@linkcode permissionResponseLine}). */
+  onPermission?(req: ControlPermission): void;
+}
+
 type Json = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Json =>
@@ -220,6 +315,120 @@ export function toolDetail(raw: unknown): ToolDetail | undefined {
   return Object.keys(d).length > 0 ? d : undefined;
 }
 
+/** Text that says Claude Code is not logged in, or its login no longer works. */
+const AUTH_TEXT =
+  /not logged in|please run \/login|run \/login|claude auth login|invalid api key|invalid auth token|oauth token (?:has expired|revoked)|login expired|authentication (?:failed|required)|authentication_error/i;
+
+/** Whether `text` says the CLI's login failed (Claude Code's words). */
+export function isAuthError(text: string): boolean {
+  return AUTH_TEXT.test(text);
+}
+
+/** Text that says a usage limit was hit (a result's error, an assistant's error text). */
+const LIMIT_TEXT =
+  /usage limit|hit your (?:usage |weekly |session )?limit|limit reached|rate limit|credit balance is too low/i;
+
+/** The assistant `error`s that mean the login failed. */
+const AUTH_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed"]);
+
+/** What a `rate_limit_info.rateLimitType` is called on the banner. */
+const LIMIT_WINDOWS: Record<string, string> = {
+  five_hour: "5-hour",
+  seven_day: "weekly",
+  seven_day_opus: "weekly Opus",
+  seven_day_sonnet: "weekly Sonnet",
+  seven_day_overage_included: "weekly",
+  overage: "extra usage",
+};
+
+/**
+ * Claude Code's `rate_limit_info` as a {@linkcode UsageLimit}. `utilization` is a fraction
+ * ("usually 0-1"); a value over 1 is taken as a percentage already.
+ */
+export function claudeLimit(info: unknown): UsageLimit | undefined {
+  if (!isObj(info) || typeof info.status !== "string") return undefined;
+  const status = info.status === "rejected"
+    ? "rejected"
+    : info.status === "allowed_warning"
+    ? "warning"
+    : "ok";
+  const u = num(info.utilization);
+  const resets = num(info.resetsAt);
+  const window = typeof info.rateLimitType === "string"
+    ? LIMIT_WINDOWS[info.rateLimitType] ?? info.rateLimitType.replace(/_/g, " ")
+    : undefined;
+  return {
+    status,
+    ...(u !== undefined
+      ? { usedPercent: Math.round(u > 1 ? Math.min(u, 100) : u * 100) }
+      : {}),
+    ...(window ? { window } : {}),
+    ...(resets !== undefined ? { resetsAt: resets * 1000 } : {}),
+  };
+}
+
+/** A token count in a few characters (`154k`, `1.2M`). */
+export function shortTokens(n: number): string {
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(n);
+}
+
+/** A plain-text output line that reads like an error (shown in the next error row). */
+export function looksLikeError(line: string): boolean {
+  return /\b(error|fatal|failed|failure|exception|panic|denied|unauthori[sz]ed|forbidden|ENOENT|EACCES)\b/i
+    .test(line);
+}
+
+/** A plain-text line as an event: `stderr` when it reads like an error, else `log`. */
+export function plainLine(text: string, at: number): AgentEvent {
+  const line = text.slice(0, 500);
+  return looksLikeError(line)
+    ? { kind: "stderr", text: line, at }
+    : { kind: "log", message: line, at };
+}
+
+/** The `system` subtypes the parser reads or knowingly skips (the rest are counted unknown). */
+const KNOWN_SYSTEM = new Set([
+  "init",
+  "thinking_tokens",
+  "compact_boundary",
+  "api_retry",
+  "model_fallback",
+  "status",
+  "hook_started",
+  "hook_progress",
+  "hook_response",
+  "task_started",
+  "task_progress",
+  "task_notification",
+  "files_persisted",
+]);
+
+/** Line types the parser knowingly skips. */
+const SKIPPED_TYPES = new Set([
+  "control_response",
+  "control_cancel_request",
+  "keep_alive",
+  "tool_use_summary",
+  "prompt_suggestion",
+  "auth_status",
+  "tool_progress",
+]);
+
+/** The API stream events the parser reads or knowingly skips. */
+const KNOWN_STREAM = new Set([
+  "message_start",
+  "content_block_start",
+  "content_block_delta",
+  "content_block_stop",
+  "message_delta",
+  "message_stop",
+  "ping",
+]);
+
 /**
  * Claude Code's stream-json output → {@linkcode AgentEvent}s. Feed it the raw output (any
  * chunking); it splits lines and skips the terminal's escape codes. Text and thinking come from
@@ -239,9 +448,69 @@ export class ClaudeStreamParser {
   #thinking: string | undefined;
   /** Text blocks seen whole per message (their row ids). */
   #wholeText = new Map<string, number>();
+  #opts: ClaudeParserOptions;
+  #unknown = new UnknownEvents();
+  /** The session's model (`init`): its `modelUsage` entry has the context window. */
+  #model: string | undefined;
+  /** The last context size reported (so a repeat is not reported again). */
+  #used = -1;
+  /** This turn already reported a failed login (its result says it again). */
+  #authFailed = false;
 
-  constructor(now: () => number = Date.now) {
+  constructor(now: () => number = Date.now, opts: ClaudeParserOptions = {}) {
     this.#now = now;
+    this.#opts = opts;
+  }
+
+  /** Count an unknown line type; logged the first time. */
+  #unknownEvent(name: string, at: number, out: AgentEvent[]): void {
+    const count = this.#unknown.see(name);
+    if (count === 1) {
+      out.push({
+        kind: "log",
+        message: `unknown Claude Code event ${name}`,
+        at,
+      });
+    }
+    if (UnknownEvents.reported(count)) {
+      out.push({ kind: "unknown", name, count, at });
+    }
+  }
+
+  /** How full the context is, from an API message's `usage`. */
+  #usage(usage: unknown, at: number, out: AgentEvent[]): void {
+    if (!isObj(usage)) return;
+    const used = (num(usage.input_tokens) ?? 0) +
+      (num(usage.cache_creation_input_tokens) ?? 0) +
+      (num(usage.cache_read_input_tokens) ?? 0) +
+      (num(usage.output_tokens) ?? 0);
+    if (used <= 0 || used === this.#used) return;
+    this.#used = used;
+    out.push({ kind: "context", usedTokens: used, at });
+  }
+
+  /** The context window's size, from a result's `modelUsage`. */
+  #window(modelUsage: unknown, at: number, out: AgentEvent[]): void {
+    if (!isObj(modelUsage)) return;
+    const sizes: [string, number][] = [];
+    for (const [k, v] of Object.entries(modelUsage)) {
+      const size = isObj(v) ? num(v.contextWindow) : undefined;
+      if (size !== undefined && size > 0) sizes.push([k, size]);
+    }
+    if (sizes.length === 0) return;
+    const model = this.#model?.replace(/\[1m\]$/, "");
+    const mine = model
+      ? sizes.find(([k]) => k === model || k.startsWith(model))
+      : undefined;
+    const size = mine ? mine[1] : Math.max(...sizes.map(([, n]) => n));
+    out.push({ kind: "context", windowTokens: size, at });
+  }
+
+  /** A login failure, once per turn. */
+  #auth(message: string, at: number, out: AgentEvent[]): void {
+    if (this.#authFailed) return;
+    this.#authFailed = true;
+    out.push({ kind: "auth", ok: false, message: clip(message, 500), at });
   }
 
   /** Parse `chunk`; the events from its complete lines. */
@@ -264,20 +533,21 @@ export class ClaudeStreamParser {
     if (start < 0) {
       // deno-lint-ignore no-control-regex
       const text = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trim();
-      if (text) out.push({ kind: "log", message: text.slice(0, 500), at });
+      if (text) out.push(plainLine(text, at));
       return out;
     }
     let v: unknown;
     try {
       v = JSON.parse(raw.slice(start));
     } catch {
-      out.push({ kind: "log", message: raw.slice(0, 500), at });
+      out.push(plainLine(raw, at));
       return out;
     }
     if (!isObj(v) || typeof v.parent_tool_use_id === "string") return out;
     switch (v.type) {
       case "system":
         if (v.subtype === "init" && typeof v.session_id === "string") {
+          if (typeof v.model === "string") this.#model = v.model;
           out.push({
             kind: "session",
             sessionId: v.session_id,
@@ -285,6 +555,25 @@ export class ClaudeStreamParser {
             ...(typeof v.cwd === "string" ? { cwd: v.cwd } : {}),
             at,
           });
+        } else if (v.subtype === "compact_boundary") {
+          this.#compacted(v, at, out);
+        } else if (v.subtype === "api_retry") {
+          this.#retry(v, at, out);
+        } else if (v.subtype === "model_fallback") {
+          const text = typeof v.content === "string" && v.content
+            ? v.content
+            : `Switched to ${String(v.fallback_model ?? "another model")}`;
+          out.push({
+            kind: "notice",
+            text: clip(text, 300),
+            topic: "warning",
+            tone: "warning",
+            at,
+          });
+        } else if (
+          typeof v.subtype === "string" && !KNOWN_SYSTEM.has(v.subtype)
+        ) {
+          this.#unknownEvent(`system/${v.subtype}`, at, out);
         } else if (v.subtype === "thinking_tokens" && this.#thinking) {
           const tokens = num(v.estimated_tokens);
           if (tokens !== undefined) {
@@ -303,11 +592,33 @@ export class ClaudeStreamParser {
         break;
       case "assistant":
         this.#assistant(v.message, at, out);
+        if (isObj(v.message)) this.#usage(v.message.usage, at, out);
+        if (typeof v.error === "string") this.#assistantError(v, at, out);
+        break;
+      case "rate_limit_event": {
+        const limit = claudeLimit(v.rate_limit_info);
+        if (limit) out.push({ kind: "limit", limit, at });
+        break;
+      }
+      case "control_request":
+        this.#control(v, at, out);
         break;
       case "user":
         this.#user(v, at, out);
         break;
-      case "result":
+      case "result": {
+        const text = typeof v.result === "string" ? v.result : "";
+        const failed = v.is_error === true || v.subtype !== "success";
+        if (failed && (isAuthError(text) || num(v.api_error_status) === 401)) {
+          this.#auth(text || "Not logged in", at, out);
+        } else if (failed && LIMIT_TEXT.test(text)) {
+          out.push({
+            kind: "limit",
+            limit: { status: "rejected", message: clip(text, 300) },
+            at,
+          });
+        }
+        this.#window(v.modelUsage, at, out);
         out.push({
           kind: "turnEnd",
           isError: v.is_error === true || v.subtype !== "success",
@@ -329,19 +640,125 @@ export class ClaudeStreamParser {
         this.#streamedText.clear();
         this.#streamedThinking.clear();
         this.#wholeText.clear();
+        this.#authFailed = false;
         break;
+      }
+      default:
+        if (typeof v.type === "string" && !SKIPPED_TYPES.has(v.type)) {
+          this.#unknownEvent(v.type, at, out);
+        }
     }
     return out;
   }
 
+  /** `system`/`compact_boundary`: a notice, and the context is (nearly) empty again. */
+  #compacted(v: Json, at: number, out: AgentEvent[]): void {
+    const meta = isObj(v.compact_metadata)
+      ? v.compact_metadata
+      : isObj(v.compactMetadata)
+      ? v.compactMetadata
+      : {};
+    const pre = num(meta.pre_tokens) ?? num(meta.preTokens);
+    const how = meta.trigger === "manual" ? "manual" : "auto";
+    out.push({
+      kind: "notice",
+      text: `Context compacted (${how}${
+        pre ? `, ${shortTokens(pre)} tokens before` : ""
+      })`,
+      topic: "compact",
+      at,
+    });
+    this.#used = 0;
+    out.push({ kind: "context", usedTokens: 0, at });
+  }
+
+  /** `system`/`api_retry`: the retry (the banner) and a notice. */
+  #retry(v: Json, at: number, out: AgentEvent[]): void {
+    const attempt = num(v.attempt);
+    const max = num(v.max_retries);
+    const delay = num(v.retry_delay_ms);
+    const status = num(v.error_status);
+    const error = typeof v.error === "string"
+      ? v.error
+      : status !== undefined
+      ? `HTTP ${status}`
+      : undefined;
+    out.push({
+      kind: "retry",
+      retry: {
+        ...(attempt !== undefined ? { attempt } : {}),
+        ...(max !== undefined ? { maxRetries: max } : {}),
+        ...(delay !== undefined ? { retryAt: at + delay } : {}),
+        ...(error ? { error } : {}),
+        rateLimited: status === 429 || error === "rate_limit",
+      },
+      at,
+    });
+    const n = attempt !== undefined
+      ? ` (${attempt}${max !== undefined ? `/${max}` : ""})`
+      : "";
+    out.push({
+      kind: "notice",
+      text: `Retrying${n}…${error ? ` ${error.replace(/_/g, " ")}` : ""}`,
+      topic: "retry",
+      tone: "warning",
+      at,
+    });
+  }
+
+  /** An assistant message's `error`: a failed login, or a limit. */
+  #assistantError(v: Json, at: number, out: AgentEvent[]): void {
+    const error = String(v.error);
+    const text = isObj(v.message) && Array.isArray(v.message.content)
+      ? resultText(v.message.content)
+      : "";
+    if (AUTH_ERRORS.has(error) || isAuthError(text)) {
+      this.#auth(text || error.replace(/_/g, " "), at, out);
+    } else if (error === "rate_limit" || error === "billing_error") {
+      out.push({
+        kind: "limit",
+        limit: {
+          status: "rejected",
+          message: clip(text || error.replace(/_/g, " "), 300),
+        },
+        at,
+      });
+    }
+  }
+
+  /** A control request: a permission question over stdio (`can_use_tool`). */
+  #control(v: Json, at: number, out: AgentEvent[]): void {
+    const req = isObj(v.request) ? v.request : {};
+    if (
+      req.subtype !== "can_use_tool" || typeof v.request_id !== "string" ||
+      typeof req.tool_name !== "string"
+    ) {
+      this.#unknownEvent(`control_request/${String(req.subtype)}`, at, out);
+      return;
+    }
+    this.#opts.onPermission?.({
+      requestId: v.request_id,
+      toolName: req.tool_name,
+      input: isObj(req.input) ? req.input : {},
+      ...(typeof req.tool_use_id === "string"
+        ? { toolUseId: req.tool_use_id }
+        : {}),
+    });
+  }
+
   #streamEvent(e: unknown, at: number, out: AgentEvent[]): void {
     if (!isObj(e)) return;
+    if (typeof e.type === "string" && !KNOWN_STREAM.has(e.type)) {
+      this.#unknownEvent(`stream_event/${e.type}`, at, out);
+      return;
+    }
     switch (e.type) {
       case "message_start":
         if (isObj(e.message) && typeof e.message.id === "string") {
           this.#message = e.message.id;
           this.#blocks.clear();
         }
+        if (isObj(e.message)) this.#usage(e.message.usage, at, out);
         return;
       case "content_block_start": {
         const index = num(e.index);

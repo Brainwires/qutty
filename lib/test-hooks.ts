@@ -250,6 +250,7 @@ export function withBackendSpy(
     agentAnswer: (id, requestId, decision) =>
       backend.agentAnswer(id, requestId, decision),
     agentRestart: (id, patch) => backend.agentRestart(id, patch),
+    agentRetry: (id) => backend.agentRetry(id),
     agentRename: (id, name) => backend.agentRename(id, name),
     agentRevert: (id, files) => backend.agentRevert(id, files),
     agentStop: (id) => backend.agentStop(id),

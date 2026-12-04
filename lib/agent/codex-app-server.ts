@@ -30,6 +30,28 @@
  *   item's `item/started`); the answer is `{decision}`: `accept`, `acceptForSession` or
  *   `decline`.
  *
+ * Also from `generate-ts` (0.167.0), not from a recorded session:
+ *
+ * - The login: `account/read` (`{refreshToken: false}`) answers `{account: Account | null,
+ *   requiresOpenaiAuth}`; `account: null` with `requiresOpenaiAuth` is "not logged in".
+ *   `account/updated` (`{authMode: AuthMode | null}`) and `account/login/completed` follow a
+ *   login. A turn's failure (`error` notification, `turn.error`) carries `codexErrorInfo`:
+ *   `unauthorized`, `usageLimitExceeded`, `rateLimitExceeded`, `serverOverloaded`, ….
+ * - Limits: `account/rateLimits/read` answers `{rateLimits: RateLimitSnapshot}`, and
+ *   `account/rateLimits/updated` (`{rateLimits}`) is a sparse update of it (a `null` keeps what
+ *   was there). A snapshot has `primary` / `secondary` windows (`{usedPercent: 0-100,
+ *   windowDurationMins, resetsAt: <epoch s>}`) and `rateLimitReachedType` when one is hit.
+ * - Context: `thread/tokenUsage/updated`'s `tokenUsage` is `{total, last, modelContextWindow}`
+ *   (`last.totalTokens` is what the last request put in the context). `thread/compacted` says
+ *   the context was compacted.
+ * - `error` is `{error: {message, codexErrorInfo, additionalDetails}, willRetry}`; `warning` is
+ *   `{message}`, `configWarning` / `deprecationNotice` `{summary, details}`.
+ * - Effort: `turn/start` takes `effort` ("for this turn and subsequent turns"; a string), and
+ *   `model/list` lists each model's `supportedReasoningEfforts[].reasoningEffort`.
+ *
+ * Notifications the client neither reads nor knowingly skips are counted as unknown (the tile's
+ * debug info), and the first of each is logged.
+ *
  * Codex's items become the rows Claude Code's would (lib/agent/transcript.ts draws them): a
  * command is `Bash(command)` with its output (a lone read, listing or search the command parser
  * recognised is `Read`, `LS` or `Grep`, so runs of them group as Claude Code's do), a file change
@@ -49,7 +71,10 @@ import type {
   PermissionDecision,
   PermissionMode,
   ToolDetail,
+  UsageLimit,
 } from "./adapter.ts";
+import { UnknownEvents } from "./cli-version.ts";
+import { isAuthError, plainLine } from "./claude-stream.ts";
 
 /** Printed by the hidden PTY's wrapper once the terminal is in raw mode, before Codex starts. */
 export const CODEX_READY = '{"type":"qutty_codex_ready"}';
@@ -341,6 +366,122 @@ function toolResult(
   return undefined;
 }
 
+/** One rate-limit window of a Codex snapshot (`RateLimitWindow`). */
+interface CodexWindow {
+  usedPercent: number;
+  windowDurationMins?: number;
+  resetsAt?: number;
+}
+
+/** What a window of `mins` minutes is called on the banner. */
+export function windowName(mins: number | undefined): string | undefined {
+  if (!mins) return undefined;
+  if (mins === 300) return "5-hour";
+  if (mins === 10080) return "weekly";
+  if (mins === 1440) return "daily";
+  if (mins % 1440 === 0) return `${mins / 1440}-day`;
+  return `${Math.round(mins / 60)}-hour`;
+}
+
+/** Codex's usage a window must reach before the banner shows (percent). */
+const CODEX_WARN_PERCENT = 80;
+
+/**
+ * Codex's rate limits as they stand: `account/rateLimits/read`'s snapshot with every sparse
+ * `account/rateLimits/updated` merged in. {@linkcode CodexLimits.limit} is the banner's: the
+ * fuller window.
+ */
+export class CodexLimits {
+  #primary: CodexWindow | undefined;
+  #secondary: CodexWindow | undefined;
+  #reached: string | undefined;
+
+  #window(raw: unknown, old: CodexWindow | undefined): CodexWindow | undefined {
+    if (!isObj(raw)) return old;
+    const used = num(raw.usedPercent);
+    if (used === undefined) return old;
+    const mins = num(raw.windowDurationMins) ?? old?.windowDurationMins;
+    const resets = num(raw.resetsAt) ?? old?.resetsAt;
+    return {
+      usedPercent: used,
+      ...(mins !== undefined ? { windowDurationMins: mins } : {}),
+      ...(resets !== undefined ? { resetsAt: resets } : {}),
+    };
+  }
+
+  /** Merge a `RateLimitSnapshot` (nulls keep what was there). */
+  merge(snapshot: unknown): void {
+    if (!isObj(snapshot)) return;
+    this.#primary = this.#window(snapshot.primary, this.#primary);
+    this.#secondary = this.#window(snapshot.secondary, this.#secondary);
+    if ("rateLimitReachedType" in snapshot) {
+      this.#reached = str(snapshot.rateLimitReachedType);
+    }
+  }
+
+  /** The banner's limit (`undefined`: Codex reported no window yet). */
+  limit(): UsageLimit | undefined {
+    const windows = [this.#primary, this.#secondary].filter((
+      w,
+    ): w is CodexWindow => w !== undefined);
+    if (windows.length === 0 && !this.#reached) return undefined;
+    const w = windows.sort((a, b) => b.usedPercent - a.usedPercent)[0];
+    const used = w ? Math.round(w.usedPercent) : undefined;
+    const status = this.#reached || (used ?? 0) >= 100
+      ? "rejected"
+      : (used ?? 0) >= CODEX_WARN_PERCENT
+      ? "warning"
+      : "ok";
+    const name = windowName(w?.windowDurationMins);
+    // `resetsAt` is epoch seconds (a value already in ms is kept).
+    const resets = w?.resetsAt !== undefined
+      ? w.resetsAt < 1e12 ? w.resetsAt * 1000 : w.resetsAt
+      : undefined;
+    return {
+      status,
+      ...(used !== undefined ? { usedPercent: used } : {}),
+      ...(name ? { window: name } : {}),
+      ...(resets !== undefined ? { resetsAt: resets } : {}),
+    };
+  }
+}
+
+/** The `codexErrorInfo` of a `TurnError`, as a string (`unauthorized`, `usageLimitExceeded`). */
+function errorKind(error: Json): string | undefined {
+  const info = error.codexErrorInfo;
+  if (typeof info === "string") return info;
+  if (isObj(info)) return Object.keys(info)[0];
+  return undefined;
+}
+
+/** Notifications the client knowingly skips (the rest it does not read are counted unknown). */
+const SKIPPED_NOTIFICATIONS = new Set([
+  "thread/started",
+  "thread/status/changed",
+  "thread/name/updated",
+  "thread/settings/updated",
+  "thread/readState/changed",
+  "thread/queue/changed",
+  "turn/diff/updated",
+  "turn/plan/updated",
+  "turn/moderationMetadata",
+  "item/plan/delta",
+  "item/fileChange/outputDelta",
+  "item/fileChange/patchUpdated",
+  "item/mcpToolCall/progress",
+  "item/commandExecution/terminalInteraction",
+  "item/autoApprovalReview/started",
+  "item/autoApprovalReview/completed",
+  "serverRequest/resolved",
+  "mcpServer/startupStatus/updated",
+  "hook/started",
+  "hook/completed",
+  "skills/changed",
+  "app/list/updated",
+  "remoteControl/status/changed",
+  "model/rerouted",
+]);
+
 /** A JSON-RPC request in flight. */
 interface Pending {
   resolve(result: unknown): void;
@@ -390,6 +531,11 @@ export class CodexAppServer {
   /** Items seen started (a file change's approval names only its item). */
   #items = new Map<string, Json>();
   #closed: string | undefined;
+  #effort: string | undefined;
+  #limits = new CodexLimits();
+  #unknown = new UnknownEvents();
+  /** This turn already reported a failed login. */
+  #authFailed = false;
 
   constructor(opts: CodexClientOptions) {
     this.#opts = opts;
@@ -429,14 +575,14 @@ export class CodexAppServer {
     if (start < 0) {
       // deno-lint-ignore no-control-regex
       const text = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trim();
-      if (text) this.#log(text);
+      if (text) this.#emit(plainLine(text, this.#now()));
       return;
     }
     let msg: unknown;
     try {
       msg = JSON.parse(raw.slice(start));
     } catch {
-      this.#log(raw.slice(0, 500));
+      this.#emit(plainLine(raw, this.#now()));
       return;
     }
     if (!isObj(msg)) return;
@@ -495,9 +641,24 @@ export class CodexAppServer {
       capabilities: { experimentalApi: false, requestAttestation: false },
     });
     await this.#notify("initialized");
+    this.#effort = spec.effort;
     void this.request("model/list", {}).then(
       (r) => this.#models(r),
       (e) => this.#log(`model/list: ${e instanceof Error ? e.message : e}`),
+    );
+    // The login and the limits, without holding up the thread.
+    void this.request("account/read", { refreshToken: false }).then(
+      (r) => this.#account(r),
+      (e) => this.#log(`account/read: ${e instanceof Error ? e.message : e}`),
+    );
+    void this.request("account/rateLimits/read", {}).then(
+      (r) => {
+        if (isObj(r)) this.#mergeLimits(r.rateLimits);
+      },
+      (e) =>
+        this.#log(
+          `account/rateLimits/read: ${e instanceof Error ? e.message : e}`,
+        ),
     );
     const policy = codexPolicy(spec.permissionMode);
     const common = {
@@ -535,15 +696,86 @@ export class CodexAppServer {
     });
   }
 
+  /** `account/read`'s answer: logged in or not. */
+  #account(result: unknown): void {
+    if (!isObj(result)) return;
+    const at = this.#now();
+    if (isObj(result.account)) {
+      this.#emit({ kind: "auth", ok: true, at });
+    } else if (result.requiresOpenaiAuth === true) {
+      this.#emit({
+        kind: "auth",
+        ok: false,
+        message: "Codex is not logged in.",
+        at,
+      });
+    }
+  }
+
+  /** Merge a rate-limit snapshot and report the banner's limit. */
+  #mergeLimits(snapshot: unknown): void {
+    this.#limits.merge(snapshot);
+    const limit = this.#limits.limit();
+    if (limit) this.#emit({ kind: "limit", limit, at: this.#now() });
+  }
+
+  /** A failed login, once per turn. */
+  #authFailure(message: string, at: number): void {
+    if (this.#authFailed) return;
+    this.#authFailed = true;
+    this.#emit({ kind: "auth", ok: false, message, at });
+  }
+
+  /**
+   * A `TurnError`: a failed login or a hit limit becomes the card or the banner; true when it
+   * was one of them.
+   */
+  #turnError(error: Json, at: number): boolean {
+    const kind = errorKind(error);
+    const message = str(error.message) ?? "";
+    if (kind === "unauthorized" || isAuthError(message)) {
+      this.#authFailure(message || "Codex is not logged in.", at);
+      return true;
+    }
+    if (kind === "usageLimitExceeded" || kind === "sessionBudgetExceeded") {
+      this.#emit({
+        kind: "limit",
+        limit: {
+          status: "rejected",
+          message: message || "Usage limit reached",
+        },
+        at,
+      });
+      return true;
+    }
+    return false;
+  }
+
+  #unknownNotification(method: string, at: number): void {
+    const count = this.#unknown.see(method);
+    if (count === 1) this.#log(`unknown Codex notification ${method}`);
+    if (UnknownEvents.reported(count)) {
+      this.#emit({ kind: "unknown", name: method, count, at });
+    }
+  }
+
   #models(result: unknown): void {
     const data = isObj(result) && Array.isArray(result.data)
       ? result.data.filter(isObj)
       : [];
     const models = data.filter((m) => m.hidden !== true && str(m.id)).map(
-      (m) => ({
-        id: str(m.id)!,
-        label: str(m.displayName) ?? str(m.id)!,
-      }),
+      (m) => {
+        const efforts = Array.isArray(m.supportedReasoningEfforts)
+          ? m.supportedReasoningEfforts.filter(isObj).map((e) =>
+            str(e.reasoningEffort)
+          ).filter((e): e is string => !!e)
+          : [];
+        return {
+          id: str(m.id)!,
+          label: str(m.displayName) ?? str(m.id)!,
+          ...(efforts.length > 0 ? { efforts } : {}),
+        };
+      },
     );
     if (models.length === 0) return;
     this.#emit({
@@ -561,11 +793,13 @@ export class CodexAppServer {
     this.#turnId = undefined;
     this.#turnStarted = this.#now();
     this.#tokensAtStart = this.#tokens;
+    this.#authFailed = false;
     let result: unknown;
     try {
       result = await this.request("turn/start", {
         threadId: this.#threadId,
         input: codexInput(message),
+        ...(this.#effort ? { effort: this.#effort } : {}),
       });
     } catch (e) {
       this.#running = false;
@@ -708,25 +942,95 @@ export class CodexAppServer {
       case "thread/tokenUsage/updated": {
         const usage = isObj(p.tokenUsage) ? p.tokenUsage : {};
         const total = isObj(usage.total) ? usage.total : {};
+        const last = isObj(usage.last) ? usage.last : {};
         this.#tokens = num(total.outputTokens) ?? this.#tokens;
+        const used = num(last.totalTokens);
+        const size = num(usage.modelContextWindow);
+        if (used !== undefined || size !== undefined) {
+          this.#emit({
+            kind: "context",
+            ...(used !== undefined ? { usedTokens: used } : {}),
+            ...(size !== undefined ? { windowTokens: size } : {}),
+            at,
+          });
+        }
         return;
       }
+      case "thread/compacted":
+        this.#emit({
+          kind: "notice",
+          text: "Context compacted",
+          topic: "compact",
+          at,
+        });
+        this.#emit({ kind: "context", usedTokens: 0, at });
+        return;
       case "turn/completed":
         return this.#turnCompleted(isObj(p.turn) ? p.turn : {}, at);
-      case "error": {
-        const error = isObj(p.error) ? p.error : {};
-        this.#log(
-          `${p.willRetry ? "retrying: " : ""}${str(error.message) ?? "error"}`,
-        );
+      case "error":
+        return this.#error(p, at);
+      case "account/rateLimits/updated":
+        return this.#mergeLimits(p.rateLimits);
+      case "account/updated":
+        if (str(p.authMode)) this.#emit({ kind: "auth", ok: true, at });
+        return;
+      case "account/login/completed":
+        if (p.success === true) this.#emit({ kind: "auth", ok: true, at });
+        return;
+      case "warning":
+      case "guardianWarning":
+      case "configWarning":
+      case "deprecationNotice": {
+        const text = str(p.message) ?? str(p.summary) ??
+          JSON.stringify(p).slice(0, 300);
+        const details = str(p.details);
+        this.#log(`${method}: ${text}`);
+        this.#emit({
+          kind: "notice",
+          text: details ? `${text} (${details.slice(0, 300)})` : text,
+          topic: "warning",
+          tone: "warning",
+          at,
+        });
         return;
       }
-      case "warning":
-      case "configWarning":
-      case "deprecationNotice":
-      case "guardianWarning":
-        this.#log(`${method}: ${str(p.message) ?? JSON.stringify(p)}`);
-        return;
+      default:
+        if (!SKIPPED_NOTIFICATIONS.has(method)) {
+          this.#unknownNotification(method, at);
+        }
     }
+  }
+
+  /** An `error` notification: the login card, the banner, a retry, or a notice. */
+  #error(p: Json, at: number): void {
+    const error = isObj(p.error) ? p.error : {};
+    const message = str(error.message) ?? "error";
+    const kind = errorKind(error);
+    this.#log(`${p.willRetry ? "retrying: " : ""}${message}`);
+    if (this.#turnError(error, at)) return;
+    if (p.willRetry === true) {
+      const rateLimited = kind === "rateLimitExceeded";
+      this.#emit({
+        kind: "retry",
+        retry: { rateLimited, ...(kind ? { error: kind } : {}) },
+        at,
+      });
+      this.#emit({
+        kind: "notice",
+        text: `Retrying… ${message}`.slice(0, 300),
+        topic: "retry",
+        tone: "warning",
+        at,
+      });
+      return;
+    }
+    this.#emit({
+      kind: "notice",
+      text: message.slice(0, 300),
+      topic: "warning",
+      tone: "error",
+      at,
+    });
   }
 
   #itemStarted(item: Json, at: number): void {
@@ -797,6 +1101,9 @@ export class CodexAppServer {
     this.#turnId = undefined;
     const status = str(turn.status);
     const error = isObj(turn.error) ? str(turn.error.message) : undefined;
+    if (status === "failed" && isObj(turn.error)) {
+      this.#turnError(turn.error, at);
+    }
     const durationMs = num(turn.durationMs) ??
       Math.max(0, at - this.#turnStarted);
     const outputTokens = Math.max(0, this.#tokens - this.#tokensAtStart);
