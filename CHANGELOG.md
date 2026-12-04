@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.14 — 2026-12-04
+
 - Coding tiles: "Not logged in" is a card now, not a dead-end error. When Claude
   Code or Codex says it is not logged in (or its login expired), the tile shows
   "Not logged in to Claude Code" (or Codex) with Log in, which runs the CLI's
@@ -59,6 +61,10 @@
   `--bar-w`, and the attributes `data-ui-size`, `data-contrast` and
   `data-transparency` (docs/skins.md). A tile's header is now `--tile-head-h`
   tall instead of a fixed 26px; Classic follows the interface size.
+- Companion: Mooey's head is no longer a ball. It is a little taller than wide,
+  narrower at the forehead and fuller at the cheeks, with a wide pink muzzle for
+  a chin, ears a little lower and the horns on top. The face, the spots, the hot
+  flush and the picker's thumbnail follow the new outline.
 
 ## 0.8.13 — 2026-12-02
 

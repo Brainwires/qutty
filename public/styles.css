@@ -4464,6 +4464,11 @@ kbd {
   fill: var(--companion-mooey-nostril);
   stroke: none;
 }
+/* The hot face's flush is drawn for Cutie's round bead; on Mooey's narrower head it keeps to the
+   head's outline (app/companion/look-bodies.tsx MOOEY_HEAD). */
+.companion-overlay .companion-avatar[data-look-id="mooey"] .companion-hot-flush {
+  clip-path: url(#companion-mooey-clip);
+}
 
 /* Settings → Companion → Look: the picker, a thumbnail and name per look. */
 .companion-look-picker {
