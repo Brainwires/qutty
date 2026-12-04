@@ -7,6 +7,7 @@ import {
   AGENT_TOOLS,
   buildAgents,
   buildShells,
+  findEntry,
   flatEntries,
   flyoutPosition,
   isEntryId,
@@ -18,6 +19,7 @@ import {
   parseEtcShells,
   plusEntry,
   plusLabel,
+  redetected,
   sanitizePlusOpens,
   userBinDirs,
 } from "../lib/launcher.ts";
@@ -132,8 +134,9 @@ Deno.test("buildAgents: found tools in table order, with their resolved path", (
     { name: "codex", label: "Codex", path: "/opt/homebrew/bin/codex" },
   ]);
   assertEquals(buildAgents(new Map()), []);
-  // The table is data: claude and codex first, more can follow.
+  // The table is data: claude and codex first, more can follow; Antigravity's agy is one.
   assertEquals(AGENT_TOOLS.slice(0, 2).map((t) => t.name), ["claude", "codex"]);
+  assertEquals(AGENT_TOOLS.find((t) => t.name === "agy")?.label, "Antigravity");
 });
 
 Deno.test("userBinDirs: under the home folder, none without one", () => {
@@ -285,7 +288,12 @@ Deno.test("launchTree: Web Browser, Shell, SSH, Terminal, Coding, in that order"
       Terminal: [
         "Claude Code",
         "Codex",
+        "Gemini CLI",
+        "Antigravity",
+        "Aider",
         "opencode",
+        "Hermes Agent",
+        "OpenClaw",
         "-",
         "claude · qwen3:8b",
       ],
@@ -343,29 +351,155 @@ Deno.test("launchTree: Web Browser, Shell, SSH, Terminal, Coding, in that order"
   );
 });
 
-Deno.test("launchTree: only what is installed; empty submenus left out", () => {
-  // Nothing loaded yet, no web engine, no agent tiles: SSH → Connections Manager alone.
+/** A tree's rows offered for install: `label` → its tool. */
+function installRows(groups: readonly LaunchGroup[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const g of groups) {
+    for (const n of g.items) {
+      if (n.type === "separator" || !n.install) continue;
+      out[`${g.title}/${n.type === "entry" ? n.entry.label : n.label}`] =
+        n.install;
+    }
+  }
+  return out;
+}
+
+Deno.test("launchTree: not-installed tools stay listed, flagged with the tool to install", () => {
+  // Nothing loaded yet, no web engine, no agent tiles: SSH → Connections Manager alone (nothing
+  // is offered for install before the backend has said what is there).
   assertEquals(treeLabels(launchTree([])), [{ SSH: ["Connections Manager"] }]);
-  // Claude Code alone, agent tiles on: no Codex chat; no Ollama without Ollama.
-  assertEquals(
-    treeLabels(launchTree(launchSections(FOUND, []), { chat: true })),
-    [
-      { Shell: ["zsh", "bash"] },
-      { SSH: ["Connections Manager"] },
-      { Terminal: ["Claude Code"] },
-      { Coding: ["Claude Code"] },
-    ],
+  // Claude Code alone, agent tiles on: every other tool listed, Codex's chat too.
+  const groups = launchTree(launchSections(FOUND, []), {
+    chat: true,
+    install: { os: "darwin", helpers: ["curl", "bash", "sh"] },
+  });
+  assertEquals(treeLabels(groups), [
+    { Shell: ["zsh", "bash"] },
+    { SSH: ["Connections Manager"] },
+    {
+      Terminal: [
+        "Claude Code",
+        "Codex",
+        "Gemini CLI",
+        "Antigravity",
+        "Aider",
+        "opencode",
+        "Hermes Agent",
+        "OpenClaw",
+      ],
+    },
+    { Coding: ["Claude Code", "Codex"] },
+  ]);
+  assertEquals(installRows(groups), {
+    "Terminal/Codex": "codex",
+    "Terminal/Gemini CLI": "gemini",
+    "Terminal/Antigravity": "agy",
+    "Terminal/Aider": "aider",
+    "Terminal/opencode": "opencode",
+    "Terminal/Hermes Agent": "hermes",
+    "Terminal/OpenClaw": "openclaw",
+    "Coding/Codex": "codex",
+  });
+  // A missing tool's entry is flagged and launches by its bare name; installed ones are not.
+  const terminal = groups[2].items;
+  const agy = terminal.find((n) =>
+    n.type === "entry" && n.entry.id === "agent:agy"
   );
-  // Without agent tiles the tools still run in a terminal; Ollama keeps its dialog.
+  assert(agy?.type === "entry" && agy.entry.kind === "agent");
+  assertEquals(agy.entry.kind === "agent" && agy.entry.missing, true);
+  assertEquals(agy.entry.kind === "agent" && agy.entry.agent.path, "agy");
+  // The tooltip names the installer for this OS and what it has.
+  assertEquals(
+    agy.detail,
+    "Not installed: click to install it with Google's Antigravity CLI installer",
+  );
+  const gemini = terminal.find((n) =>
+    n.type === "entry" && n.entry.id === "agent:gemini"
+  );
+  // Gemini CLI needs npm or brew, neither here: its install page.
+  assertEquals(
+    gemini?.type === "entry" && gemini.detail,
+    "Not installed: click to open Gemini CLI's install page",
+  );
+  const claude = terminal[0];
+  assert(claude.type === "entry" && claude.install === undefined);
+  assertEquals(
+    claude.type === "entry" && claude.detail,
+    "Claude Code in a plain terminal",
+  );
+  // Ollama known missing: Coding → Ollama and "Ollama models…" listed anyway, flagged.
+  assertEquals(
+    installRows(
+      launchTree(launchSections(FOUND, []), {
+        chat: true,
+        ollamaMissing: true,
+      }),
+    ),
+    {
+      "Terminal/Codex": "codex",
+      "Terminal/Gemini CLI": "gemini",
+      "Terminal/Antigravity": "agy",
+      "Terminal/Aider": "aider",
+      "Terminal/opencode": "opencode",
+      "Terminal/Hermes Agent": "hermes",
+      "Terminal/OpenClaw": "openclaw",
+      "Coding/Codex": "codex",
+      "Coding/Ollama": "ollama",
+      "Coding/Ollama models…": "ollama",
+    },
+  );
+  // Without agent tiles the tools still run in a terminal; installed Ollama keeps its dialog.
   assertEquals(
     treeLabels(launchTree(launchSections(FOUND, []), { ollama: true }))
-      .slice(2),
-    [{ Terminal: ["Claude Code"] }, { Coding: ["Ollama models…"] }],
+      .slice(3),
+    [{ Coding: ["Ollama models…"] }],
   );
   // History and Bookmark Manager without the native engine's Open.
   assertEquals(
     treeLabels(launchTree([], { web: { history: true, bookmarks: true } }))[0],
     { "Web Browser": ["History", "Bookmark Manager"] },
+  );
+});
+
+Deno.test("findEntry: an installed entry, or the missing tool the native menu's item names", () => {
+  const sections = launchSections(FOUND, []);
+  assertEquals(findEntry(sections, "agent:claude")?.kind, "agent");
+  const agy = findEntry(sections, "agent:agy");
+  assertEquals(agy?.kind === "agent" && agy.missing, true);
+  assertEquals(findEntry(sections, "agent:nope"), undefined);
+  // Before the backend answered: nothing is missing yet.
+  assertEquals(findEntry([], "agent:agy"), undefined);
+});
+
+Deno.test("redetected: after an install, the tool's entry with its absolute path", () => {
+  const after: Launchables = {
+    ...FOUND,
+    agents: [...FOUND.agents, {
+      name: "agy",
+      label: "Antigravity",
+      path: "/Users/me/.local/bin/agy",
+    }],
+  };
+  const entry = redetected(after, "agy");
+  assertEquals(entry, {
+    kind: "agent",
+    id: "agent:agy",
+    label: "Antigravity",
+    detail: "agy",
+    agent: {
+      name: "agy",
+      label: "Antigravity",
+      path: "/Users/me/.local/bin/agy",
+    },
+  });
+  // Still not there, or only a bare name: not found.
+  assertEquals(redetected(FOUND, "agy"), undefined);
+  assertEquals(
+    redetected(
+      { ...FOUND, agents: [{ name: "agy", label: "A", path: "agy" }] },
+      "agy",
+    ),
+    undefined,
   );
 });
 

@@ -1,0 +1,8 @@
+  > add a --dry-run flag to the sync command
+
+  ● Read cmd/sync.go
+  ● Edit cmd/sync.go (+14 -2)
+
+  ⠹ Thinking… Press esc to interrupt generation.
+
+  >

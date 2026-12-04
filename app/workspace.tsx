@@ -125,6 +125,9 @@ import { useSsh } from "./use-ssh.ts";
 import { useLinks } from "./use-links.ts";
 import { LinkMenu } from "./link-menu.tsx";
 import { useLauncher } from "./use-launcher.ts";
+import { type InstallRequest, useInstaller } from "./use-installer.ts";
+import { InstallDialog } from "./install-dialog.tsx";
+import type { AgentKind } from "../lib/agent/adapter.ts";
 import { useHub } from "./use-hub.ts";
 import { useDockBadge } from "./use-dock-badge.ts";
 import { isResumable } from "../lib/agent/resume.ts";
@@ -345,6 +348,8 @@ function WorkspaceView() {
   linksRef.current = links;
 
   const [ollamaOpen, setOllamaOpen] = useState(false);
+  /** Install on demand (app/use-installer.ts), for what is declared before it. */
+  const installerRef = useRef<ReturnType<typeof useInstaller> | null>(null);
   const ollama = useOllama(ready ? managerRef.current?.backend ?? null : null, {
     active: ollamaOpen || settingsOpen,
     lookedAt: state.settings.ollama.libraryLookedAt,
@@ -359,6 +364,12 @@ function WorkspaceView() {
     openTile,
     connect: (req) => sshRef.current.connect(req),
     remember: (entryId) => dispatch({ type: "launched", entryId }),
+    install: (entry) =>
+      entry.kind === "agent" &&
+      installerRef.current?.request({
+        tool: entry.agent.name,
+        then: { kind: "terminal" },
+      }),
     ...(ollama.status.installed
       ? { ollama: { status: ollama.status, settings: state.settings.ollama } }
       : {}),
@@ -598,9 +609,76 @@ function WorkspaceView() {
     onRemember: rememberClose,
     onCancel: refocus,
   });
+  // Install on demand: a Terminal or Coding row whose tool is not installed asks, installs it in
+  // a tile, finds it again and opens what was picked (app/use-installer.ts).
+  const installer = useInstaller({
+    backend: ready ? managerRef.current?.backend ?? null : null,
+    host: () => launcher.found.install,
+    openTile: (profile) => openTile(profile),
+    openPage: (url) => {
+      if (webEngine?.capabilities.drawsAboveHtml) void openWebTile(url);
+      else {
+        void managerRef.current?.backend.linkOpen({ kind: "url", url }).catch(
+          () => {},
+        );
+      }
+    },
+    installed: (req: InstallRequest, entry) => {
+      launcher.refresh();
+      ollama.refresh();
+      switch (req.then.kind) {
+        case "terminal":
+          if (entry) launcher.launch(entry);
+          break;
+        case "chat":
+          agentsRef.current?.openLaunch(req.then.agent, req.then.presetId);
+          break;
+        case "ollamaModels":
+          setOllamaOpen(true);
+          break;
+      }
+    },
+    refocus,
+  });
+  installerRef.current = installer;
+  /** Ollama is known not to be installed (its rows offer an install). */
+  const ollamaMissing = ollama.loaded && !ollama.status.installed;
+  /** Coding → an agent tile on `agent`, or first its install when its tool is missing. */
+  const openChat = useCallback((agent?: AgentKind, presetId?: string) => {
+    const kind = agent ?? "claude";
+    const tool = kind === "claude" || kind === "codex"
+      ? kind
+      : kind === "ollama"
+      ? "ollama"
+      : undefined;
+    const loaded = launcher.sections.some((s) => s.id === "shells");
+    const missing = tool === "ollama"
+      ? ollamaMissing
+      : tool !== undefined && loaded &&
+        !launcher.sections.some((s) =>
+          s.entries.some((e) => e.kind === "agent" && e.agent.name === tool)
+        );
+    if (tool && missing) {
+      installer.request({
+        tool,
+        then: {
+          kind: "chat",
+          agent: kind,
+          ...(presetId ? { presetId } : {}),
+        },
+      });
+    } else agentsRef.current?.openLaunch(agent, presetId);
+  }, [launcher.sections, ollamaMissing, installer.request]);
+  /** Coding → "Ollama models…", or first Ollama's install. */
+  const openOllamaModels = useCallback(() => {
+    if (ollamaMissing) {
+      installer.request({ tool: "ollama", then: { kind: "ollamaModels" } });
+    } else setOllamaOpen(true);
+  }, [ollamaMissing, installer.request]);
+
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
-    webDialog !== null;
+    webDialog !== null || installer.dialog !== null;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
     if (windowClose.asking) setSettingsOpen(false);
@@ -898,7 +976,8 @@ function WorkspaceView() {
       onExit: (id, exit) => {
         // An agent tool that ends cleanly takes its tile with it (no shell is left behind); one
         // that fails keeps it, so its error and the exit banner can be read.
-        const agent = managerRef.current?.profile(id)?.kind === "agent";
+        const agent = managerRef.current?.profile(id)?.kind === "agent" &&
+          installerRef.current?.exited(id, exit) !== true;
         if (agent && (exit.exitCode === 0 || exit.signal)) {
           setTimeout(() => closeRef.current(id), 0);
           return;
@@ -1227,6 +1306,8 @@ function WorkspaceView() {
     broadcast: broadcast.on,
     sections: launcher.sections,
     ollama: ollama.status.installed,
+    ollamaMissing,
+    ...(launcher.found.install ? { install: launcher.found.install } : {}),
     webPage: webEngine?.capabilities.drawsAboveHtml === true,
     webDialogs: webEngine !== null,
     agentChat: true,
@@ -1247,9 +1328,8 @@ function WorkspaceView() {
       launch: launcher.launchFromMenu,
       openWebPage: () => void openWebTile(stateRef.current.settings.links.home),
       openWebDialog: (kind) => openWebDialog({ kind }),
-      openOllama: () => setOllamaOpen(true),
-      openAgentChat: (agent, presetId) =>
-        agentTiles.openLaunch(agent, presetId),
+      openOllama: openOllamaModels,
+      openAgentChat: openChat,
       openSourceControl: (show) => scmTiles.openForFocused(show),
       webCommand: (id, cmd) => void runWebCommand(id, cmd),
       moveTile: (to) => {
@@ -1421,15 +1501,19 @@ function WorkspaceView() {
               onDownloads: () => openWebDialog({ kind: "downloads" }),
             }
             : {}),
-          ...(ollama.status.installed
+          ...(ollama.status.installed || ollamaMissing
             ? {
               ollama: {
                 newCount: ollama.newCount,
-                onOpen: () => setOllamaOpen(true),
+                onOpen: openOllamaModels,
+                ...(ollamaMissing ? { missing: true } : {}),
               },
             }
             : {}),
-          onAgentChat: agentTiles.openLaunch,
+          ...(launcher.found.install
+            ? { installHost: launcher.found.install }
+            : {}),
+          onAgentChat: openChat,
           onSourceControl: scmTiles.openForFocused,
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
@@ -1720,6 +1804,14 @@ function WorkspaceView() {
         />
       )}
       {agentTiles.dialog}
+      {installer.dialog && (
+        <InstallDialog
+          state={installer.dialog}
+          onInstall={installer.install}
+          onOpenPage={installer.openPage}
+          onClose={installer.close}
+        />
+      )}
       {webDialog?.kind === "bookmarks" && (
         <BookmarkManager
           {...(webDialog.folderId ? { folderId: webDialog.folderId } : {})}

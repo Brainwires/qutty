@@ -193,11 +193,13 @@ Deno.test("native menus: the Shell menu, macOS and elsewhere", () => {
 Deno.test("native menus: New Tile With has the + menu's submenus: Web Browser, Shell, SSH", () => {
   const sub = shellMenu("mac", { ...LAUNCH, webDialogs: true }).items[1]
     .items!;
-  // Hosts whose id Denext would not take are left out.
+  // Hosts whose id Denext would not take are left out. No agent tool is installed: Terminal
+  // lists them all, offered for install.
   assertEquals(tree(sub), [
     { "Web Browser ▸": ["Open", "History", "Bookmark Manager", "Downloads"] },
     { "Shell ▸": ["zsh (default)", "bash"] },
     { "SSH ▸": ["Connections Manager", "-", "web"] },
+    { "Terminal ▸": NOT_INSTALLED },
   ]);
   assertEquals(sub[0].items!.map((i) => i.id), [
     ITEM.webPage,
@@ -213,7 +215,7 @@ Deno.test("native menus: New Tile With has the + menu's submenus: Web Browser, S
   assertEquals(
     tree(shellMenu("mac", { ...LAUNCH, webPage: false }).items[1].items!)
       .length,
-    2,
+    3,
   );
   // Before the page has its entries (the backend's menu at launch): SSH → Connections Manager.
   assertEquals(tree(shellMenu("mac").items[1].items!), [
@@ -774,6 +776,56 @@ Deno.test("native menus: the Window menu's Move Tile to items, and their clicks"
     { targets: [], newWindow: true },
   );
   assert(!one.some((i) => i.id === moveItemId("new")));
+});
+
+/** Every agent tool, as New Tile With → Terminal lists them while none is installed. */
+const NOT_INSTALLED = [
+  "Claude Code (Install…)",
+  "Codex (Install…)",
+  "Gemini CLI (Install…)",
+  "Antigravity (Install…)",
+  "Aider (Install…)",
+  "opencode (Install…)",
+  "Hermes Agent (Install…)",
+  "OpenClaw (Install…)",
+];
+
+Deno.test("native menus: a tool that is not installed is listed, offered for install, as in the + menu", () => {
+  const sub = shellMenu("mac", {
+    sections: launchSections({
+      shells: SHELLS,
+      agents: [{ name: "codex", label: "Codex", path: "/u/bin/codex" }],
+    }, []),
+    ollama: false,
+    ollamaMissing: true,
+    webPage: false,
+    agentChat: true,
+  }).items[1].items!;
+  assertEquals(tree(sub).slice(2), [
+    {
+      "Terminal ▸": [
+        "Claude Code (Install…)",
+        "Codex",
+        ...NOT_INSTALLED.slice(2),
+      ],
+    },
+    {
+      "Coding ▸": [
+        "Claude Code (Install…)",
+        "Codex",
+        "Ollama (Install…)",
+        "-",
+        "Ollama models… (Install…)",
+      ],
+    },
+  ]);
+  // A missing tool's item launches its entry, which the page turns into the install offer.
+  const claude = sub[2].items![0].id!;
+  assertEquals(claude, launchItemId("agent:claude"));
+  assertEquals(menuAction(claude), { kind: "launch", entryId: "agent:claude" });
+  // Coding's rows keep their actions (the page asks before opening the chat).
+  assertEquals(menuAction(sub[3].items![0].id!), { kind: "agentChat" });
+  assertEquals(menuAction(sub[3].items!.at(-1)!.id!), { kind: "ollama" });
 });
 
 const AGENTS: Launchables = {
