@@ -155,9 +155,14 @@ Deno.test("PowerShell Install: both profiles, after the user's own lines; a BOM 
     "the profile Install created is removed",
   );
 
-  // A profile that starts with the block (after a BOM) is found too.
+  // A profile that starts with the block (after a BOM) is found too: one of two is a partial
+  // install, and Uninstall takes it out, BOM kept.
   files.set(PROFILES[1], `\uFEFF${PS_BLOCK}`);
-  assertEquals((await shellRcStatus(fs, HOME, PATHS, opts))[2].installed, true);
+  const partial = (await shellRcStatus(fs, HOME, PATHS, opts))[2];
+  assertEquals(partial.installed, false);
+  assertEquals(partial.note, "Partly installed: Install completes it.");
+  await uninstallShellRc(fs, HOME, PATHS, "powershell", opts);
+  assertEquals(files.get(PROFILES[1]), "\uFEFF");
 });
 
 Deno.test("PowerShell Install: a UTF-16 profile is refused, not rewritten", async () => {
@@ -342,7 +347,11 @@ Deno.test({
             assertEquals(req.text, "say hi");
             assertEquals(req.shell, "powershell");
             assertEquals(req.os, "Windows");
-            assertEquals(req.cwd.toLowerCase(), TMP.toLowerCase());
+            // PowerShell reports the long name of a folder given as 8.3 (`RUNNER~1`).
+            assertEquals(
+              req.cwd.toLowerCase(),
+              Deno.realPathSync(TMP).replace(/^\\\\\?\\/, "").toLowerCase(),
+            );
             assertEquals(req.history.map((h) => [h.exit, h.cmd]), [
               [3, "cmd /c exit 3"],
               [1, "Write-Output a; Get-Item C:\\qutty-nope"],
