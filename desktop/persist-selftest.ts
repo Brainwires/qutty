@@ -14,8 +14,8 @@
 //   HOME=$H QUTTY_PTYD_DIR=$H/ptyd QUTTY_PTY_SELFTEST=persist Qutty.app/Contents/MacOS/laufey_webview
 //
 // On Windows the temporary home is `USERPROFILE` (with `APPDATA` and `LOCALAPPDATA` under it): the
-// daemon's pipe is named after the profile folder, so the run never meets the user's own daemon,
-// and there is no `QUTTY_PTYD_DIR`. The lines typed are the default shell's own (PowerShell,
+// daemon's port file and lock are in that `LOCALAPPDATA` (desktop/ptyd-tcp.ts), so the run never
+// meets the user's own daemon, and no `QUTTY_PTYD_DIR` is needed. The lines typed are the default shell's own (PowerShell,
 // cmd.exe or a POSIX shell: lib/shells/windows.ts). docs/windows.md has the commands.
 
 import type { TerminalSessions } from "./terminal-sessions.ts";

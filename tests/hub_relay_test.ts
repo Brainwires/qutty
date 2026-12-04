@@ -5,6 +5,7 @@
 import { assertEquals, assertStringIncludes } from "@std/assert";
 import { join } from "@std/path";
 import {
+  bundledRelay,
   installRelay,
   quttyCheckout,
   relayCandidates,
@@ -42,6 +43,54 @@ Deno.test("relay candidates: QUTTY_RELAY, then the checkout's cargo output", () 
       "C:\\src\\qutty\\tools\\qutty-relay\\target\\release\\qutty-relay.exe",
     ],
   );
+});
+
+Deno.test("relay candidates: a package's own relay beside its .exe comes first", () => {
+  assertEquals(
+    bundledRelay("C:\\Users\\me\\Qutty-x64\\Qutty-x64.exe"),
+    "C:\\Users\\me\\Qutty-x64\\qutty-relay.exe",
+  );
+  assertEquals(
+    bundledRelay("C:/Program Files/Qutty/Qutty.exe"),
+    "C:/Program Files/Qutty/qutty-relay.exe",
+  );
+  // `deno run` (the tests, a developer's run): the Deno CLI's folder is not Qutty's.
+  assertEquals(bundledRelay("C:\\Users\\me\\.deno\\bin\\deno.exe"), undefined);
+  assertEquals(bundledRelay("/usr/local/bin/deno"), undefined);
+  assertEquals(bundledRelay(undefined), undefined);
+  assertEquals(
+    relayCandidates({
+      bundled: "C:\\Q\\qutty-relay.exe",
+      env: "D:\\dev\\qutty-relay.exe",
+      moduleUrl: "file:///C:/src/qutty/desktop/hub-relay.ts",
+      checkout: "C:\\src\\qutty",
+    }),
+    [
+      "C:\\Q\\qutty-relay.exe",
+      "D:\\dev\\qutty-relay.exe",
+      "C:/src/qutty/tools/qutty-relay/target/release/qutty-relay.exe",
+      "C:\\src\\qutty\\tools\\qutty-relay\\target\\release\\qutty-relay.exe",
+    ],
+  );
+});
+
+Deno.test("installRelay: a package's relay wins over a checkout's", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "qutty-relay-bundled-" });
+  try {
+    const bundled = join(dir, "qutty-relay.exe");
+    const checkout = join(dir, "checkout.exe");
+    Deno.writeFileSync(bundled, new Uint8Array([77, 90, 9]));
+    Deno.writeFileSync(checkout, new Uint8Array([77, 90, 1]));
+    const mcp = join(dir, "qutty-mcp.exe");
+    const result = installRelay(
+      [mcp],
+      relayCandidates({ bundled, env: checkout }),
+    );
+    assertEquals(result, { ok: true, from: bundled });
+    assertEquals([...Deno.readFileSync(mcp)], [77, 90, 9]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("quttyCheckout: only a folder with Qutty's deno.json and the relay's sources", async () => {
