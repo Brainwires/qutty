@@ -20,6 +20,7 @@ import { useCallback, useEffect, useRef, useState } from "denext";
 import {
   editorChoice,
   editorTileArgs,
+  editorTileCommandWindows,
   fileUrlPath,
   type LinkSettings,
 } from "../lib/links.ts";
@@ -29,6 +30,7 @@ import { baseName, type TerminalProfile } from "../lib/ssh-ui.ts";
 import { parseWebUrl } from "../lib/web/url.ts";
 import { webEngine } from "../lib/web/engine.ts";
 import type { LinkMenuItem } from "./link-menu.tsx";
+import { isWindowsPage } from "../lib/workspace/keys.ts";
 
 export interface UseLinksOptions {
   manager: TerminalManager | null;
@@ -125,10 +127,14 @@ export function useLinks(opts: UseLinksOptions) {
     const choice = editorChoice(optsRef.current.settings, installed);
     if (choice.kind === "default") return openFile(path);
     if (choice.kind === "tile") {
+      // Windows has no /bin/sh: PowerShell runs the editor there (lib/links.ts).
+      const { program, args } = isWindowsPage()
+        ? editorTileCommandWindows(path, line)
+        : { program: "/bin/sh", args: editorTileArgs(path, line) };
       optsRef.current.openTile({
         kind: "agent",
-        program: "/bin/sh",
-        args: editorTileArgs(path, line),
+        program,
+        args,
         name: baseName(path),
         label: "$EDITOR",
         plain: true,

@@ -1,8 +1,13 @@
 // Shared helpers for the hub's real-socket tests (hub_socket_test.ts, companion_socket_test.ts;
 // not a test module itself): the shipped shims, whether this system's `nc` speaks unix sockets,
 // a hub in a private /tmp folder, and an MCP client through the qutty-mcp shim.
+//
+// The TCP + token transport (every tile's on Windows, `localTransport: "tcp"` elsewhere) is
+// driven through the shims too: the bash scripts on macOS and Linux (bash's /dev/tcp), the
+// qutty-relay executable on Windows, where CI builds it first (`deno task relay:build`).
 
 import type { McpClient } from "@rullama/mcp-client";
+import { fromFileUrl } from "@std/path";
 import {
   type HubEvent,
   HubService,
@@ -15,7 +20,50 @@ import type { ListedCodexHook } from "../lib/hub/codex-trust.ts";
 
 const ROOT = new URL("../", import.meta.url).pathname;
 export const MCP_SHIM = `${ROOT}resources/bin/qutty-mcp`;
-export const HOOK_SHIM = `${ROOT}resources/bin/qutty-hook`;
+const HOOK_SHIM = `${ROOT}resources/bin/qutty-hook`;
+
+const IS_WINDOWS = Deno.build.os === "windows";
+
+/** The relay as `deno task relay:build` leaves it (tools/qutty-relay). */
+export const RELAY = fromFileUrl(
+  new URL(
+    `../tools/qutty-relay/target/release/qutty-relay${
+      IS_WINDOWS ? ".exe" : ""
+    }`,
+    import.meta.url,
+  ),
+);
+
+/** Whether the relay is built here. */
+export const HAS_RELAY = (() => {
+  try {
+    return Deno.statSync(RELAY).isFile;
+  } catch {
+    return false;
+  }
+})();
+
+/**
+ * Whether the shims can run here: the bash scripts on macOS and Linux, the relay on Windows
+ * (when it is built: CI's Windows leg builds it before the tests).
+ */
+export const SHIMS_RUN = IS_WINDOWS ? HAS_RELAY : true;
+
+/** How to start `qutty-mcp`: the relay on Windows, the bash script elsewhere. */
+export function mcpShimCommand(): { command: string; args: string[] } {
+  return IS_WINDOWS
+    ? { command: RELAY, args: ["mcp"] }
+    : { command: "bash", args: [MCP_SHIM] };
+}
+
+/** How to start `qutty-hook <args>`: the relay on Windows, the bash script elsewhere. */
+export function hookShimCommand(
+  args: string[],
+): { command: string; args: string[] } {
+  return IS_WINDOWS
+    ? { command: RELAY, args: ["hook", ...args] }
+    : { command: "bash", args: [HOOK_SHIM, ...args] };
+}
 
 function ncHasUnix(): boolean {
   if (Deno.build.os === "windows") return false;
@@ -59,10 +107,14 @@ export async function fixture(
     fs?: HubServiceOptions["fs"];
     /** The tiles after each change (the system notifications' feed). */
     tilesChanged?: HubServiceOptions["tilesChanged"];
+    /** Unix sockets, or TCP + token (default: the OS's, TCP on Windows). */
+    localTransport?: HubServiceOptions["localTransport"];
   } = {},
 ): Promise<Fixture> {
-  // /tmp, not $TMPDIR: macOS's is long, and sun_path holds 104 bytes.
-  const base = await Deno.makeTempDir({ dir: "/tmp", prefix: "qh" });
+  // /tmp, not $TMPDIR: macOS's is long, and sun_path holds 104 bytes. Windows: %TEMP%.
+  const base = await Deno.makeTempDir(
+    IS_WINDOWS ? { prefix: "qh" } : { dir: "/tmp", prefix: "qh" },
+  );
   const home = await Deno.makeTempDir({ prefix: "qutty-home" });
   const socketDir = await prepareSocketDir(base);
   const events: { event: HubEvent; data: unknown }[] = [];
@@ -76,6 +128,7 @@ export async function fixture(
     ...(opts.createAgent ? { createAgent: opts.createAgent } : {}),
     ...(opts.fs ? { fs: opts.fs } : {}),
     ...(opts.tilesChanged ? { tilesChanged: opts.tilesChanged } : {}),
+    ...(opts.localTransport ? { localTransport: opts.localTransport } : {}),
   });
   return {
     hub,
@@ -107,6 +160,27 @@ export async function connect(
   });
 }
 
+/**
+ * An MCP client connected through the qutty-mcp shim with the hub variables `env` (a TCP tile's
+ * `QUTTY_HUB` + `QUTTY_TILE_TOKEN`, or a `QUTTY_SOCK`).
+ */
+export async function connectEnv(
+  client: McpClient,
+  name: string,
+  env: Record<string, string>,
+): Promise<void> {
+  await client.connect({ name, ...mcpShimCommand(), env });
+}
+
+/** The hub variables of a TCP tile's environment (what the shims need, nothing else). */
+export function tcpEnv(env: Record<string, string>): Record<string, string> {
+  return {
+    QUTTY_HUB: env.QUTTY_HUB,
+    QUTTY_TILE_TOKEN: env.QUTTY_TILE_TOKEN,
+    ...(env.QUTTY_TILE_ID ? { QUTTY_TILE_ID: env.QUTTY_TILE_ID } : {}),
+  };
+}
+
 /** Tap the PTY extension's host into `hub` (undo with `setPtyTaps(undefined)`). */
 export function tapHub(hub: HubService): void {
   setPtyTaps({
@@ -123,8 +197,9 @@ export async function runHook(
   env: Record<string, string>,
   harness = "claude",
 ): Promise<{ code: number; out: string }> {
-  const child = new Deno.Command("bash", {
-    args: [HOOK_SHIM, harness],
+  const { command, args } = hookShimCommand([harness]);
+  const child = new Deno.Command(command, {
+    args,
     env,
     stdin: "piped",
     stdout: "piped",

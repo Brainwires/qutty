@@ -5,10 +5,15 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import {
   claudeHooksSettings,
   claudeMcpConfig,
+  CODEX_SESSION_FLAGS_SOURCE_WINDOWS,
+  codexHookHash,
+  codexHookKey,
   codexHubArgs,
   hookCommand,
   hubArgsFor,
   hubPaths,
+  isWindowsHub,
+  powershellQuote,
   shellQuote,
   tomlString,
 } from "../lib/hub/launch.ts";
@@ -72,6 +77,93 @@ Deno.test("argv: paths with spaces and quotes stay one argument / valid TOML", (
   assertEquals(
     hookCommand(hubPaths("/Users/my name")),
     "'/Users/my name/.qutty/bin/qutty-hook' claude",
+  );
+});
+
+Deno.test("Windows: paths with backslashes, the .exe relay shims", () => {
+  assertEquals(hubPaths("C:\\Users\\Jane Doe"), {
+    dir: "C:\\Users\\Jane Doe\\.qutty",
+    bin: "C:\\Users\\Jane Doe\\.qutty\\bin",
+    mcp: "C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-mcp.exe",
+    hook: "C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-hook.exe",
+    claudeMcpConfig: "C:\\Users\\Jane Doe\\.qutty\\claude-mcp.json",
+    claudeHooks: "C:\\Users\\Jane Doe\\.qutty\\claude-hooks.json",
+  });
+  assertEquals(hubPaths("C:\\Users\\bo\\").dir, "C:\\Users\\bo\\.qutty");
+  assert(isWindowsHub(hubPaths("D:/home/x")));
+  assert(!isWindowsHub(paths));
+});
+
+Deno.test("Windows hook commands: Git Bash words for Claude Code, PowerShell for Codex", () => {
+  const jane = hubPaths("C:\\Users\\Jane Doe");
+  // Claude Code runs hooks with Git Bash: forward slashes, POSIX-quoted when needed.
+  assertEquals(
+    hookCommand(jane),
+    "'C:/Users/Jane Doe/.qutty/bin/qutty-hook.exe' claude",
+  );
+  assertEquals(
+    hookCommand(hubPaths("C:\\Users\\bo")),
+    "C:/Users/bo/.qutty/bin/qutty-hook.exe claude",
+  );
+  assertEquals(
+    hookCommand(hubPaths("C:\\Users\\O'Neil")),
+    "'C:/Users/O'\\''Neil/.qutty/bin/qutty-hook.exe' claude",
+  );
+  // Codex runs hooks with PowerShell: the call operator and a literal string.
+  assertEquals(
+    hookCommand(jane, "codex"),
+    "& 'C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-hook.exe' codex",
+  );
+  assertEquals(
+    hookCommand(hubPaths("C:\\Users\\O'Neil $x"), "codex"),
+    "& 'C:\\Users\\O''Neil $x\\.qutty\\bin\\qutty-hook.exe' codex",
+  );
+  assertEquals(powershellQuote("a\u2019b"), "'a\u2019\u2019b'");
+  // The settings file Claude Code loads, and its MCP server: the exe's path as is.
+  const hooks = JSON.parse(claudeHooksSettings(jane)).hooks;
+  assertEquals(
+    hooks.Stop[0].hooks[0].command,
+    "'C:/Users/Jane Doe/.qutty/bin/qutty-hook.exe' claude",
+  );
+  assertEquals(
+    JSON.parse(claudeMcpConfig(jane)).mcpServers.qutty.command,
+    "C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-mcp.exe",
+  );
+  assertEquals(hubArgsFor("claude", jane), [
+    "--mcp-config",
+    "C:\\Users\\Jane Doe\\.qutty\\claude-mcp.json",
+    "--settings",
+    "C:\\Users\\Jane Doe\\.qutty\\claude-hooks.json",
+  ]);
+});
+
+Deno.test("Windows Codex overrides: the exe as valid TOML, PowerShell hooks, trust keyed under C:\\", () => {
+  const jane = hubPaths("C:\\Users\\Jane Doe");
+  const args = codexHubArgs(jane);
+  assertEquals(
+    args[1],
+    'mcp_servers.qutty.command="C:\\\\Users\\\\Jane Doe\\\\.qutty\\\\bin\\\\qutty-mcp.exe"',
+  );
+  const stop = args.find((a) => a.startsWith("hooks.Stop="))!;
+  assertStringIncludes(
+    stop,
+    `command = ${
+      tomlString("& 'C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-hook.exe' codex")
+    }`,
+  );
+  const state = args.at(-1)!;
+  assertStringIncludes(
+    state,
+    tomlString(
+      codexHookKey(CODEX_SESSION_FLAGS_SOURCE_WINDOWS, "Stop", 0),
+    ),
+  );
+  assertStringIncludes(state, codexHookHash(jane, "Stop"));
+  // The hash follows the command: a Windows home's differs from a Mac's.
+  assert(codexHookHash(jane, "Stop") !== codexHookHash(paths, "Stop"));
+  assertEquals(
+    CODEX_SESSION_FLAGS_SOURCE_WINDOWS,
+    "C:\\<session-flags>\\config.toml",
   );
 });
 

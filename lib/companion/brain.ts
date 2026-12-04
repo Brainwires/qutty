@@ -212,8 +212,14 @@ export function claudeBrainFlags(cfg: ClaudeBrainConfig): string[] {
   ];
 }
 
-/** The MCP config file: the hub's companion socket, through the `qutty-mcp` shim. */
-export function companionMcpConfig(mcpShim: string, socket: string): string {
+/**
+ * The MCP config file: the hub's companion socket, through the `qutty-mcp` shim. `socket` is the
+ * socket's path, or (Windows) the shim's whole hub environment (`QUTTY_HUB`, `QUTTY_TILE_TOKEN`).
+ */
+export function companionMcpConfig(
+  mcpShim: string,
+  socket: string | Record<string, string>,
+): string {
   return JSON.stringify(
     {
       mcpServers: {
@@ -221,7 +227,7 @@ export function companionMcpConfig(mcpShim: string, socket: string): string {
           type: "stdio",
           command: mcpShim,
           args: [],
-          env: { QUTTY_SOCK: socket },
+          env: typeof socket === "string" ? { QUTTY_SOCK: socket } : socket,
         },
       },
     },

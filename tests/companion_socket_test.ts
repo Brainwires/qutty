@@ -15,10 +15,13 @@ import { Recorder } from "./pty_helpers.ts";
 import { resultText, waitUntil } from "./hub_helpers.ts";
 import {
   connect,
+  connectEnv,
   fixture,
   HAS_NC,
-  HOOK_SHIM,
+  hookShimCommand,
+  SHIMS_RUN,
   tapHub,
+  tcpEnv,
 } from "./socket_helpers.ts";
 import { posixOnly } from "./os_helpers.ts";
 
@@ -27,11 +30,15 @@ const ignore = posixOnly || !HAS_NC;
 const json = (r: { content: { type: string; text?: string }[] }) =>
   JSON.parse(resultText(r));
 
-/** Run `qutty-hook say …` from tile socket `sock`; its stdout, stderr and exit code. */
-async function hookSay(sock: string, args: string[]) {
-  const out = await new Deno.Command("bash", {
-    args: [HOOK_SHIM, "say", ...args],
-    env: { QUTTY_SOCK: sock },
+/**
+ * Run `qutty-hook say …` from a tile (`env`: its `QUTTY_SOCK`, or its TCP pair); its stdout,
+ * stderr and exit code.
+ */
+async function hookSay(env: Record<string, string>, args: string[]) {
+  const shim = hookShimCommand(["say", ...args]);
+  const out = await new Deno.Command(shim.command, {
+    args: shim.args,
+    env,
     stdout: "piped",
     stderr: "piped",
   }).output();
@@ -154,7 +161,7 @@ Deno.test({
     try {
       const sock = hub.spawning("pty-1", { cwd: "/", cols: 80, rows: 24 }).env
         .QUTTY_SOCK;
-      const quick = await hookSay(sock, [
+      const quick = await hookSay({ QUTTY_SOCK: sock }, [
         "Tests",
         'passed "fine"',
         "--mood",
@@ -170,7 +177,7 @@ Deno.test({
       assertEquals(say.message.from, "shell-1");
       assertEquals(say.wait, false);
 
-      const waiting = hookSay(sock, [
+      const waiting = hookSay({ QUTTY_SOCK: sock }, [
         "Deploy?",
         "--action",
         "yes:Deploy now",
@@ -190,7 +197,121 @@ Deno.test({
       const answered = await waiting;
       assertEquals([answered.code, answered.stdout], [0, "yes"]);
 
-      const refused = await hookSay(sock, ["hi", "--mood", "angry"]);
+      const refused = await hookSay({ QUTTY_SOCK: sock }, [
+        "hi",
+        "--mood",
+        "angry",
+      ]);
+      assertEquals(refused.code, 1);
+      assertStringIncludes(refused.stderr, "mood must be one of");
+    } finally {
+      await f.dispose();
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------------------------
+// TCP + token (Windows' transport; `localTransport: "tcp"` runs it on every OS)
+// ---------------------------------------------------------------------------------------------
+
+Deno.test({
+  name:
+    "companion over TCP + token: its MCP config carries its own token; write_tile is its alone; both audited",
+  ignore: !SHIMS_RUN,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  async fn() {
+    const writes: { id: string; text: string }[] = [];
+    const f = await fixture({
+      localTransport: "tcp",
+      write: (id, text) => {
+        writes.push({ id, text });
+        return Promise.resolve();
+      },
+    });
+    const { hub } = f;
+    const companion = new McpClient("companion", "1");
+    const tileClient = new McpClient("tile", "1");
+    try {
+      await hub.companion.start();
+      const env = JSON.parse(await Deno.readTextFile(hub.companion.mcpConfig))
+        .mcpServers.qutty.env;
+      assertEquals(env.QUTTY_SOCK, undefined);
+      assert(/^127\.0\.0\.1:\d+$/.test(env.QUTTY_HUB), env.QUTTY_HUB);
+      assertEquals(env.QUTTY_TILE_TOKEN.length, 64);
+
+      const tile = hub.spawning("pty-1", { cwd: "/", cols: 80, rows: 24 }).env;
+      assert(tile.QUTTY_TILE_TOKEN !== env.QUTTY_TILE_TOKEN);
+      await connectEnv(companion, "hub", env);
+      assertEquals(
+        json(await companion.callTool("hub", "whoami", {})),
+        { role: "companion" },
+      );
+      const wrote = await companion.callTool("hub", "write_tile", {
+        tile: "pty-1",
+        text: "echo hi\r",
+      });
+      assertEquals(wrote.isError, undefined);
+      assertEquals(writes, [{ id: "pty-1", text: "echo hi\r" }]);
+
+      // The tile's own token: the same tool is refused.
+      await connectEnv(tileClient, "hub", tcpEnv(tile));
+      const denied = await tileClient.callTool("hub", "write_tile", {
+        tile: "pty-1",
+        text: "echo nope\r",
+      });
+      assert(denied.isError);
+      assertStringIncludes(resultText(denied), "companion only");
+      assertEquals(
+        hub.companion.audit.recent().map((e) => [e.tool, e.by, e.ok]),
+        [
+          ["write_tile", "pty-1", false],
+          ["write_tile", "companion", true],
+        ],
+      );
+    } finally {
+      await companion.disconnect("hub").catch(() => {});
+      await tileClient.disconnect("hub").catch(() => {});
+      await f.dispose();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "qutty-hook say over TCP + token: to the page; --wait prints the button pressed; refusals exit 1",
+  ignore: !SHIMS_RUN,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  async fn() {
+    const f = await fixture({ localTransport: "tcp" });
+    const { hub, events } = f;
+    try {
+      const env = tcpEnv(
+        hub.spawning("pty-1", { cwd: "/", cols: 80, rows: 24 }).env,
+      );
+      const quick = await hookSay(env, ["Tests", 'passed "fine"']);
+      assertEquals([quick.code, quick.stdout, quick.stderr], [0, "", ""]);
+      const say = events.find((e) => e.event === "say")!.data as {
+        message: { text: string; from: string };
+      };
+      assertEquals(say.message.text, 'Tests passed "fine"');
+      assertEquals(say.message.from, "shell-1");
+
+      const waiting = hookSay(env, ["Deploy?", "--action", "yes:Go", "--wait"]);
+      const asked = await waitUntil(
+        () =>
+          events.filter((e) => e.event === "say")[1]?.data as
+            | { message: { id: string } }
+            | undefined,
+        5000,
+        "the waited say",
+      );
+      hub.companion.sayDone(asked!.message.id, "yes");
+      const answered = await waiting;
+      assertEquals([answered.code, answered.stdout], [0, "yes"]);
+
+      const refused = await hookSay(env, ["hi", "--mood", "angry"]);
       assertEquals(refused.code, 1);
       assertStringIncludes(refused.stderr, "mood must be one of");
     } finally {

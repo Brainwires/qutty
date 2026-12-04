@@ -1,7 +1,8 @@
 // lib/links.ts: URL and path detection in terminal lines (trimming, false positives, the
 // line/column forms), path resolution, file: URLs and the editor argv templating.
 
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertStringIncludes } from "@std/assert";
+import { isWindowsPage } from "../lib/workspace/keys.ts";
 import {
   DEFAULT_HOME_PAGE,
   DEFAULT_LINKS,
@@ -9,6 +10,7 @@ import {
   editorArgv,
   editorChoice,
   editorTileArgs,
+  editorTileCommandWindows,
   fileUrlPath,
   findLinks,
   findPaths,
@@ -18,6 +20,7 @@ import {
   sanitizeLinks,
   splitCommand,
   trimLinkEnd,
+  utf16leBase64,
 } from "../lib/links.ts";
 
 Deno.test("findUrls: the schemes, trimmed, with their offsets", () => {
@@ -325,4 +328,40 @@ Deno.test("sanitizeLinks: the home page is an http(s) URL; empty is the default;
     "https://example.com/",
   );
   assertEquals(sanitizeLinks({ home: 42 }, base).home, "https://example.com/");
+});
+
+Deno.test("editorTileCommandWindows: PowerShell with an encoded script; the file a literal string", () => {
+  const file = "C:\\Users\\Jane Doe\\it's $(calc) `x`.txt";
+  const { program, args } = editorTileCommandWindows(file, 9);
+  assertEquals(program, "powershell.exe");
+  assertEquals(args.slice(0, 3), ["-NoLogo", "-NoProfile", "-EncodedCommand"]);
+  // UTF-16LE, base64: decoded back, the script names the file as a literal ('' is one ').
+  const bytes = Uint8Array.from(atob(args[3]), (c) => c.charCodeAt(0));
+  const script = new TextDecoder("utf-16le").decode(bytes);
+  assertStringIncludes(
+    script,
+    "$file = 'C:\\Users\\Jane Doe\\it''s $(calc) `x`.txt'",
+  );
+  assertStringIncludes(script, "& $w[0] @rest '+9' $file");
+  assertStringIncludes(script, "$env:VISUAL");
+  // No line: no `+line`; a bad one is dropped.
+  const plain = editorTileCommandWindows("C:\\a.txt", 0).args[3];
+  const text = new TextDecoder("utf-16le").decode(
+    Uint8Array.from(atob(plain), (c) => c.charCodeAt(0)),
+  );
+  assertStringIncludes(text, "& $w[0] @rest $file");
+  assertEquals(utf16leBase64("A"), btoa("A\0"));
+});
+
+Deno.test("isWindowsPage: from navigator", () => {
+  assertEquals(isWindowsPage({ platform: "Win32" }), true);
+  assertEquals(
+    isWindowsPage({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/131",
+    }),
+    true,
+  );
+  assertEquals(isWindowsPage({ platform: "MacIntel" }), false);
+  assertEquals(isWindowsPage({ platform: "Linux x86_64" }), false);
+  assertEquals(isWindowsPage(undefined), false);
 });

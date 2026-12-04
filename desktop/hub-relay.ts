@@ -1,0 +1,118 @@
+// The agent hub's shims on Windows: the qutty-relay executable (tools/qutty-relay, a small Rust
+// program), installed twice into `~/.qutty/bin` as `qutty-mcp.exe` and `qutty-hook.exe` (it picks
+// its mode from its own name). macOS and Linux keep the bash shims (lib/hub/scripts.ts).
+//
+// Where the built relay is looked for, in order:
+// 1. `QUTTY_RELAY` (a developer's build anywhere);
+// 2. this checkout's `tools/qutty-relay/target/release/qutty-relay.exe`, where
+//    `deno task relay:build` (cargo) puts it. A source build runs from the checkout.
+//
+// Windows has no release yet (docs/windows.md); a packaged build would bundle the relay (Phase E).
+// Without a relay the hub still runs, and the tiles still get its environment, but no agent can
+// reach it: the start logs how to build one.
+
+import { writeFileAtomic } from "./libc.ts";
+import { fileUrlPath } from "../lib/links.ts";
+
+/** The relay's file name as cargo builds it on Windows. */
+export const RELAY_EXE = "qutty-relay.exe";
+
+/** Where the relay may be (see the module docs), first match wins. */
+export function relayCandidates(opts: {
+  /** `QUTTY_RELAY`. */
+  env?: string;
+  /** This module's URL (`import.meta.url`): the checkout's cargo output is found from it. */
+  moduleUrl?: string;
+}): string[] {
+  const out: string[] = [];
+  if (opts.env) out.push(opts.env);
+  if (opts.moduleUrl?.startsWith("file:")) {
+    const path = fileUrlPath(
+      new URL(
+        `../tools/qutty-relay/target/release/${RELAY_EXE}`,
+        opts.moduleUrl,
+      ).href,
+    );
+    if (path) out.push(path);
+  }
+  return out;
+}
+
+function readBytes(path: string): Uint8Array | undefined {
+  try {
+    return Deno.readFileSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** What {@linkcode installRelay} did. */
+export type RelayInstall =
+  /** `kept`: older copies that were in use, left as they were. */
+  | { ok: true; from: string; kept?: string[] }
+  | { ok: false; reason: string };
+
+/**
+ * Copy the relay to each of `targets` (`qutty-mcp.exe`, `qutty-hook.exe`) unless it is there
+ * already, byte for byte. A copy in use (an agent from an earlier run holds `qutty-mcp.exe` open)
+ * cannot be replaced on Windows: it is kept, and the next start tries again.
+ */
+export function installRelay(
+  targets: readonly string[],
+  candidates: readonly string[] = relayCandidates({
+    env: readEnv("QUTTY_RELAY"),
+    moduleUrl: import.meta.url,
+  }),
+): RelayInstall {
+  let from: string | undefined;
+  let bytes: Uint8Array | undefined;
+  for (const c of candidates) {
+    bytes = readBytes(c);
+    if (bytes && bytes.length > 0) {
+      from = c;
+      break;
+    }
+  }
+  if (!from || !bytes) {
+    return {
+      ok: false,
+      reason: `no qutty-relay found (looked in ${
+        candidates.join(", ") || "nothing"
+      }); build it with \`deno task relay:build\` (needs Rust) or set QUTTY_RELAY`,
+    };
+  }
+  const failed: string[] = [];
+  for (const target of targets) {
+    const have = readBytes(target);
+    if (have && sameBytes(have, bytes)) continue;
+    try {
+      writeFileAtomic(target, bytes, 0o755);
+    } catch (e) {
+      // In use: the old copy keeps serving (it speaks the same protocol).
+      failed.push(`${target}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  if (targets.some((t) => readBytes(t) === undefined)) {
+    return {
+      ok: false,
+      reason: `cannot install the relay (${failed.join("; ")})`,
+    };
+  }
+  return failed.length > 0
+    ? { ok: true, from, kept: failed }
+    : { ok: true, from };
+}
+
+function readEnv(name: string): string | undefined {
+  try {
+    return Deno.env.get(name) || undefined;
+  } catch {
+    return undefined;
+  }
+}

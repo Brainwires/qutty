@@ -121,6 +121,21 @@ jobs:
         run: |
           git config --get core.autocrlf
           deno fmt --check
+      # The agent hub's shims on Windows (tools/qutty-relay): the hub's Windows suites run them
+      # against a test hub (tests/relay_test.ts and the TCP + token suites).
+      - name: Rust toolchain (qutty-relay)
+        if: runner.os == 'Windows'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache the relay's build
+        if: runner.os == 'Windows'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/qutty-relay
+      - name: Build qutty-relay
+        if: runner.os == 'Windows'
+        run: |
+          deno task relay:build
+          Get-Item tools/qutty-relay/target/release/qutty-relay.exe | Select-Object Name, Length
       - run: deno task test
 
   e2e:

@@ -1,0 +1,60 @@
+// Where the hub finds the qutty-relay executable on Windows and how it installs it as
+// `qutty-mcp.exe` / `qutty-hook.exe` (desktop/hub-relay.ts). Runs on every OS: the copies are
+// plain files here (the relay itself is run by tests/relay_test.ts where it is built).
+
+import { assertEquals, assertStringIncludes } from "@std/assert";
+import { join } from "@std/path";
+import { installRelay, relayCandidates } from "../desktop/hub-relay.ts";
+
+Deno.test("relay candidates: QUTTY_RELAY, then the checkout's cargo output", () => {
+  assertEquals(
+    relayCandidates({
+      env: "D:\\dev\\qutty-relay.exe",
+      moduleUrl: "file:///C:/src/qutty/desktop/hub-relay.ts",
+    }),
+    [
+      "D:\\dev\\qutty-relay.exe",
+      "C:/src/qutty/tools/qutty-relay/target/release/qutty-relay.exe",
+    ],
+  );
+  assertEquals(
+    relayCandidates({ moduleUrl: "file:///src/qutty/desktop/hub-relay.ts" }),
+    ["/src/qutty/tools/qutty-relay/target/release/qutty-relay.exe"],
+  );
+  // A bundled module (not a file) has no checkout beside it.
+  assertEquals(
+    relayCandidates({ moduleUrl: "https://example.com/desktop/hub-relay.ts" }),
+    [],
+  );
+});
+
+Deno.test("installRelay: copies the first relay found to each shim, once; none found says how to build one", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "qutty-relay-install-" });
+  try {
+    const built = join(dir, "built.exe");
+    Deno.writeFileSync(built, new Uint8Array([77, 90, 1, 2, 3]));
+    const mcp = join(dir, "qutty-mcp.exe");
+    const hook = join(dir, "qutty-hook.exe");
+    const first = installRelay([mcp, hook], [join(dir, "missing"), built]);
+    assertEquals(first, { ok: true, from: built });
+    assertEquals([...Deno.readFileSync(mcp)], [77, 90, 1, 2, 3]);
+    assertEquals([...Deno.readFileSync(hook)], [77, 90, 1, 2, 3]);
+    // Up to date: left as it is.
+    const before = Deno.statSync(mcp).mtime;
+    assertEquals(installRelay([mcp, hook], [built]), { ok: true, from: built });
+    assertEquals(Deno.statSync(mcp).mtime, before);
+    // A newer build replaces the copies.
+    Deno.writeFileSync(built, new Uint8Array([77, 90, 9]));
+    installRelay([mcp, hook], [built]);
+    assertEquals([...Deno.readFileSync(hook)], [77, 90, 9]);
+
+    const none = installRelay([mcp], [join(dir, "nope.exe")]);
+    assertEquals(none.ok, false);
+    assertStringIncludes(
+      none.ok ? "" : none.reason,
+      "deno task relay:build",
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

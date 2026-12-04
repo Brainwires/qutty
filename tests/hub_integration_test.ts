@@ -22,7 +22,10 @@ import {
   hookCommand,
   type HubPaths,
   hubPaths,
+  tomlString,
 } from "../lib/hub/launch.ts";
+import { joinLike } from "../lib/os-path.ts";
+import { memoryFs } from "../lib/hub-demo.ts";
 import { CODEX_HOOK_EVENTS, HOOK_EVENTS } from "../lib/hub/hooks.ts";
 import { denoConfigFs } from "./hub_helpers.ts";
 import { posixOnly } from "./os_helpers.ts";
@@ -261,6 +264,11 @@ Deno.test("claude: invalid JSON is not touched", async () => {
   });
 });
 
+/** The config.toml path Codex keys its hooks' trust by: in the real path of `~/.codex`. */
+function codexConfigKey(h: Home): string {
+  return joinLike(Deno.realPathSync(joinLike(h.home, ".codex")), "config.toml");
+}
+
 /** The Codex row of the panel's status. */
 async function codexStatus(h: Home) {
   return (await integrationStatus(denoConfigFs, h.files, h.paths))[1];
@@ -282,32 +290,34 @@ async function assertStale(h: Home) {
 
 Deno.test(
   "codex: install appends a marked block; idempotent; uninstall restores the bytes",
-  { ignore: posixOnly },
   async () => {
     await withHome(async (h) => {
       h.write(".codex/config.toml", CODEX);
       await h.install("codex");
       const text = h.read(".codex/config.toml")!;
       assert(text.startsWith(CODEX));
+      // TOML strings: a Windows path's backslashes are escaped.
       assertStringIncludes(
         text,
-        `[mcp_servers.qutty]\ncommand = "${h.paths.mcp}"\nargs = []\n` +
+        `[mcp_servers.qutty]\ncommand = ${
+          tomlString(h.paths.mcp)
+        }\nargs = []\n` +
           `env_vars = ["QUTTY_SOCK", "QUTTY_TILE_ID", "QUTTY_HUB", "QUTTY_TILE_TOKEN"]\n`,
       );
       // One hook group per event, and its trust keyed by Codex's (resolved) config path.
-      const config = `${Deno.realPathSync(`${h.home}/.codex`)}/config.toml`;
+      const config = codexConfigKey(h);
       for (const e of CODEX_HOOK_EVENTS) {
         assertStringIncludes(
           text,
-          `\n[[hooks.${e}]]\nhooks = [{ type = "command", command = "${h.paths.hook} codex", timeout = ${
-            e === "Interrupt" ? 3 : 15
-          } }]\n`,
+          `\n[[hooks.${e}]]\nhooks = [{ type = "command", command = ${
+            tomlString(hookCommand(h.paths, "codex"))
+          }, timeout = ${e === "Interrupt" ? 3 : 15} }]\n`,
         );
         assertStringIncludes(
           text,
-          `\n[hooks.state."${codexHookKey(config, e, 0)}"]\ntrusted_hash = "${
-            codexHookHash(h.paths, e)
-          }"\n`,
+          `\n[hooks.state.${
+            tomlString(codexHookKey(config, e, 0))
+          }]\ntrusted_hash = "${codexHookHash(h.paths, e)}"\n`,
         );
       }
       await h.install("codex");
@@ -359,7 +369,6 @@ Deno.test("codex: content the user added after Qutty's block survives uninstall"
 
 Deno.test(
   "codex: Qutty's hook groups go after the user's own, and their trust keys say so",
-  { ignore: posixOnly },
   async () => {
     await withHome(async (h) => {
       const mine = CODEX +
@@ -370,11 +379,11 @@ Deno.test(
       await h.install("codex");
       const text = h.read(".codex/config.toml")!;
       assert(text.startsWith(mine));
-      const config = `${Deno.realPathSync(`${h.home}/.codex`)}/config.toml`;
-      assertStringIncludes(text, `"${codexHookKey(config, "Stop", 2)}"`);
+      const config = codexConfigKey(h);
+      assertStringIncludes(text, tomlString(codexHookKey(config, "Stop", 2)));
       assertStringIncludes(
         text,
-        `"${codexHookKey(config, "SessionStart", 0)}"`,
+        tomlString(codexHookKey(config, "SessionStart", 0)),
       );
       assertEquals((await codexStatus(h)).note, undefined);
       await installedThenRestored(h, mine);
@@ -384,12 +393,11 @@ Deno.test(
 
 Deno.test(
   "codex: a hook group added before Qutty's block makes it out of date; Install refreshes it",
-  { ignore: posixOnly },
   async () => {
     await withHome(async (h) => {
       h.write(".codex/config.toml", CODEX);
       await h.install("codex");
-      const config = `${Deno.realPathSync(`${h.home}/.codex`)}/config.toml`;
+      const config = codexConfigKey(h);
       const theirs =
         `\n[[hooks.Stop]]\nhooks = [{ type = "command", command = "say done" }]\n`;
       h.write(
@@ -400,7 +408,7 @@ Deno.test(
       await h.install("codex");
       const text = h.read(".codex/config.toml")!;
       assertEquals(text.split("# >>> qutty").length, 2);
-      assertStringIncludes(text, `"${codexHookKey(config, "Stop", 1)}"`);
+      assertStringIncludes(text, tomlString(codexHookKey(config, "Stop", 1)));
       await installedThenRestored(h, CODEX + theirs);
     });
   },
@@ -444,7 +452,6 @@ Deno.test("codex: inline hooks, inline trust and invalid TOML are refused untouc
 
 Deno.test(
   "codex: a config.toml Qutty created is refreshed, not duplicated, by a second Install",
-  { ignore: posixOnly },
   async () => {
     await withHome(async (h) => {
       await h.install("codex");
@@ -459,7 +466,6 @@ Deno.test(
 
 Deno.test(
   "status: shows exactly what Install writes, with ~ for the home folder",
-  { ignore: posixOnly },
   async () => {
     await withHome(async (h) => {
       const [claude, codex] = await integrationStatus(
@@ -471,7 +477,7 @@ Deno.test(
         "~/.claude.json",
         "~/.claude/settings.json",
       ]);
-      assertStringIncludes(claude.changes[0].adds, h.paths.mcp);
+      assertStringIncludes(claude.changes[0].adds, JSON.stringify(h.paths.mcp));
       assertStringIncludes(claude.changes[1].adds, "SessionStart");
       assertEquals(codex.changes[0].path, "~/.codex/config.toml");
       assertStringIncludes(codex.changes[0].adds, "[mcp_servers.qutty]");
@@ -490,4 +496,73 @@ Deno.test("file modes are kept", { ignore: posixOnly }, async () => {
       0o600,
     );
   });
+});
+
+Deno.test("Windows home: backslash files, Git Bash and PowerShell hook commands, ~ shown with /", async () => {
+  const home = "C:\\Users\\Jane Doe";
+  const paths = hubPaths(home);
+  const files = integrationFiles(home, paths);
+  assertEquals(files.claudeJson, "C:\\Users\\Jane Doe\\.claude.json");
+  assertEquals(
+    files.claudeSettings,
+    "C:\\Users\\Jane Doe\\.claude\\settings.json",
+  );
+  assertEquals(
+    files.codexConfig,
+    "C:\\Users\\Jane Doe\\.codex\\config.toml",
+  );
+  assertEquals(files.state, "C:\\Users\\Jane Doe\\.qutty\\integration.json");
+  const map = new Map<string, string>();
+  const fs = memoryFs(map);
+  await installIntegration(fs, files, paths, "claude");
+  await installIntegration(fs, files, paths, "codex");
+  const cj = JSON.parse(map.get(files.claudeJson)!);
+  assertEquals(
+    cj.mcpServers.qutty.command,
+    "C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-mcp.exe",
+  );
+  const settings = JSON.parse(map.get(files.claudeSettings)!);
+  assertEquals(
+    settings.hooks.Stop[0].hooks[0].command,
+    "'C:/Users/Jane Doe/.qutty/bin/qutty-hook.exe' claude",
+  );
+  const toml = map.get(files.codexConfig)!;
+  assertStringIncludes(
+    toml,
+    `command = ${
+      tomlString("& 'C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-hook.exe' codex")
+    }`,
+  );
+  // Trust keyed by the Windows config path, as Codex shows it.
+  assertStringIncludes(
+    toml,
+    tomlString(codexHookKey(files.codexConfig, "Stop", 0)),
+  );
+  const status = await integrationStatus(fs, files, paths);
+  const byTarget = Object.fromEntries(status.map((r) => [r.target, r]));
+  assertEquals(byTarget.claude.installed, true);
+  assertEquals(byTarget.codex.installed, true);
+  assertEquals(byTarget.claude.changes.map((c) => c.path), [
+    "~/.claude.json",
+    "~/.claude/settings.json",
+  ]);
+  assertEquals(byTarget.codex.changes[0].path, "~/.codex/config.toml");
+  // Not on Windows yet: the shell agent's rows and Hermes, with no Install.
+  for (const t of ["hermes", "zsh", "bash"] as const) {
+    assertEquals(byTarget[t].installed, false, t);
+    assertEquals(byTarget[t].changes, [], t);
+    assertStringIncludes(
+      byTarget[t].unavailable ?? "",
+      "not available on Windows yet",
+    );
+    await assertRejects(
+      () => installIntegration(fs, files, paths, t),
+      Error,
+      "not available on Windows yet",
+    );
+  }
+  await uninstallIntegration(fs, files, paths, "claude");
+  await uninstallIntegration(fs, files, paths, "codex");
+  assertEquals(map.get(files.claudeJson), undefined);
+  assertEquals(map.get(files.codexConfig), undefined);
 });

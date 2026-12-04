@@ -18,6 +18,7 @@
     "desktop:package:windows": "deno run -A scripts/package-windows.ts",
     "install": "sh scripts/install-macos.sh",
     "audio:lib": "deno run -A scripts/build-audio-lib.ts",
+    "relay:build": "cargo build --release --locked --manifest-path tools/qutty-relay/Cargo.toml",
     "fallow": "fallow dead-code -q && fallow dupes -q && fallow health -q --min-score 85"
   },
   "allowScripts": {

@@ -22,6 +22,9 @@ const KERNEL32 = {
   MoveFileExW: { parameters: ["buffer", "buffer", "u32"], result: "i32" },
   CreateDirectoryW: { parameters: ["buffer", "pointer"], result: "i32" },
   DeleteFileW: { parameters: ["buffer"], result: "i32" },
+  RemoveDirectoryW: { parameters: ["buffer"], result: "i32" },
+  OpenProcess: { parameters: ["u32", "i32", "u32"], result: "pointer" },
+  GetExitCodeProcess: { parameters: ["pointer", "buffer"], result: "i32" },
   GetLastError: { parameters: [], result: "u32" },
   Sleep: { parameters: ["u32"], result: "void" },
 } as const;
@@ -155,5 +158,40 @@ export function renamePath(from: string, to: string): void {
   const code = moveReplacing(from, to);
   if (code !== 0) {
     throw new Error(`cannot move ${from} to ${to} (error ${code})`);
+  }
+}
+
+/**
+ * `DeleteFileW(path)`: true when the file was removed (false: missing, or it failed). Not
+ * exported through desktop/libc.ts (POSIX has its own `unlink`, desktop/hub-socket.ts).
+ */
+export function deleteFile(path: string): boolean {
+  return kernel32().DeleteFileW(wideString(path)) !== 0;
+}
+
+/** `RemoveDirectoryW(path)`: true when the (empty) folder was removed. */
+export function removeDirectory(path: string): boolean {
+  return kernel32().RemoveDirectoryW(wideString(path)) !== 0;
+}
+
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const STILL_ACTIVE = 259;
+
+/**
+ * Whether process `pid` is running: `OpenProcess` + `GetExitCodeProcess` (`STILL_ACTIVE`). For
+ * this user's own processes (the hub's per-process folders), which it may always open for a
+ * limited query, elevated or not: one that cannot be opened is not running. (Not told apart by
+ * `GetLastError`, which the runtime may overwrite between two FFI calls.)
+ */
+export function processRunning(pid: number): boolean {
+  const k = kernel32();
+  const h = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+  if (h === null) return false;
+  try {
+    const code = new Uint32Array(1);
+    if (k.GetExitCodeProcess(h, new Uint8Array(code.buffer)) === 0) return true;
+    return code[0] === STILL_ACTIVE;
+  } finally {
+    k.CloseHandle(h);
   }
 }

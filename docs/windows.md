@@ -17,14 +17,99 @@ builds only macOS and Linux.
 - **Phase A, terminals (done, see below).** ConPTY through the runtime's
   `Deno.openPty`, Windows shells, programs through `PATHEXT`, the foreground
   process, kills, and the shell daemon over a named pipe.
-- **Phase B, the hub and agents (planned).** Named-pipe local IPC instead of
-  unix sockets, the hook and MCP shims.
+- **Phase B, the agent hub (done for source builds, see below).** Every tile and
+  the companion reach the hub over TCP on 127.0.0.1 with a token each (an
+  interim until named pipes can be granted), through the qutty-relay shims. See
+  [Phase B: the agent hub](#phase-b-the-agent-hub).
 - **Phase C, shell integration (done).** Open, reveal in Explorer, the Recycle
   Bin, links, skins, source control, SSH, Ollama. See
   [Phase C: what works](#phase-c-what-works).
 - **Phase D, desktop polish (planned).** Tray, jump lists, menus.
 - **Phase E, build from source (planned).** The steps, the `.msi` packager, a
   smoke test.
+
+## Phase B: the agent hub
+
+The hub gives every tile an MCP server and hooks: messages between agents,
+`read_screen`, the companion, the badges and the notifications. On Windows it
+runs in source builds (`deno task desktop`), with these differences.
+
+**The transport, for now: TCP + a token per tile.** macOS and Linux give each
+tile a unix socket. Windows has none for Qutty, so every tile (and the
+companion) gets the Docker sandbox's scheme instead:
+`QUTTY_HUB=127.0.0.1:<port>` and its own `QUTTY_TILE_TOKEN` (32 random bytes),
+the first line of every connection. The hub listens on 127.0.0.1 only, with
+`Deno.listen` (`desktop/hub-tcp.ts`), and admits a connection only with a live
+token, which also says which tile is talking; a tile's token dies with it. Any
+program of any user on the PC can reach the port, but nothing gets past it
+without a token, and the tokens are only in the tiles' environments. This is an
+interim: once Denext can grant the hub's own named pipes (per-user names) in a
+packaged build (ask D1), the tiles move to pipes, as the shell daemon already
+has. `Deno.listen` needs a `net` grant, which the source builds have (`-A`); a
+packaged Windows build would need one for 127.0.0.1.
+
+**The shims: qutty-relay.** The bash + `nc -U` shims cannot run on Windows. A
+small Rust program, `tools/qutty-relay` (no dependencies, about 0.3 MB), takes
+their place: Qutty copies it at every start to `%USERPROFILE%\.qutty\bin` as
+`qutty-mcp.exe` and `qutty-hook.exe`, and it picks its mode from its own name.
+It does what the bash shims do: relays MCP's lines both ways, sends a hook's
+JSON and prints the hub's reply, `qutty-hook say …` for the companion, and exits
+quietly (0, nothing printed) outside Qutty or when the hub is gone. A copy in
+use (an agent from an earlier run still holds `qutty-mcp.exe`) is kept and
+replaced at a later start. Where the hub looks for the built relay:
+`QUTTY_RELAY`, then the checkout's
+`tools\qutty-relay\target\release\qutty-relay.exe`. Without it the hub still
+runs, but no agent can reach it, and the log says how to build it.
+
+**The commands the agents run.** Each harness runs hook commands through its own
+shell on Windows, so each gets its own spelling (Jane Doe's profile as the
+example):
+
+| Where                                | Command                                                        |
+| ------------------------------------ | -------------------------------------------------------------- |
+| Claude Code hooks (Git Bash)         | `'C:/Users/Jane Doe/.qutty/bin/qutty-hook.exe' claude`         |
+| Codex hooks (PowerShell)             | `& 'C:\Users\Jane Doe\.qutty\bin\qutty-hook.exe' codex`        |
+| MCP `command` (Claude, Codex, other) | `C:\Users\Jane Doe\.qutty\bin\qutty-mcp.exe` (the path, as is) |
+
+Claude Code on Windows runs hooks with Git Bash: a POSIX word with forward
+slashes. Codex runs them with the session's shell, which on Windows is
+PowerShell (`powershell -NoProfile -Command`; openai/codex
+`codex-rs/hooks/src/engine/command_runner.rs` and `shell_detect.rs`): the call
+operator and a literal string, `'` doubled. Codex falls back to `cmd.exe /C`
+only when it finds no PowerShell, which every Windows has; that fallback would
+not run this command. Codex keys the trust of hooks given with `-c` under
+`C:\<session-flags>\config.toml` on Windows (its synthetic layer path resolved
+against `C:\`), and the trust hash follows the command, so a Windows home's
+differs from a Mac's. Settings → Agent integration writes the same entries into
+`%USERPROFILE%\.claude.json`, `.claude\settings.json` and `.codex\config.toml`.
+
+**What else works:** the companion (its own token; the Claude Code brain runs as
+a piped child process, as the helpers do, since Windows has no bash for its PTY
+line), Codex's trust check (`codex app-server` with pipes), `list_peers` with
+each tile's git checkout from a Windows folder, and "$EDITOR in a new tile"
+(Windows PowerShell runs `%VISUAL%` / `%EDITOR%`, else Microsoft Edit, else
+Notepad). The per-process folder (the companion's MCP config) is
+`%TEMP%\qutty\<pid>`; folders of processes that ended are removed at start.
+
+**Not on Windows yet** (Settings says so, with no Install button):
+
+- the shell agent (`qutty-agent` and the zsh / bash plugins);
+- Hermes (it runs in WSL);
+- the hub inside WSL tiles (Linux tools there cannot run the Windows relay);
+- the Docker sandbox (Phase C: off).
+
+What Windows CI checks: the relay is built (`deno task relay:build`) and run
+against a test hub (`tests/relay_test.ts`: its two names, an MCP session, hook
+round trips, `say`, the quiet exits, a refused token, its size), and the hub's
+suites over TCP + token (`hub_socket`, `sandbox_hub`, `companion_socket`,
+`agent_hub`), the integration installer on a Windows home, and the command
+strings (`hub_launch`, `hub_wiring`). The same TCP suites run on macOS and Linux
+with the bash shims.
+
+Not done in the off-limits agent files (they are being rewritten; a follow-up
+lands after): the Coding tile's own Claude Code and Codex sessions still start
+through `/bin/bash`, and its folder check wants a `/` path. Until then an agent
+tile (the Coding tile) does not start on Windows; agents in terminal tiles do.
 
 ## Phase C: what works
 
@@ -201,12 +286,9 @@ which has not run in CI yet.
 
 ### Limits of Phase A
 
-- The agent hub does not run on Windows yet (Phase B), so an agent tool runs in
-  its tile but is not connected to Qutty (no hub socket, no MCP server, no
-  notifications).
 - Resuming an agent after a restart types a POSIX shell line
   (`cd -- <folder> && claude --resume …`); it is not adapted to PowerShell or
-  cmd.exe yet (Phase B, with the hub).
+  cmd.exe yet (lib/agent/resume.ts, a follow-up to Phase B).
 - The sandbox (Docker), ssh tiles, links, skins and source control are Phase C.
 - `LANG` is not set, as above: a Git Bash or WSL shell takes its locale from its
   own configuration.
@@ -245,6 +327,16 @@ Each logs `… self-test: OK` and exits 0, or `FAILED` and exits 1.
 
 Phase E fills this in. `deno task test` passes on Windows, with the suites that
 are still POSIX-only ignored.
+
+The agent hub's shims need Rust ([rustup](https://rustup.rs), the MSVC
+toolchain), which the voice library needs already:
+
+```powershell
+deno task relay:build   # cargo build --release of tools/qutty-relay
+```
+
+Qutty installs the result into `%USERPROFILE%\.qutty\bin` at its next start. Set
+`QUTTY_RELAY` to use a relay built elsewhere.
 
 ## For contributors
 

@@ -40,11 +40,14 @@
     per-version instances.
   - Windows port, IPC: the hub's and the daemon's paths already come from
     Denext's `localIpcPath` (named pipes on Windows, desktop/ipc.ts), and the
-    daemon client connects to a pipe through `connectLocalIpc`. Still open:
-    serving the hub and the daemon with `listenLocalIpc` on Windows. On macOS
-    and Linux they stay on libc, because `listenLocalIpc` needs `--allow-write`
-    and a `unix:<absolute path>` net grant, and neither can name a per-user
-    folder at package time.
+    daemon client connects to a pipe through `connectLocalIpc`. The daemon is
+    served with `listenLocalIpc` on Windows. Still open: the hub on a pipe. For
+    now (Phase B) every Windows tile reaches it over TCP + a token on 127.0.0.1
+    (desktop/hub-tcp.ts, the qutty-relay shims), until Denext can grant the
+    hub's per-user pipe names in a packaged build (ask D1). On macOS and Linux
+    they stay on libc, because `listenLocalIpc` needs `--allow-write` and a
+    `unix:<absolute path>` net grant, and neither can name a per-user folder at
+    package time.
   - Off macOS there is no Dock to come back through: closing the last window
     quits (through the same busy-agent question). Not tried on Linux yet.
 
@@ -118,10 +121,10 @@
     `--allow-run=security` nor `--allow-sys`; `netConnect` gained
     api.deepgram.com and api.elevenlabs.io.
   - Secure store, open: Windows bakes `--allow-run=powershell.exe` for it (the
-    PasswordVault); the hub (and so the API key brain) does not run on Windows
-    yet, but the cloud voices would. Not checked against a packaged build: a key
-    saved in the real Keychain from the signed app (the tests use an in-memory
-    store only).
+    PasswordVault); the hub (and so the API key brain) runs on Windows source
+    builds (Phase B), and the cloud voices would. Not checked against a packaged
+    build: a key saved in the real Keychain from the signed app (the tests use
+    an in-memory store only).
   - Voice, Denext: the microphone's Info.plist text and audio-input entitlement
     come from Denext's `microphone` capability (denext.config.ts).
     Packaged-build checks without the UI, each under a temporary `HOME` so the

@@ -36,6 +36,7 @@ import type { IntegrationStatus } from "./protocol.ts";
 import type { ConfigFs } from "./integration.ts";
 import type { HubPaths } from "./launch.ts";
 import { HUB_ENV_NAMES } from "./wiring.ts";
+import { isAbsolutePath, joinLike } from "../os-path.ts";
 
 const BEGIN =
   "# >>> qutty agent hub (added by Qutty: Settings → Agent integration)";
@@ -49,10 +50,10 @@ export function hermesConfigPath(
   home: string,
   hermesHome?: string,
 ): string {
-  const base = hermesHome && hermesHome.startsWith("/")
-    ? hermesHome.replace(/\/+$/, "")
-    : `${home.replace(/\/+$/, "")}/.hermes`;
-  return `${base}/config.yaml`;
+  const base = hermesHome && isAbsolutePath(hermesHome)
+    ? hermesHome
+    : joinLike(home, ".hermes");
+  return joinLike(base, "config.yaml");
 }
 
 /** The `qutty` entry's lines at `indent` (the server name's own indentation). */

@@ -265,6 +265,11 @@ export interface IntegrationStatus {
   trust?: "trusted" | "untrusted";
   /** Why the entries do not work as installed (shown with a Re-trust button). */
   warning?: string;
+  /**
+   * Why this row cannot be installed on this OS (the shell agent and Hermes on Windows, for
+   * now): shown instead of Install, and the installer refuses it.
+   */
+  unavailable?: string;
   /** What Install writes (and Uninstall removes). */
   changes: IntegrationChange[];
 }

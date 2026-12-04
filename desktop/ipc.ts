@@ -17,8 +17,9 @@
 // connectIpc}), which takes only a pipe this user serves, and `listenLocalIpc` ({@linkcode
 // serveIpc}), whose pipe the runtime creates as the first instance of its name with an ACL that
 // admits this user only (never node:net's `readableAll` / `writableAll`). The PTY daemon is
-// served that way (desktop/ptyd.ts); the hub is not served on Windows yet (TODO.md, the Windows
-// port). Pure apart from the connect and the listen.
+// served that way (desktop/ptyd.ts). The hub's tiles are not, for now: on Windows they reach it
+// over TCP + a token each (desktop/hub-tcp.ts), until Denext can grant the hub's own pipes in a
+// packaged build (docs/windows.md, Phase B). Pure apart from the connect and the listen.
 
 import {
   connectLocalIpc,

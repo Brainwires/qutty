@@ -50,6 +50,15 @@ export function detectPlatform(
   return /mac|iphone|ipad|ipod/i.test(p) ? "mac" : "other";
 }
 
+/** Whether the page runs on Windows (from `navigator`; false outside a browser). */
+export function isWindowsPage(
+  nav: { platform?: string; userAgent?: string } | undefined =
+    globalThis.navigator,
+): boolean {
+  return /^win/i.test(nav?.platform ?? "") ||
+    /\bWindows\b/.test(nav?.userAgent ?? "");
+}
+
 /** Whether the platform's primary shortcut modifier (and no other confusing one) is held. */
 function hasMod(e: KeyLike, platform: KeyPlatform): boolean {
   if (e.altKey) return false;

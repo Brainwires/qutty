@@ -32,6 +32,7 @@ import { join, normalize } from "@std/path/posix";
 import { join as winJoin, normalize as winNormalize } from "@std/path/windows";
 import { addressToUrl } from "./web/url.ts";
 import { isAbsolutePath, isWindowsAbsolute } from "./os-path.ts";
+import { powershellQuote } from "./hub/launch.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Detection
@@ -482,6 +483,46 @@ export function editorTileArgs(file: string, line?: number): string[] {
   ].join("\n");
   const n = validNumber(line);
   return ["-c", script, "qutty-edit", ...(n ? [`+${n}`] : []), file];
+}
+
+/**
+ * "$EDITOR in a new tile" on Windows, which has no `/bin/sh`: Windows PowerShell (always there)
+ * runs `%VISUAL%` / `%EDITOR%` (split at spaces: `code -w` is a command with an argument) with
+ * `+line` and the file, else Microsoft Edit (`edit`, Windows 11), else Notepad. The script goes in
+ * as `-EncodedCommand` (UTF-16LE, base64), so no command-line quoting is involved; the file is in
+ * it as a PowerShell literal string (no expansion).
+ */
+export function editorTileCommandWindows(
+  file: string,
+  line?: number,
+): { program: string; args: string[] } {
+  const n = validNumber(line);
+  const script = [
+    "$ed = $env:VISUAL; if (-not $ed) { $ed = $env:EDITOR }",
+    `$file = ${powershellQuote(file)}`,
+    "if ($ed) {",
+    "  $w = -split $ed; $rest = @($w | Select-Object -Skip 1)",
+    `  & $w[0] @rest ${n ? `'+${n}' ` : ""}$file`,
+    "} elseif (Get-Command edit -ErrorAction SilentlyContinue) {",
+    "  & edit $file",
+    "} else {",
+    "  & notepad.exe $file",
+    "}",
+  ].join("\n");
+  return {
+    program: "powershell.exe",
+    args: ["-NoLogo", "-NoProfile", "-EncodedCommand", utf16leBase64(script)],
+  };
+}
+
+/** `s` as UTF-16LE, base64: what PowerShell's `-EncodedCommand` takes. */
+export function utf16leBase64(s: string): string {
+  let bin = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    bin += String.fromCharCode(c & 0xff, c >> 8);
+  }
+  return btoa(bin);
 }
 
 // ---------------------------------------------------------------------------------------------
