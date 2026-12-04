@@ -69,6 +69,7 @@ export interface SwitcherBarProps {
     | "onHistory"
     | "onDownloads"
     | "onSourceControl"
+    | "installHost"
   >;
   /** The picker opened (the workspace refreshes its entries). */
   onLaunchOpen(): void;
@@ -550,6 +551,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
                   setMenu("none");
                   props.launch.ollama?.onOpen();
                 },
+                ...(props.launch.ollama.missing ? { missing: true } : {}),
               },
             }
             : {})}

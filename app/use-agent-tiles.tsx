@@ -207,6 +207,17 @@ export function useAgentTiles(o: {
             cwd,
             sandbox: false,
           });
+        } else if (agent === "antigravity") {
+          // `agy --conversation <id>`: the session's id is the conversation's.
+          openTile({
+            kind: "agent",
+            program: "agy",
+            name: "agy",
+            label: "Antigravity",
+            args: ["--conversation", session],
+            cwd,
+            sandbox: false,
+          });
         } else if (agent === "claude") {
           openTile({
             kind: "agent",

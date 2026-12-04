@@ -18,6 +18,10 @@
 // row for `SUBMENU_SWITCH_MS`, so a diagonal move into it never closes it. A submenu goes beside
 // the menu, flipped to the other side or moved up where the window's edge is near.
 //
+// A Terminal or Coding row whose tool is not installed is still listed, dimmed with an "Install…"
+// hint (its tooltip names the installer); picking it goes through the same handlers, and the
+// workspace asks to install it first (app/use-installer.ts).
+//
 // While the window has a shared sandbox, "Run in sandbox" (a checkbox item, Enter / Space or a
 // click toggles it without closing the menu) says whether the shell or agent picked next runs
 // in the sandbox or on the host; it starts from Settings' "new tiles open in the sandbox".
@@ -39,6 +43,7 @@ import {
 } from "../lib/launcher.ts";
 import { isTintId } from "../lib/workspace/themes.ts";
 import type { AgentKind } from "../lib/agent/adapter.ts";
+import type { InstallHost } from "../lib/install.ts";
 
 export interface LaunchMenuProps {
   open: boolean;
@@ -82,7 +87,21 @@ export interface LaunchMenuProps {
    * Coding → "Ollama models…" (the harness × model dialog, the library, pulls), with the count of
    * library models new since the last look.
    */
-  ollama?: { newCount: number; onOpen(): void };
+  ollama?: { newCount: number; onOpen(): void; missing?: boolean };
+  /**
+   * The OS and installers found: a not-installed tool's row (listed with an "Install…" hint, its
+   * pick offers to install it) names its installer in its tooltip.
+   */
+  installHost?: InstallHost;
+}
+
+/** A not-installed row's hint (its tooltip names the installer). */
+function InstallBadge() {
+  return (
+    <span class="launch-badge launch-install" data-testid="launch-install">
+      Install…
+    </span>
+  );
 }
 
 const ITEM = "[role=menuitem],[role=menuitemcheckbox]";
@@ -145,7 +164,9 @@ export function LaunchMenu(props: LaunchMenuProps) {
           downloads: props.onDownloads !== undefined,
         },
         chat: props.onAgentChat !== undefined,
-        ollama: props.ollama !== undefined,
+        ollama: props.ollama !== undefined && !props.ollama.missing,
+        ollamaMissing: props.ollama?.missing === true,
+        ...(props.installHost ? { install: props.installHost } : {}),
         anthropic: props.apiKeyChat === true,
         ...(props.agentPresets ? { presets: props.agentPresets } : {}),
       }),
@@ -157,6 +178,8 @@ export function LaunchMenu(props: LaunchMenuProps) {
       props.onDownloads !== undefined,
       props.onAgentChat !== undefined,
       props.ollama !== undefined,
+      props.ollama?.missing === true,
+      props.installHost,
       props.apiKeyChat === true,
       props.agentPresets,
     ],
@@ -343,10 +366,11 @@ export function LaunchMenu(props: LaunchMenuProps) {
         role="menuitem"
         class={`menu-item launch-item${
           entry.id === props.plusEntryId ? " is-plus" : ""
-        }`}
+        }${node.install ? " is-missing" : ""}`}
         data-testid="launch-item"
         data-id={entry.id}
         data-kind={entry.kind}
+        data-install={node.install}
         data-tint={entry.kind === "ssh" && isTintId(entry.host.tint)
           ? entry.host.tint
           : undefined}
@@ -360,6 +384,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
           <span class="launch-badge">default</span>
         )}
         {entry.id === props.plusEntryId && <span class="launch-badge">+</span>}
+        {node.install && <InstallBadge />}
       </button>
     );
   };
@@ -372,8 +397,11 @@ export function LaunchMenu(props: LaunchMenuProps) {
       <button
         type="button"
         role="menuitem"
-        class={`menu-item launch-item${node.preset ? " launch-preset" : ""}`}
+        class={`menu-item launch-item${node.preset ? " launch-preset" : ""}${
+          node.install ? " is-missing" : ""
+        }`}
         data-testid={commandTestId(node)}
+        data-install={node.install}
         data-id={node.preset && node.command.kind === "agentChat"
           ? node.command.presetId
           : undefined}
@@ -394,6 +422,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
             {newCount} new
           </span>
         )}
+        {node.install && <InstallBadge />}
       </button>
     );
   };

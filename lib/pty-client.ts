@@ -118,18 +118,17 @@ import { createDemoLooks, type DemoLooks } from "./companion/looks-demo.ts";
 import type looksExtension from "../desktop/companion-looks.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
+import type { InstallLogEntry } from "./install.ts";
+import { createDemoInstalls, type DemoInstallRun } from "./install-demo.ts";
 import { baseName } from "./ssh-ui.ts";
 import {
+  type AgentRestartPatch,
   AgentSessions,
   type AgentSnapshot,
   type AgentStartRequest,
   type AgentUpdate,
 } from "./agent/sessions.ts";
-import type {
-  AgentMessage,
-  PermissionDecision,
-  PermissionMode,
-} from "./agent/adapter.ts";
+import type { AgentMessage, PermissionDecision } from "./agent/adapter.ts";
 import { agentDefaultName } from "./agent/adapter.ts";
 import {
   DemoAccount,
@@ -138,6 +137,7 @@ import {
   DemoHistory,
 } from "./agent/demo.ts";
 import { DemoCodexAdapter } from "./agent/codex-demo.ts";
+import { DemoAcpAdapter } from "./agent/acp-demo.ts";
 import {
   revertFiles,
   type RevertResult,
@@ -250,6 +250,8 @@ export interface PtyBackend {
   keyBindings(): Promise<string | null>;
   /** What the `+` picker can start: installed shells and agent tools (lib/launcher.ts). */
   launchables(): Promise<Launchables>;
+  /** Log one install from the `+` menu (lib/install.ts): only the table's commands are taken. */
+  installLog(entry: Omit<InstallLogEntry, "at">): Promise<void>;
   /** Settings → Sandbox: this window's shared Docker sandbox (desktop/sandbox.ts). */
   sandboxStatus(): Promise<SandboxStatus>;
   /** Send the window's sandbox settings (on load and on every change). */
@@ -535,15 +537,13 @@ export interface PtyBackend {
     requestId: string,
     decision: PermissionDecision,
   ): Promise<boolean>;
-  /** Another model or effort (`""`: the default) or mode, or a new session (`fresh`). */
+  /**
+   * Another model or effort (`""`: the default) or mode, the sandbox, or a new session (`fresh`).
+   * A backend that can change them while it runs (an ACP agent) is not started over.
+   */
   agentRestart(
     id: string,
-    patch: {
-      model?: string;
-      permissionMode?: PermissionMode;
-      effort?: string;
-      fresh?: boolean;
-    },
+    patch: AgentRestartPatch,
   ): Promise<AgentSnapshot | null>;
   /** Send the last message again, the agent started over (after a login); false: nothing to. */
   agentRetry(id: string): Promise<boolean>;
@@ -924,6 +924,9 @@ export function createDesktopBackend(
     },
     async launchables() {
       return await pty.launchables({});
+    },
+    async installLog(entry) {
+      await pty.installLog(entry);
     },
     sandboxStatus: () => sandbox.status({}),
     sandboxConfigure: (settings) => sandbox.configure({ settings }),
@@ -1335,6 +1338,7 @@ const DEMO_LAUNCHABLES: Launchables = {
       path: "/Users/demo/.local/bin/claude",
     },
     { name: "codex", label: "Codex", path: "/opt/homebrew/bin/codex" },
+    { name: "agy", label: "Antigravity", path: "/Users/demo/.local/bin/agy" },
   ],
 };
 
@@ -1356,6 +1360,8 @@ interface DemoMode {
   agent?: { name: string; label: string };
   /** A fake `ollama pull` first (`done` adds the model to the demo's list). */
   pull?: { done(): void };
+  /** A fake install (lib/install-demo.ts): the command, a result line, its exit status. */
+  install?: DemoInstallRun;
   /** A fake shell in the shared sandbox (root in `qutty-sandbox`). */
   sandbox?: boolean;
 }
@@ -1400,6 +1406,21 @@ class DemoShell {
   start(): void {
     const agent = this.mode.agent;
     const pull = this.mode.pull;
+    const install = this.mode.install;
+    if (install) {
+      this.out(
+        `${BOLD}$ ${install.command}${RESET}\r\n\r\n` +
+          `${DIM}demo backend — a fake installer, nothing is downloaded or run${RESET}\r\n\r\n` +
+          (install.ok
+            ? `${fg(78)}✓ ${install.label} installed${RESET}\r\n`
+            : `${
+              fg(203)
+            }✗ ${install.label} install failed (exit 1)${RESET}\r\n`),
+      );
+      install.done();
+      this.exit({ exitCode: install.ok ? 0 : 1, signal: null });
+      return;
+    }
     if (pull) {
       // A fake `ollama pull`: the progress lines, then the model is "here".
       this.out(
@@ -1960,8 +1981,9 @@ export function createDemoBackend(): PtyBackend {
     (globalThis as { __e2eCompanionTool?: unknown }).__e2eCompanionTool =
       hub.companion.tool;
   }
-  // Agent tiles: the real session layer on the scripted Claude Code (lib/agent/demo.ts) or the
-  // scripted Codex (lib/agent/codex-demo.ts: the real JSON-RPC client), each session a tile of
+  // Agent tiles: the real session layer on the scripted Claude Code (lib/agent/demo.ts), the
+  // scripted Codex (lib/agent/codex-demo.ts: the real JSON-RPC client) or the scripted ACP agent
+  // (lib/agent/acp-demo.ts: the real ACP client; Antigravity's tiles), each session a tile of
   // the demo hub. The in-process backends (Ollama, the API) run the Claude Code script.
   const agentUpdates = fanout<AgentUpdate>();
   const agentFiles = new DemoFiles();
@@ -1973,6 +1995,8 @@ export function createDemoBackend(): PtyBackend {
     createAdapter: (spec) =>
       spec.agent === "codex"
         ? new DemoCodexAdapter({ account: agentAccount })
+        : spec.agent === "antigravity"
+        ? new DemoAcpAdapter({ account: agentAccount })
         : new DemoAgentAdapter({
           files: agentFiles,
           history: agentHistory,
@@ -1994,6 +2018,7 @@ export function createDemoBackend(): PtyBackend {
   }
   const sandbox = createDemoSandbox();
   const ollama = createDemoOllama();
+  const installs = createDemoInstalls();
   const links = createDemoLinks();
   const skins = createDemoSkins();
   const demoLooks: DemoLooks = createDemoLooks();
@@ -2040,7 +2065,8 @@ export function createDemoBackend(): PtyBackend {
       shells.delete(id);
       hub.remove(id);
     }
-    const { pull: _pull, ...mode } = shell?.mode ?? { name: "demo-sh" };
+    const { pull: _pull, install: _install, ...mode } = shell?.mode ??
+      { name: "demo-sh" };
     return {
       shell: shell
         ? { cols: shell.cols, rows: shell.rows, cwd: shell.cwd, mode }
@@ -2091,8 +2117,10 @@ export function createDemoBackend(): PtyBackend {
           name: launched.harness,
           label: `${launched.harness} · ${launched.model}`,
         }
-        : demoAgentOf(options.program);
+        : demoAgentOf(options.program) ?? installs.agentOf(options.program);
       const pulling = viaOllama?.pull;
+      // An install tile's script (lib/install.ts): the demo's fake installer.
+      const install = installs.command(options.program, options.args);
       const id = `demo-${++next}`;
       const shell = newShell(
         id,
@@ -2104,6 +2132,7 @@ export function createDemoBackend(): PtyBackend {
           ...(options.sandbox ? { sandbox: true } : {}),
           ...(agent ? { agent: { name: agent.name, label: agent.label } } : {}),
           ...(pulling ? { pull: { done: () => ollama.pulled(pulling) } } : {}),
+          ...(install ? { install } : {}),
         },
       );
       shells.set(id, shell);
@@ -2140,8 +2169,11 @@ export function createDemoBackend(): PtyBackend {
       return Promise.resolve(null);
     },
     launchables() {
-      return Promise.resolve(structuredClone(DEMO_LAUNCHABLES));
+      return Promise.resolve(
+        installs.launchables(structuredClone(DEMO_LAUNCHABLES)),
+      );
     },
+    installLog: () => Promise.resolve(),
     sandboxStatus: () => sandbox.status(),
     sandboxConfigure: (settings) => sandbox.configure(settings),
     sandboxCheck: () => sandbox.check(),

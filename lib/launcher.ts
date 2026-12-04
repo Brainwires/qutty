@@ -19,6 +19,7 @@ import {
 } from "./ollama/settings.ts";
 import { harnessLabel } from "./ollama/harnesses.ts";
 import { type AgentKind, agentLabel } from "./agent/adapter.ts";
+import { installHint, type InstallHost } from "./install.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Agent tools
@@ -30,18 +31,25 @@ export interface AgentToolSpec {
   name: string;
   /** What the menu calls it. */
   label: string;
+  /**
+   * Folders under the home directory its official installer uses besides `PATH` and the user bin
+   * folders (`.opencode/bin`): looked in last, so a fresh install is found before `PATH` knows it.
+   */
+  dirs?: readonly string[];
 }
 
 /**
  * The tools looked for, in menu order. Add a line to offer another one: it launches directly as
- * the terminal's program (no shell around it), and its tile closes when it exits.
+ * the terminal's program (no shell around it), and its tile closes when it exits. A tool that is
+ * not installed is still listed, with an offer to install it (lib/install.ts `INSTALLS`).
  */
 export const AGENT_TOOLS: readonly AgentToolSpec[] = [
   { name: "claude", label: "Claude Code" },
   { name: "codex", label: "Codex" },
   { name: "gemini", label: "Gemini CLI" },
+  { name: "agy", label: "Antigravity" },
   { name: "aider", label: "Aider" },
-  { name: "opencode", label: "opencode" },
+  { name: "opencode", label: "opencode", dirs: [".opencode/bin"] },
   { name: "hermes", label: "Hermes Agent" },
   { name: "openclaw", label: "OpenClaw" },
 ];
@@ -152,6 +160,8 @@ export interface AgentInfo {
 export interface Launchables {
   shells: ShellInfo[];
   agents: AgentInfo[];
+  /** The OS and the installers' prerequisites found, for installing a missing tool. */
+  install?: InstallHost;
 }
 
 /** The agent tools that were found, in {@linkcode AGENT_TOOLS} order. */
@@ -190,6 +200,8 @@ export type LaunchEntry =
     label: string;
     detail: string;
     agent: AgentInfo;
+    /** Not installed: picking it offers to install it (its `agent.path` is the bare name). */
+    missing?: boolean;
   }
   | {
     kind: "ssh";
@@ -215,6 +227,67 @@ export interface LaunchSection {
 
 const shellEntryId = (path: string) => `shell:${path}`;
 const agentEntryId = (name: string) => `agent:${name}`;
+
+/** The launch entry of an installed agent tool. */
+function agentEntry(agent: AgentInfo): LaunchEntry {
+  return {
+    kind: "agent",
+    id: agentEntryId(agent.name),
+    label: agent.label,
+    detail: agent.name,
+    agent,
+  };
+}
+
+/** The launch entry of `tool` while it is not installed (picking it offers to install it). */
+function missingAgentEntry(tool: AgentToolSpec): LaunchEntry {
+  return {
+    kind: "agent",
+    id: agentEntryId(tool.name),
+    label: tool.label,
+    detail: tool.name,
+    agent: { name: tool.name, label: tool.label, path: tool.name },
+    missing: true,
+  };
+}
+
+/**
+ * The agent tools of `tools` the sections lack (not installed), as entries; none until the
+ * backend has answered (no shells yet), so nothing is offered for install while it is still being
+ * looked for.
+ */
+function missingAgentEntries(
+  sections: readonly LaunchSection[],
+  tools: readonly AgentToolSpec[] = AGENT_TOOLS,
+): LaunchEntry[] {
+  const entries = flatEntries(sections);
+  if (!entries.some((e) => e.kind === "shell")) return [];
+  return tools.filter((t) =>
+    !entries.some((e) => e.kind === "agent" && e.agent.name === t.name)
+  ).map(missingAgentEntry);
+}
+
+/** Entry `id` of the sections, or the missing agent tool it names (the native menu's clicks). */
+export function findEntry(
+  sections: readonly LaunchSection[],
+  id: string,
+): LaunchEntry | undefined {
+  return flatEntries(sections).find((e) => e.id === id) ??
+    missingAgentEntries(sections).find((e) => e.id === id);
+}
+
+/**
+ * Agent tool `name` after an install (the backend's `launchables` read again): its entry, with
+ * the resolved absolute path (the user bin folders and the tool's own `dirs` are searched, so it
+ * is found although no shell's `PATH` has it yet), or `undefined` when it still is not there.
+ */
+export function redetected(
+  found: Launchables,
+  name: string,
+): LaunchEntry | undefined {
+  const agent = found.agents.find((a) => a.name === name);
+  return agent && agent.path.startsWith("/") ? agentEntry(agent) : undefined;
+}
 const sshEntryId = (alias: string) => `ssh:${alias}`;
 
 /** What the Ollama helper can launch now: its pairs, the installed harnesses, the pulled models. */
@@ -272,13 +345,7 @@ export function launchSections(
     {
       id: "agents",
       title: "Agents",
-      entries: found.agents.map((agent) => ({
-        kind: "agent",
-        id: agentEntryId(agent.name),
-        label: agent.label,
-        detail: agent.name,
-        agent,
-      })),
+      entries: found.agents.map(agentEntry),
     },
     {
       id: "ollama",
@@ -338,12 +405,17 @@ export interface LaunchCommandNode {
   command: LaunchCommand;
   /** A preset, listed under its backend's row. */
   preset?: boolean;
+  /** The tool it needs is not installed: this one (lib/install.ts), offered for install. */
+  install?: string;
 }
 
 /** One row of a submenu. */
 export type LaunchNode =
-  /** A launch entry (a shell, an agent tool in a terminal, an SSH host, an Ollama pair). */
-  | { type: "entry"; entry: LaunchEntry; detail: string }
+  /**
+   * A launch entry (a shell, an agent tool in a terminal, an SSH host, an Ollama pair); `install`
+   * names its tool (lib/install.ts) when it is not installed.
+   */
+  | { type: "entry"; entry: LaunchEntry; detail: string; install?: string }
   | LaunchCommandNode
   | { type: "separator" };
 
@@ -369,6 +441,13 @@ export interface LaunchTreeOptions {
   chat?: boolean;
   /** Ollama is installed: Coding → Ollama and "Ollama models…". */
   ollama?: boolean;
+  /**
+   * Ollama is known not to be installed: Coding → Ollama and "Ollama models…" are listed anyway,
+   * offered for install.
+   */
+  ollamaMissing?: boolean;
+  /** The OS and installers found (the not-installed rows' tooltips name the installer). */
+  install?: InstallHost;
   /** An Anthropic API key is saved: Coding → Anthropic API. */
   anthropic?: boolean;
   /** Settings → Agents → Presets, each under its backend's row (`agent` absent: Claude Code's). */
@@ -382,6 +461,8 @@ function chatDetail(agent: AgentKind): string {
       return "Qutty's chat view; Claude Code runs headless";
     case "codex":
       return "Qutty's chat view; Codex runs headless (app-server)";
+    case "antigravity":
+      return "Qutty's chat view; Antigravity runs headless (agy acp)";
     case "ollama":
       return "Qutty's chat view on a local Ollama model";
     case "anthropic":
@@ -390,7 +471,9 @@ function chatDetail(agent: AgentKind): string {
 }
 
 /** A launch entry's row, with the tooltip saying what it opens. */
-function entryNode(entry: LaunchEntry): LaunchNode {
+function entryNode(
+  entry: LaunchEntry,
+): Extract<LaunchNode, { type: "entry" }> {
   const detail = entry.kind === "shell"
     ? entry.shell.isDefault
       ? `A terminal running ${entry.shell.path}, your default shell`
@@ -430,18 +513,30 @@ const commandNode = (
   ...(preset ? { preset } : {}),
 });
 
-/** Coding's row for `agent`, then its presets. */
+/** A not-installed row: flagged with its tool, its tooltip naming the installer. */
+function missingNode<T extends Exclude<LaunchNode, { type: "separator" }>>(
+  node: T,
+  tool: string,
+  host: InstallHost | undefined,
+): T {
+  return { ...node, detail: installHint(tool, host), install: tool };
+}
+
+/** Coding's row for `agent` (offered for install when `missing` names its tool), then its presets. */
 function chatRows(
   agent: AgentKind,
   presets: LaunchTreeOptions["presets"],
+  missing: string | undefined,
+  host: InstallHost | undefined,
 ): LaunchNode[] {
+  const row = commandNode(
+    agent === "claude" ? "agent-chat" : `agent-chat-${agent}`,
+    agentLabel(agent),
+    chatDetail(agent),
+    { kind: "agentChat", agent },
+  );
   return [
-    commandNode(
-      agent === "claude" ? "agent-chat" : `agent-chat-${agent}`,
-      agentLabel(agent),
-      chatDetail(agent),
-      { kind: "agentChat", agent },
-    ),
+    missing ? missingNode(row, missing, host) : row,
     ...(presets ?? []).filter((p) => (p.agent ?? "claude") === agent).map((
       p,
     ) =>
@@ -493,9 +588,13 @@ function webRows(web: LaunchTreeOptions["web"] = {}): LaunchNode[] {
  * Downloads),
  * Shell (the default shell first, then the rest), SSH (Connections Manager, then the saved
  * hosts), Terminal (the agent tools, each in a plain terminal tile running its own terminal UI,
- * then the Ollama pairs) and Coding (an agent chat tile on each installed backend, each with its presets, then
+ * then the Ollama pairs) and Coding (an agent chat tile on each backend, each with its presets, then
  * "Ollama models…"). The page's menu (app/launch-menu.tsx) and the native Shell → New Tile With
  * (lib/workspace/menus.ts) both draw it.
+ *
+ * Terminal's tools and Coding's Claude Code, Codex and Ollama rows are listed whether or not their
+ * tool is installed (once the backend has answered): a missing one's row carries `install`, the
+ * tool to install first (lib/install.ts), and a tooltip naming the installer.
  */
 export function launchTree(
   sections: readonly LaunchSection[],
@@ -504,17 +603,58 @@ export function launchTree(
   const of = (id: LaunchSection["id"]) =>
     sections.find((s) => s.id === id)?.entries ?? [];
   const agents = of("agents");
-  const installed = (name: string) =>
-    agents.some((e) => e.kind === "agent" && e.agent.name === name);
+  const host = opts.install;
+  // Every agent tool, in table order: the installed ones, and the rest offered for install.
+  const missing = missingAgentEntries(sections);
+  const tools = AGENT_TOOLS.flatMap((t): LaunchNode[] => {
+    const entry = agents.find((e) =>
+      e.kind === "agent" && e.agent.name === t.name
+    ) ?? missing.find((e) => e.kind === "agent" && e.agent.name === t.name);
+    if (!entry) return [];
+    return entry.kind === "agent" && entry.missing
+      ? [missingNode(entryNode(entry), t.name, host)]
+      : [entryNode(entry)];
+  });
+  // Installed tools this table does not list (none today) keep their rows, after the table's.
+  const others = agents.filter((e) =>
+    e.kind !== "agent" || !AGENT_TOOLS.some((t) => t.name === e.agent.name)
+  ).map(entryNode);
+  const loaded = of("shells").length > 0;
+  /** The tool Coding's `agent` row needs, when it is known not to be installed. */
+  /** The CLI a Coding backend runs (Antigravity's is `agy`; the others share their name). */
+  const chatTool = (agent: AgentKind): string =>
+    agent === "antigravity" ? "agy" : agent;
+  const chatMissing = (agent: AgentKind): string | undefined =>
+    agent === "ollama"
+      ? opts.ollamaMissing ? "ollama" : undefined
+      : agent === "anthropic" || !loaded ||
+          agents.some((e) =>
+            e.kind === "agent" && e.agent.name === chatTool(agent)
+          )
+      ? undefined
+      : chatTool(agent);
   const chats: AgentKind[] = opts.chat
-    ? (["claude", "codex", "ollama", "anthropic"] as const).filter((a) =>
-      a === "ollama"
-        ? opts.ollama === true
-        : a === "anthropic"
-        ? opts.anthropic === true
-        : installed(a)
-    )
+    ? (["claude", "codex", "antigravity", "ollama", "anthropic"] as const)
+      .filter((a) =>
+        a === "ollama"
+          ? opts.ollama === true || opts.ollamaMissing === true
+          : a === "anthropic"
+          ? opts.anthropic === true
+          // Claude Code, Codex and Antigravity (its CLI is `agy`): installed, or offered for install
+          // once the backend answered.
+          : loaded ||
+            agents.some((e) =>
+              e.kind === "agent" &&
+              e.agent.name === chatTool(a)
+            )
+      )
     : [];
+  const ollamaModels = commandNode(
+    "ollama",
+    "Ollama models…",
+    "Pick a harness and a local model, browse the Ollama library, pull a model",
+    { kind: "ollamaModels" },
+  );
   const groups: LaunchGroup[] = [
     {
       id: "web",
@@ -546,21 +686,18 @@ export function launchTree(
       id: "terminal",
       title: "Terminal",
       detail: "Coding agents' own terminal apps, in a plain terminal",
-      items: joinRuns([agents.map(entryNode), of("ollama").map(entryNode)]),
+      items: joinRuns([[...tools, ...others], of("ollama").map(entryNode)]),
     },
     {
       id: "coding",
       title: "Coding",
       detail: "Qutty's chat view, with the agent running headless",
       items: joinRuns([
-        chats.flatMap((a) => chatRows(a, opts.presets)),
+        chats.flatMap((a) => chatRows(a, opts.presets, chatMissing(a), host)),
         opts.ollama
-          ? [commandNode(
-            "ollama",
-            "Ollama models…",
-            "Pick a harness and a local model, browse the Ollama library, pull a model",
-            { kind: "ollamaModels" },
-          )]
+          ? [ollamaModels]
+          : opts.ollamaMissing
+          ? [missingNode(ollamaModels, "ollama", host)]
           : [],
       ]),
     },

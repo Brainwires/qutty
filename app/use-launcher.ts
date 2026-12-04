@@ -41,6 +41,8 @@ export interface UseLauncherOptions {
   sandboxDefault?: boolean | null;
   /** The Ollama helper's status and settings (its pairs join the menu once Ollama is found). */
   ollama?: { status: OllamaStatus; settings: OllamaSettings };
+  /** A not-installed tool was picked (lib/launcher.ts `missing`): offer to install it. */
+  install?(entry: LaunchEntry): void;
 }
 
 const NONE: Launchables = { shells: [], agents: [] };
@@ -137,6 +139,10 @@ export function useLauncher(opts: UseLauncherOptions) {
     sandbox?: boolean,
   ) => {
     const o = optsRef.current;
+    if (entry.kind === "agent" && entry.missing) {
+      o.install?.(entry);
+      return;
+    }
     const where = sandbox === undefined ? {} : { sandbox };
     switch (entry.kind) {
       case "shell":
@@ -229,6 +235,8 @@ export function useLauncher(opts: UseLauncherOptions) {
 
   return {
     sections,
+    /** The backend's last answer (the OS and installers, for an install). */
+    found,
     plus,
     refresh,
     launch,

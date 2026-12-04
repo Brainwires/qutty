@@ -36,6 +36,7 @@ Deno.test("schema: declared events and methods", () => {
     perWindow: false,
     methods: [
       "info",
+      "installLog",
       "keyBindings",
       "kill",
       "launchables",
@@ -184,6 +185,19 @@ Deno.test("schema: resize", () => {
   }
   for (const id of BAD_IDS) bad("resize", { id, cols: 1, rows: 1 }, ["id"]);
   bad("resize", {}, ["id", "cols", "rows"]);
+});
+
+Deno.test("schema: installLog", () => {
+  const entry = {
+    tool: "agy",
+    command: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    result: "ok",
+  };
+  assertEquals(ok("installLog", entry), entry);
+  bad("installLog", { ...entry, tool: "" }, ["tool"]);
+  bad("installLog", { ...entry, command: "x".repeat(513) }, ["command"]);
+  bad("installLog", { ...entry, result: 1 }, ["result"]);
+  bad("installLog", {}, ["tool", "command", "result"]);
 });
 
 Deno.test("schema: kill and info", () => {

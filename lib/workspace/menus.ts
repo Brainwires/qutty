@@ -245,6 +245,10 @@ export interface LaunchMenuInput {
   sections: readonly LaunchSection[];
   /** Ollama is installed: Coding → Ollama and "Ollama models…". */
   ollama: boolean;
+  /** Ollama is known not to be installed: its rows are listed, offered for install. */
+  ollamaMissing?: boolean;
+  /** The OS and installers found (lib/install.ts). */
+  install?: LaunchTreeOptions["install"];
   /** Web Browser → Open (the native web engine). */
   webPage: boolean;
   /**
@@ -322,6 +326,8 @@ function launchItems(
     },
     chat: launch?.agentChat === true,
     ollama: launch?.ollama === true,
+    ollamaMissing: launch?.ollamaMissing === true,
+    ...(launch?.install ? { install: launch.install } : {}),
     anthropic: launch?.anthropic === true,
     ...(launch?.presets ? { presets: launch.presets } : {}),
   });
@@ -333,7 +339,9 @@ function launchItems(
         if (items.length > 0 && items.at(-1) !== SEP) items.push(SEP);
         continue;
       }
-      const { id, label } = launchNodeItem(node);
+      const { id, label: name } = launchNodeItem(node);
+      // A not-installed tool's item says so (its pick offers the install).
+      const label = node.install ? `${name} (Install…)` : name;
       if (plain(id, MAX_ID) && plain(label, MAX_LABEL)) {
         items.push(item(id, label));
       }

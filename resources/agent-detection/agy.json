@@ -1,0 +1,29 @@
+{
+  "//": "Antigravity CLI (Google's agy 1.5.24, closed source; a Go Bubble Tea TUI). confidence: low. Its screen could not be watched here: the strings are from the agy binary's own string table (Run this command?, Do you want to proceed? / Yes, accept this change, Yes, allow tool call / access / creation, No, and tell <agent> what to do differently, Waiting for approval, Press esc to interrupt generation.) and antigravity.google/docs/cli/using (y / n approve or decline a command, Esc stops the stream). Its idle prompt is unverified. The process is agy itself.",
+  "id": "agy",
+  "label": "Antigravity",
+  "confidence": "low",
+  "process": {
+    "names": ["agy"],
+    "argv": ["(^|/)agy$"]
+  },
+  "lines": 15,
+  "interrupt": "esc",
+  "blocked": [
+    { "id": "run-command", "text": "Run this command?" },
+    {
+      "id": "proceed",
+      "all": ["do you want to proceed?", "yes, accept this change"]
+    },
+    { "id": "allow", "regex": "Yes, allow (tool call|access|creation)" },
+    {
+      "id": "tell-differently",
+      "regex": "No, and tell .+ what to do differently"
+    },
+    { "id": "waiting-for-approval", "text": "Waiting for approval" }
+  ],
+  "working": [
+    { "id": "esc-to-interrupt", "text": "esc to interrupt" }
+  ],
+  "idle": []
+}

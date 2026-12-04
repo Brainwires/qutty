@@ -1,7 +1,8 @@
 /**
  * The agent CLIs' versions against what Qutty's adapters were verified on: Claude Code's
- * stream-json (lib/agent/claude-stream.ts) and Codex's app-server protocol
- * (lib/agent/codex-app-server.ts) change between releases, so a tile notes a CLI newer than the
+ * stream-json (lib/agent/claude-stream.ts), Codex's app-server protocol
+ * (lib/agent/codex-app-server.ts) and what Antigravity's `agy acp` sends over the Agent Client
+ * Protocol (lib/agent/acp.ts) change between releases, so a tile notes a CLI newer than the
  * newest tested one (a subtle notice, nothing blocks), and the adapters count the events they do
  * not know (the tile's debug info).
  *
@@ -16,6 +17,11 @@ export const TESTED_CLI = {
   claude: { name: "Claude Code", min: "2.1.300", max: "2.1.326" },
   /** codex-app-server.ts: `generate-ts` and a handshake on codex-cli 0.167.0. */
   codex: { name: "Codex", min: "0.160.0", max: "0.167.0" },
+  /**
+   * acp.ts and desktop/agent-acp.ts: `agy --help`, `agy acp --help` and the bundled changelog of
+   * agy 1.5.24 (no session was run).
+   */
+  agy: { name: "Antigravity", min: "1.5.0", max: "1.5.24" },
 } as const;
 
 export type TestedCli = keyof typeof TESTED_CLI;

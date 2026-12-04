@@ -594,6 +594,16 @@
         `model/list`, `thread/resume`), lib/agent/codex-app-server.ts and
         desktop/agent-codex.ts; the demo has a scripted server
         (lib/agent/codex-demo.ts).
+  - [x] An ACP adapter (the Agent Client Protocol, version 1): lib/agent/acp.ts
+        and desktop/agent-acp.ts, with Antigravity (`agy acp`) as its first
+        agent (docs/coding-tiles.md); the demo has a scripted agent
+        (lib/agent/acp-demo.ts).
+  - [ ] Antigravity: check the adapter against a real session (nothing was run
+        against a logged-in `agy`; the list is in docs/coding-tiles.md's
+        "Checked against"), the quota banner at start from `agy usage --json`
+        once its fields are known, a plan checklist instead of the one-line
+        notice, the `/` menu from its slash commands, a picker of past sessions
+        (`session/list`), `--add-dir`.
   - [x] An Ollama / API-key adapter through `lib/companion/inference-brain.ts`:
         lib/agent/inference-agent.ts (Read / Write / Edit / Bash, asked through
         `hooks.approve`), desktop/agent-inference.ts.
@@ -746,6 +756,10 @@ docs/agent-detection.md).
       meter, scoped Allow always, CLI version guard, retry/error notices,
       effort), Interface size + following system accessibility settings, Mooey's
       narrower head.
+- [x] v0.8.15: Coding ▸ Antigravity over a generic ACP adapter;
+      install-on-demand for every Terminal and Coding entry (+ Antigravity in
+      Terminal); Source Control Discard of untracked files on macOS; the
+      tile_move e2e flake.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

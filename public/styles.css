@@ -1860,6 +1860,52 @@ kbd {
 .close-window-gap {
   flex: 1;
 }
+/* "Claude Code isn't installed. Install it now?" (app/install-dialog.tsx) */
+.modal.install-dialog {
+  width: min(480px, 100%);
+}
+.install-text {
+  padding: 0 16px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.install-text p {
+  margin: 0 0 10px;
+}
+.install-text a {
+  color: var(--accent);
+}
+.install-command {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font: 11.5px/1.4 var(--mono);
+  color: var(--text);
+  background: rgba(var(--hi-rgb), 0.06);
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+.install-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+.install-gap {
+  flex: 1;
+}
+/* A `+` menu row whose tool is not installed: dimmed, with an "Install…" hint. */
+.launch-item.is-missing .menu-label,
+.launch-item.is-missing .launch-icon {
+  opacity: 0.6;
+}
+.launch-badge.launch-install {
+  color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.1);
+}
 .modal-head {
   flex: none;
   display: flex;

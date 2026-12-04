@@ -442,7 +442,8 @@ export function buildToolRegistry(
     "(Companion only.) Open a new tile. kind terminal (the default): the login shell, or a `+` " +
       'picker entry (profile: "shell:/bin/bash", "agent:claude", "ssh:myhost"); with command, ' +
       'that line is typed into the new tile and run. kind coding: a Coding tile (agent: "claude" ' +
-      '(default), "codex", "ollama" or "anthropic"; folder: where it works, "~" for home; ' +
+      '(default), "codex", "antigravity", "ollama" or "anthropic"; folder: where it works, "~" ' +
+      "for home; " +
       "preset: a Settings → Agents preset's name; model), as + ▾ → Coding opens one: talk to it " +
       "with prompt_agent. kind web: a web tile on url (as open_web). Returns the new tile's id " +
       "and name.",
