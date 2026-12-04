@@ -127,8 +127,22 @@ import {
   type AgentSnapshot,
   type AgentStartRequest,
   type AgentUpdate,
+  type QueueOp,
 } from "./agent/sessions.ts";
-import type { AgentMessage, PermissionDecision } from "./agent/adapter.ts";
+import type {
+  AgentKind,
+  AgentMessage,
+  AnswerDetail,
+  PermissionDecision,
+} from "./agent/adapter.ts";
+import {
+  claudeSessionInfo,
+  type PastSession,
+  type PastSessions,
+  sanitizePastSessions,
+  sortPast,
+} from "./agent/past-sessions.ts";
+import { type FileList, sanitizeFileList } from "./agent/mentions.ts";
 import { agentDefaultName } from "./agent/adapter.ts";
 import {
   DemoAccount,
@@ -161,7 +175,7 @@ import {
   windowCapabilities,
 } from "denext/desktop/window";
 import { appCapabilities, setBadge } from "denext/desktop/app";
-import { checkPermission, requestPermission } from "denext/mobile";
+import { checkPermission, requestPermission, saveFile } from "denext/mobile";
 import { isWindowsPage } from "./workspace/keys.ts";
 
 export type {
@@ -532,12 +546,18 @@ export interface PtyBackend {
   agentSend(id: string, message: AgentMessage): Promise<boolean>;
   /** Stop the turn under way. */
   agentInterrupt(id: string): Promise<boolean>;
-  /** Answer a permission question. */
+  /**
+   * Answer a permission question (with a question card's answers, a plan's next mode, a
+   * refusal's note).
+   */
   agentAnswer(
     id: string,
     requestId: string,
     decision: PermissionDecision,
+    detail?: AnswerDetail,
   ): Promise<boolean>;
+  /** Change the queue of messages waiting (edit, remove, clear, send now). */
+  agentQueue(id: string, op: QueueOp): Promise<boolean>;
   /**
    * Another model or effort (`""`: the default) or mode, the sandbox, or a new session (`fresh`).
    * A backend that can change them while it runs (an ACP agent) is not started over.
@@ -557,6 +577,22 @@ export interface PtyBackend {
   agentRevert(id: string, files: RevertTarget[]): Promise<RevertResult[]>;
   /** End the session (its tile closed). */
   agentStop(id: string): Promise<void>;
+  /**
+   * Folder `cwd`'s past sessions on backend `agent` (the Coding launch dialog's "Resume a past
+   * session"), newest first, or why there are none.
+   */
+  agentPastSessions(agent: AgentKind, cwd: string): Promise<PastSessions>;
+  /** Folder `cwd`'s files for the prompt box's `@` picker (git's list, else a walk). */
+  agentFiles(cwd: string): Promise<FileList>;
+  /**
+   * Save `text` to a file the user picks (the OS save panel, `suggestedName` proposed): its name,
+   * or `null` when the panel was cancelled. The demo keeps it in memory.
+   */
+  saveText(
+    text: string,
+    suggestedName: string,
+    type: string,
+  ): Promise<{ name: string; path?: string } | null>;
   /** Every agent session's updates (each page follows its own tiles' ids). */
   onAgent(cb: (update: AgentUpdate) => void): () => void;
 }
@@ -1184,8 +1220,16 @@ export function createDesktopBackend(
     async agentInterrupt(id) {
       return await hub.agentInterrupt({ id });
     },
-    async agentAnswer(id, requestId, decision) {
-      return await hub.agentAnswer({ id, requestId, decision });
+    async agentAnswer(id, requestId, decision, detail) {
+      return await hub.agentAnswer({
+        id,
+        requestId,
+        decision,
+        ...(detail ? { detail } : {}),
+      });
+    },
+    async agentQueue(id, op) {
+      return await hub.agentQueue({ id, op });
     },
     async agentRestart(id, patch) {
       return await hub.agentRestart({ id, ...patch }) as AgentSnapshot | null;
@@ -1201,6 +1245,22 @@ export function createDesktopBackend(
     },
     async agentStop(id) {
       await hub.agentStop({ id });
+    },
+    async agentPastSessions(agent, cwd) {
+      return sanitizePastSessions(
+        await hub.agentPastSessions({ agent, cwd }),
+        agent,
+      );
+    },
+    async agentFiles(cwd) {
+      return sanitizeFileList(await hub.agentFiles({ cwd }));
+    },
+    async saveText(text, suggestedName, type) {
+      // Denext's save panel (the `dialogs` capability): the runtime writes the file.
+      const saved = await saveFile(text, { suggestedName, types: [type] });
+      return saved
+        ? { name: saved.name, ...(saved.path ? { path: saved.path } : {}) }
+        : null;
     },
     onAgent: (cb) => {
       listenAgents();
@@ -1998,7 +2058,7 @@ export function createDemoBackend(): PtyBackend {
     emit: agentUpdates.emit,
     createAdapter: (spec) =>
       spec.agent === "codex"
-        ? new DemoCodexAdapter({ account: agentAccount })
+        ? new DemoCodexAdapter({ account: agentAccount, files: agentFiles })
         : spec.agent === "antigravity"
         ? new DemoAcpAdapter({ account: agentAccount })
         : new DemoAgentAdapter({
@@ -2280,16 +2340,15 @@ export function createDemoBackend(): PtyBackend {
         const rows = file ? historyRows(file) : [];
         return agents.start({
           ...req,
-          cwd: req.cwd.trim() === "~" || !req.cwd.trim()
-            ? "/Users/demo"
-            : req.cwd.trim().replace(/^~\//, "/Users/demo/"),
+          cwd: demoFolder(req.cwd),
           ...(rows.length > 0 ? { rows } : {}),
         });
       }),
     agentSend: (id, message) => attempt(() => agents.send(id, message)),
     agentInterrupt: (id) => agents.interrupt(id),
-    agentAnswer: (id, requestId, decision) =>
-      attempt(() => agents.answer(id, requestId, decision)),
+    agentAnswer: (id, requestId, decision, detail) =>
+      attempt(() => agents.answer(id, requestId, decision, detail)),
+    agentQueue: (id, op) => attempt(() => agents.queue(id, op)),
     agentRestart: (id, patch) =>
       attempt(() => agents.restart(id, patch) ?? null),
     agentRetry: (id) => attempt(() => agents.retry(id)),
@@ -2315,9 +2374,57 @@ export function createDemoBackend(): PtyBackend {
       return results;
     },
     agentStop: (id) => attempt(() => agents.stop(id)),
+    agentPastSessions: async (agent, cwd) => {
+      const folder = demoFolder(cwd);
+      if (agent === "claude") {
+        const sessions = agentHistory.list().flatMap((s) => {
+          const info = claudeSessionInfo(s.id, s.file);
+          return info ? [info] : [];
+        });
+        return { agent, sessions: sortPast(sessions) };
+      }
+      let sessions: PastSession[] | undefined = [];
+      if (agent === "codex") {
+        sessions = await new DemoCodexAdapter({
+          account: agentAccount,
+          files: agentFiles,
+        }).listThreads(folder);
+      } else if (agent === "antigravity") {
+        sessions = await new DemoAcpAdapter({ account: agentAccount })
+          .listSessions(folder);
+      }
+      return { agent, sessions: sessions ?? [] };
+    },
+    agentFiles: () =>
+      Promise.resolve({ files: [...DEMO_MENTION_FILES], source: "git" }),
+    saveText: (text, suggestedName) => {
+      // No save panel in a browser page: the e2e suite reads what was "saved".
+      const g = globalThis as { __e2eSaved?: { name: string; text: string }[] };
+      (g.__e2eSaved ??= []).push({ name: suggestedName, text });
+      return Promise.resolve({ name: suggestedName });
+    },
     onAgent: (cb) => agentUpdates.on(cb),
   };
 }
+
+/** A folder the demo's page names, absolute (`~` is `/Users/demo`). */
+function demoFolder(raw: string): string {
+  const cwd = raw.trim();
+  return cwd === "~" || !cwd
+    ? "/Users/demo"
+    : cwd.replace(/^~\//, "/Users/demo/");
+}
+
+/** The demo's files for the `@` picker (as `git ls-files` would list them). */
+const DEMO_MENTION_FILES = [
+  "README.md",
+  "notes.md",
+  "src/app.ts",
+  "src/greet.ts",
+  "src/greet_test.ts",
+  "docs/getting started.md",
+  "deno.json",
+];
 
 // ---------------------------------------------------------------------------------------------
 // Selection

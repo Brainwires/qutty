@@ -18,10 +18,22 @@
  *   in" (an assistant `error: authentication_failed` and a failed result): the login card; again
  *   (Retry), a one-line answer;
  * - a prompt with `limits`: a `rate_limit_event` (90% of the weekly limit), an `api_retry` (a
- *   429), a `compact_boundary`, an event type the parser does not know, then a one-line answer.
+ *   429), a `compact_boundary`, an event type the parser does not know, then a one-line answer;
+ * - a prompt with `question`: an AskUserQuestion (a single choice with Other, and a multiple
+ *   choice), asked through `hooks.ask`, then an answer saying what was picked;
+ * - a prompt with `propose`: an ExitPlanMode with a plan; approved, a `system/status` with the
+ *   permission mode it goes on in (the header follows) and a line; kept, a line;
+ * - a prompt with `todo`: TodoWrite three times as its steps move on (the checklist), then an
+ *   answer;
+ * - a prompt with `subagent`: a Task whose subagent thinks, reads `notes.md` and answers, its lines
+ *   carrying `parent_tool_use_id` (nested under the Task), then the Task's result and an answer.
+ *
+ * - a prompt `/compact`: a `compact_boundary` and the turn's end.
  *
  * Every API message reports its `usage` and each result its `modelUsage` (a 200k window), so the
- * header's context meter shows.
+ * header's context meter shows. Each `system/init` lists slash commands, a skill, a subagent and
+ * two MCP servers (the prompt box's `/` menu, the header menu's MCP servers), and the demo's
+ * "transcript files" start with one past session (the launch dialog's Resume a past session).
  *
  * The session's permission mode counts as Claude Code's would: `plan` only looks, `acceptEdits`
  * and `bypassPermissions` edit without asking.
@@ -36,12 +48,14 @@
  * @module
  */
 
-import type {
-  AgentAdapter,
-  AgentHooks,
-  AgentMessage,
-  AgentSessionSpec,
-  AgentSink,
+import {
+  type AgentAdapter,
+  type AgentHooks,
+  type AgentMessage,
+  type AgentSessionSpec,
+  type AgentSink,
+  askUser,
+  type PermissionMode,
 } from "./adapter.ts";
 import { ClaudeStreamParser } from "./claude-stream.ts";
 import type { RevertFs } from "./changes.ts";
@@ -93,9 +107,48 @@ export class DemoAccount {
   }
 }
 
+/** The demo's one past Claude Code session (the launch dialog's "Resume a past session"). */
+const DEMO_PAST_CLAUDE = "demo-past-0000-4000-8000-000000000001";
+
+/** The past session's "transcript file" lines (a day old). */
+function pastLines(): string[] {
+  const at = (min: number) =>
+    new Date(Date.now() - 86_400_000 + min * 60_000).toISOString();
+  return [
+    { type: "summary", summary: "Summarise notes.md", leafUuid: "x" },
+    {
+      type: "user",
+      timestamp: at(0),
+      sessionId: DEMO_PAST_CLAUDE,
+      message: { role: "user", content: "Summarise notes.md for me" },
+    },
+    {
+      type: "assistant",
+      timestamp: at(1),
+      sessionId: DEMO_PAST_CLAUDE,
+      message: {
+        id: "msg_past_1",
+        role: "assistant",
+        content: [{
+          type: "text",
+          text: "notes.md has two lines: a greeting and a second line.",
+        }],
+      },
+    },
+  ].map((l) => JSON.stringify(l));
+}
+
 /** The demo's "transcript files": each session's lines, as Claude Code writes them. */
 export class DemoHistory {
-  #sessions = new Map<string, string[]>();
+  #sessions = new Map<string, string[]>([[DEMO_PAST_CLAUDE, pastLines()]]);
+
+  /** Every session's id and "file", newest first. */
+  list(): { id: string; file: string }[] {
+    return [...this.#sessions].reverse().map(([id, lines]) => ({
+      id,
+      file: lines.join("\n"),
+    }));
+  }
 
   append(sessionId: string, line: Record<string, unknown>): void {
     let lines = this.#sessions.get(sessionId);
@@ -161,6 +214,8 @@ export class DemoAgentAdapter implements AgentAdapter {
   #files: DemoFiles;
   #history: DemoHistory | undefined;
   #account: DemoAccount;
+  /** The permission mode it is in (a plan approved changes it). */
+  #mode: PermissionMode = "default";
 
   constructor(
     opts: { files?: DemoFiles; history?: DemoHistory; account?: DemoAccount } =
@@ -180,6 +235,7 @@ export class DemoAgentAdapter implements AgentAdapter {
     this.#spec = spec;
     this.#sink = sink;
     this.#hooks = hooks;
+    this.#mode = spec.permissionMode ?? "default";
     this.#session = spec.resumeId ??
       `demo-${
         Math.random().toString(16).slice(2, 10)
@@ -255,7 +311,7 @@ export class DemoAgentAdapter implements AgentAdapter {
     const prompt = message.text.toLowerCase();
     const step = prompt.includes("slow") ? 400 : 25;
     const started = Date.now();
-    const mode = this.#spec?.permissionMode ?? "default";
+    const mode = this.#mode;
     this.#history?.append(this.#session, {
       type: "user",
       message: { role: "user", content: message.text },
@@ -267,6 +323,14 @@ export class DemoAgentAdapter implements AgentAdapter {
       session_id: this.#session,
       model: this.#spec?.model ?? "claude-opus-5-5",
       permissionMode: mode,
+      // The `/` menu's agent entries, and the header menu's MCP servers.
+      slash_commands: ["compact", "context", "review", "release-notes"],
+      skills: ["release-notes"],
+      agents: ["code-reviewer"],
+      mcp_servers: [
+        { name: "qutty", status: "connected" },
+        { name: "docs", status: "needs-auth" },
+      ],
     });
     const msgStart = () => {
       const id = `msg_demo_${++this.#msg}`;
@@ -441,6 +505,15 @@ export class DemoAgentAdapter implements AgentAdapter {
       await text("Still here after the compaction.");
       return end(false, "Still here after the compaction.", 9);
     }
+    // `/compact` (Claude Code compacts, and says so), and a slash command run as text.
+    if (/^\/compact\b/.test(message.text.trim())) {
+      this.#line({
+        type: "system",
+        subtype: "compact_boundary",
+        compact_metadata: { trigger: "manual", pre_tokens: 52_000 },
+      });
+      return end(false, "", 0);
+    }
     const link = /^link (\S+)$/i.exec(message.text.trim());
     if (link) {
       const answer = `Here is [the page](${link[1]}).`;
@@ -450,6 +523,180 @@ export class DemoAgentAdapter implements AgentAdapter {
     if (prompt.includes("hello") && !prompt.includes("slow")) {
       await text("Hello! I am the demo agent.");
       return end(false, "Hello! I am the demo agent.", 9);
+    }
+    if (prompt.includes("question")) {
+      const input = {
+        questions: [
+          {
+            question: "Which greeting should notes.md use?",
+            header: "Greeting",
+            multiSelect: false,
+            options: [
+              { label: "hello", description: "Friendly" },
+              { label: "goodbye", description: "Parting" },
+            ],
+          },
+          {
+            question: "Which files should I touch?",
+            header: "Files",
+            multiSelect: true,
+            options: [
+              { label: "notes.md", description: "The notes" },
+              { label: "README.md", description: "The readme" },
+            ],
+          },
+        ],
+      };
+      let said = "";
+      await tool("AskUserQuestion", input, async () => {
+        const answer = await askUser(this.#hooks!, {
+          toolName: "AskUserQuestion",
+          input,
+          toolUseId: `toolu_demo_${this.#msg}`,
+        });
+        if (answer.decision === "deny") {
+          return { text: "The user dismissed the question.", isError: true };
+        }
+        said = input.questions.map((q) =>
+          `"${q.question}"="${(answer.answers?.[q.question] ?? []).join(", ")}"`
+        ).join(", ");
+        return {
+          text:
+            `User has answered your questions: ${said}. You can now continue with the user's answers in mind.`,
+        };
+      });
+      if (!live()) return;
+      const reply = said ? `Thanks: ${said}.` : "You dismissed the question.";
+      await text(reply);
+      return end(false, reply, 12);
+    }
+    if (prompt.includes("propose")) {
+      await text("Here is my plan.");
+      if (!live()) return;
+      const input = {
+        plan:
+          "## Plan\n\n1. Read **notes.md**\n2. Change the greeting\n3. Show the diff",
+      };
+      let approved: PermissionMode | undefined;
+      await tool("ExitPlanMode", input, async () => {
+        const answer = await askUser(this.#hooks!, {
+          toolName: "ExitPlanMode",
+          input,
+          toolUseId: `toolu_demo_${this.#msg}`,
+        });
+        if (answer.decision === "deny") {
+          return {
+            text: answer.message ?? "The user wants to keep planning.",
+            isError: true,
+          };
+        }
+        approved = answer.mode ?? "default";
+        return {
+          text:
+            "User has approved your plan. You can now start coding. Start with updating your todo list if applicable",
+        };
+      });
+      if (!live()) return;
+      if (approved) {
+        // Claude Code says the mode it goes on in.
+        this.#mode = approved;
+        this.#line({
+          type: "system",
+          subtype: "status",
+          status: null,
+          permissionMode: approved,
+        });
+        await text(`Approved: going ahead in ${approved} mode.`);
+        return end(false, "Approved.", 12);
+      }
+      await text("I'll keep planning.");
+      return end(false, "Kept planning.", 8);
+    }
+    if (prompt.includes("todo")) {
+      const steps = [
+        ["Read notes.md", "Reading notes.md"],
+        ["Change the greeting", "Changing the greeting"],
+        ["Check the diff", "Checking the diff"],
+      ];
+      for (let done = 0; done <= steps.length; done++) {
+        const todos = steps.map(([content, activeForm], i) => ({
+          content,
+          activeForm,
+          status: i < done
+            ? "completed"
+            : i === done
+            ? "in_progress"
+            : "pending",
+        }));
+        await tool("TodoWrite", { todos }, () =>
+          Promise.resolve({
+            text:
+              "Todos have been modified successfully. Ensure that you continue to use the todo list to track your progress.",
+          }));
+        if (!live()) return;
+        await this.#sleep(step * 2);
+        if (!live()) return;
+      }
+      await text("All three steps are done.");
+      return end(false, "All three steps are done.", 20);
+    }
+    if (prompt.includes("subagent")) {
+      const input = {
+        description: "Count the lines",
+        prompt: "Count the lines in notes.md",
+        subagent_type: "general-purpose",
+      };
+      await tool("Task", input, async () => {
+        const parent = `toolu_demo_${this.#msg}`;
+        const sub = (v: Record<string, unknown>) =>
+          this.#line({ ...v, parent_tool_use_id: parent });
+        sub({
+          type: "user",
+          message: { role: "user", content: input.prompt },
+        });
+        sub({
+          type: "assistant",
+          message: {
+            id: `msg_demo_sub_${this.#msg}_1`,
+            content: [
+              { type: "thinking", thinking: "I should read the file." },
+              { type: "text", text: "Reading notes.md." },
+            ],
+          },
+        });
+        await this.#sleep(step);
+        const readId = `toolu_demo_sub_${this.#msg}`;
+        sub({
+          type: "assistant",
+          message: {
+            id: `msg_demo_sub_${this.#msg}_2`,
+            content: [{
+              type: "tool_use",
+              id: readId,
+              name: "Read",
+              input: { file_path: `${DEMO_CWD}/notes.md` },
+            }],
+          },
+        });
+        await this.#sleep(step);
+        sub({
+          type: "user",
+          message: {
+            role: "user",
+            content: [{
+              type: "tool_result",
+              tool_use_id: readId,
+              content: "1\thello from a file\n2\tsecond line",
+            }],
+          },
+          tool_use_result: { type: "text", file: { numLines: 2 } },
+        });
+        await this.#sleep(step);
+        return { text: "notes.md has 2 lines." };
+      });
+      if (!live()) return;
+      await text("The subagent says notes.md has 2 lines.");
+      return end(false, "notes.md has 2 lines.", 14);
     }
     // Thinking (empty text, as Claude Code shows it), with a token estimate.
     const thinkId = msgStart();

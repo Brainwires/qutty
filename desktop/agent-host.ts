@@ -13,12 +13,15 @@ import {
   AgentSessions,
   type AgentStartRequest,
   type AgentUpdate,
+  type QueueOp,
 } from "../lib/agent/sessions.ts";
+import { sanitizeAnswers } from "../lib/agent/interactive.ts";
 import {
   AGENT_KINDS,
   type AgentAdapter,
   type AgentKind,
   type AgentSessionSpec,
+  type AnswerDetail,
   PERMISSION_MODES,
   type PermissionMode,
 } from "../lib/agent/adapter.ts";
@@ -205,6 +208,41 @@ export const agentStartInput = objectSchema<AgentStartInput>((v, issues) => {
   };
 });
 
+/** A folder the page names (`~`, `~/x`, absolute), made absolute and checked; throws if not one. */
+export async function agentFolder(raw: string, home: string): Promise<string> {
+  const trimmed = raw.trim();
+  const cwd = trimmed === "~"
+    ? home
+    : trimmed.startsWith("~/")
+    ? `${home.replace(/\/+$/, "")}/${trimmed.slice(2)}`
+    : trimmed;
+  if (!cwd.startsWith("/")) throw new Error(`not an absolute folder: ${raw}`);
+  const info = await Deno.stat(cwd).catch(() => undefined);
+  if (!info?.isDirectory) throw new Error(`no such folder: ${raw}`);
+  return cwd.length > 1 ? cwd.replace(/\/+$/, "") : cwd;
+}
+
+/** `agentPastSessions`' input: the backend and the folder. */
+export const pastSessionsInput = objectSchema<
+  { agent: AgentKind; cwd: string }
+>(
+  (v, issues) => {
+    const agent = AGENT_KINDS.find((k) => k === v.agent);
+    if (!agent) {
+      issues.push({
+        message: `agent is one of ${AGENT_KINDS.join(", ")}`,
+        path: ["agent"],
+      });
+    }
+    return { agent: agent ?? "claude", cwd: str(v, "cwd", issues, 4096) };
+  },
+);
+
+/** `agentFiles`' input: the folder. */
+export const filesInput = objectSchema<{ cwd: string }>((v, issues) => ({
+  cwd: str(v, "cwd", issues, 4096),
+}));
+
 /**
  * The session request for `input`: the folder made absolute (`~` is the home folder) and checked,
  * the saved rows sanitized. A resumed session's rows come from `history` (Claude Code's own
@@ -217,16 +255,7 @@ export async function agentStartRequest(
   owner: string | undefined,
   history?: (cwd: string, sessionId: string) => Promise<Row[]>,
 ): Promise<AgentStartRequest> {
-  const raw = input.cwd.trim();
-  const cwd = raw === "~"
-    ? home
-    : raw.startsWith("~/")
-    ? `${home.replace(/\/+$/, "")}/${raw.slice(2)}`
-    : raw;
-  if (!cwd.startsWith("/")) throw new Error(`not an absolute folder: ${raw}`);
-  const info = await Deno.stat(cwd).catch(() => undefined);
-  if (!info?.isDirectory) throw new Error(`no such folder: ${raw}`);
-  const folder = cwd.length > 1 ? cwd.replace(/\/+$/, "") : cwd;
+  const folder = await agentFolder(input.cwd, home);
   // Claude Code's transcript file: a Codex thread or an in-process session has none.
   const fromFile = input.resumeId && history && !input.agent
     ? await history(folder, input.resumeId).catch(() => [])
@@ -344,7 +373,12 @@ export const sendAgentInput = objectSchema<{ id: string; message: unknown }>(
 );
 
 export const answerAgentInput = objectSchema<
-  { id: string; requestId: string; decision: "allow" | "always" | "deny" }
+  {
+    id: string;
+    requestId: string;
+    decision: "allow" | "always" | "deny";
+    detail?: AnswerDetail;
+  }
 >((v, issues) => {
   const decision = (["allow", "always", "deny"] as const).find((d) =>
     d === v.decision
@@ -355,12 +389,58 @@ export const answerAgentInput = objectSchema<
       path: ["decision"],
     });
   }
+  // A question card's answers, a plan's next mode, a refusal's note.
+  const raw = typeof v.detail === "object" && v.detail !== null
+    ? v.detail as Record<string, unknown>
+    : {};
+  const answers = sanitizeAnswers(raw.answers);
+  const mode = PERMISSION_MODES.find((m) => m === raw.mode);
+  const message = typeof raw.message === "string" && raw.message.trim()
+    ? raw.message.slice(0, 4000)
+    : undefined;
+  const detail: AnswerDetail = {
+    ...(answers ? { answers } : {}),
+    ...(mode ? { mode } : {}),
+    ...(message ? { message } : {}),
+  };
   return {
     id: str(v, "id", issues, 64),
     requestId: str(v, "requestId", issues, 128),
     decision: decision ?? "deny",
+    ...(Object.keys(detail).length > 0 ? { detail } : {}),
   };
 });
+
+/** `agentQueue`'s input: the session and the change to its queue. */
+export const queueAgentInput = objectSchema<{ id: string; op: QueueOp }>(
+  (v, issues) => {
+    const id = str(v, "id", issues, 64);
+    const raw = typeof v.op === "object" && v.op !== null
+      ? v.op as Record<string, unknown>
+      : {};
+    const index = typeof raw.index === "number" && Number.isInteger(raw.index)
+      ? raw.index
+      : -1;
+    const was = typeof raw.was === "string" ? raw.was : "";
+    switch (raw.op) {
+      case "clear":
+      case "sendNow":
+        return { id, op: { op: raw.op } };
+      case "remove":
+        return { id, op: { op: "remove", index, was } };
+      case "edit":
+        if (typeof raw.text === "string" && raw.text.length <= 100_000) {
+          return { id, op: { op: "edit", index, was, text: raw.text } };
+        }
+    }
+    issues.push({
+      message:
+        "op is edit (index, was, text), remove (index, was), clear or sendNow",
+      path: ["op"],
+    });
+    return { id, op: { op: "clear" } };
+  },
+);
 
 export const restartAgentInput = objectSchema<
   { id: string } & AgentRestartPatch

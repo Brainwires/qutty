@@ -10,6 +10,7 @@ import {
   claudeAgentArgv,
   claudeAgentFlags,
   ClaudeStreamParser,
+  FORWARD_SUBAGENT_TEXT,
   interruptLine,
   isModelName,
   isSessionId,
@@ -98,16 +99,18 @@ Deno.test("argv: env sets the tile's hub variables, bash goes raw and prints the
     env: { QUTTY_SOCK: "/tmp/q/agent-1.sock", QUTTY_TILE_ID: "agent-1" },
   });
   assertEquals(program, "/usr/bin/env");
-  assertEquals(args.slice(0, 4), [
+  assertEquals(args.slice(0, 5), [
     "QUTTY_SOCK=/tmp/q/agent-1.sock",
     "QUTTY_TILE_ID=agent-1",
+    // A subagent's text and thinking too (an environment variable: an older CLI ignores it).
+    `${FORWARD_SUBAGENT_TEXT}=1`,
     "/bin/bash",
     "-c",
   ]);
-  assert(args[4].includes("stty raw -echo"));
-  assert(args[4].includes(AGENT_READY));
-  assertEquals(args[5], "/bin/claude");
-  assertEquals(args[6], "-p");
+  assert(args[5].includes("stty raw -echo"));
+  assert(args[5].includes(AGENT_READY));
+  assertEquals(args[6], "/bin/claude");
+  assertEquals(args[7], "-p");
 });
 
 Deno.test("input: a plain prompt, attachments as image and text blocks, the interrupt", () => {
@@ -150,6 +153,10 @@ Deno.test("parser: an edit turn — session, thinking, tools with their details,
   const events = all.filter((e) => e.kind !== "context");
   assertEquals(events.map((e) => e.kind), [
     "session",
+    // Its `system/init` lists its MCP servers (the hub's `qutty`, connected).
+    "mcp",
+    // Its `system/init` says the permission mode (`default`).
+    "permissionMode",
     "thinking",
     "thinking",
     "thinking",
@@ -255,6 +262,8 @@ Deno.test("parser: subagent lines, terminal noise and bad JSON", () => {
       "Error: something broke\n{not json\n",
   );
   assertEquals(events, [
+    // A subagent's text: nested under the tool call that started it.
+    { kind: "text", id: "m:t1", delta: "sub", parent: "toolu_1", at: 7 },
     // A plain line that reads like an error is kept for the next error row.
     { kind: "stderr", text: "Error: something broke", at: 7 },
     { kind: "log", message: "{not json", at: 7 },

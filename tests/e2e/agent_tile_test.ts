@@ -22,62 +22,8 @@ import { type App, suite, waitFor } from "./harness.ts";
 import { tileSel } from "./ssh_helpers.ts";
 import { linkCalls } from "./link_helpers.ts";
 import { withPages } from "./web_helpers.ts";
+import { openAgent, prompt } from "./agent_helpers.ts";
 import { pickInSub } from "./launch_helpers.ts";
-
-/**
- * Open Coding → Claude Code (or `item`, another backend's) from the + menu in `cwd`; the new
- * tile's id, once focused.
- */
-async function openAgent(
-  app: App,
-  cwd = "~/project",
-  item = "launch-agent-chat",
-): Promise<string> {
-  await pickInSub(app, "coding", `[data-testid=${item}]`);
-  await waitFor(
-    () => app.exists("[data-testid=agent-launch-cwd]"),
-    3000,
-    "the folder question",
-  );
-  await app.eval((v: string) => {
-    const el = document.querySelector<HTMLInputElement>(
-      "[data-testid=agent-launch-cwd]",
-    )!;
-    el.value = v;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  }, cwd);
-  await app.click("[data-testid=agent-launch-open]");
-  const id = await waitFor(
-    () =>
-      app.eval(() =>
-        document.querySelector<HTMLElement>(
-          "[data-testid=tile][data-agent-tile=true][data-focused=true]",
-        )?.dataset.id ?? null
-      ),
-    5000,
-    "a focused agent tile",
-  );
-  // Its session opened (the prompt box is enabled) and has the keyboard.
-  await waitFor(
-    () =>
-      app.eval((s: string) => {
-        const el = document.querySelector<HTMLTextAreaElement>(s);
-        return !!el && !el.disabled && document.activeElement === el;
-      }, `${tileSel(id)} [data-testid=agent-input]`),
-    5000,
-    "the prompt box to take the keyboard",
-  );
-  return id;
-}
-
-/** Type `text` into agent tile `id`'s prompt box and press Enter. */
-async function prompt(app: App, id: string, text: string): Promise<void> {
-  await app.eval((s: string) => {
-    document.querySelector<HTMLTextAreaElement>(s)!.focus();
-  }, `${tileSel(id)} [data-testid=agent-input]`);
-  await app.page.keyboard.type(text);
-  await app.press("Enter");
-}
 
 /** The tile's row types, top to bottom (tool rows as `tool:<name>`, groups as `group`). */
 function rowKinds(app: App, id: string): Promise<string[]> {
@@ -662,7 +608,7 @@ suite("agent tile", (test) => {
     assertEquals(edits, ["denied", "done", "done"]);
   });
 
-  test("Escape interrupts a turn; a message typed meanwhile waits in the queue", async (app) => {
+  test("Escape interrupts a turn; the queue stays (edited, one removed) until Send now", async (app) => {
     const id = await openAgent(app);
     await prompt(app, id, "slow job");
     await waitFor(
@@ -676,23 +622,65 @@ suite("agent tile", (test) => {
     );
     // Typed while it works: queued, not sent.
     await prompt(app, id, "hello after");
+    await prompt(app, id, "hello extra");
+    const queue = `${tileSel(id)} [data-testid=agent-queue]`;
+    const queued = () =>
+      app.eval(
+        (s: string) =>
+          [...document.querySelectorAll(`${s} .agent-queued-text`)].map((e) =>
+            e.textContent
+          ),
+        queue,
+      );
     await waitFor(
-      () => app.exists(`${tileSel(id)} [data-testid=agent-queue]`),
+      async () => (await queued()).length === 2,
       3000,
       "the queue",
     );
     assert(await app.exists(`${tileSel(id)} [data-testid=agent-stop]`));
+    // Edit the first before it goes, remove the second.
+    await app.click(`${queue} [data-testid=agent-queued-edit]`);
+    await app.eval((s: string) => {
+      const el = document.querySelector<HTMLTextAreaElement>(s)!;
+      el.value = "hello edited";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }, `${queue} [data-testid=agent-queued-input]`);
+    await app.click(`${queue} [data-testid=agent-queued-save]`);
+    await waitFor(
+      async () => (await queued())[0] === "hello edited",
+      3000,
+      "the edited message",
+    );
+    await app.click(
+      `${queue} [data-testid=agent-queued]:nth-child(2) [data-testid=agent-queued-remove]`,
+    );
+    await waitFor(
+      async () => (await queued()).length === 1,
+      3000,
+      "one message left",
+    );
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.focus();
+    }, `${tileSel(id)} [data-testid=agent-input]`);
     await app.press("Escape");
     assertEquals(await waitForFooter(app, id), "interrupted");
-    // The interrupt dropped the queue; nothing else ran.
-    assert(!(await app.exists(`${tileSel(id)} [data-testid=agent-queue]`)));
+    // The interrupt kept the queue, paused: nothing else ran.
+    await waitFor(
+      async () => (await app.attr(queue, "data-paused")) === "true",
+      3000,
+      "the paused queue",
+    );
     const kinds = await rowKinds(app, id);
     assert(kinds.includes("notice"), `${kinds}`);
     assertEquals(kinds.filter((k) => k === "user").length, 1);
+    // Send now: it goes.
+    await app.click(`${tileSel(id)} [data-testid=agent-queue-send]`);
+    assertEquals(await waitForFooter(app, id, 2), "done");
+    assert(!(await app.exists(queue)));
     // A queued message runs once the turn ends on its own.
     await prompt(app, id, "hello one");
     await prompt(app, id, "hello two");
-    assertEquals(await waitForFooter(app, id, 3), "done");
+    assertEquals(await waitForFooter(app, id, 4), "done");
     const users = await app.eval(
       (s: string) =>
         [...document.querySelectorAll(`${s} .agent-user-text`)].map((e) =>
@@ -700,7 +688,190 @@ suite("agent tile", (test) => {
         ),
       tileSel(id),
     );
-    assertEquals(users, ["slow job", "hello one", "hello two"]);
+    assertEquals(users, [
+      "slow job",
+      "hello edited",
+      "hello one",
+      "hello two",
+    ]);
+  });
+
+  test("a question card: an option, a multiple choice with Other, Answer; the agent hears it", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "ask me a question");
+    const card = `${tileSel(id)} [data-testid=agent-question]`;
+    await waitFor(
+      () => app.exists(`${card}.is-open`),
+      5000,
+      "the question card",
+    );
+    // It waits for the user: Needs you.
+    assertEquals(
+      await app.attr(`${tileSel(id)} [data-testid=agent-dot]`, "data-group"),
+      "needs",
+    );
+    const q = (n: number) => `${card} fieldset:nth-of-type(${n})`;
+    // Answer stays off until every question has an answer.
+    await app.click(`${q(1)} [data-label=goodbye]`);
+    assert(
+      await app.eval(
+        (s: string) => document.querySelector<HTMLButtonElement>(s)!.disabled,
+        `${card} [data-testid=agent-question-submit]`,
+      ),
+    );
+    await app.click(`${q(2)} [data-label="notes.md"]`);
+    await app.click(`${q(2)} [data-testid=agent-question-other]`);
+    await app.page.keyboard.type("CHANGELOG.md");
+    await app.click(`${card} [data-testid=agent-question-submit]`);
+    assertEquals(await waitForFooter(app, id), "done");
+    assertEquals(await app.attr(card, "data-decision"), "allow");
+    const done = await app.eval(
+      (s: string) =>
+        [...document.querySelectorAll(`${s} [data-testid=agent-question-done]`)]
+          .map((e) => e.textContent?.replace(/^\W+/, "").trim()),
+      card,
+    );
+    assertEquals(done, ["goodbye", "notes.md, CHANGELOG.md"]);
+    const reply = await app.eval(
+      (s: string) =>
+        [...document.querySelectorAll(`${s} .agent-text`)].at(-1)
+          ?.textContent ?? "",
+      tileSel(id),
+    );
+    assert(
+      reply.includes('"Which files should I touch?"="notes.md, CHANGELOG.md"'),
+      reply,
+    );
+  });
+
+  test("a plan card: the plan as markdown; Approve + accept edits; the header's mode follows", async (app) => {
+    const id = await openAgent(app);
+    const mode = `${tileSel(id)} [data-testid=agent-mode]`;
+    await app.click(mode);
+    await app.click(`[data-testid=agent-modes] [data-mode=plan]`);
+    await waitFor(
+      async () => (await app.attr(mode, "data-mode")) === "plan",
+      3000,
+      "plan mode",
+    );
+    await prompt(app, id, "propose a change");
+    const card = `${tileSel(id)} [data-testid=agent-plan]`;
+    await waitFor(
+      () => app.exists(`${card} [data-testid=agent-plan-approve-edits]`),
+      5000,
+      "the plan card",
+    );
+    assert(await app.exists(`${card} [data-testid=agent-plan-body] .md-h`));
+    assertEquals(
+      await app.eval(
+        (s: string) => document.querySelectorAll(s).length,
+        `${card} [data-testid=agent-plan-body] .md-li`,
+      ),
+      3,
+    );
+    await app.click(`${card} [data-testid=agent-plan-approve-edits]`);
+    assertEquals(await waitForFooter(app, id), "done");
+    assertEquals(await app.attr(card, "data-decision"), "allow");
+    assert(
+      (await textIn(app, id, "[data-testid=agent-plan-done]")).includes(
+        "Approved (accept edits)",
+      ),
+    );
+    // Claude Code left plan mode: the header says so (no restart).
+    await waitFor(
+      async () => (await app.attr(mode, "data-mode")) === "acceptEdits",
+      3000,
+      "the header in accept edits",
+    );
+  });
+
+  test("the checklist: TodoWrite's steps in a sticky panel over the transcript; it collapses", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "work through the todo list");
+    const panel = `${tileSel(id)} [data-testid=agent-todos]`;
+    await waitFor(() => app.exists(panel), 5000, "the checklist");
+    assertEquals(await waitForFooter(app, id), "done");
+    assertEquals(
+      [await app.attr(panel, "data-done"), await app.attr(panel, "data-total")],
+      ["3", "3"],
+    );
+    const marks = await app.eval(
+      (s: string) =>
+        [...document.querySelectorAll<HTMLElement>(
+          `${s} [data-testid=agent-todo]`,
+        )]
+          .map((e) => e.dataset.status),
+      panel,
+    );
+    assertEquals(marks, ["completed", "completed", "completed"]);
+    // Each TodoWrite is a compact row: how far it had got, not raw JSON.
+    const rows = await app.eval(
+      (s: string) =>
+        [
+          ...document.querySelectorAll(
+            `${s} [data-testid=agent-tool][data-tool=TodoWrite] .agent-tool-arg`,
+          ),
+        ].map((e) => e.textContent),
+      tileSel(id),
+    );
+    assertEquals(rows, [
+      "(0/3 done · Reading notes.md)",
+      "(1/3 done · Changing the greeting)",
+      "(2/3 done · Checking the diff)",
+      "(3/3 done)",
+    ]);
+    // Collapsed: the count and nothing else.
+    await app.click(`${panel} [data-testid=agent-todos-head]`);
+    assertEquals(await app.attr(panel, "data-open"), null);
+    assert(!(await app.exists(`${panel} [data-testid=agent-todo]`)));
+    // The first TodoWrite row expands to the list as it was then.
+    const head = `${
+      tileSel(id)
+    } [data-testid=agent-tool][data-tool=TodoWrite] [data-testid=agent-tool-head]`;
+    await app.eval((s: string) => {
+      document.querySelector(s)!.scrollIntoView({ block: "center" });
+    }, head);
+    await app.click(head);
+    await waitFor(
+      () =>
+        app.exists(
+          `${
+            tileSel(id)
+          } [data-testid=agent-tool][data-tool=TodoWrite] [data-testid=agent-todo][data-status=in_progress]`,
+        ),
+      3000,
+      "the first row's snapshot",
+    );
+  });
+
+  test("a subagent: its work nested under the Task, collapsed to how many tools; expanded", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "use a subagent");
+    assertEquals(await waitForFooter(app, id), "done");
+    const task = `${tileSel(id)} [data-testid=agent-subagent]`;
+    assertEquals(await app.attr(task, "data-status"), "done");
+    assertEquals(
+      (await textIn(app, id, "[data-testid=agent-subagent-progress]"))
+        .replace(/^\W+/, "").trim(),
+      "1 tool",
+    );
+    // The subagent's rows are not in the transcript's own list.
+    const kinds = await rowKinds(app, id);
+    assert(!kinds.includes("tool:Read"), `${kinds}`);
+    assert(!(await app.exists(`${task} [data-testid=agent-subagent-log]`)));
+    await app.click(`${task} [data-testid=agent-subagent-head]`);
+    const log = `${task} [data-testid=agent-subagent-log]`;
+    await waitFor(() => app.exists(log), 3000, "the subagent's work");
+    assert(await app.exists(`${log} [data-testid=agent-tool][data-tool=Read]`));
+    assert(await app.exists(`${log} [data-type=thinking]`));
+    const said = await app.eval(
+      (s: string) =>
+        [...document.querySelectorAll(`${s} .agent-text`)].map((e) =>
+          e.textContent?.replace(/^●\s*/, "").trim()
+        ),
+      log,
+    );
+    assertEquals(said, ["Reading notes.md.", "notes.md has 2 lines."]);
   });
 
   test("the Agents panel: Needs you, Working, To review; a click focuses", async (app) => {
@@ -1480,5 +1651,397 @@ suite("agent tile", (test) => {
     // It goes on from there.
     await prompt(app, id, "hello again");
     assertEquals(await waitForFooter(app, id, 2), "done");
+  });
+
+  test("the / menu: the agent's commands filtered, ↓ and Enter insert one; /model opens the picker", async (app) => {
+    const id = await openAgent(app);
+    // The first turn's init lists the agent's commands, skills and subagents.
+    await prompt(app, id, "hello");
+    assertEquals(await waitForFooter(app, id), "done");
+    const input = `${tileSel(id)} [data-testid=agent-input]`;
+    const menu = `${
+      tileSel(id)
+    } [data-testid=agent-complete][data-kind=command]`;
+    const keys = () =>
+      app.eval(
+        (s: string) =>
+          [...document.querySelectorAll<HTMLElement>(
+            `${s} [data-testid=agent-complete-item]`,
+          )].map((e) => e.dataset.key ?? ""),
+        tileSel(id),
+      );
+    const value = () =>
+      app.eval(
+        (s: string) => document.querySelector<HTMLTextAreaElement>(s)!.value,
+        input,
+      );
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.focus();
+    }, input);
+    await app.page.keyboard.type("/");
+    await waitFor(() => app.exists(menu), 3000, "the / menu");
+    const all = await keys();
+    assertEquals(all.slice(0, 3), [
+      "local:clear",
+      "local:model",
+      "local:compact",
+    ]);
+    assert(all.includes("agent:review"), all.join(" "));
+    assert(all.includes("skill:release-notes"), all.join(" "));
+    assert(all.includes("subagent:code-reviewer"), all.join(" "));
+    // Type to filter: a prefix first, then a word's prefix.
+    await app.page.keyboard.type("rev");
+    await waitFor(
+      async () =>
+        (await keys()).join(" ") === "agent:review subagent:code-reviewer",
+      3000,
+      "the filtered menu",
+    );
+    await app.press("ArrowDown");
+    await app.press("Enter");
+    assertEquals(await value(), "@agent-code-reviewer ");
+    assert(!(await app.exists(menu)));
+    // Escape closes the menu without touching the text; Tab inserts.
+    await app.eval((s: string) => {
+      const el = document.querySelector<HTMLTextAreaElement>(s)!;
+      el.select();
+    }, input);
+    await app.page.keyboard.type("/rev");
+    await waitFor(() => app.exists(menu), 3000, "the menu again");
+    await app.press("Escape");
+    await waitFor(async () => !(await app.exists(menu)), 2000, "closed");
+    assertEquals(await value(), "/rev");
+    await app.press("Backspace");
+    await app.page.keyboard.type("v");
+    await waitFor(() => app.exists(menu), 3000, "open once the word changes");
+    await app.press("Tab");
+    assertEquals(await value(), "/review ");
+    // `/model` is Qutty's: it opens the header's model picker and sends nothing.
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.select();
+    }, input);
+    await app.page.keyboard.type("/model");
+    await app.press("Escape");
+    await app.press("Enter");
+    await waitFor(
+      () => app.exists("[data-testid=agent-models]"),
+      3000,
+      "the model picker",
+    );
+    assertEquals(
+      await app.eval(
+        (s: string) => document.querySelectorAll(s).length,
+        `${tileSel(id)} .agent-user-text`,
+      ),
+      1,
+    );
+  });
+
+  test("the @ picker: the folder's files ranked; Enter inserts @path, a path with a space quoted", async (app) => {
+    const id = await openAgent(app);
+    const input = `${tileSel(id)} [data-testid=agent-input]`;
+    const menu = `${tileSel(id)} [data-testid=agent-complete][data-kind=file]`;
+    const value = () =>
+      app.eval(
+        (s: string) => document.querySelector<HTMLTextAreaElement>(s)!.value,
+        input,
+      );
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.focus();
+    }, input);
+    await app.page.keyboard.type("explain @gre");
+    await waitFor(() => app.exists(menu), 3000, "the @ picker");
+    const first = await waitFor(
+      () =>
+        app.eval(
+          (s: string) =>
+            document.querySelector<HTMLElement>(
+              `${s} [data-testid=agent-complete-item]`,
+            )?.dataset.key ?? null,
+          tileSel(id),
+        ),
+      3000,
+      "the files listed",
+    );
+    assertEquals(first, "src/greet.ts");
+    await app.press("Enter");
+    assertEquals(await value(), "explain @src/greet.ts ");
+    await app.page.keyboard.type("and @started");
+    await waitFor(() => app.exists(menu), 3000, "the picker again");
+    await app.click(
+      `${menu} [data-testid=agent-complete-item][data-key="docs/getting started.md"]`,
+    );
+    assertEquals(
+      await value(),
+      'explain @src/greet.ts and @"docs/getting started.md" ',
+    );
+    // An e-mail address is not a mention.
+    await app.page.keyboard.type("me@x");
+    assert(!(await app.exists(menu)));
+  });
+
+  test("Resume a past session: the launch dialog lists the folder's sessions; the tile opens with its history", async (app) => {
+    await pickInSub(app, "coding", "[data-testid=launch-agent-chat]");
+    await waitFor(
+      () => app.exists("[data-testid=agent-launch-cwd]"),
+      3000,
+      "the folder question",
+    );
+    await app.click("[data-testid=agent-launch-past-toggle]");
+    const item = "[data-testid=agent-launch-past-item]";
+    await waitFor(() => app.exists(item), 5000, "the past sessions");
+    const title = await app.eval(
+      (s: string) => document.querySelector(s)?.textContent ?? "",
+      item,
+    );
+    assert(title.includes("Summarise notes.md"), title);
+    assert(title.includes("messages"), title);
+    await app.click(item);
+    assertEquals(await app.attr(item, "aria-checked"), "true");
+    assertEquals(
+      (await app.eval(
+        () =>
+          document.querySelector("[data-testid=agent-launch-open]")
+            ?.textContent ?? "",
+      )).trim(),
+      "Resume",
+    );
+    await app.click("[data-testid=agent-launch-open]");
+    const id = await waitFor(
+      () =>
+        app.eval(() =>
+          document.querySelector<HTMLElement>(
+            "[data-testid=tile][data-agent-tile=true][data-focused=true]",
+          )?.dataset.id ?? null
+        ),
+      5000,
+      "the resumed tile",
+    );
+    await waitFor(
+      async () =>
+        (await textIn(app, id, "[data-testid=agent-log]")).includes(
+          "notes.md has two lines",
+        ),
+      5000,
+      "its history",
+    );
+    const log = await textIn(app, id, "[data-testid=agent-log]");
+    assert(log.includes("Summarise notes.md for me"), log);
+    assert(log.includes("Resumed session"), log);
+
+    // Codex: its thread/list, and the thread's turns shown once resumed.
+    await pickInSub(app, "coding", "[data-testid=launch-agent-chat-codex]");
+    await waitFor(
+      () => app.exists("[data-testid=agent-launch-cwd]"),
+      3000,
+      "Codex's folder question",
+    );
+    await app.click("[data-testid=agent-launch-past-toggle]");
+    await waitFor(() => app.exists(item), 5000, "Codex's past threads");
+    await app.click(item);
+    await app.click("[data-testid=agent-launch-open]");
+    const codex = await waitFor(
+      () =>
+        app.eval((old: string) => {
+          const el = document.querySelector<HTMLElement>(
+            "[data-testid=tile][data-agent-tile=true][data-focused=true]",
+          );
+          return el && el.dataset.id !== old ? el.dataset.id ?? null : null;
+        }, id),
+      5000,
+      "the Codex tile",
+    );
+    // Its history comes with the session, which starts with the first message.
+    await waitFor(
+      () =>
+        app.eval((s: string) => {
+          const el = document.querySelector<HTMLTextAreaElement>(s);
+          return !!el && !el.disabled;
+        }, `${tileSel(codex)} [data-testid=agent-input]`),
+      5000,
+      "the Codex tile's session",
+    );
+    await prompt(app, codex, "hello");
+    await waitFor(
+      async () =>
+        (await textIn(app, codex, "[data-testid=agent-log]")).includes(
+          "What does notes.md say?",
+        ),
+      8000,
+      "the thread's turns",
+    );
+  });
+
+  test("Find: ⌘F / Ctrl+F in the tile, matches highlighted and stepped, a collapsed group opened", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "plan please");
+    assertEquals(await waitForFooter(app, id), "done");
+    await prompt(app, id, "hello");
+    assertEquals(await waitForFooter(app, id, 2), "done");
+    // The reads are one collapsed group.
+    const group = `${tileSel(id)} [data-testid=agent-group]`;
+    await waitFor(() => app.exists(group), 3000, "the group of reads");
+    assertEquals(await app.attr(group, "data-open"), null);
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.focus();
+    }, `${tileSel(id)} [data-testid=agent-input]`);
+    await app.shortcut("KeyF");
+    const field = `${tileSel(id)} [data-testid=agent-find-input]`;
+    await waitFor(
+      () =>
+        app.eval(
+          (s: string) => document.activeElement === document.querySelector(s),
+          field,
+        ),
+      3000,
+      "the Find field to take the keyboard",
+    );
+    await app.page.keyboard.type("notes.md");
+    const count = () => textIn(app, id, "[data-testid=agent-find-count]");
+    const first = await waitFor(
+      async () => {
+        const c = await count();
+        return /^1 of \d+$/.test(c) ? c : null;
+      },
+      3000,
+      "the matches",
+    );
+    const total = Number(first.split(" of ")[1]);
+    assert(total >= 2, first);
+    // The group holding a match opened; a row is the current match, and the matches are painted.
+    await waitFor(
+      async () => (await app.attr(group, "data-open")) === "true",
+      3000,
+      "the group opened",
+    );
+    assert(await app.exists(`${tileSel(id)} [data-find-current]`));
+    const painted = await app.eval(() => {
+      const reg =
+        (globalThis as { CSS?: { highlights?: Map<string, { size: number }> } })
+          .CSS?.highlights;
+      return reg ? reg.get("agent-find")?.size ?? 0 : -1;
+    });
+    assert(painted !== 0, `painted ${painted}`);
+    const currentRow = () =>
+      app.eval(
+        (s: string) =>
+          document.querySelector<HTMLElement>(`${s} [data-find-current]`)
+            ?.dataset.rowId ?? "",
+        tileSel(id),
+      );
+    const one = await currentRow();
+    await app.press("Enter");
+    await waitFor(
+      async () => (await count()) === `2 of ${total}`,
+      2000,
+      "next",
+    );
+    assert((await currentRow()) !== one);
+    await app.shortcut("KeyG", { shift: true });
+    await waitFor(
+      async () => (await count()) === `1 of ${total}`,
+      2000,
+      "back",
+    );
+    assertEquals(await currentRow(), one);
+    await app.press("ArrowUp"); // in the field: nothing happens to the transcript
+    await app.press("Escape");
+    await waitFor(
+      async () => !(await app.exists(field)),
+      2000,
+      "the Find bar closed",
+    );
+    assert(!(await app.exists(`${tileSel(id)} [data-find-current]`)));
+    // The header menu's Find… opens it too.
+    await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+    await app.click("[data-testid=agent-find-open]");
+    await waitFor(() => app.exists(field), 2000, "Find from the menu");
+  });
+
+  test("Copy a message, copy and export the conversation as Markdown; the MCP servers in the menu", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "hello");
+    assertEquals(await waitForFooter(app, id), "done");
+    // The clipboard, recorded.
+    await app.eval(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: (t: string) => {
+            (globalThis as { __copied?: string }).__copied = t;
+            return Promise.resolve();
+          },
+        },
+      });
+    });
+    const copied = () =>
+      app.eval(() => (globalThis as { __copied?: string }).__copied ?? "");
+    await app.click(
+      `${
+        tileSel(id)
+      } [data-testid=agent-row][data-type=text] [data-testid=agent-copy]`,
+    );
+    await waitFor(
+      async () => (await copied()) === "Hello! I am the demo agent.",
+      2000,
+      "the reply copied",
+    );
+    await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+    await app.click("[data-testid=agent-copy-markdown]");
+    await waitFor(
+      async () => (await copied()).startsWith("# "),
+      2000,
+      "the conversation copied",
+    );
+    const md = await copied();
+    assert(md.includes("## You\n\nhello"), md);
+    assert(md.includes("## Claude Code\n\nHello! I am the demo agent."), md);
+    // Export: the save panel (the demo keeps the file in memory).
+    await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+    const servers = await app.eval(
+      () =>
+        [...document.querySelectorAll<HTMLElement>(
+          "[data-testid=agent-mcp-server]",
+        )].map((e) =>
+          `${
+            e.querySelector(".agent-mcp-name")?.textContent
+          }:${e.dataset.status}`
+        ),
+    );
+    assertEquals(servers, ["qutty:connected", "docs:needs-auth"]);
+    await app.click("[data-testid=agent-export]");
+    const saved = await waitFor(
+      () =>
+        app.eval(() =>
+          (globalThis as { __e2eSaved?: { name: string; text: string }[] })
+            .__e2eSaved?.at(-1) ?? null
+        ),
+      2000,
+      "the export saved",
+    );
+    assert(/\.md$/.test(saved.name), saved.name);
+    assert(saved.text.includes("Hello! I am the demo agent."), saved.text);
+  });
+
+  test("/clear on a short conversation starts a new session; /compact goes to the agent", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "/compact");
+    assertEquals(await waitForFooter(app, id), "done");
+    assertEquals(
+      (await noticeTopics(app, id)).includes("compact"),
+      true,
+    );
+    await prompt(app, id, "/clear");
+    await waitFor(
+      async () =>
+        (await textIn(app, id, "[data-testid=agent-log]")).includes(
+          "New session",
+        ),
+      3000,
+      "the new session",
+    );
+    assert(
+      !(await app.exists(`${tileSel(id)} [data-testid=agent-clear-confirm]`)),
+    );
   });
 });

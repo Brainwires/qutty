@@ -760,6 +760,13 @@ docs/agent-detection.md).
       install-on-demand for every Terminal and Coding entry (+ Antigravity in
       Terminal); Source Control Discard of untracked files on macOS; the
       tile_move e2e flake.
+- [x] v0.8.16: Coding wave 2 — question cards (AskUserQuestion, Codex user
+      input, elicitations), plan approval, to-do checklist, nested subagents,
+      Codex revert + live output, editable queue.
+- [x] v0.8.17: Coding wave 3 — `/` command menu, `@` file mentions, resume a
+      past session (Claude, Codex, ACP), copy / export / find in the transcript,
+      windowed long transcripts, MCP status, hook notices, new-worktree launch,
+      same-file warning.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

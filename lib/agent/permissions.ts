@@ -9,20 +9,39 @@
  * or a folder of edits, else the tool) — unless the harness remembers it itself (Codex: "Allow
  * always" is its `acceptForSession` for that one request, so a later, different command still
  * asks). A question that cannot be scoped (a chained shell command) is never remembered: its
- * "always" counts as one Allow. {@linkcode approveToolArgs} reads `approve_tool`'s arguments and
- * {@linkcode approveToolReply} writes the answer Claude Code expects.
+ * "always" counts as one Allow. An answer may carry more than the decision (a question card's
+ * answers, the mode a plan was approved into, a note with a refusal: `PermissionAnswer`), and a
+ * question card or a plan is never remembered. {@linkcode approveToolArgs} reads `approve_tool`'s
+ * arguments and {@linkcode approveToolReply} writes the answer Claude Code expects.
  *
  * Pure.
  *
  * @module
  */
 
-import type { PermissionDecision, PermissionRequest } from "./adapter.ts";
+import type {
+  AnswerDetail,
+  PermissionAnswer,
+  PermissionDecision,
+  PermissionRequest,
+} from "./adapter.ts";
 import {
   type AlwaysRule,
   alwaysRule,
   ruleMatches,
 } from "./permission-rules.ts";
+import {
+  claudeQuestionInput,
+  isPlanApproval,
+  isQuestion,
+  QUESTION_TOOL,
+  setModeUpdate,
+} from "./interactive.ts";
+
+/** Whether a question is one a card answers (never remembered, never answered by a rule). */
+function interactive(request: PermissionRequest): boolean {
+  return request.toolName === QUESTION_TOOL || isPlanApproval(request.toolName);
+}
 
 /** An open question. */
 export interface OpenPermission {
@@ -34,7 +53,7 @@ export interface OpenPermission {
 export class PermissionBroker {
   #open = new Map<
     string,
-    { request: PermissionRequest; resolve(d: PermissionDecision): void }
+    { request: PermissionRequest; resolve(a: PermissionAnswer): void }
   >();
   #always: AlwaysRule[] = [];
   #next = 0;
@@ -58,8 +77,9 @@ export class PermissionBroker {
     this.#cwd = opts.cwd;
   }
 
-  /** Whether an "Allow always" rule covers `request`. */
+  /** Whether an "Allow always" rule covers `request` (never a question card or a plan). */
   allowedAlways(request: PermissionRequest): boolean {
+    if (interactive(request)) return false;
     return this.#always.some((r) => ruleMatches(r, request, this.#cwd));
   }
 
@@ -69,33 +89,53 @@ export class PermissionBroker {
   }
 
   /**
-   * A new question: its id (to show) and its answer. A tool allowed always answers at once
-   * (`requestId` is then `undefined`: nothing to show).
+   * A new question: its id (to show), its decision (`answer`) and its whole answer (`reply`). A
+   * tool allowed always answers at once (`requestId` is then `undefined`: nothing to show).
    */
   ask(request: PermissionRequest): {
     requestId?: string;
     answer: Promise<PermissionDecision>;
+    reply: Promise<PermissionAnswer>;
   } {
     if (this.allowedAlways(request)) {
-      return { answer: Promise.resolve("allow") };
+      return {
+        answer: Promise.resolve("allow"),
+        reply: Promise.resolve({ decision: "allow" }),
+      };
     }
     const requestId = `${this.#prefix}-${++this.#next}`;
-    const answer = new Promise<PermissionDecision>((resolve) => {
+    const reply = new Promise<PermissionAnswer>((resolve) => {
       this.#open.set(requestId, { request, resolve });
     });
-    return { requestId, answer };
+    return { requestId, answer: reply.then((a) => a.decision), reply };
   }
 
-  /** Answer question `requestId`; false when it is not open. */
-  answer(requestId: string, decision: PermissionDecision): boolean {
+  /**
+   * Answer question `requestId` (with a question card's answers, a plan's mode, a refusal's
+   * note); false when it is not open.
+   */
+  answer(
+    requestId: string,
+    decision: PermissionDecision,
+    detail: AnswerDetail = {},
+  ): boolean {
     const open = this.#open.get(requestId);
     if (!open) return false;
     this.#open.delete(requestId);
-    if (decision === "always" && this.#remember) {
+    // A question card or a plan is answered once: "always" means nothing there.
+    const d = decision === "always" && interactive(open.request)
+      ? "allow"
+      : decision;
+    if (d === "always" && this.#remember) {
       const rule = alwaysRule(open.request, this.#cwd);
       if (rule) this.#always.push(rule);
     }
-    open.resolve(decision);
+    open.resolve({
+      decision: d,
+      ...(detail.answers ? { answers: detail.answers } : {}),
+      ...(detail.mode ? { mode: detail.mode } : {}),
+      ...(detail.message ? { message: detail.message } : {}),
+    });
     return true;
   }
 
@@ -137,15 +177,54 @@ export function approveToolArgs(
 const DENY_MESSAGE =
   "The user denied this tool call in Qutty. Do not retry it; ask the user what to do instead.";
 
-/** The answer Claude Code's permission prompt tool expects (as the tool result's text). */
+/** What the user said when they dismissed a question card. */
+const DISMISS_MESSAGE =
+  "The user dismissed the question in Qutty without answering. Ask in plain text if you still need to know.";
+/** What Keep planning says when the user gave no note. */
+const KEEP_PLANNING =
+  "The user wants to keep planning: stay in plan mode and refine the plan before asking again.";
+
+/** Claude Code's `PermissionResult` (the SDK's), as Qutty answers it. */
+export type ClaudePermissionResult =
+  | {
+    behavior: "allow";
+    updatedInput: Record<string, unknown>;
+    updatedPermissions?: ReturnType<typeof setModeUpdate>[];
+  }
+  | { behavior: "deny"; message: string };
+
+/**
+ * The answer Claude Code's permission prompt tool expects (as the tool result's text), and its
+ * stdio `can_use_tool` answer: the Agent SDK's `PermissionResult`
+ * (code.claude.com/docs/en/agent-sdk/typescript). An AskUserQuestion answered: `updatedInput`
+ * with its `answers` (lib/agent/interactive.ts); a plan approved into another mode:
+ * `updatedPermissions` with a `setMode`; a refusal with a note: that note.
+ */
 export function approveToolReply(
-  decision: PermissionDecision,
+  answer: PermissionDecision | PermissionAnswer,
   input: Record<string, unknown>,
-): { behavior: "allow"; updatedInput: Record<string, unknown> } | {
-  behavior: "deny";
-  message: string;
-} {
-  return decision === "deny"
-    ? { behavior: "deny", message: DENY_MESSAGE }
-    : { behavior: "allow", updatedInput: input };
+  toolName?: string,
+): ClaudePermissionResult {
+  const a: PermissionAnswer = typeof answer === "string"
+    ? { decision: answer }
+    : answer;
+  if (a.decision === "deny") {
+    return {
+      behavior: "deny",
+      message: a.message ??
+        (toolName === QUESTION_TOOL
+          ? DISMISS_MESSAGE
+          : toolName && isPlanApproval(toolName)
+          ? KEEP_PLANNING
+          : DENY_MESSAGE),
+    };
+  }
+  const asked = toolName === undefined || isQuestion(toolName, input);
+  return {
+    behavior: "allow",
+    updatedInput: a.answers && asked
+      ? claudeQuestionInput(input, a.answers)
+      : input,
+    ...(a.mode ? { updatedPermissions: [setModeUpdate(a.mode)] } : {}),
+  };
 }

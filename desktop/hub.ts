@@ -204,21 +204,27 @@ import type {
   AgentSessions,
   AgentStartRequest,
   AgentUpdate,
+  QueueOp,
 } from "../lib/agent/sessions.ts";
 import {
   type AgentAdapter,
   agentDefaultName,
   type AgentKind,
   type AgentSessionSpec,
+  type AnswerDetail,
 } from "../lib/agent/adapter.ts";
 import {
+  agentFolder,
   agentSessions,
   type AgentStartInput,
   agentStartInput,
   agentStartRequest,
   answerAgentInput,
   claudeHistory,
+  filesInput,
   idInput,
+  pastSessionsInput,
+  queueAgentInput,
   renameAgentInput,
   restartAgentInput,
   revertAgentInput,
@@ -226,6 +232,11 @@ import {
   sendAgentInput,
 } from "./agent-host.ts";
 import { revertFiles, shortPath } from "../lib/agent/changes.ts";
+import { folderFiles, pastSessions } from "./agent-past.ts";
+import { CodexAgentAdapter } from "./agent-codex.ts";
+import { AcpAgentAdapter, antigravityProfile } from "./agent-acp.ts";
+import type { PastSessions } from "../lib/agent/past-sessions.ts";
+import type { FileList } from "../lib/agent/mentions.ts";
 import { ScreenDetector } from "../lib/hub/screen-detect.ts";
 import type { AgentDetectionInfo } from "../lib/hub/protocol.ts";
 import type { ForegroundProcess } from "../lib/agent/detect/manifest.ts";
@@ -1938,8 +1949,22 @@ export default defineDesktopExtension({
           id: string;
           requestId: string;
           decision: "allow" | "always" | "deny";
+          detail?: AnswerDetail;
         };
-        return requireService().agents.answer(a.id, a.requestId, a.decision);
+        return requireService().agents.answer(
+          a.id,
+          a.requestId,
+          a.decision,
+          a.detail,
+        );
+      },
+    },
+    /** Change the queue of messages waiting (edit, remove, clear, send now). */
+    agentQueue: {
+      input: queueAgentInput,
+      handler: (args: unknown): boolean => {
+        const { id, op } = args as { id: string; op: QueueOp };
+        return requireService().agents.queue(id, op);
       },
     },
     /** Another model, mode or effort (the session resumes), or a new session. */
@@ -1998,6 +2023,38 @@ export default defineDesktopExtension({
         }
         return results;
       },
+    },
+    /**
+     * A folder's past sessions on a backend (the Coding launch dialog's "Resume a past session"):
+     * Claude Code's transcript files (read only), Codex's `thread/list`, an ACP agent's
+     * `session/list` (desktop/agent-past.ts).
+     */
+    agentPastSessions: {
+      input: pastSessionsInput,
+      handler: (args: unknown) =>
+        asValidation(async (): Promise<PastSessions> => {
+          const { agent, cwd: raw } = args as { agent: AgentKind; cwd: string };
+          const home = Deno.env.get("HOME") ?? "/";
+          const cwd = await agentFolder(raw, home);
+          return await pastSessions(agent, cwd, {
+            home,
+            configDir: Deno.env.get("CLAUDE_CONFIG_DIR"),
+            codex: (c) => new CodexAgentAdapter({ env: {} }).listThreads(c),
+            antigravity: (c) =>
+              new AcpAgentAdapter({ profile: antigravityProfile, env: {} })
+                .listSessions(c),
+          });
+        }),
+    },
+    /** A folder's files for the prompt box's `@` picker (git's list, else a walk). */
+    agentFiles: {
+      input: filesInput,
+      handler: (args: unknown) =>
+        asValidation(async (): Promise<FileList> => {
+          const home = Deno.env.get("HOME") ?? "/";
+          const cwd = await agentFolder((args as { cwd: string }).cwd, home);
+          return await folderFiles(cwd);
+        }),
     },
     /** End an agent tile's session (its tile closed). */
     agentStop: {

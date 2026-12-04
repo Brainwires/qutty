@@ -255,13 +255,17 @@ export function withBackendSpy(
     agentStart: (req) => backend.agentStart(req),
     agentSend: (id, message) => backend.agentSend(id, message),
     agentInterrupt: (id) => backend.agentInterrupt(id),
-    agentAnswer: (id, requestId, decision) =>
-      backend.agentAnswer(id, requestId, decision),
+    agentAnswer: (id, requestId, decision, detail) =>
+      backend.agentAnswer(id, requestId, decision, detail),
+    agentQueue: (id, op) => backend.agentQueue(id, op),
     agentRestart: (id, patch) => backend.agentRestart(id, patch),
     agentRetry: (id) => backend.agentRetry(id),
     agentRename: (id, name) => backend.agentRename(id, name),
     agentRevert: (id, files) => backend.agentRevert(id, files),
     agentStop: (id) => backend.agentStop(id),
+    agentPastSessions: (agent, cwd) => backend.agentPastSessions(agent, cwd),
+    agentFiles: (cwd) => backend.agentFiles(cwd),
+    saveText: (text, name, type) => backend.saveText(text, name, type),
     onAgent: (cb) => backend.onAgent(cb),
   };
 }

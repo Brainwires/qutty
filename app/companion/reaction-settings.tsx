@@ -1,7 +1,8 @@
 // Settings → Companion → Reactions: the companion sleepy at night (with its hours), a hop of joy
 // when a long job finishes well, a brief sad face when one fails, how long a shell command must run
 // to count (and whether any long command counts, not only builds and tests), and the short line
-// beside the companion saying what finished (lib/companion/reactions.ts, lib/companion/sleepy.ts).
+// beside the companion saying what finished, and the thinking face while Coding agents work
+// (lib/companion/reactions.ts, lib/companion/sleepy.ts, lib/companion/agents-busy.ts).
 
 import {
   type CompanionSettings,
@@ -22,7 +23,8 @@ type Flag =
   | "celebrate"
   | "sad"
   | "reactAnyCommand"
-  | "reactBubble";
+  | "reactBubble"
+  | "thinkAgents";
 
 export function ReactionSettings(props: ReactionSettingsProps) {
   const { settings, shown, onChange } = props;
@@ -107,6 +109,13 @@ export function ReactionSettings(props: ReactionSettingsProps) {
         ends; agents' status notes ("tests passed", "build failed") count too.
         Never over a question, thinking or a voice turn. Spoken only with the
         matching voice alert on.
+      </span>
+      {check("thinkAgents", "Think while Coding agents work")}
+      <span class="field-hint">
+        {settings.name}{" "}
+        wears its thinking face while a Coding tile's agent runs a turn, under
+        its own news and the hot face. An agent waiting for you shows on the
+        badges instead.
       </span>
     </div>
   );

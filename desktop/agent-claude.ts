@@ -19,13 +19,15 @@
 
 import { PtyHost, resolveProgram } from "./pty.ts";
 import type { PtyDataEvent, PtyExitEvent } from "./pty.ts";
-import type {
-  AgentAdapter,
-  AgentEvent,
-  AgentHooks,
-  AgentMessage,
-  AgentSessionSpec,
-  AgentSink,
+import {
+  type AgentAdapter,
+  type AgentEvent,
+  type AgentHooks,
+  type AgentMessage,
+  type AgentSessionSpec,
+  type AgentSink,
+  askUser,
+  type PermissionAnswer,
 } from "../lib/agent/adapter.ts";
 import {
   AGENT_READY,
@@ -248,15 +250,18 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   /** A `can_use_tool` question over stdio: asked in the tile, answered on stdin. */
   #permission(req: ControlPermission): void {
     const hooks = this.#hooks;
-    const answer = hooks
-      ? hooks.approve({
+    // The whole answer: an AskUserQuestion's answers, a plan approved into another mode.
+    const answer: Promise<PermissionAnswer> = hooks
+      ? askUser(hooks, {
         toolName: req.toolName,
         input: req.input,
         ...(req.toolUseId ? { toolUseId: req.toolUseId } : {}),
       })
-      : Promise.resolve("deny" as const);
-    void answer.then((decision) =>
-      this.#write(permissionResponseLine(req.requestId, decision, req.input))
+      : Promise.resolve({ decision: "deny" });
+    void answer.then((a) =>
+      this.#write(
+        permissionResponseLine(req.requestId, a, req.input, req.toolName),
+      )
     ).catch(() => {});
   }
 

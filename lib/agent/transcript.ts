@@ -13,14 +13,24 @@
 import type {
   AgentCommandInfo,
   AgentEvent,
+  AgentMcpServer,
   AgentModeInfo,
   ApiRetry,
   NoticeTopic,
   PermissionDecision,
+  PermissionMode,
+  TodoItem,
   ToolDetail,
   UsageLimit,
 } from "./adapter.ts";
 import { versionNotice } from "./cli-version.ts";
+import {
+  isPlanApproval,
+  isQuestion,
+  todoSummary,
+  todoWriteItems,
+  userQuestions,
+} from "./interactive.ts";
 
 /** One row of the transcript. `at` is epoch ms. */
 export type Row =
@@ -31,9 +41,19 @@ export type Row =
     attachments?: { name: string; kind: "image" | "text" }[];
     at: number;
   }
-  /** The assistant's text (markdown), one row per text block. */
-  | { type: "text"; id: string; text: string; at: number }
-  | { type: "thinking"; id: string; text: string; tokens?: number; at: number }
+  /**
+   * The assistant's text (markdown), one row per text block. `parent` (here, on thinking and on
+   * tool calls): the subagent's tool call it belongs to, drawn nested under it.
+   */
+  | { type: "text"; id: string; text: string; parent?: string; at: number }
+  | {
+    type: "thinking";
+    id: string;
+    text: string;
+    tokens?: number;
+    parent?: string;
+    at: number;
+  }
   | {
     type: "tool";
     id: string;
@@ -42,6 +62,9 @@ export type Row =
     status: "running" | "done" | "error" | "denied" | "cancelled";
     result?: string;
     detail?: ToolDetail;
+    parent?: string;
+    /** A subagent's rows that no longer fit (the oldest of its children went). */
+    dropped?: number;
     at: number;
   }
   | {
@@ -51,8 +74,14 @@ export type Row =
     input: Record<string, unknown>;
     toolUseId?: string;
     decision?: PermissionDecision;
+    /** A question card's answers, by question id. */
+    answers?: Record<string, string[]>;
+    /** The mode a plan was approved into. */
+    mode?: PermissionMode;
     at: number;
   }
+  /** A plan the agent wrote out (Codex's `plan` item): a plan card with nothing to approve. */
+  | { type: "plan"; id: string; text: string; at: number }
   | {
     type: "error";
     id: string;
@@ -94,6 +123,10 @@ export interface Transcript {
   cwd?: string;
   /** Messages waiting for the turn under way to end. */
   queue: string[];
+  /** The queue waits for the user (an interrupt kept it): Send now, or Clear. */
+  queuePaused?: boolean;
+  /** The agent's to-do list or plan as it last said (the checklist over the transcript). */
+  todos?: { items: TodoItem[]; at: number };
   /** Open permission questions (their request ids). */
   asking: string[];
   /** The last turn failed (or the agent could not start): why. Cleared by the next message. */
@@ -110,8 +143,13 @@ export interface Transcript {
   modes?: AgentModeInfo[];
   /** The agent's mode now (one of `modes`), as it last said. */
   mode?: string;
-  /** The slash commands the agent offers (an ACP agent's `available_commands_update`). */
+  /**
+   * The slash commands the agent offers (Claude Code's `slash_commands`, skills and subagents; an
+   * ACP agent's `available_commands_update`): the prompt box's `/` menu.
+   */
   commands?: AgentCommandInfo[];
+  /** The agent's MCP servers and their status, as it last said (the header's menu). */
+  mcp?: AgentMcpServer[];
   /** The backend is not logged in (the login card): what it said. Cleared by a turn that works. */
   auth?: { message: string; at: number };
   /** The latest usage or rate limit the backend reported (the header's banner). */
@@ -134,9 +172,22 @@ export interface Transcript {
 
 /** The most rows a live transcript keeps (the oldest go first). */
 export const MAX_ROWS = 3000;
+/**
+ * The most rows one subagent keeps under its tool call (its oldest go first, counted on the
+ * call's row as `dropped`): a long subagent does not push the conversation out of the transcript.
+ */
+export const MAX_CHILD_ROWS = 200;
 
-/** An empty transcript, or one rebuilt from saved rows. */
+/** An empty transcript, or one rebuilt from saved rows (their last to-do list, the checklist). */
 export function emptyTranscript(rows: readonly Row[] = []): Transcript {
+  let todos: Transcript["todos"];
+  for (let i = rows.length - 1; i >= 0 && !todos; i--) {
+    const r = rows[i];
+    const items = r.type === "tool" && r.name === "TodoWrite" && !r.parent
+      ? todoWriteItems(r.input)
+      : undefined;
+    if (items) todos = { items, at: r.at };
+  }
   return {
     rows: [...rows],
     running: false,
@@ -144,7 +195,45 @@ export function emptyTranscript(rows: readonly Row[] = []): Transcript {
     asking: [],
     interrupted: false,
     next: rows.length,
+    ...(todos ? { todos } : {}),
   };
+}
+
+/** A row's parent tool call, when it is a subagent's. */
+function rowParent(r: Row): string | undefined {
+  return r.type === "text" || r.type === "thinking" || r.type === "tool"
+    ? r.parent
+    : undefined;
+}
+
+/**
+ * Each rows array's index: `type:id` → the position of the last row with that id. Built once per
+ * array (on its first lookup) and handed on to the copy a patch makes (same positions), so a
+ * stream of deltas to one row finds it without a scan. Arrays are never changed after they are
+ * made (the reducer copies), which is what makes the cache safe.
+ */
+const INDEX = new WeakMap<readonly Row[], Map<string, number>>();
+
+/** `rows`' index (see {@linkcode INDEX}). */
+export function rowIndex(rows: readonly Row[]): Map<string, number> {
+  let index = INDEX.get(rows);
+  if (!index) {
+    index = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      index.set(`${rows[i].type}:${rows[i].id}`, i);
+    }
+    INDEX.set(rows, index);
+  }
+  return index;
+}
+
+/** The position of the last row `id` of `type` (`-1`: none). */
+export function findRow(
+  rows: readonly Row[],
+  id: string,
+  type: Row["type"],
+): number {
+  return rowIndex(rows).get(`${type}:${id}`) ?? -1;
 }
 
 /** Replace the row `id` (the last one with that id) with `fn(row)`; `undefined` when absent. */
@@ -154,23 +243,61 @@ function patchRow<T extends Row>(
   type: T["type"],
   fn: (row: T) => T,
 ): Row[] | undefined {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const r = rows[i];
-    if (r.id === id && r.type === type) {
-      const copy = rows.slice();
-      copy[i] = fn(r as T);
-      return copy;
+  const index = rowIndex(rows);
+  const i = index.get(`${type}:${id}`);
+  if (i === undefined) return undefined;
+  const copy = rows.slice();
+  copy[i] = fn(rows[i] as T);
+  // The copy has its rows where they were: it keeps the index.
+  INDEX.set(copy, index);
+  return copy;
+}
+
+/**
+ * `rows` with every id prefixed (`h:`), and the ids they refer to (a subagent's `parent`, a
+ * question's `toolUseId`): history rows that cannot collide with the live session's.
+ */
+function prefixRowIds(rows: readonly Row[], prefix: string): Row[] {
+  return rows.map((r) => {
+    const out = { ...r, id: `${prefix}${r.id}` } as Row;
+    if ("parent" in out && out.parent) out.parent = `${prefix}${out.parent}`;
+    if (out.type === "permission" && out.toolUseId) {
+      out.toolUseId = `${prefix}${out.toolUseId}`;
     }
-  }
-  return undefined;
+    return out;
+  });
 }
 
 function push(t: Transcript, row: Row): Transcript {
-  const rows = [...t.rows, row];
+  let rows = [...t.rows, row];
+  const parent = rowParent(row);
+  if (parent) rows = capChildren(rows, parent);
   return {
     ...t,
     rows: rows.length > MAX_ROWS ? rows.slice(rows.length - MAX_ROWS) : rows,
   };
+}
+
+/** `rows` with at most {@linkcode MAX_CHILD_ROWS} of `parent`'s children (its oldest dropped). */
+function capChildren(rows: Row[], parent: string): Row[] {
+  let n = 0;
+  for (const r of rows) if (rowParent(r) === parent) n++;
+  if (n <= MAX_CHILD_ROWS) return rows;
+  const over = n - MAX_CHILD_ROWS;
+  let cut = 0;
+  const out: Row[] = [];
+  for (const r of rows) {
+    if (cut < over && rowParent(r) === parent) {
+      cut++;
+      continue;
+    }
+    out.push(r);
+  }
+  return out.map((r) =>
+    r.type === "tool" && r.id === parent
+      ? { ...r, dropped: (r.dropped ?? 0) + cut }
+      : r
+  );
 }
 
 function rowId(t: Transcript, prefix: string): [string, Transcript] {
@@ -326,8 +453,14 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
         at: e.at,
       });
     }
-    case "queue":
-      return { ...t, queue: [...e.items] };
+    case "queue": {
+      const { queuePaused: _p, ...rest } = t;
+      return {
+        ...rest,
+        queue: [...e.items],
+        ...(e.paused && e.items.length > 0 ? { queuePaused: true } : {}),
+      };
+    }
     case "text": {
       const rows = patchRow<Extract<Row, { type: "text" }>>(
         t.rows,
@@ -335,9 +468,13 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
         "text",
         (r) => ({ ...r, text: r.text + e.delta }),
       );
-      return rows
-        ? { ...t, rows }
-        : push(t, { type: "text", id: e.id, text: e.delta, at: e.at });
+      return rows ? { ...t, rows } : push(t, {
+        type: "text",
+        id: e.id,
+        text: e.delta,
+        ...(e.parent ? { parent: e.parent } : {}),
+        at: e.at,
+      });
     }
     case "thinking": {
       const rows = patchRow<Extract<Row, { type: "thinking" }>>(
@@ -355,16 +492,18 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
         id: e.id,
         text: e.delta,
         ...(e.tokens !== undefined ? { tokens: e.tokens } : {}),
+        ...(e.parent ? { parent: e.parent } : {}),
         at: e.at,
       });
     }
     case "toolStart":
-      if (t.rows.some((r) => r.type === "tool" && r.id === e.id)) return t;
+      if (findRow(t.rows, e.id, "tool") >= 0) return t;
       return push(t, {
         type: "tool",
         id: e.id,
         name: e.name,
         status: "running",
+        ...(e.parent ? { parent: e.parent } : {}),
         at: e.at,
       });
     case "toolInput": {
@@ -374,15 +513,58 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
         "tool",
         (r) => ({ ...r, name: e.name, input: e.input }),
       );
-      return rows ? { ...t, rows } : push(t, {
+      const next = rows ? { ...t, rows } : push(t, {
         type: "tool",
         id: e.id,
         name: e.name,
         input: e.input,
         status: "running",
+        ...(e.parent ? { parent: e.parent } : {}),
         at: e.at,
       });
+      // The main conversation's TodoWrite is the checklist (a subagent's is its own).
+      const items = e.name === "TodoWrite" && !e.parent
+        ? todoWriteItems(e.input)
+        : undefined;
+      return items ? { ...next, todos: { items, at: e.at } } : next;
     }
+    case "toolOutput": {
+      const rows = patchRow<Extract<Row, { type: "tool" }>>(
+        t.rows,
+        e.id,
+        "tool",
+        (r) => {
+          if (r.status !== "running") return r;
+          const out = (r.detail?.stdout ?? "") + e.delta;
+          return {
+            ...r,
+            detail: {
+              ...r.detail,
+              stdout: out.length > MAX_LIVE_OUTPUT
+                ? out.slice(out.length - MAX_LIVE_OUTPUT)
+                : out,
+            },
+          };
+        },
+      );
+      return rows ? { ...t, rows } : t;
+    }
+    case "todos":
+      return { ...t, todos: { items: e.items.slice(0, 100), at: e.at } };
+    case "plan": {
+      const rows = patchRow<Extract<Row, { type: "plan" }>>(
+        t.rows,
+        e.id,
+        "plan",
+        (r) => ({ ...r, text: e.text }),
+      );
+      return rows
+        ? { ...t, rows }
+        : push(t, { type: "plan", id: e.id, text: e.text, at: e.at });
+    }
+    case "permissionMode":
+      // The header's (the session layer keeps it in the spec, the page in the tile's entry).
+      return t;
     case "toolResult": {
       const denied = t.rows.some((r) =>
         r.type === "permission" && r.toolUseId === e.id &&
@@ -407,13 +589,12 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
         status,
         result: e.text,
         ...(e.detail ? { detail: e.detail } : {}),
+        ...(e.parent ? { parent: e.parent } : {}),
         at: e.at,
       });
     }
     case "permission":
-      if (
-        t.rows.some((r) => r.type === "permission" && r.id === e.requestId)
-      ) return t;
+      if (findRow(t.rows, e.requestId, "permission") >= 0) return t;
       return push({ ...t, asking: [...t.asking, e.requestId] }, {
         type: "permission",
         id: e.requestId,
@@ -427,7 +608,13 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
         t.rows,
         e.requestId,
         "permission",
-        (r) => r.decision ? r : { ...r, decision: e.decision },
+        (r) =>
+          r.decision ? r : {
+            ...r,
+            decision: e.decision,
+            ...(e.answers ? { answers: e.answers } : {}),
+            ...(e.mode ? { mode: e.mode } : {}),
+          },
       );
       return {
         ...t,
@@ -543,7 +730,23 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
         ...(e.current ? { mode: e.current } : {}),
       };
     case "commands":
-      return { ...t, commands: e.commands.slice(0, 200) };
+      return { ...t, commands: e.commands.slice(0, 300) };
+    case "mcp":
+      return { ...t, mcp: e.servers.slice(0, 100) };
+    case "history": {
+      // Once, at the top: the adapter reports it only for a tile with no saved rows of its own
+      // (what came since it started, the first prompt among it, stays under it).
+      if (e.rows.length === 0 || t.rows.some((r) => r.id.startsWith("h:"))) {
+        return t;
+      }
+      const rows = [...prefixRowIds(e.rows, "h:"), ...t.rows];
+      return {
+        ...t,
+        rows: rows.length > MAX_ROWS
+          ? rows.slice(rows.length - MAX_ROWS)
+          : rows,
+      };
+    }
     case "log":
       return t;
   }
@@ -598,6 +801,9 @@ export function resetText(at: number, now: number): string {
     ? clock(d)
     : `${MONTHS[d.getMonth()]} ${d.getDate()} ${clock(d)}`;
 }
+
+/** The most of a running command's output kept while it streams (the end of it). */
+const MAX_LIVE_OUTPUT = 64 * 1024;
 
 /** Seconds as `4s`, `2m 05s`. */
 function waitText(ms: number): string {
@@ -721,8 +927,36 @@ export function toolTitle(
     case "Agent":
       arg = str(i.description);
       break;
-    case "TodoWrite":
-      arg = Array.isArray(i.todos) ? `${i.todos.length} todos` : undefined;
+    case "TodoWrite": {
+      const items = todoWriteItems(i);
+      if (items) {
+        const sum = todoSummary(items);
+        arg = `${sum.done}/${sum.total} done${
+          sum.current ? ` · ${sum.current}` : ""
+        }`;
+      }
+      break;
+    }
+    case "TaskCreate":
+      arg = str(i.subject) ?? str(i.description);
+      break;
+    case "TaskUpdate":
+      arg = [
+        i.taskId !== undefined ? `#${String(i.taskId)}` : "",
+        str(i.status) ? `→ ${String(i.status).replace(/_/g, " ")}` : "",
+      ].filter(Boolean).join(" ");
+      break;
+    case "AskUserQuestion": {
+      const qs = userQuestions(i);
+      arg = qs.length === 1
+        ? qs[0].question
+        : qs.length > 1
+        ? `${qs.length} questions`
+        : undefined;
+      break;
+    }
+    case "ExitPlanMode":
+      arg = "plan ready";
       break;
     default:
       arg = Object.values(i).find((v): v is string =>
@@ -752,8 +986,11 @@ const plural = (n: number, one: string, many = `${one}s`) =>
 /** The `⎿` line under a tool call: how it went, in a few words. */
 export function toolSummary(row: Extract<Row, { type: "tool" }>): string {
   switch (row.status) {
-    case "running":
-      return "Running…";
+    case "running": {
+      // A command whose output streams (Codex): its last line so far.
+      const last = row.detail?.stdout?.trimEnd().split("\n").at(-1);
+      return last ? `Running… ${firstLine(last, 80)}` : "Running…";
+    }
     case "denied":
       return "Denied";
     case "cancelled":
@@ -761,6 +998,7 @@ export function toolSummary(row: Extract<Row, { type: "tool" }>): string {
     case "error":
       return firstLine(row.result ?? "Failed") || "Failed";
   }
+  if (row.name === "TodoWrite") return "To-do list updated";
   const d = row.detail;
   if (d?.patch) {
     const { added, removed } = patchCounts(d.patch);
@@ -813,6 +1051,8 @@ export type DisplayItem =
     row: Row;
     /** A tool call's permission question, drawn under its row (not after it). */
     permission?: Extract<Row, { type: "permission" }>;
+    /** A subagent's tool call: what the subagent did, nested under it. */
+    children?: DisplayItem[];
   }
   | {
     kind: "group";
@@ -857,14 +1097,49 @@ function questionsByTool(
 
 /**
  * The rows as the view draws them: two or more finished look-only calls in a row are one item; a
- * permission question goes with the tool call it is about.
+ * permission question goes with the tool call it is about; a subagent's rows go under its tool
+ * call (`children`, nested as deep as subagents go). A child whose tool call is no longer in the
+ * transcript is drawn where it is.
  */
 export function displayItems(rows: readonly Row[]): DisplayItem[] {
+  const tools = new Set<string>();
+  for (const r of rows) if (r.type === "tool") tools.add(r.id);
+  const byParent = new Map<string, Row[]>();
+  const top: Row[] = [];
+  for (const r of rows) {
+    const parent = rowParent(r);
+    if (parent && tools.has(parent) && parent !== r.id) {
+      let list = byParent.get(parent);
+      if (!list) byParent.set(parent, list = []);
+      list.push(r);
+    } else top.push(r);
+  }
+  // Permission questions are matched over every row (a subagent's question too).
   const questions = questionsByTool(rows);
+  return displayLevel(top, questions, byParent, 0);
+}
+
+/** One level of {@linkcode displayItems}. */
+function displayLevel(
+  rows: readonly Row[],
+  questions: Map<string, Extract<Row, { type: "permission" }>>,
+  byParent: Map<string, Row[]>,
+  depth: number,
+): DisplayItem[] {
   const attached = new Set([...questions.values()].map((q) => q.id));
   const rowItem = (r: Row): DisplayItem => {
     const q = r.type === "tool" ? questions.get(r.id) : undefined;
-    return q ? { kind: "row", row: r, permission: q } : { kind: "row", row: r };
+    const kids = r.type === "tool" && depth < 8
+      ? byParent.get(r.id)
+      : undefined;
+    return {
+      kind: "row",
+      row: r,
+      ...(q ? { permission: q } : {}),
+      ...(kids?.length
+        ? { children: displayLevel(kids, questions, byParent, depth + 1) }
+        : {}),
+    };
   };
   const out: DisplayItem[] = [];
   let run: Extract<Row, { type: "tool" }>[] = [];
@@ -883,7 +1158,7 @@ export function displayItems(rows: readonly Row[]): DisplayItem[] {
     if (r.type === "permission" && attached.has(r.id)) continue;
     if (
       r.type === "tool" && LOOKS.has(r.name) && r.status === "done" &&
-      !questions.has(r.id)
+      !questions.has(r.id) && !byParent.has(r.id)
     ) {
       run.push(r);
       continue;
@@ -896,6 +1171,32 @@ export function displayItems(rows: readonly Row[]): DisplayItem[] {
   flush();
   return out;
 }
+
+/**
+ * A subagent's progress under its tool call, from its rows: "3 tools…" while it runs, how many it
+ * used once done.
+ */
+export function subagentProgress(
+  items: readonly DisplayItem[] | undefined,
+  running: boolean,
+): string {
+  let tools = 0;
+  const count = (list: readonly DisplayItem[]) => {
+    for (const i of list) {
+      if (i.kind === "group") tools += i.rows.length;
+      else if (i.row.type === "tool") {
+        tools++;
+        if (i.children) count(i.children);
+      }
+    }
+  };
+  count(items ?? []);
+  const n = plural(tools, "tool");
+  return running ? `${n}…` : n;
+}
+
+/** The tools that start a subagent (their rows nest its work). */
+export const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
 
 /** `1,284`. */
 const grouped = (n: number) =>
@@ -942,17 +1243,72 @@ function permissionText(
 export function transcriptText(
   t:
     & Pick<Transcript, "rows" | "cwd" | "running" | "queue" | "asking">
-    & Partial<Pick<Transcript, "auth">>,
+    & Partial<Pick<Transcript, "auth" | "todos" | "queuePaused">>,
   maxLines = 200,
 ): string[] {
   const lines: string[] = [];
   const questions = questionsByTool(t.rows);
   const attached = new Set([...questions.values()].map((q) => q.id));
-  const question = (r: Extract<Row, { type: "permission" }>) =>
-    `? Allow ${permissionText(r, t.cwd)}? ${
+  const question = (r: Extract<Row, { type: "permission" }>) => {
+    if (isQuestion(r.toolName, r.input)) {
+      const qs = userQuestions(r.input);
+      return qs.map((q) => {
+        const a = r.answers?.[q.id];
+        return `? ${q.question} ${
+          a?.length
+            ? `(${a.join(", ")})`
+            : r.decision
+            ? "(dismissed)"
+            : `[${[...q.options.map((o) => o.label), "Other"].join(" / ")}]`
+        }`;
+      }).join("\n  ");
+    }
+    if (isPlanApproval(r.toolName)) {
+      return `? Approve the plan? ${
+        r.decision
+          ? `(${r.decision === "deny" ? "keep planning" : "approved"})`
+          : "[Approve / Keep planning]"
+      }`;
+    }
+    return `? Allow ${permissionText(r, t.cwd)}? ${
       r.decision ? `(${r.decision})` : "[Allow / Allow always / Deny]"
     }`;
+  };
+  // A subagent's rows are indented under its tool call.
+  const depthOf = new Map<string, number>();
   for (const r of t.rows) {
+    const parent = rowParent(r);
+    const d = parent !== undefined ? (depthOf.get(parent) ?? 0) + 1 : 0;
+    if (r.type === "tool") depthOf.set(r.id, d);
+    const from = lines.length;
+    pushRow(r);
+    if (d > 0) {
+      const pad = "    ".repeat(Math.min(d, 4));
+      for (let i = from; i < lines.length; i++) {
+        if (lines[i]) lines[i] = pad + lines[i];
+      }
+    }
+  }
+  if (t.todos?.items.length) {
+    const mark = (s: string) =>
+      s === "completed" ? "✓" : s === "in_progress" ? "▸" : "○";
+    const sum = todoSummary(t.todos.items);
+    lines.push(
+      "",
+      `☐ To-dos (${sum.done}/${sum.total})`,
+      ...t.todos.items.map((i) => `  ${mark(i.status)} ${i.text}`),
+    );
+  }
+  if (t.auth) {
+    lines.push("", `! Not logged in: ${firstLine(t.auth.message)} [Log in]`);
+  }
+  if (t.running) lines.push("", "✻ Working…");
+  for (const q of t.queue) {
+    lines.push(`  (queued${t.queuePaused ? ", paused" : ""}) ${firstLine(q)}`);
+  }
+  return lines.slice(-maxLines);
+
+  function pushRow(r: Row): void {
     switch (r.type) {
       case "user":
         lines.push(
@@ -995,14 +1351,15 @@ export function transcriptText(
       case "footer":
         lines.push(`  ${footerText(r)}`);
         break;
+      case "plan":
+        lines.push(
+          "",
+          "● Plan",
+          ...r.text.split("\n").map((l) => `  ${l}`),
+        );
+        break;
     }
   }
-  if (t.auth) {
-    lines.push("", `! Not logged in: ${firstLine(t.auth.message)} [Log in]`);
-  }
-  if (t.running) lines.push("", "✻ Working…");
-  for (const q of t.queue) lines.push(`  (queued) ${firstLine(q)}`);
-  return lines.slice(-maxLines);
 }
 
 /** The most text a saved transcript keeps (characters, all rows). */
@@ -1035,7 +1392,7 @@ export function savedRows(rows: readonly Row[], maxChars = SAVED_CHARS): Row[] {
   for (let i = rows.length - 1; i >= 0; i--) {
     let r = rows[i];
     if (r.type === "permission" && !r.decision) continue;
-    if (r.type === "text" || r.type === "user") {
+    if (r.type === "text" || r.type === "user" || r.type === "plan") {
       r = { ...r, text: clipText(r.text) };
     } else if (r.type === "error") {
       r = {
@@ -1094,6 +1451,7 @@ export function savedRows(rows: readonly Row[], maxChars = SAVED_CHARS): Row[] {
 }
 
 const ROW_TYPES = new Set([
+  "plan",
   "user",
   "text",
   "thinking",
@@ -1115,7 +1473,7 @@ export function sanitizeRows(raw: unknown): Row[] {
     ) continue;
     if (
       (r.type === "user" || r.type === "text" || r.type === "thinking" ||
-        r.type === "error" || r.type === "notice") &&
+        r.type === "error" || r.type === "notice" || r.type === "plan") &&
       typeof r.text !== "string"
     ) continue;
     if (r.type === "tool" && typeof r.name !== "string") continue;

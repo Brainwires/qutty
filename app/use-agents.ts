@@ -11,14 +11,19 @@
 import { useEffect, useMemo, useRef, useState } from "denext";
 import {
   agentDefaultName,
+  type AgentKind,
   type AgentMessage,
+  type AnswerDetail,
   type PermissionDecision,
 } from "../lib/agent/adapter.ts";
+import { type FileList, MentionFiles } from "../lib/agent/mentions.ts";
+import type { PastSessions } from "../lib/agent/past-sessions.ts";
 import type { RevertResult } from "../lib/agent/changes.ts";
 import type {
   AgentRestartPatch,
   AgentSnapshot,
   AgentUpdate,
+  QueueOp,
 } from "../lib/agent/sessions.ts";
 import {
   reduceTranscript,
@@ -75,6 +80,12 @@ export interface AgentStoreEvents {
 
 type Listener = () => void;
 
+/**
+ * What a tile's parts ask of each other through the store: the header's model picker opened (the
+ * prompt's `/model`), the transcript's Find bar opened (the header menu's Find…).
+ */
+export type TileSignal = "model" | "find";
+
 /** The agent tiles' sessions as the page follows them. */
 export class AgentStore {
   #backend: PtyBackend;
@@ -91,10 +102,56 @@ export class AgentStore {
   #inserters = new Map<string, (text: string) => void>();
   /** Updates for sessions this page has not mapped yet (an attach in flight). */
   #early: AgentUpdate[] = [];
+  /** The folders' file lists for the `@` picker (asked of the backend, per folder). */
+  #files: MentionFiles;
+  #signals = new Map<string, Set<(s: TileSignal) => void>>();
 
   constructor(backend: PtyBackend, events: AgentStoreEvents) {
     this.#backend = backend;
     this.#events = events;
+    this.#files = new MentionFiles((cwd) => backend.agentFiles(cwd));
+  }
+
+  /** Folder `cwd`'s files for the `@` picker (the list kept, else asked for). */
+  files(cwd: string): Promise<FileList> {
+    return this.#files.get(cwd);
+  }
+
+  /** The list folder `cwd` has now, if any (drawn at once while a refresh runs). */
+  filesNow(cwd: string): FileList | undefined {
+    return this.#files.peek(cwd);
+  }
+
+  /** Ask again for `cwd`'s files unless they are fresh (the prompt box took the keyboard). */
+  refreshFiles(cwd: string): Promise<FileList> | undefined {
+    return this.#files.refresh(cwd);
+  }
+
+  /** Folder `cwd`'s past sessions on backend `agent` (the launch dialog). */
+  pastSessions(agent: AgentKind, cwd: string): Promise<PastSessions> {
+    return this.#backend.agentPastSessions(agent, cwd);
+  }
+
+  /** Save text to a file the user picks (Export conversation…). */
+  saveText(
+    text: string,
+    name: string,
+    type: string,
+  ): Promise<{ name: string; path?: string } | null> {
+    return this.#backend.saveText(text, name, type);
+  }
+
+  /** Tell tile `tileId`'s parts `s` (open the model picker, the Find bar). */
+  signal(tileId: string, s: TileSignal): void {
+    for (const fn of [...(this.#signals.get(tileId) ?? [])]) fn(s);
+  }
+
+  /** Hear tile `tileId`'s signals. */
+  onSignal(tileId: string, fn: (s: TileSignal) => void): () => void {
+    let set = this.#signals.get(tileId);
+    if (!set) this.#signals.set(tileId, set = new Set());
+    set.add(fn);
+    return () => set!.delete(fn);
   }
 
   /** Follow the backend's updates; returns the unsubscribe. */
@@ -303,6 +360,7 @@ export class AgentStore {
     const e = u.event;
     const transcript = reduceTranscript(s.snap.transcript, e);
     let review = s.review;
+    let spec = s.snap.spec;
     switch (e.kind) {
       case "session":
         if (e.sessionId !== s.snap.transcript.sessionId) {
@@ -311,6 +369,13 @@ export class AgentStore {
         break;
       case "user":
         review = false;
+        break;
+      case "permissionMode":
+        // Claude Code left plan mode (a plan approved): the header's mode follows it.
+        if (e.mode !== spec.permissionMode) {
+          spec = { ...spec, permissionMode: e.mode };
+          this.#events.meta(tileId, { mode: e.mode });
+        }
         break;
       case "modes":
         // The agent changed its own mode (a plan it left): the tile reopens in it.
@@ -338,7 +403,7 @@ export class AgentStore {
     this.#set(tileId, {
       ...s,
       review,
-      snap: { ...s.snap, seq: u.seq, transcript },
+      snap: { ...s.snap, seq: u.seq, spec, transcript },
     });
   }
 
@@ -359,11 +424,28 @@ export class AgentStore {
     if (id) void this.#backend.agentInterrupt(id).catch(() => {});
   }
 
-  answer(tileId: string, requestId: string, decision: PermissionDecision) {
+  /**
+   * Answer a question (with a question card's answers, the mode a plan was approved into, a
+   * refusal's note).
+   */
+  answer(
+    tileId: string,
+    requestId: string,
+    decision: PermissionDecision,
+    detail?: AnswerDetail,
+  ) {
     const id = this.agentOf(tileId);
     if (id) {
-      void this.#backend.agentAnswer(id, requestId, decision).catch(() => {});
+      void this.#backend.agentAnswer(id, requestId, decision, detail).catch(
+        () => {},
+      );
     }
+  }
+
+  /** Change the queue of waiting messages (edit, remove, clear, send now). */
+  queue(tileId: string, op: QueueOp): void {
+    const id = this.agentOf(tileId);
+    if (id) void this.#backend.agentQueue(id, op).catch(() => {});
   }
 
   /**

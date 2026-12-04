@@ -49,6 +49,28 @@
  * - Effort: `turn/start` takes `effort` ("for this turn and subsequent turns"; a string), and
  *   `model/list` lists each model's `supportedReasoningEfforts[].reasoningEffort`.
  *
+ * Interactive tools, from `codex-rs/app-server-protocol` at rust-v0.167.0 (`common.rs`,
+ * `v2/item.rs`, `v2/mcp.rs`, `v2/turn.rs`), not from a recorded session:
+ *
+ * - `item/tool/requestUserInput` (the server asks; "EXPERIMENTAL", raised in Plan collaboration
+ *   mode): `{threadId, turnId, itemId, questions: [{id, header, question, isOther, isSecret,
+ *   options: [{label, description}] | null}], isBlocking}`, answered `{answers: {[id]: {answers:
+ *   string[]}}}`. It needs no capability. Asked as a question card; dismissed, it is answered
+ *   with no answers.
+ * - `mcpServer/elicitation/request`: `{threadId, turnId, serverName, mode, message, …}`; `form`
+ *   (and `openai/form`) carry `requestedSchema`, answered `{action: "accept" | "decline" |
+ *   "cancel", content, _meta}`. A form is a question card (lib/agent/interactive.ts
+ *   `schemaQuestions`); `url` and `openai/userVerification` are declined (Qutty opens no
+ *   elicitation pages).
+ * - `turn/plan/updated`: `{explanation, plan: [{step, status: "pending" | "inProgress" |
+ *   "completed"}]}`: the checklist, and one plan line in the transcript. The `plan` item
+ *   (`{id, text}`, markdown) is a plan card.
+ * - `item/commandExecution/outputDelta`'s `delta` is UTF-8 text: it streams into the command's
+ *   row as it comes.
+ * - Sub-agents: a `collabAgentToolCall` item (`tool: "spawnAgent"`, …) names the threads it talks
+ *   to in `receiverThreadIds`; those threads' items are drawn nested under it (their ids
+ *   prefixed with the thread's, so they cannot collide with the parent's).
+ *
  * Notifications the client neither reads nor knowingly skips are counted as unknown (the tile's
  * debug info), and the first of each is logged.
  *
@@ -62,19 +84,31 @@
  * @module
  */
 
-import type {
-  AgentEvent,
-  AgentHooks,
-  AgentMessage,
-  AgentSessionSpec,
-  AgentSink,
-  PermissionDecision,
-  PermissionMode,
-  ToolDetail,
-  UsageLimit,
+import {
+  type AgentEvent,
+  type AgentHooks,
+  type AgentMessage,
+  type AgentSessionSpec,
+  type AgentSink,
+  askUser,
+  type PermissionDecision,
+  type PermissionMode,
+  type ToolDetail,
+  type UsageLimit,
 } from "./adapter.ts";
 import { UnknownEvents } from "./cli-version.ts";
 import { isAuthError, plainLine } from "./claude-stream.ts";
+import { plainMentions } from "./mentions.ts";
+import { codexThreadList, type PastSession } from "./past-sessions.ts";
+import { emptyTranscript, reduceTranscript, type Row } from "./transcript.ts";
+import {
+  codexPlanItems,
+  planLine,
+  QUESTION_TOOL,
+  schemaContent,
+  schemaQuestions,
+  type UserQuestion,
+} from "./interactive.ts";
 
 /** Printed by the hidden PTY's wrapper once the terminal is in raw mode, before Codex starts. */
 export const CODEX_READY = '{"type":"qutty_codex_ready"}';
@@ -136,9 +170,9 @@ export function codexInput(message: AgentMessage): unknown[] {
   const texts = files.filter((a) => a.kind === "text").map((a) =>
     `Attached file ${a.name}:\n\n${a.data}`
   );
-  const text = [...texts, ...(message.text ? [message.text] : [])].join(
-    "\n\n",
-  );
+  // A picked `@path` is the plain path for Codex, as its own composer inserts it.
+  const prompt = message.text ? plainMentions(message.text) : "";
+  const text = [...texts, ...(prompt ? [prompt] : [])].join("\n\n");
   return [
     ...files.filter((a) => a.kind === "image").map((a) => ({
       type: "image",
@@ -360,8 +394,15 @@ function toolResult(
     }
     case "webSearch":
     case "imageView":
-    case "collabAgentToolCall":
       return { text: "", isError: failed };
+    case "collabAgentToolCall": {
+      // What the sub-agents said last (their `agentsStates`).
+      const states = isObj(item.agentsStates) ? item.agentsStates : {};
+      const text = Object.values(states).filter(isObj).map((s) =>
+        str(s.message) ?? ""
+      ).filter(Boolean).join("\n\n");
+      return { text, isError: failed || item.status === "interrupted" };
+    }
   }
   return undefined;
 }
@@ -463,7 +504,6 @@ const SKIPPED_NOTIFICATIONS = new Set([
   "thread/readState/changed",
   "thread/queue/changed",
   "turn/diff/updated",
-  "turn/plan/updated",
   "turn/moderationMetadata",
   "item/plan/delta",
   "item/fileChange/outputDelta",
@@ -473,7 +513,7 @@ const SKIPPED_NOTIFICATIONS = new Set([
   "item/autoApprovalReview/started",
   "item/autoApprovalReview/completed",
   "serverRequest/resolved",
-  "mcpServer/startupStatus/updated",
+
   "hook/started",
   "hook/completed",
   "skills/changed",
@@ -536,6 +576,14 @@ export class CodexAppServer {
   #unknown = new UnknownEvents();
   /** This turn already reported a failed login. */
   #authFailed = false;
+  /** Sub-agent threads → the `collabAgentToolCall` item that talks to them (their rows' parent). */
+  #subThreads = new Map<string, string>();
+  /** The plan line last shown (a repeat is not shown again). */
+  #plan: string | undefined;
+  /** Events kept instead of reported (a resumed thread's history being turned into rows). */
+  #capture: AgentEvent[] | undefined;
+  /** The MCP servers' status, by name (`mcpServerStatus/list`, then the startup updates). */
+  #mcp = new Map<string, string>();
 
   constructor(opts: CodexClientOptions) {
     this.#opts = opts;
@@ -551,6 +599,10 @@ export class CodexAppServer {
   }
 
   #emit(e: AgentEvent): void {
+    if (this.#capture && e.kind !== "log" && e.kind !== "unknown") {
+      this.#capture.push(e);
+      return;
+    }
     this.#opts.sink.event(e);
   }
 
@@ -632,15 +684,7 @@ export class CodexAppServer {
    * no such thread). Reports the session (thread id, model, folder) and the models.
    */
   async open(spec: AgentSessionSpec): Promise<void> {
-    await this.request("initialize", {
-      clientInfo: {
-        name: "qutty",
-        title: "Qutty",
-        version: this.#opts.version ?? "0",
-      },
-      capabilities: { experimentalApi: false, requestAttestation: false },
-    });
-    await this.#notify("initialized");
+    await this.#handshake();
     this.#effort = spec.effort;
     void this.request("model/list", {}).then(
       (r) => this.#models(r),
@@ -672,7 +716,8 @@ export class CodexAppServer {
         result = await this.request("thread/resume", {
           threadId: spec.resumeId,
           ...common,
-          excludeTurns: true,
+          // Its turns only when the tile has none of its own (a past session picked).
+          excludeTurns: !spec.history,
         });
       } catch (e) {
         throw new Error(
@@ -692,6 +737,132 @@ export class CodexAppServer {
       sessionId: threadId,
       ...(str(r.model) ? { model: str(r.model) } : {}),
       ...(str(r.cwd) ? { cwd: str(r.cwd) } : {}),
+      at: this.#now(),
+    });
+    if (spec.history && Array.isArray(thread.turns)) {
+      const rows = this.#historyRows(thread.turns);
+      if (rows.length > 0) {
+        this.#emit({ kind: "history", rows, at: this.#now() });
+      }
+    }
+    // The MCP servers and how they are (the header's menu), without holding up the thread.
+    void this.request("mcpServerStatus/list", { detail: "toolsAndAuthOnly" })
+      .then(
+        (r) => this.#mcpList(r),
+        (e) =>
+          this.#log(
+            `mcpServerStatus/list: ${e instanceof Error ? e.message : e}`,
+          ),
+      );
+  }
+
+  /** `initialize`, then `initialized`. */
+  async #handshake(): Promise<void> {
+    await this.request("initialize", {
+      clientInfo: {
+        name: "qutty",
+        title: "Qutty",
+        version: this.#opts.version ?? "0",
+      },
+      capabilities: { experimentalApi: false, requestAttestation: false },
+    });
+    await this.#notify("initialized");
+  }
+
+  /**
+   * Folder `cwd`'s past threads (`thread/list`, newest first): the launch dialog's list. Only
+   * the handshake runs first; no thread is started.
+   */
+  async listThreads(cwd: string, limit = 30): Promise<PastSession[]> {
+    await this.#handshake();
+    const result = await this.request("thread/list", {
+      cwd,
+      limit,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+    });
+    return codexThreadList(result);
+  }
+
+  /**
+   * A resumed thread's turns as rows: each turn's `userMessage` a prompt, its other items as the
+   * live notifications would draw them, then the turn's end.
+   */
+  #historyRows(turns: unknown[]): Row[] {
+    const events: AgentEvent[] = [];
+    this.#capture = events;
+    try {
+      for (const turn of turns) {
+        if (!isObj(turn)) continue;
+        const items = Array.isArray(turn.items) ? turn.items.filter(isObj) : [];
+        const at = (num(turn.startedAt) ?? 0) * 1000 || this.#now();
+        let open = false;
+        for (const item of items) {
+          if (item.type === "userMessage") {
+            const content = Array.isArray(item.content) ? item.content : [];
+            const text = content.filter(isObj).map((c) => str(c.text) ?? "")
+              .filter(Boolean).join("\n");
+            if (!text) continue;
+            if (open) events.push({ kind: "turnEnd", isError: false, at });
+            open = true;
+            events.push({ kind: "user", text, at });
+            continue;
+          }
+          if (open) this.#itemCompleted(item, at);
+        }
+        if (open) {
+          const status = str(turn.status);
+          const durationMs = num(turn.durationMs);
+          events.push({
+            kind: "turnEnd",
+            isError: status === "failed",
+            ...(status === "interrupted"
+              ? { subtype: "error_during_execution" }
+              : {}),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            at,
+          });
+        }
+      }
+    } finally {
+      this.#capture = undefined;
+      this.#streamed.clear();
+      this.#items.clear();
+      this.#output.clear();
+    }
+    let t = emptyTranscript();
+    for (const e of events) {
+      // The history's own checklist and status are not this session's.
+      if (e.kind === "todos" || e.kind === "context" || e.kind === "limit") {
+        continue;
+      }
+      t = reduceTranscript(t, e);
+    }
+    return t.rows;
+  }
+
+  /** `mcpServerStatus/list`'s answer: the servers and how they are. */
+  #mcpList(result: unknown): void {
+    const data = isObj(result) && Array.isArray(result.data)
+      ? result.data.filter(isObj)
+      : [];
+    for (const s of data) {
+      const name = str(s.name);
+      if (!name) continue;
+      const status = str(s.runtimeStatus) ??
+        (str(s.authStatus) === "notLoggedIn" ? "needs-auth" : "");
+      this.#mcp.set(name, status);
+    }
+    this.#reportMcp();
+  }
+
+  #reportMcp(): void {
+    this.#emit({
+      kind: "mcp",
+      servers: [...this.#mcp].slice(0, 100).map(([name, status]) => ({
+        name,
+        status,
+      })),
       at: this.#now(),
     });
   }
@@ -794,6 +965,20 @@ export class CodexAppServer {
     this.#turnStarted = this.#now();
     this.#tokensAtStart = this.#tokens;
     this.#authFailed = false;
+    // `/compact` is Codex's compaction (`thread/compact/start`), which runs as a turn of its own.
+    if (
+      /^\/compact\s*$/.test(message.text.trim()) && !message.attachments?.length
+    ) {
+      try {
+        await this.request("thread/compact/start", {
+          threadId: this.#threadId,
+        });
+      } catch (e) {
+        this.#running = false;
+        throw e;
+      }
+      return;
+    }
     let result: unknown;
     try {
       result = await this.request("turn/start", {
@@ -838,14 +1023,28 @@ export class CodexAppServer {
 
   // --- the server's requests ---------------------------------------------------------------
 
+  /** An item's id as the tile knows it: a sub-agent thread's are prefixed with the thread's. */
+  #key(threadId: unknown, itemId: string): string {
+    const t = str(threadId);
+    return t && this.#threadId && t !== this.#threadId &&
+        this.#subThreads.has(t)
+      ? `${t}/${itemId}`
+      : itemId;
+  }
+
   async #serverRequest(
     id: number | string,
     method: string,
     params: Json,
   ): Promise<void> {
     switch (method) {
+      case "item/tool/requestUserInput":
+        return this.#answer(id, await this.#userInput(params));
+      case "mcpServer/elicitation/request":
+        return this.#answer(id, await this.#elicitation(params));
       case "item/commandExecution/requestApproval": {
-        const itemId = str(params.itemId);
+        const rawId = str(params.itemId);
+        const itemId = rawId ? this.#key(params.threadId, rawId) : undefined;
         const item = itemId ? this.#items.get(itemId) : undefined;
         const command = str(params.command) ?? str(item?.command) ?? "";
         const decision = await this.#opts.hooks.approve({
@@ -860,7 +1059,8 @@ export class CodexAppServer {
         return this.#answer(id, { decision: DECISIONS[decision] });
       }
       case "item/fileChange/requestApproval": {
-        const itemId = str(params.itemId);
+        const rawId = str(params.itemId);
+        const itemId = rawId ? this.#key(params.threadId, rawId) : undefined;
         const item = itemId ? this.#items.get(itemId) : undefined;
         const shape = item ? toolShape(item) : undefined;
         const decision = await this.#opts.hooks.approve({
@@ -884,13 +1084,97 @@ export class CodexAppServer {
     }
   }
 
+  /** `item/tool/requestUserInput`: a question card; its answers by question id. */
+  async #userInput(params: Json): Promise<unknown> {
+    const raw = Array.isArray(params.questions)
+      ? params.questions.filter(isObj)
+      : [];
+    const questions: UserQuestion[] = raw.flatMap((q) => {
+      const id = str(q.id);
+      const question = str(q.question);
+      if (!id || !question) return [];
+      const options = Array.isArray(q.options)
+        ? q.options.filter(isObj).flatMap((o) =>
+          str(o.label)
+            ? [{
+              label: str(o.label)!,
+              ...(str(o.description)
+                ? { description: str(o.description)! }
+                : {}),
+            }]
+            : []
+        )
+        : [];
+      return [{
+        id,
+        question,
+        ...(str(q.header) ? { header: str(q.header)! } : {}),
+        options,
+        // Free text when Codex offers "Other", or when there is nothing to pick.
+        ...(q.isOther === true || options.length === 0 ? {} : { other: false }),
+        ...(q.isSecret === true ? { secret: true } : {}),
+      }];
+    });
+    const itemId = str(params.itemId);
+    const answer = await askUser(this.#opts.hooks, {
+      toolName: QUESTION_TOOL,
+      input: { questions },
+      ...(itemId ? { toolUseId: this.#key(params.threadId, itemId) } : {}),
+    });
+    const answers: Record<string, { answers: string[] }> = {};
+    if (answer.decision !== "deny") {
+      for (const q of questions) {
+        const a = (answer.answers?.[q.id] ?? []).filter((s) => s.trim());
+        if (a.length > 0) answers[q.id] = { answers: a };
+      }
+    }
+    return { answers };
+  }
+
+  /** `mcpServer/elicitation/request`: a form is a question card; anything else is declined. */
+  async #elicitation(params: Json): Promise<unknown> {
+    const mode = str(params.mode) ?? "form";
+    const message = str(params.message) ?? "";
+    const server = str(params.serverName) ?? "an MCP server";
+    if (mode !== "form" && mode !== "openai/form" && mode !== "openaiForm") {
+      this.#log(`declined ${mode} elicitation from ${server}`);
+      return { action: "decline", content: null, _meta: null };
+    }
+    const schema = params.requestedSchema;
+    const questions = schemaQuestions(schema, message || `${server} asks`);
+    const answer = await askUser(this.#opts.hooks, {
+      toolName: QUESTION_TOOL,
+      input: { questions, message, server },
+    });
+    if (answer.decision === "deny") {
+      return { action: "decline", content: null, _meta: null };
+    }
+    // A plain confirmation (no fields): its Accept / Decline.
+    if (questions.length === 1 && questions[0].id === "") {
+      const ok = answer.answers?.[""]?.[0] !== "Decline";
+      return {
+        action: ok ? "accept" : "decline",
+        content: ok ? {} : null,
+        _meta: null,
+      };
+    }
+    const content = schemaContent(schema, answer.answers ?? {});
+    return content
+      ? { action: "accept", content, _meta: null }
+      : { action: "decline", content: null, _meta: null };
+  }
+
   // --- notifications -----------------------------------------------------------------------
 
   #notification(method: string, p: Json): void {
     const at = this.#now();
-    if (
-      str(p.threadId) && this.#threadId && str(p.threadId) !== this.#threadId
-    ) return; // another thread (a subagent's)
+    const thread = str(p.threadId);
+    if (thread && this.#threadId && thread !== this.#threadId) {
+      // A sub-agent's thread: its items go under the call that talks to it; the rest is its own.
+      const parent = this.#subThreads.get(thread);
+      if (parent) this.#subNotification(method, p, { parent, thread }, at);
+      return;
+    }
     switch (method) {
       case "turn/started": {
         const turn = isObj(p.turn) ? p.turn : {};
@@ -930,13 +1214,16 @@ export class CodexAppServer {
         }
         return;
       }
-      case "item/commandExecution/outputDelta": {
-        const itemId = str(p.itemId);
-        if (!itemId) return;
-        this.#output.set(
-          itemId,
-          (this.#output.get(itemId) ?? "") + (str(p.delta) ?? ""),
-        );
+      case "item/commandExecution/outputDelta":
+        return this.#outputDelta(str(p.itemId), str(p.delta) ?? "", at);
+      case "turn/plan/updated": {
+        const items = codexPlanItems(p.plan);
+        this.#emit({ kind: "todos", items, at });
+        const line = planLine(items);
+        if (line && line !== this.#plan) {
+          this.#plan = line;
+          this.#emit({ kind: "notice", text: line, topic: "plan", at });
+        }
         return;
       }
       case "thread/tokenUsage/updated": {
@@ -953,6 +1240,16 @@ export class CodexAppServer {
             ...(size !== undefined ? { windowTokens: size } : {}),
             at,
           });
+        }
+        return;
+      }
+      case "mcpServer/startupStatus/updated": {
+        // A server came up or failed (`starting`, `ready`, `failed`, `cancelled`).
+        const name = str(p.name);
+        const status = str(p.status);
+        if (name && status) {
+          this.#mcp.set(name, status === "ready" ? "connected" : status);
+          this.#reportMcp();
         }
         return;
       }
@@ -1033,30 +1330,106 @@ export class CodexAppServer {
     });
   }
 
-  #itemStarted(item: Json, at: number): void {
-    const id = str(item.id);
-    if (!id) return;
+  /** More of a command's output: kept (a completed item without its own), and shown live. */
+  #outputDelta(itemId: string | undefined, delta: string, at: number): void {
+    if (!itemId || !delta) return;
+    this.#output.set(itemId, (this.#output.get(itemId) ?? "") + delta);
+    this.#emit({ kind: "toolOutput", id: itemId, delta, at });
+  }
+
+  /** A sub-agent thread's notification: its items, nested under the call that talks to it. */
+  #subNotification(
+    method: string,
+    p: Json,
+    sub: { parent: string; thread: string },
+    at: number,
+  ): void {
+    const key = (id: string) => `${sub.thread}/${id}`;
+    switch (method) {
+      case "item/started":
+        return this.#itemStarted(isObj(p.item) ? p.item : {}, at, sub);
+      case "item/completed":
+        return this.#itemCompleted(isObj(p.item) ? p.item : {}, at, sub);
+      case "item/agentMessage/delta": {
+        const itemId = str(p.itemId);
+        const delta = str(p.delta);
+        if (!itemId || !delta) return;
+        this.#streamed.add(key(itemId));
+        this.#emit({
+          kind: "text",
+          id: key(itemId),
+          delta,
+          parent: sub.parent,
+          at,
+        });
+        return;
+      }
+      case "item/commandExecution/outputDelta": {
+        const itemId = str(p.itemId);
+        return this.#outputDelta(
+          itemId ? key(itemId) : undefined,
+          str(p.delta) ?? "",
+          at,
+        );
+      }
+    }
+  }
+
+  /** The threads a sub-agent call talks to: their items nest under it from now. */
+  #collab(item: Json, id: string): void {
+    if (item.type !== "collabAgentToolCall") return;
+    for (
+      const t of Array.isArray(item.receiverThreadIds)
+        ? item.receiverThreadIds
+        : []
+    ) {
+      if (
+        typeof t === "string" && t !== this.#threadId &&
+        !this.#subThreads.has(t)
+      ) {
+        this.#subThreads.set(t, id);
+      }
+    }
+  }
+
+  #itemStarted(
+    item: Json,
+    at: number,
+    sub?: { parent: string; thread: string },
+  ): void {
+    const raw = str(item.id);
+    if (!raw) return;
+    const id = sub ? `${sub.thread}/${raw}` : raw;
+    const parent = sub ? { parent: sub.parent } : {};
     this.#items.set(id, item);
+    if (!sub) this.#collab(item, id);
     if (item.type === "reasoning") {
-      this.#emit({ kind: "thinking", id, delta: "", at });
+      this.#emit({ kind: "thinking", id, delta: "", ...parent, at });
       return;
     }
     const shape = toolShape(item);
     if (!shape) return;
-    this.#emit({ kind: "toolStart", id, name: shape.name, at });
-    this.#emit({ kind: "toolInput", id, ...shape, at });
+    this.#emit({ kind: "toolStart", id, name: shape.name, ...parent, at });
+    this.#emit({ kind: "toolInput", id, ...shape, ...parent, at });
   }
 
-  #itemCompleted(item: Json, at: number): void {
-    const id = str(item.id);
-    if (!id) return;
+  #itemCompleted(
+    item: Json,
+    at: number,
+    sub?: { parent: string; thread: string },
+  ): void {
+    const raw = str(item.id);
+    if (!raw) return;
+    const id = sub ? `${sub.thread}/${raw}` : raw;
+    const parent = sub ? { parent: sub.parent } : {};
     const seen = this.#items.get(id);
     this.#items.delete(id);
+    if (!sub) this.#collab(item, id);
     switch (item.type) {
       case "agentMessage": {
         const text = str(item.text);
         if (!this.#streamed.delete(id) && text) {
-          this.#emit({ kind: "text", id, delta: text, at });
+          this.#emit({ kind: "text", id, delta: text, ...parent, at });
         }
         return;
       }
@@ -1067,15 +1440,20 @@ export class CodexAppServer {
           ...(Array.isArray(item.content) ? item.content : []),
         ].filter((s): s is string => typeof s === "string" && s.length > 0);
         if (parts.length > 0) {
-          this.#emit({ kind: "thinking", id, delta: parts.join("\n\n"), at });
+          this.#emit({
+            kind: "thinking",
+            id,
+            delta: parts.join("\n\n"),
+            ...parent,
+            at,
+          });
         }
         return;
       }
       case "plan": {
+        // The plan Codex wrote out (Plan mode): a plan card.
         const text = str(item.text);
-        if (text) {
-          this.#emit({ kind: "text", id, delta: `**Plan**\n\n${text}`, at });
-        }
+        if (text && !sub) this.#emit({ kind: "plan", id, text, at });
         return;
       }
     }
@@ -1087,11 +1465,11 @@ export class CodexAppServer {
       return;
     }
     if (!seen) {
-      this.#emit({ kind: "toolStart", id, name: shape.name, at });
+      this.#emit({ kind: "toolStart", id, name: shape.name, ...parent, at });
     }
     // The completed item's input is the whole one (a file change's diffs may have grown).
-    this.#emit({ kind: "toolInput", id, ...shape, at });
-    this.#emit({ kind: "toolResult", id, ...result, at });
+    this.#emit({ kind: "toolInput", id, ...shape, ...parent, at });
+    this.#emit({ kind: "toolResult", id, ...result, ...parent, at });
   }
 
   #turnCompleted(turn: Json, at: number): void {
@@ -1137,5 +1515,6 @@ export class CodexAppServer {
     }
     this.#streamed.clear();
     this.#output.clear();
+    this.#plan = undefined;
   }
 }

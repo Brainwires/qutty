@@ -13,10 +13,22 @@
  *   failed turn with `codexErrorInfo: unauthorized`): the login card; again (Retry), an answer;
  * - a prompt with `limits`: `account/rateLimits/updated` (91% of the weekly window), an `error`
  *   that will retry (`rateLimitExceeded`), `thread/compacted`, a notification the client does not
- *   know, a `warning`, then an answer.
+ *   know, a `warning`, then an answer;
+ * - a prompt with `plan`: `turn/plan/updated` three times as its steps move on (the checklist),
+ *   a `plan` item (a plan card), then an answer;
+ * - a prompt with `question`: `item/tool/requestUserInput` (one question with two options and
+ *   Other), then an answer saying what was picked;
+ * - a prompt with `subagent`: a `collabAgentToolCall` (`spawnAgent`) whose thread runs a command
+ *   and says something, nested under it, then an answer.
+ *
+ * Commands stream their output (`item/commandExecution/outputDelta`, a line at a time). An
+ * accepted file change is applied to the demo's files ({@linkcode DemoFiles}, shared with the
+ * Claude Code demo), so the Changes tab's Revert takes it back by its diff.
  *
  * `account/read` answers a ChatGPT account, `account/rateLimits/read` a window 12% used, and each
  * turn's `thread/tokenUsage/updated` has the context window (the header's meter).
+ * `mcpServerStatus/list` answers two servers; `thread/list` one past thread, whose turns
+ * `thread/resume` returns when asked for them; `thread/compact/start` runs a compaction turn.
  *
  * Client-safe.
  *
@@ -31,19 +43,60 @@ import type {
   AgentSink,
 } from "./adapter.ts";
 import { CodexAppServer } from "./codex-app-server.ts";
-import { DemoAccount } from "./demo.ts";
+import type { PastSession } from "./past-sessions.ts";
+import { DemoAccount, DemoFiles } from "./demo.ts";
 
 /** The demo's folder for paths. */
 const DEMO_CWD = "/Users/demo/project";
 
-const DIFF = [
-  "@@ -1,2 +1,2 @@",
-  "-hello from a file",
-  "+goodbye from a file",
-  " second line",
-].join("\n");
+/** The greeting's change: `from` to `to` on the first line (the Claude Code demo's too). */
+const diffOf = (from: string, to: string) =>
+  [
+    "@@ -1,2 +1,2 @@",
+    `-${from}`,
+    `+${to}`,
+    " second line",
+  ].join("\n");
+
+/** The plan's steps (a prompt with `plan`). */
+const PLAN_STEPS = ["Read notes.md", "Change the greeting", "Check the diff"];
 
 type Json = Record<string, unknown>;
+
+/** The demo's one past thread (the launch dialog's "Resume a past session"). */
+export const DEMO_PAST_THREAD = "019a0000-0000-7000-8000-0000000000aa";
+
+/** The past thread's turns, as `thread/resume` reports them (`excludeTurns: false`). */
+function pastTurns(): Json[] {
+  return [{
+    id: "turn-past-1",
+    status: "completed",
+    durationMs: 1200,
+    startedAt: Math.floor(Date.now() / 1000) - 7200,
+    items: [
+      {
+        type: "userMessage",
+        id: "past-u1",
+        content: [{ type: "text", text: "What does notes.md say?" }],
+      },
+      {
+        type: "commandExecution",
+        id: "past-c1",
+        command: "cat notes.md",
+        cwd: DEMO_CWD,
+        status: "completed",
+        commandActions: [{ type: "read", path: "notes.md", name: "notes.md" }],
+        aggregatedOutput: "hello from a file\nsecond line\n",
+        exitCode: 0,
+      },
+      {
+        type: "agentMessage",
+        id: "past-a1",
+        text: "It says **hello from a file**, then a second line.",
+      },
+    ],
+  }];
+}
 
 /**
  * A scripted `codex app-server`: give it the client's lines (`receive`), it answers through
@@ -66,10 +119,16 @@ export class FakeCodexServer {
   /** `account/read` says no one is logged in (tests). */
   loggedOut = false;
   #account: DemoAccount;
+  #files: DemoFiles;
 
-  constructor(out: (line: string) => void, account = new DemoAccount()) {
+  constructor(
+    out: (line: string) => void,
+    account = new DemoAccount(),
+    files = new DemoFiles(),
+  ) {
     this.#out = out;
     this.#account = account;
+    this.#files = files;
   }
 
   #send(v: unknown): void {
@@ -162,8 +221,48 @@ export class FakeCodexServer {
             rateLimitReachedType: null,
           },
         });
+      case "thread/list":
+        return ok({
+          data: [{
+            id: DEMO_PAST_THREAD,
+            name: null,
+            preview: "What does notes.md say?",
+            createdAt: Math.floor(Date.now() / 1000) - 7300,
+            updatedAt: Math.floor(Date.now() / 1000) - 7200,
+            cwd: (params.cwd as string | undefined) ?? DEMO_CWD,
+            ephemeral: false,
+          }],
+          nextCursor: null,
+        });
+      case "mcpServerStatus/list":
+        return ok({
+          data: [
+            {
+              name: "qutty",
+              runtimeStatus: "connected",
+              authStatus: "unsupported",
+            },
+            { name: "docs", runtimeStatus: "failed", authStatus: "unknown" },
+          ],
+          nextCursor: null,
+        });
+      case "thread/compact/start": {
+        ok({});
+        const turnId = `turn-${++this.#turn}`;
+        this.#notify("turn/started", {
+          threadId: this.#thread,
+          turn: { id: turnId, status: "inProgress", items: [] },
+        });
+        this.#notify("thread/compacted", { threadId: this.#thread, turnId });
+        this.#notify("turn/completed", {
+          threadId: this.#thread,
+          turn: { id: turnId, status: "completed", error: null, durationMs: 3 },
+        });
+        return;
+      }
       case "thread/start":
       case "thread/resume": {
+        let turns: Json[] | undefined;
         if (method === "thread/resume") {
           if (this.resumeError) {
             return this.#send({
@@ -172,9 +271,14 @@ export class FakeCodexServer {
             });
           }
           this.#thread = String(params.threadId);
+          if (
+            params.excludeTurns === false && this.#thread === DEMO_PAST_THREAD
+          ) {
+            turns = pastTurns();
+          }
         }
         return ok({
-          thread: { id: this.#thread },
+          thread: { id: this.#thread, ...(turns ? { turns } : {}) },
           model: (params.model as string | undefined) ?? "gpt-demo",
           cwd: (params.cwd as string | undefined) ?? DEMO_CWD,
         });
@@ -259,13 +363,18 @@ export class FakeCodexServer {
         exitCode: null,
       };
       this.#notify("item/started", { ...base, item });
+      // The output streams a line at a time.
+      for (const line of output.split(/(?<=\n)/).filter(Boolean)) {
+        await this.#sleep(step);
+        if (!live()) return;
+        this.#notify("item/commandExecution/outputDelta", {
+          ...base,
+          itemId,
+          delta: line,
+        });
+      }
       await this.#sleep(step);
       if (!live()) return;
-      this.#notify("item/commandExecution/outputDelta", {
-        ...base,
-        itemId,
-        delta: output,
-      });
       this.#notify("item/completed", {
         ...base,
         item: {
@@ -365,6 +474,128 @@ export class FakeCodexServer {
       await message("Still here after the compaction.");
       return end("completed");
     }
+    if (lower.includes("plan")) {
+      const plan = (done: number) =>
+        this.#notify("turn/plan/updated", {
+          ...base,
+          explanation: null,
+          plan: PLAN_STEPS.map((s, i) => ({
+            step: s,
+            status: i < done
+              ? "completed"
+              : i === done
+              ? "inProgress"
+              : "pending",
+          })),
+        });
+      plan(0);
+      await message("Reading the notes first.");
+      for (let done = 1; done <= PLAN_STEPS.length; done++) {
+        await this.#sleep(step * 2);
+        if (!live()) return;
+        plan(done);
+      }
+      const planId = id();
+      const text = PLAN_STEPS.map((s, i) => `${i + 1}. ${s}`).join("\n");
+      this.#notify("item/started", {
+        ...base,
+        item: { type: "plan", id: planId, text: "" },
+      });
+      this.#notify("item/completed", {
+        ...base,
+        item: { type: "plan", id: planId, text: `## The plan\n\n${text}` },
+      });
+      await message("That is the plan.");
+      return end("completed");
+    }
+    if (lower.includes("question")) {
+      const answer = await this.#ask("item/tool/requestUserInput", {
+        ...base,
+        itemId: id(),
+        isBlocking: true,
+        questions: [{
+          id: "color",
+          header: "Colour",
+          question: "Which colour should the greeting be?",
+          isOther: true,
+          isSecret: false,
+          options: [
+            { label: "Green", description: "Calm" },
+            { label: "Blue", description: "Cool" },
+          ],
+        }],
+      });
+      if (!live()) return;
+      const answers = (answer.answers ?? {}) as Record<
+        string,
+        { answers?: string[] }
+      >;
+      const picked = answers.color?.answers?.join(", ");
+      await message(picked ? `You picked ${picked}.` : "You did not answer.");
+      return end("completed");
+    }
+    if (lower.includes("subagent")) {
+      const child = "019a0000-0000-7000-8000-0000000c41d0";
+      const callId = id();
+      const call = {
+        type: "collabAgentToolCall",
+        id: callId,
+        tool: "spawnAgent",
+        status: "inProgress",
+        senderThreadId: threadId,
+        receiverThreadIds: [child],
+        prompt: "Count the lines in notes.md",
+        model: null,
+        reasoningEffort: null,
+        agentsStates: {},
+      };
+      this.#notify("item/started", { ...base, item: call });
+      const sub = { threadId: child, turnId: `${turnId}-sub` };
+      const cmd = {
+        type: "commandExecution",
+        id: "item-sub-1",
+        command: "wc -l notes.md",
+        cwd: DEMO_CWD,
+        commandActions: [],
+        status: "inProgress",
+        aggregatedOutput: null,
+        exitCode: null,
+      };
+      this.#notify("item/started", { ...sub, item: cmd });
+      await this.#sleep(step);
+      if (!live()) return;
+      this.#notify("item/completed", {
+        ...sub,
+        item: {
+          ...cmd,
+          status: "completed",
+          aggregatedOutput: "2 notes.md\n",
+          exitCode: 0,
+        },
+      });
+      this.#notify("item/completed", {
+        ...sub,
+        item: {
+          type: "agentMessage",
+          id: "item-sub-2",
+          text: "notes.md has 2 lines.",
+        },
+      });
+      await this.#sleep(step);
+      if (!live()) return;
+      this.#notify("item/completed", {
+        ...base,
+        item: {
+          ...call,
+          status: "completed",
+          agentsStates: {
+            [child]: { status: "completed", message: "notes.md has 2 lines." },
+          },
+        },
+      });
+      await message("The sub-agent says notes.md has 2 lines.");
+      return end("completed");
+    }
     const reasoning = id();
     this.#notify("item/started", {
       ...base,
@@ -397,13 +628,20 @@ export class FakeCodexServer {
     ]);
     if (!live()) return;
     const changeId = id();
+    const path = `${DEMO_CWD}/notes.md`;
+    // The greeting flips each time (as the Claude Code demo's does).
+    const [from, to] = (this.#files.get(path) ?? "").includes(
+        "goodbye from a file",
+      )
+      ? ["goodbye from a file", "hello from a file"]
+      : ["hello from a file", "goodbye from a file"];
     const change = {
       type: "fileChange",
       id: changeId,
       changes: [{
-        path: `${DEMO_CWD}/notes.md`,
+        path,
         kind: { type: "update", move_path: null },
-        diff: DIFF,
+        diff: diffOf(from, to),
       }],
       status: "inProgress",
     };
@@ -417,6 +655,10 @@ export class FakeCodexServer {
     if (!live()) return;
     const accepted = answer.decision === "accept" ||
       answer.decision === "acceptForSession";
+    if (accepted) {
+      const now = this.#files.get(path);
+      if (now !== null) this.#files.set(path, now.replace(from, () => to));
+    }
     this.#notify("item/completed", {
       ...base,
       item: { ...change, status: accepted ? "completed" : "declined" },
@@ -451,9 +693,11 @@ export class DemoCodexAdapter implements AgentAdapter {
   #client: CodexAppServer | undefined;
   #server: FakeCodexServer | undefined;
   #account: DemoAccount;
+  #files: DemoFiles;
 
-  constructor(opts: { account?: DemoAccount } = {}) {
+  constructor(opts: { account?: DemoAccount; files?: DemoFiles } = {}) {
     this.#account = opts.account ?? new DemoAccount();
+    this.#files = opts.files ?? new DemoFiles();
   }
 
   async start(
@@ -466,6 +710,7 @@ export class DemoCodexAdapter implements AgentAdapter {
     const server = new FakeCodexServer(
       (line) => queueMicrotask(() => client?.line(line)),
       this.#account,
+      this.#files,
     );
     client = new CodexAppServer({
       write: (line) => {
@@ -495,5 +740,29 @@ export class DemoCodexAdapter implements AgentAdapter {
     this.#server?.stop();
     this.#client?.close("stopped");
     this.#client = undefined;
+  }
+
+  /** The demo's past threads, through the real client's `thread/list`. */
+  async listThreads(cwd: string): Promise<PastSession[]> {
+    let client: CodexAppServer | undefined = undefined;
+    const server = new FakeCodexServer(
+      (line) => queueMicrotask(() => client?.line(line)),
+      this.#account,
+      this.#files,
+    );
+    client = new CodexAppServer({
+      write: (line) => {
+        queueMicrotask(() => server.receive(line));
+        return Promise.resolve();
+      },
+      sink: { event: () => {} },
+      hooks: { approve: () => Promise.resolve("deny") },
+    });
+    try {
+      return await client.listThreads(cwd);
+    } finally {
+      server.stop();
+      client.close("stopped");
+    }
   }
 }

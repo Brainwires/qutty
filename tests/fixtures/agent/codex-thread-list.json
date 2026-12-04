@@ -1,0 +1,37 @@
+{
+  "data": [
+    {
+      "id": "019a1111-2222-7333-8444-555566667777",
+      "sessionId": "019a1111-2222-7333-8444-555566667777",
+      "name": null,
+      "preview": "Add a --json flag to the export command\nand a test",
+      "createdAt": 1764500000,
+      "updatedAt": 1764590000,
+      "recencyAt": 1764590000,
+      "ephemeral": false,
+      "cwd": "/work/app",
+      "source": "appServer",
+      "modelProvider": "openai",
+      "turns": []
+    },
+    {
+      "id": "019a1111-2222-7333-8444-000000000002",
+      "name": "Release checklist",
+      "preview": "what's left for the release?",
+      "createdAt": 1764600000,
+      "updatedAt": 1764690000,
+      "ephemeral": false,
+      "cwd": "/work/app"
+    },
+    {
+      "id": "019a1111-2222-7333-8444-000000000003",
+      "preview": "an ephemeral thread",
+      "updatedAt": 1764700000,
+      "ephemeral": true
+    },
+    { "id": "../../etc", "preview": "not an id" },
+    "junk"
+  ],
+  "nextCursor": null,
+  "backwardsCursor": null
+}

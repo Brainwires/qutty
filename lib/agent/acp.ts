@@ -39,8 +39,17 @@
  *   `allow_once`, `allow_always`, `reject_once`, `reject_always`) wants `{outcome: {outcome:
  *   "selected", optionId}}` or `{outcome: {outcome: "cancelled"}}`; `fs/read_text_file` (`path`,
  *   `line`, `limit`) and `fs/write_text_file` (`path`, `content`) when the client said it has
- *   them. `terminal/*` and `elicitation/create` are not offered (the capabilities are off) and
- *   are answered "method not found", as is any request the client does not know.
+ *   them. `terminal/*` is not offered (the capability is off) and is answered "method not
+ *   found", as is any request the client does not know.
+ * - Elicitation (stable in v1 since the schema's 1.22.0, `elicitation.rs`): with
+ *   `clientCapabilities.elicitation.form` the agent may ask `elicitation/create` (`{mode:
+ *   "form", message, requestedSchema, sessionId, toolCallId?}` or a `requestId` scope), answered
+ *   `{action: "accept" | "decline" | "cancel", content}`. Only `form` is offered (Qutty opens no
+ *   elicitation pages).
+ * - Sub-agents (`docs/protocol/v1/subagents`): with `clientCapabilities.subagents` the agent
+ *   reports a child session on the parent's with `subagent_update` (`{sessionId: <child>, title,
+ *   description, state: {state: "running" | "idle" | "requires_action" | "unknown"}}`), and the
+ *   child's own `session/update`s carry its session id.
  * - Settings: `session/set_mode` (`modeId`), `session/set_config_option` (`configId`, `value`:
  *   answers the whole `configOptions`), and the older `session/set_model` (`modelId`). None
  *   needs a restart.
@@ -59,10 +68,19 @@
  *   agent's later questions the rule covers; the agent's own `allow_always` is used only when it
  *   offers no `allow_once`, because its scope is the agent's to choose. A command the raw input
  *   does not name is never offered "Allow always".
- * - A plan is one notice row, replaced as its entries move on. Slash commands and modes are
- *   reported for the header and the prompt box.
+ * - A plan (`{entries: [{content, priority, status: "pending" | "in_progress" | "completed"}]}`)
+ *   is the transcript's checklist, and one notice row replaced as its entries move on; a
+ *   markdown plan (`plan_update`'s `{type: "markdown", content}`) is a plan card. Slash commands
+ *   and modes are reported for the header and the prompt box.
+ * - An elicitation's form is a question card (lib/agent/interactive.ts `schemaQuestions`).
+ * - A sub-agent is a row (`Agent(title)`) with the child session's text, thinking and tool calls
+ *   nested under it; it is done once the child goes idle.
  * - A resumed session's replayed history (`session/load`) is not shown again: the tile keeps
- *   its own transcript.
+ *   its own transcript. A past session picked in the launch dialog (`spec.history`: the tile has
+ *   no transcript of it) is loaded with `session/load` when the agent has it, and its replay
+ *   becomes the tile's history (one `history` event). `session/list` lists a folder's sessions
+ *   when the agent's `sessionCapabilities.list` says it can.
+ * - Each `@path` a prompt mentions also goes as a `resource_link` block (every agent takes them).
  * - Not logged in (error -32000, or the agent's words): the login card. The client never calls
  *   `authenticate` and never sees a credential: the card runs the agent's own login in a
  *   terminal tile.
@@ -74,21 +92,32 @@
  * @module
  */
 
-import type {
-  AgentCommandInfo,
-  AgentEvent,
-  AgentHooks,
-  AgentLivePatch,
-  AgentMessage,
-  AgentModeInfo,
-  AgentSessionSpec,
-  AgentSink,
-  PermissionDecision,
-  PermissionRequest,
-  ToolDetail,
+import {
+  type AgentCommandInfo,
+  type AgentEvent,
+  type AgentHooks,
+  type AgentLivePatch,
+  type AgentMessage,
+  type AgentModeInfo,
+  type AgentSessionSpec,
+  type AgentSink,
+  askUser,
+  type PermissionDecision,
+  type PermissionRequest,
+  type ToolDetail,
 } from "./adapter.ts";
+import {
+  acpPlanItems,
+  planLine,
+  QUESTION_TOOL,
+  schemaContent,
+  schemaQuestions,
+} from "./interactive.ts";
 import { UnknownEvents } from "./cli-version.ts";
 import { isAuthError, isModelName, plainLine } from "./claude-stream.ts";
+import { fileUri, mentionedPaths } from "./mentions.ts";
+import { acpSessionList, type PastSession } from "./past-sessions.ts";
+import { emptyTranscript, reduceTranscript } from "./transcript.ts";
 
 /** The protocol version this client speaks (`initialize`'s `protocolVersion`). */
 export const ACP_PROTOCOL_VERSION = 1;
@@ -190,8 +219,20 @@ export interface AcpPromptCapabilities {
 export function acpPrompt(
   message: AgentMessage,
   caps: AcpPromptCapabilities = { image: true, embeddedContext: true },
+  /** The session's folder: each `@path` the text mentions goes as a `resource_link` too. */
+  cwd?: string,
 ): Json[] {
   const blocks: Json[] = [];
+  // A mentioned file as a link to it (every ACP agent takes `resource_link` in a prompt).
+  if (cwd) {
+    for (const path of mentionedPaths(message.text).slice(0, 20)) {
+      blocks.push({
+        type: "resource_link",
+        uri: fileUri(path, cwd),
+        name: path.split("/").pop() || path,
+      });
+    }
+  }
   const inline: string[] = [];
   for (const a of message.attachments ?? []) {
     if (a.kind === "image") {
@@ -742,14 +783,7 @@ function effortName(choice: AcpChoice): string | undefined {
 
 /** A plan's entries in one line: `Plan (1/3): ✓ Read notes · ▸ Change it · ○ Check`. */
 export function acpPlanText(entries: unknown): string | undefined {
-  const items = list(entries).filter((e) => str(e.content));
-  if (items.length === 0) return undefined;
-  const done = items.filter((e) => e.status === "completed").length;
-  const mark = (s: unknown) =>
-    s === "completed" ? "✓" : s === "in_progress" ? "▸" : "○";
-  return `Plan (${done}/${items.length}): ${
-    items.map((e) => `${mark(e.status)} ${str(e.content)!.trim()}`).join(" · ")
-  }`;
+  return planLine(acpPlanItems(entries));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -790,6 +824,20 @@ interface Turn {
   started: number;
 }
 
+/** A sub-agent session the agent announced (`subagent_update`). */
+interface AcpSub {
+  /** Its session id. */
+  child: string;
+  /** Its row's id (the parent of its rows). */
+  row: string;
+  title: string;
+  /** Its run of text or thinking chunks under way. */
+  run?: { kind: "text" | "thinking"; id: string };
+  runs: number;
+  /** It went idle (its row is done). */
+  done: boolean;
+}
+
 /** `session/update` kinds the client knowingly skips (the rest it does not read are unknown). */
 const SKIPPED_UPDATES = new Set([
   "session_info_update",
@@ -808,6 +856,19 @@ const CONVERSATION_UPDATES = new Set([
   "tool_call_update",
   "plan",
   "plan_update",
+]);
+
+/** The events a replayed conversation makes (kept for the history, never shown live). */
+const REPLAYED = new Set<AgentEvent["kind"]>([
+  "text",
+  "thinking",
+  "toolStart",
+  "toolInput",
+  "toolOutput",
+  "toolResult",
+  "plan",
+  "todos",
+  "notice",
 ]);
 
 /** Notifications the client knowingly skips. */
@@ -840,6 +901,13 @@ export class AcpClient {
   /** A history replay is under way (`session/load`): its conversation is not shown again. */
   #replaying = false;
   #replayed = 0;
+  /**
+   * The replay's events, kept to become the tile's history (`spec.history`: a past session
+   * picked, the tile has nothing of its own); `undefined`: the replay is skipped.
+   */
+  #capture: AgentEvent[] | undefined;
+  /** What the agent said it can list (`sessionCapabilities.list`). */
+  #canList = false;
   /** The run of text or thinking chunks under way (one row per run). */
   #run: { kind: "text" | "thinking"; id: string } | undefined;
   #runs = 0;
@@ -860,6 +928,8 @@ export class AcpClient {
   /** What the session has cost so far (USD), when the agent says. */
   #cost: number | undefined;
   #plan: string | undefined;
+  /** The sub-agent sessions announced, by session id. */
+  #subs = new Map<string, AcpSub>();
 
   constructor(opts: AcpClientOptions) {
     this.#opts = opts;
@@ -877,6 +947,12 @@ export class AcpClient {
   }
 
   #emit(e: AgentEvent): void {
+    // A replay's conversation is kept for the history; the session's state (its modes,
+    // commands, models) goes on as usual.
+    if (this.#capture && REPLAYED.has(e.kind)) {
+      if (e.kind !== "todos" && e.kind !== "notice") this.#capture.push(e);
+      return;
+    }
     this.#opts.sink.event(e);
   }
 
@@ -996,6 +1072,27 @@ export class AcpClient {
    */
   async open(spec: AgentSessionSpec): Promise<void> {
     this.#spec = spec;
+    await this.#initialize();
+    try {
+      await this.#openSession();
+    } catch (e) {
+      if (!isAcpAuthError(e)) throw e;
+      this.#authFailure(e);
+    }
+  }
+
+  /**
+   * Folder `cwd`'s past sessions (`session/list`, newest first): the launch dialog's list.
+   * `undefined` when the agent does not list its sessions. Only `initialize` runs first.
+   */
+  async listSessions(cwd: string): Promise<PastSession[] | undefined> {
+    await this.#initialize();
+    if (!this.#canList) return undefined;
+    return acpSessionList(await this.request("session/list", { cwd }));
+  }
+
+  /** `initialize`: the protocol version checked, what the agent can do kept. */
+  async #initialize(): Promise<void> {
     const init = await this.request("initialize", {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: {
@@ -1004,6 +1101,9 @@ export class AcpClient {
           writeTextFile: this.#opts.fs !== undefined,
         },
         terminal: false,
+        // Question cards answer forms; sub-agents nest under their row.
+        elicitation: { form: {} },
+        subagents: {},
       },
       clientInfo: {
         name: "qutty",
@@ -1032,6 +1132,7 @@ export class AcpClient {
       image: prompt.image === true,
       embeddedContext: prompt.embeddedContext === true,
     };
+    this.#canList = isObj(session.list);
     const methods = list(r.authMethods).map((m) => str(m.id)).filter(Boolean);
     const info = isObj(r.agentInfo) ? r.agentInfo : {};
     this.#log(
@@ -1041,12 +1142,6 @@ export class AcpClient {
         methods.join(", ") || "none"
       }`,
     );
-    try {
-      await this.#openSession();
-    } catch (e) {
-      if (!isAcpAuthError(e)) throw e;
-      this.#authFailure(e);
-    }
   }
 
   /** Not logged in: the login card. */
@@ -1066,8 +1161,11 @@ export class AcpClient {
     const base = { cwd: spec.cwd, mcpServers: this.#opts.mcpServers ?? [] };
     let result: unknown;
     let sessionId: string | undefined;
+    // A past session picked (the tile has none of it) is loaded, so its history replays.
     const how = spec.resumeId
-      ? this.#caps.resume
+      ? spec.history && this.#caps.load
+        ? "session/load"
+        : this.#caps.resume
         ? "session/resume"
         : this.#caps.load
         ? "session/load"
@@ -1076,9 +1174,14 @@ export class AcpClient {
     if (spec.resumeId && how) {
       this.#replaying = how === "session/load";
       this.#replayed = 0;
+      // A past session picked (the tile has no transcript of it): its replay is its history.
+      const keep = this.#replaying && spec.history === true;
+      if (keep) this.#capture = [];
       try {
         result = await this.request(how, { sessionId: spec.resumeId, ...base });
+        if (keep) this.#historyDone();
       } catch (e) {
+        this.#capture = undefined;
         if (isAcpAuthError(e)) throw e;
         throw new Error(
           `${this.#label} could not resume session ${
@@ -1363,7 +1466,7 @@ export class AcpClient {
     }
     this.request("session/prompt", {
       sessionId: this.#sessionId,
-      prompt: acpPrompt(msg, this.#caps),
+      prompt: acpPrompt(msg, this.#caps, this.#spec?.cwd),
     }).then(
       (r) => this.#promptDone(turn, isObj(r) ? r : {}),
       (e) => this.#promptFailed(turn, e),
@@ -1466,6 +1569,8 @@ export class AcpClient {
             });
           }
           break;
+        case "elicitation/create":
+          return await this.#answer(id, await this.#elicitation(params));
         case "fs/write_text_file":
           if (this.#opts.fs) {
             const path = this.#filePath(params);
@@ -1512,6 +1617,40 @@ export class AcpClient {
       .join("\n");
   }
 
+  /** `elicitation/create`: a form is a question card; anything else is declined. */
+  async #elicitation(params: Json): Promise<unknown> {
+    const mode = str(params.mode) ?? "form";
+    const message = str(params.message) ?? "";
+    if (mode !== "form") {
+      this.#log(`declined a ${mode} elicitation`);
+      return { action: "decline" };
+    }
+    const schema = params.requestedSchema;
+    const questions = schemaQuestions(schema, message || `${this.#label} asks`);
+    const sub = this.#subOf(str(params.sessionId));
+    const toolCallId = str(params.toolCallId);
+    const turn = this.#turn;
+    const answer = await askUser(this.#opts.hooks, {
+      toolName: QUESTION_TOOL,
+      input: { questions, message },
+      ...(toolCallId
+        ? { toolUseId: sub ? `${sub.child}/${toolCallId}` : toolCallId }
+        : {}),
+    });
+    if (answer.decision === "deny") {
+      // Withdrawn with its turn: cancelled; dismissed: declined.
+      return {
+        action: this.#cancelling || this.#turn !== turn ? "cancel" : "decline",
+      };
+    }
+    if (questions.length === 1 && questions[0].id === "") {
+      const ok = answer.answers?.[""]?.[0] !== "Decline";
+      return ok ? { action: "accept", content: {} } : { action: "decline" };
+    }
+    const content = schemaContent(schema, answer.answers ?? {});
+    return content ? { action: "accept", content } : { action: "decline" };
+  }
+
   /** A permission question: asked in the tile, answered with one of the agent's options. */
   async #permission(params: Json): Promise<AcpPermissionOutcome> {
     const call = isObj(params.toolCall) ? params.toolCall : {};
@@ -1520,7 +1659,11 @@ export class AcpClient {
       throw new AcpError(INVALID_PARAMS, "toolCall.toolCallId is required");
     }
     // The question may be the first the client hears of the call: its row goes first.
-    const tool = this.#toolUpdate(call, this.#now());
+    const tool = this.#toolUpdate(
+      call,
+      this.#now(),
+      this.#subOf(str(params.sessionId)),
+    );
     const turn = this.#turn;
     const decision = await this.#opts.hooks.approve(acpPermissionRequest(tool));
     // A question withdrawn (denied) because its turn was cancelled or ended: ACP wants it
@@ -1550,15 +1693,66 @@ export class AcpClient {
 
   #notification(method: string, p: Json): void {
     if (method === "session/update") {
-      // Another session's (a subagent's own): not this tile's.
       const id = str(p.sessionId);
-      if (id && this.#sessionId && id !== this.#sessionId) return;
+      if (id && this.#sessionId && id !== this.#sessionId) {
+        // A sub-agent's session: nested under its row. Another session's: not this tile's.
+        const sub = this.#subOf(id);
+        if (sub && isObj(p.update)) this.#subUpdate(sub, p.update);
+        return;
+      }
       if (isObj(p.update)) this.#update(p.update);
       return;
     }
     if (!SKIPPED_NOTIFICATIONS.has(method)) {
       this.#unknownSeen(method, "notification");
     }
+  }
+
+  /**
+   * A replayed `user_message_chunk`: a prompt of the history (the turn before it ends there; a
+   * chunk right after a chunk adds to the same prompt).
+   */
+  #replayUser(u: Json, at: number): void {
+    const capture = this.#capture;
+    const text = blockText(u.content);
+    if (!capture || !text) return;
+    const last = capture.at(-1);
+    if (last?.kind === "user") {
+      capture[capture.length - 1] = { ...last, text: last.text + text };
+      return;
+    }
+    if (capture.some((e) => e.kind === "user")) {
+      capture.push({ kind: "turnEnd", isError: false, at });
+    }
+    this.#run = undefined;
+    capture.push({ kind: "user", text, at });
+  }
+
+  /** The replay is over: its events as rows, reported as the tile's history. */
+  #historyDone(): void {
+    const events = this.#capture ?? [];
+    this.#capture = undefined;
+    this.#run = undefined;
+    this.#tools.clear();
+    this.#shown.clear();
+    this.#plan = undefined;
+    if (!events.some((e) => e.kind === "user")) return;
+    const at = this.#now();
+    events.push({ kind: "turnEnd", isError: false, at });
+    let t = emptyTranscript();
+    let started = false;
+    for (const e of events) {
+      // Only the conversation: the replay's checklist, modes and status are not reported.
+      if (e.kind === "user") started = true;
+      if (!started) continue;
+      if (
+        e.kind === "text" || e.kind === "thinking" || e.kind === "toolStart" ||
+        e.kind === "toolInput" || e.kind === "toolResult" ||
+        e.kind === "user" ||
+        e.kind === "turnEnd" || e.kind === "plan"
+      ) t = reduceTranscript(t, e);
+    }
+    if (t.rows.length > 0) this.#emit({ kind: "history", rows: t.rows, at });
   }
 
   /** A text or thinking chunk's row: one per run of chunks (or per message, when it is named). */
@@ -1579,8 +1773,11 @@ export class AcpClient {
     const at = this.#now();
     const kind = str(u.sessionUpdate) ?? "";
     if (this.#replaying && CONVERSATION_UPDATES.has(kind)) {
-      this.#replayed++;
-      return;
+      if (!this.#capture) {
+        this.#replayed++;
+        return;
+      }
+      if (kind === "user_message_chunk") return this.#replayUser(u, at);
     }
     switch (kind) {
       case "agent_message_chunk":
@@ -1598,8 +1795,16 @@ export class AcpClient {
         return this.#planUpdate(u.entries, at);
       case "plan_update": {
         const plan = isObj(u.plan) ? u.plan : {};
+        if (plan.type === "markdown" && str(plan.content)) {
+          this.#run = undefined;
+          const id = `plan-${this.#nonce}-${str(plan.planId) ?? "1"}`;
+          this.#emit({ kind: "plan", id, text: str(plan.content)!, at });
+          return;
+        }
         return this.#planUpdate(plan.entries, at);
       }
+      case "subagent_update":
+        return this.#subagent(u, at);
       case "available_commands_update": {
         const commands: AgentCommandInfo[] = list(u.availableCommands).flatMap(
           (c) => {
@@ -1680,34 +1885,127 @@ export class AcpClient {
     }
   }
 
-  /** A plan as one notice row (the next one right after replaces it). */
+  /** A plan: the checklist, and one notice row (the next one right after replaces it). */
   #planUpdate(entries: unknown, at: number): void {
     this.#run = undefined;
-    const text = acpPlanText(entries);
+    const items = acpPlanItems(entries);
+    this.#emit({ kind: "todos", items, at });
+    const text = planLine(items);
     if (!text || text === this.#plan) return;
     this.#plan = text;
     this.#emit({ kind: "notice", text, topic: "plan", at });
   }
 
-  /** A tool call or an update of one: its row started, renamed, finished. */
-  #toolUpdate(u: Json, at: number): AcpTool {
-    const id = str(u.toolCallId) ?? "";
+  /** A known sub-agent session (`undefined`: this session, or one the agent did not announce). */
+  #subOf(sessionId: string | undefined): AcpSub | undefined {
+    return sessionId && sessionId !== this.#sessionId
+      ? this.#subs.get(sessionId)
+      : undefined;
+  }
+
+  /** `subagent_update`: the sub-agent's row, started, renamed, finished when it goes idle. */
+  #subagent(u: Json, at: number): void {
+    const child = str(u.sessionId);
+    if (!child || child === this.#sessionId) return;
+    this.#run = undefined;
+    let sub = this.#subs.get(child);
+    const title = str(u.title) ?? str(u.description);
+    if (!sub) {
+      if (this.#subs.size >= 50) return;
+      sub = {
+        child,
+        row: `sub-${this.#nonce}-${this.#subs.size + 1}`,
+        title: title ?? "sub-agent",
+        runs: 0,
+        done: false,
+      };
+      this.#subs.set(child, sub);
+      this.#emit({ kind: "toolStart", id: sub.row, name: "Agent", at });
+    } else if (title) sub.title = title;
+    const description = str(u.description);
+    this.#emit({
+      kind: "toolInput",
+      id: sub.row,
+      name: "Agent",
+      input: {
+        description: sub.title,
+        ...(description && description !== sub.title
+          ? { prompt: description }
+          : {}),
+      },
+      at,
+    });
+    const state = isObj(u.state) ? str(u.state.state) : undefined;
+    if (state === "idle" && !sub.done) {
+      sub.done = true;
+      this.#emit({
+        kind: "toolResult",
+        id: sub.row,
+        text: "",
+        isError: false,
+        at,
+      });
+    } else if (state === "running") sub.done = false;
+  }
+
+  /** A sub-agent session's update: its text, thinking and tool calls under its row. */
+  #subUpdate(sub: AcpSub, u: Json): void {
+    const at = this.#now();
+    const kind = str(u.sessionUpdate) ?? "";
+    switch (kind) {
+      case "agent_message_chunk":
+      case "agent_thought_chunk": {
+        const delta = blockText(u.content);
+        if (!delta) return;
+        const what = kind === "agent_message_chunk" ? "text" : "thinking";
+        const named = str(u.messageId);
+        const id = named
+          ? `${sub.child}/${what}-${named}`
+          : sub.run?.kind === what
+          ? sub.run.id
+          : `${sub.child}/${what}-${++sub.runs}`;
+        sub.run = { kind: what, id };
+        this.#emit({ kind: what, id, delta, parent: sub.row, at });
+        return;
+      }
+      case "tool_call":
+      case "tool_call_update":
+        sub.run = undefined;
+        this.#toolUpdate(u, at, sub);
+        return;
+      case "subagent_update":
+        // A sub-agent of the sub-agent: drawn under this tile too, at the top (rare).
+        return this.#subagent(u, at);
+    }
+  }
+
+  /** A tool call or an update of one: its row started, renamed, finished (a sub-agent's nested). */
+  #toolUpdate(u: Json, at: number, sub?: AcpSub): AcpTool {
+    const raw = str(u.toolCallId) ?? "";
+    const id = sub && raw ? `${sub.child}/${raw}` : raw;
+    const parent = sub ? { parent: sub.row } : {};
     const tool = mergeAcpTool(this.#tools.get(id), u);
     if (!id) return tool;
-    this.#run = undefined;
+    if (!sub) this.#run = undefined;
     this.#tools.set(id, tool);
     const shape = acpToolShape(tool);
     const key = JSON.stringify(shape);
     const shown = this.#shown.get(id);
     if (shown === undefined) {
-      this.#emit({ kind: "toolStart", id, name: shape.name, at });
+      this.#emit({ kind: "toolStart", id, name: shape.name, ...parent, at });
     }
     if (shown !== key) {
       this.#shown.set(id, key);
-      this.#emit({ kind: "toolInput", id, ...shape, at });
+      this.#emit({ kind: "toolInput", id, ...shape, ...parent, at });
     }
     if (tool.status === "completed" || tool.status === "failed") {
-      this.#emit({ kind: "toolResult", id, ...acpToolResult(tool), at });
+      this.#emit({
+        kind: "toolResult",
+        id,
+        ...acpToolResult(tool),
+        ...parent,
+        at,
+      });
     }
     return tool;
   }

@@ -16,8 +16,13 @@
  * - a prompt with `login`: the first time (per {@linkcode DemoAccount}), error -32000
  *   ("Authentication required"): the login card; again (Retry), an answer;
  * - a prompt with `limits`: a `usage_update` (the context meter), a `session/update` kind, a
- *   notification and a request the client does not know, then an answer.
+ *   notification and a request the client does not know, then an answer;
+ * - a prompt with `question`: `elicitation/create`, a form (a colour to pick, a note), then an
+ *   answer saying what came back;
+ * - a prompt with `subagent`: a `subagent_update` announcing a child session, the child's own
+ *   updates (a thought, a read, a line), the child idle, then an answer.
  *
+ * `session/list` lists one past session; `session/load` replays a prompt and an answer.
  * `session/new` answers four modes (`default`, `accept-edits`, `plan`, `auto`) and two config
  * options (the model and the thinking level), then sends its slash commands; `session/set_mode`
  * and `session/set_config_option` change them while the session runs.
@@ -37,6 +42,7 @@ import type {
 } from "./adapter.ts";
 import { ACP_AUTH_REQUIRED, ACP_PROTOCOL_VERSION, AcpClient } from "./acp.ts";
 import { DemoAccount } from "./demo.ts";
+import type { PastSession } from "./past-sessions.ts";
 
 /** The demo's folder for paths. */
 const DEMO_CWD = "/Users/demo/project";
@@ -45,6 +51,9 @@ const OLD_NOTES = "hello from a file\nsecond line\n";
 const NEW_NOTES = "goodbye from a file\nsecond line\n";
 
 type Json = Record<string, unknown>;
+
+/** The demo agent's one past session (the launch dialog's "Resume a past session"). */
+export const DEMO_PAST_SESSION = "demo-acp-past-0000-0001";
 
 const MODES = [
   {
@@ -262,6 +271,16 @@ export class FakeAcpAgent {
         }
         ok({ sessionId: this.#session, ...this.#sessionState() });
         return this.#announce();
+      case "session/list":
+        return ok({
+          sessions: [{
+            sessionId: DEMO_PAST_SESSION,
+            cwd: (params.cwd as string | undefined) ?? DEMO_CWD,
+            title: "Tidy up notes.md",
+            updatedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+          }],
+          nextCursor: null,
+        });
       case "session/resume":
       case "session/load":
         if (this.resumeError) return fail(-32002, this.resumeError);
@@ -389,6 +408,90 @@ export class FakeAcpAgent {
         return fail(ACP_AUTH_REQUIRED, "Authentication required (demo)");
       }
       await say("You are logged in now.");
+      return end();
+    }
+    if (lower.includes("question")) {
+      const answer = await this.ask("elicitation/create", {
+        sessionId: this.#session,
+        mode: "form",
+        message: "A couple of details before I change anything",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            color: {
+              type: "string",
+              title: "Colour",
+              description: "Which colour should the greeting be?",
+              oneOf: [
+                { value: "green", title: "Green" },
+                { value: "blue", title: "Blue" },
+              ],
+            },
+            note: {
+              type: "string",
+              title: "Note",
+              description: "Anything else?",
+            },
+          },
+          required: ["color"],
+        },
+      });
+      if (!live()) return;
+      const content = (answer.content ?? {}) as Json;
+      await say(
+        answer.action === "accept"
+          ? `You picked ${String(content.color)}${
+            content.note ? ` (${String(content.note)})` : ""
+          }.`
+          : `You said ${String(answer.action ?? "nothing")}.`,
+      );
+      return end();
+    }
+    if (lower.includes("subagent")) {
+      const child = "5e551000-0000-4000-8000-00000000c41d";
+      this.update({
+        sessionUpdate: "subagent_update",
+        sessionId: child,
+        title: "Count the lines",
+        description: "Counts the lines in notes.md",
+        state: { state: "running" },
+      });
+      const childUpdate = (update: Json) =>
+        this.#send({
+          method: "session/update",
+          params: { sessionId: child, update },
+        });
+      childUpdate({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "I should read the file." },
+      });
+      await this.#sleep(step);
+      if (!live()) return;
+      childUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "call_1",
+        title: "Read notes.md",
+        kind: "read",
+        status: "completed",
+        locations: [{ path: `${DEMO_CWD}/notes.md` }],
+        rawInput: { path: `${DEMO_CWD}/notes.md` },
+        content: [{
+          type: "content",
+          content: { type: "text", text: OLD_NOTES },
+        }],
+      });
+      childUpdate({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "notes.md has 2 lines." },
+      });
+      await this.#sleep(step);
+      if (!live()) return;
+      this.update({
+        sessionUpdate: "subagent_update",
+        sessionId: child,
+        state: { state: "idle" },
+      });
+      await say("The sub-agent says notes.md has 2 lines.");
       return end();
     }
     if (lower.includes("limits")) {
@@ -564,5 +667,29 @@ export class DemoAcpAdapter implements AgentAdapter {
     this.#agent?.stop();
     this.#client?.close("stopped");
     this.#client = undefined;
+  }
+
+  /** The demo agent's past sessions, through the real client's `session/list`. */
+  async listSessions(cwd: string): Promise<PastSession[] | undefined> {
+    let client: AcpClient | undefined = undefined;
+    const agent = new FakeAcpAgent(
+      (line) => queueMicrotask(() => client?.line(line)),
+      this.#account,
+    );
+    client = new AcpClient({
+      write: (line) => {
+        queueMicrotask(() => agent.receive(line));
+        return Promise.resolve();
+      },
+      sink: { event: () => {} },
+      hooks: { approve: () => Promise.resolve("deny") },
+      label: "Antigravity",
+    });
+    try {
+      return await client.listSessions(cwd);
+    } finally {
+      agent.stop();
+      client.close("stopped");
+    }
   }
 }
