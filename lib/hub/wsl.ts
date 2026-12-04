@@ -28,6 +28,14 @@
  * --exec /bin/sh -c …`, {@linkcode wslFsArgs}), so symlinks, modes and the user's own files are
  * the distro's. What Install created is recorded in the distro's `~/.qutty/integration.json`.
  *
+ * **The shell agent in the distro** (its zsh / bash plugins and `qutty-agent`): Install copies
+ * them into the distro's `~/.qutty` and adds the same rc line as on Linux
+ * (lib/hub/shell-integration.ts), inside the distro. `qutty-agent` reaches the hub over TCP
+ * ({@linkcode wslShellRoute}): with interop, through the Windows relay (`qutty-hook.exe send`,
+ * its path in the distro's `~/.qutty/hub-relay`); with interop off, bash's own `/dev/tcp` to
+ * 127.0.0.1 where the loopback is shared (WSL 1, mirrored networking; no Linux relay needed);
+ * under NAT with interop off, not at all, and the row says why.
+ *
  * @module
  */
 
@@ -35,6 +43,7 @@ import type {
   IntegrationStatus,
   IntegrationTarget,
   WslAgent,
+  WslShell,
   WslTarget,
 } from "./protocol.ts";
 import {
@@ -44,7 +53,18 @@ import {
   integrationStatus,
   uninstallIntegration,
 } from "./integration.ts";
-import type { HubPaths } from "./launch.ts";
+import { type HubPaths, hubPaths } from "./launch.ts";
+import {
+  installShellRc,
+  shellAgentPaths,
+  shellRcStatus,
+  uninstallShellRc,
+} from "./shell-integration.ts";
+import {
+  QUTTY_AGENT_SCRIPT,
+  QUTTY_BASH_PLUGIN,
+  QUTTY_ZSH_PLUGIN,
+} from "./shell-scripts.ts";
 
 // ---------------------------------------------------------------------------------------------
 // The probe: what the distro is like
@@ -174,6 +194,34 @@ export type WslRoute =
  * The route for `distro`. `networking`: the mode when the probe could not tell (from
  * `.wslconfig`); `linuxRelay`: the Linux relay is installed next to the exe.
  */
+/** Why interop is not there (the reasons' common part). */
+const interopOff = (distro: string) =>
+  `Windows interop is off in ${distro} ` +
+  "(no /proc/sys/fs/binfmt_misc/WSLInterop: [interop] enabled=false in /etc/wsl.conf)";
+
+/** The distro shares Windows' 127.0.0.1 (WSL 1, or WSL 2 with mirrored networking). */
+function sharedLoopback(probe: WslProbe, networking?: string): boolean {
+  const mode = probe.networking ?? networking ?? "nat";
+  return !probe.wsl2 || mode === "mirrored";
+}
+
+/** The NAT case: interop off (or no relay to run) and a loopback of its own. */
+function natReason(distro: string, probe: WslProbe, networking?: string) {
+  const mode = probe.networking ?? networking ?? "nat";
+  const why = probe.interop
+    ? `${distro} does not mount Windows' drives (automount is off in /etc/wsl.conf), so the ` +
+      "Windows relay cannot be run there"
+    : interopOff(distro);
+  return {
+    kind: "unavailable" as const,
+    reason:
+      `Not available in this WSL setup: ${why}, and WSL 2's ${mode} networking gives ` +
+      "the distro its own 127.0.0.1, which does not reach the hub on Windows. Turn interop " +
+      "on, or set networkingMode=mirrored under [wsl2] in %USERPROFILE%\\.wslconfig; then " +
+      "run wsl --shutdown.",
+  };
+}
+
 export function wslRoute(
   distro: string,
   probe: WslProbe,
@@ -188,19 +236,9 @@ export function wslRoute(
     };
   }
   if (probe.interop) return { kind: "interop" };
-  const mode = probe.networking ?? opts.networking ?? "nat";
-  const shared = !probe.wsl2 || mode === "mirrored";
-  const off = `Windows interop is off in ${distro} ` +
-    "(no /proc/sys/fs/binfmt_misc/WSLInterop: [interop] enabled=false in /etc/wsl.conf)";
-  if (!shared) {
-    return {
-      kind: "unavailable",
-      reason:
-        `Not available in this WSL setup: ${off}, and WSL 2's ${mode} networking gives ` +
-        "the distro its own 127.0.0.1, which does not reach the hub on Windows. Turn interop " +
-        "on, or set networkingMode=mirrored under [wsl2] in %USERPROFILE%\\.wslconfig; then " +
-        "run wsl --shutdown.",
-    };
+  const off = interopOff(distro);
+  if (!sharedLoopback(probe, opts.networking)) {
+    return natReason(distro, probe, opts.networking);
   }
   if (!opts.linuxRelay) {
     return {
@@ -211,6 +249,28 @@ export function wslRoute(
     };
   }
   return { kind: "relay" };
+}
+
+/** How the shell agent's `qutty-agent` in a distro reaches the hub. */
+export type WslShellRoute =
+  /** Through the Windows relay (`qutty-hook.exe send`), by interop. */
+  | { kind: "interop" }
+  /** bash's `/dev/tcp` to 127.0.0.1, over the shared loopback. */
+  | { kind: "tcp" }
+  | { kind: "unavailable"; reason: string };
+
+/**
+ * The shell agent's route in `distro`: interop when it is on and Windows' drives are mounted,
+ * else plain TCP where the loopback is shared, else why not (`networking`: `.wslconfig`'s mode).
+ */
+export function wslShellRoute(
+  distro: string,
+  probe: WslProbe,
+  opts: { networking?: string } = {},
+): WslShellRoute {
+  if (probe.interop && probe.bin) return { kind: "interop" };
+  if (sharedLoopback(probe, opts.networking)) return { kind: "tcp" };
+  return natReason(distro, probe, opts.networking);
 }
 
 /**
@@ -241,19 +301,22 @@ export function wslHubPaths(
 // ---------------------------------------------------------------------------------------------
 
 const WSL_TARGET =
-  /^wsl:([A-Za-z0-9][A-Za-z0-9._-]{0,63}):(claude|codex|hermes)$/;
+  /^wsl:([A-Za-z0-9][A-Za-z0-9._-]{0,63}):(claude|codex|hermes|zsh|bash)$/;
 
-/** The integration target of `agent` inside `distro`. */
-export function wslTarget(distro: string, agent: WslAgent): WslTarget {
-  return `wsl:${distro}:${agent}`;
+/** The integration target of `what` (an agent or a shell) inside `distro`. */
+export function wslTarget(
+  distro: string,
+  what: WslAgent | WslShell,
+): WslTarget {
+  return `wsl:${distro}:${what}`;
 }
 
-/** The distro and agent a target names, or `undefined` for one that is not a valid WSL target. */
+/** The distro and what a target names, or `undefined` for one that is not a valid WSL target. */
 export function parseWslTarget(
   target: string,
-): { distro: string; agent: WslAgent } | undefined {
+): { distro: string; what: WslAgent | WslShell } | undefined {
   const m = WSL_TARGET.exec(target);
-  return m ? { distro: m[1], agent: m[2] as WslAgent } : undefined;
+  return m ? { distro: m[1], what: m[2] as WslAgent | WslShell } : undefined;
 }
 
 /** Whether `target` is a valid WSL target (the backend's input check). */
@@ -354,7 +417,10 @@ export function wslConfigFs(distro: string, run: WslRun): ConfigFs {
 export interface WslDistroState {
   distro: string;
   probe: WslProbe;
+  /** The agents' route ({@linkcode wslRoute}). */
   route: WslRoute;
+  /** The shell agent's route ({@linkcode wslShellRoute}). */
+  shellRoute: WslShellRoute;
 }
 
 const AGENT_LABELS: Record<WslAgent, string> = {
@@ -367,50 +433,96 @@ const AGENT_LABELS: Record<WslAgent, string> = {
 const agentsOf = (probe: WslProbe): WslAgent[] =>
   probe.hermes ? ["claude", "codex", "hermes"] : ["claude", "codex"];
 
-const labelOf = (agent: WslAgent, distro: string) =>
-  `${AGENT_LABELS[agent]} (WSL: ${distro})`;
+const SHELLS: readonly WslShell[] = ["zsh", "bash"];
 
-/** `p` shown with the distro: `~/.claude.json` → `Ubuntu: ~/.claude.json`. */
-const inDistro = (distro: string, p: string) => `${distro}: ${p}`;
+const labelOf = (what: WslAgent | WslShell, distro: string) =>
+  what === "zsh" || what === "bash"
+    ? `Shell agent (${what}, WSL: ${distro})`
+    : `${AGENT_LABELS[what]} (WSL: ${distro})`;
 
-/** The panel's rows for one distro: its agents, installed or not, or why the hub cannot reach it. */
-export async function wslIntegrationStatus(
+/** `p` shown with the distro: `~/.claude.json` → `Ubuntu: ~/.claude.json` (once). */
+const inDistro = (distro: string, p: string) =>
+  p.startsWith(`${distro}: `) ? p : `${distro}: ${p}`;
+
+/** A row that cannot be installed, and why. */
+const unavailableRow = (
+  distro: string,
+  what: WslAgent | WslShell,
+  reason: string,
+): IntegrationStatus => ({
+  target: wslTarget(distro, what),
+  label: labelOf(what, distro),
+  installed: false,
+  unavailable: reason,
+  changes: [],
+});
+
+/** The paths the shell agent's files have in the distro's own `~/.qutty`. */
+const shellHome = (home: string) => hubPaths(home);
+
+/** `~/.qutty/hub-relay` in the distro: the Windows relay `qutty-agent` sends through. */
+export const wslHubRelayFile = (home: string) =>
+  `${shellHome(home).dir}/hub-relay`;
+
+/**
+ * The files Install copies into the distro for the shell agent (path, text, mode), and the
+ * relay file's text for `route` (`undefined`: removed, plain TCP).
+ */
+export function wslShellFiles(
+  probe: WslProbe,
+  route: "interop" | "tcp",
+): {
+  files: { path: string; text: string; mode: number }[];
+  relay: string | undefined;
+} {
+  const sp = shellAgentPaths(shellHome(probe.home));
+  return {
+    files: [
+      { path: sp.agent, text: QUTTY_AGENT_SCRIPT, mode: 0o755 },
+      { path: sp.zsh, text: QUTTY_ZSH_PLUGIN, mode: 0o644 },
+      { path: sp.bash, text: QUTTY_BASH_PLUGIN, mode: 0o644 },
+    ],
+    relay: route === "interop" && probe.bin
+      ? `${probe.bin}/qutty-hook.exe\n`
+      : undefined,
+  };
+}
+
+/** The shell rows of a distro: the rc opt-in, and whether the copied files are current. */
+async function shellRows(
   fs: ConfigFs,
   state: WslDistroState,
 ): Promise<IntegrationStatus[]> {
-  const { distro, probe, route } = state;
-  const agents = agentsOf(probe);
-  if (route.kind === "unavailable") {
-    return agents.map((agent) => ({
-      target: wslTarget(distro, agent),
-      label: labelOf(agent, distro),
-      installed: false,
-      unavailable: route.reason,
-      changes: [],
-    }));
+  const { distro, probe, shellRoute } = state;
+  if (shellRoute.kind === "unavailable") {
+    return SHELLS.map((s) => unavailableRow(distro, s, shellRoute.reason));
   }
-  const paths = wslHubPaths(probe.home, probe.bin!, route.kind);
-  const rows = await integrationStatus(
-    fs,
-    integrationFiles(probe.home, paths),
-    paths,
-    { shells: false, hermes: probe.hermes },
-  );
-  const note = route.kind === "relay"
-    ? "Interop is off in this distro: the agents use the Linux relay over the shared 127.0.0.1."
-    : undefined;
+  const want = wslShellFiles(probe, shellRoute.kind);
+  let current = true;
+  for (const f of want.files) {
+    if (await fs.read(f.path) !== f.text) current = false;
+  }
+  const relayFile = wslHubRelayFile(probe.home);
+  if (await fs.read(relayFile) !== want.relay) current = false;
+  const how = shellRoute.kind === "interop"
+    ? "It reaches the hub through Qutty's Windows relay (interop)."
+    : "Interop is off: it reaches the hub over the shared 127.0.0.1.";
+  const rows = await shellRcStatus(fs, probe.home, shellHome(probe.home));
   return rows.flatMap((row) => {
-    const agent = row.target as IntegrationTarget;
-    if (agent !== "claude" && agent !== "codex" && agent !== "hermes") {
-      return [];
-    }
+    const what = row.target;
+    if (what !== "zsh" && what !== "bash") return [];
+    const stale = row.installed && !current;
     return [{
       ...row,
-      target: wslTarget(distro, agent),
-      label: labelOf(agent, distro),
-      ...(row.note || note
-        ? { note: [row.note, note].filter(Boolean).join(" ") }
-        : {}),
+      target: wslTarget(distro, what),
+      label: labelOf(what, distro),
+      installed: row.installed && current,
+      note: stale
+        ? "Out of date (from an older Qutty): Install refreshes the copied files."
+        : `${
+          row.note ?? ""
+        } Install also copies the plugins and qutty-agent into ~/.qutty in ` +
+          `the distro. ${how}`,
       changes: row.changes.map((c) => ({
         ...c,
         path: inDistro(distro, c.path),
@@ -419,20 +531,89 @@ export async function wslIntegrationStatus(
   });
 }
 
-/** Install (`install`) or Uninstall the agent `agent` inside the distro, after the user's click. */
+/** The panel's rows for one distro: its agents and shells, installed or not, or why not. */
+export async function wslIntegrationStatus(
+  fs: ConfigFs,
+  state: WslDistroState,
+): Promise<IntegrationStatus[]> {
+  const { distro, probe, route } = state;
+  const agents = agentsOf(probe);
+  let rows: IntegrationStatus[];
+  if (route.kind === "unavailable") {
+    rows = agents.map((a) => unavailableRow(distro, a, route.reason));
+  } else {
+    const paths = wslHubPaths(probe.home, probe.bin!, route.kind);
+    const status = await integrationStatus(
+      fs,
+      integrationFiles(probe.home, paths),
+      paths,
+      { shells: false, hermes: probe.hermes, where: distro },
+    );
+    const note = route.kind === "relay"
+      ? "Interop is off in this distro: the agents use the Linux relay over the shared 127.0.0.1."
+      : undefined;
+    rows = status.flatMap((row) => {
+      const agent = row.target as IntegrationTarget;
+      if (agent !== "claude" && agent !== "codex" && agent !== "hermes") {
+        return [];
+      }
+      return [{
+        ...row,
+        target: wslTarget(distro, agent),
+        label: labelOf(agent, distro),
+        ...(row.note || note
+          ? { note: [row.note, note].filter(Boolean).join(" ") }
+          : {}),
+        changes: row.changes.map((c) => ({
+          ...c,
+          path: inDistro(distro, c.path),
+        })),
+      }];
+    });
+  }
+  return [...rows, ...await shellRows(fs, state)];
+}
+
+/** Install or Uninstall a shell's opt-in inside the distro (Install copies the files first). */
+async function wslShellChange(
+  fs: ConfigFs,
+  state: WslDistroState,
+  shell: WslShell,
+  install: boolean,
+): Promise<void> {
+  const { probe, shellRoute } = state;
+  const paths = shellHome(probe.home);
+  if (!install) return await uninstallShellRc(fs, probe.home, paths, shell);
+  if (shellRoute.kind === "unavailable") throw new Error(shellRoute.reason);
+  const want = wslShellFiles(probe, shellRoute.kind);
+  for (const f of want.files) await fs.write(f.path, f.text, f.mode);
+  const relayFile = wslHubRelayFile(probe.home);
+  if (want.relay !== undefined) await fs.write(relayFile, want.relay, 0o644);
+  else if (await fs.read(relayFile) !== undefined) await fs.remove(relayFile);
+  await installShellRc(fs, probe.home, paths, shell);
+}
+
+/**
+ * Install (`install`) or Uninstall an agent's config or a shell's opt-in inside the distro, after
+ * the user's click.
+ */
 export async function wslIntegrationChange(
   fs: ConfigFs,
   state: WslDistroState,
-  agent: WslAgent,
+  what: WslAgent | WslShell,
   install: boolean,
 ): Promise<void> {
-  const { probe, route } = state;
+  if (what === "zsh" || what === "bash") {
+    return await wslShellChange(fs, state, what, install);
+  }
+  const { probe, route, distro } = state;
   if (route.kind === "unavailable") {
     if (install) throw new Error(route.reason);
     return;
   }
   const paths = wslHubPaths(probe.home, probe.bin!, route.kind);
   const files = integrationFiles(probe.home, paths);
-  if (install) await installIntegration(fs, files, paths, agent);
-  else await uninstallIntegration(fs, files, paths, agent);
+  if (install) {
+    await installIntegration(fs, files, paths, what, { where: distro });
+  } else await uninstallIntegration(fs, files, paths, what);
 }

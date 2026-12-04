@@ -23,12 +23,15 @@ import {
   type WslDistroState,
   wslFsArgs,
   wslHubPaths,
+  wslHubRelayFile,
   wslIntegrationChange,
   wslIntegrationStatus,
   type WslProbe,
   wslProbeArgs,
   wslRoute,
   type WslRun,
+  wslShellFiles,
+  wslShellRoute,
   wslTarget,
 } from "../lib/hub/wsl.ts";
 import {
@@ -37,11 +40,13 @@ import {
   codexHubArgs,
   codexMcpEntry,
   hookCommand,
+  hubPaths,
   isInteropExe,
 } from "../lib/hub/launch.ts";
 import { addHermes } from "../lib/hub/integration-hermes.ts";
+import { QUTTY_AGENT_SCRIPT } from "../lib/hub/shell-scripts.ts";
 import { WslDistros } from "../desktop/hub-windows.ts";
-import { windowsOnly } from "./os_helpers.ts";
+import { posixOnly, windowsOnly } from "./os_helpers.ts";
 
 const BIN = "/mnt/c/Users/Jane Doe/.qutty/bin";
 const WIN_BIN = "C:\\Users\\Jane Doe\\.qutty\\bin";
@@ -304,15 +309,21 @@ Deno.test("WSL config strings: the Windows relay by its /mnt/c path, POSIX hook 
   assertEquals(addHermes(undefined, relay).includes("WSLENV"), false);
 });
 
-Deno.test("WSL targets: wsl:<distro>:<agent>, nothing else", () => {
+Deno.test("WSL targets: wsl:<distro>:<agent or shell>, nothing else", () => {
   assertEquals(wslTarget("Ubuntu-24.04", "codex"), "wsl:Ubuntu-24.04:codex");
   assertEquals(parseWslTarget("wsl:Ubuntu:claude"), {
     distro: "Ubuntu",
-    agent: "claude",
+    what: "claude",
   });
+  assertEquals(parseWslTarget("wsl:Debian:bash"), {
+    distro: "Debian",
+    what: "bash",
+  });
+  assert(isWslTarget("wsl:Ubuntu:zsh"));
   for (
     const bad of [
-      "wsl:Ubuntu:zsh",
+      "wsl:Ubuntu:fish",
+      "wsl:Ubuntu:powershell",
       "wsl::claude",
       "wsl:-x:claude",
       "wsl:a b:claude",
@@ -408,6 +419,7 @@ Deno.test("WSL Install: only on the click; the Linux home's files, the /mnt/c re
     distro: "Ubuntu",
     probe: probe({ hermes: true }),
     route: { kind: "interop" },
+    shellRoute: { kind: "interop" },
   };
 
   // Reading the rows writes nothing.
@@ -417,12 +429,17 @@ Deno.test("WSL Install: only on the click; the Linux home's files, the /mnt/c re
     "wsl:Ubuntu:claude",
     "wsl:Ubuntu:codex",
     "wsl:Ubuntu:hermes",
+    "wsl:Ubuntu:zsh",
+    "wsl:Ubuntu:bash",
   ]);
   assertEquals(rows.map((r) => r.label), [
     "Claude Code (WSL: Ubuntu)",
     "Codex (WSL: Ubuntu)",
     "Hermes Agent (WSL: Ubuntu)",
+    "Shell agent (zsh, WSL: Ubuntu)",
+    "Shell agent (bash, WSL: Ubuntu)",
   ]);
+  assertEquals(rows[2].changes[0].path, "Ubuntu: ~/.hermes/config.yaml");
   assertEquals(rows[0].installed, false);
   assertEquals(rows[0].changes.map((c) => c.path), [
     "Ubuntu: ~/.claude.json",
@@ -450,7 +467,13 @@ Deno.test("WSL Install: only on the click; the Linux home's files, the /mnt/c re
   // What Install created is recorded in the distro.
   assert(files.has("/home/jane/.qutty/integration.json"));
   const after = await wslIntegrationStatus(fs, state);
-  assertEquals(after.map((r) => r.installed), [true, true, false]);
+  assertEquals(after.map((r) => r.installed), [
+    true,
+    true,
+    false,
+    false,
+    false,
+  ]);
 
   await wslIntegrationChange(fs, state, "claude", false);
   await wslIntegrationChange(fs, state, "codex", false);
@@ -469,11 +492,14 @@ Deno.test("WSL rows when the hub cannot be reached: the reason, no Install", asy
     distro: "Ubuntu",
     probe: probe({ interop: false }),
     route,
+    shellRoute: wslShellRoute("Ubuntu", probe({ interop: false })),
   };
   const rows = await wslIntegrationStatus(fs, state);
   assertEquals(rows.map((r) => r.target), [
     "wsl:Ubuntu:claude",
     "wsl:Ubuntu:codex",
+    "wsl:Ubuntu:zsh",
+    "wsl:Ubuntu:bash",
   ]);
   for (const row of rows) {
     assertStringIncludes(
@@ -482,11 +508,13 @@ Deno.test("WSL rows when the hub cannot be reached: the reason, no Install", asy
     );
     assertEquals(row.changes, []);
   }
-  await assertRejects(
-    () => wslIntegrationChange(fs, state, "claude", true),
-    Error,
-    "Not available in this WSL setup",
-  );
+  for (const what of ["claude", "bash"] as const) {
+    await assertRejects(
+      () => wslIntegrationChange(fs, state, what, true),
+      Error,
+      "Not available in this WSL setup",
+    );
+  }
   assertEquals(wsl.ops, []);
 });
 
@@ -496,6 +524,7 @@ Deno.test("WSL rows over the Linux relay say so", async () => {
     distro: "Ubuntu",
     probe: probe({ interop: false, networking: "mirrored" }),
     route: { kind: "relay" },
+    shellRoute: { kind: "tcp" },
   };
   const rows = await wslIntegrationStatus(
     wslConfigFs("Ubuntu", wsl.run),
@@ -503,6 +532,175 @@ Deno.test("WSL rows over the Linux relay say so", async () => {
   );
   assertStringIncludes(rows[0].note ?? "", "Linux relay");
   assertStringIncludes(rows[0].changes[0].adds, `${BIN}/linux/qutty-mcp`);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The shell agent inside a distro
+// ---------------------------------------------------------------------------------------------
+
+Deno.test("wslShellRoute: interop through the relay; /dev/tcp where the loopback is shared; NAT says why", () => {
+  assertEquals(wslShellRoute("Ubuntu", probe()), { kind: "interop" });
+  // Interop off: plain TCP on WSL 1 and mirrored WSL 2 (no Linux relay needed).
+  assertEquals(
+    wslShellRoute("Ubuntu", probe({ interop: false, wsl2: false })),
+    { kind: "tcp" },
+  );
+  assertEquals(
+    wslShellRoute("Ubuntu", probe({ interop: false }), {
+      networking: "mirrored",
+    }),
+    { kind: "tcp" },
+  );
+  // Interop on but no Windows drives: the relay cannot run; mirrored still works.
+  assertEquals(
+    wslShellRoute("Ubuntu", probe({ bin: undefined, networking: "mirrored" })),
+    { kind: "tcp" },
+  );
+  const nat = wslShellRoute("Ubuntu", probe({ interop: false }));
+  const why = nat.kind === "unavailable" ? nat.reason : "";
+  assertStringIncludes(why, "Not available in this WSL setup");
+  assertStringIncludes(why, "Windows interop is off in Ubuntu");
+  assertStringIncludes(why, "networkingMode=mirrored");
+  const noDrives = wslShellRoute("Ubuntu", probe({ bin: undefined }));
+  assertStringIncludes(
+    noDrives.kind === "unavailable" ? noDrives.reason : "",
+    "does not mount Windows' drives",
+  );
+});
+
+Deno.test("wslShellFiles: the plugins and qutty-agent in the distro's ~/.qutty; the relay file for interop only", () => {
+  const p = probe();
+  const viaRelay = wslShellFiles(p, "interop");
+  assertEquals(viaRelay.files.map((f) => [f.path, f.mode.toString(8)]), [
+    ["/home/jane/.qutty/bin/qutty-agent", "755"],
+    ["/home/jane/.qutty/shell/qutty.zsh", "644"],
+    ["/home/jane/.qutty/shell/qutty.bash", "644"],
+  ]);
+  assertEquals(viaRelay.files[0].text, QUTTY_AGENT_SCRIPT);
+  assertEquals(viaRelay.relay, `${BIN}/qutty-hook.exe\n`);
+  assertEquals(wslHubRelayFile("/home/jane"), "/home/jane/.qutty/hub-relay");
+  assertEquals(wslShellFiles(p, "tcp").relay, undefined);
+  // qutty-agent reads the relay file beside its own folder and sends through `send`.
+  assertStringIncludes(QUTTY_AGENT_SCRIPT, `"\${0%/*}/../hub-relay"`);
+  assertStringIncludes(QUTTY_AGENT_SCRIPT, `"$QUTTY_HUB_RELAY" send "$1"`);
+});
+
+Deno.test("WSL shell Install: files copied and the rc line added inside the distro, on the click only", async () => {
+  const bashrc = "# ~/.bashrc\nalias ll='ls -l'\n";
+  const files = new Map([["/home/jane/.bashrc", bashrc]]);
+  const wsl = fakeWsl(files);
+  const fs = wslConfigFs("Ubuntu", wsl.run);
+  const state: WslDistroState = {
+    distro: "Ubuntu",
+    probe: probe(),
+    route: { kind: "interop" },
+    shellRoute: { kind: "interop" },
+  };
+  const rows = await wslIntegrationStatus(fs, state);
+  assertEquals(wsl.writes(), []);
+  const bash = rows.find((r) => r.target === "wsl:Ubuntu:bash")!;
+  assertEquals(bash.installed, false);
+  assertEquals(bash.changes.map((c) => c.path), ["Ubuntu: ~/.bashrc"]);
+  // The same rc line as on Linux, with the distro's own copy of the plugin.
+  assertStringIncludes(
+    bash.changes[0].adds,
+    `if [ -n "\${QUTTY_SOCK-}\${QUTTY_HUB-}" ] && [ -r /home/jane/.qutty/shell/qutty.bash ]; then . /home/jane/.qutty/shell/qutty.bash; fi`,
+  );
+  assertStringIncludes(bash.note ?? "", "Windows relay (interop)");
+
+  await wslIntegrationChange(fs, state, "bash", true);
+  assertEquals(
+    files.get("/home/jane/.qutty/bin/qutty-agent"),
+    QUTTY_AGENT_SCRIPT,
+  );
+  assertEquals(
+    files.get("/home/jane/.qutty/hub-relay"),
+    `${BIN}/qutty-hook.exe\n`,
+  );
+  assert(files.get("/home/jane/.bashrc")!.startsWith(bashrc));
+  const after = await wslIntegrationStatus(fs, state);
+  assertEquals(
+    after.find((r) => r.target === "wsl:Ubuntu:bash")!.installed,
+    true,
+  );
+
+  // Interop turned off on WSL 1: Install again drops the relay file (plain TCP).
+  const tcp: WslDistroState = { ...state, shellRoute: { kind: "tcp" } };
+  const stale = (await wslIntegrationStatus(fs, tcp)).find((r) =>
+    r.target === "wsl:Ubuntu:bash"
+  )!;
+  assertEquals(stale.installed, false);
+  assertStringIncludes(stale.note ?? "", "Install refreshes");
+  await wslIntegrationChange(fs, tcp, "bash", true);
+  assertEquals(files.has("/home/jane/.qutty/hub-relay"), false);
+
+  await wslIntegrationChange(fs, tcp, "bash", false);
+  assertEquals(files.get("/home/jane/.bashrc"), bashrc);
+});
+
+Deno.test("Hermes's messages name the file they are about (Windows, WSL)", () => {
+  const broken = "mcp_servers: [unclosed";
+  const winPaths = hubPaths("C:\\Users\\Jane Doe");
+  const winConfig = "C:\\Users\\Jane Doe\\AppData\\Local\\hermes\\config.yaml";
+  let thrown = "";
+  try {
+    addHermes(broken, winPaths, winConfig);
+  } catch (e) {
+    thrown = (e as Error).message;
+  }
+  assertEquals(thrown, `${winConfig} is not valid YAML; fix it first`);
+  try {
+    addHermes(
+      "mcp_servers:\n  qutty:\n    command: x\n",
+      wslHubPaths("/home/jane", BIN, "interop"),
+      "Ubuntu: ~/.hermes/config.yaml",
+    );
+  } catch (e) {
+    thrown = (e as Error).message;
+  }
+  assertEquals(
+    thrown,
+    "Ubuntu: ~/.hermes/config.yaml already configures an MCP server named qutty.",
+  );
+});
+
+Deno.test({
+  name:
+    "qutty-agent through ~/.qutty/hub-relay: `send <seconds>` with the line on stdin",
+  ignore: posixOnly,
+  fn: async () => {
+    const dir = await Deno.makeTempDir({ prefix: "qutty-agent-relay-" });
+    try {
+      Deno.mkdirSync(`${dir}/bin`);
+      Deno.writeTextFileSync(`${dir}/bin/qutty-agent`, QUTTY_AGENT_SCRIPT);
+      // A stand-in for qutty-hook.exe: records its arguments and stdin, answers a count.
+      Deno.writeTextFileSync(
+        `${dir}/relay`,
+        `#!/bin/sh\nprintf '%s %s\\n' "$1" "$2" > '${dir}/args'\ncat > '${dir}/stdin'\necho 4\n`,
+      );
+      Deno.chmodSync(`${dir}/relay`, 0o755);
+      Deno.writeTextFileSync(`${dir}/hub-relay`, `${dir}/relay\n`);
+      const out = await new Deno.Command("bash", {
+        args: [`${dir}/bin/qutty-agent`, "--unread"],
+        env: {
+          QUTTY_HUB: "127.0.0.1:9",
+          QUTTY_TILE_TOKEN: "tok",
+          QUTTY_SOCK: "",
+          QUTTY_HUB_RELAY: "",
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(new TextDecoder().decode(out.stdout), "4\n");
+      assertEquals(Deno.readTextFileSync(`${dir}/args`), "send 1\n");
+      assertEquals(
+        Deno.readTextFileSync(`${dir}/stdin`),
+        '{"qutty":"unread"}\n',
+      );
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
 });
 
 // ---------------------------------------------------------------------------------------------

@@ -54,9 +54,8 @@ offers Windows.
   taskbar progress for downloads, a jump list, and an AppUserModelID for toasts
   from an unpacked build (see [Gaps](#gaps-asks-for-denext)).
 - Smaller: resuming an agent after a restart types a POSIX line (a PowerShell
-  one is a follow-up), the Docker sandbox, the shell agent inside WSL tiles (its
-  zsh / bash plugins there), and Ctrl+C cancelling a PowerShell request is
-  untested on a real PC.
+  one is a follow-up), the Docker sandbox, and Ctrl+C cancelling a PowerShell
+  request is untested on a real PC.
 
 ## Test it on a real PC
 
@@ -118,6 +117,14 @@ CI runs on a server image with no screen, so these need a person with a Windows
     profile as it was.
 16. **The shell agent in Git Bash:** Install the Git Bash row, open a Git Bash
     tile, `, what is in this folder`.
+17. **The shell agent in a WSL tile** (needs a distro): Install "Shell agent
+    (bash, WSL: Ubuntu)" (and zsh if you use it); the distro's `~/.bashrc` has
+    the block and `~/.qutty/hub-relay` names `qutty-hook.exe`. Open a new Ubuntu
+    tile, `, list the five biggest files here`: the explanation prints and the
+    command lands in the prompt; a message sent from another tile shows the `📬`
+    notice. Then with interop off: on WSL 1 or mirrored networking, Install
+    again (the row said "Out of date") and the same request works over
+    `/dev/tcp`; under NAT the row says "Not available in this WSL setup".
 
 Report what you saw, with the log from the terminal you started Qutty in, in a
 GitHub issue.
@@ -503,7 +510,31 @@ install on demand) is native, not WSL: it installs into `%LOCALAPPDATA%\hermes`
 and keeps `config.yaml` there (or under `HERMES_HOME`). So the Hermes row on
 Windows writes `%LOCALAPPDATA%\hermes\config.yaml` with `qutty-mcp.exe`'s
 Windows path. A Hermes installed inside a WSL distro gets its own row there,
-like Claude Code and Codex.
+like Claude Code and Codex. Its messages ("is not valid YAML", "already
+configures an MCP server named qutty") name the file they are about: the full
+Windows path, or `Ubuntu: ~/.hermes/config.yaml` for a distro's.
+
+**The shell agent inside WSL tiles.** Each distro gets "Shell agent (zsh, WSL:
+Ubuntu)" and "(bash, …)" rows. Install, and only Install, copies the plugins and
+`qutty-agent` into the distro's own `~/.qutty` (`shell/qutty.zsh`,
+`shell/qutty.bash`, `bin/qutty-agent`) and adds the Linux rc line to its
+`~/.zshrc` or `~/.bashrc` (and `~/.bash_profile` when it exists), all through
+`wsl.exe -d <distro> --exec /bin/sh`. The tile's `WSLENV` already brings
+`QUTTY_HUB` and `QUTTY_TILE_TOKEN` in. How `qutty-agent` reaches the hub:
+
+| WSL setup                            | Route                                                               |
+| ------------------------------------ | ------------------------------------------------------------------- |
+| interop on (drives mounted)          | `printf '%s\n' "$line" \| '/mnt/c/…/qutty-hook.exe' send <seconds>` |
+| interop off, WSL 1 or mirrored WSL 2 | bash's `/dev/tcp/127.0.0.1/<port>` (no Linux relay needed)          |
+| interop off, WSL 2 NAT               | not available: the row says why and what to change                  |
+
+With interop, Install writes the relay's path to the distro's
+`~/.qutty/hub-relay`; `qutty-agent` reads it from beside its own folder and
+sends each line through `qutty-hook.exe send <seconds>` (the relay's mode that
+sends one line and prints every line back until the hub closes). On the TCP
+route the file is removed. When the copies in the distro are older than this
+Qutty's, or the route changed, the row says "Out of date" and Install refreshes
+them.
 
 ## Phase C: what works
 

@@ -247,11 +247,17 @@ export type IntegrationTarget =
   | ShellTarget
   | WslTarget;
 
-/** An agent's config inside WSL distro `<distro>` (Windows): `wsl:Ubuntu:claude`. */
-export type WslTarget = `wsl:${string}:${WslAgent}`;
+/**
+ * An agent's config, or a shell's opt-in to the shell agent, inside WSL distro `<distro>`
+ * (Windows): `wsl:Ubuntu:claude`, `wsl:Ubuntu:bash`.
+ */
+export type WslTarget = `wsl:${string}:${WslAgent | WslShell}`;
 
 /** The agents whose config Qutty can write inside a WSL distro. */
 export type WslAgent = "claude" | "codex" | "hermes";
+
+/** The shells inside a WSL distro whose rc file can load the shell agent's plugin. */
+export type WslShell = "zsh" | "bash";
 
 /**
  * The shells whose rc file (or `$PROFILE`) can load the shell agent's plugin

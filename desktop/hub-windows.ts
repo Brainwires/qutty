@@ -26,6 +26,7 @@ import {
   wslProbeArgs,
   wslRoute,
   type WslRun,
+  wslShellRoute,
 } from "../lib/hub/wsl.ts";
 import { wslDistroOf } from "../lib/shells/windows.ts";
 import { joinLike } from "../lib/os-path.ts";
@@ -174,18 +175,20 @@ export class WslDistros {
         );
         continue;
       }
-      // `wslpath` normally answers; the default mount is the fallback.
+      // `wslpath`'s answer, normalized (no answer: Windows' drives are not mounted there).
       const bin = await wslBinPath(this.#bin, {
         wslpath: () => Promise.resolve(probe.bin),
       });
       const withBin = bin ? { ...probe, bin } : probe;
+      const net = networking ? { networking } : {};
       states.push({
         distro,
         probe: withBin,
         route: wslRoute(distro, withBin, {
-          ...(networking ? { networking } : {}),
+          ...net,
           linuxRelay: this.#linuxRelay(),
         }),
+        shellRoute: wslShellRoute(distro, withBin, net),
       });
     }
     this.#cache = { at: Date.now(), states };

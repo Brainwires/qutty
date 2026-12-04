@@ -587,10 +587,8 @@ Deno.test("Windows home: backslash files, Git Bash and PowerShell hook commands,
     r.target === "hermes"
   )!;
   assertEquals(hermesRow.installed, true);
-  assertEquals(
-    hermesRow.changes[0].path,
-    "~/AppData/Local/hermes/config.yaml",
-  );
+  // Windows shows the real path (%LOCALAPPDATA%\hermes\config.yaml), as its messages do.
+  assertEquals(hermesRow.changes[0].path, winFiles.hermesConfig);
   await uninstallIntegration(fs, winFiles, paths, "hermes");
   assertEquals(map.get(winFiles.hermesConfig), undefined);
   await uninstallIntegration(fs, files, paths, "claude");

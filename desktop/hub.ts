@@ -1242,7 +1242,7 @@ export class HubService {
     const state = t && await wsl?.state(t.distro);
     const fs = t && await wsl?.fs(t.distro);
     if (!t || !state || !fs) throw new Error(`no WSL distro for ${target}`);
-    await wslIntegrationChange(fs, state, t.agent, install);
+    await wslIntegrationChange(fs, state, t.what, install);
   }
 
   /** The file access for `target`'s files (a shell's rc files keep a UTF-8 BOM on Windows). */

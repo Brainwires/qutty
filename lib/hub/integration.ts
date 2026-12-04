@@ -45,6 +45,7 @@ import {
   codexMcpEntry,
   hookCommand,
   type HubPaths,
+  isWindowsHub,
   tomlInline,
   tomlString,
 } from "./launch.ts";
@@ -560,6 +561,22 @@ function integrationUnavailable(
   return undefined;
 }
 
+/**
+ * What the Hermes row and its messages call config.yaml: on Windows its real path
+ * (`C:\\Users\\me\\AppData\\Local\\hermes\\config.yaml`), elsewhere with `~`; `where` in front
+ * (a WSL distro's name).
+ */
+function hermesShown(
+  files: IntegrationFiles,
+  paths: HubPaths,
+  where?: string,
+): string {
+  const shown = isWindowsHub(paths)
+    ? files.hermesConfig
+    : tilde(files, files.hermesConfig);
+  return where ? `${where}: ${shown}` : shown;
+}
+
 /** A WSL distro's agent (`wsl:<distro>:<agent>`): lib/hub/wsl.ts installs those. */
 const isWslTarget = (t: IntegrationTarget): t is WslTarget =>
   t.startsWith("wsl:");
@@ -567,8 +584,14 @@ const isWslTarget = (t: IntegrationTarget): t is WslTarget =>
 const WSL_ELSEWHERE =
   "an agent inside WSL is installed through its distro (lib/hub/wsl.ts)";
 
+/** What Install needs beyond the files (the shell rows' profiles, where the files are shown). */
+export interface InstallOptions extends ShellRcOptions {
+  /** Shown before a file's name in messages (a WSL distro's name). */
+  where?: string;
+}
+
 /** Which rows {@linkcode integrationStatus} reads besides Claude Code and Codex. */
-export interface IntegrationOptions extends ShellRcOptions {
+export interface IntegrationOptions extends InstallOptions {
   /** The Hermes row (default true). */
   hermes?: boolean;
   /** The shell agent's rows (default true). */
@@ -663,7 +686,7 @@ export async function integrationStatus(
       await hermesStatus(
         fs,
         files.hermesConfig,
-        tilde(files, files.hermesConfig),
+        hermesShown(files, paths, opts.where),
         paths,
       ),
     ]),
@@ -714,7 +737,7 @@ export async function installIntegration(
   files: IntegrationFiles,
   paths: HubPaths,
   target: IntegrationTarget,
-  opts: ShellRcOptions = {},
+  opts: InstallOptions = {},
 ): Promise<void> {
   const unavailable = integrationUnavailable(paths, target);
   if (unavailable) throw new Error(unavailable);
@@ -727,7 +750,7 @@ export async function installIntegration(
     return await editFile(
       fs,
       files.hermesConfig,
-      (t) => addHermes(t, paths),
+      (t) => addHermes(t, paths, hermesShown(files, paths, opts.where)),
     );
   }
   const state = await readState(fs, files);
