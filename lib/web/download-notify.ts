@@ -9,9 +9,9 @@
  *   "failed" opens the Download Manager.
  * - **The app icon's progress** over every running download: the bytes received over the bytes
  *   expected, indeterminate while any size is unknown, `paused` when all of them are, a short
- *   `error` after a failure, and none once nothing runs. Denext has no progress call yet (one is
- *   accepted for a runtime after 3.0.0-denext.37); {@linkcode progressSetter} finds it only where
- *   the runtime says it has it, so today this is a no-op.
+ *   `error` after a failure, and none once nothing runs. The backend sets it through the runtime's
+ *   `Deno.dock.setProgress` (3.0.0-denext.37 and later; desktop/app-progress.ts); Denext's own
+ *   wrapper is not out yet, and {@linkcode progressSetter} finds it only where it says it has it.
  *
  * @module
  */

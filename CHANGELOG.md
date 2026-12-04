@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Downloads: the app icon shows a progress bar while web tiles download: the
+  Dock tile on macOS, the taskbar button on Windows, the launcher on Linux where
+  the dock shows one. It sums the bytes of every running download over their
+  sizes, moves without a value while any size is unknown, turns yellow when all
+  are paused and red for a moment when one fails, and goes when nothing runs.
+  The backend sets it (no window needed), at most about 4 times a second. It
+  needs Denext runtime 3.0.0-denext.37 or later (`Deno.dock.setProgress`); older
+  runtimes show nothing, as before.
+- Windows: the taskbar button's jump list offers the Dock menu's New Window, New
+  Terminal and, for the installed agents, Terminal: Claude Code / Codex and
+  Coding: Claude Code / Codex. A task chosen while Qutty runs goes to the
+  running app; one that starts it runs once it is up. Needs runtime
+  3.0.0-denext.37 or later (`menuCapabilities().jumpList`). The macOS Dock menu
+  is unchanged.
+
 ## 0.8.17 — 2026-12-04
 
 - Coding tiles: a `/` menu in the prompt box. Typing `/` lists the agent's slash
