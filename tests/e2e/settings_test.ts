@@ -96,9 +96,9 @@ suite("settings", (test) => {
         const bar = document.querySelector<HTMLElement>("[data-part=bar]")!;
         const root = document.documentElement;
         return {
-          head: head.getBoundingClientRect().height,
+          head: head.offsetHeight,
           headFont: parseFloat(getComputedStyle(head).fontSize),
-          bar: bar.getBoundingClientRect().height,
+          bar: bar.offsetHeight,
           size: root.dataset.uiSize ?? "",
           scale: Number(root.style.getPropertyValue("--ui-scale")),
         };
