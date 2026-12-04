@@ -57,11 +57,28 @@ export function isImageRef(v: unknown): v is string {
 
 /**
  * A project folder the sandbox can mount: absolute, no `..`, and nothing that would break
- * `--mount type=bind,source=…` (`,` separates its fields; `"` quotes them) or a line.
+ * `--mount type=bind,source=…` (`,` separates its fields; `"` quotes them) or a line. On Windows
+ * (lib/sandbox/windows.ts): a drive folder (`C:\Users\me\proj`, not a drive's root) or a UNC path
+ * (`\\wsl$\Ubuntu\home\me\proj`; a network share is refused when the sandbox starts, with why),
+ * mounted with `-v`: no `:` past the drive, nor a character a Windows name cannot hold.
  */
 export function isProjectPath(v: unknown): v is string {
-  return typeof v === "string" && v.length <= 1024 && v.startsWith("/") &&
+  if (typeof v !== "string" || v.length > 1024) return false;
+  if (isWindowsPath(v)) return isWindowsProjectPath(v);
+  return v.startsWith("/") &&
     v !== "/" && !/[,"\0\r\n]/.test(v) && !v.split("/").includes("..");
+}
+
+/** A Windows drive path (`C:\`, `C:/`) or UNC path (`\\server\…`). */
+function isWindowsPath(v: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(v) || /^\\\\[^\\/]/.test(v);
+}
+
+function isWindowsProjectPath(v: string): boolean {
+  const parts = v.split(/[\\/]+/).filter((p) => p !== "");
+  // deno-lint-ignore no-control-regex
+  return !/[,"*<>|\x00-\x1f]/.test(v) && !v.slice(2).includes(":") &&
+    !parts.includes("..") && parts.length >= 2;
 }
 
 /** `raw` (from storage, the page or a patch) onto `base`, each field checked. */
@@ -80,7 +97,11 @@ export function sanitizeSandbox(
     if (isImageRef(image)) out.image = image;
   }
   if (typeof r.project === "string") {
-    const project = r.project.trim().replace(/(.)\/+$/, "$1");
+    const trimmed = r.project.trim();
+    // A Windows path loses a trailing separator of either kind (a drive's root is refused).
+    const project = isWindowsPath(trimmed)
+      ? trimmed.replace(/(.)[\\/]+$/, "$1")
+      : trimmed.replace(/(.)\/+$/, "$1");
     if (project === "" || isProjectPath(project)) out.project = project;
   }
   for (
