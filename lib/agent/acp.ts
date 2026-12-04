@@ -76,7 +76,11 @@
  * - A sub-agent is a row (`Agent(title)`) with the child session's text, thinking and tool calls
  *   nested under it; it is done once the child goes idle.
  * - A resumed session's replayed history (`session/load`) is not shown again: the tile keeps
- *   its own transcript.
+ *   its own transcript. A past session picked in the launch dialog (`spec.history`: the tile has
+ *   no transcript of it) is loaded with `session/load` when the agent has it, and its replay
+ *   becomes the tile's history (one `history` event). `session/list` lists a folder's sessions
+ *   when the agent's `sessionCapabilities.list` says it can.
+ * - Each `@path` a prompt mentions also goes as a `resource_link` block (every agent takes them).
  * - Not logged in (error -32000, or the agent's words): the login card. The client never calls
  *   `authenticate` and never sees a credential: the card runs the agent's own login in a
  *   terminal tile.

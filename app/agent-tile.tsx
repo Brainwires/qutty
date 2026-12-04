@@ -44,6 +44,13 @@
 //   queues the message. History and saved prompts live in localStorage. The rail and the box
 //   are app/prompt-box.tsx.
 //
+// - The prompt box's `/` menu (the agent's slash commands; `/clear` and `/model` are Qutty's) and
+//   `@` file picker (lib/agent/commands.ts, lib/agent/mentions.ts), as completions of the box.
+// - Copy on each message, Copy / Export conversation as Markdown and Find… in the menu, and the
+//   Find bar (⌘F / Ctrl+F inside the tile: app/agent-find.tsx). A long transcript draws only the
+//   items near the view (lib/agent/window.ts); Find's current match always.
+// - The launch dialog: the folder, a preset, a past session to resume, or a new worktree.
+//
 // Focus: the focused tile's prompt box takes the keyboard (`focusAgentTile`, and an effect once it
 // renders focused), as a terminal does. No new shortcuts: inside the box the usual text keys.
 // No timers: the elapsed time while working follows animation frames; the caret goes where an
@@ -894,7 +901,8 @@ export function AgentBody(
     setFind((f) => ({ ...f, index: stepMatch(matchIndex, matchCount, dir) }));
   const closeFind = () => {
     setFind((f) => ({ ...f, open: false }));
-    clearFind(id);
+    // The paint and the marks go with it.
+    paintFind(id, logRef.current, null, [], undefined);
     focusAgentTile(id);
   };
   useEffect(

@@ -773,11 +773,15 @@ export function PromptBox(props: PromptBoxProps) {
             setText(el.value);
             setCaretAt(el.selectionEnd ?? el.value.length);
             setActive(0);
-            // A menu closed with Escape stays closed only while its word is being typed.
-            if (
-              dismissed &&
-              !props.complete?.(el.value, el.selectionEnd ?? 0)
-            ) setDismissed(null);
+            // A menu closed with Escape stays closed while its word is typed on; deleting, or a
+            // new `/` or `@`, opens it again.
+            if (dismissed) {
+              const next = props.complete?.(el.value, el.selectionEnd ?? 0);
+              if (
+                !next || el.value.length < text.length ||
+                (el.selectionEnd ?? 0) <= next.start + 1
+              ) setDismissed(null);
+            }
           }}
           onKeyUp={(e) => syncCaret(e.target as HTMLTextAreaElement)}
           onClick={(e) => syncCaret(e.target as HTMLTextAreaElement)}
@@ -806,9 +810,16 @@ export function PromptBox(props: PromptBoxProps) {
                 setActive((activeIndex - 1 + n) % n);
                 return;
               }
-              if (n > 0 && plain && (e.key === "Enter" || e.key === "Tab")) {
+              const item = compItems[activeIndex];
+              // Enter on a word typed out whole (`/clear`) sends it; Tab always inserts.
+              const whole = item &&
+                item.insert.trim() === text.slice(comp.start, comp.end).trim();
+              if (
+                n > 0 && plain &&
+                (e.key === "Tab" || (e.key === "Enter" && !whole))
+              ) {
                 e.preventDefault();
-                acceptCompletion(compItems[activeIndex]);
+                acceptCompletion(item);
                 return;
               }
               if (e.key === "Escape") {

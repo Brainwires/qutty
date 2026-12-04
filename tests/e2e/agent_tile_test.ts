@@ -1706,4 +1706,396 @@ suite("agent tile", (test) => {
     await prompt(app, id, "hello again");
     assertEquals(await waitForFooter(app, id, 2), "done");
   });
+
+  test("the / menu: the agent's commands filtered, ↓ and Enter insert one; /model opens the picker", async (app) => {
+    const id = await openAgent(app);
+    // The first turn's init lists the agent's commands, skills and subagents.
+    await prompt(app, id, "hello");
+    assertEquals(await waitForFooter(app, id), "done");
+    const input = `${tileSel(id)} [data-testid=agent-input]`;
+    const menu = `${
+      tileSel(id)
+    } [data-testid=agent-complete][data-kind=command]`;
+    const keys = () =>
+      app.eval(
+        (s: string) =>
+          [...document.querySelectorAll<HTMLElement>(
+            `${s} [data-testid=agent-complete-item]`,
+          )].map((e) => e.dataset.key ?? ""),
+        tileSel(id),
+      );
+    const value = () =>
+      app.eval(
+        (s: string) => document.querySelector<HTMLTextAreaElement>(s)!.value,
+        input,
+      );
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.focus();
+    }, input);
+    await app.page.keyboard.type("/");
+    await waitFor(() => app.exists(menu), 3000, "the / menu");
+    const all = await keys();
+    assertEquals(all.slice(0, 3), [
+      "local:clear",
+      "local:model",
+      "local:compact",
+    ]);
+    assert(all.includes("agent:review"), all.join(" "));
+    assert(all.includes("skill:release-notes"), all.join(" "));
+    assert(all.includes("subagent:code-reviewer"), all.join(" "));
+    // Type to filter: a prefix first, then a word's prefix.
+    await app.page.keyboard.type("rev");
+    await waitFor(
+      async () =>
+        (await keys()).join(" ") === "agent:review subagent:code-reviewer",
+      3000,
+      "the filtered menu",
+    );
+    await app.press("ArrowDown");
+    await app.press("Enter");
+    assertEquals(await value(), "@agent-code-reviewer ");
+    assert(!(await app.exists(menu)));
+    // Escape closes the menu without touching the text; Tab inserts.
+    await app.eval((s: string) => {
+      const el = document.querySelector<HTMLTextAreaElement>(s)!;
+      el.select();
+    }, input);
+    await app.page.keyboard.type("/rev");
+    await waitFor(() => app.exists(menu), 3000, "the menu again");
+    await app.press("Escape");
+    await waitFor(async () => !(await app.exists(menu)), 2000, "closed");
+    assertEquals(await value(), "/rev");
+    await app.press("Backspace");
+    await app.page.keyboard.type("v");
+    await waitFor(() => app.exists(menu), 3000, "open once the word changes");
+    await app.press("Tab");
+    assertEquals(await value(), "/review ");
+    // `/model` is Qutty's: it opens the header's model picker and sends nothing.
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.select();
+    }, input);
+    await app.page.keyboard.type("/model");
+    await app.press("Escape");
+    await app.press("Enter");
+    await waitFor(
+      () => app.exists("[data-testid=agent-models]"),
+      3000,
+      "the model picker",
+    );
+    assertEquals(
+      await app.eval(
+        (s: string) => document.querySelectorAll(s).length,
+        `${tileSel(id)} .agent-user-text`,
+      ),
+      1,
+    );
+  });
+
+  test("the @ picker: the folder's files ranked; Enter inserts @path, a path with a space quoted", async (app) => {
+    const id = await openAgent(app);
+    const input = `${tileSel(id)} [data-testid=agent-input]`;
+    const menu = `${tileSel(id)} [data-testid=agent-complete][data-kind=file]`;
+    const value = () =>
+      app.eval(
+        (s: string) => document.querySelector<HTMLTextAreaElement>(s)!.value,
+        input,
+      );
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.focus();
+    }, input);
+    await app.page.keyboard.type("explain @gre");
+    await waitFor(() => app.exists(menu), 3000, "the @ picker");
+    const first = await waitFor(
+      () =>
+        app.eval(
+          (s: string) =>
+            document.querySelector<HTMLElement>(
+              `${s} [data-testid=agent-complete-item]`,
+            )?.dataset.key ?? null,
+          tileSel(id),
+        ),
+      3000,
+      "the files listed",
+    );
+    assertEquals(first, "src/greet.ts");
+    await app.press("Enter");
+    assertEquals(await value(), "explain @src/greet.ts ");
+    await app.page.keyboard.type("and @started");
+    await waitFor(() => app.exists(menu), 3000, "the picker again");
+    await app.click(
+      `${menu} [data-testid=agent-complete-item][data-key="docs/getting started.md"]`,
+    );
+    assertEquals(
+      await value(),
+      'explain @src/greet.ts and @"docs/getting started.md" ',
+    );
+    // An e-mail address is not a mention.
+    await app.page.keyboard.type("me@x");
+    assert(!(await app.exists(menu)));
+  });
+
+  test("Resume a past session: the launch dialog lists the folder's sessions; the tile opens with its history", async (app) => {
+    await pickInSub(app, "coding", "[data-testid=launch-agent-chat]");
+    await waitFor(
+      () => app.exists("[data-testid=agent-launch-cwd]"),
+      3000,
+      "the folder question",
+    );
+    await app.click("[data-testid=agent-launch-past-toggle]");
+    const item = "[data-testid=agent-launch-past-item]";
+    await waitFor(() => app.exists(item), 5000, "the past sessions");
+    const title = await app.eval(
+      (s: string) => document.querySelector(s)?.textContent ?? "",
+      item,
+    );
+    assert(title.includes("Summarise notes.md"), title);
+    assert(title.includes("messages"), title);
+    await app.click(item);
+    assertEquals(await app.attr(item, "aria-checked"), "true");
+    assertEquals(
+      (await app.eval(
+        () =>
+          document.querySelector("[data-testid=agent-launch-open]")
+            ?.textContent ?? "",
+      )).trim(),
+      "Resume",
+    );
+    await app.click("[data-testid=agent-launch-open]");
+    const id = await waitFor(
+      () =>
+        app.eval(() =>
+          document.querySelector<HTMLElement>(
+            "[data-testid=tile][data-agent-tile=true][data-focused=true]",
+          )?.dataset.id ?? null
+        ),
+      5000,
+      "the resumed tile",
+    );
+    await waitFor(
+      async () =>
+        (await textIn(app, id, "[data-testid=agent-log]")).includes(
+          "notes.md has two lines",
+        ),
+      5000,
+      "its history",
+    );
+    const log = await textIn(app, id, "[data-testid=agent-log]");
+    assert(log.includes("Summarise notes.md for me"), log);
+    assert(log.includes("Resumed session"), log);
+
+    // Codex: its thread/list, and the thread's turns shown once resumed.
+    await pickInSub(app, "coding", "[data-testid=launch-agent-chat-codex]");
+    await waitFor(
+      () => app.exists("[data-testid=agent-launch-cwd]"),
+      3000,
+      "Codex's folder question",
+    );
+    await app.click("[data-testid=agent-launch-past-toggle]");
+    await waitFor(() => app.exists(item), 5000, "Codex's past threads");
+    await app.click(item);
+    await app.click("[data-testid=agent-launch-open]");
+    const codex = await waitFor(
+      () =>
+        app.eval((old: string) => {
+          const el = document.querySelector<HTMLElement>(
+            "[data-testid=tile][data-agent-tile=true][data-focused=true]",
+          );
+          return el && el.dataset.id !== old ? el.dataset.id ?? null : null;
+        }, id),
+      5000,
+      "the Codex tile",
+    );
+    // Its history comes with the session, which starts with the first message.
+    await waitFor(
+      () =>
+        app.eval((s: string) => {
+          const el = document.querySelector<HTMLTextAreaElement>(s);
+          return !!el && !el.disabled;
+        }, `${tileSel(codex)} [data-testid=agent-input]`),
+      5000,
+      "the Codex tile's session",
+    );
+    await prompt(app, codex, "hello");
+    await waitFor(
+      async () =>
+        (await textIn(app, codex, "[data-testid=agent-log]")).includes(
+          "What does notes.md say?",
+        ),
+      8000,
+      "the thread's turns",
+    );
+  });
+
+  test("Find: ⌘F / Ctrl+F in the tile, matches highlighted and stepped, a collapsed group opened", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "plan please");
+    assertEquals(await waitForFooter(app, id), "done");
+    await prompt(app, id, "hello");
+    assertEquals(await waitForFooter(app, id, 2), "done");
+    // The reads are one collapsed group.
+    const group = `${tileSel(id)} [data-testid=agent-group]`;
+    await waitFor(() => app.exists(group), 3000, "the group of reads");
+    assertEquals(await app.attr(group, "data-open"), null);
+    await app.eval((s: string) => {
+      document.querySelector<HTMLTextAreaElement>(s)!.focus();
+    }, `${tileSel(id)} [data-testid=agent-input]`);
+    await app.shortcut("KeyF");
+    const field = `${tileSel(id)} [data-testid=agent-find-input]`;
+    await waitFor(
+      () =>
+        app.eval(
+          (s: string) => document.activeElement === document.querySelector(s),
+          field,
+        ),
+      3000,
+      "the Find field to take the keyboard",
+    );
+    await app.page.keyboard.type("notes.md");
+    const count = () => textIn(app, id, "[data-testid=agent-find-count]");
+    const first = await waitFor(
+      async () => {
+        const c = await count();
+        return /^1 of \d+$/.test(c) ? c : null;
+      },
+      3000,
+      "the matches",
+    );
+    const total = Number(first.split(" of ")[1]);
+    assert(total >= 2, first);
+    // The group holding a match opened; a row is the current match, and the matches are painted.
+    await waitFor(
+      async () => (await app.attr(group, "data-open")) === "true",
+      3000,
+      "the group opened",
+    );
+    assert(await app.exists(`${tileSel(id)} [data-find-current]`));
+    const painted = await app.eval(() => {
+      const reg =
+        (globalThis as { CSS?: { highlights?: Map<string, { size: number }> } })
+          .CSS?.highlights;
+      return reg ? reg.get("agent-find")?.size ?? 0 : -1;
+    });
+    assert(painted !== 0, `painted ${painted}`);
+    const currentRow = () =>
+      app.eval(
+        (s: string) =>
+          document.querySelector<HTMLElement>(`${s} [data-find-current]`)
+            ?.dataset.rowId ?? "",
+        tileSel(id),
+      );
+    const one = await currentRow();
+    await app.press("Enter");
+    await waitFor(
+      async () => (await count()) === `2 of ${total}`,
+      2000,
+      "next",
+    );
+    assert((await currentRow()) !== one);
+    await app.shortcut("KeyG", { shift: true });
+    await waitFor(
+      async () => (await count()) === `1 of ${total}`,
+      2000,
+      "back",
+    );
+    assertEquals(await currentRow(), one);
+    await app.press("ArrowUp"); // in the field: nothing happens to the transcript
+    await app.press("Escape");
+    await waitFor(
+      async () => !(await app.exists(field)),
+      2000,
+      "the Find bar closed",
+    );
+    assert(!(await app.exists(`${tileSel(id)} [data-find-current]`)));
+    // The header menu's Find… opens it too.
+    await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+    await app.click("[data-testid=agent-find-open]");
+    await waitFor(() => app.exists(field), 2000, "Find from the menu");
+  });
+
+  test("Copy a message, copy and export the conversation as Markdown; the MCP servers in the menu", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "hello");
+    assertEquals(await waitForFooter(app, id), "done");
+    // The clipboard, recorded.
+    await app.eval(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: (t: string) => {
+            (globalThis as { __copied?: string }).__copied = t;
+            return Promise.resolve();
+          },
+        },
+      });
+    });
+    const copied = () =>
+      app.eval(() => (globalThis as { __copied?: string }).__copied ?? "");
+    await app.click(
+      `${
+        tileSel(id)
+      } [data-testid=agent-row][data-type=text] [data-testid=agent-copy]`,
+    );
+    await waitFor(
+      async () => (await copied()) === "Hello! I am the demo agent.",
+      2000,
+      "the reply copied",
+    );
+    await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+    await app.click("[data-testid=agent-copy-markdown]");
+    await waitFor(
+      async () => (await copied()).startsWith("# "),
+      2000,
+      "the conversation copied",
+    );
+    const md = await copied();
+    assert(md.includes("## You\n\nhello"), md);
+    assert(md.includes("## Claude Code\n\nHello! I am the demo agent."), md);
+    // Export: the save panel (the demo keeps the file in memory).
+    await app.click(`${tileSel(id)} [data-testid=agent-menu]`);
+    const servers = await app.eval(
+      () =>
+        [...document.querySelectorAll<HTMLElement>(
+          "[data-testid=agent-mcp-server]",
+        )].map((e) =>
+          `${
+            e.querySelector(".agent-mcp-name")?.textContent
+          }:${e.dataset.status}`
+        ),
+    );
+    assertEquals(servers, ["qutty:connected", "docs:needs-auth"]);
+    await app.click("[data-testid=agent-export]");
+    const saved = await waitFor(
+      () =>
+        app.eval(() =>
+          (globalThis as { __e2eSaved?: { name: string; text: string }[] })
+            .__e2eSaved?.at(-1) ?? null
+        ),
+      2000,
+      "the export saved",
+    );
+    assert(/\.md$/.test(saved.name), saved.name);
+    assert(saved.text.includes("Hello! I am the demo agent."), saved.text);
+  });
+
+  test("/clear on a short conversation starts a new session; /compact goes to the agent", async (app) => {
+    const id = await openAgent(app);
+    await prompt(app, id, "/compact");
+    assertEquals(await waitForFooter(app, id), "done");
+    assertEquals(
+      (await noticeTopics(app, id)).includes("compact"),
+      true,
+    );
+    await prompt(app, id, "/clear");
+    await waitFor(
+      async () =>
+        (await textIn(app, id, "[data-testid=agent-log]")).includes(
+          "New session",
+        ),
+      3000,
+      "the new session",
+    );
+    assert(
+      !(await app.exists(`${tileSel(id)} [data-testid=agent-clear-confirm]`)),
+    );
+  });
 });

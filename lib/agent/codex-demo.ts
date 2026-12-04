@@ -27,6 +27,8 @@
  *
  * `account/read` answers a ChatGPT account, `account/rateLimits/read` a window 12% used, and each
  * turn's `thread/tokenUsage/updated` has the context window (the header's meter).
+ * `mcpServerStatus/list` answers two servers; `thread/list` one past thread, whose turns
+ * `thread/resume` returns when asked for them; `thread/compact/start` runs a compaction turn.
  *
  * Client-safe.
  *

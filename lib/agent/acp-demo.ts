@@ -22,6 +22,7 @@
  * - a prompt with `subagent`: a `subagent_update` announcing a child session, the child's own
  *   updates (a thought, a read, a line), the child idle, then an answer.
  *
+ * `session/list` lists one past session; `session/load` replays a prompt and an answer.
  * `session/new` answers four modes (`default`, `accept-edits`, `plan`, `auto`) and two config
  * options (the model and the thinking level), then sends its slash commands; `session/set_mode`
  * and `session/set_config_option` change them while the session runs.

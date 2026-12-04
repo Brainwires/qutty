@@ -43,7 +43,8 @@ JSON-RPC 2.0 on the agent's stdin and stdout, one message per line:
   the agent has no `session/resume`; the history it replays is not shown again,
   the tile keeps its own transcript).
 - `session/prompt` with your message as content blocks (text, images, attached
-  text files as embedded resources); `session/cancel` for Stop and Escape.
+  text files as embedded resources, a `resource_link` for each `@path` the text
+  mentions); `session/cancel` for Stop and Escape.
 - `session/update` notifications become the transcript:
 
   | Update                                 | In the tile                                                           |
@@ -53,7 +54,7 @@ JSON-RPC 2.0 on the agent's stdin and stdout, one message per line:
   | `user_message_chunk`                   | Nothing (your message is in the transcript already)                   |
   | `tool_call`, `tool_call_update`        | A tool row: `Read`, `Edit` / `Write` with its diff, `Bash`, `Grep`, … |
   | `plan`                                 | One "Plan (1/3): ✓ … · ▸ … · ○ …" line, replaced as the plan moves on |
-  | `available_commands_update`            | Kept (Debug info lists them; the prompt box's `/` menu comes later)   |
+  | `available_commands_update`            | The prompt box's `/` menu (and Debug info)                            |
   | `current_mode_update`                  | The header's mode                                                     |
   | `config_option_update`                 | The header's models and efforts                                       |
   | `usage_update`                         | The context meter; the cost in a turn's footer                        |
@@ -125,8 +126,9 @@ checked against a real account, so Qutty does not read it.
 
 The tile keeps its ACP session id (Antigravity's conversation id) and resumes it
 when the tile comes back, after Retry, and after a Sandbox change. ⋯ → Open in
-terminal runs `agy --conversation <id>` in a terminal tile. Picking an older
-session is not there yet.
+terminal runs `agy --conversation <id>` in a terminal tile. An older session is
+picked in the launch dialog (Resume a past session, below), when the agent lists
+its sessions (`session/list`).
 
 ### Checked against
 
@@ -135,6 +137,129 @@ binary. No Antigravity session was run while writing the adapter; the unit and
 end-to-end tests run the real ACP client against a scripted agent
 (`lib/agent/acp-demo.ts`). A newer `agy` gets a note in the tile, and anything
 the client does not recognise is listed under ⋯ → Debug info.
+
+## The prompt box and the transcript
+
+### `/` commands
+
+Typing `/` at the start of the prompt opens a menu of slash commands over the
+box. Typing on filters it (a name's start first, then a word's start, so `rev`
+finds `code-review`, then the letters in order); ↑ / ↓ move, Enter or Tab
+inserts the command and a space, Escape closes it (it opens again once the word
+is deleted or a new `/` is typed). Enter on a command typed out whole sends it.
+These keys are the prompt box's own and act only while the menu is open; no
+shortcut is added to the app.
+
+| Source      | What the menu lists                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Qutty       | `/clear`, `/model`, `/compact` (always, first)                                                                                                                                                                                                                                                                                                                                                                                     |
+| Claude Code | `system/init`'s `slash_commands` (built-in commands, skills, `.claude/commands/` files), its `skills` (marked Skill) and its `agents` (subagents, inserted as `@agent-<name>`, the mention that runs that subagent); `system/commands_changed` replaces the list with descriptions ([Agent SDK slash commands](https://code.claude.com/docs/en/agent-sdk/slash-commands), [Subagents](https://code.claude.com/docs/en/sub-agents)) |
+| Codex       | Qutty's three only: the app-server protocol lists no slash commands (they are its terminal UI's own; `skills/list` lists skills, which Codex invokes as `$skill`, not `/`)                                                                                                                                                                                                                                                         |
+| ACP         | `available_commands_update` (`name`, `description`, `input.hint`)                                                                                                                                                                                                                                                                                                                                                                  |
+
+Qutty handles three itself:
+
+- **`/clear`** starts a new session in the tile (as ⋯ → New session). With more
+  than 20 rows in the transcript it asks first, over the prompt box.
+- **`/model`** opens the header's model picker. Nothing is sent.
+- **`/compact`** goes to the agent: Claude Code compacts (`compact_boundary`),
+  Codex gets `thread/compact/start` (its compaction, a turn of its own), an ACP
+  agent gets the text.
+
+Any other `/word` goes to the agent as text (Claude Code runs commands and
+skills given that way; an unknown one reaches the model).
+
+### `@` files
+
+Typing `@` at a word's start opens a picker of the tile's folder's files, ranked
+by what follows (the file name first, then the path, then the letters in order);
+the same keys as the `/` menu. A pick inserts `@path` (`@"path with space"`).
+
+- The list comes from the backend:
+  `git ls-files --cached --others
+  --exclude-standard -z` in the folder
+  (tracked files, and untracked ones that are not ignored), else a breadth-first
+  walk of it (no hidden, `node_modules`, `target`, `dist`, `build` folders; at
+  most 50,000 files, 12 levels). The hub keeps a folder's list for 2 s; the page
+  keeps it per folder and asks again when the prompt box takes the keyboard and
+  its list is more than 5 s old. No timers.
+- What each backend gets: Claude Code reads `@path` in the prompt itself.
+  Codex's own composer turns a picked `@path` into the plain path (quoted when
+  it has a space), so Qutty sends that. An ACP agent gets the text as typed plus
+  a `resource_link` block (`file://` URI) per mentioned file, which every ACP
+  agent must take in a prompt.
+
+### Resume a past session
+
+The launch dialog (+ ▾ → Coding ▸ …) has **Resume a past session**: opened, it
+lists the folder's recent sessions with their title (or first prompt), when they
+were last used and, where known, how many messages. Picking one makes Open read
+Resume; the tile opens on that session with its history shown. The list is asked
+for only when the section is opened (and again when the folder changes).
+
+| Backend     | Listing                                                                                                                                                                                                                                                                                                                                                                            | History                                                                                                |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Claude Code | The transcript files `<config>/projects/<slug>/*.jsonl` (`~/.claude` or `$CLAUDE_CONFIG_DIR`; the slug is the folder with every non-alphanumeric character `-`), newest by modification time first; only the 30 newest are opened, each read up to 8 MB. Title: `custom-title`, else `ai-title`, else `summary`, else the first prompt typed. Messages: prompts typed and replies. | Read from the same file (`lib/agent/claude-history.ts`)                                                |
+| Codex       | `thread/list` (`cwd`, newest first) of a short-lived `codex app-server`: `name`, else `preview`, `updatedAt`. No message count.                                                                                                                                                                                                                                                    | `thread/resume` with `excludeTurns: false`: each turn's items drawn as the live notifications would be |
+| ACP         | `session/list` (`cwd`) of a short-lived agent process, when its `sessionCapabilities.list` says it has it; else the dialog says the agent does not list its sessions.                                                                                                                                                                                                              | `session/load` (preferred over `session/resume` for this), its replayed updates kept as the history    |
+
+The history goes above the transcript once (its rows' ids are prefixed `h:`),
+and only for a tile with no saved transcript of its own. These folders and
+agents are only ever read.
+
+### New worktree
+
+**Create a new worktree** in the launch dialog (desktop app) makes a branch
+`qutty/<agent>-<date>-<time>` and checks it out where Source Control puts
+worktrees (Settings → Source Control → Worktree folder, else
+`<repo-parent>/.qutty-worktrees/<repo>/<branch>`), with Source Control's own
+`worktreeAdd` (`git worktree add -b`); the tile runs there. A folder outside a
+repository, or a git failure, is said in the dialog. Not with a past session.
+
+### Copy, export, find
+
+- **Copy**: each prompt and reply has a Copy button in its corner while the
+  pointer is over it (the text as it is: a reply's markdown).
+- ⋯ → **Copy conversation as Markdown**, and **Export conversation…**, which
+  saves the same Markdown to a `.md` file through the OS save panel (Denext's
+  `dialogs` capability, `saveFile`: the runtime writes the file). Prompts are
+  headed "You", replies by the backend's name; a tool call is one line
+  (`Tool(arg)` and how it went), a question its answer; thinking and turn
+  footers are left out.
+- **Find**: ⌘F (Ctrl+F off macOS) while the tile has the keyboard, or ⋯ → Find….
+  These are the web tiles' Find keys: the workspace routes them to a focused web
+  tile only, so in a Coding tile they reach the tile's own handler and nothing
+  else (the terminal never sees them). In the bar, Enter / Shift+Enter (or ⌘G /
+  ⇧⌘G) step, Escape closes. Every occurrence among the rows drawn is painted
+  (the CSS Custom Highlight API; the current match's row is outlined), the count
+  says which match of how many, and a match inside a collapsed row opens it: a
+  group of reads, a subagent, a tool's detail, a thinking block, a long output's
+  hidden lines.
+
+### Long transcripts
+
+A transcript of more than 150 items draws only those within 1,200 px of the view
+and keeps the space of the rest (each item's measured height, else an estimate;
+`lib/agent/window.ts`), so 3000 rows scroll as smoothly as 30. Find's current
+match is always drawn. The rows are indexed by id (per rows array, handed on to
+the copy a delta makes), so a streamed delta finds its row without scanning.
+
+### MCP servers, hooks, the same file twice
+
+- ⋯ lists the agent's **MCP servers** and their status: Claude Code's
+  `system/init` `mcp_servers` (`connected`, `failed`, `needs-auth`, `pending`,
+  `disabled`), Codex's `mcpServerStatus/list` (`runtimeStatus`) and its
+  `mcpServer/startupStatus/updated`. ACP has no MCP status.
+- **Claude Code's own messages** become notices: a hook's output, its
+  `systemMessage`, or its failure (`system/hook_response`), hook feedback and
+  slash-command output (`informational`, `local_command_output`) and
+  `notification`s. Claude Code sends hook events only for SessionStart and Setup
+  hooks unless started with `--include-hook-events`, which Qutty does not pass
+  (an older Claude Code would refuse the flag).
+- When two Coding tiles in the same folder edit the same file within a turn (one
+  edits it during the other's turn, or while the other's turn that edited it
+  still runs), both get a warning notice naming the other tile and the file,
+  once per turn.
 
 ## Interactive tools
 

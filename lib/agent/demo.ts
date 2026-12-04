@@ -28,8 +28,12 @@
  * - a prompt with `subagent`: a Task whose subagent thinks, reads `notes.md` and answers, its lines
  *   carrying `parent_tool_use_id` (nested under the Task), then the Task's result and an answer.
  *
+ * - a prompt `/compact`: a `compact_boundary` and the turn's end.
+ *
  * Every API message reports its `usage` and each result its `modelUsage` (a 200k window), so the
- * header's context meter shows.
+ * header's context meter shows. Each `system/init` lists slash commands, a skill, a subagent and
+ * two MCP servers (the prompt box's `/` menu, the header menu's MCP servers), and the demo's
+ * "transcript files" start with one past session (the launch dialog's Resume a past session).
  *
  * The session's permission mode counts as Claude Code's would: `plan` only looks, `acceptEdits`
  * and `bypassPermissions` edit without asking.
