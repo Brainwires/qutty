@@ -25,10 +25,11 @@ import {
   withEnv,
   withHost,
 } from "./pty_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 await warmUp();
 
-const ignore = !POSIX || !HAS_SH;
+const ignore = posixOnly || !HAS_SH;
 const SH = "/bin/sh";
 const HOME = Deno.env.get("HOME") ?? "/";
 const SIGUSR1 = Deno.build.os === "darwin" ? 30 : 10;

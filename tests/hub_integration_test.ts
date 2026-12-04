@@ -25,6 +25,7 @@ import {
 } from "../lib/hub/launch.ts";
 import { CODEX_HOOK_EVENTS, HOOK_EVENTS } from "../lib/hub/hooks.ts";
 import { denoConfigFs } from "./hub_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 interface Home {
   home: string;
@@ -456,7 +457,7 @@ Deno.test("status: shows exactly what Install writes, with ~ for the home folder
   });
 });
 
-Deno.test("file modes are kept", async () => {
+Deno.test("file modes are kept", { ignore: posixOnly }, async () => {
   await withHome(async (h) => {
     h.write(".claude.json", CLAUDE_JSON);
     Deno.chmodSync(`${h.home}/.claude.json`, 0o600);

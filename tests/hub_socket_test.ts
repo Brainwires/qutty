@@ -23,8 +23,9 @@ import {
   runHook,
   tapHub,
 } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
-const ignore = !HAS_NC;
+const ignore = posixOnly || !HAS_NC;
 
 function spawnFake(hub: HubService, id: string, agent?: string): string {
   const { env } = hub.spawning(id, {

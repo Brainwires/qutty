@@ -66,6 +66,7 @@ import {
   type ShellProbe,
   userBinDirs,
 } from "../lib/launcher.ts";
+import { envKey, homeDir, mergeEnv, pathDelimiter } from "./os/env.ts";
 
 export type { Launchables };
 
@@ -284,9 +285,11 @@ const FALLBACK_BIN = [
 function searchDirs(): string[] {
   return [
     ...new Set([
-      ...(Deno.env.get("PATH") ?? "").split(":").filter((d) => d !== ""),
+      ...(Deno.env.get("PATH") ?? "").split(pathDelimiter).filter((d) =>
+        d !== ""
+      ),
       ...FALLBACK_BIN,
-      ...userBinDirs(Deno.env.get("HOME")),
+      ...userBinDirs(homeDir()),
     ]),
   ];
 }
@@ -317,8 +320,10 @@ export async function resolveProgram(
  */
 function programPath(file: string): string {
   const dir = file.slice(0, file.lastIndexOf("/")) || "/";
-  const own = (Deno.env.get("PATH") ?? "").split(":").filter((d) => d !== "");
-  return [...new Set([...own, dir, ...searchDirs()])].join(":");
+  const own = (Deno.env.get("PATH") ?? "").split(pathDelimiter).filter((d) =>
+    d !== ""
+  );
+  return [...new Set([...own, dir, ...searchDirs()])].join(pathDelimiter);
 }
 
 /** The default shell: `$SHELL`, else `/bin/zsh` (what `spawn` starts without `shell`). */
@@ -688,7 +693,7 @@ export class PtyHost {
       );
     }
 
-    const home = Deno.env.get("HOME") ?? "/";
+    const home = homeDir() ?? "/";
     const shell = args.shell ?? defaultShellPath();
     let file = shell;
     let argv = ["-l"];
@@ -720,14 +725,16 @@ export class PtyHost {
       cwd = home;
     }
 
-    const env: Record<string, string> = { ...Deno.env.toObject() };
+    let env: Record<string, string> = { ...Deno.env.toObject() };
     for (const k of STRIP_ENV) delete env[k];
     env.TERM = "xterm-256color";
     env.COLORTERM = "truecolor";
     env.TERM_PROGRAM = "qutty";
     env.PWD = cwd;
     env.SHELL ??= shell;
-    if (args.program !== undefined || sandboxed) env.PATH = programPath(file);
+    if (args.program !== undefined || sandboxed) {
+      env[envKey(env, "PATH")] = programPath(file);
+    }
     // A Finder-launched app has no locale; a UTF-8 one keeps the shell's line editing sane.
     if (!env.LANG && !env.LC_ALL && !env.LC_CTYPE) env.LANG = "en_US.UTF-8";
 
@@ -747,15 +754,20 @@ export class PtyHost {
           ...(sandboxed ? { sandbox: { alsoOn: sandboxed.alsoOn } } : {}),
         }))
       : undefined;
-    Object.assign(env, extra?.env ?? {});
+    env = mergeEnv(env, extra?.env ?? {});
     if (sandboxed) {
       argv = sandboxed.argv(
         Object.keys(extra?.env ?? {}),
         args.program !== undefined ? extra?.args ?? [] : [],
       );
     } else if (extra?.pathPrepend) {
-      env.PATH = [extra.pathPrepend, ...(env.PATH ?? "").split(":")]
-        .filter((d, i, all) => d !== "" && all.indexOf(d) === i).join(":");
+      const pathKey = envKey(env, "PATH");
+      env[pathKey] = [
+        extra.pathPrepend,
+        ...(env[pathKey] ?? "").split(pathDelimiter),
+      ].filter((d, i, all) => d !== "" && all.indexOf(d) === i).join(
+        pathDelimiter,
+      );
     }
     if (!sandboxed && args.program !== undefined && extra?.args?.length) {
       // `ollama launch <harness> … -- <args>` hands what follows `--` to the harness.
@@ -1528,7 +1540,7 @@ export default defineDesktopExtension({
     keyBindings: {
       input: emptyInput,
       handler: async (): Promise<string | null> => {
-        const home = Deno.env.get("HOME");
+        const home = homeDir();
         if (!IS_DARWIN || !home) return null;
         try {
           return await Deno.readTextFile(

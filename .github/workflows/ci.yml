@@ -58,6 +58,7 @@ jobs:
           jobs: >-
             checks=macos-arm64@macos-15 test_arm64=macos-arm64@macos-15
             test_x86_64=macos-x64@macos-15-intel test_linux=linux-x64@ubuntu-24.04
+            test_windows=windows-x64@windows-2025
             e2e=macos-arm64@macos-15 site=linux-x64@ubuntu-24.04
           vars: ${{ toJSON(vars) }}
 
@@ -97,14 +98,29 @@ jobs:
           - { arch: arm64, pick: test_arm64, os: macos-15 }
           - { arch: x86_64, pick: test_x86_64, os: macos-15-intel }
           - { arch: linux-x86_64, pick: test_linux, os: ubuntu-24.04 }
+          # Windows builds from source only (no release: docs/windows.md). The POSIX-only suites
+          # are ignored there (tests/os_helpers.ts `posixOnly`).
+          - {
+              arch: windows-x64,
+              pick: test_windows,
+              os: windows-2025,
+              timeout: 30,
+            }
     runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}')[matrix.pick] || matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.timeout || 20 }}
     steps:
       - uses: actions/checkout@v7
       - uses: denoland/setup-deno@v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
+      # A Windows checkout (the runner's git has core.autocrlf=true) must still be LF:
+      # .gitattributes' eol=lf wins, so the formatter finds nothing to change.
+      - name: LF checkout under core.autocrlf (deno fmt --check)
+        if: runner.os == 'Windows'
+        run: |
+          git config --get core.autocrlf
+          deno fmt --check
       - run: deno task test
 
   e2e:

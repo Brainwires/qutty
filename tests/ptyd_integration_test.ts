@@ -16,8 +16,9 @@ import {
 import { runtimeOpenPty } from "../desktop/pty.ts";
 import { privateDir } from "../desktop/hub-socket.ts";
 import { until } from "./session_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
-const ignore = Deno.build.os === "windows" || runtimeOpenPty() === undefined ||
+const ignore = posixOnly || runtimeOpenPty() === undefined ||
   !(() => {
     try {
       return Deno.statSync("/bin/sh").isFile;

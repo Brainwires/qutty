@@ -37,6 +37,7 @@ import {
   type SkinTemplateRequest,
 } from "../lib/skins/skin.ts";
 import { BUILTIN_SKIN_IDS, skinCopy } from "../lib/skins/builtin.ts";
+import { homeDir } from "./os/env.ts";
 
 /** How many skin folders are looked at. */
 const MAX_SKINS = 64;
@@ -252,7 +253,7 @@ export default defineDesktopExtension({
   name: "skins",
   setup: (host) => {
     if (Deno.build.os === "windows") return;
-    const dir = skinsDir(host.appSupportDir, Deno.env.get("HOME"));
+    const dir = skinsDir(host.appSupportDir, homeDir());
     if (dir) store = new SkinStore({ dir, runner: new PtyRunner() });
   },
   methods: {

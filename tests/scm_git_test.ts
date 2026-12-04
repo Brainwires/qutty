@@ -8,6 +8,7 @@ import { PtyProgramRunner, ScmService } from "../desktop/scm.ts";
 import { runtimeOpenPty } from "../desktop/pty.ts";
 import { hunkPatch } from "../lib/scm/patch.ts";
 import type { ScmChange } from "../lib/scm/types.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const GIT = (() => {
   for (
@@ -20,7 +21,7 @@ const GIT = (() => {
   return undefined;
 })();
 
-const ignore = !GIT || Deno.build.os === "windows" || !runtimeOpenPty();
+const ignore = posixOnly || !GIT || !runtimeOpenPty();
 
 const ENV_KEYS = ["HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"];
 let savedEnv: Record<string, string | undefined> = {};

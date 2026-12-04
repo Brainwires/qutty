@@ -20,6 +20,7 @@ import { buildToolRegistry, TOOL_HINTS } from "../lib/hub/tools.ts";
 import { COMPANION_TOOLS } from "../lib/hub/protocol.ts";
 import { hubWithTiles } from "./hub_helpers.ts";
 import { fixture, HAS_NC, runHook } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const paths = hubPaths("/Users/ann");
 
@@ -215,7 +216,7 @@ Deno.test("codex hooks: the hub's answers to recorded Codex inputs", () => {
 Deno.test({
   name:
     "qutty-hook codex: recorded Codex inputs through the real shim and a tile socket",
-  ignore: !HAS_NC,
+  ignore: posixOnly || !HAS_NC,
   async fn() {
     const f = await fixture();
     try {

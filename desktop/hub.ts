@@ -238,6 +238,7 @@ import { agentNotifier, runtimeDock } from "./agent-notify.ts";
 import { systemNotifier } from "./notifier.ts";
 import type { NotifySettings } from "../lib/hub/notify.ts";
 import { trayMode } from "./tray.ts";
+import { homeDir } from "./os/env.ts";
 
 export type { AskRequest, HubSnapshot, IntegrationStatus, IntegrationTarget };
 
@@ -1165,7 +1166,7 @@ let service: HubService | undefined;
 let startError: string | undefined;
 
 async function start(host: DesktopExtensionHost): Promise<void> {
-  const home = Deno.env.get("HOME");
+  const home = homeDir();
   if (!home || !home.startsWith("/")) throw new Error("no home folder");
   if (Deno.build.os === "windows") throw new Error("not supported on Windows");
   const socketDir = await prepareSocketDir();
@@ -1839,7 +1840,7 @@ export default defineDesktopExtension({
         asValidation(async () => {
           const input = args as AgentStartInput;
           const agents = requireService().agents;
-          const home = Deno.env.get("HOME") ?? "/";
+          const home = homeDir() ?? "/";
           // A resumed session's history from Claude Code's own transcript file (read only),
           // unless the tile attaches to its session still running here.
           const live = input.attach !== undefined && agents.has(input.attach);

@@ -13,16 +13,16 @@ import {
   HAS_SH,
   marker,
   openFds,
-  POSIX,
   Recorder,
   warmUp,
   withHost,
 } from "./pty_helpers.ts";
 import { PtyHost } from "../desktop/pty.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 await warmUp();
 
-const ignore = !POSIX || !HAS_SH;
+const ignore = posixOnly || !HAS_SH;
 const SH = "/bin/sh";
 
 /** Spawn /bin/sh in a temp dir, turn echo off, and wait until it answers. */

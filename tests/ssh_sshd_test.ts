@@ -17,6 +17,7 @@ import {
 } from "@std/assert";
 import { SshService, type SshTransferEvent } from "../desktop/ssh.ts";
 import { marker, POSIX, Recorder, withHost } from "./pty_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const opts = { sanitizeOps: false, sanitizeResources: false };
 const USER = "qutty";
@@ -92,7 +93,7 @@ async function waitForSshd(port: number, ms = 120_000): Promise<void> {
 Deno.test({
   name:
     "sshd: connect through spawn(program), transfer and list over the control socket, tmux",
-  ignore: !DOCKER,
+  ignore: posixOnly || !DOCKER,
   ...opts,
   fn: async () => {
     // Short paths: the ControlPath (socket) has a 104-byte limit, and macOS's $TMPDIR is long.

@@ -8,8 +8,9 @@ import { McpClient } from "@rullama/mcp-client";
 import { HubService } from "../desktop/hub.ts";
 import { resultText } from "./hub_helpers.ts";
 import { fixture, HOOK_SHIM, MCP_SHIM } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
-const ignore = Deno.build.os === "windows";
+const ignore = posixOnly;
 
 function spawnSandboxed(
   hub: HubService,

@@ -18,6 +18,7 @@ import type {
 import type { AgentUpdate } from "../lib/agent/sessions.ts";
 import { resultText, waitUntil } from "./hub_helpers.ts";
 import { connect, fixture, HAS_NC } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 /** Answers every message with one line of text. */
 class EchoAdapter implements AgentAdapter {
@@ -60,7 +61,7 @@ class EchoAdapter implements AgentAdapter {
 Deno.test({
   name:
     "agent tile in the hub: its socket, approve_tool over MCP, read_screen, write_tile",
-  ignore: !HAS_NC,
+  ignore: posixOnly || !HAS_NC,
   async fn() {
     const f = await fixture({
       createAgent: (_spec, tile) => new EchoAdapter(tile.env),

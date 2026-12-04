@@ -18,6 +18,7 @@ import type { ShellKeeper } from "./kept-shells.ts";
 import { workspaces } from "./workspace-host.ts";
 import { writeFileAtomic } from "./libc.ts";
 import { unlinkPath } from "./hub-socket.ts";
+import { homeDir } from "./os/env.ts";
 
 const TIMEOUT_MS = 30_000;
 const WORKSPACE = "persist-selftest";
@@ -56,7 +57,7 @@ export async function persistSelfTest(
   sessions: TerminalSessions,
   keeper: ShellKeeper,
 ): Promise<void> {
-  const home = Deno.env.get("HOME") ?? "";
+  const home = homeDir() ?? "";
   const markerPath = `${home}/.qutty-persist-selftest.json`;
   await keeper.ready;
   const marker = await Deno.readTextFile(markerPath).then(

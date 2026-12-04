@@ -82,6 +82,7 @@ import {
   type SshRecent,
   uniqueName,
 } from "../lib/ssh-command.ts";
+import { homeDir } from "./os/env.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Public shapes (the page sees these through the typed client)
@@ -1023,7 +1024,7 @@ let service: SshService | undefined;
 function getService(ctx: { emit: SshEmit; appSupportDir: string }): SshService {
   if (!service) {
     service = new SshService({
-      home: Deno.env.get("HOME") ?? "/",
+      home: homeDir() ?? "/",
       appSupportDir: ctx.appSupportDir || undefined,
       emit: ctx.emit,
     });

@@ -49,6 +49,7 @@ import {
 } from "../lib/sandbox/settings.ts";
 import { hubPaths } from "../lib/hub/launch.ts";
 import { getgid, getuid } from "./hub-socket.ts";
+import { homeDir } from "./os/env.ts";
 
 export type { SandboxStatus };
 
@@ -70,7 +71,7 @@ function dockerCandidates(home: string | undefined): string[] {
 
 /** The docker executable, or `undefined` when it is not installed. */
 export async function findDocker(
-  home = Deno.env.get("HOME"),
+  home = homeDir(),
 ): Promise<string | undefined> {
   for (const c of dockerCandidates(home)) {
     const path = await resolveProgram(c);
@@ -293,7 +294,7 @@ const windowOf = (ctx: { windowId?: string }) => {
 export default defineDesktopExtension({
   name: "sandbox",
   setup: () => {
-    const home = Deno.env.get("HOME");
+    const home = homeDir();
     if (!home || Deno.build.os === "windows") return;
     void hostConfigDirs(home).then((hostConfigs) => {
       const linux = Deno.build.os === "linux";

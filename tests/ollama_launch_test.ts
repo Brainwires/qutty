@@ -37,6 +37,7 @@ import {
   reduce,
   sanitizeSettings,
 } from "../lib/workspace/store.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 Deno.test("ollama launch: argv for a harness on a model, and for a pull", () => {
   assertEquals(launchArgs("claude", "qwen3.8:27b-mlx"), [
@@ -69,44 +70,48 @@ Deno.test("ollama launch: argv for a harness on a model, and for a pull", () => 
   assert(AGENT_TOOLS.some((t) => t.name === "openclaw"));
 });
 
-Deno.test("ollama launch: pull-then-launch runs pull, then launch with every argument after it", async () => {
-  const dir = await Deno.makeTempDir({ prefix: "qutty-ollama-sh" });
-  try {
-    const log = `${dir}/calls`;
-    const fake = `${dir}/ollama`;
-    // A fake ollama: records each call's argv, one line per call; `pull` of "bad" fails.
-    Deno.writeTextFileSync(
-      fake,
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n[ "$2" = bad ] && exit 1\nexit 0\n`,
-    );
-    Deno.chmodSync(fake, 0o755);
-    const run = async (model: string, extra: string[]) => {
-      const cmd = ollamaCommand(fake, "claude", model, true);
-      // The hub's arguments are appended after a `--` (desktop/pty.ts).
-      const out = await new Deno.Command(cmd.program, {
-        args: [...cmd.args, ...extra],
-      }).output();
-      return out.code;
-    };
-    assertEquals(
-      await run("mimo-v2.6", ["--", "--mcp-config", "/x y.json"]),
-      0,
-    );
-    assertEquals(Deno.readTextFileSync(log).trim().split("\n"), [
-      "pull mimo-v2.6",
-      "launch claude --model mimo-v2.6 -- --mcp-config /x y.json",
-    ]);
-    Deno.removeSync(log);
-    assertEquals(await run("bad", []), 1);
-    assertEquals(
-      Deno.readTextFileSync(log).trim().split("\n"),
-      ["pull bad"],
-      "a failed pull launches nothing",
-    );
-  } finally {
-    await Deno.remove(dir, { recursive: true });
-  }
-});
+Deno.test(
+  "ollama launch: pull-then-launch runs pull, then launch with every argument after it",
+  { ignore: posixOnly },
+  async () => {
+    const dir = await Deno.makeTempDir({ prefix: "qutty-ollama-sh" });
+    try {
+      const log = `${dir}/calls`;
+      const fake = `${dir}/ollama`;
+      // A fake ollama: records each call's argv, one line per call; `pull` of "bad" fails.
+      Deno.writeTextFileSync(
+        fake,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n[ "$2" = bad ] && exit 1\nexit 0\n`,
+      );
+      Deno.chmodSync(fake, 0o755);
+      const run = async (model: string, extra: string[]) => {
+        const cmd = ollamaCommand(fake, "claude", model, true);
+        // The hub's arguments are appended after a `--` (desktop/pty.ts).
+        const out = await new Deno.Command(cmd.program, {
+          args: [...cmd.args, ...extra],
+        }).output();
+        return out.code;
+      };
+      assertEquals(
+        await run("mimo-v2.6", ["--", "--mcp-config", "/x y.json"]),
+        0,
+      );
+      assertEquals(Deno.readTextFileSync(log).trim().split("\n"), [
+        "pull mimo-v2.6",
+        "launch claude --model mimo-v2.6 -- --mcp-config /x y.json",
+      ]);
+      Deno.removeSync(log);
+      assertEquals(await run("bad", []), 1);
+      assertEquals(
+        Deno.readTextFileSync(log).trim().split("\n"),
+        ["pull bad"],
+        "a failed pull launches nothing",
+      );
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+);
 
 Deno.test("ollama launch: tile profiles", () => {
   assertEquals(

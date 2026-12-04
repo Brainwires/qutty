@@ -42,6 +42,7 @@ import {
   MAX_EDITOR_COMMAND,
   resolvePath,
 } from "../lib/links.ts";
+import { homeDir } from "./os/env.ts";
 
 /** How many paths one `resolve` call may ask about (one terminal line's worth, generously). */
 const MAX_RESOLVE = 64;
@@ -132,7 +133,7 @@ export class LinkService {
     this.#stat = opts.stat ?? realStat;
     this.#find = opts.find ?? resolveProgram;
     this.#os = opts.os ?? (Deno.build.os === "darwin" ? "darwin" : "linux");
-    this.#home = opts.home ?? Deno.env.get("HOME");
+    this.#home = opts.home ?? homeDir();
   }
 
   /** Each path resolved against `cwd` and the home folder, if it exists. */

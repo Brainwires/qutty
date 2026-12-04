@@ -19,6 +19,7 @@ import {
 import { OLLAMA_HARNESSES } from "../lib/ollama/harnesses.ts";
 import { PtyHost, setPtyTaps } from "../desktop/pty.ts";
 import { Recorder } from "./pty_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const paths = hubPaths("/Users/me");
 const tile = {
@@ -163,7 +164,7 @@ Deno.test("wiring: every wired harness is an ollama launch harness or a picker t
 Deno.test({
   name:
     "pty: an `ollama launch` tile gets the hub's arguments after `--`; another, before its own",
-  ignore: Deno.build.os === "windows",
+  ignore: posixOnly,
   sanitizeResources: false,
   sanitizeOps: false,
   async fn() {

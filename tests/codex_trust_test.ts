@@ -19,6 +19,7 @@ import { codexHooksListArgv } from "../desktop/codex-trust.ts";
 import { fixture } from "./socket_helpers.ts";
 import type { IntegrationStatus } from "../lib/hub/protocol.ts";
 import type { ConfigFs } from "../lib/hub/integration.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const paths = hubPaths("/Users/me");
 
@@ -165,6 +166,7 @@ Deno.test("codexHooksListArgv: the request on a held-open stdin, CODEX_HOME and 
 });
 
 Deno.test({
+  ignore: posixOnly,
   name:
     "hub: asks Codex only while installed, once per start, again after Install / Re-trust",
   sanitizeResources: false,
@@ -221,6 +223,7 @@ Deno.test({
 });
 
 Deno.test({
+  ignore: posixOnly,
   name:
     "hub: the start's integration check, overtaken by an Install, does not drop the verdict",
   sanitizeResources: false,

@@ -15,8 +15,13 @@ import ext, {
 } from "../desktop/pty.ts";
 import { withEnv } from "./pty_helpers.ts";
 import { ctxOf, fakeExtensionHost } from "./session_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
-const opts = { sanitizeOps: false, sanitizeResources: false };
+const opts = {
+  sanitizeOps: false,
+  sanitizeResources: false,
+  ignore: posixOnly,
+};
 
 /** Collects one host's events and waits for conditions on them. */
 class Recorder {

@@ -10,6 +10,7 @@ import {
   buildDesktopDeb,
   desktopPackageMeta,
 } from "denext/desktop";
+import { posixOnly } from "./os_helpers.ts";
 
 const SCRIPT = new URL("../scripts/package-linux.ts", import.meta.url).href;
 const ID = "org.qutty.Qutty";
@@ -85,117 +86,125 @@ Deno.test("linux packaging: the config's desktop entry, license and no-reply ema
   assert(meta.desktopEntry?.keywords?.includes("terminal"));
 });
 
-Deno.test("linux packaging: the .deb's launcher, metainfo, icon and Maintainer", async () => {
-  const meta = await desktopPackageMeta(SCRIPT, "Qutty", "linux");
-  const bundle = await fakeBundle();
-  const out = await Deno.makeTempDir({ prefix: "qutty-linux-deb-" });
-  try {
-    const deb = await buildDesktopDeb({
-      meta,
-      bundleDir: bundle,
-      exe: EXE,
-      arch: "x86_64",
-      out: join(out, "Qutty-x64.deb"),
-    });
-    const members = arMembers(await Deno.readFile(deb));
-    const control = new TextDecoder().decode(
-      (await tarFiles(members.get("control.tar.gz")!)).get("./control"),
-    );
-    assertStringIncludes(
-      control,
-      "\nMaintainer: Brainwires <155631428+Brainwires@users.noreply.github.com>\n",
-    );
-    assertStringIncludes(control, "libwebkit2gtk-4.1-0");
-
-    const data = await tarFiles(members.get("data.tar.gz")!);
-    const text = (path: string) => {
-      const bytes = data.get(path);
-      assert(
-        bytes,
-        `${path} is in the .deb (it has ${[...data.keys()].join(", ")})`,
+Deno.test(
+  "linux packaging: the .deb's launcher, metainfo, icon and Maintainer",
+  { ignore: posixOnly },
+  async () => {
+    const meta = await desktopPackageMeta(SCRIPT, "Qutty", "linux");
+    const bundle = await fakeBundle();
+    const out = await Deno.makeTempDir({ prefix: "qutty-linux-deb-" });
+    try {
+      const deb = await buildDesktopDeb({
+        meta,
+        bundleDir: bundle,
+        exe: EXE,
+        arch: "x86_64",
+        out: join(out, "Qutty-x64.deb"),
+      });
+      const members = arMembers(await Deno.readFile(deb));
+      const control = new TextDecoder().decode(
+        (await tarFiles(members.get("control.tar.gz")!)).get("./control"),
       );
-      return new TextDecoder().decode(bytes);
-    };
-    const entry = text(`./usr/share/applications/${ID}.desktop`);
-    for (
-      const line of [
-        "Name=Qutty",
-        "GenericName=Terminal",
-        `StartupWMClass=${ID}`,
-        "Categories=System;TerminalEmulator;",
-        "Keywords=terminal;shell;console;command line;tiling;ssh;",
-      ]
-    ) {
-      assert(entry.split("\n").includes(line), `${line} in:\n${entry}`);
+      assertStringIncludes(
+        control,
+        "\nMaintainer: Brainwires <155631428+Brainwires@users.noreply.github.com>\n",
+      );
+      assertStringIncludes(control, "libwebkit2gtk-4.1-0");
+
+      const data = await tarFiles(members.get("data.tar.gz")!);
+      const text = (path: string) => {
+        const bytes = data.get(path);
+        assert(
+          bytes,
+          `${path} is in the .deb (it has ${[...data.keys()].join(", ")})`,
+        );
+        return new TextDecoder().decode(bytes);
+      };
+      const entry = text(`./usr/share/applications/${ID}.desktop`);
+      for (
+        const line of [
+          "Name=Qutty",
+          "GenericName=Terminal",
+          `StartupWMClass=${ID}`,
+          "Categories=System;TerminalEmulator;",
+          "Keywords=terminal;shell;console;command line;tiling;ssh;",
+        ]
+      ) {
+        assert(entry.split("\n").includes(line), `${line} in:\n${entry}`);
+      }
+      const icon = /^Icon=(.+)$/m.exec(entry)?.[1];
+      assert(icon, `an Icon= line in:\n${entry}`);
+      assert(
+        [...data.keys()].some((p) =>
+          p.startsWith("./usr/share/icons/") && p.endsWith(`/${icon}.png`)
+        ),
+        `the ${icon}.png icon is installed`,
+      );
+
+      const metainfo = text(`./usr/share/metainfo/${ID}.metainfo.xml`);
+      assertStringIncludes(metainfo, `<id>${ID}</id>`);
+      assertStringIncludes(metainfo, "<project_license>MIT</project_license>");
+      assertStringIncludes(
+        metainfo,
+        `<launchable type="desktop-id">${ID}.desktop</launchable>`,
+      );
+      assertStringIncludes(metainfo, `<release version="${meta.version}"`);
+    } finally {
+      await Deno.remove(bundle, { recursive: true });
+      await Deno.remove(out, { recursive: true });
     }
-    const icon = /^Icon=(.+)$/m.exec(entry)?.[1];
-    assert(icon, `an Icon= line in:\n${entry}`);
-    assert(
-      [...data.keys()].some((p) =>
-        p.startsWith("./usr/share/icons/") && p.endsWith(`/${icon}.png`)
-      ),
-      `the ${icon}.png icon is installed`,
-    );
+  },
+);
 
-    const metainfo = text(`./usr/share/metainfo/${ID}.metainfo.xml`);
-    assertStringIncludes(metainfo, `<id>${ID}</id>`);
-    assertStringIncludes(metainfo, "<project_license>MIT</project_license>");
-    assertStringIncludes(
-      metainfo,
-      `<launchable type="desktop-id">${ID}.desktop</launchable>`,
-    );
-    assertStringIncludes(metainfo, `<release version="${meta.version}"`);
-  } finally {
-    await Deno.remove(bundle, { recursive: true });
-    await Deno.remove(out, { recursive: true });
-  }
-});
-
-Deno.test("linux packaging: the AppImage's AppDir (entry, icon, metainfo, AppRun)", async () => {
-  const meta = await desktopPackageMeta(SCRIPT, "Qutty", "linux");
-  const bundle = await fakeBundle();
-  const out = await Deno.makeTempDir({ prefix: "qutty-linux-appimage-" });
-  const seen: Record<string, string> = {};
-  try {
-    await buildDesktopAppImage({
-      meta,
-      bundleDir: bundle,
-      exe: EXE,
-      arch: "x86_64",
-      out: join(out, "Qutty-x64.AppImage"),
-      runtimeFile: "/pinned/runtime",
-      date: "2026-11-10",
-      // Stands in for appimagetool: read the AppDir it would wrap.
-      run: async (_cmd, args, env) => {
-        assertEquals(args.slice(0, 2), ["--runtime-file", "/pinned/runtime"]);
-        assertEquals(env.ARCH, "x86_64");
-        const appDir = args[2];
-        for (
-          const f of [
-            `${ID}.desktop`,
-            `usr/share/applications/${ID}.desktop`,
-            `usr/share/metainfo/${ID}.metainfo.xml`,
-            "AppRun",
-          ]
-        ) seen[f] = await Deno.readTextFile(join(appDir, f));
-        assert((await Deno.stat(join(appDir, ".DirIcon"))).isFile);
-      },
-    });
-    assertStringIncludes(seen["AppRun"], `LAUFEY_APP_ID:-${ID}`);
-    assertStringIncludes(seen["AppRun"], `exec "$HERE/${EXE}"`);
-    assertEquals(
-      seen[`usr/share/applications/${ID}.desktop`],
-      seen[`${ID}.desktop`],
-    );
-    const metainfo = seen[`usr/share/metainfo/${ID}.metainfo.xml`];
-    assertStringIncludes(
-      metainfo,
-      '<release version="' + meta.version + '" date="2026-11-10"/>',
-    );
-    // The host libraries an AppImage does not carry: the webview backend's.
-    assertStringIncludes(metainfo, "libwebkit2gtk-4.1.so.0");
-  } finally {
-    await Deno.remove(bundle, { recursive: true });
-    await Deno.remove(out, { recursive: true });
-  }
-});
+Deno.test(
+  "linux packaging: the AppImage's AppDir (entry, icon, metainfo, AppRun)",
+  { ignore: posixOnly },
+  async () => {
+    const meta = await desktopPackageMeta(SCRIPT, "Qutty", "linux");
+    const bundle = await fakeBundle();
+    const out = await Deno.makeTempDir({ prefix: "qutty-linux-appimage-" });
+    const seen: Record<string, string> = {};
+    try {
+      await buildDesktopAppImage({
+        meta,
+        bundleDir: bundle,
+        exe: EXE,
+        arch: "x86_64",
+        out: join(out, "Qutty-x64.AppImage"),
+        runtimeFile: "/pinned/runtime",
+        date: "2026-11-10",
+        // Stands in for appimagetool: read the AppDir it would wrap.
+        run: async (_cmd, args, env) => {
+          assertEquals(args.slice(0, 2), ["--runtime-file", "/pinned/runtime"]);
+          assertEquals(env.ARCH, "x86_64");
+          const appDir = args[2];
+          for (
+            const f of [
+              `${ID}.desktop`,
+              `usr/share/applications/${ID}.desktop`,
+              `usr/share/metainfo/${ID}.metainfo.xml`,
+              "AppRun",
+            ]
+          ) seen[f] = await Deno.readTextFile(join(appDir, f));
+          assert((await Deno.stat(join(appDir, ".DirIcon"))).isFile);
+        },
+      });
+      assertStringIncludes(seen["AppRun"], `LAUFEY_APP_ID:-${ID}`);
+      assertStringIncludes(seen["AppRun"], `exec "$HERE/${EXE}"`);
+      assertEquals(
+        seen[`usr/share/applications/${ID}.desktop`],
+        seen[`${ID}.desktop`],
+      );
+      const metainfo = seen[`usr/share/metainfo/${ID}.metainfo.xml`];
+      assertStringIncludes(
+        metainfo,
+        '<release version="' + meta.version + '" date="2026-11-10"/>',
+      );
+      // The host libraries an AppImage does not carry: the webview backend's.
+      assertStringIncludes(metainfo, "libwebkit2gtk-4.1.so.0");
+    } finally {
+      await Deno.remove(bundle, { recursive: true });
+      await Deno.remove(out, { recursive: true });
+    }
+  },
+);

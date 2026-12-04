@@ -4,12 +4,13 @@
 
 import { assert, assertEquals } from "@std/assert";
 import ext, { findLaunchables, PtyHost } from "../desktop/pty.ts";
-import { HAS_SH, POSIX, Recorder, withEnv } from "./pty_helpers.ts";
+import { HAS_SH, Recorder, withEnv } from "./pty_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const opts = {
   sanitizeOps: false,
   sanitizeResources: false,
-  ignore: !POSIX || !HAS_SH,
+  ignore: posixOnly || !HAS_SH,
 };
 
 /** A temp folder with an executable `#!/bin/sh` script `name` holding `body`. */

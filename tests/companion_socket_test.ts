@@ -20,8 +20,9 @@ import {
   HOOK_SHIM,
   tapHub,
 } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
-const ignore = !HAS_NC;
+const ignore = posixOnly || !HAS_NC;
 
 const json = (r: { content: { type: string; text?: string }[] }) =>
   JSON.parse(resultText(r));
