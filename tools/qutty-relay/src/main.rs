@@ -8,6 +8,8 @@
 //! - `qutty-hook [harness]`: a Claude Code or Codex hook command. It sends the hook's JSON input
 //!   (stdin) to the hub as one line and prints the hub's one-line JSON reply.
 //! - `qutty-hook say <text...> [--wait] [...]`: the companion's `say` (see resources/bin/qutty-hook).
+//! - `qutty-hook send [seconds]`: one line from stdin to the hub, every line back (the shell agent's
+//!   client inside WSL, resources/bin/qutty-agent).
 //!
 //! Under any other name the first argument says which: `qutty-relay mcp`, `qutty-relay hook claude`.
 //!
@@ -305,10 +307,49 @@ fn say(args: &[String]) -> ! {
     exit(0)
 }
 
+/// `qutty-hook send [seconds]`: the first line of stdin to the hub, then every line it answers to
+/// stdout until it closes the connection (or stays silent for `seconds`, default 10). The shell
+/// agent's client inside WSL (resources/bin/qutty-agent) reaches the hub on Windows through it.
+fn send(args: &[String]) -> ! {
+    let Some(hub) = hub() else { exit(0) };
+    let secs = args
+        .first()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(10);
+    let mut line = String::new();
+    let _ = io::stdin().lock().read_line(&mut line);
+    let line = line.trim_end_matches(['\r', '\n']);
+    let Ok(mut conn) = hub.connect() else { exit(1) };
+    if conn.write_all(format!("{line}\n").as_bytes()).is_err() {
+        exit(1);
+    }
+    conn.set_read_timeout(Duration::from_secs(secs));
+    let mut stdout = io::stdout().lock();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match conn.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if stdout
+                    .write_all(&buf[..n])
+                    .and_then(|_| stdout.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+    exit(0)
+}
+
 /// One hook call: stdin (one JSON object) to the hub, its one-line reply to stdout.
 fn hook(args: &[String]) -> ! {
-    if args.first().map(String::as_str) == Some("say") {
-        say(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("say") => say(&args[1..]),
+        Some("send") => send(&args[1..]),
+        _ => {}
     }
     let Some(hub) = hub() else { exit(0) };
     let harness = args
@@ -371,6 +412,7 @@ fn main() {
             _ => {
                 eprintln!(
                     "usage: qutty-relay mcp | qutty-relay hook [harness] | qutty-relay hook say <text...>\n\
+                     \x20      | qutty-relay hook send [seconds] (one line from stdin, every line back)\n\
                      (installed as qutty-mcp.exe and qutty-hook.exe, it picks the mode from its name)"
                 );
                 exit(2);

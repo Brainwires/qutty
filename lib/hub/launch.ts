@@ -148,11 +148,27 @@ export const CODEX_MCP_ENV_VARS = [
   "QUTTY_TILE_TOKEN",
 ] as const;
 
-/** The `mcp_servers.qutty` table for Codex. */
+/**
+ * A Windows executable an agent inside WSL runs through interop (`/mnt/c/…/qutty-mcp.exe`,
+ * lib/hub/wsl.ts): it gets a Linux variable only when `WSLENV` names it, so `WSLENV` itself has
+ * to reach it wherever an agent passes on only the variables it is told to.
+ */
+export function isInteropExe(path: string): boolean {
+  return path.startsWith("/") && /\.exe$/i.test(path);
+}
+
+/** The `mcp_servers.qutty` table for Codex (`WSLENV` too for an interop exe). */
 export function codexMcpEntry(
   mcpPath: string,
 ): { command: string; args: string[]; env_vars: string[] } {
-  return { command: mcpPath, args: [], env_vars: [...CODEX_MCP_ENV_VARS] };
+  return {
+    command: mcpPath,
+    args: [],
+    env_vars: [
+      ...CODEX_MCP_ENV_VARS,
+      ...(isInteropExe(mcpPath) ? ["WSLENV"] : []),
+    ],
+  };
 }
 
 export type CodexHookEvent = typeof CODEX_HOOK_EVENTS[number];

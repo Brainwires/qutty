@@ -97,8 +97,10 @@ import {
   winShellArgs,
   winSystemDirs,
   winUserBinDirs,
+  WSL_HUB_ENV,
   wslArgs,
   wslDistroOf,
+  wslEnvValue,
 } from "../lib/shells/windows.ts";
 import { findWindowsShells, winShellDeps } from "./win-shells.ts";
 import {
@@ -975,6 +977,11 @@ export class PtyHost {
         }))
       : undefined;
     env = mergeEnv(env, extra?.env ?? {});
+    // A WSL tile hands the hub's variables into its distro (lib/hub/wsl.ts).
+    if (wsl !== undefined) {
+      const key = envKey(env, "WSLENV");
+      env[key] = wslEnvValue(env[key], WSL_HUB_ENV.filter((n) => n in env));
+    }
     if (sandboxed) {
       argv = sandboxed.argv(
         Object.keys(extra?.env ?? {}),

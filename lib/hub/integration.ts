@@ -29,7 +29,11 @@ import {
   hermesStatus,
   removeHermes,
 } from "./integration-hermes.ts";
-import type { IntegrationStatus, IntegrationTarget } from "./protocol.ts";
+import type {
+  IntegrationStatus,
+  IntegrationTarget,
+  WslTarget,
+} from "./protocol.ts";
 import { CODEX_HOOK_EVENTS } from "./hooks.ts";
 import {
   claudeHooks,
@@ -49,7 +53,9 @@ import { joinLike, parentDir, toSlashes } from "../os-path.ts";
 import {
   installShellRc,
   isShellTarget,
+  type ShellRcOptions,
   shellRcStatus,
+  shellUnavailable,
   uninstallShellRc,
 } from "./shell-integration.ts";
 
@@ -91,9 +97,14 @@ export interface IntegrationFiles {
   state: string;
 }
 
+/**
+ * The files under `home`. `hermesHome`: Hermes's own folder when it is not `~/.hermes` (on
+ * Windows its installer uses `%LOCALAPPDATA%\\hermes`, or `HERMES_HOME`).
+ */
 export function integrationFiles(
   home: string,
   paths: HubPaths,
+  hermesHome?: string,
 ): IntegrationFiles {
   const h = home.length > 1 ? home.replace(/[\\/]+$/, "") : home;
   return {
@@ -101,7 +112,7 @@ export function integrationFiles(
     claudeJson: joinLike(h, ".claude.json"),
     claudeSettings: joinLike(h, ".claude", "settings.json"),
     codexConfig: joinLike(h, ".codex", "config.toml"),
-    hermesConfig: hermesConfigPath(h),
+    hermesConfig: hermesConfigPath(h, hermesHome),
     state: joinLike(paths.dir, "integration.json"),
   };
 }
@@ -546,29 +557,47 @@ function integrationUnavailable(
   paths: HubPaths,
   target: IntegrationTarget,
 ): string | undefined {
-  if (!isWindowsHub(paths)) return undefined;
-  if (isShellTarget(target)) {
-    return "The shell agent is not available on Windows yet.";
-  }
-  if (target === "hermes") {
-    return "Hermes is not available on Windows yet (it runs in WSL, which the hub does not reach yet).";
-  }
+  if (isShellTarget(target)) return shellUnavailable(paths, target);
   return undefined;
 }
 
-/** A row that cannot be installed on this OS (nothing read, nothing to change). */
-function unavailableRow(
+/**
+ * What the Hermes row and its messages call config.yaml: on Windows its real path
+ * (`C:\\Users\\me\\AppData\\Local\\hermes\\config.yaml`), elsewhere with `~`; `where` in front
+ * (a WSL distro's name).
+ */
+function hermesShown(
+  files: IntegrationFiles,
   paths: HubPaths,
-  target: IntegrationTarget,
-  label: string,
-): IntegrationStatus {
-  return {
-    target,
-    label,
-    installed: false,
-    unavailable: integrationUnavailable(paths, target),
-    changes: [],
-  };
+  where?: string,
+): string {
+  const shown = isWindowsHub(paths)
+    ? files.hermesConfig
+    : tilde(files, files.hermesConfig);
+  return where ? `${where}: ${shown}` : shown;
+}
+
+/** A WSL distro's agent (`wsl:<distro>:<agent>`): lib/hub/wsl.ts installs those. */
+const isWslTarget = (t: IntegrationTarget): t is WslTarget =>
+  t.startsWith("wsl:");
+
+const WSL_ELSEWHERE =
+  "an agent inside WSL is installed through its distro (lib/hub/wsl.ts)";
+
+/** What Install needs beyond the files (the shell rows' profiles, where the files are shown). */
+export interface InstallOptions extends ShellRcOptions {
+  /** Shown before a file's name in messages (a WSL distro's name). */
+  where?: string;
+}
+
+/** Which rows {@linkcode integrationStatus} reads besides Claude Code and Codex. */
+export interface IntegrationOptions extends InstallOptions {
+  /** The Hermes row (default true). */
+  hermes?: boolean;
+  /** The shell agent's rows (default true). */
+  shells?: boolean;
+  /** The file access for the shell rows' rc files and profiles (default: the same `fs`). */
+  rcFs?: ConfigFs;
 }
 
 const TARGET_LABELS: Record<"claude" | "codex", string> = {
@@ -581,6 +610,7 @@ export async function integrationStatus(
   fs: ConfigFs,
   files: IntegrationFiles,
   paths: HubPaths,
+  opts: IntegrationOptions = {},
 ): Promise<IntegrationStatus[]> {
   const claudeJson = await fs.read(await fs.realPath(files.claudeJson));
   const settings = await fs.read(await fs.realPath(files.claudeSettings));
@@ -652,21 +682,17 @@ export async function integrationStatus(
         adds: codexBlock(paths, codexKeys, codexGroupsNow).slice(1),
       }],
     },
-    ...(isWindowsHub(paths)
-      ? [
-        unavailableRow(paths, "hermes", "Hermes Agent"),
-        unavailableRow(paths, "zsh", "Shell agent (zsh)"),
-        unavailableRow(paths, "bash", "Shell agent (bash)"),
-      ]
-      : [
-        await hermesStatus(
-          fs,
-          files.hermesConfig,
-          tilde(files, files.hermesConfig),
-          paths,
-        ),
-        ...await shellRcStatus(fs, files.home, paths),
-      ]),
+    ...(opts.hermes === false ? [] : [
+      await hermesStatus(
+        fs,
+        files.hermesConfig,
+        hermesShown(files, paths, opts.where),
+        paths,
+      ),
+    ]),
+    ...(opts.shells === false
+      ? []
+      : await shellRcStatus(opts.rcFs ?? fs, files.home, paths, opts)),
   ];
 }
 
@@ -711,18 +737,20 @@ export async function installIntegration(
   files: IntegrationFiles,
   paths: HubPaths,
   target: IntegrationTarget,
+  opts: InstallOptions = {},
 ): Promise<void> {
   const unavailable = integrationUnavailable(paths, target);
   if (unavailable) throw new Error(unavailable);
+  if (isWslTarget(target)) throw new Error(WSL_ELSEWHERE);
   if (isShellTarget(target)) {
-    return await installShellRc(fs, files.home, paths, target);
+    return await installShellRc(fs, files.home, paths, target, opts);
   }
   if (target === "hermes") {
     // Its marker line records what Uninstall must undo: no state file entry.
     return await editFile(
       fs,
       files.hermesConfig,
-      (t) => addHermes(t, paths),
+      (t) => addHermes(t, paths, hermesShown(files, paths, opts.where)),
     );
   }
   const state = await readState(fs, files);
@@ -750,9 +778,11 @@ export async function uninstallIntegration(
   files: IntegrationFiles,
   paths: HubPaths,
   target: IntegrationTarget,
+  opts: ShellRcOptions = {},
 ): Promise<void> {
+  if (isWslTarget(target)) throw new Error(WSL_ELSEWHERE);
   if (isShellTarget(target)) {
-    return await uninstallShellRc(fs, files.home, paths, target);
+    return await uninstallShellRc(fs, files.home, paths, target, opts);
   }
   if (target === "hermes") {
     return await editFile(

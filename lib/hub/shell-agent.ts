@@ -47,7 +47,7 @@ export interface ShellRequest {
   text: string;
   /** The shell's current folder. */
   cwd: string;
-  /** `zsh` or `bash`. */
+  /** `zsh`, `bash` or `powershell` (resources/shell/qutty.ps1, Windows). */
   shell: string;
   /** `uname -s`. */
   os: string;
@@ -393,7 +393,17 @@ export interface ParsedReply {
 }
 
 const FENCE = /```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)\r?\n?[ \t]*```/g;
-const SHELL_LANGS = new Set(["", "sh", "bash", "zsh", "shell", "console"]);
+const SHELL_LANGS = new Set([
+  "",
+  "sh",
+  "bash",
+  "zsh",
+  "shell",
+  "console",
+  "powershell",
+  "pwsh",
+  "ps1",
+]);
 
 /**
  * Split the model's text into an explanation and a command: the first shell-like fenced block
@@ -434,7 +444,8 @@ export interface DangerFlag {
  * Qutty's own warnings, for what Rullama's `classifyCommand` leaves `ok` on purpose (it flags
  * only the commands that destroy a disk, the system or history): Qutty also warns on any
  * `rm -r` / `rm -f`, `git push --force-with-lease`, `git checkout .` / `git restore .`, and a
- * recursive `chmod` / `chown` anywhere, since the user runs the command with one key.
+ * recursive `chmod` / `chown` anywhere, and PowerShell's `Remove-Item -Recurse` / `-Force`, since
+ * the user runs the command with one key.
  */
 const QUTTY_WARN_PATTERNS: [RegExp, string][] = [
   [
@@ -452,6 +463,11 @@ const QUTTY_WARN_PATTERNS: [RegExp, string][] = [
   [
     /\b(?:chmod|chown)\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*R\b/,
     "chmod / chown -R changes permissions recursively",
+  ],
+  // PowerShell's (resources/shell/qutty.ps1): its names are case-insensitive.
+  [
+    /\b(?:Remove-Item|ri|del|erase|rd|rmdir)\b[^;|\n]*\s-(?:Recurse|Force|r)\b/i,
+    "Remove-Item -Recurse / -Force deletes files without asking",
   ],
 ];
 
