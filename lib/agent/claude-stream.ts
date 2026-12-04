@@ -76,6 +76,7 @@
  */
 
 import {
+  type AgentCommandInfo,
   type AgentEvent,
   type AgentMessage,
   type AgentSessionSpec,
@@ -415,6 +416,147 @@ export function plainLine(text: string, at: number): AgentEvent {
     : { kind: "log", message: line, at };
 }
 
+/** A command name from Claude Code (with or without its slash), or `undefined`. */
+function commandName(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const name = v.replace(/^\//, "").trim();
+  return name && !/\s/.test(name) && name.length <= 100 ? name : undefined;
+}
+
+/**
+ * `system/init`'s `slash_commands` (names: built-in commands, skills, `.claude/commands/`
+ * files), its `skills` (the user-invocable ones, which are slash commands too) and its `agents`
+ * (subagents, mentioned as `@agent-name`), as the `/` menu's entries. Claude Code gives names
+ * only (`commands_changed` gives descriptions).
+ */
+export function claudeInitCommands(
+  v: Record<string, unknown>,
+): AgentCommandInfo[] {
+  const out: AgentCommandInfo[] = [];
+  const seen = new Set<string>();
+  const skills = new Set(
+    (Array.isArray(v.skills) ? v.skills : []).map(commandName).filter(
+      (n): n is string => !!n,
+    ),
+  );
+  const add = (name: string, kind?: AgentCommandInfo["kind"]) => {
+    const key = `${kind === "subagent"}:${name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      name,
+      description: kind === "skill"
+        ? "Skill"
+        : kind === "subagent"
+        ? "Subagent: Claude runs it for this task"
+        : "",
+      ...(kind ? { kind } : {}),
+    });
+  };
+  for (const c of Array.isArray(v.slash_commands) ? v.slash_commands : []) {
+    const name = commandName(c);
+    if (name) add(name, skills.has(name) ? "skill" : undefined);
+  }
+  for (const s of skills) add(s, "skill");
+  for (const a of Array.isArray(v.agents) ? v.agents : []) {
+    const name = commandName(a);
+    if (name) add(name, "subagent");
+  }
+  return out.slice(0, 300);
+}
+
+/**
+ * `system/commands_changed`'s `commands` (`{name, description, argumentHint}`): the whole list
+ * again; `undefined` when it carries none.
+ */
+function claudeCommandList(
+  raw: unknown,
+): AgentCommandInfo[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: AgentCommandInfo[] = [];
+  for (const c of raw) {
+    if (!isObj(c)) continue;
+    const name = commandName(c.name);
+    if (!name) continue;
+    const hint = typeof c.argumentHint === "string" && c.argumentHint
+      ? clip(c.argumentHint, 200)
+      : undefined;
+    out.push({
+      name,
+      description: typeof c.description === "string"
+        ? clip(c.description, 300)
+        : "",
+      ...(hint ? { hint } : {}),
+    });
+  }
+  return out.slice(0, 300);
+}
+
+/**
+ * The text Claude Code means for the user, as a notice: a hook's output or failure
+ * (`hook_response`: `hook_name`, `outcome`, `output` / `stdout` / `stderr`, a JSON output's
+ * `systemMessage`), hook feedback and slash command output (`informational`: `content`,
+ * `level`), a local command's output (`local_command_output`), a `notification`'s `text`.
+ * `undefined`: nothing to say (a hook that succeeded quietly).
+ */
+export function claudeSystemNotice(
+  v: Record<string, unknown>,
+):
+  | { text: string; tone: "info" | "warning" | "error"; topic?: "warning" }
+  | undefined {
+  const s = (k: string) =>
+    typeof v[k] === "string" ? (v[k] as string).trim() : "";
+  switch (v.subtype) {
+    case "hook_response": {
+      const name = s("hook_name") || s("hook_event") || "hook";
+      const failed = v.outcome === "error";
+      let said = "";
+      // A hook's JSON output may carry a message for the user.
+      for (const raw of [s("output"), s("stdout")]) {
+        if (!raw.startsWith("{")) continue;
+        try {
+          const j = JSON.parse(raw);
+          if (isObj(j) && typeof j.systemMessage === "string") {
+            said = j.systemMessage.trim();
+          }
+        } catch {
+          // Not JSON: plain output.
+        }
+        if (said) break;
+      }
+      if (!said) said = failed ? s("stderr") || s("output") : s("output");
+      if (said.startsWith("{")) said = "";
+      if (!said && !failed) return undefined;
+      return {
+        text: clip(
+          `Hook ${name}${failed ? " failed" : ""}${said ? `: ${said}` : ""}`,
+          500,
+        ),
+        tone: failed ? "error" : "info",
+      };
+    }
+    case "informational": {
+      const text = s("content");
+      if (!text) return undefined;
+      const warn = v.level === "warning";
+      return {
+        text: clip(text, 500),
+        tone: warn ? "warning" : "info",
+        ...(warn ? { topic: "warning" as const } : {}),
+      };
+    }
+    case "local_command_output": {
+      const text = s("content");
+      return text ? { text: clip(text, 2000), tone: "info" } : undefined;
+    }
+    case "notification": {
+      const text = s("text");
+      return text ? { text: clip(text, 500), tone: "info" } : undefined;
+    }
+  }
+  return undefined;
+}
+
 /** The `system` subtypes the parser reads or knowingly skips (the rest are counted unknown). */
 const KNOWN_SYSTEM = new Set([
   "init",
@@ -430,6 +572,11 @@ const KNOWN_SYSTEM = new Set([
   "task_progress",
   "task_notification",
   "files_persisted",
+  "commands_changed",
+  "informational",
+  "local_command_output",
+  "notification",
+  "session_state_changed",
 ]);
 
 /** Line types the parser knowingly skips. */
@@ -487,6 +634,9 @@ export class ClaudeStreamParser {
   #mode: string | undefined;
   /** The Task tools' list (TaskCreate, TaskUpdate). */
   #tasks = new TaskList();
+  /** The commands and MCP servers last reported (`init` repeats them each turn). */
+  #commandsKey = "";
+  #mcpKey = "[]";
 
   constructor(now: () => number = Date.now, opts: ClaudeParserOptions = {}) {
     this.#now = now;
@@ -621,6 +771,16 @@ export class ClaudeStreamParser {
             ...(typeof v.cwd === "string" ? { cwd: v.cwd } : {}),
             at,
           });
+          this.#initLists(v, at, out);
+        } else if (v.subtype === "commands_changed") {
+          const commands = claudeCommandList(v.commands);
+          if (commands) out.push({ kind: "commands", commands, at });
+        } else if (
+          v.subtype === "hook_response" || v.subtype === "informational" ||
+          v.subtype === "local_command_output" || v.subtype === "notification"
+        ) {
+          const notice = claudeSystemNotice(v);
+          if (notice) out.push({ kind: "notice", ...notice, at });
         } else if (v.subtype === "compact_boundary") {
           this.#compacted(v, at, out);
         } else if (v.subtype === "api_retry") {
@@ -652,6 +812,34 @@ export class ClaudeStreamParser {
             });
           }
         }
+    }
+  }
+
+  /**
+   * `system/init`'s lists: its slash commands, skills and subagents (the `/` menu), its MCP
+   * servers (the header's menu). Each is reported only when it changed.
+   */
+  #initLists(v: Json, at: number, out: AgentEvent[]): void {
+    const commands = claudeInitCommands(v);
+    const key = JSON.stringify(commands);
+    if (commands.length > 0 && key !== this.#commandsKey) {
+      this.#commandsKey = key;
+      out.push({ kind: "commands", commands, at });
+    }
+    if (Array.isArray(v.mcp_servers)) {
+      const servers = v.mcp_servers.filter(isObj).flatMap((s) =>
+        typeof s.name === "string" && s.name
+          ? [{
+            name: clip(s.name, 100),
+            status: typeof s.status === "string" ? clip(s.status, 40) : "",
+          }]
+          : []
+      ).slice(0, 100);
+      const mkey = JSON.stringify(servers);
+      if (mkey !== this.#mcpKey) {
+        this.#mcpKey = mkey;
+        out.push({ kind: "mcp", servers, at });
+      }
     }
   }
 

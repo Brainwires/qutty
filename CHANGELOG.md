@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## 0.8.17 — 2026-12-04
+
+- Coding tiles: a `/` menu in the prompt box. Typing `/` lists the agent's slash
+  commands (Claude Code's commands, skills and subagents; an ACP agent's
+  commands) after Qutty's own `/clear` (a new session, asked first on a long
+  conversation), `/model` (opens the model picker) and `/compact` (passed on;
+  Codex's is its `thread/compact/start`). Type to filter, ↑ / ↓, Enter or Tab to
+  insert, Escape to close. Anything else typed after `/` goes to the agent.
+- Coding tiles: `@` in the prompt box picks a file of the tile's folder (git's
+  tracked and untracked-not-ignored files, else a walk of the folder), ranked as
+  you type, and inserts `@path`. Claude Code reads it as is; Codex gets the
+  plain path, as its own composer does; an ACP agent also gets a link to the
+  file.
+- Coding tiles: Resume a past session from the launch dialog: the folder's
+  recent Claude Code sessions (read from its transcript files, read only), Codex
+  threads (`thread/list`) or Antigravity sessions (`session/list`, when the
+  agent lists them), each with its title or first prompt, when it was used and
+  how many messages. The tile opens resumed, with the session's history above
+  the transcript (Codex's turns, an ACP agent's `session/load` replay).
+- Coding tiles: Create a new worktree in the launch dialog runs the tile in a
+  new branch's worktree, made the way Source Control makes them.
+- Coding tiles: Copy on each message (on hover), Copy conversation as Markdown
+  and Export conversation… (a `.md` file through the OS save panel) in the
+  tile's menu, and a Find bar (⌘F / Ctrl+F while the tile has the keyboard, or
+  the menu's Find…): matches highlighted, Enter / Shift+Enter to step, collapsed
+  rows holding a match opened.
+- Coding tiles: long transcripts draw only the rows near the view, so 3000 rows
+  scroll smoothly; a streamed delta finds its row by id instead of a scan.
+- Coding tiles: the tile's menu lists the agent's MCP servers and their status
+  (Claude Code, Codex). Claude Code's hook output and system messages show as
+  notices. Two Coding tiles in one folder that edit the same file within a turn
+  are both told.
+
 ## 0.8.16 — 2026-12-04
 
 - Companion: Cutie thinks along while your Coding agents work. While any Coding

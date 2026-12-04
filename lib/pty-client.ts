@@ -130,10 +130,19 @@ import {
   type QueueOp,
 } from "./agent/sessions.ts";
 import type {
+  AgentKind,
   AgentMessage,
   AnswerDetail,
   PermissionDecision,
 } from "./agent/adapter.ts";
+import {
+  claudeSessionInfo,
+  type PastSession,
+  type PastSessions,
+  sanitizePastSessions,
+  sortPast,
+} from "./agent/past-sessions.ts";
+import { type FileList, sanitizeFileList } from "./agent/mentions.ts";
 import { agentDefaultName } from "./agent/adapter.ts";
 import {
   DemoAccount,
@@ -166,7 +175,7 @@ import {
   windowCapabilities,
 } from "denext/desktop/window";
 import { appCapabilities, setBadge } from "denext/desktop/app";
-import { checkPermission, requestPermission } from "denext/mobile";
+import { checkPermission, requestPermission, saveFile } from "denext/mobile";
 
 export type {
   SshCommand,
@@ -567,6 +576,22 @@ export interface PtyBackend {
   agentRevert(id: string, files: RevertTarget[]): Promise<RevertResult[]>;
   /** End the session (its tile closed). */
   agentStop(id: string): Promise<void>;
+  /**
+   * Folder `cwd`'s past sessions on backend `agent` (the Coding launch dialog's "Resume a past
+   * session"), newest first, or why there are none.
+   */
+  agentPastSessions(agent: AgentKind, cwd: string): Promise<PastSessions>;
+  /** Folder `cwd`'s files for the prompt box's `@` picker (git's list, else a walk). */
+  agentFiles(cwd: string): Promise<FileList>;
+  /**
+   * Save `text` to a file the user picks (the OS save panel, `suggestedName` proposed): its name,
+   * or `null` when the panel was cancelled. The demo keeps it in memory.
+   */
+  saveText(
+    text: string,
+    suggestedName: string,
+    type: string,
+  ): Promise<{ name: string; path?: string } | null>;
   /** Every agent session's updates (each page follows its own tiles' ids). */
   onAgent(cb: (update: AgentUpdate) => void): () => void;
 }
@@ -1216,6 +1241,22 @@ export function createDesktopBackend(
     },
     async agentStop(id) {
       await hub.agentStop({ id });
+    },
+    async agentPastSessions(agent, cwd) {
+      return sanitizePastSessions(
+        await hub.agentPastSessions({ agent, cwd }),
+        agent,
+      );
+    },
+    async agentFiles(cwd) {
+      return sanitizeFileList(await hub.agentFiles({ cwd }));
+    },
+    async saveText(text, suggestedName, type) {
+      // Denext's save panel (the `dialogs` capability): the runtime writes the file.
+      const saved = await saveFile(text, { suggestedName, types: [type] });
+      return saved
+        ? { name: saved.name, ...(saved.path ? { path: saved.path } : {}) }
+        : null;
     },
     onAgent: (cb) => {
       listenAgents();
@@ -2295,9 +2336,7 @@ export function createDemoBackend(): PtyBackend {
         const rows = file ? historyRows(file) : [];
         return agents.start({
           ...req,
-          cwd: req.cwd.trim() === "~" || !req.cwd.trim()
-            ? "/Users/demo"
-            : req.cwd.trim().replace(/^~\//, "/Users/demo/"),
+          cwd: demoFolder(req.cwd),
           ...(rows.length > 0 ? { rows } : {}),
         });
       }),
@@ -2331,9 +2370,57 @@ export function createDemoBackend(): PtyBackend {
       return results;
     },
     agentStop: (id) => attempt(() => agents.stop(id)),
+    agentPastSessions: async (agent, cwd) => {
+      const folder = demoFolder(cwd);
+      if (agent === "claude") {
+        const sessions = agentHistory.list().flatMap((s) => {
+          const info = claudeSessionInfo(s.id, s.file);
+          return info ? [info] : [];
+        });
+        return { agent, sessions: sortPast(sessions) };
+      }
+      let sessions: PastSession[] | undefined = [];
+      if (agent === "codex") {
+        sessions = await new DemoCodexAdapter({
+          account: agentAccount,
+          files: agentFiles,
+        }).listThreads(folder);
+      } else if (agent === "antigravity") {
+        sessions = await new DemoAcpAdapter({ account: agentAccount })
+          .listSessions(folder);
+      }
+      return { agent, sessions: sessions ?? [] };
+    },
+    agentFiles: () =>
+      Promise.resolve({ files: [...DEMO_MENTION_FILES], source: "git" }),
+    saveText: (text, suggestedName) => {
+      // No save panel in a browser page: the e2e suite reads what was "saved".
+      const g = globalThis as { __e2eSaved?: { name: string; text: string }[] };
+      (g.__e2eSaved ??= []).push({ name: suggestedName, text });
+      return Promise.resolve({ name: suggestedName });
+    },
     onAgent: (cb) => agentUpdates.on(cb),
   };
 }
+
+/** A folder the demo's page names, absolute (`~` is `/Users/demo`). */
+function demoFolder(raw: string): string {
+  const cwd = raw.trim();
+  return cwd === "~" || !cwd
+    ? "/Users/demo"
+    : cwd.replace(/^~\//, "/Users/demo/");
+}
+
+/** The demo's files for the `@` picker (as `git ls-files` would list them). */
+const DEMO_MENTION_FILES = [
+  "README.md",
+  "notes.md",
+  "src/app.ts",
+  "src/greet.ts",
+  "src/greet_test.ts",
+  "docs/getting started.md",
+  "deno.json",
+];
 
 // ---------------------------------------------------------------------------------------------
 // Selection

@@ -98,6 +98,9 @@ import {
 } from "./adapter.ts";
 import { UnknownEvents } from "./cli-version.ts";
 import { isAuthError, plainLine } from "./claude-stream.ts";
+import { plainMentions } from "./mentions.ts";
+import { codexThreadList, type PastSession } from "./past-sessions.ts";
+import { emptyTranscript, reduceTranscript, type Row } from "./transcript.ts";
 import {
   codexPlanItems,
   planLine,
@@ -167,9 +170,9 @@ export function codexInput(message: AgentMessage): unknown[] {
   const texts = files.filter((a) => a.kind === "text").map((a) =>
     `Attached file ${a.name}:\n\n${a.data}`
   );
-  const text = [...texts, ...(message.text ? [message.text] : [])].join(
-    "\n\n",
-  );
+  // A picked `@path` is the plain path for Codex, as its own composer inserts it.
+  const prompt = message.text ? plainMentions(message.text) : "";
+  const text = [...texts, ...(prompt ? [prompt] : [])].join("\n\n");
   return [
     ...files.filter((a) => a.kind === "image").map((a) => ({
       type: "image",
@@ -510,7 +513,7 @@ const SKIPPED_NOTIFICATIONS = new Set([
   "item/autoApprovalReview/started",
   "item/autoApprovalReview/completed",
   "serverRequest/resolved",
-  "mcpServer/startupStatus/updated",
+
   "hook/started",
   "hook/completed",
   "skills/changed",
@@ -577,6 +580,10 @@ export class CodexAppServer {
   #subThreads = new Map<string, string>();
   /** The plan line last shown (a repeat is not shown again). */
   #plan: string | undefined;
+  /** Events kept instead of reported (a resumed thread's history being turned into rows). */
+  #capture: AgentEvent[] | undefined;
+  /** The MCP servers' status, by name (`mcpServerStatus/list`, then the startup updates). */
+  #mcp = new Map<string, string>();
 
   constructor(opts: CodexClientOptions) {
     this.#opts = opts;
@@ -592,6 +599,10 @@ export class CodexAppServer {
   }
 
   #emit(e: AgentEvent): void {
+    if (this.#capture && e.kind !== "log" && e.kind !== "unknown") {
+      this.#capture.push(e);
+      return;
+    }
     this.#opts.sink.event(e);
   }
 
@@ -673,15 +684,7 @@ export class CodexAppServer {
    * no such thread). Reports the session (thread id, model, folder) and the models.
    */
   async open(spec: AgentSessionSpec): Promise<void> {
-    await this.request("initialize", {
-      clientInfo: {
-        name: "qutty",
-        title: "Qutty",
-        version: this.#opts.version ?? "0",
-      },
-      capabilities: { experimentalApi: false, requestAttestation: false },
-    });
-    await this.#notify("initialized");
+    await this.#handshake();
     this.#effort = spec.effort;
     void this.request("model/list", {}).then(
       (r) => this.#models(r),
@@ -713,7 +716,8 @@ export class CodexAppServer {
         result = await this.request("thread/resume", {
           threadId: spec.resumeId,
           ...common,
-          excludeTurns: true,
+          // Its turns only when the tile has none of its own (a past session picked).
+          excludeTurns: !spec.history,
         });
       } catch (e) {
         throw new Error(
@@ -733,6 +737,132 @@ export class CodexAppServer {
       sessionId: threadId,
       ...(str(r.model) ? { model: str(r.model) } : {}),
       ...(str(r.cwd) ? { cwd: str(r.cwd) } : {}),
+      at: this.#now(),
+    });
+    if (spec.history && Array.isArray(thread.turns)) {
+      const rows = this.#historyRows(thread.turns);
+      if (rows.length > 0) {
+        this.#emit({ kind: "history", rows, at: this.#now() });
+      }
+    }
+    // The MCP servers and how they are (the header's menu), without holding up the thread.
+    void this.request("mcpServerStatus/list", { detail: "toolsAndAuthOnly" })
+      .then(
+        (r) => this.#mcpList(r),
+        (e) =>
+          this.#log(
+            `mcpServerStatus/list: ${e instanceof Error ? e.message : e}`,
+          ),
+      );
+  }
+
+  /** `initialize`, then `initialized`. */
+  async #handshake(): Promise<void> {
+    await this.request("initialize", {
+      clientInfo: {
+        name: "qutty",
+        title: "Qutty",
+        version: this.#opts.version ?? "0",
+      },
+      capabilities: { experimentalApi: false, requestAttestation: false },
+    });
+    await this.#notify("initialized");
+  }
+
+  /**
+   * Folder `cwd`'s past threads (`thread/list`, newest first): the launch dialog's list. Only
+   * the handshake runs first; no thread is started.
+   */
+  async listThreads(cwd: string, limit = 30): Promise<PastSession[]> {
+    await this.#handshake();
+    const result = await this.request("thread/list", {
+      cwd,
+      limit,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+    });
+    return codexThreadList(result);
+  }
+
+  /**
+   * A resumed thread's turns as rows: each turn's `userMessage` a prompt, its other items as the
+   * live notifications would draw them, then the turn's end.
+   */
+  #historyRows(turns: unknown[]): Row[] {
+    const events: AgentEvent[] = [];
+    this.#capture = events;
+    try {
+      for (const turn of turns) {
+        if (!isObj(turn)) continue;
+        const items = Array.isArray(turn.items) ? turn.items.filter(isObj) : [];
+        const at = (num(turn.startedAt) ?? 0) * 1000 || this.#now();
+        let open = false;
+        for (const item of items) {
+          if (item.type === "userMessage") {
+            const content = Array.isArray(item.content) ? item.content : [];
+            const text = content.filter(isObj).map((c) => str(c.text) ?? "")
+              .filter(Boolean).join("\n");
+            if (!text) continue;
+            if (open) events.push({ kind: "turnEnd", isError: false, at });
+            open = true;
+            events.push({ kind: "user", text, at });
+            continue;
+          }
+          if (open) this.#itemCompleted(item, at);
+        }
+        if (open) {
+          const status = str(turn.status);
+          const durationMs = num(turn.durationMs);
+          events.push({
+            kind: "turnEnd",
+            isError: status === "failed",
+            ...(status === "interrupted"
+              ? { subtype: "error_during_execution" }
+              : {}),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            at,
+          });
+        }
+      }
+    } finally {
+      this.#capture = undefined;
+      this.#streamed.clear();
+      this.#items.clear();
+      this.#output.clear();
+    }
+    let t = emptyTranscript();
+    for (const e of events) {
+      // The history's own checklist and status are not this session's.
+      if (e.kind === "todos" || e.kind === "context" || e.kind === "limit") {
+        continue;
+      }
+      t = reduceTranscript(t, e);
+    }
+    return t.rows;
+  }
+
+  /** `mcpServerStatus/list`'s answer: the servers and how they are. */
+  #mcpList(result: unknown): void {
+    const data = isObj(result) && Array.isArray(result.data)
+      ? result.data.filter(isObj)
+      : [];
+    for (const s of data) {
+      const name = str(s.name);
+      if (!name) continue;
+      const status = str(s.runtimeStatus) ??
+        (str(s.authStatus) === "notLoggedIn" ? "needs-auth" : "");
+      this.#mcp.set(name, status);
+    }
+    this.#reportMcp();
+  }
+
+  #reportMcp(): void {
+    this.#emit({
+      kind: "mcp",
+      servers: [...this.#mcp].slice(0, 100).map(([name, status]) => ({
+        name,
+        status,
+      })),
       at: this.#now(),
     });
   }
@@ -835,6 +965,20 @@ export class CodexAppServer {
     this.#turnStarted = this.#now();
     this.#tokensAtStart = this.#tokens;
     this.#authFailed = false;
+    // `/compact` is Codex's compaction (`thread/compact/start`), which runs as a turn of its own.
+    if (
+      /^\/compact\s*$/.test(message.text.trim()) && !message.attachments?.length
+    ) {
+      try {
+        await this.request("thread/compact/start", {
+          threadId: this.#threadId,
+        });
+      } catch (e) {
+        this.#running = false;
+        throw e;
+      }
+      return;
+    }
     let result: unknown;
     try {
       result = await this.request("turn/start", {
@@ -1096,6 +1240,16 @@ export class CodexAppServer {
             ...(size !== undefined ? { windowTokens: size } : {}),
             at,
           });
+        }
+        return;
+      }
+      case "mcpServer/startupStatus/updated": {
+        // A server came up or failed (`starting`, `ready`, `failed`, `cancelled`).
+        const name = str(p.name);
+        const status = str(p.status);
+        if (name && status) {
+          this.#mcp.set(name, status === "ready" ? "connected" : status);
+          this.#reportMcp();
         }
         return;
       }

@@ -208,6 +208,41 @@ export const agentStartInput = objectSchema<AgentStartInput>((v, issues) => {
   };
 });
 
+/** A folder the page names (`~`, `~/x`, absolute), made absolute and checked; throws if not one. */
+export async function agentFolder(raw: string, home: string): Promise<string> {
+  const trimmed = raw.trim();
+  const cwd = trimmed === "~"
+    ? home
+    : trimmed.startsWith("~/")
+    ? `${home.replace(/\/+$/, "")}/${trimmed.slice(2)}`
+    : trimmed;
+  if (!cwd.startsWith("/")) throw new Error(`not an absolute folder: ${raw}`);
+  const info = await Deno.stat(cwd).catch(() => undefined);
+  if (!info?.isDirectory) throw new Error(`no such folder: ${raw}`);
+  return cwd.length > 1 ? cwd.replace(/\/+$/, "") : cwd;
+}
+
+/** `agentPastSessions`' input: the backend and the folder. */
+export const pastSessionsInput = objectSchema<
+  { agent: AgentKind; cwd: string }
+>(
+  (v, issues) => {
+    const agent = AGENT_KINDS.find((k) => k === v.agent);
+    if (!agent) {
+      issues.push({
+        message: `agent is one of ${AGENT_KINDS.join(", ")}`,
+        path: ["agent"],
+      });
+    }
+    return { agent: agent ?? "claude", cwd: str(v, "cwd", issues, 4096) };
+  },
+);
+
+/** `agentFiles`' input: the folder. */
+export const filesInput = objectSchema<{ cwd: string }>((v, issues) => ({
+  cwd: str(v, "cwd", issues, 4096),
+}));
+
 /**
  * The session request for `input`: the folder made absolute (`~` is the home folder) and checked,
  * the saved rows sanitized. A resumed session's rows come from `history` (Claude Code's own
@@ -220,16 +255,7 @@ export async function agentStartRequest(
   owner: string | undefined,
   history?: (cwd: string, sessionId: string) => Promise<Row[]>,
 ): Promise<AgentStartRequest> {
-  const raw = input.cwd.trim();
-  const cwd = raw === "~"
-    ? home
-    : raw.startsWith("~/")
-    ? `${home.replace(/\/+$/, "")}/${raw.slice(2)}`
-    : raw;
-  if (!cwd.startsWith("/")) throw new Error(`not an absolute folder: ${raw}`);
-  const info = await Deno.stat(cwd).catch(() => undefined);
-  if (!info?.isDirectory) throw new Error(`no such folder: ${raw}`);
-  const folder = cwd.length > 1 ? cwd.replace(/\/+$/, "") : cwd;
+  const folder = await agentFolder(input.cwd, home);
   // Claude Code's transcript file: a Codex thread or an in-process session has none.
   const fromFile = input.resumeId && history && !input.agent
     ? await history(folder, input.resumeId).catch(() => [])

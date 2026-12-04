@@ -27,6 +27,8 @@
  *
  * `account/read` answers a ChatGPT account, `account/rateLimits/read` a window 12% used, and each
  * turn's `thread/tokenUsage/updated` has the context window (the header's meter).
+ * `mcpServerStatus/list` answers two servers; `thread/list` one past thread, whose turns
+ * `thread/resume` returns when asked for them; `thread/compact/start` runs a compaction turn.
  *
  * Client-safe.
  *
@@ -41,6 +43,7 @@ import type {
   AgentSink,
 } from "./adapter.ts";
 import { CodexAppServer } from "./codex-app-server.ts";
+import type { PastSession } from "./past-sessions.ts";
 import { DemoAccount, DemoFiles } from "./demo.ts";
 
 /** The demo's folder for paths. */
@@ -59,6 +62,41 @@ const diffOf = (from: string, to: string) =>
 const PLAN_STEPS = ["Read notes.md", "Change the greeting", "Check the diff"];
 
 type Json = Record<string, unknown>;
+
+/** The demo's one past thread (the launch dialog's "Resume a past session"). */
+export const DEMO_PAST_THREAD = "019a0000-0000-7000-8000-0000000000aa";
+
+/** The past thread's turns, as `thread/resume` reports them (`excludeTurns: false`). */
+function pastTurns(): Json[] {
+  return [{
+    id: "turn-past-1",
+    status: "completed",
+    durationMs: 1200,
+    startedAt: Math.floor(Date.now() / 1000) - 7200,
+    items: [
+      {
+        type: "userMessage",
+        id: "past-u1",
+        content: [{ type: "text", text: "What does notes.md say?" }],
+      },
+      {
+        type: "commandExecution",
+        id: "past-c1",
+        command: "cat notes.md",
+        cwd: DEMO_CWD,
+        status: "completed",
+        commandActions: [{ type: "read", path: "notes.md", name: "notes.md" }],
+        aggregatedOutput: "hello from a file\nsecond line\n",
+        exitCode: 0,
+      },
+      {
+        type: "agentMessage",
+        id: "past-a1",
+        text: "It says **hello from a file**, then a second line.",
+      },
+    ],
+  }];
+}
 
 /**
  * A scripted `codex app-server`: give it the client's lines (`receive`), it answers through
@@ -183,8 +221,48 @@ export class FakeCodexServer {
             rateLimitReachedType: null,
           },
         });
+      case "thread/list":
+        return ok({
+          data: [{
+            id: DEMO_PAST_THREAD,
+            name: null,
+            preview: "What does notes.md say?",
+            createdAt: Math.floor(Date.now() / 1000) - 7300,
+            updatedAt: Math.floor(Date.now() / 1000) - 7200,
+            cwd: (params.cwd as string | undefined) ?? DEMO_CWD,
+            ephemeral: false,
+          }],
+          nextCursor: null,
+        });
+      case "mcpServerStatus/list":
+        return ok({
+          data: [
+            {
+              name: "qutty",
+              runtimeStatus: "connected",
+              authStatus: "unsupported",
+            },
+            { name: "docs", runtimeStatus: "failed", authStatus: "unknown" },
+          ],
+          nextCursor: null,
+        });
+      case "thread/compact/start": {
+        ok({});
+        const turnId = `turn-${++this.#turn}`;
+        this.#notify("turn/started", {
+          threadId: this.#thread,
+          turn: { id: turnId, status: "inProgress", items: [] },
+        });
+        this.#notify("thread/compacted", { threadId: this.#thread, turnId });
+        this.#notify("turn/completed", {
+          threadId: this.#thread,
+          turn: { id: turnId, status: "completed", error: null, durationMs: 3 },
+        });
+        return;
+      }
       case "thread/start":
       case "thread/resume": {
+        let turns: Json[] | undefined;
         if (method === "thread/resume") {
           if (this.resumeError) {
             return this.#send({
@@ -193,9 +271,14 @@ export class FakeCodexServer {
             });
           }
           this.#thread = String(params.threadId);
+          if (
+            params.excludeTurns === false && this.#thread === DEMO_PAST_THREAD
+          ) {
+            turns = pastTurns();
+          }
         }
         return ok({
-          thread: { id: this.#thread },
+          thread: { id: this.#thread, ...(turns ? { turns } : {}) },
           model: (params.model as string | undefined) ?? "gpt-demo",
           cwd: (params.cwd as string | undefined) ?? DEMO_CWD,
         });
@@ -657,5 +740,29 @@ export class DemoCodexAdapter implements AgentAdapter {
     this.#server?.stop();
     this.#client?.close("stopped");
     this.#client = undefined;
+  }
+
+  /** The demo's past threads, through the real client's `thread/list`. */
+  async listThreads(cwd: string): Promise<PastSession[]> {
+    let client: CodexAppServer | undefined = undefined;
+    const server = new FakeCodexServer(
+      (line) => queueMicrotask(() => client?.line(line)),
+      this.#account,
+      this.#files,
+    );
+    client = new CodexAppServer({
+      write: (line) => {
+        queueMicrotask(() => server.receive(line));
+        return Promise.resolve();
+      },
+      sink: { event: () => {} },
+      hooks: { approve: () => Promise.resolve("deny") },
+    });
+    try {
+      return await client.listThreads(cwd);
+    } finally {
+      server.stop();
+      client.close("stopped");
+    }
   }
 }

@@ -104,6 +104,26 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   ),
   part("agent-debug", "An agent tile's debug info, in its menu."),
   part(
+    "agent-mcp",
+    "An agent tile's MCP servers and their status, in its menu; rows `[data-tone]`.",
+  ),
+  part(
+    "agent-find",
+    "An agent tile's Find bar over its transcript (field, count, ↑ ↓ ×).",
+  ),
+  part(
+    "agent-complete",
+    "The prompt box's `/` command menu or `@` file picker; `[data-kind]`.",
+  ),
+  part(
+    "agent-confirm",
+    "An agent tile's question over its prompt box (`/clear` on a long conversation).",
+  ),
+  part(
+    "agent-launch-past",
+    "The Coding launch dialog's list of past sessions to resume.",
+  ),
+  part(
     "composer",
     "A prompt box: the composer card of an agent tile.",
   ),

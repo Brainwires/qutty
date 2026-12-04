@@ -24,6 +24,7 @@ import {
   codexAgentArgv,
   CodexAppServer,
 } from "../lib/agent/codex-app-server.ts";
+import type { PastSession } from "../lib/agent/past-sessions.ts";
 
 /** How long Codex may take to get its terminal ready and answer the handshake. */
 const START_TIMEOUT_MS = 20_000;
@@ -69,6 +70,39 @@ export class CodexAgentAdapter implements AgentAdapter {
       via: "Codex approval requests (Allow always: acceptForSession)",
       at: Date.now(),
     });
+    await this.#launch(codex, spec, sink, hooks, (client) => client.open(spec));
+  }
+
+  /**
+   * Folder `cwd`'s past threads (`thread/list`), asked of a short-lived `codex app-server` that
+   * starts no thread.
+   */
+  async listThreads(cwd: string): Promise<PastSession[]> {
+    const codex = this.#opts.codex ?? await resolveProgram("codex");
+    if (!codex) {
+      throw new Error("Codex is not installed (no `codex` on PATH)");
+    }
+    try {
+      return await this.#launch(
+        codex,
+        { agent: "codex", cwd },
+        { event: () => {} },
+        { approve: () => Promise.resolve("deny") },
+        (client) => client.listThreads(cwd),
+      );
+    } finally {
+      this.stop();
+    }
+  }
+
+  /** Start `codex app-server` in a hidden PTY and run `run` on its client once it is ready. */
+  async #launch<T>(
+    codex: string,
+    spec: AgentSessionSpec,
+    sink: AgentSink,
+    hooks: AgentHooks,
+    run: (client: CodexAppServer) => Promise<T>,
+  ): Promise<T> {
     let ready: () => void = () => {};
     let failed: (e: Error) => void = () => {};
     const started = new Promise<void>((resolve, reject) => {
@@ -136,7 +170,7 @@ export class CodexAgentAdapter implements AgentAdapter {
       );
     });
     try {
-      await Promise.race([started.then(() => client.open(spec)), timeout]);
+      return await Promise.race([started.then(() => run(client)), timeout]);
     } catch (e) {
       this.stop();
       throw e;
