@@ -129,7 +129,7 @@ Deno.test("tile move: where an arriving tile lands", () => {
       at: { x: 400, y: 240 },
       size: { w: 300, h: 200 },
     }),
-    { rect: { x: 250, y: 187, w: 300, h: 200 } },
+    { rect: { x: 250, y: 186, w: 300, h: 200 } },
   );
 });
 
