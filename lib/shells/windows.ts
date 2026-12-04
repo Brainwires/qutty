@@ -305,6 +305,33 @@ export function wslArgs(distro: string, cwd: string): string[] {
   return ["-d", distro, "--cd", wslCwd(cwd, distro)];
 }
 
+/**
+ * The hub's variables a WSL tile passes into its distro (and back out to the Windows relay that
+ * an agent there runs through interop): lib/hub/wsl.ts.
+ */
+export const WSL_HUB_ENV = [
+  "QUTTY_HUB",
+  "QUTTY_TILE_TOKEN",
+  "QUTTY_TILE_ID",
+] as const;
+
+/**
+ * `WSLENV` with `names` added (once each, kept in the order given, after what was there). WSL
+ * copies a listed variable from Windows into the distro, and from a Linux process back into a
+ * Windows program it starts. No flag: both ways (`/u` alone would keep them from reaching
+ * `qutty-mcp.exe` started from inside the distro); none is a path, so none needs `/p`.
+ */
+export function wslEnvValue(
+  existing: string | undefined,
+  names: readonly string[],
+): string {
+  const parts = (existing ?? "").split(":").filter((p) => p !== "");
+  const has = (name: string) =>
+    parts.some((p) => p.split("/")[0].toLowerCase() === name.toLowerCase());
+  for (const name of names) if (!has(name)) parts.push(name);
+  return parts.join(":");
+}
+
 /** Distros that are an app's machinery, not somewhere to work (Windows Terminal hides them too). */
 const WSL_HIDDEN = /^(docker-desktop|rancher-desktop)/i;
 

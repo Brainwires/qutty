@@ -6,9 +6,44 @@ import { assertEquals, assertStringIncludes } from "@std/assert";
 import { join } from "@std/path";
 import {
   installRelay,
+  linuxRelayCandidates,
   quttyCheckout,
   relayCandidates,
 } from "../desktop/hub-relay.ts";
+
+Deno.test("Linux relay candidates (WSL with interop off): QUTTY_RELAY_LINUX, then the musl build", () => {
+  assertEquals(
+    linuxRelayCandidates({
+      env: "D:\\dev\\qutty-relay",
+      moduleUrl: "file:///C:/src/qutty/desktop/hub-relay.ts",
+      checkout: "C:\\src\\qutty",
+    }),
+    [
+      "D:\\dev\\qutty-relay",
+      "C:/src/qutty/tools/qutty-relay/target/x86_64-unknown-linux-musl/release/qutty-relay",
+      "C:\\src\\qutty\\tools\\qutty-relay\\target\\x86_64-unknown-linux-musl\\release\\qutty-relay",
+    ],
+  );
+});
+
+Deno.test("the Linux relay, when built (CI's Windows job builds it), is a static x86-64 ELF", () => {
+  const path = linuxRelayCandidates({
+    moduleUrl: new URL("../desktop/hub-relay.ts", import.meta.url).href,
+  })[0];
+  let bytes: Uint8Array;
+  try {
+    bytes = Deno.readFileSync(path);
+  } catch {
+    return; // Not built here (`deno task relay:build:linux`).
+  }
+  // ELF, 64-bit, little-endian; machine x86-64 (0x3e).
+  assertEquals([...bytes.subarray(0, 6)], [0x7f, 0x45, 0x4c, 0x46, 2, 1]);
+  assertEquals(bytes[18], 0x3e);
+  // No dynamic loader named: static, so it runs in any distro.
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 4096));
+  assertEquals(head.includes("ld-linux"), false);
+  assertEquals(head.includes("ld-musl"), false);
+});
 
 Deno.test("relay candidates: QUTTY_RELAY, then the checkout's cargo output", () => {
   assertEquals(

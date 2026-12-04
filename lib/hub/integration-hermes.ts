@@ -34,7 +34,7 @@
 import { parse as parseYaml } from "@std/yaml";
 import type { IntegrationStatus } from "./protocol.ts";
 import type { ConfigFs } from "./integration.ts";
-import type { HubPaths } from "./launch.ts";
+import { type HubPaths, isInteropExe } from "./launch.ts";
 import { HUB_ENV_NAMES } from "./wiring.ts";
 import { isAbsolutePath, joinLike } from "../os-path.ts";
 
@@ -62,7 +62,8 @@ function entryLines(paths: HubPaths, indent: string): string[] {
     `${indent}qutty:`,
     `${indent}  command: ${JSON.stringify(paths.mcp)}`,
     `${indent}  env:`,
-    ...HUB_ENV_NAMES.map((n) => `${indent}    ${n}: \${${n}}`),
+    ...[...HUB_ENV_NAMES, ...(isInteropExe(paths.mcp) ? ["WSLENV"] : [])]
+      .map((n) => `${indent}    ${n}: \${${n}}`),
   ];
 }
 

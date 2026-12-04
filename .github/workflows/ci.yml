@@ -141,6 +141,14 @@ jobs:
         run: |
           deno task relay:build
           Get-Item tools/qutty-relay/target/release/qutty-relay.exe | Select-Object Name, Length
+      # The same relay for Linux (static musl, linked by rust-lld): what agents in a WSL distro
+      # with interop off use (lib/hub/wsl.ts); tests/hub_relay_test.ts checks it is a static ELF.
+      - name: Build qutty-relay for Linux (WSL without interop)
+        if: runner.os == 'Windows'
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          deno task relay:build:linux
+          Get-Item tools/qutty-relay/target/x86_64-unknown-linux-musl/release/qutty-relay | Select-Object Name, Length
       - run: deno task test
 
   # Windows builds from source only: no release until Qutty has a code-signing certificate

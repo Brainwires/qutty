@@ -93,7 +93,8 @@ import {
   unlinkPath,
 } from "./hub-socket.ts";
 import { DenoTcpListener } from "./hub-tcp.ts";
-import { installRelay } from "./hub-relay.ts";
+import { defaultLinuxRelayCandidates, installRelay } from "./hub-relay.ts";
+import { type WindowsIntegration, windowsIntegration } from "./hub-windows.ts";
 import { hubSelfTest } from "./hub-selftest.ts";
 import { runSelfTest } from "./persist-selftest.ts";
 import { isAbsolutePath, joinLike, parentDir } from "../lib/os-path.ts";
@@ -173,9 +174,20 @@ import { QUTTY_HOOK_SCRIPT, QUTTY_MCP_SCRIPT } from "../lib/hub/scripts.ts";
 import {
   QUTTY_AGENT_SCRIPT,
   QUTTY_BASH_PLUGIN,
+  QUTTY_POWERSHELL_PLUGIN,
   QUTTY_ZSH_PLUGIN,
 } from "../lib/hub/shell-scripts.ts";
-import { shellAgentPaths } from "../lib/hub/shell-integration.ts";
+import {
+  isWslTarget,
+  parseWslTarget,
+  wslIntegrationChange,
+  wslIntegrationStatus,
+} from "../lib/hub/wsl.ts";
+import {
+  isShellTarget,
+  shellAgentPaths,
+  type ShellRcOptions,
+} from "../lib/hub/shell-integration.ts";
 import {
   type AgentControl,
   handleShellRequest,
@@ -310,6 +322,17 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
     else if (relay.kept) {
       console.warn(`hub: kept the relay in use: ${relay.kept.join("; ")}`);
     }
+    // The Linux build, for agents in WSL with interop off (lib/hub/wsl.ts), when it was built.
+    const linux = defaultLinuxRelayCandidates();
+    if (linux.some(fileExists)) {
+      const dir = joinLike(paths.bin, "linux");
+      ensureDir(dir, 0o755);
+      const got = installRelay(
+        [joinLike(dir, "qutty-mcp"), joinLike(dir, "qutty-hook")],
+        linux,
+      );
+      if (!got.ok) console.error(`hub: Linux relay: ${got.reason}`);
+    }
   } else {
     await writeIfChanged(paths.mcp, QUTTY_MCP_SCRIPT, 0o755);
     await writeIfChanged(paths.hook, QUTTY_HOOK_SCRIPT, 0o755);
@@ -329,13 +352,16 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
     0o644,
   );
   // The shell agent: its client, and the plugins an rc file sources (Settings → Agent integration).
-  // Not on Windows yet: the client is bash, the plugins zsh and bash.
-  if (windows) return;
+  // On Windows the bash ones serve Git Bash, and PowerShell has its own (it talks to the hub
+  // itself).
   const shell = shellAgentPaths(paths);
   ensureDir(shell.dir, 0o755);
   await writeIfChanged(shell.agent, QUTTY_AGENT_SCRIPT, 0o755);
   await writeIfChanged(shell.zsh, QUTTY_ZSH_PLUGIN, 0o644);
   await writeIfChanged(shell.bash, QUTTY_BASH_PLUGIN, 0o644);
+  if (windows) {
+    await writeIfChanged(shell.powershell, QUTTY_POWERSHELL_PLUGIN, 0o644);
+  }
 }
 
 /** The home folder `paths` were made for (`~/.qutty` is in it). */
@@ -449,6 +475,11 @@ export interface HubServiceOptions {
   foreground?: (id: string) => Promise<ForegroundProcess | undefined>;
   /** Run `fn` in `ms` (the screen detection's throttle; tests). Default: `setTimeout`. */
   later?: (fn: () => void, ms: number) => () => void;
+  /**
+   * Windows' rows (PowerShell profiles, Hermes's folder, the WSL distros; tests). Default on
+   * Windows with the default `fs`: desktop/hub-windows.ts.
+   */
+  windows?: WindowsIntegration;
   /** Another agent tile backend (tests). Default: Claude Code (desktop/agent-claude.ts). */
   createAgent?: (
     spec: AgentSessionSpec,
@@ -509,10 +540,20 @@ export class HubService {
   /** Why each waiting tile waits (lib/hub/hooks.ts `WaitDetail`), until it gets busy or closes. */
   #waitDetails = new Map<string, WaitDetail>();
   #tilesChanged: ((tiles: readonly TileInfo[]) => void) | undefined;
+  /** Windows' integration rows (desktop/hub-windows.ts). */
+  #windows: WindowsIntegration | undefined;
 
   constructor(opts: HubServiceOptions) {
     this.paths = hubPaths(opts.home);
-    this.files = integrationFiles(opts.home, this.paths);
+    this.#windows = opts.windows ??
+      (Deno.build.os === "windows" && isWindowsHub(this.paths) && !opts.fs
+        ? windowsIntegration(opts.home, this.paths.bin, desktopFs)
+        : undefined);
+    this.files = integrationFiles(
+      opts.home,
+      this.paths,
+      this.#windows?.hermesHome,
+    );
     this.socketDir = opts.socketDir;
     this.#localTcp = (opts.localTransport ??
       (Deno.build.os === "windows" ? "tcp" : "unix")) === "tcp";
@@ -1121,9 +1162,25 @@ export class HubService {
 
   // --- integration -----------------------------------------------------------------------------
 
-  async integration(): Promise<IntegrationStatus[]> {
+  /** The shell rows' extra inputs on Windows (the PowerShell profiles). */
+  async #shellOptions(): Promise<ShellRcOptions> {
+    const w = this.#windows;
+    return w ? { powershellProfiles: await w.powershellProfiles() } : {};
+  }
+
+  /**
+   * The panel's rows. `wsl`: also each WSL distro's (Windows; this may start the distros, so only
+   * the panel asks for them, not the start's background refresh).
+   */
+  async integration(
+    opts: { wsl?: boolean } = {},
+  ): Promise<IntegrationStatus[]> {
     const run = ++this.#integrationRun;
-    const status = await integrationStatus(this.#fs, this.files, this.paths);
+    const status = await integrationStatus(this.#fs, this.files, this.paths, {
+      ...await this.#shellOptions(),
+      ...(this.#windows?.rcFs ? { rcFs: this.#windows.rcFs } : {}),
+    });
+    if (opts.wsl) status.push(...await this.#wslRows());
     // Overtaken while reading (a newer call read the files later): the newer answer stands.
     const latest = run === this.#integrationRun;
     if (latest) {
@@ -1162,6 +1219,39 @@ export class HubService {
     });
   }
 
+  /** Each WSL distro's agent rows (none without WSL); a distro that fails is left out. */
+  async #wslRows(): Promise<IntegrationStatus[]> {
+    const wsl = this.#windows?.wsl;
+    if (!wsl) return [];
+    const rows: IntegrationStatus[] = [];
+    for (const state of await wsl.states().catch(() => [])) {
+      try {
+        const fs = await wsl.fs(state.distro);
+        if (fs) rows.push(...await wslIntegrationStatus(fs, state));
+      } catch (e) {
+        console.warn(`hub: WSL ${state.distro}: ${(e as Error).message}`);
+      }
+    }
+    return rows;
+  }
+
+  /** Install or Uninstall inside a WSL distro (`wsl:<distro>:<agent>`). */
+  async #wslChange(target: string, install: boolean): Promise<void> {
+    const t = parseWslTarget(target);
+    const wsl = this.#windows?.wsl;
+    const state = t && await wsl?.state(t.distro);
+    const fs = t && await wsl?.fs(t.distro);
+    if (!t || !state || !fs) throw new Error(`no WSL distro for ${target}`);
+    await wslIntegrationChange(fs, state, t.agent, install);
+  }
+
+  /** The file access for `target`'s files (a shell's rc files keep a UTF-8 BOM on Windows). */
+  #fsFor(target: IntegrationTarget): ConfigFs {
+    return isShellTarget(target) && this.#windows?.rcFs
+      ? this.#windows.rcFs
+      : this.#fs;
+  }
+
   async refreshIntegration(): Promise<void> {
     await this.integration().catch(() => {});
   }
@@ -1169,14 +1259,32 @@ export class HubService {
   /** Install (or, for Codex, Re-trust: the same rewrite of its block); asks Codex again. */
   async install(target: IntegrationTarget): Promise<IntegrationStatus[]> {
     if (target === "codex") this.#codexTrust = undefined;
-    await installIntegration(this.#fs, this.files, this.paths, target);
-    return await this.integration();
+    if (isWslTarget(target)) await this.#wslChange(target, true);
+    else {
+      await installIntegration(
+        this.#fsFor(target),
+        this.files,
+        this.paths,
+        target,
+        await this.#shellOptions(),
+      );
+    }
+    return await this.integration({ wsl: true });
   }
 
   async uninstall(target: IntegrationTarget): Promise<IntegrationStatus[]> {
     if (target === "codex") this.#codexTrust = undefined;
-    await uninstallIntegration(this.#fs, this.files, this.paths, target);
-    return await this.integration();
+    if (isWslTarget(target)) await this.#wslChange(target, false);
+    else {
+      await uninstallIntegration(
+        this.#fsFor(target),
+        this.files,
+        this.paths,
+        target,
+        await this.#shellOptions(),
+      );
+    }
+    return await this.integration({ wsl: true });
   }
 }
 
@@ -1429,13 +1537,19 @@ const INTEGRATION_TARGETS: readonly IntegrationTarget[] = [
   "hermes",
   "zsh",
   "bash",
+  "powershell",
+  "cmd",
 ];
 
 const targetInput = objectSchema<{ target: IntegrationTarget }>((v, issues) => {
-  const target = INTEGRATION_TARGETS.find((t) => t === v.target);
+  const target = INTEGRATION_TARGETS.find((t) => t === v.target) ??
+    (typeof v.target === "string" && isWslTarget(v.target)
+      ? v.target
+      : undefined);
   if (!target) {
     issues.push({
-      message: "target must be claude, codex, hermes, zsh or bash",
+      message:
+        "target must be claude, codex, hermes, zsh, bash, powershell, cmd or wsl:<distro>:<agent>",
       path: ["target"],
     });
   }
@@ -1892,7 +2006,7 @@ export default defineDesktopExtension({
     integrationStatus: {
       input: emptyInput,
       handler: (): Promise<IntegrationStatus[]> =>
-        requireService().integration(),
+        requireService().integration({ wsl: true }),
     },
     integrationInstall: {
       input: targetInput,

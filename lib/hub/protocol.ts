@@ -236,11 +236,28 @@ export interface HubSnapshot {
   tiles: TileInfo[];
 }
 
-/** Which agent configs the integration panel manages (and the shell agent's rc opt-ins). */
-export type IntegrationTarget = "claude" | "codex" | "hermes" | ShellTarget;
+/**
+ * Which agent configs the integration panel manages (and the shell agent's rc opt-ins). On
+ * Windows also an agent inside a WSL distro: `wsl:<distro>:<agent>` (lib/hub/wsl.ts).
+ */
+export type IntegrationTarget =
+  | "claude"
+  | "codex"
+  | "hermes"
+  | ShellTarget
+  | WslTarget;
 
-/** The shells whose rc file can load the shell agent's plugin (lib/hub/shell-integration.ts). */
-export type ShellTarget = "zsh" | "bash";
+/** An agent's config inside WSL distro `<distro>` (Windows): `wsl:Ubuntu:claude`. */
+export type WslTarget = `wsl:${string}:${WslAgent}`;
+
+/** The agents whose config Qutty can write inside a WSL distro. */
+export type WslAgent = "claude" | "codex" | "hermes";
+
+/**
+ * The shells whose rc file (or `$PROFILE`) can load the shell agent's plugin
+ * (lib/hub/shell-integration.ts). `cmd` is a row only: Command Prompt has no hooks for it.
+ */
+export type ShellTarget = "zsh" | "bash" | "powershell" | "cmd";
 
 /** One file the integration installer would change, and how. */
 export interface IntegrationChange {

@@ -547,20 +547,52 @@ Deno.test("Windows home: backslash files, Git Bash and PowerShell hook commands,
     "~/.claude/settings.json",
   ]);
   assertEquals(byTarget.codex.changes[0].path, "~/.codex/config.toml");
-  // Not on Windows yet: the shell agent's rows and Hermes, with no Install.
-  for (const t of ["hermes", "zsh", "bash"] as const) {
+  // The shell rows on Windows: Git Bash and PowerShell can be installed; zsh and Command Prompt
+  // say why not, with no Install.
+  assertEquals(
+    status.map((r) => r.target),
+    ["claude", "codex", "hermes", "zsh", "bash", "powershell", "cmd"],
+  );
+  assertEquals(byTarget.bash.label, "Shell agent (Git Bash)");
+  assertEquals(byTarget.bash.unavailable, undefined);
+  assertEquals(byTarget.powershell.unavailable, undefined);
+  for (
+    const [t, why] of [
+      ["zsh", "zsh is not a Windows shell"],
+      ["cmd", "Command Prompt (cmd.exe) is not supported"],
+    ] as const
+  ) {
     assertEquals(byTarget[t].installed, false, t);
     assertEquals(byTarget[t].changes, [], t);
-    assertStringIncludes(
-      byTarget[t].unavailable ?? "",
-      "not available on Windows yet",
-    );
+    assertStringIncludes(byTarget[t].unavailable ?? "", why);
     await assertRejects(
       () => installIntegration(fs, files, paths, t),
       Error,
-      "not available on Windows yet",
+      why,
     );
   }
+  // Hermes runs natively on Windows now: its installer's `%LOCALAPPDATA%\hermes\config.yaml`.
+  const local = "C:\\Users\\Jane Doe\\AppData\\Local\\hermes";
+  const winFiles = integrationFiles(home, paths, local);
+  assertEquals(winFiles.hermesConfig, `${local}\\config.yaml`);
+  await installIntegration(fs, winFiles, paths, "hermes");
+  const yaml = map.get(winFiles.hermesConfig)!;
+  assertStringIncludes(
+    yaml,
+    `command: ${JSON.stringify(paths.mcp)}`,
+  );
+  // A Windows exe needs no WSLENV.
+  assertEquals(yaml.includes("WSLENV"), false);
+  const hermesRow = (await integrationStatus(fs, winFiles, paths)).find((r) =>
+    r.target === "hermes"
+  )!;
+  assertEquals(hermesRow.installed, true);
+  assertEquals(
+    hermesRow.changes[0].path,
+    "~/AppData/Local/hermes/config.yaml",
+  );
+  await uninstallIntegration(fs, winFiles, paths, "hermes");
+  assertEquals(map.get(winFiles.hermesConfig), undefined);
   await uninstallIntegration(fs, files, paths, "claude");
   await uninstallIntegration(fs, files, paths, "codex");
   assertEquals(map.get(files.claudeJson), undefined);

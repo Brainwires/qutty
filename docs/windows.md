@@ -54,8 +54,9 @@ offers Windows.
   taskbar progress for downloads, a jump list, and an AppUserModelID for toasts
   from an unpacked build (see [Gaps](#gaps-asks-for-denext)).
 - Smaller: resuming an agent after a restart types a POSIX line (a PowerShell
-  one is a follow-up), the shell agent, the Docker sandbox, the hub in WSL
-  tiles.
+  one is a follow-up), the Docker sandbox, the shell agent inside WSL tiles (its
+  zsh / bash plugins there), and Ctrl+C cancelling a PowerShell request is
+  untested on a real PC.
 
 ## Test it on a real PC
 
@@ -97,6 +98,26 @@ CI runs on a server image with no screen, so these need a person with a Windows
     --format zip`, start
     `dist\Qutty-x64\Qutty-x64.exe`; copy the zip to another PC and note what
     SmartScreen says.
+
+14. **Agents in a WSL tile** (needs a distro): Settings → Agent integration
+    lists "Claude Code (WSL: Ubuntu)" (and Codex, Hermes when installed there);
+    Install, open a new Ubuntu tile, run `claude`: `/mcp` lists `qutty`, the
+    tile shows the agent's state, and it can message an agent in a PowerShell
+    tile. Then, with `[interop] enabled=false` in `/etc/wsl.conf` and
+    `wsl --shutdown`: under NAT the row says "Not available in this WSL setup";
+    with `networkingMode=mirrored` in `.wslconfig` and the Linux relay built
+    (`deno task relay:build:linux`), Install again and `/mcp` works through the
+    Linux relay.
+15. **The shell agent in PowerShell**, in both Windows PowerShell and PowerShell
+    7 (after `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` if needed):
+    Install the PowerShell row, open a new tile, type
+    `, list the five biggest files`: the explanation prints, the command lands
+    in the prompt; Enter runs it. Ctrl+C while it thinks cancels. Run
+    `cmd /c exit 3`: the companion reacts to a failure (Settings → Companion).
+    Check your own prompt still draws as before, and Uninstall leaves the
+    profile as it was.
+16. **The shell agent in Git Bash:** Install the Git Bash row, open a Git Bash
+    tile, `, what is in this folder`.
 
 Report what you saw, with the log from the terminal you started Qutty in, in a
 GitHub issue.
@@ -351,12 +372,10 @@ each tile's git checkout from a Windows folder, and "$EDITOR in a new tile"
 Notepad). The per-process folder (the companion's MCP config) is
 `%TEMP%\qutty\<pid>`; folders of processes that ended are removed at start.
 
-**Not on Windows yet** (Settings says so, with no Install button):
-
-- the shell agent (`qutty-agent` and the zsh / bash plugins);
-- Hermes (it runs in WSL);
-- the hub inside WSL tiles (Linux tools there cannot run the Windows relay);
-- the Docker sandbox (Phase C: off).
+**Not on Windows yet:** the Docker sandbox (Phase C: off), and the shell agent
+in Command Prompt (it has no hooks for it; Settings says so). The hub inside WSL
+tiles, the shell agent in PowerShell and Git Bash, and Hermes are below in
+[WSL, the shell agent and Hermes](#wsl-the-shell-agent-and-hermes).
 
 What Windows CI checks: the relay is built (`deno task relay:build`) and run
 against a test hub (`tests/relay_test.ts`: its two names, an MCP session, hook
@@ -370,6 +389,121 @@ Not done in the off-limits agent files (they are being rewritten; a follow-up
 lands after): the Coding tile's own Claude Code and Codex sessions still start
 through `/bin/bash`, and its folder check wants a `/` path. Until then an agent
 tile (the Coding tile) does not start on Windows; agents in terminal tiles do.
+
+### WSL, the shell agent and Hermes
+
+**The hub inside WSL tiles** (lib/hub/wsl.ts). An agent started inside a WSL
+tile (`claude` in Ubuntu) reaches the hub through interop: WSL can start Windows
+programs, and a Windows program's 127.0.0.1 is the Windows loopback the hub
+listens on. So the agent's config in the distro points at the Windows relay by
+its Linux path, from `wslpath -u`:
+
+| Where (inside the distro)   | Command                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------- |
+| Claude Code and Codex hooks | `'/mnt/c/Users/Jane Doe/.qutty/bin/qutty-hook.exe' claude` (`… codex`): sh, as on Linux       |
+| MCP `command` (all three)   | `/mnt/c/Users/Jane Doe/.qutty/bin/qutty-mcp.exe`                                              |
+| Codex `env_vars`            | `QUTTY_SOCK`, `QUTTY_TILE_ID`, `QUTTY_HUB`, `QUTTY_TILE_TOKEN`, `WSLENV`                      |
+| Hermes `env`                | the same five, each `${NAME}`                                                                 |
+| The tile's environment      | `WSLENV=QUTTY_HUB:QUTTY_TILE_TOKEN:QUTTY_TILE_ID` (after any `WSLENV` of yours), set at spawn |
+
+`WSLENV` lists the variables WSL copies between Windows and Linux. A WSL tile
+gets the hub's three with no flag, which means both ways: into the distro when
+`wsl.exe` starts, and from the agent back out to `qutty-mcp.exe` when it starts
+the relay (with `/u` alone they would never reach the relay). Codex and Hermes
+start an MCP server with only the variables they are told to pass on, so
+`WSLENV` is one of them; Claude Code passes its whole environment. None of these
+is a path, so none needs `/p`.
+
+The files are the distro's own: `~/.claude.json`, `~/.claude/settings.json`,
+`~/.codex/config.toml`, `~/.hermes/config.yaml` in the Linux home, written by
+the same installer as on Linux, through Settings → Agent integration's Install
+button and only then. Each file operation runs inside the distro
+(`wsl.exe -d <distro> --exec /bin/sh -c …`: `cat`, an atomic `mv`, `chmod`,
+`readlink -f`), so a symlinked dotfile is edited at its target, as on Linux;
+what Install created is recorded in the distro's `~/.qutty/integration.json`.
+The rows ("Claude Code (WSL: Ubuntu)", …; Hermes's when `~/.hermes` or `hermes`
+is there) appear when the panel opens, which starts the distros once to probe
+them (`wsl.exe -d <distro> --exec /bin/sh -c <probe>`: the home folder,
+`/proc/sys/fs/binfmt_misc/WSLInterop`, `uname -r`, `wslinfo --networking-mode`,
+`wslpath -u`); Qutty's start does not.
+
+**When interop is off** (`[interop] enabled=false` in `/etc/wsl.conf`, so no
+`WSLInterop` entry), the Windows relay cannot run in the distro. The config then
+points at qutty-relay built for Linux (`deno task relay:build:linux`:
+`x86_64-unknown-linux-musl`, static, linked by `rust-lld`; it needs
+`rustup target add x86_64-unknown-linux-musl`), which Qutty copies, when it was
+built, to `%USERPROFILE%\.qutty\bin\linux\qutty-mcp` and `qutty-hook`
+(`/mnt/c/…/bin/linux/qutty-mcp` in the distro). It gets `QUTTY_HUB` straight
+from the tile and connects to 127.0.0.1, which reaches Windows only where the
+distro shares Windows' network:
+
+| WSL setup                                   | With interop  | Interop off                                    |
+| ------------------------------------------- | ------------- | ---------------------------------------------- |
+| WSL 1                                       | the exe       | the Linux relay                                |
+| WSL 2, `networkingMode=mirrored`            | the exe       | the Linux relay                                |
+| WSL 2, NAT (the default)                    | the exe       | not available: the row says why and what to do |
+| Windows' drives not mounted (automount off) | not available | not available                                  |
+
+Mirrored networking: Microsoft documents that in mirrored mode (Windows 11 22H2
+and later, `networkingMode=mirrored` under `[wsl2]` in `.wslconfig`) "the
+Windows host and WSL2 VM can connect to each other using `localhost`
+(127.0.0.1)", IPv4 only, which is what the hub uses. So the Linux relay works
+there, and Qutty offers it (the mode comes from `wslinfo`, or `.wslconfig` on an
+older WSL). Under NAT the distro has its own loopback; the hub listens on
+Windows' 127.0.0.1 only and does not open itself to the WSL network, so that
+case stays unavailable. CI's runners have no WSL: the pure parts are unit-tested
+(tests/hub_wsl_test.ts, including the probe and file scripts under a real `sh`
+on Linux), and a test that probes the machine's distros runs where there are
+any.
+
+**The shell agent on Windows.** The shell agent's plugins tell the terminal four
+things through OSC sequences (lib/shell-marks.ts, lib/osc7.ts), and talk to the
+hub for `,` requests and the unread notice:
+
+| Signal                | Sequence                                               | zsh     | bash           | PowerShell                      |
+| --------------------- | ------------------------------------------------------ | ------- | -------------- | ------------------------------- |
+| prompt starts         | `OSC 133;A`                                            | precmd  | PROMPT_COMMAND | the `prompt` function           |
+| input starts          | `OSC 133;B`                                            | (none)  | (none)         | the end of the prompt           |
+| command starts (busy) | `OSC 133;C;cmdline_url=<line>`                         | preexec | (none)         | `PSConsoleHostReadLine` returns |
+| command ends (idle)   | `OSC 133;D;<exit>[;cmdline_url=<line>][;duration=<s>]` | precmd  | PROMPT_COMMAND | the next `prompt`               |
+| the folder            | `OSC 7;file://<host>/C:/Users/me`                      | (none)  | (none)         | each `prompt`                   |
+
+`resources/shell/qutty.ps1` (Windows PowerShell 5.1 and PowerShell 7, ASCII so
+5.1 reads it right) wraps `prompt` and `PSConsoleHostReadLine`, and binds
+PSReadLine's Enter: a line starting with `,` goes to the hub over TCP + token
+(the same lines `qutty-agent` sends, `"shell":"powershell","os":"Windows"`), the
+explanation prints under it and the proposal replaces the buffer; any other line
+is accepted with the function Enter had. The exit status is 0 when `$?` says it
+succeeded, else the program's code when the command changed `$LASTEXITCODE`,
+else 1; `$?` and `$LASTEXITCODE` are put back before your own prompt runs.
+Settings → Agent integration's PowerShell row adds one line, between marker
+comments, to Windows PowerShell's and (when installed) PowerShell 7's `$PROFILE`
+(`Documents\WindowsPowerShell\…` and
+`Documents\PowerShell\Microsoft.PowerShell_profile.ps1`, under the Documents
+folder Windows records, which OneDrive may have moved):
+
+```powershell
+if (($env:QUTTY_SOCK -or $env:QUTTY_HUB) -and (Test-Path -LiteralPath "$env:USERPROFILE\.qutty\shell\qutty.ps1")) { . "$env:USERPROFILE\.qutty\shell\qutty.ps1" }
+```
+
+Only on Install; Uninstall removes exactly it. A profile runs only under an
+execution policy that allows local scripts (Windows PowerShell on Windows 10 and
+11 defaults to Restricted; the row says how to change it, Qutty does not). A
+UTF-8 byte-order mark is kept; a UTF-16 profile is refused, not rewritten. The
+Git Bash row is the bash one: the block goes into `%USERPROFILE%\.bashrc` (and
+`.bash_profile` when it exists) with the plugin as
+`'C:/Users/Jane Doe/.qutty/shell/qutty.bash'`, and `qutty-agent` reaches the hub
+with bash's `/dev/tcp`. Command Prompt has no prompt or line-editing hooks: its
+row says it is not supported. CI starts PowerShell 7 and Windows PowerShell in a
+ConPTY with the module loaded and checks the marks, the unread notice and a
+request against a fake hub (tests/shell_powershell_test.ts).
+
+**Hermes.** Its Windows installer (`iex (irm …/install.ps1)`, the `+` menu's
+install on demand) is native, not WSL: it installs into `%LOCALAPPDATA%\hermes`
+and keeps `config.yaml` there (or under `HERMES_HOME`). So the Hermes row on
+Windows writes `%LOCALAPPDATA%\hermes\config.yaml` with `qutty-mcp.exe`'s
+Windows path. A Hermes installed inside a WSL distro gets its own row there,
+like Claude Code and Codex.
 
 ## Phase C: what works
 
