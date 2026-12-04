@@ -8,6 +8,11 @@
 // libc helpers (no `--allow-write`, desktop/libc.ts); commands run in a hidden PTY of their own
 // (every program the app starts goes through the PTY path, desktop/pty.ts), `bash -lc` in the
 // session's folder, stdout and stderr together, killed when the turn is interrupted.
+//
+// On Windows there is no `/bin/bash` and ConPTY rewrites output, so a command runs as a plain
+// child process with piped output (lib/agent/spawn.ts `windowsCommandArgv`): in Git Bash
+// (`bash.exe -lc`, the install Git for Windows records) when there is one, else in PowerShell
+// (`pwsh`, then Windows PowerShell). Interrupting it ends its whole process tree (`taskkill /T`).
 
 import { OllamaChatProvider } from "@rullama/provider";
 import {
@@ -26,12 +31,94 @@ import {
 import type { AgentAdapter, AgentSessionSpec } from "../lib/agent/adapter.ts";
 import { ollamaHasModel } from "./companion-brain.ts";
 import { writeFileAtomic } from "./libc.ts";
-import { PtyHost } from "./pty.ts";
+import { PtyHost, resolveProgram } from "./pty.ts";
 import type { PtyDataEvent, PtyExitEvent } from "./pty.ts";
+import { killTree } from "./agent-process.ts";
+import { gitBash, winShellDeps } from "./win-shells.ts";
+import { windowsCommandArgv } from "../lib/agent/spawn.ts";
 import { detectOllama, OLLAMA_URL } from "./shell-agent.ts";
 
 /** The longest a command may run. */
 const COMMAND_TIMEOUT_MS = 10 * 60_000;
+
+/** The hub variables a command never gets (it is the agent's, not a tile's). */
+const HUB_VARS = /^QUTTY_(SOCK|TILE_ID|HUB|TILE_TOKEN)$/i;
+
+let windowsShell: Promise<string | undefined> | undefined;
+
+/** Windows: the shell commands run in (Git Bash, else PowerShell), looked up once. */
+function windowsCommandShell(): Promise<string | undefined> {
+  windowsShell ??= (async () =>
+    await gitBash(winShellDeps(resolveProgram)) ??
+      await resolveProgram("pwsh") ??
+      await resolveProgram("powershell"))();
+  return windowsShell;
+}
+
+/** Windows: `command` in a piped child process (see the module docs). */
+async function runWindows(
+  command: string,
+  cwd: string,
+  signal: AbortSignal,
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  const shell = await windowsCommandShell();
+  if (!shell) {
+    return {
+      stdout: "",
+      stderr: "no shell to run commands in (Git Bash or PowerShell)",
+      code: 127,
+    };
+  }
+  const { program, args } = windowsCommandArgv(command, shell);
+  const env = Object.fromEntries(
+    Object.entries(Deno.env.toObject()).filter(([k]) => !HUB_VARS.test(k)),
+  );
+  const child = new Deno.Command(program, {
+    args,
+    cwd,
+    env,
+    clearEnv: true,
+    stdin: "null",
+    stdout: "piped",
+    stderr: "piped",
+  }).spawn();
+  let output = "";
+  const read = async (stream: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    for await (const chunk of stream) {
+      output += decoder.decode(chunk, { stream: true });
+    }
+  };
+  const done = Promise.all([
+    child.status,
+    read(child.stdout).catch(() => {}),
+    read(child.stderr).catch(() => {}),
+  ]).then(([status]) => status);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stopped = new Promise<"stopped" | "timeout">((r) => {
+    timer = setTimeout(() => r("timeout"), COMMAND_TIMEOUT_MS);
+    if (signal.aborted) r("stopped");
+    signal.addEventListener("abort", () => r("stopped"), { once: true });
+  });
+  try {
+    const end = await Promise.race([done, stopped]);
+    if (end === "stopped" || end === "timeout") {
+      killTree(child.pid, () => {
+        try {
+          child.kill();
+        } catch { /* exited */ }
+      });
+      return {
+        stdout: output,
+        stderr: end === "timeout" ? "(timed out)" : "(interrupted)",
+        code: 130,
+      };
+    }
+    return { stdout: output, stderr: "", code: end.code };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The desktop's {@linkcode CodingHost}. */
 export const desktopCodingHost: CodingHost = {
@@ -44,6 +131,9 @@ export const desktopCodingHost: CodingHost = {
     writeFileAtomic(path, new TextEncoder().encode(text), mode);
   },
   async run(command, cwd, signal) {
+    if (Deno.build.os === "windows") {
+      return await runWindows(command, cwd, signal);
+    }
     let output = "";
     let done: (exit: PtyExitEvent) => void = () => {};
     const exited = new Promise<PtyExitEvent>((r) => done = r);

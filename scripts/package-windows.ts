@@ -6,7 +6,8 @@
  * `.node`) when a code-signing certificate is provided, and
  * wraps each bundle in its installers (an `.msi` by default). Signing needs `signtool`
  * (Windows SDK): with a certificate configured and no signtool the run fails rather than ship an
- * unsigned app (`--no-sign` builds unsigned on purpose).
+ * unsigned app (`--no-sign` builds unsigned on purpose). Each bundle carries the agent hub's
+ * relay, `qutty-relay.exe`, beside its `.exe` (build it first: `deno task relay:build`).
  *
  *   deno run -A scripts/package-windows.ts [--arch <mode>] [--no-export] [--no-sign] [--format <list>]
  *
@@ -123,6 +124,56 @@ async function buildBundle(
   });
 }
 
+/** The agent hub's relay (tools/qutty-relay) in a bundle, beside the .exe (desktop/hub-relay.ts). */
+const RELAY_EXE = "qutty-relay.exe";
+
+/**
+ * Where `arch`'s built relay is: `QUTTY_RELAY` when set, else cargo's output for the arch's
+ * target (`cargo build --release --target <triple>`), else, for the machine's own arch, plain
+ * `deno task relay:build`'s `target/release`.
+ */
+function relaySources(
+  arch: "x86_64" | "arm64",
+  hostArch: string = Deno.build.arch,
+  env: string | undefined = Deno.env.get("QUTTY_RELAY"),
+): string[] {
+  if (env) return [env];
+  const base = "tools/qutty-relay/target";
+  const out = [`${base}/${TARGETS[arch]}/release/${RELAY_EXE}`];
+  const host = hostArch === "aarch64" ? "arm64" : "x86_64";
+  if (arch === host) out.push(`${base}/release/${RELAY_EXE}`);
+  return out;
+}
+
+/**
+ * Copy the relay into the bundle beside its .exe, where the app looks first, so a package's agents
+ * reach the hub without a checkout. Denext's `desktop.bundle.libraries` copies native libraries
+ * there the same way but takes only `.dll` / `.so` / `.dylib`, so the relay (an `.exe`) is copied
+ * here. Before the tree manifest and the signing, which then cover it (`desktopPeFiles` finds it
+ * by its PE header). A package without it would have no working agent hub: the build stops.
+ */
+async function bundleRelay(
+  dir: string,
+  arch: "x86_64" | "arm64",
+): Promise<void> {
+  const sources = relaySources(arch);
+  for (const src of sources) {
+    const found = await Deno.stat(src).then((s) => s.isFile, () => false);
+    if (!found) continue;
+    await Deno.copyFile(src, `${dir}/${RELAY_EXE}`);
+    console.log(`  the relay: ${src} → ${dir}/${RELAY_EXE}`);
+    return;
+  }
+  throw new Error(
+    `no qutty-relay.exe for ${arch} (looked in ${sources.join(", ")}): run ` +
+      "`deno task relay:build` (needs Rust), or for another arch " +
+      `\`cargo build --release --locked --target ${
+        TARGETS[arch]
+      } --manifest-path tools/qutty-relay/Cargo.toml\`, ` +
+      "or set QUTTY_RELAY",
+  );
+}
+
 /** Authenticode-sign `files` with DENEXT_WINDOWS_CERT through `signtool`, batched; without a
  * certificate, skip with a warning; with one but no signtool, fail (see desktopSignWindows).
  * Whether they were signed. */
@@ -193,6 +244,8 @@ async function packageArch(
   { plan, meta }: Awaited<ReturnType<typeof prepareDesktopPackage>>,
 ): Promise<{ out: string[]; vcBundled: boolean }> {
   const dir = await buildBundle(name, arch);
+  // The agent hub's relay beside the .exe (desktop/hub-relay.ts looks there first).
+  await bundleRelay(dir, arch);
   // The VC++ runtime app-local (only the DLLs this arch imports, each checked to be its machine
   // type), so the target needs no redistributable; a warning names the one it needs otherwise.
   const vcBundled = await bundleDesktopVcRuntime(dir, arch);

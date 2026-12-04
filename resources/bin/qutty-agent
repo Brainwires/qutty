@@ -19,16 +19,26 @@
 #
 # In the shared Docker sandbox the hub is reached over TCP ($QUTTY_HUB, host:port), the tile's
 # token ($QUTTY_TILE_TOKEN) sent as the first line.
+#
+# Inside a WSL tile (Windows) the hub listens on Windows' 127.0.0.1, which a Linux program reaches
+# only on WSL 1 or with mirrored networking. With interop on, Settings → Agent integration writes
+# the Windows relay's path (`/mnt/c/.../qutty-hook.exe`) to ~/.qutty/hub-relay in the distro, and
+# the hub is reached through it (`qutty-hook.exe send`), the variables crossing over in WSLENV.
 if [ -n "${QUTTY_SOCK:-}" ] && [ -S "$QUTTY_SOCK" ]; then
   unset QUTTY_HUB
 elif [ -z "${QUTTY_HUB:-}" ] || [ -z "${QUTTY_TILE_TOKEN:-}" ]; then
   echo "qutty-agent: not in a Qutty tile (no QUTTY_SOCK)" >&2
   exit 2
 fi
+if [ -n "${QUTTY_HUB:-}" ] && [ -z "${QUTTY_HUB_RELAY:-}" ] && [ -r "${0%/*}/../hub-relay" ]; then
+  IFS= read -r QUTTY_HUB_RELAY <"${0%/*}/../hub-relay"
+fi
 
 # Send line $2 to the hub, print every line back until it closes (or $1 seconds pass).
 send_hub() {
-  if [ -n "${QUTTY_HUB:-}" ]; then
+  if [ -n "${QUTTY_HUB:-}" ] && [ -n "${QUTTY_HUB_RELAY:-}" ] && [ -x "$QUTTY_HUB_RELAY" ]; then
+    printf '%s\n' "$2" | "$QUTTY_HUB_RELAY" send "$1"
+  elif [ -n "${QUTTY_HUB:-}" ]; then
     local host="${QUTTY_HUB%:*}" port="${QUTTY_HUB##*:}" reply_line
     if exec 3<>"/dev/tcp/$host/$port"; then
       printf '%s\n%s\n' "$QUTTY_TILE_TOKEN" "$2" >&3

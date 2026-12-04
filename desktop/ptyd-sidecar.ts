@@ -11,9 +11,12 @@
 // On Windows `detached` is what lets it outlive the app: the runtime (3.0.0-denext.36) then
 // starts it with CREATE_BREAKAWAY_FROM_JOB, so it leaves the app's job object (whose end would
 // take every process in it), and CREATE_NEW_PROCESS_GROUP, so a Ctrl+C meant for the app does not
-// reach it; `windowsHide` keeps a console window from opening for it under `deno run`. It serves
-// a named pipe instead of a socket. The ConPTYs it holds live until it exits or the user logs
-// off (docs/windows.md).
+// reach it; `windowsHide` keeps a console window from opening for it under `deno run`. It listens
+// on 127.0.0.1 instead of a socket, with its port and token in a port file in the per-user state
+// folder and a lock there that only one daemon of a version can hold (desktop/ptyd-tcp.ts), so
+// two starters (two launches at once) still end with one daemon: the second gives up on the lock
+// and the starters find the first through the port file. The ConPTYs it holds live until it
+// exits or the user logs off (docs/windows.md).
 //
 // Under `deno run` (`deno task desktop`) the child is `deno run` of the app's entry with the
 // app's own flags, the same way.

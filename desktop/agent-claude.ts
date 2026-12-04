@@ -16,9 +16,25 @@
 // adapter then starts it again without the flag, its questions come over the stdio control
 // protocol (`can_use_tool`, answered here through `hooks.approve`), and the messages it never
 // read are sent again. At start `claude --version` (read only) is recorded for the tile.
+//
+// On Windows Claude Code runs as a plain child process with piped stdio instead
+// (desktop/agent-process.ts, lib/agent/spawn.ts): `claude.exe` directly, npm's `claude.cmd`
+// through cmd.exe. A multi-line system prompt (a preset's) then goes in a temporary file
+// (`--append-system-prompt-file`), since a batch file's argument cannot hold a line break; the file
+// is removed when the session ends.
 
-import { PtyHost, resolveProgram } from "./pty.ts";
-import type { PtyDataEvent, PtyExitEvent } from "./pty.ts";
+import { programPath, resolveProgram } from "./pty.ts";
+import type { PtyExitEvent } from "./pty.ts";
+import { type AgentProcess, startAgentProcess } from "./agent-process.ts";
+import {
+  claudeAgentLaunch,
+  needsPromptFile,
+  pipedLaunch,
+} from "../lib/agent/spawn.ts";
+import { joinLike } from "../lib/os-path.ts";
+import { tempDir } from "./os/env.ts";
+import { removeFile } from "./os/remove.ts";
+import { writeFileAtomic } from "./libc.ts";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -32,7 +48,6 @@ import {
 import {
   AGENT_READY,
   agentUserLine,
-  claudeAgentArgv,
   ClaudeStreamParser,
   type ControlPermission,
   interruptLine,
@@ -95,8 +110,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   readonly label = "Claude Code";
   readonly images = true;
   #opts: ClaudeAgentOptions;
-  #host: PtyHost | undefined;
-  #id: string | undefined;
+  #proc: AgentProcess | undefined;
+  /** Windows: the temporary file holding a multi-line system prompt (removed at the end). */
+  #promptFile: string | undefined;
   #log = new ExitLog("Claude Code");
   #stopped = false;
   #interrupts = 0;
@@ -146,7 +162,6 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       failed = reject;
     });
     let isReady = false;
-    let raw = "";
     this.#streaming = false;
     this.#sentSinceSpawn = [];
     const parser = new ClaudeStreamParser(Date.now, {
@@ -159,51 +174,51 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         : "stdio control protocol (can_use_tool)",
       at: Date.now(),
     });
-    const host = new PtyHost((event, data) => {
-      if (event === "data") {
-        const chunk = (data as PtyDataEvent).data;
-        this.#opts.onRaw?.(chunk);
-        if (!isReady) {
-          raw += chunk;
-          if (raw.includes(AGENT_READY)) {
-            isReady = true;
-            raw = "";
-            ready();
-          }
-        }
-        for (const e of parser.push(chunk)) {
-          if (e.kind === "log") this.#log.remember(e.message);
-          else if (e.kind === "stderr") this.#log.remember(e.text);
-          else this.#streaming = true;
-          sink.event(e);
-        }
-        return;
-      }
-      const exit = data as PtyExitEvent;
-      const reason = this.#log.reason(exit);
-      this.#host = undefined;
-      if (!isReady) failed(new Error(reason));
-      else if (this.#stopped) return;
-      else if (
-        via === "mcp" && !this.#streaming &&
-        this.#log.lines().some(rejectsPermissionFlag)
-      ) {
-        this.#respawning = this.#fallBack();
-      } else sink.event({ kind: "exit", reason, at: Date.now() });
-    });
-    this.#host = host;
-    const { program, args } = claudeAgentArgv({
+    const spec = this.#spec!;
+    const cfg = {
       claude: this.#claude,
-      spec: this.#spec!,
+      spec,
       hubArgs: this.#opts.hubArgs,
       env: this.#opts.env,
       permissionVia: via,
-    });
-    const spawned = await host.spawn(
-      { cols: 400, rows: 50, program, args, cwd: this.#spec!.cwd },
-      { owner: "agent" },
+      ...(needsPromptFile(Deno.build.os, this.#claude, spec.systemPrompt)
+        ? { systemPromptFile: this.#writePromptFile(spec.systemPrompt!) }
+        : {}),
+    };
+    const remember = (e: AgentEvent) => {
+      if (e.kind === "log") this.#log.remember(e.message);
+      else if (e.kind === "stderr") this.#log.remember(e.text);
+      else this.#streaming = true;
+      sink.event(e);
+    };
+    this.#proc = await startAgentProcess(
+      claudeAgentLaunch(cfg, Deno.build.os, envGet),
+      spec.cwd,
+      AGENT_READY,
+      {
+        ready: () => {
+          isReady = true;
+          ready();
+        },
+        data: (chunk) => {
+          for (const e of parser.push(chunk)) remember(e);
+        },
+        stderr: (text) => remember({ kind: "stderr", text, at: Date.now() }),
+        exit: (exit) => {
+          const reason = this.#log.reason(exit);
+          this.#proc = undefined;
+          if (!isReady) failed(new Error(reason));
+          else if (this.#stopped) return;
+          else if (
+            via === "mcp" && !this.#streaming &&
+            this.#log.lines().some(rejectsPermissionFlag)
+          ) {
+            this.#respawning = this.#fallBack();
+          } else sink.event({ kind: "exit", reason, at: Date.now() });
+        },
+        ...(this.#opts.onRaw ? { raw: this.#opts.onRaw } : {}),
+      },
     );
-    this.#id = spawned.id;
     const timer = setTimeout(
       () => failed(new Error("Claude Code did not start in time")),
       START_TIMEOUT_MS,
@@ -266,8 +281,17 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   async #write(line: string): Promise<void> {
-    if (!this.#host || !this.#id) throw new Error("the session is not running");
-    await this.#host.write(this.#id, line);
+    if (!this.#proc) throw new Error("the session is not running");
+    await this.#proc.write(line);
+  }
+
+  /** The system prompt in a temporary file (Windows, a batch-file `claude`); its path. */
+  #writePromptFile(prompt: string): string {
+    if (this.#promptFile) return this.#promptFile;
+    const path = joinLike(tempDir(), `qutty-prompt-${crypto.randomUUID()}.txt`);
+    writeFileAtomic(path, new TextEncoder().encode(prompt), 0o600);
+    this.#promptFile = path;
+    return path;
   }
 
   async send(message: AgentMessage): Promise<void> {
@@ -278,17 +302,25 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   async interrupt(): Promise<void> {
-    if (!this.#host || !this.#id) return;
-    await this.#host.write(
-      this.#id,
+    if (!this.#proc) return;
+    await this.#proc.write(
       interruptLine(`qutty-interrupt-${++this.#interrupts}`),
     );
   }
 
   stop(): void {
     this.#stopped = true;
-    if (this.#host && this.#id) this.#host.kill(this.#id);
+    this.#proc?.kill();
+    if (this.#promptFile) {
+      removeFile(this.#promptFile);
+      this.#promptFile = undefined;
+    }
   }
+}
+
+/** `Deno.env.get` (the Windows helpers take a reader). */
+export function envGet(name: string): string | undefined {
+  return Deno.env.get(name);
 }
 
 /** How long a CLI's `--version` may take. */
@@ -303,14 +335,18 @@ export async function cliVersionEvent(
   file: string,
 ): Promise<AgentEvent | undefined> {
   try {
-    const dir = file.slice(0, file.lastIndexOf("/")) || "/";
-    const out = await new Deno.Command(file, {
-      args: ["--version"],
+    // On Windows npm's `.cmd` shims go through cmd.exe (lib/agent/spawn.ts).
+    const run = Deno.build.os === "windows"
+      ? pipedLaunch(file, ["--version"], {}, envGet)
+      : { program: file, args: ["--version"], rawArguments: false };
+    const out = await new Deno.Command(run.program, {
+      args: run.args,
       stdin: "null",
       stdout: "piped",
       stderr: "null",
-      // An npm-installed CLI (`#!/usr/bin/env node`) needs `node` next to it.
-      env: { PATH: `${dir}:${Deno.env.get("PATH") ?? "/usr/bin:/bin"}` },
+      // An npm-installed CLI (`#!/usr/bin/env node`, npm's `.cmd`) needs `node` next to it.
+      env: { PATH: programPath(file) },
+      windowsRawArguments: run.rawArguments,
       signal: AbortSignal.timeout(VERSION_TIMEOUT_MS),
     }).output();
     const info = cliVersionInfo(cli, new TextDecoder().decode(out.stdout));

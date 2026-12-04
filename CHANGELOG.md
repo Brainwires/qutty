@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+## 0.8.20 — 2026-12-04
+
+- Windows (build from source): Coding tiles run Claude Code, Codex and
+  Antigravity there (`.exe` or npm `.cmd`, started with pipes; stopping ends the
+  whole process tree), with Windows paths in permission rules (no escape by
+  `..`, mixed separators, case or `\\?\` prefixes), Claude's session folders
+  found for past sessions, and resume lines in PowerShell or cmd form.
+- Windows: kept shells. The shell keeper listens on loopback TCP; the app and it
+  prove the token to each other (HMAC over both nonces) before anything else is
+  sent, and the port file sits in a folder only you can read. The packaged
+  `Qutty-x64.exe` carries `qutty-relay.exe`, so its agents reach the hub without
+  a source checkout.
+- Windows: the shell agent in PowerShell (5.1 and 7), Git Bash and WSL tiles,
+  installed from Settings → Agent integration only when you click Install.
+  Agents inside WSL tiles reach the hub through the Windows relay (interop), or
+  over the shared loopback on WSL 1 and mirrored networking. Hermes works with
+  its native Windows install and inside WSL.
+- Windows: the Docker sandbox with Docker Desktop (Linux containers). Each
+  project mounts at its own path (`/mnt/c/…`), projects inside WSL included; the
+  container reaches the hub at `host.docker.internal` while the hub keeps
+  listening on 127.0.0.1 only, token required.
+- Windows: the waiting-agents badge shows on the taskbar button once the Denext
+  runtime draws overlay icons there; "Flash the taskbar button" in Settings →
+  Agents (Linux: "Mark the window as urgent").
+- Coding tiles, every OS: "Allow always" no longer saves a rule for a command
+  with `^`, `%VAR%` or parentheses (it asks each time instead).
+
 ## 0.8.19 — 2026-12-04
 
 - Always on Top for a workspace window: Window → Always on Top in the menu bar

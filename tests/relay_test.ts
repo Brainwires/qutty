@@ -134,6 +134,21 @@ Deno.test({
       );
       const tools = (await client.listTools("hub")).map((t) => t.name);
       assert(tools.includes("send_message"));
+
+      // qutty-hook send: one line in, every line back (the shell agent's client in WSL).
+      f.hub.core.send({ role: "tile", tileId: "pty-2" }, "pty-1", "blue");
+      const unread = await run(
+        hook,
+        ["send", "2"],
+        env,
+        '{"qutty":"unread"}\n',
+      );
+      assertEquals(unread.code, 0, unread.err);
+      assertEquals(
+        unread.out,
+        `${f.hub.core.mailboxes.unread("pty-1")}\n`,
+      );
+      assert(f.hub.core.mailboxes.unread("pty-1") > 0);
     } finally {
       await client.disconnect("hub").catch(() => {});
       await f.dispose();

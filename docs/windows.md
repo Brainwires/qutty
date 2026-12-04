@@ -20,7 +20,9 @@ offers Windows.
   POSIX-only test suites marked `posixOnly`; a Windows unit-test job in CI.
 - **Phase A, terminals (done, see below).** ConPTY through the runtime's
   `Deno.openPty`, Windows shells, programs through `PATHEXT`, the foreground
-  process, kills, and the shell daemon over a named pipe.
+  process, kills, and the shell daemon, which keeps shells across a quit (on
+  127.0.0.1 with a port file and a token, an interim until named pipes can be
+  granted).
 - **Phase B, the agent hub (done, see below).** Every tile and the companion
   reach the hub over TCP on 127.0.0.1 with a token each (an interim until named
   pipes can be granted), through the qutty-relay shims. See
@@ -43,19 +45,20 @@ offers Windows.
   Codex sessions still start through `/bin/bash`, and its folder check wants a
   `/` path (the agent files, being rewritten). Until then agents run in terminal
   tiles, where the hub works.
-- **The hub on named pipes**, once Denext can grant the app's own per-user pipes
-  in a build (ask D1). The same grant brings back **kept shells across a quit**:
-  the PTY daemon's pipe cannot be opened by any Windows build today (below).
+- **The hub and the shell daemon on named pipes**, once Denext can grant the
+  app's own per-user pipes in a build (ask D1). Until then both listen on
+  127.0.0.1 behind a token; the daemon's pipe code is kept behind a switch
+  (`WINDOWS_PTYD_TRANSPORT` in `lib/ptyd/tcp.ts`).
 - **Signing and a release:** a code-signing certificate, then Windows in
   release.yml, the website's download buttons and an installer (`.msi`, which
-  the packager can already build with WiX 5). The package would also bundle the
-  relay and the voice library.
+  the packager can already build with WiX 5). The package carries the relay
+  already; it would also bundle the voice library.
 - **Denext asks for the taskbar:** an overlay icon for the waiting-agents badge,
   taskbar progress for downloads, a jump list, and an AppUserModelID for toasts
   from an unpacked build (see [Gaps](#gaps-asks-for-denext)).
-- Smaller: resuming an agent after a restart types a POSIX line (a PowerShell
-  one is a follow-up), the shell agent, the Docker sandbox, the hub in WSL
-  tiles.
+- Smaller: Ctrl+C cancelling a PowerShell shell-agent request, the WSL routes
+  and the Docker sandbox have not been run on a real PC yet (the checklist
+  below).
 
 ## Test it on a real PC
 
@@ -67,7 +70,7 @@ CI runs on a server image with no screen, so these need a person with a Windows
    that the README does not say.
 2. **The smoke test:**
    `powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1` ends
-   with `self-tests OK: menus, hub, pty`.
+   with `self-tests OK: menus, hub, pty, persist`.
 3. **Terminals.** + offers your shells (Windows Terminal's profiles if you have
    it: PowerShell, Command Prompt, Git Bash, your WSL distros). Each starts and
    takes typing; `exit` shows the banner with Ctrl+Shift+W; Enter restarts.
@@ -96,7 +99,70 @@ CI runs on a server image with no screen, so these need a person with a Windows
     `deno task desktop:package:windows --no-sign
     --format zip`, start
     `dist\Qutty-x64\Qutty-x64.exe`; copy the zip to another PC and note what
-    SmartScreen says.
+    SmartScreen says. `dist\Qutty-x64\qutty-relay.exe` is in the folder, and on
+    the other PC (no checkout) an agent in a terminal tile still lists `qutty`
+    in `/mcp`.
+14. **Kept shells:** Settings → Terminal → "Keep shells running after quitting"
+    on; run something in a tile (`ping -t localhost`), quit with "Keep Shells
+    Running", start Qutty again: the tile comes back with the command still
+    running. `%LOCALAPPDATA%\org.qutty.Qutty\ptyd\ptyd-1.port` exists while the
+    daemon runs, and `icacls` on that folder lists only you. Sign out and back
+    in: the tiles start fresh shells with their history dimmed.
+15. **The Docker sandbox** (Docker Desktop, WSL 2 backend). See
+    [The Docker sandbox](#the-docker-sandbox) for what each step relies on.
+    1. With Docker Desktop quit, Settings → Sandbox says "Docker Desktop is not
+       running"; switched to Windows containers, it says to switch to Linux
+       containers. In Linux containers mode the status turns ready.
+    2. Set the project to a folder with a space in its path
+       (`C:\Users\<you>\src\my app`), mode Shared container, open a sandboxed
+       terminal: it starts in `/mnt/c/Users/<you>/src/my app` (the project's own
+       path in WSL's form), `ls` lists the project, and a file made inside
+       (`touch x`) shows in Explorer as yours. A second project gets its own
+       folder inside, so `claude --resume` there lists only that project's
+       sessions.
+    3. In that tile `ls -l /usr/local/bin/qutty-*` shows the two wrappers, and
+       `qutty-hook say hi` makes the companion speak (the hub reached at
+       `host.docker.internal` over the token). Run
+       `netstat -ano | findstr <port>` (the port in `echo $QUTTY_HUB`) in
+       PowerShell on the host: the hub listens on `127.0.0.1` only.
+    4. A sandboxed Claude Code from the + menu: `/mcp` lists `qutty`, and
+       `list_peers` shows the host tiles too.
+    5. A project in WSL (`\\wsl$\Ubuntu\home\<you>\proj`, with Docker Desktop's
+       WSL integration on for that distro): the sandbox starts, `id` in a tile
+       shows your WSL user's ids, it starts in `/home/<you>/proj`, and a file
+       made there belongs to you in WSL. With the integration off, Settings says
+       how to turn it on.
+    6. A network share (`\\server\share\proj`) is refused with why.
+    7. Quit Qutty: the container stops (`docker ps` no longer lists
+       `qutty-sandbox-main`); with "Keep running" on, it stays.
+
+16. **Agents in a WSL tile** (needs a distro): Settings → Agent integration
+    lists "Claude Code (WSL: Ubuntu)" (and Codex, Hermes when installed there);
+    Install, open a new Ubuntu tile, run `claude`: `/mcp` lists `qutty`, the
+    tile shows the agent's state, and it can message an agent in a PowerShell
+    tile. Then, with `[interop] enabled=false` in `/etc/wsl.conf` and
+    `wsl --shutdown`: under NAT the row says "Not available in this WSL setup";
+    with `networkingMode=mirrored` in `.wslconfig` and the Linux relay built
+    (`deno task relay:build:linux`), Install again and `/mcp` works through the
+    Linux relay.
+17. **The shell agent in PowerShell**, in both Windows PowerShell and PowerShell
+    7 (after `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` if needed):
+    Install the PowerShell row, open a new tile, type
+    `, list the five biggest files`: the explanation prints, the command lands
+    in the prompt; Enter runs it. Ctrl+C while it thinks cancels. Run
+    `cmd /c exit 3`: the companion reacts to a failure (Settings → Companion).
+    Check your own prompt still draws as before, and Uninstall leaves the
+    profile as it was.
+18. **The shell agent in Git Bash:** Install the Git Bash row, open a Git Bash
+    tile, `, what is in this folder`.
+19. **The shell agent in a WSL tile** (needs a distro): Install "Shell agent
+    (bash, WSL: Ubuntu)" (and zsh if you use it); the distro's `~/.bashrc` has
+    the block and `~/.qutty/hub-relay` names `qutty-hook.exe`. Open a new Ubuntu
+    tile, `, list the five biggest files here`: the explanation prints and the
+    command lands in the prompt; a message sent from another tile shows the `📬`
+    notice. Then with interop off: on WSL 1 or mirrored networking, Install
+    again (the row said "Out of date") and the same request works over
+    `/dev/tcp`; under NAT the row says "Not available in this WSL setup".
 
 Report what you saw, with the log from the terminal you started Qutty in, in a
 GitHub issue.
@@ -118,18 +184,20 @@ the project folder. The bundle has the same least-privilege grants a package has
 - the agent hub's TCP endpoint works: Denext's baseline lets the app listen on
   loopback;
 - the relay is found in the checkout through the working directory
-  (`desktop/hub-relay.ts`: the module's own URL is inside the bundle);
-- the PTY daemon's named pipe cannot be opened (ask D1), so shells run in the
-  app and end at quit, in every Windows build for now.
+  (`desktop/hub-relay.ts`: the module's own URL is inside the bundle); a package
+  carries its own beside its `.exe`;
+- the PTY daemon listens on 127.0.0.1 (Denext's baseline grants loopback both
+  ways), so kept shells work in a source build and in a package.
 
 **The CI job** ("Build from source (Windows)", ci.yml) runs on a clean runner:
 setup-deno and rustup stand in for the winget lines (it checks the versions,
 `deno upgrade --version 2.9.8` and `rustup default` run as written), then
 `deno task relay:build`, the self-tests on the source build
-(`scripts/windows-selftests.ps1`: `menus`, `hub`, `pty`), the kept-shells
-self-test as an informational step (it fails until ask D1), the unsigned package
-(`deno task desktop:package:windows --no-sign --format zip`) and the `pty`
-self-test on the packaged `Qutty-x64.exe`. It picks the self-hosted
+(`scripts/windows-selftests.ps1`: `menus`, `hub`, `pty`, `persist`), the
+unsigned package (`deno task desktop:package:windows --no-sign --format zip`,
+checked to carry `qutty-relay.exe`) and the same four self-tests on the packaged
+`Qutty-x64.exe`, started outside the checkout so its `hub` test can only use the
+relay the package carries. Every step is required. It picks the self-hosted
 `windows-x64` pool like the unit job; the `windows_runner` dispatch input runs
 both on GitHub's `windows-2025` instead.
 
@@ -141,7 +209,7 @@ both on GitHub's `windows-2025` instead.
 | `menus`   | the menu bar as Windows has it: Shell, View, Window, Help, the Ctrl accelerators (`desktop/menus-selftest.ts`)                                   |
 | `hub`     | the relay installed as `qutty-mcp.exe` / `qutty-hook.exe`, a SessionStart hook and an MCP session over TCP + a token (`desktop/hub-selftest.ts`) |
 | `pty`     | a ConPTY shell (the default one) starts and computes 6*7 (`desktop/pty.ts`)                                                                      |
-| `persist` | a shell kept in the daemon across a quit (two launches); fails until ask D1                                                                      |
+| `persist` | the PTY daemon's round trip: a shell kept in the daemon across a quit (two launches), over 127.0.0.1, the port file and the token                |
 
 ### Voice
 
@@ -314,12 +382,16 @@ It does what the bash shims do: relays MCP's lines both ways, sends a hook's
 JSON and prints the hub's reply, `qutty-hook say …` for the companion, and exits
 quietly (0, nothing printed) outside Qutty or when the hub is gone. A copy in
 use (an agent from an earlier run still holds `qutty-mcp.exe`) is kept and
-replaced at a later start. Where the hub looks for the built relay:
-`QUTTY_RELAY`, then the checkout's
+replaced at a later start. Where the hub looks for the built relay: the
+package's own `qutty-relay.exe` beside its `.exe` (the package script copies it
+into the bundle, before the tree manifest and the signing, so both cover it:
+Denext's `desktop.bundle.libraries` puts native libraries there the same way but
+takes only libraries), then `QUTTY_RELAY`, then the checkout's
 `tools\qutty-relay\target\release\qutty-relay.exe`, found from the module's URL
 or, in the bundle `deno task desktop` compiles, from the working directory when
 that is a Qutty checkout. Without it the hub still runs, but no agent can reach
-it, and the log says how to build it. A package does not carry the relay yet.
+it, and the log says how to build it. Packaging stops when the relay is not
+built (`deno task relay:build` first).
 
 **The commands the agents run.** Each harness runs hook commands through its own
 shell on Windows, so each gets its own spelling (Jane Doe's profile as the
@@ -351,12 +423,12 @@ each tile's git checkout from a Windows folder, and "$EDITOR in a new tile"
 Notepad). The per-process folder (the companion's MCP config) is
 `%TEMP%\qutty\<pid>`; folders of processes that ended are removed at start.
 
-**Not on Windows yet** (Settings says so, with no Install button):
-
-- the shell agent (`qutty-agent` and the zsh / bash plugins);
-- Hermes (it runs in WSL);
-- the hub inside WSL tiles (Linux tools there cannot run the Windows relay);
-- the Docker sandbox (Phase C: off).
+**Not on Windows yet:** the shell agent in Command Prompt (it has no hooks for
+it; Settings says so). The hub inside WSL tiles, the shell agent in PowerShell,
+Git Bash and WSL, and Hermes are below in
+[WSL, the shell agent and Hermes](#wsl-the-shell-agent-and-hermes). The Docker
+sandbox's tiles reach the hub too, over the same TCP endpoint: see
+[The Docker sandbox](#the-docker-sandbox).
 
 What Windows CI checks: the relay is built (`deno task relay:build`) and run
 against a test hub (`tests/relay_test.ts`: its two names, an MCP session, hook
@@ -370,6 +442,145 @@ Not done in the off-limits agent files (they are being rewritten; a follow-up
 lands after): the Coding tile's own Claude Code and Codex sessions still start
 through `/bin/bash`, and its folder check wants a `/` path. Until then an agent
 tile (the Coding tile) does not start on Windows; agents in terminal tiles do.
+
+### WSL, the shell agent and Hermes
+
+**The hub inside WSL tiles** (lib/hub/wsl.ts). An agent started inside a WSL
+tile (`claude` in Ubuntu) reaches the hub through interop: WSL can start Windows
+programs, and a Windows program's 127.0.0.1 is the Windows loopback the hub
+listens on. So the agent's config in the distro points at the Windows relay by
+its Linux path, from `wslpath -u`:
+
+| Where (inside the distro)   | Command                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------- |
+| Claude Code and Codex hooks | `'/mnt/c/Users/Jane Doe/.qutty/bin/qutty-hook.exe' claude` (`… codex`): sh, as on Linux       |
+| MCP `command` (all three)   | `/mnt/c/Users/Jane Doe/.qutty/bin/qutty-mcp.exe`                                              |
+| Codex `env_vars`            | `QUTTY_SOCK`, `QUTTY_TILE_ID`, `QUTTY_HUB`, `QUTTY_TILE_TOKEN`, `WSLENV`                      |
+| Hermes `env`                | the same five, each `${NAME}`                                                                 |
+| The tile's environment      | `WSLENV=QUTTY_HUB:QUTTY_TILE_TOKEN:QUTTY_TILE_ID` (after any `WSLENV` of yours), set at spawn |
+
+`WSLENV` lists the variables WSL copies between Windows and Linux. A WSL tile
+gets the hub's three with no flag, which means both ways: into the distro when
+`wsl.exe` starts, and from the agent back out to `qutty-mcp.exe` when it starts
+the relay (with `/u` alone they would never reach the relay). Codex and Hermes
+start an MCP server with only the variables they are told to pass on, so
+`WSLENV` is one of them; Claude Code passes its whole environment. None of these
+is a path, so none needs `/p`.
+
+The files are the distro's own: `~/.claude.json`, `~/.claude/settings.json`,
+`~/.codex/config.toml`, `~/.hermes/config.yaml` in the Linux home, written by
+the same installer as on Linux, through Settings → Agent integration's Install
+button and only then. Each file operation runs inside the distro
+(`wsl.exe -d <distro> --exec /bin/sh -c …`: `cat`, an atomic `mv`, `chmod`,
+`readlink -f`), so a symlinked dotfile is edited at its target, as on Linux;
+what Install created is recorded in the distro's `~/.qutty/integration.json`.
+The rows ("Claude Code (WSL: Ubuntu)", …; Hermes's when `~/.hermes` or `hermes`
+is there) appear when the panel opens, which starts the distros once to probe
+them (`wsl.exe -d <distro> --exec /bin/sh -c <probe>`: the home folder,
+`/proc/sys/fs/binfmt_misc/WSLInterop`, `uname -r`, `wslinfo --networking-mode`,
+`wslpath -u`); Qutty's start does not.
+
+**When interop is off** (`[interop] enabled=false` in `/etc/wsl.conf`, so no
+`WSLInterop` entry), the Windows relay cannot run in the distro. The config then
+points at qutty-relay built for Linux (`deno task relay:build:linux`:
+`x86_64-unknown-linux-musl`, static, linked by `rust-lld`; it needs
+`rustup target add x86_64-unknown-linux-musl`), which Qutty copies, when it was
+built, to `%USERPROFILE%\.qutty\bin\linux\qutty-mcp` and `qutty-hook`
+(`/mnt/c/…/bin/linux/qutty-mcp` in the distro). It gets `QUTTY_HUB` straight
+from the tile and connects to 127.0.0.1, which reaches Windows only where the
+distro shares Windows' network:
+
+| WSL setup                                   | With interop  | Interop off                                    |
+| ------------------------------------------- | ------------- | ---------------------------------------------- |
+| WSL 1                                       | the exe       | the Linux relay                                |
+| WSL 2, `networkingMode=mirrored`            | the exe       | the Linux relay                                |
+| WSL 2, NAT (the default)                    | the exe       | not available: the row says why and what to do |
+| Windows' drives not mounted (automount off) | not available | not available                                  |
+
+Mirrored networking: Microsoft documents that in mirrored mode (Windows 11 22H2
+and later, `networkingMode=mirrored` under `[wsl2]` in `.wslconfig`) "the
+Windows host and WSL2 VM can connect to each other using `localhost`
+(127.0.0.1)", IPv4 only, which is what the hub uses. So the Linux relay works
+there, and Qutty offers it (the mode comes from `wslinfo`, or `.wslconfig` on an
+older WSL). Under NAT the distro has its own loopback; the hub listens on
+Windows' 127.0.0.1 only and does not open itself to the WSL network, so that
+case stays unavailable. CI's runners have no WSL: the pure parts are unit-tested
+(tests/hub_wsl_test.ts, including the probe and file scripts under a real `sh`
+on Linux), and a test that probes the machine's distros runs where there are
+any.
+
+**The shell agent on Windows.** The shell agent's plugins tell the terminal four
+things through OSC sequences (lib/shell-marks.ts, lib/osc7.ts), and talk to the
+hub for `,` requests and the unread notice:
+
+| Signal                | Sequence                                               | zsh     | bash           | PowerShell                      |
+| --------------------- | ------------------------------------------------------ | ------- | -------------- | ------------------------------- |
+| prompt starts         | `OSC 133;A`                                            | precmd  | PROMPT_COMMAND | the `prompt` function           |
+| input starts          | `OSC 133;B`                                            | (none)  | (none)         | the end of the prompt           |
+| command starts (busy) | `OSC 133;C;cmdline_url=<line>`                         | preexec | (none)         | `PSConsoleHostReadLine` returns |
+| command ends (idle)   | `OSC 133;D;<exit>[;cmdline_url=<line>][;duration=<s>]` | precmd  | PROMPT_COMMAND | the next `prompt`               |
+| the folder            | `OSC 7;file://<host>/C:/Users/me`                      | (none)  | (none)         | each `prompt`                   |
+
+`resources/shell/qutty.ps1` (Windows PowerShell 5.1 and PowerShell 7, ASCII so
+5.1 reads it right) wraps `prompt` and `PSConsoleHostReadLine`, and binds
+PSReadLine's Enter: a line starting with `,` goes to the hub over TCP + token
+(the same lines `qutty-agent` sends, `"shell":"powershell","os":"Windows"`), the
+explanation prints under it and the proposal replaces the buffer; any other line
+is accepted with the function Enter had. The exit status is 0 when `$?` says it
+succeeded, else the program's code when the command changed `$LASTEXITCODE`,
+else 1; `$?` and `$LASTEXITCODE` are put back before your own prompt runs.
+Settings → Agent integration's PowerShell row adds one line, between marker
+comments, to Windows PowerShell's and (when installed) PowerShell 7's `$PROFILE`
+(`Documents\WindowsPowerShell\…` and
+`Documents\PowerShell\Microsoft.PowerShell_profile.ps1`, under the Documents
+folder Windows records, which OneDrive may have moved):
+
+```powershell
+if (($env:QUTTY_SOCK -or $env:QUTTY_HUB) -and (Test-Path -LiteralPath "$env:USERPROFILE\.qutty\shell\qutty.ps1")) { . "$env:USERPROFILE\.qutty\shell\qutty.ps1" }
+```
+
+Only on Install; Uninstall removes exactly it. A profile runs only under an
+execution policy that allows local scripts (Windows PowerShell on Windows 10 and
+11 defaults to Restricted; the row says how to change it, Qutty does not). A
+UTF-8 byte-order mark is kept; a UTF-16 profile is refused, not rewritten. The
+Git Bash row is the bash one: the block goes into `%USERPROFILE%\.bashrc` (and
+`.bash_profile` when it exists) with the plugin as
+`'C:/Users/Jane Doe/.qutty/shell/qutty.bash'`, and `qutty-agent` reaches the hub
+with bash's `/dev/tcp`. Command Prompt has no prompt or line-editing hooks: its
+row says it is not supported. CI starts PowerShell 7 and Windows PowerShell in a
+ConPTY with the module loaded and checks the marks, the unread notice and a
+request against a fake hub (tests/shell_powershell_test.ts).
+
+**Hermes.** Its Windows installer (`iex (irm …/install.ps1)`, the `+` menu's
+install on demand) is native, not WSL: it installs into `%LOCALAPPDATA%\hermes`
+and keeps `config.yaml` there (or under `HERMES_HOME`). So the Hermes row on
+Windows writes `%LOCALAPPDATA%\hermes\config.yaml` with `qutty-mcp.exe`'s
+Windows path. A Hermes installed inside a WSL distro gets its own row there,
+like Claude Code and Codex. Its messages ("is not valid YAML", "already
+configures an MCP server named qutty") name the file they are about: the full
+Windows path, or `Ubuntu: ~/.hermes/config.yaml` for a distro's.
+
+**The shell agent inside WSL tiles.** Each distro gets "Shell agent (zsh, WSL:
+Ubuntu)" and "(bash, …)" rows. Install, and only Install, copies the plugins and
+`qutty-agent` into the distro's own `~/.qutty` (`shell/qutty.zsh`,
+`shell/qutty.bash`, `bin/qutty-agent`) and adds the Linux rc line to its
+`~/.zshrc` or `~/.bashrc` (and `~/.bash_profile` when it exists), all through
+`wsl.exe -d <distro> --exec /bin/sh`. The tile's `WSLENV` already brings
+`QUTTY_HUB` and `QUTTY_TILE_TOKEN` in. How `qutty-agent` reaches the hub:
+
+| WSL setup                            | Route                                                               |
+| ------------------------------------ | ------------------------------------------------------------------- |
+| interop on (drives mounted)          | `printf '%s\n' "$line" \| '/mnt/c/…/qutty-hook.exe' send <seconds>` |
+| interop off, WSL 1 or mirrored WSL 2 | bash's `/dev/tcp/127.0.0.1/<port>` (no Linux relay needed)          |
+| interop off, WSL 2 NAT               | not available: the row says why and what to change                  |
+
+With interop, Install writes the relay's path to the distro's
+`~/.qutty/hub-relay`; `qutty-agent` reads it from beside its own folder and
+sends each line through `qutty-hook.exe send <seconds>` (the relay's mode that
+sends one line and prints every line back until the hub closes). On the TCP
+route the file is removed. When the copies in the distro are older than this
+Qutty's, or the route changed, the row says "Out of date" and Install refreshes
+them.
 
 ## Phase C: what works
 
@@ -414,11 +625,98 @@ Programs are found on `PATH` with `PATHEXT` (`git` finds `git.exe`, `code` finds
 - **Skins, companion looks, downloads, voice.** Their folders are under
   `%APPDATA%\org.qutty.Qutty`, built with Windows separators. "Open folder" and
   a download's Open / Show in Explorer go through the shell.
-- **Docker sandbox.** Off on Windows for now. Settings → Sandbox says "not
-  available on Windows yet", and tiles run on the PC.
+- **Docker sandbox.** Works with Docker Desktop in Linux containers mode; see
+  [The Docker sandbox](#the-docker-sandbox).
 
 The shell calls run without COM initialization. Plain files, folders and URLs
 work. A shell extension that needs an apartment may fail, and its error says so.
+
+## The Docker sandbox
+
+Settings → Sandbox → Shared container runs sandboxed tiles in one Docker
+container per workspace, as on macOS (`lib/sandbox/windows.ts` holds the Windows
+rules, `desktop/sandbox.ts` runs them). It needs **Docker Desktop with Linux
+containers**.
+
+- **Finding Docker.** `docker.exe` on `PATH`, else
+  `%ProgramFiles%\Docker\Docker\resources\bin` or the per-user
+  `%LOCALAPPDATA%\Programs\Docker\Docker\resources\bin`. `docker info` tells the
+  states apart, and Settings says which: not installed, not running ("Start
+  Docker Desktop…"), or Windows containers mode ("…Switch to Linux containers").
+  Every docker command runs in a hidden ConPTY, like the rest of the app's
+  programs; a sandboxed tile is `docker exec -it …` through the same PTY path as
+  any program (no change to `desktop/pty.ts`).
+- **Mounts.** `-v <Windows path>:<target>`, which Docker Desktop's CLI takes as
+  is. No shell sits in between, so a space needs no quoting. For
+  `C:\Users\Jane Doe\src\my app` the container is created with:
+
+  ```
+  docker run -d --init --name qutty-sandbox-main --hostname qutty-sandbox
+    --label org.qutty.sandbox=1 --label org.qutty.config=<hash> --user 0:0
+    -e HOME=/root -e IS_SANDBOX=1
+    --mount type=volume,source=qutty-sandbox-home,target=/root
+    -v "C:\Users\Jane Doe\.qutty\sandbox:/opt/qutty:ro"
+    -v "C:\Users\Jane Doe\src\my app:/mnt/c/Users/Jane Doe/src/my app"
+    -w "/mnt/c/Users/Jane Doe/src/my app"
+    node:22-bookworm sh -c <entry script> qutty-sandbox /opt/qutty/bin
+  ```
+
+  (the quotes show where each argument starts and ends; none are passed). Each
+  project is mounted at its own path, as macOS mounts a project at its host
+  path: a drive folder in WSL's form (`C:\…` → `/mnt/c/…`, what a WSL user sees
+  too), a WSL folder at its Linux path. The home volume is shared by every
+  project, so this keeps the agents' per-folder state apart (Claude Code's
+  `~/.claude/projects/<folder>`, Codex's threads by folder): resuming in one
+  project never offers another's sessions. A tile opened in a subfolder starts
+  in the same subfolder inside. A WSL folder the sandbox needs for itself (`/`,
+  `/root`, `/home/qutty`, `/opt`, `/mnt`, `/usr`, …) is refused. A project
+  inside WSL (`\\wsl$\<distro>\…` or `\\wsl.localhost\<distro>\…`) cannot be
+  mounted by `docker.exe`: its container is created by the docker CLI inside
+  that distro (`wsl.exe -d <distro> --exec docker run …`, the same engine
+  through Docker Desktop's WSL integration), with the distro's own path and the
+  other mounts as `/mnt/c/…`. If that distro has no docker, Settings says to
+  turn on Docker Desktop → Settings → Resources → WSL integration for it. A
+  network share (`\\server\share\…`) is refused, with that reason.
+- **User.** Windows has no uid or gid (`getuid`/`getgid` are POSIX only and are
+  not called). On a drive folder the tiles run as root, as on macOS: Docker
+  Desktop's file sharing gives the files they make to your Windows user,
+  whatever their uid inside. On a folder inside WSL the Linux file system keeps
+  the uid, so the tiles run as the distro's default user (`id -u` / `id -g`
+  asked once through `wsl.exe`; 1000:1000 when that cannot be asked), set up
+  inside as on native Linux, with their home at `/home/qutty`.
+- **The hub.** A sandboxed tile gets `QUTTY_HUB=host.docker.internal:<port>` and
+  its own `QUTTY_TILE_TOKEN`, passed to `docker exec` by name (never on a
+  command line). Docker Desktop forwards `host.docker.internal` to the host's
+  loopback: its backend opens the connection on the host, as any program would,
+  so the hub's TCP endpoint stays on `127.0.0.1` only. It is never bound to
+  `0.0.0.0` or to a LAN address, and every connection still has to send a live
+  tile's token first. This is the same path the macOS sandbox has always used.
+  Turning the sandbox's network off (`--network none`) cuts the hub off too, as
+  on macOS.
+- **The shims inside.** The hub's own `~/.qutty` holds Windows files
+  (qutty-relay `.exe`s, configs with backslash paths). For the container the hub
+  also writes `~/.qutty\sandbox`: the bash shims `qutty-mcp` and `qutty-hook`
+  (they reach the hub over bash's `/dev/tcp`, else `nc`), and the Claude Code,
+  Codex, OpenCode and dsh configs that name them, all with LF line ends and
+  Linux paths. It is mounted read-only at `/opt/qutty`. The container's entry
+  script makes `/usr/local/bin/qutty-mcp` and `qutty-hook` wrappers that run
+  those scripts with `bash`, so a mount that loses the execute bit does not
+  matter. No Linux build of qutty-relay is needed. The image needs `bash`, as on
+  macOS.
+- **Shells and agents.** A picked Git Bash (or another POSIX shell) runs as its
+  name inside. PowerShell, cmd and WSL picks get the container's default shell
+  (bash, else sh). An agent runs by its bare name (`claude.cmd` → `claude`).
+- **Stopping with the app.** The keepalive (`docker exec -i … sh`) ends when the
+  app's hidden ConPTY closes. "Keep running" types `keep` and Enter into it, and
+  the script accepts the line with its carriage return.
+
+**What CI checks:** the pure parts only (`tests/sandbox_windows_test.ts`): the
+docker argv for paths with spaces, `\\wsl$`, `\\wsl.localhost` and shares; the
+Docker-state messages; the user choice; where a tile starts; the hub's container
+paths and Linux files (and, on the Windows runner, the files the hub writes and
+the wiring a sandboxed agent gets). GitHub's Windows runner has Docker in
+Windows containers mode only, so no Linux container runs there; item 15 of
+[Test it on a real PC](#test-it-on-a-real-pc) is the real check.
 
 ## Phase A: terminals
 
@@ -514,16 +812,48 @@ its tests pin the escaping. Windows CI also starts a real batch file with
 Keeping shells across a quit is built the same way as on macOS and Linux: the
 shells run in `qutty-ptyd`, a second headless process of the app's own
 executable, and the next launch finds them. CI checks the daemon itself on
-Windows (a shell kept over a named pipe, found again with its output and its
-variables); the path through the whole app is the `persist` self-test below,
-which CI runs as an informational step: it fails until the app can open the pipe
-(the last item below).
+Windows (a shell kept over loopback TCP and over a named pipe, found again with
+its output and its variables); the path through the whole app is the `persist`
+self-test below, which CI requires on the source build and on the package.
 
-- It is served on a named pipe, `\\.\pipe\org.qutty.Qutty.<user>.ptyd-<v>`
-  (`<user>` is a hash of the profile folder, `<v>` the protocol version),
-  through Denext's local IPC. The pipe is created with an ACL that admits this
-  user only, a second server can never share or replace it, and the app's side
-  refuses a pipe that another user serves.
+- **For now it listens on 127.0.0.1**, on a port Windows picks, as the agent hub
+  does (`lib/ptyd/tcp.ts`, `desktop/ptyd-tcp.ts`). The app finds it through the
+  port file `ptyd-<v>.port` (`<v>` the protocol version:
+  `{ v, port, token,
+  pid }`) in the per-user state folder
+  `%LOCALAPPDATA%\org.qutty.Qutty\ptyd` (local, not roaming). The token (32
+  random bytes, new at each daemon start) never crosses the connection: both
+  sides prove they know it, as Denext's detached sidecars do. The app sends
+  `hello <nonce>`; the daemon answers `challenge <its nonce> <proof>`; the app
+  checks that proof before it sends anything else, then sends `auth <proof>`;
+  the daemon checks it and answers `ok`. A proof is HMAC-SHA256 with the token
+  over `qutty-ptyd-v1|<server or client>|<app nonce>|<daemon nonce>` (WebCrypto,
+  checked with `crypto.subtle.verify`), so a proof from another connection or
+  for the other side does not pass. A failed proof, a malformed or overlong line
+  (over 256 bytes), or no handshake within 5 seconds closes the connection
+  before a request is read. Then the protocol is the same as on macOS and Linux
+  (protocol 1, `features`). A process that took the port (between the app's lock
+  check and its connect) gets a nonce and nothing secret: no token, no
+  terminal's environment.
+- **The folder admits only you.** It is made with a protected ACL that has one
+  entry, full control for the current user's SID, inherited by the files in it
+  (not the Administrators or SYSTEM that a profile folder also admits). Where
+  that cannot be set, the folder keeps the ACL it inherits, the log says so, and
+  the token is as private as your profile. Any program of any user can reach the
+  port, but nothing gets past it without the token.
+- **One daemon per version, and stale files.** The daemon holds an exclusive
+  lock on `ptyd-<v>.lock` beside the port file for its whole life (the OS
+  releases it when the daemon exits, crashed or killed), and only the lock's
+  holder writes the port file. A second daemon (two launches at once) finds the
+  lock taken and exits; the app connects only when the lock is held, so a port
+  file left by a daemon that died (whose port may belong to another program by
+  now) is never connected to, and the next daemon replaces it. At its exit the
+  daemon removes the port file, then lets go of the lock.
+- **The named pipe stays behind a switch** for when Denext can grant the app's
+  own pipes (ask D1): `\\.\pipe\org.qutty.Qutty.<user>.ptyd-<v>` (`<user>` is a
+  hash of the profile folder), served through Denext's local IPC with an ACL
+  that admits this user only. `QUTTY_PTYD_TRANSPORT=pipe` tries it for one run;
+  `WINDOWS_PTYD_TRANSPORT` in `lib/ptyd/tcp.ts` makes it the default.
 - It is started detached, which on Windows means outside the app's job object
   (`CREATE_BREAKAWAY_FROM_JOB`) and in a process group of its own, so the app's
   exit does not take it.
@@ -535,17 +865,16 @@ which CI runs as an informational step: it fails until the app can open the pipe
   runs from the install folder before it replaces the files, and the daemon is
   the app's executable. Quit Qutty before you upgrade and expect new shells
   afterwards. (On macOS and Linux the daemon survives an update.)
-- **Not in any Windows build yet.** The app cannot open the pipe: the runtime
-  checks a pipe path like a unix socket path (read and write access to it and
-  the network grant `unix:<path>`), the pipe's name has the per-user hash in it,
-  and `desktop.extraPermissions` can neither name a per-user path nor differ by
-  OS. Qutty therefore bakes no grant for it. `deno task desktop` does not help:
-  `denext desktop run` compiles the app with the same grants as a package (Phase
-  E found this; it is not `deno run -A`). So the daemon does not start and the
-  shells run in the app (they end at quit), which is the app's ordinary
-  fallback; the log says `pty: no PTY daemon`. This waits on Denext (ask D1): a
-  network grant that expands a per-user token, or one for the app's own
-  `localIpcPath` names.
+- **Why not the pipe today.** No build can open it: the runtime checks a pipe
+  path like a unix socket path (read and write access to it and the network
+  grant `unix:<path>`), the pipe's name has the per-user hash in it, and
+  `desktop.extraPermissions` can neither name a per-user path nor differ by OS.
+  `deno task desktop` does not help: `denext desktop run` compiles the app with
+  the same grants as a package. Loopback TCP needs none of that: Denext's
+  baseline grants 127.0.0.1 both ways, and the files go through kernel32 like
+  every file the app writes. If the daemon still cannot start, the shells run in
+  the app (they end at quit), the app's ordinary fallback; the log says
+  `pty: no PTY daemon`.
 
 ### Limits of Phase A
 
@@ -557,7 +886,6 @@ which CI runs as an informational step: it fails until the app can open the pipe
   own configuration.
 - A Windows Terminal profile's own arguments and starting folder are not used,
   only its program.
-- No Windows build keeps shells across a quit yet (see above).
 
 ### Self-tests
 
@@ -565,14 +893,15 @@ The app's own checks (`QUTTY_PTY_SELFTEST=1`, `persist`, `detach`, `menus`,
 `hub`) are ported: what they type is each shell's own syntax (PowerShell,
 cmd.exe or a POSIX shell, `lib/shells/windows.ts`), and nothing in them needs
 libc. `scripts/windows-selftests.ps1` runs them headless under a throwaway
-profile, so your own app data and kept shells are untouched (the daemon's pipe
-is named after the profile folder, so it is a different pipe; `DENO_DIR` keeps
-Deno's cache where it is), and CI runs that script
+profile, so your own app data and kept shells are untouched (the daemon's port
+file and lock are in the throwaway `LOCALAPPDATA`, so it is a different daemon;
+`DENO_DIR` keeps Deno's cache where it is), and CI runs that script
 ([Phase E](#phase-e-building-from-source)):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1                 # menus, hub, pty
-powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests persist  # fails until ask D1
+powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1                 # menus, hub, pty, persist
+powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests persist  # the daemon's round trip alone
+powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe  # the package
 ```
 
 Each test logs `… self-test: OK` and exits 0, or `FAILED` and exits 1. `detach`
@@ -593,3 +922,12 @@ not in the script.
   POSIX signals takes `{ ignore: posixOnly }` from `tests/os_helpers.ts`; a
   Windows-only one takes `windowsOnly`. A terminal no longer needs either: a
   test that starts a shell names one the OS has (`%ComSpec%` on Windows).
+
+## Coding tiles
+
+Coding tiles (Claude Code, Codex, Antigravity, Ollama, Anthropic API) work on a
+source build. Each CLI runs as a piped child process instead of in a hidden PTY:
+an `.exe` directly, npm's `.cmd` shims through cmd.exe with Qutty's escaped
+command line. Windows paths, Claude Code's `%USERPROFILE%\.claude\projects`
+slugs and the resume line per shell (PowerShell, cmd.exe) are handled. Details
+and limits: [Coding tiles → Windows](coding-tiles.md#windows).

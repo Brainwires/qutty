@@ -168,17 +168,18 @@ Deno.test(
     ignore: windowsOnly,
   },
   () => {
+    // The pipe is behind a switch until Denext can grant it (lib/ptyd/tcp.ts): asked for here.
     assertEquals(
-      ptydSocketPath("", 2, "abc123"),
+      ptydSocketPath("", 2, "abc123", "pipe"),
       "\\\\.\\pipe\\org.qutty.Qutty.abc123.ptyd-2",
     );
     assertEquals(
-      ptydSocketPath("C:\\ignored", 7, "abc123"),
+      ptydSocketPath("C:\\ignored", 7, "abc123", "pipe"),
       "\\\\.\\pipe\\org.qutty.Qutty.abc123.ptyd-7",
     );
     // Without a user: Denext's hash of the profile folder, the same at every call.
-    const own = ptydSocketPath("");
+    const own = ptydSocketPath("", undefined, undefined, "pipe");
     assert(isPipePath(own), own);
-    assertEquals(ptydSocketPath(""), own);
+    assertEquals(ptydSocketPath("", undefined, undefined, "pipe"), own);
   },
 );

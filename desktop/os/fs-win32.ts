@@ -169,6 +169,32 @@ export function deleteFile(path: string): boolean {
   return kernel32().DeleteFileW(wideString(path)) !== 0;
 }
 
+const OPEN_ALWAYS = 4;
+const FILE_SHARE_ALL = 0x1 | 0x2 | 0x4;
+
+/**
+ * Create the empty file `path` unless it exists (`CreateFileW(OPEN_ALWAYS)`: an existing file is
+ * opened and left as it is, never truncated or replaced). The PTY daemon's lock file
+ * (desktop/ptyd-tcp.ts): replacing one that another process holds locked would let two holders
+ * lock two different files. Not exported through desktop/libc.ts.
+ */
+export function createFileIfMissing(path: string): void {
+  const k = kernel32();
+  const h = k.CreateFileW(
+    wideString(path),
+    GENERIC_WRITE,
+    FILE_SHARE_ALL,
+    null,
+    OPEN_ALWAYS,
+    FILE_ATTRIBUTE_NORMAL,
+    null,
+  );
+  if (invalid(h)) {
+    throw new Error(`cannot create ${path} (error ${k.GetLastError()})`);
+  }
+  k.CloseHandle(h);
+}
+
 /** `RemoveDirectoryW(path)`: true when the (empty) folder was removed. */
 export function removeDirectory(path: string): boolean {
   return kernel32().RemoveDirectoryW(wideString(path)) !== 0;

@@ -27,6 +27,7 @@
 
 import type { ToolDetail } from "./adapter.ts";
 import type { Row } from "./transcript.ts";
+import { isStrictlyUnder, normalizeAgentPath, relativeTo } from "./paths.ts";
 
 type ToolRow = Extract<Row, { type: "tool" }>;
 
@@ -70,23 +71,21 @@ export interface ChangedFile {
 const str = (v: unknown): string | undefined =>
   typeof v === "string" ? v : undefined;
 
-/** `path` made absolute against `cwd`, with `.` and `..` resolved. */
+/**
+ * `path` made absolute against `cwd`, with `.` and `..` resolved (a Windows path too: either
+ * separator, written with `\\`; lib/agent/paths.ts). A path that cannot be made absolute comes
+ * back as it was given.
+ */
 export function absPath(path: string, cwd?: string): string {
-  const joined = path.startsWith("/") || !cwd ? path : `${cwd}/${path}`;
-  const out: string[] = [];
-  for (const part of joined.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") out.pop();
-    else out.push(part);
-  }
-  return `/${out.join("/")}`;
+  return normalizeAgentPath(path, cwd) ?? path;
 }
 
-/** Whether `path` is inside folder `dir` (both absolute). */
+/**
+ * Whether `path` is inside folder `dir` (both absolute; a Windows path's case is ignored, either
+ * separator).
+ */
 export function isInside(path: string, dir: string): boolean {
-  const base = absPath(dir);
-  const p = absPath(path);
-  return base === "/" ? true : p.startsWith(`${base}/`);
+  return isStrictlyUnder(absPath(path), absPath(dir));
 }
 
 function editsOf(row: ToolRow): TextEdit[] {
@@ -446,7 +445,11 @@ export async function revertFiles(
       out.push({ path, ok: false, reason: "not changed by this session" });
       continue;
     }
-    if (!isInside(path, cwd)) {
+    // Strictly: a Windows path Windows could read otherwise is never written (lib/agent/paths.ts).
+    if (
+      !isInside(path, cwd) ||
+      normalizeAgentPath(target.path, cwd, true) === undefined
+    ) {
       out.push({ path, ok: false, reason: "outside the session's folder" });
       continue;
     }
@@ -473,8 +476,8 @@ export async function revertFiles(
 /** A path relative to `cwd` when inside it (the Changes tab's labels). */
 export function shortPath(path: string, cwd?: string): string {
   if (!cwd) return path;
-  const base = absPath(cwd);
-  return path.startsWith(`${base}/`) ? path.slice(base.length + 1) : path;
+  const rel = relativeTo(path, absPath(cwd));
+  return rel && rel !== "." ? rel : path;
 }
 
 /** The first new line a file's changes touch (where "Open in editor" goes). */

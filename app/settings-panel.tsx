@@ -798,6 +798,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <SandboxSettingsSection
           settings={settings.sandbox}
           backend={props.backend}
+          windows={props.platform === "win"}
           onChange={props.onSandbox}
         />
       </SettingsGroup>
@@ -837,6 +838,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
             bounce={settings.bounceForPermission}
             onNotify={props.onNotifyAgents}
             onBounce={props.onBounceForPermission}
+            platform={props.platform}
           />
         </SettingsGroup>
         <SettingsGroup title="Presets" testid="presets-section">

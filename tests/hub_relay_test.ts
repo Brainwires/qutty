@@ -5,10 +5,46 @@
 import { assertEquals, assertStringIncludes } from "@std/assert";
 import { join } from "@std/path";
 import {
+  bundledRelay,
   installRelay,
+  linuxRelayCandidates,
   quttyCheckout,
   relayCandidates,
 } from "../desktop/hub-relay.ts";
+
+Deno.test("Linux relay candidates (WSL with interop off): QUTTY_RELAY_LINUX, then the musl build", () => {
+  assertEquals(
+    linuxRelayCandidates({
+      env: "D:\\dev\\qutty-relay",
+      moduleUrl: "file:///C:/src/qutty/desktop/hub-relay.ts",
+      checkout: "C:\\src\\qutty",
+    }),
+    [
+      "D:\\dev\\qutty-relay",
+      "C:/src/qutty/tools/qutty-relay/target/x86_64-unknown-linux-musl/release/qutty-relay",
+      "C:\\src\\qutty\\tools\\qutty-relay\\target\\x86_64-unknown-linux-musl\\release\\qutty-relay",
+    ],
+  );
+});
+
+Deno.test("the Linux relay, when built (CI's Windows job builds it), is a static x86-64 ELF", () => {
+  const path = linuxRelayCandidates({
+    moduleUrl: new URL("../desktop/hub-relay.ts", import.meta.url).href,
+  })[0];
+  let bytes: Uint8Array;
+  try {
+    bytes = Deno.readFileSync(path);
+  } catch {
+    return; // Not built here (`deno task relay:build:linux`).
+  }
+  // ELF, 64-bit, little-endian; machine x86-64 (0x3e).
+  assertEquals([...bytes.subarray(0, 6)], [0x7f, 0x45, 0x4c, 0x46, 2, 1]);
+  assertEquals(bytes[18], 0x3e);
+  // No dynamic loader named: static, so it runs in any distro.
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 4096));
+  assertEquals(head.includes("ld-linux"), false);
+  assertEquals(head.includes("ld-musl"), false);
+});
 
 Deno.test("relay candidates: QUTTY_RELAY, then the checkout's cargo output", () => {
   assertEquals(
@@ -42,6 +78,54 @@ Deno.test("relay candidates: QUTTY_RELAY, then the checkout's cargo output", () 
       "C:\\src\\qutty\\tools\\qutty-relay\\target\\release\\qutty-relay.exe",
     ],
   );
+});
+
+Deno.test("relay candidates: a package's own relay beside its .exe comes first", () => {
+  assertEquals(
+    bundledRelay("C:\\Users\\me\\Qutty-x64\\Qutty-x64.exe"),
+    "C:\\Users\\me\\Qutty-x64\\qutty-relay.exe",
+  );
+  assertEquals(
+    bundledRelay("C:/Program Files/Qutty/Qutty.exe"),
+    "C:/Program Files/Qutty/qutty-relay.exe",
+  );
+  // `deno run` (the tests, a developer's run): the Deno CLI's folder is not Qutty's.
+  assertEquals(bundledRelay("C:\\Users\\me\\.deno\\bin\\deno.exe"), undefined);
+  assertEquals(bundledRelay("/usr/local/bin/deno"), undefined);
+  assertEquals(bundledRelay(undefined), undefined);
+  assertEquals(
+    relayCandidates({
+      bundled: "C:\\Q\\qutty-relay.exe",
+      env: "D:\\dev\\qutty-relay.exe",
+      moduleUrl: "file:///C:/src/qutty/desktop/hub-relay.ts",
+      checkout: "C:\\src\\qutty",
+    }),
+    [
+      "C:\\Q\\qutty-relay.exe",
+      "D:\\dev\\qutty-relay.exe",
+      "C:/src/qutty/tools/qutty-relay/target/release/qutty-relay.exe",
+      "C:\\src\\qutty\\tools\\qutty-relay\\target\\release\\qutty-relay.exe",
+    ],
+  );
+});
+
+Deno.test("installRelay: a package's relay wins over a checkout's", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "qutty-relay-bundled-" });
+  try {
+    const bundled = join(dir, "qutty-relay.exe");
+    const checkout = join(dir, "checkout.exe");
+    Deno.writeFileSync(bundled, new Uint8Array([77, 90, 9]));
+    Deno.writeFileSync(checkout, new Uint8Array([77, 90, 1]));
+    const mcp = join(dir, "qutty-mcp.exe");
+    const result = installRelay(
+      [mcp],
+      relayCandidates({ bundled, env: checkout }),
+    );
+    assertEquals(result, { ok: true, from: bundled });
+    assertEquals([...Deno.readFileSync(mcp)], [77, 90, 9]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("quttyCheckout: only a folder with Qutty's deno.json and the relay's sources", async () => {

@@ -1,6 +1,6 @@
 {
   "//": "Denext comes from JSR. To dogfood a local checkout instead, add \"links\": [\"../denext\"].",
-  "version": "0.8.19",
+  "version": "0.8.20",
   "license": "MIT",
   "tasks": {
     "dev": "deno run -A jsr:@denext/denext@^4.24.0/cli dev .",
@@ -19,6 +19,7 @@
     "install": "sh scripts/install-macos.sh",
     "audio:lib": "deno run -A scripts/build-audio-lib.ts",
     "relay:build": "cargo build --release --locked --manifest-path tools/qutty-relay/Cargo.toml",
+    "relay:build:linux": "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --locked --manifest-path tools/qutty-relay/Cargo.toml --target x86_64-unknown-linux-musl",
     "fallow": "fallow dead-code -q && fallow dupes -q && fallow health -q --min-score 85"
   },
   "allowScripts": {

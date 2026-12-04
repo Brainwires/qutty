@@ -13,12 +13,20 @@
  * `~/.bashrc`, so the block also goes into `~/.bash_profile` when that file exists (the plugin
  * loads once even when both run).
  *
+ * Windows: the bash row is Git Bash's (`%USERPROFILE%\.bashrc`, the plugin's path written with
+ * forward slashes, which MSYS reads); the PowerShell row puts a dot-source of
+ * `~\.qutty\shell\qutty.ps1` (resources/shell/qutty.ps1) into each PowerShell's `$PROFILE`
+ * (Windows PowerShell 5.1's and PowerShell 7's, the files the caller names), never silently; zsh
+ * and Command Prompt have rows that say why they cannot have it. A file that is not UTF-8 (a
+ * UTF-16 profile, as Windows PowerShell's `Out-File` writes) is refused, not rewritten; a UTF-8
+ * byte-order mark is kept when the caller's {@linkcode ConfigFs} hands it over.
+ *
  * @module
  */
 
 import type { ConfigFs } from "./integration.ts";
-import { type HubPaths, shellQuote } from "./launch.ts";
-import { joinLike } from "../os-path.ts";
+import { type HubPaths, isWindowsHub, shellQuote } from "./launch.ts";
+import { isWindowsAbsolute, joinLike, toSlashes } from "../os-path.ts";
 import type { IntegrationStatus, ShellTarget } from "./protocol.ts";
 
 /** The shell agent's files under `~/.qutty`. */
@@ -29,6 +37,8 @@ export interface ShellAgentPaths {
   dir: string;
   zsh: string;
   bash: string;
+  /** `~/.qutty/shell/qutty.ps1` */
+  powershell: string;
   /** What Install created (`~/.qutty/shell-integration.json`). */
   state: string;
 }
@@ -40,15 +50,19 @@ export function shellAgentPaths(paths: HubPaths): ShellAgentPaths {
     dir,
     zsh: joinLike(dir, "qutty.zsh"),
     bash: joinLike(dir, "qutty.bash"),
+    powershell: joinLike(dir, "qutty.ps1"),
     state: joinLike(paths.dir, "shell-integration.json"),
   };
 }
 
 export const isShellTarget = (t: string): t is ShellTarget =>
-  t === "zsh" || t === "bash";
+  t === "zsh" || t === "bash" || t === "powershell" || t === "cmd";
 
 const BEGIN =
   "# >>> qutty shell agent (Settings → Agent integration; Uninstall removes this block) >>>";
+/** The PowerShell profile's: ASCII (Windows PowerShell reads a profile without a BOM as ANSI). */
+const BEGIN_PS =
+  "# >>> qutty shell agent (Settings > Agent integration; Uninstall removes this block) >>>";
 const END = "# <<< qutty shell agent <<<";
 
 /** The block's body: source the plugin, only inside a Qutty tile. */
@@ -57,21 +71,58 @@ export function shellRcLine(plugin: string): string {
   return `if [ -n "\${QUTTY_SOCK-}\${QUTTY_HUB-}" ] && [ -r ${p} ]; then . ${p}; fi`;
 }
 
-const blockFor = (plugin: string) =>
-  `${BEGIN}\n${shellRcLine(plugin)}\n${END}\n`;
+/**
+ * The PowerShell profile's line: dot-source qutty.ps1, only inside a Qutty tile. Under the home
+ * folder the path is spelled from `$env:USERPROFILE`, so the profile stays ASCII whatever the
+ * user's name is; elsewhere it is a literal string.
+ */
+export function powershellProfileLine(plugin: string, home: string): string {
+  const path = plugin.startsWith(`${home}\\`)
+    ? `"$env:USERPROFILE${plugin.slice(home.length).replace(/[`$"]/g, "`$&")}"`
+    : `'${plugin.replace(/'/g, "''")}'`;
+  return `if (($env:QUTTY_SOCK -or $env:QUTTY_HUB) -and (Test-Path -LiteralPath ${path})) { . ${path} }`;
+}
 
-/** Where the block is: from its BEGIN line to after END's newline. */
-function findBlock(text: string): { start: number; end: number } | undefined {
-  let start = 0;
-  if (!text.startsWith(`${BEGIN}\n`)) {
-    const i = text.indexOf(`\n${BEGIN}\n`);
-    if (i < 0) return undefined;
-    start = i + 1;
+/** The markers and the line of `target`'s block. */
+function blockParts(
+  target: ShellTarget,
+  sp: ShellAgentPaths,
+  home: string,
+): { begin: string; line: string } {
+  if (target === "powershell") {
+    return {
+      begin: BEGIN_PS,
+      line: powershellProfileLine(sp.powershell, home),
+    };
   }
-  const e = text.indexOf(`\n${END}`, start);
-  if (e < 0) return undefined;
-  const after = e + 1 + END.length;
-  return { start, end: text[after] === "\n" ? after + 1 : after };
+  const plugin = target === "zsh" ? sp.zsh : sp.bash;
+  // Git Bash reads `C:/Users/...`; a backslash path would need MSYS's conversion.
+  return {
+    begin: BEGIN,
+    line: shellRcLine(isWindowsAbsolute(plugin) ? toSlashes(plugin) : plugin),
+  };
+}
+
+const blockText = (b: { begin: string; line: string }) =>
+  `${b.begin}\n${b.line}\n${END}\n`;
+
+/** Where the block is: from its BEGIN line (either spelling) to after END's newline. */
+function findBlock(text: string): { start: number; end: number } | undefined {
+  for (const begin of [BEGIN, BEGIN_PS]) {
+    let start = -1;
+    if (text.startsWith(`${begin}\n`)) start = 0;
+    else if (text.startsWith(`\uFEFF${begin}\n`)) start = 1;
+    else {
+      const i = text.indexOf(`\n${begin}\n`);
+      if (i >= 0) start = i + 1;
+    }
+    if (start < 0) continue;
+    const e = text.indexOf(`\n${END}`, start);
+    if (e < 0) return undefined;
+    const after = e + 1 + END.length;
+    return { start, end: text[after] === "\n" ? after + 1 : after };
+  }
+  return undefined;
 }
 
 /** What Install did to one rc file. */
@@ -89,10 +140,9 @@ type ShellState = Record<string, RcState>;
 /** `text` with the block added (or refreshed in place). */
 function withBlock(
   text: string | undefined,
-  plugin: string,
+  block: string,
   st: RcState,
 ): string {
-  const block = blockFor(plugin);
   if (text === undefined) {
     st.created = true;
     return block;
@@ -117,16 +167,46 @@ function withoutBlock(text: string, st: RcState): string | undefined {
   return out === "" && st.created ? undefined : out;
 }
 
-/** The rc files of a target: `~/.zshrc`; `~/.bashrc` (+ `~/.bash_profile` when it exists). */
+/** What the rows need beyond the home folder. */
+export interface ShellRcOptions {
+  /**
+   * Windows: the `$PROFILE` files (CurrentUserCurrentHost) of the PowerShells on this PC,
+   * Windows PowerShell 5.1's first (`Documents\WindowsPowerShell\...`), then PowerShell 7's.
+   */
+  powershellProfiles?: readonly string[];
+}
+
+/**
+ * The `$PROFILE` files of Windows PowerShell 5.1 and (when it is installed) PowerShell 7 under
+ * the Documents folder `documents` (the user's, which OneDrive may have moved).
+ */
+export function powershellProfilePaths(
+  documents: string,
+  pwsh: boolean,
+): string[] {
+  const file = "Microsoft.PowerShell_profile.ps1";
+  return [
+    joinLike(documents, "WindowsPowerShell", file),
+    ...(pwsh ? [joinLike(documents, "PowerShell", file)] : []),
+  ];
+}
+
+/**
+ * The rc files of a target: `~/.zshrc`; `~/.bashrc` (+ `~/.bash_profile` when it exists); the
+ * PowerShell profiles; none for Command Prompt.
+ */
 async function rcFiles(
   fs: ConfigFs,
   home: string,
   target: ShellTarget,
+  opts: ShellRcOptions,
 ): Promise<string[]> {
-  if (target === "zsh") return [`${home}/.zshrc`];
-  const profile = `${home}/.bash_profile`;
+  if (target === "powershell") return [...(opts.powershellProfiles ?? [])];
+  if (target === "cmd") return [];
+  if (target === "zsh") return [joinLike(home, ".zshrc")];
+  const profile = joinLike(home, ".bash_profile");
   const hasProfile = await fs.read(await fs.realPath(profile)) !== undefined;
-  return [`${home}/.bashrc`, ...(hasProfile ? [profile] : [])];
+  return [joinLike(home, ".bashrc"), ...(hasProfile ? [profile] : [])];
 }
 
 async function readState(fs: ConfigFs, path: string): Promise<ShellState> {
@@ -146,6 +226,11 @@ async function change(
 ): Promise<void> {
   const real = await fs.realPath(path);
   const text = await fs.read(real);
+  if (text?.includes("\0")) {
+    throw new Error(
+      `${path} is not UTF-8 text (UTF-16?); add the line Install shows by hand`,
+    );
+  }
   const next = fn(text);
   if (next === text) return;
   const mode = await fs.mode(real) ?? 0o644;
@@ -157,9 +242,6 @@ async function change(
   else await fs.write(real, next, mode);
 }
 
-const pluginOf = (sp: ShellAgentPaths, target: ShellTarget) =>
-  target === "zsh" ? sp.zsh : sp.bash;
-
 /** Apply `edit` to each of the target's rc files, keeping what it records in the state file. */
 async function editRcFiles(
   fs: ConfigFs,
@@ -168,16 +250,18 @@ async function editRcFiles(
   target: ShellTarget,
   edit: (
     text: string | undefined,
-    plugin: string,
+    block: string,
     st: RcState,
   ) => string | undefined,
   keep: boolean,
+  opts: ShellRcOptions,
 ): Promise<void> {
   const sp = shellAgentPaths(paths);
   const state = await readState(fs, sp.state);
-  for (const file of await rcFiles(fs, home, target)) {
+  const block = blockText(blockParts(target, sp, home));
+  for (const file of await rcFiles(fs, home, target, opts)) {
     const st: RcState = state[file] ?? {};
-    await change(fs, file, (t) => edit(t, pluginOf(sp, target), st));
+    await change(fs, file, (t) => edit(t, block, st));
     if (keep) state[file] = st;
     else delete state[file];
   }
@@ -190,8 +274,9 @@ export function installShellRc(
   home: string,
   paths: HubPaths,
   target: ShellTarget,
+  opts: ShellRcOptions = {},
 ): Promise<void> {
-  return editRcFiles(fs, home, paths, target, withBlock, true);
+  return editRcFiles(fs, home, paths, target, withBlock, true, opts);
 }
 
 /** Remove exactly the opt-in from the target's rc file(s). */
@@ -200,46 +285,105 @@ export function uninstallShellRc(
   home: string,
   paths: HubPaths,
   target: ShellTarget,
+  opts: ShellRcOptions = {},
 ): Promise<void> {
   return editRcFiles(
     fs,
     home,
     paths,
     target,
-    (t, _plugin, st) => t === undefined ? t : withoutBlock(t, st),
+    (t, _block, st) => t === undefined ? t : withoutBlock(t, st),
     false,
+    opts,
   );
 }
 
-/** The panel's rows for zsh and bash: installed or not, and exactly what Install adds. */
+/** Why `target` has no shell agent with `paths` (`undefined`: it can be installed). */
+export function shellUnavailable(
+  paths: HubPaths,
+  target: ShellTarget,
+): string | undefined {
+  if (!isWindowsHub(paths)) {
+    return target === "powershell" || target === "cmd"
+      ? "The PowerShell and Command Prompt rows are for Windows."
+      : undefined;
+  }
+  if (target === "zsh") {
+    return "zsh is not a Windows shell. In Git Bash use the bash row, and in PowerShell the " +
+      "PowerShell row.";
+  }
+  if (target === "cmd") {
+    return "Command Prompt (cmd.exe) is not supported: it has no prompt or line-editing hooks " +
+      "for the shell agent. Use PowerShell or Git Bash.";
+  }
+  return undefined;
+}
+
+const ROW_LABELS: Record<ShellTarget, string> = {
+  zsh: "Shell agent (zsh)",
+  bash: "Shell agent (bash)",
+  powershell: "Shell agent (PowerShell)",
+  cmd: "Shell agent (Command Prompt)",
+};
+
+const NOTE =
+  "In a Qutty tile, a line starting with “, ” goes to the model; the proposed command lands " +
+  "in your prompt, never run for you. Open a new tile after installing.";
+
+/** PowerShell's note: the same, and the execution policy a profile needs. */
+const NOTE_PS =
+  `${NOTE} A profile runs only under an execution policy that allows local ` +
+  "scripts; Windows PowerShell's default on Windows 10 and 11 is Restricted " +
+  "(Set-ExecutionPolicy -Scope CurrentUser RemoteSigned changes it). Windows PowerShell 5.1 " +
+  "and PowerShell 7 each have a profile: Install writes both.";
+
+/**
+ * The panel's rows: zsh and bash; on Windows zsh (unavailable), Git Bash, PowerShell and Command
+ * Prompt (unavailable). Installed or not, and exactly what Install adds.
+ */
 export async function shellRcStatus(
   fs: ConfigFs,
   home: string,
   paths: HubPaths,
+  opts: ShellRcOptions = {},
 ): Promise<IntegrationStatus[]> {
   const sp = shellAgentPaths(paths);
+  const windows = isWindowsHub(paths);
   const tilde = (p: string) =>
-    p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p;
+    p.startsWith(`${home}/`) || p.startsWith(`${home}\\`)
+      ? `~${toSlashes(p.slice(home.length))}`
+      : p;
   const rows: IntegrationStatus[] = [];
-  for (const target of ["zsh", "bash"] as const) {
-    const files = await rcFiles(fs, home, target);
+  const targets: readonly ShellTarget[] = windows
+    ? ["zsh", "bash", "powershell", "cmd"]
+    : ["zsh", "bash"];
+  for (const target of targets) {
+    const unavailable = shellUnavailable(paths, target);
+    const label = windows && target === "bash"
+      ? "Shell agent (Git Bash)"
+      : ROW_LABELS[target];
+    if (unavailable) {
+      rows.push({ target, label, installed: false, unavailable, changes: [] });
+      continue;
+    }
+    const files = await rcFiles(fs, home, target, opts);
     const present = await Promise.all(
       files.map(async (f) => {
         const text = await fs.read(await fs.realPath(f));
         return text !== undefined && findBlock(text) !== undefined;
       }),
     );
-    const installed = present.every(Boolean);
-    const block = blockFor(pluginOf(sp, target));
+    const installed = files.length > 0 && present.every(Boolean);
+    const block = blockText(blockParts(target, sp, home));
     rows.push({
       target,
-      label: target === "zsh" ? "Shell agent (zsh)" : "Shell agent (bash)",
+      label,
       installed,
       note: !installed && present.some(Boolean)
         ? "Partly installed: Install completes it."
-        : "In a Qutty tile, a line starting with “, ” goes to the model; the " +
-          "proposed command lands in your prompt, never run for you. Open a " +
-          "new tile after installing.",
+        : target === "powershell"
+        ? NOTE_PS
+        : NOTE,
       changes: files.map((f) => ({ path: tilde(f), adds: block })),
     });
   }

@@ -8,11 +8,18 @@
  *   `cargo build`), else the exact command (`Bash(make)`). A command with shell metacharacters
  *   (`;`, `&`, `|`, `$(`, `${`, backticks, `<`, `>`, a newline) is never scoped (no "Allow
  *   always" is offered) and never matches a rule: `npm test; rm -rf /` is not `npm test:*`.
+ *   On Windows Claude Code's Bash tool runs Git Bash (POSIX), but another agent's command may
+ *   reach cmd.exe or PowerShell, so their syntax counts too: cmd's `^` escape and `%VAR%`
+ *   expansion, PowerShell's `(…)` / `@(…)` evaluation of an argument.
  * - **File edits** (Edit, MultiEdit, Write, NotebookEdit, and an ACP agent's Delete and Move, one
  *   family): the folder the file is in
  *   and everything under it (`Edit(src/**)`) when that folder is inside the session's folder but
- *   not the folder itself; else the exact file. Paths are normalized (`.`, `..`, repeated `/`)
- *   before they are compared; a relative path is taken from the session's folder.
+ *   not the folder itself; else the exact file. Paths are normalized (`.`, `..`, repeated
+ *   separators) before they are compared; a relative path is taken from the session's folder.
+ *   Windows paths (lib/agent/paths.ts, strict): a drive or UNC root, both separators, ASCII case
+ *   ignored, `..` stopped at the root, and anything Windows would read otherwise refused (a
+ *   `\\?\` path with `..` or `/`, a device path, an alternate data stream, a name ending in `.`
+ *   or a space): such a path gets no rule and matches none.
  * - **Anything else** (Read, WebFetch, MCP tools, …): the tool, as before.
  *
  * Rules last for the session (PermissionBroker keeps them; nothing is written to Claude Code's
@@ -24,6 +31,13 @@
  */
 
 import type { PermissionRequest } from "./adapter.ts";
+import {
+  isStrictlyUnder,
+  normalizeAgentPath,
+  parentOf,
+  relativeTo,
+  samePath,
+} from "./paths.ts";
 
 /** A remembered "Allow always". */
 export type AlwaysRule =
@@ -81,10 +95,12 @@ const SUBCOMMAND_TOOLS = new Set([
 ]);
 
 /**
- * Shell syntax that chains, substitutes or redirects: a command with any of it is not scoped, and
- * matches no rule (its later parts could do anything).
+ * Shell syntax that chains, substitutes, redirects or expands: a command with any of it is not
+ * scoped, and matches no rule (its later parts could do anything). Besides POSIX shells' own:
+ * cmd.exe's `^` (an escape that hides the rest from this check) and `%VAR%`, and PowerShell's
+ * `(…)`, which runs a command inside an argument (`npm test (Remove-Item x)`).
  */
-const SHELL_META = /[;&|`<>\n\r]|\$\(|\$\{/;
+const SHELL_META = /[;&|`<>\n\r^()]|\$\(|\$\{|%[^%\s]*%/;
 
 /** Whether `command` is one plain command a rule may cover (no chaining, no substitution). */
 export function isPlainCommand(command: string): boolean {
@@ -97,24 +113,12 @@ function normalizeCommand(command: string): string {
 }
 
 /**
- * `path` absolute and normalized (`.`, `..` and repeated `/` resolved; no trailing `/`), a
- * relative one taken from `cwd`. `undefined` when it cannot be made absolute.
+ * `path` absolute and normalized (`.`, `..` and repeated separators resolved; no trailing one), a
+ * relative one taken from `cwd`. `undefined` when it cannot be made absolute, or is a Windows
+ * path Windows could read otherwise (lib/agent/paths.ts, strict).
  */
 export function normalizePath(path: string, cwd?: string): string | undefined {
-  if (!path) return undefined;
-  const abs = path.startsWith("/")
-    ? path
-    : cwd?.startsWith("/")
-    ? `${cwd}/${path}`
-    : undefined;
-  if (!abs) return undefined;
-  const parts: string[] = [];
-  for (const p of abs.split("/")) {
-    if (p === "" || p === ".") continue;
-    if (p === "..") parts.pop();
-    else parts.push(p);
-  }
-  return `/${parts.join("/")}`;
+  return normalizeAgentPath(path, cwd, true);
 }
 
 /** The file a request edits (`file_path` / `notebook_path`), absolute and normalized. */
@@ -156,10 +160,8 @@ export function alwaysRule(
     const path = editPath(req, cwd);
     if (!path) return undefined;
     const root = cwd ? normalizePath(cwd) : undefined;
-    const dir = path.slice(0, path.lastIndexOf("/")) || "/";
-    if (root && dir !== root && dir.startsWith(`${root}/`)) {
-      return { kind: "folder", dir };
-    }
+    const dir = parentOf(path);
+    if (root && isStrictlyUnder(dir, root)) return { kind: "folder", dir };
     return { kind: "file", path };
   }
   return { kind: "tool", tool: req.toolName };
@@ -190,18 +192,16 @@ export function ruleMatches(
       const path = editPath(req, cwd);
       if (!path) return false;
       return rule.kind === "file"
-        ? path === rule.path
-        : path.startsWith(`${rule.dir}/`);
+        ? samePath(path, rule.path)
+        : isStrictlyUnder(path, rule.dir);
     }
   }
 }
 
-/** `path` relative to `cwd` when inside it. */
+/** `path` relative to `cwd` when inside it (with `/`, Claude Code's rule notation). */
 function rel(path: string, cwd?: string): string {
   const root = cwd ? normalizePath(cwd) : undefined;
-  if (!root) return path;
-  if (path === root) return ".";
-  return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+  return (root && relativeTo(path, root)) ?? path;
 }
 
 /** The longest command shown on a button before it is cut. */

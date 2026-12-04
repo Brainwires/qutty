@@ -93,7 +93,8 @@ import {
   unlinkPath,
 } from "./hub-socket.ts";
 import { DenoTcpListener } from "./hub-tcp.ts";
-import { installRelay } from "./hub-relay.ts";
+import { defaultLinuxRelayCandidates, installRelay } from "./hub-relay.ts";
+import { type WindowsIntegration, windowsIntegration } from "./hub-windows.ts";
 import { hubSelfTest } from "./hub-selftest.ts";
 import { runSelfTest } from "./persist-selftest.ts";
 import { isAbsolutePath, joinLike, parentDir } from "../lib/os-path.ts";
@@ -173,9 +174,20 @@ import { QUTTY_HOOK_SCRIPT, QUTTY_MCP_SCRIPT } from "../lib/hub/scripts.ts";
 import {
   QUTTY_AGENT_SCRIPT,
   QUTTY_BASH_PLUGIN,
+  QUTTY_POWERSHELL_PLUGIN,
   QUTTY_ZSH_PLUGIN,
 } from "../lib/hub/shell-scripts.ts";
-import { shellAgentPaths } from "../lib/hub/shell-integration.ts";
+import {
+  isWslTarget,
+  parseWslTarget,
+  wslIntegrationChange,
+  wslIntegrationStatus,
+} from "../lib/hub/wsl.ts";
+import {
+  isShellTarget,
+  shellAgentPaths,
+  type ShellRcOptions,
+} from "../lib/hub/shell-integration.ts";
 import {
   type AgentControl,
   handleShellRequest,
@@ -264,6 +276,11 @@ import { systemNotifier } from "./notifier.ts";
 import type { NotifySettings } from "../lib/hub/notify.ts";
 import { trayMode } from "./tray.ts";
 import { homeDir, hostOs } from "./os/env.ts";
+import {
+  SANDBOX_HUB_HOST_DIR,
+  sandboxHubFiles,
+  sandboxHubPaths,
+} from "../lib/sandbox/windows.ts";
 
 export type { AskRequest, HubSnapshot, IntegrationStatus, IntegrationTarget };
 
@@ -310,6 +327,17 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
     else if (relay.kept) {
       console.warn(`hub: kept the relay in use: ${relay.kept.join("; ")}`);
     }
+    // The Linux build, for agents in WSL with interop off (lib/hub/wsl.ts), when it was built.
+    const linux = defaultLinuxRelayCandidates();
+    if (linux.some(fileExists)) {
+      const dir = joinLike(paths.bin, "linux");
+      ensureDir(dir, 0o755);
+      const got = installRelay(
+        [joinLike(dir, "qutty-mcp"), joinLike(dir, "qutty-hook")],
+        linux,
+      );
+      if (!got.ok) console.error(`hub: Linux relay: ${got.reason}`);
+    }
   } else {
     await writeIfChanged(paths.mcp, QUTTY_MCP_SCRIPT, 0o755);
     await writeIfChanged(paths.hook, QUTTY_HOOK_SCRIPT, 0o755);
@@ -329,13 +357,32 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
     0o644,
   );
   // The shell agent: its client, and the plugins an rc file sources (Settings → Agent integration).
-  // Not on Windows yet: the client is bash, the plugins zsh and bash.
-  if (windows) return;
+  // On Windows the bash ones serve Git Bash, and PowerShell has its own (it talks to the hub
+  // itself).
   const shell = shellAgentPaths(paths);
   ensureDir(shell.dir, 0o755);
   await writeIfChanged(shell.agent, QUTTY_AGENT_SCRIPT, 0o755);
   await writeIfChanged(shell.zsh, QUTTY_ZSH_PLUGIN, 0o644);
   await writeIfChanged(shell.bash, QUTTY_BASH_PLUGIN, 0o644);
+  if (windows) {
+    await writeIfChanged(shell.powershell, QUTTY_POWERSHELL_PLUGIN, 0o644);
+    await installSandboxHubFiles(paths);
+  }
+}
+
+/**
+ * Windows: the hub's Linux files for the Docker sandbox in `~/.qutty\sandbox` (mounted read-only
+ * at `/opt/qutty` in the container; lib/sandbox/windows.ts): the bash shims and the configs that
+ * name them, with LF line ends.
+ */
+async function installSandboxHubFiles(paths: HubPaths): Promise<void> {
+  const root = joinLike(paths.dir, SANDBOX_HUB_HOST_DIR);
+  ensureDir(root, 0o755);
+  ensureDir(joinLike(root, "bin"), 0o755);
+  for (const f of sandboxHubFiles()) {
+    const mode = f.path.startsWith("bin/") ? 0o755 : 0o644;
+    await writeIfChanged(joinLike(root, ...f.path.split("/")), f.text, mode);
+  }
 }
 
 /** The home folder `paths` were made for (`~/.qutty` is in it). */
@@ -449,6 +496,11 @@ export interface HubServiceOptions {
   foreground?: (id: string) => Promise<ForegroundProcess | undefined>;
   /** Run `fn` in `ms` (the screen detection's throttle; tests). Default: `setTimeout`. */
   later?: (fn: () => void, ms: number) => () => void;
+  /**
+   * Windows' rows (PowerShell profiles, Hermes's folder, the WSL distros; tests). Default on
+   * Windows with the default `fs`: desktop/hub-windows.ts.
+   */
+  windows?: WindowsIntegration;
   /** Another agent tile backend (tests). Default: Claude Code (desktop/agent-claude.ts). */
   createAgent?: (
     spec: AgentSessionSpec,
@@ -509,10 +561,20 @@ export class HubService {
   /** Why each waiting tile waits (lib/hub/hooks.ts `WaitDetail`), until it gets busy or closes. */
   #waitDetails = new Map<string, WaitDetail>();
   #tilesChanged: ((tiles: readonly TileInfo[]) => void) | undefined;
+  /** Windows' integration rows (desktop/hub-windows.ts). */
+  #windows: WindowsIntegration | undefined;
 
   constructor(opts: HubServiceOptions) {
     this.paths = hubPaths(opts.home);
-    this.files = integrationFiles(opts.home, this.paths);
+    this.#windows = opts.windows ??
+      (Deno.build.os === "windows" && isWindowsHub(this.paths) && !opts.fs
+        ? windowsIntegration(opts.home, this.paths.bin, desktopFs)
+        : undefined);
+    this.files = integrationFiles(
+      opts.home,
+      this.paths,
+      this.#windows?.hermesHome,
+    );
     this.socketDir = opts.socketDir;
     this.#localTcp = (opts.localTransport ??
       (Deno.build.os === "windows" ? "tcp" : "unix")) === "tcp";
@@ -801,7 +863,10 @@ export class HubService {
       QUTTY_TILE_TOKEN: token,
       QUTTY_TILE_ID: id,
     };
-    const wiring = hubWiring(info.agent, this.paths, env);
+    // Windows: the container's own Linux paths (`/opt/qutty`, lib/sandbox/windows.ts), not the
+    // host's `.exe` shims; macOS and Linux mount `~/.qutty` at its host path.
+    const paths = isWindowsHub(this.paths) ? sandboxHubPaths() : this.paths;
+    const wiring = hubWiring(info.agent, paths, env);
     return { env: { ...wiring.env, ...env }, args: wiring.args };
   }
 
@@ -1121,9 +1186,25 @@ export class HubService {
 
   // --- integration -----------------------------------------------------------------------------
 
-  async integration(): Promise<IntegrationStatus[]> {
+  /** The shell rows' extra inputs on Windows (the PowerShell profiles). */
+  async #shellOptions(): Promise<ShellRcOptions> {
+    const w = this.#windows;
+    return w ? { powershellProfiles: await w.powershellProfiles() } : {};
+  }
+
+  /**
+   * The panel's rows. `wsl`: also each WSL distro's (Windows; this may start the distros, so only
+   * the panel asks for them, not the start's background refresh).
+   */
+  async integration(
+    opts: { wsl?: boolean } = {},
+  ): Promise<IntegrationStatus[]> {
     const run = ++this.#integrationRun;
-    const status = await integrationStatus(this.#fs, this.files, this.paths);
+    const status = await integrationStatus(this.#fs, this.files, this.paths, {
+      ...await this.#shellOptions(),
+      ...(this.#windows?.rcFs ? { rcFs: this.#windows.rcFs } : {}),
+    });
+    if (opts.wsl) status.push(...await this.#wslRows());
     // Overtaken while reading (a newer call read the files later): the newer answer stands.
     const latest = run === this.#integrationRun;
     if (latest) {
@@ -1162,6 +1243,39 @@ export class HubService {
     });
   }
 
+  /** Each WSL distro's agent rows (none without WSL); a distro that fails is left out. */
+  async #wslRows(): Promise<IntegrationStatus[]> {
+    const wsl = this.#windows?.wsl;
+    if (!wsl) return [];
+    const rows: IntegrationStatus[] = [];
+    for (const state of await wsl.states().catch(() => [])) {
+      try {
+        const fs = await wsl.fs(state.distro);
+        if (fs) rows.push(...await wslIntegrationStatus(fs, state));
+      } catch (e) {
+        console.warn(`hub: WSL ${state.distro}: ${(e as Error).message}`);
+      }
+    }
+    return rows;
+  }
+
+  /** Install or Uninstall inside a WSL distro (`wsl:<distro>:<agent>`). */
+  async #wslChange(target: string, install: boolean): Promise<void> {
+    const t = parseWslTarget(target);
+    const wsl = this.#windows?.wsl;
+    const state = t && await wsl?.state(t.distro);
+    const fs = t && await wsl?.fs(t.distro);
+    if (!t || !state || !fs) throw new Error(`no WSL distro for ${target}`);
+    await wslIntegrationChange(fs, state, t.what, install);
+  }
+
+  /** The file access for `target`'s files (a shell's rc files keep a UTF-8 BOM on Windows). */
+  #fsFor(target: IntegrationTarget): ConfigFs {
+    return isShellTarget(target) && this.#windows?.rcFs
+      ? this.#windows.rcFs
+      : this.#fs;
+  }
+
   async refreshIntegration(): Promise<void> {
     await this.integration().catch(() => {});
   }
@@ -1169,14 +1283,32 @@ export class HubService {
   /** Install (or, for Codex, Re-trust: the same rewrite of its block); asks Codex again. */
   async install(target: IntegrationTarget): Promise<IntegrationStatus[]> {
     if (target === "codex") this.#codexTrust = undefined;
-    await installIntegration(this.#fs, this.files, this.paths, target);
-    return await this.integration();
+    if (isWslTarget(target)) await this.#wslChange(target, true);
+    else {
+      await installIntegration(
+        this.#fsFor(target),
+        this.files,
+        this.paths,
+        target,
+        await this.#shellOptions(),
+      );
+    }
+    return await this.integration({ wsl: true });
   }
 
   async uninstall(target: IntegrationTarget): Promise<IntegrationStatus[]> {
     if (target === "codex") this.#codexTrust = undefined;
-    await uninstallIntegration(this.#fs, this.files, this.paths, target);
-    return await this.integration();
+    if (isWslTarget(target)) await this.#wslChange(target, false);
+    else {
+      await uninstallIntegration(
+        this.#fsFor(target),
+        this.files,
+        this.paths,
+        target,
+        await this.#shellOptions(),
+      );
+    }
+    return await this.integration({ wsl: true });
   }
 }
 
@@ -1321,6 +1453,18 @@ async function start(host: DesktopExtensionHost): Promise<void> {
   });
 }
 
+/** The runtime draws its badge as a taskbar overlay icon (Windows), not a window-title prefix. */
+function badgeIsOverlay(): boolean {
+  try {
+    const desktop = (Deno as unknown as {
+      desktop?: { platformFeatures?: () => { badge?: unknown } };
+    }).desktop;
+    return desktop?.platformFeatures?.().badge === "overlay";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The system notifications for waiting agents (desktop/agent-notify.ts): posted through
  * `host.notify`, a click brings the tile up, and the Dock (macOS) bounces and badges where the
@@ -1334,8 +1478,10 @@ function installNotifier(host: DesktopExtensionHost, hub: HubService): void {
     ...(typeof dock?.bounce === "function"
       ? { bounce: () => dock.bounce!(false) }
       : {}),
-    // Windows: Deno.dock's badge would be a "(N) " title prefix; no taskbar overlay icon yet.
-    ...(typeof dock?.setBadge === "function" && hostOs !== "windows"
+    // Windows: only once the runtime draws a taskbar overlay icon (`platformFeatures().badge` is
+    // "overlay"); its fallback is a "(N) " window-title prefix, which Qutty leaves off.
+    ...(typeof dock?.setBadge === "function" &&
+        (hostOs !== "windows" || badgeIsOverlay())
       ? { setBadge: (n: number) => dock.setBadge!(n > 0 ? String(n) : "") }
       : {}),
     seen: (id) => hub.core.registry.setAttention(id, false),
@@ -1429,13 +1575,19 @@ const INTEGRATION_TARGETS: readonly IntegrationTarget[] = [
   "hermes",
   "zsh",
   "bash",
+  "powershell",
+  "cmd",
 ];
 
 const targetInput = objectSchema<{ target: IntegrationTarget }>((v, issues) => {
-  const target = INTEGRATION_TARGETS.find((t) => t === v.target);
+  const target = INTEGRATION_TARGETS.find((t) => t === v.target) ??
+    (typeof v.target === "string" && isWslTarget(v.target)
+      ? v.target
+      : undefined);
   if (!target) {
     issues.push({
-      message: "target must be claude, codex, hermes, zsh or bash",
+      message:
+        "target must be claude, codex, hermes, zsh, bash, powershell, cmd or wsl:<distro>:<agent>",
       path: ["target"],
     });
   }
@@ -1892,7 +2044,7 @@ export default defineDesktopExtension({
     integrationStatus: {
       input: emptyInput,
       handler: (): Promise<IntegrationStatus[]> =>
-        requireService().integration(),
+        requireService().integration({ wsl: true }),
     },
     integrationInstall: {
       input: targetInput,
@@ -2040,7 +2192,7 @@ export default defineDesktopExtension({
       handler: (args: unknown) =>
         asValidation(async (): Promise<PastSessions> => {
           const { agent, cwd: raw } = args as { agent: AgentKind; cwd: string };
-          const home = Deno.env.get("HOME") ?? "/";
+          const home = homeDir() ?? "/";
           const cwd = await agentFolder(raw, home);
           return await pastSessions(agent, cwd, {
             home,
@@ -2057,7 +2209,7 @@ export default defineDesktopExtension({
       input: filesInput,
       handler: (args: unknown) =>
         asValidation(async (): Promise<FileList> => {
-          const home = Deno.env.get("HOME") ?? "/";
+          const home = homeDir() ?? "/";
           const cwd = await agentFolder((args as { cwd: string }).cwd, home);
           return await folderFiles(cwd);
         }),

@@ -1,10 +1,14 @@
 // Settings → Agents → Waiting agents: the system notifications the backend posts when an agent
-// starts waiting on the user while Qutty is in the background (desktop/agent-notify.ts), the Dock
-// bounce for permission prompts, and a hint when the OS refused notifications. Turning
-// notifications on asks the OS when it never was asked (macOS prompts once).
+// starts waiting on the user while Qutty is in the background (desktop/agent-notify.ts), the
+// attention call for permission prompts (the Dock bounce on macOS, the taskbar flash on Windows,
+// the window's urgency hint on Linux: lib/os-labels.ts `attentionLabel`), and a hint when the OS
+// refused notifications. Turning notifications on asks the OS when it never was asked (macOS
+// prompts once).
 
 import { useEffect, useState } from "denext";
 import type { NotifyPermission, PtyBackend } from "../lib/pty-client.ts";
+import { attentionLabel } from "../lib/os-labels.ts";
+import type { KeyPlatform } from "../lib/workspace/keys.ts";
 
 export function AgentNotifySettings(props: {
   backend: PtyBackend;
@@ -12,6 +16,8 @@ export function AgentNotifySettings(props: {
   bounce: boolean;
   onNotify(on: boolean): void;
   onBounce(on: boolean): void;
+  /** The OS's words ("Bounce the Dock icon", "Flash the taskbar button"). */
+  platform: KeyPlatform;
 }) {
   const { backend, notify } = props;
   const [permission, setPermission] = useState<NotifyPermission | null>(null);
@@ -65,7 +71,7 @@ export function AgentNotifySettings(props: {
             props.onBounce((e.target as HTMLInputElement).checked)}
         />
         <span class="field-label">
-          Bounce the Dock icon for permission prompts
+          {attentionLabel(props.platform)} for permission prompts
         </span>
       </label>
     </>
