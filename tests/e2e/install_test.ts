@@ -98,13 +98,19 @@ suite("install", (test) => {
     await waitFor(() => app.exists(DIALOG), 3000, "the install dialog");
     await app.click("[data-testid=install-confirm]");
     // Two tiles: the installer's (it stays, with its output) and Antigravity's.
-    const [installer, agy] = await newChips(app, before, 2);
-    await app.waitForText(
-      installer,
-      "$ curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    // (The bar's chip order is not creation order: each tile is found by what it shows.)
+    const ids = await newChips(app, before, 2);
+    const command =
+      "$ curl -fsSL https://antigravity.google/cli/install.sh | bash";
+    const texts = () => Promise.all(ids.map((id) => app.readTerminalText(id)));
+    const installer = await waitFor(
+      async () => ids[(await texts()).findIndex((t) => t.includes(command))],
+      8000,
+      "the installer's tile with its command",
     );
     await app.waitForText(installer, "✓ Antigravity installed");
-    await app.waitForText(agy, "Antigravity");
+    const agy = ids.find((id) => id !== installer)!;
+    await app.waitForText(agy, "✻ Antigravity", 8000);
     assertEquals(await app.exists(DIALOG), false);
     // Found again: the menu lists it as installed now.
     await app.click("[data-testid=bar-new-menu]");
