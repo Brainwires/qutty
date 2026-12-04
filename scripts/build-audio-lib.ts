@@ -15,7 +15,7 @@
 // build needs OpenSSL's headers, `libssl-dev`). The models are not handled here: the app downloads the
 // Whisper model and Kokoro's on first use (Settings → Voice), with their checksums checked.
 
-import { dirname, join } from "@std/path";
+import { dirname, fromFileUrl, join } from "@std/path";
 import { audioLibFile, audioLibTarget } from "../lib/voice/ffi.ts";
 
 /** The app's support folder, as Denext's runtime resolves it (desktop.app.identifier). */
@@ -41,7 +41,7 @@ export function appSupportDir(
 function rullamaCandidates(): string[] {
   const env = Deno.env.get("RULLAMA_DIR");
   const sibling = (name: string) =>
-    new URL(`../../${name}`, import.meta.url).pathname;
+    fromFileUrl(new URL(`../../${name}`, import.meta.url));
   return env ? [env] : [
     sibling("rullama-audio-ffi"),
     sibling("rullama-framework"),
@@ -117,7 +117,7 @@ if (import.meta.main) {
   const home = Deno.env.get("HOME") ?? Deno.env.get("USERPROFILE") ?? ".";
   const dest = Deno.args.includes("--native")
     ? nativeLibDest(
-      new URL("..", import.meta.url).pathname,
+      fromFileUrl(new URL("..", import.meta.url)),
       Deno.build.os,
       Deno.build.arch,
     )

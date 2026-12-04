@@ -170,8 +170,10 @@ jobs:
       - name: The recipe's prerequisites
         run: |
           git --version
+          deno upgrade --version $env:DENO_VERSION
           deno --version
           if ((deno --version | Select-Object -First 1) -notmatch "deno $env:DENO_VERSION ") { throw "Deno is not $env:DENO_VERSION" }
+          rustup default stable-x86_64-pc-windows-msvc
           rustc -vV
           if ((rustc -vV) -notcontains "host: x86_64-pc-windows-msvc") { throw "not the MSVC toolchain" }
           cargo --version
@@ -180,19 +182,26 @@ jobs:
           deno task relay:build
           Get-Item tools/qutty-relay/target/release/qutty-relay.exe | Select-Object Name, Length
       - name: Self-tests on the source build (deno task desktop)
-        run: pwsh -File scripts/windows-selftests.ps1
+        run: powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1
+      # Kept shells: the app cannot open the PTY daemon's pipe yet (a Denext grant, docs/windows.md
+      # "Follow-ups"), so this one reports without failing the job until that lands.
+      - name: Kept-shells self-test (known gap, informational)
+        continue-on-error: true
+        run: powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests persist -TimeoutSec 300
       - name: deno task desktop:package:windows --no-sign --format zip
         run: |
           deno task desktop:package:windows --no-sign --format zip
           Get-ChildItem dist | Select-Object Name, Length
           Get-Item dist/Qutty-x64/Qutty-x64.exe, dist/Qutty-x64-windows.zip | Select-Object FullName, Length
       - name: Self-test on the package (a ConPTY shell in the packaged app)
-        run: pwsh -File scripts/windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe -Tests pty
+        run: powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe -Tests pty
 
-  # The voice library (rullama-audio-ffi: Whisper, Kokoro) on Windows, as README.md's optional
-  # step builds it. Optional to the app: Qutty runs without voice when it is missing.
+  # The voice library (rullama-audio-ffi: Whisper, Kokoro) on Windows, built as README.md's optional
+  # voice step does (Rullama cloned next to Qutty, `deno task audio:lib`), then loaded and asked
+  # whether it can speak. Optional to the app: Qutty runs without voice when it is missing. The
+  # Rullama commit is release.yml's RULLAMA_REF.
   windows_voice:
-    name: Voice library (Windows, optional)
+    name: Voice library (Windows)
     needs: runners
     if: ${{ !cancelled() && !inputs.only }}
     runs-on: ${{ inputs.windows_runner || fromJSON(needs.runners.outputs.plan || '{}').voice_windows || 'windows-2025' }}
@@ -200,33 +209,27 @@ jobs:
     defaults:
       run:
         shell: pwsh
-    env:
-      RULLAMA_REPO: https://github.com/Brainwires/rullama-framework.git
-      RULLAMA_REF: 30458c1cd77e7252407f8aba03e7b0c8094d843d
     steps:
       - uses: actions/checkout@v7
       - uses: denoland/setup-deno@v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
-          cache: true
-      - name: Check out Rullama next to Qutty
+      - name: Clone Rullama next to Qutty
         run: |
-          $dir = Join-Path (Split-Path -Parent $env:GITHUB_WORKSPACE) "rullama-framework"
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-          git init -q $dir
-          git -C $dir fetch -q --depth 1 $env:RULLAMA_REPO $env:RULLAMA_REF
-          git -C $dir checkout -q FETCH_HEAD
-          "RULLAMA_DIR=$dir" >> $env:GITHUB_ENV
-      - uses: dtolnay/rust-toolchain@1.91
+          if (Test-Path ..\rullama-framework) { Remove-Item -Recurse -Force ..\rullama-framework }
+          git clone https://github.com/Brainwires/rullama-framework.git ..\rullama-framework
+          git -C ..\rullama-framework checkout 30458c1cd77e7252407f8aba03e7b0c8094d843d
+      # rustup; Rullama's rust-toolchain.toml picks (and installs) its own Rust.
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ${{ env.RULLAMA_DIR }} -> target
+          workspaces: ../rullama-framework -> target
           key: rullama-audio-ffi-windows
       - name: deno task audio:lib
         run: |
           cmake --version
-          $h = Join-Path $env:RUNNER_TEMP "voice-home"
-          $env:USERPROFILE = $h; $env:APPDATA = "$h\AppData\Roaming"
+          # Installed into %APPDATA%\org.qutty.Qutty\audio: a throwaway one here.
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP "voice-appdata"
           deno task audio:lib
           $lib = "$env:APPDATA\org.qutty.Qutty\audio\rullama_audio_ffi.dll"
           Get-Item $lib | Select-Object FullName, Length

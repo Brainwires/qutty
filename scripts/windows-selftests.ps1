@@ -2,8 +2,8 @@
 # throwaway profile (docs/windows.md). CI's "Build from source (Windows)" job runs it, and so can
 # you on a PC after following the README's recipe:
 #
-#   pwsh -File scripts/windows-selftests.ps1                 # the source build (deno task desktop)
-#   pwsh -File scripts/windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe -Tests pty
+#   powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1    # the source build
+#   powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Exe dist\Qutty-x64\Qutty-x64.exe -Tests pty
 #
 # Each test starts the app with QUTTY_PTY_SELFTEST set, with no window shown, and waits for its
 # "<name> self-test: OK" line and exit code 0:
@@ -13,7 +13,8 @@
 #   hub      a tile's hook and MCP round trips through the installed qutty-relay, over the hub's
 #            TCP endpoint and a token (desktop/hub-selftest.ts; needs `deno task relay:build`)
 #   persist  a shell kept in the PTY daemon over its named pipe across a quit: two launches
-#            (desktop/persist-selftest.ts)
+#            (desktop/persist-selftest.ts). Not in the default set: the app cannot open the
+#            daemon's pipe yet on Windows (it waits on Denext, docs/windows.md); `-Tests persist`.
 #
 # USERPROFILE, APPDATA, LOCALAPPDATA and TEMP point into a fresh folder, so your own app data,
 # ~\.qutty and kept shells are never touched (the daemon's pipe is named after the profile
@@ -23,15 +24,16 @@
 param(
   # The app to start; default: the source build, `deno task desktop`.
   [string]$Exe = "",
-  [string[]]$Tests = @("pty", "menus", "hub", "persist"),
-  [int]$TimeoutSec = 420
+  [string[]]$Tests = @("pty", "menus", "hub"),
+  # The first launch downloads the runtime and the dependencies: minutes on a fresh machine.
+  [int]$TimeoutSec = 900
 )
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 $root = Join-Path ([IO.Path]::GetTempPath()) ("qutty-selftest-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Force $root | Out-Null
-$denoDir = (deno info --json | ConvertFrom-Json).denoDir
+$denoDir = (deno info --json | Out-String | ConvertFrom-Json).denoDir
 $saved = @{}
 foreach ($n in "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "DENO_DIR", "QUTTY_PTY_SELFTEST",
   "DENEXT_DESKTOP_HEADLESS", "LAUFEY_HEADLESS") {

@@ -5,14 +5,18 @@
 // Where the built relay is looked for, in order:
 // 1. `QUTTY_RELAY` (a developer's build anywhere);
 // 2. this checkout's `tools/qutty-relay/target/release/qutty-relay.exe`, where
-//    `deno task relay:build` (cargo) puts it. A source build runs from the checkout.
+//    `deno task relay:build` (cargo) puts it, found from this module's URL;
+// 3. the same path under the working directory, when that is a Qutty checkout: `deno task desktop`
+//    (`denext desktop run`) compiles the app into a temporary bundle, where the module's URL is
+//    inside the bundle, and starts it in the project folder.
 //
-// Windows has no release yet (docs/windows.md); a packaged build would bundle the relay (Phase E).
+// Windows has no release yet (docs/windows.md); a packaged build would bundle the relay.
 // Without a relay the hub still runs, and the tiles still get its environment, but no agent can
 // reach it: the start logs how to build one.
 
 import { writeFileAtomic } from "./libc.ts";
 import { fileUrlPath } from "../lib/links.ts";
+import { joinLike } from "../lib/os-path.ts";
 
 /** The relay's file name as cargo builds it on Windows. */
 export const RELAY_EXE = "qutty-relay.exe";
@@ -23,6 +27,8 @@ export function relayCandidates(opts: {
   env?: string;
   /** This module's URL (`import.meta.url`): the checkout's cargo output is found from it. */
   moduleUrl?: string;
+  /** The working directory, when it is a Qutty checkout ({@linkcode quttyCheckout}). */
+  checkout?: string;
 }): string[] {
   const out: string[] = [];
   if (opts.env) out.push(opts.env);
@@ -35,7 +41,39 @@ export function relayCandidates(opts: {
     );
     if (path) out.push(path);
   }
+  if (opts.checkout) {
+    const path = joinLike(
+      opts.checkout,
+      "tools",
+      "qutty-relay",
+      "target",
+      "release",
+      RELAY_EXE,
+    );
+    if (!out.includes(path)) out.push(path);
+  }
   return out;
+}
+
+/**
+ * `dir` (default: the working directory) when it is a Qutty checkout: its deno.json names the app
+ * (`desktop.app.identifier` org.qutty.Qutty) and it has the relay's sources. `undefined` otherwise,
+ * so a packaged app started in some other folder never takes a relay from there.
+ */
+export function quttyCheckout(dir?: string): string | undefined {
+  try {
+    const root = dir ?? Deno.cwd();
+    const config = JSON.parse(
+      Deno.readTextFileSync(joinLike(root, "deno.json")),
+    );
+    if (config?.desktop?.app?.identifier !== "org.qutty.Qutty") {
+      return undefined;
+    }
+    const cargo = joinLike(root, "tools", "qutty-relay", "Cargo.toml");
+    return Deno.statSync(cargo).isFile ? root : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function readBytes(path: string): Uint8Array | undefined {
@@ -68,6 +106,7 @@ export function installRelay(
   candidates: readonly string[] = relayCandidates({
     env: readEnv("QUTTY_RELAY"),
     moduleUrl: import.meta.url,
+    checkout: quttyCheckout(),
   }),
 ): RelayInstall {
   let from: string | undefined;
