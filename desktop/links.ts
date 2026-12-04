@@ -24,7 +24,12 @@
 // to `explorer /select,` (desktop/os/win32.ts), and the editor runs as a plain process
 // (desktop/run-command.ts). Paths follow Windows' rules there (lib/links.ts `resolvePath`).
 
-import { defineDesktopExtension } from "denext/desktop";
+import {
+  defineDesktopExtension,
+  type DesktopConfirmOptions,
+} from "denext/desktop";
+// The app's version (Denext's app version is deno.json's), for Help → About Qutty.
+import denoJson from "../deno.json" with { type: "json" };
 import {
   emptyInput,
   objectSchema,
@@ -304,14 +309,38 @@ const editInput = objectSchema<LinkEditRequest>((v, issues) => {
   };
 });
 
+/** Help → About Qutty (Windows): the OS's message box. OK (0) or Qutty on GitHub (1). */
+export function aboutQuestion(version: string): DesktopConfirmOptions {
+  return {
+    title: "About Qutty",
+    message: `Qutty ${version}`,
+    detail:
+      "A tiling terminal: the terminal you are using gets the most space.\n" +
+      "MIT License. " + REPO_URL,
+    buttons: ["OK", "Qutty on GitHub"],
+    defaultId: 0,
+    cancelId: 0,
+    kind: "info",
+  };
+}
+
 export default defineDesktopExtension({
   name: "links",
   setup: (host) => {
     service = new LinkService({ runner: helperRunner() });
-    host.onAppMenuItem((id) => {
-      if (id !== ITEM.repo) return;
+    const openRepo = () =>
       service?.open({ kind: "url", url: REPO_URL }).catch((err) =>
         console.error("links: could not open the project page", err)
+      );
+    host.onAppMenuItem((id) => {
+      if (id === ITEM.repo) {
+        void openRepo();
+        return;
+      }
+      if (id !== ITEM.about) return;
+      host.confirm(aboutQuestion(denoJson.version)).then(
+        (choice) => choice === 1 ? openRepo() : undefined,
+        (err) => console.warn("links: could not show About Qutty", err),
       );
     });
   },

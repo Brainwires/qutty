@@ -18,6 +18,7 @@
 
 import { failureReason } from "./downloads.ts";
 import { type DownloadEntry, entryFinal } from "./download-history.ts";
+import type { KeyPlatform } from "../workspace/keys.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Notifications
@@ -73,10 +74,14 @@ export function shouldNotify(
   return ctx.enabled && !ctx.active;
 }
 
-/** The notification for `entry` finishing or failing. */
+/**
+ * The notification for `entry` finishing or failing (`platform`: the OS's words, lib/os-labels.ts;
+ * Windows says File Explorer).
+ */
 export function downloadNotice(
   entry: DownloadEntry,
   kind: DownloadNoticeKind,
+  platform: KeyPlatform = "mac",
 ): DownloadNotice {
   const name = shorten(entry.filename || "download", NAME_MAX);
   const why = failureReason(entry.reason) || "it stopped";
@@ -89,7 +94,11 @@ export function downloadNotice(
       ? `Download finished: ${name}`
       : `Download failed: ${name} — ${why}`,
     body: kind === "finished"
-      ? host ? `From ${host}` : "Click to show it in Finder"
+      ? host
+        ? `From ${host}`
+        : platform === "win"
+        ? "Click to show it in File Explorer"
+        : "Click to show it in Finder"
       : "Click to open the Download Manager",
     tag: `${DOWNLOAD_TAG_PREFIX}${entry.key}`,
     data: { download: entry.key, kind },

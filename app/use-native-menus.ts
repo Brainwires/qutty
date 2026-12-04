@@ -223,10 +223,10 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
   );
 
   // This window's tiles in the Window menu.
-  const windowItems = useMemo(() => windowMenuItems(input, moveInput), [
-    input,
-    moveInput,
-  ]);
+  const windowItems = useMemo(
+    () => windowMenuItems(input, moveInput, platform),
+    [input, moveInput, platform],
+  );
   const windowItemsRef = useRef<DesktopWindowMenuAppItem[]>([]);
   windowItemsRef.current = windowItems;
   const windowItemsKey = JSON.stringify(windowItems);
@@ -292,7 +292,7 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
     if (windowId === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const cmd = commandForKey(e, platform);
-      if (cmd) guard.pressed(keyAccelerator(cmd));
+      if (cmd) guard.pressed(keyAccelerator(cmd, platform));
     };
     globalThis.addEventListener("keydown", onKeyDown, true);
     return () => globalThis.removeEventListener("keydown", onKeyDown, true);
@@ -314,7 +314,11 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
       }
       const action = menuAction(id);
       if (!action) return;
-      if (!guard.allows(itemAccelerator(id, windowItemsRef.current))) return;
+      if (
+        !guard.allows(itemAccelerator(id, windowItemsRef.current, platform))
+      ) {
+        return;
+      }
       const o = optsRef.current;
       if (!menuActionAllowed(action, o.modalOpen)) return;
       const h = o.handlers;
@@ -362,7 +366,7 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return;
       }
     });
-  }, [windowId, guard]);
+  }, [windowId, guard, platform]);
 
   return on;
 }

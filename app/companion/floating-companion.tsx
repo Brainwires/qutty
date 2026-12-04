@@ -55,7 +55,7 @@ import {
 import { brainChoice, companionOn } from "../../lib/companion/settings.ts";
 import { applyChromeTheme, themeById } from "../../lib/workspace/themes.ts";
 import {
-  detectPlatform,
+  detectKeyPlatform,
   type KeyPlatform,
   pttAvailable,
   shortcutLabel,
@@ -143,7 +143,7 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
   const { companion } = settings;
 
   useEffect(() => {
-    setPlatform(detectPlatform());
+    setPlatform(detectKeyPlatform());
     setBackend(getPtyBackend());
   }, []);
   // Its window having the focus keeps Qutty frontmost for the agent notifications.

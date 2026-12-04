@@ -24,9 +24,137 @@ builds only macOS and Linux.
 - **Phase C, shell integration (done).** Open, reveal in Explorer, the Recycle
   Bin, links, skins, source control, SSH, Ollama. See
   [Phase C: what works](#phase-c-what-works).
-- **Phase D, desktop polish (planned).** Tray, jump lists, menus.
+- **Phase D, desktop chrome (done for source builds, see below).** Windows
+  Terminal's keys, the menus in each window's menu bar with Windows' names, the
+  tray, the OS's words in the UI; what Denext cannot do yet is off, cleanly. See
+  [Phase D: the desktop chrome](#phase-d-the-desktop-chrome).
 - **Phase E, build from source (planned).** The steps, the `.msi` packager, a
   smoke test.
+
+## Phase D: the desktop chrome
+
+### Keys
+
+Qutty honors each OS's conventions and invents no mappings. On Windows that is
+Windows Terminal's set: the app's commands are Ctrl+Shift, the tiles are
+Ctrl+Tab and Ctrl+Alt+1..9, and plain Ctrl+<key> always reaches the terminal
+(Ctrl+C is ^C, Ctrl+V is ^V, Ctrl+W deletes a word). The table is `WINDOWS_KEYS`
+in `lib/workspace/keys.ts` (the `win` key scheme, picked by
+`detectKeyPlatform`); Settings → Keys, the menus, the empty window's hint and
+the exit banner all show it.
+
+| What                                | macOS | Linux        | Windows           |
+| ----------------------------------- | ----- | ------------ | ----------------- |
+| New terminal                        | ⌘T    | Ctrl+T       | Ctrl+Shift+T      |
+| New window                          | ⌘N    | Ctrl+N       | Ctrl+Shift+N      |
+| Close the focused tile              | ⌘W    | Ctrl+W       | Ctrl+Shift+W      |
+| Focus tile 1..9 (bar order)         | ⌘1..9 | Ctrl+1..9    | Ctrl+Alt+1..9     |
+| Next / previous in recency order    | ⌘] ⌘[ | Ctrl+] / [   | Ctrl+Tab / +Shift |
+| Jump to the last used tile          | ⌘\`   | Ctrl+\`      | (none)            |
+| Maximize / restore the focused tile | ⌘↩    | Ctrl+Enter   | Ctrl+Shift+Enter  |
+| Cycle the pattern                   | ⌘⇧L   | Ctrl+Shift+L | Ctrl+Shift+L      |
+| Move the bar                        | ⌘⇧B   | Ctrl+Shift+B | Ctrl+Shift+B      |
+| SSH connections                     | ⌘⇧O   | Ctrl+Shift+O | Ctrl+Shift+O      |
+| Broadcast input on / off            | ⌘⇧I   | Ctrl+Shift+I | Ctrl+Shift+I      |
+| Zoom the tile in / out / reset      | ⌘= ⌘- | Ctrl+= - 0   | Ctrl+= / - / 0    |
+| Copy the terminal's selection       | ⌘C    | (as before)  | Ctrl+Shift+C      |
+| Paste into the terminal             | ⌘V    | (as before)  | Ctrl+Shift+V      |
+| Settings                            | ⌘,    | (menu only)  | Ctrl+,            |
+
+Where they come from: new tab, close pane, new window, next / previous tab, tab
+N, copy, paste, settings and the font size keys are Windows Terminal's defaults.
+Qutty's own Ctrl+Shift keys (L, B, O, I) are the same as on Linux; Ctrl+Enter
+gets the Shift the rest of the set has. Windows Terminal has no "last used tab"
+key, and Ctrl+Tab's first step already goes to the last used tile, so there is
+none. Ctrl+Alt is AltGr on Windows: Ctrl+Alt+<digit> is taken only when the key
+types no other character (AltGr+7 types `{` on a German keyboard, and that goes
+to the terminal). Ctrl+Shift+C copies with the web view's clipboard;
+Ctrl+Shift+V is the web view's own paste (as plain text), which xterm takes like
+any paste (bracketed, and held for confirmation when it is big and broadcast).
+
+The web tiles keep the browser's keys with Ctrl (Ctrl+L, Ctrl+R, Ctrl+F, …), as
+on Linux; ⌘. (stop) is macOS only. The push-to-talk keys are Ctrl+Shift+M or
+Ctrl+Shift+K, as on Linux (Ctrl+Shift+Space would reach the terminal as NUL).
+
+macOS's `DefaultKeyBinding.dict` is read on macOS only (`desktop/pty.ts` answers
+`null` elsewhere), so on Windows the terminal has no extra bindings.
+
+### Menus
+
+Windows has no global menu bar: Denext gives each window its own (the Linux
+path, `appCapabilities().customMenus`), and every window's page keeps its own
+state and tiles there. The bar:
+
+- **Shell:** New Tile (Ctrl+Shift+T), New Tile With ▸ (the `+` menu), New Window
+  (Ctrl+Shift+N), Close Tile (Ctrl+Shift+W), Close Window and End Its Shells,
+  Broadcast Input (Ctrl+Shift+I), Settings… (Ctrl+,), Exit. Exit quits the app
+  through its guards (the keep-shells and busy-agent questions say "Exit
+  Qutty?"); Alt+F4 is the window's own close, which keeps its terminals.
+- **View:** as on Linux, with the Windows accelerators (Maximize Tile
+  Ctrl+Shift+Enter, Zoom In / Out / Actual Size Ctrl+= / - / 0, Next Layout
+  Ctrl+Shift+L, Next Position Ctrl+Shift+B). No full-screen item.
+- **Window:** Denext's (Reopen Closed Window, the open windows), then the
+  window's tiles (Ctrl+Alt+1..9), Next / Previous Tile (Ctrl+Tab /
+  Ctrl+Shift+Tab), Last Used Tile (no key), Move Tile to ….
+- **Help:** Qutty on GitHub, About Qutty (the OS's message box: the version, and
+  a button to the project page).
+
+The accelerators are spelled with Ctrl, so the menu shows `Ctrl+Shift+T`.
+
+### Tray, badge, progress, jump list
+
+- **Tray:** the same tray as Linux (`desktop/tray.ts`; the full-colour icon with
+  a dark-taskbar variant). Its last item is **Exit**.
+- **Waiting-agents badge:** off on Windows. Denext's `setBadge` there is a
+  `"(N) "` prefix on the window titles (`badgeShows: "title"`), not a taskbar
+  overlay icon, so the page and the backend set none (Settings → Agents says
+  so). The taskbar flash for permission prompts (Denext's `bounce`) works.
+- **App-icon progress for downloads:** off: Denext has no progress call yet;
+  `progressSetter` finds none and does nothing.
+- **Jump list:** none: Denext has no jump list (its Dock menu is macOS only), so
+  the Dock menu has no Windows counterpart.
+
+### Windows, companion, notifications
+
+- **Frame:** the native title bar. Denext's hidden title bar is macOS only, so
+  on Windows the page makes no room for traffic lights and has no drag strip.
+  Frames (position, size, display) are Denext's window store, per window key,
+  across monitors; sizes are in device-independent pixels where the runtime says
+  so (`dipGeometry`).
+- **The floating companion and its docks:** transparent, frameless, always on
+  top, not in the taskbar, not focusable. Click-through follows
+  `windowCapabilities()` (`hitRegion`, else `clickThrough` with
+  `clickThroughForward`, else none); the glass card's native backdrop needs
+  macOS vibrancy, so Windows gets the CSS card (Mica and Acrylic are not used).
+  Transparency on Windows is the runtime's ("on a runtime that can").
+- **Notifications:** agents' and downloads' go through Denext's backend `notify`
+  (the `notifications` capability), as on macOS and Linux. Windows shows a toast
+  only for an app with an AppUserModelID, which normally comes from an
+  installer's Start-menu shortcut. A source build has no installer, so whether
+  its toasts show (and under which name) is the runtime's; when the post is
+  refused, the notifier logs it once and nothing else changes. A click on a
+  toast brings its tile up, as elsewhere.
+
+### The OS's words
+
+`lib/os-labels.ts` holds them (macOS and Linux keep theirs): Show in Explorer
+(links, downloads), File Explorer, the Recycle Bin (Source Control's discard of
+untracked files), Exit (Shell, tray, the quit questions), Windows Credential
+Manager (API keys), the taskbar, Ctrl-click.
+
+### Gaps (asks for Denext)
+
+- A taskbar overlay icon for the waiting-agents badge
+  (`ITaskbarList3::
+  SetOverlayIcon`), and taskbar progress
+  (`SetProgressValue`) for downloads.
+- A jump list (the Dock menu's Windows counterpart: New Window, New Terminal,
+  the workspaces).
+- An AppUserModelID for toasts from an unpacked (source) build, or a statement
+  of what the runtime registers.
+- Not verified on a Windows machine yet: whether the runtime draws the
+  accelerators as given, Chromium's Ctrl+Shift+V paste in the web view, and the
+  companion's transparency. Phase E's smoke test covers them.
 
 ## Phase B: the agent hub
 

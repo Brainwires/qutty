@@ -34,7 +34,7 @@ export interface DownloadsDialogProps {
   canPause: boolean;
   /** Download the address again in a new web tile (the native engine); absent: no Retry. */
   retry?(url: string): void;
-  platform: "mac" | "other";
+  platform: "mac" | "other" | "win";
   onClose(): void;
 }
 

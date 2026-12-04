@@ -250,7 +250,7 @@ import { agentNotifier, runtimeDock } from "./agent-notify.ts";
 import { systemNotifier } from "./notifier.ts";
 import type { NotifySettings } from "../lib/hub/notify.ts";
 import { trayMode } from "./tray.ts";
-import { homeDir } from "./os/env.ts";
+import { homeDir, hostOs } from "./os/env.ts";
 
 export type { AskRequest, HubSnapshot, IntegrationStatus, IntegrationTarget };
 
@@ -1317,7 +1317,8 @@ function installNotifier(host: DesktopExtensionHost, hub: HubService): void {
     ...(typeof dock?.bounce === "function"
       ? { bounce: () => dock.bounce!(false) }
       : {}),
-    ...(typeof dock?.setBadge === "function"
+    // Windows: Deno.dock's badge would be a "(N) " title prefix; no taskbar overlay icon yet.
+    ...(typeof dock?.setBadge === "function" && hostOs !== "windows"
       ? { setBadge: (n: number) => dock.setBadge!(n > 0 ? String(n) : "") }
       : {}),
     seen: (id) => hub.core.registry.setAttention(id, false),

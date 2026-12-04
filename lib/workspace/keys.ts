@@ -3,8 +3,10 @@
  * needs, so it is testable without a DOM and shareable between the window listener (which
  * dispatches) and xterm's custom key handler (which must only *decline* these keys).
  *
- * macOS uses ⌘ (`metaKey`); other platforms use Ctrl. Everything not matched here goes to the
- * PTY.
+ * macOS uses ⌘ (`metaKey`); Linux uses Ctrl. Windows uses Windows Terminal's keys: Ctrl+Shift for
+ * the app's commands (Ctrl+Shift+T, Ctrl+Shift+W, Ctrl+Shift+C / V), Ctrl+Tab and Ctrl+Alt+1..9 for
+ * the tiles, so that plain Ctrl+<letter> always reaches the terminal ({@linkcode WINDOWS_KEYS}).
+ * Everything not matched here goes to the PTY.
  *
  * @module
  */
@@ -38,8 +40,11 @@ export interface KeyLike {
   shiftKey: boolean;
 }
 
-/** Which modifier scheme to use. */
-export type KeyPlatform = "mac" | "other";
+/**
+ * Which key scheme to use: `mac` (⌘), `other` (Linux: Ctrl) or `win` (Windows Terminal's set,
+ * {@linkcode WINDOWS_KEYS}). Wherever only ⌘ versus Ctrl matters, `win` is Ctrl like `other`.
+ */
+export type KeyPlatform = "mac" | "other" | "win";
 
 /** Detect the platform from `navigator` (defaults to `other` outside a browser). */
 export function detectPlatform(
@@ -48,6 +53,18 @@ export function detectPlatform(
 ): KeyPlatform {
   const p = `${nav?.platform ?? ""} ${nav?.userAgent ?? ""}`;
   return /mac|iphone|ipad|ipod/i.test(p) ? "mac" : "other";
+}
+
+/**
+ * The key scheme of the page's OS: {@linkcode detectPlatform}, with Windows as `win` (Windows
+ * Terminal's keys). What the workspace and the companion use; `detectPlatform` stays two-way for
+ * the callers that only tell ⌘ from Ctrl.
+ */
+export function detectKeyPlatform(
+  nav: { platform?: string; userAgent?: string } | undefined =
+    globalThis.navigator,
+): KeyPlatform {
+  return isWindowsPage(nav) ? "win" : detectPlatform(nav);
 }
 
 /** Whether the page runs on Windows (from `navigator`; false outside a browser). */
@@ -68,6 +85,70 @@ function hasMod(e: KeyLike, platform: KeyPlatform): boolean {
 const DIGIT = /^Digit([1-9])$/;
 
 /**
+ * Windows: the label of each workspace shortcut (`Mod+…` as {@linkcode shortcutLabel} takes it)
+ * where it is not just Ctrl for ⌘. These are Windows Terminal's own defaults (new tab
+ * Ctrl+Shift+T, close pane Ctrl+Shift+W, new window Ctrl+Shift+N, next / previous tab Ctrl+Tab /
+ * Ctrl+Shift+Tab, tab N Ctrl+Alt+N, settings Ctrl+,), and Qutty's Ctrl+Enter gets the same Shift.
+ * `null`: no key on Windows (Windows Terminal has none for it; Ctrl+Tab's first step already goes
+ * to the last used tile). Every other `Mod+…` is Ctrl+… as on Linux: Qutty's own Ctrl+Shift+L / B /
+ * O / I, and the zoom keys Ctrl+= / Ctrl+- / Ctrl+0, which are Windows Terminal's font size keys.
+ */
+export const WINDOWS_KEYS: Readonly<Record<string, string | null>> = {
+  "Mod+T": "Ctrl+Shift+T",
+  "Mod+N": "Ctrl+Shift+N",
+  "Mod+W": "Ctrl+Shift+W",
+  "Mod+1…9": "Ctrl+Alt+1…9",
+  "Mod+]": "Ctrl+Tab",
+  "Mod+[": "Ctrl+Shift+Tab",
+  "Mod+`": null,
+  "Mod+Enter": "Ctrl+Shift+Enter",
+  "Mod+,": "Ctrl+,",
+};
+
+/**
+ * Windows Terminal's keys ({@linkcode WINDOWS_KEYS}). Ctrl+Alt is AltGr on Windows, so Ctrl+Alt+N
+ * is taken only when the key types no other character (AltGr+7 is `{` on a German keyboard, and
+ * that goes to the terminal).
+ */
+function windowsCommandForKey(e: KeyLike): KeyCommand | null {
+  if (!e.ctrlKey || e.metaKey) return null;
+  const code = e.code;
+  if (e.altKey) {
+    const m = e.shiftKey ? null : DIGIT.exec(code);
+    if (!m || (e.key.length === 1 && e.key !== m[1])) return null;
+    return { kind: "focusOrdinal", ordinal: Number(m[1]) };
+  }
+  // Ctrl++ is Ctrl+Shift+= on most layouts, as everywhere.
+  if (code === "Equal" || code === "NumpadAdd") return { kind: "zoom", dir: 1 };
+  if (code === "Tab") return { kind: "cycle", dir: e.shiftKey ? -1 : 1 };
+  if (!e.shiftKey) {
+    if (code === "Minus" || code === "NumpadSubtract") {
+      return { kind: "zoom", dir: -1 };
+    }
+    if (code === "Digit0" || code === "Numpad0") return { kind: "zoomReset" };
+    return null;
+  }
+  switch (code) {
+    case "KeyT":
+      return { kind: "newTerminal" };
+    case "KeyW":
+      return { kind: "closeFocused" };
+    case "Enter":
+    case "NumpadEnter":
+      return { kind: "toggleMonocle" };
+    case "KeyL":
+      return { kind: "cyclePattern" };
+    case "KeyB":
+      return { kind: "cycleBarPosition" };
+    case "KeyO":
+      return { kind: "openConnections" };
+    case "KeyI":
+      return { kind: "toggleBroadcast" };
+  }
+  return null;
+}
+
+/**
  * The command for a keydown, or `null` when the key is not a workspace shortcut.
  *
  * - Mod+T new terminal, Mod+W close focused
@@ -81,11 +162,14 @@ const DIGIT = /^Digit([1-9])$/;
  *   terminal font's own size is Settings → Appearance's (lib/workspace/tile-zoom.ts). Off macOS
  *   these are Ctrl+= / Ctrl+- / Ctrl+0, the keys Linux and Windows terminals zoom with; nothing
  *   else of Ctrl is taken.
+ *
+ * Windows (`win`) has its own set, Windows Terminal's: {@linkcode WINDOWS_KEYS}.
  */
 export function commandForKey(
   e: KeyLike,
   platform: KeyPlatform,
 ): KeyCommand | null {
+  if (platform === "win") return windowsCommandForKey(e);
   if (!hasMod(e, platform)) return null;
   const code = e.code;
   // Mod++ is Shift+Equal on most layouts, so the zoom keys come before the Shift branch.
@@ -229,8 +313,42 @@ export function isModifierRelease(
   return platform === "mac" ? e.key === "Meta" : e.key === "Control";
 }
 
-/** The shortcut's human label, e.g. `⌘T` or `Ctrl+Shift+L`. */
+/**
+ * A menu accelerator (`"CmdOrCtrl+T"`, Electron's spelling) on `platform`: as it is on macOS and
+ * Linux; on Windows Windows Terminal's key ({@linkcode WINDOWS_KEYS}), spelled with Ctrl as the
+ * menu shows it (`"Ctrl+Shift+T"`, `"Ctrl+Alt+3"`, `"Ctrl+Tab"`), `null` for one with no key there.
+ */
+export function platformAccelerator(
+  accelerator: string,
+  platform: KeyPlatform,
+): string | null {
+  if (platform !== "win") return accelerator;
+  const keys = accelerator.replace(/^CmdOrCtrl\+/, "Mod+");
+  if (keys in WINDOWS_KEYS) return WINDOWS_KEYS[keys];
+  const digit = /^Mod\+([1-9])$/.exec(keys);
+  if (digit) return `Ctrl+Alt+${digit[1]}`;
+  return keys.replace(/^Mod\+/, "Ctrl+");
+}
+
+/**
+ * Whether workspace shortcut `keys` (`Mod+…`, as {@linkcode shortcutLabel} takes it) has a key on
+ * `platform` (Windows has none for a few: {@linkcode WINDOWS_KEYS}).
+ */
+export function shortcutAvailable(
+  keys: string,
+  platform: KeyPlatform,
+): boolean {
+  return platform !== "win" || WINDOWS_KEYS[keys] !== null;
+}
+
+/**
+ * The shortcut's human label, e.g. `⌘T` or `Ctrl+Shift+L`; on Windows Windows Terminal's spelling
+ * (`Mod+T` is `Ctrl+Shift+T`, {@linkcode WINDOWS_KEYS}), `""` for one with no key there.
+ */
 export function shortcutLabel(keys: string, platform: KeyPlatform): string {
+  if (platform === "win" && keys in WINDOWS_KEYS) {
+    return WINDOWS_KEYS[keys] ?? "";
+  }
   const parts = keys.split("+");
   if (platform === "mac") {
     return parts.map((p) => p === "Mod" ? "⌘" : p === "Shift" ? "⇧" : p).join(
@@ -238,6 +356,45 @@ export function shortcutLabel(keys: string, platform: KeyPlatform): string {
     );
   }
   return parts.map((p) => p === "Mod" ? "Ctrl" : p).join("+");
+}
+
+/** The workspace's shortcuts as Settings → Keys lists them: `Mod+…` keys and what they do. */
+const WORKSPACE_SHORTCUTS: readonly (readonly [string, string])[] = [
+  ["Mod+T", "New terminal"],
+  ["Mod+W", "Close focused"],
+  ["Mod+1…9", "Focus by bar number"],
+  ["Mod+]", "Next in recency order"],
+  ["Mod+[", "Previous in recency order"],
+  ["Mod+`", "Jump to last used"],
+  ["Mod+Enter", "Maximize / restore the focused tile"],
+  ["Mod+Shift+L", "Cycle pattern"],
+  ["Mod+Shift+B", "Move the bar"],
+  ["Mod+Shift+O", "SSH connections"],
+  ["Mod+Shift+I", "Broadcast input on / off"],
+  ["Mod+=", "Zoom the focused tile in"],
+  ["Mod+-", "Zoom the focused tile out"],
+  ["Mod+0", "Focused tile at actual size"],
+];
+
+/**
+ * Settings → Keys for `platform`: each shortcut's label ({@linkcode shortcutLabel}) and what it
+ * does, the ones with no key there left out; on Windows the terminal's copy and paste
+ * ({@linkcode terminalClipboardKey}) too.
+ */
+export function shortcutDocs(platform: KeyPlatform): [string, string][] {
+  const out = WORKSPACE_SHORTCUTS.filter(([keys]) =>
+    shortcutAvailable(keys, platform)
+  ).map(([keys, what]): [string, string] => [
+    shortcutLabel(keys, platform),
+    what,
+  ]);
+  if (platform === "win") {
+    out.push(
+      ["Ctrl+Shift+C", "Copy the terminal's selection"],
+      ["Ctrl+Shift+V", "Paste into the terminal"],
+    );
+  }
+  return out;
 }
 
 /** The `KeyboardEvent.code` of each push-to-talk choice's key. */
@@ -329,6 +486,8 @@ const ACCELERATOR_KEYS: readonly (readonly [string, string])[] = [
   ["Space", "Space"],
   ["NumpadAdd", "NumAdd"],
   ["NumpadSubtract", "NumSubtract"],
+  // Windows' Ctrl+Tab / Ctrl+Shift+Tab (no other scheme takes Tab).
+  ["Tab", "Tab"],
 ];
 
 /**
@@ -369,4 +528,23 @@ export function forwardAccelerators(
     }
   }
   return out;
+}
+
+/** A clipboard key of the terminal: copy its selection, or paste. */
+export type TerminalClipboardKey = "copy" | "paste";
+
+/**
+ * Whether a keydown in a terminal is its copy or paste key: on Windows, Windows Terminal's
+ * Ctrl+Shift+C / Ctrl+Shift+V (plain Ctrl+C / Ctrl+V reach the program as ^C and ^V). `null`
+ * elsewhere: macOS has Edit's ⌘C / ⌘V, and Linux keeps what it has.
+ */
+export function terminalClipboardKey(
+  e: KeyLike,
+  platform: KeyPlatform,
+): TerminalClipboardKey | null {
+  if (platform !== "win") return null;
+  if (!e.ctrlKey || !e.shiftKey || e.altKey || e.metaKey) return null;
+  if (e.code === "KeyC") return "copy";
+  if (e.code === "KeyV") return "paste";
+  return null;
 }

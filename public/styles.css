@@ -130,6 +130,12 @@ kbd {
   grid-template: var(--strip-h) 1fr / 1fr var(--bar-w);
   grid-template-areas: "strip strip" "cluster bar";
 }
+/* Windows: the window has its native title bar (Denext draws the page under the title bar on
+   macOS only), so there are no traffic lights to make room for and no strip to drag by. */
+.app.is-desktop[data-platform="win"] {
+  --traffic-lights: calc(8px * var(--ui-scale));
+  --strip-h: 0px;
+}
 
 .drag-strip {
   grid-area: strip;

@@ -34,6 +34,8 @@ import { objectSchema, str } from "./schema.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
 import { helperRunner } from "./ollama.ts";
 import { joinLike } from "../lib/os-path.ts";
+import { platformOfOs } from "../lib/os-labels.ts";
+import { hostOs } from "./os/env.ts";
 import { LinkService } from "./links.ts";
 import { type SystemNotifier, systemNotifier } from "./notifier.ts";
 import { trayMode } from "./tray.ts";
@@ -178,7 +180,9 @@ export class DownloadService {
       kind &&
       shouldNotify({ enabled: this.#notify, active: this.#d.notifier.active })
     ) {
-      void this.#d.notifier.post(downloadNotice(entry, kind));
+      void this.#d.notifier.post(
+        downloadNotice(entry, kind, platformOfOs(hostOs)),
+      );
     }
   }
 

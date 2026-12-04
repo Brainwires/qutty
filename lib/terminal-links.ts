@@ -60,7 +60,7 @@ export type LinkContext =
 
 /** What a terminal's links need from the manager and the workspace. */
 export interface TerminalLinksHost {
-  platform: "mac" | "other";
+  platform: "mac" | "other" | "win";
   context(): LinkContext;
   /** Which paths exist (desktop/links.ts `resolve`). */
   resolve(
@@ -84,7 +84,7 @@ const MAX_LINE = 4000;
 
 const modifier = {
   held: false,
-  platform: "mac" as "mac" | "other",
+  platform: "mac" as "mac" | "other" | "win",
   installed: false,
   subs: new Set<() => void>(),
 };
@@ -92,7 +92,7 @@ const modifier = {
 /** Whether the link modifier is held in `e` (⌘ on macOS, Ctrl elsewhere). */
 export function linkModifier(
   e: { metaKey: boolean; ctrlKey: boolean },
-  platform: "mac" | "other",
+  platform: "mac" | "other" | "win",
 ): boolean {
   return platform === "mac" ? e.metaKey : e.ctrlKey;
 }
@@ -103,7 +103,7 @@ function setHeld(held: boolean): void {
   for (const cb of [...modifier.subs]) cb();
 }
 
-function watchModifier(platform: "mac" | "other"): void {
+function watchModifier(platform: "mac" | "other" | "win"): void {
   modifier.platform = platform;
   if (modifier.installed || !globalThis.addEventListener) return;
   modifier.installed = true;

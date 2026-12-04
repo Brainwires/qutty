@@ -98,14 +98,21 @@ export function exitReason(exit: ExitLike): string {
   return exit.exitCode === null ? "not started" : `code ${exit.exitCode}`;
 }
 
-/** The dim line written into the terminal when its process ends. */
-export function exitBanner(profile: TerminalProfile, exit: ExitLike): string {
+/**
+ * The dim line written into the terminal when its process ends; `closeKey` names the close-tile
+ * key (Windows: Ctrl+Shift+W, lib/workspace/keys.ts `WINDOWS_KEYS`).
+ */
+export function exitBanner(
+  profile: TerminalProfile,
+  exit: ExitLike,
+  closeKey = "⌘W",
+): string {
   const why = exitReason(exit);
   if (profile.kind === "ssh") return `[disconnected (${why})]`;
   if (profile.kind === "agent") {
-    return `[${profile.name} exited (${why}) — ⌘W to close]`;
+    return `[${profile.name} exited (${why}) — ${closeKey} to close]`;
   }
-  return `[process exited (${why}) — press Enter to restart or ⌘W to close]`;
+  return `[process exited (${why}) — press Enter to restart or ${closeKey} to close]`;
 }
 
 /** The Disconnected overlay's explanation of why the session ended. */

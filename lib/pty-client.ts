@@ -162,6 +162,7 @@ import {
 } from "denext/desktop/window";
 import { appCapabilities, setBadge } from "denext/desktop/app";
 import { checkPermission, requestPermission } from "denext/mobile";
+import { isWindowsPage } from "./workspace/keys.ts";
 
 export type {
   SshCommand,
@@ -743,8 +744,8 @@ function notifyPermissionOf(state: string): NotifyPermission {
 /** The `denext/desktop/app` calls behind {@linkcode PtyBackend.setAppBadge}. */
 export interface AppBadgeDeps {
   setBadge(badge: number | null): Promise<void>;
-  /** Only its `badge` (whether `setBadge` works here) is read. */
-  appCapabilities(): Promise<{ badge: boolean }>;
+  /** Its `badge` (whether `setBadge` works here) and `badgeShows` (where it shows) are read. */
+  appCapabilities(): Promise<{ badge: boolean; badgeShows?: string }>;
 }
 
 /** A PTY event as the page receives it: the terminal's id and the event's own data. */
@@ -1049,7 +1050,10 @@ export function createDesktopBackend(
     },
     async setAppBadge(count) {
       badgeWorks ??= badgeDeps.appCapabilities().then(
-        (caps) => caps.badge === true,
+        // Windows: Denext's badge is a "(N) " window-title prefix there (no taskbar overlay).
+        (caps) =>
+          caps.badge === true &&
+          !(caps.badgeShows === "title" && isWindowsPage()),
         () => false,
       );
       if (!(await badgeWorks)) return;

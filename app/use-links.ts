@@ -31,11 +31,12 @@ import { parseWebUrl } from "../lib/web/url.ts";
 import { webEngine } from "../lib/web/engine.ts";
 import type { LinkMenuItem } from "./link-menu.tsx";
 import { isWindowsPage } from "../lib/workspace/keys.ts";
+import { revealLabel } from "../lib/os-labels.ts";
 
 export interface UseLinksOptions {
   manager: TerminalManager | null;
   settings: LinkSettings;
-  platform: "mac" | "other";
+  platform: "mac" | "other" | "win";
   openTile(profile: TerminalProfile): string | null;
   /** A web tile showing `url`, beside the focused tile. */
   openWebTile(url: string): void;
@@ -156,9 +157,7 @@ export function useLinks(opts: UseLinksOptions) {
 
   /** The menu's items for a (normalized) hit in terminal `id`. */
   const itemsFor = (id: string, hit: LinkHit): LinkMenuItem[] => {
-    const finder = optsRef.current.platform === "mac"
-      ? "Reveal in Finder"
-      : "Show in file manager";
+    const finder = revealLabel(optsRef.current.platform, "Reveal");
     switch (hit.kind) {
       case "url":
         return [
