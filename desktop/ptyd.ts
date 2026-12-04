@@ -2,9 +2,9 @@
 //
 // It holds the terminals the app started through it (`Deno.openPty`, so it needs the runtime's
 // PTYs and `--allow-run`, like the app) and a replay ring of each one's output, and serves the app
-// over a unix socket (lib/ptyd/protocol.ts): the app spawns, writes, resizes and kills terminals
-// here, gets their output while attached, and at its next launch lists them and attaches again
-// with their replay. The app also keeps its workspaces here (an opaque `state`), so the next
+// over a unix socket, or on Windows a named pipe (lib/ptyd/protocol.ts): the app spawns, writes,
+// resizes and kills terminals here, gets their output while attached, and at its next launch
+// lists them and attaches again with their replay. The app also keeps its workspaces here (an opaque `state`), so the next
 // launch rebuilds every tile on its running shell.
 //
 // How it runs: the app's `ptyd` sidecar (desktop/ptyd-sidecar.ts, `desktop.sidecars`) starts it
@@ -16,11 +16,24 @@
 // checked to be this user's), mode 0600, and every connection's peer must be this uid
 // (`getpeereid` / `SO_PEERCRED`). No network: unix sockets only.
 //
+// On Windows it is the named pipe `\\.\pipe\org.qutty.Qutty.<user hash>.ptyd-<v>`, served through
+// Denext's `listenLocalIpc` (desktop/ipc.ts `serveIpc`): the runtime creates the pipe as the
+// first instance of its name with an ACL that admits this user only, and the app's
+// `connectLocalIpc` refuses a pipe another user serves. The terminals are ConPTYs; every kill
+// there ends the terminal's whole process tree (there are no signals), and the kept ones live
+// until the user logs off (docs/windows.md).
+//
 // Lifetime: it exits when it holds no running terminal and no client is connected: when the last
 // client disconnects with no terminal left, when the last terminal exits with no client
 // connected, or (once, at start) when no client came within a minute. No polling timer.
 
-import { type DenoPty, type OpenPty, runtimeOpenPty } from "./pty.ts";
+import {
+  type DenoPty,
+  type OpenPty,
+  ptySignal,
+  runtimeForeground,
+  runtimeOpenPty,
+} from "./pty.ts";
 import {
   encodeLine,
   LineDecoder,
@@ -35,7 +48,7 @@ import {
   ReplayRing,
 } from "../lib/ptyd/protocol.ts";
 import { MAX_STATE_CHARS } from "../lib/ptyd/protocol.ts";
-import { ipcChannelPath } from "./ipc.ts";
+import { connectIpc, ipcChannelPath, ipcTransport, serveIpc } from "./ipc.ts";
 
 /** A byte stream to one client: an accepted socket, or an in-memory pair in tests. */
 export interface PtydConnection {
@@ -217,6 +230,19 @@ export class PtyDaemon {
       }
       case "peek":
         return this.#get(req.sid).ring.tail(req.maxBytes);
+      case "info": {
+        // The runtime's own answer (`Deno.Pty.foreground()`): the app has only the pid, and on
+        // Windows nothing to ask about one.
+        const s = this.#get(req.sid);
+        const fg = s.exit ? null : runtimeForeground(s.pty);
+        return {
+          supported: fg !== undefined,
+          fg: fg ?? null,
+          tty: typeof s.pty.ttyName === "string" && s.pty.ttyName !== ""
+            ? s.pty.ttyName
+            : null,
+        };
+      }
       case "write":
         await this.#write(req.sid, req.data, req.binary === true);
         return {};
@@ -425,10 +451,13 @@ export class PtyDaemon {
   }
 }
 
-/** Send `name` to a terminal's program (it may have ended meanwhile). */
+/**
+ * Send `name` to a terminal's program (it may have ended meanwhile). On Windows every signal
+ * ends the terminal's process tree (desktop/pty.ts `ptySignal`).
+ */
 function signal(s: Session, name: string): void {
   try {
-    s.pty.kill(name);
+    s.pty.kill(ptySignal(name));
   } catch { /* gone */ }
 }
 
@@ -439,20 +468,69 @@ function signal(s: Session, name: string): void {
 /** How long a fresh daemon waits for its first client before it gives up. */
 const FIRST_CLIENT_MS = 60_000;
 
-/**
- * Run the daemon in this process until it is idle: listen on `ptyd-<v>.sock` in `dir` (the user's
- * private folder), admit only this uid's connections. Resolves when the daemon has exited its
- * loop (the caller then ends the process); resolves at once when a daemon of this version already
- * answers there.
- */
-export async function runPtyDaemon(opts: {
-  /** The user's private socket folder (`/tmp/qutty-<uid>`). */
+/** What {@linkcode runPtyDaemon} is given. */
+export interface PtyDaemonRun {
+  /** The user's private socket folder (`/tmp/qutty-<uid>`; unused on Windows). */
   dir: string;
+  /**
+   * Windows: the per-user part of the pipe's name (default: Denext's hash of the profile
+   * folder). The tests serve a pipe of their own with it.
+   */
+  user?: string;
   openPty?: OpenPty;
   log?: (message: string) => void;
-  /** Called once the socket listens. */
+  /** Called once the socket (or the pipe) listens. */
   onListening?: () => void;
-}): Promise<void> {
+}
+
+/**
+ * {@linkcode runPtyDaemon} on Windows: the daemon on the user's named pipe, through Denext's
+ * local IPC. A pipe that answers is left alone (a daemon of this version runs already); one
+ * that another user serves does not answer this user (`connectLocalIpc` refuses it) and cannot
+ * be taken over either: the listen then fails with `AddrInUse`, and the app runs its shells
+ * itself.
+ */
+async function runPipeDaemon(opts: PtyDaemonRun): Promise<void> {
+  const log = opts.log ?? ((m: string) => console.error(`ptyd: ${m}`));
+  const open = opts.openPty ?? runtimeOpenPty();
+  if (!open) throw new Error("this runtime has no Deno.openPty");
+  const path = ipcChannelPath(ptydSocketName().replace(/\.sock$/, ""), {
+    ...(opts.user !== undefined ? { user: opts.user } : {}),
+  });
+  try {
+    const probe = await connectIpc(path);
+    await probe.close();
+    log(`a daemon already serves ${path}`);
+    return;
+  } catch { /* none (or not this user's): serve, or fail on the taken name */ }
+  let done!: () => void;
+  const finished = new Promise<void>((r) => (done = r));
+  const daemon = new PtyDaemon({ openPty: open, onIdle: () => done() });
+  const firstClient = setTimeout(() => daemon.idleCheck(), FIRST_CLIENT_MS);
+  const server = await serveIpc(path, (conn) => {
+    clearTimeout(firstClient);
+    void daemon.serve(conn);
+  }).catch((err) => {
+    clearTimeout(firstClient);
+    throw err;
+  });
+  log(`serving ${path} (pid ${Deno.pid}, protocol ${PTYD_PROTOCOL})`);
+  opts.onListening?.();
+  await finished;
+  clearTimeout(firstClient);
+  await server.close();
+  log("idle: exiting");
+}
+
+/**
+ * Run the daemon in this process until it is idle: listen on `ptyd-<v>.sock` in `dir` (the user's
+ * private folder), admit only this uid's connections; on Windows, on the user's named pipe
+ * `ptyd-<v>` ({@linkcode runPipeDaemon}). Resolves when the daemon has exited its loop (the
+ * caller then ends the process); resolves at once when a daemon of this version already answers
+ * there.
+ */
+export async function runPtyDaemon(opts: PtyDaemonRun): Promise<void> {
+  if (ipcTransport() === "local-ipc") return await runPipeDaemon(opts);
   const log = opts.log ?? ((m: string) => console.error(`ptyd: ${m}`));
   const {
     FdReactor,

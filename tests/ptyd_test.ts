@@ -11,6 +11,7 @@ import {
   LineDecoder,
   parseRequest,
   plainHistory,
+  PTYD_PROTOCOL,
   ptydSocketName,
   ptydSocketVersion,
   ReplayRing,
@@ -24,6 +25,7 @@ import {
   type PtyDataEvent,
   type PtyExitEvent,
   PtyHost,
+  ptySignal,
 } from "../desktop/pty.ts";
 import { TerminalSessions } from "../desktop/terminal-sessions.ts";
 import { WorkspaceRegistry } from "../desktop/workspace-host.ts";
@@ -36,7 +38,14 @@ import {
 import { guardQuit, keepQuestion } from "../desktop/session.ts";
 import { fakeOpenPty, pipePair } from "./ptyd_helpers.ts";
 import { fakeExtensionHost, until } from "./session_helpers.ts";
-import { posixOnly } from "./os_helpers.ts";
+
+// The PTYs here are fakes, but the PTY host checks that a shell is a file and a folder exists:
+// one of each that this OS has.
+const WINDOWS = Deno.build.os === "windows";
+const SH = WINDOWS
+  ? Deno.env.get("ComSpec") ?? "C:\\Windows\\System32\\cmd.exe"
+  : "/bin/sh";
+const TMP = WINDOWS ? Deno.env.get("TEMP") ?? "C:\\Windows\\Temp" : "/tmp";
 
 // ---------------------------------------------------------------------------------------------
 // The protocol's pure parts
@@ -218,12 +227,10 @@ const SPAWN = {
   rows: 24,
 };
 
-Deno.test("ptyd: spawn, output, input, resize, exit over the client", {
-  ignore: posixOnly,
-}, async () => {
+Deno.test("ptyd: spawn, output, input, resize, exit over the client", async () => {
   const { ptys, connect } = daemon();
   const c = connect();
-  assertEquals(await c.hello(), { v: 1, pid: 4242 });
+  assertEquals(await c.hello(), { v: PTYD_PROTOCOL, pid: 4242 });
   const pty = await c.open("pty-1", SPAWN);
   const fake = ptys.opened[0];
   assertEquals(fake.options.env, { A: "1" });
@@ -249,9 +256,7 @@ Deno.test("ptyd: spawn, output, input, resize, exit over the client", {
   await c.close();
 });
 
-Deno.test("ptyd: output printed before the spawn's answer is not lost", {
-  ignore: posixOnly,
-}, async () => {
+Deno.test("ptyd: output printed before the spawn's answer is not lost", async () => {
   const { connect } = daemon("$ ");
   const c = connect();
   for (let i = 0; i < 20; i++) {
@@ -264,14 +269,13 @@ Deno.test("ptyd: output printed before the spawn's answer is not lost", {
 
 Deno.test(
   "ptyd: a terminal its app did not let go ends with the app's connection",
-  { ignore: posixOnly },
   async () => {
     const { d, ptys, connect, idle } = daemon();
     const c = connect();
     await c.open("pty-1", SPAWN);
     await c.close();
     await until("hang-up", () => ptys.opened[0].ended);
-    assertEquals(ptys.opened[0].signals, ["SIGHUP"]);
+    assertEquals(ptys.opened[0].signals, [ptySignal("SIGHUP")]);
     await until("idle", () => idle() === 1);
     assertEquals(d.running, 0);
   },
@@ -279,7 +283,6 @@ Deno.test(
 
 Deno.test(
   "ptyd: a kept terminal outlives its app; the next one adopts it with its replay",
-  { ignore: posixOnly },
   async () => {
     const { d, ptys, connect, idle } = daemon();
     const first = connect();
@@ -316,7 +319,6 @@ Deno.test(
 
 Deno.test(
   "ptyd: a kept terminal that ended while detached reports its exit at the attach",
-  { ignore: posixOnly },
   async () => {
     const { ptys, connect } = daemon();
     const first = connect();
@@ -342,7 +344,6 @@ Deno.test(
 
 Deno.test(
   "ptyd: errors are answered; shutdown ends every shell and the daemon",
-  { ignore: posixOnly },
   async () => {
     const { ptys, connect, idle } = daemon();
     const c = connect();
@@ -365,9 +366,7 @@ Deno.test(
   },
 );
 
-Deno.test("ptyd: with no client and nothing running, the start check ends it", {
-  ignore: posixOnly,
-}, () => {
+Deno.test("ptyd: with no client and nothing running, the start check ends it", () => {
   const { d, idle } = daemon();
   d.idleCheck();
   assertEquals(idle(), 1);
@@ -379,7 +378,6 @@ Deno.test("ptyd: with no client and nothing running, the start check ends it", {
 
 Deno.test(
   "PtyHost: a terminal in the daemon runs like a local one; adopt and release",
-  { ignore: posixOnly },
   async () => {
     const { ptys, connect } = daemon();
     const c = connect();
@@ -390,7 +388,7 @@ Deno.test(
       },
     });
     const t = await host.spawn(
-      { cols: 80, rows: 24, shell: "/bin/sh", cwd: "/" },
+      { cols: 80, rows: 24, shell: SH, cwd: "/" },
       {
         open: (id, o) => c.open(id, o),
         prelude: "old text\r\n",
@@ -418,14 +416,14 @@ Deno.test(
       openPty: (o) => fakeOpenPty().open(o),
     });
     host2.adopt("pty-41", adopted.pty, {
-      shell: "/bin/sh",
+      shell: SH,
       cwd: "/",
       replay: adopted.replay,
     });
     const next = await host2.spawn({
       cols: 80,
       rows: 24,
-      shell: "/bin/sh",
+      shell: SH,
       cwd: "/",
     });
     assertEquals(next.id, "pty-42");
@@ -441,7 +439,6 @@ Deno.test(
 
 Deno.test(
   "PtyHost: output after the foreground group changed says so (a program quit back to its shell)",
-  { ignore: posixOnly },
   async () => {
     const local = fakeOpenPty();
     const events: PtyDataEvent[] = [];
@@ -453,7 +450,7 @@ Deno.test(
     const t = await host.spawn({
       cols: 80,
       rows: 24,
-      shell: "/bin/sh",
+      shell: SH,
       cwd: "/",
     });
     const pty = local.opened[0];
@@ -481,9 +478,7 @@ Deno.test(
   },
 );
 
-Deno.test("foregroundGroup: undefined for a process that does not exist", {
-  ignore: posixOnly,
-}, () => {
+Deno.test("foregroundGroup: undefined for a process that does not exist", () => {
   assertEquals(foregroundGroup(2 ** 30), undefined);
 });
 
@@ -541,7 +536,6 @@ function launch(
 
 Deno.test(
   "keeper: a kept workspace comes back on its running shells at the next launch",
-  { ignore: posixOnly },
   async () => {
     const dmn = daemon();
     const files = memoryFiles();
@@ -552,7 +546,7 @@ Deno.test(
     const t = await one.sessions.spawn({
       cols: 90,
       rows: 20,
-      shell: "/bin/sh",
+      shell: SH,
       cwd: "/",
     }, {
       id: "main",
@@ -610,7 +604,6 @@ Deno.test(
 
 Deno.test(
   "keeper: a quit right after a tile moved to another window keeps the moved tile",
-  { ignore: posixOnly },
   async () => {
     const dmn = daemon();
     const files = memoryFiles();
@@ -621,7 +614,7 @@ Deno.test(
     const t = await one.sessions.spawn({
       cols: 80,
       rows: 24,
-      shell: "/bin/sh",
+      shell: SH,
       cwd: "/",
     }, { id: "main" });
     await until("the shell", () => dmn.d.running === 1);
@@ -699,7 +692,6 @@ function SNAPSHOT_FOR(pty: string) {
 
 Deno.test(
   "keeper: with the daemon gone, the shell tiles start again in their folder with their history",
-  { ignore: posixOnly },
   async () => {
     const record = {
       v: 1,
@@ -710,8 +702,8 @@ Deno.test(
         snapshot: SNAPSHOT_FOR("pty-5"),
         terms: [{
           ptyId: "pty-5",
-          shell: "/bin/sh",
-          cwd: "/tmp",
+          shell: SH,
+          cwd: TMP,
           cols: 70,
           rows: 20,
           history: "$ make\nok",
@@ -728,7 +720,7 @@ Deno.test(
       const [pty] = app.workspaces.ptysOf("ws-a");
       assert(pty !== undefined && pty !== "pty-5");
       const opened = dmn ? dmn.ptys.opened : app.local.opened;
-      assertEquals(opened[0].options.cwd, "/tmp");
+      assertEquals(opened[0].options.cwd, TMP);
       await restoredWorkspace(app, pty, files.files);
       await app.exit();
     }
@@ -755,8 +747,8 @@ function agentRecord(n: number) {
       },
       terms: ids.map((i) => ({
         ptyId: `pty-${i}`,
-        shell: "/bin/sh",
-        cwd: "/tmp",
+        shell: SH,
+        cwd: TMP,
         cols: 80,
         rows: 24,
         agent: { harness: "claude", session: `s${i}`, cwd: `/repo${i}` },
@@ -798,7 +790,6 @@ function resumingLaunch(
 
 Deno.test(
   "keeper: after a restart each fresh shell resumes the agent that ran in it",
-  { ignore: posixOnly },
   async () => {
     const r = resumingLaunch(agentRecord(2));
     await r.app.keeper.start(r.deps);
@@ -814,7 +805,6 @@ Deno.test(
 
 Deno.test(
   "keeper: more than eight agents ask first; the setting off resumes none",
-  { ignore: posixOnly },
   async () => {
     // "Resume All".
     const all = resumingLaunch(agentRecord(10), [1]);
@@ -862,9 +852,7 @@ async function restoredWorkspace(
   await app.sessions.disposeAll();
 }
 
-Deno.test("keeper: the setting is saved, and off means shells run in the app", {
-  ignore: posixOnly,
-}, async () => {
+Deno.test("keeper: the setting is saved, and off means shells run in the app", async () => {
   const dmn = daemon();
   const files = memoryFiles({ [`/app/${PREFS_FILE}`]: '{"keepShells":false}' });
   const app = launch(dmn, files);
@@ -874,7 +862,7 @@ Deno.test("keeper: the setting is saved, and off means shells run in the app", {
   const t = await app.sessions.spawn({
     cols: 80,
     rows: 24,
-    shell: "/bin/sh",
+    shell: SH,
     cwd: "/",
   }, {
     id: "main",
@@ -926,7 +914,6 @@ Deno.test("quit: the keep question, its default and its three answers", async ()
 
 Deno.test(
   "keeper: after an unclean exit (no quit, no daemon) the live record brings the tiles and their agents back",
-  { ignore: posixOnly },
   async () => {
     // A crash or power loss: no quit wrote kept-shells.json; the live record is there.
     const r = resumingLaunch(agentRecord(2), [], LIVE_FILE);
@@ -955,7 +942,6 @@ Deno.test(
 
 Deno.test(
   "keeper: the live record is written as agents change, and an exited agent's entry goes",
-  { ignore: posixOnly },
   async () => {
     const files = memoryFiles();
     const app = launch(undefined, files);
@@ -979,7 +965,7 @@ Deno.test(
     await app.keeper.start(deps);
     app.workspaces.join("main", "ws-a");
     const t = await app.sessions.spawn(
-      { cols: 80, rows: 24, shell: "/bin/sh" },
+      { cols: 80, rows: 24, shell: SH },
       { id: "main" },
     );
     const live = () =>

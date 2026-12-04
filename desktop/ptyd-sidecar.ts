@@ -8,6 +8,13 @@
 // (`setsid`, so the app's quit does not hang it up), its IPC channel and stdio dropped, so
 // nothing ties it to the app. The child serves the socket until it is idle (desktop/ptyd.ts).
 //
+// On Windows `detached` is what lets it outlive the app: the runtime (3.0.0-denext.36) then
+// starts it with CREATE_BREAKAWAY_FROM_JOB, so it leaves the app's job object (whose end would
+// take every process in it), and CREATE_NEW_PROCESS_GROUP, so a Ctrl+C meant for the app does not
+// reach it; `windowsHide` keeps a console window from opening for it under `deno run`. It serves
+// a named pipe instead of a socket. The ConPTYs it holds live until it exits or the user logs
+// off (docs/windows.md).
+//
 // Under `deno run` (`deno task desktop`) the child is `deno run` of the app's entry with the
 // app's own flags, the same way.
 //
@@ -45,7 +52,7 @@ interface SidecarGlobal {
   ready(): void;
   spawnSelf(
     args: string[],
-    options?: { detached?: boolean; stdio?: unknown },
+    options?: { detached?: boolean; stdio?: unknown; windowsHide?: boolean },
   ): ChildLike;
 }
 
@@ -85,6 +92,7 @@ if (sidecar?.child) {
       const child = sidecar.spawnSelf(["ptyd"], {
         detached: true,
         stdio: ["ignore", "ignore", "ignore"],
+        windowsHide: true,
       });
       child.on("error", (err) => console.error("ptyd: could not start", err));
       const deadline = Date.now() + START_WAIT_MS;

@@ -12,15 +12,17 @@ import type { PtydConnection } from "./ptyd.ts";
 import {
   encodeLine,
   LineDecoder,
+  parseForeground,
   PTYD_PROTOCOL,
   type PtydExit,
+  type PtydForeground,
   type PtydRequest,
   type PtydResults,
   type PtydSession,
   ptydSocketName,
   ptydSocketVersion,
 } from "../lib/ptyd/protocol.ts";
-import { connectIpc, ipcChannelPath, isPipePath } from "./ipc.ts";
+import { connectIpc, ipcChannelPath, ipcTransport, isPipePath } from "./ipc.ts";
 
 /** A request without its id, by op. */
 type RequestOf<K extends PtydRequest["op"]> = Omit<
@@ -82,6 +84,28 @@ export class RemotePty implements DenoPty {
   kill(signal = "SIGTERM"): void {
     void this.#client.request("kill", { sid: this.sid, signal })
       .catch(() => {});
+  }
+
+  /**
+   * Its foreground process, asked of the daemon's runtime (the `info` op): `fg` is `null` while
+   * there is none. `undefined` when the daemon cannot tell (its runtime has no
+   * `Deno.Pty.foreground()`) or does not answer: the PTY host then asks the OS by pid, where it
+   * can (desktop/pty.ts).
+   */
+  async foregroundInfo(): Promise<
+    { fg: PtydForeground | null; tty?: string } | undefined
+  > {
+    if (this.#ended) return undefined;
+    try {
+      const r = await this.#client.request("info", { sid: this.sid });
+      if (r.supported !== true) return undefined;
+      return {
+        fg: parseForeground(r.fg),
+        ...(typeof r.tty === "string" && r.tty !== "" ? { tty: r.tty } : {}),
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   /** Stop getting its events; it keeps running in the daemon. */
@@ -314,9 +338,11 @@ export class PtydClient {
 /**
  * The folder the daemon's socket is in: the user's private `/tmp/qutty-<uid>` (the hub's), or
  * `$QUTTY_PTYD_DIR` (the packaged self-test's, under its temporary home), made 0700 and checked
- * to be this user's and private.
+ * to be this user's and private. On Windows there is no folder (the daemon's channel is a named
+ * pipe, whose name carries the user): `""`, which {@linkcode ptydSocketPath} ignores there.
  */
 export async function ptydDir(): Promise<string> {
+  if (ipcTransport() === "local-ipc") return "";
   const { privateDir, privateUserDir } = await import("./hub-socket.ts");
   const own = Deno.env.get("QUTTY_PTYD_DIR");
   return own ? await privateDir(own) : await privateUserDir();
@@ -324,10 +350,18 @@ export async function ptydDir(): Promise<string> {
 
 /**
  * The daemon's channel for protocol `v`: `ptyd-<v>.sock` in the user's private folder `dir` on
- * macOS / Linux, a named pipe on Windows (desktop/ipc.ts `ipcChannelPath`).
+ * macOS / Linux, a named pipe on Windows (desktop/ipc.ts `ipcChannelPath`), where `user` is the
+ * per-user part of its name (default: Denext's hash of the profile folder; the tests' own).
  */
-export function ptydSocketPath(dir: string, v: number = PTYD_PROTOCOL): string {
-  return ipcChannelPath(ptydSocketName(v).replace(/\.sock$/, ""), { dir });
+export function ptydSocketPath(
+  dir: string,
+  v: number = PTYD_PROTOCOL,
+  user?: string,
+): string {
+  return ipcChannelPath(ptydSocketName(v).replace(/\.sock$/, ""), {
+    dir,
+    ...(user !== undefined ? { user } : {}),
+  });
 }
 
 /** Connect to the daemon's channel at `path` (rejects when nothing answers there). */
@@ -338,6 +372,9 @@ export async function connectPtyd(path: string): Promise<PtydClient> {
   return new PtydClient(connectUnix(path, sharedReactor(FdReactor)));
 }
 
+/** Windows: how many protocol versions past this one {@linkcode otherDaemons} looks for. */
+const PIPE_VERSIONS_AHEAD = 4;
+
 let reactor: unknown;
 function sharedReactor<T>(make: new () => T): T {
   return (reactor ??= new make()) as T;
@@ -345,10 +382,27 @@ function sharedReactor<T>(make: new () => T): T {
 
 /**
  * The other protocol versions' daemons that answer in `dir` (an older or newer Qutty's shells):
- * their versions, from the socket names. Only a socket someone listens on counts.
+ * their versions, from the socket names. Only a socket someone listens on counts. On Windows
+ * (named pipes, no folder to list) the versions up to {@linkcode PIPE_VERSIONS_AHEAD} past this
+ * one are each tried; `user` is the pipes' per-user part (the tests' own).
  */
-export async function otherDaemons(dir: string): Promise<number[]> {
+export async function otherDaemons(
+  dir: string,
+  user?: string,
+): Promise<number[]> {
   const found: number[] = [];
+  if (ipcTransport() === "local-ipc") {
+    const last = PTYD_PROTOCOL + PIPE_VERSIONS_AHEAD;
+    for (let v = 1; v <= last; v++) {
+      if (v === PTYD_PROTOCOL) continue;
+      try {
+        const c = await connectPtyd(ptydSocketPath(dir, v, user));
+        await c.close();
+        found.push(v);
+      } catch { /* nothing serves that version */ }
+    }
+    return found;
+  }
   try {
     for await (const e of Deno.readDir(dir)) {
       const v = ptydSocketVersion(e.name);
