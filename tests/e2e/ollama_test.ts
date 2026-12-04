@@ -49,7 +49,14 @@ suite("ollama", (test) => {
   test("menu: Coding → Ollama models… opens the dialog; models, capabilities, harnesses", async (app) => {
     // Coding lists Ollama's chat and, after a separator, the dialog.
     await openSub(app, "coding");
-    const rows = ["Claude Code", "Codex", "Ollama", "-", "Ollama models…"];
+    const rows = [
+      "Claude Code",
+      "Codex",
+      "Antigravity",
+      "Ollama",
+      "-",
+      "Ollama models…",
+    ];
     await waitFor(
       async () =>
         (await app.eval(() =>

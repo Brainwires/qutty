@@ -34,7 +34,9 @@ Website: <https://qutty.org>
   left or right, titles left, center or right.
 - **Coding agents, two ways**: + → Terminal runs Claude Code, Codex, Gemini CLI,
   opencode, aider and others in a plain terminal tile; + → Coding opens Qutty's
-  chat view with the agent running headless. Either way the tile shows the
+  chat view with the agent running headless (Claude Code, Codex, Antigravity
+  over ACP, a local Ollama model, the Anthropic API:
+  [docs/coding-tiles.md](docs/coding-tiles.md)). Either way the tile shows the
   agent's name and whether it is working or waiting for you, and agents in
   different tiles can message each other over a per-terminal MCP server.
 - **Source Control** in a tile, like VS Code's: stage files or single hunks,

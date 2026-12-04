@@ -8,7 +8,8 @@
  *   `cargo build`), else the exact command (`Bash(make)`). A command with shell metacharacters
  *   (`;`, `&`, `|`, `$(`, `${`, backticks, `<`, `>`, a newline) is never scoped (no "Allow
  *   always" is offered) and never matches a rule: `npm test; rm -rf /` is not `npm test:*`.
- * - **File edits** (Edit, MultiEdit, Write, NotebookEdit, one family): the folder the file is in
+ * - **File edits** (Edit, MultiEdit, Write, NotebookEdit, and an ACP agent's Delete and Move, one
+ *   family): the folder the file is in
  *   and everything under it (`Edit(src/**)`) when that folder is inside the session's folder but
  *   not the folder itself; else the exact file. Paths are normalized (`.`, `..`, repeated `/`)
  *   before they are compared; a relative path is taken from the session's folder.
@@ -38,7 +39,15 @@ export type AlwaysRule =
   | { kind: "folder"; dir: string };
 
 /** The file tools one edit rule covers. */
-const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+const EDIT_TOOLS = new Set([
+  "Edit",
+  "MultiEdit",
+  "Write",
+  "NotebookEdit",
+  // An ACP agent's `delete` and `move` tool calls (lib/agent/acp.ts).
+  "Delete",
+  "Move",
+]);
 
 /**
  * Commands whose second word is a subcommand: a prefix rule takes both (`npm test:*`), so

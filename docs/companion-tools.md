@@ -53,9 +53,9 @@ used. The tools added in this release start at their defaults (`read_chat`,
 
 ## Coding tiles
 
-A Coding tile runs Claude Code, Codex, Ollama or the API headless behind Qutty's
-own chat view. The companion drives it through its session
-(`lib/hub/agent-tools.ts`), not its text mirror.
+A Coding tile runs Claude Code, Codex, Antigravity, Ollama or the API headless
+behind Qutty's own chat view ([coding-tiles.md](coding-tiles.md)). The companion
+drives it through its session (`lib/hub/agent-tools.ts`), not its text mirror.
 
 - `read_chat(tile, before?, limit?)`: the conversation as structured messages,
   oldest first: `user`, `assistant`, `thinking` (summarized: its length and

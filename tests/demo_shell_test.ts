@@ -670,7 +670,7 @@ Deno.test(
       ["bash", false],
       ["fish", false],
     ]);
-    assertEquals(found.agents.map((a) => a.name), ["claude", "codex"]);
+    assertEquals(found.agents.map((a) => a.name), ["claude", "codex", "agy"]);
     const claude = found.agents[0];
     const sp = await be.spawn({
       cols: 80,

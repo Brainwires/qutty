@@ -40,6 +40,7 @@ export const AGENT_TOOLS: readonly AgentToolSpec[] = [
   { name: "claude", label: "Claude Code" },
   { name: "codex", label: "Codex" },
   { name: "gemini", label: "Gemini CLI" },
+  { name: "agy", label: "Antigravity" },
   { name: "aider", label: "Aider" },
   { name: "opencode", label: "opencode" },
   { name: "hermes", label: "Hermes Agent" },
@@ -382,6 +383,8 @@ function chatDetail(agent: AgentKind): string {
       return "Qutty's chat view; Claude Code runs headless";
     case "codex":
       return "Qutty's chat view; Codex runs headless (app-server)";
+    case "antigravity":
+      return "Qutty's chat view; Antigravity runs headless (agy acp)";
     case "ollama":
       return "Qutty's chat view on a local Ollama model";
     case "anthropic":
@@ -507,13 +510,15 @@ export function launchTree(
   const installed = (name: string) =>
     agents.some((e) => e.kind === "agent" && e.agent.name === name);
   const chats: AgentKind[] = opts.chat
-    ? (["claude", "codex", "ollama", "anthropic"] as const).filter((a) =>
-      a === "ollama"
-        ? opts.ollama === true
-        : a === "anthropic"
-        ? opts.anthropic === true
-        : installed(a)
-    )
+    ? (["claude", "codex", "antigravity", "ollama", "anthropic"] as const)
+      .filter((a) =>
+        a === "ollama"
+          ? opts.ollama === true
+          : a === "anthropic"
+          ? opts.anthropic === true
+          // Coding ▸ Antigravity: its CLI is `agy`.
+          : installed(a === "antigravity" ? "agy" : a)
+      )
     : [];
   const groups: LaunchGroup[] = [
     {

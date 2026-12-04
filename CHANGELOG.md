@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Coding ▸ Antigravity: Qutty's chat view on Google's Antigravity CLI (`agy`),
+  which runs headless as an Agent Client Protocol (ACP) server (`agy acp`). The
+  row shows when `agy` is installed. The transcript, permission cards (an edit's
+  card shows its diff), the Changes tab, the context meter and the login card
+  work as in the other Coding tiles. "Allow always" keeps Qutty's scoped rule
+  (the command, the file or the folder), not the agent's own. Not logged in: Log
+  in runs `agy acp --login` in a terminal tile; Qutty never sees the
+  credentials. Its plan shows as one line that follows its progress.
+- Coding ▸ Antigravity: the header's mode pill lists the agent's own modes
+  (default, accept edits, plan, auto) and switches them while it runs, with no
+  restart; so do the model picker and the effort pill, from the models and
+  thinking levels the session lists. Sandbox in the tile's menu runs it with
+  `--sandbox`.
+- The ACP client is generic (`lib/agent/acp.ts`, protocol version 1): another
+  ACP agent needs only its command line. See docs/coding-tiles.md.
+-
+  - ▾ → Terminal lists Antigravity (`agy`'s own terminal UI) when it is
+    installed.
+
 ## 0.8.14 — 2026-12-04
 
 - Coding tiles: "Not logged in" is a card now, not a dead-end error. When Claude

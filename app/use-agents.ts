@@ -13,10 +13,13 @@ import {
   agentDefaultName,
   type AgentMessage,
   type PermissionDecision,
-  type PermissionMode,
 } from "../lib/agent/adapter.ts";
 import type { RevertResult } from "../lib/agent/changes.ts";
-import type { AgentSnapshot, AgentUpdate } from "../lib/agent/sessions.ts";
+import type {
+  AgentRestartPatch,
+  AgentSnapshot,
+  AgentUpdate,
+} from "../lib/agent/sessions.ts";
 import {
   reduceTranscript,
   type Row,
@@ -203,6 +206,8 @@ export class AgentStore {
         ...(chat.systemPrompt ? { systemPrompt: chat.systemPrompt } : {}),
         ...(chat.allowedTools ? { allowedTools: chat.allowedTools } : {}),
         ...(chat.effort ? { effort: chat.effort } : {}),
+        ...(chat.agentMode ? { agentMode: chat.agentMode } : {}),
+        ...(chat.sandbox ? { sandbox: true } : {}),
         ...(chat.agentId ? { attach: chat.agentId } : {}),
         ...(entry.title && entry.title !== agentDefaultName(chat.agent)
           ? { name: entry.title }
@@ -289,6 +294,8 @@ export class AgentStore {
         model: u.snapshot.spec.model,
         mode: u.snapshot.spec.permissionMode,
         effort: u.snapshot.spec.effort,
+        agentMode: u.snapshot.spec.agentMode,
+        sandbox: u.snapshot.spec.sandbox,
         session: u.snapshot.transcript.sessionId,
       });
       return;
@@ -304,6 +311,12 @@ export class AgentStore {
         break;
       case "user":
         review = false;
+        break;
+      case "modes":
+        // The agent changed its own mode (a plan it left): the tile reopens in it.
+        if (e.current && e.current !== s.snap.transcript.mode) {
+          this.#events.meta(tileId, { agentMode: e.current });
+        }
         break;
       case "text":
       case "toolStart":
@@ -353,16 +366,11 @@ export class AgentStore {
     }
   }
 
-  /** Another model or effort (`""`: the default) or permission mode, or a new session. */
-  restart(
-    tileId: string,
-    patch: {
-      model?: string;
-      permissionMode?: PermissionMode;
-      effort?: string;
-      fresh?: boolean;
-    },
-  ): void {
+  /**
+   * Another model or effort (`""`: the default), permission mode, agent mode or sandbox, or a
+   * new session.
+   */
+  restart(tileId: string, patch: AgentRestartPatch): void {
     const id = this.agentOf(tileId);
     if (!id) return;
     if (patch.model !== undefined) {
@@ -373,6 +381,12 @@ export class AgentStore {
     }
     if (patch.permissionMode) {
       this.#events.meta(tileId, { mode: patch.permissionMode });
+    }
+    if (patch.agentMode !== undefined) {
+      this.#events.meta(tileId, { agentMode: patch.agentMode || undefined });
+    }
+    if (patch.sandbox !== undefined) {
+      this.#events.meta(tileId, { sandbox: patch.sandbox || undefined });
     }
     if (patch.fresh) {
       this.#events.meta(tileId, { session: undefined });

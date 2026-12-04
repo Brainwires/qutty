@@ -591,6 +591,16 @@
         `model/list`, `thread/resume`), lib/agent/codex-app-server.ts and
         desktop/agent-codex.ts; the demo has a scripted server
         (lib/agent/codex-demo.ts).
+  - [x] An ACP adapter (the Agent Client Protocol, version 1): lib/agent/acp.ts
+        and desktop/agent-acp.ts, with Antigravity (`agy acp`) as its first
+        agent (docs/coding-tiles.md); the demo has a scripted agent
+        (lib/agent/acp-demo.ts).
+  - [ ] Antigravity: check the adapter against a real session (nothing was run
+        against a logged-in `agy`; the list is in docs/coding-tiles.md's
+        "Checked against"), the quota banner at start from `agy usage --json`
+        once its fields are known, a plan checklist instead of the one-line
+        notice, the `/` menu from its slash commands, a picker of past sessions
+        (`session/list`), `--add-dir`.
   - [x] An Ollama / API-key adapter through `lib/companion/inference-brain.ts`:
         lib/agent/inference-agent.ts (Read / Write / Edit / Bash, asked through
         `hooks.approve`), desktop/agent-inference.ts.
