@@ -41,6 +41,8 @@ export function QuestionCard(
     onAnswer: CardAnswer;
     /** The server or agent that asks, when it is not the agent itself (an MCP server). */
     from?: string;
+    /** The transcript row it stands for (Find's current match), when not its question's. */
+    rowId?: string;
   },
 ) {
   const { row } = props;
@@ -82,6 +84,7 @@ export function QuestionCard(
       data-testid="agent-question"
       data-part="agent-question"
       data-decision={row.decision ?? ""}
+      data-row-id={props.rowId ?? row.id}
     >
       {(message || props.from) && questions.length > 0 &&
         questions[0].question !== message && (
@@ -246,6 +249,8 @@ export function PlanCard(
     modes: boolean;
     onAnswer?: CardAnswer;
     markdown(text: string): ReactNode;
+    /** The transcript row it stands for (Find's current match). */
+    rowId?: string;
   },
 ) {
   const [keep, setKeep] = useState(false);
@@ -259,6 +264,7 @@ export function PlanCard(
       data-testid="agent-plan"
       data-part="agent-plan"
       data-decision={q?.decision ?? ""}
+      data-row-id={props.rowId}
     >
       <div class="agent-plan-title">
         <span class="agent-mark agent-bullet">●</span> Plan

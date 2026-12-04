@@ -25,6 +25,7 @@ import { type AgentStore, type AgentSummary, useAgents } from "./use-agents.ts";
 import { AgentLaunchDialog, type AgentTileHooks } from "./agent-tile.tsx";
 import { type AgentChat, loginCommand } from "../lib/agent/tile.ts";
 import type { AgentPreset } from "../lib/agent/presets.ts";
+import { checkoutPath } from "../lib/scm/worktrees.ts";
 
 export interface AgentTilesView {
   store: AgentStore | null;
@@ -333,29 +334,86 @@ export function useAgentTiles(o: {
     },
     [],
   );
+  const worktreeFolder = state.settings.scm.worktreeFolder;
+  /**
+   * "Create a new worktree": a new branch `qutty/<agent>-<date>-<time>` checked out where Source
+   * Control puts worktrees (lib/scm/worktrees.ts `checkoutPath`), by Source Control's own
+   * `worktreeAdd`; its folder, or why not.
+   */
+  const newWorktree = async (
+    cwd: string,
+    agent: AgentKind | undefined,
+  ): Promise<{ path: string } | { error: string }> => {
+    if (!backend) return { error: "The window is not ready." };
+    if (!cwd.startsWith("/")) {
+      return {
+        error: "Give the folder as a full path to make a worktree of it.",
+      };
+    }
+    const root = await backend.scm.repoRoot(cwd).catch(() => null);
+    if (!root) return { error: `${cwd} is not in a git repository.` };
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    const branch = `qutty/${agentDefaultName(agent)}-${d.getFullYear()}${
+      p(d.getMonth() + 1)
+    }${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${
+      p(d.getSeconds())
+    }`;
+    const path = checkoutPath(root, branch, worktreeFolder);
+    const r = await backend.scm.worktreeAdd({
+      root,
+      path,
+      branch,
+      create: true,
+    })
+      .catch((e) => ({
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+      }));
+    return r.ok
+      ? { path }
+      : { error: r.error ?? "git could not add the worktree." };
+  };
   const dialog = asking && (
     <AgentLaunchDialog
       initialCwd={asking.cwd}
       {...(asking.agent ? { agent: asking.agent } : {})}
       presets={presets.filter((p) => p.agent === asking.agent)}
       {...(asking.preset ? { initialPreset: asking.preset } : {})}
+      {...(store &&
+          (asking.agent === undefined || asking.agent === "codex" ||
+            asking.agent === "antigravity")
+        ? {
+          listPast: (cwd: string) =>
+            store.pastSessions(asking.agent ?? "claude", cwd),
+        }
+        : {})}
+      worktrees={backend?.kind === "desktop"}
       onCancel={() => {
         setAsking(null);
         o.refocus();
       }}
-      onOpen={(cwd, presetId) => {
+      onOpen={async (cwd, presetId, choice) => {
+        let folder = cwd;
+        if (choice?.worktree) {
+          const made = await newWorktree(cwd, asking.agent);
+          if ("error" in made) return made.error;
+          folder = made.path;
+        }
         setAsking(null);
+        const chat = presetChat(
+          folder,
+          asking.agent,
+          presets.find((p) => p.id === presetId),
+        );
         run({
           type: "add",
           id: o.nextId(),
           now: Date.now(),
-          chat: presetChat(
-            cwd,
-            asking.agent,
-            presets.find((p) => p.id === presetId),
-          ),
+          chat: choice?.resume ? { ...chat, session: choice.resume } : chat,
           title: agentDefaultName(asking.agent),
         });
+        return undefined;
       }}
     />
   );

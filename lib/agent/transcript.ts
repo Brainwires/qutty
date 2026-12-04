@@ -13,6 +13,7 @@
 import type {
   AgentCommandInfo,
   AgentEvent,
+  AgentMcpServer,
   AgentModeInfo,
   ApiRetry,
   NoticeTopic,
@@ -142,8 +143,13 @@ export interface Transcript {
   modes?: AgentModeInfo[];
   /** The agent's mode now (one of `modes`), as it last said. */
   mode?: string;
-  /** The slash commands the agent offers (an ACP agent's `available_commands_update`). */
+  /**
+   * The slash commands the agent offers (Claude Code's `slash_commands`, skills and subagents; an
+   * ACP agent's `available_commands_update`): the prompt box's `/` menu.
+   */
   commands?: AgentCommandInfo[];
+  /** The agent's MCP servers and their status, as it last said (the header's menu). */
+  mcp?: AgentMcpServer[];
   /** The backend is not logged in (the login card): what it said. Cleared by a turn that works. */
   auth?: { message: string; at: number };
   /** The latest usage or rate limit the backend reported (the header's banner). */
@@ -200,6 +206,36 @@ function rowParent(r: Row): string | undefined {
     : undefined;
 }
 
+/**
+ * Each rows array's index: `type:id` → the position of the last row with that id. Built once per
+ * array (on its first lookup) and handed on to the copy a patch makes (same positions), so a
+ * stream of deltas to one row finds it without a scan. Arrays are never changed after they are
+ * made (the reducer copies), which is what makes the cache safe.
+ */
+const INDEX = new WeakMap<readonly Row[], Map<string, number>>();
+
+/** `rows`' index (see {@linkcode INDEX}). */
+export function rowIndex(rows: readonly Row[]): Map<string, number> {
+  let index = INDEX.get(rows);
+  if (!index) {
+    index = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      index.set(`${rows[i].type}:${rows[i].id}`, i);
+    }
+    INDEX.set(rows, index);
+  }
+  return index;
+}
+
+/** The position of the last row `id` of `type` (`-1`: none). */
+export function findRow(
+  rows: readonly Row[],
+  id: string,
+  type: Row["type"],
+): number {
+  return rowIndex(rows).get(`${type}:${id}`) ?? -1;
+}
+
 /** Replace the row `id` (the last one with that id) with `fn(row)`; `undefined` when absent. */
 function patchRow<T extends Row>(
   rows: readonly Row[],
@@ -207,15 +243,29 @@ function patchRow<T extends Row>(
   type: T["type"],
   fn: (row: T) => T,
 ): Row[] | undefined {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const r = rows[i];
-    if (r.id === id && r.type === type) {
-      const copy = rows.slice();
-      copy[i] = fn(r as T);
-      return copy;
+  const index = rowIndex(rows);
+  const i = index.get(`${type}:${id}`);
+  if (i === undefined) return undefined;
+  const copy = rows.slice();
+  copy[i] = fn(rows[i] as T);
+  // The copy has its rows where they were: it keeps the index.
+  INDEX.set(copy, index);
+  return copy;
+}
+
+/**
+ * `rows` with every id prefixed (`h:`), and the ids they refer to (a subagent's `parent`, a
+ * question's `toolUseId`): history rows that cannot collide with the live session's.
+ */
+function prefixRowIds(rows: readonly Row[], prefix: string): Row[] {
+  return rows.map((r) => {
+    const out = { ...r, id: `${prefix}${r.id}` } as Row;
+    if ("parent" in out && out.parent) out.parent = `${prefix}${out.parent}`;
+    if (out.type === "permission" && out.toolUseId) {
+      out.toolUseId = `${prefix}${out.toolUseId}`;
     }
-  }
-  return undefined;
+    return out;
+  });
 }
 
 function push(t: Transcript, row: Row): Transcript {
@@ -447,7 +497,7 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
       });
     }
     case "toolStart":
-      if (t.rows.some((r) => r.type === "tool" && r.id === e.id)) return t;
+      if (findRow(t.rows, e.id, "tool") >= 0) return t;
       return push(t, {
         type: "tool",
         id: e.id,
@@ -544,9 +594,7 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
       });
     }
     case "permission":
-      if (
-        t.rows.some((r) => r.type === "permission" && r.id === e.requestId)
-      ) return t;
+      if (findRow(t.rows, e.requestId, "permission") >= 0) return t;
       return push({ ...t, asking: [...t.asking, e.requestId] }, {
         type: "permission",
         id: e.requestId,
@@ -682,7 +730,23 @@ function reduceEvent(t: Transcript, e: AgentEvent): Transcript {
         ...(e.current ? { mode: e.current } : {}),
       };
     case "commands":
-      return { ...t, commands: e.commands.slice(0, 200) };
+      return { ...t, commands: e.commands.slice(0, 300) };
+    case "mcp":
+      return { ...t, mcp: e.servers.slice(0, 100) };
+    case "history": {
+      // Once, at the top: the adapter reports it only for a tile with no saved rows of its own
+      // (what came since it started, the first prompt among it, stays under it).
+      if (e.rows.length === 0 || t.rows.some((r) => r.id.startsWith("h:"))) {
+        return t;
+      }
+      const rows = [...prefixRowIds(e.rows, "h:"), ...t.rows];
+      return {
+        ...t,
+        rows: rows.length > MAX_ROWS
+          ? rows.slice(rows.length - MAX_ROWS)
+          : rows,
+      };
+    }
     case "log":
       return t;
   }

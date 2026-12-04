@@ -11,10 +11,13 @@
 import { useEffect, useMemo, useRef, useState } from "denext";
 import {
   agentDefaultName,
+  type AgentKind,
   type AgentMessage,
   type AnswerDetail,
   type PermissionDecision,
 } from "../lib/agent/adapter.ts";
+import { type FileList, MentionFiles } from "../lib/agent/mentions.ts";
+import type { PastSessions } from "../lib/agent/past-sessions.ts";
 import type { RevertResult } from "../lib/agent/changes.ts";
 import type {
   AgentRestartPatch,
@@ -77,6 +80,12 @@ export interface AgentStoreEvents {
 
 type Listener = () => void;
 
+/**
+ * What a tile's parts ask of each other through the store: the header's model picker opened (the
+ * prompt's `/model`), the transcript's Find bar opened (the header menu's Find…).
+ */
+export type TileSignal = "model" | "find";
+
 /** The agent tiles' sessions as the page follows them. */
 export class AgentStore {
   #backend: PtyBackend;
@@ -93,10 +102,56 @@ export class AgentStore {
   #inserters = new Map<string, (text: string) => void>();
   /** Updates for sessions this page has not mapped yet (an attach in flight). */
   #early: AgentUpdate[] = [];
+  /** The folders' file lists for the `@` picker (asked of the backend, per folder). */
+  #files: MentionFiles;
+  #signals = new Map<string, Set<(s: TileSignal) => void>>();
 
   constructor(backend: PtyBackend, events: AgentStoreEvents) {
     this.#backend = backend;
     this.#events = events;
+    this.#files = new MentionFiles((cwd) => backend.agentFiles(cwd));
+  }
+
+  /** Folder `cwd`'s files for the `@` picker (the list kept, else asked for). */
+  files(cwd: string): Promise<FileList> {
+    return this.#files.get(cwd);
+  }
+
+  /** The list folder `cwd` has now, if any (drawn at once while a refresh runs). */
+  filesNow(cwd: string): FileList | undefined {
+    return this.#files.peek(cwd);
+  }
+
+  /** Ask again for `cwd`'s files unless they are fresh (the prompt box took the keyboard). */
+  refreshFiles(cwd: string): Promise<FileList> | undefined {
+    return this.#files.refresh(cwd);
+  }
+
+  /** Folder `cwd`'s past sessions on backend `agent` (the launch dialog). */
+  pastSessions(agent: AgentKind, cwd: string): Promise<PastSessions> {
+    return this.#backend.agentPastSessions(agent, cwd);
+  }
+
+  /** Save text to a file the user picks (Export conversation…). */
+  saveText(
+    text: string,
+    name: string,
+    type: string,
+  ): Promise<{ name: string; path?: string } | null> {
+    return this.#backend.saveText(text, name, type);
+  }
+
+  /** Tell tile `tileId`'s parts `s` (open the model picker, the Find bar). */
+  signal(tileId: string, s: TileSignal): void {
+    for (const fn of [...(this.#signals.get(tileId) ?? [])]) fn(s);
+  }
+
+  /** Hear tile `tileId`'s signals. */
+  onSignal(tileId: string, fn: (s: TileSignal) => void): () => void {
+    let set = this.#signals.get(tileId);
+    if (!set) this.#signals.set(tileId, set = new Set());
+    set.add(fn);
+    return () => set!.delete(fn);
   }
 
   /** Follow the backend's updates; returns the unsubscribe. */

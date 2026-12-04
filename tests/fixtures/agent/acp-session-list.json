@@ -1,0 +1,19 @@
+{
+  "sessions": [
+    {
+      "sessionId": "sess-aaaa-0001",
+      "cwd": "/work/app",
+      "title": "Refactor the parser",
+      "updatedAt": "2026-12-02T08:00:00Z"
+    },
+    {
+      "sessionId": "sess-aaaa-0002",
+      "cwd": "/work/app",
+      "updatedAt": "2026-12-03T08:00:00Z",
+      "_meta": { "messages": 4 }
+    },
+    { "sessionId": "", "title": "no id" },
+    { "title": "missing id" }
+  ],
+  "nextCursor": null
+}

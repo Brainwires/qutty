@@ -76,7 +76,11 @@
  * - A sub-agent is a row (`Agent(title)`) with the child session's text, thinking and tool calls
  *   nested under it; it is done once the child goes idle.
  * - A resumed session's replayed history (`session/load`) is not shown again: the tile keeps
- *   its own transcript.
+ *   its own transcript. A past session picked in the launch dialog (`spec.history`: the tile has
+ *   no transcript of it) is loaded with `session/load` when the agent has it, and its replay
+ *   becomes the tile's history (one `history` event). `session/list` lists a folder's sessions
+ *   when the agent's `sessionCapabilities.list` says it can.
+ * - Each `@path` a prompt mentions also goes as a `resource_link` block (every agent takes them).
  * - Not logged in (error -32000, or the agent's words): the login card. The client never calls
  *   `authenticate` and never sees a credential: the card runs the agent's own login in a
  *   terminal tile.
@@ -111,6 +115,9 @@ import {
 } from "./interactive.ts";
 import { UnknownEvents } from "./cli-version.ts";
 import { isAuthError, isModelName, plainLine } from "./claude-stream.ts";
+import { fileUri, mentionedPaths } from "./mentions.ts";
+import { acpSessionList, type PastSession } from "./past-sessions.ts";
+import { emptyTranscript, reduceTranscript } from "./transcript.ts";
 
 /** The protocol version this client speaks (`initialize`'s `protocolVersion`). */
 export const ACP_PROTOCOL_VERSION = 1;
@@ -212,8 +219,20 @@ export interface AcpPromptCapabilities {
 export function acpPrompt(
   message: AgentMessage,
   caps: AcpPromptCapabilities = { image: true, embeddedContext: true },
+  /** The session's folder: each `@path` the text mentions goes as a `resource_link` too. */
+  cwd?: string,
 ): Json[] {
   const blocks: Json[] = [];
+  // A mentioned file as a link to it (every ACP agent takes `resource_link` in a prompt).
+  if (cwd) {
+    for (const path of mentionedPaths(message.text).slice(0, 20)) {
+      blocks.push({
+        type: "resource_link",
+        uri: fileUri(path, cwd),
+        name: path.split("/").pop() || path,
+      });
+    }
+  }
   const inline: string[] = [];
   for (const a of message.attachments ?? []) {
     if (a.kind === "image") {
@@ -839,6 +858,19 @@ const CONVERSATION_UPDATES = new Set([
   "plan_update",
 ]);
 
+/** The events a replayed conversation makes (kept for the history, never shown live). */
+const REPLAYED = new Set<AgentEvent["kind"]>([
+  "text",
+  "thinking",
+  "toolStart",
+  "toolInput",
+  "toolOutput",
+  "toolResult",
+  "plan",
+  "todos",
+  "notice",
+]);
+
 /** Notifications the client knowingly skips. */
 const SKIPPED_NOTIFICATIONS = new Set([
   "elicitation/complete",
@@ -869,6 +901,13 @@ export class AcpClient {
   /** A history replay is under way (`session/load`): its conversation is not shown again. */
   #replaying = false;
   #replayed = 0;
+  /**
+   * The replay's events, kept to become the tile's history (`spec.history`: a past session
+   * picked, the tile has nothing of its own); `undefined`: the replay is skipped.
+   */
+  #capture: AgentEvent[] | undefined;
+  /** What the agent said it can list (`sessionCapabilities.list`). */
+  #canList = false;
   /** The run of text or thinking chunks under way (one row per run). */
   #run: { kind: "text" | "thinking"; id: string } | undefined;
   #runs = 0;
@@ -908,6 +947,12 @@ export class AcpClient {
   }
 
   #emit(e: AgentEvent): void {
+    // A replay's conversation is kept for the history; the session's state (its modes,
+    // commands, models) goes on as usual.
+    if (this.#capture && REPLAYED.has(e.kind)) {
+      if (e.kind !== "todos" && e.kind !== "notice") this.#capture.push(e);
+      return;
+    }
     this.#opts.sink.event(e);
   }
 
@@ -1027,6 +1072,27 @@ export class AcpClient {
    */
   async open(spec: AgentSessionSpec): Promise<void> {
     this.#spec = spec;
+    await this.#initialize();
+    try {
+      await this.#openSession();
+    } catch (e) {
+      if (!isAcpAuthError(e)) throw e;
+      this.#authFailure(e);
+    }
+  }
+
+  /**
+   * Folder `cwd`'s past sessions (`session/list`, newest first): the launch dialog's list.
+   * `undefined` when the agent does not list its sessions. Only `initialize` runs first.
+   */
+  async listSessions(cwd: string): Promise<PastSession[] | undefined> {
+    await this.#initialize();
+    if (!this.#canList) return undefined;
+    return acpSessionList(await this.request("session/list", { cwd }));
+  }
+
+  /** `initialize`: the protocol version checked, what the agent can do kept. */
+  async #initialize(): Promise<void> {
     const init = await this.request("initialize", {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: {
@@ -1066,6 +1132,7 @@ export class AcpClient {
       image: prompt.image === true,
       embeddedContext: prompt.embeddedContext === true,
     };
+    this.#canList = isObj(session.list);
     const methods = list(r.authMethods).map((m) => str(m.id)).filter(Boolean);
     const info = isObj(r.agentInfo) ? r.agentInfo : {};
     this.#log(
@@ -1075,12 +1142,6 @@ export class AcpClient {
         methods.join(", ") || "none"
       }`,
     );
-    try {
-      await this.#openSession();
-    } catch (e) {
-      if (!isAcpAuthError(e)) throw e;
-      this.#authFailure(e);
-    }
   }
 
   /** Not logged in: the login card. */
@@ -1100,8 +1161,11 @@ export class AcpClient {
     const base = { cwd: spec.cwd, mcpServers: this.#opts.mcpServers ?? [] };
     let result: unknown;
     let sessionId: string | undefined;
+    // A past session picked (the tile has none of it) is loaded, so its history replays.
     const how = spec.resumeId
-      ? this.#caps.resume
+      ? spec.history && this.#caps.load
+        ? "session/load"
+        : this.#caps.resume
         ? "session/resume"
         : this.#caps.load
         ? "session/load"
@@ -1110,9 +1174,14 @@ export class AcpClient {
     if (spec.resumeId && how) {
       this.#replaying = how === "session/load";
       this.#replayed = 0;
+      // A past session picked (the tile has no transcript of it): its replay is its history.
+      const keep = this.#replaying && spec.history === true;
+      if (keep) this.#capture = [];
       try {
         result = await this.request(how, { sessionId: spec.resumeId, ...base });
+        if (keep) this.#historyDone();
       } catch (e) {
+        this.#capture = undefined;
         if (isAcpAuthError(e)) throw e;
         throw new Error(
           `${this.#label} could not resume session ${
@@ -1397,7 +1466,7 @@ export class AcpClient {
     }
     this.request("session/prompt", {
       sessionId: this.#sessionId,
-      prompt: acpPrompt(msg, this.#caps),
+      prompt: acpPrompt(msg, this.#caps, this.#spec?.cwd),
     }).then(
       (r) => this.#promptDone(turn, isObj(r) ? r : {}),
       (e) => this.#promptFailed(turn, e),
@@ -1639,6 +1708,53 @@ export class AcpClient {
     }
   }
 
+  /**
+   * A replayed `user_message_chunk`: a prompt of the history (the turn before it ends there; a
+   * chunk right after a chunk adds to the same prompt).
+   */
+  #replayUser(u: Json, at: number): void {
+    const capture = this.#capture;
+    const text = blockText(u.content);
+    if (!capture || !text) return;
+    const last = capture.at(-1);
+    if (last?.kind === "user") {
+      capture[capture.length - 1] = { ...last, text: last.text + text };
+      return;
+    }
+    if (capture.some((e) => e.kind === "user")) {
+      capture.push({ kind: "turnEnd", isError: false, at });
+    }
+    this.#run = undefined;
+    capture.push({ kind: "user", text, at });
+  }
+
+  /** The replay is over: its events as rows, reported as the tile's history. */
+  #historyDone(): void {
+    const events = this.#capture ?? [];
+    this.#capture = undefined;
+    this.#run = undefined;
+    this.#tools.clear();
+    this.#shown.clear();
+    this.#plan = undefined;
+    if (!events.some((e) => e.kind === "user")) return;
+    const at = this.#now();
+    events.push({ kind: "turnEnd", isError: false, at });
+    let t = emptyTranscript();
+    let started = false;
+    for (const e of events) {
+      // Only the conversation: the replay's checklist, modes and status are not reported.
+      if (e.kind === "user") started = true;
+      if (!started) continue;
+      if (
+        e.kind === "text" || e.kind === "thinking" || e.kind === "toolStart" ||
+        e.kind === "toolInput" || e.kind === "toolResult" ||
+        e.kind === "user" ||
+        e.kind === "turnEnd" || e.kind === "plan"
+      ) t = reduceTranscript(t, e);
+    }
+    if (t.rows.length > 0) this.#emit({ kind: "history", rows: t.rows, at });
+  }
+
   /** A text or thinking chunk's row: one per run of chunks (or per message, when it is named). */
   #chunk(kind: "text" | "thinking", u: Json, at: number): void {
     const delta = blockText(u.content);
@@ -1657,8 +1773,11 @@ export class AcpClient {
     const at = this.#now();
     const kind = str(u.sessionUpdate) ?? "";
     if (this.#replaying && CONVERSATION_UPDATES.has(kind)) {
-      this.#replayed++;
-      return;
+      if (!this.#capture) {
+        this.#replayed++;
+        return;
+      }
+      if (kind === "user_message_chunk") return this.#replayUser(u, at);
     }
     switch (kind) {
       case "agent_message_chunk":

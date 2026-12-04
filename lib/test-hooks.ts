@@ -263,6 +263,9 @@ export function withBackendSpy(
     agentRename: (id, name) => backend.agentRename(id, name),
     agentRevert: (id, files) => backend.agentRevert(id, files),
     agentStop: (id) => backend.agentStop(id),
+    agentPastSessions: (agent, cwd) => backend.agentPastSessions(agent, cwd),
+    agentFiles: (cwd) => backend.agentFiles(cwd),
+    saveText: (text, name, type) => backend.saveText(text, name, type),
     onAgent: (cb) => backend.onAgent(cb),
   };
 }

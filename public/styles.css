@@ -8655,6 +8655,258 @@ textarea.agent-input::placeholder {
   margin-top: 4px;
 }
 
+/* The launch dialog's past sessions and worktree choice. */
+.agent-launch-past-toggle {
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: 11.5px/1.4 var(--sans);
+  cursor: pointer;
+}
+.agent-launch-past-toggle:hover {
+  color: var(--text);
+}
+.agent-launch-past {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--ink);
+}
+.agent-launch-past-note {
+  padding: 6px 8px;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.agent-launch-past-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.agent-launch-past-item:hover {
+  background: rgba(var(--text-2-rgb), 0.08);
+}
+.agent-launch-past-item.is-active {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.1);
+}
+.agent-launch-past-title {
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-launch-past-meta {
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+.agent-launch-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.agent-launch-error {
+  color: var(--red);
+  font-size: 11.5px;
+}
+
+/* The prompt box's `/` command menu and `@` file picker (over the box, like its menus). */
+.menu.agent-menu.agent-pop.agent-complete {
+  min-width: min(320px, 100%);
+  max-width: min(520px, 100%);
+}
+.agent-complete .menu-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.agent-complete .menu-label {
+  flex: none;
+  font-family: var(--agent-font, var(--mono));
+}
+.agent-complete .menu-hint {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--text-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* `/clear` on a long conversation: asked first, over the prompt box. */
+.agent-confirm {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 8px 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+}
+.agent-confirm > span {
+  flex: 1 1 auto;
+}
+
+/* A message's Copy button: in its top right corner while the pointer is over it. */
+.agent-copy {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text-2);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s;
+}
+.agent-row:hover > .agent-copy,
+.agent-copy:focus-visible,
+.agent-copy[data-copied] {
+  opacity: 1;
+}
+.agent-copy:hover {
+  color: var(--text);
+}
+.agent-copy[data-copied] {
+  color: var(--accent);
+}
+
+/* The Find bar over the transcript, and its matches. */
+.agent-find {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 8px 6px;
+  padding: 3px 4px 3px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.agent-find-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 12px/1 var(--sans);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.agent-find-input:focus {
+  outline: none;
+}
+.agent-find-count {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11px;
+}
+.agent-find-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.agent-find-btn:hover:not(:disabled) {
+  background: rgba(var(--text-2-rgb), 0.12);
+  color: var(--text);
+}
+.agent-find-btn:disabled {
+  opacity: 0.4;
+}
+::highlight(agent-find) {
+  background-color: rgba(243, 195, 122, 0.35);
+  color: inherit;
+}
+::highlight(agent-find-current) {
+  background-color: rgba(243, 195, 122, 0.85);
+  color: #1a1a1a;
+}
+.agent-log [data-find-current] {
+  outline: 1px solid rgba(243, 195, 122, 0.7);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.agent-log [data-find-match] {
+  background: rgba(243, 195, 122, 0.12);
+}
+
+/* A long transcript draws only the rows near the view; the space of the rest. */
+.agent-spacer {
+  flex: none;
+  pointer-events: none;
+}
+
+/* The More menu's MCP servers. */
+.agent-mcp {
+  padding: 2px 0 4px;
+}
+.agent-mcp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  font-size: 11.5px;
+}
+.agent-mcp-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.agent-mcp-row[data-tone="ok"] .agent-mcp-dot {
+  background: var(--green, #7fd8a1);
+}
+.agent-mcp-row[data-tone="error"] .agent-mcp-dot {
+  background: var(--red);
+}
+.agent-mcp-row[data-tone="warning"] .agent-mcp-dot {
+  background: var(--amber);
+}
+.agent-mcp-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  font-family: var(--mono);
+  text-overflow: ellipsis;
+}
+.agent-mcp-status {
+  flex: none;
+  color: var(--text-3);
+}
+
 /* The Agents panel (app/agents-panel.tsx). */
 .bar-agents {
   position: relative;

@@ -36,6 +36,7 @@ import {
   sanitizeMessage,
 } from "./adapter.ts";
 import { isPlanApproval } from "./interactive.ts";
+import { editedPaths, shortPath } from "./changes.ts";
 import { PermissionBroker } from "./permissions.ts";
 import {
   emptyTranscript,
@@ -170,6 +171,17 @@ interface Session {
   /** The last message sent (Retry sends it again). */
   last?: AgentMessage;
   stopped: boolean;
+  /**
+   * The adapter's first start reports the resumed session's history (a past session picked:
+   * the tile has no rows of its own). Once only.
+   */
+  history: boolean;
+  /** When the turn under way (or the last one) started. */
+  turnStart: number;
+  /** The files this turn edited (absolute), and when. */
+  turnEdits: Map<string, number>;
+  /** The same-folder warnings this turn gave already (`<other session>:<path>`). */
+  warned: Set<string>;
 }
 
 /** The longest name a page may give. */
@@ -242,6 +254,10 @@ export class AgentSessions {
       queue: [],
       queuePaused: false,
       stopped: false,
+      history: !!req.resumeId && !req.rows?.length,
+      turnStart: 0,
+      turnEdits: new Map(),
+      warned: new Set(),
     };
     this.#sessions.set(id, s);
     return this.#snapshot(s);
@@ -377,6 +393,9 @@ export class AgentSessions {
 
   async #dispatch(s: Session, message: AgentMessage): Promise<void> {
     s.last = message;
+    s.turnStart = this.#now();
+    s.turnEdits = new Map();
+    s.warned = new Set();
     this.#emit(s, {
       kind: "user",
       text: message.text,
@@ -407,7 +426,9 @@ export class AgentSessions {
       ...s.spec,
       // A session that ran before (this process crashed, the model changed) goes on from there.
       ...(s.transcript.sessionId ? { resumeId: s.transcript.sessionId } : {}),
+      ...(s.history ? { history: true } : {}),
     };
+    s.history = false;
     const adapter = this.#deps.createAdapter(spec, { id: s.id, env: s.env });
     s.adapter = adapter;
     s.starting = adapter.start(spec, {
@@ -445,6 +466,9 @@ export class AgentSessions {
   #adapterEvent(s: Session, e: AgentEvent): void {
     this.#emit(s, e);
     switch (e.kind) {
+      case "toolResult":
+        if (!e.isError) this.#edited(s, e.id);
+        return;
       case "turnEnd": {
         // A question left open by the turn can no longer be answered.
         s.broker.withdrawAll();
@@ -685,6 +709,48 @@ export class AgentSessions {
       }, startOver);
     }
     return this.#snapshot(s);
+  }
+
+  /**
+   * Tool call `rowId` finished: when it edited files, and another session in the same folder
+   * edited one of them during this turn (or is in a turn that did), both are told.
+   */
+  #edited(s: Session, rowId: string): void {
+    const row = s.transcript.rows.findLast((r) =>
+      r.type === "tool" && r.id === rowId
+    );
+    if (!row) return;
+    const paths = editedPaths(row, s.spec.cwd);
+    if (paths.length === 0) return;
+    const at = this.#now();
+    for (const p of paths) s.turnEdits.set(p, at);
+    for (const o of this.#sessions.values()) {
+      if (o === s || o.stopped || o.spec.cwd !== s.spec.cwd) continue;
+      for (const p of paths) {
+        const when = o.turnEdits.get(p);
+        if (when === undefined) continue;
+        if (when < s.turnStart && !o.transcript.running) continue;
+        const key = `${o.id}:${p}`;
+        if (s.warned.has(key)) continue;
+        s.warned.add(key);
+        o.warned.add(`${s.id}:${p}`);
+        const file = shortPath(p, s.spec.cwd);
+        this.#emit(s, {
+          kind: "notice",
+          text: `${o.name} also edited ${file} in this folder during this turn`,
+          topic: "warning",
+          tone: "warning",
+          at,
+        });
+        this.#emit(o, {
+          kind: "notice",
+          text: `${s.name} also edited ${file} in this folder during this turn`,
+          topic: "warning",
+          tone: "warning",
+          at,
+        });
+      }
+    }
   }
 
   /** A line of the session layer's own in the transcript ("Reverted notes.md"). */

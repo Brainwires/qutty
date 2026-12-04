@@ -26,6 +26,8 @@
  * @module
  */
 
+import type { Row } from "./transcript.ts";
+
 /** Claude Code's permission modes (`--permission-mode`); `default` asks for edits and commands. */
 export type PermissionMode =
   | "default"
@@ -118,6 +120,11 @@ export interface AgentSessionSpec {
   agentMode?: string;
   /** Run the agent's commands in its own sandbox (Antigravity's `--sandbox`). */
   sandbox?: boolean;
+  /**
+   * Report the resumed session's history (a `history` event): the tile has no transcript of its
+   * own for it (a past session picked in the launch dialog). Adapters that cannot ignore it.
+   */
+  history?: boolean;
 }
 
 /**
@@ -138,13 +145,25 @@ export interface AgentModeInfo {
   hint?: string;
 }
 
-/** A slash command the agent offers (ACP's `available_commands_update`). */
+/**
+ * A slash command the agent offers (ACP's `available_commands_update`, Claude Code's
+ * `slash_commands`), or a skill or subagent it lists (Claude Code's `skills`, `agents`).
+ */
 export interface AgentCommandInfo {
   /** Its name, without the slash (`plan`). */
   name: string;
   description: string;
   /** What to type after it, when it takes input. */
   hint?: string;
+  /** A command (absent), a skill (`/name` too), or a subagent (an `@agent-name` mention). */
+  kind?: "skill" | "subagent";
+}
+
+/** An MCP server the agent has, and how it is (Claude Code's `mcp_servers`, Codex's list). */
+export interface AgentMcpServer {
+  name: string;
+  /** `connected`, `failed`, `needs-auth`, `pending`, `disabled`, … as the agent says. */
+  status: string;
 }
 
 /** A file attached to a message. */
@@ -439,7 +458,14 @@ export type AgentEvent =
    */
   | { kind: "modes"; modes?: AgentModeInfo[]; current?: string; at: number }
   /** The slash commands the agent offers (kept for the prompt box's menu). */
-  | { kind: "commands"; commands: AgentCommandInfo[]; at: number };
+  | { kind: "commands"; commands: AgentCommandInfo[]; at: number }
+  /** The agent's MCP servers and their status (the header's menu). */
+  | { kind: "mcp"; servers: AgentMcpServer[]; at: number }
+  /**
+   * A resumed session's earlier conversation, as rows (a Codex thread's turns, an ACP agent's
+   * `session/load` replay), shown above the transcript when the tile has none of its own.
+   */
+  | { kind: "history"; rows: Row[]; at: number };
 
 /**
  * What a notice is about (a `retry` or `plan` notice right after one of the same topic replaces

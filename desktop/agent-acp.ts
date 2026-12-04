@@ -31,6 +31,7 @@ import {
   AcpClient,
   type AcpFs,
 } from "../lib/agent/acp.ts";
+import type { PastSession } from "../lib/agent/past-sessions.ts";
 import type { TestedCli } from "../lib/agent/cli-version.ts";
 import { HUB_ENV_NAMES } from "../lib/hub/wiring.ts";
 
@@ -138,6 +139,50 @@ export class AcpAgentAdapter implements AgentAdapter {
         "ACP session/request_permission (Allow always: Qutty's scoped rule, answered allow_once)",
       at: Date.now(),
     });
+    await this.#launch(
+      program,
+      spec,
+      sink,
+      hooks,
+      (client) => client.open(spec),
+    );
+  }
+
+  /**
+   * Folder `cwd`'s past sessions (`session/list`), asked of a short-lived agent process that
+   * starts no session; `undefined` when the agent does not list its sessions.
+   */
+  async listSessions(cwd: string): Promise<PastSession[] | undefined> {
+    const { profile } = this.#opts;
+    const program = this.#opts.program ??
+      await resolveProgram(profile.program);
+    if (!program) {
+      throw new Error(
+        `${profile.label} is not installed (no \`${profile.program}\` on PATH)`,
+      );
+    }
+    try {
+      return await this.#launch(
+        program,
+        { cwd },
+        { event: () => {} },
+        { approve: () => Promise.resolve("deny") },
+        (client) => client.listSessions(cwd),
+      );
+    } finally {
+      this.stop();
+    }
+  }
+
+  /** Start the agent's process in a hidden PTY and run `run` on its client once it is ready. */
+  async #launch<T>(
+    program: string,
+    spec: AgentSessionSpec,
+    sink: AgentSink,
+    hooks: AgentHooks,
+    run: (client: AcpClient) => Promise<T>,
+  ): Promise<T> {
+    const { profile } = this.#opts;
     let ready: () => void = () => {};
     let failed: (e: Error) => void = () => {};
     const started = new Promise<void>((resolve, reject) => {
@@ -214,7 +259,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       );
     });
     try {
-      await Promise.race([started.then(() => client.open(spec)), timeout]);
+      return await Promise.race([started.then(() => run(client)), timeout]);
     } catch (e) {
       this.stop();
       throw e;

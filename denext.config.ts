@@ -172,6 +172,10 @@ export default {
       // window closed; the pages only ask for the permission (Settings → Agents shows a hint
       // when it is denied). macOS asks the user once.
       notifications: true,
+      // The OS save panel (Denext's `dialogs`: NSSavePanel, IFileSaveDialog, the xdg portal), for
+      // a Coding tile's "Export conversation…" (`saveFile` from denext/mobile, lib/pty-client.ts
+      // `saveText`): the runtime writes the file the user picked.
+      dialogs: true,
     },
     // The PTY daemon's starter (desktop/ptyd-sidecar.ts): at each launch, unless a daemon of this
     // protocol version answers, it starts `qutty-ptyd` (desktop/ptyd.ts) as a headless child of
