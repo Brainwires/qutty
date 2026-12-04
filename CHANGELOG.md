@@ -95,6 +95,9 @@
   each install is logged with its time, tool, command and result in
   `install-log.jsonl` in Qutty's app-support folder. Shell → New Tile With does
   the same; the Dock menu still lists installed tools only.
+- Source Control: Discard on untracked files works again. Qutty passed git's
+  `-c` options to the `trash` command too, so it failed instead of moving the
+  files to the Trash.
 
 ## 0.8.13 — 2026-12-02
 

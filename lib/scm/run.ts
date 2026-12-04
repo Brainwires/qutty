@@ -44,7 +44,8 @@ const WRAPPER = [
 
 /**
  * The arguments for `/bin/sh` that run `git` (its absolute path) with `args` in the wrapper, with
- * `stdin` as its input. Every value is its own argument: nothing is parsed by the shell.
+ * `stdin` as its input. Every value is its own argument: nothing is parsed by the shell. The
+ * program may be another helper (`trash`, `gio`): it gets `args` unchanged, without git's options.
  */
 export function wrapperArgs(
   git: string,
@@ -52,7 +53,11 @@ export function wrapperArgs(
   stdin = "",
 ): string[] {
   // Options that make output predictable whatever the user's config says.
-  const fixed = ["-c", "core.quotePath=false", "-c", "color.ui=false"];
+  // Only git knows `-c name=value`; `trash` and the like would take it for a file.
+  const isGit = /(?:^|[\\/])git(?:\.exe)?$/i.test(git);
+  const fixed = isGit
+    ? ["-c", "core.quotePath=false", "-c", "color.ui=false"]
+    : [];
   return ["-c", WRAPPER, "sh", git, stdin, ...fixed, ...args];
 }
 
