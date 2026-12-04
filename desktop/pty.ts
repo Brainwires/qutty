@@ -1768,6 +1768,7 @@ export default defineDesktopExtension({
     // (`QUTTY_PTY_SELFTEST=detach`, the detach / reattach check, runs from desktop.ts: it needs
     // the app's windows.)
     if (Deno.env.get("QUTTY_PTY_SELFTEST") !== "1") return;
+    console.error("pty self-test: starts in 4 s");
     // Once the app is up (the window), as a tile's shell would start.
     setTimeout(() =>
       ptySelfTest().then(

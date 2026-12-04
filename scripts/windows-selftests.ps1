@@ -24,7 +24,7 @@
 param(
   # The app to start; default: the source build, `deno task desktop`.
   [string]$Exe = "",
-  [string[]]$Tests = @("pty", "menus", "hub"),
+  [string[]]$Tests = @("menus", "hub", "pty"),
   # The first launch downloads the runtime and the dependencies: minutes on a fresh machine.
   [int]$TimeoutSec = 900
 )
