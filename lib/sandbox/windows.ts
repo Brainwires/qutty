@@ -128,8 +128,10 @@ export function windowsProject(path: string): WindowsProject {
   let p = path.replace(/^[\\/]{2}\?[\\/](?=[A-Za-z]:)/, "");
   p = p.replace(/^[\\/]{2}\?[\\/]UNC[\\/]/i, "\\\\");
   if (/^[A-Za-z]:[\\/]/.test(p)) {
+    // A trailing separator goes, except a drive root's: `D:` alone is drive-relative (the
+    // process's current folder on D), and `-v D::/mnt/d` is no mount.
     const drive = p.replace(/\//g, "\\").replace(/\\+/g, "\\").replace(
-      /(.)\\$/,
+      /([^:])\\$/,
       "$1",
     );
     return { kind: "drive", path: drive };

@@ -30,6 +30,10 @@ on:
         description: "Run the Windows jobs on this runner label (such as windows-2025, GitHub's image) instead of the picked one"
         required: false
         default: ""
+      windows_e2e:
+        description: "The Windows e2e job's files (E2E_ONLY name parts, comma-separated), or `all` for every file; default: the Windows list"
+        required: false
+        default: ""
       windows_probe:
         description: "Only probe the self-hosted Windows hosts (WSL, Docker, PowerShell 7, Git): a short read-only job per host; skips every other job"
         type: boolean
@@ -37,7 +41,7 @@ on:
         default: false
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.windows_probe && '-probe' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -68,7 +72,7 @@ jobs:
             checks=macos-arm64@macos-15 test_arm64=macos-arm64@macos-15
             test_x86_64=macos-x64@macos-15-intel test_linux=linux-x64@ubuntu-24.04
             test_windows=windows-x64@windows-2025 build_windows=windows-x64@windows-2025
-            voice_windows=windows-x64@windows-2025
+            voice_windows=windows-x64@windows-2025 e2e_windows=windows-x64@windows-2025
             e2e=macos-arm64@macos-15 site=linux-x64@ubuntu-24.04
           vars: ${{ toJSON(vars) }}
 
@@ -280,6 +284,46 @@ jobs:
           path: tests/e2e/__screenshots__/
           if-no-files-found: ignore
 
+  # The e2e suite in Chromium on Windows: the page as Windows has it (Windows Terminal's keys,
+  # Ctrl+Shift+C / V through Chromium's own key path and native paste, paths with backslashes)
+  # and the harness itself (its Windows kills). The files in WINDOWS_E2E are the ones that hold on
+  # Windows; `windows_e2e: all` runs every file (docs/windows.md says which do not, and why).
+  e2e_windows:
+    name: End-to-end (Chromium, Windows)
+    needs: runners
+    if: ${{ !cancelled() && !inputs.windows_probe }}
+    runs-on: ${{ inputs.windows_runner || fromJSON(needs.runners.outputs.plan || '{}').e2e_windows || 'windows-2025' }}
+    timeout-minutes: ${{ inputs.windows_e2e == 'all' && 120 || 40 }}
+    env:
+      WINDOWS_E2E: windows_keys,keyboard,basics
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - name: deno task test:e2e (the Windows files)
+        shell: pwsh
+        run: |
+          $only = if ($env:INPUT_ONLY) { $env:INPUT_ONLY } elseif ($env:INPUT_WIN -eq "all") { "" } elseif ($env:INPUT_WIN) { $env:INPUT_WIN } else { $env:WINDOWS_E2E }
+          $env:E2E_ONLY = $only
+          Write-Host "E2E_ONLY=$only"
+          deno task test:e2e
+        env:
+          INPUT_ONLY: ${{ inputs.only }}
+          INPUT_WIN: ${{ inputs.windows_e2e }}
+          E2E_TIMEOUT_SCALE: "3"
+          E2E_FILE_TIMEOUT_MIN: "10"
+          E2E_FILTER: ${{ inputs.filter }}
+          E2E_REPEAT: ${{ inputs.repeat }}
+      - name: Upload screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-screenshots-windows
+          path: tests/e2e/__screenshots__/
+          if-no-files-found: ignore
+
   # What the self-hosted Windows hosts have (WSL and a distro, Docker's engine mode, PowerShell 7,
   # Git for Windows, a browser), for docs/windows.md and the opt-in deep jobs. Read-only and short:
   # the hosts are shared with Denext's CI, so nothing here installs, starts or changes anything
@@ -290,7 +334,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        label: [denext-windows-x64, denext-windows-x64-fast, denext-windows-arm64]
+        label: [
+          denext-windows-x64,
+          denext-windows-x64-fast,
+          denext-windows-arm64,
+        ]
     runs-on: ${{ matrix.label }}
     timeout-minutes: 10
     defaults:

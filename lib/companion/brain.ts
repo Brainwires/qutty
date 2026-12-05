@@ -162,6 +162,12 @@ export interface ClaudeBrainConfig {
   name?: string;
   /** The whole system prompt instead of the default one. */
   systemPrompt?: string;
+  /**
+   * A file holding the system prompt, given as `--append-system-prompt-file` instead of the
+   * prompt itself: on Windows when `claude` is npm's `claude.cmd`, whose arguments cmd.exe cannot
+   * carry a line break in (the runtime refuses to start it; lib/agent/spawn.ts `needsPromptFile`).
+   */
+  systemPromptFile?: string;
 }
 
 /**
@@ -206,8 +212,12 @@ export function claudeBrainFlags(cfg: ClaudeBrainConfig): string[] {
     "--allowedTools",
     `mcp__${COMPANION_MCP_SERVER}`,
     "--no-session-persistence",
-    "--append-system-prompt",
-    cfg.systemPrompt ?? companionSystemPrompt(cfg.name),
+    ...(cfg.systemPromptFile
+      ? ["--append-system-prompt-file", cfg.systemPromptFile]
+      : [
+        "--append-system-prompt",
+        cfg.systemPrompt ?? companionSystemPrompt(cfg.name),
+      ]),
     ...(cfg.model ? ["--model", cfg.model] : []),
   ];
 }

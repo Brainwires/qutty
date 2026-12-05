@@ -13,7 +13,7 @@
 
 import { programPath, PtyHost } from "./pty.ts";
 import type { PtyDataEvent, PtyExitEvent } from "./pty.ts";
-import type { AgentLaunch } from "../lib/agent/spawn.ts";
+import { type AgentLaunch, batchCwdProblem } from "../lib/agent/spawn.ts";
 import { winJoin } from "../lib/shells/windows.ts";
 
 /** What the process reports. */
@@ -114,6 +114,9 @@ function startPiped(
   cwd: string,
   on: AgentProcessHandlers,
 ): AgentProcess {
+  // npm's `.cmd` in a UNC folder would run in C:\Windows (cmd.exe's fallback): say why instead.
+  const problem = batchCwdProblem(launch.file, cwd);
+  if (problem) throw new Error(problem);
   const child = new Deno.Command(launch.program, {
     args: launch.args,
     cwd,

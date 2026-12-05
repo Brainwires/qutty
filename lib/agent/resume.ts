@@ -30,7 +30,7 @@
 import { powershellQuote, shellQuote } from "../hub/launch.ts";
 import { isShellProcess } from "../workspace/harness.ts";
 import { isAbsolutePath } from "../os-path.ts";
-import type { ShellFlavor } from "../shells/windows.ts";
+import { type ShellFlavor, wslDistroOf } from "../shells/windows.ts";
 
 /** The agents Qutty can resume, by the hub's harness name. */
 const RESUMABLE = ["claude", "codex"] as const;
@@ -120,6 +120,21 @@ export function liveIdentity(
     ...(cwd ? { cwd } : {}),
     ...(tile.noResume ? { noResume: true } : {}),
   });
+}
+
+/**
+ * The hub's arguments for an agent resumed in a fresh `shell` (`hubArgs`, asked only when they
+ * apply): none in a WSL tile (`wsl:<distro>`), whose agent is a Linux program to which the hub's
+ * Windows paths (`C:\…\claude-mcp.json`, `qutty-mcp.exe`) mean nothing; it reaches the hub
+ * through the distro's own integration (Settings → Agent integration's WSL rows).
+ */
+export function resumeHubArgs(
+  shell: string | undefined,
+  hubArgs: () => string[],
+): string[] {
+  return shell !== undefined && wslDistroOf(shell) !== undefined
+    ? []
+    : hubArgs();
 }
 
 /** The resume arguments of `harness` for session `session`. */
@@ -225,7 +240,12 @@ export function resumeLine(
     const run = cmdLine(command);
     const cd = agent.cwd ? cmdLine([agent.cwd]) : "";
     if (run === undefined || cd === undefined) return undefined;
-    return `${agent.cwd ? `cd /d ${cd} && ` : ""}${run}${
+    // cmd.exe cannot stand in a UNC folder (`\\server\share`, `\\wsl.localhost\…`): `cd /d`
+    // fails there, `pushd` maps a drive letter to it.
+    const change = agent.cwd && /^[\\/]{2}[^\\/]/.test(agent.cwd)
+      ? "pushd"
+      : "cd /d";
+    return `${agent.cwd ? `${change} ${cd} && ` : ""}${run}${
       program ? " & exit" : ""
     }\r`;
   }

@@ -9,9 +9,38 @@ import {
   ProcessRunner,
   startProcess,
 } from "../desktop/run-command.ts";
-import { posixOnly } from "./os_helpers.ts";
+import { posixOnly, windowsOnly } from "./os_helpers.ts";
 
 const DENO = Deno.execPath();
+
+// A batch file's program (here `ping`, as git.exe's or code.cmd's real program would be) holds
+// the pipes: a timeout must end the whole tree, or `done` waits for it to finish by itself.
+Deno.test({
+  name:
+    "startProcess (Windows): a timeout ends the whole tree, not only the launcher",
+  ignore: windowsOnly,
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const dir = await Deno.makeTempDir({ prefix: "qutty-run-tree-" });
+    try {
+      const bat = `${dir}\\slow.cmd`;
+      Deno.writeTextFileSync(
+        bat,
+        "@echo off\r\necho started\r\nping -n 60 127.0.0.1\r\n",
+      );
+      const started = Date.now();
+      const r = await startProcess(bat, [], { timeoutMs: 1500 }).done;
+      assert(r.killed, "the timeout ended it");
+      assert(
+        Date.now() - started < 30_000,
+        `done after ${Date.now() - started} ms: the ping kept the pipes`,
+      );
+    } finally {
+      await Deno.remove(dir, { recursive: true }).catch(() => {});
+    }
+  },
+});
 const evalArgs = (code: string) => ["eval", "--quiet", code];
 
 Deno.test("run command: stdout comes back byte for byte, stdin goes in whole", async () => {

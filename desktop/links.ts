@@ -73,14 +73,22 @@ const RUNS_ON_OPEN = new Set([
   "desktop", "sh", "bash", "zsh", "csh", "ksh", "fish", "run", "appimage", "bin", "jar", "py",
   "pyw", "pyc", "pl", "rb", "php", "deb", "rpm", "flatpakref", "snap", "exe", "bat", "cmd",
   "com", "msi", "ps1", "vbs", "lnk",
+  // Windows: what its shell runs, installs or mounts on open (Windows Script Host, mshta, the
+  // screensaver and Control Panel hosts, regedit, ClickOnce, App Installer, disk images, …).
+  "js", "jse", "vbe", "wsf", "wsh", "hta", "scr", "pif", "cpl", "msc", "reg", "url",
+  "appref-ms", "application", "msix", "msixbundle", "appx", "appxbundle", "appinstaller",
+  "msp", "mst", "chm", "iso", "img", "vhd", "vhdx", "settingcontent-ms", "psm1", "psd1", "inf",
+  "gadget", "library-ms", "search-ms", "diagcab", "xbap",
 ]);
 
 /** Whether a default-app open of `path` (a file with `mode`) would run it. */
 export function runsOnOpen(path: string, mode: number | null): boolean {
   if (mode !== null && (mode & 0o111) !== 0) return true;
+  // Windows drops trailing dots and spaces from a name (`evil.exe.` opens `evil.exe`), and an
+  // NTFS stream (`a.txt:x.exe`) is not the name's extension: both are judged by what is left.
   const name = path.slice(
     Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1,
-  ).toLowerCase();
+  ).toLowerCase().replace(/:.*$/, "").replace(/[. ]+$/, "");
   const dot = name.lastIndexOf(".");
   return dot > 0 && RUNS_ON_OPEN.has(name.slice(dot + 1));
 }

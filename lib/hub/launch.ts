@@ -133,6 +133,22 @@ export function tomlString(s: string): string {
   return JSON.stringify(s);
 }
 
+/**
+ * A TOML string with no `"` in it wherever TOML allows: a literal string (`'…'`, no escapes),
+ * else a multi-line literal one (`'''…'''`, which may hold a `'`), else a basic string. For the
+ * Windows hub's `-c` overrides: typed into cmd.exe or Windows PowerShell (a resumed agent's line,
+ * lib/agent/resume.ts), a `"` inside an argument toggles cmd.exe's quoting (so the `<` of
+ * `C:\<session-flags>` turns into a redirection inside npm's `codex.cmd`), and Windows PowerShell
+ * 5.1 hands it to the program unescaped, which splits the argument.
+ */
+export function tomlQuoteFree(s: string): string {
+  // deno-lint-ignore no-control-regex
+  if (/[\x00-\x08\x0a-\x1f\x7f]/.test(s)) return tomlString(s);
+  if (!s.includes("'")) return `'${s}'`;
+  if (!s.includes("'''") && !s.endsWith("'")) return `'''${s}'''`;
+  return tomlString(s);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Codex
 // ---------------------------------------------------------------------------------------------
@@ -237,34 +253,50 @@ export function codexHookHash(paths: HubPaths, event: CodexHookEvent): string {
 }
 
 /** A TOML inline value: strings, numbers, booleans, arrays and tables (odd keys quoted). */
-export function tomlInline(v: unknown): string {
-  if (typeof v === "string") return tomlString(v);
+export function tomlInline(
+  v: unknown,
+  str: (s: string) => string = tomlString,
+): string {
+  if (typeof v === "string") return str(v);
   if (typeof v === "number" || typeof v === "boolean") return String(v);
-  if (Array.isArray(v)) return `[${v.map(tomlInline).join(", ")}]`;
+  if (Array.isArray(v)) {
+    return `[${v.map((x) => tomlInline(x, str)).join(", ")}]`;
+  }
+  // A key may not be a multi-line string: such a key is a basic one.
+  const key = (k: string) => {
+    if (/^[A-Za-z0-9_-]+$/.test(k)) return k;
+    const s = str(k);
+    return s.startsWith("'''") ? tomlString(k) : s;
+  };
   const entries = Object.entries(v as Record<string, unknown>).map(([k, x]) =>
-    `${/^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k)} = ${tomlInline(x)}`
+    `${key(k)} = ${tomlInline(x, str)}`
   );
   return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
 }
 
-/** The `-c` overrides that join a Codex session to the hub: the server, the hooks, their trust. */
+/**
+ * The `-c` overrides that join a Codex session to the hub: the server, the hooks, their trust.
+ * On Windows their strings have no `"` ({@linkcode tomlQuoteFree}).
+ */
 export function codexHubArgs(paths: HubPaths): string[] {
   const entry = codexMcpEntry(paths.mcp);
+  const windows = isWindowsHub(paths);
+  const str = windows ? tomlQuoteFree : tomlString;
   const args = [
     "-c",
-    `mcp_servers.qutty.command=${tomlString(entry.command)}`,
+    `mcp_servers.qutty.command=${str(entry.command)}`,
     "-c",
-    `mcp_servers.qutty.env_vars=${tomlInline(entry.env_vars)}`,
+    `mcp_servers.qutty.env_vars=${tomlInline(entry.env_vars, str)}`,
   ];
   const state: Record<string, { trusted_hash: string }> = {};
-  const source = isWindowsHub(paths)
+  const source = windows
     ? CODEX_SESSION_FLAGS_SOURCE_WINDOWS
     : CODEX_SESSION_FLAGS_SOURCE;
   for (const event of CODEX_HOOK_EVENTS) {
     args.push(
       "-c",
       `hooks.${event}=${
-        tomlInline([{ hooks: [codexHookHandler(paths, event)] }])
+        tomlInline([{ hooks: [codexHookHandler(paths, event)] }], str)
       }`,
     );
     state[codexHookKey(source, event, 0)] = {
@@ -272,7 +304,7 @@ export function codexHubArgs(paths: HubPaths): string[] {
     };
   }
   // One inline table: a dotted `-c hooks.state."<key>"…` is split at the key's own dots.
-  args.push("-c", `hooks.state=${tomlInline(state)}`);
+  args.push("-c", `hooks.state=${tomlInline(state, str)}`);
   return args;
 }
 

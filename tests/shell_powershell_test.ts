@@ -165,6 +165,26 @@ Deno.test("PowerShell Install: both profiles, after the user's own lines; a BOM 
   assertEquals(files.get(PROFILES[1]), "\uFEFF");
 });
 
+Deno.test("PowerShell Install: a profile turned to CRLF still has its block: installed, refreshed once, removed", async () => {
+  const own = "Set-Alias ll Get-ChildItem\r\n";
+  const crlf = `${own}\r\n${PS_BLOCK.replaceAll("\n", "\r\n")}# mine after\r\n`;
+  const files = new Map([[PROFILES[0], crlf], [PROFILES[1], crlf]]);
+  const fs = memoryFs(files);
+  const opts = { powershellProfiles: PROFILES };
+  const [, , ps] = await shellRcStatus(fs, HOME, PATHS, opts);
+  assertEquals(ps.installed, true, "found with CRLF line ends");
+  // Install refreshes it in place: one block, not a second one appended.
+  await installShellRc(fs, HOME, PATHS, "powershell", opts);
+  const text = files.get(PROFILES[0])!;
+  assertEquals(text.split("# >>> qutty shell agent").length, 2, text);
+  assertStringIncludes(text, "# mine after\r\n");
+  // Uninstall takes it out and leaves the user's lines.
+  await uninstallShellRc(fs, HOME, PATHS, "powershell", opts);
+  assertEquals(files.get(PROFILES[0])!.includes("qutty shell agent"), false);
+  assertStringIncludes(files.get(PROFILES[0])!, "Set-Alias ll Get-ChildItem");
+  assertStringIncludes(files.get(PROFILES[0])!, "# mine after");
+});
+
 Deno.test("PowerShell Install: a UTF-16 profile is refused, not rewritten", async () => {
   // Windows PowerShell's `Out-File` writes UTF-16 LE; read as UTF-8 it has NULs.
   const utf16 = "\uFFFD\uFFFDS\0e\0t\0";
@@ -207,6 +227,7 @@ function fakeHub() {
   const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
   const requests: Record<string, unknown>[] = [];
   const tokens: string[] = [];
+  const cancels: string[] = [];
   const serve = async (conn: Deno.Conn) => {
     const dec = new TextDecoder();
     let text = "";
@@ -219,6 +240,14 @@ function fakeHub() {
     const [token, line] = text.split("\n");
     tokens.push(token);
     const req = JSON.parse(line ?? "null");
+    if (req?.qutty === "agent-cancel") cancels.push(req.id);
+    // `, slow`: the model thinks for a long time (until the connection is dropped).
+    if (req?.qutty === "agent" && req.text === "slow") {
+      requests.push(req);
+      await new Promise((r) => setTimeout(r, 30_000));
+      conn.close();
+      return;
+    }
     const reply = req?.qutty === "unread"
       ? "1\n"
       : req?.qutty === "agent"
@@ -232,11 +261,20 @@ function fakeHub() {
     for await (const conn of listener) void serve(conn);
   })().catch(() => {});
   const port = (listener.addr as Deno.NetAddr).port;
-  return { port, requests, tokens, close: () => listener.close() };
+  return { port, requests, tokens, cancels, close: () => listener.close() };
 }
 
 const TMP = Deno.env.get("TEMP") ?? "C:\\Windows\\Temp";
 const SLOW = 60_000;
+
+/** Wait until `ok()` holds (at most {@linkcode SLOW}). */
+async function until(ok: () => boolean, what: string) {
+  const deadline = Date.now() + SLOW;
+  while (!ok()) {
+    if (Date.now() > deadline) throw new Error(`no ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
 
 /** Wait until the text after `from` contains `needle`. */
 async function waitAfter(
@@ -357,6 +395,25 @@ Deno.test({
               [1, "Write-Output a; Get-Item C:\\qutty-nope"],
             ]);
             assert(hub.tokens.every((tok) => tok === "tok-ps"));
+
+            // Ctrl+C while the model thinks (ETX through the ConPTY, as a key press is): the
+            // request is cancelled at the hub and the prompt comes back at once.
+            from = rec.text(t.id).length;
+            const slow = hub.requests.length;
+            await host.write(t.id, ", slow\r");
+            await waitAfter(rec, t.id, from, "qutty: thinking");
+            await until(() => hub.requests.length > slow, "the slow request");
+            const started = Date.now();
+            await host.write(t.id, "\x03");
+            await waitAfter(rec, t.id, from, "qutty: cancelled");
+            assert(Date.now() - started < 15_000, "cancelled, not timed out");
+            const id = (hub.requests[slow] as { id: string }).id;
+            await until(
+              () => hub.cancels.includes(id),
+              "agent-cancel at the hub",
+            );
+            from = rec.text(t.id).indexOf("qutty: cancelled", from);
+            await waitAfter(rec, t.id, from, "]133;B");
 
             await host.write(t.id, "exit 0\r");
             await rec.waitExit(t.id, SLOW);

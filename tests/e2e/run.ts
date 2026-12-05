@@ -9,6 +9,7 @@
 // and everything the harness reads (E2E_FILTER, E2E_TIMEOUT_SCALE, E2E_CPU_THROTTLE, …).
 
 import { basename, fromFileUrl, join, relative } from "@std/path";
+import { killMatching } from "./kill.ts";
 
 const ROOT = fromFileUrl(new URL("../../", import.meta.url));
 const DIR = fromFileUrl(new URL(".", import.meta.url));
@@ -42,9 +43,7 @@ async function killFile(child: Deno.ChildProcess, tag: string) {
     // Exited already.
   }
   await child.status;
-  await new Deno.Command("pkill", {
-    args: ["-9", "-f", `gui-terminal-e2e-chrome-${tag}-`],
-  }).output().catch(() => {});
+  await killMatching(`gui-terminal-e2e-chrome-${tag}-`);
 }
 
 const files = (await testFiles()).filter((f) =>
