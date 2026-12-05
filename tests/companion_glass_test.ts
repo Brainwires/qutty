@@ -6,6 +6,8 @@ import { assert, assertEquals, assertNotEquals } from "@std/assert";
 import {
   applyCompanionGlass,
   companionGlass,
+  denextAtLeast,
+  GLASS_DENEXT,
   glassBackdrop,
   glassCapsOf,
   VIBRANCY_CORNER_RADIUS_CAP,
@@ -14,6 +16,9 @@ import {
 import { DOCK_CARD_RADIUS } from "../lib/companion/dock.ts";
 import { type ColorTheme, themeById, THEMES } from "../lib/workspace/themes.ts";
 import { effectiveTheme, type SkinManifest } from "../lib/skins/skin.ts";
+
+/** A Denext that passes `state` and `cornerRadius` on. */
+const D = "4.25.0";
 
 /** A theme with only the tokens the glass reads. */
 function palette(
@@ -33,24 +38,26 @@ function palette(
 
 Deno.test("glass: no native backdrop until the runtime keeps vibrancy active and rounded", () => {
   // Today's runtimes: vibrancy alone (macOS), KWin's blur (Linux), nothing: the CSS card alone.
-  assertEquals(glassBackdrop({ vibrancy: true }, "dark"), null);
-  assertEquals(glassBackdrop({ vibrancy: true }, "light"), null);
+  assertEquals(glassBackdrop({ vibrancy: true }, "dark", D), null);
+  assertEquals(glassBackdrop({ vibrancy: true }, "light", D), null);
   assertEquals(
     glassBackdrop(
       glassCapsOf({ vibrancy: true, windowBlur: "kwin-x11" }),
       "dark",
+      D,
     ),
     null,
   );
   // One of the two flags is not enough.
   assertEquals(
-    glassBackdrop({ vibrancy: true, [VIBRANCY_STATE_CAP]: true }, "dark"),
+    glassBackdrop({ vibrancy: true, [VIBRANCY_STATE_CAP]: true }, "dark", D),
     null,
   );
   assertEquals(
     glassBackdrop(
       { vibrancy: true, [VIBRANCY_CORNER_RADIUS_CAP]: true },
       "dark",
+      D,
     ),
     null,
   );
@@ -61,21 +68,21 @@ Deno.test("glass: no native backdrop until the runtime keeps vibrancy active and
     vibrancyCornerRadius: true,
     mica: false,
   });
-  assertEquals(glassBackdrop(both, "dark"), {
+  assertEquals(glassBackdrop(both, "dark", D), {
     backdrop: "vibrancy",
     material: "hud",
     state: "active",
     cornerRadius: DOCK_CARD_RADIUS,
   });
-  assertEquals(glassBackdrop(both, "light")?.material, "popover");
+  assertEquals(glassBackdrop(both, "light", D)?.material, "popover");
   // The flags but no vibrancy, or not `true`: none.
-  assertEquals(glassBackdrop({ ...both, vibrancy: false }, "dark"), null);
+  assertEquals(glassBackdrop({ ...both, vibrancy: false }, "dark", D), null);
   assertEquals(
-    glassBackdrop({ ...both, [VIBRANCY_STATE_CAP]: "yes" }, "dark"),
+    glassBackdrop({ ...both, [VIBRANCY_STATE_CAP]: "yes" }, "dark", D),
     null,
   );
-  assertEquals(glassBackdrop({}, "light"), null);
-  assertEquals(glassBackdrop(null, "dark"), null);
+  assertEquals(glassBackdrop({}, "light", D), null);
+  assertEquals(glassBackdrop(null, "dark", D), null);
   // The names Denext gave them.
   assertEquals([VIBRANCY_STATE_CAP, VIBRANCY_CORNER_RADIUS_CAP], [
     "vibrancyState",
@@ -86,6 +93,45 @@ Deno.test("glass: no native backdrop until the runtime keeps vibrancy active and
     vibrancyState: undefined,
     vibrancyCornerRadius: undefined,
   });
+});
+
+Deno.test("glass: no native backdrop with a Denext that drops state and cornerRadius", () => {
+  const both = glassCapsOf({
+    vibrancy: true,
+    vibrancyState: true,
+    vibrancyCornerRadius: true,
+  });
+  // A runtime that can (3.0.0-denext.38 and later) under Denext 4.24: the CSS card alone.
+  assertEquals(GLASS_DENEXT, "4.25.0");
+  assertEquals(glassBackdrop(both, "dark", "4.24.0"), null);
+  assertEquals(glassBackdrop(both, "dark", "4.25.0-rc.1"), null);
+  assertEquals(glassBackdrop(both, "dark", "not a version"), null);
+  assertEquals(glassBackdrop(both, "dark", "4.25.0")?.material, "hud");
+  assertEquals(glassBackdrop(both, "light", "4.26.3")?.material, "popover");
+  assertEquals(glassBackdrop(both, "dark", "5.0.0")?.state, "active");
+  // The pinned runtime (3.0.0-denext.36) reports neither flag under Denext 4.25: the CSS card.
+  assertEquals(
+    glassBackdrop(
+      glassCapsOf({ vibrancy: true, vibrancyState: false }),
+      "dark",
+      "4.25.0",
+    ),
+    null,
+  );
+});
+
+Deno.test("glass: Denext versions compare by number, a pre-release before its release", () => {
+  assert(denextAtLeast("4.25.0", "4.25.0"));
+  assert(denextAtLeast("4.25.1", "4.25.0"));
+  assert(denextAtLeast("4.30.0", "4.25.0"));
+  assert(denextAtLeast("10.0.0", "4.25.0"));
+  assert(!denextAtLeast("4.24.9", "4.25.0"));
+  assert(!denextAtLeast("4.9.0", "4.25.0"));
+  assert(!denextAtLeast("3.99.99", "4.25.0"));
+  assert(!denextAtLeast("4.25.0-rc.2", "4.25.0"));
+  assert(denextAtLeast("4.26.0-rc.1", "4.25.0"));
+  assert(!denextAtLeast("", "4.25.0"));
+  assert(!denextAtLeast("4.25", "4.25.0"));
 });
 
 Deno.test("glass: the card is the companion's paper with a little of its wire", () => {

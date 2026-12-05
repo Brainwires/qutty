@@ -18,15 +18,20 @@
 // A native backdrop under the card (macOS vibrancy) is OFF for now: the runtime draws it inactive
 // (the dock's window is never key) and square, a flat dark rectangle. It comes back only where
 // `windowCapabilities()` reports both of lib/companion/glass.ts's `VIBRANCY_STATE_CAP` and
-// `VIBRANCY_CORNER_RADIUS_CAP` (Denext's `vibrancyState` and `vibrancyCornerRadius`, after 4.24):
-// then it is put on once, when the dock's page is ready (and again when the setting changes),
+// `VIBRANCY_CORNER_RADIUS_CAP` (Denext's `vibrancyState` and `vibrancyCornerRadius`: runtime
+// 3.0.0-denext.38 and later), and the Denext the page runs passes them on (`GLASS_DENEXT`, 4.25.0;
+// `VERSION` from `denext`): then it is put on once, when the dock's page is ready (and again when the setting changes),
 // never as the dock shows and hides, kept active and rounded like the card, with no shadow room
 // (the material covers the whole window, so the card then fills it). In order: the window is
 // fitted first, then the backdrop put on; off, the backdrop goes first, then the window covers the
 // dock again. A theme of the other scheme changes only the material. No timer anywhere.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "denext";
-import { setWindowBackdrop, windowCapabilities } from "denext/desktop/window";
+import { useEffect, useLayoutEffect, useRef, useState, VERSION } from "denext";
+import {
+  setWindowBackdrop,
+  type WindowBackdropOptions,
+  windowCapabilities,
+} from "denext/desktop/window";
 import {
   type CompanionDockState,
   DOCK_FIT_PAD,
@@ -150,17 +155,13 @@ function placeCard(
   card.setAttribute(PLACED, "true");
 }
 
-/** `setWindowBackdrop`'s options for `plan`, with the fields Denext 4.24's types don't have yet. */
-function backdropOptions(
-  plan: GlassBackdrop,
-): Parameters<typeof setWindowBackdrop>[1] {
-  // `state` and `cornerRadius` come with Denext after 4.24 (see VIBRANCY_STATE_CAP in
-  // lib/companion/glass.ts); this only runs where `windowCapabilities()` reports them.
+/** `setWindowBackdrop`'s options for `plan`. */
+function backdropOptions(plan: GlassBackdrop): WindowBackdropOptions {
   return {
     material: plan.material,
     state: plan.state,
     cornerRadius: plan.cornerRadius,
-  } as Parameters<typeof setWindowBackdrop>[1];
+  };
 }
 
 export interface UseDockGlassOptions {
@@ -217,7 +218,7 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
   const frame = state?.frame ?? null;
   const card = dock && enabled && backend !== null && state?.ready === true &&
     frame !== null;
-  const plan = card && !refused ? glassBackdrop(caps, scheme) : null;
+  const plan = card && !refused ? glassBackdrop(caps, scheme, VERSION) : null;
   const kind = plan?.backdrop ?? null;
   const material = plan?.material ?? null;
   // Room for the card's shadow, but none under a backdrop (the material fills the window).
