@@ -414,9 +414,12 @@
     (unless it is the window's only tile). The header's right-click menu has
     "Move to Workspace N" / "Move to New Window"; `requestTileMove`
     (desktop/session.ts) is there for a native Window-menu item. A web tile
-    moves as its page. The last tile leaving closes its window. A moved
-    sandboxed tile keeps its first workspace's container (`onRetired`).
-    `QUTTY_PTY_SELFTEST=move` checks it in the packaged app.
+    moves as its page. A Coding tile moves with its agent session still running
+    in the hub: the session is handed over to the target workspace in the same
+    step (`AgentSessions.handOver`), and the arriving page attaches to it as a
+    reloaded one does (docs/coding-tiles.md). The last tile leaving closes its
+    window. A moved sandboxed tile keeps its first workspace's container
+    (`onRetired`). `QUTTY_PTY_SELFTEST=move` checks it in the packaged app.
   - Maybe (needs Denext): the real z-order of the app's windows (the drop goes
     to the most recently focused window under the pointer), and a cross-window
     drag session (the pointer's screen position and the window under it from the
@@ -777,6 +780,12 @@ docs/agent-detection.md).
 - [x] v0.8.20: Windows (source builds) completes: Coding tiles, kept shells over
       authenticated TCP, packaged relay, shell agent (PowerShell, Git Bash,
       WSL), hub in WSL tiles, Hermes, Docker sandbox, taskbar badge gate.
+- [x] v0.8.21: Coding tiles move between windows (header menu, drag out, Window
+      menu) with the agent session running through it; "Allow always" refuses ^,
+      %VAR% and ( ) on Windows only.
+- [x] v0.8.22: drag the companion to any corner over a web page; companion
+      button contrast; Gemini CLI (API key) label; Windows hardening (15 fixes,
+      Windows e2e job, notify/ACL/resume/Ctrl+C self-tests).
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

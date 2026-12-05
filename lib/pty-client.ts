@@ -167,7 +167,12 @@ import {
   type SessionBackend,
   type SessionWindowDeps,
 } from "./session-client.ts";
-import { createDemoMoves, type DemoPtyState } from "./demo-windows.ts";
+import {
+  createDemoMoves,
+  demoAgentIdBase,
+  type DemoAgentRelay,
+  type DemoPtyState,
+} from "./demo-windows.ts";
 import {
   closeWindow,
   onCloseRequested,
@@ -2073,8 +2078,17 @@ export function createDemoBackend(): PtyBackend {
   const agentHistory = new DemoHistory();
   // A `login` prompt finds each backend logged out once (the login card), then logged in.
   const agentAccount = new DemoAccount();
+  // `?peers=<name>`: pages of the demo move tiles to each other (lib/demo-windows.ts), Coding
+  // tiles too: a moved one's session keeps running in the page that opened it, reached through
+  // `agentRelay`.
+  const peerName = pageParam("peers");
   const agents = new AgentSessions({
-    emit: agentUpdates.emit,
+    emit: (u) => {
+      agentUpdates.emit(u);
+      // Only ever called once a session runs, after `agentRelay` is set below.
+      agentRelay?.published(u);
+    },
+    ...(peerName ? { idBase: demoAgentIdBase(peerName) } : {}),
     createAdapter: (spec) =>
       spec.agent === "codex"
         ? new DemoCodexAdapter({ account: agentAccount, files: agentFiles })
@@ -2128,16 +2142,19 @@ export function createDemoBackend(): PtyBackend {
     }
     : undefined;
   if (e2eDock) (globalThis as { __e2eDock?: unknown }).__e2eDock = e2eDock;
-  // `?peers=<name>`: pages of the demo move tiles to each other (lib/demo-windows.ts).
-  const peerName = pageParam("peers");
-  const session = createDemoSession(
-    peerName
-      ? createDemoMoves(peerName, {
-        exportPty: (id) => exportShell(id),
-        importPty: (state) => importShell(state),
-      })
-      : undefined,
-  );
+  const demoMoves = peerName
+    ? createDemoMoves(peerName, {
+      exportPty: (id) => exportShell(id),
+      importPty: (state) => importShell(state),
+      agents: {
+        local: (id) => agents.has(id),
+        serve: (method, args) => serveAgent(method, args),
+        update: (u) => agentUpdates.emit(u),
+      },
+    })
+    : undefined;
+  const agentRelay: DemoAgentRelay | undefined = demoMoves?.agents;
+  const session = createDemoSession(demoMoves);
   /** A demo shell whose output and exit go where a spawned one's do. */
   const newShell = (
     id: string,
@@ -2200,6 +2217,81 @@ export function createDemoBackend(): PtyBackend {
     session.recordExit(id, e);
     events.emitExit(id, e);
   };
+
+  // The agent tiles' calls on this page's sessions: the backend's own, and another page's for a
+  // tile that moved there (lib/demo-windows.ts).
+  const localAgent = {
+    agentSend: (id: string, message: AgentMessage) =>
+      attempt(() => agents.send(id, message)),
+    agentInterrupt: (id: string) => agents.interrupt(id),
+    agentAnswer: (
+      id: string,
+      requestId: string,
+      decision: PermissionDecision,
+      detail?: AnswerDetail,
+    ) => attempt(() => agents.answer(id, requestId, decision, detail)),
+    agentQueue: (id: string, op: QueueOp) =>
+      attempt(() => agents.queue(id, op)),
+    agentRestart: (id: string, patch: AgentRestartPatch) =>
+      attempt(() => agents.restart(id, patch) ?? null),
+    agentRetry: (id: string) => attempt(() => agents.retry(id)),
+    agentRename: (id: string, name: string) =>
+      attempt(() => agents.rename(id, name)),
+    agentRevert: async (id: string, files: RevertTarget[]) => {
+      const snap = agents.snapshot(id);
+      if (!snap) throw new Error(`no such agent: ${id}`);
+      const results = await revertFiles(
+        snap.transcript.rows,
+        snap.spec.cwd,
+        files,
+        agentFiles,
+      );
+      const done = results.filter((r) => r.ok);
+      if (done.length > 0) {
+        agents.notice(
+          id,
+          `Reverted ${
+            done.map((r) => shortPath(r.path, snap.spec.cwd)).join(", ")
+          }`,
+        );
+      }
+      return results;
+    },
+    agentStop: (id: string) => attempt(() => agents.stop(id)),
+  };
+  type LocalAgentCall = keyof typeof localAgent;
+  /** Another page's call on one of this page's sessions; attaching answers its live snapshot. */
+  const serveAgent = (method: string, args: unknown[]): Promise<unknown> => {
+    if (method === "attach") {
+      const snap = agents.snapshot(String(args[0]));
+      return snap
+        ? Promise.resolve(snap)
+        : Promise.reject(new Error("the session ended"));
+    }
+    if (!Object.hasOwn(localAgent, method)) {
+      return Promise.reject(new Error(`no such call: ${method}`));
+    }
+    const fn = localAgent[method as LocalAgentCall] as (
+      ...a: unknown[]
+    ) => Promise<unknown>;
+    return fn(...args);
+  };
+  /**
+   * Call `method` on session `id`: in the page that runs it when its tile moved here from there,
+   * else here. A stop also lets go of it here.
+   */
+  const routed = <K extends LocalAgentCall>(method: K) =>
+    ((id: string, ...rest: unknown[]) => {
+      if (agentRelay?.originOf(id) !== undefined) {
+        const out = agentRelay.call(id, method, [id, ...rest]);
+        if (method === "agentStop") agentRelay.release(id);
+        return out;
+      }
+      return (localAgent[method] as (...a: unknown[]) => Promise<unknown>)(
+        id,
+        ...rest,
+      );
+    }) as unknown as (typeof localAgent)[K];
 
   return {
     kind: "demo",
@@ -2372,8 +2464,19 @@ export function createDemoBackend(): PtyBackend {
     },
     onCompanionDockDrop: (cb) => dockDrops.on(cb),
     looks: demoLooks,
-    agentStart: (req) =>
-      attempt(() => {
+    agentStart: async (req) => {
+      // A Coding tile that moved here from another page attaches to its session there (still
+      // running); when that one ended, it opens here as a reloaded tile would.
+      const origin = req.attach !== undefined
+        ? agentRelay?.originOf(req.attach)
+        : undefined;
+      if (origin !== undefined && req.attach !== undefined) {
+        const snap = await agentRelay!.call(req.attach, "attach", [req.attach])
+          .catch(() => null);
+        if (snap) return snap as AgentSnapshot;
+        agentRelay!.release(req.attach);
+      }
+      return await attempt(() => {
         // A resumed session's history from its "transcript file", as the desktop reads Claude
         // Code's (desktop/agent-host.ts), unless the tile attaches to its live session.
         const live = req.attach !== undefined && agents.has(req.attach);
@@ -2386,37 +2489,17 @@ export function createDemoBackend(): PtyBackend {
           cwd: demoFolder(req.cwd),
           ...(rows.length > 0 ? { rows } : {}),
         });
-      }),
-    agentSend: (id, message) => attempt(() => agents.send(id, message)),
-    agentInterrupt: (id) => agents.interrupt(id),
-    agentAnswer: (id, requestId, decision, detail) =>
-      attempt(() => agents.answer(id, requestId, decision, detail)),
-    agentQueue: (id, op) => attempt(() => agents.queue(id, op)),
-    agentRestart: (id, patch) =>
-      attempt(() => agents.restart(id, patch) ?? null),
-    agentRetry: (id) => attempt(() => agents.retry(id)),
-    agentRename: (id, name) => attempt(() => agents.rename(id, name)),
-    agentRevert: async (id, files) => {
-      const snap = agents.snapshot(id);
-      if (!snap) throw new Error(`no such agent: ${id}`);
-      const results = await revertFiles(
-        snap.transcript.rows,
-        snap.spec.cwd,
-        files,
-        agentFiles,
-      );
-      const done = results.filter((r) => r.ok);
-      if (done.length > 0) {
-        agents.notice(
-          id,
-          `Reverted ${
-            done.map((r) => shortPath(r.path, snap.spec.cwd)).join(", ")
-          }`,
-        );
-      }
-      return results;
+      });
     },
-    agentStop: (id) => attempt(() => agents.stop(id)),
+    agentSend: routed("agentSend"),
+    agentInterrupt: routed("agentInterrupt"),
+    agentAnswer: routed("agentAnswer"),
+    agentQueue: routed("agentQueue"),
+    agentRestart: routed("agentRestart"),
+    agentRetry: routed("agentRetry"),
+    agentRename: routed("agentRename"),
+    agentRevert: routed("agentRevert"),
+    agentStop: routed("agentStop"),
     agentPastSessions: async (agent, cwd) => {
       const folder = demoFolder(cwd);
       if (agent === "claude") {

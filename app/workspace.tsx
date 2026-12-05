@@ -17,7 +17,8 @@
 // terminals that kept running while no window showed it, or started with its first shell, and the
 // page saves its snapshot as it changes. Unmounting (the page going away) leaves the PTYs running.
 // A tile moves to another window by its header's menu or by dragging its header out of the window
-// (`useTileMove`): its PTY only changes owner; tiles moved here arrive the same way.
+// (`useTileMove`): its PTY (or a Coding tile's agent session) only changes owner; tiles moved here
+// arrive the same way.
 //
 // The view: each workspace is tiled (the layout engine) or free-form (MDI: tiles as windows the
 // user moves and resizes), picked in the bar's View menu, Settings → Layout or the native View
@@ -1311,6 +1312,12 @@ function WorkspaceView() {
     run,
     focus: focusKeyboard,
     forget: (id) => sshRef.current.forget(id),
+    // A Coding tile moves with its session (it keeps running in the hub; desktop/tile-move.ts).
+    chat: {
+      rows: (id) => agentsRef.current?.store?.rows(id) ?? [],
+      restored: (id, rows) => agentsRef.current?.store?.restored(id, rows),
+      forget: (id) => agentsRef.current?.store?.forget(id),
+    },
   });
   arriveRef.current = tileMove.arrive;
   const nativeMenus = useNativeMenus({

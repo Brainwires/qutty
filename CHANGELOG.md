@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.22 — 2026-12-05
+
 - The companion's buttons are readable on every theme: the mic, Summarize, voice
   mode and Stop beside its head, the bubble's and the transcript review's
   buttons now draw in the bubble's own ink on its paper (4.5:1 or more in all
@@ -22,6 +24,24 @@
   goes back into the window. A click still opens the chat. A corner picked in
   Settings while the companion is over a web tile moves it straight to the new
   corner.
+
+## 0.8.21 — 2026-12-05
+
+- Coding tiles move between windows like terminals: the header's right-click
+  menu ("Move to Workspace N", "Move to New Window"), dragging the header out
+  (onto another window, or torn off into a new one), or Window → Move Tile to ….
+  The agent keeps running through the move: a turn under way finishes in the new
+  window, an open permission, question or plan card can be answered there, and
+  the to-do list, the queue and the model, mode and effort pickers come along.
+  Agents' `list_peers`, messages, the badge and a notification's click follow
+  the tile, and closing the window it left no longer ends its session. A window
+  holding only Coding tiles is now kept (detached) when it closes, like one with
+  terminals.
+- Coding tiles on macOS and Linux: "Allow always" saves a rule again for a
+  command with `^`, `%VAR%` or parentheses (`git log HEAD^`). Since 0.8.20 it
+  refused them on every OS; only Windows, where a command may reach cmd.exe or
+  PowerShell, refuses them now. Commands that chain, substitute or redirect
+  (`;`, `&`, `|`, backticks, `$(`, `${`, `<`, `>`) are still never remembered.
 
 ## 0.8.20 — 2026-12-04
 

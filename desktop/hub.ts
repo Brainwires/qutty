@@ -1430,7 +1430,13 @@ async function start(host: DesktopExtensionHost): Promise<void> {
   await hub.companion.start().catch((e) =>
     console.error("hub: the companion did not start", e)
   );
-  // A workspace ended for real (End Shells, End workspace) takes its agent tiles' sessions.
+  // A workspace ended for real (End Shells, End workspace) takes its agent tiles' sessions; a
+  // Coding tile moved to another window hands its session over first (desktop/tile-move.ts).
+  workspaces.setAgentOwners({
+    ownerOf: (id) => hub.agents.ownerOf(id),
+    handOver: (id, to) => hub.agents.handOver(id, to),
+    owns: (id) => hub.agents.owns(id),
+  });
   workspaces.onEnded((id) => hub.agents.stopOwnedBy(id));
   // An ended workspace's web tiles go with it.
   workspaces.onEnded((id) => hub.core.setWebTiles(id, []));

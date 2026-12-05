@@ -9,11 +9,15 @@
 //   tile moves there, at the drop point; released over no window of the app, it tears off into a
 //   new window (unless it is this window's only tile: then it stays).
 // - A tile that leaves: its terminal is let go without being killed (its PTY now belongs to the
-//   other window) and its tile removed. The last one leaving closes the window (the app process
-//   does, and ends the empty workspace once it has closed).
+//   other window) and its tile removed. A Coding tile's session is let go the same way (forgotten
+//   here, not stopped: it belongs to the other window's workspace now). The last one leaving
+//   closes the window (the app process does, and ends the empty workspace once it has closed).
 // - A tile that arrives (pulled once told, and once the workspace is joined): a new id here, its
 //   terminal adopted from its replay, focused, in the slot under the drop point (tiles in place)
-//   or at the drop point (free-form). A web tile arrives as its page and loads it again.
+//   or at the drop point (free-form). A web tile arrives as its page and loads it again. A Coding
+//   tile arrives with its session's id and its saved transcript: it attaches to the session that
+//   kept running, as a reloaded page does (app/use-agents.ts), the turn under way, its open cards
+//   and its queue included.
 // - Another window's tile dragged over this one: where it would land is marked (`hover`).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "denext";
@@ -33,6 +37,7 @@ import { keepsPlaces } from "../lib/workspace/tile-order.ts";
 import { arrivalPlace, isOutside } from "../lib/workspace/tile-move.ts";
 import type { MovedTile } from "../lib/workspace/session.ts";
 import { SHELL_PROFILE } from "../lib/ssh-ui.ts";
+import { type Row, savedRows } from "../lib/agent/transcript.ts";
 import type { LinkMenuItem } from "./link-menu.tsx";
 import { liveUiMetrics } from "./use-ui-scale.ts";
 
@@ -97,6 +102,15 @@ export function useTileMove(opts: {
   focus(id: string): void;
   /** Tile `id` left: let go of what the workspace keeps for it (SSH transfers' state). */
   forget(id: string): void;
+  /** The Coding tiles' store (app/use-agents.ts `AgentStore`), absent until it is there. */
+  chat?: {
+    /** Tile `id`'s transcript rows (a moved tile carries a saved copy). */
+    rows(id: string): readonly Row[];
+    /** A tile that arrived: the rows it shows until its session attaches (or resumes). */
+    restored(id: string, rows: Row[]): void;
+    /** Tile `id` left: forget its session without ending it. */
+    forget(id: string): void;
+  };
 }): TileMoveApi {
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -104,10 +118,15 @@ export function useTileMove(opts: {
   const [hover, setHover] = useState<DropHover | null>(null);
   const [menu, setMenu] = useState<TileMoveMenu | null>(null);
 
-  /** Tile `id` went to another window: its terminal is let go (not killed), its tile removed. */
+  /**
+   * Tile `id` went to another window: its terminal is let go (not killed), a Coding tile's
+   * session forgotten (not stopped), its tile removed.
+   */
   const leave = useCallback((id: string) => {
     const o = optsRef.current;
-    if (!o.state.terminals.some((t) => t.id === id)) return;
+    const entry = o.state.terminals.find((t) => t.id === id);
+    if (!entry) return;
+    if (entry.chat) o.chat?.forget(id);
     o.manager?.dispose(id, true);
     o.forget(id);
     o.run({ type: "remove", id });
@@ -117,10 +136,15 @@ export function useTileMove(opts: {
   const movedTile = useCallback((id: string): MovedTile | undefined => {
     const o = optsRef.current;
     const entry = o.state.terminals.find((t) => t.id === id);
-    // An agent tile's session belongs to this window's hub: it does not move.
-    if (!entry || entry.chat) return undefined;
+    if (!entry) return undefined;
     const tile = o.tiles.find((t) => t.id === id);
     const size = tile ? { size: { w: tile.rect.w, h: tile.rect.h } } : {};
+    if (entry.chat) {
+      // Its session stays in the hub (handed over to the other window's workspace); its saved
+      // transcript comes along for a session that ended meanwhile (it resumes under it there).
+      const rows = savedRows(o.chat?.rows(id) ?? []);
+      return { entry, tile: { chat: { ...entry.chat }, rows }, ...size };
+    }
     if (entry.web) return { entry, tile: { web: entry.web }, ...size };
     if (entry.scm) return { entry, tile: { scm: entry.scm }, ...size };
     const m = o.manager;
@@ -178,6 +202,8 @@ export function useTileMove(opts: {
     const id = `t${++o.seqRef.current}`;
     const { entry, tile, size } = a.tile;
     if ("ptyId" in tile) o.manager.adopt(id, tile.profile, a.pty, tile.home);
+    // A Coding tile: its rows until it attaches to its session (app/use-agents.ts `open`).
+    if ("chat" in tile) o.chat?.restored(id, tile.rows);
     const box = o.cluster.current?.getBoundingClientRect();
     const place = arrivalPlace({
       at: a.at,
@@ -227,7 +253,7 @@ export function useTileMove(opts: {
   ) => {
     const o = optsRef.current;
     const title = extra.length > 0 ? "Tile" : "Move to Window";
-    if (!o.moves || o.state.terminals.find((t) => t.id === id)?.chat) {
+    if (!o.moves) {
       if (extra.length > 0) setMenu({ x, y, title, items: extra });
       return;
     }
