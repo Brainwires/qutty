@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.8.26 — 2026-12-05
+
+- Coding tiles: Retry and Log in on the login card no longer miss when the tile
+  isn't focused (the press used to focus the tile and move it, so the click
+  landed elsewhere).
+- Denext 4.25.1 (runtime 3.0.0-denext.39): fixes a local IPC lock race with
+  forked children.
+
 ## 0.8.25 — 2026-12-05
 
 - Runtime 3.0.0-denext.39 (was .36), pinned in deno.json, on Denext 4.25.0. It
