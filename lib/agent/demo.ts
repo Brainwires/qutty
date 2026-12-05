@@ -98,12 +98,26 @@ export class DemoFiles implements RevertFs {
  */
 export class DemoAccount {
   #failed = new Set<string>();
+  #loggedIn = new Set<string>();
 
   /** True the first time for `backend` (it is "not logged in"), false after. */
   failOnce(backend: string): boolean {
-    if (this.#failed.has(backend)) return false;
+    if (this.#failed.has(backend) || this.#loggedIn.has(backend)) return false;
     this.#failed.add(backend);
     return true;
+  }
+
+  /** The demo's fake login for `backend` finished (lib/pty-client.ts): it is logged in now. */
+  login(backend: string): void {
+    this.#loggedIn.add(backend);
+  }
+
+  /**
+   * What `claude auth status` would say for `backend` (the login card's re-check): logged out
+   * once a `login` prompt found it so, until its fake login ran.
+   */
+  status(backend: string): boolean {
+    return this.#loggedIn.has(backend) || !this.#failed.has(backend);
   }
 }
 

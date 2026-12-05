@@ -9,7 +9,9 @@
 // permission mode in the header (and a question drawn under its tool call), the Changes tab
 // (Open in editor, Revert asked first, Accept), presets from Settings in the + menu, avatars, and
 // a resumed session's history read from the demo's "Claude Code transcript file", and (both
-// backends) the login card with Log in and Retry, the limits banner, retry / compaction notices,
+// backends) the login card with Log in and Retry (the fake login's sign-in page in a web tile, or
+// Antigravity's in the system browser, and the card gone as the login exits), the limits banner,
+// retry / compaction notices,
 // the context meter, the effort pill and the debug info's unknown events. Coding → Antigravity
 // runs the demo's ACP agent (lib/agent/acp-demo.ts) through the real ACP client: its rows, its
 // permission question, its plan, its own modes switched in the header, its Sandbox, its login
@@ -113,6 +115,17 @@ function noticeTopics(app: App, id: string): Promise<string[]> {
       ].map((e) => e.dataset.topic ?? ""),
     tileSel(id),
   );
+}
+
+/** A `login` prompt on agent tile `id`: the backend is logged out, its card shows. */
+async function showLoginCard(app: App, id: string): Promise<void> {
+  await prompt(app, id, "login please");
+  await waitFor(
+    () => app.exists(`${tileSel(id)} [data-testid=agent-auth]`),
+    5000,
+    "the login card",
+  );
+  assertEquals(await waitForFooter(app, id), "failed");
 }
 
 /**
@@ -517,6 +530,99 @@ suite("agent tile", (test) => {
   test("not logged in: the login card, Log in opens the CLI's login in a terminal tile, Retry", async (app) => {
     const id = await openAgent(app);
     await loginRoundTrip(app, id);
+  });
+
+  test("Log in: the sign-in page in a web tile; the login exits and the card goes, no message sent", async (app) => {
+    const id = await openAgent(app);
+    await showLoginCard(app, id);
+    const before = (await app.tiles()).map((t) => t.id);
+    await app.click(`${tileSel(id)} [data-testid=agent-login]`);
+    // The fake `claude auth login` "opens a URL" ($BROWSER, or its printed link): a web tile.
+    const web = await waitFor(
+      () =>
+        app.eval(() =>
+          document.querySelector<HTMLElement>(
+            "[data-testid=tile][data-web=true]",
+          )?.dataset.id ?? null
+        ),
+      5000,
+      "the sign-in web tile",
+    );
+    const address = await app.eval(
+      (sel: string) => document.querySelector<HTMLInputElement>(sel)!.value,
+      `${tileSel(web)} [data-testid=web-address]`,
+    );
+    assert(address.includes("/demo-login/claude"), address);
+    assert(await app.exists(`${tileSel(web)} [data-testid=web-login]`));
+    // While it runs the card offers the system browser instead, not a second login.
+    await waitFor(
+      () => app.exists(`${tileSel(id)} [data-testid=agent-login-system]`),
+      3000,
+      "Open in system browser instead",
+    );
+    assert(!(await app.exists(`${tileSel(id)} [data-testid=agent-login]`)));
+    const term = (await app.tiles()).map((t) => t.id).find((t) =>
+      !before.includes(t) && t !== web
+    );
+    assert(term, "the login terminal tile");
+    // The browser "finishes": the login exits 0, its web tile closes, the card goes at once.
+    await app.typeInTerminal(term, "\n");
+    await waitFor(
+      async () =>
+        !(await app.exists(`${tileSel(id)} [data-testid=agent-auth]`)),
+      5000,
+      "the login card gone",
+    );
+    await waitFor(
+      async () => !(await app.exists(tileSel(web))),
+      3000,
+      "the sign-in web tile closed",
+    );
+    const users = await app.eval(
+      (s: string) =>
+        [...document.querySelectorAll(`${s} .agent-user-text`)].map((e) =>
+          e.textContent
+        ),
+      tileSel(id),
+    );
+    assertEquals(users, ["login please"]);
+  });
+
+  test("Antigravity Log in: the system browser (Google), and the card goes when it exits", async (app) => {
+    const id = await openAgent(
+      app,
+      "~/project",
+      "launch-agent-chat-antigravity",
+    );
+    await showLoginCard(app, id);
+    // Google only: no "web tile" choice on the card.
+    assert(
+      !(await app.exists(`${tileSel(id)} [data-testid=agent-login-system]`)),
+    );
+    const before = (await app.tiles()).map((t) => t.id);
+    await app.click(`${tileSel(id)} [data-testid=agent-login]`);
+    const opened = await waitFor(
+      async () =>
+        (await linkCalls(app)).find((c) =>
+          c.kind === "url" &&
+          String(c.url).startsWith("https://accounts.google.com/")
+        ) ?? null,
+      5000,
+      "the Google sign-in link in the system browser",
+    );
+    assert(opened);
+    assert(!(await app.exists("[data-testid=tile][data-web=true]")));
+    const term = (await app.tiles()).map((t) => t.id).find((t) =>
+      !before.includes(t)
+    );
+    assert(term, "the login terminal tile");
+    await app.typeInTerminal(term, "\n");
+    await waitFor(
+      async () =>
+        !(await app.exists(`${tileSel(id)} [data-testid=agent-auth]`)),
+      5000,
+      "the login card gone",
+    );
   });
 
   test("Codex not logged in: the same card and Retry", async (app) => {

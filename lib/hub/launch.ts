@@ -61,6 +61,15 @@ export function hubPaths(home: string): HubPaths {
   };
 }
 
+/**
+ * `~/.qutty/bin/qutty-browser`: a login tile's `$BROWSER` (it runs `qutty-hook open <url>`, so
+ * the sign-in page opens in a web tile; lib/agent/login.ts). `undefined` on Windows, whose hub
+ * installs no shell shims.
+ */
+export function loginBrowserPath(paths: HubPaths): string | undefined {
+  return isWindowsHub(paths) ? undefined : joinLike(paths.bin, "qutty-browser");
+}
+
 /** Whether `paths` are a Windows home's (backslash paths, the qutty-relay shims). */
 export function isWindowsHub(paths: HubPaths): boolean {
   return isWindowsAbsolute(paths.dir);

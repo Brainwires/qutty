@@ -20,7 +20,11 @@ import {
 } from "../lib/hub/launch.ts";
 import { parse as parseToml } from "@std/toml";
 import { HOOK_EVENTS } from "../lib/hub/hooks.ts";
-import { QUTTY_HOOK_SCRIPT, QUTTY_MCP_SCRIPT } from "../lib/hub/scripts.ts";
+import {
+  QUTTY_BROWSER_SCRIPT,
+  QUTTY_HOOK_SCRIPT,
+  QUTTY_MCP_SCRIPT,
+} from "../lib/hub/scripts.ts";
 import { grepMatcher, ScreenMirror } from "../lib/hub/mirror.ts";
 import { AGENT_TOOLS } from "../lib/launcher.ts";
 
@@ -218,6 +222,11 @@ Deno.test("shims: lib/hub/scripts.ts matches resources/bin (run scripts/gen-hub-
     QUTTY_HOOK_SCRIPT,
     Deno.readTextFileSync(new URL("qutty-hook", root)),
   );
+  assertEquals(
+    QUTTY_BROWSER_SCRIPT,
+    Deno.readTextFileSync(new URL("qutty-browser", root)),
+  );
+  assertStringIncludes(QUTTY_BROWSER_SCRIPT, 'qutty-hook" open');
   assert(QUTTY_MCP_SCRIPT.startsWith("#!/usr/bin/env bash\n"));
   assertStringIncludes(QUTTY_MCP_SCRIPT, 'exec nc -U "$QUTTY_SOCK"');
   assertStringIncludes(QUTTY_HOOK_SCRIPT, "exit 0");

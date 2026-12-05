@@ -58,6 +58,11 @@ export interface AgentProfile {
   ollamaModel?: string;
   /** A plain command (`ollama pull …`), not an agent: the hub gives it no agent wiring or badge. */
   plain?: boolean;
+  /**
+   * A Coding tile's login (with `plain`) whose sign-in page opens in a Qutty web tile: the hub
+   * gives it Qutty's opener as `$BROWSER` (lib/agent/login.ts).
+   */
+  loginBrowser?: boolean;
   /** Runs in the window's shared Docker sandbox. */
   sandbox?: boolean;
   /** Where it starts (default: the home folder); an agent tile's "Open in terminal" sets it. */

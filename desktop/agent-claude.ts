@@ -39,6 +39,7 @@ import {
   type AgentAdapter,
   type AgentEvent,
   type AgentHooks,
+  type AgentKind,
   type AgentMessage,
   type AgentSessionSpec,
   type AgentSink,
@@ -56,6 +57,7 @@ import {
   rejectsPermissionFlag,
 } from "../lib/agent/claude-stream.ts";
 import { cliVersionInfo, type TestedCli } from "../lib/agent/cli-version.ts";
+import { authStatusCommand } from "../lib/agent/login.ts";
 
 /** How long Claude Code may take to get its terminal ready. */
 const START_TIMEOUT_MS = 15_000;
@@ -351,6 +353,37 @@ export async function cliVersionEvent(
     }).output();
     const info = cliVersionInfo(cli, new TextDecoder().decode(out.stdout));
     return info ? { kind: "cli", cli, ...info, at: Date.now() } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether `agent`'s CLI says it is logged in (lib/agent/login.ts `authStatusCommand`: `claude
+ * auth status`, `codex login status`, read by their exit status). Read only: it never logs in or
+ * out. `undefined` when the backend has no such command, the CLI is not found, or it timed out.
+ */
+export async function cliAuthStatus(
+  agent: AgentKind | undefined,
+): Promise<boolean | undefined> {
+  const cmd = authStatusCommand(agent);
+  if (!cmd) return undefined;
+  const file = await resolveProgram(cmd.program);
+  if (!file) return undefined;
+  try {
+    const run = Deno.build.os === "windows"
+      ? pipedLaunch(file, cmd.args, {}, envGet)
+      : { program: file, args: cmd.args, rawArguments: false };
+    const out = await new Deno.Command(run.program, {
+      args: run.args,
+      stdin: "null",
+      stdout: "null",
+      stderr: "null",
+      env: { PATH: programPath(file) },
+      windowsRawArguments: run.rawArguments,
+      signal: AbortSignal.timeout(VERSION_TIMEOUT_MS),
+    }).output();
+    return out.success;
   } catch {
     return undefined;
   }

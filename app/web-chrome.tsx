@@ -479,6 +479,7 @@ export function WebChrome(props: { view: WebTileView }) {
         aria-hidden="true"
       />
       {view.showBar && <BookmarksBar open={view.openUrl} />}
+      {view.login && <LoginBar login={view.login} />}
       {view.permissionPrompt && (
         <PermissionBar key={view.permissionPrompt.id} view={view} />
       )}
@@ -568,6 +569,35 @@ function FindBar(props: { view: WebTileView }) {
 }
 
 /** A site asks for permissions: who, what in plain words, Allow / Deny and Remember. */
+/**
+ * A Coding tile login's sign-in page (app/use-agent-tiles.tsx): what it is, and the system
+ * browser instead (a Google sign-in refuses embedded browsers). The tile closes by itself once
+ * the login finishes.
+ */
+function LoginBar(props: { login: { label: string; system(): void } }) {
+  return (
+    <div
+      class="web-permission web-login"
+      role="status"
+      data-testid="web-login"
+    >
+      <WebIcon name="external" size={12} />
+      <span class="web-permission-text">
+        Signing in for{" "}
+        <strong>{props.login.label}</strong>; this tile closes when it is done.
+      </span>
+      <button
+        type="button"
+        class="web-bar-btn"
+        data-testid="web-login-system"
+        onClick={props.login.system}
+      >
+        Open in system browser instead
+      </button>
+    </div>
+  );
+}
+
 function PermissionBar(props: { view: WebTileView }) {
   const { view } = props;
   const req = view.permissionPrompt!;

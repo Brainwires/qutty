@@ -36,7 +36,7 @@ import {
 } from "../lib/agent/claude-history.ts";
 import { isAbsolutePath, isWindowsAbsolute, joinLike } from "../lib/os-path.ts";
 import type { RevertFs, RevertTarget } from "../lib/agent/changes.ts";
-import { ClaudeAgentAdapter } from "./agent-claude.ts";
+import { ClaudeAgentAdapter, cliAuthStatus } from "./agent-claude.ts";
 import { CodexAgentAdapter } from "./agent-codex.ts";
 import { AcpAgentAdapter, antigravityProfile } from "./agent-acp.ts";
 import { anthropicAgent, deferredOllamaAgent } from "./agent-inference.ts";
@@ -54,6 +54,11 @@ export interface AgentSessionsOptions {
   version?: string;
   /** The hub's MCP server executable, given to an ACP agent in `session/new`. */
   hubMcp?(): string | undefined;
+  /**
+   * Whether a backend is logged in (the login card's re-check). Default: its CLI's own status
+   * command (desktop/agent-claude.ts `cliAuthStatus`), unless another backend is given (tests).
+   */
+  authStatus?(spec: AgentSessionSpec): Promise<boolean | undefined>;
   /** Another backend (tests). */
   createAdapter?: (
     spec: AgentSessionSpec,
@@ -104,6 +109,11 @@ export function agentSessions(opts: AgentSessionsOptions): AgentSessions {
     hub: opts.hub,
     createAdapter: opts.createAdapter ??
       ((spec, tile) => createAgentAdapter(spec, tile, opts)),
+    ...(opts.authStatus
+      ? { authStatus: opts.authStatus }
+      : opts.createAdapter
+      ? {}
+      : { authStatus: (spec) => cliAuthStatus(spec.agent) }),
   });
 }
 
@@ -475,6 +485,20 @@ export const restartAgentInput = objectSchema<
     ...(agentMode ? { agentMode } : {}),
     ...(typeof v.sandbox === "boolean" ? { sandbox: v.sandbox } : {}),
     ...(v.fresh === true ? { fresh: true } : {}),
+  };
+});
+
+/** `agentAuthCheck`'s input: the session, why it asks, and whether its login tile exited 0. */
+export const authCheckInput = objectSchema<
+  { id: string; reason: "login" | "focus"; loginOk: boolean }
+>((v, issues) => {
+  if (v.reason !== "login" && v.reason !== "focus") {
+    issues.push({ message: "reason must be login or focus", path: ["reason"] });
+  }
+  return {
+    id: str(v, "id", issues, 64),
+    reason: v.reason === "login" ? "login" : "focus",
+    loginOk: v.loginOk === true,
   };
 });
 

@@ -16,8 +16,11 @@
 // - Over the transcript, a banner when a usage limit is close or hit ("You've used 90% of your
 //   weekly limit · resets Dec 3 8am") or a call is being retried ("Rate limited, retrying in 4s").
 // - Not logged in (the CLI said so): a card at the transcript's end with Log in (the CLI's own
-//   login in a terminal tile: `claude auth login`, `codex login`, `agy acp --login`) and Retry
-//   (the last message again, the agent started over so it reads the new login).
+//   login in a terminal tile: `claude auth login`, `codex login`, `agy acp --login`, its sign-in
+//   page in a web tile beside it or the system browser: lib/agent/login.ts), Log in with system
+//   browser / Open in system browser instead, and Retry (the last message again, the agent
+//   started over so it reads the new login). The card goes as soon as the login tile exits
+//   logged in, or a focus finds the CLI logged in (app/use-agents.ts `recheckAuth`).
 // - The body (`AgentBody`): the transcript (lib/agent/transcript.ts rows), prose in the UI font and
 //   code in the terminal's — the user's prompts as bubbles, the assistant's markdown, thinking
 //   (quiet, collapsed), tool calls as cards with a status icon and a summary that expand to the
@@ -136,6 +139,7 @@ import {
   modeHint,
   modelLabel,
 } from "../lib/agent/tile.ts";
+import { canLoginInTile, type LoginBrowser } from "../lib/agent/login.ts";
 import {
   alwaysLabel,
   alwaysRule,
@@ -192,9 +196,16 @@ export interface AgentTileHooks {
   openInTerminal(tileId: string): void;
   /**
    * Run the backend's own login (`claude auth login`, `codex login`) in a terminal tile in the
-   * agent's folder (absent: no login card button).
+   * agent's folder, its sign-in page in a web tile beside it or (`"system"`) in the system
+   * browser (lib/agent/login.ts; absent: no login card button).
    */
-  login?: (tileId: string) => void;
+  login?: (tileId: string, browser?: LoginBrowser) => void;
+  /** The login running for the tile, if any: whether its sign-in page is in a web tile. */
+  loginState?: (
+    tileId: string,
+  ) => { running: boolean; inTile: boolean } | undefined;
+  /** Move the tile's running login to the system browser (its web tile closes). */
+  loginSystem?: (tileId: string) => void;
   /** Open a file at a line in the editor Settings → Links picks (the Changes tab). */
   openInEditor?: (path: string, line?: number) => void;
   /** The tile's name changed in its header. */
@@ -1197,7 +1208,16 @@ export function AgentBody(
                 agent={agent}
                 message={t.auth.message}
                 running={t.running}
-                {...(hooks.login ? { onLogin: () => hooks.login!(id) } : {})}
+                {...(hooks.login
+                  ? {
+                    onLogin: (browser?: LoginBrowser) =>
+                      hooks.login!(id, browser),
+                  }
+                  : {})}
+                {...(hooks.loginSystem
+                  ? { onSystem: () => hooks.loginSystem!(id) }
+                  : {})}
+                login={hooks.loginState?.(id)}
                 onRetry={() => hooks.store.retry(id)}
               />
             )}
@@ -1250,24 +1270,35 @@ export function AgentBody(
   );
 }
 
-/** "Not logged in": the backend's own login in a terminal tile, then Retry. */
+/**
+ * "Not logged in": the backend's own login in a terminal tile, its sign-in page in a web tile
+ * beside it (Claude Code, Codex) or the system browser (Antigravity, or when picked); the card
+ * goes as soon as the login exits logged in. Retry stays for the rest.
+ */
 function AuthCard(
   props: {
     agent: AgentKind | undefined;
     message: string;
     running: boolean;
-    onLogin?: () => void;
+    onLogin?: (browser?: LoginBrowser) => void;
+    /** Move the running login's sign-in page to the system browser. */
+    onSystem?: () => void;
+    /** The login running for the tile, if any. */
+    login: { running: boolean; inTile: boolean } | undefined;
     onRetry(): void;
   },
 ) {
   const label = agentLabel(props.agent);
   const cmd = loginCommand(props.agent);
+  const inTile = canLoginInTile(props.agent);
+  const login = props.login;
   return (
     <div
       class="agent-row agent-auth"
       role="alert"
       data-testid="agent-auth"
       data-part="agent-auth"
+      data-login={login ? (login.inTile ? "tile" : "running") : undefined}
     >
       <div class="agent-auth-title">Not logged in to {label}</div>
       <div class="agent-auth-text">
@@ -1276,19 +1307,43 @@ function AuthCard(
           <>
             {" "}Log in runs <code>{[cmd.program, ...cmd.args].join(" ")}</code>
             {" "}
-            in a terminal tile; once it says you are logged in, Retry.
+            in a terminal tile, its sign-in page{" "}
+            {inTile ? "in a web tile beside it" : "in your browser"}; this card
+            goes once it says you are logged in.
           </>
         )}
       </div>
       <div class="agent-auth-actions">
-        {cmd && props.onLogin && (
+        {cmd && props.onLogin && !login && (
           <button
             type="button"
             class="btn-primary agent-btn"
             data-testid="agent-login"
-            onClick={props.onLogin}
+            onClick={() => props.onLogin!()}
           >
             Log in
+          </button>
+        )}
+        {cmd && props.onLogin && !login && inTile && (
+          <button
+            type="button"
+            class="btn-quiet agent-btn"
+            data-testid="agent-login-system"
+            title="Sign in in the system's default browser (for a Google account, which refuses embedded browsers)"
+            onClick={() => props.onLogin!("system")}
+          >
+            Log in with system browser
+          </button>
+        )}
+        {login?.inTile && props.onSystem && (
+          <button
+            type="button"
+            class="btn-quiet agent-btn"
+            data-testid="agent-login-system"
+            title="Finish signing in in the system's default browser (Google refuses embedded browsers)"
+            onClick={props.onSystem}
+          >
+            Open in system browser instead
           </button>
         )}
         <button

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Coding tiles: logging in no longer means copying a code. **Log in** on the
+  login card now opens the sign-in page in a web tile beside the login terminal
+  (Claude Code, Codex), and the CLI's own localhost callback finishes the login
+  there. Claude Code gets Qutty's opener as `$BROWSER` (`qutty-hook open <url>`,
+  new); Codex's printed link is opened where it ignores `$BROWSER`. The code
+  prompt came from Claude Code's printed link, which is its manual,
+  paste-the-code one: Qutty never opens that kind of link for you.
+- For a Google sign-in (Google refuses embedded browsers), the card has **Log in
+  with system browser**, and while a login runs both the card and the web tile
+  offer **Open in system browser instead**. Antigravity's Google-only login
+  opens its link in the system browser; its code is still pasted into the login
+  tile.
+- Fix: the login card no longer stays until the next message after you log in.
+  When the login tile exits logged in, its web tile closes and Qutty asks the
+  CLI at once (`claude auth status`, `codex login status`); the card goes if you
+  are logged in and stays if not. It also asks again when the tile or the app
+  comes back into focus.
+
 ## 0.8.23 — 2026-12-05
 
 - Denext 4.25.0 (still on runtime 3.0.0-denext.36). It retries a failed keychain

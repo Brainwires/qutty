@@ -698,7 +698,8 @@ type HubEventName =
   | "companion"
   | "say"
   | "agent"
-  | "companionWindow";
+  | "companionWindow"
+  | "open";
 
 /**
  * Where one of the hub's events goes with several windows: `{}` is every window, `{ window }`
@@ -746,6 +747,16 @@ export function hubEventTarget(
       const window = registry.windowOf(owner);
       return window === undefined ? null : { window };
     }
+  }
+  if (event === "open") {
+    // `qutty-hook open <url>` (a login tile's `$BROWSER`): the window that shows the tile, else
+    // every window (each page opens it only for a tile of its own).
+    const tile = (data as { tileId?: unknown } | null)?.tileId;
+    const owner = typeof tile === "string"
+      ? registry.windowOfTile(tile)
+      : undefined;
+    if (owner === null) return null;
+    return owner === undefined ? {} : { window: owner };
   }
   if (event === "ask") {
     const from = (data as { from?: unknown } | null)?.from;

@@ -278,6 +278,7 @@ export function withBackendSpy(
       backend.hubControlDone(requestId, result),
     onCompanion: (cb) => backend.onCompanion(cb),
     onHubSay: (cb) => backend.onHubSay(cb),
+    onHubOpen: (cb) => backend.onHubOpen(cb),
     onHubControl: (cb) => backend.onHubControl(cb),
     companionWindow: (request) => backend.companionWindow(request),
     companionWindowState: () => backend.companionWindowState(),
@@ -303,6 +304,8 @@ export function withBackendSpy(
     agentQueue: (id, op) => backend.agentQueue(id, op),
     agentRestart: (id, patch) => backend.agentRestart(id, patch),
     agentRetry: (id) => backend.agentRetry(id),
+    agentAuthCheck: (id, reason, loginOk) =>
+      backend.agentAuthCheck(id, reason, loginOk),
     agentRename: (id, name) => backend.agentRename(id, name),
     agentRevert: (id, files) => backend.agentRevert(id, files),
     agentStop: (id) => backend.agentStop(id),

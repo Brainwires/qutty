@@ -155,6 +155,11 @@ export interface PtySpawnArgs {
    * the window's container. `shell` / `program` then name what runs inside (by command name).
    */
   sandbox?: boolean;
+  /**
+   * A Coding tile's login (`program` is its CLI login) whose sign-in page opens in a Qutty web
+   * tile: the hub sets `$BROWSER` to its opener (lib/agent/login.ts). Never sandboxed.
+   */
+  loginBrowser?: boolean;
 }
 
 /** `spawn` result. */
@@ -227,6 +232,9 @@ const spawnInput = objectSchema<PtySpawnArgs>((v, issues) => {
       : { ollamaModel: str(v, "ollamaModel", issues, 200) }),
     ...(v.sandbox === true && v.ollamaModel === undefined
       ? { sandbox: true }
+      : {}),
+    ...(v.loginBrowser === true && v.sandbox !== true
+      ? { loginBrowser: true }
       : {}),
   };
 });
@@ -727,6 +735,8 @@ export interface PtyTaps {
       rows: number;
       /** A sandboxed terminal: its environment goes into the container by name. */
       sandbox?: { alsoOn: readonly string[] };
+      /** A Coding tile's login whose sign-in page opens in a web tile (`$BROWSER`). */
+      loginBrowser?: boolean;
     },
   ): {
     env?: Record<string, string>;
@@ -974,6 +984,7 @@ export class PtyHost {
           cols: args.cols,
           rows: args.rows,
           ...(sandboxed ? { sandbox: { alsoOn: sandboxed.alsoOn } } : {}),
+          ...(args.loginBrowser && !sandboxed ? { loginBrowser: true } : {}),
         }))
       : undefined;
     env = mergeEnv(env, extra?.env ?? {});
