@@ -9,6 +9,8 @@
 //   executable) is revealed instead of opened.
 // - `editors` / `edit`: which of the editor presets are installed, and running the configured
 //   editor command template on a file at a line.
+// - `safariVersion`: the installed Safari's version, for a macOS web tile's user agent
+//   (desktop/web-ua.ts, lib/web/user-agent.ts).
 // - Help → "Qutty on GitHub" (the native menus, lib/workspace/menus.ts): the project's page in the
 //   default browser, with or without a window open.
 //
@@ -55,6 +57,7 @@ import {
   resolvePath,
 } from "../lib/links.ts";
 import { homeDir } from "./os/env.ts";
+import { safariVersion } from "./web-ua.ts";
 
 /** How many paths one `resolve` call may ask about (one terminal line's worth, generously). */
 const MAX_RESOLVE = 64;
@@ -366,6 +369,15 @@ export default defineDesktopExtension({
       input: openInput,
       handler: (args: unknown): Promise<void> =>
         requireService().open(args as LinkOpenRequest),
+    },
+    /**
+     * The installed Safari's `<major>.<minor>` for a macOS web tile's user agent
+     * (desktop/web-ua.ts, lib/web/user-agent.ts); `null` off macOS.
+     */
+    safariVersion: {
+      input: emptyInput,
+      handler: (): Promise<string | null> =>
+        Promise.resolve(safariVersion() ?? null),
     },
     /** The installed editor presets (lib/links.ts EDITOR_PRESETS ids). */
     editors: {

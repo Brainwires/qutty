@@ -2,7 +2,10 @@
 // types, never submits, and never stores a cookie or a credential. In the main window it opens a
 // web view as a web tile does (lib/web/native-engine.ts: the same partition and policies), first on
 // a local blank page (whose request headers it records), then on Google's sign-in
-// (lib/web/trap/record.ts `TRAP_URL`), lets it settle and records what the page touched and saw:
+// (lib/web/trap/record.ts `TRAP_URL`), lets it settle and records what the page touched and saw.
+// Its views send the web tile's user agent (on macOS WKWebView the engine's own plus Safari's
+// tokens, lib/web/user-agent.ts); the record has both, `engineUserAgent` (from a hidden,
+// ephemeral probe view's request) and `userAgent` (what the view sent):
 //
 // - **WebView2** started with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<n>`
 //   (CI sets it, with `LAUFEY_INSPECTABLE=1`, without which Laufey clears that variable for a
@@ -54,6 +57,8 @@ import {
   surfaceReadScript,
   surfaceStartScript,
 } from "../lib/web/trap/surface.ts";
+import { webTileUserAgent } from "../lib/web/user-agent.ts";
+import { safariVersion } from "./web-ua.ts";
 
 const TIMEOUT_MS = 60_000;
 /** How long the surface may take before what it has is kept. */
@@ -74,6 +79,60 @@ function within<T>(what: string, p: Promise<T>, ms = TIMEOUT_MS): Promise<T> {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The user agents of the runs: the engine's own, and what a web tile's view sends. */
+interface UserAgents {
+  /** The engine's own, from a probe view's request. */
+  engine: string;
+  /** What the views are created with (`undefined`: the engine's own). */
+  tile: string | undefined;
+}
+
+/**
+ * The engine's own user agent (a hidden, ephemeral view's request to a local page) and the one a
+ * web tile sends (lib/web/user-agent.ts `webTileUserAgent`, as lib/web/native-engine.ts makes it:
+ * on macOS WKWebView the Safari tokens are appended, elsewhere the engine's own is kept).
+ */
+async function userAgents(win: Window): Promise<UserAgents> {
+  let seen: string | undefined;
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    (req) => {
+      seen ??= req.headers.get("user-agent") ?? "";
+      return new Response("<!doctype html><title>ua</title>", {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    },
+  );
+  let probe: View | undefined;
+  try {
+    probe = await within(
+      "user agent probe view",
+      win.createWebView({
+        url: `http://127.0.0.1:${server.addr.port}/ua`,
+        bounds: { x: 0, y: 0, width: 10, height: 10 },
+        visible: false,
+        partition: "ephemeral:qutty-ua-probe",
+        allowPopups: "deny",
+      }),
+    );
+    await within(
+      "user agent probe request",
+      (async () => {
+        while (seen === undefined) await sleep(50);
+      })(),
+    );
+  } finally {
+    await probe?.close().catch(() => {});
+    await server.shutdown();
+  }
+  const engine = seen ?? "";
+  const version = safariVersion();
+  return {
+    engine,
+    tile: version ? webTileUserAgent(engine, version) : undefined,
+  };
+}
 
 /** The engine's name for the record. */
 function engineName(engines: string[] | undefined): string {
@@ -211,6 +270,7 @@ async function runOnce(
   win: Window,
   caps: Caps | undefined,
   engine: string,
+  ua: UserAgents,
   popups: Popups,
   entry: Entry,
   log: (m: string) => void,
@@ -248,6 +308,7 @@ async function runOnce(
     url: TRAP_URL,
     os: `${Deno.build.os} ${Deno.build.arch} ${Deno.osRelease()}`,
     userAgent: "",
+    engineUserAgent: ua.engine,
     probes: [],
     requests: [],
     surface: {},
@@ -269,6 +330,7 @@ async function runOnce(
         allowPopups: popups,
         downloads: caps?.downloadEvents ? "app" : "ask",
         permissions: caps?.permissionRequests ? "app" : "deny",
+        ...(ua.tile ? { userAgent: ua.tile } : {}),
       }),
     );
     v.on("url", (e) => urls.push(`${name}: ${sanitizeUrl(e.url)}`));
@@ -495,6 +557,7 @@ async function watch(
   win: Window,
   caps: Caps | undefined,
   engine: string,
+  ua: UserAgents,
   seconds: number,
   out: string,
   log: (m: string) => void,
@@ -508,7 +571,8 @@ async function watch(
     startedAt: new Date().toISOString(),
     url: sanitizeUrl(url),
     os: `${Deno.build.os} ${Deno.build.arch} ${Deno.osRelease()}`,
-    userAgent: "",
+    userAgent: ua.tile ?? ua.engine,
+    engineUserAgent: ua.engine,
     probes: [],
     requests: [],
     surface: {},
@@ -526,6 +590,7 @@ async function watch(
       allowPopups: "deny",
       downloads: caps?.downloadEvents ? "app" : "ask",
       permissions: caps?.permissionRequests ? "app" : "deny",
+      ...(ua.tile ? { userAgent: ua.tile } : {}),
     }),
   );
   view.on(
@@ -547,6 +612,10 @@ async function watch(
     null
   );
   if (state) run.page = classifyPage(JSON.parse(state) as PageState);
+  // What the page saw (`customUserAgent` sets the header and `navigator` alike).
+  run.userAgent = await view.evaluate<string>("navigator.userAgent").catch(
+    () => run.userAgent,
+  );
   await save();
   await view.close();
   log(`wrote ${out}`);
@@ -567,13 +636,20 @@ export async function webTrapSelfTest(app: DesktopRuntime): Promise<void> {
   }).desktop?.webViewCapabilities?.();
   const engine = engineName(caps?.engines);
   log(`engine ${engine}`);
+  // The web tile's user agent (lib/web/native-engine.ts): on macOS WKWebView the Safari tokens.
+  const ua = await userAgents(win).catch((e): UserAgents => {
+    log(`user agent probe failed: ${(e as Error).message}`);
+    return { engine: "", tile: undefined };
+  });
+  log(`engine user agent ${ua.engine}`);
+  log(`web tile user agent ${ua.tile ?? "(the engine's own)"}`);
   const watchSeconds = Number(Deno.env.get("QUTTY_WEB_TRAP_WATCH") ?? "");
   if (watchSeconds > 0) {
     const out = Deno.env.get("QUTTY_WEB_TRAP_OUT") ||
       `${
         Deno.env.get("TMPDIR") ?? Deno.env.get("TEMP") ?? "/tmp"
       }/qutty-web-trap-${engine}-watch.json`;
-    return watch(win, caps, engine, watchSeconds, out, log);
+    return watch(win, caps, engine, ua, watchSeconds, out, log);
   }
   const modes = (Deno.env.get("QUTTY_WEB_TRAP_POPUPS") || "deny,same-view")
     .split(",").map((m) => m.trim()).filter((m): m is Popups =>
@@ -590,7 +666,7 @@ export async function webTrapSelfTest(app: DesktopRuntime): Promise<void> {
       const tag = `${popups} ${entry}`;
       let run: TrapRun;
       try {
-        run = await runOnce(win, caps, engine, popups, entry, log);
+        run = await runOnce(win, caps, engine, ua, popups, entry, log);
       } catch (e) {
         log(`[${tag}] FAILED: ${(e as Error).message}`);
         verdicts.push(`${tag}: failed`);

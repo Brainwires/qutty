@@ -155,7 +155,13 @@ export interface TrapRun {
   startedAt: string;
   url: string;
   os: string;
+  /** The user agent the view sent (its request to the local page, else the page's `navigator`). */
   userAgent: string;
+  /**
+   * Qutty's views: the engine's own user agent, before the web tile's (on macOS WKWebView the
+   * Safari tokens are appended, lib/web/user-agent.ts). Unset for Chrome.
+   */
+  engineUserAgent?: string;
   /** Request headers to a local page (every engine) and to Google (CDP engines). */
   localHeaders?: Record<string, string>;
   probes: Probe[];

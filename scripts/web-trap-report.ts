@@ -116,6 +116,16 @@ table(["", ...engines], [
   ["headings", ...runs.map((r) => (r.page?.headings ?? []).join(" / ") || "·")],
   ["user agent", ...runs.map((r) => `\`${r.userAgent}\``)],
   [
+    "engine's own user agent",
+    ...runs.map((r) =>
+      r.engineUserAgent === undefined
+        ? "·"
+        : r.engineUserAgent === r.userAgent
+        ? "same"
+        : `\`${r.engineUserAgent}\``
+    ),
+  ],
+  [
     "probes / requests",
     ...runs.map((r) => `${r.probes.length} / ${r.requests.length}`),
   ],
