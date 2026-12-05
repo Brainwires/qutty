@@ -171,11 +171,14 @@ Ctrl+Enter in the commit box, which the harness spells as Ctrl+Shift+Enter
 a short, read-only job on each and reports what it has. `win-arm64` (a Windows
 11 Pro ARM64 VM, an interactive session): no WSL, no Docker, PowerShell 7.6,
 Windows PowerShell 5.1, Git for Windows, Windows Terminal, Edge.
-`denext-windows-x64` (`win-x64-brain`, shared with Denext's CI) and
-`denext-windows-x64-fast`: see the probe's output; they had no free slot while
-this was written. With no WSL distro or Docker with Linux containers on any
-host, items 15, 16 and 19 stay a person's; the deep jobs those would allow
-(`windows_deep`) are not added.
+`denext-windows-x64` and `denext-windows-x64-fast` both ran on `brain` (a
+Windows 11 Pro x64 PC shared with Denext's CI, an interactive session): the
+same, with `wsl.exe` but WSL not installed, no Docker, PowerShell 7.6 and
+Windows PowerShell 5.1, Git for Windows, Windows Terminal 1.25 and Edge (43 GB
+free on C: then). With no WSL distro or Docker with Linux containers on any
+host, items 15, 16 and 19 stay a person's, and no deep job (WSL or sandbox for
+real) is added; one would need WSL with a distro and Docker Desktop installed on
+a host, which is the host owner's call.
 
 ## Phase E: building from source
 
