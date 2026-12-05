@@ -23,7 +23,7 @@ import {
   type TrapRun,
 } from "./record.ts";
 import { trapReadScript, trapScript } from "./trap-script.ts";
-import { surfaceAwaitScript } from "./surface.ts";
+import { popupScript, surfaceAwaitScript } from "./surface.ts";
 
 type Params = Record<string, unknown>;
 // deno-lint-ignore no-explicit-any
@@ -299,6 +299,16 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
       );
     } catch (e) {
       notes.push(`surface: ${(e as Error).message}`);
+    }
+    if (opts.active) {
+      // Last: in a same-view web view the popup replaces the page.
+      try {
+        surface["active: window.open (no user gesture)"] = JSON.parse(
+          await evaluate(popupScript(), true),
+        );
+      } catch (e) {
+        notes.push(`popup probe: ${(e as Error).message}`);
+      }
     }
     for (const r of requests.values()) keep(r);
     const ua = (surface["navigator.userAgent"] as Any)?.value ?? "";

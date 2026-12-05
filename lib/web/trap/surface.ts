@@ -461,54 +461,75 @@ async function surface(opts: SurfaceOptions): Promise<Record<string, unknown>> {
       6000,
     );
   }
-  // -- Popups, last: in a `same-view` web view the popup replaces this page. -------------------
-  if (opts.active) {
-    await settle("active: window.open (no user gesture)", async () => {
-      const w = W.open(
-        `${W.location.origin}/robots.txt?qutty-trap`,
-        "_blank",
-        "popup,width=420,height=420",
-      );
-      if (!w) return "null (nothing opened)";
-      const res: Record<string, Any> = { returned: "a window" };
-      await new Promise((r) => setTimeout(r, 2500));
-      for (
-        const [k, f] of [
-          ["closed", () => w.closed],
-          ["openerIsThisWindow", () => w.opener === W],
-          ["url", () => String(w.location.href).slice(0, 120)],
-        ] as [string, () => Any][]
-      ) {
-        try {
-          res[k] = f();
-        } catch (e: Any) {
-          res[k] = `${e?.name}: ${String(e?.message).slice(0, 80)}`;
-        }
-      }
-      try {
-        const got = new Promise((r) => {
-          w.addEventListener("message", (e: Any) => r(String(e.data)));
-          setTimeout(() => r("no message"), 1500);
-        });
-        w.postMessage("qutty-trap-ping", "*");
-        res.postMessage = await got;
-      } catch (e: Any) {
-        res.postMessage = `${e?.name}: ${String(e?.message).slice(0, 80)}`;
-      }
-      try {
-        w.close();
-      } catch { /* gone */ }
-      return res;
-    }, 9000);
-  }
   return out;
 }
 
-/** The surface as a CDP expression (`awaitPromise`) answering its JSON. */
-export function surfaceAwaitScript(active: boolean): string {
-  return `(${surface.toString()})(${
-    JSON.stringify({ active })
+/**
+ * The surface as one expression whose promise answers its JSON (CDP's `awaitPromise`, or a
+ * Denext `evaluate` where the isolated world may eval). `pageWorld`: from an isolated world, also
+ * run it in the page's world.
+ */
+export function surfaceAwaitScript(active: boolean, pageWorld = false): string {
+  const src = surface.toString();
+  return `(${src})(${
+    JSON.stringify({ active, ...(pageWorld ? { source: src } : {}) })
   }).then((r) => JSON.stringify(r))`;
+}
+
+/**
+ * The popup probe, on its own because in a `same-view` web view the popup replaces the page: a
+ * `window.open` without a user gesture, then (if a window came back) whether it is open, whether
+ * its `opener` is this window, its URL and whether a `postMessage` reaches it.
+ */
+async function popupProbe(): Promise<Record<string, unknown>> {
+  // deno-lint-ignore no-explicit-any
+  type Any = any;
+  const W = globalThis as Any;
+  const t0 = Date.now();
+  let w: Any;
+  try {
+    w = W.open(
+      `${W.location.origin}/robots.txt?qutty-trap`,
+      "_blank",
+      "popup,width=420,height=420",
+    );
+  } catch (e: Any) {
+    return { threw: `${e?.name}: ${e?.message}` };
+  }
+  if (!w) return { value: "null (nothing opened)", ms: Date.now() - t0 };
+  const res: Record<string, Any> = { returned: "a window" };
+  await new Promise((r) => setTimeout(r, 2500));
+  for (
+    const [k, f] of [
+      ["closed", () => w.closed],
+      ["openerIsThisWindow", () => w.opener === W],
+      ["url", () => String(w.location.href).slice(0, 120)],
+    ] as [string, () => Any][]
+  ) {
+    try {
+      res[k] = f();
+    } catch (e: Any) {
+      res[k] = `${e?.name}: ${String(e?.message).slice(0, 80)}`;
+    }
+  }
+  try {
+    res.postMessage = await new Promise((r) => {
+      w.addEventListener("message", (e: Any) => r(String(e.data)));
+      setTimeout(() => r("no message"), 1500);
+      w.postMessage("qutty-trap-ping", "*");
+    });
+  } catch (e: Any) {
+    res.postMessage = `${e?.name}: ${String(e?.message).slice(0, 80)}`;
+  }
+  try {
+    w.close();
+  } catch { /* gone */ }
+  return { value: res, ms: Date.now() - t0 };
+}
+
+/** {@linkcode popupProbe} as an expression whose promise answers its JSON. */
+export function popupScript(): string {
+  return `(${popupProbe.toString()})().then((r) => JSON.stringify(r))`;
 }
 
 /**

@@ -42,6 +42,8 @@ import {
 } from "../lib/web/trap/record.ts";
 import { browserWebSocket, runCdpTrap } from "../lib/web/trap/cdp.ts";
 import {
+  popupScript,
+  surfaceAwaitScript,
   surfaceReadScript,
   surfaceStartScript,
 } from "../lib/web/trap/surface.ts";
@@ -96,6 +98,35 @@ async function devToolsSocket(port: number): Promise<string> {
   );
 }
 
+/**
+ * Why WebView2's DevTools endpoint did not answer: the WebView2 processes' command lines (is
+ * `--remote-debugging-port` on them?) and what listens on loopback. Windows only.
+ */
+async function webView2Diagnostics(): Promise<string> {
+  const ps = (command: string) =>
+    new Deno.Command("powershell", {
+      args: ["-NoProfile", "-Command", command],
+      stdout: "piped",
+      stderr: "piped",
+    }).output().then(
+      (o) => new TextDecoder().decode(o.stdout).trim().slice(0, 2500),
+      (e) => `(${e.message})`,
+    );
+  const lines = await ps(
+    "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | " +
+      "ForEach-Object { $_.CommandLine } | Where-Object { $_ -notmatch '--type=' }",
+  );
+  const listening = await ps(
+    "Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -ErrorAction SilentlyContinue | " +
+      'ForEach-Object { "$($_.LocalPort) pid $($_.OwningProcess)" }',
+  );
+  const env = ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "LAUFEY_INSPECTABLE"]
+    .map((k) => `${k}=${Deno.env.get(k) ?? "(unset)"}`).join(" ");
+  return `app env: ${env}; WebView2 browser processes: ${
+    lines || "(none)"
+  }; listening on 127.0.0.1: ${listening.replaceAll(/\s+/g, " ")}`;
+}
+
 interface Caps {
   engines?: string[];
   permissionRequests?: boolean;
@@ -117,6 +148,7 @@ async function runOnce(
     (req) => {
       const h: Record<string, string> = {};
       req.headers.forEach((v, k) => h[k] = v);
+      h["x-trap-user-agent"] = req.headers.get("user-agent") ?? "(none)";
       local.push(h);
       return new Response(
         "<!doctype html><title>trap</title><p>web trap: blank</p>",
@@ -182,6 +214,11 @@ async function runOnce(
     );
     run.localHeaders = sanitizeHeaders(local[0] ?? {});
     run.userAgent = run.localHeaders["user-agent"] ?? "";
+    run.notes.push(
+      `local page: ${local.length} request(s), ${
+        Object.keys(local[0] ?? {}).length
+      } header(s)`,
+    );
     log(`[${popups}] blank page loaded; user agent ${run.userAgent}`);
 
     const port = webView2Port();
@@ -204,6 +241,9 @@ async function runOnce(
       } catch (e) {
         run.mode = "snapshot";
         run.notes.push(`cdp: ${(e as Error).message}`);
+        if (Deno.build.os === "windows") {
+          run.notes.push(`cdp diagnostics: ${await webView2Diagnostics()}`);
+        }
         log(
           `CDP failed, falling back to the snapshot: ${(e as Error).message}`,
         );
@@ -218,24 +258,48 @@ async function runOnce(
       run.page = classifyPage(state);
     }
     // The surface through evaluate (an isolated world, and the page's world by a nonce'd
-    // script); on the CDP path its active probes already ran in the page's world.
-    const key = `__qutty_trap_${crypto.randomUUID().slice(0, 8)}`;
-    await within(
-      "surface start",
-      view.evaluate(surfaceStartScript(key, run.mode === "snapshot")),
-    );
-    const surfaceEnd = Date.now() + SURFACE_MS;
+    // script); on the CDP path its active probes already ran in the page's world. First as one
+    // awaited call (Denext awaits a promise unless the page's CSP refuses eval to the isolated
+    // world), else started and read back.
+    const active = run.mode === "snapshot";
     let got: { done: boolean; data: unknown } = { done: false, data: null };
-    while (!got.done && Date.now() < surfaceEnd) {
-      await sleep(1000);
-      try {
-        got = JSON.parse(
-          await view.evaluate<string>(surfaceReadScript(key)),
-        );
-      } catch (e) {
-        // A same-view popup replaced the page (and the isolated world with it).
-        run.notes.push(`surface read: ${(e as Error).message}`);
-        break;
+    try {
+      const json = await within(
+        "surface",
+        view.evaluate<string>(surfaceAwaitScript(active, true)),
+        SURFACE_MS,
+      );
+      got = { done: true, data: JSON.parse(json) };
+      run.notes.push("surface: one awaited evaluate");
+    } catch (e) {
+      run.notes.push(`surface awaited: ${(e as Error).message.slice(0, 300)}`);
+    }
+    if (!got.done) {
+      // Does a global of the isolated world outlive one evaluate?
+      const mark = `__qutty_mark_${crypto.randomUUID().slice(0, 8)}`;
+      await view.evaluate(`globalThis[${JSON.stringify(mark)}] = 1; 0`);
+      const kept = await view.evaluate(
+        `typeof globalThis[${JSON.stringify(mark)}]`,
+      );
+      run.notes.push(`isolated world keeps globals between evaluates: ${kept}`);
+      const key = `__qutty_trap_${crypto.randomUUID().slice(0, 8)}`;
+      const first = await within(
+        "surface start",
+        view.evaluate(surfaceStartScript(key, active)),
+      ).then((v) => JSON.stringify(v), (e) => `error ${(e as Error).message}`);
+      run.notes.push(`surface start answered ${first.slice(0, 200)}`);
+      const surfaceEnd = Date.now() + SURFACE_MS;
+      while (!got.done && Date.now() < surfaceEnd) {
+        await sleep(1000);
+        try {
+          got = JSON.parse(
+            await view.evaluate<string>(surfaceReadScript(key)),
+          );
+        } catch (e) {
+          // A same-view popup replaced the page (and the isolated world with it).
+          run.notes.push(`surface read: ${(e as Error).message}`);
+          break;
+        }
       }
     }
     run.surface = {
@@ -243,6 +307,18 @@ async function runOnce(
       evaluate: got.data ?? { missing: "no answer" },
     };
     if (!got.done) run.notes.push("surface: incomplete (kept what it had)");
+    if (active) {
+      // Last: in a same-view web view the popup replaces the page. Its outcome, or the
+      // evaluate's failure when the page went away under it.
+      const popup = await within(
+        "popup probe",
+        view.evaluate<string>(popupScript()),
+        20_000,
+      ).then((j) => JSON.parse(j), (e) => ({ threw: (e as Error).message }));
+      (run.surface.evaluate as Record<string, unknown>)[
+        "active: window.open (no user gesture)"
+      ] = popup;
+    }
     const ev = run.surface.evaluate as Record<string, { value?: string }>;
     run.userAgent ||= ev?.["navigator.userAgent"]?.value ?? "";
     await sleep(1500);

@@ -131,10 +131,20 @@ const calls = runs.flatMap((r) =>
 if (calls.length) {
   out.push("What the page itself called:", "");
   table(
-    ["engine", "API", "arguments", "result", "count", "frame", "caller"],
+    [
+      "engine",
+      "API",
+      "kind",
+      "arguments",
+      "result",
+      "count",
+      "frame",
+      "caller",
+    ],
     calls.map(([e, p]) => [
       e,
       `\`${p.api}\``,
+      p.kind,
       `\`${JSON.stringify((p as Probe & { arg?: unknown }).arg ?? "")}\``,
       p.settled ?? p.threw ?? JSON.stringify(p.value ?? p.type),
       String(p.count),
