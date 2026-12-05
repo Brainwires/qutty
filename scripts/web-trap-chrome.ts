@@ -1,0 +1,121 @@
+/**
+ * The web API trap's baseline (diagnostics only; docs/web-trap.md): real Chrome loading the same
+ * Google sign-in page as the Qutty self-test (desktop/webtrap-selftest.ts), with the same trap at
+ * document start in every frame over CDP (lib/web/trap/cdp.ts). It never types or submits.
+ *
+ *   deno run -A scripts/web-trap-chrome.ts --chrome <path> [--headless] --out chrome.json
+ *
+ * Chrome starts with a throwaway profile on a local blank page (whose request headers are
+ * recorded), and is ended by its own PID.
+ *
+ * @module
+ */
+
+import { browserWebSocket, runCdpTrap } from "../lib/web/trap/cdp.ts";
+import {
+  sanitizeHeaders,
+  SETTLE_MS,
+  TRAP_URL,
+  type TrapRun,
+} from "../lib/web/trap/record.ts";
+
+/** `--name value` of the command line. */
+const flag = (name: string) => {
+  const i = Deno.args.indexOf(`--${name}`);
+  return i >= 0 ? Deno.args[i + 1] : undefined;
+};
+const args = {
+  chrome: flag("chrome"),
+  out: flag("out"),
+  headless: Deno.args.includes("--headless"),
+};
+if (!args.chrome || !args.out) {
+  console.error(
+    "usage: web-trap-chrome.ts --chrome <path> [--headless] --out <file>",
+  );
+  Deno.exit(2);
+}
+const log = (m: string) => console.error(`web-trap chrome: ${m}`);
+const engine = args.headless ? "chrome-headless" : "chrome-headful";
+
+const local: Record<string, string>[] = [];
+const server = Deno.serve(
+  { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+  (req) => {
+    local.push(Object.fromEntries(req.headers));
+    return new Response(
+      "<!doctype html><title>trap</title><p>web trap: blank</p>",
+      { headers: { "content-type": "text/html; charset=utf-8" } },
+    );
+  },
+);
+const blank = `http://127.0.0.1:${server.addr.port}/blank`;
+const profile = await Deno.makeTempDir({ prefix: "web-trap-chrome-" });
+const chrome = new Deno.Command(args.chrome!, {
+  args: [
+    "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-search-engine-choice-screen",
+    "--window-size=1000,760",
+    ...(args.headless ? ["--headless=new"] : []),
+    blank,
+  ],
+  stdout: "null",
+  stderr: "null",
+}).spawn();
+
+const run: TrapRun = {
+  engine,
+  mode: "cdp",
+  startedAt: new Date().toISOString(),
+  url: TRAP_URL,
+  os: `${Deno.build.os} ${Deno.build.arch} ${Deno.osRelease()}`,
+  userAgent: "",
+  probes: [],
+  requests: [],
+  surface: {},
+  notes: [],
+};
+try {
+  let port = "";
+  for (let i = 0; i < 300 && !port; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    try {
+      port = (await Deno.readTextFile(`${profile}/DevToolsActivePort`)).split(
+        "\n",
+      )[0];
+    } catch { /* not yet */ }
+  }
+  if (!port) throw new Error("Chrome wrote no DevToolsActivePort");
+  for (let i = 0; i < 100 && local.length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  run.localHeaders = sanitizeHeaders(local[0] ?? {});
+  const result = await runCdpTrap({
+    browserWs: await browserWebSocket(`http://127.0.0.1:${port}`),
+    attachTo: blank,
+    url: TRAP_URL,
+    settleMs: SETTLE_MS,
+    active: true,
+    log,
+  });
+  Object.assign(run, result, { surface: { pageWorld: result.surface } });
+  log(
+    `${run.probes.length} probes, ${run.requests.length} requests, page ${run.page?.verdict}`,
+  );
+} catch (e) {
+  run.notes.push(`harness: ${(e as Error).message}`);
+  log(`failed: ${(e as Error).message}`);
+} finally {
+  try {
+    chrome.kill("SIGKILL");
+  } catch { /* already gone */ }
+  await chrome.status;
+  await server.shutdown();
+  await Deno.remove(profile, { recursive: true }).catch(() => {});
+}
+await Deno.writeTextFile(args.out!, JSON.stringify(run, null, 2));
+log(`wrote ${args.out}`);
+if (run.probes.length === 0 && !run.page) Deno.exit(1);

@@ -1,0 +1,297 @@
+/**
+ * The web API trap's record (diagnostics only; docs/web-trap.md): what one engine's run of a
+ * Google sign-in page wrote, and the pure helpers that keep it free of secrets. A run never types,
+ * never submits, and never stores a cookie, a credential, a token or a challenge: header values
+ * outside {@linkcode HEADER_VALUES} are reduced to their length, and URL parameters outside
+ * {@linkcode PARAM_VALUES} too.
+ *
+ * Client-safe and pure: the self-test (desktop/webtrap-selftest.ts), the Chrome baseline
+ * (scripts/web-trap-chrome.ts) and the report (scripts/web-trap-report.ts) share it.
+ *
+ * @module
+ */
+
+/** The public OAuth client the runs load: Google's OAuth 2.0 Playground, its account chooser. */
+export const TRAP_URL = "https://accounts.google.com/o/oauth2/v2/auth?" +
+  new URLSearchParams({
+    redirect_uri: "https://developers.google.com/oauthplayground",
+    prompt: "consent",
+    response_type: "code",
+    client_id: "407408718192.apps.googleusercontent.com",
+    scope: "https://www.googleapis.com/auth/userinfo.email",
+    access_type: "offline",
+  });
+
+/** How long a run waits for the page to settle (ms). */
+export const SETTLE_MS = 10_000;
+
+/** One API the page touched (first occurrence, then counted). */
+export interface Probe {
+  /** `Navigator.userAgent`, `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable`… */
+  api: string;
+  /** `get` (a getter), `call` (a method), `has` / `keys` / `desc` (an `in`-like check), `toString`. */
+  kind: string;
+  /** `typeof` the result (`promise` for a promise; its outcome is `settled`). */
+  type: string;
+  /** The result was `undefined`. */
+  missing: boolean;
+  /** It threw: the error's name and message. */
+  threw?: string;
+  /** A coarse value: a short string, a number, a boolean, a constructor name, an argument. */
+  value?: unknown;
+  /** A promise's outcome: `fulfilled: <coarse value>` or `rejected: <name>: <message>`. */
+  settled?: string;
+  /** How often it was touched. */
+  count: number;
+  /** The frame's origin. */
+  frame: string;
+  /** The calling script (origin + path, no query), when the stack names one. */
+  caller?: string;
+}
+
+/** One request the engine sent (CDP engines), its headers reduced. */
+export interface TrapRequest {
+  url: string;
+  method: string;
+  /** `Document`, `Script`, `XHR`, `Fetch`… */
+  type: string;
+  /** The response status, or the failure (`net::ERR_…`). */
+  status?: number | string;
+  /** Header name → value (allowed names) or `<n chars>`. */
+  headers: Record<string, string>;
+  /** Where a redirect went. */
+  redirectedTo?: string;
+}
+
+/** What the page showed at the end. */
+export interface PageVerdict {
+  /** `blocked` (disallowed_useragent / "not secure" / rejected), `signin`, `challenge`, `error`, `unknown`. */
+  verdict: "blocked" | "signin" | "challenge" | "error" | "unknown";
+  /** The texts or URL parts that decided it. */
+  signals: string[];
+  /** The final URL, sanitized. */
+  url: string;
+  title: string;
+  /** The first headings and short texts of the page. */
+  headings: string[];
+}
+
+/** One engine's run. */
+export interface TrapRun {
+  /** `chrome-headless`, `chrome-headful`, `webview2`, `wkwebview`, `webkitgtk`. */
+  engine: string;
+  /** How probes were caught: `cdp` (document start, every frame) or `snapshot` (after load). */
+  mode: "cdp" | "snapshot";
+  startedAt: string;
+  url: string;
+  os: string;
+  userAgent: string;
+  /** Request headers to a local page (every engine) and to Google (CDP engines). */
+  localHeaders?: Record<string, string>;
+  probes: Probe[];
+  requests: TrapRequest[];
+  /** Static values of every API the trap covers (the surface script), per world. */
+  surface: Record<string, unknown>;
+  page?: PageVerdict;
+  /** What went wrong in the harness itself. */
+  notes: string[];
+}
+
+/** Request headers whose values are kept; the rest keep only their length. */
+const HEADER_VALUES = new Set([
+  "user-agent",
+  "accept",
+  "accept-language",
+  "accept-encoding",
+  "upgrade-insecure-requests",
+  "sec-fetch-site",
+  "sec-fetch-mode",
+  "sec-fetch-dest",
+  "sec-fetch-user",
+  "sec-fetch-storage-access",
+  "sec-ch-ua",
+  "sec-ch-ua-mobile",
+  "sec-ch-ua-platform",
+  "sec-ch-ua-platform-version",
+  "sec-ch-ua-full-version",
+  "sec-ch-ua-full-version-list",
+  "sec-ch-ua-arch",
+  "sec-ch-ua-bitness",
+  "sec-ch-ua-model",
+  "sec-ch-ua-wow64",
+  "sec-ch-ua-form-factors",
+  "sec-ch-prefers-color-scheme",
+  "priority",
+  "dnt",
+  "sec-gpc",
+  "origin",
+  "referer",
+  "content-type",
+  "x-same-domain",
+  "x-requested-with",
+]);
+
+/** Headers never kept in any form beyond their presence. */
+const SECRET_HEADERS =
+  /^(cookie|authorization|proxy-authorization|x-goog-.*auth.*)$/i;
+
+/** URL parameters whose values are kept (Google's flow and error flags); the rest keep a length. */
+const PARAM_VALUES = new Set([
+  "authError",
+  "flowName",
+  "flowEntry",
+  "ddm",
+  "hl",
+  "response_type",
+  "prompt",
+  "access_type",
+  "client_id",
+  "redirect_uri",
+  "scope",
+  "service",
+  "o2v",
+  "theme",
+  "rart",
+  "dsh",
+  "checkConnection",
+  "checkedDomains",
+  "pstMsg",
+  "app_domain",
+  "continue",
+  "followup",
+  "passive",
+  "rip",
+  "rejected",
+  "error",
+  "error_code",
+  "errorCode",
+  "errorMessage",
+  "rpc",
+  "rt",
+  "bl",
+  "f.sid",
+  "_reqid",
+  "soc-app",
+  "soc-platform",
+  "soc-device",
+]);
+
+/** `headers` with secrets dropped to their presence and other unlisted values to a length. */
+export function sanitizeHeaders(
+  headers: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [raw, value] of Object.entries(headers)) {
+    const name = raw.toLowerCase();
+    if (name.startsWith(":")) continue;
+    if (SECRET_HEADERS.test(name)) out[name] = "<present>";
+    else if (HEADER_VALUES.has(name)) out[name] = String(value).slice(0, 400);
+    else out[name] = `<${String(value).length} chars>`;
+  }
+  return out;
+}
+
+/** `url` with parameter values outside the flow / error flags reduced to their length. */
+export function sanitizeUrl(url: string): string {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return url.slice(0, 200);
+  }
+  if (u.protocol === "data:" || u.protocol === "blob:") {
+    return `${u.protocol}<${url.length} chars>`;
+  }
+  const params = [...u.searchParams].map(([k, v]) =>
+    `${k}=${PARAM_VALUES.has(k) ? v.slice(0, 300) : `<${v.length}>`}`
+  );
+  const hash = u.hash ? `#<${u.hash.length - 1}>` : "";
+  return `${u.origin}${u.pathname}${
+    params.length ? `?${params.join("&")}` : ""
+  }${hash}`;
+}
+
+/** What the page script for the verdict reads (see {@linkcode pageStateScript}). */
+export interface PageState {
+  url: string;
+  title: string;
+  text: string;
+  headings: string[];
+  identifierField: boolean;
+  passwordField: boolean;
+  errorCodes: string[];
+}
+
+/**
+ * A script (a classic script whose completion value is the JSON of a {@linkcode PageState}) that
+ * reads the page as it is: its URL, title, visible text and Google's error markers. It reads only
+ * the DOM, so it runs in the page's world or an isolated one alike.
+ */
+export function pageStateScript(): string {
+  return `(() => {
+  const q = (s) => Array.from(document.querySelectorAll(s));
+  const text = document.body ? String(document.body.innerText || "") : "";
+  const headings = q("h1, h2, [role=heading]").map((e) => String(e.textContent || "").trim())
+    .filter(Boolean).slice(0, 8).map((s) => s.slice(0, 160));
+  const errorCodes = q("[data-error-code], [data-errorcode], [jsname][data-error], [data-challengetype], [data-challengeid]")
+    .slice(0, 20).map((e) => Array.from(e.attributes).filter((a) => /error|challenge/i.test(a.name))
+    .map((a) => a.name + "=" + String(a.value).slice(0, 80)).join(" "));
+  return JSON.stringify({
+    url: location.href,
+    title: document.title,
+    text: text.slice(0, 3000),
+    headings,
+    identifierField: !!document.querySelector("input[type=email], #identifierId, input[name=identifier]"),
+    passwordField: !!document.querySelector("input[type=password]"),
+    errorCodes,
+  });
+})()`;
+}
+
+/** The texts that mean Google refused the engine. */
+const BLOCKED = [
+  /disallowed_useragent/i,
+  /This browser or app may not be secure/i,
+  /Couldn.t sign you in/i,
+  /Access blocked/i,
+  /\/signin\/rejected/i,
+  /\/signin\/oauth\/error/i,
+];
+const CHALLENGE = [
+  /unusual traffic/i,
+  /verify it.s you/i,
+  /captcha/i,
+  /\/sorry\//i,
+  /\/challenge\//i,
+];
+const ERROR = [/Something went wrong/i, /Bluetooth/i, /Error 4\d\d/i];
+
+/** Classify what the page showed at the end of a run. */
+export function classifyPage(state: PageState): PageVerdict {
+  const signals: string[] = [];
+  const hay = `${state.url}\n${state.title}\n${state.text}`;
+  const hit = (list: RegExp[]) =>
+    list.filter((r) => r.test(hay)).map((r) => r.source);
+  const blocked = hit(BLOCKED);
+  const challenge = hit(CHALLENGE);
+  const error = hit(ERROR);
+  signals.push(...blocked, ...challenge, ...error);
+  if (state.errorCodes.length) signals.push(...state.errorCodes);
+  let verdict: PageVerdict["verdict"] = "unknown";
+  if (blocked.length) verdict = "blocked";
+  else if (challenge.length) verdict = "challenge";
+  else if (error.length) verdict = "error";
+  else if (state.identifierField || state.passwordField) {
+    verdict = "signin";
+    signals.push(
+      state.identifierField ? "identifier field" : "password field",
+    );
+  }
+  return {
+    verdict,
+    signals,
+    url: sanitizeUrl(state.url),
+    title: state.title.slice(0, 200),
+    headings: state.headings,
+  };
+}

@@ -34,6 +34,11 @@ on:
         description: "The Windows e2e job's files (E2E_ONLY name parts, comma-separated), or `all` for every file; default: all but the files with keys Windows lacks"
         required: false
         default: ""
+      web_trap:
+        description: "Also run the web API trap on Google's sign-in (diagnostics, docs/web-trap.md): WKWebView, WebView2, WebKitGTK and Chrome, on GitHub's images"
+        type: boolean
+        required: false
+        default: false
       windows_probe:
         description: "Only probe the self-hosted Windows hosts (WSL, Docker, PowerShell 7, Git): a short read-only job per host; skips every other job"
         type: boolean
@@ -370,6 +375,139 @@ jobs:
           Try-Run "browsers" { foreach ($p in "$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") { "$p $(Test-Path $p)" } }
           Try-Run "Windows Terminal" { Get-AppxPackage Microsoft.WindowsTerminal -ErrorAction SilentlyContinue | Select-Object Version }
           Try-Run "disk" { Get-PSDrive -PSProvider FileSystem | Select-Object Name, @{n='FreeGB';e={[int]($_.Free/1GB)}} }
+
+  # The web API trap (diagnostics only, opt-in: `web_trap: true`; docs/web-trap.md): Qutty's web
+  # view on Google's OAuth sign-in (desktop/webtrap-selftest.ts, `QUTTY_PTY_SELFTEST=webtrap`),
+  # never typing or submitting anything, its JSON uploaded per engine. GitHub's images only, never
+  # the self-hosted pools: each run opens a real window (macos-15 has a window server; Linux runs
+  # under xvfb-run; Windows under the runner's desktop session). Each engine's verdict is data,
+  # not a pass / fail: the job fails only when the self-test recorded nothing.
+  web_trap:
+    name: Web API trap (${{ matrix.engine }})
+    if: ${{ !cancelled() && inputs.web_trap }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { engine: wkwebview, os: macos-15 }
+          - { engine: webview2, os: windows-2025 }
+          - { engine: webkitgtk, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Where the record goes
+        shell: bash
+        run: echo "QUTTY_WEB_TRAP_OUT=$RUNNER_TEMP/web-trap/${{ matrix.engine }}.json" >> "$GITHUB_ENV"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - name: The window's runtime (WebKitGTK, a virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-0 libgtk-3-0 xvfb xauth
+      - name: Self-test (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: |
+          set -u
+          mkdir -p "$(dirname "$QUTTY_WEB_TRAP_OUT")"
+          # The dependency cache stays where it is under the throwaway HOME.
+          export DENO_DIR="$(deno info --json | jq -r .denoDir)"
+          LOG="$RUNNER_TEMP/web-trap/${{ matrix.engine }}.log"
+          run() {
+            if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a -s "-screen 0 1280x900x24" deno task desktop; else deno task desktop; fi
+          }
+          # A throwaway HOME: no saved windows or app folder of anyone's.
+          ( HOME="$(mktemp -d)" QUTTY_PTY_SELFTEST=webtrap run > "$LOG" 2>&1 ) &
+          pid=$!
+          for _ in $(seq 900); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" || true
+          cat "$LOG"
+          grep -q 'webtrap self-test: OK' "$LOG"
+      - name: Self-test (Windows, WebView2 over CDP)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: --remote-debugging-port=9333
+        run: |
+          New-Item -ItemType Directory -Force (Split-Path $env:QUTTY_WEB_TRAP_OUT) | Out-Null
+          powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests webtrap
+      - name: Upload the record
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-trap-${{ matrix.engine }}
+          path: ${{ runner.temp }}/web-trap/
+          if-no-files-found: warn
+
+  # The trap's baseline: real Chrome on the same page with the same trap over CDP, headless (new)
+  # and headful (under xvfb-run).
+  web_trap_chrome:
+    name: Web API trap (Chrome)
+    if: ${{ !cancelled() && inputs.web_trap }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - id: chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: stable
+      - run: sudo apt-get install -y -qq --no-install-recommends xvfb xauth
+      - name: Chrome, headless and headful
+        env:
+          CHROME: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          OUT="$RUNNER_TEMP/web-trap"
+          mkdir -p "$OUT"
+          "$CHROME" --version
+          ok=0
+          deno run -A scripts/web-trap-chrome.ts --chrome "$CHROME" --headless --out "$OUT/chrome-headless.json" || ok=1
+          xvfb-run -a -s "-screen 0 1280x900x24" deno run -A scripts/web-trap-chrome.ts --chrome "$CHROME" --out "$OUT/chrome-headful.json" || ok=1
+          exit $ok
+      - name: Upload the records
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-trap-chrome
+          path: ${{ runner.temp }}/web-trap/
+          if-no-files-found: warn
+
+  # Every engine's record side by side (scripts/web-trap-report.ts), in the run's summary and as an
+  # artifact with the raw JSON.
+  web_trap_report:
+    name: Web API trap (report)
+    needs: [web_trap, web_trap_chrome]
+    if: ${{ !cancelled() && inputs.web_trap }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: web-trap-*
+          path: web-trap
+          merge-multiple: true
+      - run: |
+          ls -la web-trap
+          deno run --allow-read scripts/web-trap-report.ts web-trap/*.json > web-trap/report.md
+          cat web-trap/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-trap-report
+          path: web-trap/
 
   # qutty.org (site/): its own Denext app, checked and built here so it can't rot. Deploying is
   # by hand (site/README.md, `deno task deploy`), never from CI.
