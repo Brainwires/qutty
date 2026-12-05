@@ -786,6 +786,9 @@ docs/agent-detection.md).
 - [x] v0.8.22: drag the companion to any corner over a web page; companion
       button contrast; Gemini CLI (API key) label; Windows hardening (15 fixes,
       Windows e2e job, notify/ACL/resume/Ctrl+C self-tests).
+- [x] v0.8.23: Denext 4.25.0; the companion floats above other windows only
+      while a workspace window is pinned (macOS); native glass needs Denext ≥
+      4.25.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.23 — 2026-12-05
+
 - Denext 4.25.0 (still on runtime 3.0.0-denext.36). It retries a failed keychain
   write on Windows, and lets a window's own page lower it from a higher
   always-on-top level.
