@@ -780,6 +780,9 @@ docs/agent-detection.md).
 - [x] v0.8.20: Windows (source builds) completes: Coding tiles, kept shells over
       authenticated TCP, packaged relay, shell agent (PowerShell, Git Bash,
       WSL), hub in WSL tiles, Hermes, Docker sandbox, taskbar badge gate.
+- [x] v0.8.21: Coding tiles move between windows (header menu, drag out, Window
+      menu) with the agent session running through it; "Allow always" refuses ^,
+      %VAR% and ( ) on Windows only.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

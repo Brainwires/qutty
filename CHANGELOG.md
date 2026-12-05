@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.21 — 2026-12-05
+
 - Coding tiles move between windows like terminals: the header's right-click
   menu ("Move to Workspace N", "Move to New Window"), dragging the header out
   (onto another window, or torn off into a new one), or Window → Move Tile to ….
