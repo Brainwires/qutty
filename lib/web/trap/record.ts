@@ -26,21 +26,25 @@ export const TRAP_URL = "https://accounts.google.com/o/oauth2/v2/auth?" +
 export const OPENER_LOG_ID = "trap-log";
 
 /**
- * The local page of a `popup` run: a "Sign in with Google" button whose `window.__trapOpen()`
- * calls `window.open(target, "trap-signin", "popup,width=500,height=640")`, as Google Identity
- * Services and gapi.auth2 do in popup mode. Its log (JSON in `#trap-log`, read from any world)
- * says what `window.open` returned, when the popup closed, and every `message` it got: origin,
- * type, size and top-level keys, never the data (an auth response carries tokens).
+ * The opener of a `popup` run, as a page script: a "Sign in with Google" button whose
+ * `window.__trapOpen()` calls `window.open(target, "trap-signin", "popup,width=500,height=640")`,
+ * as Google Identity Services and gapi.auth2 do in popup mode. Its log (JSON in `#trap-log`, which
+ * it creates when the page has none; read from any world) says what `window.open` returned, when
+ * the popup closed, and every `message` it got: origin, type, size and top-level keys, never the
+ * data (an auth response carries tokens). Installing it twice keeps the first.
  */
-export function openerPageHtml(target: string): string {
-  return `<!doctype html><meta charset="utf-8"><title>trap opener</title>
-<button id="go">Sign in with Google</button><pre id="${OPENER_LOG_ID}">{}</pre>
-<script>
+export function openerScript(target: string): string {
+  return `(() => {
+if (window.__trapOpen) return;
 const TARGET = ${JSON.stringify(target)};
-const log = { opened: null, messages: [], closedAfterMs: null };
-const write = () => { document.getElementById(${
-    JSON.stringify(OPENER_LOG_ID)
-  }).textContent = JSON.stringify(log); };
+const log = { opened: null, messages: [], closedAfterMs: null, page: location.href };
+let pre = document.getElementById(${JSON.stringify(OPENER_LOG_ID)});
+if (!pre) {
+  pre = document.createElement("pre");
+  pre.id = ${JSON.stringify(OPENER_LOG_ID)};
+  (document.body || document.documentElement).append(pre);
+}
+const write = () => { pre.textContent = JSON.stringify(log); };
 addEventListener("message", (e) => {
   let size = -1;
   try { size = JSON.stringify(e.data).length; } catch (_) {}
@@ -71,9 +75,17 @@ window.__trapOpen = () => {
   write();
   return log.opened;
 };
-document.getElementById("go").addEventListener("click", () => window.__trapOpen());
+const go = document.getElementById("go");
+if (go) go.addEventListener("click", () => window.__trapOpen());
 write();
-</script>`;
+})();`;
+}
+
+/** The local page of a `popup` run: a button and {@linkcode openerScript}. */
+export function openerPageHtml(target: string): string {
+  return `<!doctype html><meta charset="utf-8"><title>trap opener</title>
+<button id="go">Sign in with Google</button><pre id="${OPENER_LOG_ID}">{}</pre>
+<script>${openerScript(target)}</script>`;
 }
 
 /** How long a run waits for the page to settle (ms). */

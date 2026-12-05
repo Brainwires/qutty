@@ -34,6 +34,7 @@ import {
   classifyPage,
   OPENER_LOG_ID,
   openerPageHtml,
+  openerScript,
   type PageState,
   pageStateScript,
   sanitizeHeaders,
@@ -295,14 +296,21 @@ async function runOnce(
       else {
         // The button's click, as a page-world call (the local page has no CSP). No user
         // gesture can be given through Denext: an engine's popup blocker may refuse it.
+        // The opener script goes in too (kept if the page already has it), so the run does not
+        // hang on what the engine loaded; what that was is in the log (`page`).
         const logText = await view.evaluate<string>(`(() => {
           const s = document.createElement("script");
-          s.textContent = "window.__trapOpen()";
-          document.head.append(s);
+          s.textContent = ${
+          JSON.stringify(openerScript(TRAP_URL))
+        } + "\\nwindow.__trapOpen();";
+          (document.head || document.documentElement).append(s);
           s.remove();
-          return document.getElementById(${
-          JSON.stringify(OPENER_LOG_ID)
-        }).textContent;
+          const pre = document.getElementById(${JSON.stringify(OPENER_LOG_ID)});
+          return pre ? pre.textContent : JSON.stringify({
+            error: "no opener log: the page script did not run",
+            page: location.href,
+            title: document.title,
+          });
         })()`);
         run.popupFlow = { "opener log after window.open": parsed(logText) };
         await sleep(2500);

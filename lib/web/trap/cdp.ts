@@ -146,6 +146,7 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
   let topTarget = "";
   let popupSession: string | undefined;
   let popupUrl = "";
+  let rootAutoAttach = false;
 
   const keep = (r: TrapRequest) => {
     if (finished.length < 600) finished.push(r);
@@ -210,9 +211,14 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
       case "Target.attachedToTarget": {
         const child = p.sessionId as string;
         const type = p.targetInfo?.type;
-        if (!session && type === "page") {
-          // The browser-wide auto-attach (popup runs): only the popup our page opened.
-          if (p.targetInfo.openerId !== topTarget || popupSession) {
+        if (!session) {
+          // Root level: our own attachToTarget (its caller has the session), or in a popup run
+          // the browser-wide auto-attach, of which only the popup our page opened is kept.
+          if (!rootAutoAttach || p.targetInfo?.targetId === topTarget) break;
+          if (
+            type !== "page" || p.targetInfo.openerId !== topTarget ||
+            popupSession
+          ) {
             cdp.send("Runtime.runIfWaitingForDebugger", {}, child).catch(
               () => {},
             );
@@ -223,11 +229,6 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
           }
           popupSession = child;
           popupUrl = sanitizeUrl(p.targetInfo.url ?? "");
-        } else if (!session) {
-          cdp.send("Runtime.runIfWaitingForDebugger", {}, child).catch(
-            () => {},
-          );
-          break;
         }
         sessions.add(child);
         setup(child, type === "iframe" || type === "page").catch((e) =>
@@ -291,6 +292,7 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
       await cdp.send("Page.navigate", { url: opts.opener }, top);
       await new Promise((r) => setTimeout(r, 2000));
       // New pages wait for us (waitForDebuggerOnStart), so the trap is in the popup first.
+      rootAutoAttach = true;
       await cdp.send("Target.setAutoAttach", {
         autoAttach: true,
         waitForDebuggerOnStart: true,
