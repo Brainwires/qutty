@@ -223,16 +223,13 @@ Ctrl+<key> always reaches the terminal (Ctrl+C is ^C).
 **Not on Windows yet:**
 
 - the taskbar badge for waiting agents, download progress on the taskbar icon,
-  and a jump list (asked of Denext; the taskbar flash for permission prompts
-  works);
-- Coding tiles (+ → Coding): run the agents in a terminal tile instead (+ →
-  Terminal → Claude Code, Codex, …), where the agent hub works;
-- the shell agent (`qutty-agent` and its zsh / bash plugins);
-- the agent hub inside WSL tiles (a WSL shell works; its agents do not reach the
-  hub);
-- Hermes (it runs in WSL);
+  and a jump list (they light up with the next Denext runtime; the taskbar flash
+  for permission prompts works);
+- the shell agent in Command Prompt (PowerShell, Git Bash and WSL have it).
 
-The Docker sandbox needs Docker Desktop in Linux containers mode
+Coding tiles, the shell agent, the agent hub inside WSL tiles and Hermes work:
+see [docs/windows.md](docs/windows.md). The Docker sandbox needs Docker Desktop
+in Linux containers mode
 ([docs/windows.md](docs/windows.md#the-docker-sandbox)).
 
 **Troubleshooting.**

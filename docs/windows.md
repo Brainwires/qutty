@@ -41,10 +41,6 @@ offers Windows.
 
 ## Follow-ups
 
-- **Coding tiles (+ → Coding) on Windows.** The Coding tile's Claude Code and
-  Codex sessions still start through `/bin/bash`, and its folder check wants a
-  `/` path (the agent files, being rewritten). Until then agents run in terminal
-  tiles, where the hub works.
 - **The hub and the shell daemon on named pipes**, once Denext can grant the
   app's own per-user pipes in a build (ask D1). Until then both listen on
   127.0.0.1 behind a token; the daemon's pipe code is kept behind a switch
@@ -466,10 +462,8 @@ suites over TCP + token (`hub_socket`, `sandbox_hub`, `companion_socket`,
 strings (`hub_launch`, `hub_wiring`). The same TCP suites run on macOS and Linux
 with the bash shims.
 
-Not done in the off-limits agent files (they are being rewritten; a follow-up
-lands after): the Coding tile's own Claude Code and Codex sessions still start
-through `/bin/bash`, and its folder check wants a `/` path. Until then an agent
-tile (the Coding tile) does not start on Windows; agents in terminal tiles do.
+The Coding tile itself started on Windows in 0.8.20 (see
+[Coding tiles](#coding-tiles) below).
 
 ### WSL, the shell agent and Hermes
 
