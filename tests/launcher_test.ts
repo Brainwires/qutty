@@ -288,7 +288,7 @@ Deno.test("launchTree: Web Browser, Shell, SSH, Terminal, Coding, in that order"
       Terminal: [
         "Claude Code",
         "Codex",
-        "Gemini CLI",
+        "Gemini CLI (API key)",
         "Antigravity",
         "Aider",
         "opencode",
@@ -382,7 +382,7 @@ Deno.test("launchTree: not-installed tools stay listed, flagged with the tool to
       Terminal: [
         "Claude Code",
         "Codex",
-        "Gemini CLI",
+        "Gemini CLI (API key)",
         "Antigravity",
         "Aider",
         "opencode",
@@ -394,7 +394,7 @@ Deno.test("launchTree: not-installed tools stay listed, flagged with the tool to
   ]);
   assertEquals(installRows(groups), {
     "Terminal/Codex": "codex",
-    "Terminal/Gemini CLI": "gemini",
+    "Terminal/Gemini CLI (API key)": "gemini",
     "Terminal/Antigravity": "agy",
     "Terminal/Aider": "aider",
     "Terminal/opencode": "opencode",
@@ -422,7 +422,7 @@ Deno.test("launchTree: not-installed tools stay listed, flagged with the tool to
   // Gemini CLI needs npm or brew, neither here: its install page.
   assertEquals(
     gemini?.type === "entry" && gemini.detail,
-    "Not installed: click to open Gemini CLI's install page",
+    "Not installed: click to open Gemini CLI (API key)'s install page",
   );
   const claude = terminal[0];
   assert(claude.type === "entry" && claude.install === undefined);
@@ -440,7 +440,7 @@ Deno.test("launchTree: not-installed tools stay listed, flagged with the tool to
     ),
     {
       "Terminal/Codex": "codex",
-      "Terminal/Gemini CLI": "gemini",
+      "Terminal/Gemini CLI (API key)": "gemini",
       "Terminal/Antigravity": "agy",
       "Terminal/Aider": "aider",
       "Terminal/opencode": "opencode",

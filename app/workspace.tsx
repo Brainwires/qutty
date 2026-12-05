@@ -1685,6 +1685,7 @@ function WorkspaceView() {
             docked={docked}
             avoidWeb={dock.avoidWeb}
             onSpot={dock.onSpot}
+            onDockBack={dock.putBack}
             onRefocus={refocus}
             onCorner={(corner) =>
               run({ type: "setCompanion", patch: { corner } })}

@@ -783,6 +783,9 @@ docs/agent-detection.md).
 - [x] v0.8.21: Coding tiles move between windows (header menu, drag out, Window
       menu) with the agent session running through it; "Allow always" refuses ^,
       %VAR% and ( ) on Windows only.
+- [x] v0.8.22: drag the companion to any corner over a web page; companion
+      button contrast; Gemini CLI (API key) label; Windows hardening (15 fixes,
+      Windows e2e job, notify/ACL/resume/Ctrl+C self-tests).
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

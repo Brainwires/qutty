@@ -46,7 +46,9 @@ export interface AgentToolSpec {
 export const AGENT_TOOLS: readonly AgentToolSpec[] = [
   { name: "claude", label: "Claude Code" },
   { name: "codex", label: "Codex" },
-  { name: "gemini", label: "Gemini CLI" },
+  // Free and Google One users moved to the Antigravity CLI on 2026-06-18; API-key users still
+  // use Gemini CLI, so the label says which.
+  { name: "gemini", label: "Gemini CLI (API key)" },
   { name: "agy", label: "Antigravity" },
   { name: "aider", label: "Aider" },
   { name: "opencode", label: "opencode", dirs: [".opencode/bin"] },

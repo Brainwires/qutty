@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 0.8.22 — 2026-12-05
+
+- The companion's buttons are readable on every theme: the mic, Summarize, voice
+  mode and Stop beside its head, the bubble's and the transcript review's
+  buttons now draw in the bubble's own ink on its paper (4.5:1 or more in all
+  six themes, with every look, in the window, the floating window and on the
+  glass card over a web page), with slightly bolder icons. Before, dark themes
+  drew them dark grey on dark grey. The listening mic keeps its red fill, its
+  icon in the disc's colour. Skins can set `--companion-button-bg`,
+  `--companion-button-fg`, `--companion-button-edge` and
+  `--companion-button-live-fg` (docs/skins.md).
+- Terminal menu: Gemini CLI is now "Gemini CLI (API key)". Free and Google One
+  users moved to the Antigravity CLI on 2026-06-18; API-key users still use
+  Gemini CLI. Detection and install are unchanged.
+- Fix: over a web tile, the companion can be dragged to another corner again.
+  Its window follows the pointer, and on release it snaps to the nearest corner
+  of the tile area, the same way as elsewhere in the window, and saves Settings
+  → Companion → Corner. Over another web tile it stays above the page, with its
+  glass card, bubble and buttons laid out for the new corner. Anywhere else it
+  goes back into the window. A click still opens the chat. A corner picked in
+  Settings while the companion is over a web tile moves it straight to the new
+  corner.
+
 ## 0.8.21 — 2026-12-05
 
 - Coding tiles move between windows like terminals: the header's right-click

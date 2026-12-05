@@ -40,6 +40,8 @@ import { LinkService } from "./links.ts";
 import { type SystemNotifier, systemNotifier } from "./notifier.ts";
 import { trayMode } from "./tray.ts";
 import { workspaces } from "./workspace-host.ts";
+import { runSelfTest } from "./persist-selftest.ts";
+import { notifySelfTest } from "./notify-selftest.ts";
 import {
   type DownloadChange,
   type DownloadEntry,
@@ -411,6 +413,10 @@ export default defineDesktopExtension({
       (set) => set && s.useHostProgress(set),
       () => {},
     );
+    // `QUTTY_PTY_SELFTEST=notify`: a system notification posted (desktop/notify-selftest.ts).
+    if (Deno.env.get("QUTTY_PTY_SELFTEST") === "notify") {
+      runSelfTest("notify", () => notifySelfTest(host));
+    }
   },
   methods: {
     /** A step of one of the calling window's web tiles' downloads. */

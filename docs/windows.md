@@ -41,10 +41,6 @@ offers Windows.
 
 ## Follow-ups
 
-- **Coding tiles (+ → Coding) on Windows.** The Coding tile's Claude Code and
-  Codex sessions still start through `/bin/bash`, and its folder check wants a
-  `/` path (the agent files, being rewritten). Until then agents run in terminal
-  tiles, where the hub works.
 - **The hub and the shell daemon on named pipes**, once Denext can grant the
   app's own per-user pipes in a build (ask D1). Until then both listen on
   127.0.0.1 behind a token; the daemon's pipe code is kept behind a switch
@@ -56,116 +52,129 @@ offers Windows.
 - **Denext asks for the taskbar:** an overlay icon for the waiting-agents badge,
   taskbar progress for downloads, a jump list, and an AppUserModelID for toasts
   from an unpacked build (see [Gaps](#gaps-asks-for-denext)).
-- Smaller: Ctrl+C cancelling a PowerShell shell-agent request, the WSL routes
-  and the Docker sandbox have not been run on a real PC yet (the checklist
-  below).
+- Smaller: the WSL routes and the Docker sandbox have not been run on a real PC
+  yet: no CI host has WSL with a distro or Docker with Linux containers (see
+  [What CI covers](#what-ci-covers-of-the-real-pc-list)).
 
 ## Test it on a real PC
 
-CI runs on a server image with no screen, so these need a person with a Windows
-10 or 11 PC (x64). Follow the README's recipe first, then:
+Most of what a person used to check by hand on a Windows PC now runs in CI on
+every change. [What CI covers](#what-ci-covers-of-the-real-pc-list) lists all 19
+items with where each is checked. What is left needs a person, because it needs
+a screen, a real keyboard layout, a second PC, a sign-out, or WSL and Docker
+Desktop, which no CI host has. Follow the README's recipe first, then:
 
-1. **The recipe itself.** Every winget line installs, `deno task relay:build`
-   finishes, `deno task desktop` opens a window. Note anything you had to do
-   that the README does not say.
-2. **The smoke test:**
-   `powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1` ends
-   with `self-tests OK: menus, hub, pty, persist`.
-3. **Terminals.** + offers your shells (Windows Terminal's profiles if you have
-   it: PowerShell, Command Prompt, Git Bash, your WSL distros). Each starts and
-   takes typing; `exit` shows the banner with Ctrl+Shift+W; Enter restarts.
-4. **Keys** (README table): Ctrl+Shift+T / W / N, Ctrl+Tab, Ctrl+Alt+1..9 (and
-   on a German or French keyboard, AltGr+7 still types `{`), Ctrl+Shift+Enter,
-   Ctrl+= / - / 0. Plain Ctrl+C interrupts, Ctrl+V reaches the program.
-5. **Copy and paste:** select text, Ctrl+Shift+C, then Ctrl+Shift+V pastes it
-   (once, not twice). Paste a multi-line text into PowerShell: it arrives as one
-   paste.
-6. **Menus:** each window's menu bar shows Shell, View, Window, Help with
-   `Ctrl+Shift+T`-style accelerators; Help → About Qutty shows the version.
-7. **Tray:** closing the last window with a terminal running leaves Qutty in the
-   tray; its menu reopens the window; Exit quits.
-8. **Agents in a terminal tile:** + → Terminal → Claude Code (or Codex). The
-   tile shows the agent's name and state; in Claude Code `/mcp` lists `qutty`,
-   and two agents in two tiles can message each other.
-9. **The companion:** it floats over the windows with a see-through background
-   (not a black box); clicks pass through it where it is transparent.
-10. **Links and Explorer:** Ctrl-click a path such as `C:\Windows\win.ini` in a
-    terminal opens it; Show in Explorer selects the file.
-11. **A notification:** with Qutty in the background, let an agent finish a
-    turn: a toast (or note that none showed: a source build may have none).
-12. **Voice (if you built it):** Settings → Voice shows the audio library's
-    version; download the Whisper model; hold the push-to-talk key and speak.
-13. **The unsigned package:**
-    `deno task desktop:package:windows --no-sign
-    --format zip`, start
-    `dist\Qutty-x64\Qutty-x64.exe`; copy the zip to another PC and note what
-    SmartScreen says. `dist\Qutty-x64\qutty-relay.exe` is in the folder, and on
-    the other PC (no checkout) an agent in a terminal tile still lists `qutty`
-    in `/mcp`.
-14. **Kept shells:** Settings → Terminal → "Keep shells running after quitting"
-    on; run something in a tile (`ping -t localhost`), quit with "Keep Shells
-    Running", start Qutty again: the tile comes back with the command still
-    running. `%LOCALAPPDATA%\org.qutty.Qutty\ptyd\ptyd-1.port` exists while the
-    daemon runs, and `icacls` on that folder lists only you. Sign out and back
-    in: the tiles start fresh shells with their history dimmed.
-15. **The Docker sandbox** (Docker Desktop, WSL 2 backend). See
-    [The Docker sandbox](#the-docker-sandbox) for what each step relies on.
-    1. With Docker Desktop quit, Settings → Sandbox says "Docker Desktop is not
-       running"; switched to Windows containers, it says to switch to Linux
-       containers. In Linux containers mode the status turns ready.
-    2. Set the project to a folder with a space in its path
-       (`C:\Users\<you>\src\my app`), mode Shared container, open a sandboxed
-       terminal: it starts in `/mnt/c/Users/<you>/src/my app` (the project's own
-       path in WSL's form), `ls` lists the project, and a file made inside
-       (`touch x`) shows in Explorer as yours. A second project gets its own
-       folder inside, so `claude --resume` there lists only that project's
-       sessions.
-    3. In that tile `ls -l /usr/local/bin/qutty-*` shows the two wrappers, and
-       `qutty-hook say hi` makes the companion speak (the hub reached at
-       `host.docker.internal` over the token). Run
-       `netstat -ano | findstr <port>` (the port in `echo $QUTTY_HUB`) in
-       PowerShell on the host: the hub listens on `127.0.0.1` only.
-    4. A sandboxed Claude Code from the + menu: `/mcp` lists `qutty`, and
-       `list_peers` shows the host tiles too.
-    5. A project in WSL (`\\wsl$\Ubuntu\home\<you>\proj`, with Docker Desktop's
-       WSL integration on for that distro): the sandbox starts, `id` in a tile
-       shows your WSL user's ids, it starts in `/home/<you>/proj`, and a file
-       made there belongs to you in WSL. With the integration off, Settings says
-       how to turn it on.
-    6. A network share (`\\server\share\proj`) is refused with why.
-    7. Quit Qutty: the container stops (`docker ps` no longer lists
-       `qutty-sandbox-main`); with "Keep running" on, it stays.
-
-16. **Agents in a WSL tile** (needs a distro): Settings → Agent integration
-    lists "Claude Code (WSL: Ubuntu)" (and Codex, Hermes when installed there);
-    Install, open a new Ubuntu tile, run `claude`: `/mcp` lists `qutty`, the
-    tile shows the agent's state, and it can message an agent in a PowerShell
-    tile. Then, with `[interop] enabled=false` in `/etc/wsl.conf` and
-    `wsl --shutdown`: under NAT the row says "Not available in this WSL setup";
-    with `networkingMode=mirrored` in `.wslconfig` and the Linux relay built
-    (`deno task relay:build:linux`), Install again and `/mcp` works through the
-    Linux relay.
-17. **The shell agent in PowerShell**, in both Windows PowerShell and PowerShell
-    7 (after `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` if needed):
-    Install the PowerShell row, open a new tile, type
-    `, list the five biggest files`: the explanation prints, the command lands
-    in the prompt; Enter runs it. Ctrl+C while it thinks cancels. Run
-    `cmd /c exit 3`: the companion reacts to a failure (Settings → Companion).
-    Check your own prompt still draws as before, and Uninstall leaves the
-    profile as it was.
-18. **The shell agent in Git Bash:** Install the Git Bash row, open a Git Bash
-    tile, `, what is in this folder`.
-19. **The shell agent in a WSL tile** (needs a distro): Install "Shell agent
-    (bash, WSL: Ubuntu)" (and zsh if you use it); the distro's `~/.bashrc` has
-    the block and `~/.qutty/hub-relay` names `qutty-hook.exe`. Open a new Ubuntu
-    tile, `, list the five biggest files here`: the explanation prints and the
-    command lands in the prompt; a message sent from another tile shows the `📬`
-    notice. Then with interop off: on WSL 1 or mirrored networking, Install
-    again (the row said "Out of date") and the same request works over
-    `/dev/tcp`; under NAT the row says "Not available in this WSL setup".
+1. **The recipe's winget lines.** Each installs and `deno task desktop` opens a
+   window. CI uses setup-deno and rustup instead of winget. Note anything you
+   had to do that the README does not say.
+2. **What you see.** The menu bar draws `Ctrl+Shift+T`-style accelerators; the
+   tray icon's menu reopens the window and Exit quits (close the last window
+   with a terminal running first); the companion floats with a see-through
+   background (not a black box) and clicks pass through it; Show in Explorer
+   selects the file; a toast shows when an agent finishes a turn with Qutty in
+   the background (CI checks only that the post is accepted).
+3. **WebView2's own keys.** Copy and paste and the keys are checked in Chromium
+   (CI), not in WebView2. In the app: Ctrl+Shift+C / V copy and paste once,
+   plain Ctrl+C interrupts, and Ctrl+Shift+T / W / N, Ctrl+Tab and Ctrl+Alt+1..9
+   are not taken by the web view first. On a German or French layout, AltGr+7
+   still types `{`, and Ctrl+Alt+1 focuses the first tile.
+4. **Voice:** Settings → Voice shows the library's version; download the Whisper
+   model; hold the push-to-talk key and speak (a microphone and speakers).
+5. **Another PC:** copy the unsigned zip there (no checkout) and note what
+   SmartScreen says; an agent in a terminal tile still lists `qutty` in `/mcp`.
+6. **A real agent:** + → Terminal → Claude Code (or Codex): `/mcp` lists
+   `qutty`, the tile shows the agent's state, two agents in two tiles can
+   message each other, and Ctrl+C in a `,` request of the PowerShell shell agent
+   cancels it. Check that your own prompt still draws as before, and that
+   Uninstall leaves your `$PROFILE` as it was.
+7. **Kept shells across a sign-out:** with "Keep shells running after quitting"
+   on, sign out and back in: the tiles start fresh shells with their history
+   dimmed.
+8. **The Docker sandbox** (Docker Desktop, WSL 2 backend). See
+   [The Docker sandbox](#the-docker-sandbox) for what each step relies on.
+   1. With Docker Desktop quit, Settings → Sandbox says "Docker Desktop is not
+      running"; switched to Windows containers, it says to switch to Linux
+      containers. In Linux containers mode the status turns ready.
+   2. Set the project to a folder with a space in its path
+      (`C:\Users\<you>\src\my app`), mode Shared container, open a sandboxed
+      terminal: it starts in `/mnt/c/Users/<you>/src/my app`, `ls` lists the
+      project, and a file made inside (`touch x`) shows in Explorer as yours. A
+      second project gets its own folder inside.
+   3. In that tile `ls -l /usr/local/bin/qutty-*` shows the two wrappers, and
+      `qutty-hook say hi` makes the companion speak. Run
+      `netstat -ano | findstr <port>` (the port in `echo $QUTTY_HUB`) in
+      PowerShell on the host: the hub listens on `127.0.0.1` only.
+   4. A sandboxed Claude Code from the + menu: `/mcp` lists `qutty`, and
+      `list_peers` shows the host tiles too.
+   5. A project in WSL (`\\wsl$\Ubuntu\home\<you>\proj`, with Docker Desktop's
+      WSL integration on for that distro): the sandbox starts, `id` shows your
+      WSL user's ids, it starts in `/home/<you>/proj`. With the integration off,
+      Settings says how to turn it on.
+   6. A network share (`\\server\share\proj`) is refused with why.
+   7. Quit Qutty: the container stops; with "Keep running" on, it stays.
+9. **WSL** (needs a distro). Settings → Agent integration lists "Claude Code
+   (WSL: Ubuntu)" (and Codex, Hermes, the shell agent's zsh and bash rows);
+   Install, open a new Ubuntu tile: `claude` lists `qutty` in `/mcp` and can
+   message an agent in a PowerShell tile; `, list the five biggest files here`
+   prints the explanation and puts the command in the prompt. Then with
+   `[interop] enabled=false` in `/etc/wsl.conf` and `wsl --shutdown`: under NAT
+   the rows say "Not available in this WSL setup"; with
+   `networkingMode=mirrored` and the Linux relay built
+   (`deno task relay:build:linux`), Install again and both work.
 
 Report what you saw, with the log from the terminal you started Qutty in, in a
 GitHub issue.
+
+### What CI covers of the real-PC list
+
+The checklist had 19 items. "Windows unit" is the `Unit tests (windows-x64)` job
+(`deno task test`). "Build from source" is the `Build from source (Windows)` job
+with `scripts/windows-selftests.ps1` on the source build and the package. "e2e
+Windows" is `End-to-end (Chromium, Windows)`. All three run on GitHub's
+`windows-2025` for every change.
+
+| #  | Item                          | Checked in CI                                                                                                                                                                                                                                                                          | Still a person's (list above)                  |
+| -- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 1  | The recipe                    | Build from source: the README's steps on a clean runner (setup-deno and rustup for winget), `deno task relay:build`, the app started                                                                                                                                                   | 1: the winget lines                            |
+| 2  | The smoke test                | Build from source runs `windows-selftests.ps1` (menus, hub, pty, persist, notify) twice                                                                                                                                                                                                | none                                           |
+| 3  | Terminals and the `+` shells  | Windows unit: cmd.exe and both PowerShells in real ConPTYs (`pty_windows_test.ts`), Windows Terminal's profiles incl. Git's and WSL's fragment profiles and the probes (`win_shells_test.ts`); the `pty` self-test; the exit banner and restart in e2e Windows (`basics_test.ts`)      | WSL tiles (9)                                  |
+| 4  | Keys                          | e2e Windows and the macOS e2e job (the page as Windows): `windows_keys_test.ts` (Ctrl+Shift+T / W, Ctrl+Alt+N, Ctrl+Tab, AltGr typing, plain Ctrl+T / W / C to the shell); the menu accelerators in Windows unit (`windows_desktop_test.ts`)                                           | 3: WebView2 and a real layout                  |
+| 5  | Copy and paste                | e2e Windows: a selection copied with Ctrl+Shift+C, pasted once with Ctrl+Shift+V through Chromium's own paste                                                                                                                                                                          | 3: WebView2's paste                            |
+| 6  | Menus                         | Build from source: the `menus` self-test (the bar as the runtime gets it: Shell, View, Window, Help and the Ctrl accelerators)                                                                                                                                                         | 2: how it draws                                |
+| 7  | Tray                          | Windows unit: the tray's menu and its Exit through the runtime's quit (`tray_test.ts`)                                                                                                                                                                                                 | 2: the icon on a taskbar                       |
+| 8  | Agents in a terminal tile     | Build from source: the `hub` self-test (the relay as `qutty-mcp.exe` / `qutty-hook.exe`, a SessionStart hook, an MCP session over TCP + token; on the package, with the relay it carries); Windows unit: the relay (`relay_test.ts`), resume lines (`resume_windows_test.ts`)          | 6: a real Claude Code                          |
+| 9  | The companion's transparency  | none (needs a screen)                                                                                                                                                                                                                                                                  | 2                                              |
+| 10 | Links and Explorer            | Windows unit and every OS: links with drive, UNC and MSBuild paths (`links_windows_test.ts`), what Open reveals instead of running (`links_service_test.ts`)                                                                                                                           | 2: Explorer selecting the file                 |
+| 11 | A notification                | Build from source: the `notify` self-test posts a toast through the runtime's `notify` on the source build and the package; it must be accepted                                                                                                                                        | 2: that it shows                               |
+| 12 | Voice                         | `Voice library (Windows)`: the library built and loaded (ABI, speech)                                                                                                                                                                                                                  | 4                                              |
+| 13 | The unsigned package          | Build from source: the zip built, `qutty-relay.exe` in it, the self-tests on the packaged `.exe` started outside the checkout                                                                                                                                                          | 5: SmartScreen, another PC                     |
+| 14 | Kept shells                   | Build from source: `persist` (a shell kept across two launches over 127.0.0.1, the port file, the token), and between the launches the ptyd folder's ACL (`icacls`: protected, the current user alone); Windows unit: the daemon over TCP and a pipe, the relay replaced while it runs | 7: a sign-out                                  |
+| 15 | The Docker sandbox            | Windows unit: the docker argv for spaces, drive roots, `\\wsl$`, shares; the hub files (`sandbox_windows_test.ts`)                                                                                                                                                                     | 8: no CI host has Docker with Linux containers |
+| 16 | Agents in a WSL tile          | Windows unit and every OS: the configs, WSLENV, the probe and file scripts under a real `sh` (`hub_wsl_test.ts`); no WSL resume gets Windows hub paths (`agent_windows_test.ts`)                                                                                                       | 9: no CI host has a WSL distro                 |
+| 17 | The shell agent in PowerShell | Windows unit: both PowerShells in a ConPTY with `qutty.ps1` (`shell_powershell_test.ts`): the OSC 133 / OSC 7 marks, `cmd /c exit 3` as `133;D;3`, the unread notice, a `,` request landing in the line, Ctrl+C (ETX) cancelling a request at the hub; Install with CRLF profiles      | 6: your own prompt and profile                 |
+| 18 | The shell agent in Git Bash   | Windows unit: Git Bash in a ConPTY with `qutty.bash` and `qutty-agent` over `/dev/tcp`: a `,` request lands in the line and runs                                                                                                                                                       | none                                           |
+| 19 | The shell agent in a WSL tile | every OS: the distro's install, its routes and the probe (`hub_wsl_test.ts`)                                                                                                                                                                                                           | 9: no CI host has a WSL distro                 |
+
+The e2e Windows job runs every e2e file except seven whose cases press keys
+Windows Terminal's set does not have, so there is nothing to check there:
+`keyboard`, `motion`, `scaled_tiles` and `tile_order` use Mod+\` (no key on
+Windows) or a held Ctrl+]; `launcher` checks the "Ctrl+T" label; `scm` presses
+Ctrl+Enter in the commit box, which the harness spells as Ctrl+Shift+Enter
+(maximize) on Windows; `web_browser` presses Ctrl+[ for Back. `windows_e2e: all`
+(a dispatch input) runs them too.
+
+**The self-hosted Windows hosts.** `windows_probe: true` (a dispatch input) runs
+a short, read-only job on each and reports what it has. `win-arm64` (a Windows
+11 Pro ARM64 VM, an interactive session): no WSL, no Docker, PowerShell 7.6,
+Windows PowerShell 5.1, Git for Windows, Windows Terminal, Edge.
+`denext-windows-x64` and `denext-windows-x64-fast` both ran on `brain` (a
+Windows 11 Pro x64 PC shared with Denext's CI, an interactive session): the
+same, with `wsl.exe` but WSL not installed, no Docker, PowerShell 7.6 and
+Windows PowerShell 5.1, Git for Windows, Windows Terminal 1.25 and Edge (43 GB
+free on C: then). With no WSL distro or Docker with Linux containers on any
+host, items 15, 16 and 19 stay a person's, and no deep job (WSL or sandbox for
+real) is added; one would need WSL with a distro and Docker Desktop installed on
+a host, which is the host owner's call.
 
 ## Phase E: building from source
 
@@ -193,13 +202,14 @@ the project folder. The bundle has the same least-privilege grants a package has
 setup-deno and rustup stand in for the winget lines (it checks the versions,
 `deno upgrade --version 2.9.8` and `rustup default` run as written), then
 `deno task relay:build`, the self-tests on the source build
-(`scripts/windows-selftests.ps1`: `menus`, `hub`, `pty`, `persist`), the
-unsigned package (`deno task desktop:package:windows --no-sign --format zip`,
-checked to carry `qutty-relay.exe`) and the same four self-tests on the packaged
-`Qutty-x64.exe`, started outside the checkout so its `hub` test can only use the
-relay the package carries. Every step is required. It picks the self-hosted
-`windows-x64` pool like the unit job; the `windows_runner` dispatch input runs
-both on GitHub's `windows-2025` instead.
+(`scripts/windows-selftests.ps1`: `menus`, `hub`, `pty`, `persist` with the ptyd
+folder's ACL, `notify`), the unsigned package
+(`deno task desktop:package:windows --no-sign --format zip`, checked to carry
+`qutty-relay.exe`) and the same four self-tests on the packaged `Qutty-x64.exe`,
+started outside the checkout so its `hub` test can only use the relay the
+package carries. Every step is required. It picks the self-hosted `windows-x64`
+pool like the unit job; the `windows_runner` dispatch input runs both on
+GitHub's `windows-2025` instead.
 
 **The self-tests** (`QUTTY_PTY_SELFTEST`, headless, under a throwaway
 `USERPROFILE` / `APPDATA` / `LOCALAPPDATA` / `TEMP`, ended by path afterwards):
@@ -210,6 +220,7 @@ both on GitHub's `windows-2025` instead.
 | `hub`     | the relay installed as `qutty-mcp.exe` / `qutty-hook.exe`, a SessionStart hook and an MCP session over TCP + a token (`desktop/hub-selftest.ts`) |
 | `pty`     | a ConPTY shell (the default one) starts and computes 6*7 (`desktop/pty.ts`)                                                                      |
 | `persist` | the PTY daemon's round trip: a shell kept in the daemon across a quit (two launches), over 127.0.0.1, the port file and the token                |
+| `notify`  | a system notification (a toast) posted through the runtime's `notify` is accepted (`desktop/notify-selftest.ts`)                                 |
 
 ### Voice
 
@@ -290,8 +301,12 @@ state and tiles there. The bar:
   Ctrl+Shift+Enter, Zoom In / Out / Actual Size Ctrl+= / - / 0, Next Layout
   Ctrl+Shift+L, Next Position Ctrl+Shift+B). No full-screen item.
 - **Window:** Denext's (Reopen Closed Window, the open windows), then the
-  window's tiles (Ctrl+Alt+1..9), Next / Previous Tile (Ctrl+Tab /
-  Ctrl+Shift+Tab), Last Used Tile (no key), Move Tile to ….
+  window's tiles, Next / Previous Tile (Ctrl+Tab / Ctrl+Shift+Tab), Last Used
+  Tile (no key), Move Tile to …. The tiles' Ctrl+Alt+1..9 is not a menu
+  accelerator: Ctrl+Alt is AltGr, and the runtime matches an accelerator by the
+  modifiers held, before the page sees the key, so AltGr+7 (`{` on a German
+  keyboard) would focus tile 7. The page takes Ctrl+Alt+N itself, only when the
+  key types nothing else, and a web view does not forward it either.
 - **Help:** Qutty on GitHub, About Qutty (the OS's message box: the version, and
   a button to the project page).
 
@@ -348,10 +363,16 @@ Manager (API keys), the taskbar, Ctrl-click.
   the workspaces).
 - An AppUserModelID for toasts from an unpacked (source) build, or a statement
   of what the runtime registers.
+- `windowsHide` for `Deno.Command`: only Node's `child_process` passes it
+  (Deno's `ext/process` drops it), so every helper the app starts (git, claude,
+  taskkill, cmd.exe for a `.cmd`) is started without `CREATE_NO_WINDOW`. Whether
+  that flashes a console window depends on whether the runtime's executable has
+  a console; it needs a look on a real PC, and an option in the runtime.
 - The menus as the runtime gets them are checked in CI (the `menus` self-test).
   Not verified on a Windows machine yet: whether the menu bar draws the
-  accelerators as given, Chromium's Ctrl+Shift+V paste in the web view, and the
-  companion's transparency ([Test it on a real PC](#test-it-on-a-real-pc)).
+  accelerators as given, WebView2's Ctrl+Shift+V paste (Chromium's is checked by
+  the Windows e2e job), and the companion's transparency
+  ([Test it on a real PC](#test-it-on-a-real-pc)).
 
 ## Phase B: the agent hub
 
@@ -381,12 +402,15 @@ their place: Qutty copies it at every start to `%USERPROFILE%\.qutty\bin` as
 It does what the bash shims do: relays MCP's lines both ways, sends a hook's
 JSON and prints the hub's reply, `qutty-hook say …` for the companion, and exits
 quietly (0, nothing printed) outside Qutty or when the hub is gone. A copy in
-use (an agent from an earlier run still holds `qutty-mcp.exe`) is kept and
-replaced at a later start. Where the hub looks for the built relay: the
-package's own `qutty-relay.exe` beside its `.exe` (the package script copies it
-into the bundle, before the tree manifest and the signing, so both cover it:
-Denext's `desktop.bundle.libraries` puts native libraries there the same way but
-takes only libraries), then `QUTTY_RELAY`, then the checkout's
+use (an agent from an earlier run still runs `qutty-mcp.exe`) cannot be
+overwritten, but Windows lets a running program be renamed: it is moved aside
+(`qutty-mcp.exe.old-<pid>-<time>`, where it keeps running) and the new copy
+takes its name; the copies moved aside are removed at a later start once nothing
+runs them. Where the hub looks for the built relay: the package's own
+`qutty-relay.exe` beside its `.exe` (the package script copies it into the
+bundle, before the tree manifest and the signing, so both cover it: Denext's
+`desktop.bundle.libraries` puts native libraries there the same way but takes
+only libraries), then `QUTTY_RELAY`, then the checkout's
 `tools\qutty-relay\target\release\qutty-relay.exe`, found from the module's URL
 or, in the bundle `deno task desktop` compiles, from the working directory when
 that is a Qutty checkout. Without it the hub still runs, but no agent can reach
@@ -438,10 +462,8 @@ suites over TCP + token (`hub_socket`, `sandbox_hub`, `companion_socket`,
 strings (`hub_launch`, `hub_wiring`). The same TCP suites run on macOS and Linux
 with the bash shims.
 
-Not done in the off-limits agent files (they are being rewritten; a follow-up
-lands after): the Coding tile's own Claude Code and Codex sessions still start
-through `/bin/bash`, and its folder check wants a `/` path. Until then an agent
-tile (the Coding tile) does not start on Windows; agents in terminal tiles do.
+The Coding tile itself started on Windows in 0.8.20 (see
+[Coding tiles](#coding-tiles) below).
 
 ### WSL, the shell agent and Hermes
 
@@ -715,7 +737,7 @@ docker argv for paths with spaces, `\\wsl$`, `\\wsl.localhost` and shares; the
 Docker-state messages; the user choice; where a tile starts; the hub's container
 paths and Linux files (and, on the Windows runner, the files the hub writes and
 the wiring a sandboxed agent gets). GitHub's Windows runner has Docker in
-Windows containers mode only, so no Linux container runs there; item 15 of
+Windows containers mode only, so no Linux container runs there; item 8 of
 [Test it on a real PC](#test-it-on-a-real-pc) is the real check.
 
 ## Phase A: terminals
@@ -878,9 +900,14 @@ self-test below, which CI requires on the source build and on the package.
 
 ### Limits of Phase A
 
-- Resuming an agent after a restart types a POSIX shell line
-  (`cd -- <folder> && claude --resume …`); it is not adapted to PowerShell or
-  cmd.exe yet (lib/agent/resume.ts, a follow-up to Phase B).
+- Resuming an agent after a restart types a line for the tile's shell
+  (lib/agent/resume.ts): PowerShell's `Set-Location -LiteralPath …; if ($?)`,
+  cmd.exe's `cd /d` (`pushd` for a UNC folder), POSIX `cd --`; after the shell
+  daemon died the line is written for the fresh shell too. The Windows hub's
+  Codex overrides are TOML literal strings, so the typed line has no `"` (which
+  cmd.exe and Windows PowerShell 5.1 pass on badly). A WSL tile's resume gets no
+  hub arguments (they are Windows paths). CI types these lines into real cmd.exe
+  and PowerShell shells (`tests/resume_windows_test.ts`).
 - The sandbox (Docker), ssh tiles, links, skins and source control are Phase C.
 - `LANG` is not set, as above: a Git Bash or WSL shell takes its locale from its
   own configuration.

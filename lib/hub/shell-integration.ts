@@ -106,21 +106,34 @@ function blockParts(
 const blockText = (b: { begin: string; line: string }) =>
   `${b.begin}\n${b.line}\n${END}\n`;
 
-/** Where the block is: from its BEGIN line (either spelling) to after END's newline. */
+/**
+ * Where the block is: from its BEGIN line (either spelling) to after END's line break. Its lines
+ * may end in CRLF: a profile an editor or git (`core.autocrlf`) turned to Windows line ends still
+ * shows as installed, and Install and Uninstall still find the block (before, they added a second
+ * one and could remove neither).
+ */
 function findBlock(text: string): { start: number; end: number } | undefined {
   for (const begin of [BEGIN, BEGIN_PS]) {
     let start = -1;
-    if (text.startsWith(`${begin}\n`)) start = 0;
-    else if (text.startsWith(`\uFEFF${begin}\n`)) start = 1;
-    else {
-      const i = text.indexOf(`\n${begin}\n`);
-      if (i >= 0) start = i + 1;
+    for (const nl of ["\n", "\r\n"]) {
+      if (text.startsWith(`${begin}${nl}`)) start = 0;
+      else if (text.startsWith(`\uFEFF${begin}${nl}`)) start = 1;
+      else {
+        const i = text.indexOf(`\n${begin}${nl}`);
+        if (i >= 0) start = i + 1;
+      }
+      if (start >= 0) break;
     }
     if (start < 0) continue;
     const e = text.indexOf(`\n${END}`, start);
     if (e < 0) return undefined;
     const after = e + 1 + END.length;
-    return { start, end: text[after] === "\n" ? after + 1 : after };
+    const nl = text.startsWith("\r\n", after)
+      ? 2
+      : text[after] === "\n"
+      ? 1
+      : 0;
+    return { start, end: after + nl };
   }
   return undefined;
 }

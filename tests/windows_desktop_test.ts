@@ -227,8 +227,6 @@ Deno.test("windows keys: a web view forwards exactly the Windows keys", () => {
       "CmdOrCtrl+Shift+W",
       "CmdOrCtrl+Tab",
       "CmdOrCtrl+Shift+Tab",
-      "CmdOrCtrl+Alt+1",
-      "CmdOrCtrl+Alt+9",
       "CmdOrCtrl+Shift+Enter",
       "CmdOrCtrl+Shift+I",
       "CmdOrCtrl+=",
@@ -245,8 +243,15 @@ Deno.test("windows keys: a web view forwards exactly the Windows keys", () => {
       "CmdOrCtrl+.",
       "CmdOrCtrl+Shift+C",
       "CmdOrCtrl+Shift+V",
+      // Ctrl+Alt is AltGr: a web view forwards by the modifiers alone, so AltGr+7 (`{` on a
+      // German keyboard) typed into a page would focus tile 7.
+      "CmdOrCtrl+Alt+1",
+      "CmdOrCtrl+Alt+7",
+      "CmdOrCtrl+Alt+9",
     ]
   ) assert(!keys.includes(k), k);
+  // Elsewhere the tile digits are forwarded as before.
+  assert(forwardAccelerators(off, "other").includes("CmdOrCtrl+1"));
   assert(keys.length <= 64, `${keys.length} keys (Denext takes 64)`);
   assertEquals(new Set(keys).size, keys.length);
   // Tab is Windows' only.
@@ -447,10 +452,27 @@ const INPUT: NativeMenuInput = {
   ],
 };
 
-Deno.test("windows menus: the Window menu's tiles are Ctrl+Alt+N, next / previous Ctrl+Tab", () => {
+Deno.test("windows menus: the Window menu's tiles have no accelerator (AltGr), next / previous Ctrl+Tab", () => {
   const items = windowMenuItems(INPUT, undefined, "win");
-  assertEquals(items[0].accelerator, "Ctrl+Alt+1");
-  assertEquals(items[1].accelerator, "Ctrl+Alt+2");
+  // Ctrl+Alt+N would be matched by the runtime by its modifiers alone, before the page: AltGr+N
+  // on a German or French keyboard would focus a tile instead of typing `{`, `[`, `~`, … The
+  // page's key handler takes Ctrl+Alt+N (when it types nothing else) without the menu.
+  assertEquals(items[0].accelerator, undefined);
+  assertEquals(items[1].accelerator, undefined);
+  assertEquals(
+    commandForKey(
+      {
+        key: "1",
+        code: "Digit1",
+        ctrlKey: true,
+        altKey: true,
+        shiftKey: false,
+        metaKey: false,
+      },
+      "win",
+    ),
+    { kind: "focusOrdinal", ordinal: 1 },
+  );
   const by = (id: string) => items.find((i) => i.id === id);
   assertEquals(by(ITEM.nextTile)?.accelerator, "Ctrl+Tab");
   assertEquals(by(ITEM.previousTile)?.accelerator, "Ctrl+Shift+Tab");

@@ -26,6 +26,12 @@
 // window, which the app sizes and places to the companion's place; it shows that window's bubbles
 // and questions, and draws nothing (catching no click) while the hub says it is hidden: its window
 // is not the one in use, or is minimized. The window closes it; it never closes itself.
+// Its companion is dragged as in the window: past a few pixels a press is a drag (a shorter one
+// still opens the chat), the dock's window follows the pointer, and the drop goes to the workspace
+// window (the hub's `companionDockDrop`; app/companion/use-floating-window.ts), which snaps it to
+// the nearest corner of its tile area and saves Settings → Companion → Corner; the hub then places
+// the dock in that corner (and its card, bubble and buttons follow the corner it says), or the
+// window takes the companion back where that corner is not over a web tile.
 // Over a web page it draws a rounded glass card behind the companion, in its own colours (Settings
 // → Companion → Glass card behind the companion over web pages; app/companion/use-dock-glass.ts),
 // and its window is fitted to the card. A dock takes the skin's colours (and a skin may restyle

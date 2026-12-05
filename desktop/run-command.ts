@@ -14,6 +14,7 @@
 // which desktop/pty.ts's `resolveProgram` (POSIX: `/` paths and libc `access`) cannot do.
 
 import { resolveProgram } from "./pty.ts";
+import { killTree } from "./agent-process.ts";
 import { type EnvGet, type HostOs, hostOs } from "./os/env.ts";
 import { isWindowsAbsolute } from "../lib/os-path.ts";
 import type { CommandRunner } from "./ollama.ts";
@@ -171,9 +172,16 @@ export function startProcess(
   const kill = () => {
     if (killed || exited) return;
     killed = true;
-    try {
-      child.kill();
-    } catch { /* it exited meanwhile */ }
+    const one = () => {
+      try {
+        child.kill();
+      } catch { /* it exited meanwhile */ }
+    };
+    // Windows: the whole tree. Git for Windows' `git.exe` and every `.cmd` start the real program
+    // as a child, which keeps the pipes open: ending the launcher alone would end nothing (a git
+    // waiting on a credential dialog would outlive its timeout).
+    if (Deno.build.os === "windows") killTree(child.pid, one);
+    else one();
   };
   const timer = opts.timeoutMs === undefined
     ? undefined

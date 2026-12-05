@@ -48,6 +48,59 @@ export class DenoConnection implements HubConnection {
   }
 }
 
+/** Failed accepts in a row after which the listener gives up (a broken socket, not a client). */
+const ACCEPT_FAILURES_MAX = 50;
+
+/**
+ * Accept connections until the listener is closed. A failed accept is a client's doing far more
+ * often than the listener's: a client that gave up before the accept is `ConnectionAborted` on
+ * macOS and Linux (ECONNABORTED) but `ConnectionReset` on Windows (Winsock's WSAECONNRESET), and
+ * Winsock also fails an accept for a moment when it runs short (WSAENOBUFS, WSAEMFILE). So the
+ * loop keeps listening: at once after a client that went away, after a short pause after
+ * anything else. It stops only when the listener is closed or gone (`BadResource`), or after
+ * {@linkcode ACCEPT_FAILURES_MAX} other failures in a row. Stopping for good on one reset would
+ * leave the PTY daemon (desktop/ptyd-tcp.ts) or the hub deaf for the rest of its life.
+ */
+export async function acceptLoop<C extends Deno.TcpConn>(
+  accept: () => Promise<C>,
+  onConnection: (conn: HubConnection) => void,
+  closed: () => boolean,
+  pause: (ms: number) => Promise<void> = (ms) =>
+    new Promise((r) => setTimeout(r, ms)),
+): Promise<void> {
+  let failures = 0;
+  for (;;) {
+    let conn: C;
+    try {
+      conn = await accept();
+      failures = 0;
+    } catch (e) {
+      if (closed() || e instanceof Deno.errors.BadResource) return;
+      // A client that gave up before the accept: keep listening at once.
+      if (
+        e instanceof Deno.errors.ConnectionAborted ||
+        e instanceof Deno.errors.ConnectionReset
+      ) continue;
+      if (++failures >= ACCEPT_FAILURES_MAX) {
+        console.error("hub: the TCP listener stopped", e);
+        return;
+      }
+      console.warn("hub: a TCP accept failed; still listening", e);
+      await pause(Math.min(1000, 20 * failures));
+      continue;
+    }
+    try {
+      conn.setNoDelay(true);
+      onConnection(new DenoConnection(conn));
+    } catch (e) {
+      try {
+        conn.close();
+      } catch { /* gone */ }
+      console.error("hub: connection setup failed", e);
+    }
+  }
+}
+
 /**
  * A listening TCP socket on an IPv4 address through `Deno.listen`. Port 0 picks a free one
  * ({@linkcode port} says which). Anyone on this machine can connect: the hub admits a connection
@@ -78,28 +131,12 @@ export class DenoTcpListener implements TcpEndpointListener {
     return listener;
   }
 
-  async #accept(onConnection: (conn: HubConnection) => void): Promise<void> {
-    for (;;) {
-      let conn: Deno.TcpConn;
-      try {
-        conn = await this.#listener.accept();
-      } catch (e) {
-        if (this.#closed) return;
-        // A client that gave up before the accept: keep listening.
-        if (e instanceof Deno.errors.ConnectionAborted) continue;
-        console.error("hub: the TCP listener stopped", e);
-        return;
-      }
-      try {
-        conn.setNoDelay(true);
-        onConnection(new DenoConnection(conn));
-      } catch (e) {
-        try {
-          conn.close();
-        } catch { /* gone */ }
-        console.error("hub: connection setup failed", e);
-      }
-    }
+  #accept(onConnection: (conn: HubConnection) => void): Promise<void> {
+    return acceptLoop(
+      () => this.#listener.accept(),
+      onConnection,
+      () => this.#closed,
+    );
   }
 
   /** Stop listening. Connections already accepted stay open. */

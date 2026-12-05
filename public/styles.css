@@ -3254,6 +3254,24 @@ kbd {
   --companion-bubble: rgb(var(--panel-rgb)); /* #ffffff */
   --companion-bubble-edge: var(--line-2); /* #d9d2c3 */
   --companion-accent: var(--accent); /* #17a08a */
+  /* The companion's buttons (the round ones beside the head, the bubble's and the transcript
+     review's pills): the bubble's paper with the bubble's ink, tinted a little toward the wire, so
+     an icon or a label reads on its own disc in every theme (tests/companion_contrast_test.ts keeps
+     it at 4.5:1 or more). The edge is 40% of the way to the ink, a visible rim; `live` is the
+     icon on a solid fill (the mic while listening, on red, or transcribing, on amber): the disc's
+     own paper. */
+  --companion-button-bg: var(--companion-bubble);
+  --companion-button-fg: color-mix(
+    in srgb,
+    var(--companion-wire) 30%,
+    var(--companion-ink)
+  );
+  --companion-button-edge: color-mix(
+    in srgb,
+    var(--companion-button-fg) 40%,
+    var(--companion-button-bg)
+  );
+  --companion-button-live-fg: var(--companion-button-bg);
   color: var(--text);
   font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system,
     "Segoe UI", sans-serif;
@@ -4017,9 +4035,12 @@ kbd {
   color: var(--text-3);
 }
 .companion-overlay .bubble-actions button {
+  border-color: var(--companion-button-edge);
   background: transparent;
+  color: var(--companion-button-fg);
 }
 .companion-overlay .bubble-actions button:first-child {
+  border-color: var(--companion-wire);
   background: var(--companion-wire);
   color: var(--accent-ink);
 }
@@ -4774,7 +4795,7 @@ html:has(.floating-companion) body {
 }
 .companion-overlay .bubble-from > span:first-child {
   font-weight: 600;
-  color: var(--companion-wire-edge);
+  color: var(--companion-button-fg);
 }
 .companion-overlay .bubble-cite {
   margin: 4px 0 0;
@@ -4995,10 +5016,10 @@ html:has(.floating-companion) body {
   width: 26px;
   height: 26px;
   padding: 0;
-  border: 1.5px solid var(--companion-bubble-edge);
+  border: 1.5px solid var(--companion-button-edge);
   border-radius: 999px;
-  background: var(--companion-bubble);
-  color: var(--companion-wire-edge);
+  background: var(--companion-button-bg);
+  color: var(--companion-button-fg);
   cursor: pointer;
   touch-action: none;
 }
@@ -5007,20 +5028,21 @@ html:has(.floating-companion) body {
   height: 14px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.5;
+  stroke-width: 1.75;
   stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .companion-overlay .voice-mic[data-phase="listening"],
 .companion-overlay .voice-mic[data-phase="starting"] {
   background: var(--red);
   border-color: var(--red);
-  color: #fff;
+  color: var(--companion-button-live-fg);
   animation: companion-dot 1.2s ease-in-out infinite;
 }
 .companion-overlay .voice-mic[data-phase="transcribing"] {
   background: var(--amber);
   border-color: var(--amber);
-  color: #fff;
+  color: var(--companion-button-live-fg);
 }
 .companion-overlay .voice-stop {
   color: var(--red);
@@ -5064,17 +5086,17 @@ html:has(.floating-companion) body {
 }
 .companion-overlay .voice-review-actions button {
   padding: 2px 9px;
-  border: 1.5px solid var(--companion-wire-edge);
+  border: 1.5px solid var(--companion-button-edge);
   border-radius: 999px;
-  background: #fff;
-  color: var(--companion-wire-edge);
+  background: var(--companion-button-bg);
+  color: var(--companion-button-fg);
   font-size: 12px;
   cursor: pointer;
 }
 .companion-overlay .voice-review-actions button:first-child {
   background: var(--companion-wire);
   border-color: var(--companion-wire);
-  color: #fff;
+  color: var(--accent-ink);
 }
 .companion-overlay .voice-review-actions button:disabled {
   opacity: 0.45;

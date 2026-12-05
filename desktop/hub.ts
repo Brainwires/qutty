@@ -42,7 +42,8 @@
 //   `companionDockState`, `companionDockReady`, `companionDockFit`, the `companionDock` event):
 //   once one is ready, its workspace window's bubbles and questions go there
 //   (lib/companion/dock.ts `dockTargets`); a dock under a blur has its window fitted to what it
-//   shows (`companionDockFit`).
+//   shows (`companionDockFit`); a dock's companion dragged and dropped (`companionDockDrop`) is
+//   told to its workspace window (the `companionDockDrop` event), which snaps it to a corner.
 //   The API key brain's Anthropic key is kept in the OS keychain through this extension's own
 //   secure store (`host.secureStore`: Denext's `<app identifier>/ext/hub`, which no page can read;
 //   lib/secrets/api-keys.ts): the page sets or clears it and asks whether one is set
@@ -112,7 +113,9 @@ import {
   type CompanionDockFit,
   type CompanionDockRequest,
   type CompanionDockState,
+  dockDropFrom,
   dockFitFrom,
+  type DockPoint,
   dockRequestFrom,
   dockTargets,
 } from "../lib/companion/dock.ts";
@@ -1416,6 +1419,8 @@ async function start(host: DesktopExtensionHost): Promise<void> {
     emit: (state, to) => {
       for (const window of to) host.emit("companionDock", state, { window });
     },
+    dropped: (parent, at) =>
+      host.emit("companionDockDrop", at, { window: parent }),
   });
   // A workspace window that closed takes its dock.
   host.onWindowClosed((info) => companionDocks.close(info.id));
@@ -1712,6 +1717,15 @@ const dockFitInput = objectSchema<CompanionDockFit>((v, issues) => {
   return fit;
 });
 
+const dockDropInput = objectSchema<DockPoint>((v, issues) => {
+  const at = dockDropFrom(v);
+  if (typeof at === "string") {
+    issues.push({ message: at });
+    return { x: 0, y: 0 };
+  }
+  return at;
+});
+
 const keySetInput = objectSchema<{ key: string }>((v, issues) => ({
   key: str(v, "key", issues, API_KEY_MAX + 64),
 }));
@@ -1754,6 +1768,7 @@ export default defineDesktopExtension({
     "agent",
     "companionWindow",
     "companionDock",
+    "companionDockDrop",
   ],
   setup: (host) => {
     // Never throw into the app's startup: a hub that cannot start leaves the terminals as they were.
@@ -1981,6 +1996,15 @@ export default defineDesktopExtension({
       input: dockFitInput,
       handler: (args: unknown, ctx): boolean =>
         companionDocks.fit(ctx.windowId, args as CompanionDockFit),
+    },
+    /**
+     * A dock's companion was dragged and dropped, held by `{ x, y }` in its page: told to its
+     * workspace window, which snaps it to a corner (`false`: not a dock).
+     */
+    companionDockDrop: {
+      input: dockDropInput,
+      handler: (args: unknown, ctx): boolean =>
+        companionDocks.drop(ctx.windowId, args as DockPoint),
     },
     /** The floating companion's page loaded: the bubbles and questions go to it from now. */
     companionWindowReady: {

@@ -22,7 +22,8 @@
 // Without a relay the hub still runs, and the tiles still get its environment, but no agent can
 // reach it: the start logs how to build one.
 
-import { writeFileAtomic } from "./libc.ts";
+import { renamePath, writeFileAtomic } from "./libc.ts";
+import { removeFile } from "./os/remove.ts";
 import { fileUrlPath } from "../lib/links.ts";
 import { joinLike, parentDir } from "../lib/os-path.ts";
 
@@ -148,10 +149,51 @@ export type RelayInstall =
   | { ok: true; from: string; kept?: string[] }
   | { ok: false; reason: string };
 
+/** The `<name>.old-…` copies moved aside beside `target`, by name. */
+function asideCopies(target: string): string[] {
+  const dir = parentDir(target);
+  const prefix = `${target.slice(dir.length + 1)}.old-`;
+  try {
+    return [...Deno.readDirSync(dir)]
+      .filter((e) => e.isFile && e.name.startsWith(prefix))
+      .map((e) => joinLike(dir, e.name));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Replace a copy that is in use. Windows refuses to overwrite or delete an executable that runs
+ * (an agent's `qutty-mcp.exe` lives as long as its session, and kept shells carry sessions across
+ * restarts), but it lets one be renamed: the running copy is moved aside to
+ * `<name>.old-<pid>-<time>` and keeps running from there, and the new one takes its name. False
+ * (and the old copy back in place) when that fails too.
+ */
+function replaceInUse(target: string, bytes: Uint8Array): boolean {
+  const aside = `${target}.old-${Deno.pid}-${Date.now()}`;
+  try {
+    renamePath(target, aside);
+  } catch {
+    return false;
+  }
+  try {
+    writeFileAtomic(target, bytes, 0o755);
+    return true;
+  } catch {
+    try {
+      renamePath(aside, target);
+    } catch { /* the next start installs it */ }
+    return false;
+  }
+}
+
 /**
  * Copy the relay to each of `targets` (`qutty-mcp.exe`, `qutty-hook.exe`) unless it is there
  * already, byte for byte. A copy in use (an agent from an earlier run holds `qutty-mcp.exe` open)
- * cannot be replaced on Windows: it is kept, and the next start tries again.
+ * cannot be overwritten on Windows: it is renamed aside and the new copy takes its place
+ * ({@linkcode replaceInUse}); the copies moved aside by earlier starts are removed once nothing
+ * runs them any more. Only when even the rename fails is the old copy kept (`kept`), and the next
+ * start tries again.
  */
 export function installRelay(
   targets: readonly string[],
@@ -181,12 +223,16 @@ export function installRelay(
   }
   const failed: string[] = [];
   for (const target of targets) {
+    // Copies moved aside by an earlier start: removed once their agents have ended (a running
+    // one cannot be deleted, and stays for the next start).
+    for (const old of asideCopies(target)) removeFile(old);
     const have = readBytes(target);
     if (have && sameBytes(have, bytes)) continue;
     try {
       writeFileAtomic(target, bytes, 0o755);
     } catch (e) {
-      // In use: the old copy keeps serving (it speaks the same protocol).
+      if (replaceInUse(target, bytes)) continue;
+      // In use and not even renamable: the old copy keeps serving (same protocol).
       failed.push(`${target}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }

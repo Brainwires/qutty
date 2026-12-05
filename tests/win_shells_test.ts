@@ -683,3 +683,63 @@ Deno.test("self-test lines: each shell's own syntax, and never the answer itself
   assertEquals(printVarLine("powershell", "QP", "X"), 'echo "QP<$env:X>"');
   assertEquals(printVarLine("cmd", "QP", "X"), "echo QP^<%X%^>");
 });
+
+// Git for Windows (2.38+) and WSL 2.x add their profiles through fragment files: settings.json
+// holds only a stub (guid, name, source) with no command line. Before, such a default profile was
+// dropped and Qutty's default fell back to PowerShell.
+Deno.test("shell detection: fragment profiles (Git, Microsoft.WSL) resolve, and one can be the default", async () => {
+  const settings = wtSettingsPaths("C:\\Users\\me\\AppData\\Local");
+  const text = JSON.stringify({
+    defaultProfile: "{2ece5bfe-50ed-5f3a-ab87-5cd4baafed2b}",
+    profiles: {
+      list: [
+        {
+          guid: "{61c54bbd-c2c6-5271-96e7-009a87ff44bf}",
+          name: "Windows PowerShell",
+          commandline:
+            "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        },
+        {
+          guid: "{2ece5bfe-50ed-5f3a-ab87-5cd4baafed2b}",
+          name: "Git Bash",
+          source: "Git",
+          hidden: false,
+        },
+        {
+          guid: "{51855cb2-8cce-5362-8f54-464b92b32386}",
+          name: "Ubuntu-24.04",
+          source: "Microsoft.WSL",
+          hidden: false,
+        },
+      ],
+    },
+  });
+  assertEquals(parseWtSettings(text, ENV).map((p) => [p.target, p.isDefault]), [
+    [{
+      kind: "program",
+      program: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    }, false],
+    [{ kind: "gitBash" }, true],
+    [{ kind: "wsl", distro: "Ubuntu-24.04" }, false],
+  ]);
+  const d = machine({
+    files: { [settings[0]]: text },
+    programs: { powershell: POWERSHELL, cmd: CMD, wsl: WSL_EXE },
+    exists: [GIT_BASH, POWERSHELL],
+    reg: {
+      "HKLM\\SOFTWARE\\GitForWindows\\InstallPath": "C:\\Program Files\\Git",
+    },
+  });
+  const shells = await findWindowsShells(d);
+  assertEquals(shells[0], {
+    path: GIT_BASH,
+    label: "Git Bash",
+    isDefault: true,
+  });
+  assert(
+    shells.some((s) =>
+      s.path === "wsl:Ubuntu-24.04" && s.label === "Ubuntu-24.04"
+    ),
+    JSON.stringify(shells),
+  );
+});

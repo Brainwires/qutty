@@ -39,6 +39,12 @@ import {
   COMPANION_MODELS,
 } from "../lib/companion/settings.ts";
 import { PtyHost, resolveProgram } from "./pty.ts";
+import { killTree } from "./agent-process.ts";
+import { needsPromptFile } from "../lib/agent/spawn.ts";
+import { joinLike } from "../lib/os-path.ts";
+import { tempDir } from "./os/env.ts";
+import { removeFile } from "./os/remove.ts";
+import { writeFileAtomic } from "./libc.ts";
 import type { PtyDataEvent, PtyExitEvent } from "./pty.ts";
 import { detectOllama, OLLAMA_URL } from "./shell-agent.ts";
 import {
@@ -86,6 +92,8 @@ export class ClaudeCodeBrain implements BrainAdapter {
   #stopped = false;
   /** Windows: the piped process (no PTY host). */
   #child: { write(text: string): Promise<void>; kill(): void } | undefined;
+  /** Windows, a batch-file `claude`: the system prompt's file (removed at stop). */
+  #promptFile: string | undefined;
 
   constructor(opts: ClaudeCodeBrainOptions) {
     this.#opts = opts;
@@ -164,12 +172,27 @@ export class ClaudeCodeBrain implements BrainAdapter {
         !/^QUTTY_(SOCK|TILE_ID|HUB|TILE_TOKEN)$/i.test(k)
       ),
     );
+    // npm's claude.cmd: cmd.exe cannot carry the multi-line system prompt in an argument (the
+    // runtime refuses to start it), so it goes in a file, as a Coding tile's does.
+    const prompt = companionSystemPrompt(this.#opts.name);
+    if (needsPromptFile("windows", claude, prompt)) {
+      this.#promptFile ??= joinLike(
+        tempDir(),
+        `qutty-companion-prompt-${crypto.randomUUID()}.txt`,
+      );
+      writeFileAtomic(
+        this.#promptFile,
+        new TextEncoder().encode(prompt),
+        0o600,
+      );
+    }
     const child = new Deno.Command(claude, {
       args: claudeBrainFlags({
         claude,
         mcpConfig: this.#opts.mcpConfig,
         ...(this.#opts.model ? { model: this.#opts.model } : {}),
         ...(this.#opts.name ? { name: this.#opts.name } : {}),
+        ...(this.#promptFile ? { systemPromptFile: this.#promptFile } : {}),
       }),
       cwd: this.#opts.cwd,
       env,
@@ -182,11 +205,13 @@ export class ClaudeCodeBrain implements BrainAdapter {
     const encoder = new TextEncoder();
     this.#child = {
       write: (text) => writer.write(encoder.encode(text)),
-      kill: () => {
-        try {
-          child.kill();
-        } catch { /* exited */ }
-      },
+      // The whole tree: a claude.cmd's cmd.exe would go alone and leave node running.
+      kill: () =>
+        killTree(child.pid, () => {
+          try {
+            child.kill();
+          } catch { /* exited */ }
+        }),
     };
     const read = async (
       stream: ReadableStream<Uint8Array>,
@@ -239,6 +264,10 @@ export class ClaudeCodeBrain implements BrainAdapter {
     this.#stopped = true;
     this.#child?.kill();
     if (this.#host && this.#id) this.#host.kill(this.#id);
+    if (this.#promptFile) {
+      removeFile(this.#promptFile);
+      this.#promptFile = undefined;
+    }
   }
 
   #remember(line: string): void {

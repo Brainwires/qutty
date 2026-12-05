@@ -696,11 +696,16 @@ export function windowMenuItems(
   moves?: MoveMenuInput,
   platform: KeyPlatform = "mac",
 ): DesktopWindowMenuAppItem[] {
+  // Windows: the tiles' Ctrl+Alt+N is no menu accelerator. Ctrl+Alt is AltGr there, and the
+  // runtime matches a menu accelerator by the modifiers held alone, before the page sees the key:
+  // AltGr+7 (`{` on a German keyboard, AltGr+2..9 on a French one) would focus a tile instead of
+  // typing. The page's own key handler takes Ctrl+Alt+N only when the key types nothing else
+  // (lib/workspace/keys.ts), so the key still works; Settings → Keys shows it.
   const tiles = input.tiles.map((t, i): DesktopWindowMenuAppItem => ({
     id: tileItemId(t.id),
     label: t.minimized ? `${t.title} (minimized)` : t.title,
     checked: t.focused,
-    ...(i < 9
+    ...(i < 9 && platform !== "win"
       ? { accelerator: platformAccelerator(`CmdOrCtrl+${i + 1}`, platform)! }
       : {}),
   })).filter((t) => plain(t.id!, MAX_ID) && plain(t.label!, MAX_LABEL));

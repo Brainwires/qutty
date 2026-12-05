@@ -15,8 +15,10 @@ import {
   isWindowsHub,
   powershellQuote,
   shellQuote,
+  tomlQuoteFree,
   tomlString,
 } from "../lib/hub/launch.ts";
+import { parse as parseToml } from "@std/toml";
 import { HOOK_EVENTS } from "../lib/hub/hooks.ts";
 import { QUTTY_HOOK_SCRIPT, QUTTY_MCP_SCRIPT } from "../lib/hub/scripts.ts";
 import { grepMatcher, ScreenMirror } from "../lib/hub/mirror.ts";
@@ -140,24 +142,43 @@ Deno.test("Windows hook commands: Git Bash words for Claude Code, PowerShell for
 Deno.test("Windows Codex overrides: the exe as valid TOML, PowerShell hooks, trust keyed under C:\\", () => {
   const jane = hubPaths("C:\\Users\\Jane Doe");
   const args = codexHubArgs(jane);
+  // Literal strings: no `"` anywhere (a resume line typed into cmd.exe or Windows PowerShell).
   assertEquals(
     args[1],
-    'mcp_servers.qutty.command="C:\\\\Users\\\\Jane Doe\\\\.qutty\\\\bin\\\\qutty-mcp.exe"',
+    "mcp_servers.qutty.command='C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-mcp.exe'",
   );
+  for (const a of args) assert(!a.includes('"'), a);
   const stop = args.find((a) => a.startsWith("hooks.Stop="))!;
   assertStringIncludes(
     stop,
-    `command = ${
-      tomlString("& 'C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-hook.exe' codex")
-    }`,
+    "command = '''& 'C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-hook.exe' codex'''",
   );
   const state = args.at(-1)!;
   assertStringIncludes(
     state,
-    tomlString(
-      codexHookKey(CODEX_SESSION_FLAGS_SOURCE_WINDOWS, "Stop", 0),
-    ),
+    `'${codexHookKey(CODEX_SESSION_FLAGS_SOURCE_WINDOWS, "Stop", 0)}' = `,
   );
+  // As TOML they say what the basic strings said.
+  const value = (a: string) =>
+    parseToml(`v = ${a.slice(a.indexOf("=") + 1)}`).v;
+  assertEquals(value(args[1]), jane.mcp);
+  assertEquals(
+    (value(stop) as { hooks: { command: string }[] }[])[0].hooks[0].command,
+    "& 'C:\\Users\\Jane Doe\\.qutty\\bin\\qutty-hook.exe' codex",
+  );
+  assertEquals(
+    Object.keys(value(state) as Record<string, unknown>)[0],
+    codexHookKey(CODEX_SESSION_FLAGS_SOURCE_WINDOWS, "SessionStart", 0),
+  );
+  // A home with a `'` in it (O'Brien): a multi-line literal string, still no `"`.
+  const obrien = codexHubArgs(hubPaths("C:\\Users\\O'Brien"));
+  assertEquals(
+    value(obrien[1]),
+    "C:\\Users\\O'Brien\\.qutty\\bin\\qutty-mcp.exe",
+  );
+  for (const a of obrien) assert(!a.includes('"'), a);
+  assertEquals(tomlQuoteFree("a\nb"), tomlString("a\nb"));
+  assertEquals(tomlQuoteFree("ends'"), tomlString("ends'"));
   assertStringIncludes(state, codexHookHash(jane, "Stop"));
   // The hash follows the command: a Windows home's differs from a Mac's.
   assert(codexHookHash(jane, "Stop") !== codexHookHash(paths, "Stop"));

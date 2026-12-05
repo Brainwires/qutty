@@ -111,6 +111,7 @@ import type {
   CompanionDockFit,
   CompanionDockRequest,
   CompanionDockState,
+  DockPoint,
 } from "./companion/dock.ts";
 import type { CompanionKeyService } from "./companion/keys.ts";
 import type { LooksBackend } from "./companion/looks.ts";
@@ -538,6 +539,17 @@ export interface PtyBackend {
    * `dockFitRect`). `false` from any other window.
    */
   companionDockFit(fit: CompanionDockFit): Promise<boolean>;
+  /**
+   * A dock's page (called from that page): its companion was dragged and dropped, held by `grab`
+   * in the page; the hub tells its workspace window (`onCompanionDockDrop`). `false` from any
+   * other window.
+   */
+  companionDockDrop(grab: DockPoint): Promise<boolean>;
+  /**
+   * This window's companion was dropped in its dock, at `at` in this page (CSS px): it snaps to
+   * the nearest corner of the tile area (app/companion/companion-overlay.tsx).
+   */
+  onCompanionDockDrop(cb: (at: DockPoint) => void): () => void;
   /**
    * The companion's looks (Settings → Companion → Look): the user's look folders
    * (desktop/companion-looks.ts; the demo's, in memory: lib/companion/looks-demo.ts).
@@ -1212,6 +1224,11 @@ export function createDesktopBackend(
     async companionDockFit(fit) {
       return await hub.companionDockFit(fit);
     },
+    async companionDockDrop(grab) {
+      return await hub.companionDockDrop(grab);
+    },
+    onCompanionDockDrop: (cb) =>
+      onDesktopEvent<DockPoint>("hub", "companionDockDrop", cb),
     looks: {
       list: () => looks.list({}),
       get: (id) => looks.get({ id }),
@@ -2106,6 +2123,25 @@ export function createDemoBackend(): PtyBackend {
   if (pageParam("test") === "1") {
     (globalThis as { __e2eLooks?: DemoLooks }).__e2eLooks = demoLooks;
   }
+  // No dock in a browser page; the e2e suite stands in for the hub to a dock's page
+  // (`/companion/dock`): it shows the dock (`show`), reads the drops its page sends (`drops`), and
+  // tells a page a drop as the hub would (`drop`).
+  const dockStates = fanout<CompanionDockState>();
+  const dockDrops = fanout<DockPoint>();
+  const e2eDock = pageParam("test") === "1"
+    ? {
+      drops: [] as DockPoint[],
+      show: (state: Partial<CompanionDockState> = {}) =>
+        dockStates.emit({
+          ...DEMO_NO_DOCK,
+          ready: true,
+          shown: true,
+          ...state,
+        }),
+      drop: (at: DockPoint) => dockDrops.emit(at),
+    }
+    : undefined;
+  if (e2eDock) (globalThis as { __e2eDock?: unknown }).__e2eDock = e2eDock;
   const demoMoves = peerName
     ? createDemoMoves(peerName, {
       exportPty: (id) => exportShell(id),
@@ -2419,9 +2455,14 @@ export function createDemoBackend(): PtyBackend {
     // No native web view in a browser page: nothing to dock over.
     companionDock: () => Promise.resolve(DEMO_NO_DOCK),
     companionDockState: () => Promise.resolve(DEMO_NO_DOCK),
-    onCompanionDock: () => () => {},
+    onCompanionDock: (cb) => dockStates.on(cb),
     companionDockReady: () => Promise.resolve(null),
     companionDockFit: () => Promise.resolve(false),
+    companionDockDrop: (grab) => {
+      e2eDock?.drops.push(grab);
+      return Promise.resolve(false);
+    },
+    onCompanionDockDrop: (cb) => dockDrops.on(cb),
     looks: demoLooks,
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still

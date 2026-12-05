@@ -97,6 +97,8 @@ async function terminalShells(d: WinShellDeps): Promise<FoundShell[]> {
     for (const p of parseWtSettings(text, d.env)) {
       const found = p.target.kind === "wsl"
         ? wslShellPath(p.target.distro)
+        : p.target.kind === "gitBash"
+        ? await gitBash(d)
         : await d.resolve(p.target.program);
       if (found === undefined) continue;
       out.push({ path: found, label: p.name, isDefault: p.isDefault });

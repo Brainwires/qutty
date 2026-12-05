@@ -226,7 +226,8 @@ export const INSTALLS: Readonly<Record<string, InstallSpec>> = Object.freeze({
   },
   gemini: {
     id: "gemini",
-    label: "Gemini CLI",
+    // As the Terminal menu names it (lib/launcher.ts): API-key users; the rest use Antigravity.
+    label: "Gemini CLI (API key)",
     docs: GEMINI_DOCS,
     os: {
       darwin: GEMINI,

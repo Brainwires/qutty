@@ -7,7 +7,11 @@
 // companion stays in its place unseen.
 //
 // Nothing is asked before the support is known, and a close only once something was asked. Every
-// ask is a reaction to a layout change (a look of the dodge); no timer.
+// ask is a reaction to a layout change (a look of the dodge); no timer. A look taken in another
+// corner than the one asked for (the corner just changed: from Settings, or a drop in the dock)
+// asks nothing: the next look, in the new corner, places the dock there or closes it. The
+// companion dropped in its dock back in its own corner asks again as it was (`putBack`), which
+// moves the dock back from where the drag left it.
 
 import { useCallback, useEffect, useRef, useState } from "denext";
 import { windowCapabilities } from "denext/desktop/window";
@@ -37,6 +41,8 @@ export interface CompanionDock {
   avoidWeb: boolean;
   /** Where the companion settles (the dodge's looks). */
   onSpot(spot: CompanionSpot): void;
+  /** Put the dock back in its place (its companion was dropped in its own corner). */
+  putBack(): void;
 }
 
 /** Two asks that would place the dock the same. */
@@ -104,14 +110,17 @@ export function useCompanionDock(opts: UseCompanionDockOptions): CompanionDock {
   const ask: CompanionDockRequest = rect
     ? { open: true, rect, corner }
     : { open: false };
+  // A look from before the corner changed: wait for the next.
+  const stale = spot !== null && spot.corner !== corner;
   useEffect(() => {
-    if (!backend || sameAsk(ask, asked.current)) return;
+    if (!backend || stale || sameAsk(ask, asked.current)) return;
     asked.current = ask;
     backend.companionDock(ask).catch((e) =>
       console.warn("companion: could not place its dock", e)
     );
   }, [
     backend,
+    stale,
     ask.open,
     ask.corner,
     ask.rect?.x,
@@ -127,9 +136,16 @@ export function useCompanionDock(opts: UseCompanionDockOptions): CompanionDock {
     asked.current = { open: false };
   }, [backend]);
 
+  const putBack = useCallback(() => {
+    if (!backend || !asked.current.open) return;
+    backend.companionDock(asked.current).catch((e) =>
+      console.warn("companion: could not place its dock", e)
+    );
+  }, [backend]);
+
   const onSpot = useCallback((next: CompanionSpot) => {
     setSpot((was) =>
-      was && was.overWeb === next.overWeb &&
+      was && was.corner === next.corner && was.overWeb === next.overWeb &&
         Math.round(was.overlay.left) === Math.round(next.overlay.left) &&
         Math.round(was.overlay.top) === Math.round(next.overlay.top) &&
         Math.round(was.overlay.right) === Math.round(next.overlay.right) &&
@@ -144,5 +160,6 @@ export function useCompanionDock(opts: UseCompanionDockOptions): CompanionDock {
     docked: inWindow && docked && asked.current.open,
     avoidWeb: support !== null && !support.ok,
     onSpot,
+    putBack,
   };
 }

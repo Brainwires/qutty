@@ -170,3 +170,31 @@ Deno.test("runsOnOpen: exec bits and launcher extensions", () => {
   assertEquals(runsOnOpen("/a/.sh", 0o644), false);
   assertEquals(runsOnOpen("/a/x.py", null), true);
 });
+
+Deno.test("runsOnOpen (Windows): script hosts, installers, disk images; trailing dots and streams", () => {
+  for (
+    const f of [
+      "x.js",
+      "x.VBE",
+      "x.wsf",
+      "x.hta",
+      "x.scr",
+      "x.cpl",
+      "x.reg",
+      "x.url",
+      "x.appref-ms",
+      "x.msix",
+      "x.appinstaller",
+      "x.iso",
+      "x.vhdx",
+      "x.settingcontent-ms",
+    ]
+  ) assertEquals(runsOnOpen(`C:\\Downloads\\${f}`, null), true, f);
+  // Windows drops trailing dots and spaces: `evil.exe.` opens evil.exe.
+  assertEquals(runsOnOpen("C:\\Downloads\\evil.exe.", null), true);
+  assertEquals(runsOnOpen("C:\\Downloads\\evil.exe . ", null), true);
+  // An NTFS stream is not the name's extension.
+  assertEquals(runsOnOpen("C:\\Downloads\\a.exe:Zone.Identifier", null), true);
+  assertEquals(runsOnOpen("C:\\Downloads\\report.pdf", null), false);
+  assertEquals(runsOnOpen("C:\\Downloads\\notes.txt.", null), false);
+});

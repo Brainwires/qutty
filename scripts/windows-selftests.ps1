@@ -15,7 +15,10 @@
 #   persist  the PTY daemon's round trip: a shell kept in the daemon across a quit, found again by
 #            the next launch (two launches, desktop/persist-selftest.ts). On Windows the daemon
 #            listens on 127.0.0.1 with a port file and a token in the profile's LOCALAPPDATA
-#            (desktop/ptyd-tcp.ts).
+#            (desktop/ptyd-tcp.ts). Between the two launches, while the daemon runs, its folder's
+#            ACL is checked (only this user: what `icacls` lists).
+#   notify   a system notification (a toast) posted through the runtime's `notify` is not refused
+#            (desktop/notify-selftest.ts).
 #
 # With -Exe (a package) the app starts in the throwaway folder, not in this checkout, and without
 # QUTTY_RELAY, so the hub test finds only the relay the package carries beside its .exe.
@@ -28,7 +31,7 @@
 param(
   # The app to start; default: the source build, `deno task desktop`.
   [string]$Exe = "",
-  [string[]]$Tests = @("menus", "hub", "pty", "persist"),
+  [string[]]$Tests = @("menus", "hub", "pty", "persist", "notify"),
   # The first launch downloads the runtime and the dependencies: minutes on a fresh machine.
   [int]$TimeoutSec = 900
 )
@@ -87,6 +90,36 @@ function Invoke-Launch([string]$test, [string]$label, [string]$expect) {
   return $ok
 }
 
+# Between the two persist launches the daemon runs: its port file is in the profile's
+# `%LOCALAPPDATA%\org.qutty.Qutty\ptyd`, and that folder admits only this user (a protected ACL with
+# one entry, full control for the current user's SID, inherited by its files: desktop/os/acl-win32.ts).
+# What `icacls` on the folder shows, checked.
+function Test-PtydFolder {
+  $dir = Join-Path $env:LOCALAPPDATA "org.qutty.Qutty\ptyd"
+  Write-Host "::group::ptyd folder ($dir)"
+  try {
+    $port = Get-ChildItem -LiteralPath $dir -Filter "ptyd-*.port" -ErrorAction SilentlyContinue
+    Write-Host ($port | Select-Object Name, Length | Out-String)
+    & icacls $dir | Write-Host
+    $acl = Get-Acl -LiteralPath $dir
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $rules = @($acl.Access)
+    $only = $rules.Count -eq 1 -and
+      $rules[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]) -eq $me -and
+      $rules[0].AccessControlType -eq "Allow" -and
+      ($rules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq
+        [Security.AccessControl.FileSystemRights]::FullControl
+    $ok = $port -and $acl.AreAccessRulesProtected -and $only
+    if (-not $port) { Write-Host "no ptyd-*.port while the daemon runs" }
+    if (-not $acl.AreAccessRulesProtected) { Write-Host "the ACL inherits from its parent" }
+    if (-not $only) { Write-Host "the ACL admits more than $me" }
+    Write-Host ("ptyd folder: {0}" -f $(if ($ok) { "OK" } else { "FAILED" }))
+    return [bool]$ok
+  } finally {
+    Write-Host "::endgroup::"
+  }
+}
+
 $failed = @()
 try {
   $env:DENO_DIR = $denoDir
@@ -102,6 +135,7 @@ try {
     switch ($t) {
       "persist" {
         $ok = (Invoke-Launch "persist" "persist-1" "persist self-test: first launch: OK") -and
+        (Test-PtydFolder) -and
         (Invoke-Launch "persist" "persist-2" "persist self-test: OK")
       }
       # The terminal check is QUTTY_PTY_SELFTEST=1 (desktop/pty.ts).

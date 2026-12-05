@@ -1015,3 +1015,60 @@ Deno.test(
     await app.fake.quit();
   },
 );
+
+// The daemon died under the running app; the page starts a fresh shell in the tile and asks to
+// resume the agent there. The line must be written for that shell (cmd.exe on Windows here), as a
+// restore's is: it used to be a POSIX `cd -- … && claude …` whatever the shell, which cmd.exe and
+// Windows PowerShell refuse.
+Deno.test(
+  "keeper: an agent lost with the daemon is resumed with a line for the fresh shell",
+  async () => {
+    const dmn = daemon();
+    const files = memoryFiles();
+    const app = launch(dmn, files);
+    const typed: [string, string][] = [];
+    const sessions = new Map<string, string>();
+    const deps: KeeperDeps = {
+      ...app.deps,
+      agents: () => ({
+        agentOf: (id) =>
+          sessions.has(id)
+            ? { harness: "claude", session: sessions.get(id), cwd: TMP }
+            : {},
+        hubArgs: () => ["--hub"],
+        resumed: () => {},
+      }),
+      write: (id, text) => {
+        typed.push([id, text]);
+        return Promise.resolve();
+      },
+      later: (fn) => fn(),
+    };
+    await app.keeper.start(deps);
+    app.workspaces.join("main", "ws-a");
+    const t = await app.sessions.spawn(
+      { cols: 80, rows: 24, shell: SH },
+      { id: "main" },
+    );
+    assert(app.sessions.remoteIds().includes(t.id), "it runs in the daemon");
+    sessions.set(t.id, "sess-9");
+    app.workspaces.save("ws-a", SNAPSHOT_FOR(t.id));
+    const lost: string[][] = [];
+    app.keeper.onShellsLost((l) => void lost.push(l.ptys));
+    // The daemon goes away (its connections close).
+    await app.exit();
+    await until("the loss", () => lost.length === 1);
+    assertEquals(lost[0], [t.id]);
+    // The page's fresh shell in that tile, then the resume.
+    const fresh = await app.sessions.spawn(
+      { cols: 80, rows: 24, shell: SH, cwd: TMP },
+      { id: "main" },
+    );
+    assert(app.keeper.resumeLost(t.id, fresh.id));
+    assertEquals(typed.length, 1);
+    assertEquals(typed[0][0], fresh.id);
+    assertEquals(typed[0][1], resumeIn(app, fresh.id, TMP, "sess-9"));
+    if (WINDOWS) assert(!typed[0][1].includes("cd --"), typed[0][1]);
+    await app.sessions.disposeAll();
+  },
+);

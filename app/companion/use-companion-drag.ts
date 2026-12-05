@@ -9,12 +9,28 @@
 //
 // In the floating companion's own window (app/companion/floating-companion.tsx) a drag moves the
 // window instead (`mover`): by the pointer's movement on screen (`screenX` / `screenY`, since the
-// page moves with the window), with no corner to snap to.
+// page moves with the window), with no corner to snap to. In a dock over a web tile the window moves
+// the same way, and the drop goes to the workspace window through the hub, told the point the
+// companion was held by (`grab`; app/companion/use-floating-window.ts): that window snaps it to the
+// corner of its tile area with {@linkcode dropCorner}, as a drop here does.
 
 import { useEffect, useRef, useState } from "denext";
 import type { CompanionCorner } from "../../lib/companion/protocol.ts";
-import { isDrag, nearestCorner } from "../../lib/companion/drag.ts";
+import { cornerIn, isDrag } from "../../lib/companion/drag.ts";
 import type { Point } from "../../lib/companion/face-life.ts";
+
+/**
+ * The corner a drop at `at` (the page's client coordinates) snaps the companion in `overlay` to:
+ * the nearest corner of its offset parent, the tile area (the page where it has none).
+ */
+export function dropCorner(
+  overlay: HTMLElement | null,
+  at: Point,
+): CompanionCorner {
+  const area = overlay?.offsetParent?.getBoundingClientRect() ??
+    { left: 0, top: 0, width: innerWidth, height: innerHeight };
+  return cornerIn(at, area);
+}
 
 export interface CompanionDragOptions {
   /** The poke target: the press starts on it. */
@@ -33,8 +49,11 @@ export interface WindowMover {
   start(): void;
   /** The pointer has moved (`dx`, `dy`) on screen since the press. */
   moveBy(dx: number, dy: number): void;
-  /** The drag ended (`cancelled`: put the window back). */
-  end(cancelled: boolean): void;
+  /**
+   * The drag ended (`cancelled`: put the window back); `grab` is where the companion was held, in
+   * the page (where the press began: the page moved with the pointer).
+   */
+  end(cancelled: boolean, grab: Point): void;
 }
 
 /** What the overlay needs to know of a drag. */
@@ -76,10 +95,11 @@ export function useCompanionDrag(opts: CompanionDragOptions): CompanionDrag {
     /** The press is over: put the overlay back in its corner's place; whether it was a drag. */
     const end = (cancelled = true) => {
       const was = press?.dragging === true;
+      const grab = press?.start ?? { x: 0, y: 0 };
       press = null;
       move(0, 0);
       if (was) {
-        optsRef.current.mover?.end(cancelled);
+        optsRef.current.mover?.end(cancelled, grab);
         setDragging(false);
       }
       return was;
@@ -113,19 +133,18 @@ export function useCompanionDrag(opts: CompanionDragOptions): CompanionDrag {
     };
     const onUp = (e: PointerEvent) => {
       if (!mine(e)) return;
-      const area = optsRef.current.overlay.current?.offsetParent;
       if (!end(false)) return;
       // The click this release brings comes in the same task; nothing later is swallowed.
       swallow.current = true;
       clearTimeout(clear);
       clear = setTimeout(() => swallow.current = false, 0);
       if (optsRef.current.mover) return;
-      const box = area?.getBoundingClientRect() ??
-        { left: 0, top: 0, width: innerWidth, height: innerHeight };
-      optsRef.current.onDrop(nearestCorner(
-        { x: e.clientX - box.left, y: e.clientY - box.top },
-        box,
-      ));
+      optsRef.current.onDrop(
+        dropCorner(optsRef.current.overlay.current, {
+          x: e.clientX,
+          y: e.clientY,
+        }),
+      );
     };
     const onCancel = (e: PointerEvent) => {
       if (mine(e)) end();
