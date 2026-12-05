@@ -40,6 +40,32 @@ On Windows, `scripts\windows-selftests.ps1 -Tests webtrap` with
 build keeps that variable; a packaged build without DevTools clears it, and the
 run falls back to the snapshot).
 
+## An instrumented sign-in (a person at the keyboard)
+
+The CI runs never type, so they stop at Google's identifier page. To see what
+happens at the account step and after (the "Something went wrong" page), one
+person signs in by hand while the trap records, on a machine where a window may
+open (macOS: the MacBook, never the Mac mini):
+
+```sh
+git checkout feat/web-api-trap
+export DENO_DIR="$HOME/Library/Caches/deno"     # keep the dependency cache
+HOME=$(mktemp -d) QUTTY_PTY_SELFTEST=webtrap QUTTY_WEB_TRAP_WATCH=300 \
+  QUTTY_WEB_TRAP_URL=https://accounts.google.com/ \
+  QUTTY_WEB_TRAP_OUT=/tmp/wkwebview-watch.json deno task desktop
+```
+
+A web view opens as a web tile would (same partition and policies, popups
+`deny`) on that URL, in a fresh profile (the temporary HOME); sign in in it as
+usual within the 300 s. Nothing typed is read: the late trap records each
+request's method, URL path and parameter names, status and size (batchexecute
+error codes only, never a body), WebAuthn calls with their options and outcome,
+and every change of the page's headings with its time (emails masked), so the
+moment the error view appears lines up with the requests before it. The JSON is
+rewritten every 2 s;
+`deno run --allow-read scripts/web-trap-report.ts /tmp/wkwebview-watch.json`
+prints its timeline.
+
 ## The page
 
 Google's OAuth 2.0 Playground client, a public, stable authorize URL that shows
@@ -105,6 +131,15 @@ passkey step) are out of its reach.
   ("Something went wrong"), `signin` (the identifier field is there) or
   `unknown`.
 
+- **The late trap** (WKWebView, WebKitGTK, and WebView2 without CDP): the same
+  trap, installed in the page's world as soon as each document lets it (a
+  nonce'd `<script>`, tried every 250 ms), so it records everything the page
+  does from then on, but not what ran before it.
+- **A timeline** (every engine with a trap): each request made through `fetch`,
+  XHR or `sendBeacon` (method, origin and path with parameter names and
+  `rpcids`, status, size, and the numeric codes of a batchexecute `["er", …]`
+  envelope; never a body) and each change of the page's headings, with its time.
+
 ### Keeping the trap invisible
 
 Wrappers keep the original's `name`, `length`, property attributes and
@@ -119,17 +154,18 @@ properties) are not trapped; the surface has their values.
 
 ## Limits
 
-- **WKWebView and WebKitGTK get no document-start trap.** Denext 4.25 has no
-  init-script option for a web view, and `evaluate` runs in an isolated world
-  (`laufey-webview`) that sees none of the page's globals. For these engines the
-  record is the surface after load, in the page's world (a `<script>` carrying
-  the page's CSP nonce, through a Trusted Types policy where the page enforces
-  them; `main.injection` in the record says whether it ran), and the URLs the
-  view went through. The list of what Google probes comes from the Chromium
-  runs; the WebKit columns give each engine's answer to the same APIs. A
-  document-start trap there needs a Denext option for init scripts in the page
-  world (WKUserScript / `webkit_user_content_manager_add_script` already exist
-  in Laufey for its own shims).
+- **WKWebView and WebKitGTK get no document-start trap** (they get the late
+  trap). Denext 4.25 has no init-script option for a web view, and `evaluate`
+  runs in an isolated world (`laufey-webview`) that sees none of the page's
+  globals. For these engines the record is the surface after load, in the page's
+  world (a `<script>` carrying the page's CSP nonce, through a Trusted Types
+  policy where the page enforces them; `main.injection` in the record says
+  whether it ran), and the URLs the view went through. The list of what Google
+  probes comes from the Chromium runs; the WebKit columns give each engine's
+  answer to the same APIs. A document-start trap there needs a Denext option for
+  init scripts in the page world (WKUserScript /
+  `webkit_user_content_manager_add_script` already exist in Laufey for its own
+  shims).
 - No request log for the WebKit engines (no network observation in Denext), and
   WebView2's CDP endpoint did not come up in CI (see [Open items](#open-items)).
 - No user gesture can be given through Denext: popups opened by the self-test
@@ -213,17 +249,62 @@ app's code, not for pages in a web view.
 
 ## Results
 
-Run [47521253632](https://github.com/Brainwires/qutty/actions/runs/47521253632)
+Run [47524807662](https://github.com/Brainwires/qutty/actions/runs/47524807662)
 (artifacts `web-trap-wkwebview`, `web-trap-webview2`, `web-trap-webkitgtk`,
 `web-trap-chrome`, `web-trap-report`; the full side-by-side tables are
-`report.md` in `web-trap-report`). Earlier runs 47517522977 and 47519143870 gave
-the same values. GitHub's images: Chrome 158 (Linux), WebView2 158.0.4370.45
-(Windows Server 2025), WKWebView (macOS 15, arm64), WebKitGTK 4.1 (Ubuntu
-24.04).
+`report.md` in `web-trap-report`). Earlier runs 47517522977, 47519143870 and
+47521253632 gave the same values. GitHub's images: Chrome 158 (Linux), WebView2
+158.0.4370.45 (Windows Server 2025), WKWebView (macOS 15, arm64), WebKitGTK 4.1
+(Ubuntu 24.04).
 
 This is evidence, not a diagnosis. Without credentials the runs stop at Google's
 identifier page; the "Something went wrong" page the user saw comes later in the
 flow (after the email), so no run reached it.
+
+### WKWebView, direct: the user's path
+
+The user's failing sign-in loaded accounts.google.com directly in a web tile on
+macOS, so this is the run that matters most (`wkwebview-deny-direct.json`):
+
+- Google's server put it in the `GeneralOAuthLite` flow (`continue` =
+  `/signin/oauth/legacy/consent`, an extra "Developer info" heading), the flow
+  headless Chrome gets; headful Chrome, WebView2 and WebKitGTK got
+  `GeneralOAuthFlow` (`/signin/oauth/v3/consent`).
+- The page reached the identifier page (`signin`); no error page, no failed
+  request.
+- WebAuthn: `isConditionalMediationAvailable()` is `false` (Chrome, WebView2:
+  `true`), and a `credentials.get` for `google.com` is refused at once with
+  `NotAllowedError` ("not allowed by the user agent or the platform in the
+  current context").
+- The late trap was in the page's world 0.6 s after the view first reported the
+  URL (before that the document was still `about:blank`). From then on the page
+  read `navigator.webdriver`, `platform`, `hardwareConcurrency`,
+  `maxTouchPoints`, `screen.*`, `devicePixelRatio`, the time zone offset and
+  `isSecureContext`, and asked `permissions.query({ name: "notifications" })`
+  (rejected with a TypeError, as on the other engines); it made no request in
+  its 10 s. The WebAuthn checks Chrome's trace shows ran before the trap was in.
+- Bridges in its page world: `webkit.messageHandlers.__laufeyWebViewConsole` and
+  `__laufeyWebViewContextMenu`, non-native `console.*` and `Clipboard.readText`.
+
+**How far an anonymous run gets:** the identifier page, on every engine. Past it
+Google needs an email; the account step, the challenge step
+(`/v3/signin/challenge/*`, batchexecute calls) and the "Something went wrong"
+view come after it, so the error view cannot appear in these runs. The
+instrumented run above records exactly that stretch.
+
+### Requests around the identifier page (timeline)
+
+From the late trap (WebKit engines) and the CDP trap (Chrome), after each was
+in:
+
+| engine         | requests seen                                                                                              |
+| -------------- | ---------------------------------------------------------------------------------------------------------- |
+| Chrome headful | 2 × `sendBeacon play.google.com/log`, `POST /v3/signin/_/AccountsSignInUi/browserinfo` → 200 (91 bytes)    |
+| WebView2       | 2 × `sendBeacon play.google.com/log` (and Google's conditional `credentials.get`, caught by the late trap) |
+| WKWebView      | none in 10 s after the trap was in                                                                         |
+| WebKitGTK      | 2 × `sendBeacon play.google.com/log`, `POST /v3/signin/_/AccountsSignInUi/browserinfo` → 200 (91 bytes)    |
+
+No 4xx/5xx and no batchexecute error envelope in any of them.
 
 ### Verdicts
 
@@ -388,10 +469,9 @@ the CDP-launched Chrome baseline), `Notification.permission`, storage access
 
 - **The "Something went wrong" page itself**: it needs a real account (email
   entered, then the password / passkey step), which these runs never do. The
-  trap records everything up to the identifier page; the next step is a run on
-  the user's MacBook with their account, typed by the user, while
-  `QUTTY_PTY_SELFTEST=webtrap`-style recording runs (not done here: no
-  credentials).
+  trap records everything up to the identifier page; the next step is the
+  [instrumented sign-in](#an-instrumented-sign-in-a-person-at-the-keyboard) on
+  the user's MacBook, typed by the user (not done here: no credentials).
 - **WebView2 under CDP did not come up**: the app process has
   `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` and
   `LAUFEY_INSPECTABLE=1`, but the `msedgewebview2.exe` browser process was

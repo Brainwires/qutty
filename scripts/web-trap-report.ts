@@ -260,7 +260,8 @@ for (const r of runs) {
         ? String(p.value ?? "")
         : String(p.value ?? p.settled ?? p.threw ?? "");
       const codes = Array.isArray(a.codes) ? a.codes.join(" ") : "";
-      const bad = (typeof p.value === "number" && p.value >= 400) || codes ||
+      const bad = (typeof p.value === "number" && p.value >= 400) ||
+        /(^| )er,/.test(codes) ||
         /failed|rejected/.test(status);
       return [
         t ? String(t - t0) : "·",
