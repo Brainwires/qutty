@@ -26,6 +26,8 @@ interface SurfaceOptions {
   source?: string;
   /** In the page's world: the event type to hand the result back with. */
   report?: string;
+  /** A global of the evaluating world that holds the result as it grows (read on a timeout). */
+  partial?: string;
 }
 
 /** The surface, run in the page as `(${surface})(options)`: self-contained. */
@@ -34,6 +36,7 @@ async function surface(opts: SurfaceOptions): Promise<Record<string, unknown>> {
   type Any = any;
   const W = globalThis as Any;
   const out: Record<string, Any> = {};
+  if (opts.partial) W[opts.partial] = out;
   const nativeText = Function.prototype.toString;
   const short = (v: Any): Any => {
     if (v === null || v === undefined) return v;
@@ -127,37 +130,6 @@ async function surface(opts: SurfaceOptions): Promise<Record<string, unknown>> {
   );
   take("window.isSecureContext", () => W.isSecureContext);
   take("document.hasFocus()", () => W.document.hasFocus());
-  if (opts.active && PKC && N.credentials?.get) {
-    const host = String(W.location.hostname);
-    const rpId = host.endsWith("google.com") ? "google.com" : host;
-    const challenge = crypto.getRandomValues(new Uint8Array(32));
-    const ask = (mediation: string | undefined, ms: number) => () => {
-      const ctl = new AbortController();
-      setTimeout(() => ctl.abort(), ms);
-      return N.credentials.get({
-        ...(mediation ? { mediation } : {}),
-        signal: ctl.signal,
-        publicKey: {
-          challenge,
-          rpId,
-          allowCredentials: [],
-          userVerification: "preferred",
-          timeout: ms,
-        },
-      });
-    };
-    out["active.rpId"] = { value: rpId };
-    await settle(
-      "active: credentials.get (conditional, aborted after 3 s)",
-      ask("conditional", 3000),
-      6000,
-    );
-    await settle(
-      "active: credentials.get (modal, empty allowCredentials, aborted after 3 s)",
-      ask(undefined, 3000),
-      6000,
-    );
-  }
 
   // -- The user agent and its hints. -----------------------------------------------------------
   take("navigator.userAgent", () => N.userAgent);
@@ -287,6 +259,7 @@ async function surface(opts: SurfaceOptions): Promise<Record<string, unknown>> {
   await settle("navigator.storage.persisted()", () => N.storage?.persisted?.());
   take("window.crossOriginIsolated", () => W.crossOriginIsolated);
   take("window.top === window", () => W.top === W);
+  take("window.opener", () => W.opener);
 
   // -- Screen, window, media queries. ----------------------------------------------------------
   for (
@@ -415,7 +388,7 @@ async function surface(opts: SurfaceOptions): Promise<Record<string, unknown>> {
       W.document.addEventListener(report, (e: Any) => resolve(e.detail), {
         once: true,
       });
-      setTimeout(() => resolve(null), 30_000);
+      setTimeout(() => resolve(null), 10_000);
     });
     let injected = "not tried";
     try {
@@ -423,22 +396,110 @@ async function surface(opts: SurfaceOptions): Promise<Record<string, unknown>> {
       const nonced = W.document.querySelector("script[nonce]");
       const nonce = nonced?.nonce || nonced?.getAttribute("nonce") || "";
       if (nonce) s.nonce = nonce;
-      s.textContent = `(${opts.source})(${
+      const code = `(${opts.source})(${
         JSON.stringify({ active: false, report })
       }).then((r) => document.dispatchEvent(new CustomEvent(${
         JSON.stringify(report)
       }, { detail: JSON.stringify(r) })));`;
+      // Under Trusted Types (Google's pages) a script's text must come from a policy; the
+      // page's CSP may refuse a policy of this name, which the record then says.
+      let text: Any = code;
+      if (W.trustedTypes?.createPolicy) {
+        try {
+          text = W.trustedTypes.createPolicy(
+            `qutty-trap-${Math.random().toString(36).slice(2)}`,
+            { createScript: (x: string) => x },
+          ).createScript(code);
+        } catch (e: Any) {
+          injected = `no Trusted Types policy: ${e?.name}: ${e?.message}; `;
+        }
+      }
+      s.textContent = text;
       (W.document.head ?? W.document.documentElement).append(s);
       s.remove();
-      injected = nonce ? "with the page's nonce" : "without a nonce";
+      injected = (injected === "not tried" ? "" : injected) +
+        (nonce ? "with the page's nonce" : "without a nonce");
     } catch (e: Any) {
-      injected = `failed: ${e?.name}: ${e?.message}`;
+      injected = `${
+        injected === "not tried" ? "" : injected
+      }failed: ${e?.name}: ${e?.message}`;
     }
     const detail = await main;
     out["main.injection"] = { value: injected };
     out.main = detail
       ? { value: JSON.parse(String(detail)) }
       : { missing: true, note: "no answer: the page's CSP refused it?" };
+  }
+  if (opts.active && PKC && N.credentials?.get) {
+    const host = String(W.location.hostname);
+    const rpId = host.endsWith("google.com") ? "google.com" : host;
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+    const ask = (mediation: string | undefined, ms: number) => () => {
+      const ctl = new AbortController();
+      setTimeout(() => ctl.abort(), ms);
+      return N.credentials.get({
+        ...(mediation ? { mediation } : {}),
+        signal: ctl.signal,
+        publicKey: {
+          challenge,
+          rpId,
+          allowCredentials: [],
+          userVerification: "preferred",
+          timeout: ms,
+        },
+      });
+    };
+    out["active.rpId"] = { value: rpId };
+    await settle(
+      "active: credentials.get (conditional, aborted after 3 s)",
+      ask("conditional", 3000),
+      6000,
+    );
+    await settle(
+      "active: credentials.get (modal, empty allowCredentials, aborted after 3 s)",
+      ask(undefined, 3000),
+      6000,
+    );
+  }
+  // -- Popups, last: in a `same-view` web view the popup replaces this page. -------------------
+  if (opts.active) {
+    await settle("active: window.open (no user gesture)", async () => {
+      const w = W.open(
+        `${W.location.origin}/robots.txt?qutty-trap`,
+        "_blank",
+        "popup,width=420,height=420",
+      );
+      if (!w) return "null (nothing opened)";
+      const res: Record<string, Any> = { returned: "a window" };
+      await new Promise((r) => setTimeout(r, 2500));
+      for (
+        const [k, f] of [
+          ["closed", () => w.closed],
+          ["openerIsThisWindow", () => w.opener === W],
+          ["url", () => String(w.location.href).slice(0, 120)],
+        ] as [string, () => Any][]
+      ) {
+        try {
+          res[k] = f();
+        } catch (e: Any) {
+          res[k] = `${e?.name}: ${String(e?.message).slice(0, 80)}`;
+        }
+      }
+      try {
+        const got = new Promise((r) => {
+          w.addEventListener("message", (e: Any) => r(String(e.data)));
+          setTimeout(() => r("no message"), 1500);
+        });
+        w.postMessage("qutty-trap-ping", "*");
+        res.postMessage = await got;
+      } catch (e: Any) {
+        res.postMessage = `${e?.name}: ${String(e?.message).slice(0, 80)}`;
+      }
+      try {
+        w.close();
+      } catch { /* gone */ }
+      return res;
+    }, 9000);
   }
   return out;
 }
@@ -459,12 +520,18 @@ export function surfaceStartScript(key: string, active: boolean): string {
   const src = surface.toString();
   const k = JSON.stringify(key);
   return `globalThis[${k}] = null; (${src})(${
-    JSON.stringify({ active, source: src })
+    JSON.stringify({ active, source: src, partial: `${key}:partial` })
   }).then((r) => { globalThis[${k}] = JSON.stringify(r); },
   (e) => { globalThis[${k}] = JSON.stringify({ error: String(e) }); }); 0`;
 }
 
-/** The JSON {@linkcode surfaceStartScript} kept, or `null` while it runs. */
+/**
+ * What {@linkcode surfaceStartScript} has so far, as JSON `{ done, data }`: the result once it
+ * ended, else what it recorded until now.
+ */
 export function surfaceReadScript(key: string): string {
-  return `globalThis[${JSON.stringify(key)}] ?? null`;
+  const k = JSON.stringify(key);
+  const p = JSON.stringify(`${key}:partial`);
+  return `globalThis[${k}] ? JSON.stringify({ done: true, data: JSON.parse(globalThis[${k}]) })
+  : JSON.stringify({ done: false, data: globalThis[${p}] ?? null })`;
 }

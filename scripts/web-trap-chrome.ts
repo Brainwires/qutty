@@ -63,8 +63,10 @@ const chrome = new Deno.Command(args.chrome!, {
     blank,
   ],
   stdout: "null",
-  stderr: "null",
+  stderr: "piped",
 }).spawn();
+// Chrome's own messages, kept for the record when it does not come up.
+const chromeErr = new Response(chrome.stderr).text();
 
 const run: TrapRun = {
   engine,
@@ -88,7 +90,11 @@ try {
       )[0];
     } catch { /* not yet */ }
   }
-  if (!port) throw new Error("Chrome wrote no DevToolsActivePort");
+  if (!port) {
+    throw new Error(
+      "Chrome wrote no DevToolsActivePort (its stderr is in the notes)",
+    );
+  }
   for (let i = 0; i < 100 && local.length === 0; i++) {
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -113,6 +119,10 @@ try {
     chrome.kill("SIGKILL");
   } catch { /* already gone */ }
   await chrome.status;
+  const err = (await chromeErr).trim();
+  if (err && (run.notes.length || run.probes.length === 0)) {
+    run.notes.push(`chrome stderr: ${err.slice(-3000)}`);
+  }
   await server.shutdown();
   await Deno.remove(profile, { recursive: true }).catch(() => {});
 }

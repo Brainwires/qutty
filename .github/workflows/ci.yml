@@ -433,6 +433,9 @@ jobs:
         shell: pwsh
         env:
           WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: --remote-debugging-port=9333
+          # Without it Laufey clears that variable for a launch it takes for a packaged one (the
+          # compiled app beside its runtime). It only lets DevTools open; pages can't see it.
+          LAUFEY_INSPECTABLE: "1"
         run: |
           New-Item -ItemType Directory -Force (Split-Path $env:QUTTY_WEB_TRAP_OUT) | Out-Null
           powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests webtrap
@@ -444,7 +447,7 @@ jobs:
           path: ${{ runner.temp }}/web-trap/
           if-no-files-found: warn
 
-  # The trap's baseline: real Chrome on the same page with the same trap over CDP, headless (new)
+  # The trap's baseline: real Google Chrome on the same page with the same trap over CDP, headless (new)
   # and headful (under xvfb-run).
   web_trap_chrome:
     name: Web API trap (Chrome)
@@ -457,15 +460,12 @@ jobs:
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
-      - id: chrome
-        uses: browser-actions/setup-chrome@v2
-        with:
-          chrome-version: stable
       - run: sudo apt-get install -y -qq --no-install-recommends xvfb xauth
+      # The image's own Google Chrome (branded stable, with its AppArmor profile), not Chrome for
+      # Testing: the baseline is the browser a user has.
       - name: Chrome, headless and headful
-        env:
-          CHROME: ${{ steps.chrome.outputs.chrome-path }}
         run: |
+          CHROME="$(command -v google-chrome || command -v google-chrome-stable)"
           OUT="$RUNNER_TEMP/web-trap"
           mkdir -p "$OUT"
           "$CHROME" --version

@@ -33,8 +33,14 @@ const ORDER = [
   "wkwebview",
   "webkitgtk",
 ];
-runs.sort((a, b) => ORDER.indexOf(a.engine) - ORDER.indexOf(b.engine));
-const engines = runs.map((r) => r.engine);
+/** A run's column: its engine and, for a web view, its popup mode. */
+const label = (r: TrapRun) => r.popups ? `${r.engine} [${r.popups}]` : r.engine;
+const rank = (r: TrapRun) => {
+  const i = ORDER.findIndex((e) => r.engine.startsWith(e));
+  return (i < 0 ? ORDER.length : i) * 10 + (r.popups === "deny" ? 0 : 1);
+};
+runs.sort((a, b) => rank(a) - rank(b));
+const engines = runs.map(label);
 
 /** One cell: a surface entry in short form. */
 function cell(entry: unknown): string {
@@ -43,7 +49,12 @@ function cell(entry: unknown): string {
   let s: string;
   if (e.threw) s = `throws ${e.threw}`;
   else if (e.missing) s = "missing";
-  else s = typeof e.value === "string" ? e.value : JSON.stringify(e.value);
+  else if (e === null || typeof e !== "object") s = String(e);
+  else {
+    s = typeof e.value === "string"
+      ? e.value
+      : String(JSON.stringify(e.value) ?? "undefined");
+  }
   return s.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 160);
 }
 
@@ -77,6 +88,13 @@ const table = (head: string[], rows: string[][]) => {
 out.push("## Runs", "");
 table(["", ...engines], [
   ["mode", ...runs.map((r) => r.mode)],
+  ["popups (allowPopups)", ...runs.map((r) => r.popups ?? "· (browser)")],
+  [
+    "new-window events",
+    ...runs.map((r) =>
+      r.newWindows === undefined ? "·" : r.newWindows.join("; ") || "none"
+    ),
+  ],
   ["surface world", ...runs.map(worldOf)],
   ["verdict", ...runs.map((r) => `**${r.page?.verdict ?? "?"}**`)],
   ["signals", ...runs.map((r) => (r.page?.signals ?? []).join("; ") || "·")],
@@ -108,7 +126,7 @@ table(
 );
 const calls = runs.flatMap((r) =>
   r.probes.filter((p) => /CredentialsContainer|PublicKeyCredential/.test(p.api))
-    .map((p) => [r.engine, p] as const)
+    .map((p) => [label(r), p] as const)
 );
 if (calls.length) {
   out.push("What the page itself called:", "");
@@ -151,9 +169,9 @@ for (const r of runs) {
     }`;
     if (!probed.has(k)) probed.set(k, new Map());
     const m = probed.get(k)!;
-    const was = m.get(r.engine);
+    const was = m.get(label(r));
     if (was) was.count += p.count;
-    else m.set(r.engine, { ...p });
+    else m.set(label(r), { ...p });
   }
 }
 const probedRows = [...probed.entries()].sort(([a], [b]) => a.localeCompare(b))
@@ -165,7 +183,7 @@ const probedRows = [...probed.entries()].sort(([a], [b]) => a.localeCompare(b))
     return [
       `\`${k.slice(0, 120).replaceAll("|", "\\|")}\``,
       ...runs.map((r) => {
-        const p = m.get(r.engine);
+        const p = m.get(label(r));
         if (!p) return r.mode === "cdp" ? "not probed" : "n/a";
         const v = p.threw
           ? `throws ${p.threw}`
@@ -200,7 +218,7 @@ table(
 
 out.push("## Requests", "");
 for (const r of runs) {
-  out.push(`### ${r.engine}`, "");
+  out.push(`### ${label(r)}`, "");
   const errors = r.requests.filter((q) =>
     typeof q.status === "string" || (q.status ?? 0) >= 400
   );

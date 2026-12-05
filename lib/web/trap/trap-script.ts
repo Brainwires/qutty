@@ -395,6 +395,25 @@ function installTrap(opts: TrapOptions): void {
     "matchMedia",
     (a) => String(a[0]).slice(0, 120),
   );
+  // -- Popups: every window.open (the URL without its query), and what came back. -------------
+  trapMethod(ownerOf(W, "open"), "open", "window.open", (a) => {
+    let url = String(a[0] ?? "");
+    try {
+      const u = new URL(url, W.location.href);
+      url = `${u.origin}${u.pathname}${
+        u.search ? `?<${u.search.length}>` : ""
+      }`;
+    } catch { /* kept short below */ }
+    return [url.slice(0, 160), a[1], a[2]];
+  });
+  // Unloads and pagehides: whether something (a popup's handling) navigates the page away.
+  for (const type of ["beforeunload", "pagehide"]) {
+    R.apply(W.EventTarget.prototype.addEventListener, W, [
+      type,
+      () => record(`window.${type}`, "event", { value: W.location?.pathname }),
+      { capture: true, passive: true },
+    ]);
+  }
   trapAllGetters(P("Screen"), "Screen");
   trapAllGetters(P("ScreenOrientation"), "ScreenOrientation");
   trapMethod(

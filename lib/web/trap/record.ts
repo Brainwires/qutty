@@ -93,6 +93,10 @@ export interface TrapRun {
   /** Static values of every API the trap covers (the surface script), per world. */
   surface: Record<string, unknown>;
   page?: PageVerdict;
+  /** The web view's `allowPopups` mode (Qutty's web tiles use `deny`); unset for Chrome. */
+  popups?: string;
+  /** The view's `new-window` events: what a popup asked for while nothing opened in the view. */
+  newWindows?: string[];
   /** What went wrong in the harness itself. */
   notes: string[];
 }
@@ -151,14 +155,10 @@ const PARAM_VALUES = new Set([
   "service",
   "o2v",
   "theme",
-  "rart",
-  "dsh",
   "checkConnection",
   "checkedDomains",
   "pstMsg",
   "app_domain",
-  "continue",
-  "followup",
   "passive",
   "rip",
   "rejected",
@@ -176,6 +176,9 @@ const PARAM_VALUES = new Set([
   "soc-device",
 ]);
 
+/** URL parameters that hold a URL of their own. */
+const NESTED_URLS = new Set(["continue", "followup", "return_to", "next"]);
+
 /** `headers` with secrets dropped to their presence and other unlisted values to a length. */
 export function sanitizeHeaders(
   headers: Record<string, string>,
@@ -192,7 +195,7 @@ export function sanitizeHeaders(
 }
 
 /** `url` with parameter values outside the flow / error flags reduced to their length. */
-export function sanitizeUrl(url: string): string {
+export function sanitizeUrl(url: string, depth = 0): string {
   let u: URL;
   try {
     u = new URL(url);
@@ -202,9 +205,13 @@ export function sanitizeUrl(url: string): string {
   if (u.protocol === "data:" || u.protocol === "blob:") {
     return `${u.protocol}<${url.length} chars>`;
   }
-  const params = [...u.searchParams].map(([k, v]) =>
-    `${k}=${PARAM_VALUES.has(k) ? v.slice(0, 300) : `<${v.length}>`}`
-  );
+  const params = [...u.searchParams].map(([k, v]) => {
+    // A URL inside a parameter (`continue`, `followup`) is sanitized the same way.
+    if (NESTED_URLS.has(k) && depth < 2) {
+      return `${k}=[${sanitizeUrl(v, depth + 1)}]`;
+    }
+    return `${k}=${PARAM_VALUES.has(k) ? v.slice(0, 300) : `<${v.length}>`}`;
+  });
   const hash = u.hash ? `#<${u.hash.length - 1}>` : "";
   return `${u.origin}${u.pathname}${
     params.length ? `?${params.join("&")}` : ""
