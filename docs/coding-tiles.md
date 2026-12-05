@@ -165,18 +165,20 @@ to paste at "Paste code here if prompted >". The link it opens in the browser is
 the localhost one. Clicking the printed link was the copy-and-paste login. Qutty
 now never opens a link that does not come back to this machine.
 
-**Sign in with Google, Apple or Microsoft moves to your browser automatically.**
-These providers refuse sign-in in embedded browsers ("This browser or app may
-not be secure"), and a web tile is one. When the login's web tile goes to one of
-their sign-in pages (you click "Continue with Google", in the page or in a
-popup), Qutty does not load it there: it opens the login's own sign-in page in
-your default browser, closes the web tile, and the card says "Google sign-in
-continues in your browser". Sign in there; the CLI's localhost callback still
-finishes the login, with no code to paste, and the card goes. Only a login's web
-tile does this: an ordinary web tile shows Google like any other site.
+**Sign in with Google, Apple or Microsoft: continue in your browser.** Signing
+in with Google inside a web tile currently fails, and Apple and Microsoft may
+refuse embedded browsers too. While the login's web tile shows one of their
+sign-in pages (you clicked "Continue with Google"; a popup to one of them loads
+in the login tile itself), its bar is highlighted and offers **Continue in your
+browser**. It opens the login's own sign-in page in your default browser, closes
+the web tile, and the card says "Google sign-in continues in your browser". Sign
+in there; the CLI's localhost callback still finishes the login, with no code to
+paste, and the card goes. Qutty never switches by itself, and only a login's web
+tile shows the offer: an ordinary web tile shows Google like any other site.
+Passkeys in web tiles are tracked separately (they need Apple's browser passkey
+entitlement and Denext support).
 
-The sign-in pages handed to the browser (`HANDOFF_HOSTS` in
-`lib/agent/login.ts`):
+The sign-in pages that get the offer (`HANDOFF_HOSTS` in `lib/agent/login.ts`):
 
 | Provider  | Hosts                                                                                                      |
 | --------- | ---------------------------------------------------------------------------------------------------------- |
@@ -185,9 +187,7 @@ The sign-in pages handed to the browser (`HANDOFF_HOSTS` in
 | Microsoft | `login.microsoftonline.com`, `login.live.com`                                                              |
 
 A host matches exactly or, for `google.com`, as a subdomain; look-alikes such as
-`accounts.google.com.evil.example` never do. Denext's web view has no
-will-navigate hook, so a page's own navigation is caught as its load starts and
-stopped there; one Qutty starts (the address field) is never loaded.
+`accounts.google.com.evil.example` never do (http(s) only).
 
 You can also pick the browser yourself: **Log in with system browser** on the
 card, or **Open in system browser instead** on the card or the web tile's bar

@@ -618,18 +618,32 @@ suite("agent tile", (test) => {
     assertEquals(users, ["login please"]);
   });
 
-  test("Log in: a Google sign-in in the web tile moves to the system browser, with the original URL", async (app) => {
+  test("Log in: on Google's sign-in the login bar offers the browser; it opens the original URL", async (app) => {
     const id = await openAgent(app);
     const { web, term } = await loginInWebTile(app, id);
-    const links = (await linkCalls(app)).length;
+    const bar = `${tileSel(web)} [data-testid=web-login]`;
+    // On the CLI's own page: the plain bar, no offer.
+    assertEquals(await app.attr(bar, "data-provider"), null);
+    assert(
+      !(await app.exists(`${tileSel(web)} [data-testid=web-login-handoff]`)),
+    );
     // "Continue with Google": the login tile goes to Google's sign-in. (The demo's page cannot
-    // navigate itself where the browser engine can see it, so the tile is sent there; the same
-    // check sees a native page's own navigation, popup or not.) Google is never loaded here.
+    // navigate itself where the browser engine can see it, so the tile is sent there; the bar
+    // reads the tile's URL either way.)
     await goTo(
       app,
       web,
       "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcallback",
     );
+    await waitFor(
+      async () => (await app.attr(bar, "data-provider")) === "Google",
+      3000,
+      "the browser offer on Google's sign-in",
+    );
+    // Offered, never automatic: the tile stays until the button.
+    assert(await app.exists(tileSel(web)), "the web tile stays");
+    const links = (await linkCalls(app)).length;
+    await app.click(`${tileSel(web)} [data-testid=web-login-handoff]`);
     // The login's own sign-in page (its localhost callback) opens in the system browser.
     const opened = await waitFor(
       async () =>
@@ -638,18 +652,11 @@ suite("agent tile", (test) => {
       5000,
       "the original sign-in page in the system browser",
     );
-    // The page the login opened (the address field may show it shortened).
     const sent = new URL(String(opened.url));
     assertEquals(sent.pathname, "/demo-login/claude");
     assertEquals(
       sent.searchParams.get("redirect_uri"),
       "http://localhost:9/callback",
-    );
-    assert(
-      !(await linkCalls(app)).some((c) =>
-        String(c.url ?? "").includes("accounts.google.com")
-      ),
-      "Google itself is not opened",
     );
     // The web tile closes; the login terminal keeps waiting; the card says where it went.
     await waitFor(

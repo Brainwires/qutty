@@ -30,12 +30,13 @@
  * that owns the tile, which opens it in a web tile beside the login tile. The localhost callback
  * then completes inside Qutty (web tiles show any http(s) page, loopback included).
  *
- * The handoff: Google (and Apple, Microsoft: {@linkcode HANDOFF_HOSTS}) refuse OAuth in an
- * embedded web view. When a login's web tile goes to one of their sign-in pages ("Continue with
- * Google"), the tile does not show it: the login's own sign-in page (the CLI's, whose redirect is
- * its localhost callback) opens in the system browser instead, the web tile closes, and the card
- * says the sign-in continues there (app/web-tile.tsx, app/use-agent-tiles.tsx). The callback
- * still finishes the login, with no code to paste.
+ * The handoff offer: Google (and Apple, Microsoft: {@linkcode HANDOFF_HOSTS}) may refuse
+ * sign-in in an embedded web view. While a login's web tile shows one of their sign-in pages
+ * ("Continue with Google"), its bar is highlighted and offers "Continue in your browser": the
+ * login's own sign-in page (the CLI's, whose redirect is its localhost callback) opens in the
+ * system browser, the web tile closes, and the card says the sign-in continues there
+ * (app/web-chrome.tsx, app/use-agent-tiles.tsx). Never automatic. The callback still finishes
+ * the login, with no code to paste.
  *
  * Client-safe and pure.
  *
@@ -203,8 +204,9 @@ export interface HandoffHost {
 }
 
 /**
- * The sign-in pages a login web tile hands to the system browser: providers that refuse OAuth in
- * an embedded web view (WKWebView, WebKitGTK, WebView2), which is what a web tile is.
+ * The sign-in pages where a login web tile offers the system browser prominently: providers that
+ * may refuse sign-in in an embedded web view (WKWebView, WebKitGTK, WebView2), which is what a
+ * web tile is.
  *
  * - Google: "This browser or app may not be secure" (`disallowed_useragent`). Its account pages
  *   (`accounts.google.com`, and `accounts.youtube.com`, which its sign-in passes through), and
@@ -256,15 +258,27 @@ export function signInProvider(url: string): SignInProvider | undefined {
 }
 
 /**
- * Whether a web tile going to `url` hands its sign-in to the system browser, and for which
- * provider: only a login tile (one showing a Coding tile login's sign-in page) does; an ordinary
- * web tile shows Google like any other site.
+ * Whether a web tile at `url` offers the system browser for its sign-in, and for which provider:
+ * only a login tile (one showing a Coding tile login's sign-in page) does; an ordinary web tile
+ * shows Google like any other site.
  */
 export function loginHandoff(
   loginTile: boolean,
   url: string,
 ): SignInProvider | undefined {
   return loginTile ? signInProvider(url) : undefined;
+}
+
+/**
+ * A web tile's login bar at `url`: `login` (the tile's login; `undefined` for an ordinary web
+ * tile, which has no bar) with the provider whose sign-in page it shows, where the bar offers
+ * "Continue in your browser" prominently (`undefined`: the plain bar).
+ */
+export function loginBarAt<T extends object>(
+  login: T | undefined,
+  url: string,
+): (T & { provider: SignInProvider | undefined }) | undefined {
+  return login && { ...login, provider: loginHandoff(true, url) };
 }
 
 /** CSI / OSC escape sequences and the other C0 controls but line ends. */

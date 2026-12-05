@@ -5910,6 +5910,12 @@ html:has(.floating-companion) body {
 .web-permission {
   background: rgba(var(--accent-rgb), 0.08);
 }
+/* A login tile on Google's (Apple's, Microsoft's) sign-in: the browser offer stands out. */
+.web-login.is-offer {
+  background: rgba(var(--accent-rgb), 0.2);
+  box-shadow: inset 3px 0 0 var(--accent);
+  color: var(--text);
+}
 .web-permission-text {
   flex: 1;
   min-width: 0;

@@ -86,8 +86,8 @@ export interface WebLogin {
   /** Finish it in the system browser instead (the web tile closes). */
   system(): void;
   /**
-   * The page went to `provider`'s sign-in, which refuses embedded browsers: as {@linkcode system},
-   * and the card says the sign-in continues in the browser.
+   * "Continue in your browser" on `provider`'s sign-in page: as {@linkcode system}, and the card
+   * says the sign-in continues in the browser.
    */
   handoff(provider: SignInProvider): void;
 }
@@ -349,9 +349,9 @@ export function useAgentTiles(o: {
       return {
         label: run.plan.label,
         system: () => loginSystem(run.coding),
-        // Google (Apple, Microsoft) refuse embedded browsers: the login's own sign-in page (the
-        // CLI's, whose localhost callback still finishes it) goes to the system browser, as
-        // "Open in system browser instead" does, and the card says so.
+        // "Continue in your browser" on a Google (Apple, Microsoft) sign-in page: the login's own
+        // sign-in page (the CLI's, whose localhost callback still finishes it) goes to the system
+        // browser, as "Open in system browser instead" does, and the card says so.
         handoff: (provider) => {
           if (run.web !== webId) return;
           run.handoff = provider;

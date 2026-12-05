@@ -51,7 +51,11 @@ import {
   useSynced,
   visitsStore,
 } from "./web-stores.ts";
-import { focusBodyOf, type WebTileView } from "./web-tile.tsx";
+import {
+  focusBodyOf,
+  type WebTileLoginBar,
+  type WebTileView,
+} from "./web-tile.tsx";
 import { useDownloadEntries } from "./use-downloads.ts";
 
 const rectOf = (el: Element): Anchor => {
@@ -571,10 +575,38 @@ function FindBar(props: { view: WebTileView }) {
 /** A site asks for permissions: who, what in plain words, Allow / Deny and Remember. */
 /**
  * A Coding tile login's sign-in page (app/use-agent-tiles.tsx): what it is, and the system
- * browser instead. A sign-in with Google, Apple or Microsoft moves there by itself
- * (app/web-tile.tsx `handoff`). The tile closes by itself once the login finishes.
+ * browser instead. On a Google, Apple or Microsoft sign-in page (lib/agent/login.ts
+ * `HANDOFF_HOSTS`: they may refuse an embedded browser) the bar is highlighted and offers
+ * "Continue in your browser" first: the login's own sign-in page opens there, the tile closes and
+ * the card says so. Never automatic. The tile closes by itself once the login finishes.
  */
-function LoginBar(props: { login: { label: string; system(): void } }) {
+function LoginBar(props: { login: WebTileLoginBar }) {
+  const { login } = props;
+  const provider = login.provider;
+  if (provider) {
+    return (
+      <div
+        class="web-permission web-login is-offer"
+        role="status"
+        data-testid="web-login"
+        data-provider={provider}
+      >
+        <WebIcon name="external" size={12} />
+        <span class="web-permission-text">
+          Trouble signing in with {provider}?{" "}
+          <strong>Continue in your browser</strong>; the login finishes there.
+        </span>
+        <button
+          type="button"
+          class="web-bar-btn is-primary"
+          data-testid="web-login-handoff"
+          onClick={() => login.handoff(provider)}
+        >
+          Continue in your browser
+        </button>
+      </div>
+    );
+  }
   return (
     <div
       class="web-permission web-login"
@@ -584,13 +616,13 @@ function LoginBar(props: { login: { label: string; system(): void } }) {
       <WebIcon name="external" size={12} />
       <span class="web-permission-text">
         Signing in for{" "}
-        <strong>{props.login.label}</strong>; this tile closes when it is done.
+        <strong>{login.label}</strong>; this tile closes when it is done.
       </span>
       <button
         type="button"
         class="web-bar-btn"
         data-testid="web-login-system"
-        onClick={props.login.system}
+        onClick={login.system}
       >
         Open in system browser instead
       </button>

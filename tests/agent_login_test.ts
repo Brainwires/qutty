@@ -11,6 +11,7 @@ import {
   canLoginInTile,
   defaultLoginBrowser,
   HANDOFF_HOSTS,
+  loginBarAt,
   loginHandoff,
   type LoginOs,
   loginPlan,
@@ -355,4 +356,33 @@ Deno.test("handoff decision: a login tile only; ordinary web tiles show Google a
     undefined,
   );
   assertEquals(loginHandoff(true, "https://www.google.com/"), undefined);
+});
+
+Deno.test("login bar: the browser offer only on a login tile at a Google, Apple or Microsoft sign-in", () => {
+  const login = { label: "Claude Code login" };
+  const google = "https://accounts.google.com/v3/signin/identifier";
+  // An ordinary web tile has no bar at all, Google or not.
+  assertEquals(loginBarAt(undefined, google), undefined);
+  // A login tile on the CLI's own page: the plain bar.
+  assertEquals(
+    loginBarAt(login, "https://claude.ai/oauth/authorize")?.provider,
+    undefined,
+  );
+  // On a provider's sign-in page: the offer, with the login kept.
+  const bar = loginBarAt(login, google)!;
+  assertEquals(bar.provider, "Google");
+  assertEquals(bar.label, "Claude Code login");
+  assertEquals(
+    loginBarAt(login, "https://appleid.apple.com/auth/authorize")?.provider,
+    "Apple",
+  );
+  assertEquals(
+    loginBarAt(login, "https://login.live.com/oauth20_authorize.srf")?.provider,
+    "Microsoft",
+  );
+  // A look-alike gets the plain bar.
+  assertEquals(
+    loginBarAt(login, "https://accounts.google.com.evil.example/")?.provider,
+    undefined,
+  );
 });

@@ -19,8 +19,8 @@
 //   login in a terminal tile: `claude auth login`, `codex login`, `agy acp --login`, its sign-in
 //   page in a web tile beside it or the system browser: lib/agent/login.ts), Log in with system
 //   browser / Open in system browser instead, and Retry (the last message again, the agent
-//   started over so it reads the new login). A sign-in with Google (Apple, Microsoft) in the web
-//   tile moves to the system browser by itself, and the card says so. The card goes as soon as the login tile exits
+//   started over so it reads the new login). A sign-in with Google (Apple, Microsoft) moved from the
+//   web tile to the system browser (its bar's "Continue in your browser") is named on the card. The card goes as soon as the login tile exits
 //   logged in, or a focus finds the CLI logged in (app/use-agents.ts `recheckAuth`).
 // - The body (`AgentBody`): the transcript (lib/agent/transcript.ts rows), prose in the UI font and
 //   code in the terminal's — the user's prompts as bubbles, the assistant's markdown, thinking
