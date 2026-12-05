@@ -592,6 +592,174 @@ function installTrap(opts: TrapOptions): void {
     } catch { /* left alone */ }
   }
 
+  // -- Requests and responses (fetch, XHR, sendBeacon) and the view, in order. ---------------
+  // Each is its own entry (`t`: the time, ms since 1970). Never a body: a URL's origin and path
+  // with its parameter names (and `rpcids`), the status, the size, and the numeric codes of a
+  // batchexecute error envelope (`["er", …]`, `"af.httprm", n`), which carry no user data.
+  const now = () => Date.now();
+  const where = (url: Any) => {
+    try {
+      const u = new URL(String(url), W.location.href);
+      const names = [...u.searchParams.keys()].slice(0, 12);
+      const rpc = u.searchParams.get("rpcids");
+      return `${u.origin}${u.pathname}${
+        names.length ? `?${names.join("&")}` : ""
+      }${rpc ? ` rpcids=${rpc.slice(0, 60)}` : ""}`;
+    } catch {
+      return String(url).slice(0, 120);
+    }
+  };
+  const codesOf = (text: string) => {
+    const out: string[] = [];
+    try {
+      for (
+        const m of text.matchAll(/\["er"(?:,[^\]\[]{0,60}?)?((?:,\d{3,5})+)/g)
+      ) {
+        out.push(`er${m[1]}`);
+      }
+      for (const m of text.matchAll(/"af\.httprm",(\d+)/g)) {
+        out.push(`httprm ${m[1]}`);
+      }
+      for (
+        const m of text.matchAll(
+          /"(?:error|errorCode|reason)"\s*:\s*"?([A-Z_a-z0-9.]{1,40})/g,
+        )
+      ) {
+        out.push(m[1]);
+      }
+    } catch { /* no codes */ }
+    return out.slice(0, 10);
+  };
+  const net = (method: string, url: Any, detail: Any) =>
+    record(`${method} ${where(url)}`, "net", {
+      value: detail.status,
+      arg: { t: now(), ...detail },
+    });
+  const fetchHolder = ownerOf(W, "fetch");
+  const fetchDesc = fetchHolder && getDesc(fetchHolder, "fetch");
+  if (fetchDesc && typeof fetchDesc.value === "function") {
+    const orig = fetchDesc.value;
+    const w = {
+      fetch(this: Any, ...args: Any[]) {
+        const input = args[0];
+        const method = String(args[1]?.method ?? input?.method ?? "GET")
+          .toUpperCase();
+        const url = typeof input === "string" || input instanceof URL
+          ? input
+          : input?.url;
+        const p: Any = R.apply(orig, this, args);
+        p.then(
+          (res: Any) => {
+            res.clone().text().then(
+              (text: string) =>
+                net(method, url, {
+                  status: res.status,
+                  size: text.length,
+                  codes: codesOf(text),
+                  via: "fetch",
+                }),
+              () => net(method, url, { status: res.status, via: "fetch" }),
+            );
+          },
+          (e: Any) =>
+            net(method, url, { status: `failed: ${errText(e)}`, via: "fetch" }),
+        );
+        return p;
+      },
+    };
+    disguise(w.fetch, orig);
+    try {
+      define(fetchHolder, "fetch", { ...fetchDesc, value: w.fetch });
+    } catch { /* left alone */ }
+  }
+  const XHR = P("XMLHttpRequest");
+  const opened = new WeakMap<object, [string, Any]>();
+  const xOpen = XHR && getDesc(XHR, "open");
+  const xSend = XHR && getDesc(XHR, "send");
+  if (xOpen && xSend) {
+    const o = {
+      open(this: Any, ...args: Any[]) {
+        opened.set(this, [String(args[0]).toUpperCase(), args[1]]);
+        return R.apply(xOpen.value, this, args);
+      },
+      send(this: Any, ...args: Any[]) {
+        // deno-lint-ignore no-this-alias
+        const xhr = this;
+        const [method, url] = opened.get(xhr) ?? ["?", "?"];
+        R.apply(W.EventTarget.prototype.addEventListener, xhr, [
+          "loadend",
+          () => {
+            let text = "";
+            try {
+              if (xhr.responseType === "" || xhr.responseType === "text") {
+                text = String(xhr.responseText);
+              }
+            } catch { /* not text */ }
+            net(method, url, {
+              status: xhr.status,
+              size: text.length,
+              codes: codesOf(text),
+              via: "xhr",
+            });
+          },
+        ]);
+        return R.apply(xSend.value, xhr, args);
+      },
+    };
+    disguise(o.open, xOpen.value);
+    disguise(o.send, xSend.value);
+    define(XHR, "open", { ...xOpen, value: o.open });
+    define(XHR, "send", { ...xSend, value: o.send });
+  }
+  const beacon = P("Navigator") && getDesc(P("Navigator"), "sendBeacon");
+  if (beacon && typeof beacon.value === "function") {
+    const b = {
+      sendBeacon(this: Any, ...args: Any[]) {
+        const v = R.apply(beacon.value, this, args);
+        net("BEACON", args[0], {
+          status: v ? "queued" : "refused",
+          via: "beacon",
+        });
+        return v;
+      },
+    };
+    disguise(b.sendBeacon, beacon.value);
+    define(P("Navigator"), "sendBeacon", { ...beacon, value: b.sendBeacon });
+  }
+  // The view: the page's headings (emails masked) each time they change, so the moment an
+  // error view is shown lines up with the requests before it.
+  let lastView = "";
+  const viewNow = () => {
+    try {
+      const text = Array.from(
+        W.document.querySelectorAll("h1, h2, [role=heading]"),
+      )
+        .map((e: Any) => String(e.textContent || "").trim()).filter(Boolean)
+        .slice(0, 6)
+        .join(" / ").replace(/[^\s@]+@[^\s@]+/g, "<email>").slice(0, 300);
+      if (text !== lastView) {
+        lastView = text;
+        record("view", "view", {
+          value: text,
+          arg: { t: now(), path: W.location.pathname },
+        });
+      }
+    } catch { /* not yet */ }
+  };
+  let viewTimer: Any;
+  const MO = W.MutationObserver;
+  if (MO) {
+    new MO(() => {
+      clearTimeout(viewTimer);
+      viewTimer = setTimeout(viewNow, 150);
+    }).observe(W.document, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  }
+  viewNow();
+
   // -- The harness reads the log. ---------------------------------------------------------------
   const doc = W.document;
   const addListener = W.EventTarget.prototype.addEventListener;
@@ -632,4 +800,49 @@ export function trapReadScript(secret: string): string {
   };
   visit(globalThis, 0);
   return JSON.stringify(all); })()`;
+}
+
+/**
+ * For an engine without document-start scripts (WKWebView, WebKitGTK through Denext): a script
+ * for the isolated world (`evaluate`) that installs the trap in the page's world as soon as it can,
+ * by a `<script>` carrying the page's CSP nonce (through a Trusted Types policy where the page
+ * enforces them). Everything the page does from then on is recorded: requests and responses, the
+ * view's changes, WebAuthn calls. Its completion value: `"installed"`, `"present"` (this document
+ * has it already) or why it could not.
+ */
+export function trapInjectScript(secret: string, max = 2000): string {
+  const s = JSON.stringify(secret);
+  return `(() => {
+  let present = false;
+  const h = () => { present = true; };
+  document.addEventListener(${s} + ":out", h);
+  document.dispatchEvent(new CustomEvent(${s}));
+  document.removeEventListener(${s} + ":out", h);
+  if (present) return "present";
+  if (location.protocol !== "https:") return "not an https page";
+  try {
+    const el = document.createElement("script");
+    const nonced = document.querySelector("script[nonce]");
+    const nonce = (nonced && (nonced.nonce || nonced.getAttribute("nonce"))) || "";
+    if (nonce) el.nonce = nonce;
+    let text = ${JSON.stringify(trapScript(secret, max))};
+    if (window.trustedTypes && window.trustedTypes.createPolicy) {
+      text = window.trustedTypes.createPolicy(
+        "qutty-trap-" + Math.random().toString(36).slice(2),
+        { createScript: (x) => x },
+      ).createScript(text);
+    }
+    el.textContent = text;
+    (document.head || document.documentElement).append(el);
+    el.remove();
+  } catch (e) {
+    return "failed: " + e.name + ": " + e.message;
+  }
+  let now = false;
+  const g = () => { now = true; };
+  document.addEventListener(${s} + ":out", g);
+  document.dispatchEvent(new CustomEvent(${s}));
+  document.removeEventListener(${s} + ":out", g);
+  return now ? "installed" : "refused (the page's CSP?)";
+})()`;
 }

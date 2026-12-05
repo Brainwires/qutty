@@ -146,8 +146,12 @@ export interface PageVerdict {
 export interface TrapRun {
   /** `chrome-headless`, `chrome-headful`, `webview2`, `wkwebview`, `webkitgtk`. */
   engine: string;
-  /** How probes were caught: `cdp` (document start, every frame) or `snapshot` (after load). */
-  mode: "cdp" | "snapshot";
+  /**
+   * How probes were caught: `cdp` (document start, every frame), `late-trap` (installed in the
+   * page's world as soon as each document allowed it, so what ran before is missing) or `snapshot`
+   * (the surface after load only).
+   */
+  mode: "cdp" | "snapshot" | "late-trap";
   startedAt: string;
   url: string;
   os: string;

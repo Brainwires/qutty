@@ -45,6 +45,10 @@ import {
 } from "../lib/web/trap/record.ts";
 import { browserWebSocket, runCdpTrap } from "../lib/web/trap/cdp.ts";
 import {
+  trapInjectScript,
+  trapReadScript,
+} from "../lib/web/trap/trap-script.ts";
+import {
   popupScript,
   surfaceAwaitScript,
   surfaceReadScript,
@@ -130,6 +134,56 @@ async function webView2Diagnostics(): Promise<string> {
   return `app env: ${env}; WebView2 browser processes: ${
     lines || "(none)"
   }; listening on 127.0.0.1: ${listening.replaceAll(/\s+/g, " ")}`;
+}
+
+/**
+ * The late trap on `view` for `ms`: installed in each new document of the page's world as soon as
+ * it lets us (every 250 ms), its log read every 2 s and kept across documents. `onRead` gets the
+ * probes so far (the watch mode writes them out each time).
+ */
+async function lateTrap(
+  view: View,
+  ms: number,
+  run: TrapRun,
+  onRead?: () => Promise<void>,
+): Promise<void> {
+  const secret = `t${crypto.randomUUID().replaceAll("-", "")}`;
+  const inject = trapInjectScript(secret);
+  const read = trapReadScript(secret);
+  const kept = new Map<string, TrapRun["probes"][number]>();
+  const installs: string[] = [];
+  const end = Date.now() + ms;
+  let nextRead = Date.now() + 2000;
+  const merge = async () => {
+    const text = await view.evaluate<string>(read).catch(() => "[]");
+    for (const p of parsed(text) as TrapRun["probes"]) {
+      const k = `${p.frame} ${p.kind} ${p.api} ${
+        JSON.stringify((p as { arg?: unknown }).arg)
+      }`;
+      const was = kept.get(k);
+      if (!was || was.count <= p.count) kept.set(k, p);
+    }
+    run.probes = [...kept.values()];
+  };
+  while (Date.now() < end) {
+    const state = await view.evaluate<string>(inject).catch((e) =>
+      `error: ${(e as Error).message}`
+    );
+    if (state !== "present") {
+      const url = await view.state().then((s) => sanitizeUrl(s.url), () => "?");
+      const line = `${new Date().toISOString()} ${state} ${url}`;
+      if (installs.at(-1)?.slice(25) !== line.slice(25)) installs.push(line);
+    }
+    if (Date.now() >= nextRead) {
+      await merge();
+      await onRead?.();
+      nextRead = Date.now() + 2000;
+    }
+    await sleep(250);
+  }
+  await merge();
+  run.mode = "late-trap";
+  run.notes.push(`late trap installs: ${installs.slice(0, 40).join(" | ")}`);
 }
 
 interface Caps {
@@ -325,7 +379,8 @@ async function runOnce(
           run.popupFlow["new-window answered as"] = "no new-window event";
         }
       }
-      await sleep(SETTLE_MS);
+      // The trap in the page's world from the first moment each document lets us.
+      await lateTrap(target, SETTLE_MS, run);
       const state = JSON.parse(
         await within(
           "page state",
@@ -428,6 +483,76 @@ async function runOnce(
   return run;
 }
 
+/**
+ * `QUTTY_WEB_TRAP_WATCH=<seconds>`: one instrumented run for a person at the keyboard. The view
+ * opens on `QUTTY_WEB_TRAP_URL` (default: the sign-in page) as a web tile would, takes the
+ * keyboard, and for that long the late trap records what the page does while they sign in:
+ * every request's status and size (never a body; batchexecute error codes only), WebAuthn calls,
+ * the view's changes with their times. Nothing they type is read. The JSON is rewritten every 2 s,
+ * so it survives a crash.
+ */
+async function watch(
+  win: Window,
+  caps: Caps | undefined,
+  engine: string,
+  seconds: number,
+  out: string,
+  log: (m: string) => void,
+): Promise<void> {
+  const url = Deno.env.get("QUTTY_WEB_TRAP_URL") || TRAP_URL;
+  const run: TrapRun = {
+    engine,
+    mode: "late-trap",
+    popups: "deny",
+    entry: "direct",
+    startedAt: new Date().toISOString(),
+    url: sanitizeUrl(url),
+    os: `${Deno.build.os} ${Deno.build.arch} ${Deno.osRelease()}`,
+    userAgent: "",
+    probes: [],
+    requests: [],
+    surface: {},
+    newWindows: [],
+    notes: [`watch: ${seconds} s`],
+  };
+  const urls: string[] = [];
+  const view = await within(
+    "web view",
+    win.createWebView({
+      url,
+      bounds: { x: 0, y: 0, width: 1000, height: 760 },
+      visible: true,
+      partition: WEB_PARTITION,
+      allowPopups: "deny",
+      downloads: caps?.downloadEvents ? "app" : "ask",
+      permissions: caps?.permissionRequests ? "app" : "deny",
+    }),
+  );
+  view.on(
+    "url",
+    (e) => urls.push(`${new Date().toISOString()} ${sanitizeUrl(e.url)}`),
+  );
+  view.on(
+    "new-window",
+    (e) => run.newWindows!.push(`${e.disposition} ${sanitizeUrl(e.url)}`),
+  );
+  await view.focus().catch(() => {});
+  log(`watching ${sanitizeUrl(url)} for ${seconds} s: sign in in the window`);
+  const save = async () => {
+    run.notes = [run.notes[0], `view urls: ${urls.join(" -> ")}`];
+    await Deno.writeTextFile(out, JSON.stringify(run, null, 2));
+  };
+  await lateTrap(view, seconds * 1000, run, save);
+  const state = await view.evaluate<string>(pageStateScript()).catch(() =>
+    null
+  );
+  if (state) run.page = classifyPage(JSON.parse(state) as PageState);
+  await save();
+  await view.close();
+  log(`wrote ${out}`);
+  log(`OK watch ${run.page?.verdict ?? "unknown"}`);
+}
+
 export async function webTrapSelfTest(app: DesktopRuntime): Promise<void> {
   const log = (m: string) => console.error(`webtrap self-test: ${m}`);
   const deadline = Date.now() + TIMEOUT_MS;
@@ -442,6 +567,14 @@ export async function webTrapSelfTest(app: DesktopRuntime): Promise<void> {
   }).desktop?.webViewCapabilities?.();
   const engine = engineName(caps?.engines);
   log(`engine ${engine}`);
+  const watchSeconds = Number(Deno.env.get("QUTTY_WEB_TRAP_WATCH") ?? "");
+  if (watchSeconds > 0) {
+    const out = Deno.env.get("QUTTY_WEB_TRAP_OUT") ||
+      `${
+        Deno.env.get("TMPDIR") ?? Deno.env.get("TEMP") ?? "/tmp"
+      }/qutty-web-trap-${engine}-watch.json`;
+    return watch(win, caps, engine, watchSeconds, out, log);
+  }
   const modes = (Deno.env.get("QUTTY_WEB_TRAP_POPUPS") || "deny,same-view")
     .split(",").map((m) => m.trim()).filter((m): m is Popups =>
       m === "deny" || m === "same-view" || m === "browser"

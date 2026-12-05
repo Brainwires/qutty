@@ -27,10 +27,10 @@ for (const path of Deno.args) {
   }
 }
 const ORDER = [
+  "wkwebview",
   "chrome-headful",
   "chrome-headless",
   "webview2",
-  "wkwebview",
   "webkitgtk",
 ];
 /** A run's column: its engine and, for a web view, its popup mode. */
@@ -40,8 +40,8 @@ const label = (r: TrapRun) =>
   }`;
 const rank = (r: TrapRun) => {
   const i = ORDER.findIndex((e) => r.engine.startsWith(e));
-  return (i < 0 ? ORDER.length : i) * 10 + (r.popups === "same-view" ? 2 : 0) +
-    (r.entry === "popup" ? 1 : 0);
+  return (i < 0 ? ORDER.length : i) * 10 + (r.entry === "popup" ? 2 : 0) +
+    (r.popups === "same-view" ? 1 : 0);
 };
 runs.sort((a, b) => rank(a) - rank(b));
 const engines = runs.map(label);
@@ -183,8 +183,10 @@ function surfaceKey(api: string): string | undefined {
 
 out.push("## What the page probed (CDP runs)", "");
 const probed = new Map<string, Map<string, Probe>>();
+/** The late trap's timeline entries (requests, view changes), shown in time order below. */
+const timed = (p: Probe) => p.kind === "net" || p.kind === "view";
 for (const r of runs) {
-  for (const p of r.probes) {
+  for (const p of r.probes.filter((p) => !timed(p))) {
     const k = `${p.kind} ${p.api}${
       (p as Probe & { arg?: unknown }).arg !== undefined
         ? ` ${JSON.stringify((p as Probe & { arg?: unknown }).arg)}`
@@ -238,6 +240,39 @@ table(
   keys.filter((k) => !webauthn.includes(k) && !probedKeys.has(k) && differs(k))
     .map((k) => [`\`${k}\``, ...surfaces.map((s) => cell(s[k]))]),
 );
+
+out.push("## Timeline (late trap: requests, view changes, WebAuthn calls)", "");
+for (const r of runs) {
+  const events = r.probes.filter((p) =>
+    timed(p) || /CredentialsContainer|PublicKeyCredential\./.test(p.api)
+  ).map((p) => ({
+    p,
+    t: Number((p as Probe & { arg?: { t?: number } }).arg?.t ?? 0),
+  })).sort((a, b) => a.t - b.t);
+  if (!events.some((e) => timed(e.p))) continue;
+  const t0 = events.find((e) => e.t)?.t ?? 0;
+  out.push(`### ${label(r)}`, "");
+  table(
+    ["+ms", "kind", "what", "status / value", "codes", ""],
+    events.slice(0, 300).map(({ p, t }) => {
+      const a = (p as Probe & { arg?: Record<string, unknown> }).arg ?? {};
+      const status = p.kind === "view"
+        ? String(p.value ?? "")
+        : String(p.value ?? p.settled ?? p.threw ?? "");
+      const codes = Array.isArray(a.codes) ? a.codes.join(" ") : "";
+      const bad = (typeof p.value === "number" && p.value >= 400) || codes ||
+        /failed|rejected/.test(status);
+      return [
+        t ? String(t - t0) : "·",
+        p.kind,
+        `\`${p.api.slice(0, 140).replaceAll("|", "\\|")}\``,
+        status.replaceAll("|", "\\|").slice(0, 160),
+        codes,
+        bad ? "**error**" : "",
+      ];
+    }),
+  );
+}
 
 out.push("## Requests", "");
 for (const r of runs) {
