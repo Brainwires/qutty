@@ -139,7 +139,11 @@ import {
   modeHint,
   modelLabel,
 } from "../lib/agent/tile.ts";
-import { canLoginInTile, type LoginBrowser } from "../lib/agent/login.ts";
+import {
+  canLoginInTile,
+  type LoginBrowser,
+  type LoginOs,
+} from "../lib/agent/login.ts";
 import {
   alwaysLabel,
   alwaysRule,
@@ -206,6 +210,8 @@ export interface AgentTileHooks {
   ) => { running: boolean; inTile: boolean } | undefined;
   /** Move the tile's running login to the system browser (its web tile closes). */
   loginSystem?: (tileId: string) => void;
+  /** The OS the CLIs run on: whether a backend's login can use a web tile here. */
+  loginOs?: LoginOs;
   /** Open a file at a line in the editor Settings → Links picks (the Changes tab). */
   openInEditor?: (path: string, line?: number) => void;
   /** The tile's name changed in its header. */
@@ -1218,6 +1224,7 @@ export function AgentBody(
                   ? { onSystem: () => hooks.loginSystem!(id) }
                   : {})}
                 login={hooks.loginState?.(id)}
+                os={hooks.loginOs ?? "mac"}
                 onRetry={() => hooks.store.retry(id)}
               />
             )}
@@ -1285,12 +1292,14 @@ function AuthCard(
     onSystem?: () => void;
     /** The login running for the tile, if any. */
     login: { running: boolean; inTile: boolean } | undefined;
+    /** The OS the CLI runs on (whether its login can use a web tile). */
+    os: LoginOs;
     onRetry(): void;
   },
 ) {
   const label = agentLabel(props.agent);
   const cmd = loginCommand(props.agent);
-  const inTile = canLoginInTile(props.agent);
+  const inTile = canLoginInTile(props.agent, props.os);
   const login = props.login;
   return (
     <div

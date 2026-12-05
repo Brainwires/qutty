@@ -153,11 +153,11 @@ the CLI listens on a local port, and the sign-in page redirects to
 **web tile beside the login tile**, so the callback lands in Qutty and the login
 finishes by itself:
 
-| CLI         | How Qutty gets the sign-in page                                                                                                                          |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code | `BROWSER=~/.qutty/bin/qutty-browser` in the login tile (macOS, Linux). Claude Code hands it the page; `qutty-hook open <url>` passes it to the window.   |
-| Codex       | The same on Linux. On macOS and Windows Codex ignores `$BROWSER` and opens the system browser itself; Qutty also opens the link it prints in a web tile. |
-| Antigravity | No localhost callback: its Google link opens in the system browser, and Google's code is pasted back into the login tile.                                |
+| CLI         | How Qutty gets the sign-in page                                                                                                                                                                                |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | `BROWSER=~/.qutty/bin/qutty-browser` in the login tile (macOS, Linux). Claude Code hands it the page; `qutty-hook open <url>` passes it to the window.                                                         |
+| Codex       | The same on Linux (a web tile). On macOS and Windows Codex ignores `$BROWSER` and opens the system browser itself; Qutty leaves it there (no second tab), and its localhost callback still finishes the login. |
+| Antigravity | No localhost callback: its Google link opens in the system browser, and Google's code is pasted back into the login tile.                                                                                      |
 
 Why it used to ask for a code: Claude Code always prints its _manual_ link ("If
 the browser didn't open, visit: …"), whose redirect is a page that shows a code
@@ -170,7 +170,8 @@ may not be secure"). For a "Continue with Google" sign-in, use **Log in with
 system browser** on the card, or **Open in system browser instead** on the card
 or the web tile's bar while a login runs: the same page opens in your default
 browser, whose localhost callback still finishes the login, and the web tile
-closes. Antigravity (Google only) always uses the system browser.
+closes. Antigravity (Google only) always uses the system browser, and so does
+Codex on macOS and Windows (the card offers no system-browser button there).
 
 **The card goes at once.** When the login tile exits with success, its web tile
 closes and Qutty asks the CLI whether you are logged in (`claude auth status`,

@@ -14,8 +14,9 @@
  *   copy-and-paste login.
  * - Codex (`codex login`) listens on `http://localhost:1455/auth/callback`, opens the page with
  *   the `webbrowser` crate and prints the same localhost-redirect link. That crate reads
- *   `$BROWSER` on Linux only (macOS: LaunchServices; Windows: ShellExecute), so elsewhere its
- *   link is caught in the tile's output instead ({@linkcode authUrlIn}). `codex login
+ *   `$BROWSER` on Linux only (macOS: LaunchServices; Windows: ShellExecute), so on Linux its page
+ *   opens in a web tile, and on macOS and Windows it is left to the system browser Codex opens
+ *   itself (its callback finishes the login there, no code to paste). `codex login
  *   --device-auth` is its paste-a-code flow (another device), never the default here.
  * - Antigravity (`agy acp --login`, "Log in with Google interactively, then exit") is
  *   out-of-band by design (for editors over SSH or without a browser): it prints a Google link
@@ -64,18 +65,35 @@ export interface LoginPlan {
 }
 
 /**
- * Where a backend's sign-in page opens by default: a Qutty web tile for Claude Code and Codex,
- * the system browser for Antigravity (Google only, which refuses embedded web views).
+ * Where a backend's sign-in page opens by default on `os`: a Qutty web tile for Claude Code, and
+ * for Codex on Linux (where it reads `$BROWSER`); the system browser for Codex on macOS and
+ * Windows (it opens that itself, with no way to stop it, and its localhost callback finishes the
+ * login there: a web tile too would only be a second tab), and for Antigravity (Google only,
+ * which refuses embedded web views).
  */
 export function defaultLoginBrowser(
   agent: AgentKind | undefined,
+  os: LoginOs,
 ): LoginBrowser {
-  return (agent ?? "claude") === "antigravity" ? "system" : "tile";
+  switch (agent ?? "claude") {
+    case "antigravity":
+      return "system";
+    case "codex":
+      return os === "linux" ? "tile" : "system";
+    default:
+      return "tile";
+  }
 }
 
-/** Whether a backend's login can open a Qutty web tile at all (Antigravity's cannot). */
-export function canLoginInTile(agent: AgentKind | undefined): boolean {
-  return defaultLoginBrowser(agent) === "tile";
+/**
+ * Whether a backend's login can open a Qutty web tile at all on `os` (Antigravity's never;
+ * Codex's only on Linux): the card offers "Log in with system browser" only then.
+ */
+export function canLoginInTile(
+  agent: AgentKind | undefined,
+  os: LoginOs,
+): boolean {
+  return defaultLoginBrowser(agent, os) === "tile";
 }
 
 /**
@@ -109,8 +127,8 @@ export function loginPlan(
 ): LoginPlan | undefined {
   const cmd = loginCommand(agent);
   if (!cmd) return undefined;
-  const where = canLoginInTile(agent)
-    ? browser ?? defaultLoginBrowser(agent)
+  const where = canLoginInTile(agent, os)
+    ? browser ?? defaultLoginBrowser(agent, os)
     : "system";
   const opener = where === "tile" && readsBrowserEnv(agent, os);
   // The system browser: Claude Code and Codex open it themselves (with their localhost

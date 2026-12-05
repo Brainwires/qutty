@@ -41,10 +41,18 @@ Deno.test("login plan: each CLI's own login, Qutty's opener where it reads $BROW
 
     const codex = loginPlan("codex", os)!;
     assertEquals([codex.program, codex.args], ["codex", ["login"]]);
-    assertEquals(codex.browser, "tile");
-    // The `webbrowser` crate reads $BROWSER on Linux only: elsewhere its link is watched for.
+    // The `webbrowser` crate reads $BROWSER on Linux only: a web tile there. On macOS and
+    // Windows Codex opens the system browser itself, and its callback finishes there: no web
+    // tile too (no second tab), nothing watched, still no code.
+    assertEquals(codex.browser, os === "linux" ? "tile" : "system", os);
     assertEquals(codex.opener, os === "linux", os);
-    assertEquals(codex.watch, os !== "linux", os);
+    assertEquals(codex.watch, false, os);
+    // Asking Codex for a web tile where it cannot use one changes nothing.
+    assertEquals(
+      loginPlan("codex", os, "tile")!.browser,
+      os === "linux" ? "tile" : "system",
+      os,
+    );
 
     const agy = loginPlan("antigravity", os)!;
     assertEquals([agy.program, agy.args], ["agy", ["acp", "--login"]]);
@@ -77,11 +85,19 @@ Deno.test("login plan: the system browser instead", () => {
     // Antigravity cannot be asked for a web tile.
     assertEquals(loginPlan("antigravity", os, "tile")!.browser, "system");
   }
-  assertEquals(defaultLoginBrowser(undefined), "tile");
-  assertEquals(defaultLoginBrowser("codex"), "tile");
-  assertEquals(defaultLoginBrowser("antigravity"), "system");
-  assert(canLoginInTile("claude"));
-  assert(!canLoginInTile("antigravity"));
+  for (const os of OSES) {
+    assertEquals(defaultLoginBrowser(undefined, os), "tile");
+    assertEquals(defaultLoginBrowser("antigravity", os), "system");
+    assert(canLoginInTile("claude", os));
+    assert(!canLoginInTile("antigravity", os));
+  }
+  // Codex: a web tile (and the card's "Log in with system browser") on Linux only.
+  assertEquals(defaultLoginBrowser("codex", "linux"), "tile");
+  assertEquals(defaultLoginBrowser("codex", "mac"), "system");
+  assertEquals(defaultLoginBrowser("codex", "windows"), "system");
+  assert(canLoginInTile("codex", "linux"));
+  assert(!canLoginInTile("codex", "mac"));
+  assert(!canLoginInTile("codex", "windows"));
 });
 
 Deno.test("login status: the CLIs' own status commands (Antigravity has none)", () => {

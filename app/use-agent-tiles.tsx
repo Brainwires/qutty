@@ -409,6 +409,7 @@ export function useAgentTiles(o: {
       login: startLogin,
       loginState,
       loginSystem,
+      loginOs: o.os,
       rename: async (id, name) => {
         const got = await store.rename(id, name);
         dispatch({ type: "title", id, title: got });

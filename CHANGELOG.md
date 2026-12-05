@@ -4,10 +4,13 @@
 
 - Coding tiles: logging in no longer means copying a code. **Log in** on the
   login card now opens the sign-in page in a web tile beside the login terminal
-  (Claude Code, Codex), and the CLI's own localhost callback finishes the login
-  there. Claude Code gets Qutty's opener as `$BROWSER` (`qutty-hook open <url>`,
-  new); Codex's printed link is opened where it ignores `$BROWSER`. The code
-  prompt came from Claude Code's printed link, which is its manual,
+  (Claude Code; Codex on Linux), and the CLI's own localhost callback finishes
+  the login there. The CLI gets Qutty's opener as `$BROWSER`
+  (`qutty-hook open
+  <url>`, new). On macOS and Windows Codex ignores
+  `$BROWSER` and opens the system browser itself; Qutty leaves it there (no
+  second tab), and its localhost callback still finishes the login with no code.
+  The code prompt came from Claude Code's printed link, which is its manual,
   paste-the-code one: Qutty never opens that kind of link for you.
 - For a Google sign-in (Google refuses embedded browsers), the card has **Log in
   with system browser**, and while a login runs both the card and the web tile
