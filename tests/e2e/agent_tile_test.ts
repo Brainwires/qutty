@@ -179,7 +179,28 @@ async function loginRoundTrip(
     );
     await app.settle();
   }
+  // The login's tiles have the focus: Retry is pressed on an unfocused tile. A press that focused
+  // it first moved it to the top slot before the release, and the click never happened (the
+  // card's actions are `data-keep-focus`, app/agent-tile.tsx `AuthCard`).
+  assert((await app.focusedId()) !== id, "the login tile has the focus");
   await app.click(`${tileSel(id)} [data-testid=agent-retry]`);
+  // The press started turn 2 (the message sent again), or say where it went.
+  await waitFor(
+    () =>
+      app.eval(
+        (s: string) =>
+          document.querySelectorAll(`${s} .agent-user-text`).length >= 2,
+        tileSel(id),
+      ),
+    3000,
+    "Retry to send the message again",
+  ).catch(async (e) => {
+    throw new Error(
+      `${e instanceof Error ? e.message : e}; the page's last presses:\n${
+        (await app.pageTrace()).join("\n")
+      }`,
+    );
+  });
   assertEquals(await waitForFooter(app, id, 2), "done");
   await waitFor(
     async () => !(await app.exists(`${tileSel(id)} [data-testid=agent-auth]`)),
