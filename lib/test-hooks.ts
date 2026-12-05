@@ -16,7 +16,12 @@
 //   hears it too.
 // - `window.__e2e.requestClose(reason)`: a click on the window's close button (or a quit), asked
 //   of the page's close guard; `window.__e2e.windowCalls`: the session's `closeWindow` /
-//   `endWindow` calls, in order.
+//   `endWindow` calls, in order, and its Always on Top calls (`pin:on`, `pin:off`): under test the
+//   demo's window can be put on top (the call is only recorded).
+// - On the floating companion's page (`/companion`) and a dock's, `window.__e2e.windowCalls`: the
+//   level its window was set to (`level:status`, `level:floating`; app/companion/
+//   use-companion-level.ts), recorded by a stand-in for a macOS window whose level can change
+//   ({@linkcode levelWindowSpy}).
 
 import type { PtyBackend } from "./pty-client.ts";
 import { sanitizeOsA11y } from "./workspace/os-a11y.ts";
@@ -45,7 +50,10 @@ export interface BackendSpy {
   resizes: PtyResize[];
   /** `linkOpen` and `linkEdit` calls (`kind: "edit"` marks the latter). */
   links: (LinkOpenRequest | ({ kind: "edit" } & LinkEditRequest))[];
-  /** The session's window calls: `close` (`closeWindow`), `end` / `end:confirm` (`endWindow`). */
+  /**
+   * The session's window calls: `close` (`closeWindow`), `end` / `end:confirm` (`endWindow`),
+   * `pin:on` / `pin:off` (`setPinned`).
+   */
   windowCalls: string[];
   /** The page's close guards (the session's `guardClose`, held here instead of by Denext). */
   closeGuards: Set<CloseGuard>;
@@ -109,6 +117,11 @@ function withSessionSpy(
       spy.closeGuards.add(handler);
       return Promise.resolve(() => void spy.closeGuards.delete(handler));
     },
+    pinSupport: () => Promise.resolve({ supported: true }),
+    setPinned: (on) => {
+      spy.windowCalls.push(on ? "pin:on" : "pin:off");
+      return Promise.resolve();
+    },
     dockCommands: {
       take: async () => [
         ...spy.dockQueue.splice(0),
@@ -122,6 +135,31 @@ function withSessionSpy(
           off?.();
         };
       },
+    },
+  };
+}
+
+/** The companion page's own window, for its level (app/companion/use-companion-level.ts). */
+export interface LevelWindow {
+  /** Whether its level can be raised and lowered once open, and whether it is macOS. */
+  caps(): Promise<{ levelChange: boolean; mac: boolean }>;
+  /** Float at `level`. */
+  setLevel(level: "floating" | "status"): Promise<void>;
+}
+
+/**
+ * Test mode, on the companion's page: a macOS window whose level can change, recording each call
+ * on `window.__e2e.windowCalls` (`level:<level>`).
+ */
+export function levelWindowSpy(): LevelWindow {
+  const g = globalThis as { __e2e?: { windowCalls?: string[] } };
+  const hooks = g.__e2e ??= {};
+  const calls = hooks.windowCalls ??= [];
+  return {
+    caps: () => Promise.resolve({ levelChange: true, mac: true }),
+    setLevel: (level) => {
+      calls.push(`level:${level}`);
+      return Promise.resolve();
     },
   };
 }
@@ -240,17 +278,23 @@ export function withBackendSpy(
       backend.hubControlDone(requestId, result),
     onCompanion: (cb) => backend.onCompanion(cb),
     onHubSay: (cb) => backend.onHubSay(cb),
+    onHubOpen: (cb) => backend.onHubOpen(cb),
     onHubControl: (cb) => backend.onHubControl(cb),
     companionWindow: (request) => backend.companionWindow(request),
     companionWindowState: () => backend.companionWindowState(),
     onCompanionWindow: (cb) => backend.onCompanionWindow(cb),
     companionWindowReady: () => backend.companionWindowReady(),
     companionRefocus: () => backend.companionRefocus(),
+    companionPinned: (pinned) => backend.companionPinned(pinned),
+    companionPinState: () => backend.companionPinState(),
+    onCompanionPin: (cb) => backend.onCompanionPin(cb),
     companionDock: (request) => backend.companionDock(request),
     companionDockState: () => backend.companionDockState(),
     onCompanionDock: (cb) => backend.onCompanionDock(cb),
     companionDockReady: () => backend.companionDockReady(),
     companionDockFit: (fit) => backend.companionDockFit(fit),
+    companionDockDrop: (grab) => backend.companionDockDrop(grab),
+    onCompanionDockDrop: (cb) => backend.onCompanionDockDrop(cb),
     looks: backend.looks,
     agentStart: (req) => backend.agentStart(req),
     agentSend: (id, message) => backend.agentSend(id, message),
@@ -260,6 +304,8 @@ export function withBackendSpy(
     agentQueue: (id, op) => backend.agentQueue(id, op),
     agentRestart: (id, patch) => backend.agentRestart(id, patch),
     agentRetry: (id) => backend.agentRetry(id),
+    agentAuthCheck: (id, reason, loginOk) =>
+      backend.agentAuthCheck(id, reason, loginOk),
     agentRename: (id, name) => backend.agentRename(id, name),
     agentRevert: (id, files) => backend.agentRevert(id, files),
     agentStop: (id) => backend.agentStop(id),

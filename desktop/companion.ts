@@ -19,6 +19,7 @@
 
 import { ensureDir, writeFileAtomic } from "./libc.ts";
 import { chmodPath, removeDir, unlinkPath } from "./hub-socket.ts";
+import { joinLike } from "../lib/os-path.ts";
 import {
   anthropicCompanionBrain,
   ClaudeCodeBrain,
@@ -122,14 +123,14 @@ function token(bytes = 16): string {
 
 /** The companion socket's folder under the per-process socket folder. */
 export function companionSocketDir(socketDir: string): string {
-  return `${socketDir}/companion`;
+  return joinLike(socketDir, "companion");
 }
 
 /** Remove the companion folder (its mode 0300 is lifted first so it can be read). */
 export async function removeCompanionDir(dir: string): Promise<void> {
   chmodPath(dir, 0o700);
   try {
-    for await (const f of Deno.readDir(dir)) unlinkPath(`${dir}/${f.name}`);
+    for await (const f of Deno.readDir(dir)) unlinkPath(joinLike(dir, f.name));
   } catch { /* gone */ }
   removeDir(dir);
 }
@@ -145,8 +146,13 @@ export interface CompanionHostOptions {
   /** Where the audit log is written (none: memory only). */
   appSupportDir?: string;
   emit: CompanionEmit;
-  /** Start listening on the companion socket (desktop/hub.ts serves it as the companion). */
-  listen(path: string): void;
+  /**
+   * Start listening on the companion socket (desktop/hub.ts serves it as the companion). On
+   * Windows, where there is no socket, the hub admits the companion over its TCP endpoint with a
+   * token of its own and returns the MCP server's environment for that (`QUTTY_HUB`,
+   * `QUTTY_TILE_TOKEN`); nothing returned: `QUTTY_SOCK` is `path`.
+   */
+  listen(path: string): Record<string, string> | void;
   /** The hub's tools as the companion, for an in-process brain (Ollama, the API key brain). */
   tools?: () => CompanionTools;
   /** The API key brain's Anthropic key (the hub's keychain entry; `null`: none saved). */
@@ -198,11 +204,11 @@ export class CompanionHost {
     this.#opts = opts;
     this.#emit = opts.emit;
     const dir = companionSocketDir(opts.socketDir);
-    this.socket = `${dir}/${token()}.sock`;
-    this.mcpConfig = `${opts.socketDir}/companion-mcp.json`;
+    this.socket = joinLike(dir, `${token()}.sock`);
+    this.mcpConfig = joinLike(opts.socketDir, "companion-mcp.json");
     this.audit = new AuditLog(
       opts.appSupportDir
-        ? (line) => appendAudit(`${opts.appSupportDir}/${AUDIT_FILE}`, line)
+        ? (line) => appendAudit(joinLike(opts.appSupportDir!, AUDIT_FILE), line)
         : undefined,
       (entry) => this.#send({ kind: "activity", entry }),
     );
@@ -235,7 +241,7 @@ export class CompanionHost {
         }
         return new ClaudeCodeBrain({
           mcpConfig: cfg.mcpConfig,
-          cwd: `${opts.quttyDir}/companion`,
+          cwd: joinLike(opts.quttyDir, "companion"),
           ...(cfg.model ? { model: cfg.model } : {}),
           ...(cfg.name ? { name: cfg.name } : {}),
         });
@@ -269,18 +275,20 @@ export class CompanionHost {
     const dir = companionSocketDir(this.#opts.socketDir);
     ensureDir(dir, 0o700);
     chmodPath(dir, 0o700);
-    this.#opts.listen(this.socket);
+    const env = this.#opts.listen(this.socket);
     chmodPath(dir, 0o300); // traversable, not listable
     writeFileAtomic(
       this.mcpConfig,
-      encoder.encode(companionMcpConfig(this.#opts.mcpShim, this.socket)),
+      encoder.encode(
+        companionMcpConfig(this.#opts.mcpShim, env ?? this.socket),
+      ),
       0o600,
     );
     ensureDir(this.#opts.quttyDir, 0o755);
-    ensureDir(`${this.#opts.quttyDir}/companion`, 0o700);
+    ensureDir(joinLike(this.#opts.quttyDir, "companion"), 0o700);
     if (this.#opts.appSupportDir) {
       const text = await Deno.readTextFile(
-        `${this.#opts.appSupportDir}/${AUDIT_FILE}`,
+        joinLike(this.#opts.appSupportDir, AUDIT_FILE),
       ).catch(() => "");
       this.audit.seed(parseAuditLines(text));
     }

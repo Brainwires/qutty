@@ -17,7 +17,8 @@
 // terminals that kept running while no window showed it, or started with its first shell, and the
 // page saves its snapshot as it changes. Unmounting (the page going away) leaves the PTYs running.
 // A tile moves to another window by its header's menu or by dragging its header out of the window
-// (`useTileMove`): its PTY only changes owner; tiles moved here arrive the same way.
+// (`useTileMove`): its PTY (or a Coding tile's agent session) only changes owner; tiles moved here
+// arrive the same way.
 //
 // The view: each workspace is tiled (the layout engine) or free-form (MDI: tiles as windows the
 // user moves and resizes), picked in the bar's View menu, Settings → Layout or the native View
@@ -53,7 +54,7 @@ import {
 import { makeTitle } from "../lib/workspace/format.ts";
 import {
   commandForKey,
-  detectPlatform,
+  detectKeyPlatform,
   forwardAccelerators,
   isModifierRelease,
   isTalkKey,
@@ -100,6 +101,7 @@ import { useTileMove } from "./use-tile-move.ts";
 import { WindowDrop } from "./window-drop.tsx";
 import type { TileArrival } from "../lib/session-client.ts";
 import { useWindowClose } from "./use-window-close.ts";
+import { useWindowPin } from "./use-window-pin.ts";
 import { CloseWindowDialog } from "./close-window-dialog.tsx";
 import type { WindowClose } from "../lib/workspace/windows.ts";
 import { useFreeformView } from "./use-freeform-view.ts";
@@ -421,6 +423,8 @@ function WorkspaceView() {
     if (isAgentTile(stateRef.current.terminals, id)) {
       agentsRef.current?.store?.close(id);
     }
+    // A Coding tile's login tile closed before its login ended: no longer a login.
+    agentsRef.current?.loginExited(id, { exitCode: -1, signal: "closed" });
     managerRef.current?.dispose(id);
     sshRef.current.forget(id);
     run({ type: "remove", id });
@@ -481,6 +485,7 @@ function WorkspaceView() {
       webControl.onView(id, view);
     },
     openTile: (url) => void openWebTile(url),
+    login: (id) => agentsRef.current?.loginOfWeb(id),
     cycling,
     home: state.settings.links.home,
     bookmarksBar: state.settings.links.bookmarksBar,
@@ -609,6 +614,25 @@ function WorkspaceView() {
     onRemember: rememberClose,
     onCancel: refocus,
   });
+  // Window → Always on Top (lib/workspace/pin.ts): the native Window menu's item, the layout
+  // menu's and the bar's pin glyph.
+  const windowPin = useWindowPin({
+    session: ready ? managerRef.current?.backend.session : undefined,
+    workspaceId: session.workspace?.id ?? null,
+  });
+  const pinInput = useMemo(
+    () =>
+      windowPin.available
+        ? { pinned: windowPin.pinned, support: windowPin.support }
+        : undefined,
+    [windowPin.available, windowPin.pinned, windowPin.support],
+  );
+  // The hub hears whether this window is pinned: the companion's windows float one level higher
+  // while any is (lib/workspace/pin.ts `companionLevel`).
+  const pinBackend = ready ? managerRef.current?.backend : undefined;
+  useEffect(() => {
+    pinBackend?.companionPinned(windowPin.pinned).catch(() => {});
+  }, [pinBackend, windowPin.pinned]);
   // Install on demand: a Terminal or Coding row whose tool is not installed asks, installs it in
   // a tile, finds it again and opens what was picked (app/use-installer.ts).
   const installer = useInstaller({
@@ -843,6 +867,10 @@ function WorkspaceView() {
     nextId: () => `t${++seqRef.current}`,
     openTile,
     openUrl: openAgentUrl,
+    openWebTile,
+    openInBrowser: (url) => linksRef.current.openInBrowser(url),
+    canEmbed: (url) => webEngine?.canEmbed(url) ?? false,
+    os: platform === "mac" ? "mac" : platform === "win" ? "windows" : "linux",
     closeTile: closeTerminal,
     refocus,
     ...(companionOnHere ? { dictation } : {}),
@@ -853,6 +881,20 @@ function WorkspaceView() {
     ...(state.worktree ? { worktree: state.worktree.path } : {}),
   });
   agentsRef.current = agentTiles;
+  // `qutty-hook open <url>` from one of this page's terminals: a login tile's sign-in page opens
+  // as its login says; any other terminal's link opens as a clicked one does (Settings → Links).
+  const openBackend = ready ? managerRef.current?.backend : undefined;
+  useEffect(() => {
+    if (!openBackend) return;
+    return openBackend.onHubOpen(({ ptyId, url }) => {
+      if (agentsRef.current?.hubOpen(ptyId, url)) return;
+      const manager = managerRef.current;
+      const mine = stateRef.current.terminals.some((t) =>
+        manager?.ptyId(t.id) === ptyId
+      );
+      if (mine) linksRef.current.openLink(url);
+    });
+  }, [openBackend]);
 
   // Source Control tiles (app/scm-tile.tsx) and worktree workspaces (lib/scm/worktrees.ts).
   const scmTiles = useScmTiles({
@@ -943,7 +985,7 @@ function WorkspaceView() {
 
   // Boot: environment, persisted settings, the terminal manager, the first terminal.
   useEffect(() => {
-    const plat = detectPlatform();
+    const plat = detectKeyPlatform();
     setPlatform(plat);
     setDesktop(isDesktop());
     if (isDesktop()) void detectWebEngine().then(setWebEngine);
@@ -974,6 +1016,8 @@ function WorkspaceView() {
       : getPtyBackend();
     const manager = new TerminalManager(backend, {
       onExit: (id, exit) => {
+        // A Coding tile's login tile: logged in clears its card and closes its sign-in page.
+        agentsRef.current?.loginExited(id, exit);
         // An agent tool that ends cleanly takes its tile with it (no shell is left behind); one
         // that fails keeps it, so its error and the exit banner can be read.
         const agent = managerRef.current?.profile(id)?.kind === "agent" &&
@@ -998,6 +1042,8 @@ function WorkspaceView() {
       },
       onRestart: (id) => dispatch({ type: "restarted", id, now: Date.now() }),
       onActivity: (id) => dispatch({ type: "activity", id }),
+      // A login tile's output, read for its sign-in link (the fallback: lib/agent/login.ts).
+      onOutput: (id, data) => agentsRef.current?.loginOutput(id, data),
       // The shell needs a moment to start its foreground process before `info` is meaningful.
       onSpawned: (id) => setTimeout(() => void pollTitle(id), 400),
       onLink: (id, hit, e, how) =>
@@ -1297,6 +1343,12 @@ function WorkspaceView() {
     run,
     focus: focusKeyboard,
     forget: (id) => sshRef.current.forget(id),
+    // A Coding tile moves with its session (it keeps running in the hub; desktop/tile-move.ts).
+    chat: {
+      rows: (id) => agentsRef.current?.store?.rows(id) ?? [],
+      restored: (id, rows) => agentsRef.current?.store?.restored(id, rows),
+      forget: (id) => agentsRef.current?.store?.forget(id),
+    },
   });
   arriveRef.current = tileMove.arrive;
   const nativeMenus = useNativeMenus({
@@ -1315,6 +1367,7 @@ function WorkspaceView() {
     presets: state.settings.agentPresets,
     sourceControl: true,
     modalOpen,
+    ...(pinInput ? { pin: pinInput } : {}),
     ...(tileMove.enabled && managerRef.current?.backend.session.moves
       ? { moves: managerRef.current.backend.session.moves }
       : {}),
@@ -1338,6 +1391,7 @@ function WorkspaceView() {
       },
       onFocus: launcher.refresh,
       toggleZoomTogether: tileZoom.toggleTogether,
+      toggleAlwaysOnTop: windowPin.toggle,
     },
   });
   useDockCommands({
@@ -1538,6 +1592,9 @@ function WorkspaceView() {
         onPattern={(pattern) => run({ type: "setLayout", patch: { pattern } })}
         onMenuItem={view.menuItem}
         nativeMenus={nativeMenus}
+        {...(pinInput
+          ? { pin: { ...pinInput, onToggle: windowPin.toggle } }
+          : {})}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}
         {...(monitor.meter ? { stats: sys.stats } : {})}
@@ -1553,7 +1610,7 @@ function WorkspaceView() {
             <WorkspacesMenu
               session={session}
               now={now}
-              newWindowLabel={platform === "mac" ? "⌘N" : "Ctrl+N"}
+              newWindowLabel={shortcutLabel("Mod+N", platform)}
               onWorktrees={() => scmTiles.openForFocused("worktrees")}
             />
           </>
@@ -1659,6 +1716,7 @@ function WorkspaceView() {
             docked={docked}
             avoidWeb={dock.avoidWeb}
             onSpot={dock.onSpot}
+            onDockBack={dock.putBack}
             onRefocus={refocus}
             onCorner={(corner) =>
               run({ type: "setCompanion", patch: { corner } })}
@@ -1728,7 +1786,7 @@ function WorkspaceView() {
               data-testid="empty-new"
               onClick={newTerminal}
             >
-              New terminal <kbd>{platform === "mac" ? "⌘T" : "Ctrl+T"}</kbd>
+              New terminal <kbd>{shortcutLabel("Mod+T", platform)}</kbd>
             </button>
           </div>
         )}

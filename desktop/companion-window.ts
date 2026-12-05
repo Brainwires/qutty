@@ -25,6 +25,7 @@ import {
   type CompanionWindowState,
   FLOATING_SIZE,
 } from "../lib/companion/floating.ts";
+import type { CompanionLevel } from "../lib/workspace/pin.ts";
 
 /** The route the floating companion's page is. */
 export const COMPANION_WINDOW_URL = "/companion";
@@ -42,11 +43,32 @@ export interface CompanionWindowDeps {
   open(options: Record<string, unknown>): OpenedWindow;
   /** Tell every window the new state (the hub's `companionWindow` event). */
   emit(state: CompanionWindowState): void;
+  /**
+   * The level a new window opens at (lib/workspace/pin.ts `companionLevel`, from what the app
+   * knows as it opens it); left out, `"status"`.
+   */
+  level?(): CompanionLevel;
+}
+
+/** The runtime's private window level op (Denext's src/desktop/window-config.ts). */
+const WINDOW_LEVEL_OP = Symbol.for("Deno_privateDesktopWindowLevel");
+
+/**
+ * Whether runtime window `win` (a `Deno.BrowserWindow`) can be raised above `"floating"` and
+ * lowered back once open: it has the level op Denext 4.25's `setAlwaysOnTop` goes through, as
+ * `windowCapabilities().alwaysOnTopLevelChange` says in a page. Denext keeps the op's symbol to
+ * itself, so this is its check, read here (the app's process has no `windowCapabilities()`); it
+ * is the same runtime as the companion's page, so the two agree.
+ */
+export function canChangeLevel(win: unknown): boolean {
+  return typeof win === "object" && win !== null &&
+    typeof (win as Record<symbol, unknown>)[WINDOW_LEVEL_OP] === "function";
 }
 
 /** The options the floating window opens with. */
 export function companionWindowOptions(
   request: CompanionWindowRequest,
+  level: CompanionLevel,
 ): Record<string, unknown> {
   const all = request.allSpaces !== false;
   return {
@@ -63,7 +85,10 @@ export function companionWindowOptions(
     // A non-activating panel: showing it or clicking its bubble never takes the keyboard from the
     // terminal; the page takes it only for its chat box (`focusWindow`).
     focusable: false,
-    alwaysOnTop: "floating",
+    // `"floating"`, or one level above a workspace window set Always on Top while one is
+    // (lib/workspace/pin.ts `companionLevel`; its page changes it as windows are pinned). On
+    // macOS, on every Space (`allSpaces`), `"status"` also shows it over full-screen apps.
+    alwaysOnTop: level,
     skipTaskbar: true,
     visibleOnAllWorkspaces: all,
     // Linux Wayland: a layer-shell surface, the only window that stays on top there.
@@ -118,7 +143,9 @@ export class CompanionWindow {
       return this.#changed();
     }
     try {
-      const win = deps.open(companionWindowOptions(request));
+      const win = deps.open(
+        companionWindowOptions(request, deps.level?.() ?? "status"),
+      );
       this.#window = win;
       this.#ready = false;
       this.#error = undefined;

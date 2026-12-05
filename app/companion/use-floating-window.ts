@@ -15,14 +15,19 @@
 // - takes the keyboard for the chat box (`takeKeyboard`: the window never takes it by itself);
 // - tells the hub it is ready, so the companion's bubbles and questions come here.
 //
-// As a dock over a web tile (`dock`, desktop/companion-dock.ts) the app places the window: a drag
-// of the companion moves nothing, the window stays on its Space, the hub is told the dock is ready
-// (`companionDockReady`), and while the dock is hidden (`data-dock-hidden` on the root) no click is
-// caught at all.
+// As a dock over a web tile (`dock`, desktop/companion-dock.ts) the app places the window, the
+// window stays on its Space, the hub is told the dock is ready (`companionDockReady`), and while
+// the dock is hidden (`data-dock-hidden` on the root) no click is caught at all. A drag of its
+// companion moves the window with the pointer as the floating one's does; on release, once the
+// last move is done, the hub is told where the companion was held (`companionDockDrop`) and the
+// workspace window snaps it to a corner, which places the dock there (a cancelled drag puts the
+// window back). Nothing is kept: the dock's place is its corner's.
 //
 // Each step is feature-detected through `windowCapabilities()` and skipped where the runtime
-// can't. Off desktop (the browser demo) every call rejects and the page just draws the companion.
-// The same approach as Denext's examples/companion (lib/window-setup.ts; same author, MIT).
+// can't. Off desktop (the browser demo) every call rejects and the page just draws the companion;
+// in test mode (`?test=1`) the e2e suite may stand in for the window a drag moves
+// (`window.__e2eWindow`). The same approach as Denext's examples/companion (lib/window-setup.ts;
+// same author, MIT).
 
 import { useEffect, useMemo, useRef, useState } from "denext";
 import {
@@ -45,6 +50,8 @@ import {
 } from "../../lib/companion/floating.ts";
 import type { WindowMover } from "./use-companion-drag.ts";
 import type { PtyBackend } from "../../lib/pty-client.ts";
+import type { Point } from "../../lib/companion/face-life.ts";
+import { isTestMode } from "../../lib/test-hooks.ts";
 
 /** What `windowCapabilities()` reports. */
 type Caps = Awaited<ReturnType<typeof windowCapabilities>>;
@@ -62,9 +69,9 @@ function rectsOf(root: Element): WindowBounds[] {
 /**
  * Call `send` now and whenever what `targets` lists under `root` may have moved: one is added or
  * removed (a bubble opens or closes), resizes, ends an animation (the bubble springs in scaled
- * down, which no resize reports), the dock is hidden or shown, or the window is resized (a dock
- * fitted to what it shows grows from its corner, which moves the page's coordinates). Returns the
- * stop.
+ * down, which no resize reports), the dock is hidden or shown, a drag of the companion starts or
+ * ends (`data-dragging`), or the window is resized (a dock fitted to what it shows grows from its
+ * corner, which moves the page's coordinates). Returns the stop.
  */
 export function followLayout(
   root: Element,
@@ -87,7 +94,7 @@ export function followLayout(
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: [DOCK_HIDDEN],
+    attributeFilter: [DOCK_HIDDEN, DRAGGING],
   });
   root.addEventListener("animationend", send);
   root.addEventListener("transitionend", send);
@@ -127,8 +134,8 @@ function followPointer(root: Element): () => void {
 /** The root's attribute while a dock is hidden: it draws nothing and catches no click. */
 export const DOCK_HIDDEN = "data-dock-hidden";
 
-/** A dock's window is placed by the app: a drag of its companion moves nothing. */
-const STAY: WindowMover = { start() {}, moveBy() {}, end() {} };
+/** The companion overlay's attribute while its companion is dragged. */
+export const DRAGGING = "data-dragging";
 
 /** Keep where the window was dropped, for its next open. */
 function savePosition(at: FloatPosition): void {
@@ -137,18 +144,44 @@ function savePosition(at: FloatPosition): void {
   } catch { /* no storage: it starts in the corner again */ }
 }
 
-/** Moves the window by a drag of its companion; see the module comment. */
-function windowMover(): WindowMover {
+/** The window calls a drag makes (`denext/desktop/window`'s, or the e2e suite's stand-in). */
+interface DragWindow {
+  getWindowState(): Promise<{ readonly bounds: WindowBounds | null }>;
+  setWindowPosition(x: number, y: number): Promise<void>;
+}
+
+/** The page's window, as a drag moves it: in test mode, `window.__e2eWindow` where it is set. */
+function dragWindow(): DragWindow {
+  const stub = isTestMode()
+    ? (globalThis as { __e2eWindow?: DragWindow }).__e2eWindow
+    : undefined;
+  return stub ?? { getWindowState, setWindowPosition };
+}
+
+/**
+ * Moves the window by a drag of its companion; see the module comment. `dropped` runs once a drag
+ * that was not cancelled is over and its last move is done: `last`, where the window was moved
+ * (`null`: it was not), and `grab`, where the companion was held in the page.
+ */
+function windowMover(
+  dropped: (last: FloatPosition | null, grab: Point) => void,
+): WindowMover {
   let origin: WindowBounds | null = null;
   let last: FloatPosition | null = null;
   let inFlight = false;
   let next: FloatPosition | null = null;
+  /** What waits for the moves under way to be done. */
+  const settled: (() => void)[] = [];
   const flush = () => {
-    if (inFlight || !next) return;
+    if (inFlight) return;
+    if (!next) {
+      for (const fn of settled.splice(0)) fn();
+      return;
+    }
     const at = next;
     next = null;
     inFlight = true;
-    setWindowPosition(at.x, at.y).catch(() => {}).finally(() => {
+    dragWindow().setWindowPosition(at.x, at.y).catch(() => {}).finally(() => {
       inFlight = false;
       flush();
     });
@@ -161,16 +194,24 @@ function windowMover(): WindowMover {
     start() {
       origin = null;
       last = null;
-      getWindowState().then((s) => origin = s.bounds, () => {});
+      dragWindow().getWindowState().then(
+        (s) => origin = s.bounds,
+        () => {},
+      );
     },
     moveBy(dx, dy) {
       if (!origin) return;
       last = { x: Math.round(origin.x + dx), y: Math.round(origin.y + dy) };
       go(last);
     },
-    end(cancelled) {
-      if (cancelled && origin) go({ x: origin.x, y: origin.y });
-      else if (last) savePosition(last);
+    end(cancelled, grab) {
+      if (cancelled) {
+        if (origin) go({ x: origin.x, y: origin.y });
+      } else {
+        const at = last;
+        settled.push(() => dropped(at, grab));
+        flush();
+      }
       origin = null;
     },
   };
@@ -200,6 +241,8 @@ export function useFloatingWindow(
 ): FloatingWindow {
   const caps = useRef<Caps | null>(null);
   const [ready, setReady] = useState(false);
+  const backendRef = useRef(backend);
+  backendRef.current = backend;
 
   useEffect(() => {
     document.documentElement.dataset.floating = "true";
@@ -234,7 +277,15 @@ export function useFloatingWindow(
   }, [backend, dock]);
 
   return useMemo(() => ({
-    mover: dock ? STAY : windowMover(),
+    // Floating: kept where it was dropped. A dock: the workspace window snaps it to a corner.
+    mover: windowMover(
+      dock
+        ? (_last, grab) =>
+          void backendRef.current?.companionDockDrop(grab).catch(() => {})
+        : (last) => {
+          if (last) savePosition(last);
+        },
+    ),
     takeKeyboard: () => void focusWindow().catch(() => {}),
   }), []);
 }

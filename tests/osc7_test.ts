@@ -35,3 +35,13 @@ Deno.test("parseOsc7: anything else is undefined", () => {
     assertEquals(parseOsc7(bad), undefined, JSON.stringify(bad));
   }
 });
+
+Deno.test("parseOsc7: a Windows drive path loses the slash before its letter (PowerShell's)", () => {
+  assertEquals(parseOsc7("file://PC/C:/Users/Jane%20Doe"), {
+    host: "PC",
+    path: "C:/Users/Jane Doe",
+  });
+  assertEquals(parseOsc7("file:///D:/"), { host: "", path: "D:/" });
+  // Only a drive letter: a POSIX folder named like one keeps its slash.
+  assertEquals(parseOsc7("file://h/CC:/x"), { host: "h", path: "/CC:/x" });
+});

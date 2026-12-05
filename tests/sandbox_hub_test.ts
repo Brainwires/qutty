@@ -1,15 +1,22 @@
 // The hub's TCP + token endpoint for sandboxed tiles (desktop/hub.ts `tcpEndpoint`,
-// desktop/hub-socket.ts `FdTcpListener`), driven from the host: the shipped qutty-mcp and
-// qutty-hook shims with `QUTTY_HUB=127.0.0.1:<port>` (bash's /dev/tcp, or nc), a scripted MCP
-// client, raw sockets for the token check, and the registry's `sandbox` flag in list_peers.
+// desktop/hub-socket.ts `FdTcpListener`, desktop/hub-tcp.ts on Windows), driven from the host:
+// the shipped qutty-mcp and qutty-hook shims with `QUTTY_HUB=127.0.0.1:<port>` (bash's /dev/tcp,
+// or nc; the qutty-relay exe on Windows), a scripted MCP client, raw sockets for the token check,
+// and the registry's `sandbox` flag in list_peers.
 
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { McpClient } from "@rullama/mcp-client";
 import { HubService } from "../desktop/hub.ts";
 import { resultText } from "./hub_helpers.ts";
-import { fixture, HOOK_SHIM, MCP_SHIM } from "./socket_helpers.ts";
+import {
+  fixture,
+  hookShimCommand,
+  mcpShimCommand,
+  SHIMS_RUN,
+} from "./socket_helpers.ts";
 
-const ignore = Deno.build.os === "windows";
+/** The shims run here (the relay on Windows, when it is built). */
+const ignore = !SHIMS_RUN;
 
 function spawnSandboxed(
   hub: HubService,
@@ -117,8 +124,7 @@ Deno.test({
       const { env, port } = spawnSandboxed(f.hub, "pty-2");
       await client.connect({
         name: "hub",
-        command: "bash",
-        args: [MCP_SHIM],
+        ...mcpShimCommand(),
         env: local(env, port),
       });
       const who = JSON.parse(
@@ -149,8 +155,9 @@ Deno.test({
     try {
       const { env, port } = spawnSandboxed(f.hub, "pty-3");
       const run = async (vars: Record<string, string>) => {
-        const p = new Deno.Command("bash", {
-          args: [HOOK_SHIM, "claude"],
+        const shim = hookShimCommand(["claude"]);
+        const p = new Deno.Command(shim.command, {
+          args: shim.args,
           env: vars,
           stdin: "piped",
           stdout: "piped",

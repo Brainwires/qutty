@@ -17,7 +17,15 @@ import type {
 } from "../lib/agent/adapter.ts";
 import type { AgentUpdate } from "../lib/agent/sessions.ts";
 import { resultText, waitUntil } from "./hub_helpers.ts";
-import { connect, fixture, HAS_NC } from "./socket_helpers.ts";
+import {
+  connect,
+  connectEnv,
+  fixture,
+  HAS_NC,
+  SHIMS_RUN,
+  tcpEnv,
+} from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 /** Answers every message with one line of text. */
 class EchoAdapter implements AgentAdapter {
@@ -60,7 +68,7 @@ class EchoAdapter implements AgentAdapter {
 Deno.test({
   name:
     "agent tile in the hub: its socket, approve_tool over MCP, read_screen, write_tile",
-  ignore: !HAS_NC,
+  ignore: posixOnly || !HAS_NC,
   async fn() {
     const f = await fixture({
       createAgent: (_spec, tile) => new EchoAdapter(tile.env),
@@ -138,6 +146,56 @@ Deno.test({
       f.hub.agents.stop("agent-1");
       assertEquals(f.hub.core.registry.get("agent-1"), undefined);
       assertEquals(await Deno.lstat(sock).then(() => true, () => false), false);
+    } finally {
+      await agent.disconnect("hub").catch(() => {});
+      await peer.disconnect("hub").catch(() => {});
+      await f.dispose();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "agent tile over TCP + token (Windows' transport): the pair in its adapter's environment; approve_tool is its own",
+  ignore: !SHIMS_RUN,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  async fn() {
+    const f = await fixture({
+      localTransport: "tcp",
+      createAgent: (_spec, tile) => new EchoAdapter(tile.env),
+    });
+    const agent = new McpClient("claude-code", "1.0");
+    const peer = new McpClient("test-peer", "1.0");
+    try {
+      const snap = f.hub.agents.start({ cwd: Deno.cwd() });
+      assertEquals(snap.id, "agent-1");
+      const { env } = f.hub.spawning("pty-1", { cwd: "/", cols: 80, rows: 24 });
+      assert(f.hub.agents.send("agent-1", { text: "hello" }));
+      await waitUntil(() => EchoAdapter.last?.sent.length === 1, 2000, "sent");
+      const agentEnv = EchoAdapter.last!.env;
+      assertEquals(agentEnv.QUTTY_SOCK, undefined);
+      assertEquals(agentEnv.QUTTY_TILE_ID, "agent-1");
+      assert(/^127\.0\.0\.1:\d+$/.test(agentEnv.QUTTY_HUB), agentEnv.QUTTY_HUB);
+      assertEquals(f.hub.tokenOf("agent-1"), agentEnv.QUTTY_TILE_TOKEN);
+
+      await connectEnv(agent, "hub", tcpEnv(agentEnv));
+      await connectEnv(peer, "hub", tcpEnv(env));
+      assert(
+        (await agent.listTools("hub")).some((t) => t.name === "approve_tool"),
+      );
+      assert(
+        !(await peer.listTools("hub")).some((t) => t.name === "approve_tool"),
+      );
+      const screen = JSON.parse(resultText(
+        await peer.callTool("hub", "read_screen", { tile: "agent-1" }),
+      ));
+      assertStringIncludes(screen.screen, "echo: hello");
+
+      // The tile closes: its hub tile and token go.
+      f.hub.agents.stop("agent-1");
+      assertEquals(f.hub.core.registry.get("agent-1"), undefined);
+      assertEquals(f.hub.tokenOf("agent-1"), undefined);
     } finally {
       await agent.disconnect("hub").catch(() => {});
       await peer.disconnect("hub").catch(() => {});

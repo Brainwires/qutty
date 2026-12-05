@@ -12,8 +12,13 @@ import {
 } from "@std/assert";
 import { SshService, type SshTransferEvent } from "../desktop/ssh.ts";
 import { controlPathFor } from "../lib/ssh-command.ts";
+import { posixOnly } from "./os_helpers.ts";
 
-const opts = { sanitizeOps: false, sanitizeResources: false };
+const opts = {
+  sanitizeOps: false,
+  sanitizeResources: false,
+  ignore: posixOnly,
+};
 const POSIX = Deno.build.os !== "windows";
 
 const USER_CONFIG = `# my hosts

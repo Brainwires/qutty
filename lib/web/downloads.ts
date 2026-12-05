@@ -205,7 +205,8 @@ export function failureReason(reason: string | undefined): string {
   }
 }
 
-/** The label of the button that shows a saved file (Settings and menus say the same). */
-export function revealLabel(platform: "mac" | "other"): string {
-  return platform === "mac" ? "Show in Finder" : "Show in file manager";
-}
+/**
+ * The label of the button that shows a saved file (Settings and menus say the same): "Show in
+ * Finder", "Show in Explorer", "Show in file manager" (lib/os-labels.ts).
+ */
+export { revealLabel } from "../os-labels.ts";

@@ -18,7 +18,10 @@
  *   runtime draws its material in the window's inactive state (the dock's window is never key) and
  *   square-cornered, a flat dark rectangle; it comes back only where the runtime can keep the
  *   material active and round its corners ({@linkcode VIBRANCY_STATE_CAP} and
- *   {@linkcode VIBRANCY_CORNER_RADIUS_CAP} both reported by `windowCapabilities()`).
+ *   {@linkcode VIBRANCY_CORNER_RADIUS_CAP} both reported by `windowCapabilities()`), and only
+ *   with a Denext whose `setWindowBackdrop` passes `state` and `cornerRadius` on
+ *   ({@linkcode GLASS_DENEXT}): an older one drops them, and the runtime would draw the flat
+ *   square again whatever it reports.
  *
  * Client-safe and pure.
  *
@@ -30,9 +33,9 @@ import { DOCK_CARD_RADIUS } from "./dock.ts";
 
 /**
  * The `windowCapabilities()` flag that says `setWindowBackdrop("vibrancy", { state })` can keep
- * the material active in a window that is never key. Denext's name for it (targeting the runtime's
- * 3.0.0-denext.38); not in Denext 4.24's types, so it is read structurally. Update it here if
- * Denext renames it.
+ * the material active in a window that is never key. Denext's name for it (Denext 4.25, honoured
+ * on the runtime's 3.0.0-denext.38 and later); read structurally, so an older Denext's
+ * capabilities, without it, read as absent. Update it here if Denext renames it.
  */
 export const VIBRANCY_STATE_CAP = "vibrancyState";
 
@@ -41,6 +44,31 @@ export const VIBRANCY_STATE_CAP = "vibrancyState";
  * rounds the material's corners. Denext's name for it, as {@linkcode VIBRANCY_STATE_CAP}.
  */
 export const VIBRANCY_CORNER_RADIUS_CAP = "vibrancyCornerRadius";
+
+/**
+ * The first Denext whose `setWindowBackdrop("vibrancy", …)` passes `state` and `cornerRadius` on
+ * to the runtime (4.24's took `material` only, and dropped the rest).
+ */
+export const GLASS_DENEXT = "4.25.0";
+
+/**
+ * Whether Denext `version` (`VERSION` from `denext`) is `min` or later: `major.minor.patch`
+ * compared as numbers; a pre-release (`4.25.0-rc.1`) is before its release, and a version that
+ * can't be read is not later.
+ */
+export function denextAtLeast(version: string, min: string): boolean {
+  const parse = (v: string) => {
+    const m = /^(\d+)\.(\d+)\.(\d+)(-.+)?$/.exec(v.trim());
+    return m ? { n: [+m[1], +m[2], +m[3]], pre: m[4] !== undefined } : null;
+  };
+  const a = parse(version);
+  const b = parse(min);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) {
+    if (a.n[i] !== b.n[i]) return a.n[i] > b.n[i];
+  }
+  return !a.pre || b.pre;
+}
 
 /** The native backdrop behind a dock's page (`setWindowBackdrop`'s arguments). */
 export interface GlassBackdrop {
@@ -77,17 +105,22 @@ export function glassCapsOf(caps: unknown): GlassCaps {
  * (none: the CSS card alone, in the plain transparent window).
  *
  * Only macOS vibrancy, and only where the runtime reports all three of `vibrancy`,
- * {@linkcode VIBRANCY_STATE_CAP} and {@linkcode VIBRANCY_CORNER_RADIUS_CAP}: then a heavy material
- * picked by the scheme (`hud` on a dark theme, `popover` on a light one), kept active, its corners
- * as round as the card's. No runtime reports the last two yet, so today this is always `null`.
+ * {@linkcode VIBRANCY_STATE_CAP} and {@linkcode VIBRANCY_CORNER_RADIUS_CAP}, and Denext `denext`
+ * passes the last two on ({@linkcode GLASS_DENEXT} or later): then a heavy material picked by the
+ * scheme (`hud` on a dark theme, `popover` on a light one), kept active, its corners as round as
+ * the card's. The pinned runtime (3.0.0-denext.36) reports neither, so there this is `null`.
+ *
+ * @param denext The Denext the page runs (`VERSION` from `denext`).
  */
 export function glassBackdrop(
   caps: GlassCaps | null,
   scheme: ColorTheme["scheme"],
+  denext: string,
 ): GlassBackdrop | null {
   if (
     caps?.vibrancy !== true || caps[VIBRANCY_STATE_CAP] !== true ||
-    caps[VIBRANCY_CORNER_RADIUS_CAP] !== true
+    caps[VIBRANCY_CORNER_RADIUS_CAP] !== true ||
+    !denextAtLeast(denext, GLASS_DENEXT)
   ) {
     return null;
   }

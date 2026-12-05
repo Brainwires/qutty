@@ -28,7 +28,9 @@ import type {
 import {
   type AlwaysRule,
   alwaysRule,
+  RULE_HOST_OS,
   ruleMatches,
+  type RuleOs,
 } from "./permission-rules.ts";
 import {
   claudeQuestionInput,
@@ -60,6 +62,7 @@ export class PermissionBroker {
   #prefix: string;
   #remember: boolean;
   #cwd: string | undefined;
+  #os: RuleOs;
 
   /**
    * @param prefix Request ids start with it (unique per session).
@@ -67,20 +70,24 @@ export class PermissionBroker {
    *   (default). Off where the harness keeps its own rule (Codex's `acceptForSession`): "always"
    *   then goes to the harness and nothing is remembered here.
    * @param opts.cwd The session's folder (relative paths, folder rules).
+   * @param opts.os The OS whose shell syntax counts (the host's by default; the tests pass one).
    */
   constructor(
     prefix = "perm",
-    opts: { rememberAlways?: boolean; cwd?: string } = {},
+    opts: { rememberAlways?: boolean; cwd?: string; os?: RuleOs } = {},
   ) {
     this.#prefix = prefix;
     this.#remember = opts.rememberAlways ?? true;
     this.#cwd = opts.cwd;
+    this.#os = opts.os ?? RULE_HOST_OS;
   }
 
   /** Whether an "Allow always" rule covers `request` (never a question card or a plan). */
   allowedAlways(request: PermissionRequest): boolean {
     if (interactive(request)) return false;
-    return this.#always.some((r) => ruleMatches(r, request, this.#cwd));
+    return this.#always.some((r) =>
+      ruleMatches(r, request, this.#cwd, this.#os)
+    );
   }
 
   /** The rules remembered so far (oldest first). */
@@ -127,7 +134,7 @@ export class PermissionBroker {
       ? "allow"
       : decision;
     if (d === "always" && this.#remember) {
-      const rule = alwaysRule(open.request, this.#cwd);
+      const rule = alwaysRule(open.request, this.#cwd, this.#os);
       if (rule) this.#always.push(rule);
     }
     open.resolve({

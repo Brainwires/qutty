@@ -8,6 +8,13 @@
 // needs a Deno permission the app does not already have: the PTY path has `run`, and the file
 // watch reads.
 //
+// On Windows there is no `/bin/sh`, and ConPTY rewrites what passes through it, so git runs as a
+// plain process with pipes instead (`PipeProgramRunner`, through desktop/run-command.ts): stdout
+// byte-exact, stderr streamed for progress, the same no-prompt environment, and
+// `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` so an ssh remote fails instead of waiting on a console
+// nobody sees. git is found on `PATH` or in Git for Windows' folder; roots are what git reports
+// (`C:/src/repo`), untracked files go to the Recycle Bin.
+//
 // - Reads: status (porcelain v2), diffs, branches, the log, a commit's files and diffs, stashes,
 //   worktrees. Writes: stage, unstage, discard (untracked files to the Trash where there is one),
 //   apply a hunk's patch, commit, switch or create a branch, stash push / apply / pop / drop,
@@ -21,7 +28,7 @@
 // Every git failure comes back as `{ ok: false, error }` (git's own message), not as a thrown
 // error, so the tile can show it.
 
-import { defineDesktopExtension, DesktopCapError } from "denext/desktop";
+import { defineDesktopExtension } from "denext/desktop";
 import {
   asValidation,
   type Issue,
@@ -31,21 +38,28 @@ import {
   str,
   strList,
 } from "./schema.ts";
-import {
-  type PtyDataEvent,
-  type PtyExitEvent,
-  PtyHost,
-  resolveProgram,
-} from "./pty.ts";
+import { type PtyDataEvent, type PtyExitEvent, PtyHost } from "./pty.ts";
 import {
   AUTH_HINT,
   authFailure,
   authPrompt,
+  batchSshCommand,
   errorMessage,
+  GIT_ENV,
+  GIT_FIXED_ARGS,
   parseWrapped,
   progressLine,
+  terminalText,
   wrapperArgs,
 } from "../lib/scm/run.ts";
+import {
+  findProgram,
+  type ProcessHandle,
+  startProcess,
+} from "./run-command.ts";
+import { moveToRecycleBin } from "./os/win32.ts";
+import { hostOs } from "./os/env.ts";
+import { isAbsolutePath, parentDir, toSlashes } from "../lib/os-path.ts";
 import {
   LOG_FORMAT,
   parseDiff,
@@ -209,8 +223,101 @@ export class PtyProgramRunner implements ProgramRunner {
   }
 }
 
-/** A path inside the repository: relative, no `..` step out, no option look-alike. */
-function safeRel(path: string): boolean {
+/** `Deno.env.get`, undefined without permission. */
+function readEnv(name: string): string | undefined {
+  try {
+    return Deno.env.get(name);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Programs as plain processes with pipes (Windows; desktop/run-command.ts): git's stdout byte for
+ * byte, its stderr streamed (the progress of `--progress`), stdin the text given, the wrapper's
+ * environment (lib/scm/run.ts `GIT_ENV`). There is no terminal, so nothing can ask: ssh gets
+ * `BatchMode=yes` (`batchSshCommand`) and fails with a message `authFailure` recognizes.
+ */
+export class PipeProgramRunner implements ProgramRunner {
+  #ops = new Map<string, ProcessHandle>();
+  #env: Record<string, string>;
+
+  constructor(env: (name: string) => string | undefined = readEnv) {
+    const ssh = batchSshCommand(env);
+    this.#env = { ...GIT_ENV, ...(ssh ? { GIT_SSH_COMMAND: ssh } : {}) };
+  }
+
+  async run(
+    cwd: string,
+    program: string,
+    args: readonly string[],
+    opts: RunOptions = {},
+  ): Promise<GitRun> {
+    let handle: ProcessHandle;
+    try {
+      handle = startProcess(program, [...GIT_FIXED_ARGS, ...args], {
+        cwd,
+        env: this.#env,
+        ...(opts.stdin ? { stdin: opts.stdin } : {}),
+        timeoutMs: opts.timeoutMs ?? READ_TIMEOUT_MS,
+        ...(opts.onOutput ? { onStderr: opts.onOutput } : {}),
+      });
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      return {
+        code: 127,
+        stdout: "",
+        stderr: `could not start ${program}: ${why}`,
+        cancelled: false,
+        auth: false,
+      };
+    }
+    if (opts.opId) this.#ops.set(opts.opId, handle);
+    try {
+      const r = await handle.done;
+      return {
+        code: r.killed ? r.code || 1 : r.code,
+        stdout: new TextDecoder().decode(r.stdout),
+        stderr: terminalText(r.stderr).trim(),
+        cancelled: r.killed,
+        auth: false,
+      };
+    } finally {
+      if (opts.opId) this.#ops.delete(opts.opId);
+    }
+  }
+
+  cancel(opId: string): void {
+    this.#ops.get(opId)?.kill();
+  }
+}
+
+/** Where Git for Windows installs `git.exe`'s launcher when `PATH` lacks it. */
+function gitWindowsDirs(): string[] {
+  const machine = readEnv("ProgramFiles");
+  const user = readEnv("LOCALAPPDATA");
+  return [
+    ...(machine ? [`${machine}\\Git\\cmd`] : []),
+    ...(user ? [`${user}\\Programs\\Git\\cmd`] : []),
+  ];
+}
+
+/** A program on `PATH` (Windows: and git in Git for Windows' folder). */
+function findScmProgram(name: string): Promise<string | undefined> {
+  return findProgram(
+    name,
+    name === "git" && hostOs === "windows" ? gitWindowsDirs() : [],
+  );
+}
+
+/**
+ * A path inside the repository: relative, no `..` step out, no option look-alike. On Windows also
+ * no backslash and no drive (`C:x`, `C:\x`), which would leave the repository there.
+ */
+function safeRel(path: string, os: string): boolean {
+  if (
+    os === "windows" && (path.includes("\\") || /^[A-Za-z]:/.test(path))
+  ) return false;
   return path !== "" && !path.startsWith("/") && !path.startsWith("-") &&
     !path.split("/").includes("..");
 }
@@ -241,6 +348,8 @@ export interface ScmServiceOptions {
   ) => void;
   /** The OS (default: this one): which Trash command there is. */
   os?: string;
+  /** Windows: move absolute paths to the Recycle Bin (default: desktop/os/win32.ts). */
+  recycle?: (paths: string[]) => void;
 }
 
 interface Watch {
@@ -254,6 +363,7 @@ export class ScmService {
   #find: (name: string) => Promise<string | undefined>;
   #emit: NonNullable<ScmServiceOptions["emit"]>;
   #os: string;
+  #recycle: (paths: string[]) => void;
   #git: Promise<string | undefined> | undefined;
   #queues = new Map<string, Promise<unknown>>();
   #watches = new Map<string, Watch>();
@@ -261,10 +371,14 @@ export class ScmService {
 
   constructor(opts: ScmServiceOptions) {
     this.#runner = opts.runner;
-    this.#find = opts.find ?? resolveProgram;
+    this.#find = opts.find ?? findScmProgram;
     this.#emit = opts.emit ?? (() => {});
     this.#os = opts.os ?? Deno.build.os;
+    this.#recycle = opts.recycle ?? moveToRecycleBin;
   }
+
+  /** {@linkcode safeRel} by this OS's rules. */
+  #safeRel = (path: string): boolean => safeRel(path, this.#os);
 
   setEmit(emit: NonNullable<ScmServiceOptions["emit"]>): void {
     this.#emit = emit;
@@ -331,7 +445,7 @@ export class ScmService {
     let dir = path;
     try {
       const s = await Deno.stat(path);
-      if (!s.isDirectory) dir = path.slice(0, path.lastIndexOf("/")) || "/";
+      if (!s.isDirectory) dir = parentDir(path);
     } catch {
       return null;
     }
@@ -351,7 +465,9 @@ export class ScmService {
   }
 
   async diff(req: DiffRequest): Promise<DiffFile | null> {
-    if (!safeRel(req.path)) throw new Error("not a path in the repository");
+    if (!this.#safeRel(req.path)) {
+      throw new Error("not a path in the repository");
+    }
     const base = ["diff", "--no-color", "--no-ext-diff"];
     const args = req.kind === "staged"
       ? [...base, "--cached", "-M", "--", req.path]
@@ -381,7 +497,7 @@ export class ScmService {
 
   #paths(req: PathsRequest, args: string[]): Promise<ScmResult> {
     if (req.paths.length === 0) return Promise.resolve({ ok: true });
-    if (!req.paths.every(safeRel)) {
+    if (!req.paths.every(this.#safeRel)) {
       return Promise.resolve({
         ok: false,
         error: "not a path in the repository",
@@ -404,7 +520,7 @@ export class ScmService {
   async discardUntracked(
     req: PathsRequest & { confirmDelete?: boolean },
   ): Promise<DiscardUntrackedResult> {
-    if (!req.paths.every(safeRel)) {
+    if (!req.paths.every(this.#safeRel)) {
       return { ok: false, error: "not a path in the repository" };
     }
     if (req.confirmDelete) {
@@ -416,10 +532,24 @@ export class ScmService {
         ...req.paths,
       ]);
     }
+    const abs = req.paths.map((p) => `${req.root}/${p}`);
+    if (this.#os === "windows") {
+      // The Recycle Bin, through the shell (SHFileOperationW): no program to run.
+      return await this.#serial(req.root, (): Promise<ScmResult> => {
+        try {
+          this.#recycle(abs);
+          return Promise.resolve({ ok: true });
+        } catch (e) {
+          return Promise.resolve({
+            ok: false,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      });
+    }
     const trash = await this.#trash();
     if (!trash) return { ok: false, needsConfirm: true };
     const [program, ...pre] = trash;
-    const abs = req.paths.map((p) => `${req.root}/${p}`);
     return await this.#serial(req.root, async () =>
       result(
         await this.#runner.run(req.root, program, [...pre, ...abs], {
@@ -591,7 +721,7 @@ export class ScmService {
     path: string,
   ): Promise<DiffFile | null> {
     if (!OID.test(oid)) throw new Error("not a commit id");
-    if (!safeRel(path)) throw new Error("not a path in the repository");
+    if (!this.#safeRel(path)) throw new Error("not a path in the repository");
     const out = await this.#read(root, [
       "show",
       "--no-color",
@@ -667,7 +797,7 @@ export class ScmService {
   worktreeAdd(
     req: { root: string; path: string; branch: string; create?: boolean },
   ): Promise<ScmResult> {
-    if (!req.path.startsWith("/")) {
+    if (!isAbsolutePath(req.path)) {
       return Promise.resolve({
         ok: false,
         error: "The folder must be an absolute path.",
@@ -691,7 +821,7 @@ export class ScmService {
   async worktreeRemove(
     req: { root: string; path: string; force?: boolean },
   ): Promise<WorktreeRemoveResult> {
-    if (!req.path.startsWith("/")) {
+    if (!isAbsolutePath(req.path)) {
       return { ok: false, error: "The folder must be an absolute path." };
     }
     if (!req.force) {
@@ -722,8 +852,14 @@ export class ScmService {
       "--git-common-dir",
     ])).stdout.trim();
     const dirs = [
-      ...new Set([root, gitDir, commonDir].filter((d) => d.startsWith("/"))),
+      ...new Set([root, gitDir, commonDir].filter(isAbsolutePath)),
     ];
+    // Windows: git says `C:/src/repo/.git`, the watcher `C:\src\repo\a.txt`, and the drive's case
+    // may differ; compared with slashes, without case.
+    const key = this.#os === "windows"
+      ? (p: string) => toSlashes(p).toLowerCase()
+      : (p: string) => p;
+    const [gitKey, commonKey] = [key(gitDir), key(commonDir)];
     const watchers: Deno.FsWatcher[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     const fire = () => {
@@ -739,7 +875,9 @@ export class ScmService {
         watchers.push(w);
         void (async () => {
           for await (const e of w) {
-            if (e.paths.some((p) => watchedPath(p, gitDir, commonDir))) fire();
+            if (e.paths.some((p) => watchedPath(key(p), gitKey, commonKey))) {
+              fire();
+            }
           }
         })().catch(() => {});
       } catch (err) {
@@ -802,12 +940,6 @@ let service: ScmService | undefined;
 type Emit = (event: string, data: unknown) => void;
 
 function getService(ctx: { emit: Emit }): ScmService {
-  if (Deno.build.os === "windows") {
-    throw new DesktopCapError(
-      "unsupported",
-      "Source Control is not available on Windows yet",
-    );
-  }
   const emit = (
     event: "progress" | "changed",
     data: ScmProgress | ScmChanged,
@@ -819,14 +951,19 @@ function getService(ctx: { emit: Emit }): ScmService {
     }
   };
   if (!service) {
-    service = new ScmService({ runner: new PtyProgramRunner(), emit });
+    service = new ScmService({
+      runner: hostOs === "windows"
+        ? new PipeProgramRunner()
+        : new PtyProgramRunner(),
+      emit,
+    });
   } else service.setEmit(emit);
   return service;
 }
 
 const rootOf = (v: Record<string, unknown>, issues: Issue[]) => {
   const root = str(v, "root", issues, MAX_PATH);
-  if (root && !root.startsWith("/")) {
+  if (root && !isAbsolutePath(root)) {
     issues.push({ message: "root must be absolute", path: ["root"] });
   }
   return root;

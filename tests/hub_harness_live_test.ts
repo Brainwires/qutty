@@ -15,6 +15,7 @@ import { PtyHost, resolveProgram, setPtyTaps } from "../desktop/pty.ts";
 import { addHermes } from "../lib/hub/integration-hermes.ts";
 import { Recorder } from "./pty_helpers.ts";
 import { fixture, HAS_NC } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const LIVE = Deno.env.get("QUTTY_LIVE_HARNESSES") === "1";
 
@@ -66,7 +67,7 @@ for (const check of CHECKS) {
   Deno.test({
     name:
       `live ${check.agent}: its MCP listing reaches the hub through Qutty's wiring`,
-    ignore: !LIVE || !HAS_NC || !installed,
+    ignore: posixOnly || !LIVE || !HAS_NC || !installed,
     sanitizeResources: false,
     sanitizeOps: false,
     async fn() {

@@ -111,6 +111,7 @@ import type {
   CompanionDockFit,
   CompanionDockRequest,
   CompanionDockState,
+  DockPoint,
 } from "./companion/dock.ts";
 import type { CompanionKeyService } from "./companion/keys.ts";
 import type { LooksBackend } from "./companion/looks.ts";
@@ -119,6 +120,7 @@ import type looksExtension from "../desktop/companion-looks.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
+import type { RecheckReason } from "./agent/login.ts";
 import { createDemoInstalls, type DemoInstallRun } from "./install-demo.ts";
 import { baseName } from "./ssh-ui.ts";
 import {
@@ -166,16 +168,25 @@ import {
   type SessionBackend,
   type SessionWindowDeps,
 } from "./session-client.ts";
-import { createDemoMoves, type DemoPtyState } from "./demo-windows.ts";
+import {
+  createDemoMoves,
+  demoAgentIdBase,
+  type DemoAgentRelay,
+  type DemoPtyState,
+} from "./demo-windows.ts";
+import { createDemoPins } from "./demo-pins.ts";
+import type { CompanionPinState } from "./workspace/pin.ts";
 import {
   closeWindow,
   onCloseRequested,
   openWindow,
+  setAlwaysOnTop,
   setWindowTitle,
   windowCapabilities,
 } from "denext/desktop/window";
 import { appCapabilities, setBadge } from "denext/desktop/app";
 import { checkPermission, requestPermission, saveFile } from "denext/mobile";
+import { isWindowsPage } from "./workspace/keys.ts";
 
 export type {
   SshCommand,
@@ -214,6 +225,11 @@ export interface PtySpawnOptions {
   ollamaModel?: string;
   /** Run it in the window's shared Docker sandbox (`docker exec` into its container). */
   sandbox?: boolean;
+  /**
+   * A Coding tile's login whose sign-in page opens in a Qutty web tile: the hub sets `$BROWSER`
+   * to its opener (desktop/hub.ts; lib/agent/login.ts).
+   */
+  loginBrowser?: boolean;
 }
 
 /** What `spawn` returns. */
@@ -489,6 +505,11 @@ export interface PtyBackend {
   onCompanion(cb: (update: CompanionUpdate) => void): () => void;
   /** A `qutty-hook say` message for the companion's bubble. */
   onHubSay(cb: (say: SayEvent) => void): () => void;
+  /**
+   * `qutty-hook open <url>` in terminal `ptyId` (a Coding tile's login tile's `$BROWSER`): the
+   * page that shows that terminal opens the URL.
+   */
+  onHubOpen(cb: (open: { ptyId: string; url: string }) => void): () => void;
   /** A companion command for the page (spawn / close / focus a tile); answer with `hubControlDone`. */
   onHubControl(
     cb: (request: { requestId: string; command: ControlCommand }) => void,
@@ -512,6 +533,15 @@ export interface PtyBackend {
   /** The floating companion gives the keyboard back to the workspace window used last. */
   companionRefocus(): Promise<void>;
   /**
+   * This workspace window is set Always on Top, or not (told as it changes): the companion's
+   * windows float one level higher while any is (lib/workspace/pin.ts `companionLevel`).
+   */
+  companionPinned(pinned: boolean): Promise<void>;
+  /** Whether some workspace window is set Always on Top (asked by the companion's pages). */
+  companionPinState(): Promise<CompanionPinState>;
+  /** Some workspace window was set Always on Top, or none is any more. */
+  onCompanionPin(cb: (state: CompanionPinState) => void): () => void;
+  /**
    * The companion over a web tile: this workspace window's dock opened (again: moved) or closed
    * (desktop/companion-dock.ts). The demo has none (it has no native web view).
    */
@@ -531,6 +561,17 @@ export interface PtyBackend {
    * `dockFitRect`). `false` from any other window.
    */
   companionDockFit(fit: CompanionDockFit): Promise<boolean>;
+  /**
+   * A dock's page (called from that page): its companion was dragged and dropped, held by `grab`
+   * in the page; the hub tells its workspace window (`onCompanionDockDrop`). `false` from any
+   * other window.
+   */
+  companionDockDrop(grab: DockPoint): Promise<boolean>;
+  /**
+   * This window's companion was dropped in its dock, at `at` in this page (CSS px): it snaps to
+   * the nearest corner of the tile area (app/companion/companion-overlay.tsx).
+   */
+  onCompanionDockDrop(cb: (at: DockPoint) => void): () => void;
   /**
    * The companion's looks (Settings → Companion → Look): the user's look folders
    * (desktop/companion-looks.ts; the demo's, in memory: lib/companion/looks-demo.ts).
@@ -567,6 +608,16 @@ export interface PtyBackend {
   ): Promise<AgentSnapshot | null>;
   /** Send the last message again, the agent started over (after a login); false: nothing to. */
   agentRetry(id: string): Promise<boolean>;
+  /**
+   * Ask the backend's CLI again whether it is logged in, while the login card shows (its login
+   * tile exited, `loginOk` when with 0; or the tile came back into focus): true when the card is
+   * gone (lib/agent/sessions.ts `recheckAuth`).
+   */
+  agentAuthCheck(
+    id: string,
+    reason: RecheckReason,
+    loginOk: boolean,
+  ): Promise<boolean>;
   /** Rename the agent tile (its hub name); the name it got (rejects with the reason). */
   agentRename(id: string, name: string): Promise<string>;
   /**
@@ -779,8 +830,8 @@ function notifyPermissionOf(state: string): NotifyPermission {
 /** The `denext/desktop/app` calls behind {@linkcode PtyBackend.setAppBadge}. */
 export interface AppBadgeDeps {
   setBadge(badge: number | null): Promise<void>;
-  /** Only its `badge` (whether `setBadge` works here) is read. */
-  appCapabilities(): Promise<{ badge: boolean }>;
+  /** Its `badge` (whether `setBadge` works here) and `badgeShows` (where it shows) are read. */
+  appCapabilities(): Promise<{ badge: boolean; badgeShows?: string }>;
 }
 
 /** A PTY event as the page receives it: the terminal's id and the event's own data. */
@@ -801,6 +852,7 @@ export function createDesktopBackend(
       setWindowTitle,
       onCloseRequested,
       windowCapabilities,
+      setAlwaysOnTop: (on: boolean) => setAlwaysOnTop(on),
     };
   const pty = desktopExtension<typeof ptyExtension>("pty");
   const ssh = desktopExtension<typeof sshExtension>("ssh");
@@ -863,6 +915,23 @@ export function createDesktopBackend(
       seenControls.add(e.requestId);
       controls.emit({ requestId: e.requestId, command: e.command });
     });
+  };
+  const opens = fanout<{ ptyId: string; url: string }>();
+  const seenOpens = new Set<string>();
+  let listeningOpens = false;
+  /** `qutty-hook open` (desktop/hub.ts `HubOpenEvent`), once each, never a replayed one. */
+  const listenOpens = () => {
+    if (listeningOpens) return;
+    listeningOpens = true;
+    onDesktopEvent<{ id: string; tileId: string; url: string; at?: number }>(
+      "hub",
+      "open",
+      (e) => {
+        if (!fresh(e) || seenOpens.has(e.id)) return;
+        seenOpens.add(e.id);
+        opens.emit({ ptyId: e.tileId, url: e.url });
+      },
+    );
   };
 
   const listenHub = () => {
@@ -1085,7 +1154,10 @@ export function createDesktopBackend(
     },
     async setAppBadge(count) {
       badgeWorks ??= badgeDeps.appCapabilities().then(
-        (caps) => caps.badge === true,
+        // Windows: Denext's badge is a "(N) " window-title prefix there (no taskbar overlay).
+        (caps) =>
+          caps.badge === true &&
+          !(caps.badgeShows === "title" && isWindowsPage()),
         () => false,
       );
       if (!(await badgeWorks)) return;
@@ -1169,6 +1241,10 @@ export function createDesktopBackend(
       listenCompanion();
       return says.on(cb);
     },
+    onHubOpen: (cb) => {
+      listenOpens();
+      return opens.on(cb);
+    },
     onHubControl: (cb) => {
       listenCompanion();
       return controls.on(cb);
@@ -1187,6 +1263,14 @@ export function createDesktopBackend(
     async companionRefocus() {
       await hub.companionRefocus({});
     },
+    async companionPinned(pinned) {
+      await hub.companionPinned({ pinned });
+    },
+    async companionPinState() {
+      return await hub.companionPinState({});
+    },
+    onCompanionPin: (cb) =>
+      onDesktopEvent<CompanionPinState>("hub", "companionPin", cb),
     async companionDock(request) {
       return await hub.companionDock(request);
     },
@@ -1201,6 +1285,11 @@ export function createDesktopBackend(
     async companionDockFit(fit) {
       return await hub.companionDockFit(fit);
     },
+    async companionDockDrop(grab) {
+      return await hub.companionDockDrop(grab);
+    },
+    onCompanionDockDrop: (cb) =>
+      onDesktopEvent<DockPoint>("hub", "companionDockDrop", cb),
     looks: {
       list: () => looks.list({}),
       get: (id) => looks.get({ id }),
@@ -1232,6 +1321,9 @@ export function createDesktopBackend(
     },
     async agentRetry(id) {
       return await hub.agentRetry({ id });
+    },
+    async agentAuthCheck(id, reason, loginOk) {
+      return await hub.agentAuthCheck({ id, reason, loginOk });
     },
     async agentRename(id, name) {
       return await hub.agentRename({ id, name });
@@ -1410,6 +1502,51 @@ const demoAgentOf = (program: string | undefined) =>
       a.path === program || a.name === program
     );
 
+/**
+ * A Coding tile's login CLI the demo fakes (`claude auth login`, `codex login`, `agy acp --login`:
+ * lib/agent/tile.ts `loginCommand`): which demo account it logs in.
+ */
+function demoLoginOf(
+  program: string | undefined,
+  args: readonly string[] | undefined,
+):
+  | { backend: "claude" | "codex" | "antigravity"; command: string }
+  | undefined {
+  const name = program?.replace(/^.*[\\/]/, "");
+  const line = [name, ...(args ?? [])].join(" ");
+  if (line === "claude auth login") return { backend: "claude", command: line };
+  if (line === "codex login") return { backend: "codex", command: line };
+  if (line === "agy acp --login") {
+    return { backend: "antigravity", command: line };
+  }
+  return undefined;
+}
+
+/**
+ * The sign-in page the demo's fake login opens: a loopback page (the browser demo's web tiles show
+ * only those) whose redirect comes back to this machine, as Claude Code's and Codex's do;
+ * Antigravity's is its out-of-band Google link.
+ */
+function demoLoginUrl(backend: string): string {
+  return backend === "antigravity"
+    ? "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=demo"
+    : `http://localhost:9/demo-login/${backend}?redirect_uri=${
+      encodeURIComponent("http://localhost:9/callback")
+    }&state=demo`;
+}
+
+/** A fake CLI login: its sign-in page, then logged in on Enter (the browser "finished"). */
+interface DemoLoginRun {
+  command: string;
+  url: string;
+  /** Opened through `$BROWSER` (Qutty's opener, a `qutty-hook open`), else only printed. */
+  opener: boolean;
+  /** `qutty-hook open <url>` from this terminal. */
+  open(url: string): void;
+  /** The account is logged in. */
+  done(): void;
+}
+
 /** What a demo terminal pretends to run: the demo shell (under a name), ssh, or an agent tool. */
 interface DemoMode {
   /** The shell's name (`info` reports it): `demo-sh`, or the picked shell's. */
@@ -1418,6 +1555,8 @@ interface DemoMode {
   remote?: { user: string; host: string };
   /** A fake agent tool. */
   agent?: { name: string; label: string };
+  /** A fake Coding tile login (`demoLoginOf`). */
+  login?: DemoLoginRun;
   /** A fake `ollama pull` first (`done` adds the model to the demo's list). */
   pull?: { done(): void };
   /** A fake install (lib/install-demo.ts): the command, a result line, its exit status. */
@@ -1467,6 +1606,26 @@ class DemoShell {
     const agent = this.mode.agent;
     const pull = this.mode.pull;
     const install = this.mode.install;
+    const login = this.mode.login;
+    if (login) {
+      // A fake CLI login: the page opens its sign-in page (its `$BROWSER` is Qutty's opener) or
+      // finds the link in this output; Enter stands for the browser finishing the sign-in.
+      this.out(
+        `${BOLD}$ ${login.command}${RESET}\r\n\r\n` +
+          `${DIM}demo backend — a fake login, nothing is signed in to${RESET}\r\n\r\n` +
+          `Opening browser to sign in…\r\n`,
+      );
+      if (login.opener) login.open(login.url);
+      else {
+        this.out(
+          `If your browser did not open, navigate to this URL to authenticate:\r\n\r\n${login.url}\r\n\r\n`,
+        );
+      }
+      this.out(
+        `${DIM}Waiting for the browser… (demo: Enter finishes the sign-in, Ctrl-C cancels)${RESET}\r\n`,
+      );
+      return;
+    }
     if (install) {
       this.out(
         `${BOLD}$ ${install.command}${RESET}\r\n\r\n` +
@@ -1615,6 +1774,20 @@ class DemoShell {
 
   input(data: string): void {
     if (this.exited) return;
+    const login = this.mode.login;
+    if (login) {
+      if (data.includes("\x03")) {
+        this.out("^C\r\nLogin cancelled.\r\n");
+        this.exited = true;
+        this.exit({ exitCode: 1, signal: null });
+      } else if (/[\r\n]/.test(data)) {
+        login.done();
+        this.out(`${fg(78)}Login successful.${RESET}\r\n`);
+        this.exited = true;
+        this.exit({ exitCode: 0, signal: null });
+      }
+      return;
+    }
     if (this.jobTimer) {
       if (!data.includes("\x03")) return;
       clearTimeout(this.jobTimer);
@@ -2050,8 +2223,17 @@ export function createDemoBackend(): PtyBackend {
   const agentHistory = new DemoHistory();
   // A `login` prompt finds each backend logged out once (the login card), then logged in.
   const agentAccount = new DemoAccount();
+  // `?peers=<name>`: pages of the demo move tiles to each other (lib/demo-windows.ts), Coding
+  // tiles too: a moved one's session keeps running in the page that opened it, reached through
+  // `agentRelay`.
+  const peerName = pageParam("peers");
   const agents = new AgentSessions({
-    emit: agentUpdates.emit,
+    emit: (u) => {
+      agentUpdates.emit(u);
+      // Only ever called once a session runs, after `agentRelay` is set below.
+      agentRelay?.published(u);
+    },
+    ...(peerName ? { idBase: demoAgentIdBase(peerName) } : {}),
     createAdapter: (spec) =>
       spec.agent === "codex"
         ? new DemoCodexAdapter({ account: agentAccount, files: agentFiles })
@@ -2071,7 +2253,17 @@ export function createDemoBackend(): PtyBackend {
       setStatus: (id, status, note) => hub.setStatus(id, status, note),
       rename: (id, name) => hub.rename(id, name),
     },
+    // `claude auth status` / `codex login status` as the demo's accounts say; Antigravity has
+    // no such command (its login tile's exit decides).
+    authStatus: (spec) =>
+      Promise.resolve(
+        spec.agent === "antigravity"
+          ? undefined
+          : agentAccount.status(spec.agent ?? "claude"),
+      ),
   });
+  // `qutty-hook open` from the demo's fake logins (`demoLoginOf`).
+  const hubOpens = fanout<{ ptyId: string; url: string }>();
   // The e2e suite ends a session as the app quitting would (a resume reads its history then).
   if (pageParam("test") === "1") {
     (globalThis as { __e2eAgents?: unknown }).__e2eAgents = agents;
@@ -2086,16 +2278,39 @@ export function createDemoBackend(): PtyBackend {
   if (pageParam("test") === "1") {
     (globalThis as { __e2eLooks?: DemoLooks }).__e2eLooks = demoLooks;
   }
-  // `?peers=<name>`: pages of the demo move tiles to each other (lib/demo-windows.ts).
-  const peerName = pageParam("peers");
-  const session = createDemoSession(
-    peerName
-      ? createDemoMoves(peerName, {
-        exportPty: (id) => exportShell(id),
-        importPty: (state) => importShell(state),
-      })
-      : undefined,
-  );
+  // No dock in a browser page; the e2e suite stands in for the hub to a dock's page
+  // (`/companion/dock`): it shows the dock (`show`), reads the drops its page sends (`drops`), and
+  // tells a page a drop as the hub would (`drop`).
+  const dockStates = fanout<CompanionDockState>();
+  const dockDrops = fanout<DockPoint>();
+  const e2eDock = pageParam("test") === "1"
+    ? {
+      drops: [] as DockPoint[],
+      show: (state: Partial<CompanionDockState> = {}) =>
+        dockStates.emit({
+          ...DEMO_NO_DOCK,
+          ready: true,
+          shown: true,
+          ...state,
+        }),
+      drop: (at: DockPoint) => dockDrops.emit(at),
+    }
+    : undefined;
+  if (e2eDock) (globalThis as { __e2eDock?: unknown }).__e2eDock = e2eDock;
+  const demoPins = createDemoPins();
+  const demoMoves = peerName
+    ? createDemoMoves(peerName, {
+      exportPty: (id) => exportShell(id),
+      importPty: (state) => importShell(state),
+      agents: {
+        local: (id) => agents.has(id),
+        serve: (method, args) => serveAgent(method, args),
+        update: (u) => agentUpdates.emit(u),
+      },
+    })
+    : undefined;
+  const agentRelay: DemoAgentRelay | undefined = demoMoves?.agents;
+  const session = createDemoSession(demoMoves);
   /** A demo shell whose output and exit go where a spawned one's do. */
   const newShell = (
     id: string,
@@ -2125,8 +2340,9 @@ export function createDemoBackend(): PtyBackend {
       shells.delete(id);
       hub.remove(id);
     }
-    const { pull: _pull, install: _install, ...mode } = shell?.mode ??
-      { name: "demo-sh" };
+    const { pull: _pull, install: _install, login: _login, ...mode } =
+      shell?.mode ??
+        { name: "demo-sh" };
     return {
       shell: shell
         ? { cols: shell.cols, rows: shell.rows, cwd: shell.cwd, mode }
@@ -2159,6 +2375,83 @@ export function createDemoBackend(): PtyBackend {
     events.emitExit(id, e);
   };
 
+  // The agent tiles' calls on this page's sessions: the backend's own, and another page's for a
+  // tile that moved there (lib/demo-windows.ts).
+  const localAgent = {
+    agentSend: (id: string, message: AgentMessage) =>
+      attempt(() => agents.send(id, message)),
+    agentInterrupt: (id: string) => agents.interrupt(id),
+    agentAnswer: (
+      id: string,
+      requestId: string,
+      decision: PermissionDecision,
+      detail?: AnswerDetail,
+    ) => attempt(() => agents.answer(id, requestId, decision, detail)),
+    agentQueue: (id: string, op: QueueOp) =>
+      attempt(() => agents.queue(id, op)),
+    agentRestart: (id: string, patch: AgentRestartPatch) =>
+      attempt(() => agents.restart(id, patch) ?? null),
+    agentRetry: (id: string) => attempt(() => agents.retry(id)),
+    agentAuthCheck: (id: string, reason: RecheckReason, loginOk: boolean) =>
+      agents.recheckAuth(id, reason, loginOk),
+    agentRename: (id: string, name: string) =>
+      attempt(() => agents.rename(id, name)),
+    agentRevert: async (id: string, files: RevertTarget[]) => {
+      const snap = agents.snapshot(id);
+      if (!snap) throw new Error(`no such agent: ${id}`);
+      const results = await revertFiles(
+        snap.transcript.rows,
+        snap.spec.cwd,
+        files,
+        agentFiles,
+      );
+      const done = results.filter((r) => r.ok);
+      if (done.length > 0) {
+        agents.notice(
+          id,
+          `Reverted ${
+            done.map((r) => shortPath(r.path, snap.spec.cwd)).join(", ")
+          }`,
+        );
+      }
+      return results;
+    },
+    agentStop: (id: string) => attempt(() => agents.stop(id)),
+  };
+  type LocalAgentCall = keyof typeof localAgent;
+  /** Another page's call on one of this page's sessions; attaching answers its live snapshot. */
+  const serveAgent = (method: string, args: unknown[]): Promise<unknown> => {
+    if (method === "attach") {
+      const snap = agents.snapshot(String(args[0]));
+      return snap
+        ? Promise.resolve(snap)
+        : Promise.reject(new Error("the session ended"));
+    }
+    if (!Object.hasOwn(localAgent, method)) {
+      return Promise.reject(new Error(`no such call: ${method}`));
+    }
+    const fn = localAgent[method as LocalAgentCall] as (
+      ...a: unknown[]
+    ) => Promise<unknown>;
+    return fn(...args);
+  };
+  /**
+   * Call `method` on session `id`: in the page that runs it when its tile moved here from there,
+   * else here. A stop also lets go of it here.
+   */
+  const routed = <K extends LocalAgentCall>(method: K) =>
+    ((id: string, ...rest: unknown[]) => {
+      if (agentRelay?.originOf(id) !== undefined) {
+        const out = agentRelay.call(id, method, [id, ...rest]);
+        if (method === "agentStop") agentRelay.release(id);
+        return out;
+      }
+      return (localAgent[method] as (...a: unknown[]) => Promise<unknown>)(
+        id,
+        ...rest,
+      );
+    }) as unknown as (typeof localAgent)[K];
+
   return {
     kind: "demo",
     session,
@@ -2181,7 +2474,16 @@ export function createDemoBackend(): PtyBackend {
       const pulling = viaOllama?.pull;
       // An install tile's script (lib/install.ts): the demo's fake installer.
       const install = installs.command(options.program, options.args);
+      // A Coding tile's login (lib/agent/login.ts): the demo's fake one.
+      const loginOf = demoLoginOf(options.program, options.args);
       const id = `demo-${++next}`;
+      const login: DemoLoginRun | undefined = loginOf && {
+        command: loginOf.command,
+        url: demoLoginUrl(loginOf.backend),
+        opener: options.loginBrowser === true,
+        open: (url) => hubOpens.emit({ ptyId: id, url }),
+        done: () => agentAccount.login(loginOf.backend),
+      };
       const shell = newShell(
         id,
         options.cols,
@@ -2190,14 +2492,23 @@ export function createDemoBackend(): PtyBackend {
           name: options.shell ? baseName(options.shell) : "demo-sh",
           ...(remote ? { remote } : {}),
           ...(options.sandbox ? { sandbox: true } : {}),
-          ...(agent ? { agent: { name: agent.name, label: agent.label } } : {}),
+          ...(login
+            ? { login }
+            : agent
+            ? { agent: { name: agent.name, label: agent.label } }
+            : {}),
           ...(pulling ? { pull: { done: () => ollama.pulled(pulling) } } : {}),
           ...(install ? { install } : {}),
         },
       );
       shells.set(id, shell);
       session.recordSpawn(id, options.cols, options.rows);
-      hub.add(id, agent?.name, options.sandbox === true, launched?.model);
+      hub.add(
+        id,
+        login ? undefined : agent?.name,
+        options.sandbox === true,
+        launched?.model,
+      );
       // Like a real shell, output arrives after spawn resolves (and is buffered until onData).
       setTimeout(() => {
         if (shells.get(id) === shell) shell.start(); // not if killed already
@@ -2311,6 +2622,7 @@ export function createDemoBackend(): PtyBackend {
       hub.companion.controlDone(requestId, result),
     onCompanion: (cb) => hubCompanion.on(cb),
     onHubSay: (cb) => hubSays.on(cb),
+    onHubOpen: (cb) => hubOpens.on(cb),
     onHubControl: (cb) => hubControls.on(cb),
     // A browser page cannot open a window of its own: Floating is grayed out there.
     companionWindow: () => Promise.resolve(DEMO_NO_WINDOW),
@@ -2318,15 +2630,35 @@ export function createDemoBackend(): PtyBackend {
     onCompanionWindow: () => () => {},
     companionWindowReady: () => Promise.resolve(false),
     companionRefocus: () => Promise.resolve(),
+    // The demo's pages share the browser's storage: a pinned page raises the companion's page.
+    companionPinned: (pinned) => demoPins.set(pinned),
+    companionPinState: () => demoPins.state(),
+    onCompanionPin: (cb) => demoPins.on(cb),
     // No native web view in a browser page: nothing to dock over.
     companionDock: () => Promise.resolve(DEMO_NO_DOCK),
     companionDockState: () => Promise.resolve(DEMO_NO_DOCK),
-    onCompanionDock: () => () => {},
+    onCompanionDock: (cb) => dockStates.on(cb),
     companionDockReady: () => Promise.resolve(null),
     companionDockFit: () => Promise.resolve(false),
+    companionDockDrop: (grab) => {
+      e2eDock?.drops.push(grab);
+      return Promise.resolve(false);
+    },
+    onCompanionDockDrop: (cb) => dockDrops.on(cb),
     looks: demoLooks,
-    agentStart: (req) =>
-      attempt(() => {
+    agentStart: async (req) => {
+      // A Coding tile that moved here from another page attaches to its session there (still
+      // running); when that one ended, it opens here as a reloaded tile would.
+      const origin = req.attach !== undefined
+        ? agentRelay?.originOf(req.attach)
+        : undefined;
+      if (origin !== undefined && req.attach !== undefined) {
+        const snap = await agentRelay!.call(req.attach, "attach", [req.attach])
+          .catch(() => null);
+        if (snap) return snap as AgentSnapshot;
+        agentRelay!.release(req.attach);
+      }
+      return await attempt(() => {
         // A resumed session's history from its "transcript file", as the desktop reads Claude
         // Code's (desktop/agent-host.ts), unless the tile attaches to its live session.
         const live = req.attach !== undefined && agents.has(req.attach);
@@ -2339,37 +2671,18 @@ export function createDemoBackend(): PtyBackend {
           cwd: demoFolder(req.cwd),
           ...(rows.length > 0 ? { rows } : {}),
         });
-      }),
-    agentSend: (id, message) => attempt(() => agents.send(id, message)),
-    agentInterrupt: (id) => agents.interrupt(id),
-    agentAnswer: (id, requestId, decision, detail) =>
-      attempt(() => agents.answer(id, requestId, decision, detail)),
-    agentQueue: (id, op) => attempt(() => agents.queue(id, op)),
-    agentRestart: (id, patch) =>
-      attempt(() => agents.restart(id, patch) ?? null),
-    agentRetry: (id) => attempt(() => agents.retry(id)),
-    agentRename: (id, name) => attempt(() => agents.rename(id, name)),
-    agentRevert: async (id, files) => {
-      const snap = agents.snapshot(id);
-      if (!snap) throw new Error(`no such agent: ${id}`);
-      const results = await revertFiles(
-        snap.transcript.rows,
-        snap.spec.cwd,
-        files,
-        agentFiles,
-      );
-      const done = results.filter((r) => r.ok);
-      if (done.length > 0) {
-        agents.notice(
-          id,
-          `Reverted ${
-            done.map((r) => shortPath(r.path, snap.spec.cwd)).join(", ")
-          }`,
-        );
-      }
-      return results;
+      });
     },
-    agentStop: (id) => attempt(() => agents.stop(id)),
+    agentSend: routed("agentSend"),
+    agentInterrupt: routed("agentInterrupt"),
+    agentAnswer: routed("agentAnswer"),
+    agentQueue: routed("agentQueue"),
+    agentRestart: routed("agentRestart"),
+    agentRetry: routed("agentRetry"),
+    agentAuthCheck: routed("agentAuthCheck"),
+    agentRename: routed("agentRename"),
+    agentRevert: routed("agentRevert"),
+    agentStop: routed("agentStop"),
     agentPastSessions: async (agent, cwd) => {
       const folder = demoFolder(cwd);
       if (agent === "claude") {

@@ -44,7 +44,11 @@
 import { FitAddon, type ITheme, Terminal, WebglAddon } from "./xterm.ts";
 import type { PtyBackend, PtyExit, PtyProcessInfo } from "./pty-client.ts";
 import type { JoinedPty } from "./workspace/session.ts";
-import type { KeyLike } from "./workspace/keys.ts";
+import {
+  type KeyLike,
+  shortcutLabel,
+  terminalClipboardKey,
+} from "./workspace/keys.ts";
 import {
   compileKeyBindings,
   keyBindingData,
@@ -113,6 +117,11 @@ export interface TerminalManagerEvents {
   onSpawned?(id: string): void;
   /** Output arrived (throttled to one call per `ACTIVITY_THROTTLE_MS` per terminal). */
   onActivity(id: string): void;
+  /**
+   * Terminal `id`'s output, every chunk (a Coding tile's login tile is read for its sign-in link:
+   * lib/agent/login.ts `authUrlIn`). Keep it cheap: it runs on all output.
+   */
+  onOutput?(id: string, data: string): void;
   /** A shortcut the workspace owns was pressed while xterm had focus: decline it. */
   isWorkspaceShortcut(e: KeyLike): boolean;
   /** A spawn failed (the message is already on screen). */
@@ -147,8 +156,11 @@ export interface TerminalManagerEvents {
    * can tell (`PtyBackend.onForeground`).
    */
   onForeground?(id: string): void;
-  /** Which modifier opens links: ⌘ on macOS, Ctrl elsewhere (default `mac`). */
-  platform?: "mac" | "other";
+  /**
+   * Which modifier opens links: ⌘ on macOS, Ctrl elsewhere (default `mac`); `win` also takes
+   * Windows Terminal's Ctrl+Shift+C / Ctrl+Shift+V and its close key in the exit banner.
+   */
+  platform?: "mac" | "other" | "win";
   /**
    * A big paste into a broadcasting tile is held: confirm it, then call `sendHeldPaste`. Without
    * this handler such a paste reaches the source tile only.
@@ -475,6 +487,27 @@ export class TerminalManager {
     term.attachCustomKeyEventHandler((e) => {
       // Workspace shortcuts bubble to the window listener; xterm must not swallow them.
       if (this.#events.isWorkspaceShortcut(e)) return false;
+      // Windows and Linux: Ctrl+Shift+C / Ctrl+Shift+V (Windows Terminal's, GNOME Terminal's and
+      // Konsole's; plain Ctrl+C / V stay ^C / ^V). Copy writes the selection. On Windows paste is
+      // the web view's own (Ctrl+Shift+V pastes as plain text there), whose `paste` event xterm
+      // takes; WebKitGTK has no such key, so on Linux the clipboard is read and handed to xterm's
+      // paste. Either way it is bracketed and marked as a paste like any other.
+      const platform = this.#events.platform ?? "mac";
+      const clip = terminalClipboardKey(e, platform);
+      if (clip === "paste" && platform === "win") return false;
+      if (clip === "paste") {
+        if (e.type === "keydown") this.#pasteClipboard(m);
+        e.preventDefault();
+        return false;
+      }
+      if (clip === "copy") {
+        const text = e.type === "keydown" ? term.getSelection() : "";
+        if (text) {
+          void globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
+        }
+        e.preventDefault();
+        return false;
+      }
       // Keys the user bound in macOS (DefaultKeyBinding.dict), e.g. ⌘⌫, which xterm.js would
       // otherwise drop: send what the binding means, like every native app does.
       const bound = keyBindingData(this.#keyBindings, e);
@@ -508,6 +541,28 @@ export class TerminalManager {
         );
       }
     });
+  }
+
+  /**
+   * The clipboard's text into `m` as a paste (Linux's Ctrl+Shift+V): through xterm's own paste,
+   * so it is bracketed when the program asked for it, and marked as a paste for broadcast.
+   */
+  #pasteClipboard(m: Managed): void {
+    void globalThis.navigator?.clipboard?.readText().then((text) => {
+      if (!text || m.disposed) return;
+      m.origin = "paste";
+      m.term.paste(text);
+      m.origin = null;
+    }, () => {});
+  }
+
+  /** The exit banner for `m` (lib/ssh-ui.ts), with the OS's close-tile key (⌘W, Ctrl+W, …). */
+  #exitBanner(m: Managed, exit: Parameters<typeof exitBanner>[1]): string {
+    return exitBanner(
+      m.profile,
+      exit,
+      shortcutLabel("Mod+W", this.#events.platform ?? "mac"),
+    );
   }
 
   /** Pass a program title on, at most once per `TITLE_THROTTLE_MS` (the latest one wins). */
@@ -586,7 +641,7 @@ export class TerminalManager {
     }
     if (pty.exit) {
       m.exited = true;
-      m.term.write(`\r\n${DIM}${exitBanner(m.profile, pty.exit)}${RESET}\r\n`);
+      m.term.write(`\r\n${DIM}${this.#exitBanner(m, pty.exit)}${RESET}\r\n`);
       return;
     }
     this.#wire(m, pty.id);
@@ -802,6 +857,7 @@ export class TerminalManager {
     m.unsubs.push(this.#backend.onData(ptyId, (data) => {
       if (m.disposed) return;
       m.term.write(data);
+      this.#events.onOutput?.(m.id, data);
       const now = Date.now();
       if (now - m.lastActivity >= ACTIVITY_THROTTLE_MS) {
         m.lastActivity = now;
@@ -815,7 +871,7 @@ export class TerminalManager {
     m.unsubs.push(this.#backend.onExit(ptyId, (exit) => {
       if (m.disposed || m.ptyId !== ptyId) return;
       m.exited = true;
-      m.term.write(`\r\n${DIM}${exitBanner(m.profile, exit)}${RESET}\r\n`);
+      m.term.write(`\r\n${DIM}${this.#exitBanner(m, exit)}${RESET}\r\n`);
       this.#events.onExit(m.id, exit);
     }));
   }
@@ -835,6 +891,7 @@ export class TerminalManager {
       ollamaModel?: string;
       sandbox?: boolean;
       cwd?: string;
+      loginBrowser?: boolean;
     }
   > {
     const sandbox = profile.kind !== "ssh" && profile.sandbox
@@ -850,7 +907,11 @@ export class TerminalManager {
       case "agent":
         // `agent` lets the hub add the flags that connect it (desktop/hub.ts).
         if (profile.plain) {
-          return { program: profile.program, args: profile.args ?? [] };
+          return {
+            program: profile.program,
+            args: profile.args ?? [],
+            ...(profile.loginBrowser ? { loginBrowser: true } : {}),
+          };
         }
         return profile.ollamaModel !== undefined
           ? {

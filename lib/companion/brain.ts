@@ -162,6 +162,12 @@ export interface ClaudeBrainConfig {
   name?: string;
   /** The whole system prompt instead of the default one. */
   systemPrompt?: string;
+  /**
+   * A file holding the system prompt, given as `--append-system-prompt-file` instead of the
+   * prompt itself: on Windows when `claude` is npm's `claude.cmd`, whose arguments cmd.exe cannot
+   * carry a line break in (the runtime refuses to start it; lib/agent/spawn.ts `needsPromptFile`).
+   */
+  systemPromptFile?: string;
 }
 
 /**
@@ -206,14 +212,24 @@ export function claudeBrainFlags(cfg: ClaudeBrainConfig): string[] {
     "--allowedTools",
     `mcp__${COMPANION_MCP_SERVER}`,
     "--no-session-persistence",
-    "--append-system-prompt",
-    cfg.systemPrompt ?? companionSystemPrompt(cfg.name),
+    ...(cfg.systemPromptFile
+      ? ["--append-system-prompt-file", cfg.systemPromptFile]
+      : [
+        "--append-system-prompt",
+        cfg.systemPrompt ?? companionSystemPrompt(cfg.name),
+      ]),
     ...(cfg.model ? ["--model", cfg.model] : []),
   ];
 }
 
-/** The MCP config file: the hub's companion socket, through the `qutty-mcp` shim. */
-export function companionMcpConfig(mcpShim: string, socket: string): string {
+/**
+ * The MCP config file: the hub's companion socket, through the `qutty-mcp` shim. `socket` is the
+ * socket's path, or (Windows) the shim's whole hub environment (`QUTTY_HUB`, `QUTTY_TILE_TOKEN`).
+ */
+export function companionMcpConfig(
+  mcpShim: string,
+  socket: string | Record<string, string>,
+): string {
   return JSON.stringify(
     {
       mcpServers: {
@@ -221,7 +237,7 @@ export function companionMcpConfig(mcpShim: string, socket: string): string {
           type: "stdio",
           command: mcpShim,
           args: [],
-          env: { QUTTY_SOCK: socket },
+          env: typeof socket === "string" ? { QUTTY_SOCK: socket } : socket,
         },
       },
     },

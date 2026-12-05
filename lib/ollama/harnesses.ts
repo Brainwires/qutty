@@ -18,6 +18,7 @@
  */
 
 import type { AgentProfile } from "../ssh-ui.ts";
+import { isWindowsAbsolute } from "../os-path.ts";
 
 /** A terminal harness of `ollama launch`. */
 export interface OllamaHarnessSpec {
@@ -76,7 +77,11 @@ export interface OllamaCommand {
   args: string[];
 }
 
-/** The tile's command: `ollama launch …`, or pull first when the model is not here yet. */
+/**
+ * The tile's command: `ollama launch …`, or pull first when the model is not here yet. A Windows
+ * `ollama` (a drive or UNC path: there is no `/bin/sh` to chain the two) always launches directly,
+ * and `ollama launch` offers to pull the missing model in the tile itself.
+ */
 export function ollamaCommand(
   ollama: string,
   harness: string,
@@ -84,7 +89,7 @@ export function ollamaCommand(
   pullFirst = false,
 ): OllamaCommand {
   const launch = launchArgs(harness, model);
-  return pullFirst
+  return pullFirst && !isWindowsAbsolute(ollama)
     ? {
       program: "/bin/sh",
       args: ["-c", PULL_THEN_LAUNCH, "qutty-ollama", ollama, model, ...launch],

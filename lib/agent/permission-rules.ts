@@ -8,22 +8,38 @@
  *   `cargo build`), else the exact command (`Bash(make)`). A command with shell metacharacters
  *   (`;`, `&`, `|`, `$(`, `${`, backticks, `<`, `>`, a newline) is never scoped (no "Allow
  *   always" is offered) and never matches a rule: `npm test; rm -rf /` is not `npm test:*`.
+ *   On Windows Claude Code's Bash tool runs Git Bash (POSIX), but another agent's command may
+ *   reach cmd.exe or PowerShell, so their syntax counts too there: cmd's `^` escape and `%VAR%`
+ *   expansion, PowerShell's `(…)` / `@(…)` evaluation of an argument. Only there: on macOS and
+ *   Linux `git log HEAD^` is one plain command. The OS is the host's ({@linkcode RULE_HOST_OS}),
+ *   or the one a caller passes (the tests).
  * - **File edits** (Edit, MultiEdit, Write, NotebookEdit, and an ACP agent's Delete and Move, one
  *   family): the folder the file is in
  *   and everything under it (`Edit(src/**)`) when that folder is inside the session's folder but
- *   not the folder itself; else the exact file. Paths are normalized (`.`, `..`, repeated `/`)
- *   before they are compared; a relative path is taken from the session's folder.
+ *   not the folder itself; else the exact file. Paths are normalized (`.`, `..`, repeated
+ *   separators) before they are compared; a relative path is taken from the session's folder.
+ *   Windows paths (lib/agent/paths.ts, strict): a drive or UNC root, both separators, ASCII case
+ *   ignored, `..` stopped at the root, and anything Windows would read otherwise refused (a
+ *   `\\?\` path with `..` or `/`, a device path, an alternate data stream, a name ending in `.`
+ *   or a space): such a path gets no rule and matches none.
  * - **Anything else** (Read, WebFetch, MCP tools, …): the tool, as before.
  *
  * Rules last for the session (PermissionBroker keeps them; nothing is written to Claude Code's
  * settings). Codex keeps its own: "Allow always" is its `acceptForSession` for that request.
  *
- * Pure.
+ * Pure, but for reading the host's OS once at import (`Deno.build.os`, else the page's user agent).
  *
  * @module
  */
 
 import type { PermissionRequest } from "./adapter.ts";
+import {
+  isStrictlyUnder,
+  normalizeAgentPath,
+  parentOf,
+  relativeTo,
+  samePath,
+} from "./paths.ts";
 
 /** A remembered "Allow always". */
 export type AlwaysRule =
@@ -80,15 +96,56 @@ const SUBCOMMAND_TOOLS = new Set([
   "yarn",
 ]);
 
+/** The OS whose shells a command may reach (`Deno.build.os` spelling; only `windows` differs). */
+export type RuleOs = "darwin" | "linux" | "windows";
+
 /**
- * Shell syntax that chains, substitutes or redirects: a command with any of it is not scoped, and
- * matches no rule (its later parts could do anything).
+ * The host's OS: `Deno.build.os` in the app's process, else the user agent (a page: the desktop
+ * app's webview runs on the same OS). Anything that is not macOS or Windows counts as Linux.
+ */
+export function detectRuleOs(
+  g: {
+    Deno?: { build?: { os?: string } };
+    navigator?: { userAgent?: string };
+  } = globalThis as never,
+): RuleOs {
+  const os = g.Deno?.build?.os;
+  if (os) {
+    return os === "windows" ? "windows" : os === "darwin" ? "darwin" : "linux";
+  }
+  const ua = g.navigator?.userAgent ?? "";
+  return /Windows/.test(ua)
+    ? "windows"
+    : /Macintosh|Mac OS X/.test(ua)
+    ? "darwin"
+    : "linux";
+}
+
+/** The host's OS, read once: the default of every function here that takes one. */
+export const RULE_HOST_OS: RuleOs = detectRuleOs();
+
+/**
+ * Shell syntax that chains, substitutes, redirects or expands: a command with any of it is not
+ * scoped, and matches no rule (its later parts could do anything). POSIX shells' own, on every OS.
  */
 const SHELL_META = /[;&|`<>\n\r]|\$\(|\$\{/;
 
-/** Whether `command` is one plain command a rule may cover (no chaining, no substitution). */
-export function isPlainCommand(command: string): boolean {
-  return command.trim() !== "" && !SHELL_META.test(command);
+/**
+ * Windows only: cmd.exe's `^` (an escape that hides the rest from this check) and `%VAR%`, and
+ * PowerShell's `(…)`, which runs a command inside an argument (`npm test (Remove-Item x)`).
+ */
+const WINDOWS_META = /[\^()]|%[^%\s]*%/;
+
+/**
+ * Whether `command` is one plain command a rule may cover on `os` (the host's by default): no
+ * chaining, no substitution.
+ */
+export function isPlainCommand(
+  command: string,
+  os: RuleOs = RULE_HOST_OS,
+): boolean {
+  return command.trim() !== "" && !SHELL_META.test(command) &&
+    !(os === "windows" && WINDOWS_META.test(command));
 }
 
 /** `command` with its whitespace runs as single spaces, trimmed. */
@@ -97,24 +154,12 @@ function normalizeCommand(command: string): string {
 }
 
 /**
- * `path` absolute and normalized (`.`, `..` and repeated `/` resolved; no trailing `/`), a
- * relative one taken from `cwd`. `undefined` when it cannot be made absolute.
+ * `path` absolute and normalized (`.`, `..` and repeated separators resolved; no trailing one), a
+ * relative one taken from `cwd`. `undefined` when it cannot be made absolute, or is a Windows
+ * path Windows could read otherwise (lib/agent/paths.ts, strict).
  */
 export function normalizePath(path: string, cwd?: string): string | undefined {
-  if (!path) return undefined;
-  const abs = path.startsWith("/")
-    ? path
-    : cwd?.startsWith("/")
-    ? `${cwd}/${path}`
-    : undefined;
-  if (!abs) return undefined;
-  const parts: string[] = [];
-  for (const p of abs.split("/")) {
-    if (p === "" || p === ".") continue;
-    if (p === "..") parts.pop();
-    else parts.push(p);
-  }
-  return `/${parts.join("/")}`;
+  return normalizeAgentPath(path, cwd, true);
 }
 
 /** The file a request edits (`file_path` / `notebook_path`), absolute and normalized. */
@@ -138,10 +183,11 @@ function bashCommand(req: PermissionRequest): string | undefined {
 export function alwaysRule(
   req: PermissionRequest,
   cwd?: string,
+  os: RuleOs = RULE_HOST_OS,
 ): AlwaysRule | undefined {
   if (req.toolName === "Bash") {
     const raw = bashCommand(req);
-    if (raw === undefined || !isPlainCommand(raw)) return undefined;
+    if (raw === undefined || !isPlainCommand(raw, os)) return undefined;
     const command = normalizeCommand(raw);
     const words = command.split(" ");
     if (
@@ -156,20 +202,19 @@ export function alwaysRule(
     const path = editPath(req, cwd);
     if (!path) return undefined;
     const root = cwd ? normalizePath(cwd) : undefined;
-    const dir = path.slice(0, path.lastIndexOf("/")) || "/";
-    if (root && dir !== root && dir.startsWith(`${root}/`)) {
-      return { kind: "folder", dir };
-    }
+    const dir = parentOf(path);
+    if (root && isStrictlyUnder(dir, root)) return { kind: "folder", dir };
     return { kind: "file", path };
   }
   return { kind: "tool", tool: req.toolName };
 }
 
-/** Whether `rule` covers `req`. */
+/** Whether `rule` covers `req` (a command must be a plain one on `os`, the host's by default). */
 export function ruleMatches(
   rule: AlwaysRule,
   req: PermissionRequest,
   cwd?: string,
+  os: RuleOs = RULE_HOST_OS,
 ): boolean {
   switch (rule.kind) {
     case "tool":
@@ -178,7 +223,7 @@ export function ruleMatches(
     case "prefix": {
       if (req.toolName !== "Bash") return false;
       const raw = bashCommand(req);
-      if (raw === undefined || !isPlainCommand(raw)) return false;
+      if (raw === undefined || !isPlainCommand(raw, os)) return false;
       const command = normalizeCommand(raw);
       return rule.kind === "command"
         ? command === rule.command
@@ -190,18 +235,16 @@ export function ruleMatches(
       const path = editPath(req, cwd);
       if (!path) return false;
       return rule.kind === "file"
-        ? path === rule.path
-        : path.startsWith(`${rule.dir}/`);
+        ? samePath(path, rule.path)
+        : isStrictlyUnder(path, rule.dir);
     }
   }
 }
 
-/** `path` relative to `cwd` when inside it. */
+/** `path` relative to `cwd` when inside it (with `/`, Claude Code's rule notation). */
 function rel(path: string, cwd?: string): string {
   const root = cwd ? normalizePath(cwd) : undefined;
-  if (!root) return path;
-  if (path === root) return ".";
-  return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+  return (root && relativeTo(path, root)) ?? path;
 }
 
 /** The longest command shown on a button before it is cut. */

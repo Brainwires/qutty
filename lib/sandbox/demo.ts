@@ -25,10 +25,18 @@ export class DemoDocker implements DockerCli {
   /** Extra replies by command (`network` → its output). */
   replies: Record<string, string> = {};
   keepalives: { args: string[]; released: boolean; end(): void }[] = [];
+  /** The containers the engine runs (`docker info`'s OSType; Windows mode is refused). */
+  osType = "linux";
+  /** The WSL distro each `run` went through (Windows: a WSL project's create). */
+  wsl: (string | undefined)[] = [];
 
-  run(args: string[]): Promise<{ code: number; out: string }> {
+  run(
+    args: string[],
+    opts: { wsl?: string } = {},
+  ): Promise<{ code: number; out: string }> {
     if (!this.installed) return Promise.reject(new Error("no docker"));
     this.calls.push(args.slice(0, 2).join(" "));
+    if (args[0] === "run") this.wsl.push(opts.wsl);
     const ok = (out = "") => Promise.resolve({ code: 0, out });
     const fail = (out: string) => Promise.resolve({ code: 1, out });
     const c = this.container;
@@ -37,6 +45,10 @@ export class DemoDocker implements DockerCli {
         return this.daemon
           ? ok("29.9.2\n")
           : fail("Cannot connect to the Docker daemon");
+      case "info":
+        return this.daemon ? ok(`29.9.2|${this.osType}\n`) : fail(
+          "error during connect: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.",
+        );
       case "inspect":
         return c
           ? ok(`${c.running}|${c.config}|${c.startedAt}|demo|${c.user ?? ""}`)

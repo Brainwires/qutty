@@ -16,15 +16,19 @@ import { Recorder } from "./pty_helpers.ts";
 import { resultText, waitUntil } from "./hub_helpers.ts";
 import {
   connect,
+  connectEnv,
   type Fixture,
   fixture,
   HAS_NC,
   MCP_SHIM,
   runHook,
+  SHIMS_RUN,
   tapHub,
+  tcpEnv,
 } from "./socket_helpers.ts";
+import { posixOnly, windowsOnly } from "./os_helpers.ts";
 
-const ignore = !HAS_NC;
+const ignore = posixOnly || !HAS_NC;
 
 function spawnFake(hub: HubService, id: string, agent?: string): string {
   const { env } = hub.spawning(id, {
@@ -378,6 +382,136 @@ Deno.test({
       await host.dispose();
       setPtyTaps(undefined);
       await f.dispose();
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------------------------
+// TCP + token: every tile's transport on Windows (`localTransport: "tcp"` here, so it runs on
+// every OS: the bash shims' /dev/tcp on macOS and Linux, the qutty-relay exe on Windows)
+// ---------------------------------------------------------------------------------------------
+
+Deno.test({
+  name:
+    "TCP tiles (Windows' transport): QUTTY_HUB + a token each, no socket; MCP between tiles; hooks; a closed tile's token dies",
+  ignore: !SHIMS_RUN,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  async fn() {
+    const f = await fixture({ localTransport: "tcp" });
+    const a = new McpClient("test-a", "1.0");
+    const b = new McpClient("test-b", "1.0");
+    try {
+      const envA = f.hub.spawning("pty-1", { cwd: "/", cols: 80, rows: 24 })
+        .env;
+      const envB = f.hub.spawning("pty-2", { cwd: "/", cols: 80, rows: 24 })
+        .env;
+      assertEquals(envA.QUTTY_SOCK, undefined);
+      assertEquals(envA.QUTTY_TILE_ID, "pty-1");
+      assert(/^127\.0\.0\.1:\d+$/.test(envA.QUTTY_HUB), envA.QUTTY_HUB);
+      // One endpoint; a token per tile.
+      assertEquals(envB.QUTTY_HUB, envA.QUTTY_HUB);
+      assertEquals(envA.QUTTY_TILE_TOKEN.length, 64);
+      assert(envA.QUTTY_TILE_TOKEN !== envB.QUTTY_TILE_TOKEN);
+      assertEquals(f.hub.tokenOf("pty-1"), envA.QUTTY_TILE_TOKEN);
+      // Not a sandboxed tile: it only shares the sandbox's way in.
+      assertEquals(f.hub.core.registry.get("pty-1")?.sandbox, undefined);
+
+      await connectEnv(a, "hub", tcpEnv(envA));
+      await connectEnv(b, "hub", tcpEnv(envB));
+      assertEquals(json(await a.callTool("hub", "whoami")).id, "pty-1");
+      assertEquals(json(await b.callTool("hub", "whoami")).id, "pty-2");
+      const sent = json(
+        await a.callTool("hub", "send_message", { to: "pty-2", text: "hi" }),
+      );
+      assertEquals(sent.sent[0].to, "pty-2");
+      const got = json(await b.callTool("hub", "read_messages"));
+      assertEquals(
+        got.messages.map((m: { from: string; text: string }) => [
+          m.from,
+          m.text,
+        ]),
+        [["pty-1", "hi"]],
+      );
+
+      // A hook as pty-1, through the shim.
+      const start = await runHook(
+        {
+          hook_event_name: "SessionStart",
+          source: "startup",
+          cwd: "/repo",
+          session_id: "s",
+        },
+        tcpEnv(envA),
+      );
+      assertEquals(start.code, 0);
+      assertStringIncludes(
+        JSON.parse(start.out).hookSpecificOutput.additionalContext,
+        "pty-1",
+      );
+      assertEquals(f.hub.core.registry.get("pty-1")?.harness, "claude");
+
+      // pty-1 closes: its token is refused, and the hook prints nothing.
+      f.hub.ended("pty-1");
+      assertEquals(f.hub.tokenOf("pty-1"), undefined);
+      assertEquals(
+        await runHook({ hook_event_name: "Stop" }, tcpEnv(envA)),
+        { code: 0, out: "" },
+      );
+    } finally {
+      await a.disconnect("hub").catch(() => {});
+      await b.disconnect("hub").catch(() => {});
+      await f.dispose();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "TCP tiles: an agent from the + picker gets its flags, the pair in its environment and ~/.qutty/bin on PATH",
+  sanitizeResources: false,
+  sanitizeOps: false,
+  async fn() {
+    const f = await fixture({ localTransport: "tcp" });
+    try {
+      const spawned = f.hub.spawning("pty-1", {
+        cwd: "/",
+        cols: 80,
+        rows: 24,
+        program: "claude",
+        agent: "claude",
+      });
+      assertEquals(spawned.args[0], "--mcp-config");
+      assertEquals(spawned.pathPrepend, f.hub.paths.bin);
+      assert(spawned.env.QUTTY_HUB && spawned.env.QUTTY_TILE_TOKEN);
+      assertEquals(spawned.env.QUTTY_SOCK, undefined);
+    } finally {
+      await f.dispose();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "Windows: the per-process folder under %TEMP%\\qutty; dead processes' folders removed",
+  ignore: windowsOnly,
+  async fn() {
+    const base = await Deno.makeTempDir({ prefix: "qh" });
+    try {
+      const own = await prepareSocketDir(base);
+      assertEquals(own, `${base}\\qutty\\${Deno.pid}`);
+      assert(Deno.statSync(own).isDirectory);
+      // A folder of a process that does not run (a pid Windows does not hand out: not a multiple
+      // of 4) is cleaned up, its companion folder with it.
+      const dead = `${base}\\qutty\\4194301`;
+      Deno.mkdirSync(`${dead}\\companion`, { recursive: true });
+      Deno.writeTextFileSync(`${dead}\\companion-mcp.json`, "{}");
+      Deno.writeTextFileSync(`${dead}\\companion\\x.sock`, "");
+      await prepareSocketDir(base);
+      assertEquals(await Deno.stat(dead).then(() => true, () => false), false);
+      assert(Deno.statSync(own).isDirectory);
+    } finally {
+      await Deno.remove(base, { recursive: true });
     }
   },
 });

@@ -6,7 +6,8 @@
 // - sets the macOS app menu and Edit (`setAppMenu`: Settings… lives there);
 // - keeps its window's state on the menus as the workspace changes (`setMenuItemState` with this
 //   window's id: radio checks, enabled items), pushing only what changed, never polling;
-// - lists its tiles in the Window menu (`setWindowMenuAppItems`), the focused one checked;
+// - lists its tiles in the Window menu (`setWindowMenuAppItems`), the focused one checked, and
+//   Always on Top, checked while this window floats (app/use-window-pin.ts);
 // - keeps the Shell menu's "New Tile With" submenu (the `+` menu's entries, app-wide) current, and
 //   puts its own list there again when its window takes the focus;
 // - acts on the clicks meant for it: a custom item with this window key, or this window's own
@@ -49,6 +50,7 @@ import {
   shellMenu,
   stateChanges,
   windowMenuItems,
+  type WindowPinInput,
 } from "../lib/workspace/menus.ts";
 import {
   type BarPosition,
@@ -106,6 +108,8 @@ export interface NativeMenuHandlers {
   openSourceControl(show?: "worktrees"): void;
   /** View → "Zoom All Tiles Together" on / off. */
   toggleZoomTogether(): void;
+  /** Window → Always on Top on / off (app/use-window-pin.ts). */
+  toggleAlwaysOnTop(): void;
   /** A browser command for web tile `id` (Find in Page…, Developer Tools). */
   webCommand(id: string, cmd: WebKeyCommand): void;
   /** The window took the focus (the `+` menu's entries are read again). */
@@ -139,6 +143,8 @@ export interface NativeMenusOptions {
   sourceControl?: boolean;
   /** A modal dialog has the keyboard. */
   modalOpen: boolean;
+  /** Window → Always on Top's state (absent: no item yet). */
+  pin?: WindowPinInput;
   /** Where tiles can move ("Move Tile to" in the Window menu); absent where they cannot. */
   moves?: {
     targets(): Promise<readonly { window: string; name: string }[]>;
@@ -181,8 +187,8 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
 
   // This window's state: only what changed since the last push.
   const input = useMemo(
-    () => menuInput(opts.state, opts.broadcast),
-    [opts.state, opts.broadcast],
+    () => menuInput(opts.state, opts.broadcast, opts.pin),
+    [opts.state, opts.broadcast, opts.pin],
   );
   const pushed = useRef(new Map<string, DesktopMenuItemState>());
   const [epoch, setEpoch] = useState(0);
@@ -223,10 +229,10 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
   );
 
   // This window's tiles in the Window menu.
-  const windowItems = useMemo(() => windowMenuItems(input, moveInput), [
-    input,
-    moveInput,
-  ]);
+  const windowItems = useMemo(
+    () => windowMenuItems(input, moveInput, platform),
+    [input, moveInput, platform],
+  );
   const windowItemsRef = useRef<DesktopWindowMenuAppItem[]>([]);
   windowItemsRef.current = windowItems;
   const windowItemsKey = JSON.stringify(windowItems);
@@ -292,7 +298,7 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
     if (windowId === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const cmd = commandForKey(e, platform);
-      if (cmd) guard.pressed(keyAccelerator(cmd));
+      if (cmd) guard.pressed(keyAccelerator(cmd, platform));
     };
     globalThis.addEventListener("keydown", onKeyDown, true);
     return () => globalThis.removeEventListener("keydown", onKeyDown, true);
@@ -314,7 +320,11 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
       }
       const action = menuAction(id);
       if (!action) return;
-      if (!guard.allows(itemAccelerator(id, windowItemsRef.current))) return;
+      if (
+        !guard.allows(itemAccelerator(id, windowItemsRef.current, platform))
+      ) {
+        return;
+      }
       const o = optsRef.current;
       if (!menuActionAllowed(action, o.modalOpen)) return;
       const h = o.handlers;
@@ -355,6 +365,8 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return h.openAgentChat(action.agent, action.presetId);
         case "zoomTogether":
           return h.toggleZoomTogether();
+        case "alwaysOnTop":
+          return h.toggleAlwaysOnTop();
         case "sourceControl":
           return h.openSourceControl(action.show);
         case "web":
@@ -362,7 +374,7 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return;
       }
     });
-  }, [windowId, guard]);
+  }, [windowId, guard, platform]);
 
   return on;
 }

@@ -1,0 +1,17 @@
+[package]
+name = "qutty-relay"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Qutty's agent hub shims (qutty-mcp, qutty-hook) as one small executable"
+publish = false
+
+# No dependencies: the standard library's TCP (and, on macOS / Linux, unix sockets) is all it needs.
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -36,7 +36,8 @@ import {
   ptydSocketPath,
   shutdownDaemon,
 } from "./ptyd-client.ts";
-import { unlinkPath } from "./hub-socket.ts";
+import { removeFile } from "./os/remove.ts";
+import { shellFlavor } from "../lib/shells/windows.ts";
 import { TileMover } from "./tile-move.ts";
 import { withArrivals } from "../lib/workspace/session.ts";
 import {
@@ -45,6 +46,7 @@ import {
   planResumes,
   RESUME_CAP,
   resumeDelay,
+  resumeHubArgs,
   resumeLine,
 } from "../lib/agent/resume.ts";
 import {
@@ -303,7 +305,10 @@ export class ShellKeeper implements QuitKeeper {
     const r = this.#lost.get(oldId);
     if (!d || !r) return false;
     this.#lost.delete(oldId);
-    this.#resumeIn(d, newId, r, this.#lostResumes++);
+    // The line is written for the shell the page started (cmd.exe or PowerShell on Windows, where
+    // a POSIX `cd -- … && …` line fails), as a restore's is.
+    const shell = d.sessions.host.describe(newId)?.shell ?? r.shell;
+    this.#resumeIn(d, newId, r, this.#lostResumes++, shell);
     return true;
   }
 
@@ -518,7 +523,9 @@ export class ShellKeeper implements QuitKeeper {
             historyPrelude(r.history, "restored after the shells ended"),
           );
           moved.set(r.ptyId, started.id);
-          if (chosen.has(r)) this.#resumeIn(d, started.id, r, n++);
+          if (chosen.has(r)) {
+            this.#resumeIn(d, started.id, r, n++, started.shell);
+          }
         } catch (err) {
           console.warn(`pty: could not restore a shell of ${ws.name}`, err);
         }
@@ -551,13 +558,31 @@ export class ShellKeeper implements QuitKeeper {
     return new Set(picked.map((c) => c.r));
   }
 
-  /** Type `r`'s resume command into its fresh shell `id`, the `n`th resume (staggered). */
-  #resumeIn(d: KeeperDeps, id: string, r: ShellRespawn, n: number): void {
+  /**
+   * Type `r`'s resume command into its fresh shell `id` (the executable `shell`: the line is
+   * written for it, lib/shells/windows.ts `shellFlavor`), the `n`th resume (staggered).
+   */
+  #resumeIn(
+    d: KeeperDeps,
+    id: string,
+    r: ShellRespawn,
+    n: number,
+    shell?: string,
+  ): void {
     const agent = r.agent;
     const agents = d.agents?.();
     const write = d.write;
     if (!agent || !agents || !write) return;
-    const line = resumeLine(agent, agents.hubArgs(agent.harness), r.program);
+    const line = resumeLine(
+      agent,
+      resumeHubArgs(shell, () => agents.hubArgs(agent.harness)),
+      r.program,
+      shell ? shellFlavor(shell) : "posix",
+    );
+    if (line === undefined) {
+      console.warn(`pty: the agent in ${id} cannot be resumed in its shell`);
+      return;
+    }
     const later = d.later ??
       ((fn: () => void, ms: number) => void setTimeout(fn, ms));
     later(() => {
@@ -689,7 +714,7 @@ export function desktopKeeperDeps(
       ensureDir(path.slice(0, path.lastIndexOf("/")), 0o755);
       writeFileAtomic(path, encoder.encode(text), 0o600);
     },
-    remove: (path) => void unlinkPath(path),
+    remove: (path) => void removeFile(path),
     ...(host.confirm ? { confirm: (o) => host.confirm!(o) } : {}),
     agents: agentResumeProvider,
     write: (id, text) => sessions.host.write(id, text),

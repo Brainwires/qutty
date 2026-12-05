@@ -1,15 +1,29 @@
-// Source Control against real git (desktop/scm.ts's ScmService through the PTY wrapper): each
-// test makes its own temporary repository under a throwaway HOME and global config, so the
-// user's git config, hooks and signing never apply and nothing outside the temp folder changes.
+// Source Control against real git (desktop/scm.ts's ScmService): through the PTY wrapper on macOS
+// and Linux, through plain pipes on Windows (`PipeProgramRunner`, Git for Windows). Each test
+// makes its own temporary repository under a throwaway HOME and global config (and no system
+// config, where Git for Windows sets `core.autocrlf`), so the user's git config, hooks and
+// signing never apply and nothing outside the temp folder changes.
 
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
-import { PtyProgramRunner, ScmService } from "../desktop/scm.ts";
+import {
+  PipeProgramRunner,
+  PtyProgramRunner,
+  ScmService,
+} from "../desktop/scm.ts";
 import { runtimeOpenPty } from "../desktop/pty.ts";
+import { findProgram } from "../desktop/run-command.ts";
 import { hunkPatch } from "../lib/scm/patch.ts";
 import type { ScmChange } from "../lib/scm/types.ts";
+import { toSlashes } from "../lib/os-path.ts";
 
-const GIT = (() => {
+const WINDOWS = Deno.build.os === "windows";
+
+const GIT = await (async () => {
+  if (WINDOWS) {
+    const pf = Deno.env.get("ProgramFiles") ?? "C:\\Program Files";
+    return await findProgram("git", [`${pf}\\Git\\cmd`]);
+  }
   for (
     const p of ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]
   ) {
@@ -20,7 +34,20 @@ const GIT = (() => {
   return undefined;
 })();
 
-const ignore = !GIT || Deno.build.os === "windows" || !runtimeOpenPty();
+const ignore = !GIT || (!WINDOWS && !runtimeOpenPty());
+
+/** A folder as git names it: on Windows with slashes (`C:/x/repo`), as `rev-parse` prints it. */
+const gitPath = (p: string) => WINDOWS ? toSlashes(p) : p;
+
+/** Whether two paths are one folder (real paths compared; on Windows without case). */
+async function sameDir(a: string | null, b: string): Promise<boolean> {
+  if (a === null) return false;
+  const norm = async (p: string) => {
+    const real = gitPath(await Deno.realPath(p));
+    return WINDOWS ? real.toLowerCase() : real;
+  };
+  return await norm(a) === await norm(b);
+}
 
 const ENV_KEYS = ["HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"];
 let savedEnv: Record<string, string | undefined> = {};
@@ -85,11 +112,11 @@ async function repo(): Promise<
   await sh(root, "add", "a.txt");
   await sh(root, "commit", "-q", "-m", "first");
   const scm = new ScmService({
-    runner: new PtyProgramRunner(),
+    runner: WINDOWS ? new PipeProgramRunner() : new PtyProgramRunner(),
     find: () => Promise.resolve(GIT),
   });
-  // macOS reports the temp folder under /private.
-  return { root: await Deno.realPath(root), base, scm };
+  // macOS reports the temp folder under /private; Windows' git spells it with slashes.
+  return { root: gitPath(await Deno.realPath(root)), base, scm };
 }
 
 const find = (changes: ScmChange[], group: string, path: string) =>
@@ -103,7 +130,7 @@ Deno.test({
   fn: async () => {
     const { root, base, scm } = await repo();
     try {
-      assertEquals(await scm.repoRoot(join(root)), root);
+      assert(await sameDir(await scm.repoRoot(join(root)), root));
       // Two separate hunks: line 2 and line 28.
       const lines = TEN.split("\n");
       lines[1] = "line 2 changed";
@@ -325,7 +352,7 @@ Deno.test({
       const trees = await scm.worktrees(root);
       assertEquals(trees.length, 2);
       assertEquals(trees[1].branch, "feature");
-      assertEquals(await scm.repoRoot(wt), await Deno.realPath(wt));
+      assert(await sameDir(await scm.repoRoot(wt), wt));
       assertEquals(
         (await scm.status(await Deno.realPath(wt))).branch.head,
         "feature",

@@ -178,7 +178,9 @@ Deno.test("floating: a page's request is checked", () => {
 });
 
 /** A {@linkcode CompanionWindow} over a fake host: the windows it opened, the states it sent. */
-function fakeHost(opts: { fail?: string } = {}) {
+function fakeHost(
+  opts: { fail?: string; level?: () => "floating" | "status" } = {},
+) {
   const opened: { options: Record<string, unknown>; win: FakeWindow }[] = [];
   const states: unknown[] = [];
   const cw = new CompanionWindow();
@@ -191,6 +193,7 @@ function fakeHost(opts: { fail?: string } = {}) {
       return win;
     },
     emit: (state) => void states.push(state),
+    ...(opts.level ? { level: opts.level } : {}),
   });
   return { cw, opened, states };
 }
@@ -282,7 +285,7 @@ Deno.test("companion window: a failed open says why; without the hub it cannot o
 });
 
 Deno.test("companion window: transparent, frameless, non-activating, on top, off the taskbar", () => {
-  const o = companionWindowOptions({ open: true });
+  const o = companionWindowOptions({ open: true }, "floating");
   assertEquals(o.url, "/companion");
   assertEquals(
     [
@@ -295,16 +298,36 @@ Deno.test("companion window: transparent, frameless, non-activating, on top, off
       o.resizable,
       o.visibleOnAllWorkspaces,
     ],
+    // "floating"; "status" (one level above a pinned workspace window) only while one is.
     [true, true, false, "floating", true, true, false, true],
   );
   // No key: never in Reopen Closed Window, never restored at launch.
   assertEquals("key" in o, false);
   assertEquals("x" in o, false);
   assertEquals(
-    companionWindowOptions({ open: true, allSpaces: false })
+    companionWindowOptions({ open: true, allSpaces: false }, "floating")
       .visibleOnAllWorkspaces,
     false,
   );
+});
+
+Deno.test('companion window: opens at the level the hub says (pinned: higher), else "status"', () => {
+  let pinned = true;
+  const { cw, opened } = fakeHost({
+    level: () => pinned ? "status" : "floating",
+  });
+  cw.request({ open: true });
+  cw.close();
+  pinned = false;
+  cw.request({ open: true });
+  assertEquals(opened.map((o) => o.options.alwaysOnTop), [
+    "status",
+    "floating",
+  ]);
+  // A host that says nothing: "status", as before.
+  const plain = fakeHost();
+  plain.cw.request({ open: true });
+  assertEquals(plain.opened[0].options.alwaysOnTop, "status");
 });
 
 Deno.test("hub events: with the floating companion showing, every question and message goes to it", () => {

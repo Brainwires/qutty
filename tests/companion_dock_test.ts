@@ -13,6 +13,8 @@ import {
   DOCK_SHADOW_PAD,
   dockCardBox,
   dockCardRadius,
+  dockDropFrom,
+  dockDropPoint,
   dockFitExtent,
   dockFitFrom,
   dockFitRect,
@@ -24,6 +26,7 @@ import {
   overNativeWeb,
   webUnder,
 } from "../lib/companion/dock.ts";
+import { cornerIn } from "../lib/companion/drag.ts";
 import {
   COMPANION_DOCK_URL,
   CompanionDocks,
@@ -32,7 +35,7 @@ import {
   type OpenedDock,
 } from "../desktop/companion-dock.ts";
 import { isCompanionWindow } from "../desktop/companion-window.ts";
-import type { CompanionDockState } from "../lib/companion/dock.ts";
+import type { CompanionDockState, DockPoint } from "../lib/companion/dock.ts";
 
 const box = (left: number, top: number, right: number, bottom: number) => ({
   left,
@@ -471,6 +474,7 @@ function fixture(active = "main") {
     onClosed: () => void;
   }[] = [];
   const told: { state: CompanionDockState; to: readonly string[] }[] = [];
+  const drops: { parent: string; at: DockPoint }[] = [];
   let n = 10;
   const docks = new CompanionDocks();
   docks.install({
@@ -498,8 +502,9 @@ function fixture(active = "main") {
     parent: (id) => parents.get(id),
     active: () => active,
     emit: (state, to) => told.push({ state, to }),
+    dropped: (parent, at) => drops.push({ parent, at }),
   });
-  return { docks, parents, opened, told };
+  return { docks, parents, opened, told, drops };
 }
 
 const RECT = { x: 1006, y: 354, width: 260, height: 440 };
@@ -723,6 +728,7 @@ Deno.test("docks: a failed open leaves none; without the hub nothing opens", () 
     parent: () => new FakeWindow(),
     active: () => "main",
     emit: () => {},
+    dropped: () => {},
   });
   const err = console.error;
   console.error = () => {};
@@ -736,18 +742,74 @@ Deno.test("docks: a failed open leaves none; without the hub nothing opens", () 
 });
 
 Deno.test("docks: transparent, frameless, non-activating, on top, on its window's Space", () => {
-  const o = dockWindowOptions({ x: 1, y: 2, width: 260, height: 440 });
+  const o = dockWindowOptions(
+    { x: 1, y: 2, width: 260, height: 440 },
+    "floating",
+  );
   assertEquals(o.url, COMPANION_DOCK_URL);
   assertEquals(o.frameless, true);
   assertEquals(o.transparent, true);
   assertEquals(o.focusable, false);
+  // Above its window; one level higher only while a window is pinned (lib/workspace/pin.ts).
   assertEquals(o.alwaysOnTop, "floating");
   assertEquals(o.skipTaskbar, true);
   assertEquals(o.visibleOnAllWorkspaces, false);
   assertEquals(o.resizable, false);
   assertEquals([o.x, o.y, o.width, o.height], [1, 2, 260, 440]);
   // No page position known: the runtime places it (the next move puts it right).
-  assertEquals("x" in dockWindowOptions(null), false);
+  assertEquals("x" in dockWindowOptions(null, "floating"), false);
+});
+
+Deno.test("docks: a new dock opens at the level the hub says for its window (a pinned one: higher)", () => {
+  let pinned = false;
+  const asked: string[] = [];
+  const levels: unknown[] = [];
+  const docks = new CompanionDocks();
+  docks.install({
+    open: (options) => {
+      levels.push(options.alwaysOnTop);
+      return {
+        id: `dock-${levels.length}`,
+        window: new FakeWindow(),
+        close: () => {},
+        onClosed: () => () => {},
+      };
+    },
+    parent: () => new FakeWindow(),
+    active: () => "main",
+    emit: () => {},
+    dropped: () => {},
+    level: (parent) => {
+      asked.push(parent);
+      return pinned ? "status" : "floating";
+    },
+  });
+  docks.request("main", { open: true, rect: RECT, corner: "bottom-right" });
+  pinned = true;
+  docks.request("window-2", { open: true, rect: RECT, corner: "bottom-right" });
+  assertEquals(levels, ["floating", "status"]);
+  assertEquals(asked, ["main", "window-2"]);
+
+  // A host that says nothing: "status", as before.
+  const plain = new CompanionDocks();
+  const plainLevels: unknown[] = [];
+  plain.install({
+    open: (options) => {
+      plainLevels.push(options.alwaysOnTop);
+      return {
+        id: "dock-x",
+        window: new FakeWindow(),
+        close: () => {},
+        onClosed: () => () => {},
+      };
+    },
+    parent: () => new FakeWindow(),
+    active: () => "main",
+    emit: () => {},
+    dropped: () => {},
+  });
+  plain.request("main", { open: true, rect: RECT, corner: "bottom-right" });
+  assertEquals(plainLevels, ["status"]);
 });
 
 Deno.test("a dock is not one of the app's windows", () => {
@@ -762,6 +824,7 @@ Deno.test("a dock is not one of the app's windows", () => {
     parent: () => new FakeWindow(),
     active: () => "main",
     emit: () => {},
+    dropped: () => {},
   });
   try {
     companionDocks.request("main", {
@@ -775,4 +838,133 @@ Deno.test("a dock is not one of the app's windows", () => {
     companionDocks.close("main");
   }
   assert(!isCompanionWindow("window-dock"));
+});
+
+// ---- Dragged to another corner ------------------------------------------------------------------
+
+/** The tile area of a 1280 x 800 window, all of it one web tile's right half. */
+const TILE = box(640, 0, 1280, 800);
+const VIEWPORT = { width: 1280, height: 800 };
+/** The overlay's box in each corner of that tile, 6px off its edges as the CSS places it. */
+const OVERLAY_IN = {
+  "top-left": box(654, 6, 914, 120),
+  "top-right": box(1006, 6, 1266, 120),
+  "bottom-left": box(654, 690, 914, 794),
+  "bottom-right": box(1006, 690, 1266, 794),
+} as const;
+const CORNERS = Object.keys(OVERLAY_IN) as (keyof typeof OVERLAY_IN)[];
+const EXTENT = { width: 177, height: 129 };
+
+Deno.test("dock fit: in all four corners, with the shadow's room, inside the web tile", () => {
+  const pad = DOCK_SHADOW_PAD;
+  const want = {
+    "top-left": { x: 642, y: 0, width: 201, height: 153 },
+    "top-right": { x: 994, y: 0, width: 201, height: 153 },
+    "bottom-left": { x: 642, y: 647, width: 201, height: 153 },
+    "bottom-right": { x: 994, y: 647, width: 201, height: 153 },
+  };
+  for (const corner of CORNERS) {
+    const rect = dockRect(OVERLAY_IN[corner], corner, VIEWPORT, TILE)!;
+    // The dock's rectangle is DOCK_INSET inside the tile on the corner's sides.
+    if (corner.startsWith("top")) assertEquals(rect.y - TILE.top, DOCK_INSET);
+    else assertEquals(TILE.bottom - (rect.y + rect.height), DOCK_INSET);
+    const fit = dockFitRect(rect, corner, EXTENT, pad);
+    assertEquals(fit, want[corner], corner);
+    // Anchored at the corner's edge (the companion stays put as it grows), pad round the card.
+    assertEquals(fit.x, rect.x - pad);
+    if (corner.startsWith("top")) assertEquals(fit.y, rect.y - pad);
+    else assertEquals(fit.y + fit.height, rect.y + rect.height + pad);
+    // The shadow's room is no more than the inset: the window stays inside the tile.
+    assert(fit.x >= TILE.left && fit.y >= TILE.top, corner);
+    assert(
+      fit.x + fit.width <= TILE.right && fit.y + fit.height <= TILE.bottom,
+      corner,
+    );
+  }
+});
+
+Deno.test("dock drop: the point it was held by, in the workspace window's page", () => {
+  // The dock's page at (1500, 120) on screen, held 40, 300 in; the window's page at (100, 50).
+  assertEquals(
+    dockDropPoint({ x: 1500, y: 120 }, { x: 40, y: 300 }, [100, 50]),
+    { x: 1440, y: 370 },
+  );
+  // The inverse of where the dock is placed: undragged, the grab lands where it was drawn.
+  const rect = { x: 1006, y: 354, width: 260, height: 440 };
+  const on = dockScreenBounds([100, 50], rect);
+  assertEquals(dockDropPoint(on, { x: 30, y: 400 }, [100, 50]), {
+    x: 1036,
+    y: 754,
+  });
+  // A page's drop is checked.
+  assertEquals(dockDropFrom({ x: 12.5, y: 300 }), { x: 12.5, y: 300 });
+  assertEquals(typeof dockDropFrom({ x: "1", y: 2 }), "string");
+  assertEquals(typeof dockDropFrom({ x: 1 }), "string");
+  assertEquals(typeof dockDropFrom({ x: Infinity, y: 2 }), "string");
+  assertEquals(typeof dockDropFrom({ x: 1e9, y: 2 }), "string");
+});
+
+Deno.test("docks: dragged to each corner, told to the window, then placed there", () => {
+  const area = {
+    left: TILE.left,
+    top: TILE.top,
+    width: TILE.right - TILE.left,
+    height: TILE.bottom - TILE.top,
+  };
+  for (const from of CORNERS) {
+    for (const to of CORNERS) {
+      const label = `${from} to ${to}`;
+      const { docks, parents, opened, told, drops } = fixture();
+      const main = parents.get("main")!;
+      const rect = dockRect(OVERLAY_IN[from], from, VIEWPORT, TILE)!;
+      docks.request("main", { open: true, rect, corner: from });
+      const id = opened[0].id;
+      const rt = opened[0].rt;
+      docks.ready(id);
+      docks.fit(id, { fit: true, extent: EXTENT, pad: DOCK_SHADOW_PAD });
+      // The page dragged its window: the companion, held 60, 80 into the page, is let go over
+      // the middle of the `to` corner's quarter of the tile area.
+      const target = {
+        x: area.left + area.width * (to.endsWith("left") ? 0.25 : 0.75),
+        y: area.top + area.height * (to.startsWith("top") ? 0.25 : 0.75),
+      };
+      const grab = { x: 60, y: 80 };
+      rt.inner = [
+        main.inner[0] + target.x - grab.x,
+        main.inner[1] + target.y - grab.y,
+      ];
+      assert(docks.drop(id, grab));
+      // The window hears where, in its page; nothing is placed yet.
+      assertEquals(drops, [{ parent: "main", at: target }], label);
+      // It snaps to the corner as a drop in the window does, and asks for the dock there.
+      const corner = cornerIn(drops[0].at, area);
+      assertEquals(corner, to, label);
+      const next = dockRect(OVERLAY_IN[corner], corner, VIEWPORT, TILE)!;
+      docks.request("main", { open: true, rect: next, corner });
+      assertEquals(
+        rt.bounds,
+        dockScreenBounds(
+          main.inner,
+          dockFitRect(next, corner, EXTENT, DOCK_SHADOW_PAD),
+        ),
+        label,
+      );
+      // The page draws the companion in the new corner (its card, bubble and buttons).
+      assertEquals(docks.state("main").corner, to, label);
+      if (from !== to) assertEquals(told.at(-1)?.state.corner, to, label);
+    }
+  }
+});
+
+Deno.test("docks: a drop from no dock is refused; one with no window position is put back", () => {
+  const { docks, opened, drops } = fixture();
+  assertEquals(docks.drop("main", { x: 1, y: 1 }), false);
+  assertEquals(docks.drop(undefined, { x: 1, y: 1 }), false);
+  docks.request("main", { open: true, rect: RECT, corner: "bottom-right" });
+  const rt = opened[0].rt;
+  rt.bounds = { x: 0, y: 0, width: 260, height: 440 };
+  rt.inner = [NaN, NaN];
+  assert(docks.drop(opened[0].id, { x: 10, y: 10 }));
+  assertEquals(drops, []);
+  assertEquals(rt.bounds, { x: 1106, y: 404, width: 260, height: 440 });
 });

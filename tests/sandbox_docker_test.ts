@@ -16,6 +16,7 @@ import {
 import { DEFAULT_SANDBOX } from "../lib/sandbox/settings.ts";
 import { Recorder } from "./pty_helpers.ts";
 import { fixture, tapHub } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const IMAGE = "ubuntu:24.04";
 
@@ -46,7 +47,7 @@ function docker(...args: string[]): { ok: boolean; out: string } {
   };
 }
 
-const ignore = !dockerWorks();
+const ignore = posixOnly || !dockerWorks();
 const NAME = `qutty-test-${Deno.pid}`;
 const VOLUME = `qutty-test-home-${Deno.pid}`;
 

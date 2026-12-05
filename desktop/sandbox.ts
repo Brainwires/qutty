@@ -15,6 +15,12 @@
 //   Linux the tiles run as the app's user (`getuid`/`getgid` through libc, like the hub: no
 //   `--allow-sys`), so files they make in the project are the user's.
 // - Denext 4.12 has no window-closed hook: a second window's container stops when the app quits.
+// - Windows needs Docker Desktop in Linux containers mode (lib/sandbox/windows.ts has the rules):
+//   docker.exe from PATH or Docker Desktop's folders, `-v` binds of Windows paths (the project at
+//   its WSL-style path, `/mnt/c/…`), a WSL project created through that distro's docker, and the
+//   hub reached at `host.docker.internal`, which Docker Desktop forwards to the hub's 127.0.0.1
+//   listener. The tiles run as root (a WSL project's: as the distro's user); `getuid`/`getgid`
+//   are POSIX only.
 //
 // Nothing here may throw into the app's startup: without Docker the sandbox is `unavailable`
 // and Settings says why.
@@ -41,6 +47,7 @@ import {
   type KeepaliveHandle,
   SandboxController,
   type SandboxFacts,
+  type SandboxReady,
   type SandboxStatus,
 } from "../lib/sandbox/lifecycle.ts";
 import {
@@ -48,9 +55,21 @@ import {
   sanitizeSandbox,
 } from "../lib/sandbox/settings.ts";
 import { hubPaths } from "../lib/hub/launch.ts";
+import {
+  containerCommand,
+  containerShell,
+  SANDBOX_HUB_HOST_DIR,
+  windowsDockerCandidates,
+  windowsWorkdir,
+} from "../lib/sandbox/windows.ts";
+import type { HostUser } from "../lib/sandbox/docker.ts";
+import { joinLike } from "../lib/os-path.ts";
 import { getgid, getuid } from "./hub-socket.ts";
+import { homeDir, hostOs } from "./os/env.ts";
 
 export type { SandboxStatus };
+
+const IS_WINDOWS = hostOs === "windows";
 
 // ---------------------------------------------------------------------------------------------
 // docker, through hidden PTYs
@@ -58,6 +77,15 @@ export type { SandboxStatus };
 
 /** Where docker lives when a Finder-launched app's `PATH` does not have it. */
 function dockerCandidates(home: string | undefined): string[] {
+  if (IS_WINDOWS) {
+    return windowsDockerCandidates((n) => {
+      try {
+        return Deno.env.get(n);
+      } catch {
+        return undefined;
+      }
+    });
+  }
   return [
     "docker",
     "/usr/local/bin/docker",
@@ -70,7 +98,7 @@ function dockerCandidates(home: string | undefined): string[] {
 
 /** The docker executable, or `undefined` when it is not installed. */
 export async function findDocker(
-  home = Deno.env.get("HOME"),
+  home = homeDir(),
 ): Promise<string | undefined> {
   for (const c of dockerCandidates(home)) {
     const path = await resolveProgram(c);
@@ -125,10 +153,26 @@ export class PtyDockerCli implements DockerCli {
     return found;
   }
 
-  async #spawn(args: string[]): Promise<string> {
-    const program = await this.#path();
+  /**
+   * Start `docker <args>` in a hidden PTY; with `wsl`, `<command> <args>` inside that WSL distro
+   * instead (`wsl.exe -d <distro> --exec <command> …`; `command` is docker unless said).
+   */
+  async #spawn(
+    args: string[],
+    wsl?: string,
+    command = "docker",
+  ): Promise<string> {
+    let program: string;
+    if (wsl === undefined) program = await this.#path();
+    else {
+      const exe = await resolveProgram("wsl");
+      if (!exe) throw new Error("WSL is not installed");
+      program = exe;
+      args = ["-d", wsl, "--exec", command, ...args];
+    }
+    const cwd = IS_WINDOWS ? homeDir() ?? "C:\\" : "/";
     const { id } = await this.#host.spawn(
-      { cols: 400, rows: 50, program, args, cwd: "/" },
+      { cols: 400, rows: 50, program, args, cwd },
       { owner: "sandbox" },
     );
     return id;
@@ -136,9 +180,31 @@ export class PtyDockerCli implements DockerCli {
 
   async run(
     args: string[],
-    opts: { timeoutMs?: number } = {},
+    opts: { timeoutMs?: number; wsl?: string } = {},
   ): Promise<{ code: number; out: string }> {
-    const id = await this.#spawn(args);
+    return await this.#collect(
+      await this.#spawn(args, opts.wsl),
+      opts.timeoutMs,
+    );
+  }
+
+  /** Windows: the ids of WSL distro `distro`'s default user (`id -u`, `id -g` there). */
+  async wslUser(distro: string): Promise<HostUser | undefined> {
+    const id = await this.#spawn(["-c", "id -u; id -g"], distro, "sh");
+    const r = await this.#collect(id, 30_000);
+    const [uid, gid] = r.out.split("\n").map((l) => l.trim()).filter((l) =>
+      /^\d+$/.test(l)
+    ).map(Number);
+    return r.code === 0 && uid !== undefined && gid !== undefined
+      ? { uid, gid }
+      : undefined;
+  }
+
+  /** Wait for hidden PTY `id` to end: its exit code and output (ANSI and `\r` removed). */
+  async #collect(
+    id: string,
+    timeoutMs = 60_000,
+  ): Promise<{ code: number; out: string }> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const exit = await new Promise<PtyExitEvent>((resolve) => {
       const early = this.#early.get(id);
@@ -149,7 +215,7 @@ export class PtyDockerCli implements DockerCli {
       timer = setTimeout(() => {
         this.#host.kill(id);
         resolve({ id, exitCode: 124, signal: null });
-      }, opts.timeoutMs ?? 60_000);
+      }, timeoutMs);
     });
     clearTimeout(timer);
     const out = (this.#runs.get(id)?.out ?? "").replace(ANSI, "");
@@ -161,7 +227,9 @@ export class PtyDockerCli implements DockerCli {
     let release = () => {};
     const done = (async () => {
       const id = await this.#spawn(args);
-      release = () => void this.#host.write(id, "keep\n").catch(() => {});
+      // Windows: a console line ends with Enter's `\r` (the keepalive accepts `keep\r`).
+      const line = IS_WINDOWS ? "keep\r" : "keep\n";
+      release = () => void this.#host.write(id, line).catch(() => {});
       await new Promise<void>((resolve) => {
         const early = this.#early.get(id);
         this.#early.delete(id);
@@ -185,6 +253,7 @@ export class SandboxService {
   #byWindow = new Map<string, SandboxController>();
   #dockerPath: () => Promise<string | undefined>;
   #names: (windowId: string) => string;
+  #windows: boolean;
 
   constructor(opts: {
     docker: DockerCli;
@@ -195,6 +264,7 @@ export class SandboxService {
   }) {
     this.#docker = opts.docker;
     this.#facts = opts.facts;
+    this.#windows = opts.facts.windows !== undefined;
     this.#dockerPath = opts.dockerPath ?? (() => findDocker());
     this.#names = opts.names ?? containerName;
   }
@@ -234,36 +304,65 @@ export class SandboxService {
     const ready = await ctl.ensure();
     const file = await this.#dockerPath();
     if (!file) throw new Error("docker is not installed");
-    const workdir = sandboxWorkdir(ready.project, req.cwd, ready.home);
-    return {
-      file,
-      cwd: workdir,
-      alsoOn: ready.bridge,
-      argv: (envNames, hubArgs) =>
-        execArgs(ready.container, {
-          workdir,
-          envNames,
-          ...(ready.user ? { user: ready.user } : {}),
-          command: sandboxCommand({
-            ...(req.shell ? { shell: req.shell } : {}),
-            ...(req.agent
-              ? {
-                agent: {
-                  name: req.agent.name,
-                  args: [...hubArgs, ...req.agent.args],
-                },
-              }
-              : {}),
-          }),
-        }),
-    };
+    return sandboxPrepared(file, ready, req, this.#windows);
   }
+}
+
+/**
+ * The {@linkcode SandboxCommand} for a tile of a running sandbox. On Windows the folder is the
+ * project's place under its WSL-style path (`/mnt/c/…`), a picked shell is used only when it is
+ * a POSIX one (Git Bash's `bash.exe`: `bash`; PowerShell or cmd: the container's default), and an
+ * agent's command is its bare name (`claude.cmd` → `claude`).
+ */
+export function sandboxPrepared(
+  file: string,
+  ready: SandboxReady,
+  req: SandboxRequest,
+  windows: boolean,
+): SandboxCommand {
+  const workdir = windows
+    ? windowsWorkdir(ready.project, req.cwd, ready.home)
+    : sandboxWorkdir(ready.project, req.cwd, ready.home);
+  const shell = windows ? containerShell(req.shell) : req.shell;
+  const agent = req.agent && windows
+    ? { ...req.agent, name: containerCommand(req.agent.name) }
+    : req.agent;
+  return {
+    file,
+    cwd: workdir,
+    alsoOn: ready.bridge,
+    argv: (envNames, hubArgs) =>
+      execArgs(ready.container, {
+        workdir,
+        envNames,
+        ...(ready.user ? { user: ready.user } : {}),
+        command: sandboxCommand({
+          ...(shell ? { shell } : {}),
+          ...(agent
+            ? {
+              agent: {
+                name: agent.name,
+                args: [...hubArgs, ...agent.args],
+              },
+            }
+            : {}),
+        }),
+      }),
+  };
+}
+
+/** The host user's ids for the sandbox's tiles: POSIX only (`getuid`/`getgid` throw on Windows). */
+export function hostUser(
+  os: string,
+  ids: { uid: () => number; gid: () => number },
+): HostUser | undefined {
+  return os === "linux" ? { uid: ids.uid(), gid: ids.gid() } : undefined;
 }
 
 /** The host agent config folders that exist (for the opt-in read-only mount). */
 async function hostConfigDirs(home: string): Promise<string[]> {
   const out: string[] = [];
-  for (const d of [`${home}/.claude`, `${home}/.codex`]) {
+  for (const d of [joinLike(home, ".claude"), joinLike(home, ".codex")]) {
     if ((await Deno.stat(d).catch(() => undefined))?.isDirectory) out.push(d);
   }
   return out;
@@ -290,21 +389,60 @@ const windowOf = (ctx: { windowId?: string }) => {
   return workspaces.workspaceOfWindow(window) ?? window;
 };
 
+/** Run `act` on the calling window's controller. */
+function onController(
+  ctx: { windowId?: string },
+  act: (c: SandboxController) => SandboxStatus | Promise<SandboxStatus>,
+): SandboxStatus | Promise<SandboxStatus> {
+  return act(requireService().controller(windowOf(ctx)));
+}
+
+/**
+ * What the controllers are told about this machine. `quttyDir`: `~/.qutty`, mounted at its own
+ * path; on Windows `~/.qutty\sandbox` (the hub's Linux files, desktop/hub.ts), mounted at
+ * `/opt/qutty`.
+ */
+export function sandboxFacts(opts: {
+  os: string;
+  home: string;
+  hostConfigs: string[];
+  user?: HostUser;
+  wslUser?: (distro: string) => Promise<HostUser | undefined>;
+}): SandboxFacts {
+  const dir = hubPaths(opts.home).dir;
+  if (opts.os === "windows") {
+    return {
+      quttyDir: joinLike(dir, SANDBOX_HUB_HOST_DIR),
+      hostConfigs: opts.hostConfigs,
+      linux: false,
+      windows: opts.wslUser ? { wslUser: opts.wslUser } : {},
+    };
+  }
+  return {
+    quttyDir: dir,
+    hostConfigs: opts.hostConfigs,
+    linux: opts.os === "linux",
+    ...(opts.user ? { user: opts.user } : {}),
+  };
+}
+
 export default defineDesktopExtension({
   name: "sandbox",
   setup: () => {
-    const home = Deno.env.get("HOME");
-    if (!home || Deno.build.os === "windows") return;
+    const home = homeDir();
+    if (!home) return;
     void hostConfigDirs(home).then((hostConfigs) => {
-      const linux = Deno.build.os === "linux";
+      const docker = new PtyDockerCli();
+      const user = hostUser(Deno.build.os, { uid: getuid, gid: getgid });
       service = new SandboxService({
-        docker: new PtyDockerCli(),
-        facts: {
-          quttyDir: hubPaths(home).dir,
+        docker,
+        facts: sandboxFacts({
+          os: hostOs,
+          home,
           hostConfigs,
-          linux,
-          ...(linux ? { user: { uid: getuid(), gid: getgid() } } : {}),
-        },
+          ...(user ? { user } : {}),
+          wslUser: (distro) => docker.wslUser(distro),
+        }),
       });
       setSandboxProvider(service);
       const s = service;
@@ -320,53 +458,51 @@ export default defineDesktopExtension({
     /** The window's sandbox status (Settings → Sandbox polls it while shown). */
     status: {
       input: emptyInput,
-      handler: (_args: unknown, ctx): SandboxStatus =>
-        requireService().controller(windowOf(ctx)).status(),
+      handler: (_args: unknown, ctx) => onController(ctx, (c) => c.status()),
     },
     /** The page's settings for its window (sent on load and on every change). */
     configure: {
       input: configureInput,
-      handler: (args: unknown, ctx): SandboxStatus =>
-        requireService().controller(windowOf(ctx)).configure(
-          (args as { settings: SandboxSettings }).settings,
+      handler: (args: unknown, ctx) =>
+        onController(
+          ctx,
+          (c) => c.configure((args as { settings: SandboxSettings }).settings),
         ),
     },
     /** Docker installed and running? (Settings asks when shown.) */
     check: {
       input: emptyInput,
-      handler: async (_args: unknown, ctx): Promise<SandboxStatus> => {
-        const c = requireService().controller(windowOf(ctx));
-        await c.check();
-        return c.status();
-      },
+      handler: (_args: unknown, ctx) =>
+        onController(ctx, async (c) => {
+          await c.check();
+          return c.status();
+        }),
     },
     /** Start the window's container (a first pull can take minutes: no timeout). */
     ensure: {
       input: emptyInput,
       timeoutMs: false,
-      handler: async (_args: unknown, ctx): Promise<SandboxStatus> => {
-        const c = requireService().controller(windowOf(ctx));
-        await c.ensure();
-        return c.status();
-      },
+      handler: (_args: unknown, ctx) =>
+        onController(ctx, async (c) => {
+          await c.ensure();
+          return c.status();
+        }),
     },
     restart: {
       input: emptyInput,
       timeoutMs: false,
-      handler: (_args: unknown, ctx): Promise<SandboxStatus> =>
-        requireService().controller(windowOf(ctx)).restart(),
+      handler: (_args: unknown, ctx) => onController(ctx, (c) => c.restart()),
     },
     stop: {
       input: emptyInput,
       timeoutMs: 120_000,
-      handler: (_args: unknown, ctx): Promise<SandboxStatus> =>
-        requireService().controller(windowOf(ctx)).stop(),
+      handler: (_args: unknown, ctx) => onController(ctx, (c) => c.stop()),
     },
     resetVolume: {
       input: emptyInput,
       timeoutMs: 120_000,
-      handler: (_args: unknown, ctx): Promise<SandboxStatus> =>
-        requireService().controller(windowOf(ctx)).resetVolume(),
+      handler: (_args: unknown, ctx) =>
+        onController(ctx, (c) => c.resetVolume()),
     },
   },
 });

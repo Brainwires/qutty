@@ -18,13 +18,19 @@
  * survived (its agent still runs), and an agent that had quit back to its shell by the quit are
  * never resumed. More than {@linkcode RESUME_CAP} at once are asked about first.
  *
+ * The line is written for the tile's shell (lib/shells/windows.ts `shellFlavor`): a POSIX shell
+ * (`cd -- '…' && claude --resume …`), PowerShell (`Set-Location -LiteralPath '…'; if ($?) { &
+ * claude --resume … }`) or cmd.exe (`cd /d "…" && claude --resume …`).
+ *
  * Pure.
  *
  * @module
  */
 
-import { shellQuote } from "../hub/launch.ts";
+import { powershellQuote, shellQuote } from "../hub/launch.ts";
 import { isShellProcess } from "../workspace/harness.ts";
+import { isAbsolutePath } from "../os-path.ts";
+import { type ShellFlavor, wslDistroOf } from "../shells/windows.ts";
 
 /** The agents Qutty can resume, by the hub's harness name. */
 const RESUMABLE = ["claude", "codex"] as const;
@@ -68,7 +74,7 @@ export function identityOf(v: unknown): AgentIdentity | undefined {
   return {
     harness: o.harness,
     session: o.session,
-    ...(typeof o.cwd === "string" && o.cwd.startsWith("/")
+    ...(typeof o.cwd === "string" && isAbsolutePath(o.cwd)
       ? { cwd: o.cwd }
       : {}),
     ...(o.noResume === true ? { noResume: true } : {}),
@@ -116,6 +122,21 @@ export function liveIdentity(
   });
 }
 
+/**
+ * The hub's arguments for an agent resumed in a fresh `shell` (`hubArgs`, asked only when they
+ * apply): none in a WSL tile (`wsl:<distro>`), whose agent is a Linux program to which the hub's
+ * Windows paths (`C:\…\claude-mcp.json`, `qutty-mcp.exe`) mean nothing; it reaches the hub
+ * through the distro's own integration (Settings → Agent integration's WSL rows).
+ */
+export function resumeHubArgs(
+  shell: string | undefined,
+  hubArgs: () => string[],
+): string[] {
+  return shell !== undefined && wslDistroOf(shell) !== undefined
+    ? []
+    : hubArgs();
+}
+
 /** The resume arguments of `harness` for session `session`. */
 export function resumeArgs(harness: ResumableAgent, session: string): string[] {
   switch (harness) {
@@ -126,25 +147,109 @@ export function resumeArgs(harness: ResumableAgent, session: string): string[] {
   }
 }
 
+/** One argument quoted for a program's C runtime (`CommandLineToArgvW`'s rules). */
+function crtQuote(arg: string): string {
+  if (arg !== "" && !/[\s"]/.test(arg)) return arg;
+  let out = '"';
+  let backslashes = 0;
+  for (const ch of arg) {
+    if (ch === "\\") {
+      backslashes++;
+      continue;
+    }
+    // Backslashes before a quote are doubled, and the quote escaped.
+    out += ch === '"'
+      ? `${"\\".repeat(backslashes * 2 + 1)}"`
+      : `${"\\".repeat(backslashes)}${ch}`;
+    backslashes = 0;
+  }
+  return `${out}${"\\".repeat(backslashes * 2)}"`;
+}
+
 /**
- * The line typed into a fresh shell to resume `agent`: `cd` to its folder, then the agent with
- * the hub's arguments (`hubArgs`, what an agent from the `+` picker gets) and the resume
- * arguments, then Enter. A tile that was the agent itself (`program`, from the `+` picker; its
- * arguments `args`) `exec`s it, so the tile ends with the agent as it did before; a shell tile
- * runs the bare command name, so the user's own alias for it applies.
+ * `words` as one cmd.exe command line typed at the prompt: each quoted for the program
+ * ({@linkcode crtQuote}), then cmd.exe's own specials (`&`, `|`, `<`, `>`, `^`, `(`, `)`) escaped
+ * with `^` wherever cmd.exe reads them outside quotes (an escaped `\"` inside an argument ends
+ * cmd.exe's quoting there). `undefined` when a word has a `%` (an interactive prompt expands
+ * `%NAME%` and has no escape for it) or a line break.
+ */
+function cmdLine(words: readonly string[]): string | undefined {
+  if (words.some((w) => /[%\r\n\0]/.test(w))) return undefined;
+  const line = words.map(crtQuote).join(" ");
+  let quoted = false;
+  let out = "";
+  for (const ch of line) {
+    if (ch === '"') quoted = !quoted;
+    else if (!quoted && /[&|<>^()]/.test(ch)) out += "^";
+    out += ch;
+  }
+  return out;
+}
+
+/** One PowerShell word: as it is when plain, else single-quoted (literal). */
+const psWord = (s: string) =>
+  /^[A-Za-z0-9_./=:\\-]+$/.test(s) && !s.startsWith("-")
+    ? s
+    : powershellQuote(s);
+
+/** An agent tile's own program and arguments (from the `+` picker). */
+type ResumeProgram = { path: string; args?: readonly string[] };
+
+/**
+ * The line typed into a fresh shell of `flavor` to resume `agent`: `cd` to its folder, then the
+ * agent with the hub's arguments (`hubArgs`, what an agent from the `+` picker gets) and the
+ * resume arguments, then Enter. A tile that was the agent itself (`program`, from the `+` picker;
+ * its arguments `args`) `exec`s it, so the tile ends with the agent as it did before (PowerShell
+ * and cmd.exe have no `exec`: the shell exits after it); a shell tile runs the bare command name,
+ * so the user's own alias for it applies. `undefined` when cmd.exe cannot be given the line (a
+ * `%` in a word).
  */
 export function resumeLine(
   agent: AgentIdentity,
   hubArgs: readonly string[],
-  program?: { path: string; args?: readonly string[] },
-): string {
-  const words = [
-    ...(program ? ["exec", program.path, ...(program.args ?? [])] : [
-      agent.harness,
-    ]),
+  program?: ResumeProgram,
+  flavor?: "posix",
+): string;
+export function resumeLine(
+  agent: AgentIdentity,
+  hubArgs: readonly string[],
+  program: ResumeProgram | undefined,
+  flavor: ShellFlavor,
+): string | undefined;
+export function resumeLine(
+  agent: AgentIdentity,
+  hubArgs: readonly string[],
+  program?: ResumeProgram,
+  flavor: ShellFlavor = "posix",
+): string | undefined {
+  const command = [
+    ...(program ? [program.path, ...(program.args ?? [])] : [agent.harness]),
     ...hubArgs,
     ...resumeArgs(agent.harness, agent.session),
-  ].map(shellQuote);
+  ];
+  if (flavor === "powershell") {
+    // `&` runs a quoted program name; `if ($?)` is `&&` (Windows PowerShell 5.1 has none).
+    const run = `& ${command.map(psWord).join(" ")}${program ? "; exit" : ""}`;
+    return agent.cwd
+      ? `Set-Location -LiteralPath ${
+        powershellQuote(agent.cwd)
+      }; if ($?) { ${run} }\r`
+      : `${run}\r`;
+  }
+  if (flavor === "cmd") {
+    const run = cmdLine(command);
+    const cd = agent.cwd ? cmdLine([agent.cwd]) : "";
+    if (run === undefined || cd === undefined) return undefined;
+    // cmd.exe cannot stand in a UNC folder (`\\server\share`, `\\wsl.localhost\…`): `cd /d`
+    // fails there, `pushd` maps a drive letter to it.
+    const change = agent.cwd && /^[\\/]{2}[^\\/]/.test(agent.cwd)
+      ? "pushd"
+      : "cd /d";
+    return `${agent.cwd ? `${change} ${cd} && ` : ""}${run}${
+      program ? " & exit" : ""
+    }\r`;
+  }
+  const words = [...(program ? ["exec"] : []), ...command].map(shellQuote);
   const cd = agent.cwd ? `cd -- ${shellQuote(agent.cwd)} && ` : "";
   return `${cd}${words.join(" ")}\r`;
 }

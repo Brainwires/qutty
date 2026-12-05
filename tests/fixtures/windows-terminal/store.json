@@ -1,0 +1,78 @@
+// A Windows Terminal settings.json as the Store build writes it (comments and all): the default
+// is PowerShell 7, with the generated profiles (WSL, Azure, Visual Studio) and a few by hand.
+{
+  "$help": "https://aka.ms/terminal-documentation",
+  "$schema": "https://aka.ms/terminal-profiles-schema",
+  "copyOnSelect": false,
+  "defaultProfile": "{574E775E-4F2A-5B96-AC1E-A2962A402336}",
+  "profiles": {
+    "defaults": { "font": { "face": "Cascadia Mono" } },
+    "list": [
+      {
+        "commandline": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "guid": "{61c54bbd-c2c6-5271-96e7-009a87ff44bf}",
+        "hidden": false,
+        "name": "Windows PowerShell"
+      },
+      {
+        "commandline": "%SystemRoot%\\System32\\cmd.exe",
+        "guid": "{0caa0dad-35be-5f56-a8ff-afceeeaa6101}",
+        "hidden": false,
+        "name": "Command Prompt"
+      },
+      {
+        "guid": "{574e775e-4f2a-5b96-ac1e-a2962a402336}",
+        "hidden": false,
+        "name": "PowerShell",
+        "source": "Windows.Terminal.PowershellCore"
+      },
+      {
+        "guid": "{b453ae62-4e3d-5e58-b989-0a998ec441b8}",
+        "hidden": false,
+        "name": "Azure Cloud Shell",
+        "source": "Windows.Terminal.Azure"
+      },
+      {
+        "guid": "{2c4de342-38b7-51cf-b940-2309a097f518}",
+        "hidden": false,
+        "name": "Ubuntu",
+        "source": "Windows.Terminal.Wsl"
+      },
+      {
+        "guid": "{a5a97cb8-8961-5535-816d-772efe0c6a3f}",
+        "hidden": true,
+        "name": "docker-desktop",
+        "source": "Windows.Terminal.Wsl"
+      },
+      {
+        "commandline": "\"%PROGRAMFILES%\\Git\\bin\\bash.exe\" -i -l",
+        "guid": "{2ece5bfe-50ed-5f3a-ab87-5cd4baafed2b}",
+        "hidden": false,
+        "name": "Git Bash",
+        "source": "Git"
+      },
+      {
+        "guid": "{9a7a4b4f-0c0f-5d1c-9a2b-000000000001}",
+        "hidden": false,
+        "name": "Developer PowerShell for VS 2022",
+        "source": "Windows.Terminal.VisualStudio"
+      },
+      {
+        "commandline": "wsl.exe ~ -d Debian",
+        "guid": "{9a7a4b4f-0c0f-5d1c-9a2b-000000000002}",
+        "name": "Debian (home)"
+      },
+      {
+        "commandline": "C:\\Program Files\\nu\\bin\\nu.exe --login",
+        "guid": "{9a7a4b4f-0c0f-5d1c-9a2b-000000000003}",
+        "name": "Nushell"
+      },
+      {
+        "commandline": "wsl.exe",
+        "guid": "{9a7a4b4f-0c0f-5d1c-9a2b-000000000004}",
+        "name": "WSL (default distro)"
+      }
+    ]
+  },
+  "schemes": []
+}

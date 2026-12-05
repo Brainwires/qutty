@@ -67,6 +67,20 @@ export interface KeptWorkspace {
   ptys: string[];
 }
 
+/**
+ * The hub's agent tiles' sessions (lib/agent/sessions.ts), as far as workspaces go: which one each
+ * session belongs to, and handing one over to another (its tile moved there). desktop/hub.ts
+ * installs it ({@linkcode WorkspaceRegistry.setAgentOwners}).
+ */
+export interface AgentOwners {
+  /** The workspace session `id` belongs to (`undefined`: no such session). */
+  ownerOf(id: string): string | undefined;
+  /** Session `id` belongs to workspace `to` from now on; false: no such session. */
+  handOver(id: string, to: string): boolean;
+  /** Whether a running session belongs to workspace `id`. */
+  owns(id: string): boolean;
+}
+
 /** An agent tile that is working right now (the hub's status, desktop/hub.ts). */
 export interface BusyTile {
   /** The PTY id (`pty-3`). */
@@ -120,6 +134,7 @@ export class WorkspaceRegistry {
   #focus: string[] = [];
   #named = 0;
   #busy: () => BusyTile[] = () => [];
+  #agents: AgentOwners | undefined;
   #ended = new Set<(id: string, ptys: string[]) => void>();
   #changed = new Set<() => void>();
   #saved = new Set<() => void>();
@@ -238,7 +253,11 @@ export class WorkspaceRegistry {
     if (!ws) return;
     if (ws.window !== undefined) this.#byWindow.delete(ws.window);
     ws.window = undefined;
-    if (ws.ptys.size === 0 && ws.arrivals.length === 0) {
+    // An agent tile's session running for it (a Coding tile, moved here or opened here) keeps it
+    // too: reopened, the tile attaches to its session again.
+    if (
+      ws.ptys.size === 0 && ws.arrivals.length === 0 && !this.#ownsAgents(id)
+    ) {
       this.#workspaces.delete(id);
       return;
     }
@@ -267,7 +286,10 @@ export class WorkspaceRegistry {
     if (!ws) return;
     ws.ptys.delete(ptyId);
     // A detached workspace whose last terminal went away has nothing left to reopen.
-    if (ws.ptys.size === 0 && ws.window === undefined) {
+    if (
+      ws.ptys.size === 0 && ws.window === undefined &&
+      ws.arrivals.length === 0 && !this.#ownsAgents(ws.id)
+    ) {
       this.#workspaces.delete(ws.id);
     }
     this.#notify();
@@ -476,6 +498,49 @@ export class WorkspaceRegistry {
     this.#busy = fn ?? (() => []);
   }
 
+  /** The hub's agent tiles' sessions (desktop/hub.ts installs them). */
+  setAgentOwners(agents: AgentOwners | undefined): void {
+    this.#agents = agents;
+  }
+
+  #ownsAgents(id: string): boolean {
+    try {
+      return this.#agents?.owns(id) ?? false;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The workspace agent tile session `id` belongs to (`undefined`: none, or no hub yet). */
+  agentOwnerOf(id: string): string | undefined {
+    return this.#agents?.ownerOf(id);
+  }
+
+  /**
+   * Agent tile session `id` moved to workspace `to` with its tile (desktop/tile-move.ts): ending
+   * the workspace it left no longer ends it, and its events and clicks go to `to`'s window.
+   * Returns whether it was handed over (`false`: no such session or workspace, or no hub).
+   */
+  handOverAgent(id: string, to: string): boolean {
+    if (!this.#workspaces.has(to) || !this.#agents) return false;
+    if (!this.#agents.handOver(id, to)) return false;
+    this.#notify();
+    return true;
+  }
+
+  /**
+   * Where an event about hub tile `id` should go: a terminal's window ({@linkcode windowOfPty}),
+   * else the window of the workspace an agent tile's session belongs to; `null` when that
+   * workspace is detached, `undefined` when the tile is unknown (every window, as before).
+   */
+  windowOfTile(id: string): string | null | undefined {
+    const pty = this.windowOfPty(id);
+    if (pty !== undefined) return pty;
+    const owner = this.agentOwnerOf(id);
+    if (owner === undefined || !this.#workspaces.has(owner)) return undefined;
+    return this.#workspaces.get(owner)?.window ?? null;
+  }
+
   #busyTiles(): BusyTile[] {
     try {
       return this.#busy().filter((t) => this.#ptyOwner.has(t.ptyId));
@@ -633,7 +698,8 @@ type HubEventName =
   | "companion"
   | "say"
   | "agent"
-  | "companionWindow";
+  | "companionWindow"
+  | "open";
 
 /**
  * Where one of the hub's events goes with several windows: `{}` is every window, `{ window }`
@@ -641,8 +707,10 @@ type HubEventName =
  *
  * - `tiles` and `askClosed` are idempotent: every window (each shows only its own tiles).
  * - `agent` (an agent tile's session) goes to every window: each follows only its own tiles'
- *   sessions, by id.
- * - An agent's `ask` goes to the window showing its tile; while its workspace is detached it
+ *   sessions, by id (so a Coding tile that moved to another window finds its session's events
+ *   there at once).
+ * - An agent's `ask` goes to the window showing its tile (a terminal's, or a Coding tile's: the
+ *   window of the workspace its session belongs to, `windowOfTile`); while its workspace is detached it
  *   waits in the hub (the page reads it from the snapshot when the workspace is shown again). The
  *   companion's own questions go to the active window.
  * - The companion's `say`, `companion` and `control` go to the active window (the companion
@@ -680,10 +748,20 @@ export function hubEventTarget(
       return window === undefined ? null : { window };
     }
   }
+  if (event === "open") {
+    // `qutty-hook open <url>` (a login tile's `$BROWSER`): the window that shows the tile, else
+    // every window (each page opens it only for a tile of its own).
+    const tile = (data as { tileId?: unknown } | null)?.tileId;
+    const owner = typeof tile === "string"
+      ? registry.windowOfTile(tile)
+      : undefined;
+    if (owner === null) return null;
+    return owner === undefined ? {} : { window: owner };
+  }
   if (event === "ask") {
     const from = (data as { from?: unknown } | null)?.from;
     const owner = typeof from === "string"
-      ? registry.windowOfPty(from)
+      ? registry.windowOfTile(from)
       : undefined;
     if (owner === null) return null;
     if (owner !== undefined) return { window: owner };
@@ -698,6 +776,6 @@ export function askVisibleIn(
   from: string,
   windowId: string,
 ): boolean {
-  const owner = registry.windowOfPty(from);
+  const owner = registry.windowOfTile(from);
   return owner === undefined || owner === windowId;
 }

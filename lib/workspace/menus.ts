@@ -7,10 +7,13 @@
  *
  * The bar, macOS: Qutty (About, Settings… ⌘,, Hide, Hide Others, Show All, Quit: the page's
  * `setAppMenu`), Shell, Edit (the standard roles: the page's `setAppMenu`), View, Window (Denext's:
- * Minimize, Zoom, Reopen Closed Window, the open windows, then this window's tiles, then Bring All
- * to Front), Help. Linux and Windows: Shell (with Settings… at its end), View, Window, Help. They
- * get no Edit menu and no roles: a GTK accelerator wins over the page, so Edit's Ctrl+C / Ctrl+V /
- * Ctrl+A would never reach the shell.
+ * Minimize, Zoom, Reopen Closed Window, the open windows, then this window's tiles and Always on
+ * Top, then Bring All to Front), Help. Linux and Windows: Shell (with Settings… at its end), View, Window, Help, in
+ * each window's own menu bar. They get no Edit menu and no roles: a GTK accelerator wins over the
+ * page, so Edit's Ctrl+C / Ctrl+V / Ctrl+A would never reach the shell. Windows names things its
+ * way: Shell ends with Settings… (Ctrl+,, Windows Terminal's) and Exit, and Help has About Qutty;
+ * its accelerators are Windows Terminal's (Ctrl+Shift+T, Ctrl+Tab, Ctrl+Alt+1..9:
+ * lib/workspace/keys.ts `WINDOWS_KEYS`), spelled with Ctrl.
  *
  * Shortcuts: only the workspace's own (lib/workspace/keys.ts), Denext's New Window (⌘N) and the
  * macOS standard Settings… (⌘,). A key the page's keydown handler takes is taken once: on macOS
@@ -30,7 +33,12 @@ import type {
   DesktopWindowMenuAppItem,
 } from "denext/desktop/app";
 import { type LayoutPattern, PATTERN_INFO } from "../layout/mod.ts";
-import type { KeyCommand, KeyPlatform, WebKeyCommand } from "./keys.ts";
+import {
+  type KeyCommand,
+  type KeyPlatform,
+  platformAccelerator,
+  type WebKeyCommand,
+} from "./keys.ts";
 import type { ViewMode } from "./freeform.ts";
 import {
   MDI_ITEM_IDS,
@@ -49,6 +57,7 @@ import {
 } from "./store.ts";
 import type { TileControl } from "./tile-controls.ts";
 import { CLOSE_AND_END_ITEM } from "./windows.ts";
+import { pinMenuLabel, type PinSupport } from "./pin.ts";
 import {
   type LaunchNode,
   type LaunchSection,
@@ -101,6 +110,12 @@ export const ITEM = {
   previousTile: "qutty:tiles:previous",
   lastTile: "qutty:tiles:last",
   repo: "qutty:help:repo",
+  /** Help → About Qutty (Windows; macOS has the app menu's About). */
+  about: "qutty:help:about",
+  /** Shell → Exit (Windows; macOS quits from the app menu). */
+  exit: "qutty:app:exit",
+  /** Window → Always on Top (lib/workspace/pin.ts): the window's own item, no shortcut. */
+  alwaysOnTop: "qutty:window:always-on-top",
 } as const;
 
 /** Where Help → "Qutty on GitHub" goes. */
@@ -160,8 +175,30 @@ const ACCELERATORS: Record<string, string> = {
   [ITEM.lastTile]: "CmdOrCtrl+`",
 };
 
-/** The menu item a shortcut (a {@linkcode KeyCommand}) also is, by its accelerator. */
-export function keyAccelerator(cmd: KeyCommand): string | null {
+/** Item `id`'s accelerator on `platform` (Windows: Windows Terminal's key, or none). */
+function acceleratorOf(
+  id: string,
+  platform: KeyPlatform,
+): string | undefined {
+  const base = ACCELERATORS[id];
+  return base === undefined
+    ? undefined
+    : platformAccelerator(base, platform) ?? undefined;
+}
+
+/**
+ * The menu item a shortcut (a {@linkcode KeyCommand}) also is, by its accelerator (on Windows
+ * Windows Terminal's, lib/workspace/keys.ts `platformAccelerator`).
+ */
+export function keyAccelerator(
+  cmd: KeyCommand,
+  platform: KeyPlatform = "mac",
+): string | null {
+  const base = keyAcceleratorBase(cmd);
+  return base === null ? null : platformAccelerator(base, platform);
+}
+
+function keyAcceleratorBase(cmd: KeyCommand): string | null {
   switch (cmd.kind) {
     case "newTerminal":
       return ACCELERATORS[ITEM.newTile];
@@ -190,13 +227,14 @@ export function keyAccelerator(cmd: KeyCommand): string | null {
   }
 }
 
-/** A clickable item, with its accelerator when it has one. */
+/** A clickable item, with its accelerator (on `platform`) when it has one. */
 function item(
   id: string,
   label: string,
   more: Partial<DesktopMenuItemSpec> = {},
+  platform: KeyPlatform = "mac",
 ): DesktopMenuItemSpec {
-  const accelerator = ACCELERATORS[id];
+  const accelerator = acceleratorOf(id, platform);
   return { id, label, ...(accelerator ? { accelerator } : {}), ...more };
 }
 
@@ -316,6 +354,7 @@ function launchNodeItem(
  */
 function launchItems(
   launch: LaunchMenuInput | undefined,
+  platform: KeyPlatform,
 ): DesktopMenuItemSpec[] {
   const groups = launchTree(launch?.sections ?? [], {
     web: {
@@ -343,7 +382,7 @@ function launchItems(
       // A not-installed tool's item says so (its pick offers the install).
       const label = node.install ? `${name} (Install…)` : name;
       if (plain(id, MAX_ID) && plain(label, MAX_LABEL)) {
-        items.push(item(id, label));
+        items.push(item(id, label, {}, platform));
       }
     }
     if (items.at(-1) === SEP) items.pop();
@@ -370,22 +409,33 @@ export function shellMenu(
   platform: KeyPlatform,
   launch?: LaunchMenuInput,
 ): DesktopMenuUpdate {
+  const it = (
+    id: string,
+    label: string,
+    more: Partial<DesktopMenuItemSpec> = {},
+  ) => item(id, label, more, platform);
   return {
     label: "Shell",
     after: "app",
     items: [
-      item(ITEM.newTile, "New Tile"),
-      { label: "New Tile With", items: launchItems(launch) },
-      item(ITEM.newWindow, "New Window"),
+      it(ITEM.newTile, "New Tile"),
+      { label: "New Tile With", items: launchItems(launch, platform) },
+      it(ITEM.newWindow, "New Window"),
       SEP,
-      item(ITEM.closeTile, "Close Tile"),
-      item(ITEM.closeAndEnd, "Close Window and End Its Shells"),
+      it(ITEM.closeTile, "Close Tile"),
+      it(ITEM.closeAndEnd, "Close Window and End Its Shells"),
       SEP,
-      item(ITEM.broadcast, "Broadcast Input", { type: "checkbox" }),
+      it(ITEM.broadcast, "Broadcast Input", { type: "checkbox" }),
       // macOS keeps Settings… in the app menu (the page's `setAppMenu`). ⌘, is the macOS
-      // standard only: no Ctrl+, elsewhere.
+      // standard; Linux gets no Ctrl+,. Windows: Windows Terminal's Ctrl+, and, last, Exit (no
+      // accelerator: Alt+F4 is the window's own close, which keeps the terminals).
       ...(platform === "mac"
         ? []
+        : platform === "win"
+        ? [SEP, it(ITEM.settings, "Settings…"), SEP, {
+          id: ITEM.exit,
+          label: "Exit",
+        }]
         : [SEP, { id: ITEM.settings, label: "Settings…" }]),
     ],
   };
@@ -413,6 +463,11 @@ export function viewMenuSpec(platform: KeyPlatform): DesktopMenuUpdate {
     label: string,
     group: string,
   ): DesktopMenuItemSpec => item(id, label, { type: "radio", group });
+  const it = (
+    id: string,
+    label: string,
+    more: Partial<DesktopMenuItemSpec> = {},
+  ) => item(id, label, more, platform);
   return {
     label: "View",
     after: "edit",
@@ -427,29 +482,29 @@ export function viewMenuSpec(platform: KeyPlatform): DesktopMenuUpdate {
             radio(patternItemId(p), PATTERN_INFO[p].label, LAYOUT_GROUP)
           ),
           SEP,
-          item(ITEM.nextLayout, "Next Layout"),
+          it(ITEM.nextLayout, "Next Layout"),
         ],
       },
-      item(MDI_ITEM_IDS.cascade, MDI_LABELS.cascade),
-      item(MDI_ITEM_IDS.tileHorizontally, MDI_LABELS.tileHorizontally),
-      item(MDI_ITEM_IDS.tileVertically, MDI_LABELS.tileVertically),
+      it(MDI_ITEM_IDS.cascade, MDI_LABELS.cascade),
+      it(MDI_ITEM_IDS.tileHorizontally, MDI_LABELS.tileHorizontally),
+      it(MDI_ITEM_IDS.tileVertically, MDI_LABELS.tileVertically),
       SEP,
-      item(ITEM.minimizeTile, "Minimize Tile"),
-      item(ITEM.maximizeTile, "Maximize Tile", { type: "checkbox" }),
-      item(ITEM.restoreTile, "Restore Tile"),
+      it(ITEM.minimizeTile, "Minimize Tile"),
+      it(ITEM.maximizeTile, "Maximize Tile", { type: "checkbox" }),
+      it(ITEM.restoreTile, "Restore Tile"),
       SEP,
-      item(ITEM.zoomIn, "Zoom In"),
-      item(ITEM.zoomOut, "Zoom Out"),
-      item(ITEM.actualSize, "Actual Size"),
-      item(ITEM.zoomTogether, "Zoom All Tiles Together", { type: "checkbox" }),
+      it(ITEM.zoomIn, "Zoom In"),
+      it(ITEM.zoomOut, "Zoom Out"),
+      it(ITEM.actualSize, "Actual Size"),
+      it(ITEM.zoomTogether, "Zoom All Tiles Together", { type: "checkbox" }),
       SEP,
       // A Source Control tile for the focused terminal's repository (app/scm-tile.tsx).
-      item(ITEM.sourceControl, "Source Control"),
+      it(ITEM.sourceControl, "Source Control"),
       SEP,
       // The focused web tile's (its keys, ⌘F and ⌥⌘I, are the page's: no accelerators here, so a
       // terminal keeps Ctrl+F where the window's accelerators win).
-      item(ITEM.findInPage, "Find in Page…"),
-      item(ITEM.devTools, "Developer Tools"),
+      it(ITEM.findInPage, "Find in Page…"),
+      it(ITEM.devTools, "Developer Tools"),
       SEP,
       {
         label: "Switcher Bar",
@@ -458,7 +513,7 @@ export function viewMenuSpec(platform: KeyPlatform): DesktopMenuUpdate {
             radio(barItemId(p), BAR_LABELS[p], BAR_GROUP)
           ),
           SEP,
-          item(ITEM.nextBar, "Next Position"),
+          it(ITEM.nextBar, "Next Position"),
         ],
       },
       ...(platform === "mac" ? [SEP, { role: "toggleFullScreen" }] : []),
@@ -466,12 +521,18 @@ export function viewMenuSpec(platform: KeyPlatform): DesktopMenuUpdate {
   };
 }
 
-/** The Help menu: the project's page. */
-export function helpMenu(): DesktopMenuUpdate {
+/**
+ * The Help menu: the project's page, and on Windows (where Help is About's place) About Qutty
+ * (desktop/links.ts answers both).
+ */
+export function helpMenu(platform: KeyPlatform = "mac"): DesktopMenuUpdate {
   return {
     label: "Help",
     after: "window",
-    items: [item(ITEM.repo, "Qutty on GitHub")],
+    items: [
+      item(ITEM.repo, "Qutty on GitHub"),
+      ...(platform === "win" ? [SEP, item(ITEM.about, "About Qutty")] : []),
+    ],
   };
 }
 
@@ -482,7 +543,7 @@ export function customMenus(
   return [
     { id: MENU_IDS.shell, menu: shellMenu(platform) },
     { id: MENU_IDS.view, menu: viewMenuSpec(platform) },
-    { id: MENU_IDS.help, menu: helpMenu() },
+    { id: MENU_IDS.help, menu: helpMenu(platform) },
   ];
 }
 
@@ -503,6 +564,14 @@ export interface NativeMenuInput {
   webFocused?: boolean;
   /** Every tile, in the switcher bar's order (⌘1 is the first). */
   tiles: readonly MenuTile[];
+  /** Window → Always on Top: on or off, and whether it can be (absent: no item). */
+  pin?: WindowPinInput;
+}
+
+/** Window → Always on Top's input: the window's state and what the runtime can do. */
+export interface WindowPinInput {
+  pinned: boolean;
+  support: PinSupport;
 }
 
 /**
@@ -513,6 +582,7 @@ export interface NativeMenuInput {
 export function menuInput(
   state: WorkspaceState,
   broadcast: boolean,
+  pin?: WindowPinInput,
 ): NativeMenuInput {
   const byId = new Map(state.terminals.map((t) => [t.id, t]));
   const tiles: MenuTile[] = barOrderIds(state).flatMap((id) => {
@@ -538,6 +608,7 @@ export function menuInput(
       t.id === state.focusedId && t.web !== undefined
     ),
     tiles,
+    ...(pin ? { pin } : {}),
   };
 }
 
@@ -614,28 +685,42 @@ export interface MoveMenuInput {
 }
 
 /**
- * The window's own Window-menu items: its tiles (⌘1–⌘9), next / previous / last tile, and with
+ * The window's own Window-menu items: its tiles (⌘1–⌘9), next / previous / last tile, with
  * `moves` "Move Tile to <window>" for each other window and "Move Tile to New Window" (as the tile
- * header's menu; flat items, since the window items have no submenus).
+ * header's menu; flat items, since the window items have no submenus), and last, with `input.pin`,
+ * Always on Top: a checkmark item with no shortcut, greyed out (and saying so: a native item has
+ * no tooltip) where the runtime cannot keep the window on top.
  */
 export function windowMenuItems(
   input: NativeMenuInput,
   moves?: MoveMenuInput,
+  platform: KeyPlatform = "mac",
 ): DesktopWindowMenuAppItem[] {
+  // Windows: the tiles' Ctrl+Alt+N is no menu accelerator. Ctrl+Alt is AltGr there, and the
+  // runtime matches a menu accelerator by the modifiers held alone, before the page sees the key:
+  // AltGr+7 (`{` on a German keyboard, AltGr+2..9 on a French one) would focus a tile instead of
+  // typing. The page's own key handler takes Ctrl+Alt+N only when the key types nothing else
+  // (lib/workspace/keys.ts), so the key still works; Settings → Keys shows it.
   const tiles = input.tiles.map((t, i): DesktopWindowMenuAppItem => ({
     id: tileItemId(t.id),
     label: t.minimized ? `${t.title} (minimized)` : t.title,
     checked: t.focused,
-    ...(i < 9 ? { accelerator: `CmdOrCtrl+${i + 1}` } : {}),
+    ...(i < 9 && platform !== "win"
+      ? { accelerator: platformAccelerator(`CmdOrCtrl+${i + 1}`, platform)! }
+      : {}),
   })).filter((t) => plain(t.id!, MAX_ID) && plain(t.label!, MAX_LABEL));
-  if (tiles.length === 0) return [];
+  const pin = pinItem(input.pin);
+  if (tiles.length === 0) return pin;
   const many = input.tiles.filter((t) => !t.minimized).length > 1;
-  const nav = (id: string, label: string): DesktopWindowMenuAppItem => ({
-    id,
-    label,
-    accelerator: ACCELERATORS[id],
-    enabled: many,
-  });
+  const nav = (id: string, label: string): DesktopWindowMenuAppItem => {
+    const accelerator = acceleratorOf(id, platform);
+    return {
+      id,
+      label,
+      ...(accelerator ? { accelerator } : {}),
+      enabled: many,
+    };
+  };
   const move: DesktopWindowMenuAppItem[] = input.focusedId === null || !moves
     ? []
     : [
@@ -655,7 +740,19 @@ export function windowMenuItems(
     nav(ITEM.previousTile, "Previous Tile"),
     nav(ITEM.lastTile, "Last Used Tile"),
     ...(move.length > 0 ? [{ type: "separator" as const }, ...move] : []),
+    ...(pin.length > 0 ? [{ type: "separator" as const }, ...pin] : []),
   ];
+}
+
+/** Window → Always on Top (none without `pin`). */
+function pinItem(pin: WindowPinInput | undefined): DesktopWindowMenuAppItem[] {
+  if (!pin) return [];
+  return [{
+    id: ITEM.alwaysOnTop,
+    label: pinMenuLabel(pin.support),
+    checked: pin.support.supported && pin.pinned,
+    enabled: pin.support.supported,
+  }];
 }
 
 /** What a click on a native item asks the key window's page to do. */
@@ -695,7 +792,9 @@ export type MenuAction =
   /** Source Control for the focused terminal (`show`: at its worktrees). */
   | { kind: "sourceControl"; show?: "worktrees" }
   /** A browser command for the focused web tile (app/web-tile.tsx `runWebCommand`). */
-  | { kind: "web"; command: WebKeyCommand };
+  | { kind: "web"; command: WebKeyCommand }
+  /** Window → Always on Top on / off (lib/workspace/pin.ts). */
+  | { kind: "alwaysOnTop" };
 
 const KEY_ITEMS: Record<string, KeyCommand> = {
   [ITEM.newTile]: { kind: "newTerminal" },
@@ -756,6 +855,7 @@ export function menuAction(id: string): MenuAction | null {
     return { kind: "agentChat", ...(agent ? { agent } : {}), presetId };
   }
   if (id === ITEM.zoomTogether) return { kind: "zoomTogether" };
+  if (id === ITEM.alwaysOnTop) return { kind: "alwaysOnTop" };
   if (id === ITEM.sourceControl || id === ITEM.launchSourceControl) {
     return { kind: "sourceControl" };
   }
@@ -794,13 +894,14 @@ export function menuAction(id: string): MenuAction | null {
 
 /**
  * Whether the page acts on `action` now. While a modal dialog has the keyboard only its own
- * shortcut's item (Connections…, which closes it) works, as with the keys.
+ * shortcut's item (Connections…, which closes it) works, as with the keys, and Always on Top (the
+ * window's, not the workspace's: the dialog stays up in the window, on top or not).
  */
 export function menuActionAllowed(
   action: MenuAction,
   modalOpen: boolean,
 ): boolean {
-  return !modalOpen ||
+  return !modalOpen || action.kind === "alwaysOnTop" ||
     (action.kind === "key" && action.command.kind === "openConnections");
 }
 
@@ -808,8 +909,10 @@ export function menuActionAllowed(
 export function itemAccelerator(
   id: string,
   items: readonly DesktopWindowMenuAppItem[] = [],
+  platform: KeyPlatform = "mac",
 ): string | undefined {
-  return ACCELERATORS[id] ?? items.find((i) => i.id === id)?.accelerator;
+  return (id in ACCELERATORS ? acceleratorOf(id, platform) : undefined) ??
+    items.find((i) => i.id === id)?.accelerator;
 }
 
 /** How long after the page handled a key a menu click with that key's accelerator is dropped. */

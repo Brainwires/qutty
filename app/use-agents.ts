@@ -37,6 +37,11 @@ import {
   agentHarness,
 } from "../lib/agent/tile.ts";
 import type { AgentHarness } from "../lib/agent/avatar.ts";
+import {
+  type RecheckReason,
+  type RecheckState,
+  shouldRecheck,
+} from "../lib/agent/login.ts";
 import type { PtyBackend } from "../lib/pty-client.ts";
 import type { TerminalEntry } from "../lib/workspace/store.ts";
 
@@ -105,6 +110,8 @@ export class AgentStore {
   /** The folders' file lists for the `@` picker (asked of the backend, per folder). */
   #files: MentionFiles;
   #signals = new Map<string, Set<(s: TileSignal) => void>>();
+  /** The login card's re-checks per tile (lib/agent/login.ts `shouldRecheck`). */
+  #rechecks = new Map<string, RecheckState>();
 
   constructor(backend: PtyBackend, events: AgentStoreEvents) {
     this.#backend = backend;
@@ -407,11 +414,48 @@ export class AgentStore {
     });
   }
 
-  /** The workspace's focused tile: looking at a tile clears its "to review". */
+  /**
+   * The workspace's focused tile: looking at a tile clears its "to review", and a tile that
+   * shows the login card asks its CLI again (the user may have logged in elsewhere).
+   */
   setFocused(tileId: string | null): void {
+    const changed = tileId !== this.#focused;
     this.#focused = tileId;
     const s = tileId ? this.#tiles.get(tileId) : undefined;
     if (tileId && s?.review) this.#set(tileId, { ...s, review: false });
+    if (tileId && changed) this.recheckAuth(tileId, "focus");
+  }
+
+  /** Whether tile `tileId` shows the login card. */
+  loggedOut(tileId: string): boolean {
+    return !!this.#tiles.get(tileId)?.snap?.transcript.auth;
+  }
+
+  /**
+   * Ask the backend's CLI again whether it is logged in while tile `tileId` shows the login card
+   * (`login`: its login tile exited, `loginOk` with 0; `focus`: the tile or the app came back,
+   * at most every few seconds). The card goes when the hub's session says so; no timers.
+   */
+  recheckAuth(tileId: string, reason: RecheckReason, loginOk = false): void {
+    const id = this.agentOf(tileId);
+    if (!id) return;
+    const now = Date.now();
+    const was = this.#rechecks.get(tileId);
+    if (!shouldRecheck(was, reason, this.loggedOut(tileId), now)) return;
+    this.#rechecks.set(tileId, { inFlight: true, lastAt: now });
+    void this.#backend.agentAuthCheck(id, reason, loginOk).catch(() => false)
+      .finally(() => {
+        if (this.#rechecks.has(tileId)) {
+          this.#rechecks.set(tileId, { inFlight: false, lastAt: now });
+        }
+      });
+  }
+
+  /** The app became active again: every tile showing the login card asks again. */
+  recheckAllAuth(): void {
+    for (const tileId of this.#tiles.keys()) {
+      if (this.loggedOut(tileId)) this.recheckAuth(tileId, "focus");
+    }
   }
 
   send(tileId: string, message: AgentMessage): void {
@@ -522,6 +566,7 @@ export class AgentStore {
   /** The tile closed: its session ends. */
   close(tileId: string): void {
     const id = this.agentOf(tileId);
+    this.#rechecks.delete(tileId);
     this.#tiles.delete(tileId);
     this.#restored.delete(tileId);
     this.#changed(tileId);
@@ -605,6 +650,19 @@ export function useAgents(opts: {
   useEffect(() => {
     store?.setFocused(opts.focusedId);
   }, [store, opts.focusedId]);
+  // The app came back (its window focused, its page shown): a login card asks its CLI again.
+  useEffect(() => {
+    if (!store) return;
+    const back = () => {
+      if (document.visibilityState !== "hidden") store.recheckAllAuth();
+    };
+    globalThis.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      globalThis.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [store]);
   // Names come from the summaries too (a rename re-renders the panel).
   return { store, summaries };
 }

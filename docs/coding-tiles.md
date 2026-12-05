@@ -113,7 +113,10 @@ When the agent answers "authentication required" (error -32000, at the start or
 for a prompt), the tile shows the "Not logged in to Antigravity" card: **Log
 in** runs `agy acp --login` in a terminal tile ("Log in with Google
 interactively, then exit", the login `agy`'s ACP server itself offers for
-clients without a browser), and **Retry** sends your last message again.
+clients without a browser), and **Retry** sends your last message again. That
+login is out-of-band: Qutty opens its Google link in the system browser for you,
+and you paste the code Google shows back into the login tile (see
+[Logging in](#logging-in)).
 
 ### Limits
 
@@ -137,6 +140,52 @@ binary. No Antigravity session was run while writing the adapter; the unit and
 end-to-end tests run the real ACP client against a scripted agent
 (`lib/agent/acp-demo.ts`). A newer `agy` gets a note in the tile, and anything
 the client does not recognise is listed under ⋯ → Debug info.
+
+## Logging in
+
+When a Coding tile's agent is not logged in, the tile shows the login card.
+**Log in** runs the CLI's own login in a terminal tile (`claude auth login`,
+`codex login`, `agy acp --login`); Qutty never sees or stores the credentials.
+
+**No code to copy.** Claude Code and Codex log in through a localhost callback:
+the CLI listens on a local port, and the sign-in page redirects to
+`http://localhost:<port>/callback` when you are done. Qutty opens that page in a
+**web tile beside the login tile**, so the callback lands in Qutty and the login
+finishes by itself:
+
+| CLI         | How Qutty gets the sign-in page                                                                                                                                                                                |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | `BROWSER=~/.qutty/bin/qutty-browser` in the login tile (macOS, Linux). Claude Code hands it the page; `qutty-hook open <url>` passes it to the window.                                                         |
+| Codex       | The same on Linux (a web tile). On macOS and Windows Codex ignores `$BROWSER` and opens the system browser itself; Qutty leaves it there (no second tab), and its localhost callback still finishes the login. |
+| Antigravity | No localhost callback: its Google link opens in the system browser, and Google's code is pasted back into the login tile.                                                                                      |
+
+Why it used to ask for a code: Claude Code always prints its _manual_ link ("If
+the browser didn't open, visit: …"), whose redirect is a page that shows a code
+to paste at "Paste code here if prompted >". The link it opens in the browser is
+the localhost one. Clicking the printed link was the copy-and-paste login. Qutty
+now never opens a link that does not come back to this machine.
+
+**Google.** Google refuses sign-in in embedded browsers ("This browser or app
+may not be secure"). For a "Continue with Google" sign-in, use **Log in with
+system browser** on the card, or **Open in system browser instead** on the card
+or the web tile's bar while a login runs: the same page opens in your default
+browser, whose localhost callback still finishes the login, and the web tile
+closes. Antigravity (Google only) always uses the system browser, and so does
+Codex on macOS and Windows (the card offers no system-browser button there).
+
+**The card goes at once.** When the login tile exits with success, its web tile
+closes and Qutty asks the CLI whether you are logged in (`claude auth status`,
+`codex login status`; Antigravity has no status command, so its login's
+successful exit counts). Logged in: the card goes, and your next message runs on
+the new login, with no message sent for you. Still logged out: the card stays.
+Qutty also asks again when the tile is focused or the app becomes active (at
+most every 5 seconds, no polling). **Retry** stays on the card.
+
+The web tile's sign-in page is ordinary browser state: Qutty keeps nothing of
+its own about the login, and web tiles have no private session mode yet.
+`codex login --device-auth` (a code entered on another device) is not used; run
+it in a terminal yourself if you need it. A `browser` key in Claude Code's own
+settings wins over `$BROWSER`.
 
 ## The prompt box and the transcript
 
@@ -409,3 +458,96 @@ is written and the reason is shown.
 - Which mode Claude Code goes on in after a plain Approve is not documented; the
   header shows `default` until Claude Code's next `permissionMode` says
   otherwise.
+
+## Moving a Coding tile to another window
+
+A Coding tile moves between windows the way a terminal does: its header's
+right-click menu ("Move to Workspace N", "Move to New Window"), dragging its
+header out of the window (dropped on another window, or torn off into a new
+one), or Window → Move Tile to …. A window's only tile does not tear off (it
+would just be the window again).
+
+The agent keeps running. Its session lives in the app's hub, not in the window
+(`lib/agent/sessions.ts`), so a move only hands it over to the target window's
+workspace (`AgentSessions.handOver`, in the same step as the two workspace
+snapshots: `desktop/tile-move.ts`). Nothing restarts: a turn under way goes on,
+an open permission, question or plan card stays open and can be answered in the
+new window, the to-do checklist and the queue stay, and the header's model, mode
+and effort pickers come along in the tile. The arriving tile attaches to the
+session as a reloaded window does and draws its transcript from it; the
+session's events are numbered and sent to every window, so the ones emitted
+while the tile moved are neither lost nor shown twice.
+
+What follows the tile: `list_peers` and messages (its hub id, `agent-N`, does
+not change), the companion's attention and the badge, a notification's click (it
+opens the window that shows the tile now) and its questions. Ending the window
+it left (or closing it right after, as when it was that window's last tile) no
+longer ends the session; ending the window it is in now does. A window that
+holds only Coding tiles is kept, detached, when it closes, like one with
+terminals: reopened from the Workspaces menu, its tiles attach to their sessions
+again.
+
+Per-window state that is not the session's starts fresh in the new window: the
+Changes tab's "reviewed" marks and an unsent draft in the prompt box.
+
+## Windows
+
+Coding tiles run on a Windows source build (docs/windows.md). What differs:
+
+- **How the CLI starts.** macOS and Linux run each CLI in a hidden PTY behind a
+  bash wrapper. Windows has no bash and ConPTY rewrites what passes through it,
+  so the CLI runs as a plain child process with piped stdio
+  (`desktop/agent-process.ts`, `lib/agent/spawn.ts`): stdout carries the JSON
+  lines, stderr the diagnostics, and the tile's hub variables (`QUTTY_HUB`,
+  `QUTTY_TILE_TOKEN`) go in its environment. The CLI is found through `PATHEXT`
+  on `PATH` and the per-user install folders (`%USERPROFILE%\.local\bin`,
+  `%APPDATA%\npm`, …). An `.exe` (`claude.exe`, `codex.exe`, `agy.exe`) starts
+  directly. A batch file (npm's `claude.cmd`, `codex.cmd`) starts as `cmd.exe`
+  with a command line Qutty builds itself (every argument quoted, `%` defused,
+  safe against BatBadBut) and passes raw. Stopping a tile closes the CLI's stdin
+  and ends its process tree (`taskkill /T`).
+- **Multi-line system prompt.** cmd.exe cannot carry a line break in an
+  argument. With npm's `claude.cmd`, a preset's multi-line system prompt goes in
+  a temporary file (`--append-system-prompt-file`, in Claude Code 2.1.304 and
+  later) that is removed when the session ends. `claude.exe` takes it inline.
+- **Ollama and Anthropic API tiles.** Their Bash tool runs in Git Bash
+  (`bash.exe -lc`) when Git for Windows is installed, else in PowerShell
+  (`pwsh`, then Windows PowerShell). The model is still told the tool is bash.
+- **Paths.** Folders may be `C:\…`, `C:/…` or `\\server\share\…`; `~\x` works
+  like `~/x`. Paths in the Changes tab, the permission rules and the in-process
+  tools take either separator and ignore ASCII case (`lib/agent/paths.ts`). A
+  path Windows would read differently from its text never gets or matches an
+  "Allow always" rule: a `\\?\` path with `..` or `/`, a `\\.\` device path, an
+  alternate data stream (`a.txt::$DATA`), a name ending in `.` or a space.
+- **Bash rules.** Claude Code's Bash tool runs Git Bash on Windows, but another
+  agent's command may reach cmd.exe or PowerShell, so on Windows a command with
+  `^`, `%VAR%` or `(…)` is never scoped by "Allow always". On macOS and Linux
+  those characters are plain (`git log HEAD^` can be remembered); the POSIX ones
+  (`;`, `&`, `|`, backticks, `$(`, `${`, `<`, `>`, a newline) are refused on
+  every OS.
+- **Past sessions.** Claude Code keeps them under
+  `%USERPROFILE%\.claude\projects\<slug>` (or `%CLAUDE_CONFIG_DIR%`). The slug
+  is Claude Code's own rule on every OS: each character but an ASCII letter or
+  digit becomes `-` (`C:\src\app` → `C--src-app`), and a slug over 200
+  characters is cut and given a hash.
+- **`@` files.** `git ls-files` (or the bounded walk) lists the folder's files
+  with `/`, and a mention is inserted that way, relative to the folder.
+- **Resume after a restart.** The resume line is typed for the tile's shell:
+  `Set-Location -LiteralPath '…'; if ($?) { & claude … }` in PowerShell,
+  `cd /d … && claude …` in cmd.exe. A word with `%` cannot be typed safely into
+  cmd.exe, so that agent is not resumed there.
+- **Permission prompts.** "Flash the taskbar button" instead of "Bounce the Dock
+  icon" (Linux: "Mark the window as urgent").
+
+Limits on Windows:
+
+- Windows PowerShell 5.1 passes an argument with `"` in it to a program mangled.
+  Codex's hub overrides (`-c mcp_servers.qutty.command="…"`) have them, so a
+  Codex resumed in a Windows PowerShell 5.1 tile may lose the hub wiring;
+  PowerShell 7 is fine.
+- Without Git Bash, the Ollama and Anthropic API tiles' Bash tool runs
+  PowerShell while the model writes bash.
+- The unit tests drive a fake `claude.cmd` and this Deno as an `.exe` through
+  the real piped spawn on the Windows CI leg
+  (`tests/agent_windows_spawn_test.ts`); no real Claude Code, Codex or
+  Antigravity session has been run on Windows.

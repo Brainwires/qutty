@@ -34,8 +34,9 @@
 import { parse as parseYaml } from "@std/yaml";
 import type { IntegrationStatus } from "./protocol.ts";
 import type { ConfigFs } from "./integration.ts";
-import type { HubPaths } from "./launch.ts";
+import { type HubPaths, isInteropExe } from "./launch.ts";
 import { HUB_ENV_NAMES } from "./wiring.ts";
+import { isAbsolutePath, joinLike } from "../os-path.ts";
 
 const BEGIN =
   "# >>> qutty agent hub (added by Qutty: Settings → Agent integration)";
@@ -49,10 +50,10 @@ export function hermesConfigPath(
   home: string,
   hermesHome?: string,
 ): string {
-  const base = hermesHome && hermesHome.startsWith("/")
-    ? hermesHome.replace(/\/+$/, "")
-    : `${home.replace(/\/+$/, "")}/.hermes`;
-  return `${base}/config.yaml`;
+  const base = hermesHome && isAbsolutePath(hermesHome)
+    ? hermesHome
+    : joinLike(home, ".hermes");
+  return joinLike(base, "config.yaml");
 }
 
 /** The `qutty` entry's lines at `indent` (the server name's own indentation). */
@@ -61,7 +62,8 @@ function entryLines(paths: HubPaths, indent: string): string[] {
     `${indent}qutty:`,
     `${indent}  command: ${JSON.stringify(paths.mcp)}`,
     `${indent}  env:`,
-    ...HUB_ENV_NAMES.map((n) => `${indent}    ${n}: \${${n}}`),
+    ...[...HUB_ENV_NAMES, ...(isInteropExe(paths.mcp) ? ["WSLENV"] : [])]
+      .map((n) => `${indent}    ${n}: \${${n}}`),
   ];
 }
 
@@ -97,25 +99,28 @@ function serversLine(lines: readonly string[]): number {
   return lines.findIndex((l) => /^mcp_servers[ \t]*:[ \t]*(#.*)?$/.test(l));
 }
 
-/** Why Install cannot edit `text` (outside Qutty's block), or `undefined`. */
-function problem(text: string): string | undefined {
+/** What the messages call the file when the caller does not say (the POSIX default). */
+const DEFAULT_SHOWN = "~/.hermes/config.yaml";
+
+/** Why Install cannot edit `text` (outside Qutty's block), or `undefined`; `shown` names the file. */
+function problem(text: string, shown = DEFAULT_SHOWN): string | undefined {
   let doc: unknown;
   try {
     doc = parseYaml(text);
   } catch {
-    return "~/.hermes/config.yaml is not valid YAML; fix it first";
+    return `${shown} is not valid YAML; fix it first`;
   }
   const servers = doc && typeof doc === "object"
     ? (doc as Record<string, unknown>).mcp_servers
     : undefined;
   if (servers && typeof servers === "object" && "qutty" in servers) {
-    return "~/.hermes/config.yaml already configures an MCP server named qutty.";
+    return `${shown} already configures an MCP server named qutty.`;
   }
   if (
     servers !== undefined && servers !== null &&
     serversLine(text.split("\n")) < 0
   ) {
-    return "~/.hermes/config.yaml writes mcp_servers inline; add the qutty server by hand.";
+    return `${shown} writes mcp_servers inline; add the qutty server by hand.`;
   }
   return undefined;
 }
@@ -124,11 +129,12 @@ function problem(text: string): string | undefined {
 export function addHermes(
   text: string | undefined,
   paths: HubPaths,
+  shown = DEFAULT_SHOWN,
 ): string {
   // Without Qutty's block (`undefined`: no file, or only the one Install created).
   const base = text === undefined ? undefined : removeHermes(text);
   if (base !== undefined) {
-    const why = problem(base);
+    const why = problem(base, shown);
     if (why) throw new Error(why);
   }
   if (base === undefined) {
@@ -199,7 +205,7 @@ export async function hermesStatus(
   if (state === "stale") {
     note = "Out of date (from an older Qutty): Install refreshes it.";
   } else if (state === "absent" && text !== undefined) {
-    note = problem(text);
+    note = problem(text, shown);
   }
   return {
     target: "hermes",

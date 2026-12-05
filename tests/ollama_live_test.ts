@@ -20,13 +20,14 @@ import { PtyHost, resolveProgram, setPtyTaps } from "../desktop/pty.ts";
 import { ollamaProfile } from "../lib/ollama/harnesses.ts";
 import { Recorder } from "./pty_helpers.ts";
 import { fixture, HAS_NC } from "./socket_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const OLLAMA = await resolveProgram("ollama");
 const LIVE = Deno.env.get("QUTTY_LIVE_OLLAMA") === "1";
 
 Deno.test({
   name: "live ollama: status from the real CLI",
-  ignore: !OLLAMA,
+  ignore: posixOnly || !OLLAMA,
   sanitizeResources: false,
   sanitizeOps: false,
   async fn() {
@@ -54,7 +55,8 @@ Deno.test({
 Deno.test({
   name:
     "live ollama: `ollama launch claude --model …` starts Claude Code in a hub tile",
-  ignore: !OLLAMA || !LIVE || !HAS_NC || !(await resolveProgram("claude")),
+  ignore: posixOnly || !OLLAMA || !LIVE || !HAS_NC ||
+    !(await resolveProgram("claude")),
   sanitizeResources: false,
   sanitizeOps: false,
   async fn() {

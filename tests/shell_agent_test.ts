@@ -62,6 +62,7 @@ import {
 } from "../lib/hub/integration.ts";
 import { hubPaths } from "../lib/hub/launch.ts";
 import { closedWithin, generating } from "./ollama_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 /** A request as qutty-agent sends it. */
 function request(
@@ -803,26 +804,30 @@ Deno.test("Claude Code headless: no tools, no MCP, nothing kept; the result line
 // The shipped scripts
 // ---------------------------------------------------------------------------------------------
 
-Deno.test("scripts: lib/hub/shell-scripts.ts matches resources (run scripts/gen-hub-scripts.ts)", () => {
-  const root = new URL("../resources/", import.meta.url);
-  assertEquals(
-    QUTTY_AGENT_SCRIPT,
-    Deno.readTextFileSync(new URL("bin/qutty-agent", root)),
-  );
-  assertEquals(
-    QUTTY_ZSH_PLUGIN,
-    Deno.readTextFileSync(new URL("shell/qutty.zsh", root)),
-  );
-  assertEquals(
-    QUTTY_BASH_PLUGIN,
-    Deno.readTextFileSync(new URL("shell/qutty.bash", root)),
-  );
-  assert(QUTTY_AGENT_SCRIPT.startsWith("#!/usr/bin/env bash\n"));
-  assert(
-    (Deno.statSync(new URL("bin/qutty-agent", root)).mode ?? 0o755) & 0o100,
-    "qutty-agent is executable",
-  );
-});
+Deno.test(
+  "scripts: lib/hub/shell-scripts.ts matches resources (run scripts/gen-hub-scripts.ts)",
+  { ignore: posixOnly },
+  () => {
+    const root = new URL("../resources/", import.meta.url);
+    assertEquals(
+      QUTTY_AGENT_SCRIPT,
+      Deno.readTextFileSync(new URL("bin/qutty-agent", root)),
+    );
+    assertEquals(
+      QUTTY_ZSH_PLUGIN,
+      Deno.readTextFileSync(new URL("shell/qutty.zsh", root)),
+    );
+    assertEquals(
+      QUTTY_BASH_PLUGIN,
+      Deno.readTextFileSync(new URL("shell/qutty.bash", root)),
+    );
+    assert(QUTTY_AGENT_SCRIPT.startsWith("#!/usr/bin/env bash\n"));
+    assert(
+      (Deno.statSync(new URL("bin/qutty-agent", root)).mode ?? 0o755) & 0o100,
+      "qutty-agent is executable",
+    );
+  },
+);
 
 // ---------------------------------------------------------------------------------------------
 // The rc opt-in, on a temp HOME
@@ -861,75 +866,89 @@ async function withTempHome(fn: (home: string) => Promise<void>) {
   }
 }
 
-Deno.test("rc opt-in: zsh install / uninstall restores the bytes, keeps a backup, is idempotent", async () => {
-  await withTempHome(async (home) => {
-    const fs = tempFs();
-    const paths = hubPaths(home);
-    const zshrc = `${home}/.zshrc`;
-    const original = "export EDITOR=vim\nalias ll='ls -l'"; // no trailing newline
-    Deno.writeTextFileSync(zshrc, original, { mode: 0o600 });
-    Deno.chmodSync(zshrc, 0o600);
+Deno.test(
+  "rc opt-in: zsh install / uninstall restores the bytes, keeps a backup, is idempotent",
+  { ignore: posixOnly },
+  async () => {
+    await withTempHome(async (home) => {
+      const fs = tempFs();
+      const paths = hubPaths(home);
+      const zshrc = `${home}/.zshrc`;
+      const original = "export EDITOR=vim\nalias ll='ls -l'"; // no trailing newline
+      Deno.writeTextFileSync(zshrc, original, { mode: 0o600 });
+      Deno.chmodSync(zshrc, 0o600);
 
-    await installShellRc(fs, home, paths, "zsh");
-    await installShellRc(fs, home, paths, "zsh");
-    const text = Deno.readTextFileSync(zshrc);
-    assert(text.startsWith(`${original}\n\n# >>> qutty shell agent`), text);
-    assertEquals(
-      text.split(shellRcLine(shellAgentPaths(paths).zsh)).length,
-      2,
-      "once",
-    );
-    assertStringIncludes(text, `${home}/.qutty/shell/qutty.zsh`);
-    assertEquals((Deno.statSync(zshrc).mode ?? 0) & 0o777, 0o600, "mode kept");
-    assertEquals(Deno.readTextFileSync(`${zshrc}.qutty-backup`), original);
-    const [zsh] = await shellRcStatus(fs, home, paths);
-    assertEquals([zsh.target, zsh.installed], ["zsh", true]);
+      await installShellRc(fs, home, paths, "zsh");
+      await installShellRc(fs, home, paths, "zsh");
+      const text = Deno.readTextFileSync(zshrc);
+      assert(text.startsWith(`${original}\n\n# >>> qutty shell agent`), text);
+      assertEquals(
+        text.split(shellRcLine(shellAgentPaths(paths).zsh)).length,
+        2,
+        "once",
+      );
+      assertStringIncludes(text, `${home}/.qutty/shell/qutty.zsh`);
+      assertEquals(
+        (Deno.statSync(zshrc).mode ?? 0) & 0o777,
+        0o600,
+        "mode kept",
+      );
+      assertEquals(Deno.readTextFileSync(`${zshrc}.qutty-backup`), original);
+      const [zsh] = await shellRcStatus(fs, home, paths);
+      assertEquals([zsh.target, zsh.installed], ["zsh", true]);
 
-    await uninstallShellRc(fs, home, paths, "zsh");
-    assertEquals(Deno.readTextFileSync(zshrc), original, "byte-identical");
-    assertEquals((await shellRcStatus(fs, home, paths))[0].installed, false);
-  });
-});
+      await uninstallShellRc(fs, home, paths, "zsh");
+      assertEquals(Deno.readTextFileSync(zshrc), original, "byte-identical");
+      assertEquals((await shellRcStatus(fs, home, paths))[0].installed, false);
+    });
+  },
+);
 
-Deno.test("rc opt-in: bash writes ~/.bashrc (created, then removed) and an existing ~/.bash_profile", async () => {
-  await withTempHome(async (home) => {
-    const fs = tempFs();
-    const paths = hubPaths(home);
-    const profile = "# login\n[ -f ~/.bashrc ] && . ~/.bashrc\n";
-    Deno.writeTextFileSync(`${home}/.bash_profile`, profile);
-    // Through the panel's entry point (lib/hub/integration.ts dispatches the shell targets).
-    const files = integrationFiles(home, paths);
-    await installIntegration(fs, files, paths, "bash");
-    const bashrc = Deno.readTextFileSync(`${home}/.bashrc`);
-    assert(bashrc.startsWith("# >>> qutty shell agent"), bashrc);
-    assertStringIncludes(bashrc, `${home}/.qutty/shell/qutty.bash`);
-    assertStringIncludes(
-      Deno.readTextFileSync(`${home}/.bash_profile`),
-      "qutty shell agent",
-    );
-    const status = await integrationStatus(fs, files, paths);
-    assertEquals(status.map((s) => [s.target, s.installed]), [
-      ["claude", false],
-      ["codex", false],
-      ["hermes", false],
-      ["zsh", false],
-      ["bash", true],
-    ]);
-    assertEquals(status[4].changes.map((c) => c.path), [
-      "~/.bashrc",
-      "~/.bash_profile",
-    ]);
+Deno.test(
+  "rc opt-in: bash writes ~/.bashrc (created, then removed) and an existing ~/.bash_profile",
+  { ignore: posixOnly },
+  async () => {
+    await withTempHome(async (home) => {
+      const fs = tempFs();
+      const paths = hubPaths(home);
+      const profile = "# login\n[ -f ~/.bashrc ] && . ~/.bashrc\n";
+      Deno.writeTextFileSync(`${home}/.bash_profile`, profile);
+      // Through the panel's entry point (lib/hub/integration.ts dispatches the shell targets).
+      const files = integrationFiles(home, paths);
+      await installIntegration(fs, files, paths, "bash");
+      const bashrc = Deno.readTextFileSync(`${home}/.bashrc`);
+      assert(bashrc.startsWith("# >>> qutty shell agent"), bashrc);
+      assertStringIncludes(bashrc, `${home}/.qutty/shell/qutty.bash`);
+      assertStringIncludes(
+        Deno.readTextFileSync(`${home}/.bash_profile`),
+        "qutty shell agent",
+      );
+      const status = await integrationStatus(fs, files, paths);
+      assertEquals(status.map((s) => [s.target, s.installed]), [
+        ["claude", false],
+        ["codex", false],
+        ["hermes", false],
+        ["zsh", false],
+        ["bash", true],
+      ]);
+      assertEquals(status[4].changes.map((c) => c.path), [
+        "~/.bashrc",
+        "~/.bash_profile",
+      ]);
 
-    await uninstallShellRc(fs, home, paths, "bash");
-    assertFalse(
-      await Deno.stat(`${home}/.bashrc`).then(() => true, () => false),
-      "created file removed",
-    );
-    assertEquals(Deno.readTextFileSync(`${home}/.bash_profile`), profile);
-  });
-});
+      await uninstallShellRc(fs, home, paths, "bash");
+      assertFalse(
+        await Deno.stat(`${home}/.bashrc`).then(() => true, () => false),
+        "created file removed",
+      );
+      assertEquals(Deno.readTextFileSync(`${home}/.bash_profile`), profile);
+    });
+  },
+);
 
-Deno.test("rc opt-in: a symlinked rc file is edited at its target", async () => {
+Deno.test("rc opt-in: a symlinked rc file is edited at its target", {
+  ignore: posixOnly,
+}, async () => {
   await withTempHome(async (home) => {
     const fs = tempFs();
     const paths = hubPaths(home);

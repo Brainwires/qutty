@@ -44,6 +44,7 @@ import {
   reduce,
   sanitizeSettings,
 } from "../lib/workspace/store.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 function tile(
   id: string,
@@ -514,29 +515,36 @@ Deno.test("a Coding tile tells why it waits: its permission question, its last r
   ]);
 });
 
-Deno.test("the hub service feeds every tile change and forgets a reason once the tile is busy", async () => {
-  const seen: TileInfo[][] = [];
-  const f = await fixture({
-    codexHooks: () => Promise.resolve(undefined),
-    tilesChanged: (tiles) => seen.push([...tiles]),
-  });
-  try {
-    const { hub } = f;
-    hub.core.addTile({ id: "pty-1", harness: "claude" });
-    hub.core.hook("pty-1", "Notification", {
-      notification_type: "permission_prompt",
+Deno.test(
+  "the hub service feeds every tile change and forgets a reason once the tile is busy",
+  { ignore: posixOnly },
+  async () => {
+    const seen: TileInfo[][] = [];
+    const f = await fixture({
+      codexHooks: () => Promise.resolve(undefined),
+      tilesChanged: (tiles) => seen.push([...tiles]),
     });
-    await new Promise((r) => setTimeout(r, 0));
-    assertEquals(seen.at(-1)?.find((t) => t.id === "pty-1")?.status, "waiting");
-    assertEquals(hub.waitDetail("pty-1"), { kind: "permission" });
-    hub.core.hook("pty-1", "UserPromptSubmit", {});
-    await new Promise((r) => setTimeout(r, 0));
-    assertEquals(seen.at(-1)?.find((t) => t.id === "pty-1")?.status, "busy");
-    assertEquals(hub.waitDetail("pty-1"), undefined);
-  } finally {
-    await f.dispose();
-  }
-});
+    try {
+      const { hub } = f;
+      hub.core.addTile({ id: "pty-1", harness: "claude" });
+      hub.core.hook("pty-1", "Notification", {
+        notification_type: "permission_prompt",
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      assertEquals(
+        seen.at(-1)?.find((t) => t.id === "pty-1")?.status,
+        "waiting",
+      );
+      assertEquals(hub.waitDetail("pty-1"), { kind: "permission" });
+      hub.core.hook("pty-1", "UserPromptSubmit", {});
+      await new Promise((r) => setTimeout(r, 0));
+      assertEquals(seen.at(-1)?.find((t) => t.id === "pty-1")?.status, "busy");
+      assertEquals(hub.waitDetail("pty-1"), undefined);
+    } finally {
+      await f.dispose();
+    }
+  },
+);
 
 // --- the backend notifier ----------------------------------------------------------------------
 

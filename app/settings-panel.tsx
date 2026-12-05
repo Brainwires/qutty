@@ -21,7 +21,8 @@ import {
   useState,
 } from "denext";
 import { type LayoutOptions, PATTERN_INFO } from "../lib/layout/mod.ts";
-import { type KeyPlatform, shortcutLabel } from "../lib/workspace/keys.ts";
+import { type KeyPlatform, shortcutDocs } from "../lib/workspace/keys.ts";
+import { appIconPlace } from "../lib/os-labels.ts";
 import {
   BAR_POSITIONS,
   type BarOrder,
@@ -200,23 +201,6 @@ const UI_SIZE_LABELS: Record<UiSize, string> = {
   large: "Large",
   larger: "Larger",
 };
-
-const SHORTCUTS: [string, string][] = [
-  ["Mod+T", "New terminal"],
-  ["Mod+W", "Close focused"],
-  ["Mod+1…9", "Focus by bar number"],
-  ["Mod+]", "Next in recency order"],
-  ["Mod+[", "Previous in recency order"],
-  ["Mod+`", "Jump to last used"],
-  ["Mod+Enter", "Maximize / restore the focused tile"],
-  ["Mod+Shift+L", "Cycle pattern"],
-  ["Mod+Shift+B", "Move the bar"],
-  ["Mod+Shift+O", "SSH connections"],
-  ["Mod+Shift+I", "Broadcast input on / off"],
-  ["Mod+=", "Zoom the focused tile in"],
-  ["Mod+-", "Zoom the focused tile out"],
-  ["Mod+0", "Focused tile at actual size"],
-];
 
 const SAMPLE = "~/src ❯ git status  0O1lI {}[] => !=";
 
@@ -530,10 +514,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
         </SettingsGroup>
         <SettingsGroup title="Keyboard shortcuts" testid="shortcuts-section">
           <dl class="shortcuts">
-            {SHORTCUTS.map(([keys, what]) => (
+            {shortcutDocs(props.platform).map(([keys, what]) => (
               <div key={keys}>
                 <dt>
-                  <kbd>{shortcutLabel(keys, props.platform)}</kbd>
+                  <kbd>{keys}</kbd>
                 </dt>
                 <dd>{what}</dd>
               </div>
@@ -814,6 +798,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <SandboxSettingsSection
           settings={settings.sandbox}
           backend={props.backend}
+          windows={props.platform === "win"}
           onChange={props.onSandbox}
         />
       </SettingsGroup>
@@ -842,6 +827,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
             waiting, or a finished turn you have not looked at yet (it stops
             counting once the tile has the focus). Every window's terminals
             count.
+            {props.platform === "win" &&
+              ` Not on Windows yet: ${
+                appIconPlace(props.platform)
+              } icon has no badge Qutty can set (Denext has no taskbar overlay icon).`}
           </span>
           <AgentNotifySettings
             backend={props.backend}
@@ -849,6 +838,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
             bounce={settings.bounceForPermission}
             onNotify={props.onNotifyAgents}
             onBounce={props.onBounceForPermission}
+            platform={props.platform}
           />
         </SettingsGroup>
         <SettingsGroup title="Presets" testid="presets-section">

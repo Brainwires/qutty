@@ -33,7 +33,7 @@ import {
 import { ANTHROPIC_MODELS } from "../../lib/companion/anthropic-provider.ts";
 import { hasTools, type OllamaStatus } from "../../lib/ollama/cli.ts";
 import type { PtyBackend } from "../../lib/pty-client.ts";
-import { detectPlatform } from "../../lib/workspace/keys.ts";
+import { detectKeyPlatform } from "../../lib/workspace/keys.ts";
 import { ReactionSettings } from "./reaction-settings.tsx";
 import { MessageSettings } from "./message-settings.tsx";
 import { ApiKeyField } from "./api-key-field.tsx";
@@ -398,7 +398,7 @@ function AnthropicKey(props: { backend: PtyBackend }) {
       save={(key) => backend.companionKeySet(key)}
       remove={() => backend.companionKeyClear()}
       demo={backend.kind !== "desktop"}
-      platform={detectPlatform()}
+      platform={detectKeyPlatform()}
     />
   );
 }

@@ -187,6 +187,7 @@ change without notice.
 | `[data-part="drag-strip"]`        | The strip the window is dragged by when the bar is not on top (desktop).                                                                                                                                                  |
 | `[data-part="bar"]`               | The switcher bar: a toolbar on any edge of the window (`.bar-top`, `.bar-bottom`, `.bar-left`, `.bar-right`).                                                                                                             |
 | `.bar-btn`                        | A button in the bar (+, layout, settings, …); `.is-open` while its menu is open.                                                                                                                                          |
+| `[data-part="pin"]`               | The pin in the bar while the window is Always on Top (layout menu → Window, or the Window menu). Also a `.bar-btn` (`.bar-pin`); there only while it is on, and a click turns it off.                                     |
 | `[data-part="chips"]`             | The strip of tile chips in the bar.                                                                                                                                                                                       |
 | `[data-part="chip"]`              | One tile's chip (a tab); `.is-focused` on the focused tile's, `.is-minimized`, `.is-overflow`.                                                                                                                            |
 | `.chip-close`                     | A chip's close button.                                                                                                                                                                                                    |
@@ -283,6 +284,34 @@ Cutie it is the theme's `--accent`.
   --companion-glass: rgba(var(--accent-rgb), 0.3);
   --companion-glass-sheen: none;
   --companion-glass-radius: 12px;
+}
+```
+
+### The companion's buttons
+
+The round buttons beside the companion's head (the mic, Summarize, voice mode,
+Stop), the pills in its bubble and in the transcript review take their colours
+from these properties, set on `.companion-overlay`. By default a button is the
+bubble's paper with the bubble's ink, tinted a little toward `--accent`, so its
+icon or label stays at 4.5:1 or more against its own disc in every theme, in the
+workspace window, in the floating window and on the glass card over a web page
+(tests/companion_contrast_test.ts). The looks don't change them. A skin that
+sets them should keep that contrast.
+
+| Property                     | What it is                                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--companion-button-bg`      | A button's disc: by default the bubble's paper (`--panel`).                                                        |
+| `--companion-button-fg`      | Its icon or label: by default the bubble's ink (`--text`) with 30% of `--accent`.                                  |
+| `--companion-button-edge`    | The rim round it: by default 40% of the icon's colour over the disc.                                               |
+| `--companion-button-live-fg` | The mic's icon on its solid fill while it listens (on `--red`) or transcribes (on `--amber`): by default the disc. |
+
+The first pill (the default answer, Send) and the chat box's send button stay
+`--accent-ink` on `--accent`.
+
+```css
+:root[data-skin="my-skin"] .companion-overlay {
+  --companion-button-bg: #ffffff;
+  --companion-button-fg: #000080;
 }
 ```
 

@@ -21,9 +21,22 @@
 // Files are written through the libc helpers pty.ts exports (no `--allow-write` either): only
 // ~/.ssh/qutty.conf, the recents file in the app-support folder, and the single `Include` line
 // (plus a backup) in the user's ~/.ssh/config. See lib/ssh-config.ts for the rules.
+//
+// Windows
+// -------
+// The programs are Windows' own OpenSSH (`%SystemRoot%\System32\OpenSSH\ssh.exe`, `scp.exe`,
+// `sftp.exe`; `PATH` only when that is missing). Win32-OpenSSH has no ControlMaster, so nothing is
+// multiplexed: a tile connects on its own, and transfers and listings run as plain processes
+// (desktop/run-command.ts, no PTY: no progress meter, just done or failed) that sign in by
+// themselves with `BatchMode=yes`, so they need a key without a passphrase or the ssh-agent
+// service. When one fails to authenticate while that service is off, the error says how to turn
+// it on. Port forwards on a live connection (`ssh -O`) need the control socket: not on Windows.
+// (Git for Windows' ssh could multiplex, but its MSYS sockets are unreliable; Qutty uses the
+// system one.)
 
 import { defineDesktopExtension, DesktopCapError } from "denext/desktop";
 import { expandGlob } from "@std/fs";
+import { join } from "@std/path";
 import {
   emptyInput,
   type Issue,
@@ -82,6 +95,66 @@ import {
   type SshRecent,
   uniqueName,
 } from "../lib/ssh-command.ts";
+import { homeDir, type HostOs, hostOs } from "./os/env.ts";
+import {
+  findProgram,
+  type ProcessHandle,
+  startProcess,
+} from "./run-command.ts";
+import { isAbsolutePath } from "../lib/os-path.ts";
+
+// ---------------------------------------------------------------------------------------------
+// Windows: the system's OpenSSH, and the ssh-agent hint
+// ---------------------------------------------------------------------------------------------
+
+/** `Deno.env.get`, undefined without permission. */
+function readEnv(name: string): string | undefined {
+  try {
+    return Deno.env.get(name);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Windows' own OpenSSH program (an optional feature, on by default since Windows 10 1809). */
+export function windowsOpenSshPath(
+  name: "ssh" | "scp" | "sftp",
+  systemRoot: string = readEnv("SystemRoot") || "C:\\Windows",
+): string {
+  return `${systemRoot.replace(/[\\/]+$/, "")}\\System32\\OpenSSH\\${name}.exe`;
+}
+
+/** Whether `sc.exe query ssh-agent` says the service runs (`STATE : 4 RUNNING`). */
+export function agentServiceRunning(scOutput: string): boolean {
+  return /STATE\s*:\s*4\s+RUNNING/i.test(scOutput);
+}
+
+/** Whether an ssh error is about signing in (the agent would have helped). */
+function authError(message: string): boolean {
+  return /permission denied|publickey|authenticat|passphrase|password|too many/i
+    .test(message);
+}
+
+/** What a failed sign-in adds on Windows while the ssh-agent service is off. */
+export const AGENT_HINT =
+  "Windows' ssh cannot reuse the tile's connection, so transfers and the remote browser sign in on their own, without a prompt. The OpenSSH Authentication Agent service is off: start it (in an administrator PowerShell: Get-Service ssh-agent | Set-Service -StartupType Automatic; Start-Service ssh-agent) and add your key with ssh-add.";
+
+/** Ask the service manager about `ssh-agent` (true when that cannot be asked: no hint then). */
+async function windowsAgentRunning(): Promise<boolean> {
+  try {
+    const sc = `${readEnv("SystemRoot") || "C:\\Windows"}\\System32\\sc.exe`;
+    const r = await startProcess(sc, ["query", "ssh-agent"], {
+      timeoutMs: 5_000,
+    }).done;
+    return agentServiceRunning(new TextDecoder().decode(r.stdout));
+  } catch {
+    return true;
+  }
+}
+
+/** Port forwards ride the master's control socket, which Windows' ssh does not have. */
+const NO_MUX =
+  "Port forwards on a live connection need ssh's ControlMaster, which Windows' OpenSSH does not have. Add the forward to the host (LocalForward in its ssh config) and reconnect.";
 
 // ---------------------------------------------------------------------------------------------
 // Public shapes (the page sees these through the typed client)
@@ -263,7 +336,7 @@ function absolutePath(
   i: number | undefined,
   issues: Issue[],
 ) {
-  if (s && !s.startsWith("/")) {
+  if (s && !isAbsolutePath(s)) {
     issues.push({
       message: `${key} must be absolute`,
       path: i === undefined ? [key] : [key, i],
@@ -418,11 +491,33 @@ export interface SshServiceOptions {
   /** Overrides the ControlPath (tests keep it short). */
   controlPath?: string;
   emit: SshEmit;
+  /**
+   * The OS (default: this one). Windows: Win32-OpenSSH, no ControlPath, transfers and listings as
+   * plain processes.
+   */
+  os?: HostOs;
+  /** Windows: where ssh, scp and sftp are (default: the system's OpenSSH, else `PATH`). */
+  program?: (name: "ssh" | "scp" | "sftp") => Promise<string>;
+  /** Windows: whether the ssh-agent service runs (default: `sc.exe query ssh-agent`). */
+  agentRunning?: () => Promise<boolean>;
+}
+
+/** The system OpenSSH program, else the one on `PATH`, else the bare name. */
+async function defaultWindowsProgram(
+  name: "ssh" | "scp" | "sftp",
+): Promise<string> {
+  const system = windowsOpenSshPath(name);
+  try {
+    if (Deno.statSync(system).isFile) return system;
+  } catch { /* not installed: look on PATH */ }
+  return (await findProgram(name)) ?? name;
 }
 
 interface Transfer {
   id: string;
   ptyId: string;
+  /** A plain process's transfer (Windows): ends it. */
+  kill?: () => void;
   kind: "upload" | "download";
   owner: string;
   seq: number;
@@ -472,16 +567,26 @@ export class SshService {
   readonly #byPty = new Map<string, Transfer | Capture>();
   /** The forwards added through the panel, per connection (`targetLabel`), while its master lives. */
   readonly #forwards = new Map<string, SshForward[]>();
+  /** Plain processes (Windows) and the window that owns each. */
+  readonly #piped = new Map<ProcessHandle, string>();
+  readonly #windows: boolean;
+  readonly #program: (name: "ssh" | "scp" | "sftp") => Promise<string>;
+  readonly #agentRunning: () => Promise<boolean>;
   #nextId = 0;
 
   constructor(opts: SshServiceOptions) {
     this.#home = opts.home;
     this.#appSupportDir = opts.appSupportDir;
+    this.#windows = (opts.os ?? hostOs) === "windows";
     this.#conn = {
-      controlPath: opts.controlPath ?? controlPathFor(opts.home),
+      controlPath: opts.controlPath ??
+        controlPathFor(opts.home, this.#windows ? "windows" : "posix"),
       configFile: opts.configFile,
     };
     this.#emit = opts.emit;
+    this.#program = opts.program ??
+      (this.#windows ? defaultWindowsProgram : (name) => Promise.resolve(name));
+    this.#agentRunning = opts.agentRunning ?? windowsAgentRunning;
     this.#pty = new PtyHost((event, data) => this.#onPty(event, data));
   }
 
@@ -492,7 +597,13 @@ export class SshService {
 
   /** How many transfers and listings are running. */
   get size(): number {
-    return this.#byPty.size;
+    return this.#byPty.size + this.#piped.size;
+  }
+
+  /** `message`, with how to turn ssh-agent on when it is a Windows sign-in failure and it is off. */
+  async #withAgentHint(message: string): Promise<string> {
+    if (!this.#windows || !authError(message)) return message;
+    return (await this.#agentRunning()) ? message : `${message}\n${AGENT_HINT}`;
   }
 
   // --- hosts ---------------------------------------------------------------------------------
@@ -558,7 +669,7 @@ export class SshService {
   }
 
   #ensureSshDir(): void {
-    ensureDir(`${this.#home}/.ssh`, 0o700);
+    ensureDir(join(this.#home, ".ssh"), 0o700);
   }
 
   /** The saved host for `alias` (qutty.conf first: with the Include at the top, ssh reads it first). */
@@ -577,7 +688,7 @@ export class SshService {
   async #recents(): Promise<SshRecent[]> {
     if (!this.#appSupportDir) return [];
     const text = await readTextOrUndefined(
-      `${this.#appSupportDir}/${RECENTS_FILE}`,
+      join(this.#appSupportDir, RECENTS_FILE),
     );
     if (text === undefined) return [];
     try {
@@ -598,7 +709,7 @@ export class SshService {
     const next = pushRecent(await this.#recents(), target, Date.now());
     ensureDir(this.#appSupportDir, 0o755);
     write(
-      `${this.#appSupportDir}/${RECENTS_FILE}`,
+      join(this.#appSupportDir, RECENTS_FILE),
       encode(JSON.stringify(next)),
       0o600,
     );
@@ -619,7 +730,7 @@ export class SshService {
     const args = sshArgv(target, this.#conn, host ?? {});
     await this.#recordRecent(target);
     return {
-      program: "ssh",
+      program: await this.#program("ssh"),
       args,
       label: targetLabel(target),
       ...(host ? { host } : {}),
@@ -658,7 +769,7 @@ export class SshService {
     req: SshDownloadArgs,
     owner = "main",
   ): Promise<SshTransferStarted> {
-    const dir = req.localDir ?? `${this.#home}/Downloads`;
+    const dir = req.localDir ?? join(this.#home, "Downloads");
     try {
       if (!(await Deno.stat(dir)).isDirectory) throw new Error();
     } catch {
@@ -666,13 +777,13 @@ export class SshService {
     }
     const name = uniqueName(remoteBaseName(req.remotePath), (candidate) => {
       try {
-        Deno.lstatSync(`${dir}/${candidate}`);
+        Deno.lstatSync(join(dir, candidate));
         return true;
       } catch {
         return false;
       }
     });
-    const localPath = `${dir}/${name}`;
+    const localPath = join(dir, name);
     const args = scpArgv(req.target, this.#conn, {
       kind: "download",
       remotePath: req.remotePath,
@@ -689,6 +800,9 @@ export class SshService {
     fileCount?: number,
   ): Promise<string> {
     const id = `transfer-${++this.#nextId}`;
+    if (this.#windows) {
+      return await this.#startPipedTransfer(id, kind, args, owner, fileCount);
+    }
     const spawned = await this.#spawn("scp", args, owner);
     const t: Transfer = {
       id,
@@ -708,11 +822,74 @@ export class SshService {
     return id;
   }
 
+  /**
+   * A transfer as a plain scp process (Windows): no tty, so no progress meter; one event when it
+   * ends, with scp's last error line (and the ssh-agent hint) when it failed.
+   */
+  async #startPipedTransfer(
+    id: string,
+    kind: Transfer["kind"],
+    args: string[],
+    owner: string,
+    fileCount?: number,
+  ): Promise<string> {
+    const h = this.#startPiped(await this.#program("scp"), args, owner);
+    const t: Transfer = {
+      id,
+      ptyId: "",
+      kill: () => h.kill(),
+      kind,
+      owner,
+      seq: 0,
+      tail: "",
+      text: "",
+      percent: 0,
+      filesDone: 0,
+      fileCount,
+      cancelled: false,
+    };
+    this.#transfers.set(id, t);
+    void h.done.then(async (r) => {
+      this.#piped.delete(h);
+      this.#transfers.delete(id);
+      let error: string | undefined;
+      if (t.cancelled) error = "cancelled";
+      else if (r.code !== 0) {
+        error = await this.#withAgentHint(
+          lastErrorLine(r.stderr) || `scp exited with status ${r.code}`,
+        );
+      } else {
+        t.percent = 100;
+        t.filesDone = fileCount ?? 1;
+      }
+      this.#emitTransfer(t, true, error);
+    });
+    return id;
+  }
+
+  /** Start a plain process for `owner` (Windows), in the home folder. */
+  #startPiped(
+    program: string,
+    args: string[],
+    owner: string,
+    o: { stdin?: string; timeoutMs?: number } = {},
+  ): ProcessHandle {
+    let h: ProcessHandle;
+    try {
+      h = startProcess(program, args, { cwd: this.#home, ...o });
+    } catch {
+      throw new DesktopCapError("spawn_failed", `could not start ${program}`);
+    }
+    this.#piped.set(h, owner);
+    return h;
+  }
+
   cancel(transferId: string): void {
     const t = this.#transfers.get(transferId);
     if (!t) return;
     t.cancelled = true;
-    this.#pty.kill(t.ptyId);
+    if (t.kill) t.kill();
+    else this.#pty.kill(t.ptyId);
   }
 
   /** List a remote folder through `sftp -b -` on the shared connection. */
@@ -728,7 +905,7 @@ export class SshService {
     if (r.exitCode === 0 && listing) return listing;
     throw new DesktopCapError(
       "ssh_failed",
-      lastErrorLine(r.text) || "sftp failed",
+      await this.#withAgentHint(lastErrorLine(r.text) || "sftp failed"),
     );
   }
 
@@ -742,6 +919,24 @@ export class SshService {
     owner: string,
     o: { timeoutMs: number; max: number; what: string; stdin?: string },
   ): Promise<{ exitCode: number | null; text: string }> {
+    if (this.#windows) {
+      // A plain process: stdout, then stderr (so the last line is the error).
+      const h = this.#startPiped(
+        await this.#program(program as "ssh" | "sftp"),
+        args,
+        owner,
+        {
+          timeoutMs: o.timeoutMs,
+          ...(o.stdin === undefined ? {} : { stdin: o.stdin }),
+        },
+      );
+      const r = await h.done.finally(() => this.#piped.delete(h));
+      if (r.killed) {
+        throw new DesktopCapError("timeout", `${o.what} took too long`);
+      }
+      const text = `${new TextDecoder().decode(r.stdout)}${r.stderr}`;
+      return { exitCode: r.code, text: text.slice(-o.max) };
+    }
     const spawned = await this.#spawn(program, args, owner);
     return await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -766,6 +961,9 @@ export class SshService {
 
   /** Send a control command to `target`'s master; its exit code and output. */
   #control(target: SshTarget, cmd: ControlOp, owner: string) {
+    if (this.#conn.controlPath === undefined) {
+      throw new DesktopCapError("unsupported", NO_MUX);
+    }
     return this.#capture("ssh", controlArgv(target, this.#conn, cmd), owner, {
       timeoutMs: CONTROL_TIMEOUT_MS,
       max: MAX_CONTROL_TEXT,
@@ -778,6 +976,10 @@ export class SshService {
    * When the master is gone, so are its forwards: the list is cleared.
    */
   async forwards(target: SshTarget, owner = "main"): Promise<SshForwardStatus> {
+    // No shared connection (Windows): no master to ask, no forwards on it.
+    if (this.#conn.controlPath === undefined) {
+      return { master: false, active: [] };
+    }
     const key = targetLabel(target);
     const r = await this.#control(target, { op: "check" }, owner);
     const master = masterRunning(r.exitCode, r.text);
@@ -942,17 +1144,22 @@ export class SshService {
     for (const t of this.#transfers.values()) {
       if (t.owner === owner) this.cancel(t.id);
     }
+    for (const [h, o] of this.#piped) if (o === owner) h.kill();
     this.#pty.killOwnedBy(owner);
   }
 
   /** Synchronous teardown for process exit. */
   killAllNow(): void {
+    for (const h of this.#piped.keys()) h.kill();
     this.#pty.killAllNow();
   }
 
   /** Graceful teardown (tests): cancel everything and wait for the exits. */
   async dispose(timeoutMs = 5000): Promise<void> {
     for (const t of this.#transfers.values()) t.cancelled = true;
+    const piped = [...this.#piped.keys()];
+    for (const h of piped) h.kill();
+    await Promise.all(piped.map((h) => h.done.catch(() => {})));
     await this.#pty.dispose(timeoutMs);
   }
 }
@@ -1006,7 +1213,7 @@ async function countFiles(
     const dir = stack.pop()!;
     try {
       for await (const e of Deno.readDir(dir)) {
-        if (e.isDirectory) stack.push(`${dir}/${e.name}`);
+        if (e.isDirectory) stack.push(join(dir, e.name));
         else if (++n > budget) return null;
       }
     } catch { /* unreadable: scp will say so */ }
@@ -1023,7 +1230,7 @@ let service: SshService | undefined;
 function getService(ctx: { emit: SshEmit; appSupportDir: string }): SshService {
   if (!service) {
     service = new SshService({
-      home: Deno.env.get("HOME") ?? "/",
+      home: homeDir() ?? "/",
       appSupportDir: ctx.appSupportDir || undefined,
       emit: ctx.emit,
     });

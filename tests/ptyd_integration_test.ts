@@ -14,10 +14,12 @@ import {
   type RemotePty,
 } from "../desktop/ptyd-client.ts";
 import { runtimeOpenPty } from "../desktop/pty.ts";
+import { PTYD_PROTOCOL } from "../lib/ptyd/protocol.ts";
 import { privateDir } from "../desktop/hub-socket.ts";
 import { until } from "./session_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
-const ignore = Deno.build.os === "windows" || runtimeOpenPty() === undefined ||
+const ignore = posixOnly || runtimeOpenPty() === undefined ||
   !(() => {
     try {
       return Deno.statSync("/bin/sh").isFile;
@@ -70,8 +72,14 @@ Deno.test({
         return false;
       }
     });
+    // A probe first, as the `ptyd` sidecar sends one to see whether a daemon answers (a connection
+    // that says nothing and closes): the fresh daemon must still be there for the app.
+    await (await connectPtyd(path)).close();
+    await new Promise((r) => setTimeout(r, 300));
     first = await connectPtyd(path);
-    assertEquals((await first.hello()).v, 1);
+    const hello = await first.hello();
+    assertEquals(hello.v, PTYD_PROTOCOL);
+    assertEquals(hello.features, ["info"]);
     const pty = await first.open("pty-1", {
       cmd: "/bin/sh",
       args: [],

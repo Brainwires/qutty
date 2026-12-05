@@ -4,7 +4,8 @@
 // model, no network, no login: a read of the config. It runs in a hidden PTY (the app
 // starts programs through the PTY path: the pattern of desktop/shell-agent.ts), with CODEX_HOME and HOME set to
 // the folders the integration edits, and is killed as soon as the answer is in (or after a few
-// seconds).
+// seconds). On Windows (no bash, and ConPTY rewrites what passes through it) Codex runs as a plain
+// child process with pipes instead (`listCodexHooksPiped`).
 
 import { PtyHost } from "./pty.ts";
 import type { PtyDataEvent } from "./pty.ts";
@@ -46,6 +47,7 @@ export async function listCodexHooks(
     timeoutMs?: number;
   },
 ): Promise<ListedCodexHook[] | undefined> {
+  if (Deno.build.os === "windows") return await listCodexHooksPiped(opts);
   let output = "";
   let settle: (hooks: ListedCodexHook[] | undefined) => void = () => {};
   const answered = new Promise<ListedCodexHook[] | undefined>((r) =>
@@ -78,5 +80,64 @@ export async function listCodexHooks(
   } finally {
     clearTimeout(timer);
     host.kill(id);
+  }
+}
+
+/**
+ * The same on Windows, where there is no `/bin/bash` and ConPTY rewrites what passes through it:
+ * `codex app-server` as a plain child process with pipes (desktop/run-command.ts's reason), the
+ * request written to its stdin, which stays open until the answer is in. The tile variables are
+ * left out of its environment, as on macOS and Linux.
+ */
+async function listCodexHooksPiped(
+  opts: { codex: string; codexHome: string; home: string; timeoutMs?: number },
+): Promise<ListedCodexHook[] | undefined> {
+  const env = Object.fromEntries(
+    Object.entries(Deno.env.toObject()).filter(([k]) =>
+      !/^QUTTY_(SOCK|TILE_ID|HUB|TILE_TOKEN)$/i.test(k)
+    ),
+  );
+  let child: Deno.ChildProcess;
+  try {
+    child = new Deno.Command(opts.codex, {
+      args: ["app-server"],
+      cwd: opts.home,
+      env: { ...env, CODEX_HOME: opts.codexHome, HOME: opts.home },
+      clearEnv: true,
+      stdin: "piped",
+      stdout: "piped",
+      stderr: "null",
+    }).spawn();
+  } catch {
+    return undefined;
+  }
+  const writer = child.stdin.getWriter();
+  void writer.write(
+    new TextEncoder().encode(codexHooksListRequest(opts.home)),
+  ).catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((r) => {
+    timer = setTimeout(() => r(undefined), opts.timeoutMs ?? LIST_TIMEOUT_MS);
+  });
+  const read = (async () => {
+    let output = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of child.stdout) {
+      output += decoder.decode(chunk, { stream: true });
+      const hooks = parseHooksListAnswer(output);
+      if (hooks) return hooks;
+    }
+    return parseHooksListAnswer(output);
+  })().catch(() => undefined);
+  try {
+    return await Promise.race([read, timeout]);
+  } finally {
+    clearTimeout(timer);
+    try {
+      child.kill();
+    } catch { /* exited */ }
+    await writer.close().catch(() => {});
+    await child.stdout.cancel().catch(() => {});
+    await child.status.catch(() => {});
   }
 }

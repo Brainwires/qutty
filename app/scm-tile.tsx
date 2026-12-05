@@ -22,6 +22,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "denext";
 import type { TerminalEntry } from "../lib/workspace/store.ts";
 import type { KeyPlatform } from "../lib/workspace/keys.ts";
+import { trashName } from "../lib/os-labels.ts";
 import {
   changeKey,
   changePaths,
@@ -419,8 +420,8 @@ function Panel(props: {
         ask({
           text: (
             <>
-              There is no Trash here. Delete <b>{files(list)}</b>{" "}
-              for good? This cannot be undone.
+              There is no {trashName(hooks.platform)} here. Delete{" "}
+              <b>{files(list)}</b> for good? This cannot be undone.
             </>
           ),
           label: "Delete",
@@ -440,10 +441,10 @@ function Panel(props: {
       ask({
         text: (
           <>
-            Move <b>{files(list)}</b> to the Trash?
+            Move <b>{files(list)}</b> to the {trashName(hooks.platform)}?
           </>
         ),
-        label: "Move to Trash",
+        label: `Move to ${trashName(hooks.platform)}`,
         danger: true,
         run: () => discardUntracked(list),
       });

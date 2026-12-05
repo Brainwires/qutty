@@ -35,6 +35,7 @@ import {
   tile,
   waitUntil,
 } from "./hub_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 function handlerWithAudit() {
   const { core, env } = hubWithTiles();
@@ -286,30 +287,34 @@ Deno.test("control commands: sent to the page with a request id, answered by con
   assertEquals(await pending, { ok: true, tileId: "pty-2" });
 });
 
-Deno.test("companion host: privileged calls go to the audit file in the app-support folder and to the page", async () => {
-  const dir = await Deno.makeTempDir({ prefix: "qutty-support" });
-  try {
-    const { h, events } = host(dir);
-    h.record({
-      tool: "write_tile",
-      by: "companion",
-      args: { tile: "pty-1", text: "ls\r" },
-      ok: true,
-    });
-    await h.audit.flush();
-    const text = await Deno.readTextFile(`${dir}/${AUDIT_FILE}`);
-    assertEquals(parseAuditLines(text).map((e) => e.tool), ["write_tile"]);
-    const activity = events.find((e) => e.event === "companion")!.data;
-    assertEquals(activity.kind, "activity");
-    assertEquals(h.status().activity.length, 1);
-    assertEquals(
-      h.status().status.enabled,
-      false,
-      "off until the page sends its settings",
-    );
-    assertEquals(h.configure(true, "haiku").enabled, true);
-    await h.stop();
-  } finally {
-    await Deno.remove(dir, { recursive: true });
-  }
-});
+Deno.test(
+  "companion host: privileged calls go to the audit file in the app-support folder and to the page",
+  { ignore: posixOnly },
+  async () => {
+    const dir = await Deno.makeTempDir({ prefix: "qutty-support" });
+    try {
+      const { h, events } = host(dir);
+      h.record({
+        tool: "write_tile",
+        by: "companion",
+        args: { tile: "pty-1", text: "ls\r" },
+        ok: true,
+      });
+      await h.audit.flush();
+      const text = await Deno.readTextFile(`${dir}/${AUDIT_FILE}`);
+      assertEquals(parseAuditLines(text).map((e) => e.tool), ["write_tile"]);
+      const activity = events.find((e) => e.event === "companion")!.data;
+      assertEquals(activity.kind, "activity");
+      assertEquals(h.status().activity.length, 1);
+      assertEquals(
+        h.status().status.enabled,
+        false,
+        "off until the page sends its settings",
+      );
+      assertEquals(h.configure(true, "haiku").enabled, true);
+      await h.stop();
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+);

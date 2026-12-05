@@ -24,6 +24,9 @@ Website: <https://qutty.org>
   windows inside the workspace.
 - **Minimize, Maximize and Restore** on every tile: a minimized tile waits in
   the switcher bar with its shell running.
+- **Always on Top** per window (Window menu, or the layout menu), remembered by
+  its workspace across launches
+  ([docs/always-on-top.md](docs/always-on-top.md)).
 - **Activity at a glance**: an unfocused tile shows new output, a running
   command, a bell, a failed or a finished command on its header and border,
   titled by what the program calls itself.
@@ -98,6 +101,158 @@ tarball holds the same app as a folder: unpack it and run `Qutty-x64/Qutty-x64`
 (`sha256sum -c Qutty-….sha256`).
 
 Qutty also runs on Linux from source (see Development).
+
+### Windows (build from source)
+
+There is no Windows download yet: a release waits for a code-signing
+certificate. Qutty builds and runs from source on Windows 10 and 11 (x64). CI
+runs this recipe on a clean Windows machine for every change (the "Build from
+source (Windows)" job), self-tests included. What works, what does not yet, and
+how each part is built: [docs/windows.md](docs/windows.md).
+
+**1. Prerequisites, once.** In PowerShell (any shell works for winget):
+
+```powershell
+winget install -e --id Git.Git            # Git for Windows: Git Bash runs Claude Code's hooks
+winget install -e --id DenoLand.Deno
+winget install -e --id Rustlang.Rustup    # Rust, for the agent hub's relay (and the voice library)
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+The last line is the Visual Studio Build Tools with the C++ workload: Rust's
+MSVC toolchain links with it. Then open a **new** terminal (so `PATH` has the
+new tools) and pin Deno to the version the desktop runtime is built for:
+
+```powershell
+deno upgrade --version 2.9.8
+rustup default stable-x86_64-pc-windows-msvc
+deno --version    # deno 2.9.8 (… x86_64-pc-windows-msvc)
+```
+
+The Denext CLI needs no install: the `deno task …` commands fetch it (and the
+pinned desktop runtime, once) from JSR. The window is Microsoft Edge WebView2,
+which Windows 10 and 11 already have (if not:
+`winget install -e --id Microsoft.EdgeWebView2Runtime`).
+
+**2. Get the source and build the relay.**
+
+```powershell
+git clone https://github.com/Brainwires/qutty.git
+cd qutty
+deno task relay:build     # tools\qutty-relay: the agent hub's shims (cargo, about a minute)
+```
+
+**3. Run it.**
+
+```powershell
+deno task desktop
+```
+
+The first start downloads the dependencies and the runtime, then exports the app
+(a few minutes); later starts are quicker. Optional: the same smoke test CI
+runs, headless, under a throwaway profile (your own settings are untouched), and
+a local unsigned build you can start without the source:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1
+deno task desktop:package:windows --no-sign --format zip
+dist\Qutty-x64\Qutty-x64.exe     # also zipped: dist\Qutty-x64-windows.zip
+```
+
+The package is **unsigned**. Started from the folder you built it in, it runs;
+copied to another PC (or unzipped from a download), SmartScreen says "Windows
+protected your PC": choose **More info → Run anyway**, or unblock the files
+first (`Get-ChildItem -Recurse Qutty-x64 | Unblock-File`). Only do that for a
+build you made yourself. Antivirus may also scan the new `.exe` on its first
+start, which makes it slow once. The package carries the agent hub's relay
+(`qutty-relay.exe` beside the `.exe`; build it first with
+`deno task relay:build`), so its agents reach the hub from any folder.
+`deno task desktop` is the way to run Qutty for now
+([docs/windows.md](docs/windows.md)).
+
+**Voice (optional).** Push-to-talk and the companion's on-device voice (Whisper,
+Kokoro) need the voice library. Without it Qutty runs as usual, and Settings →
+Voice says "Audio library not installed". To build it (about ten minutes; it
+needs CMake and LLVM, and fetches ONNX Runtime once), from the `qutty` folder:
+
+```powershell
+winget install -e --id Kitware.CMake
+winget install -e --id LLVM.LLVM
+# a new terminal, back in the qutty folder:
+git clone https://github.com/Brainwires/rullama-framework.git ..\rullama-framework
+git -C ..\rullama-framework checkout 30458c1cd77e7252407f8aba03e7b0c8094d843d
+deno task audio:lib
+```
+
+It installs `rullama_audio_ffi.dll` into `%APPDATA%\org.qutty.Qutty\audio`,
+where Qutty finds it at its next start. The models are downloaded from Settings
+→ Voice on first use.
+
+**Where Qutty keeps its data on Windows:**
+
+| What                                                         | Where                                                                       |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| Settings, sessions, skins, companion looks, downloads, voice | `%APPDATA%\org.qutty.Qutty`                                                 |
+| The agent hub's shims and per-session files                  | `%USERPROFILE%\.qutty` (`bin\qutty-mcp.exe`, `bin\qutty-hook.exe`)          |
+| The companion's per-process files                            | `%TEMP%\qutty\<pid>`                                                        |
+| API keys                                                     | Windows Credential Manager                                                  |
+| Agent integration (only when you install it from Settings)   | `%USERPROFILE%\.claude.json`, `.claude\settings.json`, `.codex\config.toml` |
+| The shell daemon's port file (kept shells)                   | `%LOCALAPPDATA%\org.qutty.Qutty\ptyd` (only you can open it)                |
+| Deno's cache, the Denext runtime                             | `%LOCALAPPDATA%\deno`                                                       |
+
+Closing a window keeps its terminals running while Qutty runs (in the tray);
+quitting ends them, or keeps them in the shell daemon for the next start when
+you choose "Keep Shells Running" (they end when you sign out).
+
+**Keys.** Windows Terminal's: the app's commands are Ctrl+Shift, so plain
+Ctrl+<key> always reaches the terminal (Ctrl+C is ^C).
+
+| What                                | Keys                        |
+| ----------------------------------- | --------------------------- |
+| New terminal / new window           | Ctrl+Shift+T / Ctrl+Shift+N |
+| Close the focused tile              | Ctrl+Shift+W                |
+| Focus tile 1..9                     | Ctrl+Alt+1..9               |
+| Next / previous tile (recency)      | Ctrl+Tab / Ctrl+Shift+Tab   |
+| Maximize / restore the focused tile | Ctrl+Shift+Enter            |
+| Cycle the pattern / move the bar    | Ctrl+Shift+L / Ctrl+Shift+B |
+| SSH connections / broadcast input   | Ctrl+Shift+O / Ctrl+Shift+I |
+| Zoom the tile in / out / reset      | Ctrl+= / Ctrl+- / Ctrl+0    |
+| Copy / paste in the terminal        | Ctrl+Shift+C / Ctrl+Shift+V |
+| Settings                            | Ctrl+,                      |
+
+**Not on Windows yet:**
+
+- the taskbar badge for waiting agents, download progress on the taskbar icon,
+  and a jump list (they light up with the next Denext runtime; the taskbar flash
+  for permission prompts works);
+- the shell agent in Command Prompt (PowerShell, Git Bash and WSL have it).
+
+Coding tiles, the shell agent, the agent hub inside WSL tiles and Hermes work:
+see [docs/windows.md](docs/windows.md). The Docker sandbox needs Docker Desktop
+in Linux containers mode
+([docs/windows.md](docs/windows.md#the-docker-sandbox)).
+
+**Troubleshooting.**
+
+- _`deno task desktop` says the runtime needs another Deno:_ run
+  `deno upgrade --version 2.9.8`.
+- _`deno task relay:build` fails with `link.exe` not found:_ the Build Tools'
+  C++ workload is missing; run its winget line again, then open a new terminal.
+  `rustup show` must say `x86_64-pc-windows-msvc`, not `-gnu`.
+- _`cargo` or `deno` is not found right after installing:_ open a new terminal;
+  winget's `PATH` changes reach only new ones.
+- _Agents in a tile do not see each other (no `qutty` MCP tools):_ the relay was
+  not built when Qutty started. Run `deno task relay:build` and restart Qutty;
+  the log says `hub: no qutty-relay found` until then. A relay built elsewhere:
+  set `QUTTY_RELAY` to its path.
+- _Claude Code's hooks do nothing:_ they run in Git Bash; install Git for
+  Windows (above).
+- _A blank window:_ install or repair the WebView2 runtime (above).
+- _The smoke test script is blocked:_ run it as shown, with
+  `-ExecutionPolicy Bypass`; it changes nothing outside a temporary folder.
+- _A notification does not show:_ Windows shows toasts only for an app with an
+  installer's Start-menu entry; a source build may have none. Nothing else is
+  affected.
 
 ## Development
 

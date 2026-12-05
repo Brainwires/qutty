@@ -6,6 +6,18 @@
 // its PTY id (`QUTTY_SOCK`, `QUTTY_TILE_ID`), which does not change, so agents' `list_peers` and
 // messages follow the tile; an agent's question goes to the window that shows it now.
 //
+// A Coding tile (an agent chat) moves the same way: its session lives in the hub
+// (lib/agent/sessions.ts), not in the window, so only its owner changes (`agents.handOver`: the
+// workspace it belongs to, in the same synchronous step as the snapshots). The agent keeps
+// running: the turn under way, its open permission, question and plan cards, its to-do list and
+// its queue stay in the session; its model, mode and effort pickers travel in its entry's `chat`.
+// The window it lands in attaches to the session (`chat.agentId`) as a reloaded page does, and
+// draws the snapshot it gets back; the session's events go to every window, numbered, so nothing
+// emitted during the move is lost (the page keeps those that arrive while it attaches, and drops
+// what its snapshot already has). Its hub tile id (`agent-3`) does not change either, so
+// `list_peers`, messages, the companion's attention and the badge follow it; a notification's
+// click and its questions go to the window of the workspace it belongs to now.
+//
 // Both snapshots change in one synchronous step: the tile leaves the source workspace's snapshot
 // and waits in the target's as an arrival until the target's page saves it (`ackArrivals`). So a
 // page that reloads, or a window that closes, in the middle finds the tile in exactly one
@@ -123,6 +135,14 @@ interface Pending {
 export interface TileMoveDeps {
   workspaces: WorkspaceRegistry;
   sessions: Pick<TerminalSessions, "handOver" | "ownerOf">;
+  /**
+   * The Coding tiles' sessions (the registry's {@linkcode WorkspaceRegistry.agentOwnerOf} and
+   * `handOverAgent`, the hub's): which workspace each belongs to, and handing one over.
+   */
+  agents?: {
+    ownerOf(id: string): string | undefined;
+    handOver(id: string, to: string): boolean;
+  };
   /** A one-shot event to one window's page (`host.emit(event, data, { window, retain: false })`). */
   emit(event: string, data: unknown, window: string): void;
   /** The open windows (`host.windows()`). */
@@ -248,6 +268,15 @@ export class TileMover {
       pty !== null &&
       (d.sessions.ownerOf(pty) !== from || ws.workspaceOfPty(pty) !== fromWs)
     ) return { moved: false, reason: "not-owner" };
+    // A Coding tile's session: this window's workspace's (one that ended already moves as a tile
+    // that resumes or starts over where it lands, as a reloaded one would).
+    const agent = "chat" in tile.tile ? tile.tile.chat.agentId : undefined;
+    const agentOwner = agent !== undefined
+      ? d.agents?.ownerOf(agent)
+      : undefined;
+    if (agentOwner !== undefined && agentOwner !== fromWs) {
+      return { moved: false, reason: "not-owner" };
+    }
 
     // Where to: a window, or a new one.
     let target: string | undefined;
@@ -312,6 +341,9 @@ export class TileMover {
       ws.movePty(pty, toWs);
       d.sessions.handOver(pty, target);
     }
+    // The agent session belongs to the target from now on: the source window closing (below, or
+    // right after) or its workspace ending no longer ends it.
+    if (agentOwner !== undefined) d.agents?.handOver(agent!, toWs);
     const pending: Pending = { tile, ...(at ? { at } : {}) };
     ws.addArrival(toWs, move, pending);
     d.emit("tileArrived", { move }, target);
@@ -353,11 +385,21 @@ export class TileMover {
   }
 }
 
-/** Whether a pending arrival is `tile` (moving on): its PTY, or a web tile's page and age. */
+/**
+ * Whether a pending arrival is `tile` (moving on): its PTY, a Coding tile's session, or a web
+ * tile's page and age.
+ */
 function sameTile(pending: unknown, tile: MovedTile): boolean {
   const p = (pending as Pending).tile;
   if ("ptyId" in p.tile && "ptyId" in tile.tile) {
     return p.tile.ptyId !== null && p.tile.ptyId === tile.tile.ptyId;
+  }
+  if ("chat" in p.tile && "chat" in tile.tile) {
+    const a = p.tile.chat.agentId;
+    return a !== undefined
+      ? a === tile.tile.chat.agentId
+      : p.entry.createdAt ===
+          tile.entry.createdAt && p.tile.chat.cwd === tile.tile.chat.cwd;
   }
   return "web" in p.tile && "web" in tile.tile &&
     p.tile.web.url === tile.tile.web.url &&

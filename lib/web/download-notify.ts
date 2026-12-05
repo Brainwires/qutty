@@ -5,8 +5,8 @@
  *   network error"), posted by desktop/downloads.ts through the app's shared notifier
  *   (desktop/notifier.ts) only while no Qutty window has the focus (the same frontmost signal the
  *   agents' notifications use) and while Settings → Links → "Notify when a download finishes" is
- *   on. A click on "finished" shows the file in Finder (and brings Qutty forward); a click on
- *   "failed" opens the Download Manager.
+ *   on. A click on "finished" shows the file in the file manager (Finder, File Explorer:
+ *   lib/os-labels.ts) and brings Qutty forward; a click on "failed" opens the Download Manager.
  * - **The app icon's progress** over every running download: the bytes received over the bytes
  *   expected, indeterminate while any size is unknown, `paused` when all of them are, a short
  *   `error` after a failure, and none once nothing runs. The backend sets it through the runtime's
@@ -18,6 +18,8 @@
 
 import { failureReason } from "./downloads.ts";
 import { type DownloadEntry, entryFinal } from "./download-history.ts";
+import type { KeyPlatform } from "../workspace/keys.ts";
+import { fileManagerName } from "../os-labels.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Notifications
@@ -73,10 +75,14 @@ export function shouldNotify(
   return ctx.enabled && !ctx.active;
 }
 
-/** The notification for `entry` finishing or failing. */
+/**
+ * The notification for `entry` finishing or failing (`platform`: the OS's words, lib/os-labels.ts;
+ * Windows says File Explorer).
+ */
 export function downloadNotice(
   entry: DownloadEntry,
   kind: DownloadNoticeKind,
+  platform: KeyPlatform = "mac",
 ): DownloadNotice {
   const name = shorten(entry.filename || "download", NAME_MAX);
   const why = failureReason(entry.reason) || "it stopped";
@@ -89,7 +95,9 @@ export function downloadNotice(
       ? `Download finished: ${name}`
       : `Download failed: ${name} — ${why}`,
     body: kind === "finished"
-      ? host ? `From ${host}` : "Click to show it in Finder"
+      ? host
+        ? `From ${host}`
+        : `Click to show it in ${fileManagerName(platform)}`
       : "Click to open the Download Manager",
     tag: `${DOWNLOAD_TAG_PREFIX}${entry.key}`,
     data: { download: entry.key, kind },

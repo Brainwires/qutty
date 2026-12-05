@@ -40,11 +40,14 @@
     per-version instances.
   - Windows port, IPC: the hub's and the daemon's paths already come from
     Denext's `localIpcPath` (named pipes on Windows, desktop/ipc.ts), and the
-    daemon client connects to a pipe through `connectLocalIpc`. Still open:
-    serving the hub and the daemon with `listenLocalIpc` on Windows. On macOS
-    and Linux they stay on libc, because `listenLocalIpc` needs `--allow-write`
-    and a `unix:<absolute path>` net grant, and neither can name a per-user
-    folder at package time.
+    daemon client connects to a pipe through `connectLocalIpc`. The daemon is
+    served with `listenLocalIpc` on Windows. Still open: the hub on a pipe. For
+    now (Phase B) every Windows tile reaches it over TCP + a token on 127.0.0.1
+    (desktop/hub-tcp.ts, the qutty-relay shims), until Denext can grant the
+    hub's per-user pipe names in a packaged build (ask D1). On macOS and Linux
+    they stay on libc, because `listenLocalIpc` needs `--allow-write` and a
+    `unix:<absolute path>` net grant, and neither can name a per-user folder at
+    package time.
   - Off macOS there is no Dock to come back through: closing the last window
     quits (through the same busy-agent question). Not tried on Linux yet.
 
@@ -118,10 +121,10 @@
     `--allow-run=security` nor `--allow-sys`; `netConnect` gained
     api.deepgram.com and api.elevenlabs.io.
   - Secure store, open: Windows bakes `--allow-run=powershell.exe` for it (the
-    PasswordVault); the hub (and so the API key brain) does not run on Windows
-    yet, but the cloud voices would. Not checked against a packaged build: a key
-    saved in the real Keychain from the signed app (the tests use an in-memory
-    store only).
+    PasswordVault); the hub (and so the API key brain) runs on Windows source
+    builds (Phase B), and the cloud voices would. Not checked against a packaged
+    build: a key saved in the real Keychain from the signed app (the tests use
+    an in-memory store only).
   - Voice, Denext: the microphone's Info.plist text and audio-input entitlement
     come from Denext's `microphone` capability (denext.config.ts).
     Packaged-build checks without the UI, each under a temporary `HOME` so the
@@ -411,9 +414,12 @@
     (unless it is the window's only tile). The header's right-click menu has
     "Move to Workspace N" / "Move to New Window"; `requestTileMove`
     (desktop/session.ts) is there for a native Window-menu item. A web tile
-    moves as its page. The last tile leaving closes its window. A moved
-    sandboxed tile keeps its first workspace's container (`onRetired`).
-    `QUTTY_PTY_SELFTEST=move` checks it in the packaged app.
+    moves as its page. A Coding tile moves with its agent session still running
+    in the hub: the session is handed over to the target workspace in the same
+    step (`AgentSessions.handOver`), and the arriving page attaches to it as a
+    reloaded one does (docs/coding-tiles.md). The last tile leaving closes its
+    window. A moved sandboxed tile keeps its first workspace's container
+    (`onRetired`). `QUTTY_PTY_SELFTEST=move` checks it in the packaged app.
   - Maybe (needs Denext): the real z-order of the app's windows (the drop goes
     to the most recently focused window under the pointer), and a cross-window
     drag session (the pointer's screen position and the window under it from the
@@ -764,6 +770,29 @@ docs/agent-detection.md).
       past session (Claude, Codex, ACP), copy / export / find in the transcript,
       windowed long transcripts, MCP status, hook notices, new-worktree launch,
       same-file warning.
+- [x] v0.8.18: Windows build from source (no Windows release until signing):
+      ConPTY tiles, shells, hub over loopback TCP + token with the qutty-relay
+      exe, helpers, Windows keys/menus/tray/wording, README recipe proven by a
+      Windows CI build + self-tests; Linux Ctrl+Shift+C/V and OS wording.
+- [x] v0.8.19: Always on Top per window (Window menu, layout menu, bar pin;
+      saved per workspace; macOS, Windows, Linux X11; Wayland per compositor);
+      the companion floats one level higher.
+- [x] v0.8.20: Windows (source builds) completes: Coding tiles, kept shells over
+      authenticated TCP, packaged relay, shell agent (PowerShell, Git Bash,
+      WSL), hub in WSL tiles, Hermes, Docker sandbox, taskbar badge gate.
+- [x] v0.8.21: Coding tiles move between windows (header menu, drag out, Window
+      menu) with the agent session running through it; "Allow always" refuses ^,
+      %VAR% and ( ) on Windows only.
+- [x] v0.8.22: drag the companion to any corner over a web page; companion
+      button contrast; Gemini CLI (API key) label; Windows hardening (15 fixes,
+      Windows e2e job, notify/ACL/resume/Ctrl+C self-tests).
+- [x] v0.8.23: Denext 4.25.0; the companion floats above other windows only
+      while a workspace window is pinned (macOS); native glass needs Denext ≥
+      4.25.
+- [x] v0.8.24: Coding-tile login with no code to paste (Claude Code in a Qutty
+      web tile via $BROWSER; Codex system browser on macOS/Windows, web tile on
+      Linux; Antigravity link opened for you); the login card clears as soon as
+      the login ends.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

@@ -16,6 +16,7 @@ import { DemoAgentAdapter, DemoHistory } from "../lib/agent/demo.ts";
 import { AgentSessions } from "../lib/agent/sessions.ts";
 import type { Row } from "../lib/agent/transcript.ts";
 import { waitUntil } from "./hub_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const SESSION = "0f8e2b1c-1111-4222-8333-944445555666";
 
@@ -172,67 +173,72 @@ Deno.test("where Claude Code keeps a session's transcript", () => {
   );
 });
 
-Deno.test("claudeHistory reads the slug's file, else any project's; only reads", async () => {
-  const home = await Deno.makeTempDir({ prefix: "qutty-history-" });
-  try {
-    const work = `${home}/work`;
-    await Deno.mkdir(work);
-    // Nothing yet: no rows (the saved copy is used).
-    assertEquals(await claudeHistory(work, SESSION, { home }), []);
-    const dir = `${home}/.claude/projects/${claudeProjectSlug(work)}`;
-    await Deno.mkdir(dir, { recursive: true });
-    const file = `${dir}/${SESSION}.jsonl`;
-    await Deno.writeTextFile(file, TRANSCRIPT);
-    const before = (await Deno.stat(file)).mtime?.getTime();
-    const rows = await claudeHistory(work, SESSION, { home });
-    assertEquals(rows.length, 8);
-    assertEquals((await Deno.stat(file)).mtime?.getTime(), before);
-    // Under another project's folder (the session ran elsewhere), with $CLAUDE_CONFIG_DIR.
-    const config = `${home}/cfg`;
-    await Deno.mkdir(`${config}/projects/-elsewhere`, { recursive: true });
-    await Deno.writeTextFile(
-      `${config}/projects/-elsewhere/${SESSION}.jsonl`,
-      TRANSCRIPT,
-    );
-    assertEquals(
-      (await claudeHistory(work, SESSION, { home, configDir: config })).length,
-      8,
-    );
-    // Not a session id: nothing is read.
-    assertEquals(await claudeHistory(work, "../../x", { home }), []);
+Deno.test(
+  "claudeHistory reads the slug's file, else any project's; only reads",
+  { ignore: posixOnly },
+  async () => {
+    const home = await Deno.makeTempDir({ prefix: "qutty-history-" });
+    try {
+      const work = `${home}/work`;
+      await Deno.mkdir(work);
+      // Nothing yet: no rows (the saved copy is used).
+      assertEquals(await claudeHistory(work, SESSION, { home }), []);
+      const dir = `${home}/.claude/projects/${claudeProjectSlug(work)}`;
+      await Deno.mkdir(dir, { recursive: true });
+      const file = `${dir}/${SESSION}.jsonl`;
+      await Deno.writeTextFile(file, TRANSCRIPT);
+      const before = (await Deno.stat(file)).mtime?.getTime();
+      const rows = await claudeHistory(work, SESSION, { home });
+      assertEquals(rows.length, 8);
+      assertEquals((await Deno.stat(file)).mtime?.getTime(), before);
+      // Under another project's folder (the session ran elsewhere), with $CLAUDE_CONFIG_DIR.
+      const config = `${home}/cfg`;
+      await Deno.mkdir(`${config}/projects/-elsewhere`, { recursive: true });
+      await Deno.writeTextFile(
+        `${config}/projects/-elsewhere/${SESSION}.jsonl`,
+        TRANSCRIPT,
+      );
+      assertEquals(
+        (await claudeHistory(work, SESSION, { home, configDir: config }))
+          .length,
+        8,
+      );
+      // Not a session id: nothing is read.
+      assertEquals(await claudeHistory(work, "../../x", { home }), []);
 
-    // The start request: the file's rows over the saved copy; the copy without a file.
-    const saved: Row[] = [{ type: "notice", id: "n0", text: "saved", at: 1 }];
-    const withFile = await agentStartRequest(
-      { cwd: work, resumeId: SESSION, rows: saved },
-      home,
-      undefined,
-      (cwd, id) => claudeHistory(cwd, id, { home }),
-    );
-    assertEquals(withFile.rows?.length, 8);
-    const noFile = await agentStartRequest(
-      {
-        cwd: work,
-        resumeId: "aaaaaaaa-1111-4222-8333-944445555666",
-        rows: saved,
-      },
-      home,
-      undefined,
-      (cwd, id) => claudeHistory(cwd, id, { home }),
-    );
-    assertEquals(noFile.rows?.map((r) => r.id), ["n0"]);
-    // A reader that fails falls back to the copy too.
-    const failing = await agentStartRequest(
-      { cwd: work, resumeId: SESSION, rows: saved },
-      home,
-      undefined,
-      () => Promise.reject(new Error("unreadable")),
-    );
-    assertEquals(failing.rows?.map((r) => r.id), ["n0"]);
-  } finally {
-    await Deno.remove(home, { recursive: true });
-  }
-});
+      // The start request: the file's rows over the saved copy; the copy without a file.
+      const saved: Row[] = [{ type: "notice", id: "n0", text: "saved", at: 1 }];
+      const withFile = await agentStartRequest(
+        { cwd: work, resumeId: SESSION, rows: saved },
+        home,
+        undefined,
+        (cwd, id) => claudeHistory(cwd, id, { home }),
+      );
+      assertEquals(withFile.rows?.length, 8);
+      const noFile = await agentStartRequest(
+        {
+          cwd: work,
+          resumeId: "aaaaaaaa-1111-4222-8333-944445555666",
+          rows: saved,
+        },
+        home,
+        undefined,
+        (cwd, id) => claudeHistory(cwd, id, { home }),
+      );
+      assertEquals(noFile.rows?.map((r) => r.id), ["n0"]);
+      // A reader that fails falls back to the copy too.
+      const failing = await agentStartRequest(
+        { cwd: work, resumeId: SESSION, rows: saved },
+        home,
+        undefined,
+        () => Promise.reject(new Error("unreadable")),
+      );
+      assertEquals(failing.rows?.map((r) => r.id), ["n0"]);
+    } finally {
+      await Deno.remove(home, { recursive: true });
+    }
+  },
+);
 
 Deno.test("the demo writes each session's transcript as Claude Code does; it reads back as rows", async () => {
   const history = new DemoHistory();

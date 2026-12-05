@@ -17,6 +17,151 @@
   3.0.0-denext.37 or later (`menuCapabilities().jumpList`). The macOS Dock menu
   is unchanged.
 
+## 0.8.24 — 2026-12-05
+
+- Coding tiles: logging in no longer means copying a code. **Log in** on the
+  login card now opens the sign-in page in a web tile beside the login terminal
+  (Claude Code; Codex on Linux), and the CLI's own localhost callback finishes
+  the login there. The CLI gets Qutty's opener as `$BROWSER`
+  (`qutty-hook open
+  <url>`, new). On macOS and Windows Codex ignores
+  `$BROWSER` and opens the system browser itself; Qutty leaves it there (no
+  second tab), and its localhost callback still finishes the login with no code.
+  The code prompt came from Claude Code's printed link, which is its manual,
+  paste-the-code one: Qutty never opens that kind of link for you.
+- For a Google sign-in (Google refuses embedded browsers), the card has **Log in
+  with system browser**, and while a login runs both the card and the web tile
+  offer **Open in system browser instead**. Antigravity's Google-only login
+  opens its link in the system browser; its code is still pasted into the login
+  tile.
+- Fix: the login card no longer stays until the next message after you log in.
+  When the login tile exits logged in, its web tile closes and Qutty asks the
+  CLI at once (`claude auth status`, `codex login status`); the card goes if you
+  are logged in and stays if not. It also asks again when the tile or the app
+  comes back into focus.
+
+## 0.8.23 — 2026-12-05
+
+- Denext 4.25.0 (still on runtime 3.0.0-denext.36). It retries a failed keychain
+  write on Windows, and lets a window's own page lower it from a higher
+  always-on-top level.
+- Fix (macOS): the floating companion and its docks over web tiles no longer
+  cover other apps' full-screen windows when "Show on every Space" is on. They
+  float at the normal always-on-top level again, and rise one level only while a
+  Qutty window is set Always on Top, so Cutie still stays above the pinned
+  window. Unpin it, and the companion comes back down. A dock opened while a
+  window is pinned starts above it. Where the runtime can't change a window's
+  level once it is open (Windows, Linux, older runtimes), nothing changes.
+- The native glass under the companion's card over web pages now also needs
+  Denext 4.25 or later, the first that passes the rounded corners and the
+  always-active blur to the runtime. On the current runtime the companion keeps
+  its CSS glass card, as before.
+
+## 0.8.22 — 2026-12-05
+
+- The companion's buttons are readable on every theme: the mic, Summarize, voice
+  mode and Stop beside its head, the bubble's and the transcript review's
+  buttons now draw in the bubble's own ink on its paper (4.5:1 or more in all
+  six themes, with every look, in the window, the floating window and on the
+  glass card over a web page), with slightly bolder icons. Before, dark themes
+  drew them dark grey on dark grey. The listening mic keeps its red fill, its
+  icon in the disc's colour. Skins can set `--companion-button-bg`,
+  `--companion-button-fg`, `--companion-button-edge` and
+  `--companion-button-live-fg` (docs/skins.md).
+- Terminal menu: Gemini CLI is now "Gemini CLI (API key)". Free and Google One
+  users moved to the Antigravity CLI on 2026-06-18; API-key users still use
+  Gemini CLI. Detection and install are unchanged.
+- Fix: over a web tile, the companion can be dragged to another corner again.
+  Its window follows the pointer, and on release it snaps to the nearest corner
+  of the tile area, the same way as elsewhere in the window, and saves Settings
+  → Companion → Corner. Over another web tile it stays above the page, with its
+  glass card, bubble and buttons laid out for the new corner. Anywhere else it
+  goes back into the window. A click still opens the chat. A corner picked in
+  Settings while the companion is over a web tile moves it straight to the new
+  corner.
+
+## 0.8.21 — 2026-12-05
+
+- Coding tiles move between windows like terminals: the header's right-click
+  menu ("Move to Workspace N", "Move to New Window"), dragging the header out
+  (onto another window, or torn off into a new one), or Window → Move Tile to ….
+  The agent keeps running through the move: a turn under way finishes in the new
+  window, an open permission, question or plan card can be answered there, and
+  the to-do list, the queue and the model, mode and effort pickers come along.
+  Agents' `list_peers`, messages, the badge and a notification's click follow
+  the tile, and closing the window it left no longer ends its session. A window
+  holding only Coding tiles is now kept (detached) when it closes, like one with
+  terminals.
+- Coding tiles on macOS and Linux: "Allow always" saves a rule again for a
+  command with `^`, `%VAR%` or parentheses (`git log HEAD^`). Since 0.8.20 it
+  refused them on every OS; only Windows, where a command may reach cmd.exe or
+  PowerShell, refuses them now. Commands that chain, substitute or redirect
+  (`;`, `&`, `|`, backticks, `$(`, `${`, `<`, `>`) are still never remembered.
+
+## 0.8.20 — 2026-12-04
+
+- Windows (build from source): Coding tiles run Claude Code, Codex and
+  Antigravity there (`.exe` or npm `.cmd`, started with pipes; stopping ends the
+  whole process tree), with Windows paths in permission rules (no escape by
+  `..`, mixed separators, case or `\\?\` prefixes), Claude's session folders
+  found for past sessions, and resume lines in PowerShell or cmd form.
+- Windows: kept shells. The shell keeper listens on loopback TCP; the app and it
+  prove the token to each other (HMAC over both nonces) before anything else is
+  sent, and the port file sits in a folder only you can read. The packaged
+  `Qutty-x64.exe` carries `qutty-relay.exe`, so its agents reach the hub without
+  a source checkout.
+- Windows: the shell agent in PowerShell (5.1 and 7), Git Bash and WSL tiles,
+  installed from Settings → Agent integration only when you click Install.
+  Agents inside WSL tiles reach the hub through the Windows relay (interop), or
+  over the shared loopback on WSL 1 and mirrored networking. Hermes works with
+  its native Windows install and inside WSL.
+- Windows: the Docker sandbox with Docker Desktop (Linux containers). Each
+  project mounts at its own path (`/mnt/c/…`), projects inside WSL included; the
+  container reaches the hub at `host.docker.internal` while the hub keeps
+  listening on 127.0.0.1 only, token required.
+- Windows: the waiting-agents badge shows on the taskbar button once the Denext
+  runtime draws overlay icons there; "Flash the taskbar button" in Settings →
+  Agents (Linux: "Mark the window as urgent").
+- Coding tiles, every OS: "Allow always" no longer saves a rule for a command
+  with `^`, `%VAR%` or parentheses (it asks each time instead).
+
+## 0.8.19 — 2026-12-04
+
+- Always on Top for a workspace window: Window → Always on Top in the menu bar
+  (a checkmark for the window in front) or at the end of the layout menu, on
+  macOS, Windows and Linux. While it is on, a pin sits in the switcher bar
+  (`[data-part="pin"]` for skins) and a click on it turns it off. Each workspace
+  remembers it across reloads, reopened windows and launches. No keyboard
+  shortcut. macOS: the floating window level (it stays on its own Space, so
+  another app's full-screen window is not covered). Windows: topmost. Linux: X11
+  keeps the window above; on Wayland the compositor decides (GNOME ignores it,
+  KDE Plasma needs a window rule), and the tooltip says so. Greyed out, with
+  why, where the runtime cannot do it (docs/always-on-top.md).
+- The floating companion and its docks over web tiles float one level higher
+  (`"status"` on macOS), so a pinned window never covers them. On macOS, with
+  the floating companion on every Space, it now also shows over other apps'
+  full-screen windows.
+
+## 0.8.18 — 2026-12-04
+
+- Windows: Qutty builds and runs from source on Windows x64 (README → "Windows
+  (build from source)", docs/windows.md). There is no Windows download until the
+  app can be code-signed. Terminal tiles run on ConPTY with PowerShell, cmd, Git
+  Bash and WSL found automatically; the agent hub reaches tiles over a loopback
+  TCP port with a per-tile token, through a small `qutty-relay.exe` (built with
+  `deno task relay:build`) in place of the bash shims; Claude Code, Codex and
+  the other agents in terminal tiles get Qutty's MCP tools and hooks. Keys
+  follow Windows Terminal (Ctrl+Shift+T / W / C / V, Ctrl+Alt+1–9), each window
+  has a menu bar with Exit and About, and the words follow Windows (Show in
+  Explorer, Recycle Bin). CI builds Qutty from the README's recipe on a clean
+  Windows runner and runs its self-tests there. Not on Windows yet: Coding
+  tiles, kept shells (waits for a Denext pipe grant), the taskbar badge, the
+  shell agent, the Docker sandbox.
+- Linux: Ctrl+Shift+C / Ctrl+Shift+V copy and paste in the terminal (as in GNOME
+  Terminal and Konsole); the exit banner names Ctrl+W and the download
+  notification the file manager instead of ⌘W and Finder; no empty gap for
+  macOS's window buttons above the bar.
+
 ## 0.8.17 — 2026-12-04
 
 - Coding tiles: a `/` menu in the prompt box. Typing `/` lists the agent's slash

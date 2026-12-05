@@ -11,6 +11,11 @@
 // pipe from the terminal. Each user turn is one JSON line written to the PTY; each output line is
 // one event. One session lives across turns until it exits or is stopped.
 //
+// On Windows there is no bash and ConPTY rewrites what passes through it, so Claude Code runs as a
+// plain child process instead (`Deno.Command`, the pattern of desktop/run-command.ts): the same
+// flags, its stdin a pipe the turns are written to, its stdout the events, its stderr the
+// diagnostics. The hub variables are left out of its environment, as the bash line unsets them.
+//
 // The second brain, a local Ollama model (`ollamaCompanionBrain`): lib/companion/inference-brain.ts
 // over `@rullama/provider`'s `OllamaChatProvider`, Ollama's native `/api/chat` on 127.0.0.1:11434
 // (the app's one `netConnect` permission). It does the whole tool round trip (native
@@ -34,6 +39,12 @@ import {
   COMPANION_MODELS,
 } from "../lib/companion/settings.ts";
 import { PtyHost, resolveProgram } from "./pty.ts";
+import { killTree } from "./agent-process.ts";
+import { needsPromptFile } from "../lib/agent/spawn.ts";
+import { joinLike } from "../lib/os-path.ts";
+import { tempDir } from "./os/env.ts";
+import { removeFile } from "./os/remove.ts";
+import { writeFileAtomic } from "./libc.ts";
 import type { PtyDataEvent, PtyExitEvent } from "./pty.ts";
 import { detectOllama, OLLAMA_URL } from "./shell-agent.ts";
 import {
@@ -44,6 +55,7 @@ import {
   type BrainAdapter,
   type BrainSink,
   claudeBrainArgv,
+  claudeBrainFlags,
   companionSystemPrompt,
   READY_MARKER,
   StreamJsonParser,
@@ -78,6 +90,10 @@ export class ClaudeCodeBrain implements BrainAdapter {
   #parser = new StreamJsonParser();
   #log: string[] = [];
   #stopped = false;
+  /** Windows: the piped process (no PTY host). */
+  #child: { write(text: string): Promise<void>; kill(): void } | undefined;
+  /** Windows, a batch-file `claude`: the system prompt's file (removed at stop). */
+  #promptFile: string | undefined;
 
   constructor(opts: ClaudeCodeBrainOptions) {
     this.#opts = opts;
@@ -90,6 +106,7 @@ export class ClaudeCodeBrain implements BrainAdapter {
         "Claude Code is not installed (no `claude` on PATH or in ~/.local/bin)",
       );
     }
+    if (Deno.build.os === "windows") return this.#startPiped(claude, sink);
     let ready: () => void = () => {};
     let failed: (e: Error) => void = () => {};
     const started = new Promise<void>((resolve, reject) => {
@@ -148,14 +165,109 @@ export class ClaudeCodeBrain implements BrainAdapter {
     }
   }
 
+  /** Windows: Claude Code with pipes (see the module docs); it is ready once it runs. */
+  #startPiped(claude: string, sink: BrainSink): void {
+    const env = Object.fromEntries(
+      Object.entries(Deno.env.toObject()).filter(([k]) =>
+        !/^QUTTY_(SOCK|TILE_ID|HUB|TILE_TOKEN)$/i.test(k)
+      ),
+    );
+    // npm's claude.cmd: cmd.exe cannot carry the multi-line system prompt in an argument (the
+    // runtime refuses to start it), so it goes in a file, as a Coding tile's does.
+    const prompt = companionSystemPrompt(this.#opts.name);
+    if (needsPromptFile("windows", claude, prompt)) {
+      this.#promptFile ??= joinLike(
+        tempDir(),
+        `qutty-companion-prompt-${crypto.randomUUID()}.txt`,
+      );
+      writeFileAtomic(
+        this.#promptFile,
+        new TextEncoder().encode(prompt),
+        0o600,
+      );
+    }
+    const child = new Deno.Command(claude, {
+      args: claudeBrainFlags({
+        claude,
+        mcpConfig: this.#opts.mcpConfig,
+        ...(this.#opts.model ? { model: this.#opts.model } : {}),
+        ...(this.#opts.name ? { name: this.#opts.name } : {}),
+        ...(this.#promptFile ? { systemPromptFile: this.#promptFile } : {}),
+      }),
+      cwd: this.#opts.cwd,
+      env,
+      clearEnv: true,
+      stdin: "piped",
+      stdout: "piped",
+      stderr: "piped",
+    }).spawn();
+    const writer = child.stdin.getWriter();
+    const encoder = new TextEncoder();
+    this.#child = {
+      write: (text) => writer.write(encoder.encode(text)),
+      // The whole tree: a claude.cmd's cmd.exe would go alone and leave node running.
+      kill: () =>
+        killTree(child.pid, () => {
+          try {
+            child.kill();
+          } catch { /* exited */ }
+        }),
+    };
+    const read = async (
+      stream: ReadableStream<Uint8Array>,
+      onText: (text: string) => void,
+    ) => {
+      const decoder = new TextDecoder();
+      for await (const chunk of stream) {
+        onText(decoder.decode(chunk, { stream: true }));
+      }
+    };
+    const out = read(child.stdout, (chunk) => {
+      this.#opts.onRaw?.(chunk);
+      for (const e of this.#parser.push(chunk)) {
+        if (e.kind === "log") this.#remember(e.message);
+        sink.event(e);
+      }
+    }).catch(() => {});
+    let errBuf = "";
+    const err = read(child.stderr, (chunk) => {
+      errBuf += chunk;
+      let nl: number;
+      while ((nl = errBuf.indexOf("\n")) >= 0) {
+        const line = errBuf.slice(0, nl).trim();
+        errBuf = errBuf.slice(nl + 1);
+        if (line) this.#remember(line);
+      }
+    }).catch(() => {});
+    void Promise.all([child.status, out, err]).then(([status]) => {
+      this.#child = undefined;
+      if (!this.#stopped) {
+        // Windows has no signals: the exit code says it all.
+        sink.exited(
+          this.#reason({
+            id: "companion",
+            exitCode: status.code,
+            signal: null,
+          }),
+        );
+      }
+    });
+  }
+
   async send(text: string): Promise<void> {
+    if (this.#child) return await this.#child.write(userTurnLine(text));
     if (!this.#host || !this.#id) throw new Error("the session is not running");
     await this.#host.write(this.#id, userTurnLine(text));
   }
 
   stop(): void {
     this.#stopped = true;
+    this.#child?.kill();
     if (this.#host && this.#id) this.#host.kill(this.#id);
+    if (this.#promptFile) {
+      removeFile(this.#promptFile);
+      this.#promptFile = undefined;
+    }
   }
 
   #remember(line: string): void {

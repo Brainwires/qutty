@@ -21,6 +21,7 @@ import {
 import { WHISPER_BASE_EN } from "../lib/voice/model.ts";
 import { appSupportDir } from "../scripts/build-audio-lib.ts";
 import { audioLibProblem } from "../scripts/check-audio-lib.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 /** rullama_audio.h's declarations, as (name, C result, C parameter types). */
 const HEADER: [string, string, string[]][] = [
@@ -287,47 +288,51 @@ Deno.test("audio FFI: the release check wants a library that can speak", () => {
   assert(audioLibProblem(2, false)?.includes("tts-kokoro"));
 });
 
-Deno.test("audio FFI: where the library is looked for", () => {
-  assertEquals(audioLibFile("darwin"), "librullama_audio_ffi.dylib");
-  assertEquals(audioLibFile("linux"), "librullama_audio_ffi.so");
-  assertEquals(
-    audioLibCandidates({
-      os: "darwin",
-      env: "/dev/lib.dylib",
-      // Denext's bundledLibraryPath("rullama_audio_ffi") in a packaged app.
-      bundled:
+Deno.test(
+  "audio FFI: where the library is looked for",
+  { ignore: posixOnly },
+  () => {
+    assertEquals(audioLibFile("darwin"), "librullama_audio_ffi.dylib");
+    assertEquals(audioLibFile("linux"), "librullama_audio_ffi.so");
+    assertEquals(
+      audioLibCandidates({
+        os: "darwin",
+        env: "/dev/lib.dylib",
+        // Denext's bundledLibraryPath("rullama_audio_ffi") in a packaged app.
+        bundled:
+          "/Applications/Qutty.app/Contents/Frameworks/librullama_audio_ffi.dylib",
+        appSupportDir: "/Users/u/Library/Application Support/org.qutty.Qutty",
+      }),
+      [
+        "/dev/lib.dylib",
         "/Applications/Qutty.app/Contents/Frameworks/librullama_audio_ffi.dylib",
-      appSupportDir: "/Users/u/Library/Application Support/org.qutty.Qutty",
-    }),
-    [
-      "/dev/lib.dylib",
-      "/Applications/Qutty.app/Contents/Frameworks/librullama_audio_ffi.dylib",
-      "/Users/u/Library/Application Support/org.qutty.Qutty/audio/librullama_audio_ffi.dylib",
-    ],
-  );
-  // No bundled copy for this target (`null`): the app-support build only.
-  assertEquals(
-    audioLibCandidates({ os: "linux", bundled: null, appSupportDir: "/d" }),
-    ["/d/audio/librullama_audio_ffi.so"],
-  );
-  assertEquals(AUDIO_LIB_NAME, "rullama_audio_ffi");
-  assertEquals(audioLibTarget("darwin", "aarch64"), "darwin-arm64");
-  assertEquals(audioLibTarget("linux", "x86_64"), "linux-x64");
-  assertEquals(audioLibTarget("windows", "x86_64"), "windows-x64");
-  assertEquals(audioLibTarget("freebsd", "x86_64"), undefined);
-  assertEquals(
-    appSupportDir("darwin", "/Users/u", () => undefined),
-    "/Users/u/Library/Application Support/org.qutty.Qutty",
-  );
-  assertEquals(
-    appSupportDir(
-      "linux",
-      "/home/u",
-      (n) => n === "XDG_DATA_HOME" ? "/x" : undefined,
-    ),
-    "/x/org.qutty.Qutty",
-  );
-});
+        "/Users/u/Library/Application Support/org.qutty.Qutty/audio/librullama_audio_ffi.dylib",
+      ],
+    );
+    // No bundled copy for this target (`null`): the app-support build only.
+    assertEquals(
+      audioLibCandidates({ os: "linux", bundled: null, appSupportDir: "/d" }),
+      ["/d/audio/librullama_audio_ffi.so"],
+    );
+    assertEquals(AUDIO_LIB_NAME, "rullama_audio_ffi");
+    assertEquals(audioLibTarget("darwin", "aarch64"), "darwin-arm64");
+    assertEquals(audioLibTarget("linux", "x86_64"), "linux-x64");
+    assertEquals(audioLibTarget("windows", "x86_64"), "windows-x64");
+    assertEquals(audioLibTarget("freebsd", "x86_64"), undefined);
+    assertEquals(
+      appSupportDir("darwin", "/Users/u", () => undefined),
+      "/Users/u/Library/Application Support/org.qutty.Qutty",
+    );
+    assertEquals(
+      appSupportDir(
+        "linux",
+        "/home/u",
+        (n) => n === "XDG_DATA_HOME" ? "/x" : undefined,
+      ),
+      "/x/org.qutty.Qutty",
+    );
+  },
+);
 
 // ---------------------------------------------------------------------------------------------
 // The real library (skipped where it is not built)

@@ -25,6 +25,7 @@ import { TerminalSessions } from "../desktop/terminal-sessions.ts";
 import { WorkspaceRegistry } from "../desktop/workspace-host.ts";
 import { HAS_SH, POSIX } from "./pty_helpers.ts";
 import { fakeExtensionHost, until } from "./session_helpers.ts";
+import { posixOnly } from "./os_helpers.ts";
 
 const data = (seq: number, text: string) => ({
   event: "data",
@@ -223,7 +224,7 @@ Deno.test("windows: workspace ids are valid window keys; a known one restores it
 Deno.test({
   name:
     "terminal sessions: the replay ring is bounded and keeps the newest output",
-  ignore: !POSIX || !HAS_SH,
+  ignore: posixOnly || !POSIX || !HAS_SH,
   sanitizeOps: false,
   sanitizeResources: false,
   fn: async () => {
@@ -294,6 +295,7 @@ Deno.test("session client: join attaches the PTY events first and adopts every t
       setWindowTitle: (t) => (calls.push(`title:${t}`), Promise.resolve()),
       onCloseRequested: (fn) => (guards.push(fn), () => calls.push("unguard")),
       windowCapabilities: () => Promise.resolve({ closeGuard }),
+      setAlwaysOnTop: (on) => (calls.push(`top:${on}`), Promise.resolve()),
     },
     listen: () => calls.push("listen"),
     adopt: (id, seq) => calls.push(`adopt:${id}@${seq}`),

@@ -15,6 +15,7 @@
  */
 
 import { repoName } from "./tile.ts";
+import { isAbsolutePath, joinLike, parentDir } from "../os-path.ts";
 
 /** A worktree workspace's worktree. */
 export interface WorktreeMark {
@@ -37,7 +38,7 @@ export const DEFAULT_SCM_SETTINGS: ScmSettings = { worktreeFolder: "" };
 const MAX_PATH = 4096;
 
 const isPath = (v: unknown): v is string =>
-  typeof v === "string" && v.startsWith("/") && v.length <= MAX_PATH &&
+  typeof v === "string" && isAbsolutePath(v) && v.length <= MAX_PATH &&
   !v.includes("\0");
 
 /** Settings → Source Control from storage (anything unusable falls back to `base`). */
@@ -50,7 +51,7 @@ export function sanitizeScmSettings(
   if (f === "") return { worktreeFolder: "" };
   return {
     worktreeFolder: isPath(f)
-      ? f.replace(/\/+$/, "") || "/"
+      ? f.replace(/(?<!^[A-Za-z]:)[\\/]+$/, "") || "/"
       : base.worktreeFolder,
   };
 }
@@ -108,12 +109,10 @@ export function checkoutPath(
   branch: string,
   folder = "",
 ): string {
-  const trimmed = repo.replace(/\/+$/, "");
-  const parent = trimmed.slice(0, trimmed.lastIndexOf("/"));
-  const base = folder
-    ? folder.replace(/\/+$/, "")
-    : `${parent}/.qutty-worktrees`;
-  return `${base}/${repoName(trimmed)}/${branchSlug(branch)}`;
+  const trimmed = repo.replace(/[\\/]+$/, "");
+  // The base's own separator throughout (`E:\trees\repo\b`, `C:/src/.qutty-worktrees/repo/b`).
+  const base = folder || joinLike(parentDir(trimmed), ".qutty-worktrees");
+  return joinLike(base, repoName(trimmed), branchSlug(branch));
 }
 
 /** The label a worktree workspace wears: "⑂ branch", and its repository's name. */

@@ -15,6 +15,10 @@
  *   (`main.rs`, not `1.2.3`). A path needs a letter somewhere, so `12:30`, `3/4` and `1.2.3` are
  *   never candidates. A path inside a URL is not one. Trailing dots are trimmed (end of a
  *   sentence). These are only candidates: a local path is linked when it exists.
+ * - **Windows paths**, on every OS (the check for existence sorts them out): a drive path
+ *   (`C:\src\a.ts`, `C:/src/a.ts`), a UNC path (`\\server\share\a.txt`), `~\…`, `.\…`, `..\…`,
+ *   and a bare relative one with backslashes when its last part has an extension (`src\a.cs`,
+ *   not `a\nb`, which is more likely an escape). `file:///C:/…` is a URL like any `file:` one.
  * - **Line and column** after a path: `file:42`, `file:42:7` (compilers, test runners, stack
  *   traces like `at fn (file:42:7)`), `file(42,7)` / `file(42)` (tsc, MSBuild), and Python's
  *   `File "path", line 42`.
@@ -25,7 +29,10 @@
  */
 
 import { join, normalize } from "@std/path/posix";
+import { join as winJoin, normalize as winNormalize } from "@std/path/windows";
 import { addressToUrl } from "./web/url.ts";
+import { isAbsolutePath, isWindowsAbsolute } from "./os-path.ts";
+import { powershellQuote } from "./hub/launch.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Detection
@@ -118,36 +125,49 @@ export function findUrls(line: string): UrlMatch[] {
 
 /** One path segment's characters (letters and digits of any script, `_ . @ + -`). */
 const NAME = String.raw`[\p{L}\p{N}_.@+\-]`;
+/** A separator: `/`, or Windows' `\`. */
+const SEP = String.raw`[\\/]`;
 /**
- * A path candidate: a prefixed one (`/`, `~/`, `./`, `../`) or a bare one, then an optional
- * `:line[:col]` or `(line[,col])`. Not preceded by a name character or a slash, so a match never
- * starts in the middle of a word.
+ * A path candidate: a prefixed one (`/`, `~/`, `./`, `../`, a drive `C:\` or `C:/`, a UNC `\\`,
+ * and `~\`, `.\`, `..\`) or a bare one, then an optional `:line[:col]` or `(line[,col])`. Not
+ * preceded by a name character or a separator, so a match never starts in the middle of a word.
  */
 const PATH_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}_.@+\-~/])` +
+  String.raw`(?<![\p{L}\p{N}_.@+\-~/\\])` +
     String
-      .raw`((?:~|\.{1,2})?\/(?:${NAME}+(?:\/${NAME}+)*\/?)?|${NAME}+(?:\/${NAME}+)*\/?)` +
+      .raw`((?:[A-Za-z]:${SEP}|\\\\(?=${NAME})|(?:~|\.{1,2})${SEP}|\/)(?:${NAME}+(?:${SEP}${NAME}+)*${SEP}?)?|${NAME}+(?:${SEP}${NAME}+)*${SEP}?)` +
     String.raw`(?::(\d{1,7})(?::(\d{1,7}))?|\((\d{1,7})(?:,\s?(\d{1,7}))?\))?`,
   "gu",
 );
 /** Python's traceback form: `File "/x/y.py", line 42`. */
 const PY_RE = /File "([^"\n]+)", line (\d{1,7})/g;
 
+/** Whether a name ends in an extension with a letter in it (`main.rs`, `README.md`, not `1.2.3`). */
+const hasExtension = (name: string) =>
+  /^[^.].*\.[\p{L}\p{N}]*\p{L}[\p{L}\p{N}]*$/u.test(name);
+
 /** Whether a (trimmed) path-like token is worth checking. */
 function isPathCandidate(path: string): boolean {
   if (!/\p{L}/u.test(path)) return false;
-  if (/^(?:~|\.{1,2})?\//.test(path)) {
+  // A drive needs something after its root (`C:\` alone is not a link).
+  if (/^[A-Za-z]:[\\/]/.test(path)) return /[^\\/.]/.test(path.slice(3));
+  // A UNC path names at least a server and a share.
+  if (path.startsWith("\\\\")) return /^\\\\[^\\/]+[\\/][^\\/]+/.test(path);
+  if (/^(?:~|\.{1,2})?[\\/]/.test(path)) {
     // A prefix alone (`/`, `~/`, `./`) or a run of slashes is not a path to open.
-    return /[^/.~]/.test(path) && !path.startsWith("//");
+    return /[^\\/.~]/.test(path) && !path.startsWith("//");
   }
   if (path.includes("/")) return !path.startsWith("-");
-  // A bare name: only with an extension that has a letter (`main.rs`, `README.md`).
-  return /^[^.].*\.[\p{L}\p{N}]*\p{L}[\p{L}\p{N}]*$/u.test(path);
+  if (!path.includes("\\")) return hasExtension(path);
+  // Backslashes without a prefix (`src\a.cs`): only when the file has an extension, so an
+  // escape like `a\nb` in printed text is not a candidate.
+  return !path.startsWith("-") &&
+    hasExtension(path.slice(path.lastIndexOf("\\") + 1));
 }
 
 /** Trailing dots off a path (end of a sentence), except a path that is all dots (`..`). */
 function trimPathEnd(path: string): string {
-  if (/(?:^|\/)\.{1,2}$/.test(path)) return path;
+  if (/(?:^|[\\/])\.{1,2}$/.test(path)) return path;
   return path.replace(/\.+$/, "");
 }
 
@@ -215,13 +235,20 @@ export function findLinks(line: string): LinkMatch[] {
  * from home, absolute as is, relative from `cwd`. Normalized (`..`, `.`, repeated and trailing
  * slashes). `undefined` when it cannot be known: `~user/…`, a relative path without a `cwd`, a
  * NUL or a newline.
+ *
+ * With `os` `"windows"` the rules are Windows': a drive path (`C:\…`, `C:/…`, and `/C:/…` as a
+ * `file:` URL gives it) or a UNC path is absolute, `~\…` is under the home folder, and the
+ * result uses backslashes. A path rooted on no drive (`\x`, `/usr/bin`) or relative to one
+ * (`C:x`) cannot be placed and gives `undefined`.
  */
 export function resolvePath(
   path: string,
   cwd: string | undefined,
   home: string | undefined,
+  os: "posix" | "windows" = "posix",
 ): string | undefined {
   if (path === "" || /[\0\n\r]/.test(path)) return undefined;
+  if (os === "windows") return resolveWindowsPath(path, cwd, home);
   let abs: string;
   if (path === "~" || path.startsWith("~/")) {
     if (!home?.startsWith("/")) return undefined;
@@ -238,13 +265,44 @@ export function resolvePath(
   return out.length > 1 ? out.replace(/\/+$/, "") : out;
 }
 
-/** A `file://` URL's local path (`file:///Users/x/a%20b` → `/Users/x/a b`), or `undefined`. */
+/** {@linkcode resolvePath} by Windows' rules. */
+function resolveWindowsPath(
+  path: string,
+  cwd: string | undefined,
+  home: string | undefined,
+): string | undefined {
+  // `file:///C:/x` names `/C:/x`.
+  const p = /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path;
+  let abs: string;
+  if (p === "~" || /^~[\\/]/.test(p)) {
+    if (!home || !isWindowsAbsolute(home)) return undefined;
+    abs = winJoin(home, p.slice(1));
+  } else if (p.startsWith("~")) {
+    return undefined;
+  } else if (isWindowsAbsolute(p)) {
+    abs = p;
+  } else if (/^[\\/]/.test(p) || /^[A-Za-z]:/.test(p)) {
+    return undefined;
+  } else {
+    if (!cwd || !isWindowsAbsolute(cwd)) return undefined;
+    abs = winJoin(cwd, p);
+  }
+  const out = winNormalize(abs);
+  // Trailing separators off, except a drive's root (`C:\`).
+  return /^[A-Za-z]:\\$/.test(out) ? out : out.replace(/\\+$/, "");
+}
+
+/**
+ * A `file://` URL's local path (`file:///Users/x/a%20b` → `/Users/x/a b`), or `undefined`. A
+ * Windows drive URL gives the drive path (`file:///C:/x` → `C:/x`).
+ */
 export function fileUrlPath(url: string): string | undefined {
   try {
     const u = new URL(url);
     if (u.protocol !== "file:") return undefined;
     const p = decodeURIComponent(u.pathname);
-    return p.startsWith("/") && !p.includes("\0") ? p : undefined;
+    if (!p.startsWith("/") || p.includes("\0")) return undefined;
+    return /^\/[A-Za-z]:\//.test(p) ? p.slice(1) : p;
   } catch {
     return undefined;
   }
@@ -380,7 +438,7 @@ export function editorArgv(
     return undefined;
   }
   const { file } = target;
-  if (!file.startsWith("/") || /[\0\n\r]/.test(file)) return undefined;
+  if (!isAbsolutePath(file) || /[\0\n\r]/.test(file)) return undefined;
   const words = splitCommand(template.trim());
   if (!words || words[0] === "" || /[{}]/.test(words[0])) return undefined;
   const line = validNumber(target.line);
@@ -425,6 +483,46 @@ export function editorTileArgs(file: string, line?: number): string[] {
   ].join("\n");
   const n = validNumber(line);
   return ["-c", script, "qutty-edit", ...(n ? [`+${n}`] : []), file];
+}
+
+/**
+ * "$EDITOR in a new tile" on Windows, which has no `/bin/sh`: Windows PowerShell (always there)
+ * runs `%VISUAL%` / `%EDITOR%` (split at spaces: `code -w` is a command with an argument) with
+ * `+line` and the file, else Microsoft Edit (`edit`, Windows 11), else Notepad. The script goes in
+ * as `-EncodedCommand` (UTF-16LE, base64), so no command-line quoting is involved; the file is in
+ * it as a PowerShell literal string (no expansion).
+ */
+export function editorTileCommandWindows(
+  file: string,
+  line?: number,
+): { program: string; args: string[] } {
+  const n = validNumber(line);
+  const script = [
+    "$ed = $env:VISUAL; if (-not $ed) { $ed = $env:EDITOR }",
+    `$file = ${powershellQuote(file)}`,
+    "if ($ed) {",
+    "  $w = -split $ed; $rest = @($w | Select-Object -Skip 1)",
+    `  & $w[0] @rest ${n ? `'+${n}' ` : ""}$file`,
+    "} elseif (Get-Command edit -ErrorAction SilentlyContinue) {",
+    "  & edit $file",
+    "} else {",
+    "  & notepad.exe $file",
+    "}",
+  ].join("\n");
+  return {
+    program: "powershell.exe",
+    args: ["-NoLogo", "-NoProfile", "-EncodedCommand", utf16leBase64(script)],
+  };
+}
+
+/** `s` as UTF-16LE, base64: what PowerShell's `-EncodedCommand` takes. */
+export function utf16leBase64(s: string): string {
+  let bin = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    bin += String.fromCharCode(c & 0xff, c >> 8);
+  }
+  return btoa(bin);
 }
 
 // ---------------------------------------------------------------------------------------------

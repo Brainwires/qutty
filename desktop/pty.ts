@@ -26,6 +26,22 @@
 // foreground group instead). The per-flush foreground-group check stays on the OS readers: one
 // cheap query, where `foreground()` also reads the process's arguments and folder.
 //
+// Windows (ConPTY, runtime 3.0.0-denext.36; docs/windows.md)
+// ----------------------------------------------------------
+// The same `Deno.openPty`, on a pseudoconsole. What differs is here and in lib/shells/windows.ts:
+// - a program name becomes a file through `PATHEXT` (`claude` → `claude.exe`, `codex` →
+//   `codex.cmd`), on drive and UNC paths. A batch file (npm's shims) is handed to the runtime as
+//   it is: the runtime starts it through `cmd.exe /d /c` with each argument escaped against
+//   cmd's own parsing ("BatBadBut", CVE-2024-24576), which only the raw command line can carry;
+//   `batchCommandLine` refuses beforehand what cannot be escaped;
+// - the shells come from Windows Terminal's settings and from probes (desktop/win-shells.ts),
+//   each with its own arguments (no `-l`); a WSL distro is `wsl.exe -d <distro> --cd <folder>`;
+// - no libc: the file check is "a file with a `PATHEXT` extension", and the foreground process
+//   comes from the runtime's `foreground()` only (in the daemon, through its `info` op). There
+//   is no foreground process group, so `data` events carry no `fg`;
+// - no signals: every kill ends the terminal's whole process tree at once, so there is nothing
+//   to escalate to, and an exit never reports a signal.
+//
 // Output coalescing: each terminal's output is buffered and emitted every ~8 ms, or at once when
 // 64 KiB are pending, so the page sees a sane number of events. Each `data` event carries a
 // per-terminal `seq` because the desktop event stream is at-least-once (a reconnect replays its
@@ -66,6 +82,27 @@ import {
   type ShellProbe,
   userBinDirs,
 } from "../lib/launcher.ts";
+import { envKey, homeDir, mergeEnv, pathDelimiter } from "./os/env.ts";
+import { isAbsolutePath, joinLike } from "../lib/os-path.ts";
+import {
+  batchCommandLine,
+  computeLine,
+  hasPathExt,
+  isBatchFile,
+  pathExts,
+  programCandidates,
+  shellFlavor,
+  winDirName,
+  winProgramName,
+  winShellArgs,
+  winSystemDirs,
+  winUserBinDirs,
+  WSL_HUB_ENV,
+  wslArgs,
+  wslDistroOf,
+  wslEnvValue,
+} from "../lib/shells/windows.ts";
+import { findWindowsShells, winShellDeps } from "./win-shells.ts";
 import {
   INSTALL_HELPERS,
   type InstallLogEntry,
@@ -86,12 +123,18 @@ export interface PtySpawnArgs {
   rows: number;
   /** Working directory (default `$HOME`; an unusable one falls back to `$HOME`). */
   cwd?: string;
-  /** The shell program (default `$SHELL`, else `/bin/zsh`). It is started as a login shell (`-l`). */
+  /**
+   * The shell program (default `$SHELL`, else `/bin/zsh`). It is started as a login shell (`-l`).
+   * On Windows: a shell's path, started with that shell's own arguments, or `wsl:<distro>` (as
+   * `launchables` lists them); the default is Windows Terminal's default profile, else
+   * PowerShell or cmd.exe (desktop/win-shells.ts).
+   */
   shell?: string;
   /**
    * A program to run instead of a shell (`ssh`, or a shell picked by the user): an absolute
    * path, or a bare name looked up on `PATH` and the usual bin folders (a Finder-launched app
-   * has a minimal `PATH`). Run as is, not as a login shell; `shell` is ignored with it.
+   * has a minimal `PATH`). Run as is, not as a login shell; `shell` is ignored with it. On
+   * Windows the name is tried with each `PATHEXT` extension (`codex` finds `codex.cmd`).
    */
   program?: string;
   /** The program's arguments (after its name). */
@@ -112,13 +155,21 @@ export interface PtySpawnArgs {
    * the window's container. `shell` / `program` then name what runs inside (by command name).
    */
   sandbox?: boolean;
+  /**
+   * A Coding tile's login (`program` is its CLI login) whose sign-in page opens in a Qutty web
+   * tile: the hub sets `$BROWSER` to its opener (lib/agent/login.ts). Never sandboxed.
+   */
+  loginBrowser?: boolean;
 }
 
 /** `spawn` result. */
 export interface PtySpawnResult {
   id: string;
   pid: number;
-  /** The executable that was started: the shell, or the resolved `program` path. */
+  /**
+   * The executable that was started: the shell, or the resolved `program` path (for a WSL
+   * distro, `wsl:<distro>`, which starts it again).
+   */
   shell: string;
   cwd: string;
 }
@@ -149,7 +200,10 @@ export interface PtyDataEvent {
   fg?: number;
 }
 
-/** The `exit` event. `signal` is the terminating signal number, or `null`. */
+/**
+ * The `exit` event. `signal` is the terminating signal number, or `null` (always `null` on
+ * Windows, which has no signals: a killed terminal reports the exit code the kill gave it).
+ */
 export interface PtyExitEvent {
   id: string;
   exitCode: number;
@@ -178,6 +232,9 @@ const spawnInput = objectSchema<PtySpawnArgs>((v, issues) => {
       : { ollamaModel: str(v, "ollamaModel", issues, 200) }),
     ...(v.sandbox === true && v.ollamaModel === undefined
       ? { sandbox: true }
+      : {}),
+    ...(v.loginBrowser === true && v.sandbox !== true
+      ? { loginBrowser: true }
       : {}),
   };
 });
@@ -239,6 +296,8 @@ const installLogInput = objectSchema<Omit<InstallLogEntry, "at">>((
 // ---------------------------------------------------------------------------------------------
 
 const IS_DARWIN = Deno.build.os === "darwin";
+/** Windows: no libc, no signals, no /proc (see the module docs). */
+const IS_WINDOWS = Deno.build.os === "windows";
 const X_OK = 1;
 /** `proc_pidinfo` flavors and the layouts read here (`<sys/proc_info.h>`). */
 const PROC_PIDTBSDINFO = 3;
@@ -272,7 +331,7 @@ let darwinCache:
   | Deno.DynamicLibrary<typeof DARWIN_SYMBOLS>["symbols"]
   | undefined;
 
-/** libc, opened on first use (nothing runs at import). */
+/** libc, opened on first use (nothing runs at import). Never called on Windows. */
 function libc(): Libc {
   return (libcCache ??= Deno.dlopen(LIBC_PATH, LIBC_SYMBOLS).symbols);
 }
@@ -296,24 +355,44 @@ const FALLBACK_BIN = [
  * Where a bare program name is looked up, in order and without repeats: `PATH`, then
  * {@linkcode FALLBACK_BIN}, then the user's own bin folders (`~/.local/bin`, where the Claude
  * Code installer puts `claude`, npm and bun globals...: see `USER_BIN_DIRS` in lib/launcher.ts).
+ * On Windows: `PATH`, the system folders, then the per-user tool folders (`%APPDATA%\npm`...:
+ * lib/shells/windows.ts).
  */
 function searchDirs(): string[] {
-  return [
-    ...new Set([
-      ...(Deno.env.get("PATH") ?? "").split(":").filter((d) => d !== ""),
-      ...FALLBACK_BIN,
-      ...userBinDirs(Deno.env.get("HOME")),
-    ]),
-  ];
+  const own = (Deno.env.get("PATH") ?? "").split(pathDelimiter).filter((d) =>
+    d !== ""
+  );
+  if (IS_WINDOWS) {
+    return [
+      ...new Set([...own, ...winSystemDirs(envGet), ...winUserBinDirs(envGet)]),
+    ];
+  }
+  return [...new Set([...own, ...FALLBACK_BIN, ...userBinDirs(homeDir())])];
+}
+
+/** `Deno.env.get` (the Windows helpers take a reader). */
+function envGet(name: string): string | undefined {
+  return Deno.env.get(name);
 }
 
 /**
  * The executable for `program`: an absolute path as given, a bare name found in
- * {@linkcode searchDirs}. A relative path is refused (what it is relative to is unclear).
+ * {@linkcode searchDirs}. A relative path is refused (what it is relative to is unclear). On
+ * Windows an absolute path is a drive or UNC path (either separator; the answer has `\`), and a
+ * name without one of `PATHEXT`'s extensions is tried with each (`.com`, `.exe`, `.bat`, `.cmd`),
+ * in each folder.
  */
 export async function resolveProgram(
   program: string,
 ): Promise<string | undefined> {
+  if (IS_WINDOWS) {
+    const exts = pathExts(Deno.env.get("PATHEXT"));
+    for (const candidate of programCandidates(program, searchDirs(), exts)) {
+      // With `\` throughout: cmd.exe reads a `/` in a batch file's path as a switch.
+      if (await isExecutable(candidate)) return candidate.replaceAll("/", "\\");
+    }
+    return undefined;
+  }
   if (program.includes("/")) {
     return program.startsWith("/") && await isExecutable(program)
       ? program
@@ -331,15 +410,49 @@ export async function resolveProgram(
  * search folders. A Finder-launched app's `PATH` is minimal, and an npm-installed tool
  * (`#!/usr/bin/env node`) needs to find `node` next to it or in Homebrew's folder.
  */
-function programPath(file: string): string {
-  const dir = file.slice(0, file.lastIndexOf("/")) || "/";
-  const own = (Deno.env.get("PATH") ?? "").split(":").filter((d) => d !== "");
-  return [...new Set([...own, dir, ...searchDirs()])].join(":");
+export function programPath(file: string): string {
+  const dir = IS_WINDOWS
+    ? winDirName(file)
+    : file.slice(0, file.lastIndexOf("/")) || "/";
+  const own = (Deno.env.get("PATH") ?? "").split(pathDelimiter).filter((d) =>
+    d !== ""
+  );
+  return [...new Set([...own, dir, ...searchDirs()])].filter((d) => d !== "")
+    .join(pathDelimiter);
 }
 
 /** The default shell: `$SHELL`, else `/bin/zsh` (what `spawn` starts without `shell`). */
 function defaultShellPath(): string {
   return Deno.env.get("SHELL") || "/bin/zsh";
+}
+
+/** How long a Windows shell list is reused (a window restoring its tiles asks once per tile). */
+const WINDOWS_SHELLS_MS = 5000;
+let windowsShellsCache:
+  | { at: number; shells: Promise<Launchables["shells"]> }
+  | undefined;
+
+/** This Windows machine's shells, the default first (desktop/win-shells.ts), briefly cached. */
+function windowsShells(): Promise<Launchables["shells"]> {
+  const now = Date.now();
+  if (!windowsShellsCache || now - windowsShellsCache.at > WINDOWS_SHELLS_MS) {
+    windowsShellsCache = {
+      at: now,
+      shells: findWindowsShells(winShellDeps(resolveProgram)),
+    };
+  }
+  return windowsShellsCache.shells;
+}
+
+/**
+ * Windows: the default shell (what `spawn` starts without `shell`): Windows Terminal's default
+ * profile, else the first shell found (PowerShell 7, Windows PowerShell, cmd.exe), else
+ * `%ComSpec%`.
+ */
+async function windowsDefaultShell(): Promise<string> {
+  const shells = await windowsShells().catch(() => []);
+  return shells.find((s) => s.isDefault)?.path ?? shells[0]?.path ??
+    (Deno.env.get("ComSpec") || "C:\\Windows\\System32\\cmd.exe");
 }
 
 /** A shell path probed: its real path when it is an executable file. */
@@ -354,18 +467,27 @@ async function probeShell(path: string): Promise<ShellProbe> {
 
 /**
  * What the `+` picker can start here: the shells in `/etc/shells` that exist (one per real
- * file, the default marked) and the agent tools found on `PATH` and the user bin folders.
+ * file, the default marked) and the agent tools found on `PATH` and the user bin folders. On
+ * Windows the shells are Windows Terminal's profiles and the probed ones (desktop/win-shells.ts).
  */
 export async function findLaunchables(
   etcShells = "/etc/shells",
 ): Promise<Launchables> {
-  let text = "";
-  try {
-    text = await Deno.readTextFile(etcShells);
-  } catch { /* no /etc/shells: only the default shell */ }
-  const probes = await Promise.all(parseEtcShells(text).map(probeShell));
-  const shells = buildShells(probes, await probeShell(defaultShellPath()));
-  const home = Deno.env.get("HOME");
+  let shells: Launchables["shells"];
+  if (IS_WINDOWS) {
+    shells = await windowsShells().catch((err) => {
+      console.error("pty: could not list the shells", err);
+      return [];
+    });
+  } else {
+    let text = "";
+    try {
+      text = await Deno.readTextFile(etcShells);
+    } catch { /* no /etc/shells: only the default shell */ }
+    const probes = await Promise.all(parseEtcShells(text).map(probeShell));
+    shells = buildShells(probes, await probeShell(defaultShellPath()));
+  }
+  const home = homeDir();
   const found = new Map<string, string>();
   for (const tool of AGENT_TOOLS) {
     const path = await resolveProgram(tool.name) ??
@@ -389,9 +511,9 @@ async function inToolDirs(
   dirs: readonly string[],
   home: string | undefined,
 ): Promise<string | undefined> {
-  if (!home || !home.startsWith("/")) return undefined;
+  if (!home || !isAbsolutePath(home)) return undefined;
   for (const dir of dirs) {
-    const candidate = `${home.replace(/\/+$/, "")}/${dir}/${name}`;
+    const candidate = joinLike(home, ...dir.split("/"), name);
     if (await isExecutable(candidate)) return candidate;
   }
   return undefined;
@@ -441,12 +563,17 @@ export async function logInstall(
   });
 }
 
+/**
+ * Whether `path` is a file this user can start: `access(X_OK)` on macOS and Linux; on Windows
+ * (no execute bit) an existing file with one of `PATHEXT`'s extensions.
+ */
 async function isExecutable(path: string): Promise<boolean> {
   try {
     if (!(await Deno.stat(path)).isFile) return false;
   } catch {
     return false;
   }
+  if (IS_WINDOWS) return hasPathExt(path, pathExts(Deno.env.get("PATHEXT")));
   return libc().access(cstr(path), X_OK) === 0;
 }
 
@@ -608,6 +735,8 @@ export interface PtyTaps {
       rows: number;
       /** A sandboxed terminal: its environment goes into the container by name. */
       sandbox?: { alsoOn: readonly string[] };
+      /** A Coding tile's login whose sign-in page opens in a web tile (`$BROWSER`). */
+      loginBrowser?: boolean;
     },
   ): {
     env?: Record<string, string>;
@@ -758,12 +887,6 @@ export class PtyHost {
     args: PtySpawnArgs,
     opts: PtySpawnOptions = {},
   ): Promise<PtySpawnResult> {
-    if (Deno.build.os === "windows") {
-      throw new DesktopCapError(
-        "unsupported",
-        "PTYs are not supported on Windows yet",
-      );
-    }
     const open = this.#openPty ?? runtimeOpenPty();
     if (!open && !opts.open) {
       throw new DesktopCapError(
@@ -772,10 +895,14 @@ export class PtyHost {
       );
     }
 
-    const home = Deno.env.get("HOME") ?? "/";
-    const shell = args.shell ?? defaultShellPath();
+    const home = homeDir() ?? (IS_WINDOWS ? "C:\\" : "/");
+    // Windows: the default shell is looked up only when a shell is what starts (it reads
+    // Windows Terminal's settings and the registry).
+    let shell = args.shell ?? (IS_WINDOWS ? "" : defaultShellPath());
     let file = shell;
     let argv = ["-l"];
+    /** Windows: the WSL distro the shell is (`wsl:<distro>`). */
+    let wsl: string | undefined;
     let sandboxed: SandboxCommand | undefined;
     if (args.sandbox) {
       sandboxed = await prepareSandbox(args, opts.owner ?? "main");
@@ -791,8 +918,23 @@ export class PtyHost {
       file = resolved;
       argv = args.args ?? [];
     } else {
+      if (IS_WINDOWS) {
+        if (shell === "") shell = await windowsDefaultShell();
+        file = shell;
+        wsl = wslDistroOf(shell);
+        if (wsl !== undefined) {
+          const exe = await resolveProgram("wsl");
+          if (!exe) {
+            throw new DesktopCapError("spawn_failed", "WSL is not installed");
+          }
+          file = exe;
+        } else {
+          // Each shell's own arguments (no blanket `-l`): lib/shells/windows.ts.
+          argv = winShellArgs(shell);
+        }
+      }
       try {
-        if (!(await Deno.stat(shell)).isFile) throw new Error();
+        if (!(await Deno.stat(file)).isFile) throw new Error();
       } catch {
         throw new DesktopCapError("spawn_failed", "the shell does not exist");
       }
@@ -803,17 +945,30 @@ export class PtyHost {
     } catch {
       cwd = home;
     }
+    // A WSL distro starts in the folder's Linux path (`wsl.exe --cd`).
+    if (wsl !== undefined) argv = wslArgs(wsl, cwd);
 
-    const env: Record<string, string> = { ...Deno.env.toObject() };
-    for (const k of STRIP_ENV) delete env[k];
-    env.TERM = "xterm-256color";
-    env.COLORTERM = "truecolor";
-    env.TERM_PROGRAM = "qutty";
-    env.PWD = cwd;
-    env.SHELL ??= shell;
-    if (args.program !== undefined || sandboxed) env.PATH = programPath(file);
+    let env: Record<string, string> = { ...Deno.env.toObject() };
+    // (`envKey`: Windows compares variable names without case.)
+    for (const k of STRIP_ENV) delete env[envKey(env, k)];
+    env = mergeEnv(env, {
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+      TERM_PROGRAM: "qutty",
+    });
+    if (!IS_WINDOWS) {
+      env.PWD = cwd;
+      env.SHELL ??= shell;
+    }
+    if (args.program !== undefined || sandboxed) {
+      env[envKey(env, "PATH")] = programPath(file);
+    }
     // A Finder-launched app has no locale; a UTF-8 one keeps the shell's line editing sane.
-    if (!env.LANG && !env.LC_ALL && !env.LC_CTYPE) env.LANG = "en_US.UTF-8";
+    // Not on Windows: its programs take their locale from the system, and a POSIX `LANG` only
+    // misleads the ones that read it (Git Bash, WSL through `WSLENV`).
+    if (!IS_WINDOWS && !env.LANG && !env.LC_ALL && !env.LC_CTYPE) {
+      env.LANG = "en_US.UTF-8";
+    }
 
     const id = `pty-${++this.#nextId}`;
     const taps = this.#taps();
@@ -829,17 +984,28 @@ export class PtyHost {
           cols: args.cols,
           rows: args.rows,
           ...(sandboxed ? { sandbox: { alsoOn: sandboxed.alsoOn } } : {}),
+          ...(args.loginBrowser && !sandboxed ? { loginBrowser: true } : {}),
         }))
       : undefined;
-    Object.assign(env, extra?.env ?? {});
+    env = mergeEnv(env, extra?.env ?? {});
+    // A WSL tile hands the hub's variables into its distro (lib/hub/wsl.ts).
+    if (wsl !== undefined) {
+      const key = envKey(env, "WSLENV");
+      env[key] = wslEnvValue(env[key], WSL_HUB_ENV.filter((n) => n in env));
+    }
     if (sandboxed) {
       argv = sandboxed.argv(
         Object.keys(extra?.env ?? {}),
         args.program !== undefined ? extra?.args ?? [] : [],
       );
     } else if (extra?.pathPrepend) {
-      env.PATH = [extra.pathPrepend, ...(env.PATH ?? "").split(":")]
-        .filter((d, i, all) => d !== "" && all.indexOf(d) === i).join(":");
+      const pathKey = envKey(env, "PATH");
+      env[pathKey] = [
+        extra.pathPrepend,
+        ...(env[pathKey] ?? "").split(pathDelimiter),
+      ].filter((d, i, all) => d !== "" && all.indexOf(d) === i).join(
+        pathDelimiter,
+      );
     }
     if (!sandboxed && args.program !== undefined && extra?.args?.length) {
       // `ollama launch <harness> … -- <args>` hands what follows `--` to the harness.
@@ -850,6 +1016,10 @@ export class PtyHost {
 
     let pty: DenoPty;
     try {
+      // A batch file (an npm shim: `codex.cmd`) runs through cmd.exe, which parses its command
+      // line by its own rules. The runtime escapes the arguments for it; what cannot be escaped
+      // (a line break) is refused here, before anything starts.
+      if (IS_WINDOWS && isBatchFile(file)) batchCommandLine(file, argv);
       const options: DenoPtyOptions = {
         cmd: file,
         args: argv,
@@ -874,14 +1044,16 @@ export class PtyHost {
         `could not start ${args.program ? "the program" : "the shell"}${why}`,
       );
     }
+    // What starts it again: the file, or `wsl:<distro>` (wsl.exe alone would be the default one).
+    const started = wsl !== undefined ? shell : file;
     this.#run(id, pty, {
-      shell: file,
+      shell: started,
       cwd,
       ...(opts.owner !== undefined ? { owner: opts.owner } : {}),
       ...(opts.prelude ? { replay: opts.prelude } : {}),
       ...(opts.onCreated ? { onCreated: opts.onCreated } : {}),
     });
-    return { id, pid: pty.pid, shell: file, cwd };
+    return { id, pid: pty.pid, shell: started, cwd };
   }
 
   /**
@@ -996,11 +1168,16 @@ export class PtyHost {
     if (taps?.resized) tap("resized", () => taps.resized!(id, cols, rows));
   }
 
+  /**
+   * End terminal `id`: SIGHUP (what a closing terminal sends), then SIGKILL if it is still there
+   * after {@linkcode KILL_ESCALATE_MS}. On Windows the first kill already ends the whole process
+   * tree ({@linkcode ptySignal}), so nothing is escalated.
+   */
   kill(id: string): void {
     const t = this.#terms.get(id);
     if (!t || t.finalized) return;
     signal(t, "SIGHUP");
-    if (t.killTimer === undefined) {
+    if (!IS_WINDOWS && t.killTimer === undefined) {
       t.killTimer = setTimeout(() => {
         if (!t.finalized) signal(t, "SIGKILL");
       }, KILL_ESCALATE_MS);
@@ -1014,12 +1191,19 @@ export class PtyHost {
     if (runtime !== undefined) {
       return ptyInfoFromForeground(id, t.pid, t.shell, runtime, t.pty.ttyName);
     }
-    // An older runtime, or a daemon terminal (desktop/ptyd-client.ts `RemotePty`): ask the OS.
+    // A daemon terminal (desktop/ptyd-client.ts `RemotePty`): the daemon's runtime answers
+    // (its `info` op), as this one's does for the app's own terminals.
+    const remote = await remoteForeground(t.pty);
+    if (remote !== undefined) {
+      return ptyInfoFromForeground(id, t.pid, t.shell, remote.fg, remote.tty);
+    }
+    // Windows has nothing else to ask: the shell is what is known.
+    if (IS_WINDOWS) return ptyInfoFromForeground(id, t.pid, t.shell, null);
+    // An older runtime (here, or in the daemon), or a daemon from before `info`: ask the OS.
     const fg = await foregroundOf(t.pid);
     // No foreground process group yet (the shell is still starting): the shell is what runs.
-    let process = fg?.process || t.shell;
     // Linux reports argv[0] ("/bin/sh", or "-zsh" for a login shell); macOS the bare name.
-    process = process.slice(process.lastIndexOf("/") + 1).replace(/^-/, "");
+    const process = processName(fg?.process || t.shell);
     const cwd = (fg ? await processCwd(fg.pid) : undefined) ??
       await processCwd(t.pid);
     return { id, pid: t.pid, process, ...(cwd ? { cwd } : {}) };
@@ -1034,6 +1218,18 @@ export class PtyHost {
   ): Promise<{ name: string; argv?: string[] } | undefined> {
     const t = this.#terms.get(id);
     if (!t || t.finalized) return undefined;
+    if (IS_WINDOWS) {
+      // No /proc and no libc: the runtime's own answer (the daemon's for its terminals).
+      const told = runtimeForeground(t.pty) ??
+        (await remoteForeground(t.pty))?.fg;
+      if (!told) return undefined;
+      return {
+        name: processName(told.name),
+        ...(told.argv && told.argv.length > 0
+          ? { argv: told.argv.slice(0, ARGV_KEPT) }
+          : {}),
+      };
+    }
     const fg = await foregroundOf(t.pid);
     if (!fg) return undefined;
     const argv = await processArgv(fg.pid);
@@ -1195,11 +1391,52 @@ export class PtyHost {
   }
 }
 
+/**
+ * The signal a terminal's program is really sent for `name`. Windows has no signals: the
+ * runtime ends the terminal's whole process tree for any of them, and knows only a few names
+ * (`SIGHUP` is not one), so every kill there is `SIGKILL`.
+ */
+export function ptySignal(name: string, windows: boolean = IS_WINDOWS): string {
+  return windows ? "SIGKILL" : name;
+}
+
 /** Send `name` to a terminal's program (it may have ended meanwhile). */
 function signal(t: Term, name: string): void {
   try {
-    t.pty.kill(name);
+    t.pty.kill(ptySignal(name));
   } catch { /* gone */ }
+}
+
+/**
+ * A process's name as the page shows it: the path's last segment; a login shell's leading `-`
+ * dropped (macOS, Linux); on Windows without `.exe` (`pwsh`), and `wsl` for a `wsl:<distro>`.
+ */
+function processName(name: string, windows: boolean = IS_WINDOWS): string {
+  if (windows) {
+    return wslDistroOf(name) !== undefined ? "wsl" : winProgramName(name);
+  }
+  return name.slice(name.lastIndexOf("/") + 1).replace(/^-/, "");
+}
+
+/**
+ * A daemon terminal's foreground process, asked of the daemon (desktop/ptyd-client.ts
+ * `RemotePty.foregroundInfo`): `undefined` for a terminal of this process, and when the daemon
+ * cannot tell.
+ */
+async function remoteForeground(
+  pty: DenoPty,
+): Promise<{ fg: DenoPtyForeground | null; tty?: string } | undefined> {
+  const ask = (pty as {
+    foregroundInfo?: () => Promise<
+      { fg: DenoPtyForeground | null; tty?: string } | undefined
+    >;
+  }).foregroundInfo;
+  if (typeof ask !== "function") return undefined;
+  try {
+    return await ask.call(pty);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -1223,8 +1460,8 @@ export function runtimeForeground(
 /**
  * `info` from the runtime's {@linkcode DenoPtyForeground} (`null`: none yet, the shell is still
  * starting, so the shell is what runs). The name is reduced as {@linkcode PtyHost.info} does for
- * the OS readers (a path's last segment, a login shell's leading `-` dropped); a field the OS
- * refused is left out.
+ * the OS readers (a path's last segment, a login shell's leading `-` dropped; on Windows the
+ * `.exe` dropped, `windows` says which); a field the OS refused is left out.
  */
 export function ptyInfoFromForeground(
   id: string,
@@ -1232,13 +1469,12 @@ export function ptyInfoFromForeground(
   shell: string,
   fg: DenoPtyForeground | null,
   ttyName?: string | null,
+  windows: boolean = IS_WINDOWS,
 ): PtyInfo {
-  let process = fg?.name || shell;
-  process = process.slice(process.lastIndexOf("/") + 1).replace(/^-/, "");
   return {
     id,
     pid,
-    process,
+    process: processName(fg?.name || shell, windows),
     ...(fg?.cwd ? { cwd: fg.cwd } : {}),
     ...(fg?.argv && fg.argv.length > 0 ? { argv: fg.argv } : {}),
     ...(typeof ttyName === "string" && ttyName !== "" ? { tty: ttyName } : {}),
@@ -1254,6 +1490,7 @@ export function ptyInfoFromForeground(
 async function foregroundOf(
   pid: number,
 ): Promise<{ pid: number; process: string } | undefined> {
+  if (IS_WINDOWS) return undefined;
   try {
     if (IS_DARWIN) {
       const shell = bsdInfo(pid);
@@ -1284,6 +1521,7 @@ let argMax: number | undefined;
  * `sysctl(KERN_PROCARGS2)` on macOS.
  */
 async function processArgv(pid: number): Promise<string[] | undefined> {
+  if (IS_WINDOWS) return undefined;
   try {
     if (IS_DARWIN) return darwinArgv(pid);
     const args = (await Deno.readTextFile(`/proc/${pid}/cmdline`)).split("\0");
@@ -1331,9 +1569,12 @@ function darwinArgv(pid: number): string[] | undefined {
  * The foreground process group of the terminal whose program is `pid`, or `undefined` (none yet,
  * the program is gone, or the OS will not say). Synchronous and cheap: one `proc_pidinfo` on
  * macOS, one read of `/proc/<pid>/stat` on Linux. The PTY extension's host checks it as output
- * flushes ({@linkcode PtyHostOptions.foreground}).
+ * flushes ({@linkcode PtyHostOptions.foreground}). Always `undefined` on Windows, which has no
+ * process groups of this kind and no cheap query for one: a `data` event never carries `fg`
+ * there.
  */
 export function foregroundGroup(pid: number): number | undefined {
+  if (IS_WINDOWS) return undefined;
   try {
     const tpgid = IS_DARWIN
       ? bsdInfo(pid)?.tpgid
@@ -1377,6 +1618,7 @@ function bsdInfo(pid: number): { name: string; tpgid: number } | undefined {
 
 /** A process's working directory, best-effort (macOS: proc_pidinfo; Linux: /proc). */
 async function processCwd(pid: number): Promise<string | undefined> {
+  if (IS_WINDOWS) return undefined;
   try {
     if (IS_DARWIN) {
       const buf = new Uint8Array(VNODEPATHINFO_SIZE);
@@ -1505,8 +1747,12 @@ async function ptySelfTest(): Promise<void> {
   await until(() => output.length > 0, "prompt");
   await new Promise((r) => setTimeout(r, 300));
   log(`prompt ${JSON.stringify(output.slice(-120))}`);
-  // The answer, not the echo of the line typed, proves the shell ran it.
-  await pty.write(started.id, "echo QUTTY_PTY_$((6*7))\r");
+  // The answer, not the echo of the line typed, proves the shell ran it (in the shell's own
+  // syntax: PowerShell or cmd.exe on Windows).
+  await pty.write(
+    started.id,
+    `${computeLine(shellFlavor(started.shell), "QUTTY_PTY_", 6, 7)}\r`,
+  );
   await until(() => output.includes("QUTTY_PTY_42"), "answer");
   log("shell answered QUTTY_PTY_42");
   pty.killAllNow();
@@ -1540,6 +1786,7 @@ export default defineDesktopExtension({
     // (`QUTTY_PTY_SELFTEST=detach`, the detach / reattach check, runs from desktop.ts: it needs
     // the app's windows.)
     if (Deno.env.get("QUTTY_PTY_SELFTEST") !== "1") return;
+    console.error("pty self-test: starts in 4 s");
     // Once the app is up (the window), as a tile's shell would start.
     setTimeout(() =>
       ptySelfTest().then(
@@ -1621,7 +1868,7 @@ export default defineDesktopExtension({
     keyBindings: {
       input: emptyInput,
       handler: async (): Promise<string | null> => {
-        const home = Deno.env.get("HOME");
+        const home = homeDir();
         if (!IS_DARWIN || !home) return null;
         try {
           return await Deno.readTextFile(

@@ -5,7 +5,8 @@
 // file and the text it adds), and Install / Uninstall. Errors from the installer (an unreadable
 // file, a foreign entry) are shown as they come. When the installed Codex does not trust Qutty's
 // hooks (it skips them; asked once per start, lib/hub/codex-trust.ts), the Codex row shows why,
-// with Re-trust (Install again: it rewrites the trust entries, and Codex is asked again).
+// with Re-trust (Install again: it rewrites the trust entries, and Codex is asked again). A row
+// this OS cannot have yet (the shell agent and Hermes on Windows) says why, with no Install.
 //
 // The backend does the work (desktop/hub.ts over lib/hub/integration.ts; the demo runs the same
 // installer over an in-memory home, lib/hub-demo.ts). The status is read when the panel mounts.
@@ -85,9 +86,13 @@ export function AgentIntegration(props: AgentIntegrationProps) {
               class={`integration-state${row.installed ? " is-installed" : ""}`}
               data-testid="integration-state"
             >
-              {row.installed ? "Installed" : "Not installed"}
+              {row.unavailable
+                ? "Not available"
+                : row.installed
+                ? "Installed"
+                : "Not installed"}
             </span>
-            {row.installed
+            {row.unavailable ? null : row.installed
               ? (
                 <button
                   type="button"
@@ -111,6 +116,14 @@ export function AgentIntegration(props: AgentIntegrationProps) {
                 </button>
               )}
           </div>
+          {row.unavailable && (
+            <p
+              class="field-hint integration-note"
+              data-testid="integration-unavailable"
+            >
+              {row.unavailable}
+            </p>
+          )}
           {row.note && (
             <p
               class="field-hint integration-note"
@@ -139,9 +152,11 @@ export function AgentIntegration(props: AgentIntegrationProps) {
               )}
             </div>
           )}
-          <span class="field-hint">
-            {row.installed ? "Installed entries:" : "Install adds:"}
-          </span>
+          {row.changes.length > 0 && (
+            <span class="field-hint">
+              {row.installed ? "Installed entries:" : "Install adds:"}
+            </span>
+          )}
           {row.changes.map((c) => (
             <div
               key={c.path}

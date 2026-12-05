@@ -11,9 +11,12 @@ import type { DenoPty, DenoPtyOptions, DenoPtyStatus } from "./pty.ts";
 import type { PtydConnection } from "./ptyd.ts";
 import {
   encodeLine,
+  isUnknownOp,
   LineDecoder,
+  parseForeground,
   PTYD_PROTOCOL,
   type PtydExit,
+  type PtydForeground,
   type PtydRequest,
   type PtydResults,
   type PtydSession,
@@ -21,6 +24,13 @@ import {
   ptydSocketVersion,
 } from "../lib/ptyd/protocol.ts";
 import { connectIpc, ipcChannelPath, isPipePath } from "./ipc.ts";
+import {
+  ptydPortFileName,
+  ptydPortFileVersion,
+  type PtydTransport,
+  ptydTransport,
+} from "../lib/ptyd/tcp.ts";
+import { joinLike } from "../lib/os-path.ts";
 
 /** A request without its id, by op. */
 type RequestOf<K extends PtydRequest["op"]> = Omit<
@@ -84,6 +94,30 @@ export class RemotePty implements DenoPty {
       .catch(() => {});
   }
 
+  /**
+   * Its foreground process, asked of the daemon's runtime (the optional `info` op): `fg` is
+   * `null` while there is none. `undefined` when the daemon cannot tell (an older daemon without
+   * the op, which is asked at most once; a runtime without `Deno.Pty.foreground()`) or does not
+   * answer: the PTY host then asks the OS by pid, where it can (desktop/pty.ts).
+   */
+  async foregroundInfo(): Promise<
+    { fg: PtydForeground | null; tty?: string } | undefined
+  > {
+    if (this.#ended || !this.#client.has("info")) return undefined;
+    try {
+      const r = await this.#client.request("info", { sid: this.sid });
+      if (r.supported !== true) return undefined;
+      return {
+        fg: parseForeground(r.fg),
+        ...(typeof r.tty === "string" && r.tty !== "" ? { tty: r.tty } : {}),
+      };
+    } catch (err) {
+      // A daemon from before `info` (an older Qutty's, still holding its kept shells).
+      if (isUnknownOp(err)) this.#client.lacks("info");
+      return undefined;
+    }
+  }
+
   /** Stop getting its events; it keeps running in the daemon. */
   detach(): void {
     this.#client.forget(this.sid);
@@ -130,6 +164,10 @@ export class PtydClient {
   readonly #early = new Map<string, Record<string, unknown>[]>();
   #chain: Promise<void> = Promise.resolve();
   #closed = false;
+  /** The optional ops the daemon's `hello` listed (`undefined`: not asked yet). */
+  #features: Set<string> | undefined;
+  /** Optional ops the daemon answered `unknown op` for. */
+  readonly #lacking = new Set<string>();
   readonly #onClose = new Set<() => void>();
   readonly done: Promise<void>;
 
@@ -169,9 +207,32 @@ export class PtydClient {
     return answer as Promise<PtydResults[K]>;
   }
 
-  /** `hello`: the daemon's protocol version and pid. */
-  hello(): Promise<{ v: number; pid: number }> {
-    return this.request("hello", { v: PTYD_PROTOCOL });
+  /**
+   * `hello`: the daemon's protocol version and pid, and the optional ops it has (`features`;
+   * none from a daemon older than the first of them). The client remembers them ({@linkcode
+   * has}).
+   */
+  async hello(): Promise<{ v: number; pid: number; features: string[] }> {
+    const r = await this.request("hello", { v: PTYD_PROTOCOL });
+    const features = Array.isArray(r.features)
+      ? r.features.filter((f): f is string => typeof f === "string")
+      : [];
+    this.#features = new Set(features);
+    return { v: r.v, pid: r.pid, features };
+  }
+
+  /**
+   * Whether the daemon may have optional op `op`: what its `hello` listed, once asked; before
+   * that, yes until a request for it came back `unknown op` ({@linkcode lacks}).
+   */
+  has(op: string): boolean {
+    if (this.#lacking.has(op)) return false;
+    return this.#features === undefined || this.#features.has(op);
+  }
+
+  /** The daemon answered `unknown op` for `op`: it is not asked again. */
+  lacks(op: string): void {
+    this.#lacking.add(op);
   }
 
   /** Every terminal the daemon holds. */
@@ -312,11 +373,34 @@ export class PtydClient {
 }
 
 /**
- * The folder the daemon's socket is in: the user's private `/tmp/qutty-<uid>` (the hub's), or
- * `$QUTTY_PTYD_DIR` (the packaged self-test's, under its temporary home), made 0700 and checked
- * to be this user's and private.
+ * The PTY daemon's transport here (lib/ptyd/tcp.ts `ptydTransport`): a unix socket on macOS and
+ * Linux; on Windows loopback TCP with a port file and a token, or the named pipe once Denext can
+ * grant it (`QUTTY_PTYD_TRANSPORT=pipe` tries it).
  */
-export async function ptydDir(): Promise<string> {
+export function currentPtydTransport(): PtydTransport {
+  let override: string | undefined;
+  try {
+    override = Deno.env.get("QUTTY_PTYD_TRANSPORT");
+  } catch { /* no env grant: the default */ }
+  return ptydTransport(Deno.build.os, override);
+}
+
+/**
+ * The folder the daemon's channel is in: the user's private `/tmp/qutty-<uid>` (the hub's), or
+ * `$QUTTY_PTYD_DIR` (the packaged self-test's, under its temporary home), made 0700 and checked
+ * to be this user's and private. On Windows over TCP, the per-user state folder that holds the
+ * port file and the lock (`%LOCALAPPDATA%\org.qutty.Qutty\ptyd`, or `$QUTTY_PTYD_DIR`, with an
+ * ACL for this user alone: desktop/ptyd-tcp.ts). Over a named pipe there is no folder (the pipe's
+ * name carries the user): `""`, which {@linkcode ptydSocketPath} ignores there.
+ */
+export async function ptydDir(
+  transport: PtydTransport = currentPtydTransport(),
+): Promise<string> {
+  if (transport === "pipe") return "";
+  if (transport === "tcp") {
+    const { ptydStateDir } = await import("./ptyd-tcp.ts");
+    return ptydStateDir();
+  }
   const { privateDir, privateUserDir } = await import("./hub-socket.ts");
   const own = Deno.env.get("QUTTY_PTYD_DIR");
   return own ? await privateDir(own) : await privateUserDir();
@@ -324,19 +408,43 @@ export async function ptydDir(): Promise<string> {
 
 /**
  * The daemon's channel for protocol `v`: `ptyd-<v>.sock` in the user's private folder `dir` on
- * macOS / Linux, a named pipe on Windows (desktop/ipc.ts `ipcChannelPath`).
+ * macOS / Linux; on Windows the port file `ptyd-<v>.port` in the state folder `dir` (TCP), or a
+ * named pipe (desktop/ipc.ts `ipcChannelPath`), where `user` is the per-user part of its name
+ * (default: Denext's hash of the profile folder; the tests' own).
  */
-export function ptydSocketPath(dir: string, v: number = PTYD_PROTOCOL): string {
-  return ipcChannelPath(ptydSocketName(v).replace(/\.sock$/, ""), { dir });
+export function ptydSocketPath(
+  dir: string,
+  v: number = PTYD_PROTOCOL,
+  user?: string,
+  transport: PtydTransport = currentPtydTransport(),
+): string {
+  if (transport === "tcp") return joinLike(dir, ptydPortFileName(v));
+  return ipcChannelPath(ptydSocketName(v).replace(/\.sock$/, ""), {
+    dir,
+    ...(user !== undefined ? { user } : {}),
+  });
+}
+
+/** Whether `path` is the TCP daemon's port file (`ptyd-<v>.port`). */
+export function isPortFilePath(path: string): boolean {
+  return /\.port$/.test(path);
 }
 
 /** Connect to the daemon's channel at `path` (rejects when nothing answers there). */
 export async function connectPtyd(path: string): Promise<PtydClient> {
-  // A Windows pipe: Denext's local IPC (desktop/ipc.ts); a unix socket: libc.
+  // A Windows pipe: Denext's local IPC (desktop/ipc.ts); a port file: loopback TCP and its token
+  // (desktop/ptyd-tcp.ts); a unix socket: libc.
   if (isPipePath(path)) return new PtydClient(await connectIpc(path));
+  if (isPortFilePath(path)) {
+    const { connectTcpPtyd } = await import("./ptyd-tcp.ts");
+    return new PtydClient(await connectTcpPtyd(path));
+  }
   const { FdReactor, connectUnix } = await import("./hub-socket.ts");
   return new PtydClient(connectUnix(path, sharedReactor(FdReactor)));
 }
+
+/** Windows: how many protocol versions past this one {@linkcode otherDaemons} looks for. */
+const PIPE_VERSIONS_AHEAD = 4;
 
 let reactor: unknown;
 function sharedReactor<T>(make: new () => T): T {
@@ -345,16 +453,40 @@ function sharedReactor<T>(make: new () => T): T {
 
 /**
  * The other protocol versions' daemons that answer in `dir` (an older or newer Qutty's shells):
- * their versions, from the socket names. Only a socket someone listens on counts.
+ * their versions, from the socket (or port file) names. Only a daemon that answers counts (a
+ * stale socket or port file does not). Over named pipes (no folder to list) the versions up to
+ * {@linkcode PIPE_VERSIONS_AHEAD} past this one are each tried; `user` is the pipes' per-user part
+ * (the tests' own).
  */
-export async function otherDaemons(dir: string): Promise<number[]> {
+export async function otherDaemons(
+  dir: string,
+  user?: string,
+  transport: PtydTransport = currentPtydTransport(),
+): Promise<number[]> {
   const found: number[] = [];
+  if (transport === "pipe") {
+    const last = PTYD_PROTOCOL + PIPE_VERSIONS_AHEAD;
+    for (let v = 1; v <= last; v++) {
+      if (v === PTYD_PROTOCOL) continue;
+      try {
+        const c = await connectPtyd(ptydSocketPath(dir, v, user, "pipe"));
+        await c.close();
+        found.push(v);
+      } catch { /* nothing serves that version */ }
+    }
+    return found;
+  }
+  const versionOf = transport === "tcp"
+    ? ptydPortFileVersion
+    : ptydSocketVersion;
   try {
     for await (const e of Deno.readDir(dir)) {
-      const v = ptydSocketVersion(e.name);
+      const v = versionOf(e.name);
       if (v === undefined || v === PTYD_PROTOCOL) continue;
       try {
-        const c = await connectPtyd(`${dir}/${e.name}`);
+        const c = await connectPtyd(
+          transport === "tcp" ? joinLike(dir, e.name) : `${dir}/${e.name}`,
+        );
         await c.close();
         found.push(v);
       } catch { /* a stale socket file */ }
