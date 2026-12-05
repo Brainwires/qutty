@@ -624,6 +624,12 @@ function WorkspaceView() {
         : undefined,
     [windowPin.available, windowPin.pinned, windowPin.support],
   );
+  // The hub hears whether this window is pinned: the companion's windows float one level higher
+  // while any is (lib/workspace/pin.ts `companionLevel`).
+  const pinBackend = ready ? managerRef.current?.backend : undefined;
+  useEffect(() => {
+    pinBackend?.companionPinned(windowPin.pinned).catch(() => {});
+  }, [pinBackend, windowPin.pinned]);
   // Install on demand: a Terminal or Coding row whose tool is not installed asks, installs it in
   // a tile, finds it again and opens what was picked (app/use-installer.ts).
   const installer = useInstaller({

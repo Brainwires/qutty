@@ -44,6 +44,9 @@
 //   (lib/companion/dock.ts `dockTargets`); a dock under a blur has its window fitted to what it
 //   shows (`companionDockFit`); a dock's companion dragged and dropped (`companionDockDrop`) is
 //   told to its workspace window (the `companionDockDrop` event), which snaps it to a corner.
+//   Each workspace window says whether it is set Always on Top (`companionPinned`); the
+//   companion's windows ask whether any is (`companionPinState`) and follow it (the `companionPin`
+//   event), floating one level higher while one is (lib/workspace/pin.ts `companionLevel`).
 //   The API key brain's Anthropic key is kept in the OS keychain through this extension's own
 //   secure store (`host.secureStore`: Denext's `<app identifier>/ext/hub`, which no page can read;
 //   lib/secrets/api-keys.ts): the page sets or clears it and asks whether one is set
@@ -101,7 +104,11 @@ import { runSelfTest } from "./persist-selftest.ts";
 import { isAbsolutePath, joinLike, parentDir } from "../lib/os-path.ts";
 import { ipcChannelPath } from "./ipc.ts";
 import { askVisibleIn, hubEventTarget, workspaces } from "./workspace-host.ts";
-import { companionWindow, isCompanionWindow } from "./companion-window.ts";
+import {
+  canChangeLevel,
+  companionWindow,
+  isCompanionWindow,
+} from "./companion-window.ts";
 import { companionDocks } from "./companion-dock.ts";
 import { appRuntimeWindow, focusAppWindow } from "./windows.ts";
 import {
@@ -119,6 +126,12 @@ import {
   dockRequestFrom,
   dockTargets,
 } from "../lib/companion/dock.ts";
+import {
+  type CompanionLevel,
+  companionLevel,
+  type CompanionPinState,
+  PinnedWindows,
+} from "../lib/workspace/pin.ts";
 import { HubCore } from "../lib/hub/core.ts";
 import type { WebTileReport } from "../lib/hub/web-tiles.ts";
 import {
@@ -1370,6 +1383,31 @@ export function parseHookLine(
 // ---------------------------------------------------------------------------------------------
 
 let service: HubService | undefined;
+
+/**
+ * The workspace windows set Always on Top now (each says so, `companionPinned`; a closed one is
+ * forgotten): the companion's windows float one level higher while any is (lib/workspace/pin.ts
+ * `companionLevel`), told by the `companionPin` event.
+ */
+const pinnedWindows = new PinnedWindows();
+/** Tell every window whether a workspace window is pinned (installed by `start`). */
+let emitPin: ((state: CompanionPinState) => void) | undefined;
+
+const pinState = (): CompanionPinState => ({ pinned: pinnedWindows.any });
+
+/**
+ * The level a companion's window opens at: from whether a workspace window is pinned now, and
+ * whether the runtime can change the level later (asked of workspace window `parent`'s runtime
+ * window, or the one used last's: the same runtime).
+ */
+function companionOpenLevel(parent: string | undefined): CompanionLevel {
+  const id = parent ?? workspaces.activeWindow();
+  return companionLevel({
+    pinned: pinnedWindows.any,
+    levelChange: id !== undefined && canChangeLevel(appRuntimeWindow(id)),
+    mac: Deno.build.os === "darwin",
+  });
+}
 let startError: string | undefined;
 
 async function start(host: DesktopExtensionHost): Promise<void> {
@@ -1407,6 +1445,7 @@ async function start(host: DesktopExtensionHost): Promise<void> {
         options as unknown as Parameters<typeof host.openWindow>[0],
       ),
     emit: (state) => host.emit("companionWindow", state),
+    level: () => companionOpenLevel(undefined),
   });
   // The companion's docks over web tiles, one per workspace window that asks.
   companionDocks.install({
@@ -1421,9 +1460,15 @@ async function start(host: DesktopExtensionHost): Promise<void> {
     },
     dropped: (parent, at) =>
       host.emit("companionDockDrop", at, { window: parent }),
+    level: (parent) => companionOpenLevel(parent),
   });
-  // A workspace window that closed takes its dock.
-  host.onWindowClosed((info) => companionDocks.close(info.id));
+  // Whether a workspace window is pinned, for the companion's windows (every window hears it).
+  emitPin = (state) => host.emit("companionPin", state);
+  // A workspace window that closed takes its dock, and its pin.
+  host.onWindowClosed((info) => {
+    companionDocks.close(info.id);
+    if (pinnedWindows.delete(info.id)) emitPin?.(pinState());
+  });
   await installHubFiles(hub.paths);
   service = hub;
   // The companion is optional too: without its socket the hub still serves the tiles.
@@ -1685,6 +1730,10 @@ const configureInput = objectSchema<
     };
   },
 );
+
+const pinnedInput = objectSchema<{ pinned: boolean }>((v, issues) => ({
+  pinned: bool(v, "pinned", issues),
+}));
 
 const windowRequestInput = objectSchema<CompanionWindowRequest>(
   (v, issues) => {
@@ -2005,6 +2054,24 @@ export default defineDesktopExtension({
       input: dockDropInput,
       handler: (args: unknown, ctx): boolean =>
         companionDocks.drop(ctx.windowId, args as DockPoint),
+    },
+    /**
+     * This workspace window is set Always on Top, or not (app/workspace.tsx, as it changes): the
+     * companion's windows float one level higher while any is (the `companionPin` event).
+     */
+    companionPinned: {
+      input: pinnedInput,
+      handler: (args: unknown, ctx): void => {
+        const { pinned } = args as { pinned: boolean };
+        if (pinnedWindows.set(ctx.windowId ?? "main", pinned)) {
+          emitPin?.(pinState());
+        }
+      },
+    },
+    /** Whether some workspace window is set Always on Top (asked by the companion's pages). */
+    companionPinState: {
+      input: emptyInput,
+      handler: (): CompanionPinState => pinState(),
     },
     /** The floating companion's page loaded: the bubbles and questions go to it from now. */
     companionWindowReady: {

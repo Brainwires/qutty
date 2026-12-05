@@ -47,7 +47,7 @@ import {
   type DockSize,
 } from "../lib/companion/dock.ts";
 import type { CompanionCorner } from "../lib/companion/protocol.ts";
-import { COMPANION_LEVEL } from "../lib/workspace/pin.ts";
+import type { CompanionLevel } from "../lib/workspace/pin.ts";
 
 /** The route of a dock's page. */
 export const COMPANION_DOCK_URL = "/companion/dock";
@@ -84,6 +84,12 @@ export interface CompanionDockDeps {
   emit(state: CompanionDockState, to: readonly string[]): void;
   /** Tell workspace window `parent` its companion was dropped `at`, in its page (CSS px). */
   dropped(parent: string, at: DockPoint): void;
+  /**
+   * The level workspace window `parent`'s new dock opens at (lib/workspace/pin.ts
+   * `companionLevel`, from what the app knows as it opens it: a window already pinned raises
+   * it); left out, `"status"`.
+   */
+  level?(parent: string): CompanionLevel;
 }
 
 /** Whether `w` can be followed as a runtime window. */
@@ -112,6 +118,7 @@ function innerOf(w: DockRuntimeWindow | undefined): [number, number] | null {
 /** The options a dock opens with, at `bounds` on screen. */
 export function dockWindowOptions(
   bounds: DockRect | null,
+  level: CompanionLevel,
 ): Record<string, unknown> {
   return {
     url: COMPANION_DOCK_URL,
@@ -123,8 +130,9 @@ export function dockWindowOptions(
     // A non-activating panel: showing it or clicking its bubble never takes the keyboard from the
     // page; its page takes it only for its chat box.
     focusable: false,
-    // Above its window even when that window is set Always on Top (lib/workspace/pin.ts).
-    alwaysOnTop: COMPANION_LEVEL,
+    // Above its window, and one level higher while a workspace window is set Always on Top
+    // (lib/workspace/pin.ts `companionLevel`; its page changes it as windows are pinned).
+    alwaysOnTop: level,
     skipTaskbar: true,
     // On the Space its window is on, not every Space.
     visibleOnAllWorkspaces: false,
@@ -328,7 +336,9 @@ export class CompanionDocks {
     d.extent = null;
     d.pad = 0;
     try {
-      win = deps.open(dockWindowOptions(this.#bounds(d)));
+      win = deps.open(
+        dockWindowOptions(this.#bounds(d), deps.level?.(d.parent) ?? "status"),
+      );
     } catch (e) {
       console.error("companion: could not open its dock", e);
       // No window: no dock (the next ask tries again).

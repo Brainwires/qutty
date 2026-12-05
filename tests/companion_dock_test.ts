@@ -742,19 +742,74 @@ Deno.test("docks: a failed open leaves none; without the hub nothing opens", () 
 });
 
 Deno.test("docks: transparent, frameless, non-activating, on top, on its window's Space", () => {
-  const o = dockWindowOptions({ x: 1, y: 2, width: 260, height: 440 });
+  const o = dockWindowOptions(
+    { x: 1, y: 2, width: 260, height: 440 },
+    "floating",
+  );
   assertEquals(o.url, COMPANION_DOCK_URL);
   assertEquals(o.frameless, true);
   assertEquals(o.transparent, true);
   assertEquals(o.focusable, false);
-  // Above its window even when that window is set Always on Top ("floating").
-  assertEquals(o.alwaysOnTop, "status");
+  // Above its window; one level higher only while a window is pinned (lib/workspace/pin.ts).
+  assertEquals(o.alwaysOnTop, "floating");
   assertEquals(o.skipTaskbar, true);
   assertEquals(o.visibleOnAllWorkspaces, false);
   assertEquals(o.resizable, false);
   assertEquals([o.x, o.y, o.width, o.height], [1, 2, 260, 440]);
   // No page position known: the runtime places it (the next move puts it right).
-  assertEquals("x" in dockWindowOptions(null), false);
+  assertEquals("x" in dockWindowOptions(null, "floating"), false);
+});
+
+Deno.test("docks: a new dock opens at the level the hub says for its window (a pinned one: higher)", () => {
+  let pinned = false;
+  const asked: string[] = [];
+  const levels: unknown[] = [];
+  const docks = new CompanionDocks();
+  docks.install({
+    open: (options) => {
+      levels.push(options.alwaysOnTop);
+      return {
+        id: `dock-${levels.length}`,
+        window: new FakeWindow(),
+        close: () => {},
+        onClosed: () => () => {},
+      };
+    },
+    parent: () => new FakeWindow(),
+    active: () => "main",
+    emit: () => {},
+    dropped: () => {},
+    level: (parent) => {
+      asked.push(parent);
+      return pinned ? "status" : "floating";
+    },
+  });
+  docks.request("main", { open: true, rect: RECT, corner: "bottom-right" });
+  pinned = true;
+  docks.request("window-2", { open: true, rect: RECT, corner: "bottom-right" });
+  assertEquals(levels, ["floating", "status"]);
+  assertEquals(asked, ["main", "window-2"]);
+
+  // A host that says nothing: "status", as before.
+  const plain = new CompanionDocks();
+  const plainLevels: unknown[] = [];
+  plain.install({
+    open: (options) => {
+      plainLevels.push(options.alwaysOnTop);
+      return {
+        id: "dock-x",
+        window: new FakeWindow(),
+        close: () => {},
+        onClosed: () => () => {},
+      };
+    },
+    parent: () => new FakeWindow(),
+    active: () => "main",
+    emit: () => {},
+    dropped: () => {},
+  });
+  plain.request("main", { open: true, rect: RECT, corner: "bottom-right" });
+  assertEquals(plainLevels, ["status"]);
 });
 
 Deno.test("a dock is not one of the app's windows", () => {

@@ -33,13 +33,19 @@ no window of its own, so the item is greyed out there.
 
 ## The companion and dialogs
 
-The floating companion and its docks over web tiles float one level higher than
-a pinned window (`"status"` on macOS), so a pinned window never covers them,
-even after you click it. On macOS, with Settings → Companion → "Floating: on
-every Space" on, that level also shows the floating companion over other apps'
-full-screen windows. Windows and Linux have no levels: every window that stays
-on top shares one band there, so clicking a pinned window can bring it over the
-companion until the companion is used again.
+The floating companion and its docks over web tiles float at the same
+`"floating"` level as a pinned window while no Qutty window is pinned. While one
+is, they float one level higher (`"status"` on macOS), so a pinned window never
+covers them, even after you click it. Each companion window's page sets its own
+level as windows are pinned and unpinned, and a dock opened while a window is
+pinned starts at the higher level. On macOS, with Settings → Companion →
+"Floating: on every Space" on, the higher level also shows the floating
+companion over other apps' full-screen windows, so it is used only while a
+window is pinned. A runtime that can't change an open window's level
+(`windowCapabilities().alwaysOnTopLevelChange` false) keeps the companion at
+`"status"` the whole time. Windows and Linux have no levels: every window that
+stays on top shares one band there, so clicking a pinned window can bring it
+over the companion until the companion is used again.
 
 Qutty's own dialogs, menus and popovers are drawn inside the window, so they are
 on top with it. The OS's own dialogs (Quit's question, file pickers) sit above

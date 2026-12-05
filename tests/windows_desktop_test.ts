@@ -693,6 +693,7 @@ Deno.test("windows chrome: no app-icon progress or vibrancy without the capabili
     glassBackdrop(
       { vibrancy: false, mica: true, acrylic: true } as never,
       "dark",
+      "4.25.0",
     ),
     null,
   );

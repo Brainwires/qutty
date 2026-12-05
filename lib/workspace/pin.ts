@@ -9,7 +9,8 @@
  * level: macOS's floating window level, Windows' `HWND_TOPMOST`, X11's `_NET_WM_STATE_ABOVE`.
  * Wayland leaves it to the compositor: GNOME ignores a client's request, KDE Plasma honours it
  * through a window rule only. A runtime that reports an `alwaysOnTop` capability of `false` (none
- * does yet: Denext 4.24 reports `alwaysOnTopLevels` only) gets the item greyed out with why.
+ * does yet: Denext 4.25 reports `alwaysOnTopLevels` and `alwaysOnTopLevelChange` only) gets the
+ * item greyed out with why.
  *
  * The state is the workspace's, keyed by its id (the window's key), in localStorage beside its
  * layout (lib/workspace/session.ts `workspaceLayoutKey`): a window reopened with that key — Reopen
@@ -28,14 +29,78 @@ import type { SettingsStorage } from "./store.ts";
 export const PIN_LABEL = "Always on Top";
 
 /**
- * The level the companion's own windows float at (the floating companion, desktop/
- * companion-window.ts, and its docks over web tiles, desktop/companion-dock.ts): one above a
- * pinned workspace window's `"floating"`. On macOS two windows at one level stack by which was
- * ordered front last, so a pinned window clicked would cover the companion at `"floating"`;
- * `"status"` keeps it above. Where the runtime has no levels (`alwaysOnTopLevels` false: Windows,
- * Linux) this is `"floating"` again: every topmost window shares one band there.
+ * How high the companion's own windows float (the floating companion, desktop/companion-window.ts,
+ * and its docks over web tiles, desktop/companion-dock.ts): `denext/desktop/window`'s levels.
  */
-export const COMPANION_LEVEL = "status";
+export type CompanionLevel = "floating" | "status";
+
+/** What {@linkcode companionLevel} decides from. */
+export interface CompanionLevelInput {
+  /** Some workspace window is set Always on Top now (the hub's `companionPin` event). */
+  readonly pinned: boolean;
+  /**
+   * The runtime can raise an open window above `"floating"` and lower it back: in a page,
+   * `windowCapabilities().alwaysOnTopLevelChange` (Denext 4.25); in the app's process, the runtime
+   * window's level op (desktop/companion-window.ts `canChangeLevel`).
+   */
+  readonly levelChange: boolean;
+  /** macOS, the one OS with levels above `"floating"`. */
+  readonly mac: boolean;
+}
+
+/**
+ * The level the companion's windows float at.
+ *
+ * - macOS, where an open window's level can change: `"status"` while some workspace window is
+ *   pinned, `"floating"` while none is. On macOS two windows at one level stack by which was
+ *   ordered front last, so a pinned (`"floating"`) window clicked would cover the companion at
+ *   `"floating"`; `"status"` keeps it above. But on every Space `"status"` also covers other
+ *   apps' full-screen windows, so it is used only while it must be.
+ * - Where it can't (a runtime without the level op): `"status"`, as since 0.8.19, on every OS,
+ *   since nothing could bring it up later. Windows and Linux have no levels above `"floating"`
+ *   (every topmost window shares one band), so there it is `"floating"` in effect.
+ * - Windows and Linux, where it can: `"floating"`, the one band; nothing to switch.
+ *
+ * The app's process opens the window at this level, from what it knows then, and the window's
+ * page applies it again as the pinned state changes (app/companion/use-companion-level.ts).
+ */
+export function companionLevel(input: CompanionLevelInput): CompanionLevel {
+  if (!input.levelChange) return "status";
+  if (!input.mac) return "floating";
+  return input.pinned ? "status" : "floating";
+}
+
+/** What the companion's windows are told of the workspace windows' Always on Top. */
+export interface CompanionPinState {
+  /** Some workspace window is set Always on Top. */
+  readonly pinned: boolean;
+}
+
+/**
+ * Which workspace windows are set Always on Top now, kept by the hub from what each window says
+ * (`companionPinned`) and forgotten when it closes: whether any is, for the companion's windows.
+ */
+export class PinnedWindows {
+  readonly #pinned = new Set<string>();
+
+  /** Some window is pinned. */
+  get any(): boolean {
+    return this.#pinned.size > 0;
+  }
+
+  /** Window `id` is pinned or not now; whether {@linkcode any} changed. */
+  set(id: string, pinned: boolean): boolean {
+    const before = this.any;
+    if (pinned) this.#pinned.add(id);
+    else this.#pinned.delete(id);
+    return this.any !== before;
+  }
+
+  /** Window `id` closed; whether {@linkcode any} changed. */
+  delete(id: string): boolean {
+    return this.set(id, false);
+  }
+}
 
 /** What this window can do about Always on Top. */
 export type PinSupport =
@@ -65,7 +130,7 @@ export const PIN_UNSUPPORTED = "This desktop cannot keep a window on top.";
 
 /** The slice of `denext/desktop/window`'s `windowCapabilities()` read here. */
 export interface PinCapabilities {
-  /** Not reported by Denext 4.24; read in case a runtime does (`false`: it cannot). */
+  /** Not reported by Denext 4.25; read in case a runtime does (`false`: it cannot). */
   readonly alwaysOnTop?: unknown;
   /** Linux: `"wayland"`, `"x11"`, …; `null` on macOS and Windows. */
   readonly sessionType?: unknown;

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.8.23 — 2026-12-05
+
+- Denext 4.25.0 (still on runtime 3.0.0-denext.36). It retries a failed keychain
+  write on Windows, and lets a window's own page lower it from a higher
+  always-on-top level.
+- Fix (macOS): the floating companion and its docks over web tiles no longer
+  cover other apps' full-screen windows when "Show on every Space" is on. They
+  float at the normal always-on-top level again, and rise one level only while a
+  Qutty window is set Always on Top, so Cutie still stays above the pinned
+  window. Unpin it, and the companion comes back down. A dock opened while a
+  window is pinned starts above it. Where the runtime can't change a window's
+  level once it is open (Windows, Linux, older runtimes), nothing changes.
+- The native glass under the companion's card over web pages now also needs
+  Denext 4.25 or later, the first that passes the rounded corners and the
+  always-active blur to the runtime. On the current runtime the companion keeps
+  its CSS glass card, as before.
+
 ## 0.8.22 — 2026-12-05
 
 - The companion's buttons are readable on every theme: the mic, Summarize, voice

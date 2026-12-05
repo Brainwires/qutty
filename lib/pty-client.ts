@@ -173,6 +173,8 @@ import {
   type DemoAgentRelay,
   type DemoPtyState,
 } from "./demo-windows.ts";
+import { createDemoPins } from "./demo-pins.ts";
+import type { CompanionPinState } from "./workspace/pin.ts";
 import {
   closeWindow,
   onCloseRequested,
@@ -519,6 +521,15 @@ export interface PtyBackend {
   companionWindowReady(): Promise<boolean>;
   /** The floating companion gives the keyboard back to the workspace window used last. */
   companionRefocus(): Promise<void>;
+  /**
+   * This workspace window is set Always on Top, or not (told as it changes): the companion's
+   * windows float one level higher while any is (lib/workspace/pin.ts `companionLevel`).
+   */
+  companionPinned(pinned: boolean): Promise<void>;
+  /** Whether some workspace window is set Always on Top (asked by the companion's pages). */
+  companionPinState(): Promise<CompanionPinState>;
+  /** Some workspace window was set Always on Top, or none is any more. */
+  onCompanionPin(cb: (state: CompanionPinState) => void): () => void;
   /**
    * The companion over a web tile: this workspace window's dock opened (again: moved) or closed
    * (desktop/companion-dock.ts). The demo has none (it has no native web view).
@@ -1210,6 +1221,14 @@ export function createDesktopBackend(
     async companionRefocus() {
       await hub.companionRefocus({});
     },
+    async companionPinned(pinned) {
+      await hub.companionPinned({ pinned });
+    },
+    async companionPinState() {
+      return await hub.companionPinState({});
+    },
+    onCompanionPin: (cb) =>
+      onDesktopEvent<CompanionPinState>("hub", "companionPin", cb),
     async companionDock(request) {
       return await hub.companionDock(request);
     },
@@ -2142,6 +2161,7 @@ export function createDemoBackend(): PtyBackend {
     }
     : undefined;
   if (e2eDock) (globalThis as { __e2eDock?: unknown }).__e2eDock = e2eDock;
+  const demoPins = createDemoPins();
   const demoMoves = peerName
     ? createDemoMoves(peerName, {
       exportPty: (id) => exportShell(id),
@@ -2452,6 +2472,10 @@ export function createDemoBackend(): PtyBackend {
     onCompanionWindow: () => () => {},
     companionWindowReady: () => Promise.resolve(false),
     companionRefocus: () => Promise.resolve(),
+    // The demo's pages share the browser's storage: a pinned page raises the companion's page.
+    companionPinned: (pinned) => demoPins.set(pinned),
+    companionPinState: () => demoPins.state(),
+    onCompanionPin: (cb) => demoPins.on(cb),
     // No native web view in a browser page: nothing to dock over.
     companionDock: () => Promise.resolve(DEMO_NO_DOCK),
     companionDockState: () => Promise.resolve(DEMO_NO_DOCK),
