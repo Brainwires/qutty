@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.25 — 2026-12-05
+
 - Runtime 3.0.0-denext.39 (was .36), pinned in deno.json, on Denext 4.25.0. It
   brings V8 15.8, and the runtime calls below.
 - Downloads: the app icon shows a progress bar while web tiles download: the
