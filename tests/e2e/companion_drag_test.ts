@@ -124,7 +124,7 @@ suite("companion drag", (test) => {
   });
 
   test("in its dock over a web tile, in each corner: the window follows the drag and the drop goes to the hub; a click still chats", async (app) => {
-    await app.page.goto(`${app.origin}/companion/dock?pty=demo&test=1`, {
+    await app.page.goto(`${app.origin}/companion/dock/?pty=demo&test=1`, {
       waitUntil: "load",
     });
     const sel = `[data-testid=companion-dock] ${OVERLAY}`;
