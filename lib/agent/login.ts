@@ -30,6 +30,13 @@
  * that owns the tile, which opens it in a web tile beside the login tile. The localhost callback
  * then completes inside Qutty (web tiles show any http(s) page, loopback included).
  *
+ * The handoff: Google (and Apple, Microsoft: {@linkcode HANDOFF_HOSTS}) refuse OAuth in an
+ * embedded web view. When a login's web tile goes to one of their sign-in pages ("Continue with
+ * Google"), the tile does not show it: the login's own sign-in page (the CLI's, whose redirect is
+ * its localhost callback) opens in the system browser instead, the web tile closes, and the card
+ * says the sign-in continues there (app/web-tile.tsx, app/use-agent-tiles.tsx). The callback
+ * still finishes the login, with no code to paste.
+ *
  * Client-safe and pure.
  *
  * @module
@@ -40,6 +47,15 @@ import { loginCommand } from "./tile.ts";
 
 /** Where a login's sign-in page opens: a Qutty web tile, or the system's default browser. */
 export type LoginBrowser = "tile" | "system";
+
+/** A Coding tile's running login, as its card shows it. */
+export interface LoginState {
+  running: boolean;
+  /** Its sign-in page is in a web tile. */
+  inTile: boolean;
+  /** Its web tile went to this provider's sign-in, which continues in the system browser. */
+  handoff?: SignInProvider;
+}
 
 /** The OS the CLI runs on (what `$BROWSER` support depends on). */
 export type LoginOs = "mac" | "linux" | "windows";
@@ -168,6 +184,87 @@ function isLoginUrl(agent: AgentKind | undefined, url: URL): boolean {
   // Claude Code and Codex: only a link whose redirect comes back to this machine. Claude Code's
   // printed manual link (a code to paste) is never opened for it.
   return loopbackRedirect(url);
+}
+
+// ---- Handing a sign-in to the system browser ------------------------------------------------
+
+/** An identity provider whose sign-in refuses embedded web views. */
+export type SignInProvider = "Google" | "Apple" | "Microsoft";
+
+/** One row of {@linkcode HANDOFF_HOSTS}. */
+export interface HandoffHost {
+  /** The host (lower case). */
+  host: string;
+  /** Its subdomains match too (`*.google.com`). */
+  subdomains?: boolean;
+  /** Only these paths (the start of the path), else any. */
+  paths?: readonly string[];
+  provider: SignInProvider;
+}
+
+/**
+ * The sign-in pages a login web tile hands to the system browser: providers that refuse OAuth in
+ * an embedded web view (WKWebView, WebKitGTK, WebView2), which is what a web tile is.
+ *
+ * - Google: "This browser or app may not be secure" (`disallowed_useragent`). Its account pages
+ *   (`accounts.google.com`, and `accounts.youtube.com`, which its sign-in passes through), and
+ *   its OAuth endpoints on any `google.com` host (`/o/oauth2/…`, `/signin/oauth…`).
+ * - Apple: Sign in with Apple (`appleid.apple.com`) has the same rule for embedded views.
+ * - Microsoft: its account sign-in (`login.microsoftonline.com`, `login.live.com`) may refuse
+ *   embedded views too (conditional access, passkeys).
+ *
+ * A host matches itself exactly (a trailing dot aside) or, with `subdomains`, as a suffix after a
+ * dot: `accounts.google.com.evil.example` and `evilgoogle.com` never match. http(s) only.
+ */
+export const HANDOFF_HOSTS: readonly HandoffHost[] = [
+  { host: "accounts.google.com", provider: "Google" },
+  { host: "accounts.youtube.com", provider: "Google" },
+  {
+    host: "google.com",
+    subdomains: true,
+    paths: ["/o/oauth2/", "/signin/oauth"],
+    provider: "Google",
+  },
+  { host: "appleid.apple.com", provider: "Apple" },
+  { host: "login.microsoftonline.com", provider: "Microsoft" },
+  { host: "login.live.com", provider: "Microsoft" },
+];
+
+/**
+ * The provider whose sign-in page `url` is ({@linkcode HANDOFF_HOSTS}), or `undefined` (not
+ * one, not http(s), or not a URL).
+ */
+export function signInProvider(url: string): SignInProvider | undefined {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return undefined;
+  const host = u.hostname.replace(/\.$/, "");
+  for (const row of HANDOFF_HOSTS) {
+    const hostOk = host === row.host ||
+      (row.subdomains === true && host.endsWith(`.${row.host}`));
+    if (!hostOk) continue;
+    if (row.paths && !row.paths.some((p) => u.pathname.startsWith(p))) {
+      continue;
+    }
+    return row.provider;
+  }
+  return undefined;
+}
+
+/**
+ * Whether a web tile going to `url` hands its sign-in to the system browser, and for which
+ * provider: only a login tile (one showing a Coding tile login's sign-in page) does; an ordinary
+ * web tile shows Google like any other site.
+ */
+export function loginHandoff(
+  loginTile: boolean,
+  url: string,
+): SignInProvider | undefined {
+  return loginTile ? signInProvider(url) : undefined;
 }
 
 /** CSI / OSC escape sequences and the other C0 controls but line ends. */

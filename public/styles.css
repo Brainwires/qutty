@@ -7316,6 +7316,11 @@ pre.agent-detail {
   margin-top: 2px;
   color: var(--text-2);
 }
+.agent-auth-handoff {
+  margin-top: 4px;
+  color: var(--text);
+  font-weight: 500;
+}
 .agent-auth-actions {
   display: flex;
   gap: 6px;

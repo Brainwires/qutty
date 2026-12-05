@@ -32,6 +32,7 @@ import {
   type LoginOs,
   type LoginPlan,
   loginPlan,
+  type SignInProvider,
 } from "../lib/agent/login.ts";
 import { navigateWebTile } from "./web-tile.tsx";
 import type { AgentPreset } from "../lib/agent/presets.ts";
@@ -84,6 +85,11 @@ export interface WebLogin {
   label: string;
   /** Finish it in the system browser instead (the web tile closes). */
   system(): void;
+  /**
+   * The page went to `provider`'s sign-in, which refuses embedded browsers: as {@linkcode system},
+   * and the card says the sign-in continues in the browser.
+   */
+  handoff(provider: SignInProvider): void;
 }
 
 /** A Coding tile's login running in a terminal tile (keyed by that terminal's id). */
@@ -98,6 +104,8 @@ interface LoginRun {
   url?: string;
   /** The tail of its output, while its link is looked for ({@linkcode LoginPlan.watch}). */
   out: string;
+  /** Its web tile went to this provider's sign-in, which moved to the system browser. */
+  handoff?: SignInProvider;
 }
 
 /** What the companion asks for when it opens a Coding tile. */
@@ -284,7 +292,13 @@ export function useAgentTiles(o: {
   /** Coding tile `coding`'s login, if one runs: whether its page is in a web tile. */
   const loginState = useCallback((coding: string) => {
     const run = loginFor(coding)?.[1];
-    return run ? { running: true, inTile: run.web !== undefined } : undefined;
+    return run
+      ? {
+        running: true,
+        inTile: run.web !== undefined,
+        ...(run.handoff ? { handoff: run.handoff } : {}),
+      }
+      : undefined;
     // `loginTick` in the deps: a new function (the cards re-render) each time a login changes.
   }, [loginTick]);
   /** Finish Coding tile `coding`'s login in the system browser instead of the web tile. */
@@ -332,7 +346,18 @@ export function useAgentTiles(o: {
   const loginOfWeb = useCallback((webId: string): WebLogin | undefined => {
     for (const run of loginsRef.current.values()) {
       if (run.web !== webId) continue;
-      return { label: run.plan.label, system: () => loginSystem(run.coding) };
+      return {
+        label: run.plan.label,
+        system: () => loginSystem(run.coding),
+        // Google (Apple, Microsoft) refuse embedded browsers: the login's own sign-in page (the
+        // CLI's, whose localhost callback still finishes it) goes to the system browser, as
+        // "Open in system browser instead" does, and the card says so.
+        handoff: (provider) => {
+          if (run.web !== webId) return;
+          run.handoff = provider;
+          loginSystem(run.coding);
+        },
+      };
     }
     return undefined;
   }, [loginSystem, loginTick]);

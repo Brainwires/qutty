@@ -90,6 +90,7 @@ import {
   type WebPage,
 } from "../lib/web/url.ts";
 import type { TerminalEntry } from "../lib/workspace/store.ts";
+import { loginHandoff, type SignInProvider } from "../lib/agent/login.ts";
 
 /** What the workspace gives web tiles. */
 export interface WebTileHooks {
@@ -105,9 +106,10 @@ export interface WebTileHooks {
   openTile?(url: string): void;
   /**
    * Tile `id` shows a Coding tile login's sign-in page (app/use-agent-tiles.tsx): its bar names
-   * the login and offers the system browser instead.
+   * the login and offers the system browser instead, and a sign-in that refuses embedded
+   * browsers (Google, Apple, Microsoft) is handed to the system browser (`handoff`).
    */
-  login?(id: string): { label: string; system(): void } | undefined;
+  login?(id: string): WebTileLogin | undefined;
   /** An alt-tab style cycle is under way: the keyboard stays with the app until it ends. */
   cycling?: boolean;
   /** The home page (Settings → Links → Home page): the toolbar's Home button goes there. */
@@ -129,6 +131,16 @@ export interface WebTileHooks {
   reportDownload?(id: string, download: WebDownload): void;
   /** The OS, for the words the tile uses ("Show in Finder"). */
   platform?: "mac" | "other" | "win";
+}
+
+/** A login tile's login (app/use-agent-tiles.tsx `WebLogin`). */
+export interface WebTileLogin {
+  /** "Claude Code login". */
+  label: string;
+  /** Finish it in the system browser instead (the tile closes). */
+  system(): void;
+  /** The page went to `provider`'s sign-in: the login moves to the system browser. */
+  handoff(provider: SignInProvider): void;
 }
 
 /** Where a web tile is, as its frame knows it (app/tile-cluster.tsx). */
@@ -174,7 +186,7 @@ export interface WebTileView {
   /** The page's title (empty when the engine cannot read it). */
   title: string;
   /** A Coding tile login's sign-in page: the login's name and the system browser instead. */
-  login: { label: string; system(): void } | undefined;
+  login: WebTileLogin | undefined;
   /** Open `url` here (the tile takes the focus), in a new web tile, or in the default browser. */
   openUrl(url: string, where: OpenWhere): void;
   /** Whether the bookmarks bar shows. */
@@ -459,6 +471,28 @@ export function useWebTile(
   const wantsPageRef = useRef(wantsPage);
   wantsPageRef.current = wantsPage;
   const popupAt = useRef(0);
+  /** The login moved to the system browser (once; the tile is closing). */
+  const handedOff = useRef(false);
+  /**
+   * A login tile going to `url`, a sign-in that refuses embedded browsers (Google, Apple,
+   * Microsoft: lib/agent/login.ts `HANDOFF_HOSTS`): the login's own sign-in page opens in the
+   * system browser instead and the tile closes (`true`: the caller goes no further). Denext's web
+   * view has no will-navigate hook, so a page's own navigation is seen as it starts (`load`
+   * `loading`, `url`), and stopped; one the tile starts (the address field) never loads. An
+   * ordinary web tile shows these pages like any other.
+   */
+  const handoff = (url: string): boolean => {
+    if (handedOff.current) return true;
+    const login = hooksRef.current?.login?.(id);
+    const provider = loginHandoff(login !== undefined, url);
+    if (!login || !provider) return false;
+    handedOff.current = true;
+    void viewRef.current?.stop().catch(() => {});
+    login.handoff(provider);
+    return true;
+  };
+  const handoffRef = useRef(handoff);
+  handoffRef.current = handoff;
   const [zoom, setZoomState] = useState(1);
   const zoomRef = useRef(1);
   const [find, setFindState] = useState<FindState>(NO_FIND);
@@ -521,6 +555,8 @@ export function useWebTile(
       };
       offs.push(
         v.on("url", (e) => {
+          // A login tile at Google's sign-in (the load's start was missed): the browser takes it.
+          if (handoffRef.current(e.url)) return;
           setView((s) => ({
             ...s,
             url: e.url,
@@ -536,6 +572,8 @@ export function useWebTile(
           applyZoom(zoomOf(e.url), false);
         }),
         v.on("load", (e) => {
+          // A login tile starting to load Google's sign-in: stopped, the browser takes it.
+          if (e.url && handoffRef.current(e.url)) return;
           setView((s) => ({ ...s, load: e.state }));
           // A new page: what the old one asked for is refused (the runtime does so too).
           if (e.state === "loading") dropPrompts(v);
@@ -592,7 +630,8 @@ export function useWebTile(
         ),
         v.on("new-window", (e) => {
           // A popup opens beside the tile, in a tile of its own; a page that asks for many
-          // gets one a second.
+          // gets one a second. A login tile's Google sign-in popup goes to the browser instead.
+          if (handoffRef.current(e.url)) return;
           const now = Date.now();
           if (!parseWebUrl(e.url) || now - popupAt.current < POPUP_GAP_MS) {
             return;
@@ -729,6 +768,8 @@ export function useWebTile(
     // The native view shows any site, so words that are not an address become a search.
     const url = addressToUrl(input, { search: native });
     if (!url) return false;
+    // A login tile sent to Google's sign-in: never loaded here, the browser takes the login.
+    if (handoffRef.current(url)) return true;
     const v = viewRef.current;
     if (v && engine?.canEmbed(url)) {
       // It refuses only a URL that is not http(s), which `addressToUrl` never returns.

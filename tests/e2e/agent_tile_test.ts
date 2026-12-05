@@ -23,7 +23,7 @@ import { assert, assertEquals } from "@std/assert";
 import { type App, suite, waitFor } from "./harness.ts";
 import { tileSel } from "./ssh_helpers.ts";
 import { linkCalls } from "./link_helpers.ts";
-import { withPages } from "./web_helpers.ts";
+import { goTo, withPages } from "./web_helpers.ts";
 import { openAgent, prompt } from "./agent_helpers.ts";
 import { pickInSub } from "./launch_helpers.ts";
 
@@ -126,6 +126,40 @@ async function showLoginCard(app: App, id: string): Promise<void> {
     "the login card",
   );
   assertEquals(await waitForFooter(app, id), "failed");
+}
+
+/**
+ * The login card's Log in on agent tile `id` (a Claude Code tile, logged out): the fake
+ * `claude auth login` "opens a URL" ($BROWSER, or its printed link) in a web tile. That web tile
+ * (showing the demo's sign-in page) and the login terminal tile.
+ */
+async function loginInWebTile(
+  app: App,
+  id: string,
+): Promise<{ web: string; term: string }> {
+  await showLoginCard(app, id);
+  const before = (await app.tiles()).map((t) => t.id);
+  await app.click(`${tileSel(id)} [data-testid=agent-login]`);
+  const web = await waitFor(
+    () =>
+      app.eval(() =>
+        document.querySelector<HTMLElement>(
+          "[data-testid=tile][data-web=true]",
+        )?.dataset.id ?? null
+      ),
+    5000,
+    "the sign-in web tile",
+  );
+  const address = await app.eval(
+    (sel: string) => document.querySelector<HTMLInputElement>(sel)!.value,
+    `${tileSel(web)} [data-testid=web-address]`,
+  );
+  assert(address.includes("/demo-login/claude"), address);
+  const term = (await app.tiles()).map((t) => t.id).find((t) =>
+    !before.includes(t) && t !== web
+  );
+  assert(term, "the login terminal tile");
+  return { web, term };
 }
 
 /**
@@ -552,25 +586,7 @@ suite("agent tile", (test) => {
 
   test("Log in: the sign-in page in a web tile; the login exits and the card goes, no message sent", async (app) => {
     const id = await openAgent(app);
-    await showLoginCard(app, id);
-    const before = (await app.tiles()).map((t) => t.id);
-    await app.click(`${tileSel(id)} [data-testid=agent-login]`);
-    // The fake `claude auth login` "opens a URL" ($BROWSER, or its printed link): a web tile.
-    const web = await waitFor(
-      () =>
-        app.eval(() =>
-          document.querySelector<HTMLElement>(
-            "[data-testid=tile][data-web=true]",
-          )?.dataset.id ?? null
-        ),
-      5000,
-      "the sign-in web tile",
-    );
-    const address = await app.eval(
-      (sel: string) => document.querySelector<HTMLInputElement>(sel)!.value,
-      `${tileSel(web)} [data-testid=web-address]`,
-    );
-    assert(address.includes("/demo-login/claude"), address);
+    const { web, term } = await loginInWebTile(app, id);
     assert(await app.exists(`${tileSel(web)} [data-testid=web-login]`));
     // While it runs the card offers the system browser instead, not a second login.
     await waitFor(
@@ -579,10 +595,6 @@ suite("agent tile", (test) => {
       "Open in system browser instead",
     );
     assert(!(await app.exists(`${tileSel(id)} [data-testid=agent-login]`)));
-    const term = (await app.tiles()).map((t) => t.id).find((t) =>
-      !before.includes(t) && t !== web
-    );
-    assert(term, "the login terminal tile");
     // The browser "finishes": the login exits 0, its web tile closes, the card goes at once.
     await app.typeInTerminal(term, "\n");
     await waitFor(
@@ -604,6 +616,65 @@ suite("agent tile", (test) => {
       tileSel(id),
     );
     assertEquals(users, ["login please"]);
+  });
+
+  test("Log in: a Google sign-in in the web tile moves to the system browser, with the original URL", async (app) => {
+    const id = await openAgent(app);
+    const { web, term } = await loginInWebTile(app, id);
+    const links = (await linkCalls(app)).length;
+    // "Continue with Google": the login tile goes to Google's sign-in. (The demo's page cannot
+    // navigate itself where the browser engine can see it, so the tile is sent there; the same
+    // check sees a native page's own navigation, popup or not.) Google is never loaded here.
+    await goTo(
+      app,
+      web,
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcallback",
+    );
+    // The login's own sign-in page (its localhost callback) opens in the system browser.
+    const opened = await waitFor(
+      async () =>
+        (await linkCalls(app)).slice(links).find((c) => c.kind === "url") ??
+          null,
+      5000,
+      "the original sign-in page in the system browser",
+    );
+    // The page the login opened (the address field may show it shortened).
+    const sent = new URL(String(opened.url));
+    assertEquals(sent.pathname, "/demo-login/claude");
+    assertEquals(
+      sent.searchParams.get("redirect_uri"),
+      "http://localhost:9/callback",
+    );
+    assert(
+      !(await linkCalls(app)).some((c) =>
+        String(c.url ?? "").includes("accounts.google.com")
+      ),
+      "Google itself is not opened",
+    );
+    // The web tile closes; the login terminal keeps waiting; the card says where it went.
+    await waitFor(
+      async () => !(await app.exists(tileSel(web))),
+      3000,
+      "the sign-in web tile closed",
+    );
+    assert(await app.exists(tileSel(term)), "the login tile still runs");
+    await waitFor(
+      () => app.exists(`${tileSel(id)} [data-testid=agent-login-handoff]`),
+      3000,
+      "the handoff notice",
+    );
+    assertEquals(
+      (await textIn(app, id, "[data-testid=agent-login-handoff]")).trim(),
+      "Google sign-in continues in your browser",
+    );
+    // The browser "finishes": the localhost callback ends the login, the card goes.
+    await app.typeInTerminal(term, "\n");
+    await waitFor(
+      async () =>
+        !(await app.exists(`${tileSel(id)} [data-testid=agent-auth]`)),
+      5000,
+      "the login card gone",
+    );
   });
 
   test("Antigravity Log in: the system browser (Google), and the card goes when it exits", async (app) => {

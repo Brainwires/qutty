@@ -19,7 +19,8 @@
 //   login in a terminal tile: `claude auth login`, `codex login`, `agy acp --login`, its sign-in
 //   page in a web tile beside it or the system browser: lib/agent/login.ts), Log in with system
 //   browser / Open in system browser instead, and Retry (the last message again, the agent
-//   started over so it reads the new login). The card goes as soon as the login tile exits
+//   started over so it reads the new login). A sign-in with Google (Apple, Microsoft) in the web
+//   tile moves to the system browser by itself, and the card says so. The card goes as soon as the login tile exits
 //   logged in, or a focus finds the CLI logged in (app/use-agents.ts `recheckAuth`).
 // - The body (`AgentBody`): the transcript (lib/agent/transcript.ts rows), prose in the UI font and
 //   code in the terminal's — the user's prompts as bubbles, the assistant's markdown, thinking
@@ -143,6 +144,7 @@ import {
   canLoginInTile,
   type LoginBrowser,
   type LoginOs,
+  type LoginState,
 } from "../lib/agent/login.ts";
 import {
   alwaysLabel,
@@ -204,10 +206,11 @@ export interface AgentTileHooks {
    * browser (lib/agent/login.ts; absent: no login card button).
    */
   login?: (tileId: string, browser?: LoginBrowser) => void;
-  /** The login running for the tile, if any: whether its sign-in page is in a web tile. */
-  loginState?: (
-    tileId: string,
-  ) => { running: boolean; inTile: boolean } | undefined;
+  /**
+   * The login running for the tile, if any: whether its sign-in page is in a web tile, and the
+   * provider whose sign-in it handed to the system browser.
+   */
+  loginState?: (tileId: string) => LoginState | undefined;
   /** Move the tile's running login to the system browser (its web tile closes). */
   loginSystem?: (tileId: string) => void;
   /** The OS the CLIs run on: whether a backend's login can use a web tile here. */
@@ -1291,7 +1294,7 @@ function AuthCard(
     /** Move the running login's sign-in page to the system browser. */
     onSystem?: () => void;
     /** The login running for the tile, if any. */
-    login: { running: boolean; inTile: boolean } | undefined;
+    login: LoginState | undefined;
     /** The OS the CLI runs on (whether its login can use a web tile). */
     os: LoginOs;
     onRetry(): void;
@@ -1322,6 +1325,16 @@ function AuthCard(
           </>
         )}
       </div>
+      {login?.handoff && (
+        <div
+          class="agent-auth-handoff"
+          role="status"
+          data-testid="agent-login-handoff"
+          data-provider={login.handoff}
+        >
+          {login.handoff} sign-in continues in your browser
+        </div>
+      )}
       <div class="agent-auth-actions">
         {cmd && props.onLogin && !login && (
           <button
@@ -1338,7 +1351,7 @@ function AuthCard(
             type="button"
             class="btn-quiet agent-btn"
             data-testid="agent-login-system"
-            title="Sign in in the system's default browser (for a Google account, which refuses embedded browsers)"
+            title="Sign in in the system's default browser instead of a web tile"
             onClick={() => props.onLogin!("system")}
           >
             Log in with system browser
@@ -1349,7 +1362,7 @@ function AuthCard(
             type="button"
             class="btn-quiet agent-btn"
             data-testid="agent-login-system"
-            title="Finish signing in in the system's default browser (Google refuses embedded browsers)"
+            title="Finish signing in in the system's default browser"
             onClick={props.onSystem}
           >
             Open in system browser instead

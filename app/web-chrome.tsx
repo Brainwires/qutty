@@ -571,8 +571,8 @@ function FindBar(props: { view: WebTileView }) {
 /** A site asks for permissions: who, what in plain words, Allow / Deny and Remember. */
 /**
  * A Coding tile login's sign-in page (app/use-agent-tiles.tsx): what it is, and the system
- * browser instead (a Google sign-in refuses embedded browsers). The tile closes by itself once
- * the login finishes.
+ * browser instead. A sign-in with Google, Apple or Microsoft moves there by itself
+ * (app/web-tile.tsx `handoff`). The tile closes by itself once the login finishes.
  */
 function LoginBar(props: { login: { label: string; system(): void } }) {
   return (

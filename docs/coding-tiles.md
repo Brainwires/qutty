@@ -165,13 +165,35 @@ to paste at "Paste code here if prompted >". The link it opens in the browser is
 the localhost one. Clicking the printed link was the copy-and-paste login. Qutty
 now never opens a link that does not come back to this machine.
 
-**Google.** Google refuses sign-in in embedded browsers ("This browser or app
-may not be secure"). For a "Continue with Google" sign-in, use **Log in with
-system browser** on the card, or **Open in system browser instead** on the card
-or the web tile's bar while a login runs: the same page opens in your default
-browser, whose localhost callback still finishes the login, and the web tile
-closes. Antigravity (Google only) always uses the system browser, and so does
-Codex on macOS and Windows (the card offers no system-browser button there).
+**Sign in with Google, Apple or Microsoft moves to your browser automatically.**
+These providers refuse sign-in in embedded browsers ("This browser or app may
+not be secure"), and a web tile is one. When the login's web tile goes to one of
+their sign-in pages (you click "Continue with Google", in the page or in a
+popup), Qutty does not load it there: it opens the login's own sign-in page in
+your default browser, closes the web tile, and the card says "Google sign-in
+continues in your browser". Sign in there; the CLI's localhost callback still
+finishes the login, with no code to paste, and the card goes. Only a login's web
+tile does this: an ordinary web tile shows Google like any other site.
+
+The sign-in pages handed to the browser (`HANDOFF_HOSTS` in
+`lib/agent/login.ts`):
+
+| Provider  | Hosts                                                                                                      |
+| --------- | ---------------------------------------------------------------------------------------------------------- |
+| Google    | `accounts.google.com`, `accounts.youtube.com`; `/o/oauth2/…` and `/signin/oauth…` on any `google.com` host |
+| Apple     | `appleid.apple.com`                                                                                        |
+| Microsoft | `login.microsoftonline.com`, `login.live.com`                                                              |
+
+A host matches exactly or, for `google.com`, as a subdomain; look-alikes such as
+`accounts.google.com.evil.example` never do. Denext's web view has no
+will-navigate hook, so a page's own navigation is caught as its load starts and
+stopped there; one Qutty starts (the address field) is never loaded.
+
+You can also pick the browser yourself: **Log in with system browser** on the
+card, or **Open in system browser instead** on the card or the web tile's bar
+while a login runs. Antigravity (Google only) always uses the system browser,
+and so does Codex on macOS and Windows (the card offers no system-browser button
+there).
 
 **The card goes at once.** When the login tile exits with success, its web tile
 closes and Qutty asks the CLI whether you are logged in (`claude auth status`,

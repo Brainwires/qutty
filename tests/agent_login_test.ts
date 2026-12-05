@@ -10,11 +10,15 @@ import {
   authUrlIn,
   canLoginInTile,
   defaultLoginBrowser,
+  HANDOFF_HOSTS,
+  loginHandoff,
   type LoginOs,
   loginPlan,
   RECHECK_GAP_MS,
   recheckVerdict,
   shouldRecheck,
+  type SignInProvider,
+  signInProvider,
 } from "../lib/agent/login.ts";
 import { AgentSessions, type AgentUpdate } from "../lib/agent/sessions.ts";
 import { DemoAccount, DemoAgentAdapter } from "../lib/agent/demo.ts";
@@ -266,4 +270,89 @@ Deno.test("re-check: a login that failed keeps the card; with no status command,
     assertEquals(sessions.snapshot("agent-1")!.transcript.auth, undefined);
     sessions.stopAll();
   }
+});
+
+Deno.test("handoff hosts: Google, Apple and Microsoft sign-in pages, only those, http(s) only", () => {
+  const cases: [string, SignInProvider | undefined][] = [
+    // Google: its account pages, any path; its OAuth endpoints on any google.com host.
+    ["https://accounts.google.com/", "Google"],
+    ["https://accounts.google.com/v3/signin/identifier?flowName=x", "Google"],
+    ["https://accounts.google.com/o/oauth2/v2/auth?client_id=x", "Google"],
+    ["https://ACCOUNTS.GOOGLE.COM./signin", "Google"],
+    ["https://accounts.youtube.com/accounts/SetSID", "Google"],
+    ["https://www.google.com/o/oauth2/auth?x=1", "Google"],
+    ["https://google.com/signin/oauth/consent", "Google"],
+    ["https://oauth2.google.com/o/oauth2/token", "Google"],
+    ["http://accounts.google.com/", "Google"],
+    // Apple, Microsoft.
+    ["https://appleid.apple.com/auth/authorize?client_id=x", "Apple"],
+    [
+      "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      "Microsoft",
+    ],
+    ["https://login.live.com/oauth20_authorize.srf", "Microsoft"],
+    // Ordinary Google, Apple and Microsoft pages: not a sign-in.
+    ["https://www.google.com/", undefined],
+    ["https://www.google.com/search?q=accounts.google.com", undefined],
+    ["https://mail.google.com/mail/", undefined],
+    ["https://www.apple.com/", undefined],
+    ["https://www.microsoft.com/", undefined],
+    // Look-alikes.
+    ["https://accounts.google.com.evil.example/o/oauth2/auth", undefined],
+    ["https://evilgoogle.com/o/oauth2/auth", undefined],
+    ["https://google.com.evil.example/o/oauth2/auth", undefined],
+    ["https://xaccounts.google.com/", undefined],
+    ["https://appleid.apple.com.evil.example/", undefined],
+    ["https://login.live.com.evil.example/", undefined],
+    ["https://evil.example/?next=https://accounts.google.com/", undefined],
+    ["https://evil.example/accounts.google.com/o/oauth2/auth", undefined],
+    ["https://accounts.google.com@evil.example/", undefined],
+    // http(s) only.
+    ["javascript:location='https://accounts.google.com/'", undefined],
+    ["ftp://accounts.google.com/", undefined],
+    ["data:text/html,accounts.google.com", undefined],
+    ["accounts.google.com", undefined],
+    ["", undefined],
+    // The CLIs' own sign-in pages stay in the tile.
+    [
+      "https://claude.ai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback",
+      undefined,
+    ],
+    [
+      "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback",
+      undefined,
+    ],
+  ];
+  for (const [url, want] of cases) {
+    assertEquals(signInProvider(url), want, url);
+  }
+  // A small table, every row a lower-case host and a provider.
+  assert(HANDOFF_HOSTS.length > 0 && HANDOFF_HOSTS.length <= 12);
+  for (const row of HANDOFF_HOSTS) {
+    assertEquals(row.host, row.host.toLowerCase());
+    assert(["Google", "Apple", "Microsoft"].includes(row.provider));
+  }
+});
+
+Deno.test("handoff decision: a login tile only; ordinary web tiles show Google as any site", () => {
+  const google = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x";
+  assertEquals(loginHandoff(true, google), "Google");
+  assertEquals(loginHandoff(false, google), undefined);
+  assertEquals(
+    loginHandoff(true, "https://appleid.apple.com/auth/authorize"),
+    "Apple",
+  );
+  assertEquals(
+    loginHandoff(false, "https://login.microsoftonline.com/common"),
+    undefined,
+  );
+  // A login tile's own page (the CLI's) and any other page stay in the tile.
+  assertEquals(
+    loginHandoff(
+      true,
+      "https://claude.ai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A9%2Fcallback",
+    ),
+    undefined,
+  );
+  assertEquals(loginHandoff(true, "https://www.google.com/"), undefined);
 });

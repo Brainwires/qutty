@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix: signing in to a Coding tile's login with Google no longer stops at "This
+  browser or app may not be secure". Google (and Apple, Microsoft) refuse
+  sign-in in embedded browsers, which a web tile is. When the login's web tile
+  goes to their sign-in page ("Continue with Google", in the page or a popup),
+  Qutty opens the login's own sign-in page in your default browser instead,
+  closes the web tile, and the card says "Google sign-in continues in your
+  browser". The CLI's localhost callback still finishes the login, with no code
+  to paste. Ordinary web tiles are not affected.
+
 ## 0.8.24 — 2026-12-05
 
 - Coding tiles: logging in no longer means copying a code. **Log in** on the
