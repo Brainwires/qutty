@@ -4795,7 +4795,7 @@ html:has(.floating-companion) body {
 }
 .companion-overlay .bubble-from > span:first-child {
   font-weight: 600;
-  color: var(--companion-wire-edge);
+  color: var(--companion-button-fg);
 }
 .companion-overlay .bubble-cite {
   margin: 4px 0 0;
