@@ -47,6 +47,7 @@ suite("windows keys", (test) => {
       assertEquals(app.platform, "win");
       // Ctrl+Alt+N is by bar number: the bar in the order the tiles were opened.
       await app.setBarOrder("created");
+      await app.closeSettings();
       const a = (await app.focusedId())!;
       // Ctrl+Shift+T: a new tile (the harness spells it for the `win` scheme).
       const b = await app.newTerminal("shortcut");
@@ -102,6 +103,7 @@ suite("windows keys", (test) => {
     "AltGr (Ctrl+Alt) that types a character goes to the terminal, not to a tile",
     async (app) => {
       await app.setBarOrder("created");
+      await app.closeSettings();
       const a = (await app.focusedId())!;
       const b = await app.newTerminal();
       await app.focusTerminalInput(b);
