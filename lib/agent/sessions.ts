@@ -48,6 +48,7 @@ import {
   transcriptText,
   withNotice,
 } from "./transcript.ts";
+import { type RecheckReason, recheckVerdict } from "./login.ts";
 import type { TileStatus } from "../hub/protocol.ts";
 import type { WaitDetail } from "../hub/hooks.ts";
 
@@ -160,6 +161,12 @@ export interface AgentSessionsDeps {
    * (lib/demo-windows.ts).
    */
   idBase?: number;
+  /**
+   * Whether a session's backend is logged in, as its CLI says (`claude auth status`, `codex login
+   * status`: lib/agent/login.ts `authStatusCommand`); `undefined` when it cannot tell. Absent:
+   * never asked.
+   */
+  authStatus?(spec: AgentSessionSpec): Promise<boolean | undefined>;
 }
 
 interface Session {
@@ -418,6 +425,28 @@ export class AgentSessions {
     if (!s || s.stopped || !s.last || s.transcript.running) return false;
     this.#stopAdapter(s);
     void this.#dispatch(s, s.last);
+    return true;
+  }
+
+  /**
+   * Ask the backend's CLI again whether it is logged in, while the login card shows (its login
+   * tile exited, `reason: "login"`; the tile or the app came back into focus, `"focus"`): logged
+   * in clears the card and lets the agent go, so the next message starts it on the new login;
+   * still logged out keeps it (lib/agent/login.ts `recheckVerdict`). True when the card is gone.
+   */
+  async recheckAuth(
+    id: string,
+    reason: RecheckReason,
+    loginOk = false,
+  ): Promise<boolean> {
+    const s = this.#sessions.get(id);
+    if (!s || s.stopped) return false;
+    if (!s.transcript.auth) return true;
+    const status = await this.#deps.authStatus?.(s.spec).catch(() => undefined);
+    if (s.stopped || !s.transcript.auth) return !s.stopped;
+    if (recheckVerdict(status, reason, loginOk) === "keep") return false;
+    if (!s.transcript.running) this.#stopAdapter(s);
+    this.#emit(s, { kind: "auth", ok: true, at: this.#now() });
     return true;
   }
 

@@ -423,6 +423,8 @@ function WorkspaceView() {
     if (isAgentTile(stateRef.current.terminals, id)) {
       agentsRef.current?.store?.close(id);
     }
+    // A Coding tile's login tile closed before its login ended: no longer a login.
+    agentsRef.current?.loginExited(id, { exitCode: -1, signal: "closed" });
     managerRef.current?.dispose(id);
     sshRef.current.forget(id);
     run({ type: "remove", id });
@@ -483,6 +485,7 @@ function WorkspaceView() {
       webControl.onView(id, view);
     },
     openTile: (url) => void openWebTile(url),
+    login: (id) => agentsRef.current?.loginOfWeb(id),
     cycling,
     home: state.settings.links.home,
     bookmarksBar: state.settings.links.bookmarksBar,
@@ -864,6 +867,10 @@ function WorkspaceView() {
     nextId: () => `t${++seqRef.current}`,
     openTile,
     openUrl: openAgentUrl,
+    openWebTile,
+    openInBrowser: (url) => linksRef.current.openInBrowser(url),
+    canEmbed: (url) => webEngine?.canEmbed(url) ?? false,
+    os: platform === "mac" ? "mac" : platform === "win" ? "windows" : "linux",
     closeTile: closeTerminal,
     refocus,
     ...(companionOnHere ? { dictation } : {}),
@@ -874,6 +881,20 @@ function WorkspaceView() {
     ...(state.worktree ? { worktree: state.worktree.path } : {}),
   });
   agentsRef.current = agentTiles;
+  // `qutty-hook open <url>` from one of this page's terminals: a login tile's sign-in page opens
+  // as its login says; any other terminal's link opens as a clicked one does (Settings → Links).
+  const openBackend = ready ? managerRef.current?.backend : undefined;
+  useEffect(() => {
+    if (!openBackend) return;
+    return openBackend.onHubOpen(({ ptyId, url }) => {
+      if (agentsRef.current?.hubOpen(ptyId, url)) return;
+      const manager = managerRef.current;
+      const mine = stateRef.current.terminals.some((t) =>
+        manager?.ptyId(t.id) === ptyId
+      );
+      if (mine) linksRef.current.openLink(url);
+    });
+  }, [openBackend]);
 
   // Source Control tiles (app/scm-tile.tsx) and worktree workspaces (lib/scm/worktrees.ts).
   const scmTiles = useScmTiles({
@@ -995,6 +1016,8 @@ function WorkspaceView() {
       : getPtyBackend();
     const manager = new TerminalManager(backend, {
       onExit: (id, exit) => {
+        // A Coding tile's login tile: logged in clears its card and closes its sign-in page.
+        agentsRef.current?.loginExited(id, exit);
         // An agent tool that ends cleanly takes its tile with it (no shell is left behind); one
         // that fails keeps it, so its error and the exit banner can be read.
         const agent = managerRef.current?.profile(id)?.kind === "agent" &&
@@ -1019,6 +1042,8 @@ function WorkspaceView() {
       },
       onRestart: (id) => dispatch({ type: "restarted", id, now: Date.now() }),
       onActivity: (id) => dispatch({ type: "activity", id }),
+      // A login tile's output, read for its sign-in link (the fallback: lib/agent/login.ts).
+      onOutput: (id, data) => agentsRef.current?.loginOutput(id, data),
       // The shell needs a moment to start its foreground process before `info` is meaningful.
       onSpawned: (id) => setTimeout(() => void pollTitle(id), 400),
       onLink: (id, hit, e, how) =>

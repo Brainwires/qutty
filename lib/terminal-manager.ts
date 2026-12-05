@@ -117,6 +117,11 @@ export interface TerminalManagerEvents {
   onSpawned?(id: string): void;
   /** Output arrived (throttled to one call per `ACTIVITY_THROTTLE_MS` per terminal). */
   onActivity(id: string): void;
+  /**
+   * Terminal `id`'s output, every chunk (a Coding tile's login tile is read for its sign-in link:
+   * lib/agent/login.ts `authUrlIn`). Keep it cheap: it runs on all output.
+   */
+  onOutput?(id: string, data: string): void;
   /** A shortcut the workspace owns was pressed while xterm had focus: decline it. */
   isWorkspaceShortcut(e: KeyLike): boolean;
   /** A spawn failed (the message is already on screen). */
@@ -852,6 +857,7 @@ export class TerminalManager {
     m.unsubs.push(this.#backend.onData(ptyId, (data) => {
       if (m.disposed) return;
       m.term.write(data);
+      this.#events.onOutput?.(m.id, data);
       const now = Date.now();
       if (now - m.lastActivity >= ACTIVITY_THROTTLE_MS) {
         m.lastActivity = now;
@@ -885,6 +891,7 @@ export class TerminalManager {
       ollamaModel?: string;
       sandbox?: boolean;
       cwd?: string;
+      loginBrowser?: boolean;
     }
   > {
     const sandbox = profile.kind !== "ssh" && profile.sandbox
@@ -900,7 +907,11 @@ export class TerminalManager {
       case "agent":
         // `agent` lets the hub add the flags that connect it (desktop/hub.ts).
         if (profile.plain) {
-          return { program: profile.program, args: profile.args ?? [] };
+          return {
+            program: profile.program,
+            args: profile.args ?? [],
+            ...(profile.loginBrowser ? { loginBrowser: true } : {}),
+          };
         }
         return profile.ollamaModel !== undefined
           ? {

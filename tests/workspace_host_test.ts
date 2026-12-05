@@ -333,6 +333,12 @@ Deno.test("hub routing: tiles and closes to every window, an agent's question to
   assertEquals(hubEventTarget(r, "tiles", {}), {});
   assertEquals(hubEventTarget(r, "askClosed", { id: "a" }), {});
   assertEquals(hubEventTarget(r, "ask", { from: "pty-1" }), { window: "main" });
+  // `qutty-hook open` (a login tile's $BROWSER): the window showing that terminal, not the
+  // active one; an unknown terminal's goes to every window (each page checks its own).
+  assertEquals(hubEventTarget(r, "open", { tileId: "pty-1", url: "x" }), {
+    window: "main",
+  });
+  assertEquals(hubEventTarget(r, "open", { tileId: "pty-9", url: "x" }), {});
   // The companion's question, its replies and commands: the active window.
   assertEquals(hubEventTarget(r, "ask", { from: "companion" }), {
     window: "w2",

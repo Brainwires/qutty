@@ -120,6 +120,7 @@ import type looksExtension from "../desktop/companion-looks.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
+import type { RecheckReason } from "./agent/login.ts";
 import { createDemoInstalls, type DemoInstallRun } from "./install-demo.ts";
 import { baseName } from "./ssh-ui.ts";
 import {
@@ -224,6 +225,11 @@ export interface PtySpawnOptions {
   ollamaModel?: string;
   /** Run it in the window's shared Docker sandbox (`docker exec` into its container). */
   sandbox?: boolean;
+  /**
+   * A Coding tile's login whose sign-in page opens in a Qutty web tile: the hub sets `$BROWSER`
+   * to its opener (desktop/hub.ts; lib/agent/login.ts).
+   */
+  loginBrowser?: boolean;
 }
 
 /** What `spawn` returns. */
@@ -499,6 +505,11 @@ export interface PtyBackend {
   onCompanion(cb: (update: CompanionUpdate) => void): () => void;
   /** A `qutty-hook say` message for the companion's bubble. */
   onHubSay(cb: (say: SayEvent) => void): () => void;
+  /**
+   * `qutty-hook open <url>` in terminal `ptyId` (a Coding tile's login tile's `$BROWSER`): the
+   * page that shows that terminal opens the URL.
+   */
+  onHubOpen(cb: (open: { ptyId: string; url: string }) => void): () => void;
   /** A companion command for the page (spawn / close / focus a tile); answer with `hubControlDone`. */
   onHubControl(
     cb: (request: { requestId: string; command: ControlCommand }) => void,
@@ -597,6 +608,16 @@ export interface PtyBackend {
   ): Promise<AgentSnapshot | null>;
   /** Send the last message again, the agent started over (after a login); false: nothing to. */
   agentRetry(id: string): Promise<boolean>;
+  /**
+   * Ask the backend's CLI again whether it is logged in, while the login card shows (its login
+   * tile exited, `loginOk` when with 0; or the tile came back into focus): true when the card is
+   * gone (lib/agent/sessions.ts `recheckAuth`).
+   */
+  agentAuthCheck(
+    id: string,
+    reason: RecheckReason,
+    loginOk: boolean,
+  ): Promise<boolean>;
   /** Rename the agent tile (its hub name); the name it got (rejects with the reason). */
   agentRename(id: string, name: string): Promise<string>;
   /**
@@ -894,6 +915,23 @@ export function createDesktopBackend(
       seenControls.add(e.requestId);
       controls.emit({ requestId: e.requestId, command: e.command });
     });
+  };
+  const opens = fanout<{ ptyId: string; url: string }>();
+  const seenOpens = new Set<string>();
+  let listeningOpens = false;
+  /** `qutty-hook open` (desktop/hub.ts `HubOpenEvent`), once each, never a replayed one. */
+  const listenOpens = () => {
+    if (listeningOpens) return;
+    listeningOpens = true;
+    onDesktopEvent<{ id: string; tileId: string; url: string; at?: number }>(
+      "hub",
+      "open",
+      (e) => {
+        if (!fresh(e) || seenOpens.has(e.id)) return;
+        seenOpens.add(e.id);
+        opens.emit({ ptyId: e.tileId, url: e.url });
+      },
+    );
   };
 
   const listenHub = () => {
@@ -1203,6 +1241,10 @@ export function createDesktopBackend(
       listenCompanion();
       return says.on(cb);
     },
+    onHubOpen: (cb) => {
+      listenOpens();
+      return opens.on(cb);
+    },
     onHubControl: (cb) => {
       listenCompanion();
       return controls.on(cb);
@@ -1279,6 +1321,9 @@ export function createDesktopBackend(
     },
     async agentRetry(id) {
       return await hub.agentRetry({ id });
+    },
+    async agentAuthCheck(id, reason, loginOk) {
+      return await hub.agentAuthCheck({ id, reason, loginOk });
     },
     async agentRename(id, name) {
       return await hub.agentRename({ id, name });
@@ -1457,6 +1502,51 @@ const demoAgentOf = (program: string | undefined) =>
       a.path === program || a.name === program
     );
 
+/**
+ * A Coding tile's login CLI the demo fakes (`claude auth login`, `codex login`, `agy acp --login`:
+ * lib/agent/tile.ts `loginCommand`): which demo account it logs in.
+ */
+function demoLoginOf(
+  program: string | undefined,
+  args: readonly string[] | undefined,
+):
+  | { backend: "claude" | "codex" | "antigravity"; command: string }
+  | undefined {
+  const name = program?.replace(/^.*[\\/]/, "");
+  const line = [name, ...(args ?? [])].join(" ");
+  if (line === "claude auth login") return { backend: "claude", command: line };
+  if (line === "codex login") return { backend: "codex", command: line };
+  if (line === "agy acp --login") {
+    return { backend: "antigravity", command: line };
+  }
+  return undefined;
+}
+
+/**
+ * The sign-in page the demo's fake login opens: a loopback page (the browser demo's web tiles show
+ * only those) whose redirect comes back to this machine, as Claude Code's and Codex's do;
+ * Antigravity's is its out-of-band Google link.
+ */
+function demoLoginUrl(backend: string): string {
+  return backend === "antigravity"
+    ? "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=demo"
+    : `http://localhost:9/demo-login/${backend}?redirect_uri=${
+      encodeURIComponent("http://localhost:9/callback")
+    }&state=demo`;
+}
+
+/** A fake CLI login: its sign-in page, then logged in on Enter (the browser "finished"). */
+interface DemoLoginRun {
+  command: string;
+  url: string;
+  /** Opened through `$BROWSER` (Qutty's opener, a `qutty-hook open`), else only printed. */
+  opener: boolean;
+  /** `qutty-hook open <url>` from this terminal. */
+  open(url: string): void;
+  /** The account is logged in. */
+  done(): void;
+}
+
 /** What a demo terminal pretends to run: the demo shell (under a name), ssh, or an agent tool. */
 interface DemoMode {
   /** The shell's name (`info` reports it): `demo-sh`, or the picked shell's. */
@@ -1465,6 +1555,8 @@ interface DemoMode {
   remote?: { user: string; host: string };
   /** A fake agent tool. */
   agent?: { name: string; label: string };
+  /** A fake Coding tile login (`demoLoginOf`). */
+  login?: DemoLoginRun;
   /** A fake `ollama pull` first (`done` adds the model to the demo's list). */
   pull?: { done(): void };
   /** A fake install (lib/install-demo.ts): the command, a result line, its exit status. */
@@ -1514,6 +1606,26 @@ class DemoShell {
     const agent = this.mode.agent;
     const pull = this.mode.pull;
     const install = this.mode.install;
+    const login = this.mode.login;
+    if (login) {
+      // A fake CLI login: the page opens its sign-in page (its `$BROWSER` is Qutty's opener) or
+      // finds the link in this output; Enter stands for the browser finishing the sign-in.
+      this.out(
+        `${BOLD}$ ${login.command}${RESET}\r\n\r\n` +
+          `${DIM}demo backend — a fake login, nothing is signed in to${RESET}\r\n\r\n` +
+          `Opening browser to sign in…\r\n`,
+      );
+      if (login.opener) login.open(login.url);
+      else {
+        this.out(
+          `If your browser did not open, navigate to this URL to authenticate:\r\n\r\n${login.url}\r\n\r\n`,
+        );
+      }
+      this.out(
+        `${DIM}Waiting for the browser… (demo: Enter finishes the sign-in, Ctrl-C cancels)${RESET}\r\n`,
+      );
+      return;
+    }
     if (install) {
       this.out(
         `${BOLD}$ ${install.command}${RESET}\r\n\r\n` +
@@ -1662,6 +1774,20 @@ class DemoShell {
 
   input(data: string): void {
     if (this.exited) return;
+    const login = this.mode.login;
+    if (login) {
+      if (data.includes("\x03")) {
+        this.out("^C\r\nLogin cancelled.\r\n");
+        this.exited = true;
+        this.exit({ exitCode: 1, signal: null });
+      } else if (/[\r\n]/.test(data)) {
+        login.done();
+        this.out(`${fg(78)}Login successful.${RESET}\r\n`);
+        this.exited = true;
+        this.exit({ exitCode: 0, signal: null });
+      }
+      return;
+    }
     if (this.jobTimer) {
       if (!data.includes("\x03")) return;
       clearTimeout(this.jobTimer);
@@ -2127,7 +2253,17 @@ export function createDemoBackend(): PtyBackend {
       setStatus: (id, status, note) => hub.setStatus(id, status, note),
       rename: (id, name) => hub.rename(id, name),
     },
+    // `claude auth status` / `codex login status` as the demo's accounts say; Antigravity has
+    // no such command (its login tile's exit decides).
+    authStatus: (spec) =>
+      Promise.resolve(
+        spec.agent === "antigravity"
+          ? undefined
+          : agentAccount.status(spec.agent ?? "claude"),
+      ),
   });
+  // `qutty-hook open` from the demo's fake logins (`demoLoginOf`).
+  const hubOpens = fanout<{ ptyId: string; url: string }>();
   // The e2e suite ends a session as the app quitting would (a resume reads its history then).
   if (pageParam("test") === "1") {
     (globalThis as { __e2eAgents?: unknown }).__e2eAgents = agents;
@@ -2204,8 +2340,9 @@ export function createDemoBackend(): PtyBackend {
       shells.delete(id);
       hub.remove(id);
     }
-    const { pull: _pull, install: _install, ...mode } = shell?.mode ??
-      { name: "demo-sh" };
+    const { pull: _pull, install: _install, login: _login, ...mode } =
+      shell?.mode ??
+        { name: "demo-sh" };
     return {
       shell: shell
         ? { cols: shell.cols, rows: shell.rows, cwd: shell.cwd, mode }
@@ -2255,6 +2392,8 @@ export function createDemoBackend(): PtyBackend {
     agentRestart: (id: string, patch: AgentRestartPatch) =>
       attempt(() => agents.restart(id, patch) ?? null),
     agentRetry: (id: string) => attempt(() => agents.retry(id)),
+    agentAuthCheck: (id: string, reason: RecheckReason, loginOk: boolean) =>
+      agents.recheckAuth(id, reason, loginOk),
     agentRename: (id: string, name: string) =>
       attempt(() => agents.rename(id, name)),
     agentRevert: async (id: string, files: RevertTarget[]) => {
@@ -2335,7 +2474,16 @@ export function createDemoBackend(): PtyBackend {
       const pulling = viaOllama?.pull;
       // An install tile's script (lib/install.ts): the demo's fake installer.
       const install = installs.command(options.program, options.args);
+      // A Coding tile's login (lib/agent/login.ts): the demo's fake one.
+      const loginOf = demoLoginOf(options.program, options.args);
       const id = `demo-${++next}`;
+      const login: DemoLoginRun | undefined = loginOf && {
+        command: loginOf.command,
+        url: demoLoginUrl(loginOf.backend),
+        opener: options.loginBrowser === true,
+        open: (url) => hubOpens.emit({ ptyId: id, url }),
+        done: () => agentAccount.login(loginOf.backend),
+      };
       const shell = newShell(
         id,
         options.cols,
@@ -2344,14 +2492,23 @@ export function createDemoBackend(): PtyBackend {
           name: options.shell ? baseName(options.shell) : "demo-sh",
           ...(remote ? { remote } : {}),
           ...(options.sandbox ? { sandbox: true } : {}),
-          ...(agent ? { agent: { name: agent.name, label: agent.label } } : {}),
+          ...(login
+            ? { login }
+            : agent
+            ? { agent: { name: agent.name, label: agent.label } }
+            : {}),
           ...(pulling ? { pull: { done: () => ollama.pulled(pulling) } } : {}),
           ...(install ? { install } : {}),
         },
       );
       shells.set(id, shell);
       session.recordSpawn(id, options.cols, options.rows);
-      hub.add(id, agent?.name, options.sandbox === true, launched?.model);
+      hub.add(
+        id,
+        login ? undefined : agent?.name,
+        options.sandbox === true,
+        launched?.model,
+      );
       // Like a real shell, output arrives after spawn resolves (and is buffered until onData).
       setTimeout(() => {
         if (shells.get(id) === shell) shell.start(); // not if killed already
@@ -2465,6 +2622,7 @@ export function createDemoBackend(): PtyBackend {
       hub.companion.controlDone(requestId, result),
     onCompanion: (cb) => hubCompanion.on(cb),
     onHubSay: (cb) => hubSays.on(cb),
+    onHubOpen: (cb) => hubOpens.on(cb),
     onHubControl: (cb) => hubControls.on(cb),
     // A browser page cannot open a window of its own: Floating is grayed out there.
     companionWindow: () => Promise.resolve(DEMO_NO_WINDOW),
@@ -2521,6 +2679,7 @@ export function createDemoBackend(): PtyBackend {
     agentQueue: routed("agentQueue"),
     agentRestart: routed("agentRestart"),
     agentRetry: routed("agentRetry"),
+    agentAuthCheck: routed("agentAuthCheck"),
     agentRename: routed("agentRename"),
     agentRevert: routed("agentRevert"),
     agentStop: routed("agentStop"),

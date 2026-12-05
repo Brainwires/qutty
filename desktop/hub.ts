@@ -169,6 +169,7 @@ import {
   type HubPaths,
   hubPaths,
   isWindowsHub,
+  loginBrowserPath,
 } from "../lib/hub/launch.ts";
 import {
   dshPatch,
@@ -186,7 +187,11 @@ import {
   integrationStatus,
   uninstallIntegration,
 } from "../lib/hub/integration.ts";
-import { QUTTY_HOOK_SCRIPT, QUTTY_MCP_SCRIPT } from "../lib/hub/scripts.ts";
+import {
+  QUTTY_BROWSER_SCRIPT,
+  QUTTY_HOOK_SCRIPT,
+  QUTTY_MCP_SCRIPT,
+} from "../lib/hub/scripts.ts";
 import {
   QUTTY_AGENT_SCRIPT,
   QUTTY_BASH_PLUGIN,
@@ -250,6 +255,7 @@ import {
   agentStartInput,
   agentStartRequest,
   answerAgentInput,
+  authCheckInput,
   claudeHistory,
   filesInput,
   idInput,
@@ -357,6 +363,8 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
   } else {
     await writeIfChanged(paths.mcp, QUTTY_MCP_SCRIPT, 0o755);
     await writeIfChanged(paths.hook, QUTTY_HOOK_SCRIPT, 0o755);
+    const browser = loginBrowserPath(paths);
+    if (browser) await writeIfChanged(browser, QUTTY_BROWSER_SCRIPT, 0o755);
   }
   await writeIfChanged(paths.claudeMcpConfig, claudeMcpConfig(paths), 0o644);
   await writeIfChanged(paths.claudeHooks, claudeHooksSettings(paths), 0o644);
@@ -476,7 +484,19 @@ export type HubEvent =
   | "companion"
   | "say"
   | "agent"
-  | "companionWindow";
+  | "companionWindow"
+  | "open";
+
+/**
+ * The `open` event: `qutty-hook open <url>` from terminal `tileId` (a login tile's `$BROWSER`,
+ * lib/agent/login.ts). `id` tells a replayed event apart.
+ */
+export interface HubOpenEvent {
+  id: string;
+  tileId: string;
+  url: string;
+  at: number;
+}
 
 export interface HubServiceOptions {
   home: string;
@@ -824,10 +844,21 @@ export class HubService {
       rows: number;
       /** Runs in the shared Docker sandbox: reached over TCP + token, not a unix socket. */
       sandbox?: { alsoOn: readonly string[] };
+      /**
+       * A Coding tile's login whose sign-in page opens in a web tile: `$BROWSER` is Qutty's
+       * opener (lib/agent/login.ts).
+       */
+      loginBrowser?: boolean;
     },
   ): { env: Record<string, string>; pathPrepend?: string; args: string[] } {
     if (info.sandbox) return this.#spawningSandboxed(id, info, info.sandbox);
     const env = this.#tileEndpoint(id);
+    const browser = info.loginBrowser
+      ? loginBrowserPath(this.paths)
+      : undefined;
+    const opener: Record<string, string> = browser && fileExists(browser)
+      ? { BROWSER: browser }
+      : {};
     this.#mirrors.set(id, new ScreenMirror(info.cols, info.rows));
     this.core.addTile({
       id,
@@ -847,7 +878,7 @@ export class HubService {
       })
       : { args: [], env: {} };
     return {
-      env: { ...wiring.env, ...env },
+      env: { ...wiring.env, ...env, ...opener },
       pathPrepend: this.paths.bin,
       args: wiring.args,
     };
@@ -1060,6 +1091,20 @@ export class HubService {
     identity: HubIdentity,
   ): Promise<FirstLineDecision> {
     if (identity.role !== "tile") return { action: "mcp" };
+    const open = parseOpenLine(line);
+    if (open !== undefined) {
+      if (!open) {
+        return { action: "close", reply: '{"error":"not an http(s) URL"}' };
+      }
+      const event: HubOpenEvent = {
+        id: newToken().slice(0, 16),
+        tileId: identity.tileId,
+        url: open,
+        at: Date.now(),
+      };
+      this.#emit("open", event);
+      return { action: "close", reply: '{"ok":true}' };
+    }
     const say = parseSayLine(line);
     if (say) {
       const from = this.core.registry.get(identity.tileId)?.name ??
@@ -1332,6 +1377,32 @@ export class HubService {
 function newToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The longest URL `qutty-hook open` hands over (a web tile keeps no longer one). */
+const MAX_OPEN_URL = 8192;
+
+/**
+ * A `qutty-hook open` line: `{"qutty":"open","url":"https://…"}` → the URL; `null` for an open
+ * line whose URL is not http(s); `undefined` for any other line.
+ */
+export function parseOpenLine(line: string): string | null | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (typeof v !== "object" || v === null) return undefined;
+  const { qutty, url } = v as { qutty?: unknown; url?: unknown };
+  if (qutty !== "open") return undefined;
+  if (typeof url !== "string" || url.length > MAX_OPEN_URL) return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A `qutty-hook say` line: `{"qutty":"say","args":["text",…]}` → its arguments, else `undefined`. */
@@ -1818,6 +1889,7 @@ export default defineDesktopExtension({
     "companionWindow",
     "companionDock",
     "companionDockDrop",
+    "open",
   ],
   setup: (host) => {
     // Never throw into the app's startup: a hub that cannot start leaves the terminals as they were.
@@ -2235,6 +2307,21 @@ export default defineDesktopExtension({
       input: idInput,
       handler: (args: unknown): boolean =>
         requireService().agents.retry((args as { id: string }).id),
+    },
+    /**
+     * Ask the backend's CLI again whether it is logged in (the login card: its login tile exited,
+     * or the tile came back into focus); true when the card is gone.
+     */
+    agentAuthCheck: {
+      input: authCheckInput,
+      handler: (args: unknown): Promise<boolean> => {
+        const { id, reason, loginOk } = args as {
+          id: string;
+          reason: "login" | "focus";
+          loginOk: boolean;
+        };
+        return requireService().agents.recheckAuth(id, reason, loginOk);
+      },
     },
     /** Rename the agent tile (its hub name); the name it got. */
     agentRename: {

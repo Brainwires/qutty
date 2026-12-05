@@ -1,0 +1,10 @@
+#!/bin/sh
+# qutty-browser <url>: `qutty-hook open <url>` as a $BROWSER (a program run with the URL as its
+# one argument). A Coding tile's login tile gets it, so the CLI's sign-in page opens in a Qutty
+# web tile and its localhost callback finishes the login there (lib/agent/login.ts). Installed to
+# ~/.qutty/bin by Qutty (macOS and Linux).
+here="${0%/*}"
+if [ -x "$here/qutty-hook" ]; then
+  exec "$here/qutty-hook" open "$@"
+fi
+exec qutty-hook open "$@"

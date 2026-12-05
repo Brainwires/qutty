@@ -789,6 +789,10 @@ docs/agent-detection.md).
 - [x] v0.8.23: Denext 4.25.0; the companion floats above other windows only
       while a workspace window is pinned (macOS); native glass needs Denext ≥
       4.25.
+- [x] v0.8.24: Coding-tile login with no code to paste (Claude Code in a Qutty
+      web tile via $BROWSER; Codex system browser on macOS/Windows, web tile on
+      Linux; Antigravity link opened for you); the login card clears as soon as
+      the login ends.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

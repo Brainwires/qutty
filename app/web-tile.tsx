@@ -103,6 +103,11 @@ export interface WebTileHooks {
   onView?(id: string, view: WebViewHandle | null): void;
   /** A page asked for a new window: open `url` in a web tile beside it. */
   openTile?(url: string): void;
+  /**
+   * Tile `id` shows a Coding tile login's sign-in page (app/use-agent-tiles.tsx): its bar names
+   * the login and offers the system browser instead.
+   */
+  login?(id: string): { label: string; system(): void } | undefined;
   /** An alt-tab style cycle is under way: the keyboard stays with the app until it ends. */
   cycling?: boolean;
   /** The home page (Settings → Links → Home page): the toolbar's Home button goes there. */
@@ -168,6 +173,8 @@ export interface WebTileView {
   openExternal(): void;
   /** The page's title (empty when the engine cannot read it). */
   title: string;
+  /** A Coding tile login's sign-in page: the login's name and the system browser instead. */
+  login: { label: string; system(): void } | undefined;
   /** Open `url` here (the tile takes the focus), in a new web tile, or in the default browser. */
   openUrl(url: string, where: OpenWhere): void;
   /** Whether the bookmarks bar shows. */
@@ -899,6 +906,7 @@ export function useWebTile(
     stop: () => void viewRef.current?.stop(),
     openExternal: () => hooksRef.current?.openExternal(url),
     title: page.title ?? "",
+    login: hooks?.login?.(id),
     openUrl: (to, where) => {
       if (where === "browser") return hooksRef.current?.openExternal(to);
       if (where === "tile" && hooksRef.current?.openTile) {

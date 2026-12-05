@@ -24,7 +24,16 @@ import { withSkinFont } from "../lib/skins/skin.ts";
 import { agentDefaultName, type AgentKind } from "../lib/agent/adapter.ts";
 import { type AgentStore, type AgentSummary, useAgents } from "./use-agents.ts";
 import { AgentLaunchDialog, type AgentTileHooks } from "./agent-tile.tsx";
-import { type AgentChat, loginCommand } from "../lib/agent/tile.ts";
+import type { AgentChat } from "../lib/agent/tile.ts";
+import {
+  authUrlIn,
+  LOGIN_OUTPUT_KEEP,
+  type LoginBrowser,
+  type LoginOs,
+  type LoginPlan,
+  loginPlan,
+} from "../lib/agent/login.ts";
+import { navigateWebTile } from "./web-tile.tsx";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 import { checkoutPath } from "../lib/scm/worktrees.ts";
 
@@ -53,6 +62,42 @@ export interface AgentTilesView {
    * and wait for its session: its hub id (`agent-3`), or why it did not open.
    */
   openCoding(o: CodingRequest): Promise<CodingResult>;
+  /** Terminal `tileId` ended: a login tile's success clears its Coding tile's card. */
+  loginExited(
+    tileId: string,
+    exit: { exitCode: number; signal: unknown },
+  ): void;
+  /** Terminal `tileId` printed `data`: a login tile's output is read for its sign-in link. */
+  loginOutput(tileId: string, data: string): void;
+  /**
+   * `qutty-hook open <url>` from terminal `ptyId`: true when it is one of this page's login
+   * tiles (its sign-in page opened as the login says), false for any other terminal.
+   */
+  hubOpen(ptyId: string, url: string): boolean;
+  /** Web tile `webId` shows a login's sign-in page: what its bar says and does. */
+  loginOfWeb(webId: string): WebLogin | undefined;
+}
+
+/** A web tile that shows a Coding tile login's sign-in page (its bar: app/web-chrome.tsx). */
+export interface WebLogin {
+  /** "Claude Code login". */
+  label: string;
+  /** Finish it in the system browser instead (the web tile closes). */
+  system(): void;
+}
+
+/** A Coding tile's login running in a terminal tile (keyed by that terminal's id). */
+interface LoginRun {
+  /** The Coding tile whose card started it. */
+  coding: string;
+  agent: AgentKind | undefined;
+  plan: LoginPlan;
+  /** The web tile showing its sign-in page. */
+  web?: string;
+  /** Its sign-in page, once the CLI gave it. */
+  url?: string;
+  /** The tail of its output, while its link is looked for ({@linkcode LoginPlan.watch}). */
+  out: string;
 }
 
 /** What the companion asks for when it opens a Coding tile. */
@@ -82,6 +127,14 @@ export function useAgentTiles(o: {
   nextId(): string;
   openTile(profile: TerminalProfile): string | null;
   openUrl(url: string): void;
+  /** A web tile showing `url` beside the focused tile; its id. */
+  openWebTile(url: string): string;
+  /** Open `url` in the system's default browser. */
+  openInBrowser(url: string): void;
+  /** Whether a web tile can show `url` (the engine's rule). */
+  canEmbed(url: string): boolean;
+  /** The OS the CLIs run on (whether they read `$BROWSER`). */
+  os: LoginOs;
   closeTile(id: string): void;
   /** The keyboard goes back to the focused tile (a dialog closed). */
   refocus(): void;
@@ -163,6 +216,127 @@ export function useAgentTiles(o: {
     state.settings;
   const { theme, skinFont } = o;
   const { run, openTile, openUrl, closeTile } = o;
+
+  // ---- The login card's logins (lib/agent/login.ts) -------------------------------------------
+  // Each runs the CLI's own login in a plain terminal tile; its sign-in page opens in a web tile
+  // beside it (or the system browser), and its exit with 0 closes that web tile and asks the CLI
+  // whether the Coding tile is logged in now.
+  const loginsRef = useRef(new Map<string, LoginRun>());
+  /** Bumped when a login starts, ends or moves to the system browser (the cards re-render). */
+  const [loginTick, setLoginTick] = useState(0);
+  const bump = () => setLoginTick((n) => n + 1);
+  const loginCtx = useRef(o);
+  loginCtx.current = o;
+  /** The login running for Coding tile `coding` (its terminal tile id and run). */
+  const loginFor = (coding: string): [string, LoginRun] | undefined => {
+    for (const entry of loginsRef.current) {
+      if (entry[1].coding === coding) return entry;
+    }
+    return undefined;
+  };
+  /** Login `run`'s sign-in page is `url`: open it where the login says. */
+  const openLoginUrl = (run: LoginRun, url: string) => {
+    const c = loginCtx.current;
+    run.url = url;
+    if (run.plan.browser === "tile" && c.canEmbed(url)) {
+      if (run.web && navigateWebTile(run.web, url)) return;
+      run.web = c.openWebTile(url);
+      bump();
+      return;
+    }
+    c.openInBrowser(url);
+  };
+  const startLogin = useCallback((coding: string, browser?: LoginBrowser) => {
+    const c = loginCtx.current;
+    const running = loginFor(coding);
+    if (running) {
+      // One login per tile: asked again for the system browser, that one moves there.
+      if (browser === "system") loginSystem(coding);
+      return;
+    }
+    const t = c.state.terminals.find((e) => e.id === coding);
+    if (!t?.chat) return;
+    const plan = loginPlan(t.chat.agent, c.os, browser);
+    if (!plan) return;
+    const cwd = store?.get(coding)?.snap?.spec.cwd ?? t.chat.cwd;
+    // The CLI's own login, as a plain command (no hub wiring): Qutty never sees the
+    // credentials, the CLI keeps them where it always does.
+    const term = c.openTile({
+      kind: "agent",
+      program: plan.program,
+      name: plan.program,
+      label: plan.label,
+      args: plan.args,
+      cwd,
+      plain: true,
+      sandbox: false,
+      ...(plan.opener ? { loginBrowser: true } : {}),
+    });
+    if (!term) return;
+    loginsRef.current.set(term, {
+      coding,
+      agent: t.chat.agent,
+      plan,
+      out: "",
+    });
+    bump();
+  }, [store]);
+  /** Coding tile `coding`'s login, if one runs: whether its page is in a web tile. */
+  const loginState = useCallback((coding: string) => {
+    const run = loginFor(coding)?.[1];
+    return run ? { running: true, inTile: run.web !== undefined } : undefined;
+    // `loginTick` in the deps: a new function (the cards re-render) each time a login changes.
+  }, [loginTick]);
+  /** Finish Coding tile `coding`'s login in the system browser instead of the web tile. */
+  const loginSystem = useCallback((coding: string) => {
+    const found = loginFor(coding);
+    if (!found) return startLogin(coding, "system");
+    const run = found[1];
+    run.plan = { ...run.plan, browser: "system" };
+    if (run.web) {
+      loginCtx.current.closeTile(run.web);
+      run.web = undefined;
+    }
+    if (run.url) loginCtx.current.openInBrowser(run.url);
+    bump();
+  }, [startLogin]);
+  const loginExited = useCallback(
+    (tileId: string, exit: { exitCode: number; signal: unknown }) => {
+      const run = loginsRef.current.get(tileId);
+      if (!run) return;
+      loginsRef.current.delete(tileId);
+      bump();
+      if (exit.exitCode !== 0 || exit.signal) return;
+      // Logged in: the sign-in page goes, and the card asks the CLI at once.
+      if (run.web) loginCtx.current.closeTile(run.web);
+      store?.recheckAuth(run.coding, "login", true);
+    },
+    [store],
+  );
+  const loginOutput = useCallback((tileId: string, data: string) => {
+    const run = loginsRef.current.get(tileId);
+    if (!run || !run.plan.watch || run.url) return;
+    run.out = (run.out + data).slice(-LOGIN_OUTPUT_KEEP);
+    const url = authUrlIn(run.out, run.agent);
+    if (url) openLoginUrl(run, url);
+  }, []);
+  const hubOpen = useCallback((ptyId: string, url: string) => {
+    const manager = loginCtx.current.manager;
+    for (const [term, run] of loginsRef.current) {
+      if (manager?.ptyId(term) !== ptyId) continue;
+      openLoginUrl(run, url);
+      return true;
+    }
+    return false;
+  }, []);
+  const loginOfWeb = useCallback((webId: string): WebLogin | undefined => {
+    for (const run of loginsRef.current.values()) {
+      if (run.web !== webId) continue;
+      return { label: run.plan.label, system: () => loginSystem(run.coding) };
+    }
+    return undefined;
+  }, [loginSystem, loginTick]);
+
   const hooks = useMemo<AgentTileHooks | undefined>(() => {
     if (!store) return undefined;
     const font = terminalFontOptions({
@@ -232,25 +406,10 @@ export function useAgentTiles(o: {
           });
         }
       },
-      login: (id) => {
-        const t = state.terminals.find((e) => e.id === id);
-        if (!t?.chat) return;
-        const cmd = loginCommand(t.chat.agent);
-        if (!cmd) return;
-        const cwd = store.get(id)?.snap?.spec.cwd ?? t.chat.cwd;
-        // The CLI's own login, as a plain command (no hub wiring): Qutty never sees the
-        // credentials, the CLI keeps them where it always does.
-        openTile({
-          kind: "agent",
-          program: cmd.program,
-          name: cmd.program,
-          label: cmd.label,
-          args: cmd.args,
-          cwd,
-          plain: true,
-          sandbox: false,
-        });
-      },
+      login: startLogin,
+      loginState,
+      loginSystem,
+      loginOs: o.os,
       rename: async (id, name) => {
         const got = await store.rename(id, name);
         dispatch({ type: "title", id, title: got });
@@ -273,6 +432,9 @@ export function useAgentTiles(o: {
     openUrl,
     openTile,
     closeTile,
+    startLogin,
+    loginState,
+    loginSystem,
     state.terminals,
     o.dictation,
     o.speech,
@@ -430,6 +592,10 @@ export function useAgentTiles(o: {
     refreshApiKey,
     dialog,
     openCoding,
+    loginExited,
+    loginOutput,
+    hubOpen,
+    loginOfWeb,
   };
 }
 

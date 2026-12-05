@@ -113,7 +113,10 @@ When the agent answers "authentication required" (error -32000, at the start or
 for a prompt), the tile shows the "Not logged in to Antigravity" card: **Log
 in** runs `agy acp --login` in a terminal tile ("Log in with Google
 interactively, then exit", the login `agy`'s ACP server itself offers for
-clients without a browser), and **Retry** sends your last message again.
+clients without a browser), and **Retry** sends your last message again. That
+login is out-of-band: Qutty opens its Google link in the system browser for you,
+and you paste the code Google shows back into the login tile (see
+[Logging in](#logging-in)).
 
 ### Limits
 
@@ -137,6 +140,52 @@ binary. No Antigravity session was run while writing the adapter; the unit and
 end-to-end tests run the real ACP client against a scripted agent
 (`lib/agent/acp-demo.ts`). A newer `agy` gets a note in the tile, and anything
 the client does not recognise is listed under ⋯ → Debug info.
+
+## Logging in
+
+When a Coding tile's agent is not logged in, the tile shows the login card.
+**Log in** runs the CLI's own login in a terminal tile (`claude auth login`,
+`codex login`, `agy acp --login`); Qutty never sees or stores the credentials.
+
+**No code to copy.** Claude Code and Codex log in through a localhost callback:
+the CLI listens on a local port, and the sign-in page redirects to
+`http://localhost:<port>/callback` when you are done. Qutty opens that page in a
+**web tile beside the login tile**, so the callback lands in Qutty and the login
+finishes by itself:
+
+| CLI         | How Qutty gets the sign-in page                                                                                                                                                                                |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | `BROWSER=~/.qutty/bin/qutty-browser` in the login tile (macOS, Linux). Claude Code hands it the page; `qutty-hook open <url>` passes it to the window.                                                         |
+| Codex       | The same on Linux (a web tile). On macOS and Windows Codex ignores `$BROWSER` and opens the system browser itself; Qutty leaves it there (no second tab), and its localhost callback still finishes the login. |
+| Antigravity | No localhost callback: its Google link opens in the system browser, and Google's code is pasted back into the login tile.                                                                                      |
+
+Why it used to ask for a code: Claude Code always prints its _manual_ link ("If
+the browser didn't open, visit: …"), whose redirect is a page that shows a code
+to paste at "Paste code here if prompted >". The link it opens in the browser is
+the localhost one. Clicking the printed link was the copy-and-paste login. Qutty
+now never opens a link that does not come back to this machine.
+
+**Google.** Google refuses sign-in in embedded browsers ("This browser or app
+may not be secure"). For a "Continue with Google" sign-in, use **Log in with
+system browser** on the card, or **Open in system browser instead** on the card
+or the web tile's bar while a login runs: the same page opens in your default
+browser, whose localhost callback still finishes the login, and the web tile
+closes. Antigravity (Google only) always uses the system browser, and so does
+Codex on macOS and Windows (the card offers no system-browser button there).
+
+**The card goes at once.** When the login tile exits with success, its web tile
+closes and Qutty asks the CLI whether you are logged in (`claude auth status`,
+`codex login status`; Antigravity has no status command, so its login's
+successful exit counts). Logged in: the card goes, and your next message runs on
+the new login, with no message sent for you. Still logged out: the card stays.
+Qutty also asks again when the tile is focused or the app becomes active (at
+most every 5 seconds, no polling). **Retry** stays on the card.
+
+The web tile's sign-in page is ordinary browser state: Qutty keeps nothing of
+its own about the login, and web tiles have no private session mode yet.
+`codex login --device-auth` (a code entered on another device) is not used; run
+it in a terminal yourself if you need it. A `browser` key in Claude Code's own
+settings wins over `$BROWSER`.
 
 ## The prompt box and the transcript
 
