@@ -446,8 +446,8 @@ export function planRestore(
 
 /**
  * A tile on its way to another window: its entry (title, SSH / agent / sandbox marks, how it
- * ended) and its snapshot (its PTY and profile, or its page). The window it lands in gives it an id
- * of its own.
+ * ended) and its snapshot (its PTY and profile, its page, or an agent tile's session and saved
+ * transcript). The window it lands in gives it an id of its own.
  */
 export interface MovedTile {
   entry: TerminalEntry;
@@ -458,26 +458,52 @@ export interface MovedTile {
 
 /** The most a moved tile may weigh as JSON (its entry and profile: well under a KiB in practice). */
 const MAX_MOVED_TILE_CHARS = 32 * 1024;
+/**
+ * The most a moved agent tile may weigh: its saved transcript (lib/agent/transcript.ts
+ * `savedRows`, 120 000 characters at most) and its entry.
+ */
+const MAX_MOVED_CHAT_CHARS = 256 * 1024;
 
 /**
  * A moved tile from a page (untrusted): validated, or `undefined`. A web tile keeps its page in
- * its entry; a terminal's entry never carries one; neither arrives minimized.
+ * its entry; a terminal's entry never carries one; an agent tile's entry carries its session (its
+ * `chat`, as a restored one does) and nothing a terminal has; none arrives minimized.
  */
 export function movedTileOf(raw: unknown): MovedTile | undefined {
   if (!isObject(raw)) return undefined;
+  const chat = isObject(raw.tile) && raw.tile.chat !== undefined;
   try {
-    if (JSON.stringify(raw).length > MAX_MOVED_TILE_CHARS) return undefined;
+    const max = chat ? MAX_MOVED_CHAT_CHARS : MAX_MOVED_TILE_CHARS;
+    if (JSON.stringify(raw).length > max) return undefined;
   } catch {
     return undefined;
   }
   const entry = entryOf(raw.entry);
   const tile = tileSnapshotOf(raw.tile);
-  // An agent tile's session belongs to its window's hub: it does not move.
-  if (!entry || !tile || "chat" in tile || entry.chat) return undefined;
+  if (!entry || !tile) return undefined;
+  // An agent tile is known by its tile snapshot; any other tile's entry never carries a session.
+  if (!("chat" in tile) && entry.chat) return undefined;
+  if (chat && !("chat" in tile)) return undefined;
   const { minimized: _m, web: _w, scm: _c, ...rest } = entry;
   const size = isObject(raw.size) && isSize(raw.size.w) && isSize(raw.size.h)
     ? { size: { w: Math.round(raw.size.w), h: Math.round(raw.size.h) } }
     : {};
+  if ("chat" in tile) {
+    // It reattaches to its session where it lands (`chat.agentId`), as a restored one does.
+    const {
+      ssh: _s,
+      agent: _a,
+      sandbox: _b,
+      exitMessage: _e,
+      chat: _ch,
+      ...chatRest
+    } = rest;
+    return {
+      entry: { ...chatRest, chat: tile.chat, exited: false, exitCode: null },
+      tile,
+      ...size,
+    };
+  }
   return {
     entry: "web" in tile
       ? { ...rest, web: tile.web }

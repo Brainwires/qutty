@@ -1,11 +1,15 @@
 // Moving a tile to another window by its header's menu ("Move to Window"): two pages of the demo
 // opened with `?peers=<name>` are each other's windows (lib/demo-windows.ts). The tile leaves its
 // page without its terminal being killed and arrives in the other one, focused, with its output
-// redrawn and its shell still answering. (The cross-window drag needs real windows: its geometry
-// and the app process's side are unit-tested, tests/tile_move_test.ts.)
+// redrawn and its shell still answering. A Coding tile moves with its session still running: a
+// turn under way finishes in the other window, and a permission card that was open is answered
+// there. (The cross-window drag needs real windows: its geometry and the app process's side are
+// unit-tested, tests/tile_move_test.ts and tests/tile_move_agent_test.ts.)
 
 import { assert, assertEquals } from "@std/assert";
 import { type App, suite, waitFor } from "./harness.ts";
+import { openAgent, prompt } from "./agent_helpers.ts";
+import { tileSel } from "./ssh_helpers.ts";
 
 /**
  * Right-click tile `id`'s header (its title) to open its menu. The tile must be shown (a tile
@@ -16,6 +20,76 @@ import { type App, suite, waitFor } from "./harness.ts";
 async function openHeaderMenu(app: App, id: string): Promise<void> {
   await app.rightClick(
     `[data-testid=tile][data-id="${id}"][data-phase=shown] [data-testid=tile-title]`,
+  );
+}
+
+/**
+ * Right-click Coding tile `id`'s header to open its menu: on its backend's name (its title is an
+ * input, which keeps its own context menu), once the tile is shown and still.
+ */
+async function openAgentHeaderMenu(app: App, id: string): Promise<void> {
+  await app.rightClick(
+    `[data-testid=tile][data-id="${id}"][data-phase=shown] [data-testid=agent-backend]`,
+  );
+}
+
+/** The Coding tile a page has (the first), once it is there. */
+function agentTileIn(app: App, timeout = 5000): Promise<string> {
+  return waitFor(
+    () =>
+      app.eval(() =>
+        document.querySelector<HTMLElement>(
+          "[data-testid=tile][data-agent-tile=true]",
+        )?.dataset.id ?? null
+      ),
+    timeout,
+    "a Coding tile",
+  );
+}
+
+/** Wait for the `n`-th turn footer in Coding tile `id`; its outcome. */
+function waitForFooter(app: App, id: string, n = 1): Promise<string> {
+  return waitFor(
+    () =>
+      app.eval(
+        (s: string, k: number) => {
+          const all = document.querySelectorAll<HTMLElement>(
+            `${s} [data-testid=agent-footer]`,
+          );
+          return all.length >= k ? all[k - 1].dataset.outcome ?? null : null;
+        },
+        tileSel(id),
+        n,
+      ),
+    10_000,
+    `turn ${n} to end`,
+  );
+}
+
+/** The prompts shown in Coding tile `id`, top to bottom. */
+function userTexts(app: App, id: string): Promise<string[]> {
+  return app.eval(
+    (s: string) =>
+      [...document.querySelectorAll(`${s} .agent-user-text`)].map((e) =>
+        e.textContent ?? ""
+      ),
+    tileSel(id),
+  );
+}
+
+/** Move tile `id` of `app` to the window `action` names (`move:demo-<name>`), by its menu. */
+async function moveAgentTile(
+  app: App,
+  id: string,
+  action: string,
+): Promise<void> {
+  await openAgentHeaderMenu(app, id);
+  assertEquals(await menuActions(app), [action]);
+  await app.click(`[data-testid=tile-move-menu-item][data-action="${action}"]`);
+  await waitFor(
+    async () => !(await tileIds(app)).includes(id),
+    5000,
+    "the Coding tile gone from the first window",
   );
 }
 
@@ -198,5 +272,104 @@ suite("tile move", (test) => {
       }
     },
     { query: "peers=C" },
+  );
+
+  test(
+    "tile move: a Coding tile moves mid-turn with its session; the turn completes in the other window",
+    async (app) => {
+      const peer = await app.openPeer("peers=F");
+      try {
+        await app.page.bringToFront();
+        const id = await openAgent(app);
+        await prompt(app, id, "slow plan");
+        await waitFor(
+          () => app.exists(`${tileSel(id)} [data-testid=agent-working]`),
+          3000,
+          "the turn under way",
+        );
+        const peerBefore = await tileIds(peer);
+
+        await moveAgentTile(app, id, "move:demo-F");
+        // The source window lost it, and nothing of it is left there.
+        assert(!(await app.exists("[data-testid=tile][data-agent-tile=true]")));
+        assertEquals(await app.kills(), []);
+
+        // It arrives in the other window, focused, still working on the same turn.
+        await peer.page.bringToFront();
+        const arrived = await agentTileIn(peer);
+        assert(!peerBefore.includes(arrived));
+        await waitFor(
+          async () => (await peer.focusedId()) === arrived,
+          3000,
+          "the arrived Coding tile focused",
+        );
+        assertEquals(await waitForFooter(peer, arrived), "done");
+        // One turn, one prompt: it was neither restarted nor sent again.
+        assertEquals(await userTexts(peer, arrived), ["slow plan"]);
+        assertEquals(
+          await peer.count(`${tileSel(arrived)} [data-testid=agent-footer]`),
+          1,
+        );
+        // Its session still takes prompts from here.
+        await prompt(peer, arrived, "hello again");
+        assertEquals(await waitForFooter(peer, arrived, 2), "done");
+        assertEquals(await userTexts(peer, arrived), [
+          "slow plan",
+          "hello again",
+        ]);
+        peer.assertNoErrors();
+      } finally {
+        await peer.page.close();
+      }
+    },
+    { query: "peers=E" },
+  );
+
+  test(
+    "tile move: a Coding tile with an open permission card is answered in the other window",
+    async (app) => {
+      const peer = await app.openPeer("peers=H");
+      try {
+        await app.page.bringToFront();
+        const id = await openAgent(app);
+        await prompt(app, id, "change the greeting in notes.md");
+        await waitFor(
+          () => app.exists(`${tileSel(id)} [data-testid=agent-allow]`),
+          5000,
+          "the permission card",
+        );
+
+        await moveAgentTile(app, id, "move:demo-H");
+        assert(!(await app.exists("[data-testid=tile][data-agent-tile=true]")));
+
+        // The card came along, open; answered here, the agent goes on and finishes.
+        await peer.page.bringToFront();
+        const arrived = await agentTileIn(peer);
+        await waitFor(
+          () => peer.exists(`${tileSel(arrived)} [data-testid=agent-allow]`),
+          5000,
+          "the permission card in the other window",
+        );
+        await peer.click(`${tileSel(arrived)} [data-testid=agent-allow]`);
+        assertEquals(await waitForFooter(peer, arrived), "done");
+        const edits = await peer.eval(
+          (s: string) =>
+            [...document.querySelectorAll<HTMLElement>(
+              `${s} [data-testid=agent-tool][data-tool=Edit]`,
+            )].map((e) => e.dataset.status),
+          tileSel(arrived),
+        );
+        assertEquals(edits, ["done"]);
+        assert(
+          !(await peer.exists(`${tileSel(arrived)} [data-testid=agent-allow]`)),
+        );
+        // The source window never got it back.
+        assert(!(await app.exists("[data-testid=tile][data-agent-tile=true]")));
+        peer.assertNoErrors();
+      } finally {
+        await peer.page.close();
+      }
+    },
+    { query: "peers=G" },
   );
 });

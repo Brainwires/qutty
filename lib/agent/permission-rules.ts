@@ -9,8 +9,10 @@
  *   (`;`, `&`, `|`, `$(`, `${`, backticks, `<`, `>`, a newline) is never scoped (no "Allow
  *   always" is offered) and never matches a rule: `npm test; rm -rf /` is not `npm test:*`.
  *   On Windows Claude Code's Bash tool runs Git Bash (POSIX), but another agent's command may
- *   reach cmd.exe or PowerShell, so their syntax counts too: cmd's `^` escape and `%VAR%`
- *   expansion, PowerShell's `(…)` / `@(…)` evaluation of an argument.
+ *   reach cmd.exe or PowerShell, so their syntax counts too there: cmd's `^` escape and `%VAR%`
+ *   expansion, PowerShell's `(…)` / `@(…)` evaluation of an argument. Only there: on macOS and
+ *   Linux `git log HEAD^` is one plain command. The OS is the host's ({@linkcode RULE_HOST_OS}),
+ *   or the one a caller passes (the tests).
  * - **File edits** (Edit, MultiEdit, Write, NotebookEdit, and an ACP agent's Delete and Move, one
  *   family): the folder the file is in
  *   and everything under it (`Edit(src/**)`) when that folder is inside the session's folder but
@@ -25,7 +27,7 @@
  * Rules last for the session (PermissionBroker keeps them; nothing is written to Claude Code's
  * settings). Codex keeps its own: "Allow always" is its `acceptForSession` for that request.
  *
- * Pure.
+ * Pure, but for reading the host's OS once at import (`Deno.build.os`, else the page's user agent).
  *
  * @module
  */
@@ -94,17 +96,56 @@ const SUBCOMMAND_TOOLS = new Set([
   "yarn",
 ]);
 
+/** The OS whose shells a command may reach (`Deno.build.os` spelling; only `windows` differs). */
+export type RuleOs = "darwin" | "linux" | "windows";
+
+/**
+ * The host's OS: `Deno.build.os` in the app's process, else the user agent (a page: the desktop
+ * app's webview runs on the same OS). Anything that is not macOS or Windows counts as Linux.
+ */
+export function detectRuleOs(
+  g: {
+    Deno?: { build?: { os?: string } };
+    navigator?: { userAgent?: string };
+  } = globalThis as never,
+): RuleOs {
+  const os = g.Deno?.build?.os;
+  if (os) {
+    return os === "windows" ? "windows" : os === "darwin" ? "darwin" : "linux";
+  }
+  const ua = g.navigator?.userAgent ?? "";
+  return /Windows/.test(ua)
+    ? "windows"
+    : /Macintosh|Mac OS X/.test(ua)
+    ? "darwin"
+    : "linux";
+}
+
+/** The host's OS, read once: the default of every function here that takes one. */
+export const RULE_HOST_OS: RuleOs = detectRuleOs();
+
 /**
  * Shell syntax that chains, substitutes, redirects or expands: a command with any of it is not
- * scoped, and matches no rule (its later parts could do anything). Besides POSIX shells' own:
- * cmd.exe's `^` (an escape that hides the rest from this check) and `%VAR%`, and PowerShell's
- * `(…)`, which runs a command inside an argument (`npm test (Remove-Item x)`).
+ * scoped, and matches no rule (its later parts could do anything). POSIX shells' own, on every OS.
  */
-const SHELL_META = /[;&|`<>\n\r^()]|\$\(|\$\{|%[^%\s]*%/;
+const SHELL_META = /[;&|`<>\n\r]|\$\(|\$\{/;
 
-/** Whether `command` is one plain command a rule may cover (no chaining, no substitution). */
-export function isPlainCommand(command: string): boolean {
-  return command.trim() !== "" && !SHELL_META.test(command);
+/**
+ * Windows only: cmd.exe's `^` (an escape that hides the rest from this check) and `%VAR%`, and
+ * PowerShell's `(…)`, which runs a command inside an argument (`npm test (Remove-Item x)`).
+ */
+const WINDOWS_META = /[\^()]|%[^%\s]*%/;
+
+/**
+ * Whether `command` is one plain command a rule may cover on `os` (the host's by default): no
+ * chaining, no substitution.
+ */
+export function isPlainCommand(
+  command: string,
+  os: RuleOs = RULE_HOST_OS,
+): boolean {
+  return command.trim() !== "" && !SHELL_META.test(command) &&
+    !(os === "windows" && WINDOWS_META.test(command));
 }
 
 /** `command` with its whitespace runs as single spaces, trimmed. */
@@ -142,10 +183,11 @@ function bashCommand(req: PermissionRequest): string | undefined {
 export function alwaysRule(
   req: PermissionRequest,
   cwd?: string,
+  os: RuleOs = RULE_HOST_OS,
 ): AlwaysRule | undefined {
   if (req.toolName === "Bash") {
     const raw = bashCommand(req);
-    if (raw === undefined || !isPlainCommand(raw)) return undefined;
+    if (raw === undefined || !isPlainCommand(raw, os)) return undefined;
     const command = normalizeCommand(raw);
     const words = command.split(" ");
     if (
@@ -167,11 +209,12 @@ export function alwaysRule(
   return { kind: "tool", tool: req.toolName };
 }
 
-/** Whether `rule` covers `req`. */
+/** Whether `rule` covers `req` (a command must be a plain one on `os`, the host's by default). */
 export function ruleMatches(
   rule: AlwaysRule,
   req: PermissionRequest,
   cwd?: string,
+  os: RuleOs = RULE_HOST_OS,
 ): boolean {
   switch (rule.kind) {
     case "tool":
@@ -180,7 +223,7 @@ export function ruleMatches(
     case "prefix": {
       if (req.toolName !== "Bash") return false;
       const raw = bashCommand(req);
-      if (raw === undefined || !isPlainCommand(raw)) return false;
+      if (raw === undefined || !isPlainCommand(raw, os)) return false;
       const command = normalizeCommand(raw);
       return rule.kind === "command"
         ? command === rule.command

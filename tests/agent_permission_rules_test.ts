@@ -6,6 +6,7 @@ import { assert, assertEquals } from "@std/assert";
 import {
   alwaysLabel,
   alwaysRule,
+  detectRuleOs,
   isPlainCommand,
   normalizePath,
   ruleMatches,
@@ -170,4 +171,92 @@ Deno.test("the broker: a scoped rule answers what it covers; an unscopable alway
   codex.answer(q.requestId!, "always");
   assert(codex.ask(bash("ls")).requestId);
   assertEquals(codex.allowedAlways(bash("ls")), false);
+});
+
+Deno.test("Bash per OS: cmd.exe and PowerShell syntax is refused on Windows only", () => {
+  const windowsOnly = [
+    "git log HEAD^",
+    "git show HEAD~1^2",
+    "echo %PATH%",
+    "npm test (Remove-Item x)",
+    "npm test @(Remove-Item x)",
+  ];
+  for (const os of ["darwin", "linux"] as const) {
+    for (const c of windowsOnly) assert(isPlainCommand(c, os), `${os}: ${c}`);
+    // `git log HEAD^` is rememberable again, as a prefix rule that matches it.
+    const rule = alwaysRule(bash("git log HEAD^"), CWD, os);
+    assertEquals(rule, { kind: "prefix", prefix: "git log" }, os);
+    assert(ruleMatches(rule!, bash("git log HEAD^"), CWD, os), os);
+    assert(ruleMatches(rule!, bash("git log HEAD~3^2"), CWD, os), os);
+    assertEquals(alwaysRule(bash("echo %PATH%"), CWD, os), {
+      kind: "command",
+      command: "echo %PATH%",
+    });
+  }
+  for (const c of windowsOnly) {
+    assert(!isPlainCommand(c, "windows"), c);
+    assertEquals(alwaysRule(bash(c), CWD, "windows"), undefined, c);
+  }
+  // A rule saved on Windows never covers Windows syntax after it.
+  const win = alwaysRule(bash("git log"), CWD, "windows")!;
+  assert(ruleMatches(win, bash("git log --oneline"), CWD, "windows"));
+  assert(!ruleMatches(win, bash("git log HEAD^"), CWD, "windows"));
+});
+
+Deno.test("Bash per OS: POSIX shell syntax is refused on every OS", () => {
+  const posix = [
+    "npm test; rm -rf /",
+    "npm test & rm -rf /",
+    "npm test | sh",
+    "npm test `id`",
+    "npm test $(id)",
+    "npm test ${HOME}",
+    "npm test < /etc/passwd",
+    "npm test > out",
+    "npm test\nrm -rf /",
+  ];
+  const rule = alwaysRule(bash("npm test"), CWD, "linux")!;
+  for (const os of ["darwin", "linux", "windows"] as const) {
+    for (const c of posix) {
+      assert(!isPlainCommand(c, os), `${os}: ${c}`);
+      assertEquals(alwaysRule(bash(c), CWD, os), undefined, `${os}: ${c}`);
+      assert(!ruleMatches(rule, bash(c), CWD, os), `${os}: ${c}`);
+    }
+  }
+});
+
+Deno.test("Bash per OS: the broker remembers by its OS; the host's OS is detected", () => {
+  const cases = [["darwin", 1], ["linux", 1], ["windows", 0]] as const;
+  for (const [os, remembered] of cases) {
+    const b = new PermissionBroker("p", { cwd: CWD, os });
+    const q = b.ask(bash("git log HEAD^"));
+    b.answer(q.requestId!, "always");
+    assertEquals(b.rules().length, remembered, os);
+    assertEquals(
+      b.ask(bash("git log HEAD^")).requestId === undefined,
+      remembered === 1,
+      os,
+    );
+  }
+  assertEquals(detectRuleOs({ Deno: { build: { os: "windows" } } }), "windows");
+  assertEquals(detectRuleOs({ Deno: { build: { os: "darwin" } } }), "darwin");
+  assertEquals(detectRuleOs({ Deno: { build: { os: "freebsd" } } }), "linux");
+  assertEquals(
+    detectRuleOs({
+      navigator: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+    }),
+    "windows",
+  );
+  assertEquals(
+    detectRuleOs({
+      navigator: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)" },
+    }),
+    "darwin",
+  );
+  assertEquals(
+    detectRuleOs({
+      navigator: { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" },
+    }),
+    "linux",
+  );
 });

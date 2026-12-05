@@ -410,6 +410,37 @@ is written and the reason is shown.
   header shows `default` until Claude Code's next `permissionMode` says
   otherwise.
 
+## Moving a Coding tile to another window
+
+A Coding tile moves between windows the way a terminal does: its header's
+right-click menu ("Move to Workspace N", "Move to New Window"), dragging its
+header out of the window (dropped on another window, or torn off into a new
+one), or Window → Move Tile to …. A window's only tile does not tear off (it
+would just be the window again).
+
+The agent keeps running. Its session lives in the app's hub, not in the window
+(`lib/agent/sessions.ts`), so a move only hands it over to the target window's
+workspace (`AgentSessions.handOver`, in the same step as the two workspace
+snapshots: `desktop/tile-move.ts`). Nothing restarts: a turn under way goes on,
+an open permission, question or plan card stays open and can be answered in the
+new window, the to-do checklist and the queue stay, and the header's model, mode
+and effort pickers come along in the tile. The arriving tile attaches to the
+session as a reloaded window does and draws its transcript from it; the
+session's events are numbered and sent to every window, so the ones emitted
+while the tile moved are neither lost nor shown twice.
+
+What follows the tile: `list_peers` and messages (its hub id, `agent-N`, does
+not change), the companion's attention and the badge, a notification's click (it
+opens the window that shows the tile now) and its questions. Ending the window
+it left (or closing it right after, as when it was that window's last tile) no
+longer ends the session; ending the window it is in now does. A window that
+holds only Coding tiles is kept, detached, when it closes, like one with
+terminals: reopened from the Workspaces menu, its tiles attach to their sessions
+again.
+
+Per-window state that is not the session's starts fresh in the new window: the
+Changes tab's "reviewed" marks and an unsent draft in the prompt box.
+
 ## Windows
 
 Coding tiles run on a Windows source build (docs/windows.md). What differs:
@@ -440,8 +471,11 @@ Coding tiles run on a Windows source build (docs/windows.md). What differs:
   "Allow always" rule: a `\\?\` path with `..` or `/`, a `\\.\` device path, an
   alternate data stream (`a.txt::$DATA`), a name ending in `.` or a space.
 - **Bash rules.** Claude Code's Bash tool runs Git Bash on Windows, but another
-  agent's command may reach cmd.exe or PowerShell, so a command with `^`,
-  `%VAR%` or `(…)` is never scoped by "Allow always", on every OS.
+  agent's command may reach cmd.exe or PowerShell, so on Windows a command with
+  `^`, `%VAR%` or `(…)` is never scoped by "Allow always". On macOS and Linux
+  those characters are plain (`git log HEAD^` can be remembered); the POSIX ones
+  (`;`, `&`, `|`, backticks, `$(`, `${`, `<`, `>`, a newline) are refused on
+  every OS.
 - **Past sessions.** Claude Code keeps them under
   `%USERPROFILE%\.claude\projects\<slug>` (or `%CLAUDE_CONFIG_DIR%`). The slug
   is Claude Code's own rule on every OS: each character but an ASCII letter or

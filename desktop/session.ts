@@ -439,6 +439,11 @@ export function createTileMover(
   const m = new TileMover({
     workspaces,
     sessions: terminalSessions(),
+    // The Coding tiles' sessions (the hub installs them in the registry: desktop/hub.ts).
+    agents: {
+      ownerOf: (id) => workspaces.agentOwnerOf(id),
+      handOver: (id, to) => workspaces.handOverAgent(id, to),
+    },
     emit: (event, data, window) =>
       host.emit(event, data, { window, retain: false }),
     windows: () => host.windows(),
