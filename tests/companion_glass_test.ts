@@ -109,7 +109,7 @@ Deno.test("glass: no native backdrop with a Denext that drops state and cornerRa
   assertEquals(glassBackdrop(both, "dark", "4.25.0")?.material, "hud");
   assertEquals(glassBackdrop(both, "light", "4.26.3")?.material, "popover");
   assertEquals(glassBackdrop(both, "dark", "5.0.0")?.state, "active");
-  // The pinned runtime (3.0.0-denext.36) reports neither flag under Denext 4.25: the CSS card.
+  // A runtime that reports vibrancy without the state (3.0.0-denext.36): the CSS card.
   assertEquals(
     glassBackdrop(
       glassCapsOf({ vibrancy: true, vibrancyState: false }),

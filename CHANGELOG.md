@@ -2,20 +2,30 @@
 
 ## Unreleased
 
+- Runtime 3.0.0-denext.39 (was .36), pinned in deno.json, on Denext 4.25.0. It
+  brings V8 15.8, and the runtime calls below.
 - Downloads: the app icon shows a progress bar while web tiles download: the
   Dock tile on macOS, the taskbar button on Windows, the launcher on Linux where
   the dock shows one. It sums the bytes of every running download over their
   sizes, moves without a value while any size is unknown, turns yellow when all
   are paused and red for a moment when one fails, and goes when nothing runs.
-  The backend sets it (no window needed), at most about 4 times a second. It
-  needs Denext runtime 3.0.0-denext.37 or later (`Deno.dock.setProgress`); older
-  runtimes show nothing, as before.
+  The backend sets it (no window needed), at most about 4 times a second,
+  through the runtime's `Deno.dock.setProgress` (3.0.0-denext.37 and later); an
+  older runtime shows nothing, as before.
 - Windows: the taskbar button's jump list offers the Dock menu's New Window, New
   Terminal and, for the installed agents, Terminal: Claude Code / Codex and
   Coding: Claude Code / Codex. A task chosen while Qutty runs goes to the
-  running app; one that starts it runs once it is up. Needs runtime
-  3.0.0-denext.37 or later (`menuCapabilities().jumpList`). The macOS Dock menu
+  running app; one that starts it runs once it is up. It needs the runtime's
+  `menuCapabilities().jumpList` (3.0.0-denext.37 and later). The macOS Dock menu
   is unchanged.
+- macOS: the companion's glass card over web pages now has native glass under
+  it: the system's vibrancy blurs the page behind the card, kept active though
+  the dock's window never has the focus, and rounded like the card (24 px), in
+  place of the flat dark square the runtime drew before. It needs the runtime to
+  report `vibrancy`, `vibrancyState` and `vibrancyCornerRadius` and Denext 4.25
+  or later; wherever any of them is missing, or the runtime refuses the
+  backdrop, the companion keeps its CSS glass card, as before. Windows and Linux
+  keep the CSS card.
 
 ## 0.8.24 — 2026-12-05
 
