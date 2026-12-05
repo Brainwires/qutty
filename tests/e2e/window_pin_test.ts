@@ -1,7 +1,10 @@
 // Window → Always on Top (lib/workspace/pin.ts, app/use-window-pin.ts): the layout menu's item
 // toggles it, the bar shows a pin glyph (`[data-part="pin"]`) while it is on, and the state is the
 // workspace's across a reload. The demo has no window to put on top: under test its session takes
-// the call and `__e2e.windowCalls` records it (`pin:on`, `pin:off`).
+// the call and `__e2e.windowCalls` records it (`pin:on`, `pin:off`). The floating companion's
+// page (`/companion`) follows whether a window is pinned (the demo's pages share it through the
+// browser's storage, lib/demo-pins.ts) and records the level it sets its own window to
+// (`level:status` while one is, `level:floating` while none is).
 
 import { assert, assertEquals } from "@std/assert";
 import { type App, suite, waitFor } from "./harness.ts";
@@ -95,5 +98,62 @@ suite("window pin", (test) => {
     assertEquals(await pinChecked(app), "false");
     assert(!(await app.exists("[data-testid=bar-pin]")));
     assertEquals(await windowCalls(app), []);
+  });
+
+  test("Always on Top raises the companion's window, and lowers it again when unpinned", async (app) => {
+    // The floating companion's page: under test its window is a macOS window whose level can
+    // change, and records each level it is set to (lib/test-hooks.ts `levelWindowSpy`).
+    const page = await app.page.browser().newPage();
+    const levels = () =>
+      page.evaluate(() => [
+        ...((globalThis as unknown as { __e2e?: { windowCalls?: string[] } })
+          .__e2e?.windowCalls ?? []),
+      ]);
+    const last = async () => (await levels()).at(-1);
+    try {
+      await page.goto(`${app.origin}/companion/?pty=demo&test=1`, {
+        waitUntil: "load",
+      });
+      // Nothing pinned: "floating", so it covers no full-screen app on another Space.
+      await waitFor(
+        async () => (await last()) === "level:floating",
+        5000,
+        "the companion at floating",
+      );
+
+      await togglePin(app);
+      await waitFor(
+        () => app.exists("[data-testid=bar-pin]"),
+        2000,
+        "the pin glyph",
+      );
+      assertEquals(await windowCalls(app), ["pin:on"]);
+      await waitFor(
+        async () => (await last()) === "level:status",
+        3000,
+        "the companion raised above the pinned window",
+      );
+
+      await app.click("[data-testid=bar-pin]");
+      await waitFor(
+        async () => !(await app.exists("[data-testid=bar-pin]")),
+        2000,
+        "the pin glyph gone",
+      );
+      assertEquals(await windowCalls(app), ["pin:on", "pin:off"]);
+      await waitFor(
+        async () => (await last()) === "level:floating",
+        3000,
+        "the companion lowered again",
+      );
+      // One call per change, none in between.
+      assertEquals(await levels(), [
+        "level:floating",
+        "level:status",
+        "level:floating",
+      ]);
+    } finally {
+      await page.close();
+    }
   });
 });

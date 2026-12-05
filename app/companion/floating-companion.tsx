@@ -41,6 +41,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "denext";
 import { CompanionOverlay } from "./companion-overlay.tsx";
 import { DOCK_HIDDEN, useFloatingWindow } from "./use-floating-window.ts";
 import { useDockGlass } from "./use-dock-glass.ts";
+import { useCompanionLevel } from "./use-companion-level.ts";
 import { useSkins } from "../use-skins.ts";
 import { effectiveTheme } from "../../lib/skins/skin.ts";
 import { DEFAULT_SKIN } from "../../lib/skins/settings.ts";
@@ -155,6 +156,9 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
   }, []);
   // Its window having the focus keeps Qutty frontmost for the agent notifications.
   useWindowActive(backend, false);
+  // One level higher while a workspace window is set Always on Top (app/companion/
+  // use-companion-level.ts).
+  useCompanionLevel(backend);
 
   // The theme's colours for the bubble and the chat box: a dock's are the skin's when it brings
   // some (its workspace window's), with the companion's tint for the glass (the built-in look's

@@ -4,7 +4,7 @@
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import {
-  COMPANION_LEVEL,
+  companionLevel,
   loadPinned,
   PIN_LABEL,
   PIN_NO_RUNTIME,
@@ -13,6 +13,7 @@ import {
   PIN_WAYLAND_HINT,
   PIN_WAYLAND_UNSUPPORTED,
   pinMenuLabel,
+  PinnedWindows,
   pinStorageKey,
   pinSupportOf,
   pinTooltip,
@@ -35,7 +36,10 @@ import {
   createDemoSession,
   createDesktopSession,
 } from "../lib/session-client.ts";
-import { companionWindowOptions } from "../desktop/companion-window.ts";
+import {
+  canChangeLevel,
+  companionWindowOptions,
+} from "../desktop/companion-window.ts";
 import { dockWindowOptions } from "../desktop/companion-dock.ts";
 
 const PLATFORMS: KeyPlatform[] = ["mac", "other", "win"];
@@ -287,8 +291,63 @@ Deno.test("pin session (demo): no window of its own: greyed out, saying why", as
 
 // --- The companion stays above a pinned window ---------------------------------------------------
 
-Deno.test("pin: the companion's windows float one level above a pinned window", () => {
-  assertEquals(COMPANION_LEVEL, "status");
-  assertEquals(companionWindowOptions({ open: true }).alwaysOnTop, "status");
-  assertEquals(dockWindowOptions(null).alwaysOnTop, "status");
+Deno.test("pin: the companion's level, by pinned x level change x OS", () => {
+  const cases: [boolean, boolean, boolean, string][] = [
+    // pinned, levelChange, mac -> level
+    // macOS, a runtime that can change it: one level above a pinned window only while one is.
+    [true, true, true, "status"],
+    [false, true, true, "floating"],
+    // macOS, a runtime that can't: "status" as since 0.8.19, pinned or not.
+    [true, false, true, "status"],
+    [false, false, true, "status"],
+    // Windows and Linux: one band. Without the capability, today's "status" (the same band).
+    [true, true, false, "floating"],
+    [false, true, false, "floating"],
+    [true, false, false, "status"],
+    [false, false, false, "status"],
+  ];
+  for (const [pinned, levelChange, mac, level] of cases) {
+    assertEquals(
+      companionLevel({ pinned, levelChange, mac }),
+      level,
+      `pinned ${pinned}, levelChange ${levelChange}, mac ${mac}`,
+    );
+  }
+});
+
+Deno.test("pin: the companion's windows open at the level they are given", () => {
+  assertEquals(
+    companionWindowOptions({ open: true }, "floating").alwaysOnTop,
+    "floating",
+  );
+  assertEquals(
+    companionWindowOptions({ open: true }, "status").alwaysOnTop,
+    "status",
+  );
+  assertEquals(dockWindowOptions(null, "floating").alwaysOnTop, "floating");
+  assertEquals(dockWindowOptions(null, "status").alwaysOnTop, "status");
+});
+
+Deno.test("pin: the hub's pinned windows: any while one is, a closed one forgotten", () => {
+  const pins = new PinnedWindows();
+  assertEquals(pins.any, false);
+  assertEquals(pins.set("a", false), false, "unpinned: nothing changed");
+  assertEquals(pins.set("a", true), true);
+  assertEquals(pins.any, true);
+  assertEquals(pins.set("a", true), false, "again: nothing changed");
+  assertEquals(pins.set("b", true), false, "a second one: still any");
+  assertEquals(pins.set("a", false), false, "b is still pinned");
+  assertEquals(pins.any, true);
+  assertEquals(pins.delete("b"), true, "b closed: none now");
+  assertEquals(pins.any, false);
+  assertEquals(pins.delete("b"), false);
+});
+
+Deno.test("pin: a runtime window's level can change where it has Denext's level op", () => {
+  const op = Symbol.for("Deno_privateDesktopWindowLevel");
+  assertEquals(canChangeLevel({ [op]: () => {} }), true);
+  assertEquals(canChangeLevel({ [op]: 1 }), false);
+  assertEquals(canChangeLevel({ setAlwaysOnTop: () => {} }), false);
+  assertEquals(canChangeLevel(undefined), false);
+  assertEquals(canChangeLevel(null), false);
 });

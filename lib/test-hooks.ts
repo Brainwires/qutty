@@ -18,6 +18,10 @@
 //   of the page's close guard; `window.__e2e.windowCalls`: the session's `closeWindow` /
 //   `endWindow` calls, in order, and its Always on Top calls (`pin:on`, `pin:off`): under test the
 //   demo's window can be put on top (the call is only recorded).
+// - On the floating companion's page (`/companion`) and a dock's, `window.__e2e.windowCalls`: the
+//   level its window was set to (`level:status`, `level:floating`; app/companion/
+//   use-companion-level.ts), recorded by a stand-in for a macOS window whose level can change
+//   ({@linkcode levelWindowSpy}).
 
 import type { PtyBackend } from "./pty-client.ts";
 import { sanitizeOsA11y } from "./workspace/os-a11y.ts";
@@ -131,6 +135,31 @@ function withSessionSpy(
           off?.();
         };
       },
+    },
+  };
+}
+
+/** The companion page's own window, for its level (app/companion/use-companion-level.ts). */
+export interface LevelWindow {
+  /** Whether its level can be raised and lowered once open, and whether it is macOS. */
+  caps(): Promise<{ levelChange: boolean; mac: boolean }>;
+  /** Float at `level`. */
+  setLevel(level: "floating" | "status"): Promise<void>;
+}
+
+/**
+ * Test mode, on the companion's page: a macOS window whose level can change, recording each call
+ * on `window.__e2e.windowCalls` (`level:<level>`).
+ */
+export function levelWindowSpy(): LevelWindow {
+  const g = globalThis as { __e2e?: { windowCalls?: string[] } };
+  const hooks = g.__e2e ??= {};
+  const calls = hooks.windowCalls ??= [];
+  return {
+    caps: () => Promise.resolve({ levelChange: true, mac: true }),
+    setLevel: (level) => {
+      calls.push(`level:${level}`);
+      return Promise.resolve();
     },
   };
 }
@@ -255,6 +284,9 @@ export function withBackendSpy(
     onCompanionWindow: (cb) => backend.onCompanionWindow(cb),
     companionWindowReady: () => backend.companionWindowReady(),
     companionRefocus: () => backend.companionRefocus(),
+    companionPinned: (pinned) => backend.companionPinned(pinned),
+    companionPinState: () => backend.companionPinState(),
+    onCompanionPin: (cb) => backend.onCompanionPin(cb),
     companionDock: (request) => backend.companionDock(request),
     companionDockState: () => backend.companionDockState(),
     onCompanionDock: (cb) => backend.onCompanionDock(cb),
