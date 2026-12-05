@@ -46,7 +46,7 @@ import {
 import type { CompanionCorner } from "../../lib/companion/protocol.ts";
 import type { ColorTheme } from "../../lib/workspace/themes.ts";
 import type { PtyBackend } from "../../lib/pty-client.ts";
-import { followLayout } from "./use-floating-window.ts";
+import { DRAGGING, followLayout } from "./use-floating-window.ts";
 
 /** The custom property the dock's overlay takes its width from while its window is fitted. */
 const FRAME_WIDTH = "--dock-frame-width";
@@ -307,6 +307,9 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
       },
       () => {
         placeCard(el, corner, native);
+        // The window follows the pointer while its companion is dragged: a fit would put it
+        // back in its place. The drag's end looks again.
+        if (el.querySelector(`.companion-overlay[${DRAGGING}]`)) return;
         const extent = drawnExtent(el, corner, frame, pad);
         const key = extent ? `${extent.width}x${extent.height}+${pad}` : "";
         if (key === last) return;

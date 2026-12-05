@@ -39,8 +39,11 @@
 // companion's place is over one it is drawn in a window of its own laid over that place (its dock,
 // app/use-companion-dock.ts, which hears where the companion is from `onSpot`). Meanwhile this
 // overlay stays where it is, unseen and inert (`docked`), so its place is still measured; the
-// web view keeps its whole tile. Where no dock can be had (`avoidWeb`) it keeps off the web views
-// instead, as it keeps off the prompt boxes.
+// web view keeps its whole tile. The companion dragged and dropped in its dock comes here as a
+// point in this page (the hub's `companionDockDrop`), and snaps to the nearest corner of the tile
+// area as a drop here does (`onCorner`); dropped back in its own corner, the dock is put back
+// (`onDockBack`). Where no dock can be had (`avoidWeb`) it keeps off the web views instead, as it
+// keeps off the prompt boxes.
 //
 // Floating (Settings → Companion → Floating, app/companion/floating-companion.tsx): the same
 // overlay fills a transparent window of its own (`floating`). Dragging the companion moves that
@@ -107,7 +110,11 @@ import {
   talkStep,
 } from "../../lib/companion/lip-sync.ts";
 import { useCompanionLife } from "./use-companion-life.ts";
-import { useCompanionDrag, type WindowMover } from "./use-companion-drag.ts";
+import {
+  dropCorner,
+  useCompanionDrag,
+  type WindowMover,
+} from "./use-companion-drag.ts";
 import {
   type CompanionSpot,
   useCompanionDodge,
@@ -188,6 +195,8 @@ export interface CompanionOverlayProps {
   avoidWeb?: boolean;
   /** Where the companion settles in its corner, and whether that is over a native web view. */
   onSpot?(spot: CompanionSpot): void;
+  /** Docked: the companion was dropped in its dock back in its own corner (put the dock back). */
+  onDockBack?(): void;
   /** Floating: a drag moves the window. */
   mover?: WindowMover;
   /** Floating: the window takes the keyboard (the chat box opened, or was pressed). */
@@ -572,6 +581,18 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     onDrop: (corner) => props.onCorner?.(corner),
     ...(props.mover ? { mover: props.mover } : {}),
   });
+  // Dropped in its dock: the same corner as a drop here (see the module comment).
+  const dockDropRef = useRef(props);
+  dockDropRef.current = props;
+  useEffect(() => {
+    if (!props.docked) return;
+    return backend.onCompanionDockDrop((at) => {
+      const p = dockDropRef.current;
+      const corner = dropCorner(overlayRef.current, at);
+      if (corner !== p.corner) p.onCorner?.(corner);
+      else p.onDockBack?.();
+    });
+  }, [backend, props.docked]);
   // Off the prompt boxes and the agent tiles' rails (app/companion/use-companion-dodge.ts).
   useCompanionDodge(
     overlayRef,

@@ -14,6 +14,14 @@
 - Terminal menu: Gemini CLI is now "Gemini CLI (API key)". Free and Google One
   users moved to the Antigravity CLI on 2026-06-18; API-key users still use
   Gemini CLI. Detection and install are unchanged.
+- Fix: over a web tile, the companion can be dragged to another corner again.
+  Its window follows the pointer, and on release it snaps to the nearest corner
+  of the tile area, the same way as elsewhere in the window, and saves Settings
+  → Companion → Corner. Over another web tile it stays above the page, with its
+  glass card, bubble and buttons laid out for the new corner. Anywhere else it
+  goes back into the window. A click still opens the chat. A corner picked in
+  Settings while the companion is over a web tile moves it straight to the new
+  corner.
 
 ## 0.8.20 — 2026-12-04
 
