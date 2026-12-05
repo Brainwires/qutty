@@ -14,14 +14,13 @@
  *   which a skin may restyle (docs/skins.md). The page's CSS can't blur the web page (another
  *   window draws it; `backdrop-filter` sees nothing behind the dock's window), so the card is
  *   opaque enough to stand without a blur.
- * - A native backdrop under it ({@linkcode glassBackdrop}): macOS vibrancy, OFF for now. The
- *   runtime draws its material in the window's inactive state (the dock's window is never key) and
- *   square-cornered, a flat dark rectangle; it comes back only where the runtime can keep the
- *   material active and round its corners ({@linkcode VIBRANCY_STATE_CAP} and
- *   {@linkcode VIBRANCY_CORNER_RADIUS_CAP} both reported by `windowCapabilities()`), and only
- *   with a Denext whose `setWindowBackdrop` passes `state` and `cornerRadius` on
- *   ({@linkcode GLASS_DENEXT}): an older one drops them, and the runtime would draw the flat
- *   square again whatever it reports.
+ * - A native backdrop under it ({@linkcode glassBackdrop}): macOS vibrancy, only where the
+ *   runtime can keep the material active and round its corners ({@linkcode VIBRANCY_STATE_CAP}
+ *   and {@linkcode VIBRANCY_CORNER_RADIUS_CAP} both reported by `windowCapabilities()`: the pinned
+ *   runtime 3.0.0-denext.39 does on macOS with WKWebView, nowhere else), and only with a Denext
+ *   whose `setWindowBackdrop` passes `state` and `cornerRadius` on ({@linkcode GLASS_DENEXT}).
+ *   Without either, the runtime draws its material inactive (the dock's window is never key) and
+ *   square-cornered, a flat dark rectangle, so the CSS card stands alone.
  *
  * Client-safe and pure.
  *
@@ -108,7 +107,8 @@ export function glassCapsOf(caps: unknown): GlassCaps {
  * {@linkcode VIBRANCY_STATE_CAP} and {@linkcode VIBRANCY_CORNER_RADIUS_CAP}, and Denext `denext`
  * passes the last two on ({@linkcode GLASS_DENEXT} or later): then a heavy material picked by the
  * scheme (`hud` on a dark theme, `popover` on a light one), kept active, its corners as round as
- * the card's. The pinned runtime (3.0.0-denext.36) reports neither, so there this is `null`.
+ * the card's. The pinned runtime (3.0.0-denext.39) reports all three on macOS with WKWebView;
+ * Windows, Linux and macOS with CEF report none, so there this is `null`.
  *
  * @param denext The Denext the page runs (`VERSION` from `denext`).
  */

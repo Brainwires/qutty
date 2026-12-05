@@ -22,9 +22,11 @@
 //   the Download Manager (in the window the download ran in, or the last one used, or a window it
 //   opens: the page asks for the manager with its first `list`).
 // - The app icon's progress over the running downloads: a `progress` event for the pages (which
-//   pass it to `denext/desktop/app`'s `setProgress` where the runtime has one), and the host's own
-//   `setProgress` if a later runtime gives the backend one. Denext 4.22 has neither: both are
-//   feature-detected and do nothing here.
+//   pass it to `denext/desktop/app`'s `setProgress` where the runtime has one), and the backend's
+//   own call, at most about 4 a second (desktop/app-progress.ts): Denext's wrapper (the host's
+//   `setProgress` with `appCapabilities().progress`) where it has one, else the runtime's
+//   `Deno.dock.setProgress` (3.0.0-denext.37 and later). It needs no window. All of it is
+//   feature-detected: on an older runtime nothing is set.
 
 import {
   defineDesktopExtension,
@@ -39,6 +41,7 @@ import { hostOs } from "./os/env.ts";
 import { LinkService } from "./links.ts";
 import { type SystemNotifier, systemNotifier } from "./notifier.ts";
 import { trayMode } from "./tray.ts";
+import { ProgressThrottle, runtimeProgress } from "./app-progress.ts";
 import { workspaces } from "./workspace-host.ts";
 import { runSelfTest } from "./persist-selftest.ts";
 import { notifySelfTest } from "./notify-selftest.ts";
@@ -131,10 +134,17 @@ export class DownloadService {
   /** The manager was asked for while no window could open it. */
   #pendingManager = false;
   #setProgress: SetProgress | undefined;
+  /** The icon's updates, about 4 a second at most. */
+  #icon: ProgressThrottle;
 
   constructor(deps: DownloadServiceDeps) {
     this.#d = deps;
     this.#setProgress = deps.setProgress;
+    this.#icon = new ProgressThrottle({
+      send: (p) => this.#sendProgress(p),
+      now: () => deps.now(),
+      setTimeout: (fn, ms) => (deps.setTimeout ?? setTimeout)(fn, ms),
+    });
     deps.notifier.onClick(DOWNLOAD_TAG_PREFIX, (click) => this.clicked(click));
   }
 
@@ -274,11 +284,15 @@ export class DownloadService {
     if (sameProgress(next, this.#progress)) return;
     this.#progress = next;
     this.#d.emit("progress", { progress: next });
+    this.#icon.push(next);
+  }
+
+  #sendProgress(p: AppProgress | null): void {
     const set = this.#setProgress;
     if (!set) return;
     try {
       void Promise.resolve(
-        set(next?.value ?? null, next ? { mode: next.mode } : undefined),
+        set(p?.value ?? null, p ? { mode: p.mode } : undefined),
       ).catch(() => {});
     } catch { /* the runtime refused: nothing else changes */ }
   }
@@ -336,7 +350,7 @@ function activateWindow(
   return undefined;
 }
 
-/** The host's own `setProgress`, where a runtime gives the backend one (none in Denext 4.22). */
+/** Denext's own `setProgress` on the host, where it has one (none in Denext 4.24). */
 async function hostProgress(
   host: DesktopExtensionHost,
 ): Promise<SetProgress | null> {
@@ -406,6 +420,8 @@ export default defineDesktopExtension({
       activate: (window) => activateWindow(host, window),
       ready,
       now: () => Date.now(),
+      // The runtime's `Deno.dock.setProgress`; Denext's wrapper replaces it where it has one.
+      setProgress: runtimeProgress() ?? undefined,
     });
     service = s;
     host.onWindowClosed((info) => s.windowClosed(info.id));

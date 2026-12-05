@@ -27,7 +27,9 @@
 //
 // The Dock menu (desktop/dock-menu.ts, macOS): the open workspace windows, New Window, New
 // Terminal, "Claude Code (chat)", "Codex (chat)" and Reopen Closed Window ▸, set here so it works with no window
-// open and outlives page reloads.
+// open and outlives page reloads. On Windows its app-wide items are the taskbar button's jump list
+// (desktop/jump-list.ts), where the runtime has one; its clicks are heard from here on, before the
+// windows are up, since a task can start the app.
 import config from "./.deno-desktop/config.json" with { type: "json" };
 import { resolveDesktopCapabilities, runDesktop } from "denext/desktop";
 import { workspaces } from "./desktop/workspace-host.ts";
@@ -37,13 +39,27 @@ import {
   shareRuntimeWindows,
 } from "./desktop/windows.ts";
 import { trayIcons, trayMenu, trayMode } from "./desktop/tray.ts";
-import { dockCommands, dockMenuController } from "./desktop/dock-menu.ts";
+import {
+  dockCommands,
+  dockMenuController,
+  type DockMenuHost,
+} from "./desktop/dock-menu.ts";
+import {
+  jumpListClicks,
+  jumpListHost,
+  runtimeJumpList,
+} from "./desktop/jump-list.ts";
 import { resolveProgram } from "./desktop/pty.ts";
 import { detachSelfTest } from "./desktop/selftest.ts";
 import { moveSelfTest } from "./desktop/move-selftest.ts";
 import { webviewSelfTest } from "./desktop/webview-selftest.ts";
 import { installNativeMenus } from "./desktop/menus.ts";
 import { menusSelfTest } from "./desktop/menus-selftest.ts";
+
+// The Windows jump list's clicks (desktop/jump-list.ts): a task that started the app is delivered
+// as soon as something listens, so listen before anything else.
+const jumpList = runtimeJumpList();
+if (jumpList) jumpListClicks.listen(jumpList);
 
 const app = await runDesktop({
   importMetaUrl: import.meta.url,
@@ -62,10 +78,14 @@ if (!app.sidecarChild) {
   shareRuntimeWindows(app.windows);
   trayMode.install(app, workspaces);
   installNativeMenus(app);
-  // The Dock menu (macOS; desktop/dock-menu.ts): Denext's backend Dock menu (`setDockMenu`).
-  if (Deno.build.os === "darwin") {
+  // The Dock menu (macOS; desktop/dock-menu.ts): Denext's backend Dock menu (`setDockMenu`). On
+  // Windows the same items, flat, are the jump list's tasks (desktop/jump-list.ts).
+  const dock: DockMenuHost | undefined = Deno.build.os === "darwin"
+    ? app
+    : jumpList && jumpListHost(jumpList, jumpListClicks);
+  if (dock) {
     dockMenuController.install({
-      dock: app,
+      dock,
       windows: app.windows,
       registry: workspaces,
       showWorkspace: (id) => trayMode.showWorkspace(id),
