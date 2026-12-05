@@ -141,6 +141,12 @@ export default {
         // transparency and motion, read when a window gains focus (`defaults` on macOS,
         // `gsettings` and kdeglobals on Linux) through a hidden PTY like the links. Reads only.
         "./desktop/os-a11y.ts",
+        // Qutty's passkeys (`desktop/passkeys.ts`): Qutty as the passkey provider of its web
+        // tiles. The private keys are in this extension's namespace of the secure store
+        // (`org.qutty.Qutty/ext/passkeys`), the records in `passkeys.json` in the app-support
+        // folder (through libc). The page only lists and deletes them (Settings → Passwords &
+        // passkeys); the ceremonies wait for Denext's WebAuthn provider hook.
+        "./desktop/passkeys.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It
@@ -157,7 +163,8 @@ export default {
           "Qutty listens only while you hold the talk key or the mic button, to turn your speech into text for the companion or the focused tile.",
       },
       // The OS credential store (macOS Keychain, Linux Secret Service) for the API keys of the
-      // cloud voices (Deepgram, ElevenLabs) and the companion's API key brain (Anthropic). Only
+      // cloud voices (Deepgram, ElevenLabs), the companion's API key brain (Anthropic) and the
+      // private keys of Qutty's passkeys (`org.qutty.Qutty/ext/passkeys`, desktop/passkeys.ts). Only
       // the extensions use it, each through its own namespace (`ctx.secureStore` /
       // `host.secureStore`: `org.qutty.Qutty/ext/voice`, `org.qutty.Qutty/ext/hub`), which no page
       // can read; the page only sets, clears and asks whether a key is set

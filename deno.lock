@@ -68,7 +68,9 @@
     "npm:@xterm/addon-webgl@0.19.0": "0.19.0",
     "npm:@xterm/headless@6.0.0": "6.0.0",
     "npm:@xterm/xterm@6.0.0": "6.0.0",
+    "npm:cborg@7": "7.0.0",
     "npm:sass@^1.80.0": "1.108.2",
+    "npm:tldts@^7.6.0": "7.6.4",
     "npm:ws@8": "8.23.1"
   },
   "jsr": {
@@ -508,6 +510,10 @@
     },
     "bail@2.0.2": {
       "integrity": "sha512-0xO6mYd7JB2YesxDKplafRpsiOzPt9V02ddPCLbY1xYGPOX24NTyN50qnUxgCPcSoYMhKpAuBTjQoRZCAkUDRw=="
+    },
+    "cborg@7.0.0": {
+      "integrity": "sha512-YYXJ+ozY26INm46oz2P+iOww/LhrfgPz2CuHaskDcitt0rKyh6LlWhNCfMlxxcdD+k7m0TspkRvcPPXAGYzZ8w==",
+      "bin": true
     },
     "ccount@2.0.1": {
       "integrity": "sha512-eyrF0jiFpY+3drT6383f1qhkbGsLSifNAjA61IUjZjmLCWjItY6LB9ft9YhoDgwfmclB2zhu51Lc7+95b8NRAg=="
@@ -1234,6 +1240,16 @@
         "inline-style-parser@0.2.9"
       ]
     },
+    "tldts-core@7.6.4": {
+      "integrity": "sha512-QywQ9lgQyZMuc3NVlqmuxHOhlwirSdvgD/vDLvX8dZYcYgy1cdri5rY/TXDHcF4J3VBSdJLcJNIJI6zGJ7jE+w=="
+    },
+    "tldts@7.6.4": {
+      "integrity": "sha512-wp+ZdvQyov404xynNcjbXoJyeGM28W/aCwMmry/rJ+Y0SsObukJYkWwuxWGbNpIjeqMaEbNUtXPNtPPfI5cTFA==",
+      "dependencies": [
+        "tldts-core"
+      ],
+      "bin": true
+    },
     "trim-lines@3.0.1": {
       "integrity": "sha512-kRj8B+YHZCc9kQYdWfJB2/oUl9rA99qbowYYBtr4ui4mZyAQ2JpvVBd/6U2YloATfqBhBTSMhTpgBHtU0Mf3Rg=="
     },
@@ -1337,7 +1353,9 @@
       "npm:@xterm/addon-fit@0.11.0",
       "npm:@xterm/addon-webgl@0.19.0",
       "npm:@xterm/headless@6.0.0",
-      "npm:@xterm/xterm@6.0.0"
+      "npm:@xterm/xterm@6.0.0",
+      "npm:cborg@7",
+      "npm:tldts@^7.6.0"
     ]
   }
 }

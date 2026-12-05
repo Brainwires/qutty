@@ -195,7 +195,7 @@ where Qutty finds it at its next start. The models are downloaded from Settings
 | Settings, sessions, skins, companion looks, downloads, voice | `%APPDATA%\org.qutty.Qutty`                                                 |
 | The agent hub's shims and per-session files                  | `%USERPROFILE%\.qutty` (`bin\qutty-mcp.exe`, `bin\qutty-hook.exe`)          |
 | The companion's per-process files                            | `%TEMP%\qutty\<pid>`                                                        |
-| API keys                                                     | Windows Credential Manager                                                  |
+| API keys, the private keys of Qutty's passkeys               | Windows Credential Manager                                                  |
 | Agent integration (only when you install it from Settings)   | `%USERPROFILE%\.claude.json`, `.claude\settings.json`, `.codex\config.toml` |
 | The shell daemon's port file (kept shells)                   | `%LOCALAPPDATA%\org.qutty.Qutty\ptyd` (only you can open it)                |
 | Deno's cache, the Denext runtime                             | `%LOCALAPPDATA%\deno`                                                       |

@@ -152,6 +152,7 @@ export type SettingsTab =
   | "layout"
   | "tiles"
   | "links"
+  | "passkeys"
   | "sandbox"
   | "agents"
   | "companion"
@@ -165,6 +166,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   "layout",
   "tiles",
   "links",
+  "passkeys",
   "sandbox",
   "agents",
   "companion",

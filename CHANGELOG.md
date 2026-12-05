@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Passkeys: the groundwork for Qutty as the passkey provider of its web tiles,
+  the same on macOS, Windows and Linux. Settings → Passwords & passkeys lists
+  Qutty's passkeys (site, account, created, last used), deletes one after a
+  confirmation, and has "Offer Qutty passkeys in web tiles" (on by default). The
+  private keys live in the OS secure store and never leave it; Qutty stores
+  passkeys only, no passwords. Web tiles cannot use them yet: that waits for the
+  runtime's WebAuthn provider hook.
+
 ## 0.8.25 — 2026-12-05
 
 - Runtime 3.0.0-denext.39 (was .36), pinned in deno.json, on Denext 4.25.0. It

@@ -585,4 +585,50 @@ suite("settings", (test) => {
     },
     { query: "codexTrust=untrusted" },
   );
+
+  // ---- Passwords & passkeys -----------------------------------------------------------------
+
+  test("passkeys: the tab lists Qutty's passkeys, deletes one after a confirmation, and has the offer switch", async (app) => {
+    await app.openSettings("passkeys");
+    const rows = () =>
+      app.eval(() => document.querySelectorAll("[data-testid=passkey]").length);
+    const offer = () =>
+      app.eval(() =>
+        document.querySelector<HTMLInputElement>(
+          "[data-testid=setting-passkeys-offer]",
+        )!.checked
+      );
+    await waitFor(async () => (await rows()) === 2, 3000, "the demo's two");
+    assertStringIncludes(
+      await textOf(app, "[data-testid=passkey]"),
+      "example.com",
+    );
+    // Delete asks first; Keep leaves the passkey.
+    await app.click("[data-testid=passkey-delete]");
+    await waitFor(
+      () => app.exists("[data-testid=passkey-delete-confirm]"),
+      2000,
+      "the confirmation",
+    );
+    assertEquals(await rows(), 2, "nothing is deleted before the confirmation");
+    await app.click("[data-testid=passkey-delete-cancel]");
+    await waitFor(
+      async () => !(await app.exists("[data-testid=passkey-delete-confirm]")),
+      2000,
+      "the confirmation gone",
+    );
+    assertEquals(await rows(), 2);
+    await app.click("[data-testid=passkey-delete]");
+    await waitFor(
+      () => app.exists("[data-testid=passkey-delete-confirm]"),
+      2000,
+      "the confirmation again",
+    );
+    await app.click("[data-testid=passkey-delete-confirm]");
+    await waitFor(async () => (await rows()) === 1, 3000, "one passkey left");
+    // The offer is on until turned off.
+    assertEquals(await offer(), true);
+    await app.click("[data-testid=setting-passkeys-offer]");
+    await waitFor(async () => !(await offer()), 2000, "the offer off");
+  });
 });
