@@ -782,7 +782,7 @@ Deno.test("native menus: the Window menu's Move Tile to items, and their clicks"
 const NOT_INSTALLED = [
   "Claude Code (Install…)",
   "Codex (Install…)",
-  "Gemini CLI (Install…)",
+  "Gemini CLI (API key) (Install…)",
   "Antigravity (Install…)",
   "Aider (Install…)",
   "opencode (Install…)",

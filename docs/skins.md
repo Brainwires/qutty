@@ -287,6 +287,34 @@ Cutie it is the theme's `--accent`.
 }
 ```
 
+### The companion's buttons
+
+The round buttons beside the companion's head (the mic, Summarize, voice mode,
+Stop), the pills in its bubble and in the transcript review take their colours
+from these properties, set on `.companion-overlay`. By default a button is the
+bubble's paper with the bubble's ink, tinted a little toward `--accent`, so its
+icon or label stays at 4.5:1 or more against its own disc in every theme, in the
+workspace window, in the floating window and on the glass card over a web page
+(tests/companion_contrast_test.ts). The looks don't change them. A skin that
+sets them should keep that contrast.
+
+| Property                     | What it is                                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--companion-button-bg`      | A button's disc: by default the bubble's paper (`--panel`).                                                        |
+| `--companion-button-fg`      | Its icon or label: by default the bubble's ink (`--text`) with 30% of `--accent`.                                  |
+| `--companion-button-edge`    | The rim round it: by default 40% of the icon's colour over the disc.                                               |
+| `--companion-button-live-fg` | The mic's icon on its solid fill while it listens (on `--red`) or transcribes (on `--amber`): by default the disc. |
+
+The first pill (the default answer, Send) and the chat box's send button stay
+`--accent-ink` on `--accent`.
+
+```css
+:root[data-skin="my-skin"] .companion-overlay {
+  --companion-button-bg: #ffffff;
+  --companion-button-fg: #000080;
+}
+```
+
 ### The companion's built-in looks
 
 The companion's face is drawn the same on each built-in look; the body under it

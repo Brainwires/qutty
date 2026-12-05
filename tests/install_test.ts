@@ -108,7 +108,7 @@ Deno.test("installPlan: the first method whose prerequisites are here, else the 
   assertEquals(gemini.url, INSTALLS.gemini.docs);
   assertEquals(
     gemini.reason,
-    "Gemini CLI's installer needs npm or brew, which aren't installed. Its install page opens instead.",
+    "Gemini CLI (API key)'s installer needs npm or brew, which aren't installed. Its install page opens instead.",
   );
   // Ollama on macOS: the download page, whatever is installed.
   const ollama = installPlan("ollama", ALL("darwin"));

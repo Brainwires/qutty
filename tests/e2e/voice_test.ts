@@ -2,8 +2,9 @@
 // `createDemoVoice`: scripted transcripts, no microphone; a timed TTS that records what it says):
 // the mic button's hold / latch states, the listening pulse (the fake's level), the hold-to-talk
 // key (never reaching the terminal), the transcript review (Send / Edit / Cancel), dictate mode,
-// spoken answers and barge-in, the Summarize button, spoken event alerts, Settings → Voice, and the
-// hold-to-dictate key (with the companion off: typed into the focused terminal, the tile's mic
+// spoken answers and barge-in, the Summarize button, the buttons' contrast in a dark and a light
+// theme, spoken event alerts, Settings → Voice, and the hold-to-dictate key (with the companion
+// off: typed into the focused terminal, the tile's mic
 // badge; on a web tile whose cross-origin page can't take text, the note saying so; with the
 // companion shown and review on, the review box aimed at the tile).
 
@@ -130,6 +131,43 @@ async function holdMic(app: App, ms = 500) {
   );
   await new Promise((r) => setTimeout(r, ms));
   await app.page.mouse.up();
+}
+
+/**
+ * A computed colour (`rgb(…)`, `rgba(…)`, or `color(srgb r g b)` for a `color-mix()`) as 0–255
+ * channels; an alpha below 1 fails, as nothing here is drawn translucent.
+ */
+function channels(css: string): [number, number, number] {
+  const srgb =
+    /^color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)(?: \/ ([\d.]+))?\)$/
+      .exec(css);
+  if (srgb) {
+    assert(srgb[4] === undefined || Number(srgb[4]) === 1, `opaque: ${css}`);
+    return [1, 2, 3].map((i) => Number(srgb[i]) * 255) as [
+      number,
+      number,
+      number,
+    ];
+  }
+  const rgb = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(
+    css,
+  );
+  assert(rgb, `a colour: ${css}`);
+  assert(rgb[4] === undefined || Number(rgb[4]) === 1, `opaque: ${css}`);
+  return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+}
+
+/** WCAG 2 contrast ratio between two computed colours. */
+function contrastOf(a: string, b: string): number {
+  const lum = (css: string) => {
+    const [r, g, bl] = channels(css).map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
 }
 
 function bubbleText(app: App, includes: string, ms = 5000) {
@@ -333,6 +371,43 @@ suite("voice", (test) => {
       5000,
       "the summary spoken",
     );
+  });
+
+  test("the buttons beside the companion read on their discs, in a dark and a light theme", async (app) => {
+    for (const theme of ["sea-glass", "paper"] as const) {
+      const settings = await app.settings();
+      settings.theme = theme;
+      await app.eval(
+        (k: string, v: string) => localStorage.setItem(k, v),
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify(settings),
+      );
+      await app.reload();
+      await waitFor(
+        () =>
+          app.eval(
+            (t: string) =>
+              document.documentElement.getAttribute("data-theme") === t,
+            theme,
+          ),
+        3000,
+        `theme ${theme}`,
+      );
+      await waitFor(() => app.exists(MIC), 3000, "the mic button");
+      const drawn = await app.eval(() =>
+        [
+          "[data-testid=companion-mic]",
+          "[data-testid=companion-summarize]",
+        ].map((s) => {
+          const cs = getComputedStyle(document.querySelector(s)!);
+          return [cs.color, cs.backgroundColor];
+        })
+      );
+      for (const [fg, bg] of drawn) {
+        const r = contrastOf(fg, bg);
+        assert(r >= 4.5, `${theme}: ${fg} on ${bg} is ${r.toFixed(2)}:1`);
+      }
+    }
   });
 
   test("spoken alerts: an agent finished, a build failed", async (app) => {

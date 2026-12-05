@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The companion's buttons are readable on every theme: the mic, Summarize, voice
+  mode and Stop beside its head, the bubble's and the transcript review's
+  buttons now draw in the bubble's own ink on its paper (4.5:1 or more in all
+  six themes, with every look, in the window, the floating window and on the
+  glass card over a web page), with slightly bolder icons. Before, dark themes
+  drew them dark grey on dark grey. The listening mic keeps its red fill, its
+  icon in the disc's colour. Skins can set `--companion-button-bg`,
+  `--companion-button-fg`, `--companion-button-edge` and
+  `--companion-button-live-fg` (docs/skins.md).
+- Terminal menu: Gemini CLI is now "Gemini CLI (API key)". Free and Google One
+  users moved to the Antigravity CLI on 2026-06-18; API-key users still use
+  Gemini CLI. Detection and install are unchanged.
+
 ## 0.8.20 — 2026-12-04
 
 - Windows (build from source): Coding tiles run Claude Code, Codex and
