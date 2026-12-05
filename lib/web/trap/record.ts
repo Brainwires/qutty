@@ -22,6 +22,60 @@ export const TRAP_URL = "https://accounts.google.com/o/oauth2/v2/auth?" +
     access_type: "offline",
   });
 
+/** The id of the opener page's log element ({@linkcode openerPageHtml}). */
+export const OPENER_LOG_ID = "trap-log";
+
+/**
+ * The local page of a `popup` run: a "Sign in with Google" button whose `window.__trapOpen()`
+ * calls `window.open(target, "trap-signin", "popup,width=500,height=640")`, as Google Identity
+ * Services and gapi.auth2 do in popup mode. Its log (JSON in `#trap-log`, read from any world)
+ * says what `window.open` returned, when the popup closed, and every `message` it got: origin,
+ * type, size and top-level keys, never the data (an auth response carries tokens).
+ */
+export function openerPageHtml(target: string): string {
+  return `<!doctype html><meta charset="utf-8"><title>trap opener</title>
+<button id="go">Sign in with Google</button><pre id="${OPENER_LOG_ID}">{}</pre>
+<script>
+const TARGET = ${JSON.stringify(target)};
+const log = { opened: null, messages: [], closedAfterMs: null };
+const write = () => { document.getElementById(${
+    JSON.stringify(OPENER_LOG_ID)
+  }).textContent = JSON.stringify(log); };
+addEventListener("message", (e) => {
+  let size = -1;
+  try { size = JSON.stringify(e.data).length; } catch (_) {}
+  log.messages.push({
+    origin: e.origin,
+    type: typeof e.data,
+    size,
+    keys: e.data && typeof e.data === "object" ? Object.keys(e.data).slice(0, 10) : undefined,
+  });
+  write();
+});
+window.__trapOpen = () => {
+  const t0 = Date.now();
+  let w = null;
+  try {
+    w = window.open(TARGET, "trap-signin", "popup,width=500,height=640");
+    log.opened = w ? "a window" : "null";
+  } catch (e) {
+    log.opened = "threw " + e.name + ": " + e.message;
+  }
+  if (w) {
+    const timer = setInterval(() => {
+      let closed;
+      try { closed = w.closed; } catch (e) { closed = "error " + e.name; }
+      if (closed === true) { log.closedAfterMs = Date.now() - t0; clearInterval(timer); write(); }
+    }, 250);
+  }
+  write();
+  return log.opened;
+};
+document.getElementById("go").addEventListener("click", () => window.__trapOpen());
+write();
+</script>`;
+}
+
 /** How long a run waits for the page to settle (ms). */
 export const SETTLE_MS = 10_000;
 
@@ -93,6 +147,13 @@ export interface TrapRun {
   /** Static values of every API the trap covers (the surface script), per world. */
   surface: Record<string, unknown>;
   page?: PageVerdict;
+  /**
+   * How the sign-in was reached: `direct` (loaded in the view) or `popup` (a local page's
+   * `window.open`, as "Sign in with Google" buttons in popup mode do).
+   */
+  entry?: "direct" | "popup";
+  /** For `popup`: what `window.open` returned, the opener page's log and what followed. */
+  popupFlow?: Record<string, unknown>;
   /** The web view's `allowPopups` mode (Qutty's web tiles use `deny`); unset for Chrome. */
   popups?: string;
   /** The view's `new-window` events: what a popup asked for while nothing opened in the view. */

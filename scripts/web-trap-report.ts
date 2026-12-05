@@ -34,10 +34,14 @@ const ORDER = [
   "webkitgtk",
 ];
 /** A run's column: its engine and, for a web view, its popup mode. */
-const label = (r: TrapRun) => r.popups ? `${r.engine} [${r.popups}]` : r.engine;
+const label = (r: TrapRun) =>
+  `${r.engine}${r.popups ? ` [${r.popups}]` : ""}${
+    r.entry === "popup" ? " via popup" : ""
+  }`;
 const rank = (r: TrapRun) => {
   const i = ORDER.findIndex((e) => r.engine.startsWith(e));
-  return (i < 0 ? ORDER.length : i) * 10 + (r.popups === "deny" ? 0 : 1);
+  return (i < 0 ? ORDER.length : i) * 10 + (r.popups === "same-view" ? 2 : 0) +
+    (r.entry === "popup" ? 1 : 0);
 };
 runs.sort((a, b) => rank(a) - rank(b));
 const engines = runs.map(label);
@@ -89,6 +93,15 @@ out.push("## Runs", "");
 table(["", ...engines], [
   ["mode", ...runs.map((r) => r.mode)],
   ["popups (allowPopups)", ...runs.map((r) => r.popups ?? "· (browser)")],
+  ["entry", ...runs.map((r) => r.entry ?? "direct")],
+  [
+    "popup flow",
+    ...runs.map((r) =>
+      r.popupFlow
+        ? JSON.stringify(r.popupFlow).replaceAll("|", "\\|").slice(0, 600)
+        : "·"
+    ),
+  ],
   [
     "new-window events",
     ...runs.map((r) =>

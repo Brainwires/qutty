@@ -3,7 +3,10 @@
  * Google sign-in page as the Qutty self-test (desktop/webtrap-selftest.ts), with the same trap at
  * document start in every frame over CDP (lib/web/trap/cdp.ts). It never types or submits.
  *
- *   deno run -A scripts/web-trap-chrome.ts --chrome <path> [--headless] --out chrome.json
+ *   deno run -A scripts/web-trap-chrome.ts --chrome <path> [--headless] [--popup] --out chrome.json
+ *
+ * `--popup` reaches the sign-in as "Sign in with Google" buttons do in popup mode: a local page's
+ * `window.open` on a click (record.ts `openerPageHtml`); the popup is the page recorded.
  *
  * Chrome starts with a throwaway profile on a local blank page (whose request headers are
  * recorded), and is ended by its own PID.
@@ -13,6 +16,7 @@
 
 import { browserWebSocket, runCdpTrap } from "../lib/web/trap/cdp.ts";
 import {
+  openerPageHtml,
   sanitizeHeaders,
   SETTLE_MS,
   TRAP_URL,
@@ -28,10 +32,11 @@ const args = {
   chrome: flag("chrome"),
   out: flag("out"),
   headless: Deno.args.includes("--headless"),
+  popup: Deno.args.includes("--popup"),
 };
 if (!args.chrome || !args.out) {
   console.error(
-    "usage: web-trap-chrome.ts --chrome <path> [--headless] --out <file>",
+    "usage: web-trap-chrome.ts --chrome <path> [--headless] [--popup] --out <file>",
   );
   Deno.exit(2);
 }
@@ -42,6 +47,11 @@ const local: Record<string, string>[] = [];
 const server = Deno.serve(
   { hostname: "127.0.0.1", port: 0, onListen: () => {} },
   (req) => {
+    if (new URL(req.url).pathname === "/opener") {
+      return new Response(openerPageHtml(TRAP_URL), {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
     local.push(Object.fromEntries(req.headers));
     return new Response(
       "<!doctype html><title>trap</title><p>web trap: blank</p>",
@@ -71,6 +81,7 @@ const chromeErr = new Response(chrome.stderr).text();
 const run: TrapRun = {
   engine,
   mode: "cdp",
+  entry: args.popup ? "popup" : "direct",
   startedAt: new Date().toISOString(),
   url: TRAP_URL,
   os: `${Deno.build.os} ${Deno.build.arch} ${Deno.osRelease()}`,
@@ -105,6 +116,9 @@ try {
     url: TRAP_URL,
     settleMs: SETTLE_MS,
     active: true,
+    ...(args.popup
+      ? { opener: `http://127.0.0.1:${server.addr.port}/opener` }
+      : {}),
     log,
   });
   Object.assign(run, result, { surface: { pageWorld: result.surface } });

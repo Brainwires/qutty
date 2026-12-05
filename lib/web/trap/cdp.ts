@@ -14,6 +14,7 @@
 
 import {
   classifyPage,
+  OPENER_LOG_ID,
   type PageState,
   pageStateScript,
   type Probe,
@@ -111,13 +112,25 @@ interface CdpTrapOptions {
   settleMs: number;
   /** Run the surface's active WebAuthn probes. */
   active: boolean;
+  /**
+   * Reach the sign-in through a popup: load this opener page (record.ts `openerPageHtml`) and
+   * click its button (`window.__trapOpen()` with a user gesture); the popup is then the page
+   * recorded.
+   */
+  opener?: string;
   log: (m: string) => void;
 }
 
 /** What a CDP run adds to a {@linkcode TrapRun}. */
 type CdpResult = Pick<
   TrapRun,
-  "probes" | "requests" | "surface" | "page" | "userAgent" | "notes"
+  | "probes"
+  | "requests"
+  | "surface"
+  | "page"
+  | "userAgent"
+  | "notes"
+  | "popupFlow"
 >;
 
 /** Run the trap on one page target; see the module's documentation. */
@@ -130,6 +143,9 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
   const requests = new Map<string, TrapRequest>();
   const finished: TrapRequest[] = [];
   const probes = new Map<string, Probe>();
+  let topTarget = "";
+  let popupSession: string | undefined;
+  let popupUrl = "";
 
   const keep = (r: TrapRequest) => {
     if (finished.length < 600) finished.push(r);
@@ -194,6 +210,25 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
       case "Target.attachedToTarget": {
         const child = p.sessionId as string;
         const type = p.targetInfo?.type;
+        if (!session && type === "page") {
+          // The browser-wide auto-attach (popup runs): only the popup our page opened.
+          if (p.targetInfo.openerId !== topTarget || popupSession) {
+            cdp.send("Runtime.runIfWaitingForDebugger", {}, child).catch(
+              () => {},
+            );
+            cdp.send("Target.detachFromTarget", { sessionId: child }).catch(
+              () => {},
+            );
+            break;
+          }
+          popupSession = child;
+          popupUrl = sanitizeUrl(p.targetInfo.url ?? "");
+        } else if (!session) {
+          cdp.send("Runtime.runIfWaitingForDebugger", {}, child).catch(
+            () => {},
+          );
+          break;
+        }
         sessions.add(child);
         setup(child, type === "iframe" || type === "page").catch((e) =>
           notes.push(`setup of a ${type}: ${e.message}`)
@@ -248,9 +283,36 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
       flatten: true,
     });
     sessions.add(top);
+    topTarget = targetId;
     await setup(top, true);
-    opts.log(`attached to ${targetId}; loading ${opts.url}`);
-    await cdp.send("Page.navigate", { url: opts.url }, top);
+    let popupFlow: Record<string, unknown> | undefined;
+    if (opts.opener) {
+      opts.log(`attached to ${targetId}; loading the opener ${opts.opener}`);
+      await cdp.send("Page.navigate", { url: opts.opener }, top);
+      await new Promise((r) => setTimeout(r, 2000));
+      // New pages wait for us (waitForDebuggerOnStart), so the trap is in the popup first.
+      await cdp.send("Target.setAutoAttach", {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+      });
+      const clicked = await cdp.send("Runtime.evaluate", {
+        expression: "window.__trapOpen()",
+        returnByValue: true,
+        userGesture: true,
+      }, top);
+      for (let i = 0; i < 100 && !popupSession; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      popupFlow = {
+        "window.open returned": clicked.result?.value ?? "?",
+        "popup target": popupSession ? popupUrl || "attached" : "none",
+      };
+      opts.log(`popup: ${JSON.stringify(popupFlow)}`);
+    } else {
+      opts.log(`attached to ${targetId}; loading ${opts.url}`);
+      await cdp.send("Page.navigate", { url: opts.url }, top);
+    }
 
     const read = async () => {
       for (const s of [...sessions]) {
@@ -275,12 +337,18 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
       await read();
     }
     await read();
-    const evaluate = async (expression: string, awaitPromise = false) => {
+    // The page recorded: the popup when there is one.
+    const recorded = popupSession ?? top;
+    const evaluate = async (
+      expression: string,
+      awaitPromise = false,
+      session = recorded,
+    ) => {
       const r = await cdp.send("Runtime.evaluate", {
         expression,
         returnByValue: true,
         awaitPromise,
-      }, top);
+      }, session);
       if (r.exceptionDetails) {
         throw new Error(
           r.exceptionDetails.exception?.description ??
@@ -310,6 +378,21 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
         notes.push(`popup probe: ${(e as Error).message}`);
       }
     }
+    if (popupFlow) {
+      try {
+        popupFlow["opener page log"] = JSON.parse(
+          await evaluate(
+            `document.getElementById(${
+              JSON.stringify(OPENER_LOG_ID)
+            })?.textContent ?? "null"`,
+            false,
+            top,
+          ),
+        );
+      } catch (e) {
+        popupFlow["opener page log"] = `unreadable: ${(e as Error).message}`;
+      }
+    }
     for (const r of requests.values()) keep(r);
     const ua = (surface["navigator.userAgent"] as Any)?.value ?? "";
     return {
@@ -319,6 +402,7 @@ export async function runCdpTrap(opts: CdpTrapOptions): Promise<CdpResult> {
       page,
       userAgent: ua,
       notes,
+      ...(popupFlow ? { popupFlow } : {}),
     };
   } finally {
     cdp.close();

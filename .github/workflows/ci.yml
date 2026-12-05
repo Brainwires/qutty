@@ -472,6 +472,9 @@ jobs:
           ok=0
           deno run -A scripts/web-trap-chrome.ts --chrome "$CHROME" --headless --out "$OUT/chrome-headless.json" || ok=1
           xvfb-run -a -s "-screen 0 1280x900x24" deno run -A scripts/web-trap-chrome.ts --chrome "$CHROME" --out "$OUT/chrome-headful.json" || ok=1
+          # Through a popup, as "Sign in with Google" buttons in popup mode reach it.
+          deno run -A scripts/web-trap-chrome.ts --chrome "$CHROME" --headless --popup --out "$OUT/chrome-headless-popup.json" || ok=1
+          xvfb-run -a -s "-screen 0 1280x900x24" deno run -A scripts/web-trap-chrome.ts --chrome "$CHROME" --popup --out "$OUT/chrome-headful-popup.json" || ok=1
           exit $ok
       - name: Upload the records
         if: always()

@@ -32,6 +32,8 @@ import type { DesktopRuntime } from "denext/desktop";
 import { WEB_PARTITION } from "../lib/web/native-engine.ts";
 import {
   classifyPage,
+  OPENER_LOG_ID,
+  openerPageHtml,
   type PageState,
   pageStateScript,
   sanitizeHeaders,
@@ -54,6 +56,8 @@ const SURFACE_MS = 120_000;
 
 type Window = NonNullable<ReturnType<DesktopRuntime["windows"]["get"]>>;
 type Popups = "deny" | "same-view" | "browser";
+type Entry = "direct" | "popup";
+type View = Awaited<ReturnType<Window["createWebView"]>>;
 
 /** `p`, or a failure naming `what` after `ms`. */
 function within<T>(what: string, p: Promise<T>, ms = TIMEOUT_MS): Promise<T> {
@@ -133,14 +137,30 @@ interface Caps {
   downloadEvents?: boolean;
 }
 
-/** One run of the sign-in page in a view with `popups`. */
+/** `text` as JSON, or the text itself. */
+function parsed(text: unknown): unknown {
+  try {
+    return JSON.parse(String(text));
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * One run of the sign-in page in a view with `popups`, reached `entry`: `direct`, or through a
+ * local page's `window.open` (popup mode "Sign in with Google"). With `deny` (the web tiles'),
+ * a popup's `new-window` is answered as the tile answers it: the URL in a separate view of its
+ * own, which is then the page recorded.
+ */
 async function runOnce(
   win: Window,
   caps: Caps | undefined,
   engine: string,
   popups: Popups,
+  entry: Entry,
   log: (m: string) => void,
 ): Promise<TrapRun> {
+  const tag = `[${popups} ${entry}]`;
   // The local page: where the view starts, and whose request shows the engine's own headers.
   const local: Record<string, string>[] = [];
   const server = Deno.serve(
@@ -150,17 +170,25 @@ async function runOnce(
       req.headers.forEach((v, k) => h[k] = v);
       h["x-trap-user-agent"] = req.headers.get("user-agent") ?? "(none)";
       local.push(h);
+      if (new URL(req.url).pathname === "/opener") {
+        return new Response(openerPageHtml(TRAP_URL), {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
       return new Response(
         "<!doctype html><title>trap</title><p>web trap: blank</p>",
         { headers: { "content-type": "text/html; charset=utf-8" } },
       );
     },
   );
-  const blank = `http://127.0.0.1:${server.addr.port}/blank-${popups}`;
+  const blank = `http://127.0.0.1:${server.addr.port}/${
+    entry === "popup" ? "opener" : "blank"
+  }?${popups}`;
   const run: TrapRun = {
     engine,
     mode: "snapshot",
     popups,
+    entry,
     startedAt: new Date().toISOString(),
     url: TRAP_URL,
     os: `${Deno.build.os} ${Deno.build.arch} ${Deno.osRelease()}`,
@@ -173,11 +201,13 @@ async function runOnce(
   };
   const urls: string[] = [];
   const consoleLines: string[] = [];
-  try {
-    const view = await within(
+  const asked: string[] = [];
+  /** A view as a web tile makes it (lib/web/native-engine.ts), its events recorded. */
+  const openView = async (url: string, name: string) => {
+    const v = await within(
       "web view",
       win.createWebView({
-        url: blank,
+        url,
         bounds: { x: 0, y: 0, width: 1000, height: 760 },
         visible: true,
         partition: WEB_PARTITION,
@@ -186,22 +216,30 @@ async function runOnce(
         permissions: caps?.permissionRequests ? "app" : "deny",
       }),
     );
-    view.on("url", (e) => urls.push(sanitizeUrl(e.url)));
-    view.on("load", (e) => {
+    v.on("url", (e) => urls.push(`${name}: ${sanitizeUrl(e.url)}`));
+    v.on("load", (e) => {
       if (e.state === "failed") {
         urls.push(
-          `failed ${sanitizeUrl(e.url)}: ${e.error?.code} ${e.error?.message}`,
+          `${name}: failed ${
+            sanitizeUrl(e.url)
+          }: ${e.error?.code} ${e.error?.message}`,
         );
       }
     });
-    view.on("new-window", (e) => {
-      run.newWindows!.push(`${e.disposition} ${sanitizeUrl(e.url)}`);
+    v.on("new-window", (e) => {
+      run.newWindows!.push(`${name}: ${e.disposition} ${sanitizeUrl(e.url)}`);
+      asked.push(e.url);
     });
-    view.on("console", (e) => {
+    v.on("console", (e) => {
       if (consoleLines.length < 200) {
         consoleLines.push(`${e.level}: ${String(e.message).slice(0, 300)}`);
       }
     });
+    return v;
+  };
+  let second: View | undefined;
+  try {
+    const view = await openView(blank, "view");
     await within(
       "blank page",
       (async () => {
@@ -219,7 +257,7 @@ async function runOnce(
         Object.keys(local[0] ?? {}).length
       } header(s)`,
     );
-    log(`[${popups}] blank page loaded; user agent ${run.userAgent}`);
+    log(`${tag} local page loaded; user agent ${run.userAgent}`);
 
     const port = webView2Port();
     if (port) {
@@ -231,6 +269,7 @@ async function runOnce(
           url: TRAP_URL,
           settleMs: SETTLE_MS,
           active: true,
+          ...(entry === "popup" ? { opener: blank } : {}),
           log,
         });
         Object.assign(run, {
@@ -249,13 +288,44 @@ async function runOnce(
         );
       }
     }
+    // The view that shows the sign-in: this one, or the separate one a denied popup became.
+    let target: View = view;
     if (run.mode === "snapshot") {
-      await view.navigate(TRAP_URL);
+      if (entry === "direct") await view.navigate(TRAP_URL);
+      else {
+        // The button's click, as a page-world call (the local page has no CSP). No user
+        // gesture can be given through Denext: an engine's popup blocker may refuse it.
+        const logText = await view.evaluate<string>(`(() => {
+          const s = document.createElement("script");
+          s.textContent = "window.__trapOpen()";
+          document.head.append(s);
+          s.remove();
+          return document.getElementById(${
+          JSON.stringify(OPENER_LOG_ID)
+        }).textContent;
+        })()`);
+        run.popupFlow = { "opener log after window.open": parsed(logText) };
+        await sleep(2500);
+        if (asked.length) {
+          // What the web tile does with a refused popup (app/web-tile.tsx `new-window`): the URL
+          // in a tile of its own, a separate view that has no opener.
+          second = await openView(asked[0], "tile for the popup");
+          target = second;
+          run.popupFlow["new-window answered as"] =
+            "a separate view (what a web tile does: a new tile)";
+        } else {
+          run.popupFlow["new-window answered as"] = "no new-window event";
+        }
+      }
       await sleep(SETTLE_MS);
       const state = JSON.parse(
-        await within("page state", view.evaluate<string>(pageStateScript())),
+        await within(
+          "page state",
+          target.evaluate<string>(pageStateScript()),
+        ),
       ) as PageState;
       run.page = classifyPage(state);
+      log(`${tag} page ${run.page.verdict} at ${run.page.url}`);
     }
     // The surface through evaluate (an isolated world, and the page's world by a nonce'd
     // script); on the CDP path its active probes already ran in the page's world. First as one
@@ -266,7 +336,7 @@ async function runOnce(
     try {
       const json = await within(
         "surface",
-        view.evaluate<string>(surfaceAwaitScript(active, true)),
+        target.evaluate<string>(surfaceAwaitScript(active, true)),
         SURFACE_MS,
       );
       got = { done: true, data: JSON.parse(json) };
@@ -277,15 +347,15 @@ async function runOnce(
     if (!got.done) {
       // Does a global of the isolated world outlive one evaluate?
       const mark = `__qutty_mark_${crypto.randomUUID().slice(0, 8)}`;
-      await view.evaluate(`globalThis[${JSON.stringify(mark)}] = 1; 0`);
-      const kept = await view.evaluate(
+      await target.evaluate(`globalThis[${JSON.stringify(mark)}] = 1; 0`);
+      const kept = await target.evaluate(
         `typeof globalThis[${JSON.stringify(mark)}]`,
       );
       run.notes.push(`isolated world keeps globals between evaluates: ${kept}`);
       const key = `__qutty_trap_${crypto.randomUUID().slice(0, 8)}`;
       const first = await within(
         "surface start",
-        view.evaluate(surfaceStartScript(key, active)),
+        target.evaluate(surfaceStartScript(key, active)),
       ).then((v) => JSON.stringify(v), (e) => `error ${(e as Error).message}`);
       run.notes.push(`surface start answered ${first.slice(0, 200)}`);
       const surfaceEnd = Date.now() + SURFACE_MS;
@@ -293,7 +363,7 @@ async function runOnce(
         await sleep(1000);
         try {
           got = JSON.parse(
-            await view.evaluate<string>(surfaceReadScript(key)),
+            await target.evaluate<string>(surfaceReadScript(key)),
           );
         } catch (e) {
           // A same-view popup replaced the page (and the isolated world with it).
@@ -312,7 +382,7 @@ async function runOnce(
       // evaluate's failure when the page went away under it.
       const popup = await within(
         "popup probe",
-        view.evaluate<string>(popupScript()),
+        target.evaluate<string>(popupScript()),
         20_000,
       ).then((j) => JSON.parse(j), (e) => ({ threw: (e as Error).message }));
       (run.surface.evaluate as Record<string, unknown>)[
@@ -322,6 +392,20 @@ async function runOnce(
     const ev = run.surface.evaluate as Record<string, { value?: string }>;
     run.userAgent ||= ev?.["navigator.userAgent"]?.value ?? "";
     await sleep(1500);
+    if (entry === "popup" && run.mode === "snapshot") {
+      // The opener page at the end: messages the sign-in posted back, the popup closing.
+      run.popupFlow!["opener log at the end"] = await view.evaluate<string>(
+        `document.getElementById(${
+          JSON.stringify(OPENER_LOG_ID)
+        })?.textContent ?? "(the opener page is gone)"`,
+      ).then(parsed, (e) => `unreadable: ${(e as Error).message}`);
+    }
+    if (second) {
+      run.notes.push(
+        `popup tile final url: ${sanitizeUrl((await second.state()).url)}`,
+      );
+      await second.close();
+    }
     const finalState = await view.state();
     run.notes.push(`view urls: ${urls.join(" -> ")}`);
     run.notes.push(`final view url: ${sanitizeUrl(finalState.url)}`);
@@ -330,6 +414,7 @@ async function runOnce(
     }
     await view.close();
   } finally {
+    await second?.close().catch(() => {});
     await server.shutdown();
   }
   return run;
@@ -360,24 +445,27 @@ export async function webTrapSelfTest(app: DesktopRuntime): Promise<void> {
   const verdicts: string[] = [];
   let recorded = 0;
   for (const popups of modes) {
-    let run: TrapRun;
-    try {
-      run = await runOnce(win, caps, engine, popups, log);
-    } catch (e) {
-      log(`[${popups}] FAILED: ${(e as Error).message}`);
-      verdicts.push(`${popups}: failed`);
-      continue;
+    for (const entry of ["direct", "popup"] as Entry[]) {
+      const tag = `${popups} ${entry}`;
+      let run: TrapRun;
+      try {
+        run = await runOnce(win, caps, engine, popups, entry, log);
+      } catch (e) {
+        log(`[${tag}] FAILED: ${(e as Error).message}`);
+        verdicts.push(`${tag}: failed`);
+        continue;
+      }
+      const out = base.replace(/(\.json)?$/, `-${popups}-${entry}.json`);
+      await Deno.writeTextFile(out, JSON.stringify(run, null, 2));
+      recorded++;
+      log(
+        `[${tag}] ${run.probes.length} probes, ${run.requests.length} requests, ${
+          run.newWindows?.length ?? 0
+        } new-window, page ${run.page?.verdict} at ${run.page?.url}`,
+      );
+      log(`[${tag}] wrote ${out}`);
+      verdicts.push(`${tag}: ${run.page?.verdict ?? "unknown"}`);
     }
-    const out = base.replace(/(\.json)?$/, `-${popups}.json`);
-    await Deno.writeTextFile(out, JSON.stringify(run, null, 2));
-    recorded++;
-    log(
-      `[${popups}] ${run.probes.length} probes, ${run.requests.length} requests, ${
-        run.newWindows?.length ?? 0
-      } new-window, page ${run.page?.verdict} at ${run.page?.url}`,
-    );
-    log(`[${popups}] wrote ${out}`);
-    verdicts.push(`${popups}: ${run.page?.verdict ?? "unknown"}`);
   }
   if (!recorded) throw new Error("nothing recorded");
   log(`OK ${verdicts.join(", ")}`);
