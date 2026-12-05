@@ -31,7 +31,7 @@ on:
         required: false
         default: ""
       windows_e2e:
-        description: "The Windows e2e job's files (E2E_ONLY name parts, comma-separated), or `all` for every file; default: the Windows list"
+        description: "The Windows e2e job's files (E2E_ONLY name parts, comma-separated), or `all` for every file; default: all but the files with keys Windows lacks"
         required: false
         default: ""
       windows_probe:
@@ -286,28 +286,31 @@ jobs:
 
   # The e2e suite in Chromium on Windows: the page as Windows has it (Windows Terminal's keys,
   # Ctrl+Shift+C / V through Chromium's own key path and native paste, paths with backslashes)
-  # and the harness itself (its Windows kills). The files in WINDOWS_E2E are the ones that hold on
-  # Windows; `windows_e2e: all` runs every file (docs/windows.md says which do not, and why).
+  # and the harness itself (its Windows kills). Every file runs except WINDOWS_E2E_SKIP's, whose
+  # cases press macOS / Linux keys that Windows Terminal's set does not have (Mod+` and a held
+  # Ctrl+], the launcher's "Ctrl+T" label, Ctrl+Enter in the commit box, Ctrl+[ in a web tile:
+  # docs/windows.md); `windows_e2e: all` runs them too, a list runs only those files.
   e2e_windows:
     name: End-to-end (Chromium, Windows)
     needs: runners
     if: ${{ !cancelled() && !inputs.windows_probe }}
     runs-on: ${{ inputs.windows_runner || fromJSON(needs.runners.outputs.plan || '{}').e2e_windows || 'windows-2025' }}
-    timeout-minutes: ${{ inputs.windows_e2e == 'all' && 120 || 40 }}
+    timeout-minutes: 50
     env:
-      WINDOWS_E2E: windows_keys,keyboard,basics
+      WINDOWS_E2E_SKIP: keyboard,launcher,motion,scaled_tiles,scm,tile_order,web_browser
     steps:
       - uses: actions/checkout@v7
       - uses: denoland/setup-deno@v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
-      - name: deno task test:e2e (the Windows files)
+      - name: deno task test:e2e (Windows)
         shell: pwsh
         run: |
-          $only = if ($env:INPUT_ONLY) { $env:INPUT_ONLY } elseif ($env:INPUT_WIN -eq "all") { "" } elseif ($env:INPUT_WIN) { $env:INPUT_WIN } else { $env:WINDOWS_E2E }
-          $env:E2E_ONLY = $only
-          Write-Host "E2E_ONLY=$only"
+          if ($env:INPUT_ONLY) { $env:E2E_ONLY = $env:INPUT_ONLY }
+          elseif ($env:INPUT_WIN -and $env:INPUT_WIN -ne "all") { $env:E2E_ONLY = $env:INPUT_WIN }
+          elseif ($env:INPUT_WIN -ne "all") { $env:E2E_SKIP = $env:WINDOWS_E2E_SKIP }
+          Write-Host "E2E_ONLY=$env:E2E_ONLY E2E_SKIP=$env:E2E_SKIP"
           deno task test:e2e
         env:
           INPUT_ONLY: ${{ inputs.only }}

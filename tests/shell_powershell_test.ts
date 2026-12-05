@@ -20,7 +20,12 @@ import {
 } from "../lib/hub/shell-integration.ts";
 import { hubPaths } from "../lib/hub/launch.ts";
 import { memoryFs } from "../lib/hub-demo.ts";
-import { QUTTY_POWERSHELL_PLUGIN } from "../lib/hub/shell-scripts.ts";
+import {
+  QUTTY_AGENT_SCRIPT,
+  QUTTY_BASH_PLUGIN,
+  QUTTY_POWERSHELL_PLUGIN,
+} from "../lib/hub/shell-scripts.ts";
+import { gitBash, winShellDeps } from "../desktop/win-shells.ts";
 import { dangerFlags, parseModelReply } from "../lib/hub/shell-agent.ts";
 import { resolveProgram } from "../desktop/pty.ts";
 import { Recorder, withEnv, withHost } from "./pty_helpers.ts";
@@ -252,7 +257,9 @@ function fakeHub() {
       ? "1\n"
       : req?.qutty === "agent"
       ? (requests.push(req),
-        "explain Here it is: a proposal\ncommand Write-Output ('qp-' + 6*7)\nend\n")
+        req.shell === "powershell"
+          ? "explain Here it is: a proposal\ncommand Write-Output ('qp-' + 6*7)\nend\n"
+          : "explain Here it is: a proposal\ncommand echo qp-$((6*7))\nend\n")
       : "";
     await conn.write(new TextEncoder().encode(reply)).catch(() => {});
     conn.close();
@@ -420,6 +427,70 @@ Deno.test({
           });
         });
       }
+    } finally {
+      hub.close();
+      await Deno.remove(dir, { recursive: true }).catch(() => {});
+    }
+  },
+});
+
+// Git Bash (checklist item 18): the bash plugin and qutty-agent as Install puts them in a Windows
+// home, in a real Git Bash in a ConPTY, reaching the hub over bash's /dev/tcp with the token. A
+// `, ` request prints the explanation and leaves the proposal in the line; Enter runs it.
+Deno.test({
+  name:
+    "Git Bash (Windows, ConPTY): qutty.bash and qutty-agent over /dev/tcp: a `, ` request lands in the line",
+  ignore: windowsOnly,
+  sanitizeOps: false,
+  sanitizeResources: false,
+  fn: async () => {
+    const bash = await gitBash(winShellDeps(resolveProgram));
+    if (!bash) {
+      console.log("no Git Bash on this machine: skipped");
+      return;
+    }
+    const dir = await Deno.makeTempDir({ prefix: "qutty-gitbash-" });
+    const slash = (p: string) => p.replaceAll("\\", "/");
+    Deno.mkdirSync(`${dir}\\shell`);
+    Deno.mkdirSync(`${dir}\\bin`);
+    Deno.writeTextFileSync(`${dir}\\shell\\qutty.bash`, QUTTY_BASH_PLUGIN);
+    Deno.writeTextFileSync(`${dir}\\bin\\qutty-agent`, QUTTY_AGENT_SCRIPT);
+    const hub = fakeHub();
+    try {
+      await withEnv({
+        QUTTY_HUB: `127.0.0.1:${hub.port}`,
+        QUTTY_TILE_TOKEN: "tok-bash",
+        QUTTY_SOCK: undefined,
+        QUTTY_AGENT_NOTIFY_EVERY: "off",
+        QUTTY_AGENT_BIN: undefined,
+      }, async () => {
+        await withHost(async (host, rec) => {
+          const t = await host.spawn({
+            cols: 140,
+            rows: 40,
+            cwd: TMP,
+            shell: bash,
+          });
+          await rec.waitReady(t.id, SLOW);
+          await host.write(t.id, `source '${slash(dir)}/shell/qutty.bash'\r`);
+          await new Promise((r) => setTimeout(r, 1000));
+          let from = rec.text(t.id).length;
+          const asked = hub.requests.length;
+          await host.write(t.id, ", say hi\r");
+          await waitAfter(rec, t.id, from, "Here it is: a proposal");
+          await until(() => hub.requests.length > asked, "the request");
+          await new Promise((r) => setTimeout(r, 1000));
+          from = rec.text(t.id).length;
+          await host.write(t.id, "\r");
+          await waitAfter(rec, t.id, from, "qp-42");
+          const req = hub.requests[asked] as { text: string; shell: string };
+          assertEquals(req.text, "say hi");
+          assertEquals(req.shell, "bash");
+          assert(hub.tokens.includes("tok-bash"));
+          await host.write(t.id, "exit 0\r");
+          await rec.waitExit(t.id, SLOW);
+        });
+      });
     } finally {
       hub.close();
       await Deno.remove(dir, { recursive: true }).catch(() => {});

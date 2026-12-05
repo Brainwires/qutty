@@ -59,6 +59,14 @@ async function waitForFile(path: string, ms: number): Promise<string> {
   }
 }
 
+/**
+ * A folder as one spelling: its real path without `\\?\`, in lower case (cmd.exe keeps an 8.3
+ * name such as `RUNNER~1` from the temp folder, PowerShell gives the long one).
+ */
+function samePath(p: string): string {
+  return Deno.realPathSync(p).replace(/^\\\\\?\\/, "").toLowerCase();
+}
+
 /** The shells to try: cmd.exe and Windows PowerShell always, PowerShell 7 when it is there. */
 async function shells(): Promise<
   { shell: string; flavor: "cmd" | "powershell" }[]
@@ -123,8 +131,8 @@ Deno.test(
                 );
               }
               assertEquals(
-                got.cwd.toLowerCase(),
-                project.toLowerCase(),
+                samePath(got.cwd),
+                samePath(project),
                 `${harness} in ${shell}: the folder`,
               );
               assertEquals(
@@ -172,7 +180,7 @@ Deno.test(
             await rec.waitReady(t.id, SLOW);
             await host.write(t.id, line);
             const got = JSON.parse(await waitForFile(out, SLOW));
-            assertEquals(got.cwd.toLowerCase(), project.toLowerCase());
+            assertEquals(samePath(got.cwd), samePath(project));
             assertEquals(got.args, ["--model", "opus", "--resume", SID]);
             // The tile was the agent: its shell ends with it.
             await rec.waitExit(t.id, SLOW);
