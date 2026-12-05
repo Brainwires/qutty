@@ -131,9 +131,14 @@ async function showLoginCard(app: App, id: string): Promise<void> {
 /**
  * The login card's round trip on agent tile `id`: a `login` prompt finds the backend logged out
  * (the card, no error row), Log in opens a terminal tile (the CLI's own login), Retry sends the
- * message again and the card goes.
+ * message again and the card goes. `webTile`: the login opens its sign-in page in a web tile
+ * (Claude Code), waited for before Retry so the tiles have settled where the click lands.
  */
-async function loginRoundTrip(app: App, id: string): Promise<void> {
+async function loginRoundTrip(
+  app: App,
+  id: string,
+  webTile = false,
+): Promise<void> {
   await prompt(app, id, "login please");
   await waitFor(
     () => app.exists(`${tileSel(id)} [data-testid=agent-auth]`),
@@ -161,6 +166,19 @@ async function loginRoundTrip(app: App, id: string): Promise<void> {
     "the login terminal tile",
   );
   assert(!(await app.exists(`${tileSel(term)}[data-agent-tile=true]`)));
+  if (webTile) {
+    await waitFor(
+      async () =>
+        (await app.attr(
+          `${tileSel(id)} [data-testid=agent-auth]`,
+          "data-login",
+        )) ===
+          "tile",
+      5000,
+      "the sign-in web tile",
+    );
+    await app.settle();
+  }
   await app.click(`${tileSel(id)} [data-testid=agent-retry]`);
   assertEquals(await waitForFooter(app, id, 2), "done");
   await waitFor(
@@ -529,7 +547,7 @@ suite("agent tile", (test) => {
 
   test("not logged in: the login card, Log in opens the CLI's login in a terminal tile, Retry", async (app) => {
     const id = await openAgent(app);
-    await loginRoundTrip(app, id);
+    await loginRoundTrip(app, id, true);
   });
 
   test("Log in: the sign-in page in a web tile; the login exits and the card goes, no message sent", async (app) => {
