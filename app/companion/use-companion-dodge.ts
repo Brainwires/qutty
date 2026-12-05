@@ -32,6 +32,8 @@ const WATCH = `${AVOID}, ${WEB}`;
 
 /** Where the companion settles in its corner (CSS px, the window's client coordinates). */
 export interface CompanionSpot {
+  /** The corner it was in at this look. */
+  readonly corner: string;
   /** The overlay's box (its width, and the corner's edges). */
   readonly overlay: Box;
   /** The companion is over a native web view. */
@@ -149,6 +151,7 @@ export function useCompanionDodge(
         set(next);
       }
       spotRef.current?.({
+        corner,
         overlay: shift(boxOf(el), {
           dx: at.dx - drawn.dx,
           dy: at.dy - drawn.dy,

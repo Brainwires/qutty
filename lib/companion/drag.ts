@@ -39,3 +39,24 @@ export function nearestCorner(
   const left = point.x < size.width / 2;
   return `${top ? "top" : "bottom"}-${left ? "left" : "right"}`;
 }
+
+/** An area by its top-left and size (a page's client coordinates). */
+export interface DropArea {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * The corner of `area` nearest `point` (both in the same page's client coordinates): what a drop
+ * at `point` snaps to ({@linkcode nearestCorner}). A drop in the overlay and one in its dock over
+ * a web tile (lib/companion/dock.ts; the hub turns the dock's drop into the workspace window's
+ * page) both go through here.
+ */
+export function cornerIn(point: Point, area: DropArea): CompanionCorner {
+  return nearestCorner(
+    { x: point.x - area.left, y: point.y - area.top },
+    area,
+  );
+}

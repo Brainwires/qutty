@@ -25,6 +25,11 @@
  *   ({@linkcode dockFitRect}): from the companion's corner of the dock's rectangle, so the
  *   companion stays put on screen as the window grows and shrinks, with room round the card for
  *   its shadow ({@linkcode DOCK_SHADOW_PAD}).
+ * - Dragged to another corner: the dock's page moves its own window with the pointer
+ *   (app/companion/use-floating-window.ts) and, on release, sends the point it holds the companion
+ *   by in its page ({@linkcode dockDropFrom}); the hub turns that into the workspace window's
+ *   page ({@linkcode dockDropPoint}), where the window snaps the companion to the nearest corner
+ *   of the tile area as a drop in the window does (lib/companion/drag.ts `cornerIn`) and saves it.
  *
  * Client-safe and pure.
  *
@@ -429,4 +434,34 @@ export function dockFitFrom(
     extent: { width: e.width, height: e.height },
     ...withPad,
   };
+}
+
+// ---- Dragged to another corner ------------------------------------------------------------------
+
+/** A point in CSS px. */
+export interface DockPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Where a dock's drop lands in its workspace window's page: `grab`, the point the companion is
+ * held by in the dock's page, from `dock`, where the dock's window is on screen now (dragged there
+ * with the pointer), less `inner`, the top-left of the workspace window's page on screen
+ * (`getInnerPosition()`). The inverse of {@linkcode dockScreenBounds}.
+ */
+export function dockDropPoint(
+  dock: { readonly x: number; readonly y: number },
+  grab: DockPoint,
+  inner: readonly [number, number],
+): DockPoint {
+  return { x: dock.x + grab.x - inner[0], y: dock.y + grab.y - inner[1] };
+}
+
+/** A dock's drop (`companionDockDrop`) from a page's untrusted input, or what is wrong with it. */
+export function dockDropFrom(v: Record<string, unknown>): DockPoint | string {
+  const num = (n: unknown): n is number =>
+    typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= COORD_LIMIT;
+  if (!num(v.x) || !num(v.y)) return "x and y must be numbers in the page";
+  return { x: v.x, y: v.y };
 }

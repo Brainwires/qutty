@@ -23,6 +23,13 @@
 // - It is not an app window for the rest of the app: like the floating companion's
 //   (desktop/companion-window.ts `isCompanionWindow`), tray mode, the Dock's reopen, the session
 //   and tile moves leave it out.
+// - Dragged to another corner, its page moves its own window with the pointer
+//   (app/companion/use-floating-window.ts) and, on release, sends the point it holds the companion
+//   by (`drop`). That point, from where the dock's window is now, is told to its workspace window
+//   in its own page (lib/companion/dock.ts `dockDropPoint`), which snaps the companion to the
+//   nearest corner of its tile area and saves it; the new corner's ask places the dock there (an
+//   unchanged corner asks again, which puts it back). Where either window can't say where it is,
+//   the dock is put back at once.
 //
 // No runtime API is used here: opening a window and reaching the workspace windows' runtime
 // windows are handed in ({@linkcode CompanionDocks.install}), so it is tested without a window
@@ -32,7 +39,9 @@ import {
   type CompanionDockFit,
   type CompanionDockRequest,
   type CompanionDockState,
+  dockDropPoint,
   dockFitRect,
+  type DockPoint,
   type DockRect,
   dockScreenBounds,
   type DockSize,
@@ -73,6 +82,8 @@ export interface CompanionDockDeps {
   active(): string | undefined;
   /** Tell windows `to` (the workspace window and its dock) the dock's state. */
   emit(state: CompanionDockState, to: readonly string[]): void;
+  /** Tell workspace window `parent` its companion was dropped `at`, in its page (CSS px). */
+  dropped(parent: string, at: DockPoint): void;
 }
 
 /** Whether `w` can be followed as a runtime window. */
@@ -272,6 +283,27 @@ export class CompanionDocks {
     d.extent = request.fit && shownOf(d) ? request.extent ?? null : null;
     d.pad = request.fit ? request.pad ?? 0 : 0;
     this.#place(d);
+    return true;
+  }
+
+  /**
+   * Dock `windowId`'s companion was dragged and dropped, held by `grab` in its page: told to its
+   * workspace window in that window's page (see the module comment). `false`: not a dock.
+   */
+  drop(windowId: string | undefined, grab: DockPoint): boolean {
+    const parent = windowId === undefined ? undefined : this.parentOf(windowId);
+    const d = parent === undefined ? undefined : this.#docks.get(parent);
+    if (!d) return false;
+    const at = innerOf(runtimeWindow(d.win?.window));
+    const inner = innerOf(runtimeWindow(this.#deps?.parent(d.parent)));
+    if (!at || !inner) {
+      this.#place(d);
+      return true;
+    }
+    this.#deps?.dropped(
+      d.parent,
+      dockDropPoint({ x: at[0], y: at[1] }, grab, inner),
+    );
     return true;
   }
 

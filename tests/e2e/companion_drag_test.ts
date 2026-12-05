@@ -3,10 +3,18 @@
 // pointer and snaps it to the nearest corner on release, saved as Settings → Companion → Corner,
 // without the click that would open the chat; a press that barely moves is still a click; a drag
 // that ends where it began snaps back.
+//
+// In its dock over a web tile (`/companion/dock`; a browser page has no native web view, so no
+// dock): the dock's own page, with the demo standing in for the hub (`window.__e2eDock`) and the
+// test for the window a drag moves (`window.__e2eWindow`). In each corner the hub names, a drag
+// moves the window with the pointer and its drop goes to the hub as the point the companion was
+// held by (where the workspace window snaps it to a corner: tests/companion_dock_test.ts), never as
+// a click; a click still opens the chat and drops nothing.
 
 import { assert, assertEquals } from "@std/assert";
 import { type App, suite, waitFor } from "./harness.ts";
 import { press } from "./pointer_helpers.ts";
+import type { CompanionCorner } from "../../lib/companion/protocol.ts";
 
 const OVERLAY = "[data-testid=companion-overlay]";
 const POKE = "[data-testid=companion-poke]";
@@ -113,5 +121,143 @@ suite("companion drag", (test) => {
     await new Promise((r) => setTimeout(r, 200));
     assertEquals(await app.exists(INPUT), true, "the drag did not poke");
     assertEquals((await app.settings()).companion.corner, "bottom-right");
+  });
+
+  test("in its dock over a web tile, in each corner: the window follows the drag and the drop goes to the hub; a click still chats", async (app) => {
+    await app.page.goto(`${app.origin}/companion/dock?pty=demo&test=1`, {
+      waitUntil: "load",
+    });
+    const sel = `[data-testid=companion-dock] ${OVERLAY}`;
+    await waitFor(() => app.exists(sel), 5000, "the dock's companion");
+    // The window a drag moves: where it is, and every move asked of it.
+    await app.eval(() => {
+      const win = {
+        bounds: { x: 1000, y: 400, width: 260, height: 440 },
+        moves: [] as [number, number][],
+        getWindowState() {
+          return Promise.resolve({ bounds: win.bounds });
+        },
+        setWindowPosition(x: number, y: number) {
+          win.moves.push([x, y]);
+          return Promise.resolve();
+        },
+      };
+      (globalThis as { __e2eWindow?: unknown }).__e2eWindow = win;
+    });
+    const dock = (corner: CompanionCorner) =>
+      app.eval((c: string) => {
+        const g = globalThis as unknown as {
+          __e2eDock: { show(s: { corner: string }): void };
+        };
+        g.__e2eDock.show({ corner: c });
+      }, corner);
+    const drops = () =>
+      app.eval(() =>
+        (globalThis as unknown as {
+          __e2eDock: { drops: { x: number; y: number }[] };
+        }).__e2eDock.drops.length
+      );
+    const lastDrop = () =>
+      app.eval(() =>
+        (globalThis as unknown as {
+          __e2eDock: { drops: { x: number; y: number }[] };
+        }).__e2eDock.drops.at(-1) ?? null
+      );
+    const lastMove = () =>
+      app.eval(() =>
+        (globalThis as unknown as {
+          __e2eWindow: { moves: [number, number][] };
+        }).__e2eWindow.moves.at(-1) ?? null
+      );
+    const face = () =>
+      app.eval((p: string) => {
+        const r = document.querySelector(p)!.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }, POKE);
+
+    // Shown (the hub says so once its page is up; asked until the page listens).
+    await waitFor(
+      async () => {
+        await dock("bottom-right");
+        return (await app.attr(
+          "[data-testid=companion-dock]",
+          "data-dock-hidden",
+        )) === null;
+      },
+      5000,
+      "the dock shown",
+    );
+    await landed(app);
+
+    const corners: CompanionCorner[] = [
+      "bottom-right",
+      "top-left",
+      "bottom-left",
+      "top-right",
+    ];
+    let dropped = 0;
+    for (const corner of corners) {
+      // The hub names the corner (Settings, or the last drop): the dock draws the companion there.
+      await dock(corner);
+      await waitFor(
+        async () => (await app.attr(sel, "data-corner")) === corner,
+        2000,
+        `the companion drawn in the ${corner}`,
+      );
+      const start = await face();
+      // Towards the middle of the page, whichever corner it is in.
+      const dx = corner.endsWith("right") ? -240 : 240;
+      const dy = corner.startsWith("bottom") ? -160 : 160;
+      const hand = press(app, start.x, start.y);
+      await hand.down();
+      await hand.moveTo(start.x + dx, start.y + dy, 8);
+      assertEquals(await app.attr(sel, "data-dragging"), "true", corner);
+      // The window follows the pointer; the companion stays put in it.
+      await waitFor(
+        async () => {
+          const at = await lastMove();
+          return at !== null && Math.abs(at[0] - (1000 + dx)) <= 1 &&
+            Math.abs(at[1] - (400 + dy)) <= 1;
+        },
+        2000,
+        `the window moved with the pointer (${corner})`,
+      );
+      assertEquals(
+        await app.eval(
+          (o: string) =>
+            document.querySelector<HTMLElement>(o)!.style.translate,
+          sel,
+        ),
+        "",
+      );
+      await hand.up();
+      // Dropped: the hub hears where the companion was held, in the page.
+      dropped++;
+      await waitFor(
+        async () => (await drops()) === dropped,
+        2000,
+        `the drop sent (${corner})`,
+      );
+      const at = await lastDrop();
+      assert(
+        at !== null && Math.abs(at.x - start.x) <= 1 &&
+          Math.abs(at.y - start.y) <= 1,
+        `held where it was pressed: ${JSON.stringify(at)} vs ${
+          JSON.stringify(start)
+        }`,
+      );
+      await waitFor(
+        async () => (await app.attr(sel, "data-dragging")) === null,
+        2000,
+        "the drag over",
+      );
+      await new Promise((r) => setTimeout(r, 200));
+      assertEquals(await app.exists(INPUT), false, "the drag is not a click");
+    }
+
+    // A click (no drag) still opens the chat, and drops nothing.
+    await app.click(POKE);
+    await waitFor(() => app.exists(INPUT), 2000, "the chat box");
+    assertEquals(await drops(), dropped);
   });
 });
