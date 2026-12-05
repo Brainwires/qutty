@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.24 — 2026-12-05
+
 - Coding tiles: logging in no longer means copying a code. **Log in** on the
   login card now opens the sign-in page in a web tile beside the login terminal
   (Claude Code; Codex on Linux), and the CLI's own localhost callback finishes
