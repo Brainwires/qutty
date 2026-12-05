@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Coding tiles move between windows like terminals: the header's right-click
+  menu ("Move to Workspace N", "Move to New Window"), dragging the header out
+  (onto another window, or torn off into a new one), or Window → Move Tile to ….
+  The agent keeps running through the move: a turn under way finishes in the new
+  window, an open permission, question or plan card can be answered there, and
+  the to-do list, the queue and the model, mode and effort pickers come along.
+  Agents' `list_peers`, messages, the badge and a notification's click follow
+  the tile, and closing the window it left no longer ends its session. A window
+  holding only Coding tiles is now kept (detached) when it closes, like one with
+  terminals.
+- Coding tiles on macOS and Linux: "Allow always" saves a rule again for a
+  command with `^`, `%VAR%` or parentheses (`git log HEAD^`). Since 0.8.20 it
+  refused them on every OS; only Windows, where a command may reach cmd.exe or
+  PowerShell, refuses them now. Commands that chain, substitute or redirect
+  (`;`, `&`, `|`, backticks, `$(`, `${`, `<`, `>`) are still never remembered.
+
 ## 0.8.20 — 2026-12-04
 
 - Windows (build from source): Coding tiles run Claude Code, Codex and

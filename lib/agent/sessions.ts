@@ -8,7 +8,9 @@
  *
  * Everything the page sees is an {@linkcode AgentUpdate}: an event (numbered per session, so a
  * page that attaches mid-stream drops what its snapshot already has) or a whole snapshot (a new
- * session, a rename). The hub side (`AgentHubSide`) makes each session a hub tile: its socket and
+ * session, a rename). A session belongs to the workspace that opened it (`owner`); its tile moving
+ * to another window hands it over (`handOver`) without touching anything else, and the page that
+ * shows it then attaches the way a reloaded page does. The hub side (`AgentHubSide`) makes each session a hub tile: its socket and
  * name, and its status (busy while a turn runs, waiting on a question or an error, idle after).
  *
  * The desktop app runs it in the hub extension with the Claude Code, Codex, ACP and inference
@@ -152,6 +154,12 @@ export interface AgentSessionsDeps {
   emit(update: AgentUpdate): void;
   hub?: AgentHubSide;
   now?(): number;
+  /**
+   * Session ids count up from here (`agent-<idBase + n>`; default 0). The demo's pages, each with
+   * sessions of its own, start apart so a Coding tile moved between them keeps a unique id
+   * (lib/demo-windows.ts).
+   */
+  idBase?: number;
 }
 
 interface Session {
@@ -195,6 +203,7 @@ export class AgentSessions {
 
   constructor(deps: AgentSessionsDeps) {
     this.#deps = deps;
+    this.#next = deps.idBase ?? 0;
   }
 
   #now(): number {
@@ -270,6 +279,27 @@ export class AgentSessions {
   /** The workspace session `id` belongs to (`undefined`: none given, or no such session). */
   ownerOf(id: string): string | undefined {
     return this.#sessions.get(id)?.owner;
+  }
+
+  /**
+   * Session `id`'s tile moved to workspace `owner` (desktop/tile-move.ts): it belongs there from
+   * now on, so ending the workspace it left no longer ends it (`stopOwnedBy`). Nothing else
+   * changes: the adapter, the turn under way, its open questions, its queue and its transcript go
+   * on, and the page that shows the tile now attaches to it. False: no such session (or it ended).
+   */
+  handOver(id: string, owner: string): boolean {
+    const s = this.#sessions.get(id);
+    if (!s || s.stopped) return false;
+    s.owner = owner;
+    return true;
+  }
+
+  /** Whether a session still running belongs to workspace `owner`. */
+  owns(owner: string): boolean {
+    for (const s of this.#sessions.values()) {
+      if (s.owner === owner && !s.stopped) return true;
+    }
+    return false;
   }
 
   /** Session `id` as the page draws it. */

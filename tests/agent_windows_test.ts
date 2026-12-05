@@ -378,23 +378,36 @@ Deno.test("windows coding: cmd.exe and PowerShell syntax is never scoped", () =>
       "git log HEAD^",
     ]
   ) {
-    assert(!isPlainCommand(c), c);
+    assert(!isPlainCommand(c, "windows"), c);
     assertEquals(
-      alwaysRule({ toolName: "Bash", input: { command: c } }),
+      alwaysRule(
+        { toolName: "Bash", input: { command: c } },
+        undefined,
+        "windows",
+      ),
       undefined,
     );
   }
-  assert(isPlainCommand("npm test -- --watch"));
-  assert(isPlainCommand("git diff 50%"));
-  const rule = alwaysRule({
-    toolName: "Bash",
-    input: { command: "npm test" },
-  })!;
-  assert(
-    !ruleMatches(rule, {
+  assert(isPlainCommand("npm test -- --watch", "windows"));
+  assert(isPlainCommand("git diff 50%", "windows"));
+  const rule = alwaysRule(
+    {
       toolName: "Bash",
-      input: { command: "npm test %X%" },
-    }),
+      input: { command: "npm test" },
+    },
+    undefined,
+    "windows",
+  )!;
+  assert(
+    !ruleMatches(
+      rule,
+      {
+        toolName: "Bash",
+        input: { command: "npm test %X%" },
+      },
+      undefined,
+      "windows",
+    ),
   );
 });
 

@@ -414,9 +414,12 @@
     (unless it is the window's only tile). The header's right-click menu has
     "Move to Workspace N" / "Move to New Window"; `requestTileMove`
     (desktop/session.ts) is there for a native Window-menu item. A web tile
-    moves as its page. The last tile leaving closes its window. A moved
-    sandboxed tile keeps its first workspace's container (`onRetired`).
-    `QUTTY_PTY_SELFTEST=move` checks it in the packaged app.
+    moves as its page. A Coding tile moves with its agent session still running
+    in the hub: the session is handed over to the target workspace in the same
+    step (`AgentSessions.handOver`), and the arriving page attaches to it as a
+    reloaded one does (docs/coding-tiles.md). The last tile leaving closes its
+    window. A moved sandboxed tile keeps its first workspace's container
+    (`onRetired`). `QUTTY_PTY_SELFTEST=move` checks it in the packaged app.
   - Maybe (needs Denext): the real z-order of the app's windows (the drop goes
     to the most recently focused window under the pointer), and a cross-window
     drag session (the pointer's screen position and the window under it from the
