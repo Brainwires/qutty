@@ -218,6 +218,10 @@ export function createDesktopSession(deps: {
 }): SessionBackend {
   const ext = deps.desktopExtension<typeof sessionExtension>("session");
   const win = deps.window;
+  // Before this window closes, the workspace window used most recently takes the keyboard, so
+  // macOS never hands the activation to another app (desktop/focus-after-close.ts). A failure
+  // never holds the close.
+  const handOffFocus = () => ext.closing({}).then(() => {}, () => {});
   return {
     multiWindow: true,
     async join() {
@@ -284,13 +288,24 @@ export function createDesktopSession(deps: {
     // Have this window's workspace ended once the window has closed, then close the window.
     async endWindow(options) {
       const confirm = options?.confirm === true;
-      if ((await ext.endWindow({ confirm })).close) await win.closeWindow();
+      if ((await ext.endWindow({ confirm })).close) {
+        await handOffFocus();
+        await win.closeWindow();
+      }
     },
-    closeWindow: () => win.closeWindow(),
+    async closeWindow() {
+      await handOffFocus();
+      await win.closeWindow();
+    },
     async guardClose(handler) {
       const caps = await win.windowCapabilities().catch(() => null);
       if (caps?.closeGuard !== true) return null;
-      return win.onCloseRequested(({ reason }) => handler(reason));
+      return win.onCloseRequested(async ({ reason }) => {
+        const allow = await handler(reason);
+        // A close let through (not a quit's): the next window takes the keyboard first.
+        if (allow && reason === "close") await handOffFocus();
+        return allow;
+      });
     },
     // A runtime that does not answer is tried: a failed `setPinned` greys the item out then.
     pinSupport: () =>

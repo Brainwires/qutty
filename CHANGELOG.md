@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fix (macOS): closing a Qutty window no longer drops you into another app
+  (Chrome) while Qutty still has windows open. The workspace window you used
+  most recently now gets the keyboard, and when Qutty does the closing it
+  happens before the window goes: a tile moved out of its window (the window the
+  tile went to takes over), Keep Running or End Shells in the close dialog, the
+  close button, End workspace, and Close Window and End Its Shells. The
+  companion's windows are never picked and never move the keyboard. A window
+  closed in the background while another app is in front leaves that app in
+  front.
+
 ## 0.8.24 — 2026-12-05
 
 - Coding tiles: logging in no longer means copying a code. **Log in** on the

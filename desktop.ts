@@ -44,6 +44,7 @@ import { moveSelfTest } from "./desktop/move-selftest.ts";
 import { webviewSelfTest } from "./desktop/webview-selftest.ts";
 import { installNativeMenus } from "./desktop/menus.ts";
 import { menusSelfTest } from "./desktop/menus-selftest.ts";
+import { focusKeeper } from "./desktop/focus-after-close.ts";
 
 const app = await runDesktop({
   importMetaUrl: import.meta.url,
@@ -60,6 +61,9 @@ const app = await runDesktop({
 if (!app.sidecarChild) {
   forgetEndedWorkspaces(workspaces, app.windows);
   shareRuntimeWindows(app.windows);
+  // A window closing hands the keyboard to the one used last (desktop/focus-after-close.ts): the
+  // `session` extension follows the windows opened from now on, these were open before.
+  for (const w of app.windows.list()) focusKeeper.follow(w.id, w.window);
   trayMode.install(app, workspaces);
   installNativeMenus(app);
   // The Dock menu (macOS; desktop/dock-menu.ts): Denext's backend Dock menu (`setDockMenu`).

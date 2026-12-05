@@ -314,16 +314,20 @@ Deno.test("session client: join attaches the PTY events first and adopts every t
   calls.length = 0;
   // "End workspace" for this window (asked in the page): ended once the window closes.
   await session.endWindow();
-  assertEquals(calls, ["session.endWindow", "close"]);
+  assertEquals(calls, ["session.endWindow", "session.closing", "close"]);
 
   // The close button set to end the shells: the extension asks about a busy agent first.
   calls.length = 0;
   await session.endWindow({ confirm: true });
-  assertEquals(calls, ["session.endWindow:confirm", "close"]);
+  assertEquals(calls, [
+    "session.endWindow:confirm",
+    "session.closing",
+    "close",
+  ]);
   // Keep Running: the window closes (and detaches) without asking anything.
   calls.length = 0;
   await session.closeWindow();
-  assertEquals(calls, ["close"]);
+  assertEquals(calls, ["session.closing", "close"]);
 
   // No close guard in this runtime: nothing is registered, the window just closes.
   assertEquals(await session.guardClose(() => false), null);
@@ -333,9 +337,17 @@ Deno.test("session client: join attaches the PTY events first and adopts every t
   const off = await session.guardClose((reason) => reason === "quit");
   assert(off);
   assertEquals(guards.length, 1);
-  assertEquals(await guards[0]({ reason: "close" }), false);
-  assertEquals(await guards[0]({ reason: "quit" }), true);
   calls.length = 0;
+  assertEquals(await guards[0]({ reason: "close" }), false);
+  // A quit let through moves no keyboard; a held close neither.
+  assertEquals(await guards[0]({ reason: "quit" }), true);
+  assertEquals(calls, []);
   off();
   assertEquals(calls, ["unguard"]);
+  // A close let through hands the keyboard off before the window closes.
+  const off2 = await session.guardClose(() => true);
+  assert(off2);
+  calls.length = 0;
+  assertEquals(await guards[1]({ reason: "close" }), true);
+  assertEquals(calls, ["session.closing"]);
 });
