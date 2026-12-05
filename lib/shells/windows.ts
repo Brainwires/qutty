@@ -379,7 +379,9 @@ export type WtTarget =
   /** A program: an absolute path, or a name to look up (`cmd.exe`, `pwsh`). */
   | { kind: "program"; program: string }
   /** A WSL distro. */
-  | { kind: "wsl"; distro: string };
+  | { kind: "wsl"; distro: string }
+  /** Git for Windows' Git Bash (its profile comes from Git's own fragment file). */
+  | { kind: "gitBash" };
 
 /** One usable profile of Windows Terminal's settings. */
 export interface WtShell {
@@ -423,10 +425,17 @@ function wtTarget(
   const commandline = typeof profile.commandline === "string"
     ? expandWinEnv(profile.commandline, get).trim()
     : "";
-  // Generated profiles carry no command line: Windows Terminal makes it up from the source.
-  if (source === "Windows.Terminal.Wsl" && commandline === "") {
+  // Generated profiles carry no command line: Windows Terminal makes it up from the source, or
+  // takes it from a fragment file the program installed (only a stub is in settings.json). WSL's
+  // own fragments (WSL 2.x) say `Microsoft.WSL`, the older generator `Windows.Terminal.Wsl`; Git
+  // for Windows' says `Git`.
+  if (
+    (source === "Windows.Terminal.Wsl" || source === "Microsoft.WSL") &&
+    commandline === ""
+  ) {
     return WSL_DISTRO.test(name) ? { kind: "wsl", distro: name } : undefined;
   }
+  if (source === "Git" && commandline === "") return { kind: "gitBash" };
   if (source === "Windows.Terminal.PowershellCore" && commandline === "") {
     return { kind: "program", program: "pwsh" };
   }
@@ -478,6 +487,8 @@ export function parseWtSettings(text: string, get: WinEnvGet): WtShell[] {
       ? p.name.trim()
       : target.kind === "wsl"
       ? target.distro
+      : target.kind === "gitBash"
+      ? "Git Bash"
       : winProgramName(target.program);
     const guid = typeof p.guid === "string" ? p.guid.toLowerCase() : undefined;
     out.push({

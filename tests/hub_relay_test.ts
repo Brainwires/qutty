@@ -11,6 +11,7 @@ import {
   quttyCheckout,
   relayCandidates,
 } from "../desktop/hub-relay.ts";
+import { windowsOnly } from "./os_helpers.ts";
 
 Deno.test("Linux relay candidates (WSL with interop off): QUTTY_RELAY_LINUX, then the musl build", () => {
   assertEquals(
@@ -180,3 +181,59 @@ Deno.test("installRelay: copies the first relay found to each shim, once; none f
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+// Windows will not overwrite or delete an executable that runs, but it renames one: a relay an
+// agent still runs (its MCP server lives as long as its session) is moved aside, the new copy takes
+// its name, and the copy moved aside is removed by a later start once it has ended. A copy of
+// PING.EXE, kept running, stands in for the agent's qutty-mcp.exe.
+Deno.test(
+  "installRelay: a copy that runs is renamed aside and replaced, then swept",
+  {
+    ignore: windowsOnly,
+  },
+  async () => {
+    const dir = await Deno.makeTempDir({ prefix: "qutty-relay-inuse-" });
+    let child: Deno.ChildProcess | undefined;
+    try {
+      const system = Deno.env.get("SystemRoot") ?? "C:\\Windows";
+      const mcp = join(dir, "qutty-mcp.exe");
+      Deno.copyFileSync(join(system, "System32", "PING.EXE"), mcp);
+      child = new Deno.Command(mcp, {
+        args: ["-n", "60", "127.0.0.1"],
+        stdout: "null",
+        stderr: "null",
+      }).spawn();
+      // Running: an overwrite is refused (what installRelay used to give up on).
+      await new Promise((r) => setTimeout(r, 300));
+      const built = join(dir, "built.exe");
+      Deno.writeFileSync(built, new Uint8Array([77, 90, 4, 2]));
+
+      assertEquals(installRelay([mcp], [built]), { ok: true, from: built });
+      assertEquals([...Deno.readFileSync(mcp)], [77, 90, 4, 2]);
+      const aside = [...Deno.readDirSync(dir)].map((e) => e.name)
+        .filter((n) => n.startsWith("qutty-mcp.exe.old-"));
+      assertEquals(aside.length, 1, "the running copy moved aside");
+
+      // Still running: a later start leaves it; once it has ended, the next one removes it.
+      installRelay([mcp], [built]);
+      assertEquals(
+        [...Deno.readDirSync(dir)].some((e) => e.name === aside[0]),
+        true,
+      );
+      child.kill();
+      await child.status;
+      child = undefined;
+      installRelay([mcp], [built]);
+      assertEquals(
+        [...Deno.readDirSync(dir)].some((e) => e.name.includes(".old-")),
+        false,
+      );
+    } finally {
+      if (child) {
+        child.kill();
+        await child.status;
+      }
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+);

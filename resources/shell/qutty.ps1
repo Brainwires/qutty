@@ -136,7 +136,11 @@ function global:__QuttyHub([string]$Line, [int]$Seconds, [string]$CancelId) {
   $i = $hub.LastIndexOf(':')
   if ($i -lt 1) { return ,$out }
   $client = New-Object System.Net.Sockets.TcpClient
+  # Ctrl+C is a key here, not a signal (PSReadLine sets this while it reads; a handler may run
+  # outside that), and put back after.
+  $ctrlC = [Console]::TreatControlCAsInput
   try {
+    if ($CancelId) { [Console]::TreatControlCAsInput = $true }
     if (-not $client.ConnectAsync($hub.Substring(0, $i), [int]$hub.Substring($i + 1)).Wait(3000)) {
       return ,$out
     }
@@ -153,7 +157,10 @@ function global:__QuttyHub([string]$Line, [int]$Seconds, [string]$CancelId) {
         if ([DateTime]::UtcNow -gt $deadline) { return ,$out }
         if ($CancelId -and [Console]::KeyAvailable) {
           $key = [Console]::ReadKey($true)
-          if ($key.Key -eq 'C' -and ($key.Modifiers -band [ConsoleModifiers]::Control)) {
+          # A terminal's Ctrl+C comes through a pseudoconsole as the character ETX (3), which may
+          # not carry the C key and the Control modifier: either one is Ctrl+C.
+          if ([int]$key.KeyChar -eq 3 -or
+            ($key.Key -eq 'C' -and ($key.Modifiers -band [ConsoleModifiers]::Control))) {
             $null = __QuttyHub ('{"qutty":"agent-cancel","id":"' + $CancelId + '"}') 2 ''
             $out.Clear()
             $out.Add('cancelled')
@@ -169,6 +176,7 @@ function global:__QuttyHub([string]$Line, [int]$Seconds, [string]$CancelId) {
     return ,$out
   } finally {
     $client.Close()
+    if ($CancelId) { [Console]::TreatControlCAsInput = $ctrlC }
   }
 }
 

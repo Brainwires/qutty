@@ -26,6 +26,7 @@ import {
   type Rect,
 } from "../../lib/layout/mod.ts";
 import { QUOTE_DAY_KEY } from "../../lib/companion/ambient.ts";
+import { killMatching } from "./kill.ts";
 import {
   DEFAULT_SETTINGS,
   type Settings,
@@ -319,6 +320,12 @@ export interface OpenOptions {
   /** Keep the origin's storage (a second page of the same app: `App.openPeer`). */
   keepStorage?: boolean;
   /**
+   * Present the page as a Windows one (`navigator.platform` `Win32` and a Windows user agent), so
+   * it takes Windows Terminal's keys (lib/workspace/keys.ts `win`) on any OS. On a Windows runner
+   * the page is a Windows one anyway.
+   */
+  windows?: boolean;
+  /**
    * Let the companion's quote of the day show (on by default in the app). Off unless asked for:
    * every other case starts as if today's quote had been shown already, so no bubble appears
    * that it does not expect.
@@ -435,7 +442,8 @@ function quietQuoteScript(key: string): void {
 /** One page of the app with helpers. Created by `suite` for every case. */
 export class App {
   readonly errors: string[] = [];
-  platform: "mac" | "other" = "mac";
+  /** The page's key scheme (its `data-platform`): ⌘, Linux's Ctrl, or Windows Terminal's set. */
+  platform: "mac" | "other" | "win" = "mac";
   /**
    * How long `click` waits between aiming and pressing: a loaded CI runner's round trip, so a
    * test can make something that moves in that gap move every time.
@@ -493,6 +501,13 @@ export class App {
         storageTypes: "all",
       });
     }
+    if (this.opts.windows) {
+      await this.cdp.Emulation.setUserAgentOverride({
+        userAgent:
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+        platform: "Win32",
+      });
+    }
     if (this.opts.reducedMotion) {
       await this.page.emulateMediaFeatures([{
         name: "prefers-reduced-motion",
@@ -542,7 +557,7 @@ export class App {
       document.querySelector("[data-testid=app]")!.getAttribute(
         "data-platform",
       )
-    ) as "mac" | "other";
+    ) as "mac" | "other" | "win";
     const id = await waitFor(
       () => this.focusedId(),
       5000,
@@ -1097,16 +1112,22 @@ export class App {
     await this.page.mouse.click(x, y);
   }
 
-  /** Press a key with the platform modifier (and Shift) held: `shortcut("KeyT")`. */
+  /**
+   * Press a key with the platform modifier (and Shift) held: `shortcut("KeyT")`. On Windows the
+   * workspace keys are Windows Terminal's (lib/workspace/keys.ts `WINDOWS_KEYS`), so `KeyT` is
+   * Ctrl+Shift+T, `Digit1` Ctrl+Alt+1, `BracketRight` Ctrl+Tab ({@linkcode winShortcut}).
+   */
   async shortcut(key: string, opts: { shift?: boolean } = {}): Promise<void> {
     const kb = this.page.keyboard;
+    const { mods, key: k } = this.platform === "win"
+      ? winShortcut(key, opts.shift === true)
+      : { mods: [this.mod, ...(opts.shift ? ["Shift"] : [])], key };
     // deno-lint-ignore no-explicit-any
-    const k = key as any;
-    await kb.down(this.mod);
-    if (opts.shift) await kb.down("Shift");
-    await kb.press(k);
-    if (opts.shift) await kb.up("Shift");
-    await kb.up(this.mod);
+    for (const m of mods) await kb.down(m as any);
+    // deno-lint-ignore no-explicit-any
+    await kb.press(k as any);
+    // deno-lint-ignore no-explicit-any
+    for (const m of [...mods].reverse()) await kb.up(m as any);
   }
 
   /** Press a plain key (`Enter`, `Escape`, `Backspace`, ...). */
@@ -1432,6 +1453,30 @@ const LAUNCH_MS = 20_000 * TIMEOUT_SCALE;
  */
 const PROFILE_TAG = Deno.env.get("E2E_PROFILE_TAG") ?? "";
 
+/**
+ * The keys of `Mod+<key>` (and Shift) in Windows Terminal's set, as the page's `win` scheme takes
+ * them (lib/workspace/keys.ts `WINDOWS_KEYS`): new tile / window and close get Shift, the tile
+ * digits Ctrl+Alt, the recency cycle is Ctrl+Tab, maximize Ctrl+Shift+Enter; the rest is Ctrl as
+ * on Linux. `Mod+\`` has no key on Windows: a test that needs it does not run there.
+ */
+function winShortcut(
+  key: string,
+  shift: boolean,
+): { mods: string[]; key: string } {
+  if (key === "Backquote") {
+    throw new Error("Mod+` has no key on Windows (WINDOWS_KEYS)");
+  }
+  if (/^Digit[1-9]$/.test(key) && !shift) {
+    return { mods: ["Control", "Alt"], key };
+  }
+  if (key === "BracketRight") return { mods: ["Control"], key: "Tab" };
+  if (key === "BracketLeft") return { mods: ["Control", "Shift"], key: "Tab" };
+  if (["KeyT", "KeyN", "KeyW", "Enter"].includes(key)) {
+    return { mods: ["Control", "Shift"], key };
+  }
+  return { mods: ["Control", ...(shift ? ["Shift"] : [])], key };
+}
+
 /** A Chromium this harness launched: its process, profile folder and the tail of its stderr. */
 interface Launched {
   child: Deno.ChildProcess;
@@ -1558,9 +1603,7 @@ async function killLaunched(record: Launched): Promise<void> {
     () => {},
   );
   // Helpers that outlived the main process carry the profile path, which is this browser's alone.
-  await new Deno.Command("pkill", {
-    args: ["-9", "-f", `--user-data-dir=${record.profile}`],
-  }).output().catch(() => {});
+  await killMatching(`--user-data-dir=${record.profile}`);
   await Deno.remove(record.profile, { recursive: true }).catch(() => {});
 }
 

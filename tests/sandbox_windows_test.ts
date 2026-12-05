@@ -195,6 +195,9 @@ Deno.test("windows sandbox: project folders, by kind (drive, WSL, share)", () =>
     kind: "drive",
     path: "D:\\work\\x",
   });
+  // A drive root keeps its separator: `D:` alone is drive-relative (and `-v D::/mnt/d` no mount).
+  assertEquals(windowsProject("D:\\"), { kind: "drive", path: "D:\\" });
+  assertEquals(windowsProject("d:/"), { kind: "drive", path: "d:\\" });
   assertEquals(windowsProject("\\\\wsl$\\Ubuntu\\home\\jane\\my app"), {
     kind: "wsl",
     distro: "Ubuntu",

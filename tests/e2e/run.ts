@@ -4,16 +4,21 @@
 //
 // Environment:
 //   E2E_ONLY=<a,b>           only the files whose name contains one of these (`motion`, `bar_test`)
+//   E2E_SKIP=<a,b>           not the files whose name contains one of these (the Windows job's
+//                            files that use keys Windows does not have: docs/windows.md)
 //   E2E_REPEAT=<n>           run the selection n times (a flake hunt); stops at the first failure
 //   E2E_FILE_TIMEOUT_MIN=<m> one file's limit in minutes (default 10)
 // and everything the harness reads (E2E_FILTER, E2E_TIMEOUT_SCALE, E2E_CPU_THROTTLE, …).
 
 import { basename, fromFileUrl, join, relative } from "@std/path";
+import { killMatching } from "./kill.ts";
 
 const ROOT = fromFileUrl(new URL("../../", import.meta.url));
 const DIR = fromFileUrl(new URL(".", import.meta.url));
 
 const only = (Deno.env.get("E2E_ONLY") ?? "").split(",").map((s) => s.trim())
+  .filter(Boolean);
+const skip = (Deno.env.get("E2E_SKIP") ?? "").split(",").map((s) => s.trim())
   .filter(Boolean);
 const repeat = Math.max(1, Number(Deno.env.get("E2E_REPEAT")) || 1);
 const limitMs = (Number(Deno.env.get("E2E_FILE_TIMEOUT_MIN")) || 10) * 60_000;
@@ -42,13 +47,12 @@ async function killFile(child: Deno.ChildProcess, tag: string) {
     // Exited already.
   }
   await child.status;
-  await new Deno.Command("pkill", {
-    args: ["-9", "-f", `gui-terminal-e2e-chrome-${tag}-`],
-  }).output().catch(() => {});
+  await killMatching(`gui-terminal-e2e-chrome-${tag}-`);
 }
 
 const files = (await testFiles()).filter((f) =>
-  only.length === 0 || only.some((o) => basename(f).includes(o))
+  (only.length === 0 || only.some((o) => basename(f).includes(o))) &&
+  !skip.some((o) => basename(f).includes(o))
 );
 if (files.length === 0) {
   console.error(`e2e: no test file matches E2E_ONLY=${only.join(",")}`);

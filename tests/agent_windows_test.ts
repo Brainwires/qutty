@@ -8,6 +8,7 @@ import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
   acpAgentLaunch,
   type AgentLaunch,
+  batchCwdProblem,
   claudeAgentLaunch,
   cmdExe,
   codexAgentLaunch,
@@ -41,7 +42,7 @@ import {
   claudeProjectSlug,
   claudeTranscriptPath,
 } from "../lib/agent/claude-history.ts";
-import { identityOf, resumeLine } from "../lib/agent/resume.ts";
+import { identityOf, resumeHubArgs, resumeLine } from "../lib/agent/resume.ts";
 import { absPath, isInside, shortPath } from "../lib/agent/changes.ts";
 import { resolvePath } from "../lib/agent/inference-agent.ts";
 import { fileUri } from "../lib/agent/mentions.ts";
@@ -138,6 +139,21 @@ Deno.test("windows coding: a multi-line system prompt goes in a file for claude.
   assert(!needsPromptFile("windows", exe, prompt));
   assert(!needsPromptFile("windows", cmd, "one line"));
   assert(!needsPromptFile("darwin", "/bin/claude.cmd", prompt));
+  // A long one-line prompt too: cmd.exe stops at 8191 characters for the whole line.
+  assert(needsPromptFile("windows", cmd, "x".repeat(2001)));
+  assert(!needsPromptFile("windows", exe, "x".repeat(9000)));
+  // A batch file cannot start in a UNC folder (cmd.exe would fall back to C:\Windows).
+  assertEquals(batchCwdProblem(exe, "\\\\server\\share\\proj"), undefined);
+  assertEquals(batchCwdProblem(cmd, "C:\\src\\app"), undefined);
+  for (
+    const unc of ["\\\\server\\share\\proj", "//wsl.localhost/Ubuntu/home/me"]
+  ) {
+    const why = batchCwdProblem(cmd, unc);
+    assert(
+      why?.startsWith("claude.cmd cannot start in the network or WSL folder"),
+      why,
+    );
+  }
   const spec = { cwd: "C:\\src\\app", systemPrompt: prompt };
   // Inline, cmd.exe cannot carry it: refused before anything starts.
   assertThrows(
@@ -528,6 +544,25 @@ Deno.test("windows coding: cmd.exe resume lines quote, escape, and refuse `%`", 
     resumeLine({ ...codex, cwd: "C:\\100%\\x" }, [], undefined, "cmd"),
     undefined,
   );
+  // cmd.exe cannot `cd` into a UNC folder (a share, a WSL distro's files): `pushd` maps a drive.
+  assertEquals(
+    resumeLine(
+      { ...codex, cwd: "\\\\wsl.localhost\\Ubuntu\\home\\me" },
+      [],
+      undefined,
+      "cmd",
+    ),
+    `pushd \\\\wsl.localhost\\Ubuntu\\home\\me && codex resume ${SID}\r`,
+  );
+  // A WSL tile resumes with no hub arguments (they are Windows paths); others get them.
+  assertEquals(resumeHubArgs("wsl:Ubuntu", () => ["--hub"]), []);
+  assertEquals(
+    resumeHubArgs("C:\\Windows\\System32\\cmd.exe", () => ["--hub"]),
+    [
+      "--hub",
+    ],
+  );
+  assertEquals(resumeHubArgs(undefined, () => ["--hub"]), ["--hub"]);
   // PowerShell: single quotes are literal (no `$` expansion), a quote doubled.
   assertEquals(
     resumeLine(

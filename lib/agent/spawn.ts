@@ -26,6 +26,7 @@ import {
   batchCommandLine,
   isBatchFile,
   isWinAbsolute,
+  winBaseName,
   type WinEnvGet,
   winJoin,
   winProgramName,
@@ -204,5 +205,29 @@ export function needsPromptFile(
   prompt: string | undefined,
 ): boolean {
   return os === "windows" && isBatchFile(claude) && !!prompt?.trim() &&
-    /[\r\n]/.test(prompt);
+    (/[\r\n]/.test(prompt) || prompt.length > PROMPT_ARG_MAX);
+}
+
+/**
+ * The longest system prompt given to a batch-file `claude` as an argument: cmd.exe stops at 8191
+ * characters for its whole command line ("The command line is too long."), which also holds the
+ * script's path and every other argument, so a long one-line prompt goes in the file too.
+ */
+const PROMPT_ARG_MAX = 2000;
+
+/**
+ * Why a batch file (npm's `claude.cmd`) cannot start in `cwd`, or `undefined`: cmd.exe cannot
+ * stand in a UNC folder (`\\server\share`, `\\wsl.localhost\<distro>\…`). It says "UNC paths are
+ * not supported. Defaulting to Windows directory." and the agent would work in `C:\Windows`.
+ */
+export function batchCwdProblem(
+  file: string,
+  cwd: string,
+): string | undefined {
+  if (!isBatchFile(file) || !/^[\\/]{2}[^\\/]/.test(cwd)) return undefined;
+  return `${
+    winBaseName(file)
+  } cannot start in the network or WSL folder ${cwd}: ` +
+    "cmd.exe cannot use it as its folder. Open the tile in a folder on a drive, or install " +
+    "the agent's standalone .exe.";
 }

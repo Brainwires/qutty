@@ -30,9 +30,18 @@ on:
         description: "Run the Windows jobs on this runner label (such as windows-2025, GitHub's image) instead of the picked one"
         required: false
         default: ""
+      windows_e2e:
+        description: "The Windows e2e job's files (E2E_ONLY name parts, comma-separated), or `all` for every file; default: all but the files with keys Windows lacks"
+        required: false
+        default: ""
+      windows_probe:
+        description: "Only probe the self-hosted Windows hosts (WSL, Docker, PowerShell 7, Git): a short read-only job per host; skips every other job"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.windows_probe && '-probe' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -63,14 +72,14 @@ jobs:
             checks=macos-arm64@macos-15 test_arm64=macos-arm64@macos-15
             test_x86_64=macos-x64@macos-15-intel test_linux=linux-x64@ubuntu-24.04
             test_windows=windows-x64@windows-2025 build_windows=windows-x64@windows-2025
-            voice_windows=windows-x64@windows-2025
+            voice_windows=windows-x64@windows-2025 e2e_windows=windows-x64@windows-2025
             e2e=macos-arm64@macos-15 site=linux-x64@ubuntu-24.04
           vars: ${{ toJSON(vars) }}
 
   checks:
     name: Lint, types, fallow
     needs: runners
-    if: ${{ !cancelled() && !inputs.only }}
+    if: ${{ !cancelled() && !inputs.only && !inputs.windows_probe }}
     runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').checks || 'macos-15' }}
     # A hang fails in minutes, not at GitHub's 6 h job limit.
     timeout-minutes: 15
@@ -95,7 +104,7 @@ jobs:
   test:
     name: Unit tests (${{ matrix.arch }})
     needs: runners
-    if: ${{ !cancelled() && !inputs.only }}
+    if: ${{ !cancelled() && !inputs.only && !inputs.windows_probe }}
     strategy:
       fail-fast: false
       matrix:
@@ -158,7 +167,7 @@ jobs:
   windows_build:
     name: Build from source (Windows)
     needs: runners
-    if: ${{ !cancelled() && !inputs.only }}
+    if: ${{ !cancelled() && !inputs.only && !inputs.windows_probe }}
     runs-on: ${{ inputs.windows_runner || fromJSON(needs.runners.outputs.plan || '{}').build_windows || 'windows-2025' }}
     timeout-minutes: 40
     defaults:
@@ -200,7 +209,7 @@ jobs:
           Get-Item dist/Qutty-x64/Qutty-x64.exe, dist/Qutty-x64/qutty-relay.exe, dist/Qutty-x64-windows.zip | Select-Object FullName, Length
           # The zip carries the relay too.
           $names = tar -tf dist/Qutty-x64-windows.zip
-          if (-not ($names | Where-Object { $_ -match 'Qutty-x64[\\/]qutty-relay\.exe$' })) { throw "the zip has no qutty-relay.exe" }
+          if (-not ($names | Where-Object { $_ -match 'Qutty-x64[\/]qutty-relay\.exe$' })) { throw "the zip has no qutty-relay.exe" }
       # The package started outside the checkout: the hub test finds only the relay it carries,
       # and the PTY daemon is the packaged executable's own.
       - name: Self-tests on the package (menus, hub with the bundled relay, pty, persist)
@@ -213,7 +222,7 @@ jobs:
   windows_voice:
     name: Voice library (Windows)
     needs: runners
-    if: ${{ !cancelled() && !inputs.only }}
+    if: ${{ !cancelled() && !inputs.only && !inputs.windows_probe }}
     runs-on: ${{ inputs.windows_runner || fromJSON(needs.runners.outputs.plan || '{}').voice_windows || 'windows-2025' }}
     timeout-minutes: 40
     defaults:
@@ -248,7 +257,7 @@ jobs:
   e2e:
     name: End-to-end (Chromium)
     needs: runners
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !inputs.windows_probe }}
     runs-on: ${{ inputs.e2e_runner || fromJSON(needs.runners.outputs.plan || '{}').e2e || 'macos-15' }}
     timeout-minutes: 40
     steps:
@@ -275,12 +284,99 @@ jobs:
           path: tests/e2e/__screenshots__/
           if-no-files-found: ignore
 
+  # The e2e suite in Chromium on Windows: the page as Windows has it (Windows Terminal's keys,
+  # Ctrl+Shift+C / V through Chromium's own key path and native paste, paths with backslashes)
+  # and the harness itself (its Windows kills). Every file runs except WINDOWS_E2E_SKIP's, whose
+  # cases press macOS / Linux keys that Windows Terminal's set does not have (Mod+` and a held
+  # Ctrl+], the launcher's "Ctrl+T" label, Ctrl+Enter in the commit box, Ctrl+[ in a web tile:
+  # docs/windows.md); `windows_e2e: all` runs them too, a list runs only those files.
+  e2e_windows:
+    name: End-to-end (Chromium, Windows)
+    needs: runners
+    if: ${{ !cancelled() && !inputs.windows_probe }}
+    runs-on: ${{ inputs.windows_runner || fromJSON(needs.runners.outputs.plan || '{}').e2e_windows || 'windows-2025' }}
+    timeout-minutes: 50
+    env:
+      WINDOWS_E2E_SKIP: keyboard,launcher,motion,scaled_tiles,scm,tile_order,web_browser
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - name: deno task test:e2e (Windows)
+        shell: pwsh
+        run: |
+          if ($env:INPUT_ONLY) { $env:E2E_ONLY = $env:INPUT_ONLY }
+          elseif ($env:INPUT_WIN -and $env:INPUT_WIN -ne "all") { $env:E2E_ONLY = $env:INPUT_WIN }
+          elseif ($env:INPUT_WIN -ne "all") { $env:E2E_SKIP = $env:WINDOWS_E2E_SKIP }
+          Write-Host "E2E_ONLY=$env:E2E_ONLY E2E_SKIP=$env:E2E_SKIP"
+          deno task test:e2e
+        env:
+          INPUT_ONLY: ${{ inputs.only }}
+          INPUT_WIN: ${{ inputs.windows_e2e }}
+          E2E_TIMEOUT_SCALE: "3"
+          E2E_FILE_TIMEOUT_MIN: "10"
+          E2E_FILTER: ${{ inputs.filter }}
+          E2E_REPEAT: ${{ inputs.repeat }}
+      - name: Upload screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-screenshots-windows
+          path: tests/e2e/__screenshots__/
+          if-no-files-found: ignore
+
+  # What the self-hosted Windows hosts have (WSL and a distro, Docker's engine mode, PowerShell 7,
+  # Git for Windows, a browser), for docs/windows.md and the opt-in deep jobs. Read-only and short:
+  # the hosts are shared with Denext's CI, so nothing here installs, starts or changes anything
+  # (`wsl -l -v` / `wsl --status` only list; no distro is started).
+  windows_probe:
+    name: Probe ${{ matrix.label }}
+    if: ${{ inputs.windows_probe }}
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [
+          denext-windows-x64,
+          denext-windows-x64-fast,
+          denext-windows-arm64,
+        ]
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Probe
+        run: |
+          $ErrorActionPreference = "Continue"
+          function Try-Run([string]$title, [scriptblock]$b) {
+            Write-Host "=== $title"
+            try { & $b 2>&1 | Out-String -Width 200 | Write-Host } catch { Write-Host "error: $_" }
+          }
+          Try-Run "host" { hostname; whoami; [Environment]::OSVersion.VersionString; $env:PROCESSOR_ARCHITECTURE; (Get-CimInstance Win32_OperatingSystem).Caption; "session $((Get-Process -Id $PID).SessionId)"; "interactive $([Environment]::UserInteractive)" }
+          Try-Run "runner service" { Get-CimInstance Win32_Service | Where-Object { $_.Name -like 'actions.runner*' } | Select-Object Name, StartName, State }
+          Try-Run "wsl.exe" { Get-Command wsl.exe -ErrorAction SilentlyContinue | Select-Object Source }
+          Try-Run "wsl --status" { $OutputEncoding = [Text.Encoding]::Unicode; wsl.exe --status }
+          Try-Run "wsl -l -v" { wsl.exe -l -v }
+          Try-Run "Lxss (HKCU)" { Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath | Select-Object DistributionName, Version, State } }
+          Try-Run "docker" { Get-Command docker.exe -ErrorAction SilentlyContinue | Select-Object Source; docker version --format '{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'; docker info --format '{{.OSType}} {{.OperatingSystem}}' }
+          Try-Run "Docker Desktop" { Test-Path "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe"; Get-Process 'Docker Desktop' -ErrorAction SilentlyContinue | Select-Object Id }
+          Try-Run "pwsh" { Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object Source; pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' }
+          Try-Run "Windows PowerShell" { $PSVersionTable.PSVersion.ToString(); Get-ExecutionPolicy -List | Out-String }
+          Try-Run "git / bash" { Get-Command git.exe, bash.exe -ErrorAction SilentlyContinue | Select-Object Source; Get-ItemProperty HKLM:\SOFTWARE\GitForWindows -ErrorAction SilentlyContinue | Select-Object InstallPath }
+          Try-Run "deno / cargo / node" { Get-Command deno.exe, cargo.exe, rustc.exe, node.exe -ErrorAction SilentlyContinue | Select-Object Source }
+          Try-Run "browsers" { foreach ($p in "$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") { "$p $(Test-Path $p)" } }
+          Try-Run "Windows Terminal" { Get-AppxPackage Microsoft.WindowsTerminal -ErrorAction SilentlyContinue | Select-Object Version }
+          Try-Run "disk" { Get-PSDrive -PSProvider FileSystem | Select-Object Name, @{n='FreeGB';e={[int]($_.Free/1GB)}} }
+
   # qutty.org (site/): its own Denext app, checked and built here so it can't rot. Deploying is
   # by hand (site/README.md, `deno task deploy`), never from CI.
   site:
     name: Website (qutty.org)
     needs: runners
-    if: ${{ !cancelled() && !inputs.only }}
+    if: ${{ !cancelled() && !inputs.only && !inputs.windows_probe }}
     runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').site || 'ubuntu-24.04' }}
     timeout-minutes: 15
     defaults:

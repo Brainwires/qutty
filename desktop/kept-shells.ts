@@ -46,6 +46,7 @@ import {
   planResumes,
   RESUME_CAP,
   resumeDelay,
+  resumeHubArgs,
   resumeLine,
 } from "../lib/agent/resume.ts";
 import {
@@ -304,7 +305,10 @@ export class ShellKeeper implements QuitKeeper {
     const r = this.#lost.get(oldId);
     if (!d || !r) return false;
     this.#lost.delete(oldId);
-    this.#resumeIn(d, newId, r, this.#lostResumes++);
+    // The line is written for the shell the page started (cmd.exe or PowerShell on Windows, where
+    // a POSIX `cd -- … && …` line fails), as a restore's is.
+    const shell = d.sessions.host.describe(newId)?.shell ?? r.shell;
+    this.#resumeIn(d, newId, r, this.#lostResumes++, shell);
     return true;
   }
 
@@ -571,7 +575,7 @@ export class ShellKeeper implements QuitKeeper {
     if (!agent || !agents || !write) return;
     const line = resumeLine(
       agent,
-      agents.hubArgs(agent.harness),
+      resumeHubArgs(shell, () => agents.hubArgs(agent.harness)),
       r.program,
       shell ? shellFlavor(shell) : "posix",
     );

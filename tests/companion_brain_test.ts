@@ -178,6 +178,18 @@ Deno.test("claude flags: stream-json both ways, partial messages, only the hub's
     ),
   );
   assertEquals(companionSystemPrompt(""), COMPANION_SYSTEM_PROMPT);
+  // Windows with npm's claude.cmd: the (multi-line) prompt goes in a file, never as an argument.
+  const filed = claudeBrainFlags({
+    claude: "C:\\npm\\claude.cmd",
+    mcpConfig: "m",
+    systemPromptFile: "C:\\T\\p.txt",
+  });
+  assertEquals(
+    filed[filed.indexOf("--append-system-prompt-file") + 1],
+    "C:\\T\\p.txt",
+  );
+  assert(!filed.includes("--append-system-prompt"));
+  assert(!filed.some((a) => /[\r\n]/.test(a)), "no line break in any argument");
   assertEquals(after("--model"), "haiku");
   assert(
     !claudeBrainFlags({ claude: "c", mcpConfig: "m" }).includes("--model"),

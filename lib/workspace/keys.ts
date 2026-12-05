@@ -505,6 +505,10 @@ export function forwardAccelerators(
   const out: string[] = [];
   for (const [code, key] of ACCELERATOR_KEYS) {
     for (const altKey of [false, true]) {
+      // Windows: not Ctrl+Alt+<digit> (the tile keys). Ctrl+Alt is AltGr there, and a web view
+      // forwards by the modifiers held, with no layout: AltGr+7 typing `{` into a page's field
+      // would focus tile 7 instead.
+      if (platform === "win" && altKey && /^Digit/.test(code)) continue;
       for (const shiftKey of [false, true]) {
         const e: KeyLike = {
           key: "",
