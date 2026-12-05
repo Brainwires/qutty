@@ -120,6 +120,8 @@ suite("window pin", (test) => {
         5000,
         "the companion at floating",
       );
+      // The workspace page in front again, to be clicked.
+      await app.page.bringToFront();
 
       await togglePin(app);
       await waitFor(
