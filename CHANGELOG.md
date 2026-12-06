@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.27 — 2026-12-05
+
 - Fix (macOS): closing a Qutty window no longer drops you into another app
   (Chrome) while Qutty still has windows open. The workspace window you used
   most recently now gets the keyboard, and when Qutty does the closing it

@@ -797,6 +797,10 @@ docs/agent-detection.md).
       icon; Windows jump list; native glass card behind the companion on macOS.
 - [x] v0.8.26: login card buttons act without focusing the tile first (missed
       clicks); Denext 4.25.1.
+- [x] v0.8.27: closing a Qutty window keeps Qutty frontmost (focus handed to the
+      last-used workspace window); macOS web tiles identify as a standard WebKit
+      browser (Google: normal flow instead of Lite); web-trap diagnostics
+      (opt-in CI).
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip
