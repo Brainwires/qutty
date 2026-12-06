@@ -10,7 +10,8 @@
 // submenus, outlives every page reload, and hands each click to the backend once, with the key
 // window, and with no window open too, which is when the Dock menu matters most here. (Before
 // 4.22 Qutty set the runtime's `Deno.dock` menu itself; the page-side `setQuickActions` took
-// titles only.) Off macOS `setDockMenu` is a no-op, and desktop.ts installs nothing there.
+// titles only.) Off macOS `setDockMenu` is a no-op; on Windows desktop.ts installs the same menu
+// over the runtime's jump list instead (desktop/jump-list.ts), and nothing on Linux.
 //
 // Reopen Closed Window lists the windows Denext remembers the user closed (`windows.closed()`,
 // most recent first, keyed by workspace id) whose workspace is still detached with terminals

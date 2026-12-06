@@ -1282,7 +1282,7 @@ export function AgentBody(
  * beside it (Claude Code, Codex) or the system browser (Antigravity, or when picked); the card
  * goes as soon as the login exits logged in. Retry stays for the rest.
  */
-function AuthCard(
+export function AuthCard(
   props: {
     agent: AgentKind | undefined;
     message: string;
@@ -1322,7 +1322,12 @@ function AuthCard(
           </>
         )}
       </div>
-      <div class="agent-auth-actions">
+      {
+        /* Not focused first (the tile's capture-phase pointerdown, app/tile-cluster.tsx): after
+          Log in the login's own tiles have the focus, and focusing this tile on the press moves it
+          to the top slot, so the release lands elsewhere and Retry's click never happens. */
+      }
+      <div class="agent-auth-actions" data-keep-focus>
         {cmd && props.onLogin && !login && (
           <button
             type="button"
