@@ -16,7 +16,9 @@
 // answers with the user's choice.
 //
 // The window lifecycle goes to tray mode (desktop/tray.ts): closing the last window leaves the app
-// in the menu bar / tray while terminals run, and quits when none does.
+// in the menu bar / tray while terminals run, and quits when none does. A window closing hands
+// the keyboard to the workspace window used most recently, so macOS never activates another app
+// while Qutty has windows left (desktop/focus-after-close.ts; the page's `closing` comes first).
 //
 // Tiles move between windows here too (desktop/tile-move.ts): `moveTargets`, `moveTile`,
 // `arrivals`, `dragOver` / `dragEnd`; a page joining takes its workspace's pending arrivals into
@@ -53,8 +55,16 @@ import {
   type DockMenu,
   dockMenuController,
 } from "./dock-menu.ts";
-import { appWindowBounds, appWindowOrder, closeAppWindow } from "./windows.ts";
+import {
+  appRuntimeWindow,
+  appWindowBounds,
+  appWindowList,
+  appWindowOrder,
+  closeAppWindow,
+  focusAppWindow,
+} from "./windows.ts";
 import { isCompanionWindow } from "./companion-window.ts";
+import { type FocusKeeper, focusKeeper } from "./focus-after-close.ts";
 import { CLOSE_AND_END_ITEM } from "../lib/workspace/windows.ts";
 import type { KeyPlatform } from "../lib/workspace/keys.ts";
 import { platformOfOs, quitVerb } from "../lib/os-labels.ts";
@@ -194,6 +204,37 @@ export function followWindows(
       if (!hasAppWindow(host)) mode.lastWindowClosed();
     }, 0);
   });
+  return () => {
+    offOpened();
+    offClosed();
+  };
+}
+
+/**
+ * Keep the keyboard in the app when one of its windows closes (desktop/focus-after-close.ts): the
+ * keeper acts through the runtime's windows (their list with what is showing, their focus) and
+ * hears every window open (to follow its focus) and close (to focus the next one). desktop.ts
+ * follows the windows open before the runtime's were shared. Returns the unsubscribe.
+ */
+export function keepFocus(
+  host: Pick<
+    DesktopExtensionHost,
+    "onWindowOpened" | "onWindowClosed" | "windows"
+  >,
+  keeper: FocusKeeper = focusKeeper,
+): () => void {
+  keeper.install({
+    windows: () => appWindowList() ?? host.windows(),
+    focus: focusAppWindow,
+    isAuxiliary: isCompanionWindow,
+    fallbackRecency: () => workspaces.focusOrder(),
+  });
+  const offOpened = host.onWindowOpened((info) =>
+    keeper.follow(info.id, appRuntimeWindow(info.id))
+  );
+  const offClosed = host.onWindowClosed((info) =>
+    void keeper.closed(info.id, info.appQuitting)
+  );
   return () => {
     offOpened();
     offClosed();
@@ -433,7 +474,7 @@ export function createTileMover(
     "emit" | "windows" | "openWindow" | "onWindowClosed"
   >,
   bounds: (id: string) => ReturnType<typeof appWindowBounds> = appWindowBounds,
-  close: (id: string) => void = closeAppWindow,
+  close: (id: string, focus?: string) => void = closeAppWindow,
   order: () => readonly string[] | null = appWindowOrder,
 ): TileMover {
   const m = new TileMover({
@@ -545,6 +586,7 @@ export default defineDesktopExtension({
       }, CHANGED_DEBOUNCE_MS);
     });
     followWindows(host);
+    keepFocus(host);
     // The PTY daemon died under the running app: the window showing the workspace offers to start
     // its tiles' shells again and resume their agents (desktop/kept-shells.ts).
     shellKeeper().onShellsLost((lost) => {
@@ -688,6 +730,16 @@ export default defineDesktopExtension({
     focus: {
       input: emptyInput,
       handler: (_args: unknown, ctx): void => windowFocused(windowOf(ctx)),
+    },
+    /**
+     * The calling window's page is about to close it (its `closeWindow`, a close request let
+     * through): the workspace window used most recently takes the keyboard first
+     * (desktop/focus-after-close.ts). Whether one did.
+     */
+    closing: {
+      input: emptyInput,
+      handler: (_args: unknown, ctx): boolean =>
+        focusKeeper.closing(windowOf(ctx)) !== undefined,
     },
     /** The Dock menu's commands waiting for the calling window's page, each once. */
     takeDockCommands: {

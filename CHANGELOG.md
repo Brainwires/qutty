@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.8.27 — 2026-12-05
+
+- Fix (macOS): closing a Qutty window no longer drops you into another app
+  (Chrome) while Qutty still has windows open. The workspace window you used
+  most recently now gets the keyboard, and when Qutty does the closing it
+  happens before the window goes: a tile moved out of its window (the window the
+  tile went to takes over), Keep Running or End Shells in the close dialog, the
+  close button, End workspace, and Close Window and End Its Shells. The
+  companion's windows are never picked and never move the keyboard. A window
+  closed in the background while another app is in front leaves that app in
+  front.
+- macOS web tiles identify as a standard WebKit browser. WKWebView's own user
+  agent has no `Version/… Safari/…` tokens, which Safari and other WebKit
+  browsers (Orion) add; a web tile on macOS now appends them, with the version
+  of the Safari installed on the Mac (`Version/26.1 Safari/605.1.15`). Nothing
+  else about the page's view of the browser changes. Windows (WebView2's Edge
+  identity) and Linux (WebKitGTK, which already sends the tokens) are unchanged,
+  as are Qutty's own windows.
+
 ## 0.8.26 — 2026-12-05
 
 - Coding tiles: Retry and Log in on the login card no longer miss when the tile

@@ -53,8 +53,10 @@ import { resolveProgram } from "./desktop/pty.ts";
 import { detachSelfTest } from "./desktop/selftest.ts";
 import { moveSelfTest } from "./desktop/move-selftest.ts";
 import { webviewSelfTest } from "./desktop/webview-selftest.ts";
+import { webTrapSelfTest } from "./desktop/webtrap-selftest.ts";
 import { installNativeMenus } from "./desktop/menus.ts";
 import { menusSelfTest } from "./desktop/menus-selftest.ts";
+import { focusKeeper } from "./desktop/focus-after-close.ts";
 
 // The Windows jump list's clicks (desktop/jump-list.ts): a task that started the app is delivered
 // as soon as something listens, so listen before anything else.
@@ -76,6 +78,9 @@ const app = await runDesktop({
 if (!app.sidecarChild) {
   forgetEndedWorkspaces(workspaces, app.windows);
   shareRuntimeWindows(app.windows);
+  // A window closing hands the keyboard to the one used last (desktop/focus-after-close.ts): the
+  // `session` extension follows the windows opened from now on, these were open before.
+  for (const w of app.windows.list()) focusKeeper.follow(w.id, w.window);
   trayMode.install(app, workspaces);
   installNativeMenus(app);
   // The Dock menu (macOS; desktop/dock-menu.ts): Denext's backend Dock menu (`setDockMenu`). On
@@ -113,6 +118,14 @@ if (!app.sidecarChild) {
   if (Deno.env.get("QUTTY_PTY_SELFTEST") === "webview") {
     webviewSelfTest(app).then(() => Deno.exit(0), (e) => {
       console.error(`webview self-test: FAILED: ${e?.message ?? e}`);
+      Deno.exit(1);
+    });
+  }
+  // `QUTTY_PTY_SELFTEST=webtrap`: the web API trap on Google's sign-in, diagnostics only
+  // (desktop/webtrap-selftest.ts, docs/web-trap.md; it needs a window and the network).
+  if (Deno.env.get("QUTTY_PTY_SELFTEST") === "webtrap") {
+    webTrapSelfTest(app).then(() => Deno.exit(0), (e) => {
+      console.error(`webtrap self-test: FAILED: ${e?.message ?? e}`);
       Deno.exit(1);
     });
   }

@@ -1136,6 +1136,39 @@ Deno.test("native: without the runtime's download and permission events, the old
   await view.close();
 });
 
+Deno.test("native: views take the runtime's user agent, asked once; none keeps the engine's", async () => {
+  const f = fakeViews();
+  let asked = 0;
+  const ua =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15";
+  f.views.userAgent = () => {
+    asked++;
+    return Promise.resolve(ua);
+  };
+  const engine = createNativeEngine(f.views, ALL);
+  await engine.mount(fakeHost().host, "https://a.example/");
+  await engine.mount(fakeHost().host, "https://b.example/");
+  assertEquals(f.created.map((c) => c.userAgent), [ua, ua]);
+  assertEquals(asked, 1);
+
+  // No answer, a failed one, or no `userAgent` at all: the engine's own (no option).
+  for (
+    const answer of [
+      () => Promise.resolve(undefined),
+      () => Promise.reject(new Error("no links extension")),
+      undefined,
+    ]
+  ) {
+    const g = fakeViews();
+    if (answer) g.views.userAgent = answer;
+    await createNativeEngine(g.views, ALL).mount(
+      fakeHost().host,
+      "https://example.com/",
+    );
+    assertEquals("userAgent" in g.created[0], false);
+  }
+});
+
 Deno.test("native: downloads go to the save panel and every step comes to the tile", async () => {
   const caps = {
     ...ALL,

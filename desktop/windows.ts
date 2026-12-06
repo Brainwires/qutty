@@ -7,6 +7,7 @@ import type { DesktopOpenWindowOptions, DesktopWindows } from "denext/desktop";
 import type { WorkspaceRegistry } from "./workspace-host.ts";
 import { newWorkspaceId, workspaceWindow } from "../lib/workspace/windows.ts";
 import { isCompanionWindow } from "./companion-window.ts";
+import { type FocusCandidate, focusKeeper } from "./focus-after-close.ts";
 
 /**
  * `runDesktop({ onDockReopen })`: the window a click on the Dock icon opens when no window is
@@ -51,7 +52,7 @@ export function forgetEndedWorkspaces(
 const WINDOWS_KEY = Symbol.for("qutty.runtimeWindows");
 type RuntimeWindows =
   & Pick<DesktopWindows, "get">
-  & Partial<Pick<DesktopWindows, "order">>;
+  & Partial<Pick<DesktopWindows, "order" | "list">>;
 const shared = globalThis as Record<symbol, RuntimeWindows | undefined>;
 
 /**
@@ -66,11 +67,17 @@ export function shareRuntimeWindows(windows: RuntimeWindows): void {
 
 /**
  * Close window `id` for good, without asking its page's close guard (`DesktopWindowRef.close`).
- * Nothing happens when it is gone, or before desktop.ts shared the runtime's windows.
+ * The keyboard is handed off first (desktop/focus-after-close.ts): to `focus` when given (a
+ * tile's new window), else to the workspace window used most recently, so macOS never hands the
+ * activation to another app. Nothing happens when it is gone, or before desktop.ts shared the
+ * runtime's windows.
  */
-export function closeAppWindow(id: string): void {
+export function closeAppWindow(id: string, focus?: string): void {
   try {
-    shared[WINDOWS_KEY]?.get(id)?.close();
+    const win = shared[WINDOWS_KEY]?.get(id);
+    if (!win) return;
+    focusKeeper.closing(id, focus);
+    win.close();
   } catch (err) {
     console.error(`window ${id}: could not close it`, err);
   }
@@ -86,6 +93,22 @@ export function focusAppWindow(id: string): void {
     shared[WINDOWS_KEY]?.get(id)?.focus();
   } catch (err) {
     console.error(`window ${id}: could not focus it`, err);
+  }
+}
+
+/**
+ * The open windows with whether each is showing (`DesktopWindowRef.visible`), for the window that
+ * gets the keyboard after a close (desktop/focus-after-close.ts). `null` before desktop.ts shared
+ * the runtime's windows, or when the runtime cannot list them.
+ */
+export function appWindowList(): FocusCandidate[] | null {
+  try {
+    const list = shared[WINDOWS_KEY]?.list?.();
+    return list
+      ? list.map((w) => ({ id: w.id, kind: w.kind, visible: w.visible }))
+      : null;
+  } catch {
+    return null;
   }
 }
 

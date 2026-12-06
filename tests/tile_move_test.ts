@@ -386,6 +386,7 @@ function fakeApp(order?: () => readonly string[] | null) {
   };
   const opened: Record<string, unknown>[] = [];
   const closed: string[] = [];
+  const focused: (string | undefined)[] = [];
   const mover = new TileMover({
     workspaces,
     sessions: {
@@ -418,7 +419,10 @@ function fakeApp(order?: () => readonly string[] | null) {
       });
       return { id };
     },
-    closeWindow: (id) => void closed.push(id),
+    closeWindow: (id, focus) => {
+      closed.push(id);
+      focused.push(focus);
+    },
     newWorkspaceId: () => "ws-new",
     now: () => 1000,
   });
@@ -438,7 +442,17 @@ function fakeApp(order?: () => readonly string[] | null) {
       t2: { web: { url: "https://example.com/" } },
     },
   });
-  return { workspaces, owner, handed, events, mover, opened, closed, windows };
+  return {
+    workspaces,
+    owner,
+    handed,
+    events,
+    mover,
+    opened,
+    closed,
+    focused,
+    windows,
+  };
 }
 
 const shellTile = {
@@ -534,6 +548,8 @@ Deno.test("tile mover: the last tile closes its window, whose workspace ends onc
   });
   assert(result.moved);
   assertEquals(app.closed, ["main"]);
+  // The window the tile went to takes the keyboard before the empty one closes.
+  assertEquals(app.focused, ["w2"]);
   assert(app.workspaces.has("ws-a"), "not before the window has closed");
   app.workspaces.windowClosed("main");
   assertFalse(app.workspaces.has("ws-a"));

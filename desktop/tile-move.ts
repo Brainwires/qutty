@@ -157,8 +157,11 @@ export interface TileMoveDeps {
   order?(): readonly string[] | null;
   /** Open a window (`host.openWindow`); throws when it cannot. */
   openWindow(options: DesktopOpenWindowOptions): { id: string };
-  /** Close a window for good, without its page's close guard. */
-  closeWindow(id: string): void;
+  /**
+   * Close a window for good, without its page's close guard, giving the keyboard to window
+   * `focus` first (desktop/windows.ts `closeAppWindow`).
+   */
+  closeWindow(id: string, focus?: string): void;
   newWorkspaceId?: () => string;
   now?: () => number;
 }
@@ -349,9 +352,10 @@ export class TileMover {
     d.emit("tileArrived", { move }, target);
     d.emit("tileLeft", { tile: req.tileId, move }, from);
     if (req.last) {
-      // The window it left is empty: it closes, and its workspace ends once it has.
+      // The window it left is empty: it closes, and its workspace ends once it has. The window
+      // the tile went to takes the keyboard first, so the app stays the active one.
       ws.endOnClose(fromWs);
-      d.closeWindow(from);
+      d.closeWindow(from, target);
     }
     return { moved: true, move, window: target, created };
   }
