@@ -2,9 +2,13 @@
 // Qutty's opener as `$BROWSER` where the CLI reads it, nothing that forces a paste-the-code flow),
 // where the sign-in page opens by default and with "system browser", the sign-in link found in a
 // login tile's output (the fallback), and the card's re-check: a login that exits logged in
-// clears it at once, still logged out keeps it, and a focus asks at most every few seconds.
+// clears it at once, still logged out keeps it, and a focus asks at most every few seconds. The
+// card's buttons act without focusing their tile first (app/agent-tile.tsx `AuthCard`).
 
 import { assert, assertEquals } from "@std/assert";
+import { renderToString } from "denext";
+import { jsx } from "denext/jsx-runtime";
+import { AuthCard } from "../app/agent-tile.tsx";
 import {
   authStatusCommand,
   authUrlIn,
@@ -265,5 +269,49 @@ Deno.test("re-check: a login that failed keeps the card; with no status command,
     assertEquals(await sessions.recheckAuth("agent-1", "login", true), true);
     assertEquals(sessions.snapshot("agent-1")!.transcript.auth, undefined);
     sessions.stopAll();
+  }
+});
+
+/** The login card's markup with `login` (the login running, its page in a web tile or not). */
+function cardHtml(
+  login?: { running: boolean; inTile: boolean },
+): Promise<string> {
+  return renderToString(
+    jsx(AuthCard as never, {
+      agent: "claude",
+      message: "Not logged in · Please run /login",
+      running: false,
+      onLogin: () => {},
+      onSystem: () => {},
+      login,
+      os: "mac",
+      onRetry: () => {},
+    }) as never,
+  );
+}
+
+Deno.test("login card: every button acts without focusing its tile first (the press would miss)", async () => {
+  // After Log in the login's terminal and web tiles have the focus. A press that focused the
+  // Coding tile first moved it to the top slot before the release: Retry's click never happened
+  // (app/tile-cluster.tsx `KEEP_FOCUS`). So the card's actions are `data-keep-focus`.
+  for (
+    const login of [
+      undefined,
+      { running: true, inTile: true },
+      { running: true, inTile: false },
+    ]
+  ) {
+    const html = await cardHtml(login);
+    const at = html.indexOf('class="agent-auth-actions"');
+    assert(at >= 0, html);
+    // The actions' opening tag, whatever order its attributes come in.
+    const actions = html.lastIndexOf("<", at);
+    const open = html.slice(actions, html.indexOf(">", at));
+    assert(open.includes("data-keep-focus"), open);
+    assert(html.includes('data-testid="agent-retry"'), html);
+    // The actions are the card's last part: every button sits inside them.
+    const buttons = html.split("<button").length - 1;
+    const inside = html.slice(actions).split("<button").length - 1;
+    assertEquals(inside, buttons, html);
   }
 });

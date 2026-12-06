@@ -15,9 +15,9 @@
 // cutting the window never reflows it. Outside the card the window stays fully transparent and
 // lets clicks through (app/companion/use-floating-window.ts; the card itself catches them).
 //
-// A native backdrop under the card (macOS vibrancy) is OFF for now: the runtime draws it inactive
-// (the dock's window is never key) and square, a flat dark rectangle. It comes back only where
-// `windowCapabilities()` reports both of lib/companion/glass.ts's `VIBRANCY_STATE_CAP` and
+// A native backdrop under the card (macOS vibrancy): without the two options below the runtime
+// draws it inactive (the dock's window is never key) and square, a flat dark rectangle. It is put
+// on only where `windowCapabilities()` reports both of lib/companion/glass.ts's `VIBRANCY_STATE_CAP` and
 // `VIBRANCY_CORNER_RADIUS_CAP` (Denext's `vibrancyState` and `vibrancyCornerRadius`: runtime
 // 3.0.0-denext.38 and later), and the Denext the page runs passes them on (`GLASS_DENEXT`, 4.25.0;
 // `VERSION` from `denext`): then it is put on once, when the dock's page is ready (and again when the setting changes),
