@@ -39,7 +39,10 @@
  * Policies: logins persist (the named partition {@linkcode WEB_PARTITION}); a popup opens nothing
  * in the view and is reported (`new-window`: the tile opens it in a new tile); a download asks
  * where to save it (the OS save panel); camera, microphone, location and notification prompts are
- * refused, unless the tile answers them (below).
+ * refused, unless the tile answers them (below). On macOS WKWebView the view identifies as a
+ * standard WebKit browser: the engine's user agent with Safari's `Version/… Safari/…` tokens
+ * (lib/web/user-agent.ts, the version from the `links` extension's `safariVersion`); elsewhere
+ * the engine's own user agent is kept.
  *
  * Downloads and permission prompts, where the runtime hands them to the app:
  *
@@ -85,7 +88,10 @@ import type {
   WebViewHandle,
   WebViewState,
 } from "./engine.ts";
+import { desktopExtension } from "denext/desktop/client";
+import type linksExtension from "../../desktop/links.ts";
 import { parseWebUrl } from "./url.ts";
+import { webTileUserAgent } from "./user-agent.ts";
 import type { WebDownload } from "./downloads.ts";
 
 /** The storage partition every web tile shares: persistent, so logins survive a restart. */
@@ -193,12 +199,31 @@ export interface NativeWebViews {
   scale(): number;
   /** A picture of `blob` at `size` (CSS pixels). */
   snapshot(blob: Blob, size: { width: number; height: number }): Snapshot;
+  /**
+   * The user agent a view is created with (asked once, before the first view), `undefined` to
+   * keep the engine's own. Absent: the engine's own.
+   */
+  userAgent?(): Promise<string | undefined>;
+}
+
+/**
+ * A macOS web tile's user agent: the app page's own (the same engine) with the installed Safari's
+ * tokens when it is a bare WKWebView one ({@linkcode webTileUserAgent}), else `undefined`.
+ */
+async function denextUserAgent(): Promise<string | undefined> {
+  const engineUa = globalThis.navigator?.userAgent ?? "";
+  // Not a bare macOS WebKit user agent (WebView2, WebKitGTK, CEF): nothing to ask.
+  if (webTileUserAgent(engineUa, "1.0") === undefined) return undefined;
+  const version = await desktopExtension<typeof linksExtension>("links")
+    .safariVersion({});
+  return version ? webTileUserAgent(engineUa, version) : undefined;
 }
 
 /** Denext's web views. */
 export const denextWebViews: NativeWebViews = {
   capabilities: () => webViewCapabilities(),
   create: (options) => createWebView(options),
+  userAgent: denextUserAgent,
   // `attachWebView` calls only `setBounds`, `setVisible` and `on("closed")` on its handle.
   attach: (view, element) =>
     attachWebView(view as unknown as DenextWebView, element, {
@@ -823,6 +848,12 @@ export function createNativeEngine(
   appOrigin?: string,
 ): WebEngine {
   const live = new Set<NativeView>();
+  // Asked once; a failure keeps the engine's own user agent.
+  let userAgent: Promise<string | undefined> | undefined;
+  const viewUserAgent = () =>
+    userAgent ??= (views.userAgent?.() ?? Promise.resolve(undefined)).catch(
+      () => undefined,
+    );
   let toPage = false;
   // Handing the keyboard to the page brings the window to the front, so it waits while another
   // app is in front (a tile may lose the focus then: an agent's tile closing) and is done when
@@ -883,6 +914,7 @@ export function createNativeEngine(
     },
     async mount(host, url) {
       const keys = shared.forwardKeys;
+      const ua = await viewUserAgent();
       const raw = await views.create({
         url,
         // The attachment puts it on the element; hidden until then.
@@ -896,6 +928,8 @@ export function createNativeEngine(
         // The tile draws the page's context menu (link, selection, navigation, Inspect).
         ...(caps.contextMenu ? { contextMenu: "app" as const } : {}),
         ...(caps.forwardKeys ? { forwardKeys: keys } : {}),
+        // macOS WKWebView: the standard WebKit browser identity (lib/web/user-agent.ts).
+        ...(ua ? { userAgent: ua } : {}),
       });
       const view = new NativeView(raw, host, shared);
       live.add(view);

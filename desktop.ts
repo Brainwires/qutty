@@ -53,6 +53,7 @@ import { resolveProgram } from "./desktop/pty.ts";
 import { detachSelfTest } from "./desktop/selftest.ts";
 import { moveSelfTest } from "./desktop/move-selftest.ts";
 import { webviewSelfTest } from "./desktop/webview-selftest.ts";
+import { webTrapSelfTest } from "./desktop/webtrap-selftest.ts";
 import { installNativeMenus } from "./desktop/menus.ts";
 import { menusSelfTest } from "./desktop/menus-selftest.ts";
 import { focusKeeper } from "./desktop/focus-after-close.ts";
@@ -117,6 +118,14 @@ if (!app.sidecarChild) {
   if (Deno.env.get("QUTTY_PTY_SELFTEST") === "webview") {
     webviewSelfTest(app).then(() => Deno.exit(0), (e) => {
       console.error(`webview self-test: FAILED: ${e?.message ?? e}`);
+      Deno.exit(1);
+    });
+  }
+  // `QUTTY_PTY_SELFTEST=webtrap`: the web API trap on Google's sign-in, diagnostics only
+  // (desktop/webtrap-selftest.ts, docs/web-trap.md; it needs a window and the network).
+  if (Deno.env.get("QUTTY_PTY_SELFTEST") === "webtrap") {
+    webTrapSelfTest(app).then(() => Deno.exit(0), (e) => {
+      console.error(`webtrap self-test: FAILED: ${e?.message ?? e}`);
       Deno.exit(1);
     });
   }

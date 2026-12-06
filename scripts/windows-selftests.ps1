@@ -19,6 +19,10 @@
 #            ACL is checked (only this user: what `icacls` lists).
 #   notify   a system notification (a toast) posted through the runtime's `notify` is not refused
 #            (desktop/notify-selftest.ts).
+#   webtrap  diagnostics only, never in the default list: the web API trap on Google's sign-in
+#            (desktop/webtrap-selftest.ts, docs/web-trap.md). It needs a window, so it runs with
+#            the headless variables unset; WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS with
+#            --remote-debugging-port=<n> gives it CDP, and QUTTY_WEB_TRAP_OUT names its JSON.
 #
 # With -Exe (a package) the app starts in the throwaway folder, not in this checkout, and without
 # QUTTY_RELAY, so the hub test finds only the relay the package carries beside its .exe.
@@ -140,6 +144,12 @@ try {
       }
       # The terminal check is QUTTY_PTY_SELFTEST=1 (desktop/pty.ts).
       "pty" { $ok = Invoke-Launch "1" "pty" "pty self-test: OK" }
+      # A web view needs a shown window: this launch alone runs without the headless variables.
+      "webtrap" {
+        Remove-Item Env:DENEXT_DESKTOP_HEADLESS, Env:LAUFEY_HEADLESS -ErrorAction SilentlyContinue
+        try { $ok = Invoke-Launch "webtrap" "webtrap" "webtrap self-test: OK" }
+        finally { $env:DENEXT_DESKTOP_HEADLESS = "1"; $env:LAUFEY_HEADLESS = "1" }
+      }
       default { $ok = Invoke-Launch $t $t "$t self-test: OK" }
     }
     if (-not $ok) { $failed += $t }
