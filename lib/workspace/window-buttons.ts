@@ -11,10 +11,10 @@
  */
 
 /** The traffic lights' height in points (the 14pt buttons of a standard title bar). */
-export const WINDOW_BUTTON_H = 14;
+const WINDOW_BUTTON_H = 14;
 
 /** Their inset from the window's left edge, in points (as in a standard title bar). */
-export const WINDOW_BUTTON_X = 12;
+const WINDOW_BUTTON_X = 12;
 
 /** Where the buttons go for a bar `barH` px tall at `position`, or `null` for macOS's own spot. */
 export function windowButtonPosition(
