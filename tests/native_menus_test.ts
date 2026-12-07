@@ -332,7 +332,7 @@ function keyOf(accelerator: string, platform: KeyPlatform): KeyLike {
   };
 }
 
-Deno.test("native menus: every shortcut is one the workspace already has (or ⌘N / macOS's ⌘,)", () => {
+Deno.test("native menus: every shortcut is one the workspace already has (or ⌘N, ⌘⇧N / macOS's ⌘,)", () => {
   for (const platform of PLATFORMS) {
     const taken = new Set(
       forwardAccelerators({ pttKey: "off", dictateKey: "off" }, platform),
@@ -355,7 +355,11 @@ Deno.test("native menus: every shortcut is one the workspace already has (or ⌘
       }).flatMap((i) => i.accelerator ? [i.accelerator] : []),
     ];
     for (const a of accelerators) {
-      if (a === "CmdOrCtrl+N" || (a === "CmdOrCtrl+," && platform === "mac")) {
+      // New Window and New Private Window are the backend's, as is macOS's Settings….
+      if (
+        a === "CmdOrCtrl+N" || a === "CmdOrCtrl+Shift+N" ||
+        (a === "CmdOrCtrl+," && platform === "mac")
+      ) {
         continue;
       }
       assert(taken.has(a), `${platform}: ${a} is not a workspace shortcut`);

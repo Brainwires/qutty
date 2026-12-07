@@ -394,6 +394,7 @@ suite("web browser", (test) => {
           "[data-testid=setting-browser-search]",
         )!;
         el.value = "duckduckgo";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
       });
       await waitFor(

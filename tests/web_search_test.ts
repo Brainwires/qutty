@@ -111,7 +111,7 @@ Deno.test("search templates: https with %s, no credentials, no whitespace", () =
       "file:///tmp/%s",
       "https://user:pw@search.example/?q=%s",
       "https://search.example/?q=%s extra",
-      "https://search.example/?q=%s\n",
+      "https://search.example/?q=%s\n&x=1",
       "https://search.example/\u0000?q=%s",
       "%s",
       "search.example/?q=%s",
