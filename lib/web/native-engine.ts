@@ -395,6 +395,12 @@ class NativeView implements WebViewHandle {
   /** The permission requests waiting for the tile's answer. */
   readonly #permissions = new Map<number, (allow: boolean) => void>();
 
+  /** The runtime's id for the view (Denext's `WebViewHandle.id`): content blocking applies by it. */
+  get nativeId(): string | undefined {
+    const id = (this.#raw as { id?: unknown }).id;
+    return typeof id === "string" ? id : undefined;
+  }
+
   constructor(raw: RawWebView, host: HTMLElement, shared: Shared) {
     this.#raw = raw;
     this.#host = host;

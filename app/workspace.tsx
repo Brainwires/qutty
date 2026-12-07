@@ -550,6 +550,7 @@ function WorkspaceView() {
     privateWindow: privateWindow !== undefined,
     bookmarksBar: state.settings.links.bookmarksBar,
     sharedZoom: tileZoom.web.sharedZoom,
+    contentBlocking: state.settings.links.contentBlocking,
     setSharedZoom: tileZoom.web.setSharedZoom,
     copy: (text) =>
       void globalThis.navigator?.clipboard?.writeText(text).catch((err) =>
@@ -570,6 +571,7 @@ function WorkspaceView() {
     state.settings.links.home,
     state.settings.links.bookmarksBar,
     webSearch,
+    state.settings.links.contentBlocking,
     desktop,
     openPrivateWindow,
     webControl,

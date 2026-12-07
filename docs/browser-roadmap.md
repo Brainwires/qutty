@@ -103,13 +103,14 @@ The Apple narrative then becomes: Qutty is a full browser.
    - the same confirmation and OS-verification gate as passkeys
    - D: generalise the provider hook to an isolated-world autofill hook (form
      detection plus fill)
-3. **Content blocking** (D + Q)
+3. **Content blocking** (D + Q): Q built (Unreleased); D queued.
    - D: one rule-list API using Safari's content-blocker JSON format:
      - WKWebView: `WKContentRuleListStore`
      - WebKitGTK: `WebKitUserContentFilterStore`
      - WebView2: `WebResourceRequested` filtering
    - Q: a built-in list compiled at build time, a toggle per site, and a counter
-     in the address bar
+     in the address bar. It lights up when the runtime exports
+     `compileContentRules` / `setContentRules` (lib/blocking/engine.ts).
 4. **Real popups + FedCM** (Phase 0, D): Qutty switches web tiles to `"window"`
    popups on the day they land.
 5. **Web platform completeness** (D verifies per engine; Q adds the UI)

@@ -1,0 +1,9 @@
+[Adblock Plus 2.0]
+! Title: Fixture ads (Qutty tests)
+||ads.example^
+||banner.example^$image,third-party
+@@||ads.example/allowed.js
+##.ad-slot
+news.example##.sponsored
+example.com##+js(abort-on-property-read, ads)
+||x.example^$csp=script-src 'none'

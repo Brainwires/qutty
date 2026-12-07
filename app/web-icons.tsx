@@ -23,6 +23,8 @@ const PATHS = {
   plus: "M8 3.5v9M3.5 8h9",
   page: "M4 2.5h5l3 3v8H4zM9 2.5v3h3",
   download: "M8 2.5v7M5 7l3 3 3-3M3.5 12.5h9",
+  /** Content blocking (the address bar's shield). */
+  shield: "M8 2.5 12.5 4v4c0 2.8-2 4.6-4.5 5.5C5.5 12.6 3.5 10.8 3.5 8V4z",
   /** A site with no favicon known (a web tile's chip). */
   globe:
     "M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM2.5 8h11M8 2.5c-1.6 1.5-2.4 3.3-2.4 5.5s.8 4 2.4 5.5c1.6-1.5 2.4-3.3 2.4-5.5S9.6 4 8 2.5z",

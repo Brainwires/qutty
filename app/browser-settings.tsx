@@ -13,6 +13,12 @@ import {
 } from "../lib/web/search.ts";
 import { isStartPage, START_PAGE } from "../lib/web/url.ts";
 import { shortcutLabel } from "../lib/workspace/keys.ts";
+import {
+  BLOCKING_MODES,
+  type BlockingMode,
+  blockingSetting,
+} from "../lib/blocking/lists.ts";
+import { useContentBlockingSupport } from "./content-blocking.ts";
 
 export interface BrowserSettingsProps {
   settings: LinkSettings;
@@ -37,6 +43,11 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
   const enterBlurs = (e: { key: string; target: EventTarget | null }) => {
     if (e.key === "Enter") (e.target as HTMLInputElement).blur();
   };
+  // Content blocking is offered only where the runtime can block (lib/blocking/engine.ts).
+  const blocking = blockingSetting(
+    useContentBlockingSupport(true),
+    settings.contentBlocking,
+  );
   const privateKey = props.platform === "win"
     ? ""
     : ` (${shortcutLabel("Mod+Shift+N", props.platform)})`;
@@ -163,6 +174,27 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
         Qutty is in the background. Clicking it shows the file, or the Download
         Manager.
       </span>
+      <label class="field">
+        <span class="field-label">Content blocking</span>
+        <select
+          class="field-select"
+          data-testid="setting-browser-blocking"
+          value={settings.contentBlocking}
+          disabled={blocking.disabled}
+          onChange={(e) =>
+            onChange({
+              contentBlocking: (e.target as HTMLSelectElement)
+                .value as BlockingMode,
+            })}
+        >
+          {BLOCKING_MODES.map((m) => (
+            <option value={m.id} key={m.id}>{m.label}</option>
+          ))}
+        </select>
+        <span class="field-hint" data-testid="setting-browser-blocking-hint">
+          {blocking.hint}
+        </span>
+      </label>
       <div class="field" data-testid="browser-private-hint">
         <span class="field-label">Private windows</span>
         <span class="field-hint">
