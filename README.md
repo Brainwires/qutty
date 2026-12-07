@@ -21,6 +21,9 @@ Website: <https://qutty.org>
   rows, grid and monocle, with animated transitions.
 - **Switcher bar**, horizontal or vertical, holding the terminals that overflow
   the cluster.
+- **Tile groups**, like a browser's tab groups: name and colour a set of tiles,
+  collapse it to its label in one click, move it to another window, save it as a
+  layout ([docs/tile-groups.md](docs/tile-groups.md)).
 - **Tiled or free-form, per workspace**: let Qutty lay the tiles out, or switch
   to the free-form view and move, resize, overlap, cascade and arrange them as
   windows inside the workspace.

@@ -810,6 +810,10 @@ docs/agent-detection.md).
       browse + terminal".
 - [x] v0.8.30: runtime .41 on Denext 4.25.3 (Windows taskbar badge, no console
       flashes).
+- [x] v0.8.31: tile groups (named, coloured, collapse/expand, move between
+      windows, save as layout, restored); web chips show favicon and title; new
+      web tiles open the home page or a blank page; links that open new windows
+      land beside their tile.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

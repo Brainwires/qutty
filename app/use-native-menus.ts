@@ -114,6 +114,8 @@ export interface NativeMenuHandlers {
   saveLayout(): void;
   /** Window → Open Layout: <name>. */
   openLayout(id: string): void;
+  /** Window → Groups: expand or collapse tile group `id`. */
+  toggleGroup(id: string): void;
   /** A browser command for web tile `id` (Find in Page…, Developer Tools). */
   webCommand(id: string, cmd: WebKeyCommand): void;
   /** The window took the focus (the `+` menu's entries are read again). */
@@ -380,6 +382,8 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return h.saveLayout();
         case "openLayout":
           return h.openLayout(action.id);
+        case "toggleGroup":
+          return h.toggleGroup(action.id);
 
         case "sourceControl":
           return h.openSourceControl(action.show);

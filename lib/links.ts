@@ -545,7 +545,10 @@ export interface LinkSettings {
    * lib/web/engine.ts) or `browser` (always the default browser).
    */
   web: WebLinkTarget;
-  /** The web tiles' home page (the toolbar's Home, the `+` menu's "Web page"): an http(s) URL. */
+  /**
+   * The web tiles' home page (the toolbar's Home, the `+` menu's "Web page"): an http(s) URL, or
+   * empty for none (a new web tile opens a blank page: lib/web/start-page.ts).
+   */
   home: string;
   /** Whether web tiles show the bookmarks bar under their toolbar (app/bookmarks-bar.tsx). */
   bookmarksBar: boolean;
@@ -598,7 +601,7 @@ export function sanitizeLinks(
   }
   if (typeof r.home === "string") {
     out.home = r.home.trim() === ""
-      ? DEFAULT_HOME_PAGE
+      ? ""
       : addressToUrl(r.home.slice(0, 2048)) ?? out.home;
   }
   return out;

@@ -73,7 +73,12 @@ import { recordVisit, titleVisit } from "../lib/web/visits.ts";
 import { ownSiteZoom, setSiteZoom, stepZoom } from "../lib/web/zoom.ts";
 import { pageZoom, stepTileZoom } from "../lib/workspace/tile-zoom.ts";
 import type { WebKeyCommand } from "../lib/workspace/keys.ts";
-import { sitePermissionsStore, visitsStore, zoomStore } from "./web-stores.ts";
+import {
+  faviconStore,
+  sitePermissionsStore,
+  visitsStore,
+  zoomStore,
+} from "./web-stores.ts";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import {
   areaOverlays,
@@ -86,9 +91,32 @@ import {
 import {
   addressToUrl,
   hostLabel,
+  isBlankPage,
   parseWebUrl,
   type WebPage,
 } from "../lib/web/url.ts";
+import {
+  FAVICON_SCRIPT,
+  faviconOrigin,
+  sanitizeFaviconUrl,
+  withFavicon,
+} from "../lib/web/favicon.ts";
+
+/** The origins whose favicon this window has asked a page for (each once). */
+const faviconAsked = new Set<string>();
+
+/** Read page `url`'s favicon in view `v` into the favicon store, unless its origin has one. */
+function readFavicon(v: WebViewHandle, url: string): void {
+  const origin = faviconOrigin(url);
+  if (!origin || faviconAsked.has(origin) || faviconStore.get()[origin]) {
+    return;
+  }
+  faviconAsked.add(origin);
+  void v.evaluate?.(FAVICON_SCRIPT).then((raw) => {
+    const icon = sanitizeFaviconUrl(raw);
+    if (icon) faviconStore.set(withFavicon(faviconStore.get(), origin, icon));
+  }, () => {});
+}
 import type { TerminalEntry } from "../lib/workspace/store.ts";
 
 /** What the workspace gives web tiles. */
@@ -101,8 +129,12 @@ export interface WebTileHooks {
   openExternal(url: string): void;
   /** Tile `id`'s view was mounted (`null`: closed); dictation types into it (`insertText`). */
   onView?(id: string, view: WebViewHandle | null): void;
-  /** A page asked for a new window: open `url` in a web tile beside it. */
-  openTile?(url: string): void;
+  /**
+   * A page asked for a new window (a popup, a `target="_blank"` link, a ⌘- or middle-click where
+   * the engine reports one as a new-tab request): open `url` in a web tile beside tile `from`,
+   * in its tile group when it has one.
+   */
+  openTile?(url: string, from?: string): void;
   /**
    * Tile `id` shows a Coding tile login's sign-in page (app/use-agent-tiles.tsx): its bar names
    * the login and offers the system browser instead.
@@ -153,6 +185,8 @@ export interface WebTileView {
   canGoForward: boolean;
   /** The engine can show the page (else the body offers the default browser). */
   embeddable: boolean;
+  /** The tile shows the blank page (lib/web/url.ts `BLANK_PAGE`): drawn here, empty. */
+  blank: boolean;
   /** The engine is not known yet: nothing is offered. */
   pending: boolean;
   /** The engine is the native one (it shows any site). */
@@ -412,7 +446,10 @@ export function useWebTile(
   const [failed, setFailed] = useState("");
   const engine = hooks?.engine ?? null;
   const native = engine?.capabilities.drawsAboveHtml === true;
-  const embeddable = !!engine && !!target && !failed && engine.canEmbed(target);
+  // The blank page (a new tile with no home page) is drawn here: no engine loads it.
+  const blank = isBlankPage(target);
+  const embeddable = !!engine && !!target && !blank && !failed &&
+    engine.canEmbed(target);
 
   // What must show over a native view: the open overlays (anywhere), and the area overlays over
   // this tile's body. The iframe hears only of the tiles on top of it, which it ignores.
@@ -543,6 +580,8 @@ export function useWebTile(
             visitsStore.set(
               recordVisit(visitsStore.get(), { url: e.url }, Date.now()),
             );
+            // Its chip's favicon, read from the page once per origin.
+            if (engine.capabilities.evaluate) readFavicon(v, e.url);
           }
         }),
         v.on("title", (e) => {
@@ -598,7 +637,7 @@ export function useWebTile(
             return;
           }
           popupAt.current = now;
-          hooksRef.current?.openTile?.(e.url);
+          hooksRef.current?.openTile?.(e.url, id);
         }),
       );
       void v.state().then((s) => {
@@ -876,7 +915,8 @@ export function useWebTile(
   }, [id, isWeb]);
 
   if (!page) return null;
-  const url = embeddable ? view.url || target : target;
+  // The blank page's address field is empty, ready for one.
+  const url = blank ? "" : embeddable ? view.url || target : target;
   const copy = (text: string) => {
     if (hooksRef.current?.copy) return hooksRef.current.copy(text);
     void globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
@@ -890,6 +930,7 @@ export function useWebTile(
     canGoBack: embeddable && view.canGoBack,
     canGoForward: embeddable && view.canGoForward,
     embeddable,
+    blank,
     pending: engine === null,
     native,
     failed,
@@ -904,13 +945,15 @@ export function useWebTile(
     forward: () => goBy(1),
     reload: () => void viewRef.current?.reload(),
     stop: () => void viewRef.current?.stop(),
-    openExternal: () => hooksRef.current?.openExternal(url),
+    openExternal: () => {
+      if (url) hooksRef.current?.openExternal(url);
+    },
     title: page.title ?? "",
     login: hooks?.login?.(id),
     openUrl: (to, where) => {
       if (where === "browser") return hooksRef.current?.openExternal(to);
       if (where === "tile" && hooksRef.current?.openTile) {
-        return hooksRef.current.openTile(to);
+        return hooksRef.current.openTile(to, id);
       }
       navigate(to);
       if (!focusRef.current.focused) focusRef.current.onFocus(id);
@@ -984,7 +1027,14 @@ export function WebBody(props: { view: WebTileView }) {
           }
           : undefined}
       />
-      {!view.embeddable && !view.pending && (
+      {view.blank && (
+        <div
+          class="web-blank"
+          data-testid="web-blank"
+          aria-label="Blank page"
+        />
+      )}
+      {!view.embeddable && !view.blank && !view.pending && (
         <div class="web-notice" data-testid="web-notice">
           {view.native
             ? (

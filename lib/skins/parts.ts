@@ -43,6 +43,14 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   part("chips", "The strip of tile chips in the bar."),
   part("chip", "One tile's chip (a tab); `.is-focused` on the focused tile's."),
   cls("chip-close", "A chip's close button."),
+  part(
+    "chip-group",
+    'A tile group in the bar: its label, then its members\' chips; `[data-group-color]` (a tint), `[data-collapsed="true"]`, `.is-drop-target`.',
+  ),
+  part(
+    "chip-group-label",
+    "A tile group's label chip (its name; collapsed, its count): a click collapses or expands it.",
+  ),
   part("cluster", "The area the tiles are laid out in."),
   part(
     "tile",

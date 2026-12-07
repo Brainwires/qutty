@@ -120,10 +120,19 @@ export const ITEM = {
   alwaysOnTop: "qutty:window:always-on-top",
   /** Window → Save Layout… (lib/workspace/arrangement.ts): this window as a saved layout. */
   saveLayout: "qutty:window:save-layout",
+  /** Window → Groups: the section's heading (never enabled). */
+  groupsHeading: "qutty:window:groups",
 } as const;
 
 /** The Window menu's "Open Layout: <name>" items: this prefix and the layout's id. */
 const LAYOUT_OPEN_PREFIX = "qutty:window:open-layout:";
+/** The Window menu's tile group items (expand / collapse): this prefix and the group's id. */
+const GROUP_PREFIX = "qutty:window:group:";
+
+/** The id of the Window menu's item that expands or collapses tile group `id`. */
+function groupItemId(id: string): string {
+  return `${GROUP_PREFIX}${id}`;
+}
 
 /** The id of the Window menu's item that opens layout `id` in a new window. */
 export function openLayoutItemId(id: string): string {
@@ -578,8 +587,19 @@ export interface NativeMenuInput {
   webFocused?: boolean;
   /** Every tile, in the switcher bar's order (⌘1 is the first). */
   tiles: readonly MenuTile[];
+  /** The tile groups, in the switcher bar's order (Window → Groups; absent or empty: none). */
+  groups?: readonly MenuGroup[];
   /** Window → Always on Top: on or off, and whether it can be (absent: no item). */
   pin?: WindowPinInput;
+}
+
+/** A tile group as the Window menu lists it. */
+export interface MenuGroup {
+  id: string;
+  name: string;
+  /** How many tiles it has. */
+  count: number;
+  collapsed: boolean;
 }
 
 /** Window → Always on Top's input: the window's state and what the runtime can do. */
@@ -610,6 +630,20 @@ export function menuInput(
       }]
       : [];
   });
+  // The groups in the bar's order (where each one's first member is).
+  const seen = new Set<string>();
+  const groups: MenuGroup[] = [];
+  for (const id of barOrderIds(state)) {
+    const g = state.groups.find((x) => x.id === byId.get(id)?.group);
+    if (!g || seen.has(g.id)) continue;
+    seen.add(g.id);
+    groups.push({
+      id: g.id,
+      name: g.name,
+      count: state.terminals.filter((t) => t.group === g.id).length,
+      collapsed: g.collapsed === true,
+    });
+  }
   return {
     view: state.view,
     pattern: state.settings.layout.pattern,
@@ -622,6 +656,7 @@ export function menuInput(
       t.id === state.focusedId && t.web !== undefined
     ),
     tiles,
+    ...(groups.length > 0 ? { groups } : {}),
     ...(pin ? { pin } : {}),
   };
 }
@@ -712,11 +747,37 @@ export function windowMenuItems(
   layouts?: readonly { id: string; name: string }[],
 ): DesktopWindowMenuAppItem[] {
   const own = [...pinItem(input.pin), ...layoutItems(layouts)];
-  return [...tileItems(input, moves, platform), ...own].filter((item, i, all) =>
+  return [
+    ...tileItems(input, moves, platform),
+    ...groupItems(input.groups),
+    ...own,
+  ].filter((item, i, all) =>
     // No separator first, last or twice in a row.
     item.type !== "separator" ||
     (i > 0 && i < all.length - 1 && all[i - 1].type !== "separator")
   );
+}
+
+/**
+ * Window → Groups: a heading, then each tile group (checked while expanded; a click collapses or
+ * expands it), ended by a separator. None without groups.
+ */
+function groupItems(
+  groups: readonly MenuGroup[] | undefined,
+): DesktopWindowMenuAppItem[] {
+  const items = (groups ?? []).map((g): DesktopWindowMenuAppItem => ({
+    id: groupItemId(g.id),
+    label: `${g.collapsed ? "Expand" : "Collapse"} Group: ${g.name} (${
+      g.count === 1 ? "1 tile" : `${g.count} tiles`
+    })`,
+    checked: !g.collapsed,
+  })).filter((t) => plain(t.id!, MAX_ID) && plain(t.label!, MAX_LABEL));
+  if (items.length === 0) return [];
+  return [
+    { id: ITEM.groupsHeading, label: "Groups", enabled: false },
+    ...items,
+    { type: "separator" },
+  ];
 }
 
 /** Save Layout… and "Open Layout: <name>" for each layout (none without `layouts`). */
@@ -845,7 +906,9 @@ export type MenuAction =
   /** Window → Save Layout… */
   | { kind: "saveLayout" }
   /** Window → Open Layout: <name> (its id). */
-  | { kind: "openLayout"; id: string };
+  | { kind: "openLayout"; id: string }
+  /** Window → Groups: expand or collapse tile group `id`. */
+  | { kind: "toggleGroup"; id: string };
 
 const KEY_ITEMS: Record<string, KeyCommand> = {
   [ITEM.newTile]: { kind: "newTerminal" },
@@ -913,6 +976,9 @@ export function menuAction(id: string): MenuAction | null {
     id.startsWith(LAYOUT_OPEN_PREFIX) && id.length > LAYOUT_OPEN_PREFIX.length
   ) {
     return { kind: "openLayout", id: id.slice(LAYOUT_OPEN_PREFIX.length) };
+  }
+  if (id.startsWith(GROUP_PREFIX) && id.length > GROUP_PREFIX.length) {
+    return { kind: "toggleGroup", id: id.slice(GROUP_PREFIX.length) };
   }
 
   if (id === ITEM.sourceControl || id === ITEM.launchSourceControl) {

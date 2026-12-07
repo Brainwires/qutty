@@ -314,10 +314,11 @@ Deno.test("sanitizeLinks and editorChoice", () => {
   assertEquals(editorChoice(s("default"), ["code"]), { kind: "default" });
 });
 
-Deno.test("sanitizeLinks: the home page is an http(s) URL; empty is the default; junk keeps the last", () => {
+Deno.test("sanitizeLinks: the home page is an http(s) URL; cleared is none; junk keeps the last", () => {
   assertEquals(sanitizeLinks({}).home, DEFAULT_HOME_PAGE);
   assertEquals(sanitizeLinks({ home: "deno.com" }).home, "https://deno.com/");
-  assertEquals(sanitizeLinks({ home: "  " }).home, DEFAULT_HOME_PAGE);
+  // Cleared: no home page (a new web tile opens a blank page, lib/web/start-page.ts).
+  assertEquals(sanitizeLinks({ home: "  " }).home, "");
   const base = sanitizeLinks({ home: "https://example.com" });
   assertEquals(
     sanitizeLinks({ home: "javascript:alert(1)" }, base).home,

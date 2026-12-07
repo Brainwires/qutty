@@ -105,7 +105,7 @@ export function LinksSettingsSection(props: LinksSettingsProps) {
         />
         <span class="field-hint">
           Where a web tile's Home button goes, and what "Web page" in the{" "}
-          <code>+</code> menu opens. Empty is Google.
+          <code>+</code> menu opens. Empty: a new web tile opens a blank page.
         </span>
       </label>
       <label class="field field-check">

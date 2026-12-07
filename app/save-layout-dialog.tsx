@@ -10,6 +10,8 @@ export interface SaveLayoutDialogProps {
   initialName: string;
   /** The saved layouts' names (a match replaces that layout). */
   names: readonly string[];
+  /** A tile group's "Save Group as Layout…": the group's name (only its tiles are saved). */
+  group?: string;
   /** Save under `name`; resolves with why it could not, shown in the dialog. */
   onSave(name: string): Promise<string | undefined>;
   onCancel(): void;
@@ -39,9 +41,12 @@ export function SaveLayoutDialog(props: SaveLayoutDialogProps) {
       setBusy(false);
     }
   };
+  const heading = props.group === undefined
+    ? "Save Layout"
+    : "Save Group as Layout";
   return (
     <Modal
-      label="Save Layout"
+      label={heading}
       testid="save-layout"
       class="save-layout"
       onClose={props.onCancel}
@@ -54,13 +59,16 @@ export function SaveLayoutDialog(props: SaveLayoutDialogProps) {
         }}
       >
         <div class="modal-head">
-          <h2>Save Layout</h2>
+          <h2>{heading}</h2>
         </div>
         <p class="field-hint">
-          Saves this window: maximized or its size, where each tile is, and what
-          it starts (a web page, a terminal's folder, a Coding tile's folder and
-          preset). No terminal contents and no sign-ins are saved. Open it from
-          Window → Open Layout, or pick it in Settings → Startup.
+          {props.group === undefined
+            ? "Saves this window"
+            : `Saves the tiles of the group “${props.group}”, as a group`}:
+          maximized or its size, where each tile is, and what it starts (a web
+          page, a terminal's folder, a Coding tile's folder and preset). No
+          terminal contents and no sign-ins are saved. Open it from Window →
+          Open Layout, or pick it in Settings → Startup.
         </p>
         <label class="field">
           <span class="field-label">Name</span>

@@ -29,6 +29,8 @@ import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
 import { type Row, sanitizeRows, savedRows } from "../agent/transcript.ts";
 import { sanitizeOrder } from "./tile-order.ts";
 import { sanitizeTileZoom } from "./tile-zoom.ts";
+import type { TileGroup } from "./groups.ts";
+import { type GroupDef, isGroupId, sanitizeGroupDef } from "./group-defs.ts";
 import {
   type FreeformState,
   sanitizeFreeform,
@@ -94,6 +96,11 @@ export interface WorkspaceSnapshot {
   freeform?: FreeformState;
   /** The worktree a worktree workspace was opened for (lib/scm/worktrees.ts). */
   worktree?: WorktreeMark;
+  /**
+   * Its tile groups (lib/workspace/groups.ts; absent in an older snapshot: none). Each tile's
+   * entry names its own; checked against the tiles when restored.
+   */
+  groups?: TileGroup[];
   /** Its window: maximized (not full screen) or not (absent: not known). */
   window?: { maximized: boolean };
   /** Set by the app process on the snapshot of an earlier launch ({@linkcode relaunchSnapshot}). */
@@ -159,6 +166,8 @@ export interface RestorePlan {
   freeform: FreeformState;
   /** The worktree a worktree workspace was opened for. */
   worktree?: WorktreeMark;
+  /** Its tile groups as saved (the store's `restore` checks them against the tiles). */
+  groups?: unknown;
   /** The window was maximized when saved. */
   maximized?: boolean;
   /** The snapshot is an earlier launch's (its window should get its maximized state back). */
@@ -206,6 +215,9 @@ export function snapshotOf(
       ...(state.freeform.fracs ? { fracs: { ...state.freeform.fracs } } : {}),
     },
     ...(state.worktree ? { worktree: { ...state.worktree } } : {}),
+    ...(state.groups.length > 0
+      ? { groups: state.groups.map((g) => structuredClone(g)) }
+      : {}),
     ...(window ? { window: { maximized: window.maximized } } : {}),
   };
 }
@@ -252,8 +264,11 @@ function entryOf(v: unknown): TerminalEntry | undefined {
     process?: unknown;
   };
   const zoom = sanitizeTileZoom(v.zoom);
+  const { group: _group, ...ungrouped } = entry;
   return {
-    ...clearSignals(entry),
+    ...clearSignals(ungrouped),
+    // Its group, by id (the store's `restore` drops one its workspace has no group for).
+    ...(isGroupId(v.group) ? { group: v.group } : {}),
     // Its own zoom comes back with it (lib/workspace/tile-zoom.ts).
     ...(zoom !== undefined ? { zoom } : {}),
     createdAt: num(v.createdAt, 0),
@@ -320,6 +335,8 @@ function parseSnapshot(raw: unknown): WorkspaceSnapshot | undefined {
     view: sanitizeViewMode(raw.view),
     freeform: raw.freeform as FreeformState | undefined,
     ...(worktreeMarkOf(raw) ? { worktree: worktreeMarkOf(raw) } : {}),
+    // Checked against the tiles by the store's `restore` (lib/workspace/groups.ts).
+    ...(Array.isArray(raw.groups) ? { groups: raw.groups as TileGroup[] } : {}),
     ...(isObject(raw.window) && typeof raw.window.maximized === "boolean"
       ? { window: { maximized: raw.window.maximized } }
       : {}),
@@ -484,6 +501,7 @@ export function planRestore(
     view: snap?.view ?? "tiled",
     freeform: sanitizeFreeform(snap?.freeform, ids),
     ...(snap?.worktree ? { worktree: snap.worktree } : {}),
+    ...(snap?.groups ? { groups: snap.groups } : {}),
     ...(snap?.window ? { maximized: snap.window.maximized } : {}),
     ...(snap?.relaunch ? { relaunch: true } : {}),
   };
@@ -590,6 +608,11 @@ export interface MovedTile {
   tile: TileSnapshot;
   /** Its size in the window it left (a free-form drop keeps it). */
   size?: { w: number; h: number };
+  /**
+   * The tile group it was in (its id, name and colour): it joins the workspace's group of that
+   * id, else a new one like it, so a group moved to another window arrives whole.
+   */
+  group?: GroupDef;
 }
 
 /** The most a moved tile may weigh as JSON (its entry and profile: well under a KiB in practice). */
@@ -620,7 +643,9 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
   // An agent tile is known by its tile snapshot; any other tile's entry never carries a session.
   if (!("chat" in tile) && entry.chat) return undefined;
   if (chat && !("chat" in tile)) return undefined;
-  const { minimized: _m, web: _w, scm: _c, ...rest } = entry;
+  const { minimized: _m, web: _w, scm: _c, group: _g, ...rest } = entry;
+  const def = sanitizeGroupDef(raw.group);
+  const group = def ? { group: def } : {};
   const size = isObject(raw.size) && isSize(raw.size.w) && isSize(raw.size.h)
     ? { size: { w: Math.round(raw.size.w), h: Math.round(raw.size.h) } }
     : {};
@@ -638,6 +663,7 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       entry: { ...chatRest, chat: tile.chat, exited: false, exitCode: null },
       tile,
       ...size,
+      ...group,
     };
   }
   return {
@@ -648,6 +674,7 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       : rest,
     tile,
     ...size,
+    ...group,
   };
 }
 
@@ -715,18 +742,33 @@ export function withArrivals(
   const tiles: Record<string, TileSnapshot> = { ...(snap?.tiles ?? {}) };
   const order = [...(snap?.order ?? snap?.mru ?? [])];
   let mru = [...(snap?.mru ?? [])];
+  const groups: unknown[] = [...(snap?.groups ?? [])];
   let seq = Math.max(
     snap?.seq ?? 0,
     ...terminals.map((t) => Number(seqOf(t.id))),
   );
   for (const a of arrivals) {
     const id = `t${++seq}`;
-    terminals.push({ ...clearSignals(a.entry), id });
+    const { group: _g, ...entry } = clearSignals(a.entry);
+    // Its group comes along: the workspace's of that id, else one like it.
+    const def = a.group;
+    if (def && !groups.some((g) => isObject(g) && g.id === def.id)) {
+      groups.push({ ...def });
+    }
+    terminals.push({ ...entry, id, ...(def ? { group: def.id } : {}) });
     tiles[id] = a.tile;
     mru = [id, ...mru];
     order.push(id);
   }
-  return { ...base, seq, terminals, mru, order, tiles };
+  return {
+    ...base,
+    seq,
+    terminals,
+    mru,
+    order,
+    tiles,
+    ...(groups.length > 0 ? { groups } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
