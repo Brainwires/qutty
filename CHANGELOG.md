@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.8.30 — 2026-12-07
+
+- Runtime 3.0.0-denext.41 on Denext 4.25.3.
+- Windows: waiting agents show as a count badge on the taskbar button (the
+  runtime's overlay icon); helpers Qutty starts (git, the agent CLIs, taskkill,
+  cmd.exe for .cmd shims) no longer flash a console window.
+
 ## 0.8.29 — 2026-12-07
 
 ## 0.8.28 — 2026-12-07
