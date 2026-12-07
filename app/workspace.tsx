@@ -41,7 +41,9 @@ import {
 import {
   getTitleBarPreferences,
   makeWindowDraggable,
+  setWindowButtonPosition,
 } from "denext/desktop/window";
+import { windowButtonPosition } from "../lib/workspace/window-buttons.ts";
 import { computeLayout, type Rect } from "../lib/layout/mod.ts";
 import { getPtyBackend, isDesktop } from "../lib/pty-client.ts";
 import { TerminalManager } from "../lib/terminal-manager.ts";
@@ -1343,6 +1345,15 @@ function WorkspaceView() {
     if (!desktop || !el) return;
     return makeWindowDraggable(el);
   }, [desktop, barPosition]);
+
+  // macOS: the traffic lights centred on a top bar, which grows with the interface size (they
+  // would otherwise stay at macOS's fixed spot, above the chips' middle).
+  const barH = ui.metrics.barH;
+  useEffect(() => {
+    if (!desktop) return;
+    const at = windowButtonPosition(platform === "mac", barPosition, barH);
+    void setWindowButtonPosition(at).catch(() => {});
+  }, [desktop, platform, barPosition, barH]);
 
   // Minimized tiles are not laid out (keyed on which are minimized, not on every title change).
   const minimizedKey = state.terminals.filter((t) => t.minimized).map((t) =>

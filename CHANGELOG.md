@@ -7,6 +7,9 @@
   counts the system's text size by half (macOS's largest text adds 12%, not
   24%), so a big system setting no longer stacks into an oversized interface.
   Like it bigger? Pick Large or Larger.
+- macOS: the window's close / minimize / zoom buttons sit centred on the
+  switcher bar when it is on top, at every interface size (they stayed at
+  macOS's fixed spot near the top edge while the bar grew).
 
 ## 0.8.31 — 2026-12-07
 
