@@ -31,7 +31,7 @@
 import { useEffect, useRef, useState } from "denext";
 import { addBookmark, bookmarksFor } from "../lib/web/bookmarks.ts";
 import { hostLabel, parseWebUrl } from "../lib/web/url.ts";
-import { suggest, type Suggestion } from "../lib/web/visits.ts";
+import { addressSuggestions, type Suggestion } from "../lib/web/visits.ts";
 import { zoomLabel } from "../lib/web/zoom.ts";
 import {
   downloadButtons,
@@ -121,6 +121,58 @@ function ToolButton(props: {
   );
 }
 
+/**
+ * The toolbar's browser menu (⋯): New Private Window, History, Clear Browsing Data, the bookmark
+ * manager and the Download Manager.
+ */
+function browserMenuEntries(view: WebTileView): MenuEntry[] {
+  const item = (
+    id: string,
+    label: string,
+    icon: WebIconName,
+    run: () => void,
+  ): MenuEntry => ({
+    kind: "item",
+    id,
+    label,
+    icon: <WebIcon name={icon} size={12} />,
+    run,
+  });
+  return [
+    ...(view.newPrivateWindow
+      ? [
+        item("private", "New Private Window", "lock", view.newPrivateWindow),
+        { kind: "sep" as const },
+      ]
+      : []),
+    item(
+      "history",
+      "History…",
+      "clock",
+      () => openWebDialog({ kind: "history" }),
+    ),
+    item(
+      "clear",
+      "Clear Browsing Data…",
+      "close",
+      () => openWebDialog({ kind: "history", clear: true }),
+    ),
+    { kind: "sep" },
+    item(
+      "bookmarks",
+      "Bookmarks…",
+      "star",
+      () => openWebDialog({ kind: "bookmarks" }),
+    ),
+    item(
+      "downloads",
+      "Downloads…",
+      "download",
+      () => openWebDialog({ kind: "downloads" }),
+    ),
+  ];
+}
+
 /** The toolbar in a web tile's header. */
 export function WebToolbar(props: { view: WebTileView }) {
   const { view } = props;
@@ -128,6 +180,7 @@ export function WebToolbar(props: { view: WebTileView }) {
   const [navMenu, setNavMenu] = useState<
     { dir: -1 | 1; anchor: Anchor } | null
   >(null);
+  const [toolsMenu, setToolsMenu] = useState<Anchor | null>(null);
   const list = navMenu?.dir === -1 ? view.backList : view.forwardList;
   return (
     <span
@@ -184,6 +237,29 @@ export function WebToolbar(props: { view: WebTileView }) {
         run={view.openExternal}
       />
       <DownloadsButton />
+      <button
+        type="button"
+        class="web-btn"
+        data-testid="web-tools"
+        aria-label="Browser menu"
+        aria-haspopup="menu"
+        title="Browser menu"
+        onClick={(e) => {
+          e.stopPropagation();
+          setToolsMenu(rectOf(e.currentTarget as HTMLElement));
+        }}
+      >
+        <WebIcon name="more" />
+      </button>
+      {toolsMenu && (
+        <PopupMenu
+          at={toolsMenu}
+          label="Browser menu"
+          testid="web-tools-menu"
+          entries={browserMenuEntries(view)}
+          onClose={() => setToolsMenu(null)}
+        />
+      )}
       {navMenu && (
         <PopupMenu
           at={navMenu.anchor}
@@ -234,7 +310,7 @@ function AddressField(props: { view: WebTileView }) {
   const parsed = parseWebUrl(url);
   const marked = bookmarksFor(bookmarks, url);
   const suggestions: Suggestion[] = editing && draft !== null && !listClosed
-    ? suggest(draft, bookmarks, visits, 8)
+    ? addressSuggestions(draft, bookmarks, visits, view.search, 8)
     : [];
 
   // ⌘D or the star: the page is bookmarked (on the bar) and its popover opens.
@@ -455,9 +531,16 @@ function Suggestions(props: {
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => props.onGo(s)}
         >
-          <WebIcon name={s.kind === "bookmark" ? "star" : "clock"} size={12} />
+          <WebIcon
+            name={s.kind === "bookmark"
+              ? "star"
+              : s.kind === "search"
+              ? "search"
+              : "clock"}
+            size={12}
+          />
           <span class="web-suggest-title">{s.title || hostLabel(s.url)}</span>
-          <span class="web-suggest-url">{s.url}</span>
+          {s.kind !== "search" && <span class="web-suggest-url">{s.url}</span>}
         </div>
       ))}
     </div>

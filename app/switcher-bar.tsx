@@ -56,6 +56,8 @@ import {
 
 export interface SwitcherBarProps {
   state: WorkspaceState;
+  /** This window is private (lib/web/private.ts): the bar is accented and says "Private". */
+  privateWindow?: boolean;
   /** Each tile's activity state (missing: none). */
   activity: ReadonlyMap<string, ActivityState>;
   visibleIds: Set<string>;
@@ -663,13 +665,25 @@ export function SwitcherBar(props: SwitcherBarProps) {
   return (
     <nav
       ref={barRef}
-      class={`bar bar-${props.position}${vertical ? " is-vertical" : ""}`}
+      class={`bar bar-${props.position}${vertical ? " is-vertical" : ""}${
+        props.privateWindow ? " is-private" : ""
+      }`}
       aria-label="Terminals"
       data-testid="bar"
       data-part="bar"
       data-position={props.position}
+      data-private={props.privateWindow ? "true" : undefined}
     >
       <div class="bar-lead" data-no-window-drag>
+        {props.privateWindow && (
+          <span
+            class="bar-private"
+            data-testid="bar-private"
+            title="Private window: its web tiles keep no history, cookies or cache once it closes, and it is not restored. Terminals and Coding tiles here work as usual."
+          >
+            Private
+          </span>
+        )}
         <LaunchMenu
           {...props.launch}
           plusTitle={`${props.launch.plusTitle} ${mod("Mod+T")}`}

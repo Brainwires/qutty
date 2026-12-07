@@ -30,7 +30,13 @@
 
 import { join, normalize } from "@std/path/posix";
 import { join as winJoin, normalize as winNormalize } from "@std/path/windows";
-import { addressToUrl } from "./web/url.ts";
+import { addressToUrl, isStartPage, START_PAGE } from "./web/url.ts";
+import {
+  DEFAULT_SEARCH_ENGINE,
+  isSearchEngineId,
+  sanitizeSearchTemplate,
+  type SearchEngineId,
+} from "./web/search.ts";
 import { isAbsolutePath, isWindowsAbsolute } from "./os-path.ts";
 import { powershellQuote } from "./hub/launch.ts";
 
@@ -546,8 +552,8 @@ export interface LinkSettings {
    */
   web: WebLinkTarget;
   /**
-   * The web tiles' home page (the toolbar's Home, the `+` menu's "Web page"): an http(s) URL, or
-   * empty for none (a new web tile opens a blank page: lib/web/start-page.ts).
+   * Settings → Browser → Home page (the toolbar's Home, the `+` menu's "Web page"): the Qutty
+   * start page (`START_PAGE`), an http(s) URL, or empty for Blank (lib/web/start-page.ts).
    */
   home: string;
   /** Whether web tiles show the bookmarks bar under their toolbar (app/bookmarks-bar.tsx). */
@@ -557,10 +563,17 @@ export interface LinkSettings {
    * finishes or fails while Qutty is in the background (desktop/downloads.ts).
    */
   notifyDownloads: boolean;
+  /** Settings → Browser → Default search engine (lib/web/search.ts). */
+  search: SearchEngineId;
+  /** Its custom URL template (`search: "custom"`), checked; empty: none yet. */
+  searchCustom: string;
 }
 
-/** The home page until the user picks one. */
-export const DEFAULT_HOME_PAGE = "https://www.google.com/";
+/**
+ * The home page until the user picks one: the Qutty start page. Earlier releases defaulted to
+ * Google's home page; a saved setting keeps whatever it was.
+ */
+export const DEFAULT_HOME_PAGE = START_PAGE;
 
 /** Settings → Links → "Open web links in". */
 export type WebLinkTarget = "tile" | "browser";
@@ -572,6 +585,8 @@ export const DEFAULT_LINKS: LinkSettings = {
   home: DEFAULT_HOME_PAGE,
   bookmarksBar: true,
   notifyDownloads: true,
+  search: DEFAULT_SEARCH_ENGINE,
+  searchCustom: "",
 };
 
 const EDITOR_CHOICES = new Set(["auto", "default", "tile", "custom"]);
@@ -602,7 +617,16 @@ export function sanitizeLinks(
   if (typeof r.home === "string") {
     out.home = r.home.trim() === ""
       ? ""
+      : isStartPage(r.home.trim())
+      ? START_PAGE
       : addressToUrl(r.home.slice(0, 2048)) ?? out.home;
+  }
+  if (isSearchEngineId(r.search)) out.search = r.search;
+  if (typeof r.searchCustom === "string") {
+    // Cleared: none; junk keeps the last good one.
+    out.searchCustom = r.searchCustom.trim() === ""
+      ? ""
+      : sanitizeSearchTemplate(r.searchCustom) ?? out.searchCustom;
   }
   return out;
 }

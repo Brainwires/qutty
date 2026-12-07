@@ -5,9 +5,11 @@
  * One list for the whole app (every web tile shares one storage partition, so one profile),
  * newest first, at most {@linkcode MAX_VISITS} pages, each once with its visit count. Stored on its
  * own localStorage key ({@linkcode VISITS_STORAGE_KEY}) and synced across windows
- * (lib/web/synced.ts).
+ * (lib/web/synced.ts). A private window adds nothing to it (lib/web/private.ts).
  *
- * Pure and client-safe.
+ * The History view groups it by day and clears a time range ({@linkcode groupVisitsByDay},
+ * {@linkcode clearVisits}); the address field puts "Search <engine> for …" first
+ * ({@linkcode addressSuggestions}). Pure and client-safe.
  *
  * @module
  */
@@ -18,6 +20,7 @@ import {
   cleanTitle,
   searchBookmarks,
 } from "./bookmarks.ts";
+import { fillSearchTemplate, looksLikeAddress } from "./url.ts";
 
 /** One visited page. */
 export interface Visit {
@@ -127,7 +130,8 @@ export function sanitizeVisits(raw: unknown): Visits {
 export interface Suggestion {
   url: string;
   title: string;
-  kind: "bookmark" | "history";
+  /** `search`: "Search <engine> for …" ({@linkcode addressSuggestions}), its title the sentence. */
+  kind: "bookmark" | "history" | "search";
 }
 
 /** `url` without its scheme and a leading `www.`: what a typed prefix is matched against. */
@@ -180,4 +184,128 @@ export function suggest(
   }
   return [...out.values()].sort((a, b) => b.score - a.score).slice(0, limit)
     .map(({ url, title, kind }) => ({ url, title, kind }));
+}
+
+/** The default engine as the address field offers it (lib/web/search.ts). */
+export interface SearchOffer {
+  /** Its URL template (`%s`: the query). */
+  template: string;
+  /** Its name ("Google"). */
+  label: string;
+}
+
+/**
+ * What the address field lists for `input`: {@linkcode suggest}'s bookmarks and visited pages,
+ * with "Search <engine> for …" (`kind: "search"`, its title that sentence) first when the text is
+ * not an address, last when it is. At most `limit` in all.
+ */
+export function addressSuggestions(
+  input: string,
+  bookmarks: Bookmarks,
+  visits: Visits,
+  search: SearchOffer,
+  limit = 8,
+): Suggestion[] {
+  const text = input.trim();
+  if (!text) return [];
+  const row: Suggestion = {
+    url: fillSearchTemplate(search.template, text),
+    title: `Search ${search.label} for “${text.slice(0, 80)}”`,
+    kind: "search",
+  };
+  const rest = suggest(text, bookmarks, visits, limit - 1);
+  return looksLikeAddress(text) ? [...rest, row] : [row, ...rest];
+}
+
+// ---------------------------------------------------------------------------------------------
+// The History view: by day, and clearing a time range
+// ---------------------------------------------------------------------------------------------
+
+/** One day of History (local time), newest first. */
+export interface VisitDay {
+  /** The day as `YYYY-MM-DD` (local); `earlier` for visits with no time. */
+  key: string;
+  /** "Today", "Yesterday", else the date ("Monday, December 1"). */
+  label: string;
+  visits: Visit[];
+}
+
+/** Local midnight of the day `at` falls on (ms since the epoch). */
+function startOfDay(at: number): number {
+  const d = new Date(at);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+function dayKey(at: number): string {
+  const d = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function dayLabel(at: number, now: number): string {
+  if (at <= 0) return "Earlier";
+  const start = startOfDay(at);
+  const today = startOfDay(now);
+  if (start === today) return "Today";
+  if (start === startOfDay(today - 1)) return "Yesterday";
+  const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
+  return new Date(at).toLocaleDateString([], {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" as const }),
+  });
+}
+
+/**
+ * `visits` by the local day of their last visit, newest day (and visit) first. A visit with no
+ * time (`at` 0, from an old store) goes under "Earlier", last.
+ */
+export function groupVisitsByDay(
+  visits: readonly Visit[],
+  now: number,
+): VisitDay[] {
+  const days = new Map<string, VisitDay>();
+  for (const v of [...visits].sort((a, b) => b.at - a.at)) {
+    const key = v.at > 0 ? dayKey(v.at) : "earlier";
+    let day = days.get(key);
+    if (!day) {
+      day = { key, label: dayLabel(v.at, now), visits: [] };
+      days.set(key, day);
+    }
+    day.visits.push(v);
+  }
+  return [...days.values()];
+}
+
+/** A time range History can clear. */
+export type ClearRange = "hour" | "today" | "all";
+
+/** The ranges, in the order the dialog offers them, and their names. */
+export const CLEAR_RANGES: readonly { id: ClearRange; label: string }[] = [
+  { id: "hour", label: "Last hour" },
+  { id: "today", label: "Today" },
+  { id: "all", label: "All time" },
+];
+
+/** Since when range `range` clears, at `now` (ms since the epoch; 0: everything). */
+export function clearRangeStart(range: ClearRange, now: number): number {
+  if (range === "hour") return now - 60 * 60 * 1000;
+  if (range === "today") return startOfDay(now);
+  return 0;
+}
+
+/**
+ * `h` without the pages last visited in `range`. Each page is kept once, with its last visit, so
+ * a page visited in the range is forgotten whole.
+ */
+export function clearVisits(
+  h: Visits,
+  range: ClearRange,
+  now: number,
+): Visits {
+  const from = clearRangeStart(range, now);
+  const visits = h.visits.filter((v) => v.at < from && from > 0);
+  return visits.length === h.visits.length ? h : { visits };
 }

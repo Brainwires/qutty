@@ -1,13 +1,14 @@
 // Settings → Links: where a ⌘-clicked (Ctrl-clicked elsewhere) web link opens (a Qutty web tile or
 // the default browser), and what opens a file printed with a line number (`src/x.ts:42:7`). The editors whose command is installed are found by the
 // backend (desktop/links.ts `editors`) and listed first; a custom command is a template with
-// `{file}`, `{line}` and `{col}` (lib/links.ts `editorArgv`: run as an argv, never a shell).
+// `{file}`, `{line}` and `{col}` (lib/links.ts `editorArgv`: run as an argv, never a shell). The
+// web tiles' own settings (home page, search engine, bookmarks bar, download notifications) are in
+// the Browser section beside it (app/browser-settings.tsx).
 
 import { useEffect, useState } from "denext";
 import { webEngine } from "../lib/web/engine.ts";
 import type { PtyBackend } from "../lib/pty-client.ts";
 import {
-  DEFAULT_HOME_PAGE,
   EDITOR_PRESETS,
   editorChoice,
   editorPreset,
@@ -28,8 +29,6 @@ export function LinksSettingsSection(props: LinksSettingsProps) {
   const [installed, setInstalled] = useState<string[] | null>(null);
   // The custom command as typed (the store keeps the sanitised form).
   const [draft, setDraft] = useState(settings.command);
-  // The home page as typed; saved (and cleaned up) when the field is left or Enter is pressed.
-  const [homeDraft, setHomeDraft] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -84,57 +83,6 @@ export function LinksSettingsSection(props: LinksSettingsProps) {
             </span>
           )}
       </label>
-      <label class="field">
-        <span class="field-label">Home page</span>
-        <input
-          type="text"
-          class="font-custom"
-          data-testid="setting-links-home"
-          spellcheck={false}
-          autocomplete="off"
-          placeholder={DEFAULT_HOME_PAGE}
-          value={homeDraft ?? settings.home}
-          onInput={(e) => setHomeDraft((e.target as HTMLInputElement).value)}
-          onBlur={() => {
-            if (homeDraft !== null) onChange({ home: homeDraft });
-            setHomeDraft(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-          }}
-        />
-        <span class="field-hint">
-          Where a web tile's Home button goes, and what "Web page" in the{" "}
-          <code>+</code> menu opens. Empty: a new web tile opens a blank page.
-        </span>
-      </label>
-      <label class="field field-check">
-        <input
-          type="checkbox"
-          data-testid="setting-links-bookmarks-bar"
-          checked={settings.bookmarksBar}
-          onChange={(e) =>
-            onChange({ bookmarksBar: (e.target as HTMLInputElement).checked })}
-        />
-        <span class="field-label">Show bookmarks bar</span>
-      </label>
-      <label class="field field-check">
-        <input
-          type="checkbox"
-          data-testid="setting-links-notify-downloads"
-          checked={settings.notifyDownloads}
-          onChange={(e) =>
-            onChange({
-              notifyDownloads: (e.target as HTMLInputElement).checked,
-            })}
-        />
-        <span class="field-label">Notify when a download finishes</span>
-      </label>
-      <span class="field-hint">
-        A system notification when a web tile's download finishes or fails while
-        Qutty is in the background. Clicking it shows the file, or the Download
-        Manager.
-      </span>
       <label class="field">
         <span class="field-label">Open files with a line in</span>
         <select

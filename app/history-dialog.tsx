@@ -1,13 +1,35 @@
-// History: the pages web tiles visited (lib/web/visits.ts), newest first, with a search, and
-// Clear (every page, or the picked one). A click opens a page in the focused web tile (else a new
-// one); a middle click or ⌘-click (Ctrl elsewhere) in a new tile. Opened from "History…" (the
-// bar's right-click menu, the `+` menu).
+// History: the pages web tiles visited (lib/web/visits.ts), grouped by day, newest first, with a
+// search. Each row has × to forget that page; "Clear browsing data…" clears the last hour, today or
+// all time. A click opens a page in the focused web tile (else a new one); a middle click or
+// ⌘-click (Ctrl elsewhere) in a new tile. Opened from "History…" (a web tile's ⋯ menu, the bar's
+// right-click menu, the `+` menu, Window → History…, the start page).
+//
+// "Clear browsing data…" clears History now. Cookies, site data and the cache are the web views'
+// storage partition's, which only the runtime can clear: those choices stay off, saying they need
+// a runtime update, until Denext has a clear-data call (lib/web/clear-data.ts `clearDataSupport`).
 //
 // Keyboard: the search has the focus; ↓ goes to the list (↑/↓, Home/End, Enter opens, Delete
 // forgets the page); Escape clears the search, then closes.
 
-import { useMemo, useRef, useState } from "denext";
-import { removeVisits, searchVisits } from "../lib/web/visits.ts";
+import { useEffect, useMemo, useRef, useState } from "denext";
+import * as denextWindow from "denext/desktop/window";
+import {
+  CLEAR_RANGES,
+  type ClearRange,
+  clearVisits,
+  groupVisitsByDay,
+  removeVisits,
+  searchVisits,
+  type Visit,
+} from "../lib/web/visits.ts";
+import {
+  clearDataFn,
+  type ClearDataSupport,
+  clearDataSupport,
+  clearPartitionData,
+  NO_CLEAR_DATA,
+} from "../lib/web/clear-data.ts";
+import { denextWebViews } from "../lib/web/native-engine.ts";
 import { hostLabel } from "../lib/web/url.ts";
 import { Modal } from "./modal.tsx";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
@@ -17,36 +39,67 @@ import { useSynced, visitsStore } from "./web-stores.ts";
 export interface HistoryDialogProps {
   open(url: string, where: OpenWhere): void;
   onClose(): void;
+  /** Open with "Clear browsing data…" showing. */
+  clear?: boolean;
+  /** The web tiles' storage partition (what clearing cookies and the cache would clear). */
+  partition: string;
+  /** The web tiles use the native engine (the only one whose data the runtime could clear). */
+  native: boolean;
   now?: number;
 }
 
-/** A visit's time, as the list shows it: today's as a time, older ones as a date. */
-function when(at: number, now: number): string {
-  if (!at) return "";
-  const d = new Date(at);
-  const today = new Date(now);
-  return d.toDateString() === today.toDateString()
-    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString([], { month: "short", day: "numeric" });
+/** A visit's time of day, as its row shows it. */
+function timeOf(at: number): string {
+  return at
+    ? new Date(at).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+    : "";
+}
+
+/** What the runtime can clear besides History (asked once the dialog opens). */
+function useClearDataSupport(native: boolean): ClearDataSupport {
+  const [support, setSupport] = useState(NO_CLEAR_DATA);
+  useEffect(() => {
+    if (!native) return;
+    let live = true;
+    denextWebViews.capabilities().then(
+      (caps) => live && setSupport(clearDataSupport(caps, denextWindow)),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [native]);
+  return support;
 }
 
 export function HistoryDialog(props: HistoryDialogProps) {
   const visits = useSynced(visitsStore);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(-1);
+  const [clearing, setClearing] = useState(props.clear === true);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // The day labels' "today", fixed while the dialog is open.
+  const [opened] = useState(() => Date.now());
+  const now = props.now ?? opened;
   const rows = useMemo(() => searchVisits(visits, query).slice(0, 500), [
     visits,
     query,
   ]);
-  const now = props.now ?? Date.now();
+  const days = useMemo(() => groupVisitsByDay(rows, now), [rows, now]);
+  // The rows in the order shown (by day), for the keyboard.
+  const shown = useMemo(() => days.flatMap((d) => d.visits), [days]);
 
   const openAt = (i: number, where: OpenWhere) => {
-    const v = rows[i];
+    const v = shown[i];
     if (!v) return;
     props.onClose();
     props.open(v.url, where);
   };
+  const forget = (v: Visit) =>
+    visitsStore.set(removeVisits(visitsStore.get(), [v.url]));
 
   return (
     <Modal
@@ -68,7 +121,7 @@ export function HistoryDialog(props: HistoryDialogProps) {
             autocomplete="off"
             value={query}
             ref={(el: HTMLInputElement | null) => {
-              if (el && !el.dataset.focused) {
+              if (el && !el.dataset.focused && !clearing) {
                 el.dataset.focused = "1";
                 el.focus();
               }
@@ -78,11 +131,11 @@ export function HistoryDialog(props: HistoryDialogProps) {
               setActive(-1);
             }}
             onKeyDown={(e) => {
-              if (e.key === "ArrowDown" && rows.length) {
+              if (e.key === "ArrowDown" && shown.length) {
                 e.preventDefault();
                 setActive(0);
                 listRef.current?.focus();
-              } else if (e.key === "Enter" && rows.length) {
+              } else if (e.key === "Enter" && shown.length) {
                 e.preventDefault();
                 openAt(0, e.metaKey || e.ctrlKey ? "tile" : "here");
               } else if (e.key === "Escape" && query) {
@@ -96,12 +149,12 @@ export function HistoryDialog(props: HistoryDialogProps) {
         <button
           type="button"
           class="btn-quiet is-danger"
-          data-testid="history-clear"
-          disabled={visits.visits.length === 0}
-          title="Forget every visited page"
-          onClick={() => visitsStore.set({ visits: [] })}
+          data-testid="history-clear-open"
+          aria-expanded={clearing}
+          title="Clear History, and (with a runtime that can) cookies and the cache"
+          onClick={() => setClearing((c) => !c)}
         >
-          Clear history
+          Clear browsing data…
         </button>
         <button
           type="button"
@@ -112,6 +165,13 @@ export function HistoryDialog(props: HistoryDialogProps) {
           Done
         </button>
       </div>
+      {clearing && (
+        <ClearDataPanel
+          partition={props.partition}
+          native={props.native}
+          onDone={() => setClearing(false)}
+        />
+      )}
       <div
         class="history-list"
         role="listbox"
@@ -123,7 +183,7 @@ export function HistoryDialog(props: HistoryDialogProps) {
           ? `history-row-${active}`
           : undefined}
         onKeyDown={(e) => {
-          const last = rows.length - 1;
+          const last = shown.length - 1;
           let to = -1;
           if (e.key === "ArrowDown") to = Math.min(last, active + 1);
           else if (e.key === "ArrowUp") to = Math.max(0, active - 1);
@@ -133,12 +193,10 @@ export function HistoryDialog(props: HistoryDialogProps) {
             e.preventDefault();
             return openAt(active, e.metaKey || e.ctrlKey ? "tile" : "here");
           } else if (
-            (e.key === "Delete" || e.key === "Backspace") && rows[active]
+            (e.key === "Delete" || e.key === "Backspace") && shown[active]
           ) {
             e.preventDefault();
-            visitsStore.set(
-              removeVisits(visitsStore.get(), [rows[active].url]),
-            );
+            forget(shown[active]);
             return;
           } else return;
           e.preventDefault();
@@ -148,34 +206,197 @@ export function HistoryDialog(props: HistoryDialogProps) {
           });
         }}
       >
-        {rows.length === 0 && (
+        {shown.length === 0 && (
           <div class="bmm-empty" data-testid="history-empty">
             {query ? "No visited page matches." : "No pages visited yet."}
           </div>
         )}
-        {rows.map((v, i) => (
-          <div
-            key={v.url}
-            id={`history-row-${i}`}
-            role="option"
-            aria-selected={i === active}
-            class={`history-row${i === active ? " is-active" : ""}`}
-            data-testid="history-row"
-            title={v.url}
-            onClick={(e) => openAt(i, e.metaKey || e.ctrlKey ? "tile" : "here")}
-            onMouseUp={(e) => {
-              if (e.button === 1) {
-                e.preventDefault();
-                openAt(i, "tile");
-              }
-            }}
-          >
-            <span class="history-title">{v.title || hostLabel(v.url)}</span>
-            <span class="bmm-url">{v.url}</span>
-            <span class="history-when">{when(v.at, now)}</span>
-          </div>
-        ))}
+        {(() => {
+          let i = 0;
+          return days.map((day) => (
+            <div
+              key={day.key}
+              class="history-day"
+              role="group"
+              aria-label={day.label}
+              data-testid="history-day"
+              data-day={day.key}
+            >
+              <div class="history-day-label">{day.label}</div>
+              {day.visits.map((v) => {
+                const n = i++;
+                return (
+                  <div
+                    key={v.url}
+                    id={`history-row-${n}`}
+                    role="option"
+                    aria-selected={n === active}
+                    class={`history-row${n === active ? " is-active" : ""}`}
+                    data-testid="history-row"
+                    data-url={v.url}
+                    title={v.url}
+                    onClick={(e) =>
+                      openAt(n, e.metaKey || e.ctrlKey ? "tile" : "here")}
+                    onMouseUp={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        openAt(n, "tile");
+                      }
+                    }}
+                  >
+                    <span class="history-when">{timeOf(v.at)}</span>
+                    <span class="history-title">
+                      {v.title || hostLabel(v.url)}
+                    </span>
+                    <span class="bmm-url">{v.url}</span>
+                    <button
+                      type="button"
+                      class="history-remove"
+                      data-testid="history-remove"
+                      aria-label={`Remove ${v.title || hostLabel(v.url)}`}
+                      title="Remove from History"
+                      tabIndex={-1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        forget(v);
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ));
+        })()}
       </div>
     </Modal>
+  );
+}
+
+/** "Clear browsing data…": a time range and what to clear. */
+function ClearDataPanel(props: {
+  partition: string;
+  native: boolean;
+  onDone(): void;
+}) {
+  const support = useClearDataSupport(props.native);
+  const [range, setRange] = useState<ClearRange>("hour");
+  const [history, setHistory] = useState(true);
+  const [siteData, setSiteData] = useState(false);
+  const [cache, setCache] = useState(false);
+  const [error, setError] = useState("");
+  const missing = !support.siteData || !support.cache;
+  const nothing = !history && !(support.siteData && siteData) &&
+    !(support.cache && cache);
+
+  const clear = async () => {
+    setError("");
+    if (history) {
+      visitsStore.set(clearVisits(visitsStore.get(), range, Date.now()));
+    }
+    const cookies = support.siteData && siteData;
+    const caches = support.cache && cache;
+    try {
+      // The runtime clears a partition whole: the time range is History's only.
+      await clearPartitionData(clearDataFn(denextWindow), {
+        partition: props.partition,
+        cookies,
+        storage: cookies,
+        cache: caches,
+      });
+      props.onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div
+      class="history-clear"
+      role="group"
+      aria-label="Clear browsing data"
+      data-testid="history-clear-panel"
+    >
+      <label class="field">
+        <span class="field-label">Time range</span>
+        <select
+          class="field-select"
+          data-testid="history-clear-range"
+          value={range}
+          onChange={(e) =>
+            setRange((e.target as HTMLSelectElement).value as ClearRange)}
+        >
+          {CLEAR_RANGES.map((r) => (
+            <option value={r.id} key={r.id}>{r.label}</option>
+          ))}
+        </select>
+      </label>
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="history-clear-history"
+          checked={history}
+          onChange={(e) => setHistory((e.target as HTMLInputElement).checked)}
+        />
+        <span class="field-label">Browsing history</span>
+      </label>
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="history-clear-cookies"
+          checked={support.siteData && siteData}
+          disabled={!support.siteData}
+          onChange={(e) => setSiteData((e.target as HTMLInputElement).checked)}
+        />
+        <span class="field-label">Cookies and site data</span>
+      </label>
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="history-clear-cache"
+          checked={support.cache && cache}
+          disabled={!support.cache}
+          onChange={(e) => setCache((e.target as HTMLInputElement).checked)}
+        />
+        <span class="field-label">Cached images and files</span>
+      </label>
+      {missing && (
+        <span class="field-hint" data-testid="history-clear-runtime">
+          Cookies, site data and the cache need a runtime update: Qutty's
+          runtime cannot clear a web view's storage yet. Signing out of a site
+          clears its login meanwhile; a private window keeps none.
+        </span>
+      )}
+      {!missing && (
+        <span class="field-hint">
+          Cookies, site data and the cache are cleared whatever the time range.
+        </span>
+      )}
+      {error && (
+        <span class="field-hint is-error" role="alert">
+          Could not clear: {error}
+        </span>
+      )}
+      <div class="history-clear-actions">
+        <button
+          type="button"
+          class="btn-quiet"
+          data-testid="history-clear-cancel"
+          onClick={props.onDone}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="btn-primary is-danger"
+          data-testid="history-clear-confirm"
+          disabled={nothing}
+          onClick={() => void clear()}
+        >
+          Clear data
+        </button>
+      </div>
+    </div>
   );
 }

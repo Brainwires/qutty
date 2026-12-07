@@ -96,6 +96,8 @@ export function useSession(opts: {
    * one) instead of its first shell.
    */
   layout?(layout: Arrangement): void;
+  /** `false`: the workspace's snapshot is never saved (a private window). Default `true`. */
+  record?: boolean;
 }): SessionView {
   const { manager } = opts;
   const [workspace, setWorkspace] = useState<SessionView["workspace"]>(null);
@@ -269,6 +271,8 @@ export function useSession(opts: {
     if (!manager || !workspace) return;
     const save = () => {
       const o = optsRef.current;
+      // A private window saves nothing: it is never restored (lib/web/private.ts).
+      if (o.record === false) return;
       const maximized = maximizedRef.current;
       const snap = snapshotOf(
         o.state,

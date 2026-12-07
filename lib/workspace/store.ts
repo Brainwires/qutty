@@ -1590,7 +1590,9 @@ function reduceCore(
         links.editor === before.editor && links.command === before.command &&
         links.web === before.web && links.home === before.home &&
         links.bookmarksBar === before.bookmarksBar &&
-        links.notifyDownloads === before.notifyDownloads
+        links.notifyDownloads === before.notifyDownloads &&
+        links.search === before.search &&
+        links.searchCustom === before.searchCustom
       ) {
         return state;
       }

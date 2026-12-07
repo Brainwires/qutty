@@ -167,11 +167,17 @@ import {
 import {
   faviconStore,
   openWebDialog,
+  privateWindow,
+  recording,
   useSynced,
   useWebDialog,
 } from "./web-stores.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
+import { privatePartition, privateQuery } from "../lib/web/private.ts";
+import { searchEngineLabel, searchTemplate } from "../lib/web/search.ts";
+import { denextWebViews, WEB_PARTITION } from "../lib/web/native-engine.ts";
+import { newWorkspaceId } from "../lib/workspace/windows.ts";
 import { faviconFor } from "../lib/web/favicon.ts";
 import { BookmarkManager } from "./bookmark-manager.tsx";
 import { HistoryDialog } from "./history-dialog.tsx";
@@ -207,6 +213,14 @@ const AGE_TICK_MS = 10_000;
  * The workspace island. In test mode (`?test=1`) `window.__e2eRemount()` mounts it afresh: the
  * e2e suite's stand-in for closing the window and opening it again (the PTYs stay up).
  */
+/**
+ * This window's web tiles' storage partition: a private window's in-memory one
+ * (lib/web/private.ts), else the shared persistent one.
+ */
+const webPartition = privateWindow
+  ? privatePartition(privateWindow)
+  : WEB_PARTITION;
+
 export function Workspace() {
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
@@ -505,6 +519,19 @@ function WorkspaceView() {
     focusTile: focusTerminal,
   });
   const cycling = state.cycle !== null;
+  // Settings → Browser → Default search engine, as the address field and the start page offer it.
+  const { search: searchId, searchCustom } = state.settings.links;
+  const webSearch = useMemo(() => {
+    const s = { search: searchId, searchCustom };
+    return { template: searchTemplate(s), label: searchEngineLabel(s) };
+  }, [searchId, searchCustom]);
+  // Shell → New Private Window from the page (a web tile's ⋯ menu): a new workspace window whose
+  // web tiles record nothing (lib/web/private.ts).
+  const openPrivateWindow = useCallback(() => {
+    void managerRef.current?.backend.session.newWindow(
+      privateQuery(newWorkspaceId()),
+    ).catch((e) => console.warn("could not open a private window", e));
+  }, []);
   const webHooks = useMemo<WebTileHooks>(() => ({
     engine: webEngine,
     onPage: (id, page) => dispatch({ type: "webPage", id, page }),
@@ -518,6 +545,9 @@ function WorkspaceView() {
     login: (id) => agentsRef.current?.loginOfWeb(id),
     cycling,
     home: state.settings.links.home,
+    search: webSearch,
+    ...(desktop ? { newPrivateWindow: openPrivateWindow } : {}),
+    privateWindow: privateWindow !== undefined,
     bookmarksBar: state.settings.links.bookmarksBar,
     sharedZoom: tileZoom.web.sharedZoom,
     setSharedZoom: tileZoom.web.setSharedZoom,
@@ -539,6 +569,9 @@ function WorkspaceView() {
     openWebTile,
     state.settings.links.home,
     state.settings.links.bookmarksBar,
+    webSearch,
+    desktop,
+    openPrivateWindow,
     webControl,
     tileZoom.web,
   ]);
@@ -566,6 +599,7 @@ function WorkspaceView() {
   // A tile moved here from another window (`useTileMove`, below: it needs the layout).
   const arriveRef = useRef<(a: TileArrival) => string | null>(() => null);
   const session = useSession({
+    record: recording.session,
     arrive: (a) => arriveRef.current(a),
     // Settings → Startup's layout, or Window → Open Layout's new window (app/use-layouts.tsx).
     layout: (layout) => layoutRef.current(layout),
@@ -659,7 +693,8 @@ function WorkspaceView() {
   }, []);
   const windowClose = useWindowClose({
     session: ready ? managerRef.current?.backend.session : undefined,
-    setting: state.settings.windowClose,
+    // A private window is never kept for reopening: closing it ends its workspace.
+    setting: privateWindow ? "end" : state.settings.windowClose,
     onRemember: rememberClose,
     onCancel: refocus,
   });
@@ -1038,8 +1073,10 @@ function WorkspaceView() {
     const plat = detectKeyPlatform();
     setPlatform(plat);
     setDesktop(isDesktop());
-    if (isDesktop()) void detectWebEngine().then(setWebEngine);
-    else setWebEngine(IframeEngine);
+    // A private window's tiles browse in an in-memory partition of their own (lib/web/private.ts).
+    if (isDesktop()) {
+      void detectWebEngine(denextWebViews, webPartition).then(setWebEngine);
+    } else setWebEngine(IframeEngine);
     const mq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
     setReducedMotion(!!mq?.matches);
     const onMq = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
@@ -1630,6 +1667,7 @@ function WorkspaceView() {
       )}
       <SwitcherBar
         state={state}
+        privateWindow={privateWindow !== undefined}
         activity={activity}
         visibleIds={visibleIds}
         position={barPosition}
@@ -2014,6 +2052,9 @@ function WorkspaceView() {
       {webDialog?.kind === "history" && (
         <HistoryDialog
           open={openFromDialog}
+          clear={webDialog.clear === true}
+          partition={webPartition}
+          native={webEngine?.capabilities.engine === "native"}
           onClose={() => {
             openWebDialog(null);
             refocus();

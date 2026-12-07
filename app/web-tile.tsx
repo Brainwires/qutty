@@ -75,10 +75,14 @@ import { pageZoom, stepTileZoom } from "../lib/workspace/tile-zoom.ts";
 import type { WebKeyCommand } from "../lib/workspace/keys.ts";
 import {
   faviconStore,
+  recording,
   sitePermissionsStore,
   visitsStore,
   zoomStore,
 } from "./web-stores.ts";
+import { recordIf } from "../lib/web/private.ts";
+import type { SearchOffer } from "../lib/web/visits.ts";
+import { StartPage } from "./start-page.tsx";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import {
   areaOverlays,
@@ -91,7 +95,8 @@ import {
 import {
   addressToUrl,
   hostLabel,
-  isBlankPage,
+  isLocalPage,
+  isStartPage,
   parseWebUrl,
   type WebPage,
 } from "../lib/web/url.ts";
@@ -105,9 +110,13 @@ import {
 /** The origins whose favicon this window has asked a page for (each once). */
 const faviconAsked = new Set<string>();
 
-/** Read page `url`'s favicon in view `v` into the favicon store, unless its origin has one. */
+/**
+ * Read page `url`'s favicon in view `v` into the favicon store, unless its origin has one (or
+ * the window is private: it caches none).
+ */
 function readFavicon(v: WebViewHandle, url: string): void {
   const origin = faviconOrigin(url);
+  if (!recording.favicons) return;
   if (!origin || faviconAsked.has(origin) || faviconStore.get()[origin]) {
     return;
   }
@@ -142,8 +151,17 @@ export interface WebTileHooks {
   login?(id: string): { label: string; system(): void } | undefined;
   /** An alt-tab style cycle is under way: the keyboard stays with the app until it ends. */
   cycling?: boolean;
-  /** The home page (Settings → Links → Home page): the toolbar's Home button goes there. */
+  /**
+   * The home page (Settings → Browser → Home page: the start page, a URL, or empty for Blank):
+   * the toolbar's Home button goes there.
+   */
   home?: string;
+  /** The default search engine (Settings → Browser): what words in the address field search. */
+  search?: SearchOffer;
+  /** Open a private window (Shell → New Private Window); absent where there is none. */
+  newPrivateWindow?(): void;
+  /** This window is private (lib/web/private.ts): its tiles record nothing. */
+  privateWindow?: boolean;
   /** Settings → Links → "Show bookmarks bar" (default on). */
   bookmarksBar?: boolean;
   /**
@@ -187,6 +205,14 @@ export interface WebTileView {
   embeddable: boolean;
   /** The tile shows the blank page (lib/web/url.ts `BLANK_PAGE`): drawn here, empty. */
   blank: boolean;
+  /** The tile shows the Qutty start page (`START_PAGE`): drawn here (app/start-page.tsx). */
+  startPage: boolean;
+  /** The default search engine, for the address field's first suggestion and the start page. */
+  search: SearchOffer;
+  /** Open a private window (absent: none can be opened here). */
+  newPrivateWindow: (() => void) | undefined;
+  /** This window is private. */
+  privateWindow: boolean;
   /** The engine is not known yet: nothing is offered. */
   pending: boolean;
   /** The engine is the native one (it shows any site). */
@@ -276,6 +302,12 @@ export interface FindState {
 export type PageMenu = WebViewEventMap["context-menu"];
 
 const NO_FIND: FindState = { open: false, text: "", matches: 0, active: 0 };
+
+/** The search a tile offers without Settings' (Google's). */
+const DEFAULT_SEARCH_OFFER: SearchOffer = {
+  template: "https://www.google.com/search?q=%s",
+  label: "Google",
+};
 
 /** The selector of web tile `id`'s body. */
 const bodyOf = (id: string) =>
@@ -446,9 +478,9 @@ export function useWebTile(
   const [failed, setFailed] = useState("");
   const engine = hooks?.engine ?? null;
   const native = engine?.capabilities.drawsAboveHtml === true;
-  // The blank page (a new tile with no home page) is drawn here: no engine loads it.
-  const blank = isBlankPage(target);
-  const embeddable = !!engine && !!target && !blank && !failed &&
+  // The blank page and the start page are drawn here: no engine loads them.
+  const local = isLocalPage(target);
+  const embeddable = !!engine && !!target && !local && !failed &&
     engine.canEmbed(target);
 
   // What must show over a native view: the open overlays (anywhere), and the area overlays over
@@ -526,7 +558,8 @@ export function useWebTile(
   const applyZoom = useCallback((factor: number, remember: boolean) => {
     const v = viewRef.current;
     if (!v || !engine?.capabilities.zoom) return;
-    if (remember) {
+    // A private window remembers no site's zoom.
+    if (remember && recording.siteSettings) {
       zoomStore.set(setSiteZoom(zoomStore.get(), urlRef.current, factor));
     }
     if (Math.abs(factor - zoomRef.current) < 1e-3) return;
@@ -577,8 +610,11 @@ export function useWebTile(
           // A new page: what the old one asked for is refused (the runtime does so too).
           if (e.state === "loading") dropPrompts(v);
           if (e.state === "complete" && e.url) {
-            visitsStore.set(
-              recordVisit(visitsStore.get(), { url: e.url }, Date.now()),
+            // A private window records no visit (lib/web/private.ts).
+            recordIf(
+              recording.history,
+              visitsStore,
+              (h) => recordVisit(h, { url: e.url! }, Date.now()),
             );
             // Its chip's favicon, read from the page once per origin.
             if (engine.capabilities.evaluate) readFavicon(v, e.url);
@@ -587,8 +623,10 @@ export function useWebTile(
         v.on("title", (e) => {
           report({});
           if (e.title) {
-            visitsStore.set(
-              titleVisit(visitsStore.get(), urlRef.current, e.title),
+            recordIf(
+              recording.history,
+              visitsStore,
+              (h) => titleVisit(h, urlRef.current, e.title),
             );
           }
         }),
@@ -728,7 +766,8 @@ export function useWebTile(
     if (!req) return;
     v?.answerPermission?.(req.id, allow);
     let stored = sitePermissionsStore.get();
-    if (remember) {
+    // A private window answers for this time only: it remembers nothing.
+    if (remember && recording.siteSettings) {
       stored = rememberChoice(
         stored,
         req.origin,
@@ -765,8 +804,26 @@ export function useWebTile(
   };
 
   const navigate = useCallback((input: string): boolean => {
-    // The native view shows any site, so words that are not an address become a search.
-    const url = addressToUrl(input, { search: native });
+    const text = input.trim();
+    if (isLocalPage(text)) {
+      // The start page or the blank page (Home, the address field): drawn here, so a mounted
+      // view closes (the mount effect follows `embeddable`).
+      setFailed("");
+      setTarget(text);
+      setView({
+        url: text,
+        load: "complete",
+        canGoBack: false,
+        canGoForward: false,
+      });
+      hooksRef.current?.onPage(id, { url: text });
+      return true;
+    }
+    // Words that are not an address search with the default engine (Settings → Browser). With
+    // the iframe engine the results page opens in the default browser (the tile's card).
+    const url = addressToUrl(input, {
+      search: hooksRef.current?.search?.template ?? true,
+    });
     if (!url) return false;
     const v = viewRef.current;
     if (v && engine?.canEmbed(url)) {
@@ -915,8 +972,9 @@ export function useWebTile(
   }, [id, isWeb]);
 
   if (!page) return null;
-  // The blank page's address field is empty, ready for one.
-  const url = blank ? "" : embeddable ? view.url || target : target;
+  // A local page's address field is empty, ready for one.
+  const url = local ? "" : embeddable ? view.url || target : target;
+  const home = hooks?.home;
   const copy = (text: string) => {
     if (hooksRef.current?.copy) return hooksRef.current.copy(text);
     void globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
@@ -930,17 +988,22 @@ export function useWebTile(
     canGoBack: embeddable && view.canGoBack,
     canGoForward: embeddable && view.canGoForward,
     embeddable,
-    blank,
+    blank: local && !isStartPage(target),
+    startPage: isStartPage(target),
+    search: hooks?.search ?? DEFAULT_SEARCH_OFFER,
+    newPrivateWindow: hooks?.newPrivateWindow,
+    privateWindow: hooks?.privateWindow === true,
     pending: engine === null,
     native,
     failed,
     inset,
     navigate,
     home: () => {
-      const home = hooksRef.current?.home;
-      if (home) navigate(home);
+      const to = hooksRef.current?.home;
+      if (to) navigate(to);
     },
-    hasHome: !!hooks?.home && (native || !!engine?.canEmbed(hooks.home)),
+    hasHome: !!home &&
+      (isStartPage(home) || native || !!engine?.canEmbed(home)),
     back: () => goBy(-1),
     forward: () => goBy(1),
     reload: () => void viewRef.current?.reload(),
@@ -1034,7 +1097,8 @@ export function WebBody(props: { view: WebTileView }) {
           aria-label="Blank page"
         />
       )}
-      {!view.embeddable && !view.blank && !view.pending && (
+      {view.startPage && <StartPage view={view} />}
+      {!view.embeddable && !view.blank && !view.startPage && !view.pending && (
         <div class="web-notice" data-testid="web-notice">
           {view.native
             ? (

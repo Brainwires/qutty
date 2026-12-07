@@ -78,6 +78,8 @@ export const ITEM = {
   settings: "qutty:app:settings",
   newTile: "qutty:shell:new-tile",
   newWindow: "qutty:shell:new-window",
+  /** Shell → New Private Window (lib/web/private.ts): answered by the backend, as New Window. */
+  newPrivateWindow: "qutty:shell:new-private-window",
   closeTile: "qutty:shell:close-tile",
   closeAndEnd: CLOSE_AND_END_ITEM,
   connections: "qutty:shell:connections",
@@ -120,6 +122,8 @@ export const ITEM = {
   alwaysOnTop: "qutty:window:always-on-top",
   /** Window → Save Layout… (lib/workspace/arrangement.ts): this window as a saved layout. */
   saveLayout: "qutty:window:save-layout",
+  /** Window → History… (the web tiles' History, app/history-dialog.tsx). */
+  windowHistory: "qutty:window:history",
   /** Window → Groups: the section's heading (never enabled). */
   groupsHeading: "qutty:window:groups",
 } as const;
@@ -442,6 +446,13 @@ export function shellMenu(
       it(ITEM.newTile, "New Tile"),
       { label: "New Tile With", items: launchItems(launch, platform) },
       it(ITEM.newWindow, "New Window"),
+      // ⌘⇧N as in a browser; not on Windows, where Ctrl+Shift+N is New Window (Windows
+      // Terminal's key).
+      platform === "win"
+        ? { id: ITEM.newPrivateWindow, label: "New Private Window" }
+        : it(ITEM.newPrivateWindow, "New Private Window", {
+          accelerator: "CmdOrCtrl+Shift+N",
+        }),
       SEP,
       it(ITEM.closeTile, "Close Tile"),
       it(ITEM.closeAndEnd, "Close Window and End Its Shells"),
@@ -591,6 +602,8 @@ export interface NativeMenuInput {
   groups?: readonly MenuGroup[];
   /** Window → Always on Top: on or off, and whether it can be (absent: no item). */
   pin?: WindowPinInput;
+  /** Window → History… (web tiles can be shown: any engine). */
+  webHistory?: boolean;
 }
 
 /** A tile group as the Window menu lists it. */
@@ -746,7 +759,16 @@ export function windowMenuItems(
   platform: KeyPlatform = "mac",
   layouts?: readonly { id: string; name: string }[],
 ): DesktopWindowMenuAppItem[] {
-  const own = [...pinItem(input.pin), ...layoutItems(layouts)];
+  const own = [
+    ...pinItem(input.pin),
+    ...layoutItems(layouts),
+    ...(input.webHistory
+      ? [
+        { type: "separator" as const },
+        { id: ITEM.windowHistory, label: "History…" },
+      ]
+      : []),
+  ];
   return [
     ...tileItems(input, moves, platform),
     ...groupItems(input.groups),
@@ -952,7 +974,9 @@ export function menuAction(id: string): MenuAction | null {
   if (id === ITEM.settings) return { kind: "settings" };
   if (id === ITEM.webPage) return { kind: "webPage" };
   if (id === ITEM.bookmarks) return { kind: "webDialog", dialog: "bookmarks" };
-  if (id === ITEM.history) return { kind: "webDialog", dialog: "history" };
+  if (id === ITEM.history || id === ITEM.windowHistory) {
+    return { kind: "webDialog", dialog: "history" };
+  }
   if (id === ITEM.downloads) return { kind: "webDialog", dialog: "downloads" };
   if (id === ITEM.agentChat) return { kind: "agentChat" };
   if (id.startsWith(CHAT_PREFIX)) {

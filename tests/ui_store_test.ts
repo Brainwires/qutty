@@ -395,9 +395,11 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     editor: "auto",
     command: "",
     web: "tile",
-    home: "https://www.google.com/",
+    home: "qutty:start",
     bookmarksBar: true,
     notifyDownloads: true,
+    search: "google",
+    searchCustom: "",
   });
   assertEquals(
     sanitizeSettings({
@@ -410,6 +412,8 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
       home: DEFAULT_HOME_PAGE,
       bookmarksBar: true,
       notifyDownloads: true,
+      search: "google",
+      searchCustom: "",
     },
   );
   assertEquals(
@@ -442,6 +446,8 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     home: DEFAULT_HOME_PAGE,
     bookmarksBar: true,
     notifyDownloads: true,
+    search: "google",
+    searchCustom: "",
   });
 });
 

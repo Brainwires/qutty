@@ -1,12 +1,13 @@
 // The web tiles' browser parts against the demo backend and the local test site (the iframe
 // engine, which headless Chromium uses): the star and the bookmarks bar, the bookmark manager
 // (rename, delete and Undo), Settings → Links → "Show bookmarks bar", the browser keys over a
-// focused web tile (⌘L, ⌘[, ⌘= zooming the page and not the terminals' font), and the address
-// field's suggestions from the visited pages.
+// focused web tile (⌘L, ⌘[, ⌘= zooming the page and not the terminals' font), the address
+// field's suggestions from the visited pages, words searching the chosen engine, the start page,
+// History by day, and a private window recording nothing.
 
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { type App, suite, waitFor, type WebPages } from "./harness.ts";
-import { tileSel } from "./ssh_helpers.ts";
+import { textOf, tileSel } from "./ssh_helpers.ts";
 import { pickInSub } from "./launch_helpers.ts";
 import { frameSrc, goTo, openPageA, shows, withPages } from "./web_helpers.ts";
 
@@ -335,11 +336,20 @@ suite("web browser", (test) => {
       );
       const urls = await app.eval(() =>
         [...document.querySelectorAll<HTMLElement>(
-          "[data-testid=web-suggest-row]",
+          "[data-testid=web-suggest-row]:not([data-kind=search])",
         )]
           .map((el) => el.dataset.url)
       );
       assertEquals(new Set(urls), new Set([a, b]));
+      // "localhost" is an address: the search row comes last.
+      assertEquals(
+        await app.eval(() =>
+          document.querySelector<HTMLElement>(
+            "[data-testid=web-suggest-row]:last-child",
+          )?.dataset.kind
+        ),
+        "search",
+      );
       // ↓ picks the first; Enter goes there.
       const first = urls[0]!;
       await app.press("ArrowDown");
@@ -371,6 +381,222 @@ suite("web browser", (test) => {
         async () => (await activeTestid(app)) === "web-body",
         2000,
         "left",
+      );
+    });
+  });
+
+  test("words in the address field search the chosen engine", async (app) => {
+    await withPages(async (pages) => {
+      const { web } = await openPageA(app, pages);
+      await app.openSettings("links");
+      await app.eval(() => {
+        const el = document.querySelector<HTMLSelectElement>(
+          "[data-testid=setting-browser-search]",
+        )!;
+        el.value = "duckduckgo";
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await waitFor(
+        async () => (await app.settings()).links?.search === "duckduckgo",
+        2000,
+        "the engine saved",
+      );
+      await app.closeSettings();
+
+      await app.click(`${tileSel(web)} [data-testid=web-address]`);
+      await waitFor(
+        async () => (await activeTestid(app)) === "web-address",
+        2000,
+        "focused",
+      );
+      await app.page.keyboard.type("qutty browser");
+      const want = "https://duckduckgo.com/?q=qutty%20browser";
+      // "Search DuckDuckGo for …" is the first suggestion.
+      await waitFor(
+        async () =>
+          (await app.eval(() => {
+            const row = document.querySelector<HTMLElement>(
+              "[data-testid=web-suggest-row]",
+            );
+            return row ? `${row.dataset.kind} ${row.dataset.url}` : null;
+          })) === `search ${want}`,
+        2000,
+        "the search suggestion first",
+      );
+      assertStringIncludes(
+        await textOf(app, "[data-testid=web-suggest-row]"),
+        "Search DuckDuckGo for",
+      );
+      await app.press("Enter");
+      // The demo's iframe engine cannot show the results: the tile is at the search's URL and
+      // offers the default browser.
+      await waitFor(
+        () => app.exists(`${tileSel(web)} [data-testid=web-notice]`),
+        3000,
+        "at the search",
+      );
+      assertEquals(
+        await app.eval(
+          (s: string) => document.querySelector<HTMLInputElement>(s)!.value,
+          `${tileSel(web)} [data-testid=web-address]`,
+        ),
+        want,
+      );
+    });
+  });
+
+  test("the start page shows bookmarks and most visited; × takes a site off", async (app) => {
+    await withPages(async (pages) => {
+      const { web, a, b } = await openAThenB(app, pages);
+      await star(app, web, "Page B");
+      // Home is the start page by default.
+      await app.click(`${tileSel(web)} [data-testid=web-home]`);
+      await waitFor(
+        () => app.exists(`${tileSel(web)} [data-testid=start-page]`),
+        3000,
+        "the start page",
+      );
+      assertEquals(
+        await frameSrc(app, web),
+        null,
+        "no frame: drawn by the tile",
+      );
+      assertEquals(
+        await app.eval(
+          (s: string) => document.querySelector<HTMLInputElement>(s)!.value,
+          `${tileSel(web)} [data-testid=web-address]`,
+        ),
+        "",
+      );
+      assertStringIncludes(
+        await textOf(app, `${tileSel(web)} [data-testid=start-bookmarks]`),
+        "Page B",
+      );
+      const top = () =>
+        app.eval(
+          (s: string) =>
+            [...document.querySelectorAll<HTMLElement>(s)].map((el) =>
+              el.dataset.url
+            ),
+          `${tileSel(web)} [data-testid=start-top-item]`,
+        );
+      assertEquals(new Set(await top()), new Set([a, b]));
+      // × takes A off Most visited (its history stays).
+      await app.eval(
+        (s: string, url: string) =>
+          document.querySelector<HTMLElement>(
+            `${s} [data-testid=start-top-item][data-url="${url}"] [data-testid=start-top-remove]`,
+          )!.click(),
+        tileSel(web),
+        a,
+      );
+      await waitFor(
+        async () => JSON.stringify(await top()) === JSON.stringify([b]),
+        2000,
+        "A taken off",
+      );
+      assertStringIncludes(
+        await textOf(app, `${tileSel(web)} [data-testid=start-recent]`),
+        new URL(a).host,
+      );
+      // A bookmark goes there, in this tile.
+      await app.click(`${tileSel(web)} [data-testid=start-bookmark]`);
+      await shows(app, pages, web, b);
+    });
+  });
+
+  test("History lists the visits by day; × forgets one", async (app) => {
+    await withPages(async (pages) => {
+      const { web, a, b } = await openAThenB(app, pages);
+      await app.click(`${tileSel(web)} [data-testid=web-tools]`);
+      await waitFor(
+        () => app.exists("[data-testid=web-tools-menu]"),
+        2000,
+        "the browser menu",
+      );
+      await app.click(
+        '[data-testid=web-tools-menu] [data-testid=web-menu-item][data-id="history"]',
+      );
+      await waitFor(
+        () => app.exists("[data-testid=history-dialog]"),
+        2000,
+        "History",
+      );
+      const rows = () =>
+        app.eval(() =>
+          [...document.querySelectorAll<HTMLElement>(
+            "[data-testid=history-row]",
+          )].map((el) => el.dataset.url)
+        );
+      assertEquals(await rows(), [b, a], "newest first");
+      assertStringIncludes(
+        await textOf(app, "[data-testid=history-day]"),
+        "Today",
+      );
+      await app.eval(
+        (url: string) =>
+          document.querySelector<HTMLElement>(
+            `[data-testid=history-row][data-url="${url}"] [data-testid=history-remove]`,
+          )!.click(),
+        a,
+      );
+      await waitFor(
+        async () => JSON.stringify(await rows()) === JSON.stringify([b]),
+        2000,
+        "A forgotten",
+      );
+      // Cookies and the cache wait for a runtime that can clear them; History clears now.
+      await app.click("[data-testid=history-clear-open]");
+      await waitFor(
+        () => app.exists("[data-testid=history-clear-panel]"),
+        2000,
+        "the clear panel",
+      );
+      assertEquals(
+        await app.eval(() =>
+          document.querySelector<HTMLInputElement>(
+            "[data-testid=history-clear-cookies]",
+          )!.disabled
+        ),
+        true,
+      );
+      assert(await app.exists("[data-testid=history-clear-runtime]"));
+      await app.click("[data-testid=history-clear-confirm]");
+      await waitFor(
+        () => app.exists("[data-testid=history-empty]"),
+        2000,
+        "the last hour cleared",
+      );
+    });
+  });
+
+  test("a private window records no history", async (app) => {
+    await withPages(async (pages) => {
+      const peer = await app.openPeer("private=ws-e2e01");
+      try {
+        assertEquals(
+          await peer.attr("[data-testid=bar]", "data-private"),
+          "true",
+        );
+        assert(await peer.exists("[data-testid=bar-private]"));
+        const { url } = await openPageA(peer, pages);
+        // Loaded, and given time to record (it would be at once).
+        await new Promise((r) => setTimeout(r, 300));
+        const stored = await peer.eval(() =>
+          localStorage.getItem("qutty.history.v1") ?? ""
+        );
+        assertEquals(stored.includes(url), false, "no visit recorded");
+      } finally {
+        await peer.page.close();
+      }
+      // A normal window records the same page.
+      const { url } = await openPageA(app, pages);
+      await waitFor(
+        async () =>
+          (await app.eval(() => localStorage.getItem("qutty.history.v1") ?? ""))
+            .includes(url),
+        3000,
+        "recorded in a normal window",
       );
     });
   });

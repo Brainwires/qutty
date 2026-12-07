@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Browser basics (docs/browser.md). Settings → Links & web has a Browser
+  section: the home page (the new Qutty start page, a web page, or Blank; a home
+  page set before is kept) and the default search engine (Google, DuckDuckGo,
+  Bing, Brave, Kagi, or a custom https template with `%s`). The bookmarks bar
+  and download notification switches moved there.
+- Words typed in a web tile's address field that are not an address search the
+  default engine, and "Search <engine> for …" is the first suggestion.
+- The Qutty start page: a search box, your bookmarks, the sites you visit most
+  (with their icons; × takes one off) and recent pages, drawn by the tile in
+  Qutty's theme. New web tiles and Home show it.
+- History is grouped by day, with × on each page and "Clear browsing data…" (the
+  last hour, today or all time). Cookies, site data and the cache are shown but
+  off until the runtime can clear them. Open it from a web tile's new ⋯ menu or
+  Window → History….
+- Private windows: Shell → New Private Window (⌘⇧N). Its web tiles browse in an
+  in-memory partition and record no history, favicons or session; the window is
+  marked "Private" and is not restored. Terminals and Coding tiles in it work as
+  usual.
+
 ## 0.8.31 — 2026-12-07
 
 - Tile groups, like a browser's tab groups, for every kind of tile. Right-click
