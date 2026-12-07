@@ -28,6 +28,7 @@ import {
   MAX_GROUPS,
 } from "./group-defs.ts";
 import { isTintId } from "./themes.ts";
+import { isDefaultProfile, isProfileId } from "../web/profiles.ts";
 
 /** A rect as shares of the area: `x`, `y`, `w`, `h` in 0..1. */
 export interface FracRect {
@@ -86,6 +87,8 @@ export interface Arrangement {
   tiles: ArrangementTile[];
   /** Its tile groups (absent: none). */
   groups?: ArrangementGroup[];
+  /** The browser profile its window uses (lib/web/profiles.ts; absent: Default). */
+  browserProfile?: string;
 }
 
 /** The most tiles a layout keeps (a window's web view limit). */
@@ -286,6 +289,9 @@ export function sanitizeArrangement(v: unknown): Arrangement | undefined {
     window: windowOf(v.window),
     tiles,
     ...(groups.length > 0 ? { groups } : {}),
+    ...(isProfileId(v.browserProfile) && !isDefaultProfile(v.browserProfile)
+      ? { browserProfile: v.browserProfile }
+      : {}),
   };
 }
 
@@ -452,6 +458,8 @@ export function captureArrangement(o: {
   tiles: readonly CaptureTile[];
   bounds: Rect;
   gap: number;
+  /** The window's browser profile (lib/web/profiles.ts; absent: Default). */
+  browserProfile?: string;
 }): Arrangement | undefined {
   const keys = new Map<string, ArrangementGroup>();
   const tiles = o.tiles.slice(0, MAX_LAYOUT_TILES).map((t) => {
@@ -479,5 +487,6 @@ export function captureArrangement(o: {
     window: o.window,
     tiles,
     groups: [...keys.values()],
+    browserProfile: o.browserProfile,
   });
 }

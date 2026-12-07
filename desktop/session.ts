@@ -78,6 +78,9 @@ import {
   withoutTile,
 } from "../lib/workspace/session.ts";
 import { type StartupFiles, startupKeeper } from "./layouts.ts";
+import { type ProfileFiles, profileKeeper } from "./profiles.ts";
+import { removeFile } from "./os/remove.ts";
+import type { ProfileStore } from "../lib/web/profiles.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
 import type { Arrangement } from "../lib/workspace/arrangement.ts";
 import type { LayoutStore } from "../lib/workspace/startup.ts";
@@ -192,6 +195,29 @@ function startupFiles(dir: string | undefined): StartupFiles | undefined {
     write: (name, text) => {
       ensureDir(dir, 0o755);
       writeFileAtomic(`${dir}/${name}`, encoder.encode(text), 0o600);
+    },
+  };
+}
+
+/**
+ * The profile keeper's files in the app-support folder `dir` (lib/web/profiles.ts): the list, and a
+ * deleted profile's folder `profiles/<id>`, whose files are removed (the empty folder stays: there
+ * is no libc `rmdir` here yet).
+ */
+function profileFiles(dir: string | undefined): ProfileFiles | undefined {
+  const files = startupFiles(dir);
+  if (!dir || !files) return undefined;
+  return {
+    ...files,
+    async removeFolder(rel) {
+      const names: string[] = [];
+      try {
+        for await (const e of Deno.readDir(`${dir}/${rel}`)) {
+          if (e.isFile) names.push(e.name);
+        }
+      } catch { /* no folder: nothing kept */ }
+      return names.filter((name) => removeFile(`${dir}/${rel}/${name}`))
+        .length;
     },
   };
 }
@@ -644,6 +670,8 @@ export default defineDesktopExtension({
       live: () => workspaces.snapshots(),
     });
     workspaces.onSaved(() => startupKeeper().saved());
+    // The browser profiles' list (desktop/profiles.ts).
+    void profileKeeper().start(profileFiles(host.appSupportDir));
     const ask = createAskEnd(host);
     endWindow = createEndWindow(ask);
     closeAndEndFromMenu(host, ask);
@@ -775,6 +803,24 @@ export default defineDesktopExtension({
       handler: async (args: unknown): Promise<LayoutStore> => {
         await startupKeeper().loaded;
         return startupKeeper().setStore((args as { store: unknown }).store);
+      },
+    },
+    /** The browser profiles (desktop/profiles.ts), Default first. */
+    profiles: {
+      input: emptyInput,
+      handler: async (): Promise<ProfileStore> => {
+        await profileKeeper().loaded;
+        return profileKeeper().store();
+      },
+    },
+    /** Replace the profiles; a profile left out is deleted with its files. What is kept. */
+    setProfiles: {
+      input: layoutsInput,
+      handler: async (args: unknown): Promise<ProfileStore> => {
+        await profileKeeper().loaded;
+        return await profileKeeper().setStore(
+          (args as { store: unknown }).store,
+        );
       },
     },
     /** Settings → "Keep shells running after quitting" (desktop/kept-shells.ts). */
