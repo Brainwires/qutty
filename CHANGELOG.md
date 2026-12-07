@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.33 — 2026-12-07
+
 - Browser profiles (docs/browser.md): separate web identities, like Chrome's and
   Edge's profiles. Each has its own cookies and logins, History, bookmarks,
   favicons, site permissions and site zoom. Add, rename, colour and delete them
