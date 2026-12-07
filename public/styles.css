@@ -9732,6 +9732,121 @@ textarea.agent-input::placeholder {
   }
 }
 
+/* The app tour (app/tour.tsx): a spotlight round the part a step is about (its shadow dims the
+   rest), or a plain shade for a step with none, and the card beside it. Above every menu and
+   dialog (the tour opens them to show what is inside); clicks go through all but the card. */
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  pointer-events: none;
+}
+.tour-shade {
+  position: fixed;
+  inset: 0;
+  background: rgba(var(--shadow-rgb), calc(0.45 * var(--shadow-a)));
+  animation: fade 160ms ease;
+}
+.tour-spotlight {
+  position: fixed;
+  border-radius: calc(8px * var(--ui-scale));
+  box-shadow: 0 0 0 2px var(--accent),
+    0 0 0 100vmax rgba(var(--shadow-rgb), calc(0.45 * var(--shadow-a)));
+  transition: left 180ms var(--ease), top 180ms var(--ease),
+    width 180ms var(--ease), height 180ms var(--ease);
+}
+.tour-tooltip {
+  position: fixed;
+  pointer-events: auto;
+  box-sizing: border-box;
+  width: min(calc(320px * var(--ui-scale)), calc(100vw - 20px));
+  padding: calc(12px * var(--ui-scale)) calc(14px * var(--ui-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 16px 40px rgba(var(--shadow-rgb), calc(0.5 * var(--shadow-a)));
+  animation: pop 160ms var(--ease);
+}
+.tour-arrow {
+  position: absolute;
+  width: calc(10px * var(--ui-scale));
+  height: calc(10px * var(--ui-scale));
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.tour-tooltip[data-placement="bottom"] .tour-arrow {
+  top: 0;
+  border-right: none;
+  border-bottom: none;
+}
+.tour-tooltip[data-placement="top"] .tour-arrow {
+  top: 100%;
+  border-left: none;
+  border-top: none;
+}
+.tour-tooltip[data-placement="right"] .tour-arrow {
+  left: 0;
+  border-top: none;
+  border-right: none;
+}
+.tour-tooltip[data-placement="left"] .tour-arrow {
+  left: 100%;
+  border-bottom: none;
+  border-left: none;
+}
+.tour-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-3);
+  font-size: calc(11px * var(--ui-scale));
+}
+.tour-close {
+  appearance: none;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font-size: calc(16px * var(--ui-scale));
+  line-height: 1;
+  padding: calc(2px * var(--ui-scale)) calc(4px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  cursor: pointer;
+}
+.tour-close:hover {
+  color: var(--text);
+}
+.tour-title {
+  margin: calc(6px * var(--ui-scale)) 0 calc(4px * var(--ui-scale));
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 600;
+}
+.tour-body {
+  margin: 0 0 calc(12px * var(--ui-scale));
+  color: var(--text-2);
+  line-height: 1.45;
+}
+.tour-nav {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(8px * var(--ui-scale));
+}
+.tour.is-still .tour-spotlight,
+.tour.is-still .tour-shade,
+.tour.is-still .tour-tooltip {
+  transition: none;
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-spotlight,
+  .tour-shade,
+  .tour-tooltip {
+    transition: none;
+    animation: none;
+  }
+}
+
 /* Forced colours (Windows high contrast; `forced-colors: active`): the system palette replaces
    the theme's, so the chrome keeps real borders around what it otherwise marks by tint alone. */
 @media (forced-colors: active) {

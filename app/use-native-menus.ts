@@ -114,6 +114,8 @@ export interface NativeMenuHandlers {
   webCommand(id: string, cmd: WebKeyCommand): void;
   /** The window took the focus (the `+` menu's entries are read again). */
   onFocus(): void;
+  /** Help → Take the Tour (app/tour.tsx). */
+  startTour?(): void;
 }
 
 export interface NativeMenusOptions {
@@ -369,6 +371,8 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return h.toggleAlwaysOnTop();
         case "sourceControl":
           return h.openSourceControl(action.show);
+        case "tour":
+          return h.startTour?.();
         case "web":
           if (focused) h.webCommand(focused, action.command);
           return;

@@ -107,6 +107,8 @@ import {
   sanitizeTileZoom,
   stepTileZoom,
 } from "./tile-zoom.ts";
+import { sanitizeToursSeen, withTourSeen } from "../tour/seen.ts";
+import type { TourId } from "../tour/steps.ts";
 
 /** Where the switcher bar sits. */
 export type BarPosition = "top" | "bottom" | "left" | "right";
@@ -306,6 +308,8 @@ export interface Settings extends FontSettings {
   uiSize: UiSize;
   /** Settings → Appearance → "Follow system text size": the OS's text size scales the chrome too. */
   followSystemTextSize: boolean;
+  /** The app tours the user has seen (lib/tour/seen.ts): the welcome tour starts once at most. */
+  toursSeen: TourId[];
 }
 
 /** The whole workspace. */
@@ -400,6 +404,8 @@ export type WorkspaceAction =
   | { type: "title"; id: string; title: string }
   /** Settings → Agents: the app icon's badge of waiting agents on or off. */
   | { type: "setDockBadge"; on: boolean }
+  /** An app tour ended (finished or left): it counts as seen (lib/tour/seen.ts). */
+  | { type: "markTourSeen"; tour: TourId }
   /** Settings → Agents: "Notify when an agent needs you". */
   | { type: "setNotifyAgents"; on: boolean }
   /** Settings → Agents: "Bounce the Dock icon for permission prompts". */
@@ -523,6 +529,7 @@ export const DEFAULT_SETTINGS: Settings = {
   chatTextSize: "medium",
   uiSize: "default",
   followSystemTextSize: true,
+  toursSeen: [],
   ...DEFAULT_FONT_SETTINGS,
 };
 
@@ -555,6 +562,7 @@ function cloneSettings(s: Settings): Settings {
     monitor: { ...s.monitor },
     scm: { ...s.scm },
     activity: { ...s.activity },
+    toursSeen: [...s.toursSeen],
     agentPresets: s.agentPresets.map((p) => ({
       ...p,
       ...(p.allowedTools ? { allowedTools: [...p.allowedTools] } : {}),
@@ -719,6 +727,9 @@ export function sanitizeSettings(
   }
   if (r.agentPresets !== undefined) {
     out.agentPresets = sanitizePresets(r.agentPresets);
+  }
+  if (r.toursSeen !== undefined) {
+    out.toursSeen = sanitizeToursSeen(r.toursSeen);
   }
   if (SETTINGS_TABS.includes(r.settingsTab as SettingsTab)) {
     out.settingsTab = r.settingsTab as SettingsTab;
@@ -1252,6 +1263,12 @@ function reduceCore(
         return state;
       }
       return updateTerminal(state, action.id, { title: action.title });
+    case "markTourSeen":
+      if (state.settings.toursSeen.includes(action.tour)) return state;
+      return withSettings(state, {
+        ...state.settings,
+        toursSeen: withTourSeen(state.settings.toursSeen, action.tour),
+      });
     case "setDockBadge":
       if (state.settings.dockBadge === action.on) return state;
       return withSettings(state, {

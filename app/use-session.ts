@@ -37,6 +37,11 @@ const SAVE_DEBOUNCE_MS = 250;
 export interface SessionView {
   /** The workspace was rebuilt, or its first shell opened (the empty state may show). */
   booted: boolean;
+  /**
+   * The workspace was rebuilt from a saved session (`null` until booted): an earlier launch ran
+   * here, so the user is not new (the welcome tour's auto-start, lib/tour/auto-start.ts).
+   */
+  restored: boolean | null;
   /** This window's workspace, once joined. */
   workspace: { id: string; name: string } | null;
   /** Every workspace (the Workspaces menu), freshest first. */
@@ -78,6 +83,7 @@ export function useSession(opts: {
   const [workspace, setWorkspace] = useState<SessionView["workspace"]>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [booted, setBooted] = useState(false);
+  const [restored, setRestored] = useState<boolean | null>(null);
   const optsRef = useRef(opts);
   optsRef.current = opts;
   /** Moves already shown here (never shown twice), and those not saved yet (move → tile id). */
@@ -94,6 +100,7 @@ export function useSession(opts: {
   const apply = useCallback((m: TerminalManager, joined: SessionJoined) => {
     const o = optsRef.current;
     const plan = planRestore(joined.snapshot, joined.ptys);
+    setRestored(plan !== null);
     if (plan) {
       // A web tile has no terminal: its page is in its entry (app/web-tile.tsx opens it). An
       // agent tile gets its saved transcript back (app/use-agents.ts opens its session).
@@ -173,6 +180,7 @@ export function useSession(opts: {
       if (!live) return;
       startView();
       optsRef.current.fresh();
+      setRestored(false);
       setBooted(true);
     });
     const onFocus = () => void session.focus().catch(() => {});
@@ -237,6 +245,7 @@ export function useSession(opts: {
   const session = manager?.backend.session;
   return {
     booted,
+    restored,
     workspace,
     workspaces,
     multiWindow: session?.multiWindow === true,
