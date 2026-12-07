@@ -141,13 +141,17 @@ async function menuActions(app: App): Promise<string[]> {
       }\n  page trace:\n    ${trace.join("\n    ")}`,
     );
   }
-  return await app.eval(() =>
+  const actions = await app.eval(() =>
     [
       ...document.querySelectorAll<HTMLElement>(
         "[data-testid=tile-move-menu-item]",
       ),
     ].map((el) => el.dataset.action!)
   );
+  // The tile group items (Add to New Group…, …) come before the moves; they are
+  // tests/e2e/tile_groups_test.ts's.
+  assert(actions.includes("group-new"), "the header menu offers a new group");
+  return actions.filter((a) => !a.startsWith("group-"));
 }
 
 suite("tile move", (test) => {

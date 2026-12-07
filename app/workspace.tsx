@@ -164,7 +164,15 @@ import {
   runWebCommand,
   type WebTileHooks,
 } from "./web-tile.tsx";
-import { openWebDialog, useWebDialog } from "./web-stores.ts";
+import {
+  faviconStore,
+  openWebDialog,
+  useSynced,
+  useWebDialog,
+} from "./web-stores.ts";
+import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
+import { newWebTileUrl } from "../lib/web/start-page.ts";
+import { faviconFor } from "../lib/web/favicon.ts";
 import { BookmarkManager } from "./bookmark-manager.tsx";
 import { HistoryDialog } from "./history-dialog.tsx";
 import { DownloadsDialog } from "./downloads-dialog.tsx";
@@ -228,6 +236,8 @@ function WorkspaceView() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Window → Save Layout…'s name question is open (app/use-layouts.tsx). */
   const [savingLayout, setSavingLayout] = useState(false);
+  /** A tile group's name or close question (app/use-tile-groups.tsx). */
+  const [groupDialog, setGroupDialog] = useState<GroupDialog | null>(null);
   /** Build a saved layout in this window (set once the layouts hook is up, below). */
   const layoutRef = useRef<(layout: Arrangement) => void>(() => {});
   /** A Settings deep link: the `data-testid` of the control to show once the dialog is open. */
@@ -284,10 +294,23 @@ function WorkspaceView() {
   /** The Source Control tiles (app/use-scm-tiles.ts), likewise. */
   const scmTilesRef = useRef<ReturnType<typeof useScmTiles> | null>(null);
 
-  /** A web tile showing `url`, beside the focused tile (it becomes the focused one). */
-  const openWebTile = useCallback((url: string) => {
+  /**
+   * A web tile showing `url`, beside the focused tile (it becomes the focused one). Opened from
+   * tile `beside` (a link it asked to open in a new tile): right after it, in its tile group.
+   */
+  const openWebTile = useCallback((url: string, beside?: string) => {
     const id = `t${++seqRef.current}`;
-    run({ type: "add", id, now: Date.now(), web: { url } });
+    const from = beside === undefined
+      ? undefined
+      : stateRef.current.terminals.find((t) => t.id === beside);
+    run({
+      type: "add",
+      id,
+      now: Date.now(),
+      web: { url },
+      ...(from ? { after: from.id } : {}),
+      ...(from?.group ? { group: from.group } : {}),
+    });
     return id;
   }, [run]);
 
@@ -491,7 +514,7 @@ function WorkspaceView() {
       else webViewsRef.current.delete(id);
       webControl.onView(id, view);
     },
-    openTile: (url) => void openWebTile(url),
+    openTile: (url, from) => void openWebTile(url, from),
     login: (id) => agentsRef.current?.loginOfWeb(id),
     cycling,
     home: state.settings.links.home,
@@ -728,7 +751,8 @@ function WorkspaceView() {
 
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
-    webDialog !== null || installer.dialog !== null || savingLayout;
+    webDialog !== null || installer.dialog !== null || savingLayout ||
+    groupDialog !== null;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
     if (windowClose.asking) setSettingsOpen(false);
@@ -1401,6 +1425,31 @@ function WorkspaceView() {
     setSaving: setSavingLayout,
   });
   layoutRef.current = layouts.apply;
+  // Tile groups: the chips' and labels' menus, their dialogs, drags in the bar.
+  const sessionMoves = tileMove.enabled
+    ? managerRef.current?.backend.session.moves
+    : undefined;
+  const tileGroups = useTileGroups({
+    state,
+    run,
+    closeTile: closeTerminal,
+    ...(sessionMoves
+      ? {
+        moves: {
+          targets: tileMove.targets,
+          newWindow: sessionMoves.newWindow,
+          moveGroup: tileMove.moveGroup,
+        },
+      }
+      : {}),
+    ...(ready && managerRef.current?.backend.session
+      ? { saveLayout: (group: string) => layouts.askSave(group) }
+      : {}),
+    refocus,
+    dialog: groupDialog,
+    setDialog: setGroupDialog,
+  });
+  const favicons = useSynced(faviconStore);
   const nativeMenus = useNativeMenus({
     ready: ready && desktop,
     platform,
@@ -1430,7 +1479,8 @@ function WorkspaceView() {
       setBarPosition: (position) => run({ type: "setBarPosition", position }),
       tileControl,
       launch: launcher.launchFromMenu,
-      openWebPage: () => void openWebTile(stateRef.current.settings.links.home),
+      openWebPage: () =>
+        void openWebTile(newWebTileUrl(stateRef.current.settings.links)),
       openWebDialog: (kind) => openWebDialog({ kind }),
       openOllama: openOllamaModels,
       openAgentChat: openChat,
@@ -1444,8 +1494,9 @@ function WorkspaceView() {
       toggleZoomTogether: tileZoom.toggleTogether,
       toggleAlwaysOnTop: windowPin.toggle,
       startTour: () => tour.start(),
-      saveLayout: layouts.askSave,
+      saveLayout: () => layouts.askSave(),
       openLayout: layouts.open,
+      toggleGroup: tileGroups.toggle,
     },
   });
   useDockCommands({
@@ -1541,8 +1592,10 @@ function WorkspaceView() {
           ),
       });
     }
+    // Its tile group: Add to New Group…, Add to Group: <name>, Remove from Group.
+    extra.push(...tileGroups.tileItems(id));
     tileMove.openMenu(id, x, y, extra);
-  }, [hubTileOf, tileMove.openMenu]);
+  }, [hubTileOf, tileMove.openMenu, tileGroups.tileItems]);
 
   // The PTY daemon died under us: offer to restart the shells it took and resume their agents.
   const tileIds = useCallback(
@@ -1598,8 +1651,9 @@ function WorkspaceView() {
           // Only where a web tile shows any site (the native engine), not the iframe's local pages.
           ...(webEngine?.capabilities.drawsAboveHtml
             ? {
-              onWebPage: () =>
-                void openWebTile(stateRef.current.settings.links.home),
+              onWebPage: () => void openWebTile(
+                newWebTileUrl(stateRef.current.settings.links),
+              ),
             }
             : {}),
           ...(webEngine
@@ -1651,9 +1705,16 @@ function WorkspaceView() {
           : {})}
         layouts={{
           items: layouts.menu,
-          onSave: layouts.askSave,
+          onSave: () => layouts.askSave(),
           onOpen: layouts.open,
         }}
+        groups={{
+          onToggle: tileGroups.toggle,
+          onLabelMenu: tileGroups.openGroupMenu,
+          onChipMenu: tileGroups.openChipMenu,
+          onDrop: tileGroups.drop,
+        }}
+        faviconOf={(t) => faviconFor(favicons, t.web?.url)}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}
         {...(monitor.meter ? { stats: sys.stats } : {})}
@@ -1927,6 +1988,8 @@ function WorkspaceView() {
       )}
       {agentTiles.dialog}
       {layouts.dialog}
+      {tileGroups.dialog}
+      {tileGroups.menu}
 
       {installer.dialog && (
         <InstallDialog

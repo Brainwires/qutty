@@ -25,7 +25,13 @@ import {
 import { makeWindowDraggable } from "denext/desktop/window";
 import { type LayoutPattern, PATTERN_INFO } from "../lib/layout/mod.ts";
 import { type KeyPlatform, shortcutLabel } from "../lib/workspace/keys.ts";
-import { barChips, chipScrollTarget } from "../lib/workspace/bar.ts";
+import {
+  type BarChip,
+  barChips,
+  chipScrollTarget,
+} from "../lib/workspace/bar.ts";
+import { barItems } from "../lib/workspace/groups.ts";
+import { WebIcon } from "./web-icons.tsx";
 import {
   type BarPosition,
   PATTERNS,
@@ -114,7 +120,23 @@ export interface SwitcherBarProps {
     onSave(): void;
     onOpen(id: string): void;
   };
+  /** The tile groups' gestures (app/use-tile-groups.tsx); absent: no group menus or drags. */
+  groups?: {
+    /** A click on a group's label. */
+    onToggle(group: string): void;
+    /** A right click on a group's label. */
+    onLabelMenu(group: string, x: number, y: number): void;
+    /** A right click on a tile's chip. */
+    onChipMenu(id: string, x: number, y: number): void;
+    /** A chip dropped on a group (its label or members), or elsewhere in the bar (`null`). */
+    onDrop(id: string, group: string | null): void;
+  };
+  /** A web tile's favicon (a `data:` URL), when its site's is known. */
+  faviconOf?(entry: TerminalEntry): string | undefined;
 }
+
+/** How far (px) a pressed chip must move before it is being dragged. */
+const DRAG_START_PX = 6;
 
 /**
  * Keep the page's focus where it is through this press: its `mousedown` would move it to whatever
@@ -209,6 +231,51 @@ export function SwitcherBar(props: SwitcherBarProps) {
   const activityOf = (id: string) => props.activity.get(id) ?? "none";
   const titleOf = (t: TerminalEntry) =>
     displayTitle(t, props.state.settings.tileTitle);
+  // The chips grouped: each group's label, then its members (a collapsed group's are hidden).
+  const items = barItems(ids, props.state.terminals, props.state.groups);
+  const chipOf = new Map(chips.map((c) => [c.id, c]));
+
+  // A chip dragged onto a group joins it; dropped elsewhere in the bar, it leaves its group.
+  const [drag, setDrag] = useState<
+    { id: string; over: string | null } | null
+  >(null);
+  const groupsRef = useRef(props.groups);
+  groupsRef.current = props.groups;
+  /** The group under (`x`, `y`): its id, `null` for elsewhere in the bar, `undefined` outside. */
+  const groupAt = (x: number, y: number): string | null | undefined => {
+    const el = document.elementFromPoint(x, y);
+    if (!el || !barRef.current?.contains(el)) return undefined;
+    return el.closest<HTMLElement>("[data-group-id]")?.dataset.groupId ?? null;
+  };
+  const startDrag = (pe: PointerEvent, id: string) => {
+    if (!groupsRef.current) return;
+    const x0 = pe.clientX;
+    const y0 = pe.clientY;
+    let active = false;
+    const move = (e: PointerEvent) => {
+      if (
+        !active && Math.hypot(e.clientX - x0, e.clientY - y0) < DRAG_START_PX
+      ) return;
+      active = true;
+      const over = groupAt(e.clientX, e.clientY) ?? null;
+      setDrag((d) => d?.id === id && d.over === over ? d : { id, over });
+    };
+    const done = () => {
+      removeEventListener("pointermove", move, true);
+      removeEventListener("pointerup", up, true);
+      removeEventListener("pointercancel", done, true);
+      setDrag(null);
+    };
+    const up = (e: PointerEvent) => {
+      done();
+      if (!active) return;
+      const target = groupAt(e.clientX, e.clientY);
+      if (target !== undefined) groupsRef.current?.onDrop(id, target);
+    };
+    addEventListener("pointermove", move, true);
+    addEventListener("pointerup", up, true);
+    addEventListener("pointercancel", done, true);
+  };
 
   // The bar background is the window's drag region on desktop (chips and buttons opt out).
   useEffect(() => {
@@ -487,6 +554,112 @@ export function SwitcherBar(props: SwitcherBarProps) {
     props.onMenuItem(id);
   };
 
+  /** One tile's chip (`grouped`: a group's member, underlined in its colour). */
+  const renderChip = (c: BarChip, grouped = false) => {
+    const { id, entry: t, ordinal, rank, tiled, minimized, focused } = c;
+    const cls = [
+      "chip",
+      minimized ? "is-minimized" : tiled ? "is-tiled" : "is-overflow",
+    ];
+    if (focused) cls.push("is-focused");
+    if (t.exited) cls.push("is-exited");
+    if (grouped) cls.push("is-grouped");
+    if (drag?.id === id) cls.push("is-dragging");
+    const title = titleOf(t);
+    const icon = t.web ? props.faviconOf?.(t) : undefined;
+    return (
+      <div
+        key={id}
+        ref={(el: HTMLDivElement | null) => {
+          if (el) chipEls.current.set(id, el);
+          else chipEls.current.delete(id);
+        }}
+        class={cls.join(" ")}
+        data-testid="chip"
+        data-part="chip"
+        data-id={id}
+        data-ordinal={ordinal}
+        data-rank={rank}
+        data-tiled={tiled ? "true" : "false"}
+        data-minimized={minimized ? "true" : undefined}
+        data-focused={focused ? "true" : "false"}
+        data-exited={t.exited ? "true" : "false"}
+        data-activity={activityOf(id)}
+        data-tint={isTintId(t.ssh?.tint) ? t.ssh.tint : undefined}
+        data-group={t.group}
+        role="button"
+        tabIndex={0}
+        data-no-window-drag
+        title={`${title}${
+          minimized
+            ? " (minimized: click to restore)"
+            : tiled
+            ? ""
+            : " (not tiled)"
+        } — rank ${rank}`}
+        // Focus on the press, as a browser tab does: the strip can move between press and
+        // release (it scrolls to keep the focused chip in view), and a release over
+        // something else fires no click. The close button acts on its own click instead.
+        // The press may also start a drag onto (or out of) a tile group.
+        onPointerDown={(e) => {
+          const pe = e as unknown as globalThis.PointerEvent;
+          if (pe.button !== 0 || pe.pointerType === "touch") return;
+          if ((pe.target as Element | null)?.closest?.(".chip-close")) {
+            return;
+          }
+          keepFocusThroughPress();
+          startDrag(pe, id);
+          props.onFocus(id);
+        }}
+        onClick={() => props.onFocus(id)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            props.onFocus(id);
+          }
+        }}
+        onContextMenu={(e) => {
+          if (!props.groups) return;
+          e.preventDefault();
+          const me = e as unknown as MouseEvent;
+          props.groups.onChipMenu(id, me.clientX, me.clientY);
+        }}
+      >
+        {ordinal <= 9 && <span class="chip-ordinal">{ordinal}</span>}
+        <span class="chip-dot" aria-hidden="true" />
+        {t.web && (
+          <span class="chip-icon" data-testid="chip-icon" aria-hidden="true">
+            {icon
+              ? <img src={icon} alt="" width="14" height="14" />
+              : <WebIcon name="globe" size={13} />}
+          </span>
+        )}
+        <span class="chip-title">{title}</span>
+        {props.broadcast.on && props.broadcast.members?.has(id) && (
+          <span
+            class="chip-bcast"
+            data-testid="chip-broadcast"
+            title="Broadcasting: typing here goes to every checked tile"
+          />
+        )}
+        {t.exited && <span class="chip-exit">exited</span>}
+        <button
+          type="button"
+          class="chip-close"
+          data-testid="chip-close"
+          aria-label={`Close ${title}`}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onClose(id);
+          }}
+        >
+          ×
+        </button>
+      </div>
+    );
+  };
+
   return (
     <nav
       ref={barRef}
@@ -657,92 +830,71 @@ export function SwitcherBar(props: SwitcherBarProps) {
           }
         }}
       >
-        {chips.map(
-          ({ id, entry: t, ordinal, rank, tiled, minimized, focused }) => {
-            const cls = [
-              "chip",
-              minimized ? "is-minimized" : tiled ? "is-tiled" : "is-overflow",
-            ];
-            if (focused) cls.push("is-focused");
-            if (t.exited) cls.push("is-exited");
-            const title = titleOf(t);
-            return (
+        {items.map((item) => {
+          if (item.kind === "tile") {
+            const chip = chipOf.get(item.id);
+            return chip ? renderChip(chip) : null;
+          }
+          const g = item.group;
+          const collapsed = g.collapsed === true;
+          const count = item.members.length;
+          return (
+            <div
+              key={`group:${g.id}`}
+              class={`chip-group${collapsed ? " is-collapsed" : ""}${
+                drag && drag.over === g.id ? " is-drop-target" : ""
+              }`}
+              data-part="chip-group"
+              data-testid="chip-group"
+              data-group-id={g.id}
+              data-group-color={g.color}
+              data-collapsed={collapsed ? "true" : "false"}
+              role="group"
+              aria-label={`Group ${g.name}`}
+            >
               <div
-                key={id}
-                ref={(el: HTMLDivElement | null) => {
-                  if (el) chipEls.current.set(id, el);
-                  else chipEls.current.delete(id);
-                }}
-                class={cls.join(" ")}
-                data-testid="chip"
-                data-part="chip"
-                data-id={id}
-                data-ordinal={ordinal}
-                data-rank={rank}
-                data-tiled={tiled ? "true" : "false"}
-                data-minimized={minimized ? "true" : undefined}
-                data-focused={focused ? "true" : "false"}
-                data-exited={t.exited ? "true" : "false"}
-                data-activity={activityOf(id)}
-                data-tint={isTintId(t.ssh?.tint) ? t.ssh.tint : undefined}
+                class="chip-group-label"
+                data-part="chip-group-label"
+                data-testid="chip-group-label"
                 role="button"
                 tabIndex={0}
+                aria-expanded={!collapsed}
                 data-no-window-drag
-                title={`${title}${
-                  minimized
-                    ? " (minimized: click to restore)"
-                    : tiled
-                    ? ""
-                    : " (not tiled)"
-                } — rank ${rank}`}
-                // Focus on the press, as a browser tab does: the strip can move between press and
-                // release (it scrolls to keep the focused chip in view), and a release over
-                // something else fires no click. The close button acts on its own click instead.
-                onPointerDown={(e) => {
-                  const pe = e as unknown as globalThis.PointerEvent;
-                  if (pe.button !== 0 || pe.pointerType === "touch") return;
-                  if ((pe.target as Element | null)?.closest?.(".chip-close")) {
-                    return;
-                  }
-                  keepFocusThroughPress();
-                  props.onFocus(id);
-                }}
-                onClick={() => props.onFocus(id)}
+                title={`${g.name}: ${count} tile${count === 1 ? "" : "s"} (${
+                  collapsed ? "click to expand" : "click to collapse"
+                }; right-click for the group's menu)`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => props.groups?.onToggle(g.id)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    props.onFocus(id);
+                    props.groups?.onToggle(g.id);
                   }
                 }}
+                onContextMenu={(e) => {
+                  if (!props.groups) return;
+                  e.preventDefault();
+                  const me = e as unknown as MouseEvent;
+                  props.groups.onLabelMenu(g.id, me.clientX, me.clientY);
+                }}
               >
-                {ordinal <= 9 && <span class="chip-ordinal">{ordinal}</span>}
-                <span class="chip-dot" aria-hidden="true" />
-                <span class="chip-title">{title}</span>
-                {props.broadcast.on && props.broadcast.members?.has(id) && (
+                <span class="chip-group-name">{g.name}</span>
+                {collapsed && (
                   <span
-                    class="chip-bcast"
-                    data-testid="chip-broadcast"
-                    title="Broadcasting: typing here goes to every checked tile"
-                  />
+                    class="chip-group-count"
+                    data-testid="chip-group-count"
+                  >
+                    {count}
+                  </span>
                 )}
-                {t.exited && <span class="chip-exit">exited</span>}
-                <button
-                  type="button"
-                  class="chip-close"
-                  data-testid="chip-close"
-                  aria-label={`Close ${title}`}
-                  tabIndex={-1}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onClose(id);
-                  }}
-                >
-                  ×
-                </button>
               </div>
-            );
-          },
-        )}
+              {!collapsed && item.members.map((id) => {
+                const chip = chipOf.get(id);
+                return chip ? renderChip(chip, true) : null;
+              })}
+            </div>
+          );
+        })}
       </div>
       <div class="bar-tail" data-no-window-drag>
         {hiddenIds.length > 0 && (

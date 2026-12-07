@@ -108,6 +108,17 @@ import {
   stepTileZoom,
 } from "./tile-zoom.ts";
 import { sanitizeToursSeen, withTourSeen } from "../tour/seen.ts";
+import {
+  dropEmptyGroups,
+  expandGroupOf,
+  type GroupAction,
+  groupedOrder,
+  joinOrCreate,
+  reduceGroup,
+  sanitizeGroups,
+  type TileGroup,
+} from "./groups.ts";
+import type { GroupDef } from "./group-defs.ts";
 import type { TourId } from "../tour/steps.ts";
 
 /** Where the switcher bar sits. */
@@ -212,6 +223,8 @@ export interface TerminalEntry extends TileSignals {
   chat?: AgentChat;
   /** Set for a Source Control tile (app/scm-tile.tsx): the repository it shows, no PTY. */
   scm?: ScmTile;
+  /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
+  group?: string;
   /**
    * Minimized to the switcher bar: left out of the layout and of focus cycling, its shell (or
    * page) still running. Restoring it (its chip, `focus`, `restoreTile`) tiles it again.
@@ -329,6 +342,8 @@ export interface WorkspaceState {
   order: string[];
   /** The first tile in `mru` that is not minimized, else `null` ({@linkcode shownFocus}). */
   focusedId: string | null;
+  /** The tile groups (lib/workspace/groups.ts); each tile's entry names its own. */
+  groups: TileGroup[];
   settings: Settings;
   /** The pattern to return to when monocle is toggled off; `null` when monocle was picked directly. */
   previousPattern: LayoutPattern | null;
@@ -368,11 +383,17 @@ export type WorkspaceAction =
     chat?: AgentChat;
     /** A Source Control tile (no PTY). */
     scm?: ScmTile;
+    /** Join this tile group (a link opened from a grouped web tile). */
+    group?: string;
+    /** Go right after this tile in the tile order (absent: last). */
+    after?: string;
   }
   | { type: "remove"; id: string }
   /**
    * A tile moved here from another window (lib/workspace/tile-move.ts): its entry under its new
-   * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`.
+   * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`;
+   * with `group`, in that group (this workspace's of that id, else a new one with its name and
+   * colour).
    */
   | {
     type: "arrive";
@@ -380,7 +401,10 @@ export type WorkspaceAction =
     now: number;
     before?: string;
     rect?: Rect;
+    group?: GroupDef;
   }
+  /** The tile group actions (lib/workspace/groups.ts). */
+  | GroupAction
   /** A web tile's page changed: where it went, and its title when the engine knows it. */
   | { type: "webPage"; id: string; page: WebPage }
   /** An agent tile's session changed (its id, model, mode, a finished turn). */
@@ -495,6 +519,8 @@ export type WorkspaceAction =
     freeform?: unknown;
     /** The worktree it was opened for. */
     worktree?: WorktreeMark;
+    /** Its tile groups (sanitized against its tiles; absent: none). */
+    groups?: unknown;
   };
 
 /** The defaults a fresh workspace starts from. */
@@ -542,6 +568,7 @@ export function initialState(
     mru: [],
     order: [],
     focusedId: null,
+    groups: [],
     settings: cloneSettings(settings),
     previousPattern: null,
     cycle: null,
@@ -815,11 +842,15 @@ export function freeformMin(state: WorkspaceState): MinSize {
   return { w: minTileW, h: minTileH };
 }
 
-/** Terminal ids in the order the switcher bar shows them. */
+/**
+ * Terminal ids in the order the switcher bar shows them: MRU or creation order, each tile group's
+ * members together where its first member is (a collapsed group's too: lib/workspace/groups.ts).
+ */
 export function barOrderIds(state: WorkspaceState): string[] {
-  return state.settings.barOrder === "mru"
+  const ids = state.settings.barOrder === "mru"
     ? state.mru
     : state.terminals.map((t) => t.id);
+  return groupedOrder(ids, state.terminals, state.groups);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -956,7 +987,9 @@ function restoreTile(
   now: number,
 ): WorkspaceState {
   if (!state.terminals.some((t) => t.id === id)) return state;
-  const shown = withFocus(setMinimized(state, id, false), id, now);
+  // A member of a collapsed group: the whole group comes back.
+  const open = expandGroupOf(state, id);
+  const shown = withFocus(setMinimized(open, id, false), id, now);
   if (state.view === "tiled") return leaveMonocle(shown);
   return withFreeform(shown, setMaximized(shown.freeform, id, false));
 }
@@ -972,7 +1005,8 @@ function maximize(
 ): WorkspaceState {
   if (!state.terminals.some((t) => t.id === id)) return state;
   // In monocle already (another tile picked from the switcher): it is just focused.
-  const focused = withFocus(setMinimized(state, id, false), id, now);
+  const open = expandGroupOf(state, id);
+  const focused = withFocus(setMinimized(open, id, false), id, now);
   if (state.view === "tiled") return enterMonocle(focused);
   return withFreeform(focused, setMaximized(focused.freeform, id, true));
 }
@@ -1161,19 +1195,38 @@ function reduceCore(
         ...(chat ? { chat } : {}),
         ...(scm ? { scm } : {}),
       };
-      return {
+      // Beside tile `after` (in the tile order and the creation order the bar may show), else
+      // last.
+      const atT = action.after === undefined
+        ? -1
+        : state.terminals.findIndex((t) => t.id === action.after);
+      const atO = action.after === undefined
+        ? -1
+        : state.order.indexOf(action.after);
+      const added: WorkspaceState = {
         ...state,
-        terminals: [...state.terminals, entry],
+        terminals: atT < 0 ? [...state.terminals, entry] : [
+          ...state.terminals.slice(0, atT + 1),
+          entry,
+          ...state.terminals.slice(atT + 1),
+        ],
         mru: touch(state.mru, action.id),
-        order: appendId(state.order, action.id),
+        order: atO < 0 ? appendId(state.order, action.id) : [
+          ...state.order.slice(0, atO + 1),
+          action.id,
+          ...state.order.slice(atO + 1),
+        ],
         focusedId: action.id,
         cycle: null,
       };
+      const group = state.groups.find((g) => g.id === action.group);
+      return group ? joinOrCreate(added, action.id, group) : added;
     }
     case "arrive": {
       const id = action.entry.id;
       if (state.terminals.some((t) => t.id === id)) return state;
-      const { minimized: _m, ...rest } = action.entry;
+      // Its group here is the one `action.group` names (an entry's own is another window's).
+      const { minimized: _m, group: _g, ...rest } = action.entry;
       const entry: TerminalEntry = {
         ...clearSignals(rest),
         lastUsedAt: action.now,
@@ -1184,23 +1237,27 @@ function reduceCore(
       const order = at < 0
         ? appendId(state.order, id)
         : [...state.order.slice(0, at), id, ...state.order.slice(at)];
-      return {
-        ...state,
-        terminals: [...state.terminals, entry],
-        mru: touch(state.mru, id),
-        order,
-        focusedId: id,
-        cycle: null,
-        freeform: action.rect
-          ? setRect(state.freeform, id, action.rect)
-          : state.freeform,
-      };
+      return joinOrCreate(
+        {
+          ...state,
+          terminals: [...state.terminals, entry],
+          mru: touch(state.mru, id),
+          order,
+          focusedId: id,
+          cycle: null,
+          freeform: action.rect
+            ? setRect(state.freeform, id, action.rect)
+            : state.freeform,
+        },
+        id,
+        action.group,
+      );
     }
     case "remove": {
       if (!state.terminals.some((t) => t.id === action.id)) return state;
       const mru = state.mru.filter((x) => x !== action.id);
       const terminals = state.terminals.filter((t) => t.id !== action.id);
-      return {
+      return dropEmptyGroups({
         ...state,
         terminals,
         mru,
@@ -1208,8 +1265,22 @@ function reduceCore(
         focusedId: shownFocus(terminals, mru),
         cycle: null,
         freeform: dropTile(state.freeform, action.id),
-      };
+        // A collapsed group forgets it.
+        groups: state.groups.map((g) =>
+          g.hidden?.includes(action.id)
+            ? { ...g, hidden: g.hidden.filter((x) => x !== action.id) }
+            : g
+        ),
+      });
     }
+    case "groupCreate":
+    case "groupAdd":
+    case "groupRemove":
+    case "groupRename":
+    case "groupColor":
+    case "groupCollapse":
+    case "ungroup":
+      return reduceGroup(state, action);
     case "focus":
       return focusOrRestore(state, action.id, action.now);
     case "focusPrevious": {
@@ -1602,9 +1673,14 @@ function reduceCore(
       );
     case "restore": {
       const ids = new Set(action.terminals.map((t) => t.id));
-      const terminals = action.terminals.map(({ minimized, ...t }) =>
-        minimized === true ? { ...t, minimized: true } : t
+      // Its groups, checked against its tiles (a tile naming an unknown group leaves it).
+      const grouped = sanitizeGroups(
+        action.groups,
+        action.terminals.map(({ minimized, ...t }) =>
+          minimized === true ? { ...t, minimized: true } : t
+        ),
       );
+      const terminals = grouped.terminals;
       // The shown tiles first, then the minimized ones (each in its own MRU order).
       const min = minimizedIds(terminals);
       const known = action.mru.filter((id) => ids.has(id));
@@ -1618,6 +1694,7 @@ function reduceCore(
         mru,
         order: sanitizeOrder(action.order, mru),
         focusedId: shownFocus(terminals, mru),
+        groups: grouped.groups,
         cycle: null,
         view: action.view ?? state.view,
         freeform: action.freeform === undefined

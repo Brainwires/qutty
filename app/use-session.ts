@@ -162,6 +162,7 @@ export function useSession(opts: {
         view: plan.view,
         freeform: plan.freeform,
         ...(plan.worktree ? { worktree: plan.worktree } : {}),
+        ...(plan.groups ? { groups: plan.groups } : {}),
       });
       const focused = shownFocus(plan.terminals, plan.mru);
       if (focused) o.focus(focused);
@@ -261,7 +262,8 @@ export function useSession(opts: {
   }, [manager, apply, startView]);
 
   // Save the snapshot as the workspace changes (and flush it when the page goes away).
-  const { terminals, mru, order, previousPattern, view, freeform } = opts.state;
+  const { terminals, mru, order, previousPattern, view, freeform, groups } =
+    opts.state;
   const layout = opts.state.settings.layout;
   useEffect(() => {
     if (!manager || !workspace) return;
@@ -326,6 +328,7 @@ export function useSession(opts: {
     previousPattern,
     view,
     freeform,
+    groups,
     frameTick,
   ]);
 

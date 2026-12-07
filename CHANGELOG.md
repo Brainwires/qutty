@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.8.31 — 2026-12-07
+
+- Tile groups, like a browser's tab groups, for every kind of tile. Right-click
+  a chip or a tile's header → Add to New Group… (a name and a colour from the
+  theme), Add to Group, Remove from Group; or drag a chip onto a group, or out
+  of it. A group's chips sit together behind its label. Click the label to
+  collapse the group (its tiles minimized, the label showing how many) and again
+  to bring them back where they were. The label's menu renames it, changes its
+  colour, moves it to another window or a new one (it arrives as the same
+  group), saves it as a layout, ungroups it, or closes it (asking first when a
+  shell or an agent runs in it). Window → Groups lists the groups. Groups come
+  back with the session and are kept in saved layouts. Skins can style them as
+  `[data-part="chip-group"]` and `chip-group-label`. See docs/tile-groups.md.
+- A web tile's chip shows its site's icon (read from the page once per site; a
+  globe until then) next to the page's title.
+- A link a web tile opens in a new tile (a `target="_blank"` link or a popup,
+  the bookmarks bar's ⌘-click or middle click) now opens right after it, in its
+  tile group.
+- Settings → Links → Home page can be left empty: a new web tile then opens a
+  blank page instead of Google.
+
 ## 0.8.30 — 2026-12-07
 
 - Runtime 3.0.0-denext.41 on Denext 4.25.3.

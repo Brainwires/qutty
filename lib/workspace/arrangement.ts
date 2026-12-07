@@ -21,6 +21,13 @@ import { AGENT_KINDS, type AgentKind } from "../agent/adapter.ts";
 import { MAX_PRESET_NAME } from "../agent/presets.ts";
 import type { TerminalProfile } from "../ssh-ui.ts";
 import type { TerminalEntry } from "./store.ts";
+import {
+  cleanGroupName,
+  type GroupColor,
+  type GroupDef,
+  MAX_GROUPS,
+} from "./group-defs.ts";
+import { isTintId } from "./themes.ts";
 
 /** A rect as shares of the area: `x`, `y`, `w`, `h` in 0..1. */
 export interface FracRect {
@@ -51,8 +58,19 @@ export type TileSpec =
   /** A Source Control tile; no `root`: the repository chooser. */
   | { kind: "scm"; root?: string };
 
-/** One tile of a layout: what it starts and where. */
-export type ArrangementTile = TileSpec & { rect: FracRect };
+/**
+ * One tile of a layout: what it starts and where, and the tile group it opens in (the `key` of
+ * one of the layout's {@linkcode ArrangementGroup}s; absent: none).
+ */
+export type ArrangementTile = TileSpec & { rect: FracRect; group?: string };
+
+/** A tile group of a layout (lib/workspace/groups.ts): its name and colour; its tiles name it. */
+export interface ArrangementGroup {
+  /** `g1`, `g2`…: what its tiles' `group` says (a new group id is made when it opens). */
+  key: string;
+  name: string;
+  color: GroupColor;
+}
 
 /** A layout's window: maximized (not full screen), or a frame of this size. */
 export type ArrangementWindow =
@@ -66,6 +84,8 @@ export interface Arrangement {
   name: string;
   window: ArrangementWindow;
   tiles: ArrangementTile[];
+  /** Its tile groups (absent: none). */
+  groups?: ArrangementGroup[];
 }
 
 /** The most tiles a layout keeps (a window's web view limit). */
@@ -244,16 +264,47 @@ export function sanitizeArrangement(v: unknown): Arrangement | undefined {
     !/^(user|builtin):[a-z0-9-]{1,48}$/.test(v.id) ||
     !name
   ) return undefined;
+  const defs = groupsOf(v.groups);
   const tiles: ArrangementTile[] = [];
   for (const t of Array.isArray(v.tiles) ? v.tiles : []) {
     if (tiles.length >= MAX_LAYOUT_TILES) break;
     if (!isObject(t)) continue;
     const rect = sanitizeFracRect(t.rect);
     const spec = specOf(t);
-    if (rect && spec) tiles.push({ ...spec, rect });
+    const group = typeof t.group === "string" && defs.has(t.group)
+      ? { group: t.group }
+      : {};
+    if (rect && spec) tiles.push({ ...spec, rect, ...group });
   }
   if (tiles.length === 0) return undefined;
-  return { id: v.id, name, window: windowOf(v.window), tiles };
+  // Only the groups a tile is in.
+  const used = new Set(tiles.map((t) => t.group));
+  const groups = [...defs.values()].filter((g) => used.has(g.key));
+  return {
+    id: v.id,
+    name,
+    window: windowOf(v.window),
+    tiles,
+    ...(groups.length > 0 ? { groups } : {}),
+  };
+}
+
+/** A layout's groups from storage, by key (unique keys, a name each, a known colour). */
+function groupsOf(v: unknown): Map<string, ArrangementGroup> {
+  const out = new Map<string, ArrangementGroup>();
+  for (const g of Array.isArray(v) ? v : []) {
+    if (out.size >= MAX_GROUPS) break;
+    if (!isObject(g) || typeof g.key !== "string") continue;
+    if (!/^g[0-9]{1,3}$/.test(g.key) || out.has(g.key)) continue;
+    const name = cleanGroupName(g.name);
+    if (!name) continue;
+    out.set(g.key, {
+      key: g.key,
+      name,
+      color: isTintId(g.color) ? g.color : "blue",
+    });
+  }
+  return out;
 }
 
 /** The user's layouts from storage: valid ones, unique ids, none posing as built-in. */
@@ -385,11 +436,14 @@ export function tileSpecOf(t: TileFacts): TileSpec | undefined {
 export interface CaptureTile {
   spec: TileSpec;
   rect: Rect;
+  /** The tile group it is in (its name and colour are kept; its id is not). */
+  group?: GroupDef;
 }
 
 /**
- * The window as a layout named `name`: its window state, and each kept tile at its drawn rect as
- * a fraction of the area of `bounds`. `undefined` when no tile is kept (or the name is empty).
+ * The window as a layout named `name`: its window state, each kept tile at its drawn rect as a
+ * fraction of the area of `bounds`, and the tile groups they are in. `undefined` when no tile is
+ * kept (or the name is empty).
  */
 export function captureArrangement(o: {
   id: string;
@@ -399,13 +453,31 @@ export function captureArrangement(o: {
   bounds: Rect;
   gap: number;
 }): Arrangement | undefined {
+  const keys = new Map<string, ArrangementGroup>();
+  const tiles = o.tiles.slice(0, MAX_LAYOUT_TILES).map((t) => {
+    let key: string | undefined;
+    if (t.group) {
+      key = keys.get(t.group.id)?.key;
+      if (!key) {
+        key = `g${keys.size + 1}`;
+        keys.set(t.group.id, {
+          key,
+          name: t.group.name,
+          color: t.group.color,
+        });
+      }
+    }
+    return {
+      ...t.spec,
+      rect: rectToFrac(t.rect, o.bounds, o.gap),
+      ...(key ? { group: key } : {}),
+    };
+  });
   return sanitizeArrangement({
     id: o.id,
     name: o.name,
     window: o.window,
-    tiles: o.tiles.slice(0, MAX_LAYOUT_TILES).map((t) => ({
-      ...t.spec,
-      rect: rectToFrac(t.rect, o.bounds, o.gap),
-    })),
+    tiles,
+    groups: [...keys.values()],
   });
 }

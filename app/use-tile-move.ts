@@ -35,6 +35,7 @@ import type {
 } from "../lib/workspace/store.ts";
 import { keepsPlaces } from "../lib/workspace/tile-order.ts";
 import { arrivalPlace, isOutside } from "../lib/workspace/tile-move.ts";
+import { groupById, groupMembers } from "../lib/workspace/groups.ts";
 import type { MovedTile } from "../lib/workspace/session.ts";
 import { SHELL_PROFILE } from "../lib/ssh-ui.ts";
 import { type Row, savedRows } from "../lib/agent/transcript.ts";
@@ -85,6 +86,14 @@ export interface TileMoveApi {
   closeMenu(): void;
   /** Move tile `id` to window `to` (`"new"`: a new window). Resolves whether it moved. */
   moveTo(id: string, to: string): Promise<boolean>;
+  /**
+   * Move tile group `group` to window `to` (`"new"`: a new window): its tiles one by one, the
+   * first opening the new window and the others following it, each carrying the group's name and
+   * colour. Resolves how many moved.
+   */
+  moveGroup(group: string, to: string): Promise<number>;
+  /** The other windows a tile or group can move to (none where tiles cannot move). */
+  targets(): Promise<readonly { window: string; name: string }[]>;
   /** A tile that moved here: show it (its new id; `null`: nothing to show). */
   arrive(arrival: TileArrival): string | null;
 }
@@ -139,14 +148,28 @@ export function useTileMove(opts: {
     if (!entry) return undefined;
     const tile = o.tiles.find((t) => t.id === id);
     const size = tile ? { size: { w: tile.rect.w, h: tile.rect.h } } : {};
+    // Its group's name and colour come along (lib/workspace/groups.ts).
+    const g = groupById(o.state, entry.group);
+    const group = g
+      ? { group: { id: g.id, name: g.name, color: g.color } }
+      : {};
     if (entry.chat) {
       // Its session stays in the hub (handed over to the other window's workspace); its saved
       // transcript comes along for a session that ended meanwhile (it resumes under it there).
       const rows = savedRows(o.chat?.rows(id) ?? []);
-      return { entry, tile: { chat: { ...entry.chat }, rows }, ...size };
+      return {
+        entry,
+        tile: { chat: { ...entry.chat }, rows },
+        ...size,
+        ...group,
+      };
     }
-    if (entry.web) return { entry, tile: { web: entry.web }, ...size };
-    if (entry.scm) return { entry, tile: { scm: entry.scm }, ...size };
+    if (entry.web) {
+      return { entry, tile: { web: entry.web }, ...size, ...group };
+    }
+    if (entry.scm) {
+      return { entry, tile: { scm: entry.scm }, ...size, ...group };
+    }
     const m = o.manager;
     const home = m?.home(id);
     return {
@@ -157,14 +180,19 @@ export function useTileMove(opts: {
         ...(home !== undefined ? { home } : {}),
       },
       ...size,
+      ...group,
     };
   }, []);
 
-  /** Ask the app process to move tile `id`; on success it leaves. */
+  /**
+   * Ask the app process to move tile `id`; on success it leaves. `last`: it is the window's last
+   * tile (default: by the state, which a group's move counts down itself).
+   */
   const send = useCallback(
     async (
       id: string,
       to: Parameters<TileMoves["move"]>[0]["to"],
+      last?: boolean,
     ): Promise<MoveResult | null> => {
       const o = optsRef.current;
       const tile = movedTile(id);
@@ -173,7 +201,7 @@ export function useTileMove(opts: {
         tileId: id,
         tile,
         to,
-        last: o.state.terminals.length === 1,
+        last: last ?? o.state.terminals.length === 1,
         size: {
           width: globalThis.outerWidth || globalThis.innerWidth,
           height: globalThis.outerHeight || globalThis.innerHeight,
@@ -195,6 +223,32 @@ export function useTileMove(opts: {
     );
     return result?.moved === true;
   }, [send]);
+
+  const moveGroup = useCallback(async (group: string, to: string) => {
+    const o = optsRef.current;
+    const ids = groupMembers(o.state, group);
+    let left = o.state.terminals.length;
+    let target = to;
+    let moved = 0;
+    for (const id of ids) {
+      const result = await send(
+        id,
+        target === "new" ? { newWindow: true } : { window: target },
+        left === 1,
+      );
+      if (!result?.moved) break;
+      moved++;
+      left--;
+      // The rest follow the first into the window it opened.
+      target = result.window;
+    }
+    return moved;
+  }, [send]);
+
+  const targets = useCallback(async () => {
+    const m = optsRef.current.moves;
+    return m ? await m.targets().catch(() => []) : [];
+  }, []);
 
   const arrive = useCallback((a: TileArrival): string | null => {
     const o = optsRef.current;
@@ -220,6 +274,7 @@ export function useTileMove(opts: {
       entry: { ...entry, id },
       now: Date.now(),
       ...place,
+      ...(a.tile.group ? { group: a.tile.group } : {}),
     });
     setHover(null);
     o.focus(id);
@@ -367,6 +422,8 @@ export function useTileMove(opts: {
     menu,
     closeMenu,
     moveTo,
+    moveGroup,
+    targets,
     arrive,
   };
 }

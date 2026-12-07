@@ -18,6 +18,11 @@ import {
 } from "../lib/web/site-permissions.ts";
 import { type SyncedStore, syncedStore } from "../lib/web/synced.ts";
 import {
+  type Favicons,
+  FAVICONS_STORAGE_KEY,
+  sanitizeFavicons,
+} from "../lib/web/favicon.ts";
+import {
   sanitizeVisits,
   type Visits,
   VISITS_STORAGE_KEY,
@@ -43,6 +48,11 @@ export const zoomStore: SyncedStore<SiteZoom> = syncedStore(
 export const sitePermissionsStore: SyncedStore<SitePermissions> = syncedStore(
   SITE_PERMISSIONS_STORAGE_KEY,
   sanitizeSitePermissions,
+);
+/** The web tiles' favicons by origin, for their chips (lib/web/favicon.ts). */
+export const faviconStore: SyncedStore<Favicons> = syncedStore(
+  FAVICONS_STORAGE_KEY,
+  sanitizeFavicons,
 );
 
 /** Follow `store`'s value. */

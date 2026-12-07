@@ -126,10 +126,25 @@ export function hostLabel(raw: string): string {
   return parseWebUrl(raw)?.host ?? raw.slice(0, 80);
 }
 
-/** A stored or reported page, checked: an http(s) URL and a short title. */
+/**
+ * The blank page a new web tile shows when there is no home page (lib/web/start-page.ts): the
+ * tile draws it itself, styled as an empty page, and no engine loads it.
+ */
+export const BLANK_PAGE = "about:blank";
+
+/** Whether `url` is {@linkcode BLANK_PAGE}. */
+export function isBlankPage(url: string | undefined): boolean {
+  return url === BLANK_PAGE;
+}
+
+/** What a blank page's tile and chip are called. */
+const BLANK_TITLE = "New Tab";
+
+/** A stored or reported page, checked: an http(s) URL (or the blank page) and a short title. */
 export function sanitizeWebPage(v: unknown): WebPage | undefined {
   if (!v || typeof v !== "object") return undefined;
   const r = v as Record<string, unknown>;
+  if (isBlankPage(r.url as string)) return { url: BLANK_PAGE };
   if (typeof r.url !== "string" || !parseWebUrl(r.url)) return undefined;
   const title = typeof r.title === "string"
     // deno-lint-ignore no-control-regex -- control characters are what it strips
@@ -140,5 +155,6 @@ export function sanitizeWebPage(v: unknown): WebPage | undefined {
 
 /** The header title of a web tile: the page's title, else its host. */
 export function webTitle(page: WebPage): string {
+  if (isBlankPage(page.url)) return BLANK_TITLE;
   return page.title || hostLabel(page.url);
 }

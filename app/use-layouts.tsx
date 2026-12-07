@@ -42,6 +42,9 @@ import type { LaunchSection } from "../lib/launcher.ts";
 import type { AgentKind } from "../lib/agent/adapter.ts";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 import { SaveLayoutDialog } from "./save-layout-dialog.tsx";
+import { groupById } from "../lib/workspace/groups.ts";
+import { newGroupId } from "../lib/workspace/group-defs.ts";
+import { newWebTileUrl } from "../lib/web/start-page.ts";
 import { lastCodingFolder } from "./use-agent-tiles.tsx";
 
 /** Fired on `globalThis` when Settings → Startup changed the saved layouts. */
@@ -52,8 +55,11 @@ export interface LayoutsView {
   store: LayoutStore | null;
   /** Every layout the Window menu offers (the built-in ones first). */
   menu: { id: string; name: string }[];
-  /** Window → Save Layout…: ask for a name, then save this window. */
-  askSave(): void;
+  /**
+   * Window → Save Layout…: ask for a name, then save this window; with `group`, a tile group's
+   * "Save Group as Layout…": only that group's tiles.
+   */
+  askSave(group?: string): void;
   /** Window → Open Layout: <name>. */
   open(id: string): void;
   /** Build `layout` in this window (a new workspace, or the demo's only window). */
@@ -159,12 +165,16 @@ export function useLayouts(host: LayoutHost): LayoutsView {
     const h = hostRef.current;
     if (layout.window.maximized) void h.session?.maximize().catch(() => {});
     const fracs: Record<string, FracRect> = {};
+    /** Each of the layout's groups' tiles here, by its key. */
+    const grouped = new Map<string, string[]>();
     // Built in order: the last tile added has the focus (the built-in layout's Coding tile).
     for (const tile of layout.tiles) {
       let id: string | null = null;
       switch (tile.kind) {
         case "web":
-          id = h.openWebTile(tile.url ?? h.state.settings.links.home);
+          id = h.openWebTile(
+            tile.url ?? newWebTileUrl(h.state.settings.links),
+          );
           break;
         case "terminal":
           id = h.openTile(terminalProfile(tile, h.sections));
@@ -202,8 +212,23 @@ export function useLayouts(host: LayoutHost): LayoutsView {
         }
       }
       if (id) fracs[id] = tile.rect;
+      if (id && tile.group) {
+        grouped.set(tile.group, [...(grouped.get(tile.group) ?? []), id]);
+      }
     }
     h.run({ type: "freeformFracs", fracs });
+    // Its tile groups, each a new group here with the layout's name and colour.
+    for (const g of layout.groups ?? []) {
+      const ids = grouped.get(g.key);
+      if (!ids) continue;
+      h.run({
+        type: "groupCreate",
+        id: newGroupId(),
+        name: g.name,
+        color: g.color,
+        ids,
+      });
+    }
   }, []);
 
   const open = useCallback((id: string) => {
@@ -222,13 +247,24 @@ export function useLayouts(host: LayoutHost): LayoutsView {
     apply(layout);
   }, [store, apply]);
 
+  /** The group "Save Group as Layout…" saves (`null`: the whole window). */
+  const scopeRef = useRef<string | null>(null);
   const save = useCallback(async (name: string) => {
     const h = hostRef.current;
     if (!h.session || !h.manager || !store) return "The window is not ready.";
     const manager = h.manager;
     const byId = new Map(h.state.terminals.map((t) => [t.id, t]));
+    const scope = scopeRef.current;
     const tiles: CaptureTile[] = [];
-    for (const drawn of h.tiles) {
+    // A group's tiles where they are drawn, or (collapsed) where the free-form view had them.
+    const drawnTiles = scope === null ? h.tiles : [
+      ...h.tiles.filter((t) => byId.get(t.id)?.group === scope),
+      ...h.state.terminals.filter((t) =>
+        t.group === scope && !h.tiles.some((d) => d.id === t.id) &&
+        h.state.freeform.rects[t.id]
+      ).map((t) => ({ id: t.id, rect: h.state.freeform.rects[t.id] })),
+    ];
+    for (const drawn of drawnTiles) {
       const entry = byId.get(drawn.id);
       if (!entry) continue;
       const terminal = !entry.web && !entry.chat && !entry.scm;
@@ -241,7 +277,16 @@ export function useLayouts(host: LayoutHost): LayoutsView {
         ...(profile ? { profile } : {}),
         ...(cwd ? { cwd } : {}),
       });
-      if (spec) tiles.push({ spec, rect: drawn.rect });
+      const group = groupById(h.state, entry.group);
+      if (spec) {
+        tiles.push({
+          spec,
+          rect: drawn.rect,
+          ...(group
+            ? { group: { id: group.id, name: group.name, color: group.color } }
+            : {}),
+        });
+      }
     }
     const frame = await h.session.windowFrame().catch(() => null);
     const layout = captureArrangement({
@@ -254,7 +299,11 @@ export function useLayouts(host: LayoutHost): LayoutsView {
       bounds: h.bounds,
       gap: h.state.settings.layout.gap,
     });
-    if (!layout) return "None of this window's tiles can be saved in a layout.";
+    if (!layout) {
+      return scope === null
+        ? "None of this window's tiles can be saved in a layout."
+        : "None of this group's tiles can be saved in a layout.";
+    }
     try {
       setStore(await h.session.setLayouts(addLayout(store, layout)));
     } catch (e) {
@@ -266,9 +315,11 @@ export function useLayouts(host: LayoutHost): LayoutsView {
   }, [store]);
 
   const names = store?.layouts.map((l) => l.name) ?? [];
+  const scopeGroup = groupById(host.state, scopeRef.current ?? undefined);
   const dialog = host.saving && (
     <SaveLayoutDialog
-      initialName={defaultName(names)}
+      initialName={scopeGroup?.name ?? defaultName(names)}
+      {...(scopeGroup ? { group: scopeGroup.name } : {})}
       names={names}
       onSave={save}
       onCancel={() => {
@@ -287,7 +338,10 @@ export function useLayouts(host: LayoutHost): LayoutsView {
     store,
     menu,
 
-    askSave: () => hostRef.current.setSaving(true),
+    askSave: (group?: string) => {
+      scopeRef.current = group ?? null;
+      hostRef.current.setSaving(true);
+    },
 
     open,
     apply,

@@ -861,6 +861,150 @@ kbd {
 .chip-close {
   margin-left: calc(2px * var(--ui-scale));
 }
+/* A web tile's chip: its site's favicon (a data: image), else the globe glyph. */
+.chip-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  color: var(--text-3);
+}
+.chip-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 2px;
+}
+
+/* ---- Tile groups (lib/workspace/groups.ts) ----------------------------------------------- */
+
+/* A group's colour is one of the theme's tints (applyChromeTheme), so it follows the theme. */
+[data-group-color="red"] {
+  --group: var(--tint-red);
+  --group-rgb: var(--tint-red-rgb);
+}
+[data-group-color="orange"] {
+  --group: var(--tint-orange);
+  --group-rgb: var(--tint-orange-rgb);
+}
+[data-group-color="yellow"] {
+  --group: var(--tint-yellow);
+  --group-rgb: var(--tint-yellow-rgb);
+}
+[data-group-color="green"] {
+  --group: var(--tint-green);
+  --group-rgb: var(--tint-green-rgb);
+}
+[data-group-color="blue"] {
+  --group: var(--tint-blue);
+  --group-rgb: var(--tint-blue-rgb);
+}
+[data-group-color="purple"] {
+  --group: var(--tint-purple);
+  --group-rgb: var(--tint-purple-rgb);
+}
+/* A group's chips together, behind its label. Not positioned: the chips' FLIP offsets stay the
+   strip's. */
+.chip-group {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--ui-scale));
+  padding: calc(1px * var(--ui-scale)) calc(2px * var(--ui-scale));
+  border-radius: calc(8px * var(--ui-scale));
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+.bar.is-vertical .chip-group {
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+}
+/* A chip dragged over the group: dropping it there adds it. */
+.chip-group.is-drop-target {
+  background: rgba(var(--group-rgb), 0.14);
+  box-shadow: inset 0 0 0 1px rgba(var(--group-rgb), 0.6);
+}
+.chip-group-label {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  max-width: calc(140px * var(--ui-scale));
+  padding: 0 calc(8px * var(--ui-scale));
+  border-radius: calc(11px * var(--ui-scale));
+  border: 1px solid rgba(var(--group-rgb), 0.6);
+  background: rgba(var(--group-rgb), 0.18);
+  color: var(--group);
+  font: 600 calc(11px * var(--ui-scale))/1 var(--sans);
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.chip-group-label:hover {
+  background: rgba(var(--group-rgb), 0.28);
+}
+.chip-group-label:focus-visible {
+  outline: 2px solid var(--group);
+  outline-offset: 1px;
+}
+.chip-group-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chip-group-count {
+  flex: none;
+  min-width: calc(14px * var(--ui-scale));
+  padding: 0 calc(4px * var(--ui-scale));
+  border-radius: calc(7px * var(--ui-scale));
+  background: var(--group);
+  color: var(--ink);
+  font-size: calc(10px * var(--ui-scale));
+  line-height: calc(14px * var(--ui-scale));
+  text-align: center;
+}
+/* A member's chip: underlined in its group's colour. */
+.chip.is-grouped {
+  position: relative;
+}
+.chip.is-grouped::after {
+  content: "";
+  position: absolute;
+  left: calc(6px * var(--ui-scale));
+  right: calc(6px * var(--ui-scale));
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--group);
+  pointer-events: none;
+}
+.chip.is-dragging {
+  opacity: 0.55;
+}
+/* The group dialog's colour swatches. */
+.group-swatches {
+  display: flex;
+  gap: calc(8px * var(--ui-scale));
+}
+.group-swatch {
+  appearance: none;
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: var(--group);
+  cursor: pointer;
+}
+.group-swatch.is-active {
+  border-color: var(--text);
+}
+.group-swatch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* ---- Menus & popovers ------------------------------------------------------------------ */
 
@@ -6592,6 +6736,12 @@ html:has(.floating-companion) body {
 .web-notice p {
   max-width: calc(420px * var(--ui-scale));
   margin: 0;
+}
+/* A new web tile with no home page: an empty page, as a browser's blank tab. */
+.web-blank {
+  position: absolute;
+  inset: 0;
+  background: var(--tile);
 }
 .web-notice strong {
   color: var(--text);
