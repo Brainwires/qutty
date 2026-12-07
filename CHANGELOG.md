@@ -4,12 +4,6 @@
 
 ## 0.8.31 — 2026-12-07
 
-## 0.8.30 — 2026-12-07
-
-- Runtime 3.0.0-denext.41 on Denext 4.25.3.
-- Windows: waiting agents show as a count badge on the taskbar button (the
-  runtime's overlay icon); helpers Qutty starts (git, the agent CLIs, taskkill,
-  cmd.exe for .cmd shims) no longer flash a console window.
 - Tile groups, like a browser's tab groups, for every kind of tile. Right-click
   a chip or a tile's header → Add to New Group… (a name and a colour from the
   theme), Add to Group, Remove from Group; or drag a chip onto a group, or out
@@ -28,6 +22,13 @@
   tile group.
 - Settings → Links → Home page can be left empty: a new web tile then opens a
   blank page instead of Google.
+
+## 0.8.30 — 2026-12-07
+
+- Runtime 3.0.0-denext.41 on Denext 4.25.3.
+- Windows: waiting agents show as a count badge on the taskbar button (the
+  runtime's overlay icon); helpers Qutty starts (git, the agent CLIs, taskkill,
+  cmd.exe for .cmd shims) no longer flash a console window.
 
 ## 0.8.29 — 2026-12-07
 
