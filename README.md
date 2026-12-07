@@ -13,6 +13,8 @@ Website: <https://qutty.org>
 
 ## Features
 
+- **A one-minute tour** for new users, on the first launch. Take it again from
+  Help → Take the Tour or Settings → General.
 - **Cascade layout.** The focused terminal is largest, the previous one second
   largest, and so on.
 - **Seven layout patterns**: cascade (dwindle), spiral, master-stack, columns,

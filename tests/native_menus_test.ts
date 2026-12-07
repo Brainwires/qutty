@@ -279,7 +279,14 @@ Deno.test("native menus: the View menu has the view radios, the Layout and Switc
   );
   // Roles are macOS's: Linux's menus draw them as plain items.
   assertEquals(flat(viewMenuSpec("other").items).filter((i) => i.role), []);
-  assertEquals(helpMenu().items, [{ id: ITEM.repo, label: "Qutty on GitHub" }]);
+  assertEquals(helpMenu().items, [
+    { id: ITEM.tour, label: "Take the Tour" },
+    { type: "separator" },
+    { id: ITEM.repo, label: "Qutty on GitHub" },
+  ]);
+  // Help → Take the Tour asks the key window's page to start the tour.
+  assertEquals(menuAction(ITEM.tour), { kind: "tour" });
+  assertEquals(menuActionAllowed({ kind: "tour" }, true), false);
 });
 
 Deno.test("native menus: item ids are unique, plain and short enough for Denext", () => {

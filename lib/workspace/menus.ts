@@ -110,6 +110,8 @@ export const ITEM = {
   previousTile: "qutty:tiles:previous",
   lastTile: "qutty:tiles:last",
   repo: "qutty:help:repo",
+  /** Help → Take the Tour (the welcome tour, app/tour.tsx). */
+  tour: "qutty:help:tour",
   /** Help → About Qutty (Windows; macOS has the app menu's About). */
   about: "qutty:help:about",
   /** Shell → Exit (Windows; macOS quits from the app menu). */
@@ -522,14 +524,16 @@ export function viewMenuSpec(platform: KeyPlatform): DesktopMenuUpdate {
 }
 
 /**
- * The Help menu: the project's page, and on Windows (where Help is About's place) About Qutty
- * (desktop/links.ts answers both).
+ * The Help menu: Take the Tour (the key window's page starts it), the project's page, and on
+ * Windows (where Help is About's place) About Qutty (desktop/links.ts answers those two).
  */
 export function helpMenu(platform: KeyPlatform = "mac"): DesktopMenuUpdate {
   return {
     label: "Help",
     after: "window",
     items: [
+      item(ITEM.tour, "Take the Tour"),
+      SEP,
       item(ITEM.repo, "Qutty on GitHub"),
       ...(platform === "win" ? [SEP, item(ITEM.about, "About Qutty")] : []),
     ],
@@ -794,7 +798,9 @@ export type MenuAction =
   /** A browser command for the focused web tile (app/web-tile.tsx `runWebCommand`). */
   | { kind: "web"; command: WebKeyCommand }
   /** Window → Always on Top on / off (lib/workspace/pin.ts). */
-  | { kind: "alwaysOnTop" };
+  | { kind: "alwaysOnTop" }
+  /** Help → Take the Tour. */
+  | { kind: "tour" };
 
 const KEY_ITEMS: Record<string, KeyCommand> = {
   [ITEM.newTile]: { kind: "newTerminal" },
@@ -856,6 +862,7 @@ export function menuAction(id: string): MenuAction | null {
   }
   if (id === ITEM.zoomTogether) return { kind: "zoomTogether" };
   if (id === ITEM.alwaysOnTop) return { kind: "alwaysOnTop" };
+  if (id === ITEM.tour) return { kind: "tour" };
   if (id === ITEM.sourceControl || id === ITEM.launchSourceControl) {
     return { kind: "sourceControl" };
   }

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.8.28 — 2026-12-07
+
+- A tour of the app for new users. It walks through tiles, the + menu (opened so
+  you can see what's in it), the switcher bar, layouts, a tile's header, Coding
+  tiles, agents talking through the hub, the companion, Source Control and
+  Settings. It starts once by itself on the first launch of a new install, never
+  for someone upgrading. Start it again any time from Help → Take the Tour or
+  Settings → General → Take the tour. → or Enter moves on, ← goes back, Esc ends
+  it. Shortcuts in it use your OS's keys. Skins can style it as
+  `[data-part="tour"]`, `tour-spotlight` and `tour-tooltip`.
+
 ## 0.8.27 — 2026-12-05
 
 - Fix (macOS): closing a Qutty window no longer drops you into another app

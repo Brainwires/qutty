@@ -169,6 +169,8 @@ export interface SettingsPanelProps {
   voice: VoiceApi | null;
   /** For Settings → Agents (the tab is left out without one) and the companion's status. */
   backend: PtyBackend | null;
+  /** Settings → General → Take the tour (app/tour.tsx). */
+  onTour?: () => void;
   onClose(): void;
 }
 
@@ -524,6 +526,24 @@ export function SettingsPanel(props: SettingsPanelProps) {
             ))}
           </dl>
         </SettingsGroup>
+        {props.onTour && (
+          <SettingsGroup title="Tour" testid="tour-section">
+            <div class="field">
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="settings-take-tour"
+                onClick={props.onTour}
+              >
+                Take the tour
+              </button>
+              <span class="field-hint">
+                A one-minute walk through tiles, the + menu, layouts, agents and
+                more.
+              </span>
+            </div>
+          </SettingsGroup>
+        )}
       </>
     ),
     appearance: (

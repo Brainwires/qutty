@@ -166,6 +166,18 @@ export const SKIN_PARTS: readonly SkinPart[] = [
   part("dialog-backdrop", "The dimmed layer behind a dialog."),
   part("dialog", "A dialog (Settings, Connections, …)."),
   part(
+    "tour",
+    "The app tour's layer over the window; `[data-step]` names the step showing.",
+  ),
+  part(
+    "tour-spotlight",
+    "The tour's ring round the part a step is about (its shadow dims the rest).",
+  ),
+  part(
+    "tour-tooltip",
+    'The tour\'s card; `[data-placement="top" | "right" | "bottom" | "left" | "center"]`.',
+  ),
+  part(
     "download-manager",
     "The Download Manager's list (every web tile's downloads).",
   ),

@@ -106,6 +106,7 @@ import { CloseWindowDialog } from "./close-window-dialog.tsx";
 import type { WindowClose } from "../lib/workspace/windows.ts";
 import { useFreeformView } from "./use-freeform-view.ts";
 import { useNativeMenus } from "./use-native-menus.ts";
+import { useTour, useTourAutoStart } from "./tour.tsx";
 import { useDockCommands } from "./use-dock-commands.ts";
 import { WorkspacesMenu } from "./workspaces-menu.tsx";
 import { TileCluster } from "./tile-cluster.tsx";
@@ -601,6 +602,23 @@ function WorkspaceView() {
     setSettingsTarget(target ?? null);
     setSettingsOpen(true);
   }, []);
+  // The app tour (app/tour.tsx): Help → Take the Tour, Settings → General, and once by itself
+  // for a new install.
+  const tour = useTour({
+    openSettings,
+    closeSettings,
+    tiles: () => stateRef.current.terminals,
+    focus: focusTerminal,
+    onSeen: (t) => dispatch({ type: "markTourSeen", tour: t }),
+    refocus,
+  });
+  const tourActiveRef = useRef(false);
+  tourActiveRef.current = tour.active;
+  useTourAutoStart({
+    ready: ready && session.booted && state.terminals.length > 0,
+    restored: session.restored,
+    seen: state.settings.toursSeen,
+  }, tour.start);
   // The close button (Settings → Windows). A remembered choice is saved at once: Keep Running
   // closes the window before the settings effect would run.
   const rememberClose = useCallback((windowClose: WindowClose) => {
@@ -1165,6 +1183,8 @@ function WorkspaceView() {
   useEffect(() => {
     if (!ready) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      // The tour has the keyboard while it shows (its own keys: app/tour.tsx).
+      if (tourActiveRef.current) return;
       if (e.key === "Escape" && settingsOpen) {
         // Swallow it: the Escape that closes the dialog must not also reach the shell.
         e.preventDefault();
@@ -1392,6 +1412,7 @@ function WorkspaceView() {
       onFocus: launcher.refresh,
       toggleZoomTogether: tileZoom.toggleTogether,
       toggleAlwaysOnTop: windowPin.toggle,
+      startTour: () => tour.start(),
     },
   });
   useDockCommands({
@@ -1843,6 +1864,10 @@ function WorkspaceView() {
             }
             : {})}
           backend={manager?.backend ?? null}
+          onTour={() => {
+            closeSettings();
+            tour.start();
+          }}
           onClose={closeSettings}
         />
       )}
@@ -1961,6 +1986,11 @@ function WorkspaceView() {
           onClose={ssh.closeBrowser}
         />
       )}
+      {tour.overlay({
+        platform,
+        nativeMenus,
+        companionName: settings.companion.name,
+      }, reducedMotion)}
     </div>
   );
 }

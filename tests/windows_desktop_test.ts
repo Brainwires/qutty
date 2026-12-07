@@ -421,12 +421,15 @@ Deno.test("windows menus: View's accelerators and no full-screen role", () => {
 
 Deno.test("windows menus: Help has About Qutty on Windows only", () => {
   assertEquals(lines(helpMenu("win").items), [
+    "Take the Tour",
+    "-",
     "Qutty on GitHub",
     "-",
     "About Qutty",
   ]);
-  assertEquals(lines(helpMenu("other").items), ["Qutty on GitHub"]);
-  assertEquals(lines(helpMenu().items), ["Qutty on GitHub"]);
+  const tourAndRepo = ["Take the Tour", "-", "Qutty on GitHub"];
+  assertEquals(lines(helpMenu("other").items), tourAndRepo);
+  assertEquals(lines(helpMenu().items), tourAndRepo);
   assertEquals(
     customMenus("win").map((m) => [m.id, m.menu.label]),
     [[MENU_IDS.shell, "Shell"], [MENU_IDS.view, "View"], [
