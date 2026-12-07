@@ -42,10 +42,10 @@
      (`--tile-head-h`, `--bar-h`, `--bar-w`), rounded to whole px. The values here are the Default
      size's, for the first paint. Not the terminal's font (Settings → Font) and not the agent
      chat's (`--chat-size`). */
-  --ui-scale: 1.125;
-  --tile-head-h: 29px;
-  --bar-h: 43px;
-  --bar-w: 243px;
+  --ui-scale: 1;
+  --tile-head-h: 26px;
+  --bar-h: 38px;
+  --bar-w: 216px;
   --radius: 8px;
   /* The native title bar's metrics (the traffic lights, the drag strip): fixed by macOS. */
   --traffic-lights: 78px;

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Interface size: Default is back to the original size (it had grown to 1.125×),
+  with Compact 0.9×, Large 1.15× and Larger 1.3×. "Follow system text size" now
+  counts the system's text size by half (macOS's largest text adds 12%, not
+  24%), so a big system setting no longer stacks into an oversized interface.
+  Like it bigger? Pick Large or Larger.
+
 ## 0.8.31 — 2026-12-07
 
 - Tile groups, like a browser's tab groups, for every kind of tile. Right-click
