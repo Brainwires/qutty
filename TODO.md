@@ -804,6 +804,10 @@ docs/agent-detection.md).
 - [x] v0.8.28: Welcome to Qutty tour (ported from the brainwires-studio tour
       engine): auto-starts once on a new install, Help → Take the Tour, Settings
       → General.
+- [x] v0.8.29: startup choice (restore last session / a saved layout / one empty
+      window); complete restore after a quit (web URLs, terminal folders,
+      maximized windows); Window → Save Layout… / Open Layout; built-in "Code +
+      browse + terminal".
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

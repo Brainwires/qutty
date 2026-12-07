@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.29 — 2026-12-07
+
 ## 0.8.28 — 2026-12-07
 
 - A tour of the app for new users. It walks through tiles, the + menu (opened so
