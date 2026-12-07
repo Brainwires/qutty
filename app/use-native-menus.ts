@@ -110,6 +110,10 @@ export interface NativeMenuHandlers {
   toggleZoomTogether(): void;
   /** Window → Always on Top on / off (app/use-window-pin.ts). */
   toggleAlwaysOnTop(): void;
+  /** Window → Save Layout… (app/use-layouts.tsx). */
+  saveLayout(): void;
+  /** Window → Open Layout: <name>. */
+  openLayout(id: string): void;
   /** A browser command for web tile `id` (Find in Page…, Developer Tools). */
   webCommand(id: string, cmd: WebKeyCommand): void;
   /** The window took the focus (the `+` menu's entries are read again). */
@@ -145,6 +149,8 @@ export interface NativeMenusOptions {
   modalOpen: boolean;
   /** Window → Always on Top's state (absent: no item yet). */
   pin?: WindowPinInput;
+  /** The saved layouts the Window menu offers to open (absent: no layout items). */
+  layouts?: readonly { id: string; name: string }[];
   /** Where tiles can move ("Move Tile to" in the Window menu); absent where they cannot. */
   moves?: {
     targets(): Promise<readonly { window: string; name: string }[]>;
@@ -228,10 +234,11 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
     [hasMoves, moveTargets, moveNewWindow],
   );
 
-  // This window's tiles in the Window menu.
+  // This window's tiles in the Window menu, then its layout items.
+  const layouts = opts.layouts;
   const windowItems = useMemo(
-    () => windowMenuItems(input, moveInput, platform),
-    [input, moveInput, platform],
+    () => windowMenuItems(input, moveInput, platform, layouts),
+    [input, moveInput, platform, layouts],
   );
   const windowItemsRef = useRef<DesktopWindowMenuAppItem[]>([]);
   windowItemsRef.current = windowItems;
@@ -367,6 +374,11 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return h.toggleZoomTogether();
         case "alwaysOnTop":
           return h.toggleAlwaysOnTop();
+        case "saveLayout":
+          return h.saveLayout();
+        case "openLayout":
+          return h.openLayout(action.id);
+
         case "sourceControl":
           return h.openSourceControl(action.show);
         case "web":

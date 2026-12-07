@@ -14,10 +14,13 @@ import {
   type FreeformState,
   sanitizeViewMode,
   seedRects,
+  setFracs,
   setRect,
   stripRects,
   type ViewMode,
+  withoutFracs,
 } from "./freeform.ts";
+import type { FracRect } from "./arrangement.ts";
 import type { WorkspaceState } from "./store.ts";
 
 /** A free-form arrange command (lib/workspace/mdi-menu.ts names them for the menus). */
@@ -36,6 +39,11 @@ export type ViewAction =
   | { type: "freeformRect"; id: string; rect: Rect }
   /** Free-form rects for tiles that have none yet (a new tile placed); others are left alone. */
   | { type: "freeformSeed"; rects: Record<string, Rect> }
+  /**
+   * A saved layout placed these tiles (lib/workspace/arrangement.ts): the free-form view with
+   * each one at its share of the area. A tile may not be added yet (its folder is still asked).
+   */
+  | { type: "freeformFracs"; fracs: Record<string, FracRect> }
   /** A free-form arrange command over the shown tiles in an area of `bounds` (tiled: no-op). */
   | {
     type: "arrange";
@@ -84,11 +92,14 @@ function arrange(
       gap,
       how === "rows" ? "rows" : "columns",
     );
-  return withFreeform(state, {
-    ...state.freeform,
-    rects: { ...state.freeform.rects, ...rects },
-    maximized: null,
-  });
+  return withFreeform(
+    state,
+    withoutFracs({
+      ...state.freeform,
+      rects: { ...state.freeform.rects, ...rects },
+      maximized: null,
+    }, back),
+  );
 }
 
 /** The view and free-form actions. */
@@ -122,6 +133,13 @@ export function reduceView(
         Object.entries(action.rects).filter(([id]) => ids.has(id)),
       );
       return withFreeform(state, seedRects(state.freeform, known));
+    }
+    case "freeformFracs": {
+      const freeform = setFracs(state.freeform, action.fracs);
+      if (freeform === state.freeform && state.view === "freeform") {
+        return state;
+      }
+      return { ...state, view: "freeform", freeform };
     }
     case "arrange":
       return arrange(state, action.how, action.bounds, action.headH);

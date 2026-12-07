@@ -1057,6 +1057,16 @@ export class TerminalManager {
     return await this.#linkCwd(m);
   }
 
+  /**
+   * Local terminal `id`'s working folder as last known, without asking the backend (the last
+   * {@linkcode cwd} answer, else OSC 7's, else where it started): what a saved session keeps.
+   */
+  lastCwd(id: string): string | undefined {
+    const m = this.#terms.get(id);
+    if (!m || m.profile.kind === "ssh" || m.profile.sandbox) return undefined;
+    return m.infoCwd?.cwd ?? m.localCwd ?? m.home;
+  }
+
   /** An SSH tile's remote working directory, from its last OSC 7 report. */
   remoteCwd(id: string): string | undefined {
     return this.#terms.get(id)?.remoteCwd;

@@ -30,9 +30,22 @@ import {
 } from "../lib/workspace/store.ts";
 import { SHELL_PROFILE } from "../lib/ssh-ui.ts";
 import type { Row } from "../lib/agent/transcript.ts";
+import { type Arrangement, findLayout } from "../lib/workspace/arrangement.ts";
+import { layoutFromQuery, layoutQuery } from "../lib/workspace/startup.ts";
 
 /** How long the snapshot waits for a burst of changes to settle before it is saved. */
 const SAVE_DEBOUNCE_MS = 250;
+/** How often a save asks the backend where the terminals are (their folders, for a relaunch). */
+const CWD_REFRESH_MS = 5_000;
+
+/** The layout this page's window was opened for (its URL's `?layout=`), read once. */
+function openedForLayout(): string | undefined {
+  try {
+    return layoutFromQuery(globalThis.location?.search ?? "");
+  } catch {
+    return undefined;
+  }
+}
 
 export interface SessionView {
   /** The workspace was rebuilt, or its first shell opened (the empty state may show). */
@@ -73,6 +86,11 @@ export function useSession(opts: {
   };
   /** A tile moved here from another window: show it (its new id; `null`: not shown). */
   arrive?(arrival: TileArrival): string | null;
+  /**
+   * A new workspace opens a saved layout (Settings → Startup at launch, or a window opened for
+   * one) instead of its first shell.
+   */
+  layout?(layout: Arrangement): void;
 }): SessionView {
   const { manager } = opts;
   const [workspace, setWorkspace] = useState<SessionView["workspace"]>(null);
@@ -83,6 +101,10 @@ export function useSession(opts: {
   /** Moves already shown here (never shown twice), and those not saved yet (move → tile id). */
   const shownMovesRef = useRef(new Set<string>());
   const unsavedMovesRef = useRef(new Map<string, string>());
+  /** Whether this window is maximized (saved with the snapshot, given back at a relaunch). */
+  const maximizedRef = useRef<boolean | undefined>(undefined);
+  const [frameTick, setFrameTick] = useState(0);
+  const cwdAskedRef = useRef(0);
 
   /** A new workspace starts in the view Settings → Layout picks for new workspaces. */
   const startView = useCallback(() => {
@@ -90,18 +112,37 @@ export function useSession(opts: {
     o.dispatch({ type: "setView", view: o.state.settings.defaultView });
   }, []);
 
-  /** Rebuild the workspace from what `join` brought (or start it). */
-  const apply = useCallback((m: TerminalManager, joined: SessionJoined) => {
+  /** Rebuild the workspace from what `join` brought (or start it, or open `layout`). */
+  const apply = useCallback((
+    m: TerminalManager,
+    joined: SessionJoined,
+    layout: Arrangement | undefined,
+  ) => {
     const o = optsRef.current;
+    const session = m.backend.session;
     const plan = planRestore(joined.snapshot, joined.ptys);
+    if (plan && layout && joined.startup?.layout === layout) {
+      // The launch's layout, but this window has tiles to show (shells kept running): the layout
+      // opens in a window of its own.
+      void session.newWindow(
+        layoutQuery(layout.id),
+        layout.window.maximized ? undefined : layout.window,
+      ).catch((e) => console.warn("session: could not open the layout", e));
+    }
     if (plan) {
       // A web tile has no terminal: its page is in its entry (app/web-tile.tsx opens it). An
-      // agent tile gets its saved transcript back (app/use-agents.ts opens its session).
+      // agent tile gets its saved transcript back (app/use-agents.ts opens its session). A
+      // relaunched terminal starts afresh in its tile.
       for (const t of plan.tiles) {
         if ("chat" in t) o.chat?.restored(t.id, t.rows);
+        else if ("fresh" in t && t.fresh) m.create(t.id, t.profile);
         else if (!("web" in t) && !("scm" in t)) {
           m.adopt(t.id, t.profile, t.pty, t.home);
         }
+      }
+      // An earlier launch's window was maximized: it is again.
+      if (plan.relaunch && plan.maximized) {
+        void session.maximize().catch(() => {});
       }
       o.seqRef.current = Math.max(o.seqRef.current, plan.seq);
       o.dispatch({
@@ -117,6 +158,11 @@ export function useSession(opts: {
       });
       const focused = shownFocus(plan.terminals, plan.mru);
       if (focused) o.focus(focused);
+      return;
+    }
+    if (layout && o.layout) {
+      startView();
+      o.layout(layout);
       return;
     }
     // A workspace window an earlier launch had open gets its layout back (with a fresh shell).
@@ -159,9 +205,21 @@ export function useSession(opts: {
       }, (err) => console.warn("session: could not take the moved tiles", err));
     };
     const offArrived = session.moves?.onArrived(pull) ?? (() => {});
-    session.join().then((result) => {
+    session.join().then(async (result) => {
+      // The layout this window opens: the launch's (Settings → Startup), or the one it was
+      // opened for (Window → Open Layout).
+      let layout = result.startup?.layout;
+      const asked = openedForLayout();
+      if (!layout && asked) {
+        layout = await session.layouts().then(
+          (s) => findLayout(s.layouts, asked),
+          () => findLayout([], asked),
+        );
+      }
+      return { result, layout };
+    }).then(({ result, layout }) => {
       if (!live) return;
-      apply(manager, result);
+      apply(manager, result, layout);
       joined = true;
       pull();
       setBooted(true);
@@ -177,10 +235,19 @@ export function useSession(opts: {
     });
     const onFocus = () => void session.focus().catch(() => {});
     globalThis.addEventListener("focus", onFocus);
+    // The window's maximized state, saved with the snapshot.
+    const frame = (maximized: boolean) => {
+      if (!live || maximizedRef.current === maximized) return;
+      maximizedRef.current = maximized;
+      setFrameTick((n) => n + 1);
+    };
+    void session.windowFrame().then((f) => f && frame(f.maximized), () => {});
+    const offFrame = session.onWindowState(frame);
     return () => {
       live = false;
       offChanged();
       offArrived();
+      offFrame();
       globalThis.removeEventListener("focus", onFocus);
     };
   }, [manager, apply, startView]);
@@ -192,15 +259,22 @@ export function useSession(opts: {
     if (!manager || !workspace) return;
     const save = () => {
       const o = optsRef.current;
+      const maximized = maximizedRef.current;
       const snap = snapshotOf(
         o.state,
         o.seqRef.current,
-        (id) => ({
-          ptyId: manager.ptyId(id),
-          profile: manager.profile(id) ?? SHELL_PROFILE,
-          ...(manager.home(id) !== undefined ? { home: manager.home(id) } : {}),
-        }),
+        (id) => {
+          const home = manager.home(id);
+          const cwd = manager.lastCwd(id);
+          return {
+            ptyId: manager.ptyId(id),
+            profile: manager.profile(id) ?? SHELL_PROFILE,
+            ...(home !== undefined ? { home } : {}),
+            ...(cwd !== undefined ? { cwd } : {}),
+          };
+        },
         (id) => o.chat?.rows(id) ?? [],
+        maximized === undefined ? undefined : { maximized },
       );
       // The moved-in tiles this snapshot shows: the app process stops keeping them.
       const arrived = [...unsavedMovesRef.current].filter(([, id]) =>
@@ -216,7 +290,19 @@ export function useSession(opts: {
         view: snap.view,
       }, storage());
     };
-    const timer = setTimeout(save, SAVE_DEBOUNCE_MS);
+    // Where the terminals are now, asked of the backend now and then (a relaunch starts each new
+    // shell there); the save after the answers has them.
+    const refresh = () => {
+      const now = Date.now();
+      if (now - cwdAskedRef.current < CWD_REFRESH_MS) return save();
+      cwdAskedRef.current = now;
+      const ids = optsRef.current.state.terminals.filter((t) =>
+        !t.web && !t.chat && !t.scm && !t.ssh
+      ).map((t) => t.id);
+      void Promise.all(ids.map((id) => manager.cwd(id).catch(() => undefined)))
+        .finally(save);
+    };
+    const timer = setTimeout(refresh, SAVE_DEBOUNCE_MS);
     globalThis.addEventListener("pagehide", save);
     return () => {
       clearTimeout(timer);
@@ -232,6 +318,7 @@ export function useSession(opts: {
     previousPattern,
     view,
     freeform,
+    frameTick,
   ]);
 
   const session = manager?.backend.session;

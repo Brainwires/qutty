@@ -47,9 +47,17 @@ export interface AgentTilesView {
   tileOfHub(hubId: string): string | undefined;
   /**
    * "Claude Code (chat)" (or another backend's, or one of their presets): ask for the folder,
-   * then open the tile.
+   * then open the tile (as tile `tileId` when given: a saved layout's place for it).
    */
-  openLaunch(agent?: AgentKind, presetId?: string): void;
+  openLaunch(agent?: AgentKind, presetId?: string, tileId?: string): void;
+  /**
+   * A saved layout's Coding tile (lib/workspace/arrangement.ts): open tile `id` in `cwd` on
+   * `agent`, with the preset named `preset` (by name; none when it is gone). No folder question.
+   */
+  openCodingAt(
+    id: string,
+    spec: { agent?: AgentKind; cwd: string; preset?: string },
+  ): void;
   /** Whether an Anthropic API key is saved (the + menu offers "Anthropic API (chat)"). */
   apiKey: boolean;
   /** Ask again whether a key is saved (the + menu opened). */
@@ -116,6 +124,24 @@ export type CodingResult =
 /** How long a Coding tile the companion opened may take to get its session. */
 const CODING_WAIT_MS = 15_000;
 
+/** Where the last Coding tile opened from the folder question was (a layout's Coding tile's). */
+const LAST_FOLDER_KEY = "qutty.coding.lastFolder";
+
+/** The folder the last Coding tile was opened in from the folder question, if any. */
+export function lastCodingFolder(): string | undefined {
+  try {
+    return globalThis.localStorage?.getItem(LAST_FOLDER_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberCodingFolder(folder: string): void {
+  try {
+    globalThis.localStorage?.setItem(LAST_FOLDER_KEY, folder);
+  } catch { /* private mode, quota */ }
+}
+
 export function useAgentTiles(o: {
   backend: PtyBackend | null;
   manager: TerminalManager | null;
@@ -175,10 +201,14 @@ export function useAgentTiles(o: {
   });
 
   const [asking, setAsking] = useState<
-    { cwd: string; agent?: AgentKind; preset?: string } | null
+    { cwd: string; agent?: AgentKind; preset?: string; tileId?: string } | null
   >(null);
   const { manager, state, worktree } = o;
-  const openLaunch = useCallback((agent?: AgentKind, preset?: string) => {
+  const openLaunch = useCallback((
+    agent?: AgentKind,
+    preset?: string,
+    tileId?: string,
+  ) => {
     // In a worktree workspace a folder outside the worktree gives way to the worktree's.
     const ask = (asked: string) => {
       const cwd = worktree && !isInside(asked, worktree) && asked !== worktree
@@ -188,6 +218,7 @@ export function useAgentTiles(o: {
         cwd,
         ...(agent && agent !== "claude" ? { agent } : {}),
         ...(preset ? { preset } : {}),
+        ...(tileId ? { tileId } : {}),
       });
     };
     // The folder of the focused tile when it is known (shell marks, OSC 7, the process's), else
@@ -564,6 +595,7 @@ export function useAgentTiles(o: {
           folder = made.path;
         }
         setAsking(null);
+        rememberCodingFolder(folder);
         const chat = presetChat(
           folder,
           asking.agent,
@@ -571,7 +603,7 @@ export function useAgentTiles(o: {
         );
         run({
           type: "add",
-          id: o.nextId(),
+          id: asking.tileId ?? o.nextId(),
           now: Date.now(),
           chat: choice?.resume ? { ...chat, session: choice.resume } : chat,
           title: agentDefaultName(asking.agent),
@@ -581,6 +613,28 @@ export function useAgentTiles(o: {
     />
   );
 
+  const openCodingAt = useCallback((
+    id: string,
+    spec: { agent?: AgentKind; cwd: string; preset?: string },
+  ) => {
+    const agent = spec.agent && spec.agent !== "claude"
+      ? spec.agent
+      : undefined;
+    const preset = spec.preset
+      ? presets.find((p) =>
+        (p.agent ?? undefined) === agent &&
+        p.name.toLowerCase() === spec.preset!.toLowerCase()
+      )
+      : undefined;
+    run({
+      type: "add",
+      id,
+      now: Date.now(),
+      chat: presetChat(spec.cwd, agent, preset),
+      title: agentDefaultName(agent),
+    });
+  }, [presets, run]);
+
   return {
     store,
     summaries,
@@ -588,6 +642,8 @@ export function useAgentTiles(o: {
     hubIdOf,
     tileOfHub,
     openLaunch,
+    openCodingAt,
+
     apiKey,
     refreshApiKey,
     dialog,

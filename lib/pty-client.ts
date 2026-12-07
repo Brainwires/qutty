@@ -178,9 +178,13 @@ import { createDemoPins } from "./demo-pins.ts";
 import type { CompanionPinState } from "./workspace/pin.ts";
 import {
   closeWindow,
+  getWindowState,
+  maximizeWindow,
   onCloseRequested,
+  onWindowStateChange,
   openWindow,
   setAlwaysOnTop,
+  setWindowBounds,
   setWindowTitle,
   windowCapabilities,
 } from "denext/desktop/window";
@@ -853,7 +857,12 @@ export function createDesktopBackend(
       onCloseRequested,
       windowCapabilities,
       setAlwaysOnTop: (on: boolean) => setAlwaysOnTop(on),
+      getWindowState,
+      maximizeWindow,
+      setWindowBounds,
+      onWindowStateChange,
     };
+
   const pty = desktopExtension<typeof ptyExtension>("pty");
   const ssh = desktopExtension<typeof sshExtension>("ssh");
   const hub = desktopExtension<typeof hubExtension>("hub");

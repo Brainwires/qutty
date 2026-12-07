@@ -22,6 +22,13 @@ Website: <https://qutty.org>
 - **Tiled or free-form, per workspace**: let Qutty lay the tiles out, or switch
   to the free-form view and move, resize, overlap, cascade and arrange them as
   windows inside the workspace.
+- **Startup and saved layouts**: Qutty brings back the last session like a
+  browser (web tiles at their pages, terminals in their folders, Coding tiles,
+  the maximized window), or opens a saved layout, or one empty window. Window →
+  Save Layout… keeps a window's arrangement; the built-in "Code + browse +
+  terminal" opens a maximized window with a web tile and a terminal on top and
+  Claude Code across the bottom
+  ([docs/startup-layouts.md](docs/startup-layouts.md)).
 - **Minimize, Maximize and Restore** on every tile: a minimized tile waits in
   the switcher bar with its shell running.
 - **Always on Top** per window (Window menu, or the layout menu), remembered by

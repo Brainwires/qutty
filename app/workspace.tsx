@@ -97,6 +97,8 @@ import {
   type TileControl,
 } from "../lib/workspace/tile-controls.ts";
 import { useSession } from "./use-session.ts";
+import { useLayouts } from "./use-layouts.tsx";
+import type { Arrangement } from "../lib/workspace/arrangement.ts";
 import { useTileMove } from "./use-tile-move.ts";
 import { WindowDrop } from "./window-drop.tsx";
 import type { TileArrival } from "../lib/session-client.ts";
@@ -223,6 +225,10 @@ function WorkspaceView() {
   const [platform, setPlatform] = useState<KeyPlatform>("mac");
   const [mqReducedMotion, setReducedMotion] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Window → Save Layout…'s name question is open (app/use-layouts.tsx). */
+  const [savingLayout, setSavingLayout] = useState(false);
+  /** Build a saved layout in this window (set once the layouts hook is up, below). */
+  const layoutRef = useRef<(layout: Arrangement) => void>(() => {});
   /** A Settings deep link: the `data-testid` of the control to show once the dialog is open. */
   const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
   /** The SSH tile whose port forwards are open. */
@@ -537,6 +543,8 @@ function WorkspaceView() {
   const arriveRef = useRef<(a: TileArrival) => string | null>(() => null);
   const session = useSession({
     arrive: (a) => arriveRef.current(a),
+    // Settings → Startup's layout, or Window → Open Layout's new window (app/use-layouts.tsx).
+    layout: (layout) => layoutRef.current(layout),
     manager: ready ? managerRef.current : null,
     state,
     seqRef,
@@ -702,7 +710,7 @@ function WorkspaceView() {
 
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
-    webDialog !== null || installer.dialog !== null;
+    webDialog !== null || installer.dialog !== null || savingLayout;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
     if (windowClose.asking) setSettingsOpen(false);
@@ -1351,6 +1359,28 @@ function WorkspaceView() {
     },
   });
   arriveRef.current = tileMove.arrive;
+  // Saved layouts: Window → Save Layout… / Open Layout, and the layout a new window opens.
+  const layouts = useLayouts({
+    session: ready ? managerRef.current?.backend.session : undefined,
+    manager: ready ? managerRef.current : null,
+    state,
+    tiles: view.tiles,
+    bounds,
+    run,
+    nextId: () => `t${++seqRef.current}`,
+    openTile,
+    openWebTile,
+    closeTile: closeTerminal,
+    sections: launcher.sections,
+    presets: state.settings.agentPresets,
+    openCodingAt: (id, spec) => agentsRef.current?.openCodingAt(id, spec),
+    askCoding: (agent, presetId, id) =>
+      agentsRef.current?.openLaunch(agent, presetId, id),
+    refocus,
+    saving: savingLayout,
+    setSaving: setSavingLayout,
+  });
+  layoutRef.current = layouts.apply;
   const nativeMenus = useNativeMenus({
     ready: ready && desktop,
     platform,
@@ -1368,6 +1398,7 @@ function WorkspaceView() {
     sourceControl: true,
     modalOpen,
     ...(pinInput ? { pin: pinInput } : {}),
+    layouts: layouts.menu,
     ...(tileMove.enabled && managerRef.current?.backend.session.moves
       ? { moves: managerRef.current.backend.session.moves }
       : {}),
@@ -1392,6 +1423,8 @@ function WorkspaceView() {
       onFocus: launcher.refresh,
       toggleZoomTogether: tileZoom.toggleTogether,
       toggleAlwaysOnTop: windowPin.toggle,
+      saveLayout: layouts.askSave,
+      openLayout: layouts.open,
     },
   });
   useDockCommands({
@@ -1595,6 +1628,11 @@ function WorkspaceView() {
         {...(pinInput
           ? { pin: { ...pinInput, onToggle: windowPin.toggle } }
           : {})}
+        layouts={{
+          items: layouts.menu,
+          onSave: layouts.askSave,
+          onOpen: layouts.open,
+        }}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}
         {...(monitor.meter ? { stats: sys.stats } : {})}
@@ -1863,6 +1901,8 @@ function WorkspaceView() {
         />
       )}
       {agentTiles.dialog}
+      {layouts.dialog}
+
       {installer.dialog && (
         <InstallDialog
           state={installer.dialog}

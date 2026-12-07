@@ -1,0 +1,214 @@
+// Settings → General → Startup: what Qutty opens when it starts (restore the last session, a saved
+// layout, or one empty window), "Restart programs from the + menu" for a restored session, and
+// the saved layouts (rename, delete, set as startup). All of it lives in the app process
+// (`layouts.json`, desktop/layouts.ts), read and changed here directly; the windows' Window menus
+// hear of a change (LAYOUTS_CHANGED, app/use-layouts.tsx).
+
+import { useEffect, useState } from "denext";
+import { getPtyBackend } from "../lib/pty-client.ts";
+import {
+  BUILTIN_LAYOUTS,
+  cleanLayoutName,
+  MAX_LAYOUT_NAME,
+} from "../lib/workspace/arrangement.ts";
+import {
+  deleteLayout,
+  type LayoutStore,
+  renameLayout,
+  STARTUP_MODES,
+  type StartupMode,
+  type StartupPrefs,
+} from "../lib/workspace/startup.ts";
+import { LAYOUTS_CHANGED } from "./use-layouts.tsx";
+
+const MODE_LABELS: Record<StartupMode, string> = {
+  restore: "Restore last session",
+  layout: "Open a saved layout",
+  empty: "One empty window",
+};
+
+const MODE_HINTS: Record<StartupMode, string> = {
+  restore:
+    "The windows open at the last quit come back with their tiles: web pages, terminals in their folders (kept shells reattach), Coding tiles, Source Control, the layout and whether the window was maximized.",
+  layout:
+    "One window opens with the layout. Save one with Window → Save Layout…; kept shells still come back in their own windows.",
+  empty: "One window with a new shell.",
+};
+
+export function StartupSettingsSection() {
+  const [store, setStore] = useState<LayoutStore | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(
+    null,
+  );
+  useEffect(() => {
+    let live = true;
+    getPtyBackend().session.layouts().then(
+      (s) => live && setStore(s),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (!store) return null;
+
+  const commit = (next: LayoutStore) => {
+    setStore(next);
+    void getPtyBackend().session.setLayouts(next).then((kept) => {
+      setStore(kept);
+      globalThis.dispatchEvent(new Event(LAYOUTS_CHANGED));
+    }, (e) => console.warn("settings: could not save the startup settings", e));
+  };
+  const setStartup = (patch: Partial<StartupPrefs>) =>
+    commit({ ...store, startup: { ...store.startup, ...patch } });
+  const layouts = [...BUILTIN_LAYOUTS, ...store.layouts];
+  const { startup } = store;
+  const startupLayout = layouts.find((l) => l.id === startup.layout);
+
+  return (
+    <div class="startup-settings" data-testid="startup-settings">
+      <label class="field">
+        <span class="field-label">When Qutty starts</span>
+        <select
+          class="field-select"
+          data-testid="setting-startup-mode"
+          value={startup.mode}
+          onChange={(e) => {
+            const mode = (e.target as HTMLSelectElement).value as StartupMode;
+            setStartup({
+              mode,
+              ...(mode === "layout" && !startupLayout
+                ? { layout: layouts[0]?.id ?? null }
+                : {}),
+            });
+          }}
+        >
+          {STARTUP_MODES.map((m) => (
+            <option value={m} key={m}>{MODE_LABELS[m]}</option>
+          ))}
+        </select>
+        <span class="field-hint">{MODE_HINTS[startup.mode]}</span>
+      </label>
+      {startup.mode === "layout" && (
+        <label class="field">
+          <span class="field-label">Layout</span>
+          <select
+            class="field-select"
+            data-testid="setting-startup-layout"
+            value={startupLayout?.id ?? ""}
+            onChange={(e) =>
+              setStartup({
+                layout: (e.target as HTMLSelectElement).value || null,
+              })}
+          >
+            {layouts.map((l) => (
+              <option value={l.id} key={l.id}>{l.name}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-restart-programs"
+          checked={startup.restartPrograms}
+          onChange={(e) =>
+            setStartup({
+              restartPrograms: (e.target as HTMLInputElement).checked,
+            })}
+        />
+        <span class="field-label">Restart programs from the + menu</span>
+        <span class="field-hint">
+          {startup.restartPrograms
+            ? "A restored terminal that ran a program from the + menu (Claude Code in a Terminal tile, say) runs it again in its folder. Other commands are never run again."
+            : "A restored terminal that ran a program from the + menu comes back as a shell in its folder."}
+        </span>
+      </label>
+      <div class="field">
+        <span class="field-label">Saved layouts</span>
+        <div class="layout-list" data-testid="layout-list">
+          {layouts.map((l) => {
+            const builtin = l.id.startsWith("builtin:");
+            const isStartup = startup.mode === "layout" &&
+              startup.layout === l.id;
+            const editing = renaming?.id === l.id;
+            return (
+              <div
+                class="layout-row"
+                data-testid="layout-row"
+                data-layout={l.id}
+                key={l.id}
+              >
+                {editing
+                  ? (
+                    <input
+                      type="text"
+                      class="text-input"
+                      data-testid="layout-rename-input"
+                      maxLength={MAX_LAYOUT_NAME}
+                      value={renaming.name}
+                      onInput={(e) =>
+                        setRenaming({
+                          id: l.id,
+                          name: (e.target as HTMLInputElement).value,
+                        })}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          const name = cleanLayoutName(renaming.name);
+                          if (name) commit(renameLayout(store, l.id, name));
+                          setRenaming(null);
+                        } else if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setRenaming(null);
+                        }
+                      }}
+                    />
+                  )
+                  : (
+                    <span class="layout-row-name" data-testid="layout-name">
+                      {l.name}
+                      {isStartup ? " (at startup)" : ""}
+                    </span>
+                  )}
+                {!isStartup && (
+                  <button
+                    type="button"
+                    class="btn-quiet"
+                    data-testid="layout-set-startup"
+                    onClick={() => setStartup({ mode: "layout", layout: l.id })}
+                  >
+                    Use at startup
+                  </button>
+                )}
+                {!builtin && !editing && (
+                  <button
+                    type="button"
+                    class="btn-quiet"
+                    data-testid="layout-rename"
+                    onClick={() => setRenaming({ id: l.id, name: l.name })}
+                  >
+                    Rename
+                  </button>
+                )}
+                {!builtin && (
+                  <button
+                    type="button"
+                    class="btn-quiet is-danger"
+                    data-testid="layout-delete"
+                    onClick={() => commit(deleteLayout(store, l.id))}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <span class="field-hint">
+          Window → Save Layout… saves the window you are in.
+        </span>
+      </div>
+    </div>
+  );
+}

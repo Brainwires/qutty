@@ -105,6 +105,15 @@ export interface SwitcherBarProps {
   workspaces?: ReactNode;
   /** The window's Always on Top (app/use-window-pin.ts); absent: no item, no glyph. */
   pin?: { pinned: boolean; support: PinSupport; onToggle(): void };
+  /**
+   * Save Layout… and the saved layouts (app/use-layouts.tsx), in the layout menu where the
+   * native Window menu does not have them; absent: none.
+   */
+  layouts?: {
+    items: readonly { id: string; name: string }[];
+    onSave(): void;
+    onOpen(id: string): void;
+  };
 }
 
 /**
@@ -871,6 +880,12 @@ export function SwitcherBar(props: SwitcherBarProps) {
                   }}
                 />
               )}
+              {!props.nativeMenus && props.layouts && (
+                <LayoutsMenuSection
+                  {...props.layouts}
+                  onPicked={() => setMenu("none")}
+                />
+              )}
               {!props.nativeMenus && (
                 <TilesMenuSection
                   view={view}
@@ -927,6 +942,51 @@ export function SwitcherBar(props: SwitcherBarProps) {
  * runtime cannot. `aria-disabled` rather than `disabled`: a disabled button shows no tooltip in
  * every WebView, and the tooltip is the why.
  */
+/** Save Layout… and Open Layout: <name> (the native Window menu's items, in-app). */
+function LayoutsMenuSection(props: {
+  items: readonly { id: string; name: string }[];
+  onSave(): void;
+  onOpen(id: string): void;
+  onPicked(): void;
+}) {
+  return (
+    <div class="menu-section" data-testid="layouts-menu">
+      <div class="menu-sep" role="separator" />
+      <div class="menu-heading">Layouts</div>
+      <button
+        type="button"
+        role="menuitem"
+        class="menu-item"
+        data-testid="layout-save"
+        onClick={() => {
+          props.onPicked();
+          props.onSave();
+        }}
+      >
+        <span class="menu-check" aria-hidden="true" />
+        <span class="menu-label">Save Layout…</span>
+      </button>
+      {props.items.map((l) => (
+        <button
+          type="button"
+          role="menuitem"
+          class="menu-item"
+          data-testid="layout-open"
+          data-layout={l.id}
+          key={l.id}
+          onClick={() => {
+            props.onPicked();
+            props.onOpen(l.id);
+          }}
+        >
+          <span class="menu-check" aria-hidden="true" />
+          <span class="menu-label">Open Layout: {l.name}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function PinMenuSection(props: {
   pinned: boolean;
   support: PinSupport;
