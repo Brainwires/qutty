@@ -353,19 +353,20 @@ function viewport(): { width: number; height: number } {
   return { width: globalThis.innerWidth, height: globalThis.innerHeight };
 }
 
-/** Where to draw the spotlight and the card for `el` (`null`: in the middle). */
+/**
+ * Where to draw the spotlight and the card for `el` (`null`: in the middle), or `null` to keep
+ * them where they are: the target went away (a press on the card closed the menu it pointed at),
+ * and a card that jumped then would move out from under that press before its click.
+ */
 function layoutFor(
   el: HTMLElement | null,
   card: HTMLElement,
   step: TourStep,
-): Layout {
+): Layout | null {
   const size = { width: card.offsetWidth, height: card.offsetHeight };
   const view = viewport();
-  const target = el && el.isConnected
-    ? el
-    : step.target
-    ? findTarget(step.target)
-    : null;
+  if (el && !el.isConnected) return null;
+  const target = el;
   if (!target) {
     return { spot: null, card: centerCard(size, view), anchor: null };
   }
@@ -409,7 +410,7 @@ function TourCard(props: {
       const card = props.cardRef.current;
       if (!card) return;
       const next = layoutFor(props.el, card, step);
-      setLayout((cur) => (sameLayout(cur, next) ? cur : next));
+      if (next) setLayout((cur) => (sameLayout(cur, next) ? cur : next));
     };
     measure();
     if (props.el) {
