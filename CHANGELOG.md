@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.32 — 2026-12-07
+
 - Browser basics (docs/browser.md). Settings → Links & web has a Browser
   section: the home page (the new Qutty start page, a web page, or Blank; a home
   page set before is kept) and the default search engine (Google, DuckDuckGo,
