@@ -46,6 +46,8 @@ import { groupById } from "../lib/workspace/groups.ts";
 import { newGroupId } from "../lib/workspace/group-defs.ts";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
 import { lastCodingFolder } from "./use-agent-tiles.tsx";
+import { getWindowProfile } from "./web-stores.ts";
+import { withProfileQuery } from "../lib/web/profiles.ts";
 
 /** Fired on `globalThis` when Settings → Startup changed the saved layouts. */
 export const LAYOUTS_CHANGED = "qutty:layouts-changed";
@@ -237,7 +239,7 @@ export function useLayouts(host: LayoutHost): LayoutsView {
     if (!layout || !h.session) return;
     if (h.session.multiWindow) {
       void h.session.newWindow(
-        layoutQuery(layout.id),
+        withProfileQuery(layoutQuery(layout.id), layout.browserProfile),
         layout.window.maximized ? undefined : layout.window,
       ).catch((e) => console.warn("layouts: could not open a window", e));
       return;
@@ -298,6 +300,7 @@ export function useLayouts(host: LayoutHost): LayoutsView {
       tiles,
       bounds: h.bounds,
       gap: h.state.settings.layout.gap,
+      browserProfile: getWindowProfile(),
     });
     if (!layout) {
       return scope === null

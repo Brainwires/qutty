@@ -100,6 +100,39 @@ Windows), or New Private Window in a web tile's ⋯ menu.
 - It still reads your bookmarks and History (the start page and suggestions show
   them), and a bookmark added there is kept.
 
+## Profiles
+
+Separate web identities, like Chrome's and Edge's profiles. Settings → Links &
+web → Profiles lists them: add one, rename it, pick its colour, open a window
+with it, or delete it.
+
+- **Default** is always there and is your existing data: the partition web tiles
+  always used (`qutty-web`) and the stores' existing keys. Nothing moves, so an
+  existing install sees no change until it adds a profile. Default cannot be
+  deleted.
+- **Per profile:** cookies, logins and site data (a persistent partition,
+  `persist:profile-<id>`), History and visit counts, bookmarks, favicons, the
+  sites taken off the start page, remembered permission answers and site zoom.
+  Downloads, settings, search engine and home page are shared.
+- **A window has a profile.** Window → New Window: <profile> (shown once there
+  is more than Default) or "Open window" in Settings opens one; its web tiles
+  use the profile. The bar has the profile's colour on its edge and a chip with
+  its name. Shell → New Window and ⌘N open a Default window.
+- **It comes back.** The profile is saved with the window's workspace (a
+  relaunch, Reopen Closed Window, the Dock and the Workspaces menu bring the
+  window back with it) and with a layout saved from the window (Window → Open
+  Layout opens it in that profile).
+- **Moving a web tile** to a window with another profile reloads its page in
+  that profile, as moving one between a private and a normal window does.
+- **Deleting** asks first. It deletes the profile's History, bookmarks,
+  favicons, permissions and zoom, and its files in the app-support folder
+  (`profiles/<id>/`). Its cookies and site data are cleared when the runtime can
+  clear a partition (`clearWebViewData`, not in Denext 4.25.3); until then they
+  stay on disk, unused, and Settings says so. The profile a window uses cannot
+  be deleted from that window; other windows using it keep their tiles.
+- A private window is private whatever profile it came from: it uses an
+  in-memory partition and records nothing.
+
 ## For developers
 
 - `lib/web/url.ts`: the address heuristics (`addressToUrl`, `looksLikeAddress`)
@@ -112,4 +145,15 @@ Windows), or New Private Window in a web tile's ⋯ menu.
 - `lib/web/private.ts`: private windows: the query, the partition, what is
   recorded (`webRecording`, `recordIf`).
 - `lib/web/clear-data.ts`: the clear-data capability gate.
-- `app/start-page.tsx`, `app/history-dialog.tsx`, `app/browser-settings.tsx`.
+- `lib/web/profiles.ts`: profiles: the list (`sanitizeProfiles`), the partition
+  (`profilePartition`), and the `profiles/<id>/` namespace every per-profile
+  store uses: localStorage keys (`profileStorageKey`), secure-store keys
+  (`profileSecretKey`, for saved passwords and passkeys) and app-support files
+  (`profileFilePath`). Default's names are the existing ones.
+- `lib/web/synced.ts` `profileSyncedStore` and `app/web-stores.ts`: the stores
+  keyed by the window's profile (`getWindowProfile`, `setWindowProfile`).
+- `desktop/profiles.ts`: `profiles.json` and a deleted profile's files;
+  `ProfileKeeper.onDeleted` lets a feature that keeps secrets per profile wipe
+  them.
+- `app/start-page.tsx`, `app/history-dialog.tsx`, `app/browser-settings.tsx`,
+  `app/profile-settings.tsx`, `app/use-profiles.ts`.

@@ -20,8 +20,11 @@ import {
   loadWorkspaceLayout,
   planRestore,
   saveWorkspaceLayout,
+  snapshotBrowserProfile,
   snapshotOf,
 } from "../lib/workspace/session.ts";
+import { getWindowProfile, setWindowProfile } from "./web-stores.ts";
+import { withProfileQuery } from "../lib/web/profiles.ts";
 import {
   type SettingsStorage,
   shownFocus,
@@ -130,11 +133,17 @@ export function useSession(opts: {
     const session = m.backend.session;
     const plan = planRestore(joined.snapshot, joined.ptys);
     setRestored(plan !== null);
+    // The window's browser profile (lib/web/profiles.ts): the one its workspace was saved with,
+    // else (nothing to restore) the one its layout names; a window opened for a profile keeps
+    // that one. Set before any web tile shows, so the tiles and the stores use it from the start.
+    const savedProfile = snapshotBrowserProfile(joined.snapshot) ??
+      (plan ? undefined : layout?.browserProfile);
+    if (savedProfile) setWindowProfile(savedProfile);
     if (plan && layout && joined.startup?.layout === layout) {
       // The launch's layout, but this window has tiles to show (shells kept running): the layout
       // opens in a window of its own.
       void session.newWindow(
-        layoutQuery(layout.id),
+        withProfileQuery(layoutQuery(layout.id), layout.browserProfile),
         layout.window.maximized ? undefined : layout.window,
       ).catch((e) => console.warn("session: could not open the layout", e));
     }
@@ -289,6 +298,7 @@ export function useSession(opts: {
         },
         (id) => o.chat?.rows(id) ?? [],
         maximized === undefined ? undefined : { maximized },
+        getWindowProfile(),
       );
       // The moved-in tiles this snapshot shows: the app process stops keeping them.
       const arrived = [...unsavedMovesRef.current].filter(([, id]) =>

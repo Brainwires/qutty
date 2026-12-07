@@ -126,3 +126,53 @@ export function syncedStore<T>(
     },
   };
 }
+
+/** The profile a window's stores follow (app/web-stores.ts): read, and heard when it changes. */
+export interface ProfileRef {
+  get(): string | undefined;
+  subscribe(fn: () => void): () => void;
+}
+
+/**
+ * A value kept per browser profile (lib/web/profiles.ts): the store on `keyOf(profile)` for the
+ * profile `profile` names now, each made once. Default's key is the store's own (today's data);
+ * another profile's is its own, so writes in one are never seen in another. A follower hears the
+ * new profile's value when the window's profile changes (only once, as its workspace is joined).
+ */
+export function profileSyncedStore<T>(
+  keyOf: (profile: string | undefined) => string,
+  sanitize: (raw: unknown) => T,
+  profile: ProfileRef,
+  env?: { storage?: SyncStorage | null; events?: SyncEvents | null },
+): SyncedStore<T> {
+  const stores = new Map<string, SyncedStore<T>>();
+  const current = (): SyncedStore<T> => {
+    const key = keyOf(profile.get());
+    let s = stores.get(key);
+    if (!s) {
+      s = env ? syncedStore(key, sanitize, env) : syncedStore(key, sanitize);
+      stores.set(key, s);
+    }
+    return s;
+  };
+  return {
+    get: () => current().get(),
+    set: (next) => current().set(next),
+    subscribe(fn) {
+      let store = current();
+      let off = store.subscribe(fn);
+      const offProfile = profile.subscribe(() => {
+        const now = current();
+        if (now === store) return;
+        off();
+        store = now;
+        off = store.subscribe(fn);
+        fn(store.get());
+      });
+      return () => {
+        offProfile();
+        off();
+      };
+    },
+  };
+}

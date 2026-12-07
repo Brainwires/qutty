@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Browser profiles (docs/browser.md): separate web identities, like Chrome's and
+  Edge's profiles. Each has its own cookies and logins, History, bookmarks,
+  favicons, site permissions and site zoom. Add, rename, colour and delete them
+  in Settings → Links & web → Profiles; open a window with one there or with
+  Window → New Window: <profile>. A window's web tiles use its profile, its bar
+  shows the profile's colour and name, and the profile comes back with the
+  window and with saved layouts. A web tile moved to a window with another
+  profile reloads in that one. Your existing data is the "Default" profile:
+  nothing changes until you add another.
+
 ## 0.8.32 — 2026-12-07
 
 - Browser basics (docs/browser.md). Settings → Links & web has a Browser
