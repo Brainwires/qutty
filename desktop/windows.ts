@@ -30,6 +30,28 @@ export function dockReopenWindow(
 }
 
 /**
+ * Settings → Startup → "Restore last session": reopen the keyed windows open at the last quit
+ * (`windows.lastSession()`, at their saved frames), as Denext's `restoreWindows` did; a key already
+ * open (the main window) is skipped. Each page then rebuilds its workspace (desktop/layouts.ts).
+ * How many opened.
+ */
+export function reopenLastSession(
+  windows: Pick<DesktopWindows, "lastSession" | "byKey" | "open">,
+): number {
+  let n = 0;
+  for (const { key, url } of windows.lastSession()) {
+    if (windows.byKey(key)) continue;
+    try {
+      windows.open({ url, key, title: "Qutty" });
+      n++;
+    } catch (err) {
+      console.error(`window ${key}: could not reopen it`, err);
+    }
+  }
+  return n;
+}
+
+/**
  * Forget the window key of every workspace ended for good (its terminals were killed): it leaves
  * Reopen Closed Window, the Dock's reopen and the session restored at the next launch
  * (`windows.forget`). A workspace shown in a window is ended only once that window has closed

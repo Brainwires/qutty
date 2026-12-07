@@ -662,6 +662,16 @@ export class WorkspaceRegistry {
     return out;
   }
 
+  /**
+   * Every workspace with a snapshot (the session record a relaunch restores from,
+   * desktop/layouts.ts): its id, name and the page's last snapshot.
+   */
+  snapshots(): { id: string; name: string; snapshot: unknown }[] {
+    return [...this.#workspaces.values()]
+      .filter((ws) => ws.snapshot !== null && ws.snapshot !== undefined)
+      .map((ws) => ({ id: ws.id, name: ws.name, snapshot: ws.snapshot }));
+  }
+
   /** Forget everything (the app is quitting; tests). */
   clear(): void {
     this.#workspaces.clear();

@@ -36,8 +36,10 @@ import { workspaces } from "./desktop/workspace-host.ts";
 import {
   dockReopenWindow,
   forgetEndedWorkspaces,
+  reopenLastSession,
   shareRuntimeWindows,
 } from "./desktop/windows.ts";
+import { startupKeeper } from "./desktop/layouts.ts";
 import { trayIcons, trayMenu, trayMode } from "./desktop/tray.ts";
 import {
   dockCommands,
@@ -76,7 +78,14 @@ const app = await runDesktop({
 });
 
 if (!app.sidecarChild) {
+  // Settings → Startup (desktop/layouts.ts): restore the windows open at the last quit (each with
+  // its tiles), or open a saved layout / one empty window in the first window instead.
+  void startupKeeper().decide(app.windows.lastSession().map((w) => w.key))
+    .then((action) => {
+      if (action.kind === "restore") reopenLastSession(app.windows);
+    }, (err) => console.error("startup: could not restore the session", err));
   forgetEndedWorkspaces(workspaces, app.windows);
+
   shareRuntimeWindows(app.windows);
   // A window closing hands the keyboard to the one used last (desktop/focus-after-close.ts): the
   // `session` extension follows the windows opened from now on, these were open before.

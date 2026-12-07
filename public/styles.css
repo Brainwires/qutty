@@ -1875,6 +1875,46 @@ kbd {
 .close-window-gap {
   flex: 1;
 }
+/* Window → Save Layout… (app/save-layout-dialog.tsx) */
+.modal.save-layout {
+  width: min(calc(440px * var(--ui-scale)), 100%);
+}
+.save-layout-body > .field-hint,
+.save-layout-body > .field,
+.save-layout-error {
+  margin: 0 calc(16px * var(--ui-scale)) calc(12px * var(--ui-scale));
+}
+.save-layout-body > .field-hint {
+  display: block;
+  line-height: 1.45;
+}
+.save-layout-error {
+  color: var(--danger, #e5534b);
+  font-size: calc(12px * var(--ui-scale));
+}
+/* Settings → Startup's saved layouts (app/startup-settings.tsx) */
+.layout-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--ui-scale));
+  margin: calc(6px * var(--ui-scale)) 0;
+}
+.layout-row {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--ui-scale));
+}
+.layout-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+.layout-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* "Claude Code isn't installed. Install it now?" (app/install-dialog.tsx) */
 .modal.install-dialog {
   width: min(480px, 100%);

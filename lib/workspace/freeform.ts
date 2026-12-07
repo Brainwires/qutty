@@ -15,6 +15,7 @@
 
 import type { Rect } from "../layout/mod.ts";
 import { DEFAULT_UI_METRICS } from "./ui-scale.ts";
+import { type FracRect, fracToRect, sanitizeFracRect } from "./arrangement.ts";
 
 /** How a workspace shows its tiles. */
 export type ViewMode = "tiled" | "freeform";
@@ -41,6 +42,11 @@ export interface FreeformState {
   z: string[];
   /** The tile maximized over the whole area (MDI maximize), else `null`. */
   maximized: string | null;
+  /**
+   * Tiles placed by a saved layout (lib/workspace/arrangement.ts): their rects as shares of the
+   * area, drawn scaled to it (over `rects`) until the tile is moved or resized.
+   */
+  fracs?: Record<string, FracRect>;
 }
 
 /** No free-form geometry yet. */
@@ -376,21 +382,62 @@ export function setRect(
   if (!isRect(rect)) return ff;
   const r = rounded(rect);
   const cur = ff.rects[id];
-  if (cur && cur.x === r.x && cur.y === r.y && cur.w === r.w && cur.h === r.h) {
+  const frac = ff.fracs?.[id] !== undefined;
+  if (
+    !frac && cur && cur.x === r.x && cur.y === r.y && cur.w === r.w &&
+    cur.h === r.h
+  ) {
     return ff;
   }
-  return { ...ff, rects: { ...ff.rects, [id]: r } };
+  return withoutFracs({ ...ff, rects: { ...ff.rects, [id]: r } }, [id]);
+}
+
+/** `ff` without the layout fractions of `ids` (they keep their px rects from now on). */
+export function withoutFracs(
+  ff: FreeformState,
+  ids: Iterable<string>,
+): FreeformState {
+  if (!ff.fracs) return ff;
+  const fracs = { ...ff.fracs };
+  let changed = false;
+  for (const id of ids) {
+    if (id in fracs) {
+      delete fracs[id];
+      changed = true;
+    }
+  }
+  if (!changed) return ff;
+  const { fracs: _old, ...rest } = ff;
+  return Object.keys(fracs).length > 0 ? { ...rest, fracs } : rest;
+}
+
+/** `ff` with tiles placed by a saved layout: their fraction rects, none maximized. */
+export function setFracs(
+  ff: FreeformState,
+  fracs: Readonly<Record<string, FracRect>>,
+): FreeformState {
+  const clean: Record<string, FracRect> = {};
+  for (const [id, f] of Object.entries(fracs)) {
+    const r = sanitizeFracRect(f);
+    if (r) clean[id] = r;
+  }
+  if (Object.keys(clean).length === 0) return ff;
+  return { ...ff, fracs: { ...ff.fracs, ...clean }, maximized: null };
 }
 
 /** `ff` without tile `id` (it closed). */
 export function dropTile(ff: FreeformState, id: string): FreeformState {
-  if (!ff.rects[id] && !ff.z.includes(id) && ff.maximized !== id) return ff;
+  if (
+    !ff.rects[id] && !ff.z.includes(id) && ff.maximized !== id &&
+    ff.fracs?.[id] === undefined
+  ) return ff;
   const { [id]: _gone, ...rects } = ff.rects;
-  return {
+  return withoutFracs({
+    ...ff,
     rects,
     z: ff.z.filter((x) => x !== id),
     maximized: ff.maximized === id ? null : ff.maximized,
-  };
+  }, [id]);
 }
 
 /** `ff` with tile `id` maximized (`on`) or not. */
@@ -441,7 +488,8 @@ export function placeFreeform(
   const placed: Record<string, Rect> = {};
   let below: Rect | undefined;
   for (const id of order) {
-    const stored = ff.rects[id];
+    const frac = ff.fracs?.[id];
+    const stored = frac ? fracToRect(frac, bounds, gap) : ff.rects[id];
     const r = stored
       ? clampRect(stored, bounds, min, head)
       : (placed[id] = cascadeNext(below, bounds, min, gap, head));
@@ -481,5 +529,18 @@ export function sanitizeFreeform(
   const maximized = typeof v.maximized === "string" && ids.has(v.maximized)
     ? v.maximized
     : null;
-  return { rects, z, maximized };
+  const fracs: Record<string, FracRect> = {};
+  const rawFracs = typeof v.fracs === "object" && v.fracs !== null
+    ? v.fracs as Record<string, unknown>
+    : {};
+  for (const [id, f] of Object.entries(rawFracs)) {
+    const r = ids.has(id) ? sanitizeFracRect(f) : undefined;
+    if (r) fracs[id] = r;
+  }
+  return {
+    rects,
+    z,
+    maximized,
+    ...(Object.keys(fracs).length > 0 ? { fracs } : {}),
+  };
 }

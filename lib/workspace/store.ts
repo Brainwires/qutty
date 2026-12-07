@@ -1416,6 +1416,7 @@ function reduceCore(
     case "setDefaultView":
     case "freeformRect":
     case "freeformSeed":
+    case "freeformFracs":
     case "arrange":
       return reduceView(state, action);
     case "setBarPosition":

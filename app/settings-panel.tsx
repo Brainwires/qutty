@@ -87,6 +87,7 @@ import { MonitorSettingsSection } from "./monitor-settings.tsx";
 import { ScmSettingsSection } from "./scm-settings.tsx";
 import type { ScmSettings } from "../lib/scm/worktrees.ts";
 import { WindowSettingsSection } from "./window-settings.tsx";
+import { StartupSettingsSection } from "./startup-settings.tsx";
 import { TileSettingsSection } from "./tile-settings.tsx";
 import { SettingsGroup, SettingsNav } from "./settings-ui.tsx";
 import type { ActivitySettings, TileTitle } from "../lib/workspace/activity.ts";
@@ -467,6 +468,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
             />
           </SettingsGroup>
         )}
+        <SettingsGroup title="Startup" testid="startup-section">
+          <StartupSettingsSection />
+        </SettingsGroup>
         <SettingsGroup title="New tiles">
           <PlusOpensField
             value={settings.plusOpens}

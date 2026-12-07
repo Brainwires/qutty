@@ -12,6 +12,28 @@
   Settings → General → Take the tour. → or Enter moves on, ← goes back, Esc ends
   it. Shortcuts in it use your OS's keys. Skins can style it as
   `[data-part="tour"]`, `tour-spotlight` and `tour-tooltip`.
+- Startup (Settings → General → Startup): choose what Qutty opens when it
+  starts: Restore last session (the default), Open a saved layout, or One empty
+  window.
+- Restore last session now brings everything back after a quit, like a browser:
+  web tiles at their pages, terminals as new shells in the folder they were in
+  (kept shells still reattach), Coding tiles resumed per "Resume agents after
+  restart", Source Control tiles, the layout, and whether the window was
+  maximized. A terminal that ran a program from the + menu comes back as a shell
+  in its folder, or runs it again with the new "Restart programs from the +
+  menu"; other commands are never run again, and SSH tiles wait for Reconnect.
+- Saved layouts: Window → Save Layout… keeps the window's arrangement (maximized
+  or its size, where each tile is, and what each starts: a URL, a terminal's
+  shell, folder and + program, a Coding tile's backend, folder and preset, a
+  Source Control repository; never terminal contents or sign-ins). Window → Open
+  Layout opens one in a new window; Settings → Startup renames, deletes, or uses
+  one at startup. A layout opens in the free-form view with its proportions kept
+  as the window changes size.
+- Built-in layout "Code + browse + terminal": a maximized window with a web tile
+  top-left, a terminal top-right and a Claude Code Coding tile across the bottom
+  30%.
+- Windows can be maximized (not full screen) by a layout or a restored session:
+  macOS zooms to the screen's visible frame, Windows and Linux maximize.
 
 ## 0.8.27 — 2026-12-05
 
