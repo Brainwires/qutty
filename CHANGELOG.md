@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.28 — 2026-12-07
+
 - A tour of the app for new users. It walks through tiles, the + menu (opened so
   you can see what's in it), the switcher bar, layouts, a tile's header, Coding
   tiles, agents talking through the hub, the companion, Source Control and
