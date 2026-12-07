@@ -1,0 +1,3 @@
+name,url,username,password,note
+example.com,https://example.com/,ada@example.com,Fixture-Pass-1,
+shop.example.net,https://shop.example.net/cart,shopper,Fixture-Pass-4,

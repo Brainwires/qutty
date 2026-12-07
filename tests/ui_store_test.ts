@@ -276,6 +276,7 @@ Deno.test("settings: the theme and the Settings tab sanitise, reduce and persist
     "layout",
     "tiles",
     "links",
+    "passkeys",
     "sandbox",
     "agents",
     "companion",

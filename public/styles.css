@@ -7911,6 +7911,87 @@ pre.agent-detail {
   padding: 2px 8px;
 }
 
+/* Settings → Passwords & passkeys → Passwords (app/password-settings.tsx). */
+.password-tools,
+.password-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.password-search {
+  flex: 1;
+  min-width: 120px;
+}
+.password-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.password {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.password-what {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.password-site,
+.password-user,
+.password-note,
+.password-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.password-site {
+  color: var(--text);
+}
+.password-user,
+.password-note {
+  color: var(--text-2);
+}
+.password-value {
+  color: var(--text);
+  user-select: all;
+}
+.password-reused {
+  color: var(--amber);
+  font-style: italic;
+}
+.password-actions {
+  display: flex;
+  gap: 4px;
+}
+.password .btn-quiet,
+.password-confirm .btn-quiet,
+.password-import .btn-quiet {
+  padding: 2px 8px;
+}
+.password-editor {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.password-editor input {
+  flex: 1;
+  min-width: 120px;
+}
+.password-confirm,
+.password-import {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+}
+
 /* Settings → Agents → Presets (app/agent-presets-settings.tsx). */
 .agent-preset-list {
   display: flex;

@@ -83,6 +83,7 @@ import type { LinkSettings } from "../lib/links.ts";
 import { LinksSettingsSection } from "./links-settings.tsx";
 import { BrowserSettingsSection } from "./browser-settings.tsx";
 import { SitePermissionsSection } from "./site-permissions-settings.tsx";
+import { PasswordSettingsSection } from "./password-settings.tsx";
 import { Modal } from "./modal.tsx";
 import { MonitorSettingsSection } from "./monitor-settings.tsx";
 import { ScmSettingsSection } from "./scm-settings.tsx";
@@ -183,6 +184,7 @@ const TAB_LABELS: Record<SettingsTab, string> = {
   layout: "Layout",
   tiles: "Tiles",
   links: "Links & web",
+  passkeys: "Passwords & passkeys",
   sandbox: "Sandbox",
   agents: "Agents",
   companion: "Companion",
@@ -377,7 +379,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
     if (props.target) setPending(props.target);
   }, [props.target]);
 
-  const tabs = SETTINGS_TABS.filter((t) => t !== "agents" || props.backend);
+  const tabs = SETTINGS_TABS.filter((t) =>
+    (t !== "agents" && t !== "passkeys") || props.backend
+  );
   const tab = tabs.includes(settings.settingsTab)
     ? settings.settingsTab
     : "general";
@@ -824,6 +828,14 @@ export function SettingsPanel(props: SettingsPanelProps) {
           <SitePermissionsSection />
         </SettingsGroup>
       </>
+    ),
+    passkeys: props.backend && (
+      <SettingsGroup title="Passwords" testid="passwords-section">
+        <PasswordSettingsSection
+          passwords={props.backend.passwords}
+          active={tab === "passkeys"}
+        />
+      </SettingsGroup>
     ),
     sandbox: (
       <SettingsGroup title="Shared container" testid="sandbox-section">

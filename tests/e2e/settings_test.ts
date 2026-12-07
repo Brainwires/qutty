@@ -585,4 +585,133 @@ suite("settings", (test) => {
     },
     { query: "codexTrust=untrusted" },
   );
+
+  // ---- Passwords & passkeys -----------------------------------------------------------------
+
+  test("passwords: import a CSV, reveal only after a confirmation, delete after one", async (app) => {
+    await app.openSettings("passkeys");
+    const rows = () =>
+      app.eval(() =>
+        document.querySelectorAll("[data-testid=password]").length
+      );
+    await waitFor(async () => (await rows()) === 3, 3000, "the demo's three");
+    // Two demo passwords share a value: the local reuse check marks both.
+    assertEquals(
+      await app.eval(() =>
+        document.querySelectorAll("[data-testid=password-reused]").length
+      ),
+      2,
+    );
+
+    // Import: the fixture CSV through the page's file input (the demo's import path).
+    const csv = Deno.readTextFileSync(
+      new URL("../fixtures/passwords/edge.csv", import.meta.url),
+    );
+    await app.eval((text: string) => {
+      const input = document.querySelector<HTMLInputElement>(
+        "[data-testid=passwords-import-file]",
+      )!;
+      const dt = new DataTransfer();
+      dt.items.add(
+        new File([text], "Edge Passwords.csv", { type: "text/csv" }),
+      );
+      input.files = dt.files;
+      // A real pick fires both (Denext's onChange listens to `input`); the handler clears the
+      // input, so the second finds no file.
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, csv);
+    await waitFor(
+      () => app.exists("[data-testid=passwords-import-counts]"),
+      3000,
+      "the import preview",
+    );
+    assertStringIncludes(
+      await textOf(app, "[data-testid=passwords-import-counts]"),
+      "2 passwords found: 1 new · 1 updated · 0 already saved",
+    );
+    assertEquals(await rows(), 3, "nothing saved before Import");
+    await app.click("[data-testid=passwords-import-commit]");
+    await waitFor(async () => (await rows()) === 4, 3000, "the imported entry");
+    assertStringIncludes(
+      await app.eval(() =>
+        [...document.querySelectorAll("[data-testid=password]")]
+          .map((e) => e.textContent).join("|")
+      ),
+      "shop.example.net",
+    );
+    // The plain-text file: the offer to move it to the Trash.
+    await app.click("[data-testid=passwords-import-trash]");
+    await waitFor(
+      () => app.exists("[data-testid=passwords-import-trashed]"),
+      2000,
+      "moved to the Trash",
+    );
+
+    // Reveal asks first; Cancel shows nothing.
+    const first = "[data-testid=password]:first-child";
+    await app.click(`${first} [data-testid=password-reveal]`);
+    await waitFor(
+      () => app.exists("[data-testid=password-confirm]"),
+      2000,
+      "the reveal confirmation",
+    );
+    assertEquals(await app.exists("[data-testid=password-value]"), false);
+    await app.click("[data-testid=password-confirm-cancel]");
+    await waitFor(
+      async () => !(await app.exists("[data-testid=password-confirm]")),
+      2000,
+      "the confirmation gone",
+    );
+    assertEquals(await app.exists("[data-testid=password-value]"), false);
+    await app.click(`${first} [data-testid=password-reveal]`);
+    await waitFor(
+      () => app.exists("[data-testid=password-confirm-ok]"),
+      2000,
+      "the confirmation again",
+    );
+    await app.click("[data-testid=password-confirm-ok]");
+    await waitFor(
+      () => app.exists("[data-testid=password-value]"),
+      2000,
+      "the value shown",
+    );
+    assert((await textOf(app, "[data-testid=password-value]")).length > 0);
+
+    // Delete asks first too.
+    await app.click(`${first} [data-testid=password-delete]`);
+    await waitFor(
+      () => app.exists("[data-testid=password-confirm-ok]"),
+      2000,
+      "the delete confirmation",
+    );
+    assertEquals(await rows(), 4, "nothing deleted before the confirmation");
+    await app.click("[data-testid=password-confirm-ok]");
+    await waitFor(async () => (await rows()) === 3, 3000, "one deleted");
+
+    // Search narrows the list.
+    await app.eval(() => {
+      const el = document.querySelector<HTMLInputElement>(
+        "[data-testid=passwords-search]",
+      )!;
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!;
+      setter.call(el, "shop");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await waitFor(async () => (await rows()) === 1, 2000, "one match");
+
+    // The switch and the Never list.
+    assertEquals(
+      await app.eval(() =>
+        document.querySelector<HTMLInputElement>(
+          "[data-testid=setting-passwords-offer]",
+        )!.checked
+      ),
+      true,
+    );
+    assertEquals(await app.exists("[data-testid=password-never]"), true);
+  });
 });

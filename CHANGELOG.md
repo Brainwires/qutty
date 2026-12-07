@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Saved passwords (docs/browser.md). Settings → Passwords & passkeys lists them
+  with search, Show and Copy (after a confirmation), Edit and Delete, the "Offer
+  to save passwords" switch and the "Never save" sites. Import… reads Chrome,
+  Edge, Safari, Firefox, 1Password and Bitwarden CSV exports with a preview
+  first, then offers to move the plain-text file to the Trash; Export… writes a
+  CSV behind a strong warning. Passwords used on more than one site are marked
+  (checked on this computer only). Values live in the OS secure store only.
+  Filling and saving in web tiles arrive with the runtime's autofill hook.
+
 ## 0.8.32 — 2026-12-07
 
 - Browser basics (docs/browser.md). Settings → Links & web has a Browser

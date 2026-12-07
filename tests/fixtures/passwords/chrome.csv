@@ -1,0 +1,5 @@
+name,url,username,password,note
+example.com,https://example.com/login,ada@example.com,Fixture-Pass-1,
+git.example.org,https://git.example.org/,ada,"Fixture,Pass""2",Work account
+android app,android://abc@com.example.app/,ada,Fixture-Pass-3,
+nopass.example.com,https://nopass.example.com/,ada,,

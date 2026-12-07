@@ -1,0 +1,6 @@
+name,url,username,password,note
+ok.example.com,https://ok.example.com/,ok,Fixture-Pass-10,
+too,few,columns
+not a url,notaurl,ada,Fixture-Pass-11,
+,,ada,Fixture-Pass-12,
+extra.example.com,https://extra.example.com/,ada,Fixture-Pass-13,,extra

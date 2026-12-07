@@ -100,6 +100,50 @@ Windows), or New Private Window in a web tile's ⋯ menu.
 - It still reads your bookmarks and History (the start page and suggestions show
   them), and a bookmark added there is kept.
 
+## Saved passwords
+
+Settings → Passwords & passkeys → Passwords. Qutty is the password manager of
+its web tiles.
+
+- **Where they live.** Each password is in the OS secure store (the macOS
+  Keychain, the Windows credential vault, the Linux Secret Service), in the
+  `passwords` extension's own namespace, which no page can read. The list of
+  sites, user names, dates and notes is `passwords.json` in the app-support
+  folder, and never holds a password.
+- **Which site gets which.** A page is offered the passwords saved for its exact
+  origin first, then those of the same site (the registrable domain, from the
+  Public Suffix List: `accounts.example.com` and `example.com`). http and https
+  never mix, and a look-alike domain is another site. The page's origin is the
+  web engine's, never what the page says.
+- **Filling needs you.** A password is filled only when you click the key in a
+  field or pick an account in the chooser. It is never filled on its own when a
+  page loads: an injected or invisible form on a site you trust would otherwise
+  collect it with nobody at the keyboard. There is no setting to change that.
+- **Hints.** `autocomplete="new-password"` fields are offered a strong generated
+  password (20 characters by default, no look-alike characters, within the
+  field's `minlength`, `maxlength` and `pattern`); `one-time-code` fields are
+  left alone.
+- **Saving.** After you sign in, Qutty asks "Save password for <site>?" with
+  Save, Never for this site, and Not now; a changed password asks to update. The
+  Never list is in Settings. "Offer to save passwords" turns the question off.
+- **Private windows** never save and never ask to; saved passwords can still be
+  filled there.
+- **Reveal, copy and export** ask first, in the OS's own dialog. Export writes a
+  plain-text CSV (Chrome's format, which every manager imports), behind a strong
+  warning; OS user verification (Touch ID, Windows Hello) is added when the
+  runtime can ask for it.
+- **Import** reads CSV exports of Chrome, Edge, Safari, Firefox, 1Password (7
+  and 8) and Bitwarden, told apart by their header. A preview counts what is
+  new, updated or already saved, and lists the lines it skips; nothing is saved
+  until you press Import. Then Qutty offers to move the CSV, which holds every
+  password in plain text, to the Trash.
+- **Reuse check.** Passwords used on more than one site are marked. The check
+  runs on this computer only; nothing is sent anywhere.
+
+Autofill in web tiles waits for the runtime's autofill hook (form detection and
+fill in an isolated world); the list, import, export, generator and save logic
+are in place for it.
+
 ## For developers
 
 - `lib/web/url.ts`: the address heuristics (`addressToUrl`, `looksLikeAddress`)
@@ -112,4 +156,10 @@ Windows), or New Private Window in a web tile's ⋯ menu.
 - `lib/web/private.ts`: private windows: the query, the partition, what is
   recorded (`webRecording`, `recordIf`).
 - `lib/web/clear-data.ts`: the clear-data capability gate.
+- `lib/passwords/`: saved passwords: the store and vault (`store.ts`), matching
+  (`match.ts`), the generator, CSV import and export (`csv.ts`), the reuse
+  check, the save flow (`flow.ts`), autofill (`autofill.ts`) and the autofill
+  hook's wire format (`hook.ts`, the one file to adjust when the hook ships).
+  `desktop/passwords.ts` is the extension; `app/password-settings.tsx` the
+  Settings section.
 - `app/start-page.tsx`, `app/history-dialog.tsx`, `app/browser-settings.tsx`.

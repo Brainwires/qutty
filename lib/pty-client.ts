@@ -45,6 +45,11 @@ import {
   type DownloadsClient,
 } from "./web/downloads-client.ts";
 import { createDemoDownloads } from "./web/downloads-demo.ts";
+import {
+  createDemoPasswords,
+  type PasswordsClient,
+} from "./passwords/client.ts";
+import { createDesktopPasswords } from "./passwords/desktop-client.ts";
 import type { ScmClient } from "./scm/types.ts";
 import { createDesktopScm } from "./scm/client.ts";
 import { createDemoScm } from "./scm/demo.ts";
@@ -189,7 +194,12 @@ import {
   windowCapabilities,
 } from "denext/desktop/window";
 import { appCapabilities, setBadge } from "denext/desktop/app";
-import { checkPermission, requestPermission, saveFile } from "denext/mobile";
+import {
+  checkPermission,
+  pickDocument,
+  requestPermission,
+  saveFile,
+} from "denext/mobile";
 import { isWindowsPage } from "./workspace/keys.ts";
 
 export type {
@@ -339,6 +349,11 @@ export interface PtyBackend {
 
   /** Every web tile's downloads, app-wide: the Download Manager's list and its actions. */
   downloads: DownloadsClient;
+
+  // --- Saved passwords (desktop/passwords.ts) ------------------------------------------------
+
+  /** Qutty's saved passwords as Settings sees them (autofill is the backend's alone). */
+  passwords: PasswordsClient;
 
   // --- Source Control (desktop/scm.ts) -------------------------------------------------------
 
@@ -1078,6 +1093,10 @@ export function createDesktopBackend(
     osA11y: async () => sanitizeOsA11y(await a11y.read({})),
     scm: createDesktopScm(desktopExtension, onDesktopEvent),
     downloads: createDesktopDownloads(desktopExtension, onDesktopEvent),
+    passwords: createDesktopPasswords(desktopExtension, {
+      pickDocument,
+      saveFile,
+    }),
     sysSample: async () => fromSystemStats(await stats.stats()),
     onData: (id, cb) => {
       listen();
@@ -2571,6 +2590,7 @@ export function createDemoBackend(): PtyBackend {
     osA11y: () => Promise.resolve({ ...UNKNOWN_A11Y }),
     scm: createDemoScm(),
     downloads: createDemoDownloads(),
+    passwords: createDemoPasswords(),
     sysSample: () => Promise.resolve(demoSample()),
     info(id) {
       return attempt(() => {
