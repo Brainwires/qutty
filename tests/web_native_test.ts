@@ -22,6 +22,7 @@ import {
   type RawWebView,
   WEB_PARTITION,
 } from "../lib/web/native-engine.ts";
+import { privatePartition } from "../lib/web/private.ts";
 import {
   areaOverlays,
   coveredByArea,
@@ -286,6 +287,21 @@ Deno.test("native: a view is created hidden, in the persistent partition, with s
     'setBounds {"x":1,"y":2,"width":300,"height":200}',
     "setVisible true",
   ]);
+});
+
+Deno.test("native: a private window's views use its in-memory partition", async () => {
+  const f = fakeViews();
+  const engine = createNativeEngine(
+    f.views,
+    ALL,
+    undefined,
+    privatePartition("ws-0a1b2c3d"),
+  );
+  await engine.mount(fakeHost().host, "https://example.com/");
+  assertEquals(
+    (f.created[0] as { partition?: string }).partition,
+    "ephemeral:ws-0a1b2c3d",
+  );
 });
 
 Deno.test("native: the view's events and state come through the tile's interface", async () => {

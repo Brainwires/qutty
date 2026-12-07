@@ -6747,6 +6747,243 @@ html:has(.floating-companion) body {
   color: var(--text);
 }
 
+/* ---- The Qutty start page (app/start-page.tsx) ------------------------------------------- */
+
+/* Drawn by the tile in the app's theme: the search box, Most visited, Bookmarks, Recent. */
+.start-page {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  background: var(--tile);
+  color: var(--text-2);
+  font: calc(12.5px * var(--ui-scale))/1.4 var(--sans);
+}
+.start-inner {
+  display: flex;
+  flex-direction: column;
+  gap: calc(18px * var(--ui-scale));
+  width: min(calc(720px * var(--ui-scale)), 100%);
+  margin: 0 auto;
+  padding: calc(40px * var(--ui-scale)) calc(20px * var(--ui-scale));
+}
+.start-title {
+  margin: 0;
+  text-align: center;
+  color: var(--text);
+  font: 600 calc(22px * var(--ui-scale))/1.2 var(--sans);
+  letter-spacing: 0.01em;
+}
+.start-private {
+  margin: 0;
+  text-align: center;
+  color: var(--text-2);
+}
+.start-search {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  height: calc(38px * var(--ui-scale));
+  padding: 0 calc(14px * var(--ui-scale));
+  border: 1px solid var(--line-2);
+  border-radius: calc(19px * var(--ui-scale));
+  background: var(--panel);
+  color: var(--text-3);
+}
+.start-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+.start-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: calc(13.5px * var(--ui-scale))/1 var(--sans);
+}
+.start-search input:focus {
+  outline: none;
+}
+.start-section h2 {
+  margin: 0 0 calc(8px * var(--ui-scale));
+  color: var(--text-3);
+  font: 600 calc(10.5px * var(--ui-scale))/1 var(--sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.start-top {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(132px * var(--ui-scale)),
+    1fr));
+  gap: calc(8px * var(--ui-scale));
+}
+.start-top-item {
+  position: relative;
+}
+.start-top-link,
+.start-mark,
+.start-recent-row {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  min-width: 0;
+  border-radius: calc(8px * var(--ui-scale));
+  color: var(--text);
+  text-decoration: none;
+}
+.start-top-link {
+  flex-direction: column;
+  padding: calc(12px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.start-top-link:hover,
+.start-mark:hover,
+.start-recent-row:hover {
+  background: rgba(var(--hi-rgb), 0.05);
+}
+.start-top-title,
+.start-mark-title,
+.start-recent-title {
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.start-top-remove {
+  position: absolute;
+  top: calc(4px * var(--ui-scale));
+  right: calc(4px * var(--ui-scale));
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-3);
+  font: calc(13px * var(--ui-scale))/1 var(--sans);
+  opacity: 0;
+  cursor: pointer;
+}
+.start-top-item:hover .start-top-remove,
+.start-top-remove:focus-visible {
+  opacity: 1;
+}
+.start-top-remove:hover {
+  background: rgba(var(--hi-rgb), 0.08);
+  color: var(--text);
+}
+.start-icon {
+  flex: none;
+  width: calc(20px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
+  border-radius: calc(4px * var(--ui-scale));
+}
+.start-monogram {
+  display: grid;
+  place-items: center;
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+  font: 600 calc(11px * var(--ui-scale))/1 var(--sans);
+}
+.start-marks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(180px * var(--ui-scale)),
+    1fr));
+  gap: calc(4px * var(--ui-scale));
+}
+.start-mark,
+.start-recent-row {
+  padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale));
+}
+.start-recent {
+  display: flex;
+  flex-direction: column;
+}
+.start-recent-host {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3);
+  font: calc(11px * var(--ui-scale))/1 var(--mono);
+}
+.start-all-history {
+  margin-top: calc(6px * var(--ui-scale));
+}
+.start-empty {
+  margin: 0;
+  text-align: center;
+  color: var(--text-3);
+}
+
+/* History by day (app/history-dialog.tsx): a day's heading, each row's time and its ×. */
+.history-day-label {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: calc(10px * var(--ui-scale)) calc(8px * var(--ui-scale)) calc(4px *
+    var(--ui-scale));
+  background: var(--panel);
+  color: var(--text-3);
+  font: 600 calc(10.5px * var(--ui-scale))/1 var(--sans);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.history-remove {
+  flex: none;
+  width: calc(20px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-3);
+  font: calc(13px * var(--ui-scale))/1 var(--sans);
+  opacity: 0;
+  cursor: pointer;
+}
+.history-row:hover .history-remove,
+.history-row.is-active .history-remove {
+  opacity: 1;
+}
+.history-remove:hover {
+  background: rgba(var(--hi-rgb), 0.08);
+  color: var(--text);
+}
+.history-clear {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--ui-scale));
+  margin: 0 calc(12px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  padding: calc(10px * var(--ui-scale)) calc(12px * var(--ui-scale));
+  border: 1px solid var(--line-2);
+  border-radius: calc(8px * var(--ui-scale));
+  background: rgba(var(--hi-rgb), 0.02);
+}
+.history-clear-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(8px * var(--ui-scale));
+}
+
+/* A private window (lib/web/private.ts): a violet edge on the bar and its "Private" chip. */
+.bar.is-private {
+  box-shadow: inset 0 2px 0 #a98bff;
+}
+.bar.bar-bottom.is-private {
+  box-shadow: inset 0 -2px 0 #a98bff;
+}
+.bar-private {
+  flex: none;
+  padding: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  border: 1px solid rgba(169, 139, 255, 0.55);
+  border-radius: calc(10px * var(--ui-scale));
+  background: rgba(169, 139, 255, 0.16);
+  /* A mid violet: readable on the dark and the light themes' bars. */
+  color: #9474ff;
+  font: 600 calc(10.5px * var(--ui-scale))/1.2 var(--sans);
+  letter-spacing: 0.04em;
+  cursor: default;
+}
+
 /* ---- Agent tiles (app/agent-tile.tsx) ---------------------------------------------------- */
 
 /* A coding agent's chat. The base rules: the terminal's font (--agent-font, --agent-size,

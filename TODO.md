@@ -814,6 +814,9 @@ docs/agent-detection.md).
       windows, save as layout, restored); web chips show favicon and title; new
       web tiles open the home page or a blank page; links that open new windows
       land beside their tile.
+- [x] v0.8.32: browser basics: Qutty start page, default search engine (address
+      bar searches), History page with clear-by-range, private windows (⌘⇧N on
+      macOS); docs/browser-roadmap.md.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

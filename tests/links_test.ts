@@ -285,9 +285,11 @@ Deno.test("sanitizeLinks and editorChoice", () => {
     editor: "zed",
     command: "xy",
     web: "tile",
-    home: "https://www.google.com/",
+    home: "qutty:start",
     bookmarksBar: true,
     notifyDownloads: true,
+    search: "google",
+    searchCustom: "",
   });
   assertEquals(sanitizeLinks({ bookmarksBar: false }).bookmarksBar, false);
   assertEquals(sanitizeLinks({ bookmarksBar: "no" }).bookmarksBar, true);

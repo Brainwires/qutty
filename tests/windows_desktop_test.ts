@@ -381,6 +381,7 @@ Deno.test("windows menus: Shell has Windows Terminal's accelerators, Settings…
     "New Tile [Ctrl+Shift+T]",
     "New Tile With ▸",
     "New Window [Ctrl+Shift+N]",
+    "New Private Window",
     "-",
     "Close Tile [Ctrl+Shift+W]",
     "Close Window and End Its Shells",

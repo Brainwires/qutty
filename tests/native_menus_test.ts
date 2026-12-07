@@ -168,6 +168,7 @@ Deno.test("native menus: the Shell menu, macOS and elsewhere", () => {
     ITEM.newTile,
     "New Tile With",
     ITEM.newWindow,
+    ITEM.newPrivateWindow,
     "separator",
     ITEM.closeTile,
     CLOSE_AND_END_ITEM,
@@ -331,7 +332,7 @@ function keyOf(accelerator: string, platform: KeyPlatform): KeyLike {
   };
 }
 
-Deno.test("native menus: every shortcut is one the workspace already has (or ⌘N / macOS's ⌘,)", () => {
+Deno.test("native menus: every shortcut is one the workspace already has (or ⌘N, ⌘⇧N / macOS's ⌘,)", () => {
   for (const platform of PLATFORMS) {
     const taken = new Set(
       forwardAccelerators({ pttKey: "off", dictateKey: "off" }, platform),
@@ -354,7 +355,11 @@ Deno.test("native menus: every shortcut is one the workspace already has (or ⌘
       }).flatMap((i) => i.accelerator ? [i.accelerator] : []),
     ];
     for (const a of accelerators) {
-      if (a === "CmdOrCtrl+N" || (a === "CmdOrCtrl+," && platform === "mac")) {
+      // New Window and New Private Window are the backend's, as is macOS's Settings….
+      if (
+        a === "CmdOrCtrl+N" || a === "CmdOrCtrl+Shift+N" ||
+        (a === "CmdOrCtrl+," && platform === "mac")
+      ) {
         continue;
       }
       assert(taken.has(a), `${platform}: ${a} is not a workspace shortcut`);
@@ -677,6 +682,12 @@ Deno.test("native menus: the backend sets the Shell, View and Help menus and ope
   const o = opened[0] as { url: string; key: string; width?: number };
   assertEquals(o.url, "/");
   assert(o.key.startsWith("ws-") && o.width !== undefined, "a fresh workspace");
+  // New Private Window: a fresh workspace whose page knows it is private (by its own id).
+  handler!(ITEM.newPrivateWindow);
+  assertEquals(opened.length, 2);
+  const p = opened[1] as { url: string; key: string };
+  assertEquals(p.url, `/?private=${p.key}`);
+  assert(p.key.startsWith("ws-") && p.key !== o.key);
   off();
   assertEquals(handler, undefined);
 });

@@ -196,9 +196,13 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
   const on = windowId !== null;
 
   // This window's state: only what changed since the last push.
+  const webHistory = opts.webDialogs;
   const input = useMemo(
-    () => menuInput(opts.state, opts.broadcast, opts.pin),
-    [opts.state, opts.broadcast, opts.pin],
+    () => ({
+      ...menuInput(opts.state, opts.broadcast, opts.pin),
+      ...(webHistory ? { webHistory } : {}),
+    }),
+    [opts.state, opts.broadcast, opts.pin, webHistory],
   );
   const pushed = useRef(new Map<string, DesktopMenuItemState>());
   const [epoch, setEpoch] = useState(0);

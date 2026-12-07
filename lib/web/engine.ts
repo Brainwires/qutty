@@ -679,12 +679,17 @@ export function webEngine(): WebEngine {
  * runtime whose answer fails). Every later call answers the same engine.
  *
  * @param views The runtime's web views (Denext's; a fake in the tests).
+ * @param partition The native views' storage partition (a private window's in-memory one,
+ *   lib/web/private.ts); absent, the shared persistent one.
  */
 export function detectWebEngine(
   views: NativeWebViews = denextWebViews,
+  partition?: string,
 ): Promise<WebEngine> {
   return detecting ??= views.capabilities().then((caps) => {
-    if (caps.supported) native = createNativeEngine(views, caps, appOrigin());
+    if (caps.supported) {
+      native = createNativeEngine(views, caps, appOrigin(), partition);
+    }
     return webEngine();
   }, () => IframeEngine);
 }

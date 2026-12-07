@@ -12,6 +12,7 @@ import type { TerminalEntry } from "../lib/workspace/store.ts";
 import type { WebEngine, WebViewHandle } from "../lib/web/engine.ts";
 import type { WebTileReport } from "../lib/hub/web-tiles.ts";
 import { runWebCommand } from "../lib/web/web-control.ts";
+import { parseWebUrl } from "../lib/web/url.ts";
 
 export interface UseWebControlOptions {
   backend: PtyBackend | undefined;
@@ -71,7 +72,11 @@ export function useWebControl(opts: UseWebControlOptions): WebControl {
       engine: () => optsRef.current.engine,
       isWebTile: (id) => entry(id)?.web !== undefined,
       page: (id) => entry(id)?.web,
-      home: () => optsRef.current.home || undefined,
+      // A web page only: an agent cannot read the start page or the blank page.
+      home: () => {
+        const home = optsRef.current.home;
+        return home && parseWebUrl(home) ? home : undefined;
+      },
       view: (id, signal) => {
         const now = optsRef.current.views.get(id);
         if (now || signal.aborted) return Promise.resolve(now);

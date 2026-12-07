@@ -36,7 +36,8 @@
  * - **The companion's web tools** read and act on the page through the same `evaluate`, and
  *   picture it with `capture` (lib/web/web-control.ts).
  *
- * Policies: logins persist (the named partition {@linkcode WEB_PARTITION}); a popup opens nothing
+ * Policies: logins persist (the named partition {@linkcode WEB_PARTITION}; a private window's
+ * tiles use an in-memory `ephemeral:` one instead, lib/web/private.ts); a popup opens nothing
  * in the view and is reported (`new-window`: the tile opens it in a new tile); a download asks
  * where to save it (the OS save panel); camera, microphone, location and notification prompts are
  * refused, unless the tile answers them (below). On macOS WKWebView the view identifies as a
@@ -840,12 +841,14 @@ class NativeView implements WebViewHandle {
 
 /**
  * The native engine over `views`, whose capabilities are `caps` (`supported`). `appOrigin` is
- * the page's own origin, which it never shows.
+ * the page's own origin, which it never shows. `partition` is the views' storage: the persistent
+ * {@linkcode WEB_PARTITION}, or a private window's in-memory one (lib/web/private.ts).
  */
 export function createNativeEngine(
   views: NativeWebViews,
   caps: NativeCapabilities,
   appOrigin?: string,
+  partition: string = WEB_PARTITION,
 ): WebEngine {
   const live = new Set<NativeView>();
   // Asked once; a failure keeps the engine's own user agent.
@@ -920,7 +923,7 @@ export function createNativeEngine(
         // The attachment puts it on the element; hidden until then.
         bounds: { x: 0, y: 0, width: 0, height: 0 },
         visible: false,
-        partition: WEB_PARTITION,
+        partition,
         allowPopups: "deny",
         // The tile follows downloads and answers permission prompts where the runtime lets it.
         downloads: caps.downloadEvents ? "app" : "ask",
