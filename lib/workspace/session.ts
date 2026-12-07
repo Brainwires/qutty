@@ -41,6 +41,13 @@ export interface TerminalTileSnapshot {
   ptyId: string | null;
   profile: TerminalProfile;
   home?: string;
+  /** Its working folder as last known (a relaunch starts its new shell there). */
+  cwd?: string;
+  /**
+   * A relaunch ({@linkcode relaunchSnapshot}): start `profile` afresh in this tile (its old
+   * terminal ended with the app).
+   */
+  fresh?: true;
 }
 
 /** A web tile: the page it shows (it has no PTY; restoring it reopens that page). */
@@ -87,6 +94,10 @@ export interface WorkspaceSnapshot {
   freeform?: FreeformState;
   /** The worktree a worktree workspace was opened for (lib/scm/worktrees.ts). */
   worktree?: WorktreeMark;
+  /** Its window: maximized (not full screen) or not (absent: not known). */
+  window?: { maximized: boolean };
+  /** Set by the app process on the snapshot of an earlier launch ({@linkcode relaunchSnapshot}). */
+  relaunch?: true;
 }
 
 /** A terminal the backend handed to this window (desktop/terminal-sessions.ts `PtyReplay`). */
@@ -103,6 +114,8 @@ export interface RestoredTerminalTile {
   home?: string;
   /** Its terminal, with the replay to redraw; absent when it is gone (the tile shows it ended). */
   pty?: JoinedPty;
+  /** Start `profile` afresh (a relaunch): no terminal to adopt, none ended. */
+  fresh?: true;
 }
 
 /** One web tile to rebuild (its page is in its entry: nothing for the terminal manager). */
@@ -146,6 +159,10 @@ export interface RestorePlan {
   freeform: FreeformState;
   /** The worktree a worktree workspace was opened for. */
   worktree?: WorktreeMark;
+  /** The window was maximized when saved. */
+  maximized?: boolean;
+  /** The snapshot is an earlier launch's (its window should get its maximized state back). */
+  relaunch?: boolean;
 }
 
 /**
@@ -157,6 +174,7 @@ export function snapshotOf(
   seq: number,
   tile: (id: string) => TerminalTileSnapshot | undefined,
   chatRows: (id: string) => readonly Row[] = () => [],
+  window?: { maximized: boolean },
 ): WorkspaceSnapshot {
   const tiles: Record<string, TileSnapshot> = {};
   for (const t of state.terminals) {
@@ -185,8 +203,10 @@ export function snapshotOf(
       rects: { ...state.freeform.rects },
       z: [...state.freeform.z],
       maximized: state.freeform.maximized,
+      ...(state.freeform.fracs ? { fracs: { ...state.freeform.fracs } } : {}),
     },
     ...(state.worktree ? { worktree: { ...state.worktree } } : {}),
+    ...(window ? { window: { maximized: window.maximized } } : {}),
   };
 }
 
@@ -261,6 +281,10 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
     ptyId: typeof t.ptyId === "string" ? t.ptyId : null,
     profile,
     ...(typeof t.home === "string" ? { home: t.home } : {}),
+    ...(typeof t.cwd === "string" && t.cwd.length > 0 && t.cwd.length <= 4096
+      ? { cwd: t.cwd }
+      : {}),
+    ...(t.fresh === true ? { fresh: true as const } : {}),
   };
 }
 
@@ -296,6 +320,10 @@ function parseSnapshot(raw: unknown): WorkspaceSnapshot | undefined {
     view: sanitizeViewMode(raw.view),
     freeform: raw.freeform as FreeformState | undefined,
     ...(worktreeMarkOf(raw) ? { worktree: worktreeMarkOf(raw) } : {}),
+    ...(isObject(raw.window) && typeof raw.window.maximized === "boolean"
+      ? { window: { maximized: raw.window.maximized } }
+      : {}),
+    ...(raw.relaunch === true ? { relaunch: true as const } : {}),
   };
 }
 
@@ -388,6 +416,25 @@ export function planRestore(
     const exit = pty ? pty.exit : undefined;
     // A terminal's entry never carries a page (a web tile is known by its tile snapshot).
     const { web: _web, chat: _chat, scm: _scm, ...term } = entry;
+    if (tile.fresh && !pty) {
+      // A relaunch: the tile starts its program afresh (a `+` menu program that comes back as a
+      // shell loses its agent mark).
+      const { agent, exitSignal: _sig, exitMessage: _msg, ...rest } = term;
+      terminals.push({
+        ...rest,
+        ...(tile.profile.kind === "agent" && agent ? { agent } : {}),
+        ...(tile.profile.kind === "shell" && agent ? { title: "shell" } : {}),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({
+        id: entry.id,
+        profile: tile.profile,
+        ...(tile.home !== undefined ? { home: tile.home } : {}),
+        fresh: true,
+      });
+      continue;
+    }
     terminals.push(
       pty && !exit ? { ...term, exited: false, exitCode: null } : {
         ...term,
@@ -437,7 +484,96 @@ export function planRestore(
     view: snap?.view ?? "tiled",
     freeform: sanitizeFreeform(snap?.freeform, ids),
     ...(snap?.worktree ? { worktree: snap.worktree } : {}),
+    ...(snap?.window ? { maximized: snap.window.maximized } : {}),
+    ...(snap?.relaunch ? { relaunch: true } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// A snapshot from an earlier launch
+// ---------------------------------------------------------------------------------------------
+
+/** How a relaunch brings tiles back (Settings → Tiles and Settings → Startup). */
+export interface RelaunchOptions {
+  /** "Resume agents after restart": a Coding tile resumes its session. */
+  resumeAgents: boolean;
+  /** "Restart programs from the + menu": a terminal that ran one runs it again. */
+  restartPrograms: boolean;
+}
+
+/**
+ * What a restored terminal starts: a shell starts again in its last folder; a `+` menu program
+ * (`claude` in a Terminal tile) starts again only with `restartPrograms`, else a shell starts in
+ * its folder; a one-off command (a login, an Ollama pull, a program given arguments) is never run
+ * again: a shell takes its place. An SSH tile is not started (`undefined`: it comes back
+ * disconnected, with its Reconnect button).
+ */
+export function relaunchProfile(
+  profile: TerminalProfile,
+  cwd: string | undefined,
+  restartPrograms: boolean,
+): TerminalProfile | undefined {
+  if (profile.kind === "ssh") return undefined;
+  // A sandboxed tile's folder is the container's, not this machine's.
+  const where = !profile.sandbox && cwd ? { cwd } : {};
+  if (profile.kind === "shell") {
+    const { cwd: _c, ...rest } = profile;
+    return { ...rest, ...where };
+  }
+  const oneOff = profile.plain === true || profile.loginBrowser === true ||
+    profile.ollamaModel !== undefined || (profile.args?.length ?? 0) > 0;
+  if (restartPrograms && !oneOff) {
+    const { cwd: _c, ...rest } = profile;
+    return { ...rest, ...where };
+  }
+  return {
+    kind: "shell",
+    ...(profile.sandbox ? { sandbox: true } : {}),
+    ...where,
+  };
+}
+
+/**
+ * Snapshot `raw` of an earlier launch, made ready for this one (the app process hands it to the
+ * window that shows its workspace again, desktop/session.ts): every terminal starts afresh
+ * ({@linkcode relaunchProfile}) in its tile, a Coding tile loses its hub session and keeps its
+ * agent session (and transcript) only with `resumeAgents`, and web and Source Control tiles stay
+ * as they were. Marked `relaunch`, so the window takes back its maximized state. Anything that is
+ * not a v1 snapshot is returned as it is.
+ */
+export function relaunchSnapshot(
+  raw: unknown,
+  opts: RelaunchOptions,
+): unknown {
+  if (!isObject(raw) || raw.v !== 1) return raw;
+  const tiles: Record<string, unknown> = {};
+  for (const [id, t] of Object.entries(isObject(raw.tiles) ? raw.tiles : {})) {
+    const tile = tileSnapshotOf(t);
+    if (!tile) continue;
+    if ("chat" in tile) {
+      const { agentId: _a, session, ...chat } = tile.chat;
+      tiles[id] = opts.resumeAgents && session
+        ? { chat: { ...chat, session }, rows: tile.rows }
+        : { chat, rows: [] };
+    } else if ("web" in tile || "scm" in tile) {
+      tiles[id] = tile;
+    } else {
+      const profile = relaunchProfile(
+        tile.profile,
+        tile.cwd ?? tile.home,
+        opts.restartPrograms,
+      );
+      tiles[id] = profile
+        ? {
+          ptyId: null,
+          profile,
+          ...(tile.home !== undefined ? { home: tile.home } : {}),
+          fresh: true,
+        }
+        : { ptyId: null, profile: tile.profile };
+    }
+  }
+  return { ...raw, tiles, relaunch: true };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -547,11 +683,14 @@ export function withoutTile(raw: unknown, id: string): unknown {
     const ff = raw.freeform;
     const rects = isObject(ff.rects) ? { ...ff.rects } : ff.rects;
     if (isObject(rects)) delete rects[id];
+    const fracs = isObject(ff.fracs) ? { ...ff.fracs } : ff.fracs;
+    if (isObject(fracs)) delete fracs[id];
     out.freeform = {
       ...ff,
       rects,
       z: drop(ff.z),
       maximized: ff.maximized === id ? null : ff.maximized,
+      ...(fracs !== undefined ? { fracs } : {}),
     };
   }
   return out;

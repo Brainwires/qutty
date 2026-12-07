@@ -16,8 +16,9 @@
 //   hears it too.
 // - `window.__e2e.requestClose(reason)`: a click on the window's close button (or a quit), asked
 //   of the page's close guard; `window.__e2e.windowCalls`: the session's `closeWindow` /
-//   `endWindow` calls, in order, and its Always on Top calls (`pin:on`, `pin:off`): under test the
-//   demo's window can be put on top (the call is only recorded).
+//   `endWindow` calls, in order, its Always on Top calls (`pin:on`, `pin:off`): under test the
+//   demo's window can be put on top (the call is only recorded), and `maximize` (a layout or a
+//   restored session maximized the window).
 // - On the floating companion's page (`/companion`) and a dock's, `window.__e2e.windowCalls`: the
 //   level its window was set to (`level:status`, `level:floating`; app/companion/
 //   use-companion-level.ts), recorded by a stand-in for a macOS window whose level can change
@@ -121,6 +122,10 @@ function withSessionSpy(
     setPinned: (on) => {
       spy.windowCalls.push(on ? "pin:on" : "pin:off");
       return Promise.resolve();
+    },
+    maximize: () => {
+      spy.windowCalls.push("maximize");
+      return session.maximize();
     },
     dockCommands: {
       take: async () => [

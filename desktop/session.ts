@@ -43,6 +43,7 @@ import { emptyInput, objectSchema, str } from "./schema.ts";
 import {
   type BusyTile,
   type WorkspaceInfo,
+  WorkspaceRegistry,
   workspaces,
 } from "./workspace-host.ts";
 import { terminalSessions } from "./pty.ts";
@@ -71,10 +72,15 @@ import { platformOfOs, quitVerb } from "../lib/os-labels.ts";
 import { hostOs } from "./os/env.ts";
 import type { PtyReplay } from "./terminal-sessions.ts";
 import {
+  relaunchSnapshot,
   snapshotHasTile,
   withArrivals,
   withoutTile,
 } from "../lib/workspace/session.ts";
+import { type StartupFiles, startupKeeper } from "./layouts.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
+import type { Arrangement } from "../lib/workspace/arrangement.ts";
+import type { LayoutStore } from "../lib/workspace/startup.ts";
 import {
   type DragHover,
   dragOverInput,
@@ -103,6 +109,8 @@ export interface SessionJoin {
   snapshot: unknown;
   /** Its terminals, attached to the calling window, with their replay. */
   ptys: PtyReplay[];
+  /** Settings → Startup's layout, for the first window of a launch that opens one. */
+  startup?: { layout: Arrangement };
 }
 
 /** What `endWindow` answers: whether the page should close its window now. */
@@ -154,6 +162,39 @@ const resumeLostInput = objectSchema<{ oldId: string; newId: string }>(
     newId: str(v, "newId", issues, 64),
   }),
 );
+
+/** The largest layouts file a page may send (its layouts and startup settings). */
+const MAX_LAYOUTS_CHARS = 512 * 1024;
+
+const layoutsInput = objectSchema<{ store: unknown }>((v, issues) => {
+  let size = Infinity;
+  try {
+    size = JSON.stringify(v.store ?? null).length;
+  } catch { /* not JSON */ }
+  if (
+    typeof v.store !== "object" || v.store === null || size > MAX_LAYOUTS_CHARS
+  ) {
+    issues.push({
+      message:
+        `store must be an object (at most ${MAX_LAYOUTS_CHARS} characters of JSON)`,
+      path: ["store"],
+    });
+  }
+  return { store: v.store };
+});
+
+/** The startup keeper's files in the app-support folder `dir` (reads plain, writes through libc). */
+function startupFiles(dir: string | undefined): StartupFiles | undefined {
+  if (!dir) return undefined;
+  const encoder = new TextEncoder();
+  return {
+    read: (name) => Deno.readTextFile(`${dir}/${name}`).catch(() => undefined),
+    write: (name, text) => {
+      ensureDir(dir, 0o755);
+      writeFileAtomic(`${dir}/${name}`, encoder.encode(text), 0o600);
+    },
+  };
+}
 
 const keepInput = objectSchema<{ on: boolean }>((v, issues) => {
   if (typeof v.on !== "boolean") {
@@ -347,7 +388,11 @@ export function guardQuit(
   // A quit that goes ahead is a clean exit: the live session record goes (desktop/kept-shells.ts).
   return host.onBeforeQuit(async () => {
     const allow = await decide();
-    if (allow) keeper.cleanExit?.();
+    if (allow) {
+      keeper.cleanExit?.();
+      // The session record a relaunch restores from is written now, before the windows close.
+      startupKeeper().quitting();
+    }
     return allow;
   });
 
@@ -594,6 +639,11 @@ export default defineDesktopExtension({
       if (window) host.emit("shellsLost", lost, { window, retain: false });
     });
     guardQuit(host, shellKeeper(), platformOfOs(hostOs));
+    // Settings → Startup, the saved layouts and the session record (desktop/layouts.ts).
+    void startupKeeper().start(startupFiles(host.appSupportDir), {
+      live: () => workspaces.snapshots(),
+    });
+    workspaces.onSaved(() => startupKeeper().saved());
     const ask = createAskEnd(host);
     endWindow = createEndWindow(ask);
     closeAndEndFromMenu(host, ask);
@@ -605,9 +655,27 @@ export default defineDesktopExtension({
       handler: async (_args: unknown, ctx): Promise<SessionJoin> => {
         // The shells the last quit kept are adopted first (desktop/kept-shells.ts).
         await shellKeeper().ready;
+        // What this launch opens is known (desktop/layouts.ts, decided by desktop.ts).
+        const keeper = startupKeeper();
+        await keeper.decided;
         const window = windowOf(ctx);
         const sessions = terminalSessions();
-        const joined = workspaces.join(window, sessions.keyOf(window));
+        const key = sessions.keyOf(window);
+        // The last launch's tiles come back (its shells ended with the quit): its snapshot,
+        // made ready for this launch. A workspace the shell keeper restored is left as it is.
+        const id = WorkspaceRegistry.idFor(window, key);
+        const before = keeper.takeRelaunch(id);
+        if (before) {
+          workspaces.restore({
+            id,
+            name: before.name,
+            snapshot: relaunchSnapshot(before.snapshot, {
+              resumeAgents: shellKeeper().resumeAgents,
+              restartPrograms: keeper.store().startup.restartPrograms,
+            }),
+          });
+        }
+        const joined = workspaces.join(window, key);
         // Tiles moved here that no page has shown yet join the snapshot (desktop/tile-move.ts).
         const pending = workspaces.takeArrivals(joined.id);
         const snapshot = withArrivals(
@@ -615,10 +683,12 @@ export default defineDesktopExtension({
           TileMover.pendingTiles(pending),
         );
         if (pending.length > 0) workspaces.save(joined.id, snapshot);
+        const layout = keeper.takeStartup();
         return {
           workspace: { id: joined.id, name: joined.name },
           snapshot,
           ptys: sessions.attachWorkspace(joined.id, window),
+          ...(layout ? { startup: { layout } } : {}),
         };
       },
     },
@@ -691,7 +761,24 @@ export default defineDesktopExtension({
         ended: workspaces.end((args as { id: string }).id).length,
       }),
     },
+    /** Settings → Startup and the saved layouts (desktop/layouts.ts). */
+    layouts: {
+      input: emptyInput,
+      handler: async (): Promise<LayoutStore> => {
+        await startupKeeper().loaded;
+        return startupKeeper().store();
+      },
+    },
+    /** Replace the startup settings and the saved layouts; what is kept (sanitized). */
+    setLayouts: {
+      input: layoutsInput,
+      handler: async (args: unknown): Promise<LayoutStore> => {
+        await startupKeeper().loaded;
+        return startupKeeper().setStore((args as { store: unknown }).store);
+      },
+    },
     /** Settings → "Keep shells running after quitting" (desktop/kept-shells.ts). */
+
     keepShells: {
       input: emptyInput,
       handler: (): boolean => shellKeeper().keepShells,

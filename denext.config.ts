@@ -27,8 +27,11 @@ export default {
       singleInstance: true,
       // The workspace windows open at the last quit come back at launch, at their frames (each
       // window's key is its workspace's id; their terminals are the kept ones, adopted from the
-      // PTY daemon, or start afresh when the quit ended them).
-      restoreWindows: true,
+      // PTY daemon, or start afresh in their folders when the quit ended them). Qutty reopens them
+      // itself (desktop.ts, desktop/layouts.ts), so Settings → Startup can open a saved layout or
+      // one empty window instead; Denext still records them (`windows.lastSession()`).
+      restoreWindows: false,
+
       maxWindows: 16,
     },
     // What the Linux packages say about the app (scripts/package-linux.ts; the release builds

@@ -36,6 +36,14 @@ import {
   type PinSupport,
   pinSupportOf,
 } from "./workspace/pin.ts";
+import type { Arrangement } from "./workspace/arrangement.ts";
+import {
+  emptyLayoutStore,
+  type LayoutStore,
+  sanitizeLayoutStore,
+  startupAction,
+} from "./workspace/startup.ts";
+import { relaunchSnapshot } from "./workspace/session.ts";
 
 export type {
   DockCommand,
@@ -80,6 +88,15 @@ export interface SessionJoined {
   workspace: { id: string; name: string };
   snapshot: unknown;
   ptys: JoinedPty[];
+  /** Settings → Startup's layout: this is the launch's first window and it opens one. */
+  startup?: { layout: Arrangement };
+}
+
+/** A window's frame: maximized (zoomed on macOS, not full screen) or not, and its normal size. */
+export interface WindowGeometry {
+  maximized: boolean;
+  width: number;
+  height: number;
 }
 
 /** A close-request handler: `true` lets the window close (see {@linkcode SessionBackend.guardClose}). */
@@ -106,9 +123,26 @@ export interface SessionBackend {
   reopen(id: string): Promise<void>;
   /**
    * A new, empty workspace in a new window (as Cmd+N). `query` (`?worktree=…`) opens it as a
-   * worktree's workspace (lib/scm/worktrees.ts).
+   * worktree's workspace (lib/scm/worktrees.ts), `?layout=…` with a saved layout
+   * (lib/workspace/startup.ts); `size`: its frame's size (a layout's).
    */
-  newWindow(query?: string): Promise<void>;
+  newWindow(
+    query?: string,
+    size?: { width: number; height: number },
+  ): Promise<void>;
+  /** Settings → Startup and the saved layouts (desktop/layouts.ts). */
+  layouts(): Promise<LayoutStore>;
+  /** Replace them; resolves to what was kept (sanitized). */
+  setLayouts(store: LayoutStore): Promise<LayoutStore>;
+  /** This window's frame (`null`: no window of its own, or the runtime cannot say). */
+  windowFrame(): Promise<WindowGeometry | null>;
+  /**
+   * Maximize this window, not full screen: macOS zooms it to the screen's visible frame, Windows
+   * and Linux maximize it. Where the runtime cannot, it fills the screen's work area.
+   */
+  maximize(): Promise<void>;
+  /** This window was maximized or restored (`cb(maximized)`). */
+  onWindowState(cb: (maximized: boolean) => void): () => void;
   /** End workspace `id` for real: its terminals are killed (and its sandbox stopped). */
   end(id: string): Promise<void>;
   /**
@@ -201,6 +235,39 @@ export interface SessionWindowDeps {
   windowCapabilities(): Promise<{ closeGuard: boolean } & PinCapabilities>;
   /** `denext/desktop/window`'s `setAlwaysOnTop` (at its default `"floating"` level). */
   setAlwaysOnTop(alwaysOnTop: boolean): Promise<void>;
+  /** `denext/desktop/window`'s `getWindowState` (the parts read here). */
+  getWindowState?(): Promise<DeskWindowState>;
+  /** `denext/desktop/window`'s `maximizeWindow` (macOS: zoom). */
+  maximizeWindow?(): Promise<void>;
+  /** `denext/desktop/window`'s `setWindowBounds` (the work-area fallback). */
+  setWindowBounds?(
+    bounds: { x: number; y: number; width: number; height: number },
+  ): Promise<void>;
+  /** `denext/desktop/window`'s `onWindowStateChange`. */
+  onWindowStateChange?(
+    handler: (state: { maximized: boolean }) => void,
+  ): () => void;
+}
+
+/** What the session reads of `getWindowState`. */
+interface DeskWindowState {
+  maximized: boolean;
+  bounds: { width: number; height: number } | null;
+  normalBounds: { width: number; height: number } | null;
+  screen: {
+    workArea: { x: number; y: number; width: number; height: number };
+  } | null;
+}
+
+/** A window's frame from its state (`null` when it has no size). */
+function frameOf(s: DeskWindowState | null | undefined): WindowGeometry | null {
+  const b = s?.normalBounds ?? s?.bounds;
+  if (!s || !b) return null;
+  return {
+    maximized: s.maximized,
+    width: Math.round(b.width),
+    height: Math.round(b.height),
+  };
 }
 
 /**
@@ -277,11 +344,34 @@ export function createDesktopSession(deps: {
     async reopen(id) {
       await deps.window.openWindow(workspaceWindow(id));
     },
-    async newWindow(query) {
-      await deps.window.openWindow(
-        workspaceWindow(newWorkspaceId(), true, query ?? ""),
-      );
+    async newWindow(query, size) {
+      // A new window has a size (`workspaceWindow`); a layout's frame gives its own.
+      await deps.window.openWindow({
+        ...workspaceWindow(newWorkspaceId(), true, query ?? ""),
+        ...(size ?? {}),
+      });
     },
+    layouts: () => ext.layouts({}),
+    setLayouts: (store) => ext.setLayouts({ store }),
+    async windowFrame() {
+      const read = win.getWindowState;
+      return read ? frameOf(await read().catch(() => null)) : null;
+    },
+    async maximize() {
+      // The runtime's maximize (macOS zooms to the visible frame); where it has none, or it
+      // changed nothing (a window manager that ignores it), the window fills the work area.
+      if (win.maximizeWindow) {
+        const done = await win.maximizeWindow().then(() => true, () => false);
+        const state = await win.getWindowState?.().catch(() => null);
+        if (done && (!state || state.maximized)) return;
+      }
+      const area = (await win.getWindowState?.().catch(() => null))?.screen
+        ?.workArea;
+      if (area && win.setWindowBounds) await win.setWindowBounds(area);
+    },
+    onWindowState: (cb) =>
+      win.onWindowStateChange?.((s) => cb(s.maximized === true)) ??
+        (() => {}),
     async end(id) {
       await ext.end({ id });
     },
@@ -367,9 +457,52 @@ export interface DemoTileMoves extends TileMoves {
   ack(moves: readonly string[]): void;
 }
 
+/** The demo's layouts and startup settings (the desktop app keeps them in `layouts.json`). */
+const DEMO_LAYOUTS_KEY = "qutty.demo.layouts.v1";
+/** The demo's "last session" (with `?relaunch=1`: a reload stands for a quit and relaunch). */
+const DEMO_SESSION_KEY = "qutty.demo.session.v1";
+
+function demoStorage(): Storage | undefined {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the page was opened with `?relaunch=1` (its reload is the demo's quit and relaunch). */
+function demoRelaunch(): boolean {
+  try {
+    return new URLSearchParams(globalThis.location?.search ?? "").get(
+      "relaunch",
+    ) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function readDemo(key: string): unknown {
+  try {
+    const raw = demoStorage()?.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDemo(key: string, value: unknown): void {
+  try {
+    demoStorage()?.setItem(key, JSON.stringify(value));
+  } catch { /* private mode, quota */ }
+}
+
 /**
  * The demo session: one workspace, kept as long as the page. The demo backend reports its
  * terminals' output, sizes and exits here (`record*`), and a remounted workspace joins them.
+ * Its layouts and startup settings are kept in localStorage. Opened with `?relaunch=1`, a reload
+ * is a quit and relaunch: the last snapshot is kept in localStorage and the first join of the
+ * next page load gets what Settings → Startup asks for (the session, made ready for a relaunch;
+ * a layout; or nothing).
  */
 export function createDemoSession(moves?: DemoTileMoves): SessionBackend & {
   recordSpawn(id: string, cols: number, rows: number): void;
@@ -388,24 +521,67 @@ export function createDemoSession(moves?: DemoTileMoves): SessionBackend & {
   let snapshot: unknown = null;
   let keepShells = true;
   let resumeAgents = true;
+  let layouts = sanitizeLayoutStore(readDemo(DEMO_LAYOUTS_KEY));
+  const relaunch = demoRelaunch() && !moves;
+  let launched = false;
+  let maximized = false;
   const none = () => () => {};
+  /** The first join of a page load with `?relaunch=1`: what Settings → Startup brings back. */
+  const relaunched = (): Partial<SessionJoined> => {
+    if (!relaunch || launched || snapshot !== null || records.size > 0) {
+      return {};
+    }
+    launched = true;
+    const action = startupAction(layouts.startup, layouts.layouts);
+    if (action.kind === "layout") return { startup: { layout: action.layout } };
+    const last = readDemo(DEMO_SESSION_KEY);
+    if (action.kind !== "restore" || last === null) return {};
+    snapshot = relaunchSnapshot(last, {
+      resumeAgents,
+      restartPrograms: layouts.startup.restartPrograms,
+    });
+    return {};
+  };
   return {
     multiWindow: false,
-    join: () =>
-      Promise.resolve({
+    join: () => {
+      const extra = relaunched();
+      return Promise.resolve({
         workspace: moves?.workspace ?? { id: "demo", name: "Workspace 1" },
         snapshot,
         ptys: [...records].map(([id, r]) => joinedOf(id, r)),
-      }),
+        ...extra,
+      });
+    },
     ...(moves ? { moves } : {}),
     save(s, arrived) {
       snapshot = s;
+      if (relaunch) writeDemo(DEMO_SESSION_KEY, s);
       if (arrived) moves?.ack(arrived);
       return Promise.resolve();
     },
     list: () => Promise.resolve([]),
     reopen: () => Promise.resolve(),
     newWindow: () => Promise.resolve(),
+    layouts: () => Promise.resolve(structuredClone(layouts)),
+    setLayouts(store) {
+      layouts = sanitizeLayoutStore(store ?? emptyLayoutStore());
+      writeDemo(DEMO_LAYOUTS_KEY, layouts);
+      return Promise.resolve(structuredClone(layouts));
+    },
+    // The page is the "window": its size, and a maximize that is only remembered.
+    windowFrame: () =>
+      Promise.resolve({
+        maximized,
+        width: Math.round(globalThis.innerWidth ?? 0),
+        height: Math.round(globalThis.innerHeight ?? 0),
+      }),
+    maximize() {
+      maximized = true;
+      return Promise.resolve();
+    },
+    onWindowState: none,
+
     end: () => Promise.resolve(),
     endWindow: () => Promise.resolve(),
     closeWindow: () => Promise.resolve(),

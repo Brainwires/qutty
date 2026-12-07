@@ -118,7 +118,17 @@ export const ITEM = {
   exit: "qutty:app:exit",
   /** Window → Always on Top (lib/workspace/pin.ts): the window's own item, no shortcut. */
   alwaysOnTop: "qutty:window:always-on-top",
+  /** Window → Save Layout… (lib/workspace/arrangement.ts): this window as a saved layout. */
+  saveLayout: "qutty:window:save-layout",
 } as const;
+
+/** The Window menu's "Open Layout: <name>" items: this prefix and the layout's id. */
+const LAYOUT_OPEN_PREFIX = "qutty:window:open-layout:";
+
+/** The id of the Window menu's item that opens layout `id` in a new window. */
+export function openLayoutItemId(id: string): string {
+  return `${LAYOUT_OPEN_PREFIX}${id}`;
+}
 
 /** Where Help → "Qutty on GitHub" goes. */
 export const REPO_URL = "https://github.com/Brainwires/qutty";
@@ -699,6 +709,38 @@ export function windowMenuItems(
   input: NativeMenuInput,
   moves?: MoveMenuInput,
   platform: KeyPlatform = "mac",
+  layouts?: readonly { id: string; name: string }[],
+): DesktopWindowMenuAppItem[] {
+  const own = [...pinItem(input.pin), ...layoutItems(layouts)];
+  return [...tileItems(input, moves, platform), ...own].filter((item, i, all) =>
+    // No separator first, last or twice in a row.
+    item.type !== "separator" ||
+    (i > 0 && i < all.length - 1 && all[i - 1].type !== "separator")
+  );
+}
+
+/** Save Layout… and "Open Layout: <name>" for each layout (none without `layouts`). */
+function layoutItems(
+  layouts: readonly { id: string; name: string }[] | undefined,
+): DesktopWindowMenuAppItem[] {
+  if (!layouts) return [];
+  // Flat items (the window's items have no submenus), as "Move Tile to" is.
+  const open = layouts.map((l) => ({
+    id: openLayoutItemId(l.id),
+    label: `Open Layout: ${l.name}`,
+  })).filter((t) => plain(t.id, MAX_ID) && plain(t.label, MAX_LABEL));
+  return [
+    { type: "separator" },
+    { id: ITEM.saveLayout, label: "Save Layout…" },
+    ...open,
+  ];
+}
+
+/** The tiles, the tile navigation and the moves of {@linkcode windowMenuItems}, each part ended. */
+function tileItems(
+  input: NativeMenuInput,
+  moves: MoveMenuInput | undefined,
+  platform: KeyPlatform,
 ): DesktopWindowMenuAppItem[] {
   // Windows: the tiles' Ctrl+Alt+N is no menu accelerator. Ctrl+Alt is AltGr there, and the
   // runtime matches a menu accelerator by the modifiers held alone, before the page sees the key:
@@ -713,8 +755,7 @@ export function windowMenuItems(
       ? { accelerator: platformAccelerator(`CmdOrCtrl+${i + 1}`, platform)! }
       : {}),
   })).filter((t) => plain(t.id!, MAX_ID) && plain(t.label!, MAX_LABEL));
-  const pin = pinItem(input.pin);
-  if (tiles.length === 0) return pin;
+  if (tiles.length === 0) return [];
   const many = input.tiles.filter((t) => !t.minimized).length > 1;
   const nav = (id: string, label: string): DesktopWindowMenuAppItem => {
     const accelerator = acceleratorOf(id, platform);
@@ -744,7 +785,7 @@ export function windowMenuItems(
     nav(ITEM.previousTile, "Previous Tile"),
     nav(ITEM.lastTile, "Last Used Tile"),
     ...(move.length > 0 ? [{ type: "separator" as const }, ...move] : []),
-    ...(pin.length > 0 ? [{ type: "separator" as const }, ...pin] : []),
+    { type: "separator" },
   ];
 }
 
@@ -800,7 +841,11 @@ export type MenuAction =
   /** Window → Always on Top on / off (lib/workspace/pin.ts). */
   | { kind: "alwaysOnTop" }
   /** Help → Take the Tour. */
-  | { kind: "tour" };
+  | { kind: "tour" }
+  /** Window → Save Layout… */
+  | { kind: "saveLayout" }
+  /** Window → Open Layout: <name> (its id). */
+  | { kind: "openLayout"; id: string };
 
 const KEY_ITEMS: Record<string, KeyCommand> = {
   [ITEM.newTile]: { kind: "newTerminal" },
@@ -863,6 +908,13 @@ export function menuAction(id: string): MenuAction | null {
   if (id === ITEM.zoomTogether) return { kind: "zoomTogether" };
   if (id === ITEM.alwaysOnTop) return { kind: "alwaysOnTop" };
   if (id === ITEM.tour) return { kind: "tour" };
+  if (id === ITEM.saveLayout) return { kind: "saveLayout" };
+  if (
+    id.startsWith(LAYOUT_OPEN_PREFIX) && id.length > LAYOUT_OPEN_PREFIX.length
+  ) {
+    return { kind: "openLayout", id: id.slice(LAYOUT_OPEN_PREFIX.length) };
+  }
+
   if (id === ITEM.sourceControl || id === ITEM.launchSourceControl) {
     return { kind: "sourceControl" };
   }
