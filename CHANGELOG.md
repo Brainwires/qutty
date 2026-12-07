@@ -4,6 +4,14 @@
 
 ## 0.8.33 — 2026-12-07
 
+- Interface size: Default is back to the original size (it had grown to 1.125×),
+  with Compact 0.9×, Large 1.15× and Larger 1.3×. "Follow system text size" now
+  counts the system's text size by half (macOS's largest text adds 12%, not
+  24%), so a big system setting no longer stacks into an oversized interface.
+  Like it bigger? Pick Large or Larger.
+- macOS: the window's close / minimize / zoom buttons sit centred on the
+  switcher bar when it is on top, at every interface size (they stayed at
+  macOS's fixed spot near the top edge while the bar grew).
 - Browser profiles (docs/browser.md): separate web identities, like Chrome's and
   Edge's profiles. Each has its own cookies and logins, History, bookmarks,
   favicons, site permissions and site zoom. Add, rename, colour and delete them
@@ -34,14 +42,6 @@
   in-memory partition and record no history, favicons or session; the window is
   marked "Private" and is not restored. Terminals and Coding tiles in it work as
   usual.
-- Interface size: Default is back to the original size (it had grown to 1.125×),
-  with Compact 0.9×, Large 1.15× and Larger 1.3×. "Follow system text size" now
-  counts the system's text size by half (macOS's largest text adds 12%, not
-  24%), so a big system setting no longer stacks into an oversized interface.
-  Like it bigger? Pick Large or Larger.
-- macOS: the window's close / minimize / zoom buttons sit centred on the
-  switcher bar when it is on top, at every interface size (they stayed at
-  macOS's fixed spot near the top edge while the bar grew).
 
 ## 0.8.31 — 2026-12-07
 
