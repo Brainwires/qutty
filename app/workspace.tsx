@@ -661,6 +661,13 @@ function WorkspaceView() {
       live = false;
     };
   }, [webPartition, profileKnown]);
+  // Qutty's passkeys answer this window's web tiles with its profile's (desktop/passkeys.ts):
+  // until the backend is told, they get the engine's own WebAuthn.
+  useEffect(() => {
+    const backend = ready ? managerRef.current?.backend : undefined;
+    if (!backend || !profileKnown) return;
+    void backend.passkeys.windowProfile(windowProfile).catch(() => {});
+  }, [ready, profileKnown, windowProfile]);
 
   useCompanion({
     manager: managerRef.current,

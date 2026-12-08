@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Passkeys in web tiles (docs/browser.md): Qutty is the passkey provider of its
+  web tiles, on macOS, Windows and Linux. A site's "Create a passkey" or "Sign
+  in with a passkey" shows Qutty's own dialog naming the site and the account,
+  then the OS verifies you (Touch ID or your password, Windows Hello). The
+  private key is made by the OS: in the Secure Enclave or the TPM where there is
+  one, where it never leaves this device, else as a software key the OS keeps.
+  Settings → Passwords & passkeys lists the window's profile's passkeys with
+  their protection (Secure Enclave, TPM or Software), deletes one after a
+  confirmation, and has "Offer Qutty passkeys in web tiles" (on by default).
+  Each browser profile has its own passkeys; deleting a profile deletes them.
+  Passkeys are not synced, and Qutty stores no passwords. Not yet: passkeys in a
+  site's autofill, and iCloud Keychain passkeys (they need Apple's entitlement);
+  passkeys Qutty made work without it.
+- Runtime 3.0.0-denext.42 (was .41), pinned in deno.json, on Denext 4.26.0 (was
+  4.25.3): the WebAuthn provider hook and the platform authenticator.
+
 ## 0.8.34 — 2026-12-08
 
 - macOS: the window buttons are back at macOS's own spot. 0.8.33's centring on

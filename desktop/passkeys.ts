@@ -3,10 +3,13 @@
 // or Bitwarden, the same on macOS, Windows and Linux. It stores passkeys only: no passwords, no
 // other credentials.
 //
-// - The service holds the store (lib/passkeys/store.ts): the private keys in this extension's
-//   own namespace of the OS secure store (`host.secureStore`: `org.qutty.Qutty/ext/passkeys`,
-//   which no page and no other extension can read), the records (site, account, dates) and the
-//   "offer passkeys" setting in `passkeys.json` in the app-support folder.
+// - One service per browser profile, each over its store (lib/passkeys/store.ts): the private
+//   keys are the OS platform authenticator's (`host.authenticator`, desktop/passkeys-platform.ts:
+//   Secure Enclave or TPM where there is one, else a software key the OS keeps), named per
+//   profile; the records (site, account, dates, the key's protection) in the profile's
+//   `passkeys.json` in the app-support folder (`profiles/<id>/passkeys.json` for a profile other
+//   than Default, removed with it). A deleted profile's keys are deleted (`profileKeeper().onDeleted`).
+//   The "offer passkeys" setting is Default's file's, for every profile.
 // - `passkeyCreate` / `passkeyGet` run a WebAuthn ceremony (lib/passkeys/webauthn.ts). Each
 //   takes an `EngineOrigin`, which only the hook adapter can make from a hook event
 //   (lib/passkeys/engine-origin.ts): there is no way to call one with an origin a page chose.
@@ -15,23 +18,41 @@
 //   box, owned by the requesting window, naming the site (rpId) and the account, with "Create
 //   passkey" / "Sign in" (`nativePrompter`). It is asked by this process, so no page script (a
 //   web tile's or Qutty's own) can answer it. Cancel is its default button. Then user
-//   verification (lib/passkeys/uv.ts), once Denext has the OS call.
+//   verification (lib/passkeys/uv.ts) through the OS (`authenticator.verifyUser`).
 // - `passkeyCandidates` lists the accounts for conditional mediation's autofill and signs
-//   nothing; a conditional `get` waits for `pick`, then asks the same confirmation.
+//   nothing; a conditional `get` waits for `pick`, then asks the same confirmation. No autofill
+//   UI calls `pick` yet, so the provider is installed without `conditional`.
 // - `handleHook` answers one event of Denext's WebAuthn provider hook (lib/passkeys/hook.ts):
 //   a credential, a DOMException name, or "fallthrough" to the engine's native WebAuthn; `cancel`
-//   ends a ceremony (the page aborted or navigated). The hook is not in Denext yet: when it
-//   lands, `setup` registers `handleHook` and `cancel` with it and nothing else changes.
-// - The page (Settings → Passwords & passkeys) can list the passkeys, delete one and turn the
-//   offer off: `list`, `delete`, `offer`, `setOffer`.
+//   ends a ceremony (the page aborted or navigated). `setup` installs the hook
+//   (`host.setWebAuthnProvider`, desktop/passkeys-platform.ts `passkeyProvider`): a web view's
+//   request goes to its window's profile's service.
+// - The page (Settings → Passwords & passkeys) can list a profile's passkeys, delete one and
+//   turn the offer off: `list`, `delete`, `offer`, `setOffer`; each window tells its profile
+//   (`windowProfile`), which its web tiles' requests are answered with.
 
 import {
   defineDesktopExtension,
   type DesktopConfirmOptions,
 } from "denext/desktop";
-import { emptyInput, objectSchema, str } from "./schema.ts";
+import { emptyInput, type Issue, objectSchema, str } from "./schema.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
 import { joinLike } from "../lib/os-path.ts";
+import {
+  DEFAULT_PROFILE_ID,
+  isProfileId,
+  profileFilePath,
+} from "../lib/web/profiles.ts";
+import { profileKeeper } from "./profiles.ts";
+import {
+  authenticatorVault,
+  authenticatorVerifier,
+  hasHardwareKeys,
+  passkeyProvider,
+  passkeyTag,
+  providerOptions,
+  wipeProfileKeys,
+} from "./passkeys-platform.ts";
 import { EngineOrigin } from "../lib/passkeys/engine-origin.ts";
 import {
   authenticationResponseJSON,
@@ -46,7 +67,6 @@ import {
   type PasskeyIo,
   type PasskeyRecord,
   PasskeyStore,
-  secretStoreVault,
 } from "../lib/passkeys/store.ts";
 import { unavailableVerifier, type UserVerifier } from "../lib/passkeys/uv.ts";
 import {
@@ -132,15 +152,21 @@ function question<A>(
   };
 }
 
-/** The box before a passkey is made. */
+/**
+ * The box before a passkey is made. `hardware`: the key is made in the Secure Enclave or the TPM,
+ * the only case where it is said to never leave this device.
+ */
 export function createQuestion(
   prompt: CreatePrompt,
   window?: string,
+  hardware = false,
 ): PasskeyQuestion<"confirm" | "cancel" | "system"> {
   return question<"confirm" | "cancel" | "system">(
     `Create a passkey for ${prompt.rpId}?`,
     `Account: ${accountLabel(prompt)}\nSite: ${prompt.origin}\n\n` +
-      "Qutty keeps the passkey in this computer's secure store. It is not synced to other devices.",
+      (hardware
+        ? "Its private key is made in this computer's security chip and never leaves this device. It is not synced to other devices."
+        : "Qutty keeps the passkey in this computer's secure store. It is not synced to other devices."),
     [
       ["Create passkey", "confirm"],
       ...(prompt.system
@@ -203,9 +229,13 @@ export interface PasskeyPrompter {
   ): Promise<GetAnswer>;
 }
 
-/** The prompter over the OS's message box (`host.confirm`). A dismissed box cancels. */
+/**
+ * The prompter over the OS's message box (`host.confirm`). A dismissed box cancels. `hardware`
+ * says whether new keys are made in the Secure Enclave or the TPM.
+ */
 export function nativePrompter(
   confirm: (options: DesktopConfirmOptions) => Promise<number | null>,
+  hardware: () => boolean = () => false,
 ): PasskeyPrompter {
   const ask = async <A>(q: PasskeyQuestion<A>, cancel: A): Promise<A> => {
     const pressed = await confirm(q.options);
@@ -213,7 +243,7 @@ export function nativePrompter(
   };
   return {
     confirmCreate: (prompt, window) =>
-      ask(createQuestion(prompt, window), "cancel"),
+      ask(createQuestion(prompt, window, hardware()), "cancel"),
     chooseAccount: (prompt, window) =>
       ask(getQuestion(prompt, window), "cancel"),
   };
@@ -241,7 +271,7 @@ interface Ceremony {
 export interface PasskeyServiceOptions {
   store: PasskeyStore;
   prompter: PasskeyPrompter;
-  /** The OS's user verification (default: none yet). */
+  /** The OS's user verification (default: none). */
   uv?: UserVerifier;
   /** Whether the engine has native WebAuthn to fall through to (default: no). */
   system?: () => boolean;
@@ -316,11 +346,15 @@ export class PasskeyService {
     if (req.signal?.aborted) onAbort();
     else req.signal?.addEventListener("abort", onAbort, { once: true });
     if (id !== undefined) this.#ceremonies.set(id, ceremony);
+    // The OS's prompt is owned by the requesting window where it can be.
+    const uv: UserVerifier = {
+      verify: (reason, signal) => this.#uv.verify(reason, signal, req.window),
+    };
     try {
       return await run({
         store: this.#store,
         ui: this.#ui(ceremony, req.window),
-        uv: this.#uv,
+        uv,
         system: this.#system(),
         ...(this.#timeouts ? { timeouts: this.#timeouts } : {}),
       }, ceremony.abort.signal);
@@ -451,9 +485,17 @@ export class PasskeyService {
   }
 }
 
-/** `passkeys.json` in the app-support folder, through Deno's fs (read) and libc (write). */
-function fileIo(dir: string | undefined): PasskeyIo {
-  const file = dir ? joinLike(dir, PASSKEYS_FILE) : undefined;
+/**
+ * A profile's `passkeys.json` (`path`, relative and `/`-separated) in the app-support folder
+ * `base`, through Deno's fs (read) and libc (write).
+ */
+function fileIo(base: string | undefined, path: string): PasskeyIo {
+  const parts = path.split("/");
+  // The folders from the app-support folder down (libc's mkdir makes one level).
+  const dirs = base
+    ? parts.slice(0, -1).map((_, i) => joinLike(base, ...parts.slice(0, i + 1)))
+    : [];
+  const file = base ? joinLike(base, ...parts) : undefined;
   return {
     async read() {
       if (!file) return null;
@@ -466,22 +508,49 @@ function fileIo(dir: string | undefined): PasskeyIo {
       }
     },
     write(text) {
-      if (!file || !dir) throw new Error("there is no app-support folder");
-      ensureDir(dir, 0o755);
+      if (!file || !base) throw new Error("there is no app-support folder");
+      for (const dir of [base, ...dirs]) ensureDir(dir, 0o755);
       writeFileAtomic(file, new TextEncoder().encode(text), 0o600);
     },
   };
 }
 
-let service: PasskeyService | undefined;
-
-function requireService(): PasskeyService {
-  if (!service) throw new Error("passkeys are not available");
-  return service;
+/** The profiles' passkey services, and which profile each window's web tiles use. */
+interface Passkeys {
+  /** Profile `profile`'s service (made on first use). */
+  service(profile: string): PasskeyService;
+  /** Default's service: its file holds the offer setting. */
+  readonly defaults: PasskeyService;
+  /** The profile of each window (its denext id), as its page told. */
+  readonly windows: Map<string, string>;
 }
 
-const deleteInput = objectSchema<{ id: string }>((v, issues) => ({
+let passkeys: Passkeys | undefined;
+
+function requirePasskeys(): Passkeys {
+  if (!passkeys) throw new Error("passkeys are not available");
+  return passkeys;
+}
+
+const profileOf = (v: Record<string, unknown>, issues: Issue[]) => {
+  if (v.profile === undefined) return DEFAULT_PROFILE_ID;
+  if (!isProfileId(v.profile)) {
+    issues.push({ message: "profile must be a profile id", path: ["profile"] });
+    return DEFAULT_PROFILE_ID;
+  }
+  return v.profile;
+};
+
+const profileInput = objectSchema<{ profile?: string }>((v, issues) => ({
+  profile: profileOf(v, issues),
+}));
+
+const deleteInput = objectSchema<{ id: string; profile?: string }>((
+  v,
+  issues,
+) => ({
   id: str(v, "id", issues, 256),
+  profile: profileOf(v, issues),
 }));
 
 const offerInput = objectSchema<{ offer: boolean }>((v, issues) => {
@@ -494,39 +563,122 @@ const offerInput = objectSchema<{ offer: boolean }>((v, issues) => {
 export default defineDesktopExtension({
   name: "passkeys",
   setup: (host) => {
-    service = new PasskeyService({
-      store: new PasskeyStore({
-        vault: secretStoreVault(() => host.secureStore),
-        io: fileIo(host.appSupportDir),
-      }),
-      prompter: nativePrompter((options) => host.confirm(options)),
+    const auth = host.authenticator;
+    // What the OS has, asked once: hardware keys (Secure Enclave, TPM) and user verification.
+    const caps = auth.capabilities().catch(() => ({
+      userVerification: false,
+      keys: false,
+      secureEnclave: false,
+      tpm: false,
+      boundUserVerification: false,
+    }));
+    let hardware = false;
+    void caps.then((c) => {
+      hardware = hasHardwareKeys(c);
     });
-    // Denext's WebAuthn provider hook registers here once it ships (the capability flag is
-    // `webViewCapabilities().webauthnProvider`): its request event goes to
-    // `service.handleHook`, its cancel event to `service.cancel`. Until then no web tile can
-    // reach a ceremony: none is a method below.
+    const uv = authenticatorVerifier(auth);
+    const prompter = nativePrompter(
+      (options) => host.confirm(options),
+      () => hardware,
+    );
+    const services = new Map<string, PasskeyService>();
+    const service = (profile: string): PasskeyService => {
+      let svc = services.get(profile);
+      if (!svc) {
+        svc = new PasskeyService({
+          store: new PasskeyStore({
+            vault: authenticatorVault(auth.keys, {
+              tagOf: (id) => passkeyTag(profile, id),
+              hardware: async () => hasHardwareKeys(await caps),
+            }),
+            io: fileIo(
+              host.appSupportDir,
+              profileFilePath(profile, PASSKEYS_FILE),
+            ),
+          }),
+          prompter,
+          uv,
+        });
+        services.set(profile, svc);
+      }
+      return svc;
+    };
+    const windows = new Map<string, string>();
+    passkeys = { service, defaults: service(DEFAULT_PROFILE_ID), windows };
+
+    host.onWindowClosed((info) => void windows.delete(info.id));
+    // A deleted profile's keys go with it (its `passkeys.json` goes with its folder).
+    profileKeeper().onDeleted(async (profile) => {
+      services.delete(profile);
+      for (const [window, p] of windows) {
+        if (p === profile) windows.delete(window);
+      }
+      await wipeProfileKeys(auth.keys, profile);
+    });
+
+    // Denext's WebAuthn provider hook: a web tile's `navigator.credentials` request is answered
+    // by its window's profile's passkeys; Qutty's own pages, and a window whose profile is not
+    // known yet, get the engine's own WebAuthn.
+    const handler = passkeyProvider({
+      offer: () => passkeys!.defaults.offer(),
+      serviceFor: (request) => {
+        if (!request.webView || !request.window) return undefined;
+        const profile = windows.get(request.window);
+        return profile === undefined ? undefined : service(profile);
+      },
+    });
+    // Only where the OS holds keys: elsewhere (a runtime without the authenticator) the pages keep
+    // the engine's WebAuthn.
+    void caps.then((c) => {
+      if (!c.keys) return;
+      try {
+        host.setWebAuthnProvider(handler, providerOptions(c));
+      } catch (err) {
+        console.warn(
+          "passkeys: the WebAuthn provider could not be installed",
+          err,
+        );
+      }
+    });
   },
   methods: {
-    /** Every Qutty passkey: site, account, dates. Nothing secret. */
+    /** A profile's Qutty passkeys: site, account, dates, protection. Nothing secret. */
     list: {
-      input: emptyInput,
-      handler: (): Promise<PasskeyRecord[]> => requireService().passkeyList(),
+      input: profileInput,
+      handler: (args: unknown): Promise<PasskeyRecord[]> =>
+        requirePasskeys().service(
+          (args as { profile?: string }).profile ?? DEFAULT_PROFILE_ID,
+        )
+          .passkeyList(),
     },
-    /** Delete a passkey (the page asked the user first). */
+    /** Delete a profile's passkey (the page asked the user first). */
     delete: {
       input: deleteInput,
-      handler: (args: unknown): Promise<boolean> =>
-        requireService().passkeyDelete((args as { id: string }).id),
+      handler: (args: unknown): Promise<boolean> => {
+        const { id, profile } = args as { id: string; profile?: string };
+        return requirePasskeys().service(profile ?? DEFAULT_PROFILE_ID)
+          .passkeyDelete(id);
+      },
     },
     /** Whether Qutty offers its passkeys in web tiles. */
     offer: {
       input: emptyInput,
-      handler: (): Promise<boolean> => requireService().offer(),
+      handler: (): Promise<boolean> => requirePasskeys().defaults.offer(),
     },
     setOffer: {
       input: offerInput,
       handler: (args: unknown): Promise<void> =>
-        requireService().setOffer((args as { offer: boolean }).offer),
+        requirePasskeys().defaults.setOffer((args as { offer: boolean }).offer),
+    },
+    /** The calling window's browser profile: its web tiles' requests use its passkeys. */
+    windowProfile: {
+      input: profileInput,
+      handler: (args: unknown, ctx): void => {
+        requirePasskeys().windows.set(
+          ctx.windowId ?? "main",
+          (args as { profile?: string }).profile ?? DEFAULT_PROFILE_ID,
+        );
+      },
     },
   },
 });

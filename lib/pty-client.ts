@@ -1087,12 +1087,14 @@ export function createDesktopBackend(
     scm: createDesktopScm(desktopExtension, onDesktopEvent),
     downloads: createDesktopDownloads(desktopExtension, onDesktopEvent),
     passkeys: {
-      list: () => passkeys.list({}),
-      delete: async (id) => {
-        await passkeys.delete({ id });
+      list: (profile) =>
+        passkeys.list(profile === undefined ? {} : { profile }),
+      delete: async (id, profile) => {
+        await passkeys.delete(profile === undefined ? { id } : { id, profile });
       },
       offer: () => passkeys.offer({}),
       setOffer: (offer) => passkeys.setOffer({ offer }),
+      windowProfile: (profile) => passkeys.windowProfile({ profile }),
     },
     sysSample: async () => fromSystemStats(await stats.stats()),
     onData: (id, cb) => {

@@ -1,8 +1,8 @@
 /**
  * User verification (UV): proof that the person at the machine is its user, by Touch ID,
- * Windows Hello or polkit. The OS call comes from Denext later; until then the only verifier is
- * {@linkcode unavailableVerifier}, and a ceremony signs with user presence only (UV = 0) unless
- * the site requires verification, which then fails.
+ * Windows Hello or polkit. The app's verifier is the OS's (desktop/passkeys-platform.ts, Denext's
+ * `authenticator.verifyUser`); without one ({@linkcode unavailableVerifier}) a ceremony signs
+ * with user presence only (UV = 0) unless the site requires verification, which then fails.
  *
  * Pure and client-safe.
  *
@@ -17,9 +17,14 @@ export interface UserVerifier {
   /**
    * Ask the user to verify themselves; `reason` is shown by the OS prompt. `"unavailable"` when
    * the machine cannot verify (no API, no enrolled biometric or password prompt). `signal`
-   * aborts when the ceremony ends first; the prompt should then go away.
+   * aborts when the ceremony ends first; the prompt should then go away. `window` is the
+   * requesting window's denext id, where the OS's prompt can be owned by it.
    */
-  verify(reason: string, signal?: AbortSignal): Promise<UvResult>;
+  verify(
+    reason: string,
+    signal?: AbortSignal,
+    window?: string,
+  ): Promise<UvResult>;
 }
 
 /** A verifier for a machine that cannot verify. */

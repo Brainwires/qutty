@@ -2,11 +2,11 @@
  * Where Qutty's passkeys live. Two halves:
  *
  * - The **private keys** are in a {@linkcode KeyVault}, whose only use of a key is
- *   `sign(id, data)`: no method hands a key out. {@linkcode secretStoreVault} keeps each one as
- *   PKCS#8 (base64, the store's values are strings) in the OS secure store (Denext's
- *   `secureStore`: the macOS Keychain, the Windows credential vault, the Linux Secret Service),
- *   and in memory only as a WebCrypto `CryptoKey` that is not extractable. A Secure Enclave or
- *   TPM vault, whose keys never exist outside the chip, fits the same three methods.
+ *   `sign(id, data)`: no method hands a key out. The app's vault is the OS's platform
+ *   authenticator (desktop/passkeys-platform.ts: Denext's `host.authenticator`, a Secure Enclave
+ *   or TPM key where there is one, else a software key the OS keeps), which reports each key's
+ *   {@linkcode KeyProtection}. {@linkcode secretStoreVault} (PKCS#8 in a secret store, in memory
+ *   only as a non-extractable `CryptoKey`) is the tests' in-memory vault.
  * - The **records** (site, account, dates: nothing secret) and the "offer passkeys" setting are
  *   one JSON file in the app-support folder, read and written through a {@linkcode PasskeyIo}.
  *
@@ -44,6 +44,8 @@ export interface PasskeyRecord {
   /** When it last signed in, or `null`. */
   lastUsedAt: number | null;
   alg: typeof ES256;
+  /** Where its private key lives (absent: not known). */
+  protection?: KeyProtection;
 }
 
 /** A P-256 public key: the point's affine coordinates, 32 bytes each. */
@@ -52,10 +54,26 @@ export interface P256PublicKey {
   y: Bytes;
 }
 
+/**
+ * Where a passkey's private key lives: a Secure Enclave (macOS) or TPM (Windows) key never leaves
+ * the hardware; a software key is kept by the OS from other apps, not from Qutty's own process.
+ */
+export type KeyProtection = "secure-enclave" | "tpm" | "software";
+
+/** Whether `value` is a {@linkcode KeyProtection}. */
+export function isKeyProtection(value: unknown): value is KeyProtection {
+  return value === "secure-enclave" || value === "tpm" || value === "software";
+}
+
+/** A key the vault made: its public half and, when the vault knows, where the private half is. */
+export interface GeneratedKey extends P256PublicKey {
+  protection?: KeyProtection;
+}
+
 /** The private keys. A key is made, used to sign and deleted here; it never comes out. */
 export interface KeyVault {
   /** Make the key of credential `id` (base64url) and keep it; its public half. */
-  generate(id: string): Promise<P256PublicKey>;
+  generate(id: string): Promise<GeneratedKey>;
   /** ES256-sign `data` with `id`'s key: the ASN.1 DER signature. Rejects without the key. */
   sign(id: string, data: Bytes): Promise<Bytes>;
   /** Forget `id`'s key (nothing to do when there is none). */
@@ -188,6 +206,7 @@ function sanitizeRecord(raw: unknown): PasskeyRecord | null {
     createdAt: time(r.createdAt) ?? 0,
     lastUsedAt: time(r.lastUsedAt),
     alg: ES256,
+    ...(isKeyProtection(r.protection) ? { protection: r.protection } : {}),
   };
 }
 
@@ -293,12 +312,13 @@ export class PasskeyStore implements CredentialStore {
       if (file.credentials.some((c) => c.id === input.id)) {
         throw new Error("a passkey with this id exists");
       }
-      const publicKey = await this.#vault.generate(input.id);
+      const { protection, ...publicKey } = await this.#vault.generate(input.id);
       const record: PasskeyRecord = {
         ...input,
         createdAt: this.#now(),
         lastUsedAt: null,
         alg: ES256,
+        ...(protection ? { protection } : {}),
       };
       // One discoverable passkey per site and account: a new one replaces the old.
       const replaced = file.credentials.filter((c) =>

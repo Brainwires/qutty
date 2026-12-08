@@ -839,15 +839,17 @@ export async function getAssertion(
 
 /**
  * `PublicKeyCredential.getClientCapabilities()` for Qutty's provider. `userVerifying` is
- * whether the machine can verify the user (lib/passkeys/uv.ts). PRF and largeBlob are not
- * supported.
+ * whether the machine can verify the user (lib/passkeys/uv.ts); `conditional` whether the
+ * provider answers conditional mediation (an autofill picker; Qutty has none yet). PRF and
+ * largeBlob are not supported.
  */
 export function clientCapabilities(
   userVerifying: boolean,
+  conditional = false,
 ): Record<string, boolean> {
   return {
     conditionalCreate: false,
-    conditionalGet: true,
+    conditionalGet: conditional,
     hybridTransport: false,
     passkeyPlatformAuthenticator: true,
     userVerifyingPlatformAuthenticator: userVerifying,

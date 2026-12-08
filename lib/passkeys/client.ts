@@ -7,17 +7,45 @@
  * @module
  */
 
-import { ES256, type PasskeyRecord } from "./store.ts";
+import { ES256, type KeyProtection, type PasskeyRecord } from "./store.ts";
 
 /** The page's side of the `passkeys` extension. */
 export interface PasskeysClient {
-  /** Every passkey, most recently used first: site, account, dates. */
-  list(): Promise<PasskeyRecord[]>;
-  /** Delete a passkey and its key. */
-  delete(id: string): Promise<void>;
+  /**
+   * A browser profile's passkeys (Default's without one), most recently used first: site,
+   * account, dates, where the key lives.
+   */
+  list(profile?: string): Promise<PasskeyRecord[]>;
+  /** Delete a profile's passkey and its key. */
+  delete(id: string, profile?: string): Promise<void>;
   /** Whether Qutty offers its passkeys in web tiles. */
   offer(): Promise<boolean>;
   setOffer(offer: boolean): Promise<void>;
+  /** This window's browser profile: its web tiles' requests are answered with its passkeys. */
+  windowProfile(profile: string): Promise<void>;
+}
+
+/** Where a passkey's key lives, as Settings names it; `undefined` when not known. */
+export function protectionLabel(
+  protection: KeyProtection | undefined,
+): string | undefined {
+  switch (protection) {
+    case "secure-enclave":
+      return "Secure Enclave";
+    case "tpm":
+      return "TPM";
+    case "software":
+      return "Software";
+    default:
+      return undefined;
+  }
+}
+
+/** Whether the key is in hardware: only then is it said to never leave this device. */
+export function isHardwareProtection(
+  protection: KeyProtection | undefined,
+): boolean {
+  return protection === "secure-enclave" || protection === "tpm";
 }
 
 const DAY = 86_400_000;
@@ -38,6 +66,7 @@ export function createDemoPasskeys(now: number = Date.now()): PasskeysClient {
       createdAt: now - 30 * DAY,
       lastUsedAt: now - DAY,
       alg: ES256,
+      protection: "secure-enclave",
     },
     {
       id: "ZGVtby1wYXNza2V5LXR3bw",
@@ -48,6 +77,7 @@ export function createDemoPasskeys(now: number = Date.now()): PasskeysClient {
       createdAt: now - 7 * DAY,
       lastUsedAt: null,
       alg: ES256,
+      protection: "software",
     },
   ];
   return {
@@ -61,5 +91,6 @@ export function createDemoPasskeys(now: number = Date.now()): PasskeysClient {
       offer = next;
       return Promise.resolve();
     },
+    windowProfile: () => Promise.resolve(),
   };
 }

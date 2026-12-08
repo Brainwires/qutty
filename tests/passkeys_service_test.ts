@@ -511,6 +511,7 @@ Deno.test("page: the extension's methods list and delete, and never create or si
     "list",
     "offer",
     "setOffer",
+    "windowProfile",
   ]);
 
   const { svc, secrets } = service();
