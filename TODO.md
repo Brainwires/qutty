@@ -820,6 +820,8 @@ docs/agent-detection.md).
 - [x] v0.8.33: interface size Default back to 1× (system text size counts by
       half); macOS traffic lights centred on the top bar; browser profiles
       (separate logins, history, bookmarks per profile).
+- [x] v0.8.34: traffic-light centring off (Denext placement bug); macOS default
+      spot.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip
