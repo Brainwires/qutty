@@ -13,28 +13,50 @@
     "jsr:@deno/cache-dir@0.22.2": "0.22.2",
     "jsr:@deno/graph@0.86": "0.86.9",
     "jsr:@luca/esbuild-deno-loader@0.11": "0.11.1",
+    "jsr:@rullama/agent@~0.12.1": "0.12.1",
+    "jsr:@rullama/core@~0.12.1": "0.12.4",
+    "jsr:@rullama/core@~0.12.2": "0.12.4",
+    "jsr:@rullama/core@~0.12.4": "0.12.4",
+    "jsr:@rullama/inference@~0.12.2": "0.12.2",
     "jsr:@rullama/mcp-client@~0.12.3": "0.12.3",
     "jsr:@rullama/mcp-server@~0.12.4": "0.12.4",
+    "jsr:@rullama/permission@~0.12.1": "0.12.1",
+    "jsr:@rullama/provider-speech@~0.12.1": "0.12.1",
+    "jsr:@rullama/provider@~0.12.5": "0.12.5",
+    "jsr:@rullama/tool-builtins@~0.12.2": "0.12.2",
+    "jsr:@rullama/tool-runtime@~0.12.1": "0.12.1",
+    "jsr:@std/assert@1": "1.0.19",
     "jsr:@std/async@1": "1.5.1",
     "jsr:@std/bytes@^1.0.2": "1.0.6",
+    "jsr:@std/cli@^1.0.32": "1.0.32",
     "jsr:@std/collections@^1.1.3": "1.4.0",
+    "jsr:@std/data-structures@^1.1.3": "1.1.3",
     "jsr:@std/encoding@1": "1.0.11",
+    "jsr:@std/encoding@^1.0.11": "1.0.11",
     "jsr:@std/encoding@^1.0.5": "1.0.11",
     "jsr:@std/fmt@1.0.3": "1.0.3",
-    "jsr:@std/fmt@^1.0.3": "1.0.3",
+    "jsr:@std/fmt@^1.0.10": "1.0.10",
+    "jsr:@std/fmt@^1.0.3": "1.0.10",
     "jsr:@std/fs@1": "1.0.24",
+    "jsr:@std/fs@^1.0.24": "1.0.24",
     "jsr:@std/fs@^1.0.6": "1.0.24",
+    "jsr:@std/html@^1.0.7": "1.0.7",
     "jsr:@std/http@1": "1.1.4",
+    "jsr:@std/internal@^1.0.12": "1.0.14",
     "jsr:@std/internal@^1.0.14": "1.0.14",
     "jsr:@std/io@0.225": "0.225.0",
     "jsr:@std/io@0.225.0": "0.225.0",
     "jsr:@std/json@^1.1.0": "1.1.0",
     "jsr:@std/jsonc@1": "1.0.3",
     "jsr:@std/media-types@1": "1.1.0",
+    "jsr:@std/media-types@^1.1.0": "1.1.0",
+    "jsr:@std/net@^1.0.7": "1.0.7",
     "jsr:@std/path@1": "1.1.6",
     "jsr:@std/path@^1.0.6": "1.1.6",
     "jsr:@std/path@^1.0.8": "1.1.6",
     "jsr:@std/path@^1.1.5": "1.1.6",
+    "jsr:@std/path@^1.1.6": "1.1.6",
+    "jsr:@std/streams@^1.2.0": "1.2.0",
     "jsr:@std/toml@^1.0.11": "1.0.11",
     "jsr:@std/yaml@1": "1.3.0",
     "jsr:@zip-js/zip-js@^2.7.52": "2.25.1",
@@ -44,7 +66,9 @@
     "npm:@xterm/addon-webgl@0.19.0": "0.19.0",
     "npm:@xterm/headless@6.0.0": "6.0.0",
     "npm:@xterm/xterm@6.0.0": "6.0.0",
+    "npm:cborg@7": "7.0.0",
     "npm:sass@^1.80.0": "1.108.2",
+    "npm:tldts@^7.6.0": "7.6.4",
     "npm:ws@8": "8.23.1"
   },
   "jsr": {
@@ -78,7 +102,7 @@
         "jsr:@std/fs@1",
         "jsr:@std/http",
         "jsr:@std/jsonc",
-        "jsr:@std/media-types",
+        "jsr:@std/media-types@1",
         "jsr:@std/path@1",
         "jsr:@std/yaml",
         "npm:@mdx-js/mdx",
@@ -130,6 +154,26 @@
         "jsr:@std/path@^1.0.6"
       ]
     },
+    "@rullama/agent@0.12.1": {
+      "integrity": "f44d783328ea57552be544a106abd685b88246458cf27cfd938c4c21e018d464",
+      "dependencies": [
+        "jsr:@rullama/core@~0.12.1"
+      ]
+    },
+    "@rullama/core@0.12.4": {
+      "integrity": "84185983e9b482bff72d24cd0ee7cc539adc1f4faa68f126bb8ecc53ad0f93b3",
+      "dependencies": [
+        "jsr:@std/path@1"
+      ]
+    },
+    "@rullama/inference@0.12.2": {
+      "integrity": "6aaf0a477acd3552e05089ee50ed2e7233b11c0f1543834a1c84bb252afb3cbd",
+      "dependencies": [
+        "jsr:@rullama/agent",
+        "jsr:@rullama/core@~0.12.2",
+        "jsr:@rullama/tool-runtime"
+      ]
+    },
     "@rullama/mcp-client@0.12.3": {
       "integrity": "d61524abd59b54f98361a8cca8bb037ebcff8e30d046342f1b90a6a670547c2f"
     },
@@ -139,14 +183,61 @@
         "jsr:@rullama/mcp-client"
       ]
     },
+    "@rullama/permission@0.12.1": {
+      "integrity": "ac13940f474c1ce3040786203b293dc3420b264d691ad64af209b1b47baf314a",
+      "dependencies": [
+        "jsr:@std/path@1"
+      ]
+    },
+    "@rullama/provider@0.12.5": {
+      "integrity": "8aa36cbc7ed89644a2b084654fb8df122b541df91a920cd061e6868f918eca24",
+      "dependencies": [
+        "jsr:@rullama/core@~0.12.4"
+      ]
+    },
+    "@rullama/provider-speech@0.12.1": {
+      "integrity": "b3853e6afb165ccde08efc6853f41e73427530fd4b0f86c61eaf131985761860",
+      "dependencies": [
+        "jsr:@rullama/core@~0.12.1"
+      ]
+    },
+    "@rullama/tool-builtins@0.12.2": {
+      "integrity": "91a0b584cbdfff7d9a9c0327758afd8c59f40f9ee8a5d766b119f884cbdd3fab",
+      "dependencies": [
+        "jsr:@rullama/core@~0.12.1"
+      ]
+    },
+    "@rullama/tool-runtime@0.12.1": {
+      "integrity": "6b4060beb70540dd74af8a3ababb75e632e84ea30c75d57714f03bbe7345d80d",
+      "dependencies": [
+        "jsr:@rullama/core@~0.12.1",
+        "jsr:@rullama/permission",
+        "jsr:@std/path@1"
+      ]
+    },
+    "@std/assert@1.0.19": {
+      "integrity": "eaada96ee120cb980bc47e040f82814d786fe8162ecc53c91d8df60b8755991e",
+      "dependencies": [
+        "jsr:@std/internal@^1.0.12"
+      ]
+    },
     "@std/async@1.5.1": {
-      "integrity": "c82455dc70cab29a0adf3ac8075db934785bffdd3902af5afcf25d21a74cfd86"
+      "integrity": "c82455dc70cab29a0adf3ac8075db934785bffdd3902af5afcf25d21a74cfd86",
+      "dependencies": [
+        "jsr:@std/data-structures"
+      ]
     },
     "@std/bytes@1.0.6": {
       "integrity": "f6ac6adbd8ccd99314045f5703e23af0a68d7f7e58364b47d2c7f408aeb5820a"
     },
+    "@std/cli@1.0.32": {
+      "integrity": "188b3a100d6202d64e3f5bd3d799c7fa4f6d77f92cc65eb7f641c1fa0aa92a66"
+    },
     "@std/collections@1.4.0": {
       "integrity": "bd7f74966e11de11b1f0420b7e8cb7bb381d8af7872b738443b92050db28c9c0"
+    },
+    "@std/data-structures@1.1.3": {
+      "integrity": "a5ec67199e79ee5b29123474d93fa9a47701ec08a4ef3bd1b623a36476306c5b"
     },
     "@std/encoding@1.0.11": {
       "integrity": "e7cef2f0b3153bccc17431e7c864a1de03a4b6d9647389c43e08aaa775d37385"
@@ -154,15 +245,32 @@
     "@std/fmt@1.0.3": {
       "integrity": "97765c16aa32245ff4e2204ecf7d8562496a3cb8592340a80e7e554e0bb9149f"
     },
+    "@std/fmt@1.0.10": {
+      "integrity": "90dfba288802ac6de82fb31d0917eb9e4450b9925b954d5e51fc29ac07419db5"
+    },
     "@std/fs@1.0.24": {
       "integrity": "f3061b45b81673a2bece689da041df32d174be064c89eb6397fb5718d3fb7877",
       "dependencies": [
-        "jsr:@std/internal",
+        "jsr:@std/internal@^1.0.14",
         "jsr:@std/path@^1.1.5"
       ]
     },
+    "@std/html@1.0.7": {
+      "integrity": "175c818905a6e75743c69c251395e273d82698e58cfe7dd76268d70e28b8d8fe"
+    },
     "@std/http@1.1.4": {
-      "integrity": "4f1575226ca7c0df1df38b26d50265fed30869b2a63ab867edc5b92492150c8c"
+      "integrity": "4f1575226ca7c0df1df38b26d50265fed30869b2a63ab867edc5b92492150c8c",
+      "dependencies": [
+        "jsr:@std/cli",
+        "jsr:@std/encoding@^1.0.11",
+        "jsr:@std/fmt@^1.0.10",
+        "jsr:@std/fs@^1.0.24",
+        "jsr:@std/html",
+        "jsr:@std/media-types@^1.1.0",
+        "jsr:@std/net",
+        "jsr:@std/path@^1.1.6",
+        "jsr:@std/streams"
+      ]
     },
     "@std/internal@1.0.14": {
       "integrity": "291516b3d4c35024d6ffbc0a9df5bf4c64116e05b50012cf846710152d2ffdf7"
@@ -185,11 +293,17 @@
     "@std/media-types@1.1.0": {
       "integrity": "c9d093f0c05c3512932b330e3cc1fe1d627b301db33a4c2c2185c02471d6eaa4"
     },
+    "@std/net@1.0.7": {
+      "integrity": "e0b995738cfe2ed56f64591d400e55f143cff164efd690343f2deb4cf4d06d86"
+    },
     "@std/path@1.1.6": {
       "integrity": "c68485c2a4dfbb5ae3cc74fae4e8c4e5d874cf8a8ed12927917235c758b46cbe",
       "dependencies": [
-        "jsr:@std/internal"
+        "jsr:@std/internal@^1.0.14"
       ]
+    },
+    "@std/streams@1.2.0": {
+      "integrity": "256b934254778f2bf45f5713b934209ff29e9b4b7fd4ec095219966813758c5f"
     },
     "@std/toml@1.0.11": {
       "integrity": "e084988b872ca4bad6aedfb7350f6eeed0e8ba88e9ee5e1590621c5b5bb8f715",
@@ -624,6 +738,10 @@
     },
     "caniuse-lite@1.0.30001829": {
       "integrity": "sha512-FeVvlaVr3r+cdHIYXyZhtVkqroSYjYaoNxItxQNjusurUE+IqODawDsbzk02HJgi2RdKiaGGFm+EKbXku+yITg=="
+    },
+    "cborg@7.0.0": {
+      "integrity": "sha512-YYXJ+ozY26INm46oz2P+iOww/LhrfgPz2CuHaskDcitt0rKyh6LlWhNCfMlxxcdD+k7m0TspkRvcPPXAGYzZ8w==",
+      "bin": true
     },
     "ccount@2.0.1": {
       "integrity": "sha512-eyrF0jiFpY+3drT6383f1qhkbGsLSifNAjA61IUjZjmLCWjItY6LB9ft9YhoDgwfmclB2zhu51Lc7+95b8NRAg=="
@@ -1437,6 +1555,16 @@
         "picomatch"
       ]
     },
+    "tldts-core@7.6.4": {
+      "integrity": "sha512-QywQ9lgQyZMuc3NVlqmuxHOhlwirSdvgD/vDLvX8dZYcYgy1cdri5rY/TXDHcF4J3VBSdJLcJNIJI6zGJ7jE+w=="
+    },
+    "tldts@7.6.4": {
+      "integrity": "sha512-wp+ZdvQyov404xynNcjbXoJyeGM28W/aCwMmry/rJ+Y0SsObukJYkWwuxWGbNpIjeqMaEbNUtXPNtPPfI5cTFA==",
+      "dependencies": [
+        "tldts-core"
+      ],
+      "bin": true
+    },
     "trim-lines@3.0.1": {
       "integrity": "sha512-kRj8B+YHZCc9kQYdWfJB2/oUl9rA99qbowYYBtr4ui4mZyAQ2JpvVBd/6U2YloATfqBhBTSMhTpgBHtU0Mf3Rg=="
     },
@@ -1567,7 +1695,9 @@
       "npm:@xterm/addon-fit@0.11.0",
       "npm:@xterm/addon-webgl@0.19.0",
       "npm:@xterm/headless@6.0.0",
-      "npm:@xterm/xterm@6.0.0"
+      "npm:@xterm/xterm@6.0.0",
+      "npm:cborg@7",
+      "npm:tldts@^7.6.0"
     ]
   }
 }

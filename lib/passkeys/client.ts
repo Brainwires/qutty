@@ -1,0 +1,65 @@
+/**
+ * What the page may do with Qutty's passkeys (Settings → Passwords & passkeys): list them,
+ * delete one, and turn the offer in web tiles on or off. It never creates one or signs with
+ * one: that is the backend's, for a web tile's request the engine verified
+ * (desktop/passkeys.ts). Client-safe.
+ *
+ * @module
+ */
+
+import { ES256, type PasskeyRecord } from "./store.ts";
+
+/** The page's side of the `passkeys` extension. */
+export interface PasskeysClient {
+  /** Every passkey, most recently used first: site, account, dates. */
+  list(): Promise<PasskeyRecord[]>;
+  /** Delete a passkey and its key. */
+  delete(id: string): Promise<void>;
+  /** Whether Qutty offers its passkeys in web tiles. */
+  offer(): Promise<boolean>;
+  setOffer(offer: boolean): Promise<void>;
+}
+
+const DAY = 86_400_000;
+
+/**
+ * The demo backend's passkeys (`denext dev` in a browser, and the e2e tests): two made-up ones
+ * in memory, so the settings list has something to show. There are no keys behind them.
+ */
+export function createDemoPasskeys(now: number = Date.now()): PasskeysClient {
+  let offer = true;
+  let records: PasskeyRecord[] = [
+    {
+      id: "ZGVtby1wYXNza2V5LW9uZQ",
+      rpId: "example.com",
+      userHandle: "dXNlci0x",
+      userName: "ada@example.com",
+      displayName: "Ada Lovelace",
+      createdAt: now - 30 * DAY,
+      lastUsedAt: now - DAY,
+      alg: ES256,
+    },
+    {
+      id: "ZGVtby1wYXNza2V5LXR3bw",
+      rpId: "git.example.org",
+      userHandle: "dXNlci0y",
+      userName: "ada",
+      displayName: "ada",
+      createdAt: now - 7 * DAY,
+      lastUsedAt: null,
+      alg: ES256,
+    },
+  ];
+  return {
+    list: () => Promise.resolve(records.map((r) => ({ ...r }))),
+    delete(id) {
+      records = records.filter((r) => r.id !== id);
+      return Promise.resolve();
+    },
+    offer: () => Promise.resolve(offer),
+    setOffer(next) {
+      offer = next;
+      return Promise.resolve();
+    },
+  };
+}
