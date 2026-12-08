@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.35 — 2026-12-08
+
 - Passkeys in web tiles (docs/browser.md): Qutty is the passkey provider of its
   web tiles, on macOS, Windows and Linux. A site's "Create a passkey" or "Sign
   in with a passkey" shows Qutty's own dialog naming the site and the account,
