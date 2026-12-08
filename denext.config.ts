@@ -144,6 +144,12 @@ export default {
         // transparency and motion, read when a window gains focus (`defaults` on macOS,
         // `gsettings` and kdeglobals on Linux) through a hidden PTY like the links. Reads only.
         "./desktop/os-a11y.ts",
+        // Qutty's passkeys (`desktop/passkeys.ts`): Qutty as the passkey provider of its web
+        // tiles (`host.setWebAuthnProvider`). The private keys are the platform authenticator's
+        // (`host.authenticator`: Secure Enclave or TPM, else a software key), the records in each
+        // profile's `passkeys.json` in the app-support folder (through libc). The page only lists
+        // and deletes them (Settings → Passwords & passkeys) and tells each window's profile.
+        "./desktop/passkeys.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

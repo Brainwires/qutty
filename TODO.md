@@ -822,6 +822,9 @@ docs/agent-detection.md).
       (separate logins, history, bookmarks per profile).
 - [x] v0.8.34: traffic-light centring off (Denext placement bug); macOS default
       spot.
+- [x] v0.8.35: Qutty passkeys in web tiles (its own provider via Denext 4.26 /
+      runtime .42; Secure Enclave / TPM keys, Touch ID / Windows Hello; per
+      profile).
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

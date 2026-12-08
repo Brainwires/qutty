@@ -133,6 +133,35 @@ with it, or delete it.
 - A private window is private whatever profile it came from: it uses an
   in-memory partition and records nothing.
 
+## Passkeys
+
+Qutty is the passkey provider of its web tiles, like 1Password or Bitwarden in a
+browser, the same on macOS, Windows and Linux. A site's "Create a passkey" or
+"Sign in with a passkey" in a web tile asks Qutty (Denext 4.26's WebAuthn
+provider hook, runtime 3.0.0-denext.42 or later).
+
+- **You confirm first.** Qutty's own dialog, in the tile's window, names the
+  site and the account: "Create passkey", or "Sign in" with a button per
+  account. Cancel is the default. Then the OS verifies you (Touch ID or your
+  password, Windows Hello; on Linux the passkey is signed with user presence
+  only, unless the site requires verification, which then fails). The site sees
+  "user verified" only when the OS said so.
+- **Where the key lives.** The OS makes the passkey's private key: in the Secure
+  Enclave (Mac) or the TPM (Windows) where Qutty can, and then it never leaves
+  this device; otherwise as a software key the OS keeps from other apps (the
+  Keychain, the Windows key storage, the Linux Secret Service). Settings →
+  Passwords & passkeys shows each passkey's protection: Secure Enclave, TPM or
+  Software. Passkeys are not synced to other devices.
+- **Per profile.** A web tile uses its window's profile's passkeys. Deleting a
+  profile deletes its passkeys and their keys.
+- **"Offer Qutty passkeys in web tiles"** (Settings → Passwords & passkeys, on
+  by default). Off, every request goes to the web engine's own WebAuthn.
+- **Not yet:** the autofill picker (conditional mediation), so a site that only
+  offers passkeys in its username field's autofill shows none; it says so to the
+  page (`isConditionalMediationAvailable()` is `false`). Your iCloud Keychain
+  passkeys (Google's, for example) need Apple's browser entitlement, which Qutty
+  does not have yet; passkeys Qutty made work without it.
+
 ## For developers
 
 - `lib/web/url.ts`: the address heuristics (`addressToUrl`, `looksLikeAddress`)
@@ -155,5 +184,11 @@ with it, or delete it.
 - `desktop/profiles.ts`: `profiles.json` and a deleted profile's files;
   `ProfileKeeper.onDeleted` lets a feature that keeps secrets per profile wipe
   them.
+- Passkeys: `lib/passkeys/` (the ceremonies, the store, the hook's wire format),
+  `desktop/passkeys.ts` (the extension: a service per profile, the window
+  profiles, the Settings methods) and `desktop/passkeys-platform.ts` (the 4.26
+  hook's request and answer mapping, `host.authenticator` as the key vault and
+  the user verifier, key tags `profileSecretKey(profile, "passkey.<id>")` with
+  `/` as `.`).
 - `app/start-page.tsx`, `app/history-dialog.tsx`, `app/browser-settings.tsx`,
   `app/profile-settings.tsx`, `app/use-profiles.ts`.

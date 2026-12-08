@@ -7989,6 +7989,44 @@ pre.agent-detail {
   padding: 2px 8px;
 }
 
+/* Settings → Passwords & passkeys (app/passkey-settings.tsx). */
+.passkey-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.passkey {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.passkey-what {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.passkey-site,
+.passkey-account,
+.passkey-dates {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.passkey-site {
+  color: var(--text);
+}
+.passkey-account {
+  color: var(--text-2);
+}
+.passkey-dates {
+  color: var(--text-3);
+}
+.passkey .btn-quiet {
+  padding: 2px 8px;
+}
+
 /* Settings → Agents → Presets (app/agent-presets-settings.tsx). */
 .agent-preset-list {
   display: flex;
