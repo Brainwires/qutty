@@ -1,0 +1,80 @@
+name: Signing check
+
+# Proves the macOS signing chain without tagging a release (docs/signing.md): the same signing
+# setup as release.yml (.github/actions/macos-signing: certificate, notary key, the Developer ID
+# provisioning profile from the App Store Connect API), a full `deno task desktop:package` of the
+# host arch (signed with the profile's keychain access group, notarized and stapled), and the
+# release's checks. It publishes nothing: no release, no artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      regenerate_profile:
+        description: "Delete and remake the provisioning profile even if it is still good (after Apple grants a capability)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signing-check-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DENO_VERSION: 2.9.8
+
+jobs:
+  # Our self-hosted Mac pool while it has a free slot, else GitHub's image (as release.yml).
+  runners:
+    name: pick runners
+    runs-on: ubuntu-latest # GitHub's image: the pick must not wait in the queue it shortens
+    timeout-minutes: 5
+    permissions:
+      actions: read # the repository's queued / running jobs
+    outputs:
+      plan: ${{ steps.pick.outputs.plan }}
+    steps:
+      - id: pick
+        uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e # pick-runners (ETA overflow)
+        with:
+          jobs: signing_check=macos-arm64@macos-15
+          vars: ${{ toJSON(vars) }}
+
+  signing-check:
+    name: Signing check (arm64)
+    needs: runners
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').signing_check || 'macos-15' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+
+      - name: Set up signing (certificate, notary key, provisioning profile)
+        uses: ./.github/actions/macos-signing
+        with:
+          cert-p12: ${{ secrets.MACOS_CERT_P12 }}
+          cert-password: ${{ secrets.MACOS_CERT_PASSWORD }}
+          notary-key-p8: ${{ secrets.NOTARY_KEY_P8 }}
+          notary-key-id: ${{ secrets.NOTARY_KEY_ID }}
+          notary-issuer: ${{ secrets.NOTARY_ISSUER }}
+          regenerate-profile: ${{ inputs.regenerate_profile }}
+
+      # Without the voice audio library (optional to the packager): the signing is what is checked.
+      - name: Package (sign, notarize, staple)
+        run: deno task desktop:package
+
+      - name: Verify the signature, the profile and the notarization
+        run: |
+          set -eu
+          codesign --verify --deep --strict "dist/Qutty.app"
+          spctl -a -t exec -vv "dist/Qutty.app"
+          xcrun stapler validate "dist/Qutty.app"
+          sh scripts/verify-macos-signing.sh "dist/Qutty.app"
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true

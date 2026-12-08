@@ -1,0 +1,106 @@
+name: macOS signing setup
+description: >-
+  Imports the Developer ID Application certificate into a throwaway keychain, stores the notary
+  credentials, fetches (or makes) the Developer ID provisioning profile with the App Store Connect
+  API (scripts/apple-profile.ts) and writes the entitlements to sign with. Exports
+  DENEXT_CODESIGN_IDENTITY, DENEXT_NOTARY_PROFILE, DENEXT_PROVISIONING_PROFILE and
+  DENEXT_ENTITLEMENTS for `deno task desktop:package`. Shared by release.yml and
+  signing-check.yml so the check runs exactly what a release runs. Needs Deno set up first; the
+  caller removes "$RUNNER_TEMP/signing.keychain-db" afterwards. docs/signing.md.
+
+inputs:
+  cert-p12:
+    description: base64 of the Developer ID Application .p12 (secrets.MACOS_CERT_P12)
+    required: true
+  cert-password:
+    description: the .p12's password (secrets.MACOS_CERT_PASSWORD)
+    required: true
+  notary-key-p8:
+    description: base64 of the App Store Connect API key's .p8 (secrets.NOTARY_KEY_P8)
+    required: true
+  notary-key-id:
+    description: the API key's id (secrets.NOTARY_KEY_ID)
+    required: true
+  notary-issuer:
+    description: the API key's issuer id (secrets.NOTARY_ISSUER)
+    required: true
+  regenerate-profile:
+    description: '"true": delete and remake the provisioning profile even if it is still good'
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Import the signing certificate and notary key
+      shell: bash
+      env:
+        MACOS_CERT_P12: ${{ inputs.cert-p12 }}
+        MACOS_CERT_PASSWORD: ${{ inputs.cert-password }}
+        NOTARY_KEY_P8: ${{ inputs.notary-key-p8 }}
+        NOTARY_KEY_ID: ${{ inputs.notary-key-id }}
+        NOTARY_ISSUER: ${{ inputs.notary-issuer }}
+      run: |
+        set -eu
+        KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+        KC_PASS="$(openssl rand -base64 24)"
+        security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+        security set-keychain-settings -lut 21600 "$KEYCHAIN"
+        security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+        # Default + first in the search list, so codesign and notarytool's keychain profile find it.
+        security default-keychain -s "$KEYCHAIN"
+        # The existing keychains, one argument each (word splitting intended).
+        # shellcheck disable=SC2046
+        security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+
+        # The Developer ID G2 intermediate that issued our certificate. GitHub's images ship it;
+        # a plain macOS install (a self-hosted runner) may only have G1, and then the identity
+        # is not valid for codesigning. Pinned by fingerprint.
+        curl -fsSL --retry 3 https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer \
+          -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+        G2_SHA256="$(openssl x509 -inform DER -in "$RUNNER_TEMP/DeveloperIDG2CA.cer" -noout \
+          -fingerprint -sha256 | sed 's/.*=//; s/://g')"
+        [ "$G2_SHA256" = "F16CD3C54C7F83CEA4BF1A3E6A0819C8AAA8E4A1528FD144715F350643D2DF3A" ] \
+          || { echo "::error::Unexpected Developer ID G2 CA fingerprint: $G2_SHA256"; exit 1; }
+        security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN"
+
+        printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+        security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MACOS_CERT_PASSWORD" \
+          -T /usr/bin/codesign -T /usr/bin/security
+        rm -f "$RUNNER_TEMP/cert.p12"
+        security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KEYCHAIN" > /dev/null
+
+        printf '%s' "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+        xcrun notarytool store-credentials qutty-ci --key "$RUNNER_TEMP/AuthKey.p8" \
+          --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --keychain "$KEYCHAIN"
+        rm -f "$RUNNER_TEMP/AuthKey.p8"
+
+        IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" \
+          | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -1)"
+        [ -n "$IDENTITY" ] || { echo "::error::No Developer ID Application identity imported"; exit 1; }
+        echo "DENEXT_CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+        echo "DENEXT_NOTARY_PROFILE=qutty-ci" >> "$GITHUB_ENV"
+
+        # The imported certificate's serial number (not secret): the profile script finds the
+        # same certificate in the developer account by it.
+        SERIAL="$(security find-certificate -c "$IDENTITY" -p "$KEYCHAIN" \
+          | openssl x509 -noout -serial | sed 's/.*=//')"
+        [ -n "$SERIAL" ] || { echo "::error::Could not read the certificate's serial number"; exit 1; }
+        echo "SIGNING_CERT_SERIAL=$SERIAL" >> "$GITHUB_ENV"
+
+    # The Developer ID provisioning profile (keychain access group: Secure Enclave passkey keys)
+    # and the entitlements it allows. Exit code 3: the API key's role cannot manage profiles.
+    - name: Fetch the provisioning profile
+      shell: bash
+      env:
+        ASC_KEY_P8: ${{ inputs.notary-key-p8 }}
+        ASC_KEY_ID: ${{ inputs.notary-key-id }}
+        ASC_ISSUER_ID: ${{ inputs.notary-issuer }}
+        APPLE_PROFILE_REGENERATE: ${{ inputs.regenerate-profile }}
+      run: |
+        set -eu
+        deno run --allow-net=api.appstoreconnect.apple.com --allow-env --allow-read \
+          --allow-write="$RUNNER_TEMP" --allow-run=security,plutil \
+          "$GITHUB_WORKSPACE/scripts/apple-profile.ts"
+        echo "DENEXT_PROVISIONING_PROFILE=$RUNNER_TEMP/qutty.provisionprofile" >> "$GITHUB_ENV"
+        echo "DENEXT_ENTITLEMENTS=$RUNNER_TEMP/qutty-entitlements.plist" >> "$GITHUB_ENV"

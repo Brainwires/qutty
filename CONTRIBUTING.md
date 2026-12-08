@@ -82,3 +82,8 @@ The Linux packages are best-effort. If they fail, the macOS apps are still
 published. Re-run the failed Linux job, and the release job runs again and adds
 the Linux files. A pull request that changes the Linux packaging (or a manual
 run of the workflow) builds and checks the Linux packages and publishes nothing.
+
+The macOS apps are signed with a Developer ID provisioning profile that the
+release fetches from the App Store Connect API (Secure Enclave passkey keys).
+See [docs/signing.md](docs/signing.md); the **Signing check** workflow tests
+that chain without a tag.
