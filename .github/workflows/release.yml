@@ -13,6 +13,12 @@ name: Release
 # Dry runs, which build and check the Linux packages and publish nothing (no macOS app, no
 # release): a pull request that touches the Linux packaging, and workflow_dispatch. A dry run
 # also builds the voice audio library on both Mac architectures and loads it (`audio_macos`).
+#
+# Signing check (docs/signing.md): workflow_dispatch with `signing_check` ticked runs only the
+# `signing_check` job: the release's signing setup (certificate, notary key, the Developer ID
+# provisioning profile from the App Store Connect API), a full package of the arm64 app (signed,
+# notarized, stapled) and the release's checks, publishing nothing. It proves the chain without a
+# tag. (A job here, not a workflow of its own: GitHub dispatches only workflows on main.)
 on:
   push:
     tags: ["v*"]
@@ -23,6 +29,15 @@ on:
       - scripts/build-audio-lib.ts
       - denext.config.ts
   workflow_dispatch:
+    inputs:
+      signing_check:
+        description: "Signing check only: sign, notarize and check an arm64 app with the provisioning profile; publishes nothing"
+        type: boolean
+        default: false
+      regenerate_profile:
+        description: "With the signing check: delete and remake the provisioning profile even if it is still good"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,10 +69,12 @@ jobs:
       - id: pick
         uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e # pick-runners (ETA overflow)
         with:
-          # Only the jobs this run has: the macOS builds and the release on a tag.
+          # Only the jobs this run has: the macOS builds and the release on a tag; the signing
+          # check alone when it is asked for.
           jobs: >-
             ${{ github.event_name == 'push'
             && 'build_arm64=macos-arm64@macos-15 build_x86_64=macos-x64@macos-15-intel linux_x86_64=linux-x64@ubuntu-24.04 release=linux-x64@ubuntu-latest'
+            || inputs.signing_check && 'signing_check=macos-arm64@macos-15'
             || 'linux_x86_64=linux-x64@ubuntu-24.04' }}
           vars: ${{ toJSON(vars) }}
 
@@ -180,6 +197,46 @@ jobs:
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
 
+  # workflow_dispatch with `signing_check`: the release's signing chain without a tag (see the top).
+  # The voice audio library is left out (optional to the packager): the signing is what is checked.
+  signing_check:
+    name: Signing check (arm64)
+    needs: runners
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.signing_check }}
+    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').signing_check || 'macos-15' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+
+      - name: Set up signing (certificate, notary key, provisioning profile)
+        uses: ./.github/actions/macos-signing
+        with:
+          cert-p12: ${{ secrets.MACOS_CERT_P12 }}
+          cert-password: ${{ secrets.MACOS_CERT_PASSWORD }}
+          notary-key-p8: ${{ secrets.NOTARY_KEY_P8 }}
+          notary-key-id: ${{ secrets.NOTARY_KEY_ID }}
+          notary-issuer: ${{ secrets.NOTARY_ISSUER }}
+          regenerate-profile: ${{ inputs.regenerate_profile }}
+
+      - name: Package (sign, notarize, staple)
+        run: deno task desktop:package
+
+      - name: Verify the signature, the profile and the notarization
+        run: |
+          set -eu
+          codesign --verify --deep --strict "dist/Qutty.app"
+          spctl -a -t exec -vv "dist/Qutty.app"
+          xcrun stapler validate "dist/Qutty.app"
+          sh scripts/verify-macos-signing.sh "dist/Qutty.app"
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
   # Dry runs only: the audio library builds, loads and can speak on both Mac architectures. The
   # macOS apps themselves are built on a tag alone (signing needs the release secrets), and a tag
   # whose build fails costs a version, so the part of that build that compiles native code from
@@ -187,7 +244,7 @@ jobs:
   # here first. GitHub's images: nothing is signed, and our Mac pool stays free.
   audio_macos:
     name: Audio library ${{ matrix.arch }} (dry run)
-    if: ${{ github.event_name != 'push' }}
+    if: ${{ github.event_name != 'push' && !inputs.signing_check }}
     strategy:
       fail-fast: false
       matrix:
@@ -234,7 +291,7 @@ jobs:
   linux:
     name: Build Linux ${{ matrix.arch }}
     needs: runners
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !inputs.signing_check }}
     strategy:
       fail-fast: false
       matrix:

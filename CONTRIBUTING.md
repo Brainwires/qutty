@@ -85,5 +85,5 @@ run of the workflow) builds and checks the Linux packages and publishes nothing.
 
 The macOS apps are signed with a Developer ID provisioning profile that the
 release fetches from the App Store Connect API (Secure Enclave passkey keys).
-See [docs/signing.md](docs/signing.md); the **Signing check** workflow tests
-that chain without a tag.
+See [docs/signing.md](docs/signing.md). A manual run of the Release workflow
+with "signing check" ticked tests that chain without a tag.

@@ -8,7 +8,8 @@ its own; nothing is done by hand in Xcode or the developer portal.
 
 ## What the release does
 
-`.github/actions/macos-signing` (used by `release.yml` and `signing-check.yml`):
+`.github/actions/macos-signing` (used by `release.yml`'s `build` and
+`signing_check` jobs):
 
 1. Imports the Developer ID Application certificate (`MACOS_CERT_P12`,
    `MACOS_CERT_PASSWORD`) and stores the notary credentials (`NOTARY_KEY_P8`,
@@ -34,12 +35,12 @@ profile is embedded and `codesign -d --entitlements :-` shows
 
 Adding a capability to the App ID makes its profiles INVALID, and the next run
 makes a new profile that grants it; the entitlement is then signed in with no
-code change. If a profile still looks good but lacks a new capability, run
-**Signing check** with "regenerate profile" ticked.
+code change. If a profile still looks good but lacks a new capability, run the
+signing check (below) with "regenerate profile" ticked.
 
 ## Checking the chain without a release
 
-Actions → **Signing check** → Run workflow (`signing-check.yml`). It runs the
+Actions → **Release** → Run workflow with "signing check" ticked. It runs the
 same setup, a full `deno task desktop:package` (signed, notarized, stapled) and
 the release's checks, and publishes nothing.
 

@@ -4,8 +4,8 @@ description: >-
   credentials, fetches (or makes) the Developer ID provisioning profile with the App Store Connect
   API (scripts/apple-profile.ts) and writes the entitlements to sign with. Exports
   DENEXT_CODESIGN_IDENTITY, DENEXT_NOTARY_PROFILE, DENEXT_PROVISIONING_PROFILE and
-  DENEXT_ENTITLEMENTS for `deno task desktop:package`. Shared by release.yml and
-  signing-check.yml so the check runs exactly what a release runs. Needs Deno set up first; the
+  DENEXT_ENTITLEMENTS for `deno task desktop:package`. Shared by release.yml's build and
+  its signing_check job so the check runs exactly what a release runs. Needs Deno set up first; the
   caller removes "$RUNNER_TEMP/signing.keychain-db" afterwards. docs/signing.md.
 
 inputs:

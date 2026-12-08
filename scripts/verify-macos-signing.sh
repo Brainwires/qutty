@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks a signed Qutty.app carries its Developer ID provisioning profile and a keychain access
 # group (what macOS needs before it makes Secure Enclave keys for Qutty's passkeys). Run by
-# release.yml and signing-check.yml after `deno task desktop:package`. docs/signing.md.
+# release.yml (the build and signing_check jobs) after `deno task desktop:package`. docs/signing.md.
 #
 #   sh scripts/verify-macos-signing.sh dist/Qutty.app
 set -eu
