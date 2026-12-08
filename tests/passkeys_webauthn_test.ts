@@ -1362,7 +1362,9 @@ Deno.test('system: "Use another passkey" falls through only when the engine has 
 Deno.test("capabilities: what the provider supports, PRF and largeBlob not", () => {
   const caps = clientCapabilities(false);
   assertEquals(caps.passkeyPlatformAuthenticator, true);
-  assertEquals(caps.conditionalGet, true);
+  // No autofill picker yet: conditional mediation is not claimed unless asked for.
+  assertEquals(caps.conditionalGet, false);
+  assertEquals(clientCapabilities(false, true).conditionalGet, true);
   assertEquals(caps.userVerifyingPlatformAuthenticator, false);
   assertEquals(caps["extension:credProps"], true);
   assertEquals(caps["extension:prf"], false);
