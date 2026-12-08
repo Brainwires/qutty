@@ -371,16 +371,16 @@ The terminal's own scrollbar is drawn by xterm and follows the theme.
 
 The app's chrome (the switcher bar and its chips, tile headers, toolbar buttons,
 menus, dialogs, a web tile's address field and bookmarks bar, the Agents panel)
-sizes itself from one number, `--ui-scale`: 1 at Compact (the older, smaller
-look), 1.125 at Default, 1.25 at Large and 1.4 at Larger, times the system's
-text size while Settings → Appearance → "Follow system text size" is on. Every
-px in the app's chrome is written `calc(<n>px * var(--ui-scale))`; do the same
-in a skin so it follows the setting (Classic does). Three sizes are set as whole
-px beside it, because the layout code measures by them: `--tile-head-h` (a tile
-header's height: 29px at Default), `--bar-h` (the bar's height on the top or
-bottom edge) and `--bar-w` (its width on a side). Use them; do not set them. The
-terminal's font and the agent chat's type scale are separate settings and do not
-follow `--ui-scale`.
+sizes itself from one number, `--ui-scale`: 0.9 at Compact, 1 at Default (the
+original look), 1.15 at Large and 1.3 at Larger, times half the system text
+size's change while Settings → Appearance → "Follow system text size" is on
+(macOS's largest text, 124%, adds 12%). Every px in the app's chrome is written
+`calc(<n>px * var(--ui-scale))`; do the same in a skin so it follows the setting
+(Classic does). Three sizes are set as whole px beside it, because the layout
+code measures by them: `--tile-head-h` (a tile header's height: 26px at
+Default), `--bar-h` (the bar's height on the top or bottom edge) and `--bar-w`
+(its width on a side). Use them; do not set them. The terminal's font and the
+agent chat's type scale are separate settings and do not follow `--ui-scale`.
 
 ### Two things to leave alone
 

@@ -3,7 +3,8 @@
 // (rename, delete and Undo), Settings → Links → "Show bookmarks bar", the browser keys over a
 // focused web tile (⌘L, ⌘[, ⌘= zooming the page and not the terminals' font), the address
 // field's suggestions from the visited pages, words searching the chosen engine, the start page,
-// History by day, and a private window recording nothing.
+// History by day, a private window recording nothing, and browser profiles (a window per profile,
+// History kept apart, the profile restored).
 
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { type App, suite, waitFor, type WebPages } from "./harness.ts";
@@ -20,6 +21,28 @@ const barTitles = (app: App, id: string) =>
       ),
     `${tileSel(id)} [data-testid=bm-item]`,
   );
+
+/** Add a browser profile named `name` in Settings → Links & web → Profiles; its id. */
+async function addProfile(app: App, name: string): Promise<string> {
+  await app.openSettings("links");
+  await app.click("[data-testid=profile-new-name]");
+  await app.page.keyboard.type(name);
+  await app.press("Enter");
+  return await waitFor(
+    () =>
+      app.eval((n: string) => {
+        const row = [...document.querySelectorAll<HTMLElement>(
+          "[data-testid=profile-row]",
+        )].find((r) =>
+          r.querySelector<HTMLInputElement>("[data-testid=profile-name]")
+            ?.value === n
+        );
+        return row?.dataset.profile ?? null;
+      }, name),
+    3000,
+    `the profile ${name}`,
+  );
+}
 
 /** Star the page web tile `id` shows, name the bookmark `name`, and press Enter. */
 async function star(app: App, id: string, name: string): Promise<void> {
@@ -599,6 +622,122 @@ suite("web browser", (test) => {
         3000,
         "recorded in a normal window",
       );
+    });
+  });
+
+  test("profiles: create one and open a window with it", async (app) => {
+    const id = await addProfile(app, "Work");
+    const peer = await app.openPeer(`profile=${id}`);
+    try {
+      assertEquals(await peer.attr("[data-testid=bar]", "data-profile"), id);
+      await waitFor(
+        async () =>
+          (await textOf(peer, "[data-testid=bar-profile]")).includes("Work"),
+        3000,
+        "the bar's profile chip",
+      );
+      // Settings marks the window's own profile, which it cannot delete from it.
+      await peer.openSettings("links");
+      const row = `[data-testid=profile-row][data-profile="${id}"]`;
+      assert(await peer.exists(`${row} [data-testid=profile-here]`));
+      assertEquals(
+        await peer.eval(
+          (s: string) => document.querySelector<HTMLButtonElement>(s)!.disabled,
+          `${row} [data-testid=profile-delete]`,
+        ),
+        true,
+      );
+    } finally {
+      await peer.page.close();
+    }
+    // The Default window has no chip.
+    assert(!(await app.exists("[data-testid=bar-profile]")));
+  });
+
+  test("profiles: History in another profile is not Default's", async (app) => {
+    await withPages(async (pages) => {
+      const id = await addProfile(app, "Second");
+      await app.closeSettings();
+      const peer = await app.openPeer(`profile=${id}`);
+      let url = "";
+      try {
+        ({ url } = await openPageA(peer, pages));
+        await waitFor(
+          async () =>
+            (await peer.eval(
+              (k: string) => localStorage.getItem(k) ?? "",
+              `profiles/${id}/qutty.history.v1`,
+            )).includes(url),
+          3000,
+          "recorded in the profile",
+        );
+      } finally {
+        await peer.page.close();
+      }
+      // Default's History never saw it.
+      const stored = await app.eval(() =>
+        localStorage.getItem("qutty.history.v1") ?? ""
+      );
+      assertEquals(stored.includes(url), false);
+      // Deleting the profile (asked first) wipes its History.
+      await app.openSettings("links");
+      const row = `[data-testid=profile-row][data-profile="${id}"]`;
+      await app.click(`${row} [data-testid=profile-delete]`);
+      await waitFor(
+        () => app.exists("[data-testid=profile-confirm]"),
+        2000,
+        "the question",
+      );
+      await app.click("[data-testid=profile-delete-confirm]");
+      await waitFor(
+        async () => !(await app.exists(row)),
+        3000,
+        "the profile gone",
+      );
+      assertEquals(
+        await app.eval(
+          (k: string) => localStorage.getItem(k),
+          `profiles/${id}/qutty.history.v1`,
+        ),
+        null,
+      );
+    });
+  });
+
+  test("profiles: a relaunch keeps the window's profile", async (app) => {
+    await withPages(async (pages) => {
+      const id = await addProfile(app, "Kept");
+      await app.closeSettings();
+      const peer = await app.openPeer(`relaunch=1&profile=${id}`);
+      try {
+        const { term, web, url } = await openPageA(peer, pages);
+        await peer.focusChip(term);
+        // Let the snapshot save (it is debounced).
+        await new Promise((r) => setTimeout(r, 800));
+        // Opened again without the query: its snapshot gives the profile back.
+        await peer.page.goto(`${peer.origin}/?pty=demo&test=1&relaunch=1`, {
+          waitUntil: "load",
+        });
+        await peer.waitReady();
+        await waitFor(
+          async () =>
+            (await peer.attr("[data-testid=bar]", "data-profile")) === id,
+          5000,
+          "the profile back",
+        );
+        await waitFor(
+          () => peer.exists(`${tileSel(web)}[data-web=true]`),
+          3000,
+          "the web tile back",
+        );
+        await waitFor(
+          async () => (await frameSrc(peer, web)) === url,
+          5000,
+          url,
+        );
+      } finally {
+        await peer.page.close();
+      }
     });
   });
 });

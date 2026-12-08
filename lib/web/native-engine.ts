@@ -94,9 +94,13 @@ import type linksExtension from "../../desktop/links.ts";
 import { parseWebUrl } from "./url.ts";
 import { webTileUserAgent } from "./user-agent.ts";
 import type { WebDownload } from "./downloads.ts";
+import { DEFAULT_WEB_PARTITION } from "./profiles.ts";
 
-/** The storage partition every web tile shares: persistent, so logins survive a restart. */
-export const WEB_PARTITION = "qutty-web";
+/**
+ * The Default profile's storage partition (lib/web/profiles.ts): persistent, so logins survive a
+ * restart. Another profile's web tiles use its own (`profilePartition`).
+ */
+export const WEB_PARTITION = DEFAULT_WEB_PARTITION;
 
 /**
  * How long a permission request waits for the tile's answer (ms): Denext's own limit, after which
@@ -842,7 +846,8 @@ class NativeView implements WebViewHandle {
 /**
  * The native engine over `views`, whose capabilities are `caps` (`supported`). `appOrigin` is
  * the page's own origin, which it never shows. `partition` is the views' storage: the persistent
- * {@linkcode WEB_PARTITION}, or a private window's in-memory one (lib/web/private.ts).
+ * {@linkcode WEB_PARTITION}, a profile's own (lib/web/profiles.ts), or a private window's
+ * in-memory one (lib/web/private.ts).
  */
 export function createNativeEngine(
   views: NativeWebViews,

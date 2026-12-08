@@ -114,6 +114,8 @@ export interface NativeMenuHandlers {
   saveLayout(): void;
   /** Window → Open Layout: <name>. */
   openLayout(id: string): void;
+  /** Window → New Window: <profile> (lib/web/profiles.ts). */
+  newProfileWindow(id: string): void;
   /** Window → Groups: expand or collapse tile group `id`. */
   toggleGroup(id: string): void;
   /** A browser command for web tile `id` (Find in Page…, Developer Tools). */
@@ -155,6 +157,8 @@ export interface NativeMenusOptions {
   pin?: WindowPinInput;
   /** The saved layouts the Window menu offers to open (absent: no layout items). */
   layouts?: readonly { id: string; name: string }[];
+  /** The browser profiles the Window menu offers new windows with (absent: no such items). */
+  profiles?: readonly { id: string; name: string }[];
   /** Where tiles can move ("Move Tile to" in the Window menu); absent where they cannot. */
   moves?: {
     targets(): Promise<readonly { window: string; name: string }[]>;
@@ -244,9 +248,10 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
 
   // This window's tiles in the Window menu, then its layout items.
   const layouts = opts.layouts;
+  const profiles = opts.profiles;
   const windowItems = useMemo(
-    () => windowMenuItems(input, moveInput, platform, layouts),
-    [input, moveInput, platform, layouts],
+    () => windowMenuItems(input, moveInput, platform, layouts, profiles),
+    [input, moveInput, platform, layouts, profiles],
   );
   const windowItemsRef = useRef<DesktopWindowMenuAppItem[]>([]);
   windowItemsRef.current = windowItems;
@@ -386,6 +391,8 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return h.saveLayout();
         case "openLayout":
           return h.openLayout(action.id);
+        case "newProfileWindow":
+          return h.newProfileWindow(action.id);
         case "toggleGroup":
           return h.toggleGroup(action.id);
 

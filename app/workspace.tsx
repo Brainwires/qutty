@@ -41,7 +41,9 @@ import {
 import {
   getTitleBarPreferences,
   makeWindowDraggable,
+  setWindowButtonPosition,
 } from "denext/desktop/window";
+import { windowButtonPosition } from "../lib/workspace/window-buttons.ts";
 import { computeLayout, type Rect } from "../lib/layout/mod.ts";
 import { getPtyBackend, isDesktop } from "../lib/pty-client.ts";
 import { TerminalManager } from "../lib/terminal-manager.ts";
@@ -168,15 +170,20 @@ import {
   faviconStore,
   openWebDialog,
   privateWindow,
+  queryProfile,
   recording,
   useSynced,
   useWebDialog,
+  useWindowProfile,
+  webPartitionOf,
 } from "./web-stores.ts";
+import { useProfiles } from "./use-profiles.ts";
+import { isDefaultProfile } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
-import { privatePartition, privateQuery } from "../lib/web/private.ts";
+import { privateQuery } from "../lib/web/private.ts";
 import { searchEngineLabel, searchTemplate } from "../lib/web/search.ts";
-import { denextWebViews, WEB_PARTITION } from "../lib/web/native-engine.ts";
+import { denextWebViews } from "../lib/web/native-engine.ts";
 import { newWorkspaceId } from "../lib/workspace/windows.ts";
 import { faviconFor } from "../lib/web/favicon.ts";
 import { BookmarkManager } from "./bookmark-manager.tsx";
@@ -213,14 +220,6 @@ const AGE_TICK_MS = 10_000;
  * The workspace island. In test mode (`?test=1`) `window.__e2eRemount()` mounts it afresh: the
  * e2e suite's stand-in for closing the window and opening it again (the PTYs stay up).
  */
-/**
- * This window's web tiles' storage partition: a private window's in-memory one
- * (lib/web/private.ts), else the shared persistent one.
- */
-const webPartition = privateWindow
-  ? privatePartition(privateWindow)
-  : WEB_PARTITION;
-
 export function Workspace() {
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
@@ -625,6 +624,40 @@ function WorkspaceView() {
       restored: (id, rows) => agentsRef.current?.store?.restored(id, rows),
     },
   });
+
+  // The window's browser profile (lib/web/profiles.ts): its query's, else the one its workspace
+  // snapshot or layout names (set as it is joined, app/use-session.ts). Its web tiles browse in
+  // its partition, a private window's in an in-memory one (lib/web/private.ts).
+  const windowProfile = useWindowProfile();
+  const webPartition = webPartitionOf(windowProfile);
+  const profiles = useProfiles();
+  const barProfile = privateWindow || isDefaultProfile(windowProfile)
+    ? undefined
+    : profiles.profiles.find((p) => p.id === windowProfile) ??
+      { id: windowProfile, name: "Profile", color: "" };
+  // Window → New Window: <profile>, with more than Default to choose from.
+  const profileMenu = useMemo(
+    () =>
+      profiles.profiles.length > 1
+        ? profiles.profiles.map((p) => ({ id: p.id, name: p.name }))
+        : undefined,
+    [profiles.profiles],
+  );
+  // The web engine, over the window's partition: on the desktop once the profile is known (the
+  // window's query names it, or its workspace was joined), so no view opens in another one.
+  const profileKnown = queryProfile !== undefined ||
+    privateWindow !== undefined || session.booted;
+  useEffect(() => {
+    if (!isDesktop()) return void setWebEngine(IframeEngine);
+    if (!profileKnown) return;
+    let live = true;
+    void detectWebEngine(denextWebViews, webPartition).then((e) => {
+      if (live) setWebEngine(e);
+    });
+    return () => {
+      live = false;
+    };
+  }, [webPartition, profileKnown]);
 
   useCompanion({
     manager: managerRef.current,
@@ -1073,10 +1106,6 @@ function WorkspaceView() {
     const plat = detectKeyPlatform();
     setPlatform(plat);
     setDesktop(isDesktop());
-    // A private window's tiles browse in an in-memory partition of their own (lib/web/private.ts).
-    if (isDesktop()) {
-      void detectWebEngine(denextWebViews, webPartition).then(setWebEngine);
-    } else setWebEngine(IframeEngine);
     const mq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
     setReducedMotion(!!mq?.matches);
     const onMq = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
@@ -1381,6 +1410,15 @@ function WorkspaceView() {
     return makeWindowDraggable(el);
   }, [desktop, barPosition]);
 
+  // macOS: the traffic lights centred on a top bar, which grows with the interface size (they
+  // would otherwise stay at macOS's fixed spot, above the chips' middle).
+  const barH = ui.metrics.barH;
+  useEffect(() => {
+    if (!desktop) return;
+    const at = windowButtonPosition(platform === "mac", barPosition, barH);
+    void setWindowButtonPosition(at).catch(() => {});
+  }, [desktop, platform, barPosition, barH]);
+
   // Minimized tiles are not laid out (keyed on which are minimized, not on every title change).
   const minimizedKey = state.terminals.filter((t) => t.minimized).map((t) =>
     t.id
@@ -1505,6 +1543,7 @@ function WorkspaceView() {
     modalOpen,
     ...(pinInput ? { pin: pinInput } : {}),
     layouts: layouts.menu,
+    profiles: profileMenu,
     ...(tileMove.enabled && managerRef.current?.backend.session.moves
       ? { moves: managerRef.current.backend.session.moves }
       : {}),
@@ -1533,6 +1572,7 @@ function WorkspaceView() {
       startTour: () => tour.start(),
       saveLayout: () => layouts.askSave(),
       openLayout: layouts.open,
+      newProfileWindow: profiles.openWindow,
       toggleGroup: tileGroups.toggle,
     },
   });
@@ -1668,6 +1708,7 @@ function WorkspaceView() {
       <SwitcherBar
         state={state}
         privateWindow={privateWindow !== undefined}
+        {...(barProfile ? { profile: barProfile } : {})}
         activity={activity}
         visibleIds={visibleIds}
         position={barPosition}

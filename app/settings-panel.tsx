@@ -83,6 +83,7 @@ import type { LinkSettings } from "../lib/links.ts";
 import { LinksSettingsSection } from "./links-settings.tsx";
 import { BrowserSettingsSection } from "./browser-settings.tsx";
 import { SitePermissionsSection } from "./site-permissions-settings.tsx";
+import { ProfileSettingsSection } from "./profile-settings.tsx";
 import { Modal } from "./modal.tsx";
 import { MonitorSettingsSection } from "./monitor-settings.tsx";
 import { ScmSettingsSection } from "./scm-settings.tsx";
@@ -816,6 +817,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
             platform={props.platform}
             onChange={props.onLinks}
           />
+        </SettingsGroup>
+        <SettingsGroup title="Profiles" testid="profiles-section">
+          <ProfileSettingsSection />
         </SettingsGroup>
         <SettingsGroup
           title="Site permissions"
