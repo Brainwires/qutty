@@ -44,6 +44,9 @@ import {
   setWindowButtonPosition,
 } from "denext/desktop/window";
 import { windowButtonPosition } from "../lib/workspace/window-buttons.ts";
+
+/** Centre the macOS traffic lights on the top bar; off while Denext's placement is wrong. */
+const CENTRE_WINDOW_BUTTONS = false;
 import { computeLayout, type Rect } from "../lib/layout/mod.ts";
 import { getPtyBackend, isDesktop } from "../lib/pty-client.ts";
 import { TerminalManager } from "../lib/terminal-manager.ts";
@@ -1411,11 +1414,15 @@ function WorkspaceView() {
   }, [desktop, barPosition]);
 
   // macOS: the traffic lights centred on a top bar, which grows with the interface size (they
-  // would otherwise stay at macOS's fixed spot, above the chips' middle).
+  // would otherwise stay at macOS's fixed spot, above the chips' middle). Off until Denext's
+  // `setWindowButtonPosition` places them from the window's top (runtime .41 moved them up):
+  // `null` keeps macOS's own spot.
   const barH = ui.metrics.barH;
   useEffect(() => {
     if (!desktop) return;
-    const at = windowButtonPosition(platform === "mac", barPosition, barH);
+    const at = CENTRE_WINDOW_BUTTONS
+      ? windowButtonPosition(platform === "mac", barPosition, barH)
+      : null;
     void setWindowButtonPosition(at).catch(() => {});
   }, [desktop, platform, barPosition, barH]);
 

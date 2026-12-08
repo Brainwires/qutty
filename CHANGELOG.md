@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.8.34 — 2026-12-08
+
+- macOS: the window buttons are back at macOS's own spot. 0.8.33's centring on
+  the bar moved them up instead of down (the runtime's placement is being
+  fixed); it comes back once that lands.
+
 ## 0.8.33 — 2026-12-07
 
 - Interface size: Default is back to the original size (it had grown to 1.125×),
