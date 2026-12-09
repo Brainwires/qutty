@@ -9,11 +9,11 @@ import {
 } from "./scale.ts";
 
 Deno.test("tileBodySize: the rect minus the border and header", () => {
-  // The Default interface size's 29px header (Compact's is 26px).
-  assertEquals(TILE_BODY_INSET, { w: 2, h: 31 });
+  // The Default interface size's 26px header (Compact's is 23px).
+  assertEquals(TILE_BODY_INSET, { w: 2, h: 28 });
   assertEquals(tileBodySize({ x: 5, y: 9, w: 800, h: 600 }), {
     w: 798,
-    h: 569,
+    h: 572,
   });
   assertEquals(tileBodyInset(26), { w: 2, h: 28 });
   assertEquals(tileBodySize({ x: 5, y: 9, w: 800, h: 600 }, 26), {

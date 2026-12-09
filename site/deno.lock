@@ -3,12 +3,12 @@
   "specifiers": {
     "jsr:@b-fuze/deno-dom@~0.1.49": "0.1.56",
     "jsr:@denext/avif@0.2": "0.2.0",
-    "jsr:@denext/denext@^4.25.3": "4.25.3",
-    "jsr:@denext/docs-corpus@4.25.3": "4.25.3",
+    "jsr:@denext/denext@^4.26.0": "4.26.0",
+    "jsr:@denext/docs-corpus@4.26.0": "4.26.0",
     "jsr:@denext/lightningcss@^1.0.0-rc.72": "1.0.0-rc.72.1",
     "jsr:@denext/og@~0.1.2": "0.1.2",
     "jsr:@denext/photon@~0.3.6": "0.3.6",
-    "jsr:@denext/swc@76": "76.0.1",
+    "jsr:@denext/swc@76": "76.0.2",
     "jsr:@denosaurs/plug@1.1.0": "1.1.0",
     "jsr:@luca/esbuild-deno-loader@0.11": "0.11.1",
     "jsr:@std/bytes@^1.0.2": "1.0.6",
@@ -39,8 +39,8 @@
     "@denext/avif@0.2.0": {
       "integrity": "862466c78ba3bf4c60a24b45fc8c9bfdd9153f6deff0e0846f3eddb56e5661ee"
     },
-    "@denext/denext@4.25.3": {
-      "integrity": "14e824240ad444ccd096c128cdbb1cf63364f174f53e24f5fd6e9cd09448b153",
+    "@denext/denext@4.26.0": {
+      "integrity": "e1111e90909337cc467a7361b7e225c1238752b80b578e85290bd8a2aee59dec",
       "dependencies": [
         "jsr:@denext/avif",
         "jsr:@denext/docs-corpus",
@@ -61,8 +61,8 @@
         "npm:ws"
       ]
     },
-    "@denext/docs-corpus@4.25.3": {
-      "integrity": "b8ab43b22bb21c789215314fae69c04bd4dae35ccc7fbddbd8beae968cf775c6"
+    "@denext/docs-corpus@4.26.0": {
+      "integrity": "bcbb3517d6f9ab596d9d0d00b0d7d2ed7c9565f9d37a9bc36c5403ad2cc61f70"
     },
     "@denext/lightningcss@1.0.0-rc.72.1": {
       "integrity": "3c719d7987f85f8c35e129cddbc715ad5ca159c209ea9f2e739dea9a33beafb8"
@@ -73,8 +73,8 @@
     "@denext/photon@0.3.6": {
       "integrity": "a7ed32df0786fe71d793b387b8c34742b8a97975ed04cdd8ee067222af96cb68"
     },
-    "@denext/swc@76.0.1": {
-      "integrity": "e83d22ae5ddbf75914c41664c597b95f1db6b03a1c22cf47f787a5b1def615ea"
+    "@denext/swc@76.0.2": {
+      "integrity": "ce5fc1421bb2b25c0a3167700396a88e6283cb1ddcbd265ab3f0982f0415f9af"
     },
     "@denosaurs/plug@1.1.0": {
       "integrity": "eb2f0b7546c7bca2000d8b0282c54d50d91cf6d75cb26a80df25a6de8c4bc044",
@@ -1117,7 +1117,7 @@
   "workspace": {
     "dependencies": [
       "jsr:@b-fuze/deno-dom@~0.1.49",
-      "jsr:@denext/denext@^4.25.3",
+      "jsr:@denext/denext@^4.26.0",
       "jsr:@std/encoding@1"
     ]
   }

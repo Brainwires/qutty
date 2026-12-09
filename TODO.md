@@ -817,6 +817,17 @@ docs/agent-detection.md).
 - [x] v0.8.32: browser basics: Qutty start page, default search engine (address
       bar searches), History page with clear-by-range, private windows (⌘⇧N on
       macOS); docs/browser-roadmap.md.
+- [x] v0.8.33: interface size Default back to 1× (system text size counts by
+      half); macOS traffic lights centred on the top bar; browser profiles
+      (separate logins, history, bookmarks per profile).
+- [x] v0.8.34: traffic-light centring off (Denext placement bug); macOS default
+      spot.
+- [x] v0.8.35: Qutty passkeys in web tiles (its own provider via Denext 4.26 /
+      runtime .42; Secure Enclave / TPM keys, Touch ID / Windows Hello; per
+      profile).
+- [x] v0.8.36: release signed with the "Qutty Developer ID" provisioning profile
+      and a keychain access group (passkey keys in the Secure Enclave); the
+      browser passkey entitlement joins automatically once Apple grants it.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip

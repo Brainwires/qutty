@@ -45,6 +45,11 @@ import {
 } from "./workspace/startup.ts";
 import { relaunchSnapshot } from "./workspace/session.ts";
 import { privateTitle, privateWindowId } from "./web/private.ts";
+import {
+  emptyProfileStore,
+  type ProfileStore,
+  sanitizeProfiles,
+} from "./web/profiles.ts";
 
 export type {
   DockCommand,
@@ -135,6 +140,10 @@ export interface SessionBackend {
   layouts(): Promise<LayoutStore>;
   /** Replace them; resolves to what was kept (sanitized). */
   setLayouts(store: LayoutStore): Promise<LayoutStore>;
+  /** The browser profiles (lib/web/profiles.ts; `profiles.json`, desktop/profiles.ts). */
+  profiles(): Promise<ProfileStore>;
+  /** Replace them (a profile left out is deleted with its files); what was kept (sanitized). */
+  setProfiles(store: ProfileStore): Promise<ProfileStore>;
   /** This window's frame (`null`: no window of its own, or the runtime cannot say). */
   windowFrame(): Promise<WindowGeometry | null>;
   /**
@@ -358,6 +367,8 @@ export function createDesktopSession(deps: {
     },
     layouts: () => ext.layouts({}),
     setLayouts: (store) => ext.setLayouts({ store }),
+    profiles: () => ext.profiles({}),
+    setProfiles: (store) => ext.setProfiles({ store }),
     async windowFrame() {
       const read = win.getWindowState;
       return read ? frameOf(await read().catch(() => null)) : null;
@@ -466,6 +477,8 @@ export interface DemoTileMoves extends TileMoves {
 const DEMO_LAYOUTS_KEY = "qutty.demo.layouts.v1";
 /** The demo's "last session" (with `?relaunch=1`: a reload stands for a quit and relaunch). */
 const DEMO_SESSION_KEY = "qutty.demo.session.v1";
+/** The demo's browser profiles (the desktop app keeps them in `profiles.json`). */
+const DEMO_PROFILES_KEY = "qutty.demo.profiles.v1";
 
 function demoStorage(): Storage | undefined {
   try {
@@ -573,6 +586,13 @@ export function createDemoSession(moves?: DemoTileMoves): SessionBackend & {
       layouts = sanitizeLayoutStore(store ?? emptyLayoutStore());
       writeDemo(DEMO_LAYOUTS_KEY, layouts);
       return Promise.resolve(structuredClone(layouts));
+    },
+    profiles: () =>
+      Promise.resolve(sanitizeProfiles(readDemo(DEMO_PROFILES_KEY))),
+    setProfiles(store) {
+      const kept = sanitizeProfiles(store ?? emptyProfileStore());
+      writeDemo(DEMO_PROFILES_KEY, kept);
+      return Promise.resolve(kept);
     },
     // The page is the "window": its size, and a maximize that is only remembered.
     windowFrame: () =>

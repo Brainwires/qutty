@@ -123,8 +123,11 @@ The Apple narrative then becomes: Qutty is a full browser.
    - autoplay policy
    - PDF viewing (native on WKWebView and WebView2; pdf.js if WebKitGTK lacks
      it)
-6. **Profiles** (Q, optional): separate partitions plus separate history,
-   passkeys and passwords per profile.
+6. **Profiles** (Q): built (Unreleased; see [browser.md](browser.md#profiles)):
+   a partition, History, bookmarks, favicons, permissions and zoom per profile.
+   Passwords and passkeys adopt the `profiles/<id>/…` namespace when they merge.
+   D: deleting a profile needs `clearWebViewData` (or a partition removal) to
+   drop its cookies and site data.
 
 ## Phase 3: later or optional
 

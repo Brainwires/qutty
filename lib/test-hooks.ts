@@ -230,6 +230,7 @@ export function withBackendSpy(
     },
     scm: backend.scm,
     downloads: backend.downloads,
+    passkeys: backend.passkeys,
     passwords: backend.passwords,
     sysSample: () => backend.sysSample(),
     onData: (id, cb) => backend.onData(id, cb),

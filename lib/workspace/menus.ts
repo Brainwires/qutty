@@ -130,6 +130,8 @@ export const ITEM = {
 
 /** The Window menu's "Open Layout: <name>" items: this prefix and the layout's id. */
 const LAYOUT_OPEN_PREFIX = "qutty:window:open-layout:";
+/** The Window menu's "New Window: <profile>" items: this prefix and the profile's id. */
+const PROFILE_WINDOW_PREFIX = "qutty:window:new-profile-window:";
 /** The Window menu's tile group items (expand / collapse): this prefix and the group's id. */
 const GROUP_PREFIX = "qutty:window:group:";
 
@@ -141,6 +143,11 @@ function groupItemId(id: string): string {
 /** The id of the Window menu's item that opens layout `id` in a new window. */
 export function openLayoutItemId(id: string): string {
   return `${LAYOUT_OPEN_PREFIX}${id}`;
+}
+
+/** The id of the Window menu's item that opens a new window with browser profile `id`. */
+export function profileWindowItemId(id: string): string {
+  return `${PROFILE_WINDOW_PREFIX}${id}`;
 }
 
 /** Where Help → "Qutty on GitHub" goes. */
@@ -758,10 +765,12 @@ export function windowMenuItems(
   moves?: MoveMenuInput,
   platform: KeyPlatform = "mac",
   layouts?: readonly { id: string; name: string }[],
+  profiles?: readonly { id: string; name: string }[],
 ): DesktopWindowMenuAppItem[] {
   const own = [
     ...pinItem(input.pin),
     ...layoutItems(layouts),
+    ...profileItems(profiles),
     ...(input.webHistory
       ? [
         { type: "separator" as const },
@@ -817,6 +826,21 @@ function layoutItems(
     { id: ITEM.saveLayout, label: "Save Layout…" },
     ...open,
   ];
+}
+
+/**
+ * "New Window: <profile>" for each browser profile (lib/web/profiles.ts), with more than Default
+ * to choose from (none without `profiles`). Flat items, as "Open Layout" is.
+ */
+function profileItems(
+  profiles: readonly { id: string; name: string }[] | undefined,
+): DesktopWindowMenuAppItem[] {
+  if (!profiles || profiles.length < 2) return [];
+  const items = profiles.map((p) => ({
+    id: profileWindowItemId(p.id),
+    label: `New Window: ${p.name}`,
+  })).filter((t) => plain(t.id, MAX_ID) && plain(t.label, MAX_LABEL));
+  return items.length ? [{ type: "separator" }, ...items] : [];
 }
 
 /** The tiles, the tile navigation and the moves of {@linkcode windowMenuItems}, each part ended. */
@@ -929,6 +953,8 @@ export type MenuAction =
   | { kind: "saveLayout" }
   /** Window → Open Layout: <name> (its id). */
   | { kind: "openLayout"; id: string }
+  /** Window → New Window: <profile> (lib/web/profiles.ts). */
+  | { kind: "newProfileWindow"; id: string }
   /** Window → Groups: expand or collapse tile group `id`. */
   | { kind: "toggleGroup"; id: string };
 
@@ -1000,6 +1026,15 @@ export function menuAction(id: string): MenuAction | null {
     id.startsWith(LAYOUT_OPEN_PREFIX) && id.length > LAYOUT_OPEN_PREFIX.length
   ) {
     return { kind: "openLayout", id: id.slice(LAYOUT_OPEN_PREFIX.length) };
+  }
+  if (
+    id.startsWith(PROFILE_WINDOW_PREFIX) &&
+    id.length > PROFILE_WINDOW_PREFIX.length
+  ) {
+    return {
+      kind: "newProfileWindow",
+      id: id.slice(PROFILE_WINDOW_PREFIX.length),
+    };
   }
   if (id.startsWith(GROUP_PREFIX) && id.length > GROUP_PREFIX.length) {
     return { kind: "toggleGroup", id: id.slice(GROUP_PREFIX.length) };

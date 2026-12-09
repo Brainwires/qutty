@@ -45,6 +45,8 @@ import {
   type DownloadsClient,
 } from "./web/downloads-client.ts";
 import { createDemoDownloads } from "./web/downloads-demo.ts";
+import type passkeysExtension from "../desktop/passkeys.ts";
+import { createDemoPasskeys, type PasskeysClient } from "./passkeys/client.ts";
 import {
   createDemoPasswords,
   type PasswordsClient,
@@ -350,6 +352,10 @@ export interface PtyBackend {
   /** Every web tile's downloads, app-wide: the Download Manager's list and its actions. */
   downloads: DownloadsClient;
 
+  // --- Passkeys (desktop/passkeys.ts) --------------------------------------------------------
+
+  /** Qutty's passkeys as Settings sees them: the list, delete, the offer in web tiles. */
+  passkeys: PasskeysClient;
   // --- Saved passwords (desktop/passwords.ts) ------------------------------------------------
 
   /** Qutty's saved passwords as Settings sees them (autofill is the backend's alone). */
@@ -884,6 +890,7 @@ export function createDesktopBackend(
   const sandbox = desktopExtension<typeof sandboxExtension>("sandbox");
   const ollama = desktopExtension<typeof ollamaExtension>("ollama");
   const links = desktopExtension<typeof linksExtension>("links");
+  const passkeys = desktopExtension<typeof passkeysExtension>("passkeys");
   const skins = desktopExtension<typeof skinsExtension>("skins");
   const a11y = desktopExtension<typeof a11yExtension>("a11y");
   const looks = desktopExtension<typeof looksExtension>("looks");
@@ -1093,6 +1100,16 @@ export function createDesktopBackend(
     osA11y: async () => sanitizeOsA11y(await a11y.read({})),
     scm: createDesktopScm(desktopExtension, onDesktopEvent),
     downloads: createDesktopDownloads(desktopExtension, onDesktopEvent),
+    passkeys: {
+      list: (profile) =>
+        passkeys.list(profile === undefined ? {} : { profile }),
+      delete: async (id, profile) => {
+        await passkeys.delete(profile === undefined ? { id } : { id, profile });
+      },
+      offer: () => passkeys.offer({}),
+      setOffer: (offer) => passkeys.setOffer({ offer }),
+      windowProfile: (profile) => passkeys.windowProfile({ profile }),
+    },
     passwords: createDesktopPasswords(desktopExtension, {
       pickDocument,
       saveFile,
@@ -2590,6 +2607,7 @@ export function createDemoBackend(): PtyBackend {
     osA11y: () => Promise.resolve({ ...UNKNOWN_A11Y }),
     scm: createDemoScm(),
     downloads: createDemoDownloads(),
+    passkeys: createDemoPasskeys(),
     passwords: createDemoPasswords(),
     sysSample: () => Promise.resolve(demoSample()),
     info(id) {
