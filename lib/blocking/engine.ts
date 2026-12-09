@@ -1,50 +1,72 @@
 /**
- * What Qutty asks of the runtime for content blocking, and the one place that talks to it: **the
- * file to adjust when Denext ships its rule-list API.**
+ * What Qutty asks of the runtime for content blocking, and the one place that talks to it.
  *
- * Denext 4.25.3 has none yet (it is queued). The expected API takes rule lists in Safari's
- * content-blocker JSON (lib/blocking/abp.ts makes them): WKWebView's `WKContentRuleListStore`,
- * WebKitGTK's `WebKitUserContentFilterStore`, WebView2's `WebResourceRequested` filtering. A
- * list is compiled once and applied per view, with per-site exceptions:
+ * Denext's rule-list API (`denext/desktop/window`, runtime 3.0.0-denext.44 and later) takes rule
+ * lists in Safari's content-blocker JSON (lib/blocking/abp.ts makes them) and blocks with the
+ * engine's own content blocker (WKWebView's `WKContentRuleListStore`, WebKitGTK's
+ * `WebKitUserContentFilterStore`, WebView2's request filtering):
  *
  * ```ts
- * // denext/desktop/window
- * compileContentRules(id: string, json: string): Promise<void>
- * setContentRules(viewId: string, ids: string[]): Promise<void>
- * allowContentRulesSite?(host: string, allowed: boolean): Promise<void>
- * contentBlockedCount?(viewId: string): Promise<number>
+ * compileContentRules(identifier, json): Promise<{ unenforced: ContentRuleAction[] }>
+ * removeContentRules(identifier): Promise<void>
+ * setContentRules(webView | id, identifiers | null)    // null: follow the partition's lists
+ * setPartitionContentRules(partition, identifiers)
+ * allowContentRulesSite(webView | id, host | hosts)    // the view's trusted sites (+ subdomains)
+ * contentBlockedCount(webView | id): number | null     // null on WKWebView and WebKitGTK
+ * contentRuleActions(): ContentRuleAction[]            // the actions this engine enforces
+ * webViewCapabilities(): { contentBlocking, contentBlockedCount, … }
  * ```
  *
- * {@linkcode contentBlockingSupport} turns it on when the module exports `compileContentRules`
- * and `setContentRules` and `webViewCapabilities()` does not say `contentBlocking: false`; a
- * runtime that only says `contentBlocking: true` with no functions has nothing to call, so stays
- * off. Until then Settings → Browser → Content blocking is shown disabled ("needs a runtime
- * update"). When the API ships with other names or shapes, only {@linkcode denextBlockingEngine}
- * changes.
+ * Qutty applies the lists per partition (a profile's, or a private window's): every view of the
+ * partition follows them, a popup too (it starts with its opener's). The sites the user lets
+ * through are given to each view ({@linkcode ContentBlockingEngine.allowSites}).
  *
- * Per-site exceptions: where the runtime has `allowContentRulesSite`, {@linkcode
- * ContentBlockingEngine.allowSite} hands it the host; Qutty also applies no lists to a view
- * whose page is on an allowed site (lib/blocking/blocker.ts), so either way works.
+ * Denext checks a list strictly before it compiles it (lib/blocking/rules-check.ts): a rule it
+ * cannot take refuses the whole list, with the rule's index ({@linkcode ContentRulesRefused}),
+ * and Settings says so. Actions the engine keeps but does not enforce (`block-cookies` on
+ * WebView2) come back as `unenforced`.
  *
- * Blocked counts: where the runtime reports them (`contentBlockedCount`, or
- * `webViewCapabilities().contentBlockingCounts`), the address bar's shield shows the page's
- * count; elsewhere only whether blocking is on.
+ * {@linkcode contentBlockingSupport} turns it on when `webViewCapabilities().contentBlocking` is
+ * `true` and the module exports the calls Qutty makes. Until then Settings → Browser → Content
+ * blocking is shown disabled ("needs a runtime update").
  *
- * Client-safe: nothing runs at import (tests/blocking_engine_test.ts drives it with fakes).
+ * Client-safe: nothing runs at import (tests/blocking_engine_test.ts drives it with a fake that
+ * checks lists as Denext does).
  *
  * @module
  */
 
-/** What Qutty calls: compile a list, apply lists to a view, let a site through. */
+/** A list the runtime refused: the rule at fault (`ruleIndex`), when one is. */
+export class ContentRulesRefused extends Error {
+  constructor(
+    /** The rule list's identifier. */
+    readonly listId: string,
+    /** The 0-based index of the rule at fault (absent: the whole list's fault). */
+    readonly ruleIndex: number | undefined,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ContentRulesRefused";
+  }
+}
+
+/** What Qutty calls. Views are named by the runtime's id (`WebViewHandle.nativeId`). */
 export interface ContentBlockingEngine {
-  /** Compile rule list `id` from its Safari content-blocker JSON (once per list and launch). */
-  compile(id: string, json: string): Promise<void>;
-  /** Apply the compiled lists `ruleListIds` to view `viewId` (none: nothing blocked there). */
-  apply(viewId: string, ruleListIds: readonly string[]): Promise<void>;
-  /** Let `host` (and its subdomains) through every list (`allowed: false` takes that back). */
-  allowSite(host: string, allowed?: boolean): Promise<void>;
-  /** How many loads were blocked on view `viewId`'s page (absent: the runtime cannot tell). */
-  blockedCount?(viewId: string): Promise<number>;
+  /**
+   * Compile rule list `id` from its Safari content-blocker JSON; the actions it uses that this
+   * engine does not enforce. Rejects with {@linkcode ContentRulesRefused} when the runtime
+   * refuses the list.
+   */
+  compile(id: string, json: string): Promise<{ unenforced: string[] }>;
+  /** The lists every view of storage partition `partition` applies (`[]`: none). */
+  setPartition(
+    partition: string,
+    ruleListIds: readonly string[],
+  ): Promise<void>;
+  /** The sites (and their subdomains) none of view `viewId`'s lists act on (`[]`: none). */
+  allowSites(viewId: string, hosts: readonly string[]): Promise<void>;
+  /** How many loads were blocked on view `viewId`'s page (`null`: the engine cannot tell). */
+  blockedCount(viewId: string): Promise<number | null>;
 }
 
 /** What the runtime can do. */
@@ -60,7 +82,7 @@ export const NO_CONTENT_BLOCKING: ContentBlockingSupport = {
   counts: false,
 };
 
-type Fn = (...args: never[]) => Promise<unknown>;
+type Fn = (...args: never[]) => unknown;
 
 /** Function `name` of `module`, if it exports one. */
 function exported(module: unknown, name: string): Fn | undefined {
@@ -76,6 +98,22 @@ function cap(caps: unknown, name: string): unknown {
     : undefined;
 }
 
+/** The rule index a refusal names (`ruleIndex`, or `index`), if any. */
+function ruleIndexOf(err: unknown): number | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const e = err as { ruleIndex?: unknown; index?: unknown };
+  const i = e.ruleIndex ?? e.index;
+  return typeof i === "number" && Number.isInteger(i) && i >= 0 ? i : undefined;
+}
+
+/** The action names of a compile result's `unenforced` (anything else: none). */
+function unenforcedOf(result: unknown): string[] {
+  const list = cap(result, "unenforced");
+  return Array.isArray(list)
+    ? list.filter((a): a is string => typeof a === "string")
+    : [];
+}
+
 /**
  * The content blocking engine of the runtime module `module` (`denext/desktop/window`) with
  * web view capabilities `caps`, or `undefined` where it has none.
@@ -84,37 +122,48 @@ export function denextBlockingEngine(
   caps: unknown,
   module: unknown,
 ): ContentBlockingEngine | undefined {
+  if (cap(caps, "contentBlocking") !== true) return undefined;
   const compile = exported(module, "compileContentRules") as
-    | ((id: string, json: string) => Promise<unknown>)
+    | ((id: string, json: string) => unknown)
     | undefined;
-  const set = exported(module, "setContentRules") as
-    | ((viewId: string, ids: string[]) => Promise<unknown>)
+  const setPartition = exported(module, "setPartitionContentRules") as
+    | ((partition: string, ids: string[]) => unknown)
     | undefined;
-  if (!compile || !set || cap(caps, "contentBlocking") === false) {
-    return undefined;
-  }
   const allow = exported(module, "allowContentRulesSite") as
-    | ((host: string, allowed: boolean) => Promise<unknown>)
+    | ((viewId: string, hosts: string[]) => unknown)
     | undefined;
   const count = exported(module, "contentBlockedCount") as
-    | ((viewId: string) => Promise<unknown>)
+    | ((viewId: string) => unknown)
     | undefined;
+  if (!compile || !setPartition || !allow) return undefined;
   return {
-    compile: async (id, json) => void await compile(id, json),
-    apply: async (viewId, ids) => void await set(viewId, [...ids]),
-    allowSite: async (host, allowed = true) => {
-      if (allow) await allow(host, allowed);
-    },
-    ...(count
-      ? {
-        blockedCount: async (viewId: string) => {
-          const n = await count(viewId);
-          return typeof n === "number" && Number.isFinite(n) && n > 0
-            ? Math.floor(n)
-            : 0;
-        },
+    async compile(id, json) {
+      let result: unknown;
+      try {
+        result = await compile(id, json);
+      } catch (err) {
+        const index = ruleIndexOf(err);
+        const why = err instanceof Error ? err.message : String(err);
+        throw new ContentRulesRefused(
+          id,
+          index,
+          index === undefined
+            ? `${id}: ${why}`
+            : `${id}: rule ${index} refused: ${why}`,
+        );
       }
-      : {}),
+      return { unenforced: unenforcedOf(result) };
+    },
+    setPartition: async (partition, ids) =>
+      void await setPartition(partition, [...ids]),
+    allowSites: async (viewId, hosts) => void await allow(viewId, [...hosts]),
+    async blockedCount(viewId) {
+      if (!count || cap(caps, "contentBlockedCount") !== true) return null;
+      const n = await count(viewId);
+      return typeof n === "number" && Number.isFinite(n) && n >= 0
+        ? Math.floor(n)
+        : null;
+    },
   };
 }
 
@@ -123,11 +172,10 @@ export function contentBlockingSupport(
   caps: unknown,
   module: unknown,
 ): ContentBlockingSupport {
-  const engine = denextBlockingEngine(caps, module);
-  if (!engine) return NO_CONTENT_BLOCKING;
+  if (!denextBlockingEngine(caps, module)) return NO_CONTENT_BLOCKING;
   return {
     available: true,
-    counts: engine.blockedCount !== undefined &&
-      cap(caps, "contentBlockingCounts") !== false,
+    counts: cap(caps, "contentBlockedCount") === true &&
+      exported(module, "contentBlockedCount") !== undefined,
   };
 }

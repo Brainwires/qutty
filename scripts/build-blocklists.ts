@@ -23,6 +23,7 @@
 
 import { fromFileUrl } from "@std/path";
 import { convertFilterList } from "../lib/blocking/abp.ts";
+import { checkContentRules } from "../lib/blocking/rules-check.ts";
 import {
   type BundledList,
   MAX_RULES_PER_LIST,
@@ -131,6 +132,13 @@ function noticeText(lists: readonly BundledList[]): string {
   ].join("\n");
 }
 
+/** `counts` with its keys in order (the same inputs give the same bytes). */
+function sorted(counts: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(counts).sort(([a], [b]) => a < b ? -1 : 1),
+  );
+}
+
 /** Build the lists into `outDir` and the module; what was built. */
 export async function buildBlocklists(
   opts: BuildOptions,
@@ -154,7 +162,11 @@ export async function buildBlocklists(
     const listParts = parts.map((part, i) => {
       const id = parts.length > 1 ? `${src.id}-${i + 1}` : src.id;
       const file = `${id}.json`;
-      outputs.set(file, JSON.stringify(part));
+      const json = JSON.stringify(part);
+      // Denext refuses a whole list for one rule it cannot take: none ships.
+      const problem = checkContentRules(json);
+      if (problem) throw new Error(`${id}: ${problem.message}`);
+      outputs.set(file, json);
       return { id, file, rules: part.length };
     });
     lists.push({
@@ -167,9 +179,8 @@ export async function buildBlocklists(
       parts: listParts,
       stats: {
         ...stats,
-        skipped: Object.fromEntries(
-          Object.entries(stats.skipped).sort(([a], [b]) => a < b ? -1 : 1),
-        ),
+        skipped: sorted(stats.skipped),
+        ...(stats.partial ? { partial: sorted(stats.partial) } : {}),
       },
     });
   }
@@ -212,5 +223,8 @@ if (import.meta.main) {
       `${l.name}: ${l.stats.converted}/${l.stats.filters} filters → ${rules} rules in ${l.parts.length} list(s)`,
     );
     console.log("  skipped:", JSON.stringify(l.stats.skipped));
+    if (l.stats.partial) {
+      console.log("  partial:", JSON.stringify(l.stats.partial));
+    }
   }
 }

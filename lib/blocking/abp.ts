@@ -44,7 +44,11 @@ export type ResourceType =
   | "media"
   | "popup";
 
-/** What a rule matches. */
+/**
+ * What a rule matches: only the trigger fields every engine takes. Denext refuses a list with
+ * `load-context`, `if-frame-url`, `unless-frame-url`, `request-method` or an unknown field (with
+ * the rule's index), so none is ever made (lib/blocking/rules-check.ts checks the built lists).
+ */
 export interface RuleTrigger {
   "url-filter": string;
   "url-filter-is-case-sensitive"?: boolean;
@@ -52,10 +56,9 @@ export interface RuleTrigger {
   "unless-domain"?: string[];
   "resource-type"?: ResourceType[];
   "load-type"?: ("first-party" | "third-party")[];
-  "load-context"?: ("top-frame" | "child-frame")[];
 }
 
-/** What a rule does. */
+/** What a rule does (never `notify`, `redirect` or `modify-headers`: Denext refuses them). */
 export type RuleAction =
   | { type: "block" }
   | { type: "ignore-previous-rules" }
@@ -79,6 +82,11 @@ export interface ConvertStats {
   converted: number;
   /** Filters skipped, by reason (`"option:csp"`, `"scriptlet"`, `"regex"` …). */
   skipped: Record<string, number>;
+  /**
+   * Filters converted with a part dropped, by reason (`"subdocument"`: the frames part of a
+   * filter that names other types too). Absent: none.
+   */
+  partial?: Record<string, number>;
 }
 
 /** A converted list: its rules (blocks and hiding first, exceptions last) and the counts. */
@@ -89,6 +97,25 @@ export interface ConvertedList {
 
 /** The most selectors joined into one `css-display-none` rule. */
 export const HIDE_GROUP = 100;
+
+/** The longest `css-display-none` selector Denext takes, in UTF-8 bytes. */
+export const MAX_SELECTOR_BYTES = 8192;
+
+/** The longest `url-filter` Denext takes, in bytes. */
+const MAX_URL_FILTER_BYTES = 4096;
+
+const encoder = new TextEncoder();
+
+/** Whether `s` has a control character (below U+0020). */
+export function hasControl(s: string): boolean {
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) < 0x20) return true;
+  return false;
+}
+
+/** `s`'s length in UTF-8 bytes. */
+function utf8Length(s: string): number {
+  return encoder.encode(s).length;
+}
 
 /** The pattern prefix `||` matches: any scheme, then the domain or one of its subdomains. */
 const DOMAIN_ANCHOR = "^[^:]+:(//)?([^/]+\\.)?";
@@ -108,7 +135,10 @@ const ALL_TYPES: readonly ResourceType[] = [
   "media",
 ];
 
-/** ABP resource type options → Safari's (`subdocument` is a document in a child frame). */
+/**
+ * ABP resource type options → Safari's. `subdocument` (a frame) is a `document`, made only where
+ * it cannot match the top-level page ({@linkcode framesAsDocument}): `load-context` is refused.
+ */
 const TYPE_MAP: Readonly<Record<string, readonly ResourceType[]>> = {
   script: ["script"],
   image: ["image", "svg-document"],
@@ -140,6 +170,8 @@ interface NetworkFilter {
   kind: "network";
   exception: boolean;
   rules: ContentRule[];
+  /** Why a part of the filter was dropped ({@linkcode ConvertStats.partial}). */
+  partial?: string;
 }
 
 /** An element hiding filter (`exception`: `#@#`). */
@@ -235,6 +267,26 @@ export function patternToUrlFilter(pattern: string): string {
   return filter === "" || filter === "^" ? ".*" : filter;
 }
 
+/**
+ * Whether the frames part of a filter with trigger `trigger` and pattern `pattern` can be a plain
+ * `document` rule: one that cannot match the top-level page, so it acts on frames only (as
+ * `load-context: child-frame` would). That is a third-party one (the top-level page is never
+ * third-party to itself), or one whose `if-domain` sites do not overlap its pattern's own host
+ * (`||host^`; the top-level page's site is its own host's).
+ */
+function framesAsDocument(trigger: RuleTrigger, pattern: string): boolean {
+  const load = trigger["load-type"];
+  if (load?.length === 1 && load[0] === "third-party") return true;
+  const domains = trigger["if-domain"];
+  const host = plainHost(pattern);
+  if (!domains || !host) return false;
+  return domains.every((d) => {
+    const site = d.replace(/^\*/, "");
+    return host !== site && !host.endsWith(`.${site}`) &&
+      !site.endsWith(`.${host}`);
+  });
+}
+
 /** The pattern `||host^` with a plain host, or `undefined`. */
 function plainHost(pattern: string): string | undefined {
   const m = /^\|\|([a-z0-9.-]+)\^?$/i.exec(pattern);
@@ -323,6 +375,9 @@ function parseNetwork(text: string, exception: boolean): Parsed {
   if (trigger["url-filter"] === ".*" && !options.length) {
     return { skip: "too-broad" };
   }
+  if (trigger["url-filter"].length > MAX_URL_FILTER_BYTES) {
+    return { skip: "too-long" };
+  }
   const rules: ContentRule[] = [];
   let typeList: ResourceType[] | undefined;
   if (types.size) {
@@ -335,18 +390,25 @@ function parseNetwork(text: string, exception: boolean): Parsed {
   } else if (!typeList && !frames) {
     rules.push({ trigger, action });
   }
-  if (frames) {
+  // Frames: a `document` rule where it cannot match the top-level page. Else the part is dropped
+  // (it would block, or let through, the site's own pages too).
+  let partial: string | undefined;
+  if (frames && framesAsDocument(trigger, pattern)) {
     rules.push({
-      trigger: {
-        ...trigger,
-        "resource-type": ["document"],
-        "load-context": ["child-frame"],
-      },
+      trigger: { ...trigger, "resource-type": ["document"] },
       action,
     });
+  } else if (frames) {
+    if (!rules.length) return { skip: "subdocument-first-party" };
+    partial = "subdocument";
   }
   if (!rules.length) return { skip: "no-types" };
-  return { kind: "network", exception, rules };
+  return {
+    kind: "network",
+    exception,
+    rules,
+    ...(partial ? { partial } : {}),
+  };
 }
 
 /** Why selector `s` cannot be a `css-display-none` selector, or `undefined` when it can. */
@@ -355,7 +417,10 @@ function selectorProblem(s: string): string | undefined {
   if (EXTENDED_CSS.test(s)) {
     return /:style\(/.test(s) ? "css-style" : "extended-css";
   }
-  if (/[{}]/.test(s)) return "bad-selector";
+  if (/[{}]/.test(s) || hasControl(s) || s.includes("/*")) {
+    return "bad-selector";
+  }
+  if (utf8Length(s) > MAX_SELECTOR_BYTES) return "too-long";
   // Brackets and parentheses must balance (outside quotes), or the selector is broken.
   let depth = 0;
   let quote = "";
@@ -471,6 +536,7 @@ export function convertFilterList(text: string): ConvertedList {
     }
     stats.converted++;
     if (parsed.kind === "network") {
+      if (parsed.partial) bump(stats.partial ??= {}, parsed.partial);
       (parsed.exception ? exceptions : blocks).push(...parsed.rules);
     } else if (parsed.exception) {
       const set = hideExceptions.get(parsed.selector) ?? new Set<string>();
@@ -534,15 +600,31 @@ function hideRules(
     if (key.startsWith("unless:")) {
       trigger["unless-domain"] = key.slice(7).split(",");
     }
-    for (let i = 0; i < selectors.length; i += HIDE_GROUP) {
+    // At most HIDE_GROUP selectors and MAX_SELECTOR_BYTES a rule (Denext refuses a longer one).
+    let group: string[] = [];
+    let bytes = 0;
+    const flush = () => {
+      if (!group.length) return;
       rules.push({
         trigger: { ...trigger },
-        action: {
-          type: "css-display-none",
-          selector: selectors.slice(i, i + HIDE_GROUP).join(", "),
-        },
+        action: { type: "css-display-none", selector: group.join(", ") },
       });
+      group = [];
+      bytes = 0;
+    };
+    for (const s of selectors) {
+      const size = utf8Length(s);
+      // Joined with ", ": two more bytes for every selector after the first.
+      if (
+        group.length >= HIDE_GROUP ||
+        (group.length && bytes + 2 + size > MAX_SELECTOR_BYTES)
+      ) {
+        flush();
+      }
+      bytes += (group.length ? 2 : 0) + size;
+      group.push(s);
     }
+    flush();
   }
   return rules;
 }

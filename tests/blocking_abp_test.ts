@@ -1,13 +1,15 @@
 // lib/blocking/abp.ts: ABP filter lists (EasyList syntax) to Safari content-blocker JSON —
 // network filters and their options, exceptions, element hiding, and the skipped syntax counted.
 
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import {
   type ContentRule,
   convertFilterList,
   HIDE_GROUP,
+  MAX_SELECTOR_BYTES,
   patternToUrlFilter,
 } from "../lib/blocking/abp.ts";
+import { checkContentRules } from "../lib/blocking/rules-check.ts";
 
 /** The `||` prefix, as it comes out. */
 const ANY = "^[^:]+:(//)?([^/]+\\.)?";
@@ -142,22 +144,111 @@ Deno.test("abp: resource types and their negations", () => {
     "svg-document",
     "media",
   ]]);
-  // A frame is a document in a child frame: a rule of its own.
-  assertEquals(rulesOf("||x.com/f^$subdocument"), [{
+  // A frame is a `document` rule of its own (no `load-context`: Denext refuses it), made only
+  // where it cannot match the top-level page: third-party ...
+  assertEquals(rulesOf("||x.com/f^$subdocument,third-party"), [{
     trigger: {
       "url-filter": `${ANY}x\\.com/f${SEP_END}`,
+      "load-type": ["third-party"],
       "resource-type": ["document"],
-      "load-context": ["child-frame"],
     },
     action: block,
   }]);
   assertEquals(
-    rulesOf("||x.com/f^$script,subdocument").map((r) => [
-      r.trigger["resource-type"],
-      r.trigger["load-context"],
-    ]),
-    [[["script"], undefined], [["document"], ["child-frame"]]],
+    rulesOf("||x.com/f^$script,subdocument,3p").map((r) =>
+      r.trigger["resource-type"]
+    ),
+    [["script"], ["document"]],
   );
+  // ... or on other sites than the pattern's host.
+  assertEquals(
+    rulesOf("||ads.net^$subdocument,domain=news.com").map((r) => [
+      r.trigger["resource-type"],
+      r.trigger["if-domain"],
+    ]),
+    [[["document"], ["*news.com"]]],
+  );
+  // Else it would block the site's own pages: skipped, or the frames part dropped.
+  assertEquals(skipOf("||x.com/f^$subdocument"), "subdocument-first-party");
+  assertEquals(
+    skipOf("||ads.net^$subdocument,domain=ads.net"),
+    "subdocument-first-party",
+  );
+  assertEquals(
+    skipOf("||cdn.ads.net^$subdocument,domain=ads.net"),
+    "subdocument-first-party",
+  );
+  assertEquals(
+    skipOf("/frame/ad.html$subdocument,domain=news.com"),
+    "subdocument-first-party",
+  );
+  const partial = convertFilterList("||x.com/f^$script,subdocument");
+  assertEquals(partial.rules.map((r) => r.trigger["resource-type"]), [[
+    "script",
+  ]]);
+  assertEquals(partial.stats.converted, 1);
+  assertEquals(partial.stats.partial, { subdocument: 1 });
+  assertEquals(convertFilterList("||x.com^$script").stats.partial, undefined);
+});
+
+Deno.test("abp: the converter never makes a field or action Denext refuses", () => {
+  const filters = [
+    "||ads.example^",
+    "|https://x.com/banner/*.gif|",
+    "/ads/*$script,image,stylesheet,xmlhttprequest,media,font,popup,websocket,ping,other",
+    "||x.com^$subdocument",
+    "||x.com^$subdocument,third-party",
+    "||x.com^$~subdocument,~script",
+    "||x.com^$frame,domain=a.com",
+    "||x.com^$match-case,~third-party,domain=~a.com|~b.com",
+    "@@||good.com^$subdocument",
+    "@@||good.com^$document",
+    "@@||good.com/x.js$script,domain=a.com",
+    "##.ad",
+    "a.com,b.com##.banner",
+    "~a.com##.promo",
+    "a.com#@#.ad",
+    ...Array.from(
+      { length: 300 },
+      (_, i) => `##.ad-slot-${"x".repeat(60)}-${i}`,
+    ),
+  ];
+  const { rules } = convertFilterList(filters.join("\n"));
+  assertEquals(checkContentRules(JSON.stringify(rules)), undefined);
+  for (const r of rules) {
+    for (
+      const field of ["load-context", "if-frame-url", "request-method"]
+    ) {
+      assertEquals(field in r.trigger, false, field);
+    }
+    assert(
+      ["block", "ignore-previous-rules", "css-display-none"].includes(
+        r.action.type,
+      ),
+    );
+  }
+});
+
+Deno.test("abp: joined selectors stay under Denext's selector limit", () => {
+  const long = Array.from(
+    { length: 60 },
+    (_, i) => `##.${"a".repeat(400)}-${i}`,
+  );
+  const { rules } = convertFilterList(long.join("\n"));
+  assert(rules.length > 1);
+  for (const r of rules) {
+    const s = (r.action as { selector: string }).selector;
+    assert(new TextEncoder().encode(s).length <= MAX_SELECTOR_BYTES);
+  }
+  assertEquals(
+    rules.flatMap((r) =>
+      (r.action as { selector: string }).selector.split(", ")
+    )
+      .length,
+    60,
+  );
+  assertEquals(skipOf(`##.${"a".repeat(MAX_SELECTOR_BYTES)}`), "too-long");
+  assertEquals(skipOf("##.a/*x*/"), "bad-selector");
 });
 
 Deno.test("abp: @@ exceptions ignore previous rules, and go last", () => {

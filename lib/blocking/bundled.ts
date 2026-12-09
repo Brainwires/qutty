@@ -18,14 +18,14 @@ export const BUNDLED_LISTS: readonly BundledList[] = [
       {
         "id": "easylist",
         "file": "easylist.json",
-        "rules": 61789,
+        "rules": 61679,
       },
     ],
     "stats": {
       "lines": 81814,
       "comments": 278,
       "filters": 81536,
-      "converted": 80172,
+      "converted": 80089,
       "skipped": {
         "bad-selector": 44,
         "document-exception": 3,
@@ -37,6 +37,10 @@ export const BUNDLED_LISTS: readonly BundledList[] = [
         "option:object": 8,
         "option:rewrite": 7,
         "regex": 23,
+        "subdocument-first-party": 83,
+      },
+      "partial": {
+        "subdocument": 27,
       },
     },
   },
@@ -54,14 +58,14 @@ export const BUNDLED_LISTS: readonly BundledList[] = [
       {
         "id": "easyprivacy",
         "file": "easyprivacy.json",
-        "rules": 56899,
+        "rules": 56884,
       },
     ],
     "stats": {
       "lines": 57767,
       "comments": 780,
       "filters": 56987,
-      "converted": 56898,
+      "converted": 56888,
       "skipped": {
         "css-style": 4,
         "domain-invalid": 2,
@@ -75,6 +79,10 @@ export const BUNDLED_LISTS: readonly BundledList[] = [
         "option:rewrite": 1,
         "regex": 7,
         "scriptlet": 39,
+        "subdocument-first-party": 10,
+      },
+      "partial": {
+        "subdocument": 5,
       },
     },
   },

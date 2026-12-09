@@ -202,7 +202,7 @@ export interface WebEngineCapabilities {
 export interface WebViewHandle {
   /**
    * The runtime's own id for the view, where it has one (the native engine): what content
-   * blocking applies rule lists to (lib/blocking/engine.ts `apply`).
+   * blocking gives the trusted sites to (lib/blocking/engine.ts `allowSites`).
    */
   readonly nativeId?: string;
   /** Go to `url` (http or https; anything else is refused). */

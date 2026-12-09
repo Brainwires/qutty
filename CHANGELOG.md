@@ -5,13 +5,18 @@
 - Content blocking for web tiles, built and waiting on a runtime update
   (docs/browser.md → Content blocking). Settings → Links & web → Browser has
   Content blocking: Off (the default), Block trackers, or Block ads & trackers.
-  It shows disabled with "needs a runtime update" until Denext has a rule-list
-  API. Then a web tile's ⋯ menu and the address bar's shield get "Allow ads on
-  this site", and the shield shows the page's blocked count where the runtime
-  reports one.
+  It shows disabled with "needs a runtime update" until the runtime has Denext's
+  rule-list API (runtime 3.0.0-denext.44). Then each window's profile (or
+  private window) gets the lists, a web tile's ⋯ menu and the address bar's
+  shield get "Allow ads on this site", and the shield shows the page's blocked
+  count where the runtime reports one (on/off only on macOS and Linux). A list
+  the runtime refuses is left out and Settings names the rule at fault.
 - EasyList and EasyPrivacy ship with Qutty, converted at build time into
   Safari's content-blocker format. They are pinned by revision and sha256 and
   never fetched while Qutty runs. Their licence is CC BY-SA 3.0 (see NOTICE).
+  The build checks them the way the runtime does (no `load-context` or other
+  refused field): frame filters become plain document rules where they cannot
+  match the page itself, and first-party ones are skipped.
 
 ## 0.8.36 — 2026-12-08
 

@@ -67,6 +67,24 @@ export function blockingSetting(
   };
 }
 
+/**
+ * What Settings says of a list the runtime refused (lib/blocking/blocker.ts): its name and the
+ * rule at fault. `lists` names the list (else its id).
+ */
+export function blockingProblemText(
+  problem: { listId: string; ruleIndex?: number },
+  lists: readonly BundledList[],
+): string {
+  const list = lists.find((l) => l.parts.some((p) => p.id === problem.listId));
+  const name = list
+    ? list.parts.length > 1 ? `${list.name} (${problem.listId})` : list.name
+    : problem.listId;
+  const where = problem.ruleIndex === undefined
+    ? ""
+    : ` at rule ${problem.ruleIndex}`;
+  return `The runtime refused ${name}${where}, so it is not used.`;
+}
+
 /** Whether `v` is a {@linkcode BlockingMode}. */
 export function isBlockingMode(v: unknown): v is BlockingMode {
   return v === "off" || v === "trackers" || v === "ads";

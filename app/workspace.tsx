@@ -180,6 +180,7 @@ import {
   useWindowProfile,
   webPartitionOf,
 } from "./web-stores.ts";
+import { useWindowBlocking } from "./content-blocking.ts";
 import { useProfiles } from "./use-profiles.ts";
 import { isDefaultProfile } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
@@ -663,6 +664,12 @@ function WorkspaceView() {
       live = false;
     };
   }, [webPartition, profileKnown]);
+  // Content blocking: the window's partition gets the lists of the mode (app/content-blocking.ts).
+  useWindowBlocking(
+    webPartition,
+    state.settings.links.contentBlocking,
+    isDesktop() && profileKnown,
+  );
   // Qutty's passkeys answer this window's web tiles with its profile's (desktop/passkeys.ts):
   // until the backend is told, they get the engine's own WebAuthn.
   useEffect(() => {

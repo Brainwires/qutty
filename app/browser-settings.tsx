@@ -16,9 +16,14 @@ import { shortcutLabel } from "../lib/workspace/keys.ts";
 import {
   BLOCKING_MODES,
   type BlockingMode,
+  blockingProblemText,
   blockingSetting,
 } from "../lib/blocking/lists.ts";
-import { useContentBlockingSupport } from "./content-blocking.ts";
+import { BUNDLED_LISTS } from "../lib/blocking/bundled.ts";
+import {
+  useBlockingProblems,
+  useContentBlockingSupport,
+} from "./content-blocking.ts";
 
 export interface BrowserSettingsProps {
   settings: LinkSettings;
@@ -48,6 +53,7 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
     useContentBlockingSupport(true),
     settings.contentBlocking,
   );
+  const blockingProblems = useBlockingProblems();
   const privateKey = props.platform === "win"
     ? ""
     : ` (${shortcutLabel("Mod+Shift+N", props.platform)})`;
@@ -194,6 +200,16 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
         <span class="field-hint" data-testid="setting-browser-blocking-hint">
           {blocking.hint}
         </span>
+        {blockingProblems.map((p) => (
+          <span
+            class="field-hint is-error"
+            data-testid="setting-browser-blocking-problem"
+            key={p.listId}
+            title={p.message}
+          >
+            {blockingProblemText(p, BUNDLED_LISTS)}
+          </span>
+        ))}
       </label>
       <div class="field" data-testid="browser-private-hint">
         <span class="field-label">Private windows</span>

@@ -24,7 +24,11 @@ import {
   SITE_PERMISSIONS_STORAGE_KEY,
   type SitePermissions,
 } from "../lib/web/site-permissions.ts";
-import { profileSyncedStore, type SyncedStore } from "../lib/web/synced.ts";
+import {
+  profileSyncedStore,
+  type SyncedStore,
+  syncedStore,
+} from "../lib/web/synced.ts";
 import {
   ALLOWED_SITES_STORAGE_KEY,
   type AllowedSites,

@@ -13,6 +13,7 @@ import {
 import type { ContentRule } from "../lib/blocking/abp.ts";
 import { BUNDLED_LISTS } from "../lib/blocking/bundled.ts";
 import { MAX_RULES_PER_LIST } from "../lib/blocking/lists.ts";
+import { checkContentRules } from "../lib/blocking/rules-check.ts";
 
 const FIXTURES = fromFileUrl(
   new URL("./fixtures/blocklists/", import.meta.url),
@@ -145,9 +146,10 @@ Deno.test("bundled lists: the built files match their description and Safari's f
     const source = SOURCES.find((s) => s.id === list.id)!;
     assertEquals([list.url, list.sha256], [source.url, source.sha256]);
     for (const part of list.parts) {
-      const rules = JSON.parse(
-        await Deno.readTextFile(join(RESOURCES, part.file)),
-      ) as ContentRule[];
+      const json = await Deno.readTextFile(join(RESOURCES, part.file));
+      // Denext would compile it: no refused field, action or value anywhere.
+      assertEquals(checkContentRules(json), undefined, part.file);
+      const rules = JSON.parse(json) as ContentRule[];
       assertEquals(rules.length, part.rules, part.file);
       assert(rules.length <= MAX_RULES_PER_LIST);
       for (const r of rules) {
