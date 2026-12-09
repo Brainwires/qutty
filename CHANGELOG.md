@@ -13,6 +13,55 @@
   Safari's content-blocker format. They are pinned by revision and sha256 and
   never fetched while Qutty runs. Their licence is CC BY-SA 3.0 (see NOTICE).
 
+## 0.8.36 — 2026-12-08
+
+- Passkey keys live in the Secure Enclave on macOS (signed with a keychain
+  access group).
+
+## 0.8.35 — 2026-12-08
+
+- Passkeys in web tiles (docs/browser.md): Qutty is the passkey provider of its
+  web tiles, on macOS, Windows and Linux. A site's "Create a passkey" or "Sign
+  in with a passkey" shows Qutty's own dialog naming the site and the account,
+  then the OS verifies you (Touch ID or your password, Windows Hello). The
+  private key is made by the OS: in the Secure Enclave or the TPM where there is
+  one, where it never leaves this device, else as a software key the OS keeps.
+  Settings → Passwords & passkeys lists the window's profile's passkeys with
+  their protection (Secure Enclave, TPM or Software), deletes one after a
+  confirmation, and has "Offer Qutty passkeys in web tiles" (on by default).
+  Each browser profile has its own passkeys; deleting a profile deletes them.
+  Passkeys are not synced, and Qutty stores no passwords. Not yet: passkeys in a
+  site's autofill, and iCloud Keychain passkeys (they need Apple's entitlement);
+  passkeys Qutty made work without it.
+- Runtime 3.0.0-denext.42 (was .41), pinned in deno.json, on Denext 4.26.0 (was
+  4.25.3): the WebAuthn provider hook and the platform authenticator.
+
+## 0.8.34 — 2026-12-08
+
+- macOS: the window buttons are back at macOS's own spot. 0.8.33's centring on
+  the bar moved them up instead of down (the runtime's placement is being
+  fixed); it comes back once that lands.
+
+## 0.8.33 — 2026-12-07
+
+- Interface size: Default is back to the original size (it had grown to 1.125×),
+  with Compact 0.9×, Large 1.15× and Larger 1.3×. "Follow system text size" now
+  counts the system's text size by half (macOS's largest text adds 12%, not
+  24%), so a big system setting no longer stacks into an oversized interface.
+  Like it bigger? Pick Large or Larger.
+- macOS: the window's close / minimize / zoom buttons sit centred on the
+  switcher bar when it is on top, at every interface size (they stayed at
+  macOS's fixed spot near the top edge while the bar grew).
+- Browser profiles (docs/browser.md): separate web identities, like Chrome's and
+  Edge's profiles. Each has its own cookies and logins, History, bookmarks,
+  favicons, site permissions and site zoom. Add, rename, colour and delete them
+  in Settings → Links & web → Profiles; open a window with one there or with
+  Window → New Window: <profile>. A window's web tiles use its profile, its bar
+  shows the profile's colour and name, and the profile comes back with the
+  window and with saved layouts. A web tile moved to a window with another
+  profile reloads in that one. Your existing data is the "Default" profile:
+  nothing changes until you add another.
+
 ## 0.8.32 — 2026-12-07
 
 - Browser basics (docs/browser.md). Settings → Links & web has a Browser

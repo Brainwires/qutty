@@ -103,19 +103,20 @@ suite("settings", (test) => {
           scale: Number(root.style.getPropertyValue("--ui-scale")),
         };
       });
-    // The new Default: a 29px header with 13px text (Compact is the old 26px / 11.5px).
+    // Default is the original look: a 26px header with 11.5px text (Compact a little tighter).
     assertEquals(DEFAULT_SETTINGS.uiSize, "default");
     let c = await chrome();
-    assertEquals([c.size, c.scale, c.head], ["default", 1.125, 29]);
-    assert(Math.abs(c.headFont - 12.9375) < 0.01, `${c.headFont}`);
+    assertEquals([c.size, c.scale, c.head], ["default", 1, 26]);
+    assert(Math.abs(c.headFont - 11.5) < 0.01, `${c.headFont}`);
     await app.openSettings("appearance");
     await app.click("[data-testid=setting-ui-size][data-value=compact]");
-    await waitFor(async () => (await chrome()).head === 26, 3000, "26px");
+    await waitFor(async () => (await chrome()).head === 23, 3000, "23px");
     c = await chrome();
-    assertEquals([c.size, c.scale, c.headFont], ["compact", 1, 11.5]);
+    assertEquals([c.size, c.scale], ["compact", 0.9]);
+    assert(Math.abs(c.headFont - 10.35) < 0.01, `${c.headFont}`);
     assertEquals((await app.settings()).uiSize, "compact");
     await app.click("[data-testid=setting-ui-size][data-value=larger]");
-    await waitFor(async () => (await chrome()).head === 36, 3000, "36px");
+    await waitFor(async () => (await chrome()).head === 34, 3000, "34px");
     const larger = await chrome();
     assert(larger.bar > c.bar, `bar ${larger.bar} > ${c.bar}`);
     assertEquals(
@@ -125,8 +126,8 @@ suite("settings", (test) => {
       ),
       "true",
     );
-    // An OS text size (macOS XXL: 21/17) multiplies the size while "Follow system text size"
-    // is on (the default), and stops when it is off.
+    // An OS text size (macOS XXL: 21/17) scales the size by half its change while "Follow
+    // system text size" is on (the default), and stops when it is off.
     await app.click("[data-testid=setting-ui-size][data-value=default]");
     await app.eval(() => {
       (globalThis as { __e2eOsA11y?: unknown }).__e2eOsA11y = {
@@ -135,12 +136,12 @@ suite("settings", (test) => {
       globalThis.dispatchEvent(new Event("focus"));
     });
     await waitFor(
-      async () => (await chrome()).head === Math.round(26 * 1.125 * 21 / 17),
+      async () => (await chrome()).head === 29,
       3000,
       "the header at the system text size",
     );
     await app.click("[data-testid=setting-follow-system-text]");
-    await waitFor(async () => (await chrome()).head === 29, 3000, "29px");
+    await waitFor(async () => (await chrome()).head === 26, 3000, "26px");
     assertEquals((await app.settings()).followSystemTextSize, false);
     await app.closeSettings();
     await app.eval(() => {
@@ -585,4 +586,50 @@ suite("settings", (test) => {
     },
     { query: "codexTrust=untrusted" },
   );
+
+  // ---- Passwords & passkeys -----------------------------------------------------------------
+
+  test("passkeys: the tab lists Qutty's passkeys, deletes one after a confirmation, and has the offer switch", async (app) => {
+    await app.openSettings("passkeys");
+    const rows = () =>
+      app.eval(() => document.querySelectorAll("[data-testid=passkey]").length);
+    const offer = () =>
+      app.eval(() =>
+        document.querySelector<HTMLInputElement>(
+          "[data-testid=setting-passkeys-offer]",
+        )!.checked
+      );
+    await waitFor(async () => (await rows()) === 2, 3000, "the demo's two");
+    assertStringIncludes(
+      await textOf(app, "[data-testid=passkey]"),
+      "example.com",
+    );
+    // Delete asks first; Keep leaves the passkey.
+    await app.click("[data-testid=passkey-delete]");
+    await waitFor(
+      () => app.exists("[data-testid=passkey-delete-confirm]"),
+      2000,
+      "the confirmation",
+    );
+    assertEquals(await rows(), 2, "nothing is deleted before the confirmation");
+    await app.click("[data-testid=passkey-delete-cancel]");
+    await waitFor(
+      async () => !(await app.exists("[data-testid=passkey-delete-confirm]")),
+      2000,
+      "the confirmation gone",
+    );
+    assertEquals(await rows(), 2);
+    await app.click("[data-testid=passkey-delete]");
+    await waitFor(
+      () => app.exists("[data-testid=passkey-delete-confirm]"),
+      2000,
+      "the confirmation again",
+    );
+    await app.click("[data-testid=passkey-delete-confirm]");
+    await waitFor(async () => (await rows()) === 1, 3000, "one passkey left");
+    // The offer is on until turned off.
+    assertEquals(await offer(), true);
+    await app.click("[data-testid=setting-passkeys-offer]");
+    await waitFor(async () => !(await offer()), 2000, "the offer off");
+  });
 });

@@ -81,50 +81,51 @@ Deno.test("interface size: set through the store", () => {
 
 Deno.test("uiScale: the size's step, times the system text size when following it", () => {
   assertEquals(UI_SIZE_SCALE, {
-    compact: 1,
-    default: 1.125,
-    large: 1.25,
-    larger: 1.4,
+    compact: 0.9,
+    default: 1,
+    large: 1.15,
+    larger: 1.3,
   });
   for (const size of UI_SIZES) {
     assertEquals(uiScale(size, false, 1.5), UI_SIZE_SCALE[size]);
     assertEquals(uiScale(size, true, null), UI_SIZE_SCALE[size]);
     assertEquals(uiScale(size, true, 1), UI_SIZE_SCALE[size]);
   }
-  // macOS XXL (21/17) at Default.
-  assertEquals(uiScale("default", true, 21 / 17), 1.39);
+  // macOS XXL (21/17) at Default: the system's change counts for half.
+  assertEquals(uiScale("default", true, 21 / 17), 1.118);
   // Smaller system text shrinks it, down to the floor.
   assertEquals(uiScale("default", true, 0.8), 0.9);
   assertEquals(uiScale("compact", true, 0.5), UI_SCALE_RANGE.min);
   // The ceiling.
-  assertEquals(uiScale("larger", true, 1.6), UI_SCALE_RANGE.max);
+  assertEquals(uiScale("larger", true, 4), UI_SCALE_RANGE.max);
   // Junk system scales count as the default.
   for (const v of [NaN, -1, 0, Infinity]) {
-    assertEquals(uiScale("large", true, v), 1.25);
+    assertEquals(uiScale("large", true, v), 1.15);
   }
 });
 
-Deno.test("uiMetrics: whole px, Compact the old look, Default near a native title bar", () => {
+Deno.test("uiMetrics: whole px, Default the original look", () => {
   assertEquals(uiMetrics(1), { scale: 1, ...BASE_METRICS });
   assertEquals(uiMetrics(1), { scale: 1, headH: 26, barH: 38, barW: 216 });
   assertEquals(DEFAULT_UI_METRICS, {
-    scale: 1.125,
-    headH: 29,
-    barH: 43,
-    barW: 243,
+    scale: 1,
+    headH: 26,
+    barH: 38,
+    barW: 216,
   });
-  assertEquals(uiMetrics(1.25).headH, 33);
-  assertEquals(uiMetrics(1.4).headH, 36);
+  assertEquals(uiMetrics(0.9).headH, 23);
+  assertEquals(uiMetrics(1.15).headH, 30);
+  assertEquals(uiMetrics(1.3).headH, 34);
   assertEquals(uiMetrics(NaN), uiMetrics(1));
   assertEquals(uiScaleProperties(DEFAULT_UI_METRICS), {
-    "--ui-scale": "1.125",
-    "--tile-head-h": "29px",
-    "--bar-h": "43px",
-    "--bar-w": "243px",
+    "--ui-scale": "1",
+    "--tile-head-h": "26px",
+    "--bar-h": "38px",
+    "--bar-w": "216px",
   });
   // The geometry's defaults are the Default size's.
-  assertEquals(HEAD_H, 29);
-  assertEquals(TILE_BODY_INSET, { w: 2, h: 31 });
+  assertEquals(HEAD_H, 26);
+  assertEquals(TILE_BODY_INSET, { w: 2, h: 28 });
 });
 
 Deno.test("styles.css: the first paint is the Default size, and the chrome follows --ui-scale", () => {

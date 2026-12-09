@@ -42,10 +42,10 @@
      (`--tile-head-h`, `--bar-h`, `--bar-w`), rounded to whole px. The values here are the Default
      size's, for the first paint. Not the terminal's font (Settings → Font) and not the agent
      chat's (`--chat-size`). */
-  --ui-scale: 1.125;
-  --tile-head-h: 29px;
-  --bar-h: 43px;
-  --bar-w: 243px;
+  --ui-scale: 1;
+  --tile-head-h: 26px;
+  --bar-h: 38px;
+  --bar-w: 216px;
   --radius: 8px;
   /* The native title bar's metrics (the traffic lights, the drag strip): fixed by macOS. */
   --traffic-lights: 78px;
@@ -7006,6 +7006,84 @@ html:has(.floating-companion) body {
   cursor: default;
 }
 
+/* A window with a browser profile other than Default (lib/web/profiles.ts): the profile's colour
+   on the bar's edge (`--profile-color`, set by the bar) and a chip with its name. A private
+   window's violet edge wins. */
+.bar.has-profile:not(.is-private) {
+  box-shadow: inset 0 2px 0 var(--profile-color, var(--text-3));
+}
+.bar.bar-bottom.has-profile:not(.is-private) {
+  box-shadow: inset 0 -2px 0 var(--profile-color, var(--text-3));
+}
+.bar-profile {
+  flex: none;
+  max-width: calc(140px * var(--ui-scale));
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  border: 1px solid var(--profile-color, var(--line-2));
+  border-radius: calc(10px * var(--ui-scale));
+  color: var(--text-2);
+  font: 600 calc(10.5px * var(--ui-scale))/1.2 var(--sans);
+  cursor: default;
+}
+
+/* Settings → Links & web → Profiles (app/profile-settings.tsx). */
+.profile-list {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.profile-row,
+.profile-add,
+.profile-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.profile-confirm {
+  margin-bottom: 8px;
+  color: var(--text-2);
+}
+.profile-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.profile-name {
+  flex: 1;
+  min-width: 120px;
+}
+.profile-here {
+  color: var(--text-3);
+  font-size: 0.9em;
+}
+.profile-colors {
+  display: flex;
+  gap: 3px;
+}
+.profile-swatch {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.profile-swatch.is-on {
+  border-color: var(--text);
+}
+.profile-row .btn-quiet,
+.profile-add .btn-quiet,
+.profile-confirm .btn-quiet {
+  padding: 2px 8px;
+}
+
 /* ---- Agent tiles (app/agent-tile.tsx) ---------------------------------------------------- */
 
 /* A coding agent's chat. The base rules: the terminal's font (--agent-font, --agent-size,
@@ -7930,6 +8008,44 @@ pre.agent-detail {
   color: var(--red);
 }
 .site-permission .btn-quiet {
+  padding: 2px 8px;
+}
+
+/* Settings → Passwords & passkeys (app/passkey-settings.tsx). */
+.passkey-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.passkey {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.passkey-what {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.passkey-site,
+.passkey-account,
+.passkey-dates {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.passkey-site {
+  color: var(--text);
+}
+.passkey-account {
+  color: var(--text-2);
+}
+.passkey-dates {
+  color: var(--text-3);
+}
+.passkey .btn-quiet {
   padding: 2px 8px;
 }
 

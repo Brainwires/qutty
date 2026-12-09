@@ -139,6 +139,35 @@ export function fakeExtensionHost(open: WindowInfo[] = []) {
     onDockMenuItem: () => () => {},
     getApplicationMenu: () => null,
     getDockMenu: () => null,
+    // Denext 4.26's: OS links, the WebAuthn provider hook and the platform authenticator
+    // (unused by these tests; the passkey tests fake them: tests/passkeys_provider_test.ts).
+    onOpenUrl: () => () => {},
+    setWebAuthnProvider: () => false,
+    authenticator: {
+      capabilities: (): never => {
+        throw new Error("unused");
+      },
+      verifyUser: (): never => {
+        throw new Error("unused");
+      },
+      keys: {
+        create: (): never => {
+          throw new Error("unused");
+        },
+        sign: (): never => {
+          throw new Error("unused");
+        },
+        get: (): never => {
+          throw new Error("unused");
+        },
+        delete: (): never => {
+          throw new Error("unused");
+        },
+        list: (): never => {
+          throw new Error("unused");
+        },
+      },
+    },
   };
   const fake = {
     host,

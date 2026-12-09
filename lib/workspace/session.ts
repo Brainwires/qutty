@@ -23,6 +23,7 @@ import {
   type WorkspaceState,
 } from "./store.ts";
 import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
+import { isDefaultProfile, isProfileId } from "../web/profiles.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
 import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
@@ -103,6 +104,11 @@ export interface WorkspaceSnapshot {
   groups?: TileGroup[];
   /** Its window: maximized (not full screen) or not (absent: not known). */
   window?: { maximized: boolean };
+  /**
+   * Its window's browser profile (lib/web/profiles.ts; absent: Default). A window reopened
+   * without `?profile=` gets it back from here.
+   */
+  browserProfile?: string;
   /** Set by the app process on the snapshot of an earlier launch ({@linkcode relaunchSnapshot}). */
   relaunch?: true;
 }
@@ -184,6 +190,7 @@ export function snapshotOf(
   tile: (id: string) => TerminalTileSnapshot | undefined,
   chatRows: (id: string) => readonly Row[] = () => [],
   window?: { maximized: boolean },
+  browserProfile?: string,
 ): WorkspaceSnapshot {
   const tiles: Record<string, TileSnapshot> = {};
   for (const t of state.terminals) {
@@ -219,7 +226,22 @@ export function snapshotOf(
       ? { groups: state.groups.map((g) => structuredClone(g)) }
       : {}),
     ...(window ? { window: { maximized: window.maximized } } : {}),
+    ...browserProfileField(browserProfile),
   };
+}
+
+/** The snapshot's or layout's `browserProfile` field: a profile's id, none for Default. */
+function browserProfileField(
+  id: unknown,
+): { browserProfile?: string } {
+  return isProfileId(id) && !isDefaultProfile(id) ? { browserProfile: id } : {};
+}
+
+/** The browser profile a saved snapshot (untrusted) names, or `undefined` (Default). */
+export function snapshotBrowserProfile(raw: unknown): string | undefined {
+  return isObject(raw)
+    ? browserProfileField(raw.browserProfile).browserProfile
+    : undefined;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -340,6 +362,7 @@ function parseSnapshot(raw: unknown): WorkspaceSnapshot | undefined {
     ...(isObject(raw.window) && typeof raw.window.maximized === "boolean"
       ? { window: { maximized: raw.window.maximized } }
       : {}),
+    ...browserProfileField(raw.browserProfile),
     ...(raw.relaunch === true ? { relaunch: true as const } : {}),
   };
 }

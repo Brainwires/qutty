@@ -146,6 +146,7 @@ Deno.test("desktop: kind, extension name, and no bridge traffic at creation", ()
     "sandbox",
     "ollama",
     "links",
+    "passkeys",
     "skins",
     "a11y",
     "looks",
@@ -170,6 +171,33 @@ Deno.test("desktop: the links methods go to the links extension as they are", as
     { method: "open", args: { kind: "reveal", path: "/p" } },
     { method: "editors", args: {} },
     { method: "edit", args: { command: "zed {file}", file: "/p/a", line: 2 } },
+  ]);
+});
+
+Deno.test("desktop: the passkeys methods list, delete, set the offer and the window's profile, nothing else", async () => {
+  const { bridge, backend } = setup();
+  assertEquals(Object.keys(backend.passkeys).sort(), [
+    "delete",
+    "list",
+    "offer",
+    "setOffer",
+    "windowProfile",
+  ]);
+  await backend.passkeys.list();
+  await backend.passkeys.list("p-abcd1234");
+  await backend.passkeys.delete("Y3JlZA");
+  await backend.passkeys.delete("Y3JlZA", "p-abcd1234");
+  await backend.passkeys.offer();
+  await backend.passkeys.setOffer(false);
+  await backend.passkeys.windowProfile("p-abcd1234");
+  assertEquals(bridge.calls, [
+    { method: "list", args: {} },
+    { method: "list", args: { profile: "p-abcd1234" } },
+    { method: "delete", args: { id: "Y3JlZA" } },
+    { method: "delete", args: { id: "Y3JlZA", profile: "p-abcd1234" } },
+    { method: "offer", args: {} },
+    { method: "setOffer", args: { offer: false } },
+    { method: "windowProfile", args: { profile: "p-abcd1234" } },
   ]);
 });
 

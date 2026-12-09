@@ -36,7 +36,7 @@
   // follow lib/xterm.ts's re-exports. lib/terminal-manager.ts consumes all of them.
   "ignoreUnresolvedImports": ["./vendor/xterm/**"],
   // Declared in deno.json's import map (npm:@xterm/headless), which fallow doesn't read.
-  "ignoreDependencies": ["@xterm/headless"],
+  "ignoreDependencies": ["@xterm/headless", "tldts", "cborg"],
   "ignoreExports": [{ "file": "lib/xterm.ts", "exports": ["*"] }],
   "rules": {
     // Syntactic only: it misses calls made through a typed parameter (`manager.setFont()`,

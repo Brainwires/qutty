@@ -7,6 +7,11 @@
 //
 // A private window (lib/web/private.ts) reads these but writes none of what browsing records
 // (`recording`): no visits, no favicons, no site zoom or remembered permission.
+//
+// Each is kept per browser profile (lib/web/profiles.ts): the window's profile (`?profile=<id>`,
+// else the one its workspace snapshot or layout names, set once as it is joined) picks the key.
+// Default's is the store's own key, so an existing install's data is Default's; another
+// profile's is `profiles/<id>/<key>`.
 
 import { useEffect, useState } from "denext";
 import {
@@ -19,7 +24,7 @@ import {
   SITE_PERMISSIONS_STORAGE_KEY,
   type SitePermissions,
 } from "../lib/web/site-permissions.ts";
-import { type SyncedStore, syncedStore } from "../lib/web/synced.ts";
+import { profileSyncedStore, type SyncedStore } from "../lib/web/synced.ts";
 import {
   ALLOWED_SITES_STORAGE_KEY,
   type AllowedSites,
@@ -41,29 +46,93 @@ import {
   sanitizeHiddenSites,
 } from "../lib/web/start-page.ts";
 import {
+  privatePartition,
   privateWindowId,
   type WebRecording,
   webRecording,
 } from "../lib/web/private.ts";
+import {
+  DEFAULT_PROFILE_ID,
+  profileFromQuery,
+  profilePartition,
+  profileStorageKey,
+} from "../lib/web/profiles.ts";
 import {
   sanitizeZoom,
   type SiteZoom,
   ZOOM_STORAGE_KEY,
 } from "../lib/web/zoom.ts";
 
-export const bookmarksStore: SyncedStore<Bookmarks> = syncedStore(
+/** The profile this window's URL names (`?profile=<id>`), read once; `undefined`: none. */
+export const queryProfile: string | undefined = (() => {
+  try {
+    return profileFromQuery(globalThis.location?.search ?? "");
+  } catch {
+    return undefined;
+  }
+})();
+
+let windowProfile: string = queryProfile ?? DEFAULT_PROFILE_ID;
+const profileListeners = new Set<() => void>();
+
+/** This window's browser profile (lib/web/profiles.ts). */
+export function getWindowProfile(): string {
+  return windowProfile;
+}
+
+/**
+ * Give this window profile `id`: the one its saved workspace or layout names, as it is joined
+ * (app/use-session.ts). A window opened for a profile (its query) keeps that one.
+ */
+export function setWindowProfile(id: string): void {
+  if (queryProfile !== undefined || id === windowProfile) return;
+  windowProfile = id;
+  for (const fn of [...profileListeners]) fn();
+}
+
+const profileRef = {
+  get: getWindowProfile,
+  subscribe(fn: () => void): () => void {
+    profileListeners.add(fn);
+    return () => void profileListeners.delete(fn);
+  },
+};
+
+/** This window's profile, followed. */
+export function useWindowProfile(): string {
+  const [id, setId] = useState(windowProfile);
+  useEffect(() => {
+    setId(windowProfile);
+    return profileRef.subscribe(() => setId(windowProfile));
+  }, []);
+  return id;
+}
+
+/** A store kept per profile: Default's on `key` itself, another's under `profiles/<id>/`. */
+function perProfile<T>(
+  key: string,
+  sanitize: (raw: unknown) => T,
+): SyncedStore<T> {
+  return profileSyncedStore(
+    (profile) => profileStorageKey(profile, key),
+    sanitize,
+    profileRef,
+  );
+}
+
+export const bookmarksStore: SyncedStore<Bookmarks> = perProfile(
   BOOKMARKS_STORAGE_KEY,
   sanitizeBookmarks,
 );
-export const visitsStore: SyncedStore<Visits> = syncedStore(
+export const visitsStore: SyncedStore<Visits> = perProfile(
   VISITS_STORAGE_KEY,
   sanitizeVisits,
 );
-export const zoomStore: SyncedStore<SiteZoom> = syncedStore(
+export const zoomStore: SyncedStore<SiteZoom> = perProfile(
   ZOOM_STORAGE_KEY,
   sanitizeZoom,
 );
-export const sitePermissionsStore: SyncedStore<SitePermissions> = syncedStore(
+export const sitePermissionsStore: SyncedStore<SitePermissions> = perProfile(
   SITE_PERMISSIONS_STORAGE_KEY,
   sanitizeSitePermissions,
 );
@@ -73,12 +142,12 @@ export const allowedSitesStore: SyncedStore<AllowedSites> = syncedStore(
   sanitizeAllowedSites,
 );
 /** The web tiles' favicons by origin, for their chips (lib/web/favicon.ts). */
-export const faviconStore: SyncedStore<Favicons> = syncedStore(
+export const faviconStore: SyncedStore<Favicons> = perProfile(
   FAVICONS_STORAGE_KEY,
   sanitizeFavicons,
 );
 /** The sites taken off the start page's Most visited (lib/web/start-page.ts). */
-export const hiddenSitesStore: SyncedStore<HiddenSites> = syncedStore(
+export const hiddenSitesStore: SyncedStore<HiddenSites> = perProfile(
   HIDDEN_SITES_STORAGE_KEY,
   sanitizeHiddenSites,
 );
@@ -99,6 +168,17 @@ export const privateWindow: string | undefined = (() => {
 export const recording: WebRecording = webRecording(
   privateWindow !== undefined,
 );
+
+/**
+ * This window's web tiles' storage partition: a private window's in-memory one
+ * (lib/web/private.ts), else its profile's (lib/web/profiles.ts; Default's is the one web tiles
+ * always used).
+ */
+export function webPartitionOf(profile: string): string {
+  return privateWindow
+    ? privatePartition(privateWindow)
+    : profilePartition(profile);
+}
 
 /** Follow `store`'s value. */
 export function useSynced<T>(store: SyncedStore<T>): T {

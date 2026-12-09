@@ -7,8 +7,9 @@
  * bookmarks bar, the Agents panel. Not the terminal's font (Settings → Font) and not the agent
  * chat's text (Settings → Appearance → Chat text, `--chat-size`), which have their own sizes.
  *
- * Scale 1 is Compact, the look before this setting; Default is 1.125 (13px UI text, a 29px tile
- * header, near a native title bar). The sizes the layout code measures by are rounded to whole
+ * Scale 1 is Default, the original look (11.5px UI text, a 26px tile header); Compact is a little
+ * tighter, Large and Larger bigger. The system's text size counts for half (macOS's largest text,
+ * 124%, adds 12%), so a big system setting enlarges the chrome without doubling up with a step. The sizes the layout code measures by are rounded to whole
  * px here ({@linkcode uiMetrics}) and set on <html> beside the scale, so the CSS and the geometry
  * (lib/layout/scale.ts, lib/workspace/freeform.ts) agree.
  *
@@ -28,10 +29,10 @@ export const UI_SIZES: readonly UiSize[] = [
 
 /** Each size's scale, 1 being Compact (the chrome's px in styles.css). */
 export const UI_SIZE_SCALE: Readonly<Record<UiSize, number>> = Object.freeze({
-  compact: 1,
-  default: 1.125,
-  large: 1.25,
-  larger: 1.4,
+  compact: 0.9,
+  default: 1,
+  large: 1.15,
+  larger: 1.3,
 });
 
 /** The scale's bounds once the system text size is applied. */
@@ -61,8 +62,8 @@ export function isUiSize(v: unknown): v is UiSize {
 }
 
 /**
- * The chrome's scale: the size's step, times the system text size (`systemTextScale`, 1 the
- * default) when following it, clamped to {@linkcode UI_SCALE_RANGE} and rounded to 1/1000.
+ * The chrome's scale: the size's step, times half the system text size's change
+ * (`systemTextScale`, 1 the default; 1.24 counts as 1.12) when following it, clamped to {@linkcode UI_SCALE_RANGE} and rounded to 1/1000.
  */
 export function uiScale(
   size: UiSize,
@@ -72,7 +73,7 @@ export function uiScale(
   const step = UI_SIZE_SCALE[size] ?? UI_SIZE_SCALE.default;
   const sys = follow && typeof systemTextScale === "number" &&
       Number.isFinite(systemTextScale) && systemTextScale > 0
-    ? systemTextScale
+    ? 1 + (systemTextScale - 1) / 2
     : 1;
   const s = Math.min(
     UI_SCALE_RANGE.max,

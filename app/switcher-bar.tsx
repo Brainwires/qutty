@@ -58,6 +58,11 @@ export interface SwitcherBarProps {
   state: WorkspaceState;
   /** This window is private (lib/web/private.ts): the bar is accented and says "Private". */
   privateWindow?: boolean;
+  /**
+   * This window's browser profile when it is not Default (lib/web/profiles.ts): the bar has its
+   * colour on its edge and its name in a chip.
+   */
+  profile?: { id: string; name: string; color: string; icon?: string };
   /** Each tile's activity state (missing: none). */
   activity: ReadonlyMap<string, ActivityState>;
   visibleIds: Set<string>;
@@ -667,12 +672,16 @@ export function SwitcherBar(props: SwitcherBarProps) {
       ref={barRef}
       class={`bar bar-${props.position}${vertical ? " is-vertical" : ""}${
         props.privateWindow ? " is-private" : ""
-      }`}
+      }${props.profile ? " has-profile" : ""}`}
+      style={props.profile?.color
+        ? { "--profile-color": props.profile.color } as Record<string, string>
+        : undefined}
       aria-label="Terminals"
       data-testid="bar"
       data-part="bar"
       data-position={props.position}
       data-private={props.privateWindow ? "true" : undefined}
+      data-profile={props.profile?.id}
     >
       <div class="bar-lead" data-no-window-drag>
         {props.privateWindow && (
@@ -682,6 +691,17 @@ export function SwitcherBar(props: SwitcherBarProps) {
             title="Private window: its web tiles keep no history, cookies or cache once it closes, and it is not restored. Terminals and Coding tiles here work as usual."
           >
             Private
+          </span>
+        )}
+        {props.profile && (
+          <span
+            class="bar-profile"
+            data-testid="bar-profile"
+            data-profile={props.profile.id}
+            title={`Profile: ${props.profile.name}. This window's web tiles use its cookies, History and bookmarks.`}
+          >
+            {props.profile.icon ? `${props.profile.icon} ` : ""}
+            {props.profile.name}
           </span>
         )}
         <LaunchMenu
