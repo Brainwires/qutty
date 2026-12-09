@@ -15,14 +15,25 @@ import {
   chooserQuestion,
   cleanLabel,
   exportQuestion,
+  installAutofill,
   nativePrompter,
+  NO_AUTOFILL,
   PasswordService,
   revealQuestion,
   saveQuestion,
   type UserVerifier,
 } from "../desktop/passwords.ts";
+import { autofillStatus } from "../lib/passwords/client.ts";
 import { parseImport } from "../lib/passwords/csv.ts";
-import { fixture, testStore } from "./passwords_helpers.ts";
+import {
+  memoryPasswordIo,
+  passwordKey,
+  PasswordStore,
+  secretStoreVault,
+  wipeProfilePasswords,
+} from "../lib/passwords/store.ts";
+import type { SecretStore } from "../lib/secrets/api-keys.ts";
+import { fixture, testStore, wireEvent } from "./passwords_helpers.ts";
 
 const SECRET = "Fixture-Service-1";
 
@@ -289,54 +300,249 @@ Deno.test("import: a cancelled preview saves nothing; an unreadable or unknown f
   );
 });
 
+const LOGIN = [
+  { id: "u", type: "text", autocomplete: "username" },
+  { id: "p", type: "password", autocomplete: "current-password" },
+];
+
 Deno.test("handleHook: a malformed event, or one without a user action, fills nothing", async () => {
   const { svc } = await service("Cancel");
+  const on = (e: Record<string, unknown>) =>
+    wireEvent("https://example.com", e);
   assertEquals(await svc.handleHook({ kind: "key-icon" }), { kind: "none" });
   assertEquals(await svc.handleHook("junk"), { kind: "none" });
-  const base = {
-    origin: "https://example.com",
-    sameOriginWithAncestors: true,
-    tileId: "t",
-    formId: "f",
-  };
-  const found = await svc.handleHook({
-    ...base,
+  const found = await svc.handleHook(on({
     kind: "form-found",
-    fields: [
-      { id: "u", type: "text", autocomplete: "username" },
-      { id: "p", type: "password", autocomplete: "current-password" },
-    ],
-  });
+    forms: [{ formId: "f", fields: LOGIN }],
+  }));
   assertEquals(found.kind, "offer");
   assertFalse(JSON.stringify(found).includes(SECRET));
   assertEquals(
-    await svc.handleHook({ ...base, kind: "key-icon", fieldId: "p" }),
+    await svc.handleHook(on({ kind: "key-icon", formId: "f", fieldId: "p" })),
     { kind: "none" },
   );
-  const filled = await svc.handleHook({
-    ...base,
+  const filled = await svc.handleHook(on({
     kind: "key-icon",
+    formId: "f",
     fieldId: "p",
     userActivation: true,
-  });
+  }));
   assert(filled.kind === "fill");
-  assertEquals(filled.values.find((v) => v.fieldId === "p")?.value, SECRET);
+  assertEquals(filled.values.p, SECRET);
 });
 
-Deno.test("handleHook: the save question is the OS box, in the tile's window", async () => {
+Deno.test("handleHook: the save question is the OS box, in the event's window", async () => {
   const { svc, store, shown } = await service("Save password");
-  await svc.handleHook({
-    origin: "https://shop.example.net",
-    sameOriginWithAncestors: true,
-    tileId: "t",
-    formId: "f",
-    window: "w7",
+  const on = (e: Record<string, unknown>) =>
+    wireEvent("https://shop.example.net", { windowId: "w7", ...e });
+  await svc.handleHook(on({
+    kind: "form-found",
+    forms: [{ formId: "f", fields: LOGIN }],
+  }));
+  await svc.handleHook(on({
     kind: "submit",
-    username: "ada",
-    password: "Fixture-Shop",
-  });
+    formId: "f",
+    values: { u: "ada", p: "Fixture-Shop" },
+    userActivation: true,
+  }));
   assertEquals(shown.length, 1);
   assertEquals(shown[0].window, "w7");
   assertEquals(shown[0].message, "Save password for shop.example.net?");
   assert(await store.find("https://shop.example.net", "ada"));
+});
+
+/** A fake extension host with Denext's final autofill calls. */
+function autofillHost(caps: unknown) {
+  const host = {
+    handler: undefined as ((e: unknown) => Promise<unknown>) | null | undefined,
+    refused: undefined as ((r: unknown) => void) | undefined,
+    autofillCapabilities: () => caps,
+    setAutofillHandler(h: ((e: unknown) => Promise<unknown>) | null) {
+      host.handler = h;
+      return true;
+    },
+    onAutofillRefused(fn: (r: unknown) => void) {
+      host.refused = fn;
+    },
+  };
+  return host;
+}
+
+const MAC = {
+  isolatedWorld: true,
+  mainWorld: false,
+  sameOriginFrames: true,
+  crossOriginFrames: true,
+};
+
+Deno.test("installAutofill: only where the hook runs in an isolated world", async () => {
+  const { svc } = await service("Cancel");
+  for (
+    const caps of [
+      undefined,
+      { ...MAC, isolatedWorld: false, mainWorld: true },
+      { isolatedWorld: "yes" },
+    ]
+  ) {
+    const host = autofillHost(caps);
+    const got = await installAutofill(host, () => svc);
+    assertEquals(got.isolatedWorld, false);
+    assertEquals(host.handler, undefined, "not installed");
+  }
+  // A runtime without the calls at all.
+  assertEquals(await installAutofill({}, () => svc), NO_AUTOFILL);
+  // WebKitGTK: same-origin frames only.
+  const gtk = { ...MAC, crossOriginFrames: false };
+  const host = autofillHost(gtk);
+  assertEquals(await installAutofill(host, () => svc), gtk);
+  assert(host.handler);
+});
+
+Deno.test("installAutofill: each event goes to its window's profile; own pages and unknown windows get none", async () => {
+  const work = await service("Cancel");
+  const home = await service("Cancel");
+  await home.store.add({
+    origin: "https://example.com",
+    username: "home-user",
+    password: "Fixture-Home",
+  });
+  const windows = new Map([["3", work.svc], ["4", home.svc]]);
+  const host = autofillHost(MAC);
+  await installAutofill(host, (w) => windows.get(w));
+  const on = (windowId: unknown, e: Record<string, unknown>) =>
+    wireEvent("https://example.com", { windowId, ...e });
+  const form = { kind: "form-found", forms: [{ formId: "f", fields: LOGIN }] };
+  const labels = async (windowId: unknown) => {
+    const offer = await host.handler!(on(windowId, form)) as {
+      accounts: { label: string }[];
+    };
+    return offer.accounts.map((a) => a.label).sort();
+  };
+  assertEquals(await labels(3), ["ada"]);
+  assertEquals(await labels(4), ["ada", "home-user"]);
+  // A window whose profile is not known, a window's own page (no partition), a malformed event.
+  assertEquals(await host.handler!(on(9, form)), undefined);
+  assertEquals(
+    await host.handler!(on(3, { ...form, partition: null })),
+    undefined,
+  );
+  assertEquals(await host.handler!({ kind: "focus" }), undefined);
+  // A submit takes no answer.
+  assertEquals(
+    await host.handler!(on(3, {
+      kind: "submit",
+      formId: "f",
+      values: { u: "x", p: "y" },
+      userActivation: true,
+    })),
+    undefined,
+  );
+});
+
+Deno.test("installAutofill: a refused fill is logged by name only, and that event is not filled again", async () => {
+  const { svc } = await service("Cancel");
+  const host = autofillHost(MAC);
+  await installAutofill(host, () => svc);
+  const on = (e: Record<string, unknown>) =>
+    wireEvent("https://example.com", e);
+  await host.handler!(on({
+    kind: "form-found",
+    forms: [{ formId: "f", fields: LOGIN }],
+  }));
+  const click = on({
+    kind: "key-icon",
+    formId: "f",
+    fieldId: "p",
+    userActivation: true,
+  });
+  const first = await host.handler!(click) as { kind: string };
+  assertEquals(first.kind, "fill");
+  const warned: string[] = [];
+  const warn = console.warn;
+  console.warn = (...args: unknown[]) => void warned.push(args.join(" "));
+  try {
+    host.refused!({
+      detail: { id: click.id, kind: "key-icon", answer: "fill" },
+    });
+    host.refused!({ junk: true });
+  } finally {
+    console.warn = warn;
+  }
+  assertEquals(warned.length, 1);
+  assertStringIncludes(warned[0], `fill answer to key-icon event ${click.id}`);
+  assertFalse(warned[0].includes(SECRET));
+  // Answered again (the refusal did not consume it): no blind second fill.
+  assertEquals(await host.handler!(click), { kind: "none" });
+});
+
+Deno.test("profiles: each profile's values under its own keys, wiped when it is deleted", async () => {
+  const secrets = new Map<string, string>();
+  const store: SecretStore = {
+    get: (k) => Promise.resolve(secrets.get(k) ?? null),
+    set: (k, v) => {
+      secrets.set(k, v);
+      return Promise.resolve();
+    },
+    delete: (k) => {
+      secrets.delete(k);
+      return Promise.resolve();
+    },
+  };
+  const storeOf = (profile: string) =>
+    new PasswordStore({
+      vault: secretStoreVault(() => store, profile),
+      io: memoryPasswordIo(),
+    });
+  const home = storeOf("default");
+  const work = storeOf("p-0000abcd");
+  const a = await home.add({
+    origin: "https://example.com",
+    username: "ada",
+    password: "Fixture-Home",
+  });
+  const b = await work.add({
+    origin: "https://example.com",
+    username: "ada",
+    password: "Fixture-Work",
+  });
+  const c = await work.add({
+    origin: "https://example.org",
+    username: "bob",
+    password: "Fixture-Work-2",
+  });
+  // Default keeps the keys Qutty always used; another profile's are under profiles/<id>/.
+  assertEquals(passwordKey("default", a.id), `password.${a.id}`);
+  assertEquals(secrets.get(passwordKey("default", a.id)), "Fixture-Home");
+  assertEquals(
+    passwordKey("p-0000abcd", b.id),
+    `profiles/p-0000abcd/password.${b.id}`,
+  );
+  assertEquals(secrets.get(passwordKey("p-0000abcd", b.id)), "Fixture-Work");
+  // One profile cannot read another's value by its id.
+  assertEquals(
+    await secretStoreVault(() => store, "p-0000abcd").get(a.id),
+    null,
+  );
+  await work.delete(c.id);
+  assertEquals(secrets.has(passwordKey("p-0000abcd", c.id)), false);
+  // Deleting the profile wipes its values (and its index), never Default's.
+  assertEquals(await wipeProfilePasswords(store, "p-0000abcd"), 1);
+  assertEquals(
+    [...secrets.keys()].filter((k) => k.startsWith("profiles/p-0000abcd/")),
+    [],
+  );
+  assertEquals(await wipeProfilePasswords(store, "default"), 0);
+  // Not a profile id: it names Default's keys, so nothing is wiped.
+  assertEquals(await wipeProfilePasswords(store, "../x"), 0);
+  assertEquals(secrets.get(passwordKey("default", a.id)), "Fixture-Home");
+});
+
+Deno.test("autofillStatus: what Settings says of autofill", () => {
+  assertStringIncludes(autofillStatus(null), "Windows comes later");
+  assertStringIncludes(autofillStatus(NO_AUTOFILL), "runtime's autofill hook");
+  assertStringIncludes(autofillStatus(MAC), "each by its own site");
+  assertStringIncludes(
+    autofillStatus({ ...MAC, crossOriginFrames: false }),
+    "same-site frames",
+  );
 });

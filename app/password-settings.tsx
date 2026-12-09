@@ -12,14 +12,17 @@
 // - The "Never save" sites, each with Remove.
 
 import { useCallback, useEffect, useRef, useState } from "denext";
-import type {
-  ImportPreview,
-  PasswordRow,
-  PasswordsClient,
-  RevealPurpose,
+import {
+  autofillStatus,
+  type AutofillSupport,
+  type ImportPreview,
+  type PasswordRow,
+  type PasswordsClient,
+  type RevealPurpose,
 } from "../lib/passwords/client.ts";
 import type { ImportCounts, PasswordChange } from "../lib/passwords/store.ts";
 import { hostLabel } from "../lib/web/url.ts";
+import { useWindowProfile } from "./web-stores.ts";
 
 const message = (err: unknown) => err instanceof Error ? err.message : `${err}`;
 
@@ -355,23 +358,29 @@ export function PasswordSettingsSection(props: {
   const [importing, setImporting] = useState<ImportState | null>(null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [autofill, setAutofill] = useState<AutofillSupport | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // The window's browser profile: its passwords are listed (the backend was told).
+  const profile = useWindowProfile();
 
   const reload = useCallback(async () => {
     try {
-      const [list, sites, on] = await Promise.all([
+      await passwords.windowProfile(profile);
+      const [list, sites, on, caps] = await Promise.all([
         passwords.list(),
         passwords.neverSites(),
         passwords.offerToSave(),
+        passwords.autofill().catch(() => null),
       ]);
       setRows(list);
       setNever(sites);
       setOffer(on);
+      setAutofill(caps);
       setError("");
     } catch (err) {
       setError(message(err));
     }
-  }, [passwords]);
+  }, [passwords, profile]);
 
   useEffect(() => {
     if (active) void reload();
@@ -499,6 +508,9 @@ export function PasswordSettingsSection(props: {
         the password. Never in a private window. Saved passwords are filled only
         when you click the key in a field or pick an account, never on their
         own.
+      </span>
+      <span class="field-hint" data-testid="passwords-autofill">
+        {autofillStatus(autofill)}
       </span>
       <div class="field">
         <span class="field-label">Saved passwords</span>

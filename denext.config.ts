@@ -154,7 +154,7 @@ export default {
         // namespace of the secure store (`org.qutty.Qutty/ext/passwords`), the metadata in
         // `passwords.json` in the app-support folder (through libc). The page lists, edits,
         // imports and exports them (Settings → Passwords & passkeys); a value reaches it only
-        // after the OS's confirmation box. Autofill waits for Denext's autofill hook.
+        // after the OS's confirmation box. Autofill uses Denext's hook where it runs isolated.
         "./desktop/passwords.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's

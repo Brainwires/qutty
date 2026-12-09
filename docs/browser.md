@@ -172,6 +172,9 @@ its web tiles.
   `passwords` extension's own namespace, which no page can read. The list of
   sites, user names, dates and notes is `passwords.json` in the app-support
   folder, and never holds a password.
+- **Per profile.** A web tile uses its window's profile's passwords, and
+  Settings lists the window's profile's. Each profile's values have their own
+  keys in the secure store; deleting a profile deletes them.
 - **Which site gets which.** A page is offered the passwords saved for its exact
   origin first, then those of the same site (the registrable domain, from the
   Public Suffix List: `accounts.example.com` and `example.com`). http and https
@@ -202,9 +205,14 @@ its web tiles.
 - **Reuse check.** Passwords used on more than one site are marked. The check
   runs on this computer only; nothing is sent anywhere.
 
-Autofill in web tiles waits for the runtime's autofill hook (form detection and
-fill in an isolated world); the list, import, export, generator and save logic
-are in place for it.
+**Autofill needs a runtime update:** Denext's autofill hook (runtime
+3.0.0-denext.44 and the Denext release after 4.26). The runtime finds the login
+forms and draws the key icon and the account chooser (labels only); Qutty only
+decides. Qutty installs it only where the hook's script runs in an isolated
+world, which page script cannot reach: macOS (forms in cross-origin frames too,
+each by its frame's own origin) and Linux (forms in same-site frames). Windows
+comes later. Settings → Passwords & passkeys says which applies. An answer the
+runtime refuses is logged, and its fill is not tried again.
 
 ## For developers
 
@@ -240,6 +248,9 @@ are in place for it.
 - `lib/passwords/`: saved passwords: the store and vault (`store.ts`), matching
   (`match.ts`), the generator, CSV import and export (`csv.ts`), the reuse
   check, the save flow (`flow.ts`), autofill (`autofill.ts`) and the autofill
-  hook's wire format (`hook.ts`, the one file to adjust when the hook ships).
-  `desktop/passwords.ts` is the extension; `app/password-settings.tsx` the
-  Settings section.
+  hook's events and answers (`hook.ts`, Denext's final contract).
+  `desktop/passwords.ts` is the extension (a service per profile, the window
+  profiles, `installAutofill`: the capability gate, routing by window,
+  refusals); `app/password-settings.tsx` the Settings section. Value keys are
+  `profileSecretKey(profile, "password.<id>")`, with an index per profile so a
+  deleted profile's values can be wiped.

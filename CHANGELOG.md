@@ -8,8 +8,11 @@
   Edge, Safari, Firefox, 1Password and Bitwarden CSV exports with a preview
   first, then offers to move the plain-text file to the Trash; Export… writes a
   CSV behind a strong warning. Passwords used on more than one site are marked
-  (checked on this computer only). Values live in the OS secure store only.
-  Filling and saving in web tiles arrive with the runtime's autofill hook.
+  (checked on this computer only). Values live in the OS secure store only. Each
+  browser profile has its own passwords; deleting a profile deletes them.
+  Filling and saving in web tiles use Denext's autofill hook (runtime
+  3.0.0-denext.44), on macOS and Linux where it runs in an isolated world;
+  Settings says whether it is available. Windows comes later.
 
 ## 0.8.36 — 2026-12-08
 

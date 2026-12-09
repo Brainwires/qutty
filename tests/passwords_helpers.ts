@@ -34,3 +34,29 @@ export function fixture(name: string): string {
     new URL(`./fixtures/passwords/${name}`, import.meta.url),
   );
 }
+
+let nextEventId = 1;
+
+/**
+ * An autofill hook event in Denext's final wire form (`id`, the denext ids of the web view and
+ * window, the partition, the engine's frame) on `origin`, with `event`'s kind and fields.
+ */
+export function wireEvent(
+  origin: string,
+  event: Record<string, unknown>,
+  frame: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id: nextEventId++,
+    webviewId: 7,
+    windowId: 3,
+    partition: "persist:qutty-web",
+    frame: {
+      origin,
+      topOrigin: origin,
+      sameOriginWithAncestors: true,
+      ...frame,
+    },
+    ...event,
+  };
+}

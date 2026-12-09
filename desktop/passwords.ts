@@ -2,18 +2,23 @@
 // `links` and the rest. Qutty is the password manager of its web tiles, the same on macOS, Windows
 // and Linux.
 //
-// - The service holds the store (lib/passwords/store.ts): each password's value in this
-//   extension's own namespace of the OS secure store (`host.secureStore`:
-//   `org.qutty.Qutty/ext/passwords`, which no page and no other extension can read), the metadata
-//   (site, user name, dates, note), the "Offer to save passwords" switch and the "Never save" list
-//   in `passwords.json` in the app-support folder.
-// - `handleHook` answers one event of Denext's isolated-world autofill hook (lib/passwords/hook.ts,
-//   lib/passwords/autofill.ts): the key icon and the accounts' names when a login form shows up,
-//   values only after the user clicked the key icon or picked an account (the engine vouches for
-//   the click), and the "Save password for <site>?" question after a submit. The origin is the
-//   engine's (`EngineOrigin`), never the page's. A private window's tile (its partition is
-//   `ephemeral:…`) may be filled but never saves or asks to. The hook is not in Denext yet: when it
-//   lands, `setup` registers `handleHook` with it and nothing else changes.
+// - One service per browser profile, each over its store (lib/passwords/store.ts): each
+//   password's value in this extension's own namespace of the OS secure store
+//   (`host.secureStore`: `org.qutty.Qutty/ext/passwords`, which no page and no other extension
+//   can read) under the profile's key (`profileSecretKey(profile, "password.<id>")`), the
+//   metadata (site, user name, dates, note), the "Offer to save passwords" switch and the "Never
+//   save" list in the profile's `passwords.json` in the app-support folder
+//   (`profiles/<id>/passwords.json` for a profile other than Default, removed with it). A deleted
+//   profile's values are wiped (`profileKeeper().onDeleted`), as its passkeys are.
+// - Denext's autofill hook (`host.setAutofillHandler`, installed only where
+//   `autofillCapabilities().isolatedWorld`: WKWebView, WebKitGTK; Windows later) sends each event
+//   to the service of its window's profile (each window tells its profile, `windowProfile`, as
+//   for passkeys), which answers it (lib/passwords/hook.ts, lib/passwords/autofill.ts): the key
+//   icon and the accounts' labels when a login form shows up, values only after the user clicked
+//   the key icon or picked an account (the engine vouches for the click), and the "Save password
+//   for <site>?" question after a submit. The origin is the engine's (`EngineOrigin`), never the
+//   page's. A private window's tile (its partition is `ephemeral:…`) may be filled but never
+//   saves or asks to. An answer the runtime refuses is logged and its fill not retried.
 // - The chooser, the save question, and the confirmations before a password is revealed, copied
 //   or exported are the OS's own message box, owned by the window that asked (`nativePrompter`).
 //   This process asks them, so no page script (a web tile's or Qutty's own) can answer them.
@@ -46,8 +51,17 @@ import {
 import {
   type AutofillAnswer,
   autofillEventFromHook,
+  type AutofillHookEvent,
+  type AutofillRefusal,
+  autofillRefusalFrom,
   NO_ANSWER,
 } from "../lib/passwords/hook.ts";
+import {
+  DEFAULT_PROFILE_ID,
+  isProfileId,
+  profileFilePath,
+} from "../lib/web/profiles.ts";
+import { profileKeeper } from "./profiles.ts";
 import type { SaveAnswer, SaveDecision } from "../lib/passwords/flow.ts";
 import { exportCsv } from "../lib/passwords/csv.ts";
 import {
@@ -64,6 +78,7 @@ import {
   type PasswordIo,
   PasswordStore,
   secretStoreVault,
+  wipeProfilePasswords,
 } from "../lib/passwords/store.ts";
 
 /** The metadata file in the app-support folder. */
@@ -326,8 +341,23 @@ export class PasswordService {
    * the page fills nothing.
    */
   async handleHook(raw: unknown): Promise<AutofillAnswer> {
+    let event: AutofillHookEvent;
     try {
-      return await this.#autofill.handle(autofillEventFromHook(raw));
+      event = autofillEventFromHook(raw);
+    } catch (err) {
+      console.error(
+        "passwords: an autofill event failed:",
+        (err as Error)?.name,
+      );
+      return NO_ANSWER;
+    }
+    return await this.answer(event);
+  }
+
+  /** Answer one parsed hook event; a failure gets no answer. */
+  async answer(event: AutofillHookEvent): Promise<AutofillAnswer> {
+    try {
+      return await this.#autofill.handle(event);
     } catch (err) {
       // The error's name only: a message could quote a field.
       console.error(
@@ -336,6 +366,11 @@ export class PasswordService {
       );
       return NO_ANSWER;
     }
+  }
+
+  /** The runtime refused an answer of this service's (its fill is not tried again). */
+  refused(refusal: AutofillRefusal): void {
+    this.#autofill.refused(refusal);
   }
 
   /** Every saved password with its reuse count (no values). */
@@ -465,9 +500,18 @@ export class PasswordService {
   }
 }
 
-/** `passwords.json` in the app-support folder, through Deno's fs (read) and libc (write). */
-function fileIo(dir: string | undefined): PasswordIo {
-  const file = dir ? joinLike(dir, PASSWORDS_FILE) : undefined;
+/**
+ * A profile's `passwords.json` (`path`, relative and `/`-separated: `passwords.json` for Default,
+ * `profiles/<id>/passwords.json` for another, removed with it) in the app-support folder `base`,
+ * through Deno's fs (read) and libc (write).
+ */
+function fileIo(base: string | undefined, path: string): PasswordIo {
+  const parts = path.split("/");
+  // The folders from the app-support folder down (libc's mkdir makes one level).
+  const dirs = base
+    ? parts.slice(0, -1).map((_, i) => joinLike(base, ...parts.slice(0, i + 1)))
+    : [];
+  const file = base ? joinLike(base, ...parts) : undefined;
   return {
     async read() {
       if (!file) return null;
@@ -480,44 +524,183 @@ function fileIo(dir: string | undefined): PasswordIo {
       }
     },
     write(text) {
-      if (!file || !dir) throw new Error("there is no app-support folder");
-      ensureDir(dir, 0o755);
+      if (!file || !base) throw new Error("there is no app-support folder");
+      for (const dir of [base, ...dirs]) ensureDir(dir, 0o755);
       writeFileAtomic(file, new TextEncoder().encode(text), 0o600);
     },
   };
 }
 
-let service: PasswordService | undefined;
+// --- The autofill hook -----------------------------------------------------------------------
 
-function requireService(): PasswordService {
-  if (!service) throw new Error("passwords are not available");
-  return service;
+/** Where Denext's autofill hook works (`autofillCapabilities()`; all `false`: nowhere). */
+export interface AutofillCapabilities {
+  /** The hook's script runs in an isolated world (WKWebView on macOS 11+, WebKitGTK 2.40+). */
+  isolatedWorld: boolean;
+  /** It shares the page's world (no engine reports it; Qutty never uses it). */
+  mainWorld: boolean;
+  /** Forms in frames same-origin with every ancestor are reported. */
+  sameOriginFrames: boolean;
+  /** Forms in cross-origin frames too, with the frame's engine-verified origin (WKWebView). */
+  crossOriginFrames: boolean;
 }
+
+export const NO_AUTOFILL: AutofillCapabilities = Object.freeze({
+  isolatedWorld: false,
+  mainWorld: false,
+  sameOriginFrames: false,
+  crossOriginFrames: false,
+});
+
+/** The autofill calls of Denext's extension host (absent on a runtime without the hook). */
+export interface AutofillHost {
+  autofillCapabilities?(): unknown;
+  setAutofillHandler?(
+    handler: ((event: unknown) => Promise<unknown>) | null,
+  ): unknown;
+  onAutofillRefused?(fn: (refusal: unknown) => void): unknown;
+}
+
+/** `raw` as capabilities (anything not `true` is `false`). */
+function autofillCapsOf(raw: unknown): AutofillCapabilities {
+  const r = raw && typeof raw === "object"
+    ? raw as Record<string, unknown>
+    : {};
+  return {
+    isolatedWorld: r.isolatedWorld === true,
+    mainWorld: r.mainWorld === true,
+    sameOriginFrames: r.sameOriginFrames === true,
+    crossOriginFrames: r.crossOriginFrames === true,
+  };
+}
+
+/** How many answered events are remembered, to route a refusal to its profile. */
+const MAX_ROUTED = 256;
+
+/**
+ * Make Qutty the password manager of its web tiles on `host`: each event goes to the service of
+ * its window's profile (`serviceFor`; none, as for a window's own page or a window whose profile
+ * is not known yet: no answer). Installed only where the hook runs in an isolated world (page
+ * script can then neither post events nor read offers or fills). A refused answer is logged and
+ * told to its service, which does not retry the fill. What the hook can do here.
+ */
+export async function installAutofill(
+  host: AutofillHost,
+  serviceFor: (windowId: string) => PasswordService | undefined,
+): Promise<AutofillCapabilities> {
+  let caps = NO_AUTOFILL;
+  try {
+    caps = autofillCapsOf(await host.autofillCapabilities?.());
+  } catch {
+    // An older runtime: none.
+  }
+  if (!caps.isolatedWorld || !host.setAutofillHandler) return caps;
+  // The events answered, by id: a refusal goes back to the service that answered.
+  const answered = new Map<number, PasswordService>();
+  host.onAutofillRefused?.((raw) => {
+    const refusal = autofillRefusalFrom(raw);
+    if (!refusal) return;
+    // Names only: a refused answer could carry a password.
+    console.warn(
+      `passwords: the runtime refused the ${refusal.answer} answer to ${refusal.kind} event ${refusal.id}`,
+    );
+    answered.get(refusal.id)?.refused(refusal);
+  });
+  host.setAutofillHandler(async (raw) => {
+    let event: AutofillHookEvent;
+    try {
+      event = autofillEventFromHook(raw);
+    } catch (err) {
+      console.error(
+        "passwords: an autofill event failed:",
+        (err as Error)?.name,
+      );
+      return undefined;
+    }
+    // Qutty's own pages (no partition) are not web tiles.
+    if (event.partition === undefined) return undefined;
+    const svc = serviceFor(event.windowId);
+    if (!svc) return undefined;
+    answered.delete(event.id);
+    answered.set(event.id, svc);
+    if (answered.size > MAX_ROUTED) {
+      answered.delete(answered.keys().next().value!);
+    }
+    const answer = await svc.answer(event);
+    // A submit takes no answer.
+    return event.kind === "submit" ? undefined : answer;
+  });
+  return caps;
+}
+
+// --- The extension ---------------------------------------------------------------------------
+
+/** The profiles' password services, and which profile each window's web tiles use. */
+interface Passwords {
+  /** Profile `profile`'s service (made on first use). */
+  service(profile: string): PasswordService;
+  /** The profile of each window (its denext id), as its page told. */
+  readonly windows: Map<string, string>;
+  /** Where the autofill hook works (Settings shows it). */
+  readonly autofill: Promise<AutofillCapabilities>;
+}
+
+let passwords: Passwords | undefined;
+
+function requirePasswords(): Passwords {
+  if (!passwords) throw new Error("passwords are not available");
+  return passwords;
+}
+
+/** Profile `profile`'s service (Default when absent). */
+const serviceOf = (profile: string | undefined): PasswordService =>
+  requirePasswords().service(profile ?? DEFAULT_PROFILE_ID);
 
 const MAX_ID = 256;
 
-const idInput = objectSchema<{ id: string }>((v, issues) => ({
+const profileOf = (v: Record<string, unknown>, issues: Issue[]): string => {
+  if (v.profile === undefined) return DEFAULT_PROFILE_ID;
+  if (!isProfileId(v.profile)) {
+    issues.push({ message: "profile must be a profile id", path: ["profile"] });
+    return DEFAULT_PROFILE_ID;
+  }
+  return v.profile;
+};
+
+/** An input that also names the browser profile (`profile`, Default when absent). */
+function withProfile<T extends object>(
+  parse: (v: Record<string, unknown>, issues: Issue[]) => T,
+) {
+  return objectSchema<T & { profile: string }>((v, issues) => ({
+    ...parse(v, issues),
+    profile: profileOf(v, issues),
+  }));
+}
+
+type Profiled = { profile?: string };
+
+const profileInput = withProfile(() => ({}));
+
+const idInput = withProfile((v, issues) => ({
   id: str(v, "id", issues, MAX_ID),
 }));
 
-const tokenInput = objectSchema<{ token: string }>((v, issues) => ({
+const tokenInput = withProfile((v, issues) => ({
   token: str(v, "token", issues, MAX_ID),
 }));
 
-const revealInput = objectSchema<{ id: string; purpose: RevealPurpose }>(
-  (v, issues) => {
-    if (v.purpose !== "reveal" && v.purpose !== "copy") {
-      issues.push({
-        message: "purpose must be reveal or copy",
-        path: ["purpose"],
-      });
-    }
-    return {
-      id: str(v, "id", issues, MAX_ID),
-      purpose: v.purpose === "copy" ? "copy" : "reveal",
-    };
-  },
-);
+const revealInput = withProfile((v, issues) => {
+  if (v.purpose !== "reveal" && v.purpose !== "copy") {
+    issues.push({
+      message: "purpose must be reveal or copy",
+      path: ["purpose"],
+    });
+  }
+  return {
+    id: str(v, "id", issues, MAX_ID),
+    purpose: (v.purpose === "copy" ? "copy" : "reveal") as RevealPurpose,
+  };
+});
 
 /** An optional string field of at most `max` characters (`""` allowed). */
 function optText(
@@ -535,10 +718,12 @@ function optText(
   return s;
 }
 
-type UpdateArgs = { id: string } & PasswordChange;
+type UpdateArgs = { id: string; profile?: string } & PasswordChange;
 
-const updateInput = objectSchema<UpdateArgs>((v, issues) => {
-  const out: UpdateArgs = { id: str(v, "id", issues, MAX_ID) };
+const updateInput = withProfile((v, issues) => {
+  const out: { id: string } & PasswordChange = {
+    id: str(v, "id", issues, MAX_ID),
+  };
   const username = optText(v, "username", issues, 1024);
   const password = optText(v, "password", issues, 4096);
   const note = optText(v, "note", issues, 4096);
@@ -548,18 +733,18 @@ const updateInput = objectSchema<UpdateArgs>((v, issues) => {
   return out;
 });
 
-const handleInput = objectSchema<{ handle: unknown }>((v, issues) => {
+const handleInput = withProfile((v, issues) => {
   if (v.handle === undefined || v.handle === null) {
     issues.push({ message: "handle is required", path: ["handle"] });
   }
   return { handle: v.handle };
 });
 
-const originInput = objectSchema<{ origin: string }>((v, issues) => ({
+const originInput = withProfile((v, issues) => ({
   origin: str(v, "origin", issues, 2048),
 }));
 
-const offerInput = objectSchema<{ offer: boolean }>((v, issues) => {
+const offerInput = withProfile((v, issues) => {
   if (typeof v.offer !== "boolean") {
     issues.push({ message: "offer must be a boolean", path: ["offer"] });
   }
@@ -574,93 +759,158 @@ type Ctx = {
 export default defineDesktopExtension({
   name: "passwords",
   setup: (host) => {
-    service = new PasswordService({
-      store: new PasswordStore({
-        vault: secretStoreVault(() => host.secureStore),
-        io: fileIo(host.appSupportDir),
-      }),
-      prompter: nativePrompter((options) => host.confirm(options)),
+    const prompter = nativePrompter((options) => host.confirm(options));
+    const services = new Map<string, PasswordService>();
+    const service = (profile: string): PasswordService => {
+      let svc = services.get(profile);
+      if (!svc) {
+        svc = new PasswordService({
+          store: new PasswordStore({
+            // Each profile's values under its own keys (`profileSecretKey`).
+            vault: secretStoreVault(() => host.secureStore, profile),
+            io: fileIo(
+              host.appSupportDir,
+              profileFilePath(profile, PASSWORDS_FILE),
+            ),
+          }),
+          prompter,
+        });
+        services.set(profile, svc);
+      }
+      return svc;
+    };
+    const windows = new Map<string, string>();
+    // Denext's autofill hook: a web tile's login forms are answered by its window's profile's
+    // passwords. Only where it runs in an isolated world; Windows (WebView2) has none yet.
+    const autofill = installAutofill(
+      host as unknown as AutofillHost,
+      (windowId) => {
+        const profile = windows.get(windowId);
+        return profile === undefined ? undefined : service(profile);
+      },
+    ).catch((err) => {
+      console.warn("passwords: autofill could not be installed", err);
+      return NO_AUTOFILL;
     });
-    // Denext's isolated-world autofill hook registers here once it ships: each of its events
-    // goes to `service.handleHook`, whose answer goes back to the tile's shim. Until then no web
-    // tile reaches autofill: none is a method below.
+    passwords = { service, windows, autofill };
+
+    host.onWindowClosed((info) => void windows.delete(info.id));
+    // A deleted profile's passwords go with it (its `passwords.json` goes with its folder).
+    profileKeeper().onDeleted(async (profile) => {
+      services.delete(profile);
+      for (const [window, p] of windows) {
+        if (p === profile) windows.delete(window);
+      }
+      const store = host.secureStore;
+      if (store) await wipeProfilePasswords(store, profile);
+    });
   },
   methods: {
-    /** Every saved password: site, user name, dates, note, reuse. No values. */
+    /** Every saved password of a profile: site, user name, dates, note, reuse. No values. */
     list: {
-      input: emptyInput,
-      handler: (): Promise<PasswordRow[]> => requireService().list(),
+      input: profileInput,
+      handler: (args: unknown): Promise<PasswordRow[]> =>
+        serviceOf((args as Profiled).profile).list(),
     },
     /** A value, after the OS's confirmation box (asked here, not by the page). */
     reveal: {
       input: revealInput,
       timeoutMs: false,
       handler: (args: unknown, ctx: Ctx): Promise<string | null> => {
-        const a = args as { id: string; purpose: RevealPurpose };
-        return requireService().reveal(a.id, a.purpose, ctx.windowId);
+        const a = args as { id: string; purpose: RevealPurpose } & Profiled;
+        return serviceOf(a.profile).reveal(a.id, a.purpose, ctx.windowId);
       },
     },
     update: {
       input: updateInput,
       handler: (args: unknown): Promise<void> => {
-        const { id, ...change } = args as UpdateArgs;
-        return requireService().update(id, change);
+        const { id, profile, ...change } = args as UpdateArgs;
+        return serviceOf(profile).update(id, change);
       },
     },
     /** Delete a password (the page asked the user first). */
     delete: {
       input: idInput,
-      handler: (args: unknown): Promise<boolean> =>
-        requireService().delete((args as { id: string }).id),
+      handler: (args: unknown): Promise<boolean> => {
+        const a = args as { id: string } & Profiled;
+        return serviceOf(a.profile).delete(a.id);
+      },
     },
     /** Read the CSV file the user picked in the OS open panel (its handle): a preview. */
     importPreview: {
       input: handleInput,
-      handler: (args: unknown, ctx: Ctx): Promise<ImportPreview> =>
-        requireService().importPreview(
-          ctx.pickedPath((args as { handle: unknown }).handle),
-        ),
+      handler: (args: unknown, ctx: Ctx): Promise<ImportPreview> => {
+        const a = args as { handle: unknown } & Profiled;
+        return serviceOf(a.profile).importPreview(ctx.pickedPath(a.handle));
+      },
     },
     importCommit: {
       input: tokenInput,
-      handler: (args: unknown): Promise<ImportCounts> =>
-        requireService().importCommit((args as { token: string }).token),
+      handler: (args: unknown): Promise<ImportCounts> => {
+        const a = args as { token: string } & Profiled;
+        return serviceOf(a.profile).importCommit(a.token);
+      },
     },
     importCancel: {
       input: tokenInput,
-      handler: (args: unknown): void =>
-        requireService().importCancel((args as { token: string }).token),
+      handler: (args: unknown): void => {
+        const a = args as { token: string } & Profiled;
+        serviceOf(a.profile).importCancel(a.token);
+      },
     },
     /** Move the imported (plain-text) file to the OS trash. */
     trashImport: {
       input: tokenInput,
-      handler: (args: unknown): Promise<boolean> =>
-        requireService().trashImport((args as { token: string }).token),
+      handler: (args: unknown): Promise<boolean> => {
+        const a = args as { token: string } & Profiled;
+        return serviceOf(a.profile).trashImport(a.token);
+      },
     },
     /** Every password as CSV, after the OS's confirmation box with its warning. */
     exportCsv: {
-      input: emptyInput,
+      input: profileInput,
       timeoutMs: false,
-      handler: (_args: unknown, ctx: Ctx): Promise<string | null> =>
-        requireService().exportCsv(ctx.windowId),
+      handler: (args: unknown, ctx: Ctx): Promise<string | null> =>
+        serviceOf((args as Profiled).profile).exportCsv(ctx.windowId),
     },
     neverSites: {
-      input: emptyInput,
-      handler: (): Promise<string[]> => requireService().neverSites(),
+      input: profileInput,
+      handler: (args: unknown): Promise<string[]> =>
+        serviceOf((args as Profiled).profile).neverSites(),
     },
     removeNever: {
       input: originInput,
-      handler: (args: unknown): Promise<void> =>
-        requireService().removeNever((args as { origin: string }).origin),
+      handler: (args: unknown): Promise<void> => {
+        const a = args as { origin: string } & Profiled;
+        return serviceOf(a.profile).removeNever(a.origin);
+      },
     },
     offerToSave: {
-      input: emptyInput,
-      handler: (): Promise<boolean> => requireService().offerToSave(),
+      input: profileInput,
+      handler: (args: unknown): Promise<boolean> =>
+        serviceOf((args as Profiled).profile).offerToSave(),
     },
     setOfferToSave: {
       input: offerInput,
-      handler: (args: unknown): Promise<void> =>
-        requireService().setOfferToSave((args as { offer: boolean }).offer),
+      handler: (args: unknown): Promise<void> => {
+        const a = args as { offer: boolean } & Profiled;
+        return serviceOf(a.profile).setOfferToSave(a.offer);
+      },
+    },
+    /** Where autofill works here (Settings shows it). */
+    autofill: {
+      input: emptyInput,
+      handler: (): Promise<AutofillCapabilities> => requirePasswords().autofill,
+    },
+    /** The calling window's browser profile: its web tiles' forms use its passwords. */
+    windowProfile: {
+      input: profileInput,
+      handler: (args: unknown, ctx: Ctx): void => {
+        requirePasswords().windows.set(
+          ctx.windowId ?? "main",
+          (args as Profiled).profile ?? DEFAULT_PROFILE_ID,
+        );
+      },
     },
   },
 });

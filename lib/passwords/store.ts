@@ -23,6 +23,11 @@ import type { SecretStore } from "../secrets/api-keys.ts";
 import { MAX_NOTE, MAX_PASSWORD, MAX_USERNAME } from "./csv.ts";
 import { type LoginMatch, matchLogins, siteOrigin } from "./match.ts";
 import type { EngineOrigin } from "../passkeys/engine-origin.ts";
+import { profileDataPrefix, profileSecretKey } from "../web/profiles.ts";
+
+/** Whether `profile` has keys of its own (Default, or an id that is not one, has none). */
+const ownKeys = (profile: string | undefined): profile is string =>
+  profileDataPrefix(profile) !== "";
 
 /** One saved password, without its value. */
 export interface PasswordEntry {
@@ -48,24 +53,82 @@ export interface PasswordVault {
   delete(id: string): Promise<void>;
 }
 
-/** The secure-store key of an entry's value. */
-const vaultKey = (id: string) => `password.${id}`;
+/**
+ * The secure-store key of profile `profile`'s entry `id`: `password.<id>` for Default (the keys
+ * Qutty always used), `profiles/<profile>/password.<id>` for another (lib/web/profiles.ts
+ * `profileSecretKey`).
+ */
+export const passwordKey = (profile: string | undefined, id: string) =>
+  profileSecretKey(profile, `password.${id}`);
 
-/** A vault over the OS secure store (`undefined` while the extension has none yet). */
+/**
+ * The secure-store key of a profile's index: the ids of its values, so a deleted profile's can be
+ * wiped ({@linkcode wipeProfilePasswords}) after its folder (and `passwords.json`) is gone. The
+ * secure store cannot list its keys. Default, never deleted, has none.
+ */
+const indexKey = (profile: string) =>
+  profileSecretKey(profile, "password.index");
+
+async function readIndex(s: SecretStore, profile: string): Promise<string[]> {
+  try {
+    const ids = JSON.parse((await s.get(indexKey(profile))) ?? "[]");
+    return Array.isArray(ids)
+      ? ids.filter((id): id is string => typeof id === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * A vault over the OS secure store (`undefined` while the extension has none yet), for browser
+ * profile `profile` (Default when absent): each profile's values under its own keys.
+ */
 export function secretStoreVault(
   store: () => SecretStore | undefined,
+  profile?: string,
 ): PasswordVault {
   const need = () => {
     const s = store();
     if (!s) throw new Error("the OS secure store is not available");
     return s;
   };
+  /** Add `id` to (or take it out of) the profile's index. */
+  const index = async (s: SecretStore, id: string, add: boolean) => {
+    if (!ownKeys(profile)) return;
+    const ids = new Set(await readIndex(s, profile));
+    if (add === ids.has(id)) return;
+    if (add) ids.add(id);
+    else ids.delete(id);
+    await s.set(indexKey(profile), JSON.stringify([...ids]));
+  };
   // Async, so a missing store rejects rather than throws.
   return {
-    get: async (id) => await need().get(vaultKey(id)),
-    set: async (id, value) => await need().set(vaultKey(id), value),
-    delete: async (id) => await need().delete(vaultKey(id)),
+    get: async (id) => await need().get(passwordKey(profile, id)),
+    async set(id, value) {
+      const s = need();
+      // In the index first: a value is never stored where a wipe would miss it.
+      await index(s, id, true);
+      await s.set(passwordKey(profile, id), value);
+    },
+    async delete(id) {
+      const s = need();
+      await s.delete(passwordKey(profile, id));
+      await index(s, id, false);
+    },
   };
+}
+
+/** Delete every value of deleted profile `profile` (and its index); how many. */
+export async function wipeProfilePasswords(
+  store: SecretStore,
+  profile: string,
+): Promise<number> {
+  if (!ownKeys(profile)) return 0;
+  const ids = await readIndex(store, profile);
+  for (const id of ids) await store.delete(passwordKey(profile, id));
+  await store.delete(indexKey(profile));
+  return ids.length;
 }
 
 /** A vault in memory: the tests' stand-in for the OS store, and the demo's. */

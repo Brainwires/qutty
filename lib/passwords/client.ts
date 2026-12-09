@@ -93,6 +93,35 @@ export interface PasswordsClient {
   removeNever(origin: string): Promise<void>;
   offerToSave(): Promise<boolean>;
   setOfferToSave(offer: boolean): Promise<void>;
+  /**
+   * This window's browser profile: Settings shows and edits its passwords, and the window's web
+   * tiles' forms are answered with them.
+   */
+  windowProfile(profile: string): Promise<void>;
+  /** Where autofill in web tiles works here (Settings → Passwords & passkeys shows it). */
+  autofill(): Promise<AutofillSupport>;
+}
+
+/** Where Denext's autofill hook works (desktop/passwords.ts `AutofillCapabilities`). */
+export interface AutofillSupport {
+  isolatedWorld: boolean;
+  mainWorld: boolean;
+  sameOriginFrames: boolean;
+  crossOriginFrames: boolean;
+}
+
+/** What Settings says of autofill in web tiles. */
+export function autofillStatus(caps: AutofillSupport | null): string {
+  if (!caps || !caps.isolatedWorld) {
+    return "Filling and saving in web tiles need the runtime's autofill hook: macOS and Linux " +
+      "with a runtime update; Windows comes later.";
+  }
+  const frames = caps.crossOriginFrames
+    ? "in the page and its frames (each by its own site)"
+    : caps.sameOriginFrames
+    ? "in the page and its same-site frames"
+    : "in the page";
+  return `Web tiles offer your passwords ${frames}: click the key in a field to fill one.`;
 }
 
 /** Each entry with its reuse count, from the entries and their values. */
@@ -223,5 +252,14 @@ export function createDemoPasswords(now: number = Date.now()): PasswordsClient {
     removeNever: (origin) => ready(() => store.removeNever(origin)),
     offerToSave: () => ready(() => store.offerToSave()),
     setOfferToSave: (offer) => ready(() => store.setOfferToSave(offer)),
+    // The demo has one set of passwords and no web tile autofill.
+    windowProfile: () => Promise.resolve(),
+    autofill: () =>
+      Promise.resolve({
+        isolatedWorld: false,
+        mainWorld: false,
+        sameOriginFrames: false,
+        crossOriginFrames: false,
+      }),
   };
 }

@@ -3,8 +3,8 @@
  * (lib/passwords/hook.ts).
  *
  * **Values are filled only after a user action**: a click on the key icon the hook draws in a
- * field, or a pick in a chooser, each vouched for by the engine (`userActivation`). A form that
- * appears, or a field that gets focus, is answered with the accounts' names at most, never with a
+ * field, or a pick in its chooser, each vouched for by the engine (`userActivation`). A form that
+ * appears, or a field that gets focus, is answered with the accounts' labels at most, never with a
  * password. Silent fill on page load is what lets an injected or invisible form on a trusted site
  * (stored XSS, a compromised ad frame) collect a saved password with no one at the keyboard; a fill
  * the user asked for cannot be harvested that way. So there is no setting to turn it on.
@@ -14,11 +14,14 @@
  * generated password (lib/passwords/generator.ts, with the field's `minlength` / `maxlength` /
  * `pattern`), and a `one-time-code` field is left alone.
  *
- * A key icon with one account saved for the page's exact origin fills it; anything else (several
- * accounts, or ones saved for another origin of the site) goes through the chooser, so the user
- * sees which account and site they fill. After a submit, the "Save password?" flow
- * (lib/passwords/flow.ts) runs, never in a private window; filling is allowed there, as browsers
- * allow it.
+ * A key icon with one account saved for the page's exact origin fills it (in a frame same-origin
+ * with the page); anything else (several accounts, ones saved for another origin of the site, a
+ * cross-origin frame) goes through Qutty's chooser, so the user sees which account and site they
+ * fill. After a submit, the "Save password?" flow (lib/passwords/flow.ts) runs, never in a
+ * private window; filling is allowed there, as browsers allow it.
+ *
+ * A fill the runtime refused ({@linkcode Autofill.refused}) is not tried again for that event: the
+ * same answer would be refused the same way, and the password is not read again.
  *
  * Pure apart from the injected store and UI; client-safe.
  *
@@ -32,14 +35,17 @@ import {
   decideSave,
   type SaveAnswer,
   type SaveDecision,
+  type Submission,
 } from "./flow.ts";
 import {
+  type AutofillAccount,
   type AutofillAnswer,
   type AutofillField,
   type AutofillHookEvent,
+  type AutofillRefusal,
   isPrivatePartition,
+  MAX_OFFERED,
   NO_ANSWER,
-  type OfferedAccount,
 } from "./hook.ts";
 import type { LoginMatch } from "./match.ts";
 import type { PasswordEntry, PasswordStore } from "./store.ts";
@@ -78,6 +84,16 @@ export function fieldRole(field: AutofillField): FieldRole {
   return "other";
 }
 
+/** An account Qutty's chooser may list. */
+export interface OfferedAccount {
+  id: string;
+  username: string;
+  /** The site it was saved for. */
+  origin: string;
+  /** Saved for the page's own origin (not another origin of the site). */
+  exact: boolean;
+}
+
 /** What the chooser asks: an account, a strong password, or nothing. */
 export type ChooserAnswer = { entryId: string } | "generate" | "cancel";
 
@@ -108,8 +124,9 @@ interface Form {
   fields: AutofillField[];
 }
 
-/** How many forms are remembered (the oldest go first). */
+/** How many forms, and refused events, are remembered (the oldest go first). */
 const MAX_FORMS = 256;
+const MAX_REFUSED = 256;
 
 export interface AutofillOptions {
   store: PasswordStore;
@@ -118,12 +135,14 @@ export interface AutofillOptions {
   generate?: (hints: GeneratorHints) => string | null;
 }
 
-/** Answers the autofill hook's events for every web tile. */
+/** Answers the autofill hook's events for every web tile of one profile. */
 export class Autofill {
   readonly #store: PasswordStore;
   readonly #ui: AutofillUi;
   readonly #generate: (hints: GeneratorHints) => string | null;
   readonly #forms = new Map<string, Form>();
+  /** The events whose fill the runtime refused. */
+  readonly #refused = new Set<number>();
 
   constructor(opts: AutofillOptions) {
     this.#store = opts.store;
@@ -134,33 +153,57 @@ export class Autofill {
   /** Answer one hook event (lib/passwords/hook.ts `autofillEventFromHook` checked its form). */
   async handle(event: AutofillHookEvent): Promise<AutofillAnswer> {
     const origin = EngineOrigin.fromHook(event);
-    const key = `${event.tileId}\n${event.formId}`;
     switch (event.kind) {
       case "form-found": {
-        this.#remember(key, { origin: origin.origin, fields: event.fields });
-        return await this.#offer(origin, event.fields);
+        for (const f of event.forms) {
+          this.#remember(formKey(event, f.formId), {
+            origin: origin.origin,
+            fields: f.fields,
+          });
+        }
+        return await this.#offer(origin, event.forms.flatMap((f) => f.fields));
       }
       case "focus": {
-        const form = this.#form(key, origin);
+        const form = this.#form(formKey(event, event.formId), origin);
         const field = form?.fields.find((f) => f.id === event.fieldId);
         return form && field ? await this.#offer(origin, [field]) : NO_ANSWER;
       }
       case "key-icon":
       case "pick": {
-        // The one way to values: a trusted user action, on a field of a form this origin showed.
-        if (!event.userActivation) return NO_ANSWER;
-        const form = this.#form(key, origin);
-        const field = form?.fields.find((f) => f.id === event.fieldId);
-        if (!form || !field) return NO_ANSWER;
-        return event.kind === "pick"
-          ? await this.#pick(origin, form, field, event.choice)
-          : await this.#keyIcon(origin, form, field, event.window);
+        // The one way to values: a trusted user action, on a form this origin showed. A fill
+        // the runtime refused for this event is not tried again.
+        if (!event.userActivation || this.#refused.has(event.id)) {
+          return NO_ANSWER;
+        }
+        const form = this.#form(formKey(event, event.formId), origin);
+        if (!form) return NO_ANSWER;
+        if (event.kind === "pick") {
+          return await this.#pick(origin, form, event.accountId);
+        }
+        const field = form.fields.find((f) => f.id === event.fieldId);
+        return field
+          ? await this.#keyIcon(origin, form, field, event)
+          : NO_ANSWER;
       }
       case "submit": {
+        const key = formKey(event, event.formId);
+        const form = this.#form(key, origin);
         this.#forms.delete(key);
-        await this.#submitted(origin, event);
+        if (form) await this.#submitted(origin, event, submission(form, event));
         return NO_ANSWER;
       }
+    }
+  }
+
+  /**
+   * The runtime refused an answer (`onAutofillRefused`). A refused fill is remembered: that event
+   * gets no other fill (the same values would be refused again), and nothing more is read.
+   */
+  refused(refusal: AutofillRefusal): void {
+    if (refusal.answer !== "fill") return;
+    this.#refused.add(refusal.id);
+    if (this.#refused.size > MAX_REFUSED) {
+      this.#refused.delete(this.#refused.values().next().value!);
     }
   }
 
@@ -182,27 +225,26 @@ export class Autofill {
     return await this.#store.matches(origin);
   }
 
-  /** The key icon and the chooser's names for `fields`: never a value. */
+  /** The key icon and the chooser's labels for `fields`: never a value. */
   async #offer(
     origin: EngineOrigin,
     fields: readonly AutofillField[],
   ): Promise<AutofillAnswer> {
-    const login = fields.filter((f) => {
-      const role = fieldRole(f);
-      return role === "username" || role === "current-password";
-    });
+    const login = fields.filter((f) => isLogin(fieldRole(f)));
     const fresh = fields.filter((f) => fieldRole(f) === "new-password");
     const matches = login.length ? await this.#accounts(origin) : [];
-    const fieldIds = [
+    const ids = [
       ...(matches.length ? login.map((f) => f.id) : []),
       ...fresh.map((f) => f.id),
     ];
-    if (!fieldIds.length) return NO_ANSWER;
+    if (!ids.length) return NO_ANSWER;
     return {
       kind: "offer",
-      fieldIds,
-      accounts: matches.map(offered),
-      generate: fresh.length > 0,
+      fields: ids,
+      accounts: matches.slice(0, MAX_OFFERED).map((m) =>
+        hookAccount(offered(m))
+      ),
+      ...(fresh.length ? { generate: true } : {}),
     };
   }
 
@@ -211,7 +253,7 @@ export class Autofill {
     origin: EngineOrigin,
     form: Form,
     field: AutofillField,
-    window: string | undefined,
+    event: AutofillHookEvent,
   ): Promise<AutofillAnswer> {
     const role = fieldRole(field);
     if (role === "new-password") {
@@ -219,14 +261,19 @@ export class Autofill {
       if (!generated) return NO_ANSWER;
       const answer = await this.#ui.choose(
         { origin: origin.origin, accounts: [], generated },
-        window,
+        event.windowId,
       );
       return answer === "generate" ? fillNew(form, generated) : NO_ANSWER;
     }
-    if (role !== "username" && role !== "current-password") return NO_ANSWER;
+    if (!isLogin(role)) return NO_ANSWER;
     const matches = await this.#accounts(origin);
     if (!matches.length) return NO_ANSWER;
-    if (matches.length === 1 && matches[0].kind === "exact") {
+    // One account of this very origin, in a frame of the page's own origin: filled. A
+    // cross-origin frame always asks, naming its site.
+    if (
+      matches.length === 1 && matches[0].kind === "exact" &&
+      event.sameOriginWithAncestors
+    ) {
       return await this.#fill(form, matches[0].entry);
     }
     const answer = await this.#ui.choose(
@@ -235,30 +282,29 @@ export class Autofill {
         accounts: matches.map(offered),
         generated: null,
       },
-      window,
+      event.windowId,
     );
     if (typeof answer !== "object") return NO_ANSWER;
     const picked = matches.find((m) => m.entry.id === answer.entryId);
     return picked ? await this.#fill(form, picked.entry) : NO_ANSWER;
   }
 
-  /** The user picked `choice` in the hook's in-page chooser for `field`. */
+  /** The user picked `accountId` in the hook's in-page chooser of `form`. */
   async #pick(
     origin: EngineOrigin,
     form: Form,
-    field: AutofillField,
-    choice: string,
+    accountId: string,
   ): Promise<AutofillAnswer> {
-    const role = fieldRole(field);
-    if (choice === "generate") {
-      if (role !== "new-password") return NO_ANSWER;
+    if (accountId === "generate") {
+      const field = form.fields.find((f) => fieldRole(f) === "new-password");
+      if (!field) return NO_ANSWER;
       const generated = this.#generate(hintsOf(field));
       return generated ? fillNew(form, generated) : NO_ANSWER;
     }
-    if (role !== "username" && role !== "current-password") return NO_ANSWER;
+    if (!form.fields.some((f) => isLogin(fieldRole(f)))) return NO_ANSWER;
     // Only an account this origin is offered: an id from elsewhere fills nothing.
     const picked = (await this.#accounts(origin)).find((m) =>
-      m.entry.id === choice
+      m.entry.id === accountId
     );
     return picked ? await this.#fill(form, picked.entry) : NO_ANSWER;
   }
@@ -266,15 +312,11 @@ export class Autofill {
   /** The user name and password fields of `form`, filled with `entry`. */
   async #fill(form: Form, entry: PasswordEntry): Promise<AutofillAnswer> {
     const password = await this.#store.reveal(entry.id);
-    const values: { fieldId: string; value: string }[] = [];
+    const values: Record<string, string> = {};
     for (const f of form.fields) {
       const role = fieldRole(f);
-      if (role === "username") {
-        values.push({ fieldId: f.id, value: entry.username });
-      }
-      if (role === "current-password") {
-        values.push({ fieldId: f.id, value: password });
-      }
+      if (role === "username") values[f.id] = entry.username;
+      if (role === "current-password") values[f.id] = password;
     }
     await this.#store.markUsed(entry.id);
     return { kind: "fill", values };
@@ -284,19 +326,47 @@ export class Autofill {
   async #submitted(
     origin: EngineOrigin,
     event: Extract<AutofillHookEvent, { kind: "submit" }>,
+    sent: Submission,
   ): Promise<void> {
     // A private window saves nothing and asks nothing; the store is not even read.
     if (isPrivatePartition(event.partition)) return;
-    const decision = decideSave(origin, event, {
+    const decision = decideSave(origin, sent, {
       isPrivate: false,
       offerToSave: await this.#store.offerToSave(),
       never: await this.#store.neverSites(),
       saved: await this.#store.withValues(origin.origin),
     });
     if (decision.kind === "none") return;
-    const answer = await this.#ui.askSave(decision, event.window);
+    const answer = await this.#ui.askSave(decision, event.windowId);
     await applySaveAnswer(this.#store, decision, answer);
   }
+}
+
+/** A form's key: its web view's and its own id (the hook's ids are per page). */
+const formKey = (event: AutofillHookEvent, formId: string) =>
+  `${event.webviewId}\n${formId}`;
+
+const isLogin = (role: FieldRole) =>
+  role === "username" || role === "current-password";
+
+/** What a submitted form held, by role: the first value of each. */
+function submission(
+  form: Form,
+  event: Extract<AutofillHookEvent, { kind: "submit" }>,
+): Submission {
+  const first = (role: FieldRole) =>
+    form.fields.find((f) => fieldRole(f) === role && event.values[f.id])
+      ?.id;
+  const value = (role: FieldRole) => {
+    const id = first(role);
+    return id ? event.values[id] : "";
+  };
+  const newPassword = value("new-password");
+  return {
+    username: value("username"),
+    password: value("current-password"),
+    ...(newPassword ? { newPassword } : {}),
+  };
 }
 
 function offered(m: LoginMatch<PasswordEntry>): OfferedAccount {
@@ -305,6 +375,29 @@ function offered(m: LoginMatch<PasswordEntry>): OfferedAccount {
     username: m.entry.username,
     origin: m.entry.origin,
     exact: m.kind === "exact",
+  };
+}
+
+/** Text shown in the runtime's chooser: no control characters, at most 80 characters. */
+function label(text: string): string {
+  // deno-lint-ignore no-control-regex
+  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim();
+  return clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
+}
+
+/** An account as the hook's chooser lists it: a label (with the site when it is another one). */
+function hookAccount(a: OfferedAccount): AutofillAccount {
+  const name = label(a.username) || "(no user name)";
+  let host = a.origin;
+  try {
+    host = new URL(a.origin).host;
+  } catch {
+    // Kept as saved.
+  }
+  return {
+    id: a.id,
+    label: a.exact ? name : `${name} (${host})`,
+    site: a.origin,
   };
 }
 
@@ -318,10 +411,9 @@ function hintsOf(field: AutofillField): GeneratorHints {
 
 /** Every new-password field of `form` (the field and its confirmation) with `generated`. */
 function fillNew(form: Form, generated: string): AutofillAnswer {
-  return {
-    kind: "fill",
-    values: form.fields
-      .filter((f) => fieldRole(f) === "new-password")
-      .map((f) => ({ fieldId: f.id, value: generated })),
-  };
+  const values: Record<string, string> = {};
+  for (const f of form.fields) {
+    if (fieldRole(f) === "new-password") values[f.id] = generated;
+  }
+  return { kind: "fill", values };
 }
