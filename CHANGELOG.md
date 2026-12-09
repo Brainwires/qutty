@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.36 — 2026-12-08
+
 - Passkey keys live in the Secure Enclave on macOS (signed with a keychain
   access group).
 
