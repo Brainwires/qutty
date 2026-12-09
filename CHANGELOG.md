@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.8.37 — 2026-12-09
+
+- Release signing reads the provisioning profile without plutil, whose output
+  differs between macOS versions (0.8.36's release build failed on GitHub's
+  macOS 15 image and was never published). Same content as 0.8.36: passkey keys
+  in the Secure Enclave.
+
 ## 0.8.36 — 2026-12-08
 
 - Passkey keys live in the Secure Enclave on macOS (signed with a keychain
