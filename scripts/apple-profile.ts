@@ -5,7 +5,7 @@
 //
 //   ASC_KEY_ID=… ASC_ISSUER_ID=… ASC_KEY_P8=<base64 of the .p8> SIGNING_CERT_SERIAL=<hex> \
 //     deno run --allow-net=api.appstoreconnect.apple.com --allow-env --allow-read --allow-write \
-//       --allow-run=security,plutil scripts/apple-profile.ts [--regenerate]
+//       --allow-run=security scripts/apple-profile.ts [--regenerate]
 //
 // 1. A JWT (ES256) signed with the API key authenticates each call.
 // 2. The bundle ID resource of org.qutty.Qutty, and the Developer ID Application certificate whose
@@ -356,22 +356,131 @@ async function tool(cmd: string, args: string[]): Promise<string> {
   return new TextDecoder().decode(out.stdout).trim();
 }
 
-/** The decoded profile's facts (`security cms -D`, then plutil for each field). */
+/** A value of an XML property list, as {@linkcode parsePlist} reads it. */
+export type PlistValue =
+  | string
+  | number
+  | boolean
+  | PlistValue[]
+  | { [key: string]: PlistValue };
+
+const XML_ENTITIES: Record<string, string> = {
+  "&lt;": "<",
+  "&gt;": ">",
+  "&amp;": "&",
+  "&quot;": '"',
+  "&apos;": "'",
+};
+const unescapeXml = (s: string) =>
+  s.replace(/&(lt|gt|amp|quot|apos);/g, (e) => XML_ENTITIES[e]);
+
+/**
+ * The root value of an XML property list (`security cms -D`'s output): dicts, arrays, strings,
+ * dates (as their ISO text), data (as its base64 text), integers, reals and booleans. Read here
+ * rather than with plutil, whose `-extract … raw` differs between macOS versions (macOS 15 failed
+ * on the profile GitHub's image decoded).
+ */
+export function parsePlist(xml: string): PlistValue {
+  const tokens =
+    xml.replace(/<\?xml[^>]*>|<!DOCTYPE[^>]*>|<!--[\s\S]*?-->/g, "")
+      .match(/<[^>]+>|[^<]+/g) ?? [];
+  let i = 0;
+  const skipSpace = () => {
+    while (
+      i < tokens.length && !tokens[i].startsWith("<") && !tokens[i].trim()
+    ) i++;
+  };
+  const text = (tag: string): string => {
+    let out = "";
+    while (i < tokens.length && tokens[i] !== `</${tag}>`) out += tokens[i++];
+    if (tokens[i] !== `</${tag}>`) throw new Error(`plist: no </${tag}>`);
+    i++;
+    return unescapeXml(out);
+  };
+  const value = (): PlistValue => {
+    skipSpace();
+    const t = tokens[i++];
+    if (t === undefined) throw new Error("plist: ended early");
+    if (t === "<dict/>") return {};
+    if (t === "<array/>") return [];
+    if (t === "<string/>" || t === "<data/>") return "";
+    if (t === "<true/>") return true;
+    if (t === "<false/>") return false;
+    if (t === "<plist>" || t.startsWith("<plist ")) {
+      const v = value();
+      skipSpace();
+      return v;
+    }
+    if (t === "<dict>") {
+      const out: { [key: string]: PlistValue } = {};
+      for (;;) {
+        skipSpace();
+        if (tokens[i] === "</dict>") {
+          i++;
+          return out;
+        }
+        if (tokens[i++] !== "<key>") {
+          throw new Error("plist: dict without <key>");
+        }
+        const key = text("key");
+        out[key] = value();
+      }
+    }
+    if (t === "<array>") {
+      const out: PlistValue[] = [];
+      for (;;) {
+        skipSpace();
+        if (tokens[i] === "</array>") {
+          i++;
+          return out;
+        }
+        out.push(value());
+      }
+    }
+    const m = t.match(/^<(string|date|data|integer|real)>$/);
+    if (m) {
+      const raw = text(m[1]);
+      if (m[1] === "integer" || m[1] === "real") return Number(raw.trim());
+      if (m[1] === "data") return raw.replace(/\s+/g, "");
+      return m[1] === "date" ? raw.trim() : raw;
+    }
+    throw new Error(`plist: unexpected ${t}`);
+  };
+  return value();
+}
+
+/** The facts the release needs from a decoded profile's property list. */
+export function profileFactsOf(plist: PlistValue) {
+  if (typeof plist !== "object" || plist === null || Array.isArray(plist)) {
+    throw new Error("the profile's property list is not a dict");
+  }
+  const str = (k: string) => {
+    const v = plist[k];
+    if (typeof v !== "string" || !v) throw new Error(`the profile has no ${k}`);
+    return v;
+  };
+  const team = plist.TeamIdentifier;
+  const ents = plist.Entitlements;
+  if (!Array.isArray(team) || typeof team[0] !== "string") {
+    throw new Error("the profile has no TeamIdentifier");
+  }
+  if (typeof ents !== "object" || ents === null || Array.isArray(ents)) {
+    throw new Error("the profile has no Entitlements");
+  }
+  return {
+    name: str("Name"),
+    uuid: str("UUID"),
+    teamId: team[0],
+    expires: str("ExpirationDate"),
+    entitlements: ents as Record<string, unknown>,
+  };
+}
+
+/** The decoded profile's facts (`security cms -D`, read by {@linkcode parsePlist}). */
 async function profileFacts(profile: string, dir: string) {
   const plist = join(dir, "qutty-profile.plist");
   await tool("security", ["cms", "-D", "-i", profile, "-o", plist]);
-  const get = (path: string, fmt = "raw") =>
-    tool("plutil", ["-extract", path, fmt, "-o", "-", plist]);
-  const facts = {
-    name: await get("Name"),
-    uuid: await get("UUID"),
-    teamId: await get("TeamIdentifier.0"),
-    expires: await get("ExpirationDate"),
-    entitlements: JSON.parse(await get("Entitlements", "json")) as Record<
-      string,
-      unknown
-    >,
-  };
+  const facts = profileFactsOf(parsePlist(await Deno.readTextFile(plist)));
   await Deno.remove(plist);
   return facts;
 }

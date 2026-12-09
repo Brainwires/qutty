@@ -1,9 +1,11 @@
-import { assertEquals, assertStringIncludes } from "@std/assert";
+import { assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
 import {
   apiFailure,
   normalizeSerial,
+  parsePlist,
   pickProfile,
   PROFILE_NAME,
+  profileFactsOf,
   type ProfileResource,
   renderEntitlements,
   signingEntitlements,
@@ -122,4 +124,69 @@ Deno.test("apple profile: a 403 names the key's role", () => {
   assertStringIncludes(msg, "KEY123 may not create profiles (403 FORBIDDEN)");
   assertStringIncludes(msg, "role");
   assertStringIncludes(msg, "FORBIDDEN_ERROR: not allowed");
+});
+
+Deno.test("parsePlist + profileFactsOf: a decoded Developer ID profile, without plutil", () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AppIDName</key>
+	<string>Qutty</string>
+	<key>CreationDate</key>
+	<date>2026-12-09T01:09:00Z</date>
+	<key>DeveloperCertificates</key>
+	<array>
+		<data>
+		MIIFtzCCBJ+gAwIBAgIQ
+		A5rT8iTrslVoOIFiD+Bu
+		</data>
+	</array>
+	<key>Entitlements</key>
+	<dict>
+		<key>com.apple.application-identifier</key>
+		<string>WT957SC7MJ.org.qutty.Qutty</string>
+		<key>keychain-access-groups</key>
+		<array>
+			<string>WT957SC7MJ.*</string>
+		</array>
+		<key>com.apple.developer.team-identifier</key>
+		<string>WT957SC7MJ</string>
+		<key>get-task-allow</key>
+		<false/>
+	</dict>
+	<key>ExpirationDate</key>
+	<date>2044-12-04T01:09:00Z</date>
+	<key>IsXcodeManaged</key>
+	<false/>
+	<key>Name</key>
+	<string>Qutty Developer ID &amp; more</string>
+	<key>ProvisionsAllDevices</key>
+	<true/>
+	<key>TeamIdentifier</key>
+	<array>
+		<string>WT957SC7MJ</string>
+	</array>
+	<key>TimeToLive</key>
+	<integer>6570</integer>
+	<key>UUID</key>
+	<string>1535d4f1-5030-4c6e-a6eb-788ee22334d6</string>
+	<key>Version</key>
+	<integer>1</integer>
+</dict>
+</plist>`;
+  const facts = profileFactsOf(parsePlist(xml));
+  assertEquals(facts.name, "Qutty Developer ID & more");
+  assertEquals(facts.uuid, "1535d4f1-5030-4c6e-a6eb-788ee22334d6");
+  assertEquals(facts.teamId, "WT957SC7MJ");
+  assertEquals(facts.expires, "2044-12-04T01:09:00Z");
+  assertEquals(facts.entitlements["keychain-access-groups"], ["WT957SC7MJ.*"]);
+  assertEquals(facts.entitlements["get-task-allow"], false);
+  const raw = parsePlist(xml) as Record<string, unknown>;
+  assertEquals(raw.TimeToLive, 6570);
+  assertEquals(raw.DeveloperCertificates, [
+    "MIIFtzCCBJ+gAwIBAgIQA5rT8iTrslVoOIFiD+Bu",
+  ]);
+  assertThrows(() => profileFactsOf(parsePlist("<plist><array/></plist>")));
+  assertThrows(() => parsePlist("<plist><dict><key>x</key>"));
 });
