@@ -825,6 +825,9 @@ docs/agent-detection.md).
 - [x] v0.8.35: Qutty passkeys in web tiles (its own provider via Denext 4.26 /
       runtime .42; Secure Enclave / TPM keys, Touch ID / Windows Hello; per
       profile).
+- [x] v0.8.36: release signed with the "Qutty Developer ID" provisioning profile
+      and a keychain access group (passkey keys in the Secure Enclave); the
+      browser passkey entitlement joins automatically once Apple grants it.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip
