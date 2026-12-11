@@ -547,3 +547,53 @@ jobs:
           done
           grep -q 'rel="canonical" href="https://qutty.org/download"' out/download/index.html
           grep -q '"@type":"SoftwareApplication"' out/index.html
+
+  # Native web view smoke test (desktop/webview-selftest.ts, `QUTTY_PTY_SELFTEST=webview`) across
+  # all three OS web engines against a self-contained local fixture server (zero network flakiness).
+  # Verifies DOM/title, dictation, Readability extraction, back/forward, zoom, find-in-page,
+  # ephemeral private partition isolation, and failed-load event delivery. Runs on GitHub's images
+  # so a real window never disturbs the self-hosted pools.
+  webview_smoke:
+    name: Native webview smoke (${{ matrix.engine }})
+    if: ${{ !cancelled() && !inputs.only && !inputs.windows_probe }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { engine: wkwebview, os: macos-15 }
+          - { engine: webview2, os: windows-2025 }
+          - { engine: webkitgtk, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - name: The window's runtime (WebKitGTK, a virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-0 libgtk-3-0 xvfb xauth
+      - name: Native webview self-test (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: |
+          set -u
+          export DENO_DIR="$(deno info --json | jq -r .denoDir)"
+          LOG="$RUNNER_TEMP/webview-${{ matrix.engine }}.log"
+          run() {
+            if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a -s "-screen 0 1280x900x24" deno task desktop; else deno task desktop; fi
+          }
+          ( HOME="$(mktemp -d)" QUTTY_PTY_SELFTEST=webview run > "$LOG" 2>&1 ) &
+          pid=$!
+          for _ in $(seq 300); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" || true
+          cat "$LOG"
+          grep -q 'webview self-test: OK' "$LOG"
+      - name: Native webview self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests webview
