@@ -1,10 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.8.39 — 2026-12-11
 
-- Default browser: links opened from other apps now skip private windows and
-  open in the most recently used normal window (or a new window if only private
-  windows are open).
+- Default browser: links opened from other apps skip private windows and open in
+  the most recently used normal window (or a new window if only private windows
+  are open).
+- Web tiles: popup windows opened by a page (`allowPopups: "window"`) now close
+  automatically when their opener tile closes.
+- Web tiles: clicking the padlock / "Not secure" button in the address bar opens
+  Site Settings with connection security status, per-site permission controls
+  (Camera, Microphone, Location, Notifications, and any remembered permissions),
+  page zoom controls, and a shortcut to Clear Browsing Data.
+- Web tiles: the address bar now offers Safari/Chrome-style inline URL
+  completion from bookmarks and history (host-first before `/`, full path after
+  `/`; `Enter` navigates, `→` accepts, `Backspace` / `Escape` clears).
+- Web tiles: Reader mode — click the Reader icon in the address bar for a
+  distraction-free article view (powered by `lib/web/extract.ts`) with reading
+  time, adjustable text size (`A−`/`A+`), and Sans/Serif typography toggle.
+- Web tiles: HTTPS-Only Mode (Settings → Links & web → Browser) upgrades
+  non-loopback `http://` navigations to `https://` and shows a warning
+  interstitial before falling back to an unencrypted HTTP site.
+- CI & native tests: expanded `QUTTY_PTY_SELFTEST=webview` with a deterministic
+  local fixture server verifying DOM evaluation, dictation, Readability
+  extraction, navigation/back/forward, zoom, find-in-page, ephemeral private
+  partition isolation, and failed-load events, and wired it into CI across
+  WKWebView (macOS), WebView2 (Windows), and WebKitGTK (Linux).
 
 ## 0.8.38 — 2026-12-10
 
