@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.38 — 2026-12-10
 
 - Qutty can be your default web browser (docs/browser.md): Settings → Links &
   web → Browser shows whether it is and has "Make Qutty the default browser"

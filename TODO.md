@@ -830,6 +830,9 @@ docs/agent-detection.md).
       browser passkey entitlement joins automatically once Apple grants it.
 - [x] v0.8.37: 0.8.36 re-cut (its release build failed reading the profile with
       plutil on macOS 15; now parsed in Deno).
+- [x] v0.8.38: runtime .43 on Denext 4.27: Qutty as the default browser, page
+      popups in windows, background ⌘-click tiles, clear browsing data, centred
+      window buttons.
 - [x] Switcher bar: after a focus change the chip strip's smooth scroll often
       didn't run to the end, so the focused chip (first in the strip) could stay
       scrolled out of view on the left (seen while hardening the e2e chip
