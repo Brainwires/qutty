@@ -5,8 +5,9 @@
 // right-click menu, the `+` menu, Window → History…, the start page).
 //
 // "Clear browsing data…" clears History now. Cookies, site data and the cache are the web views'
-// storage partition's, which only the runtime can clear: those choices stay off, saying they need
-// a runtime update, until Denext has a clear-data call (lib/web/clear-data.ts `clearDataSupport`).
+// storage partition's, which the runtime clears for the same time range (Denext's
+// `clearBrowsingData`, lib/web/clear-data.ts), with the engine's own history alongside History;
+// on a runtime without it those choices stay off, saying they need a runtime update.
 //
 // Keyboard: the search has the focus; ↓ goes to the list (↑/↓, Home/End, Enter opens, Delete
 // forgets the page); Escape clears the search, then closes.
@@ -16,6 +17,7 @@ import * as denextWindow from "denext/desktop/window";
 import {
   CLEAR_RANGES,
   type ClearRange,
+  clearRangeStart,
   clearVisits,
   groupVisitsByDay,
   removeVisits,
@@ -26,8 +28,10 @@ import {
   clearDataFn,
   type ClearDataSupport,
   clearDataSupport,
+  clearKinds,
   clearPartitionData,
   NO_CLEAR_DATA,
+  unclearedText,
 } from "../lib/web/clear-data.ts";
 import { denextWebViews } from "../lib/web/native-engine.ts";
 import { hostLabel } from "../lib/web/url.ts";
@@ -292,19 +296,20 @@ function ClearDataPanel(props: {
 
   const clear = async () => {
     setError("");
+    const now = Date.now();
     if (history) {
-      visitsStore.set(clearVisits(visitsStore.get(), range, Date.now()));
+      visitsStore.set(clearVisits(visitsStore.get(), range, now));
     }
-    const cookies = support.siteData && siteData;
-    const caches = support.cache && cache;
     try {
-      // The runtime clears a partition whole: the time range is History's only.
-      await clearPartitionData(clearDataFn(denextWindow), {
+      // The partition's data for the same range (the engine's history goes with History).
+      const result = await clearPartitionData(clearDataFn(denextWindow), {
         partition: props.partition,
-        cookies,
-        storage: cookies,
-        cache: caches,
+        kinds: clearKinds({ history, siteData, cache }, support),
+        since: clearRangeStart(range, now),
       });
+      // What the engine could not clear stays said; the rest is done.
+      const left = unclearedText(result);
+      if (left) return setError(left);
       props.onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -370,7 +375,8 @@ function ClearDataPanel(props: {
       )}
       {!missing && (
         <span class="field-hint">
-          Cookies, site data and the cache are cleared whatever the time range.
+          Cookies, site data and the cache are cleared for the time range, in
+          this window's profile.
         </span>
       )}
       {error && (

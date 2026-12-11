@@ -59,6 +59,7 @@ import { webTrapSelfTest } from "./desktop/webtrap-selftest.ts";
 import { installNativeMenus } from "./desktop/menus.ts";
 import { menusSelfTest } from "./desktop/menus-selftest.ts";
 import { focusKeeper } from "./desktop/focus-after-close.ts";
+import { openWebLink } from "./desktop/open-url.ts";
 
 // The Windows jump list's clicks (desktop/jump-list.ts): a task that started the app is delivered
 // as soon as something listens, so listen before anything else.
@@ -91,6 +92,18 @@ if (!app.sidecarChild) {
   // `session` extension follows the windows opened from now on, these were open before.
   for (const w of app.windows.list()) focusKeeper.follow(w.id, w.window);
   trayMode.install(app, workspaces);
+  // Qutty as the web browser (`desktop.app.webBrowser`): a link the OS hands it opens in a web
+  // tile of the window used last, or a new window (desktop/open-url.ts). The link that started
+  // the app is replayed to this late subscription, once tray mode can open a window.
+  app.onOpenUrl(({ url }) =>
+    void openWebLink(url, {
+      registry: workspaces,
+      windows: app.windows,
+      showWorkspace: (id) => trayMode.showWorkspace(id),
+      newWindow: () => trayMode.newWindow(),
+      commands: dockCommands,
+    })
+  );
   installNativeMenus(app);
   // The Dock menu (macOS; desktop/dock-menu.ts): Denext's backend Dock menu (`setDockMenu`). On
   // Windows the same items, flat, are the jump list's tasks (desktop/jump-list.ts).

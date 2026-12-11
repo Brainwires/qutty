@@ -3,8 +3,8 @@
   "specifiers": {
     "jsr:@b-fuze/deno-dom@~0.1.49": "0.1.56",
     "jsr:@denext/avif@0.2": "0.2.0",
-    "jsr:@denext/denext@^4.26.0": "4.26.0",
-    "jsr:@denext/docs-corpus@4.26.0": "4.26.0",
+    "jsr:@denext/denext@^4.27.0": "4.27.0",
+    "jsr:@denext/docs-corpus@4.27.0": "4.27.0",
     "jsr:@denext/lightningcss@^1.0.0-rc.72": "1.0.0-rc.72.1",
     "jsr:@denext/og@~0.1.2": "0.1.2",
     "jsr:@denext/photon@~0.3.6": "0.3.6",
@@ -39,8 +39,8 @@
     "@denext/avif@0.2.0": {
       "integrity": "862466c78ba3bf4c60a24b45fc8c9bfdd9153f6deff0e0846f3eddb56e5661ee"
     },
-    "@denext/denext@4.26.0": {
-      "integrity": "e1111e90909337cc467a7361b7e225c1238752b80b578e85290bd8a2aee59dec",
+    "@denext/denext@4.27.0": {
+      "integrity": "9b40b0c98070654ff6890a57db6b66c7faba4dd1755e8afcb13e60f9b61ddda6",
       "dependencies": [
         "jsr:@denext/avif",
         "jsr:@denext/docs-corpus",
@@ -61,8 +61,8 @@
         "npm:ws"
       ]
     },
-    "@denext/docs-corpus@4.26.0": {
-      "integrity": "bcbb3517d6f9ab596d9d0d00b0d7d2ed7c9565f9d37a9bc36c5403ad2cc61f70"
+    "@denext/docs-corpus@4.27.0": {
+      "integrity": "97e2e5a819b4b7621dc6d351de4d7cb665e5f90eb11d8c40c7b16390d9cb7501"
     },
     "@denext/lightningcss@1.0.0-rc.72.1": {
       "integrity": "3c719d7987f85f8c35e129cddbc715ad5ca159c209ea9f2e739dea9a33beafb8"
@@ -1117,7 +1117,7 @@
   "workspace": {
     "dependencies": [
       "jsr:@b-fuze/deno-dom@~0.1.49",
-      "jsr:@denext/denext@^4.26.0",
+      "jsr:@denext/denext@^4.27.0",
       "jsr:@std/encoding@1"
     ]
   }

@@ -70,6 +70,18 @@ import type { WebDownload } from "./downloads.ts";
 /** Where a page load is (Denext's `WebViewLoadState`). */
 export type WebLoadState = "loading" | "interactive" | "complete" | "failed";
 
+/**
+ * Where a `new-window` link was headed (Denext's `WebViewNewWindowDisposition`, less the popup it
+ * opened in a window of its own): a popup the engine did not open or a `target="_blank"` link
+ * (`popup` / `tab`), or a link the user opened as a tab with ⌘ / Ctrl or the middle button
+ * (`background-tab`; `foreground-tab` with Shift held too).
+ */
+export type WebNewWindowDisposition =
+  | "popup"
+  | "tab"
+  | "background-tab"
+  | "foreground-tab";
+
 /** What a view reports (a subset of Denext's `WebViewEventMap`, same names and shapes). */
 export interface WebViewEventMap {
   title: { title: string };
@@ -80,8 +92,11 @@ export interface WebViewEventMap {
     error?: { code: string; message: string };
   };
   "focus-change": { focused: boolean };
-  /** The page asked for a new window (a popup, a `target="_blank"` link); nothing opened. */
-  "new-window": { url: string; disposition: "popup" | "tab" };
+  /**
+   * The page asked for a new window (a popup, a `target="_blank"` link, a ⌘- or middle-click);
+   * nothing opened. A popup the engine opened in a window of its own is not reported.
+   */
+  "new-window": { url: string; disposition: WebNewWindowDisposition };
   /**
    * A key pressed while the page had the keyboard: `forwarded` for one of the engine's forward
    * keys ({@linkcode WebEngine.setForwardKeys}; the page never saw it), else one the page left

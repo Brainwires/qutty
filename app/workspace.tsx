@@ -45,8 +45,11 @@ import {
 } from "denext/desktop/window";
 import { windowButtonPosition } from "../lib/workspace/window-buttons.ts";
 
-/** Centre the macOS traffic lights on the top bar; off while Denext's placement is wrong. */
-const CENTRE_WINDOW_BUTTONS = false;
+/**
+ * Centre the macOS traffic lights on the top bar (runtime 3.0.0-denext.43 places them right; it
+ * was off on .42, whose placement moved them up).
+ */
+const CENTRE_WINDOW_BUTTONS = true;
 import { computeLayout, type Rect } from "../lib/layout/mod.ts";
 import { getPtyBackend, isDesktop } from "../lib/pty-client.ts";
 import { TerminalManager } from "../lib/terminal-manager.ts";
@@ -184,6 +187,7 @@ import { useProfiles } from "./use-profiles.ts";
 import { isDefaultProfile } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
+import { parseWebUrl } from "../lib/web/url.ts";
 import { privateQuery } from "../lib/web/private.ts";
 import { searchEngineLabel, searchTemplate } from "../lib/web/search.ts";
 import { denextWebViews } from "../lib/web/native-engine.ts";
@@ -312,9 +316,14 @@ function WorkspaceView() {
 
   /**
    * A web tile showing `url`, beside the focused tile (it becomes the focused one). Opened from
-   * tile `beside` (a link it asked to open in a new tile): right after it, in its tile group.
+   * tile `beside` (a link it asked to open in a new tile): right after it, in its tile group;
+   * `background` (a ⌘- or middle-clicked link) leaves the focus where it is.
    */
-  const openWebTile = useCallback((url: string, beside?: string) => {
+  const openWebTile = useCallback((
+    url: string,
+    beside?: string,
+    background?: boolean,
+  ) => {
     const id = `t${++seqRef.current}`;
     const from = beside === undefined
       ? undefined
@@ -326,6 +335,7 @@ function WorkspaceView() {
       web: { url },
       ...(from ? { after: from.id } : {}),
       ...(from?.group ? { group: from.group } : {}),
+      ...(background ? { background: true } : {}),
     });
     return id;
   }, [run]);
@@ -543,7 +553,8 @@ function WorkspaceView() {
       else webViewsRef.current.delete(id);
       webControl.onView(id, view);
     },
-    openTile: (url, from) => void openWebTile(url, from),
+    openTile: (url, from, background) =>
+      void openWebTile(url, from, background),
     login: (id) => agentsRef.current?.loginOfWeb(id),
     cycling,
     home: state.settings.links.home,
@@ -1599,6 +1610,10 @@ function WorkspaceView() {
       agentChat: () => agentTiles.openLaunch(),
       codexChat: () => agentTiles.openLaunch("codex"),
       agentTerminal: launcher.launchAgent,
+      // A link the OS handed Qutty as the browser (desktop/open-url.ts): a web tile, focused.
+      openUrl: (url) => {
+        if (parseWebUrl(url)) void openWebTile(url);
+      },
     },
     modalOpen,
   });

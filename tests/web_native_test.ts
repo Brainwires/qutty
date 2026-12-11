@@ -304,6 +304,33 @@ Deno.test("native: a private window's views use its in-memory partition", async 
   );
 });
 
+Deno.test("native: popups open in windows of their own where the runtime can", async () => {
+  const f = fakeViews({ ...ALL, popupWindows: true });
+  const engine = createNativeEngine(f.views, { ...ALL, popupWindows: true });
+  const view = await engine.mount(fakeHost().host, "https://example.com/");
+  assertEquals(
+    (f.created[0] as { allowPopups?: string }).allowPopups,
+    "window",
+  );
+  const seen: unknown[] = [];
+  view.on("new-window", (e) => seen.push(e));
+  // The popup the engine opened is its own; a ⌘-click still comes to the tile.
+  f.raws[0].fire("new-window", {
+    url: "https://accounts.example/o/oauth2",
+    disposition: "popup-window",
+    windowId: 7,
+    webViewId: "v2",
+  });
+  f.raws[0].fire("new-window", {
+    url: "https://example.org/",
+    disposition: "background-tab",
+  });
+  assertEquals(seen, [{
+    url: "https://example.org/",
+    disposition: "background-tab",
+  }]);
+});
+
 Deno.test("native: the view's events and state come through the tile's interface", async () => {
   const { view, raws, log } = await shownView();
   const seen: unknown[] = [];

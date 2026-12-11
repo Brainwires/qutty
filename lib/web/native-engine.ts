@@ -37,8 +37,13 @@
  *   picture it with `capture` (lib/web/web-control.ts).
  *
  * Policies: logins persist (the named partition {@linkcode WEB_PARTITION}; a private window's
- * tiles use an in-memory `ephemeral:` one instead, lib/web/private.ts); a popup opens nothing
- * in the view and is reported (`new-window`: the tile opens it in a new tile); a download asks
+ * tiles use an in-memory `ephemeral:` one instead, lib/web/private.ts); a popup a page opens on
+ * a click opens in a window of its own, as in a browser (`allowPopups: "window"`, where the
+ * runtime has `popupWindows`: it shares the tile's partition and keeps `window.opener`, so a
+ * site's "Sign in with …" popup hands its result back), while any other popup, a
+ * `target="_blank"` link and a ⌘- or middle-click open nothing in the view and are reported
+ * (`new-window`: the tile opens them in a new tile; without `popupWindows` every popup is
+ * reported, `allowPopups: "deny"`); a download asks
  * where to save it (the OS save panel); camera, microphone, location and notification prompts are
  * refused, unless the tile answers them (below). On macOS WKWebView the view identifies as a
  * standard WebKit browser: the engine's user agent with Safari's `Version/… Safari/…` tokens
@@ -169,6 +174,7 @@ export type NativeCapabilities =
       | "downloadEvents"
       | "downloadPause"
       | "permissionRequests"
+      | "popupWindows"
     >
   >;
 
@@ -421,11 +427,11 @@ class NativeView implements WebViewHandle {
         "focus-change",
         (e) => this.#onFocus(e.focused === true, e.reason),
       ),
-      raw.on(
-        "new-window",
-        (e) =>
-          this.#emit("new-window", { url: e.url, disposition: e.disposition }),
-      ),
+      raw.on("new-window", (e) => {
+        // A popup open in a window of its own (`allowPopups: "window"`) is the engine's.
+        if (e.disposition === "popup-window") return;
+        this.#emit("new-window", { url: e.url, disposition: e.disposition });
+      }),
       raw.on("keydown", (e) =>
         this.#emit("keydown", {
           key: e.key,
@@ -929,7 +935,9 @@ export function createNativeEngine(
         bounds: { x: 0, y: 0, width: 0, height: 0 },
         visible: false,
         partition,
-        allowPopups: "deny",
+        // A page's popup in a window of its own, as in a browser (an OAuth popup keeps its
+        // `window.opener`); elsewhere it is reported and the tile opens it in a new tile.
+        allowPopups: caps.popupWindows ? "window" : "deny",
         // The tile follows downloads and answers permission prompts where the runtime lets it.
         downloads: caps.downloadEvents ? "app" : "ask",
         permissions: caps.permissionRequests ? "app" : "deny",
