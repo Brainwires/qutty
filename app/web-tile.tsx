@@ -83,7 +83,13 @@ import {
 import { recordIf } from "../lib/web/private.ts";
 import type { SearchOffer } from "../lib/web/visits.ts";
 import { StartPage } from "./start-page.tsx";
+import { ReaderView } from "./reader-view.tsx";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
+import {
+  buildReaderArticle,
+  READER_HTML_SCRIPT,
+  type ReaderArticle,
+} from "../lib/web/reader.ts";
 import {
   areaOverlays,
   coveredByArea,
@@ -289,7 +295,20 @@ export interface WebTileView {
   permissionPrompt: WebPermissionRequest | null;
   /** Answer it (`remember`: the site keeps the answer for each permission it asked for). */
   answerPermission(allow: boolean, remember: boolean): void;
+  /** Distraction-free Reader view (app/reader-view.tsx). */
+  reader: ReaderState;
+  /** Enter or exit Reader view for the current page. */
+  toggleReader(): void;
 }
+
+/** Reader mode state for a web tile. */
+export type ReaderState =
+  | { status: "off" }
+  | { status: "loading" }
+  | { status: "ready"; article: ReaderArticle }
+  | { status: "empty"; reason: string };
+
+const READER_OFF: ReaderState = { status: "off" };
 
 /** The find bar's state. */
 export interface FindState {
@@ -516,13 +535,24 @@ export function useWebTile(
       return sameInsets(was, now) ? was : now;
     });
   }, [native, layout.key, overlaysOpen, areaTick, embeddable]);
-  const covered = layout.occluded || (native && (overlaysOpen || areaCovered));
+  const [reader, setReader] = useState<ReaderState>(READER_OFF);
+  const readerRef = useRef<ReaderState>(READER_OFF);
+  readerRef.current = reader;
+  const readerSeqRef = useRef(0);
+  const closeReader = useCallback(() => {
+    readerSeqRef.current++;
+    if (readerRef.current.status !== "off") setReader(READER_OFF);
+  }, []);
+  const readerOpen = reader.status !== "off";
+  const covered = layout.occluded || readerOpen ||
+    (native && (overlaysOpen || areaCovered));
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const zRef = useRef(layout.z);
   zRef.current = layout.z;
   /** The page should have the keyboard (native): the tile is focused, shown, and no cycle runs. */
-  const wantsPage = native && focused && shown && hooks?.cycling !== true;
+  const wantsPage = native && focused && shown && !readerOpen &&
+    hooks?.cycling !== true;
   const wantsPageRef = useRef(wantsPage);
   wantsPageRef.current = wantsPage;
   const popupAt = useRef(0);
@@ -597,6 +627,7 @@ export function useWebTile(
           }));
           report({ url: e.url });
           urlRef.current = e.url;
+          closeReader();
           const step = stepRef.current;
           stepRef.current = step === 0 ? 0 : step - Math.sign(step);
           setTrail((t) => followUrl(t, e.url, Math.sign(step)));
@@ -806,6 +837,7 @@ export function useWebTile(
   };
 
   const navigate = useCallback((input: string): boolean => {
+    closeReader();
     const text = input.trim();
     if (isLocalPage(text)) {
       // The start page or the blank page (Home, the address field): drawn here, so a mounted
@@ -859,6 +891,7 @@ export function useWebTile(
   const goBy = useCallback((n: number) => {
     const v = viewRef.current;
     if (!v || n === 0) return;
+    closeReader();
     stepRef.current = n;
     void (async () => {
       for (let i = 0; i < Math.abs(n); i++) {
@@ -1008,7 +1041,10 @@ export function useWebTile(
       (isStartPage(home) || native || !!engine?.canEmbed(home)),
     back: () => goBy(-1),
     forward: () => goBy(1),
-    reload: () => void viewRef.current?.reload(),
+    reload: () => {
+      closeReader();
+      void viewRef.current?.reload();
+    },
     stop: () => void viewRef.current?.stop(),
     openExternal: () => {
       if (url) hooksRef.current?.openExternal(url);
@@ -1059,6 +1095,46 @@ export function useWebTile(
     revealLabel: revealLabel(hooks?.platform ?? "mac"),
     permissionPrompt: prompts[0] ?? null,
     answerPermission,
+    reader,
+    toggleReader: () => {
+      if (readerRef.current.status !== "off") {
+        closeReader();
+        const v = viewRef.current;
+        if (v && native && focused && shown) void v.focus();
+        return;
+      }
+      if (!embeddable || !url) return;
+      const seq = ++readerSeqRef.current;
+      const targetUrl = url;
+      const fallbackTitle = page.title ?? "";
+      setReader({ status: "loading" });
+      const readHtml = async (): Promise<string> => {
+        const v = viewRef.current;
+        if (v?.evaluate && engine?.capabilities.evaluate) {
+          const raw = await v.evaluate(READER_HTML_SCRIPT);
+          if (typeof raw === "string" && raw.trim()) return raw;
+        }
+        // Fallback for the in-browser iframe engine (local pages in demo/e2e).
+        const res = await fetch(targetUrl);
+        return res.ok ? await res.text() : "";
+      };
+      void readHtml().then((html) => {
+        if (readerSeqRef.current !== seq) return;
+        const article = buildReaderArticle(html, targetUrl, fallbackTitle);
+        setReader(
+          article ? { status: "ready", article } : {
+            status: "empty",
+            reason: "Nothing readable was found on this page.",
+          },
+        );
+      }, () => {
+        if (readerSeqRef.current !== seq) return;
+        setReader({
+          status: "empty",
+          reason: "Could not read this page for Reader view.",
+        });
+      });
+    },
     focusPage: () => {
       const v = viewRef.current;
       if (v && wantsPageRef.current) void v.focus();
@@ -1100,6 +1176,7 @@ export function WebBody(props: { view: WebTileView }) {
         />
       )}
       {view.startPage && <StartPage view={view} />}
+      {view.reader.status !== "off" && <ReaderView view={view} />}
       {!view.embeddable && !view.blank && !view.startPage && !view.pending && (
         <div class="web-notice" data-testid="web-notice">
           {view.native

@@ -517,6 +517,28 @@ function AddressField(props: { view: WebTileView }) {
           {zoomLabel(view.zoom)}
         </button>
       )}
+      {parsed && view.embeddable && (
+        <button
+          type="button"
+          class={`web-reader-btn${
+            view.reader.status !== "off" ? " is-on" : ""
+          }`}
+          data-testid="web-reader-btn"
+          aria-label={view.reader.status !== "off"
+            ? "Exit Reader view"
+            : "Show Reader view"}
+          aria-pressed={view.reader.status !== "off"}
+          title={view.reader.status !== "off"
+            ? "Exit Reader view"
+            : "Show Reader view"}
+          onClick={(e) => {
+            e.stopPropagation();
+            view.toggleReader();
+          }}
+        >
+          <WebIcon name="reader" size={13} />
+        </button>
+      )}
       {parsed && (
         <button
           type="button"

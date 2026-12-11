@@ -1,0 +1,120 @@
+// Safe, structured Markdown renderer shared by agent tiles (app/agent-tile.tsx) and web Reader
+// mode (app/reader-view.tsx). No raw HTML passes through: every block and inline run is rendered
+// as JSX from lib/agent/markdown.ts.
+
+import type { ReactNode } from "denext";
+import {
+  highlight,
+  type MdBlock,
+  type MdInline,
+  parseInline,
+  parseMarkdown,
+} from "../lib/agent/markdown.ts";
+
+type OpenUrl = (url: string, e: { metaKey: boolean; ctrlKey: boolean }) => void;
+
+function Inline(props: { text: string; openUrl: OpenUrl }) {
+  return (
+    <>
+      {parseInline(props.text).map((r: MdInline, i) => {
+        switch (r.kind) {
+          case "text":
+            return r.text;
+          case "code":
+            return <code key={i} class="md-code">{r.text}</code>;
+          case "strong":
+            return <strong key={i}>{r.text}</strong>;
+          case "em":
+            return <em key={i}>{r.text}</em>;
+          case "link":
+            return (
+              <a
+                key={i}
+                href={r.href}
+                class="md-link"
+                title={r.href}
+                onClick={(e) => {
+                  e.preventDefault();
+                  props.openUrl(r.href, {
+                    metaKey: e.metaKey,
+                    ctrlKey: e.ctrlKey,
+                  });
+                }}
+              >
+                {r.text}
+              </a>
+            );
+        }
+      })}
+    </>
+  );
+}
+
+/** Render pre-parsed Markdown blocks safely into JSX. */
+export function MarkdownBlocks(
+  props: { blocks: readonly MdBlock[]; openUrl: OpenUrl; className?: string },
+) {
+  return (
+    <div class={props.className ? `md ${props.className}` : "md"}>
+      {props.blocks.map((b, i): ReactNode => {
+        switch (b.kind) {
+          case "heading":
+            return (
+              <div key={i} class={`md-h md-h${Math.min(b.level, 3)}`}>
+                <Inline text={b.text} openUrl={props.openUrl} />
+              </div>
+            );
+          case "paragraph":
+            return (
+              <p key={i} class="md-p">
+                <Inline text={b.text} openUrl={props.openUrl} />
+              </p>
+            );
+          case "list":
+            return (
+              <div key={i} class="md-list">
+                {b.items.map((item, j) => (
+                  <div class="md-li" key={j}>
+                    <span class="md-li-mark">
+                      {b.ordered ? `${b.start + j}.` : "-"}
+                    </span>
+                    <span>
+                      <Inline text={item} openUrl={props.openUrl} />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            );
+          case "quote":
+            return (
+              <div key={i} class="md-quote">
+                <Inline text={b.text} openUrl={props.openUrl} />
+              </div>
+            );
+          case "rule":
+            return <div key={i} class="md-rule" />;
+          case "code":
+            return (
+              <pre key={i} class="md-pre" data-lang={b.lang || undefined}>
+                {highlight(b.text, b.lang).map((tok, j) =>
+                  tok.t === "plain"
+                    ? tok.s
+                    : <span key={j} class={`hl-${tok.t}`}>{tok.s}</span>
+                )}
+              </pre>
+            );
+        }
+      })}
+    </div>
+  );
+}
+
+/** Parse and render a Markdown string safely into JSX. */
+export function Markdown(props: { text: string; openUrl(url: string): void }) {
+  return (
+    <MarkdownBlocks
+      blocks={parseMarkdown(props.text)}
+      openUrl={(url) => props.openUrl(url)}
+    />
+  );
+}

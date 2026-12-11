@@ -10,7 +10,16 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { type App, suite, waitFor, type WebPages } from "./harness.ts";
 import { textOf, tileSel } from "./ssh_helpers.ts";
 import { pickInSub } from "./launch_helpers.ts";
-import { frameSrc, goTo, openPageA, shows, withPages } from "./web_helpers.ts";
+import { modClick } from "./link_helpers.ts";
+import {
+  frameSrc,
+  goTo,
+  newWebTile,
+  openPageA,
+  printUrl,
+  shows,
+  withPages,
+} from "./web_helpers.ts";
 
 /** The titles on web tile `id`'s bookmarks bar. */
 const barTitles = (app: App, id: string) =>
@@ -881,5 +890,122 @@ suite("web browser", (test) => {
         `navigated to http://${completed}`,
       );
     });
+  });
+
+  test("reader mode: toggles clean article view, adjusts typography, and exits", async (app) => {
+    const ac = new AbortController();
+    let resolvePort: (p: number) => void;
+    const portReady = new Promise<number>((r) => resolvePort = r);
+    const server = Deno.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      signal: ac.signal,
+      onListen: (addr) => resolvePort(addr.port),
+    }, () =>
+      new Response(
+        `<!doctype html><html><head><title>Reader Test Essay</title></head><body>` +
+          `<nav>Site Navigation Junk</nav>` +
+          `<article><h1>Reader Test Essay</h1>` +
+          `<p>Qutty extracts the main article cleanly without clutter.</p></article>` +
+          `<footer>Footer Copyright Junk</footer></body></html>`,
+        {
+          headers: {
+            "content-type": "text/html",
+            "cache-control": "no-store",
+            "access-control-allow-origin": "*",
+          },
+        },
+      ));
+    try {
+      const url = `http://localhost:${await portReady}/essay`;
+      const term = await printUrl(app, url);
+      await modClick(app, term, url);
+      const web = await newWebTile(app, [term]);
+      await waitFor(
+        async () => (await frameSrc(app, web)) === url,
+        5000,
+        "essay loaded",
+      );
+      await waitFor(
+        async () =>
+          (await app.attr(
+            `${tileSel(web)} [data-testid=web-body]`,
+            "data-load",
+          )) ===
+            "complete",
+        5000,
+        "essay complete",
+      );
+      // Click the Reader button in the address bar.
+      await app.click(`${tileSel(web)} [data-testid=web-reader-btn]`);
+      await waitFor(
+        () =>
+          app.exists(
+            `${tileSel(web)} [data-testid=web-reader][data-status=ready]`,
+          ),
+        4000,
+        "reader view ready",
+      );
+      assertEquals(
+        await app.attr(
+          `${tileSel(web)} [data-testid=web-reader-btn]`,
+          "aria-pressed",
+        ),
+        "true",
+      );
+      const readerText = await app.eval(
+        (s: string) => document.querySelector(s)?.textContent ?? "",
+        `${tileSel(web)} [data-testid=web-reader]`,
+      );
+      assert(readerText.includes("Reader Test Essay"), readerText);
+      assert(
+        readerText.includes("extracts the main article cleanly"),
+        readerText,
+      );
+      assert(!readerText.includes("Site Navigation Junk"), readerText);
+      // Increase font size and toggle Serif typeface.
+      const beforeSize = Number(
+        await app.attr(
+          `${tileSel(web)} [data-testid=web-reader]`,
+          "data-font-size",
+        ),
+      );
+      await app.click(`${tileSel(web)} [data-testid=web-reader-larger]`);
+      assertEquals(
+        Number(
+          await app.attr(
+            `${tileSel(web)} [data-testid=web-reader]`,
+            "data-font-size",
+          ),
+        ),
+        beforeSize + 1,
+      );
+      await app.click(`${tileSel(web)} [data-testid=web-reader-font]`);
+      assertEquals(
+        await app.attr(
+          `${tileSel(web)} [data-testid=web-reader]`,
+          "data-serif",
+        ),
+        "true",
+      );
+      // Exit Reader returns to the live page.
+      await app.click(`${tileSel(web)} [data-testid=web-reader-exit]`);
+      await waitFor(
+        async () =>
+          !(await app.exists(`${tileSel(web)} [data-testid=web-reader]`)),
+        3000,
+        "reader view closed",
+      );
+      assertEquals(
+        await app.attr(
+          `${tileSel(web)} [data-testid=web-reader-btn]`,
+          "aria-pressed",
+        ),
+        "false",
+      );
+    } finally {
+      ac.abort();
+      await server.finished;
+    }
   });
 });
