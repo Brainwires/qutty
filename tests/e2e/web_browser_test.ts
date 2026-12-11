@@ -740,4 +740,66 @@ suite("web browser", (test) => {
       }
     });
   });
+
+  test("site settings popover: padlock opens security status and per-site permissions", async (app) => {
+    await withPages(async (pages) => {
+      const { web } = await openPageA(app, pages);
+      // Clicking the security button opens the Site Settings popover.
+      await app.click(`${tileSel(web)} [data-testid=web-security]`);
+      await waitFor(
+        () => app.exists("[data-testid=site-popover]"),
+        3000,
+        "site settings popover",
+      );
+      assertEquals(
+        await app.attr("[data-testid=site-popover]", "data-secure"),
+        "false",
+      );
+      // Change Camera permission from Ask to Allow; Reset permissions appears.
+      await app.eval(() => {
+        const sel = document.querySelector<HTMLSelectElement>(
+          '[data-testid="site-info-perm-select"][data-kind="camera"]',
+        );
+        if (!sel) throw new Error("camera select missing");
+        sel.value = "allow";
+        sel.dispatchEvent(new Event("input", { bubbles: true }));
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await waitFor(
+        () => app.exists("[data-testid=site-info-reset-perms]"),
+        3000,
+        "reset permissions button",
+      );
+      assertEquals(
+        await app.eval(() =>
+          document.querySelector<HTMLSelectElement>(
+            '[data-testid="site-info-perm-select"][data-kind="camera"]',
+          )?.value
+        ),
+        "allow",
+      );
+      // Resetting permissions returns Camera to Ask and hides the reset button.
+      await app.click("[data-testid=site-info-reset-perms]");
+      await waitFor(
+        async () => !(await app.exists("[data-testid=site-info-reset-perms]")),
+        3000,
+        "reset permissions hidden",
+      );
+      assertEquals(
+        await app.eval(() =>
+          document.querySelector<HTMLSelectElement>(
+            '[data-testid="site-info-perm-select"][data-kind="camera"]',
+          )?.value
+        ),
+        "ask",
+      );
+      // Escape closes the popover.
+      await app.page.keyboard.press("Escape");
+      await waitFor(
+        async () => !(await app.exists("[data-testid=site-popover]")),
+        3000,
+        "site settings closed",
+      );
+    });
+  });
 });

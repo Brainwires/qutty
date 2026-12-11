@@ -42,6 +42,7 @@ import {
 import { permissionsLabel } from "../lib/web/site-permissions.ts";
 import { BookmarkPopover } from "./bookmark-popover.tsx";
 import { BookmarksBar } from "./bookmarks-bar.tsx";
+import { SiteSettingsPopover } from "./site-settings-popover.tsx";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import { type Anchor, type MenuEntry, PopupMenu } from "./web-menu.tsx";
 import { WebIcon, type WebIconName } from "./web-icons.tsx";
@@ -303,8 +304,10 @@ function AddressField(props: { view: WebTileView }) {
   // A click that focuses the field selects its text (the mouseup would undo the selection).
   const selectedOnFocus = useRef(false);
   const starRef = useRef<HTMLButtonElement | null>(null);
+  const secRef = useRef<HTMLButtonElement | null>(null);
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const [starId, setStarId] = useState<string | null>(null);
+  const [siteOpen, setSiteOpen] = useState(false);
 
   const url = view.url;
   const parsed = parseWebUrl(url);
@@ -312,6 +315,11 @@ function AddressField(props: { view: WebTileView }) {
   const suggestions: Suggestion[] = editing && draft !== null && !listClosed
     ? addressSuggestions(draft, bookmarks, visits, view.search, 8)
     : [];
+
+  // Navigating away from an http(s) page (e.g. to the start page) closes site settings.
+  useEffect(() => {
+    if (!parsed && siteOpen) setSiteOpen(false);
+  }, [parsed === null, siteOpen]);
 
   // ⌘D or the star: the page is bookmarked (on the bar) and its popover opens.
   useEffect(() => {
@@ -350,15 +358,24 @@ function AddressField(props: { view: WebTileView }) {
       ref={pillRef}
     >
       {parsed && (
-        <span
+        <button
+          type="button"
+          ref={secRef}
           class={`web-security${
             parsed.protocol === "https:" ? "" : " is-insecure"
-          }`}
+          }${siteOpen ? " is-open" : ""}`}
           data-testid="web-security"
           data-secure={parsed.protocol === "https:" ? "true" : "false"}
+          aria-label="Site settings"
+          aria-haspopup="dialog"
+          aria-expanded={siteOpen}
           title={parsed.protocol === "https:"
-            ? "Secure connection (https)"
-            : "Not secure: this page is not sent over https"}
+            ? "Connection is secure (HTTPS) — click for site settings"
+            : "Not secure (HTTP) — click for site settings"}
+          onClick={(e) => {
+            e.stopPropagation();
+            setSiteOpen((open) => !open);
+          }}
         >
           <WebIcon
             name={parsed.protocol === "https:" ? "lock" : "warn"}
@@ -367,7 +384,7 @@ function AddressField(props: { view: WebTileView }) {
           {parsed.protocol !== "https:" && (
             <span class="web-security-label">Not secure</span>
           )}
-        </span>
+        </button>
       )}
       <span class="web-address-wrap">
         <input
@@ -479,6 +496,17 @@ function AddressField(props: { view: WebTileView }) {
           onGo={(s) => {
             const field = pillRef.current?.querySelector("input");
             if (field) go(s.url, field);
+          }}
+        />
+      )}
+      {siteOpen && parsed && secRef.current && (
+        <SiteSettingsPopover
+          view={view}
+          anchor={rectOf(secRef.current)}
+          toggleRef={secRef}
+          onClose={() => {
+            setSiteOpen(false);
+            view.focusPage();
           }}
         />
       )}
