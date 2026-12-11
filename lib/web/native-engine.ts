@@ -421,11 +421,11 @@ class NativeView implements WebViewHandle {
         "focus-change",
         (e) => this.#onFocus(e.focused === true, e.reason),
       ),
-      raw.on(
-        "new-window",
-        (e) =>
-          this.#emit("new-window", { url: e.url, disposition: e.disposition }),
-      ),
+      raw.on("new-window", (e) => {
+        // A popup open in a window of its own (`allowPopups: "window"`) is the engine's.
+        if (e.disposition === "popup-window") return;
+        this.#emit("new-window", { url: e.url, disposition: e.disposition });
+      }),
       raw.on("keydown", (e) =>
         this.#emit("keydown", {
           key: e.key,
