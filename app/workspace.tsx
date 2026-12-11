@@ -312,9 +312,14 @@ function WorkspaceView() {
 
   /**
    * A web tile showing `url`, beside the focused tile (it becomes the focused one). Opened from
-   * tile `beside` (a link it asked to open in a new tile): right after it, in its tile group.
+   * tile `beside` (a link it asked to open in a new tile): right after it, in its tile group;
+   * `background` (a ⌘- or middle-clicked link) leaves the focus where it is.
    */
-  const openWebTile = useCallback((url: string, beside?: string) => {
+  const openWebTile = useCallback((
+    url: string,
+    beside?: string,
+    background?: boolean,
+  ) => {
     const id = `t${++seqRef.current}`;
     const from = beside === undefined
       ? undefined
@@ -326,6 +331,7 @@ function WorkspaceView() {
       web: { url },
       ...(from ? { after: from.id } : {}),
       ...(from?.group ? { group: from.group } : {}),
+      ...(background ? { background: true } : {}),
     });
     return id;
   }, [run]);
@@ -543,7 +549,8 @@ function WorkspaceView() {
       else webViewsRef.current.delete(id);
       webControl.onView(id, view);
     },
-    openTile: (url, from) => void openWebTile(url, from),
+    openTile: (url, from, background) =>
+      void openWebTile(url, from, background),
     login: (id) => agentsRef.current?.loginOfWeb(id),
     cycling,
     home: state.settings.links.home,

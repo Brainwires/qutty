@@ -97,9 +97,9 @@ import {
   hostLabel,
   isLocalPage,
   isStartPage,
-  parseWebUrl,
   type WebPage,
 } from "../lib/web/url.ts";
+import { answerNewWindow } from "../lib/web/new-window.ts";
 import {
   FAVICON_SCRIPT,
   faviconOrigin,
@@ -141,9 +141,10 @@ export interface WebTileHooks {
   /**
    * A page asked for a new window (a popup, a `target="_blank"` link, a ⌘- or middle-click where
    * the engine reports one as a new-tab request): open `url` in a web tile beside tile `from`,
-   * in its tile group when it has one.
+   * in its tile group when it has one. `background` (a ⌘- or middle-click): tile `from` keeps
+   * the focus.
    */
-  openTile?(url: string, from?: string): void;
+  openTile?(url: string, from?: string, background?: boolean): void;
   /**
    * Tile `id` shows a Coding tile login's sign-in page (app/use-agent-tiles.tsx): its bar names
    * the login and offers the system browser instead.
@@ -423,9 +424,6 @@ function replayForwardedKey(
   }
 }
 
-/** The least time between two tiles a page's popups open (ms). */
-const POPUP_GAP_MS = 1000;
-
 /** What the engine said when it refused a page, in words. */
 function failureText(err: unknown): string {
   const code = (err as { code?: unknown } | null)?.code;
@@ -668,14 +666,18 @@ export function useWebTile(
           (e) => setPrompts((list) => list.filter((r) => r.id !== e.id)),
         ),
         v.on("new-window", (e) => {
-          // A popup opens beside the tile, in a tile of its own; a page that asks for many
-          // gets one a second.
-          const now = Date.now();
-          if (!parseWebUrl(e.url) || now - popupAt.current < POPUP_GAP_MS) {
-            return;
+          // A popup or a ⌘- / middle-clicked link opens beside the tile, in a tile of its own
+          // (a ⌘-click's in the background); a page that asks for many gets one a second
+          // (lib/web/new-window.ts).
+          const { tile, popupAt: at } = answerNewWindow(
+            e,
+            Date.now(),
+            popupAt.current,
+          );
+          popupAt.current = at;
+          if (tile) {
+            hooksRef.current?.openTile?.(tile.url, id, tile.background);
           }
-          popupAt.current = now;
-          hooksRef.current?.openTile?.(e.url, id);
         }),
       );
       void v.state().then((s) => {

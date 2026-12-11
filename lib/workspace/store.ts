@@ -389,6 +389,12 @@ export type WorkspaceAction =
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
     after?: string;
+    /**
+     * Open without the focus (a web link ⌘- or middle-clicked, as a browser's background tab):
+     * the focused tile keeps it, and the new one is the next most recent. With no tile focused
+     * it takes the focus anyway.
+     */
+    background?: boolean;
   }
   | { type: "remove"; id: string }
   /**
@@ -1205,6 +1211,7 @@ function reduceCore(
       const atO = action.after === undefined
         ? -1
         : state.order.indexOf(action.after);
+      const keep = action.background === true ? state.focusedId : null;
       const added: WorkspaceState = {
         ...state,
         terminals: atT < 0 ? [...state.terminals, entry] : [
@@ -1212,13 +1219,15 @@ function reduceCore(
           entry,
           ...state.terminals.slice(atT + 1),
         ],
-        mru: touch(state.mru, action.id),
+        mru: keep
+          ? [keep, action.id, ...state.mru.filter((x) => x !== keep)]
+          : touch(state.mru, action.id),
         order: atO < 0 ? appendId(state.order, action.id) : [
           ...state.order.slice(0, atO + 1),
           action.id,
           ...state.order.slice(atO + 1),
         ],
-        focusedId: action.id,
+        focusedId: keep ?? action.id,
         cycle: null,
       };
       const group = state.groups.find((g) => g.id === action.group);

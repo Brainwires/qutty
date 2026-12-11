@@ -37,6 +37,22 @@ anything with a space, a single word, `me@example.com`, `v1.2`.
 While you type, the first suggestion is "Search <engine> for …" (last when what
 you typed is an address), then bookmarks and visited pages.
 
+## Popups and links opened in a new tile
+
+- **Popups** a page opens on a click (a site's "Sign in with …", a payment
+  window) open in a window of their own, as in a browser: same cookies as the
+  tile, and `window.opener` kept, so the popup hands its result back to the page
+  and closes. This needs the runtime's popup windows
+  (`webViewCapabilities().popupWindows`, runtime 3.0.0-denext.43); on an older
+  runtime a popup opens in a new tile instead.
+- A popup with no click behind it, past 16 open at once, or a `target="_blank"`
+  link opens in a new tile beside the page, in its tile group, which takes the
+  focus. A page that asks for many gets one a second.
+- **⌘-click (Ctrl-click) or a middle click** on a link opens it in a new tile
+  beside the page, in its tile group, in the background: the tile you clicked in
+  keeps the focus. With Shift held too, the new tile takes the focus. These are
+  never held back, however fast you click.
+
 ## The Qutty start page
 
 Drawn by the tile itself, in Qutty's theme, from Qutty's own data: nothing is

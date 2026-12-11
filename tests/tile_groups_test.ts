@@ -190,6 +190,30 @@ Deno.test("groups: a link opened from a grouped tile joins its group, right afte
   assertEquals(s.focusedId, "e");
 });
 
+Deno.test("groups: a ⌘-clicked link opens in the background, beside its tile, in its group", () => {
+  const s = run([
+    { type: "groupCreate", id: G, ids: ["b"] },
+    { type: "focus", id: "b", now: 8 },
+    {
+      type: "add",
+      id: "e",
+      now: 9,
+      group: G,
+      after: "b",
+      web: { url: "https://example.org/" },
+      background: true,
+    },
+  ], four());
+  assertEquals(groupOf(s, "e"), G);
+  assertEquals(s.order, ["a", "b", "e", "c", "d"]);
+  // Tile b keeps the focus; the new one is the next most recent.
+  assertEquals(s.focusedId, "b");
+  assertEquals(s.mru.slice(0, 2), ["b", "e"]);
+  // With nothing focused it takes the focus anyway.
+  const empty = run([{ type: "add", id: "x", now: 1, background: true }]);
+  assertEquals(empty.focusedId, "x");
+});
+
 Deno.test("groups: a tile arriving from another window joins its group or a new one like it", () => {
   const def = { id: G, name: "Web", color: "green" as const };
   const entry = (id: string): TerminalEntry => ({
