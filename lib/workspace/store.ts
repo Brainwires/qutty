@@ -1603,7 +1603,8 @@ function reduceCore(
         links.bookmarksBar === before.bookmarksBar &&
         links.notifyDownloads === before.notifyDownloads &&
         links.search === before.search &&
-        links.searchCustom === before.searchCustom
+        links.searchCustom === before.searchCustom &&
+        links.httpsOnly === before.httpsOnly
       ) {
         return state;
       }

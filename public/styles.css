@@ -6997,6 +6997,55 @@ html:has(.floating-companion) body {
   justify-items: center;
   gap: calc(12px * var(--ui-scale));
 }
+/* HTTPS-Only warning interstitial (app/web-tile.tsx). */
+.web-https-warning {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  padding: calc(24px * var(--ui-scale));
+  background: var(--tile);
+  color: var(--text);
+}
+.web-https-warning-card {
+  max-width: calc(460px * var(--ui-scale));
+  padding: calc(20px * var(--ui-scale)) calc(22px * var(--ui-scale));
+  display: grid;
+  gap: calc(12px * var(--ui-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  font: calc(13px * var(--ui-scale))/1.5 var(--sans);
+}
+.web-https-warning-head {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  color: var(--amber);
+}
+.web-https-warning-head h2 {
+  margin: 0;
+  font: 600 calc(14px * var(--ui-scale))/1.3 var(--sans);
+  color: var(--text);
+}
+.web-https-warning-card p {
+  margin: 0;
+  color: var(--text-2);
+}
+.web-https-warning-card strong {
+  color: var(--text);
+}
+.web-https-warning-err {
+  font: calc(11.5px * var(--ui-scale))/1.4 var(--mono);
+  color: var(--text-3);
+}
+.web-https-warning-actions {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  margin-top: calc(4px * var(--ui-scale));
+}
 
 /* ---- The Qutty start page (app/start-page.tsx) ------------------------------------------- */
 

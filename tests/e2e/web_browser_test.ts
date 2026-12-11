@@ -1008,4 +1008,38 @@ suite("web browser", (test) => {
       await server.finished;
     }
   });
+
+  test("HTTPS-Only mode: setting upgrades http:// addresses while exempting localhost", async (app) => {
+    await withPages(async (pages) => {
+      const { web, url: localUrl } = await openPageA(app, pages);
+      // Turn on Settings → Links & web → Browser → HTTPS-Only Mode.
+      await app.openSettings("links");
+      await app.eval(() =>
+        document.querySelector<HTMLInputElement>(
+          "[data-testid=setting-browser-https-only]",
+        )!.click()
+      );
+      await waitFor(
+        async () => (await app.settings()).links.httpsOnly === true,
+        2000,
+        "httpsOnly enabled",
+      );
+      await app.closeSettings();
+      // Navigating to an http:// remote address upgrades it to https://.
+      await goTo(app, web, "http://example.com/secure-check");
+      await waitFor(
+        async () =>
+          await app.eval(
+            (s: string) =>
+              document.querySelector<HTMLInputElement>(s)?.value ?? "",
+            `${tileSel(web)} [data-testid=web-address]`,
+          ) === "https://example.com/secure-check",
+        3000,
+        "upgraded to https",
+      );
+      // Localhost remains http:// without upgrading.
+      await goTo(app, web, localUrl);
+      await shows(app, pages, web, localUrl);
+    });
+  });
 });
