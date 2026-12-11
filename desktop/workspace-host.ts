@@ -101,6 +101,8 @@ interface Workspace {
   id: string;
   name: string;
   window: string | undefined;
+  /** Whether the workspace's window is a private browsing window (lib/web/private.ts). */
+  private: boolean;
   ptys: Set<string>;
   snapshot: unknown;
   detachedAt: number | undefined;
@@ -162,7 +164,11 @@ export class WorkspaceRegistry {
    * detached. A workspace another window still shows moves to this one (denext keeps keys unique,
    * so only a reload of the same window gets here twice).
    */
-  join(windowId: string, key: string | undefined): {
+  join(
+    windowId: string,
+    key: string | undefined,
+    opts?: { private?: boolean },
+  ): {
     id: string;
     name: string;
     snapshot: unknown;
@@ -176,6 +182,7 @@ export class WorkspaceRegistry {
         id,
         name: `Workspace ${++this.#named}`,
         window: undefined,
+        private: opts?.private === true,
         ptys: new Set(),
         snapshot: null,
         detachedAt: undefined,
@@ -183,6 +190,8 @@ export class WorkspaceRegistry {
         departed: new Set(),
       };
       this.#workspaces.set(id, ws);
+    } else if (opts?.private !== undefined) {
+      ws.private = opts.private;
     }
     const before = this.#byWindow.get(windowId);
     if (before !== undefined && before !== id) this.#detach(before);
@@ -205,6 +214,12 @@ export class WorkspaceRegistry {
   /** The workspace window `windowId` shows, if it joined one. */
   workspaceOfWindow(windowId: string): string | undefined {
     return this.#byWindow.get(windowId);
+  }
+
+  /** Whether window `windowId` shows a private workspace (lib/web/private.ts). */
+  isPrivateWindow(windowId: string): boolean {
+    const id = this.#byWindow.get(windowId);
+    return id !== undefined && this.#workspaces.get(id)?.private === true;
   }
 
   /** The window showing workspace `id` (`undefined` when it is detached or unknown). */
@@ -636,6 +651,7 @@ export class WorkspaceRegistry {
       id: ws.id,
       name: ws.name,
       window: undefined,
+      private: false,
       ptys: new Set(),
       snapshot: ws.snapshot ?? null,
       detachedAt: this.#now(),

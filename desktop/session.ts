@@ -39,7 +39,7 @@ import {
   type DesktopConfirmOptions,
   type DesktopExtensionHost,
 } from "denext/desktop";
-import { emptyInput, objectSchema, str } from "./schema.ts";
+import { emptyInput, objectSchema, optBool, str } from "./schema.ts";
 import {
   type BusyTile,
   type WorkspaceInfo,
@@ -151,6 +151,11 @@ const saveInput = objectSchema<
 const idInput = objectSchema<{ id: string }>((v, issues) => ({
   id: str(v, "id", issues, 64),
 }));
+
+const joinInput = objectSchema<{ private?: boolean }>((v, issues) => {
+  const isPrivate = optBool(v, "private", issues);
+  return isPrivate === undefined ? {} : { private: isPrivate };
+});
 
 const endWindowInput = objectSchema<{ confirm: boolean }>((v, issues) => {
   if (v.confirm !== undefined && typeof v.confirm !== "boolean") {
@@ -679,8 +684,8 @@ export default defineDesktopExtension({
   methods: {
     /** Show the calling window's workspace: its snapshot and its terminals, attached here. */
     join: {
-      input: emptyInput,
-      handler: async (_args: unknown, ctx): Promise<SessionJoin> => {
+      input: joinInput,
+      handler: async (args: unknown, ctx): Promise<SessionJoin> => {
         // The shells the last quit kept are adopted first (desktop/kept-shells.ts).
         await shellKeeper().ready;
         // What this launch opens is known (desktop/layouts.ts, decided by desktop.ts).
@@ -703,7 +708,9 @@ export default defineDesktopExtension({
             }),
           });
         }
-        const joined = workspaces.join(window, key);
+        const isPrivate =
+          (args as { private?: boolean } | undefined)?.private === true;
+        const joined = workspaces.join(window, key, { private: isPrivate });
         // Tiles moved here that no page has shown yet join the snapshot (desktop/tile-move.ts).
         const pending = workspaces.takeArrivals(joined.id);
         const snapshot = withArrivals(

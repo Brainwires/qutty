@@ -360,3 +360,18 @@ Deno.test("hub routing: tiles and closes to every window, an agent's question to
   r.windowClosed("w2");
   assertEquals(hubEventTarget(r, "companion", {}), {});
 });
+
+Deno.test("workspaces: private window flag is tracked across join and close", () => {
+  const { r } = registry();
+  r.join("main", "main");
+  r.join("w-priv", "ws-priv", { private: true });
+  assertEquals(r.isPrivateWindow("main"), false);
+  assertEquals(r.isPrivateWindow("w-priv"), true);
+  assertEquals(r.isPrivateWindow("unknown"), false);
+  // Reloading keeps the private flag.
+  r.join("w-priv", "ws-priv", { private: true });
+  assertEquals(r.isPrivateWindow("w-priv"), true);
+  // Closing drops the window mapping.
+  r.windowClosed("w-priv");
+  assertEquals(r.isPrivateWindow("w-priv"), false);
+});

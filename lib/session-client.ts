@@ -303,14 +303,18 @@ export function createDesktopSession(deps: {
     multiWindow: true,
     async join() {
       deps.listen();
-      const joined: SessionJoin = await ext.join({});
+      const isPrivate =
+        privateWindowId(globalThis.location?.search ?? "") !== undefined;
+      const joined: SessionJoin = await ext.join(
+        isPrivate ? { private: true } : {},
+      );
       for (const p of joined.ptys) deps.adopt(p.id, p.seq);
       // The Window menu lists the windows (and Reopen Closed Window the closed ones) by title:
       // Denext follows `document.title`, and `setWindowTitle` sets the window's own. A private
       // window says so (lib/web/private.ts).
       const title = privateTitle(
         workspaceTitle(joined.workspace.name),
-        privateWindowId(globalThis.location?.search ?? "") !== undefined,
+        isPrivate,
       );
       if (typeof document !== "undefined") document.title = title;
       void win.setWindowTitle(title).catch(() => {});

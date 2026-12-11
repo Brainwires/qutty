@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Default browser: links opened from other apps now skip private windows and
+  open in the most recently used normal window (or a new window if only private
+  windows are open).
+
 ## 0.8.38 — 2026-12-10
 
 - Qutty can be your default web browser (docs/browser.md): Settings → Links &
