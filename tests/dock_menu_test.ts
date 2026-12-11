@@ -498,6 +498,7 @@ Deno.test("page: the Dock menu's commands run in order, none while a dialog is u
     agentChat: () => void ran.push("chat"),
     codexChat: () => void ran.push("codex"),
     agentTerminal: (name: string) => void ran.push(`terminal ${name}`),
+    openUrl: (url: string) => void ran.push(`web ${url}`),
   };
   runDockCommands(
     [
@@ -506,6 +507,7 @@ Deno.test("page: the Dock menu's commands run in order, none while a dialog is u
       "codexChat",
       "claudeTerminal",
       "codexTerminal",
+      { openUrl: "https://example.org/" },
     ],
     handlers,
     false,
@@ -516,8 +518,14 @@ Deno.test("page: the Dock menu's commands run in order, none while a dialog is u
     "codex",
     "terminal claude",
     "terminal codex",
+    "web https://example.org/",
   ];
   assertEquals(ran, all);
-  runDockCommands(["newTerminal"], handlers, true);
-  assertEquals(ran, all);
+  // A dialog is up: the menu's commands are dropped, a web link from the OS still opens.
+  runDockCommands(
+    ["newTerminal", { openUrl: "https://deno.com/" }],
+    handlers,
+    true,
+  );
+  assertEquals(ran, [...all, "web https://deno.com/"]);
 });

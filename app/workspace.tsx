@@ -184,6 +184,7 @@ import { useProfiles } from "./use-profiles.ts";
 import { isDefaultProfile } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
+import { parseWebUrl } from "../lib/web/url.ts";
 import { privateQuery } from "../lib/web/private.ts";
 import { searchEngineLabel, searchTemplate } from "../lib/web/search.ts";
 import { denextWebViews } from "../lib/web/native-engine.ts";
@@ -1606,6 +1607,10 @@ function WorkspaceView() {
       agentChat: () => agentTiles.openLaunch(),
       codexChat: () => agentTiles.openLaunch("codex"),
       agentTerminal: launcher.launchAgent,
+      // A link the OS handed Qutty as the browser (desktop/open-url.ts): a web tile, focused.
+      openUrl: (url) => {
+        if (parseWebUrl(url)) void openWebTile(url);
+      },
     },
     modalOpen,
   });

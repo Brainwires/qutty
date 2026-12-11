@@ -41,14 +41,16 @@ import { terminals } from "./tray.ts";
 /**
  * What a Dock menu item asks the frontmost window's page to do: New Terminal, Coding → Claude
  * Code (`agentChat`) or Codex (`codexChat`), Terminal → Claude Code (`claudeTerminal`) or Codex
- * (`codexTerminal`).
+ * (`codexTerminal`). The same queue carries a web link the OS handed Qutty as a browser
+ * (`openUrl`, desktop/open-url.ts): a new web tile showing it.
  */
 export type DockCommand =
   | "newTerminal"
   | "agentChat"
   | "codexChat"
   | "claudeTerminal"
-  | "codexTerminal";
+  | "codexTerminal"
+  | { openUrl: string };
 
 /** A Dock menu entry before it goes to the runtime. */
 export type DockMenuEntry =

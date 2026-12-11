@@ -1,11 +1,21 @@
-// Settings → Links & web → Browser: the web tiles' home page (the Qutty start page, a web page, or
-// Blank), the default search engine (a built-in one, or a custom https URL template with `%s`:
-// lib/web/search.ts), the bookmarks bar, download notifications, and a word on private windows.
+// Settings → Links & web → Browser: whether Qutty is the default browser (and a button to make it
+// so: lib/web/default-browser.ts; the desktop app only), the web tiles' home page (the Qutty start
+// page, a web page, or Blank), the default search engine (a built-in one, or a custom https URL
+// template with `%s`: lib/web/search.ts), the bookmarks bar, download notifications, and a word
+// on private windows.
 // The values live in Settings → Links' store (lib/links.ts `LinkSettings`), as they did before
 // this section, so saved settings carry over.
 
-import { useState } from "denext";
+import { useEffect, useState } from "denext";
+import * as desktopApp from "denext/desktop/app";
 import type { LinkSettings } from "../lib/links.ts";
+import {
+  canAskToBeDefault,
+  defaultBrowserFailure,
+  defaultBrowserText,
+  type DefaultBrowserView,
+  setOutcomeText,
+} from "../lib/web/default-browser.ts";
 import {
   SEARCH_ENGINES,
   type SearchEngineId,
@@ -43,6 +53,7 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
 
   return (
     <div class="browser-settings" data-testid="browser-settings">
+      <DefaultBrowserField platform={props.platform} />
       <label class="field">
         <span class="field-label">Home page</span>
         <select
@@ -173,6 +184,76 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
           work as usual: privacy applies to web pages only.
         </span>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Default browser: the OS's answer, and "Make Qutty the default browser" while it is not (macOS
+ * asks the user to confirm; Windows opens Settings → Default apps, so the status is asked again
+ * when the window takes the focus). Hidden off the desktop app.
+ */
+function DefaultBrowserField(props: { platform: "mac" | "other" | "win" }) {
+  const [view, setView] = useState<DefaultBrowserView>({ kind: "loading" });
+  const [note, setNote] = useState("");
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const read = () =>
+      desktopApp.defaultBrowserStatus().then(
+        (status) => live && setView({ kind: "status", status }),
+        (err) => live && setView(defaultBrowserFailure(err)),
+      );
+    read();
+    globalThis.addEventListener?.("focus", read);
+    return () => {
+      live = false;
+      globalThis.removeEventListener?.("focus", read);
+    };
+  }, []);
+  if (view.kind === "hidden" || view.kind === "loading") return null;
+  const status = view.kind === "status" ? view.status : null;
+  const ask = async () => {
+    setAsking(true);
+    setNote("");
+    try {
+      const outcome = await desktopApp.setAsDefaultBrowser();
+      setView({ kind: "status", status: outcome.status });
+      setNote(setOutcomeText(outcome));
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAsking(false);
+    }
+  };
+  return (
+    <div class="field" data-testid="browser-default">
+      <span class="field-label">Default browser</span>
+      <span class="field-hint" data-testid="browser-default-status">
+        {status
+          ? defaultBrowserText(status)
+          : view.kind === "note" && view.text}
+      </span>
+      {status && canAskToBeDefault(status, props.platform) && (
+        <button
+          type="button"
+          class="btn-quiet"
+          data-testid="browser-default-set"
+          disabled={asking}
+          onClick={() => void ask()}
+        >
+          Make Qutty the default browser
+        </button>
+      )}
+      {status && !status.isDefault && !status.canSet &&
+        props.platform !== "win" && status.reason && (
+        <span class="field-hint">{status.reason}</span>
+      )}
+      {note && (
+        <span class="field-hint" role="status">
+          {note}
+        </span>
+      )}
     </div>
   );
 }

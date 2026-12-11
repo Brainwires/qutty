@@ -33,6 +33,13 @@ export default {
       restoreWindows: false,
 
       maxWindows: 16,
+      // A web browser: the package declares Qutty one (macOS Info.plist URL and document types,
+      // the MSI's Default Programs entry, the .desktop entry's MimeType), so the OS offers it as
+      // the default browser. Settings → Links & web → Browser shows whether it is and makes it so
+      // (the page's `defaultBrowser` capability); the http(s) links the OS hands it open in a web
+      // tile of the window used last, or a new window (desktop.ts, `onOpenUrl`); an HTML file
+      // opened with it reaches the page's `onOpenFile`.
+      webBrowser: true,
     },
     // What the Linux packages say about the app (scripts/package-linux.ts; the release builds
     // `--format tar.gz,deb,appimage`). The window is WebKitGTK (the `webview` backend): the .deb

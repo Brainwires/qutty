@@ -10,6 +10,14 @@ shows local development pages only; other pages offer the default browser.
 
 ## Settings → Links & web → Browser
 
+- **Default browser** (the desktop app): whether Qutty is the system's default
+  web browser, and **Make Qutty the default browser** while it is not. macOS
+  asks you to confirm; Windows lets only you choose, so the button opens
+  Settings → Default apps at Qutty (the status is read again when you come
+  back); Linux sets it with `xdg-settings`. The package declares Qutty a browser
+  (`desktop.app.webBrowser`: the Info.plist URL and document types, the MSI's
+  Default Programs entry, the `.desktop` entry's MimeType), so an unpackaged dev
+  run says it cannot be the default.
 - **Home page:** what a new web tile and its Home button show.
   - **Qutty start page** (the default for a new install).
   - **A web page…:** any http(s) address.
@@ -36,6 +44,16 @@ anything with a space, a single word, `me@example.com`, `v1.2`.
 
 While you type, the first suggestion is "Search <engine> for …" (last when what
 you typed is an address), then bookmarks and visited pages.
+
+## Links from other apps
+
+With Qutty as the default browser (or a link opened with it), an http(s) link
+another app opens goes to a new web tile in the Qutty window you used last,
+which comes to the front. With no window open (Qutty in the tray, say) a new
+window opens with it. A link that starts Qutty opens in its first window.
+
+An HTML file opened with Qutty does not open yet: web tiles show http(s) pages
+only, and the runtime's web views cannot load a file.
 
 ## Popups and links opened in a new tile
 

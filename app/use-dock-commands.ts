@@ -2,7 +2,8 @@
 // Terminal, Terminal → Claude Code / Codex and Coding → Claude Code / Codex chosen in the Dock
 // menu reach the frontmost window's page, which takes them once it is up (a window the Dock menu
 // just opened included) and whenever it is told more wait. Each command is taken once, so a
-// reload never runs one again.
+// reload never runs one again. A web link the OS hands Qutty as a browser comes the same way
+// (desktop/open-url.ts).
 
 import { useEffect, useRef } from "denext";
 import type { DockCommand, DockCommands } from "../lib/session-client.ts";
@@ -17,20 +18,27 @@ export interface DockCommandHandlers {
   codexChat(): void;
   /** Terminal → Claude Code or Codex: the tool in a new terminal, as the `+` menu starts it. */
   agentTerminal(name: "claude" | "codex"): void;
+  /**
+   * A web link the OS handed Qutty as a browser (desktop/open-url.ts): a new web tile showing
+   * `url` (an http(s) URL the app process checked).
+   */
+  openUrl(url: string): void;
 }
 
 /**
  * Run `commands` through `handlers`, in order. While a modal dialog has the keyboard they are
- * dropped, as the native menus' items are (lib/workspace/menus.ts `menuActionAllowed`).
+ * dropped, as the native menus' items are (lib/workspace/menus.ts `menuActionAllowed`), but a web
+ * link from the OS: it opens its tile behind the dialog rather than being lost.
  */
 export function runDockCommands(
   commands: readonly DockCommand[],
   handlers: DockCommandHandlers,
   modalOpen: boolean,
 ): void {
-  if (modalOpen) return;
   for (const command of commands) {
-    if (command === "newTerminal") handlers.newTerminal();
+    if (typeof command === "object") handlers.openUrl(command.openUrl);
+    else if (modalOpen) continue;
+    else if (command === "newTerminal") handlers.newTerminal();
     else if (command === "agentChat") handlers.agentChat();
     else if (command === "codexChat") handlers.codexChat();
     else if (command === "claudeTerminal") handlers.agentTerminal("claude");
