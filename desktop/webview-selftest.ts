@@ -137,6 +137,28 @@ async function waitInitialLoad(
   await next;
 }
 
+/** Wait until `view.state().title` reaches `expected` (WKWebView's title KVO can trail `load: complete`). */
+async function waitForTitle(
+  view: WebViewHandle,
+  expected: string,
+  label: string,
+): Promise<Awaited<ReturnType<WebViewHandle["state"]>>> {
+  let off: (() => void) | undefined;
+  const ready = new Promise<void>((resolve) => {
+    off = view.on("title", (e) => {
+      if (e.title === expected) resolve();
+    });
+  });
+  try {
+    const cur = await view.state();
+    if (cur.title === expected) return cur;
+    await within(label, ready);
+    return await view.state();
+  } finally {
+    off?.();
+  }
+}
+
 /** Return a localhost port that is guaranteed to refuse connections right now. */
 function closedLocalPort(): number {
   const l = Deno.listen({ hostname: "127.0.0.1", port: 0 });
@@ -213,7 +235,7 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
     await within("setForwardKeys", view.setForwardKeys(keys));
     await waitInitialLoad(view, "page1", (u) => u === page1, log);
 
-    const state = await view.state();
+    const state = await waitForTitle(view, "Qutty Native Smoke", "page1 title");
     const title = await within(
       "evaluate title",
       view.evaluate<string>("document.title"),
@@ -296,14 +318,14 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
     const nav2 = waitForNextLoad(view, "page2", (u) => u === page2, log);
     await within("navigate page2", view.navigate(page2));
     await nav2;
-    const s2 = await view.state();
+    const s2 = await waitForTitle(view, "Second Page", "page2 title");
     if (s2.title !== "Second Page" || !s2.canGoBack) {
       throw new Error(`page2 state: ${JSON.stringify(s2)}`);
     }
     const backDone = waitForNextLoad(view, "back", (u) => u === page1, log);
     await within("back", view.back());
     await backDone;
-    const sBack = await view.state();
+    const sBack = await waitForTitle(view, "Qutty Native Smoke", "back title");
     if (!sBack.canGoForward || sBack.title !== "Qutty Native Smoke") {
       throw new Error(`back state: ${JSON.stringify(sBack)}`);
     }
