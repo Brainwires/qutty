@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Qutty can be your default web browser (docs/browser.md): Settings → Links &
+  web → Browser shows whether it is and has "Make Qutty the default browser"
+  (macOS asks you to confirm; on Windows it opens Settings → Default apps). A
+  link another app opens goes to a new web tile in the window you used last, or
+  a new window when none is open, a link that starts Qutty included. HTML files
+  opened with Qutty do not open yet.
+- Web tiles: a page's popups (a site's "Sign in with …") open in a window of
+  their own, as in a browser, keeping the page's login and handing their result
+  back. ⌘-click (Ctrl-click) or a middle click on a link opens it in a new tile
+  in the background; with Shift too, in a new tile that takes the focus.
+- History → Clear browsing data… also clears cookies and site data, the cache
+  and the web view's own history, for the chosen time range, in the window's
+  profile. Deleting a profile clears its cookies, site data and cache.
+- macOS: the window's close / minimize / zoom buttons are centred on the
+  switcher bar again.
+- Runtime 3.0.0-denext.43 (was .42), pinned in deno.json, on Denext 4.27.0 (was
+  4.26.0): popup windows, new-tab dispositions, clearBrowsingData, the default
+  browser, and the traffic-light placement fix.
+
 ## 0.8.37 — 2026-12-09
 
 - Release signing reads the provisioning profile without plutil, whose output
