@@ -45,8 +45,11 @@ import {
 } from "denext/desktop/window";
 import { windowButtonPosition } from "../lib/workspace/window-buttons.ts";
 
-/** Centre the macOS traffic lights on the top bar; off while Denext's placement is wrong. */
-const CENTRE_WINDOW_BUTTONS = false;
+/**
+ * Centre the macOS traffic lights on the top bar (runtime 3.0.0-denext.43 places them right; it
+ * was off on .42, whose placement moved them up).
+ */
+const CENTRE_WINDOW_BUTTONS = true;
 import { computeLayout, type Rect } from "../lib/layout/mod.ts";
 import { getPtyBackend, isDesktop } from "../lib/pty-client.ts";
 import { TerminalManager } from "../lib/terminal-manager.ts";
