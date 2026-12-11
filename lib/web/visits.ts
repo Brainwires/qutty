@@ -20,7 +20,7 @@ import {
   cleanTitle,
   searchBookmarks,
 } from "./bookmarks.ts";
-import { fillSearchTemplate, looksLikeAddress } from "./url.ts";
+import { fillSearchTemplate, looksLikeAddress, parseWebUrl } from "./url.ts";
 
 /** One visited page. */
 export interface Visit {
@@ -215,6 +215,74 @@ export function addressSuggestions(
   };
   const rest = suggest(text, bookmarks, visits, limit - 1);
   return looksLikeAddress(text) ? [...rest, row] : [row, ...rest];
+}
+
+/** An inline autocomplete suggestion for the address field. */
+export interface InlineCompletion {
+  /** The unselected prefix the user typed (preserving their casing). */
+  prefix: string;
+  /** The remaining characters to show selected after `prefix`. */
+  suffix: string;
+  /** The full URL to navigate to when Enter is pressed. */
+  url: string;
+}
+
+/**
+ * Inline URL completion for what the user has typed in the address field, like Safari and Chrome:
+ * finds the top bookmark or visited page in `suggestions` whose URL (or bare host/path) starts
+ * with `input`. Before the user types a `/`, completes to the host root first (`git` → `github.com`
+ * → `https://github.com/`); once they type a `/`, completes the full path. Returns `null` for
+ * empty input, input containing spaces, or when no suggestion prefix-matches.
+ */
+export function inlineCompletion(
+  input: string,
+  suggestions: readonly Suggestion[],
+): InlineCompletion | null {
+  if (!input || /\s/.test(input)) return null;
+  const lower = input.toLowerCase();
+  const hasScheme = /^https?:\/\//i.test(input);
+  for (const s of suggestions) {
+    if (s.kind === "search") continue;
+    const parsed = parseWebUrl(s.url);
+    if (!parsed) continue;
+    if (hasScheme) {
+      const full = s.url;
+      if (
+        full.toLowerCase().startsWith(lower) && full.length > input.length
+      ) {
+        return {
+          prefix: input,
+          suffix: full.slice(input.length),
+          url: full,
+        };
+      }
+      continue;
+    }
+    const bare = bareUrl(s.url);
+    const bareLower = bare.toLowerCase();
+    if (!bareLower.startsWith(lower)) continue;
+    const slash = bare.indexOf("/");
+    const bareHost = slash >= 0 ? bare.slice(0, slash) : bare;
+    // Before typing a path slash, complete to the host root first (as Chrome and Safari do).
+    if (!input.includes("/") && bareHost.length > input.length) {
+      return {
+        prefix: input,
+        suffix: bareHost.slice(input.length),
+        url: `${parsed.origin}/`,
+      };
+    }
+    const cleanBare = bare.endsWith("/") && bare.length > bareHost.length + 1
+      ? bare
+      : bare.replace(/\/$/, "");
+    if (cleanBare.length > input.length) {
+      return {
+        prefix: input,
+        suffix: cleanBare.slice(input.length),
+        url: s.url,
+      };
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------------------------

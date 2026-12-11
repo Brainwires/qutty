@@ -404,6 +404,11 @@ class NativeView implements WebViewHandle {
   readonly #downloads = new Map<number, WebViewDownloadItem>();
   /** The permission requests waiting for the tile's answer. */
   readonly #permissions = new Map<number, (allow: boolean) => void>();
+  /** Popup windows opened by this page (`allowPopups: "window"`), closed with this view. */
+  readonly #popups = new Map<
+    Pick<DenextWebView, "close" | "on">,
+    () => void
+  >();
 
   constructor(raw: RawWebView, host: HTMLElement, shared: Shared) {
     this.#raw = raw;
@@ -428,8 +433,12 @@ class NativeView implements WebViewHandle {
         (e) => this.#onFocus(e.focused === true, e.reason),
       ),
       raw.on("new-window", (e) => {
-        // A popup open in a window of its own (`allowPopups: "window"`) is the engine's.
-        if (e.disposition === "popup-window") return;
+        // A popup open in a window of its own (`allowPopups: "window"`) is tracked so it closes
+        // when its opener tile closes (and dropped once it closes on its own).
+        if (e.disposition === "popup-window") {
+          if (e.webView) this.#trackPopup(e.webView);
+          return;
+        }
         this.#emit("new-window", { url: e.url, disposition: e.disposition });
       }),
       raw.on("keydown", (e) =>
@@ -824,6 +833,29 @@ class NativeView implements WebViewHandle {
     return () => void set.delete(fn);
   }
 
+  /** Track a popup window opened by this view (or one of its popups) so it closes with it. */
+  #trackPopup(popup: Pick<DenextWebView, "close" | "on">): void {
+    if (this.#closed) {
+      void popup.close().catch(() => {});
+      return;
+    }
+    if (this.#popups.has(popup)) return;
+    const offNested = popup.on("new-window", (e) => {
+      if (e.disposition === "popup-window" && e.webView) {
+        this.#trackPopup(e.webView);
+      }
+    });
+    const offClosed = popup.on("closed", () => {
+      this.#popups.delete(popup);
+      offNested();
+      offClosed();
+    });
+    this.#popups.set(popup, () => {
+      offNested();
+      offClosed();
+    });
+  }
+
   /** The view is gone (its `close()`, or its window closed): `closed` once, then nothing. */
   #finish(): void {
     if (this.#closed) return;
@@ -831,6 +863,11 @@ class NativeView implements WebViewHandle {
     this.#attachment?.detach();
     this.#attachment = null;
     for (const off of this.#offs) off();
+    for (const [popup, off] of this.#popups) {
+      off();
+      void popup.close().catch(() => {});
+    }
+    this.#popups.clear();
     // What still waits is refused (the runtime ends the downloads: `done` with `cancelled`).
     for (const resolve of this.#permissions.values()) resolve(false);
     this.#permissions.clear();

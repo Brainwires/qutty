@@ -28,10 +28,14 @@
 // an HTML overlay, so a native view shows its snapshot meanwhile. No timers: the loading bar and
 // the held press are CSS animations.
 
-import { useEffect, useRef, useState } from "denext";
+import { useEffect, useLayoutEffect, useRef, useState } from "denext";
 import { addBookmark, bookmarksFor } from "../lib/web/bookmarks.ts";
 import { hostLabel, parseWebUrl } from "../lib/web/url.ts";
-import { addressSuggestions, type Suggestion } from "../lib/web/visits.ts";
+import {
+  addressSuggestions,
+  inlineCompletion,
+  type Suggestion,
+} from "../lib/web/visits.ts";
 import { zoomLabel } from "../lib/web/zoom.ts";
 import {
   downloadButtons,
@@ -42,6 +46,7 @@ import {
 import { permissionsLabel } from "../lib/web/site-permissions.ts";
 import { BookmarkPopover } from "./bookmark-popover.tsx";
 import { BookmarksBar } from "./bookmarks-bar.tsx";
+import { SiteSettingsPopover } from "./site-settings-popover.tsx";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import { type Anchor, type MenuEntry, PopupMenu } from "./web-menu.tsx";
 import { WebIcon, type WebIconName } from "./web-icons.tsx";
@@ -298,13 +303,18 @@ function AddressField(props: { view: WebTileView }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [pick, setPick] = useState(-1);
+  // Inline URL completion is only offered on forward typing at the end (never after Backspace/Delete).
+  const [allowComplete, setAllowComplete] = useState(false);
   // Escape closed the list: it stays closed until the text changes.
   const [listClosed, setListClosed] = useState(false);
   // A click that focuses the field selects its text (the mouseup would undo the selection).
   const selectedOnFocus = useRef(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const starRef = useRef<HTMLButtonElement | null>(null);
+  const secRef = useRef<HTMLButtonElement | null>(null);
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const [starId, setStarId] = useState<string | null>(null);
+  const [siteOpen, setSiteOpen] = useState(false);
 
   const url = view.url;
   const parsed = parseWebUrl(url);
@@ -312,6 +322,27 @@ function AddressField(props: { view: WebTileView }) {
   const suggestions: Suggestion[] = editing && draft !== null && !listClosed
     ? addressSuggestions(draft, bookmarks, visits, view.search, 8)
     : [];
+  const completion = editing && allowComplete && pick < 0 && draft !== null
+    ? inlineCompletion(draft, suggestions)
+    : null;
+  const shownValue = completion
+    ? `${completion.prefix}${completion.suffix}`
+    : (draft ?? url);
+
+  // Sync the DOM input value and select the inline completion suffix (the virtual DOM skips
+  // writing `.value` when consecutive matching keystrokes produce the exact same completed URL).
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el || !completion || document.activeElement !== el) return;
+    const full = `${completion.prefix}${completion.suffix}`;
+    if (el.value !== full) el.value = full;
+    el.setSelectionRange(completion.prefix.length, full.length);
+  }, [completion?.prefix, completion?.suffix]);
+
+  // Navigating away from an http(s) page (e.g. to the start page) closes site settings.
+  useEffect(() => {
+    if (!parsed && siteOpen) setSiteOpen(false);
+  }, [parsed === null, siteOpen]);
 
   // ⌘D or the star: the page is bookmarked (on the bar) and its popover opens.
   useEffect(() => {
@@ -335,6 +366,7 @@ function AddressField(props: { view: WebTileView }) {
     if (view.navigate(text)) {
       setDraft(null);
       setPick(-1);
+      setAllowComplete(false);
       focusBodyOf(field);
     }
   };
@@ -350,15 +382,24 @@ function AddressField(props: { view: WebTileView }) {
       ref={pillRef}
     >
       {parsed && (
-        <span
+        <button
+          type="button"
+          ref={secRef}
           class={`web-security${
             parsed.protocol === "https:" ? "" : " is-insecure"
-          }`}
+          }${siteOpen ? " is-open" : ""}`}
           data-testid="web-security"
           data-secure={parsed.protocol === "https:" ? "true" : "false"}
+          aria-label="Site settings"
+          aria-haspopup="dialog"
+          aria-expanded={siteOpen}
           title={parsed.protocol === "https:"
-            ? "Secure connection (https)"
-            : "Not secure: this page is not sent over https"}
+            ? "Connection is secure (HTTPS) — click for site settings"
+            : "Not secure (HTTP) — click for site settings"}
+          onClick={(e) => {
+            e.stopPropagation();
+            setSiteOpen((open) => !open);
+          }}
         >
           <WebIcon
             name={parsed.protocol === "https:" ? "lock" : "warn"}
@@ -367,10 +408,11 @@ function AddressField(props: { view: WebTileView }) {
           {parsed.protocol !== "https:" && (
             <span class="web-security-label">Not secure</span>
           )}
-        </span>
+        </button>
       )}
       <span class="web-address-wrap">
         <input
+          ref={inputRef}
           type="text"
           class={`web-address${hostAt >= 0 ? " is-pretty" : ""}`}
           data-testid="web-address"
@@ -379,10 +421,10 @@ function AddressField(props: { view: WebTileView }) {
           role="combobox"
           aria-expanded={suggestions.length > 0}
           aria-controls="web-suggest"
-          aria-autocomplete="list"
+          aria-autocomplete="both"
           spellcheck={false}
           autocomplete="off"
-          value={draft ?? url}
+          value={shownValue}
           onFocus={(e) => {
             (e.target as HTMLInputElement).select();
             selectedOnFocus.current = true;
@@ -393,14 +435,23 @@ function AddressField(props: { view: WebTileView }) {
             selectedOnFocus.current = false;
           }}
           onInput={(e) => {
-            setDraft((e.target as HTMLInputElement).value);
+            const el = e.target as HTMLInputElement;
+            const ev = e as unknown as InputEvent;
+            const next = el.value;
+            const deleting = typeof ev.inputType === "string" &&
+              ev.inputType.startsWith("delete");
+            const atEnd = el.selectionStart === next.length &&
+              el.selectionEnd === next.length;
+            setDraft(next);
             setPick(-1);
             setListClosed(false);
+            setAllowComplete(!deleting && !ev.isComposing && atEnd);
           }}
           onBlur={() => {
             setDraft(null);
             setEditing(false);
             setPick(-1);
+            setAllowComplete(false);
             setListClosed(false);
             selectedOnFocus.current = false;
           }}
@@ -408,18 +459,30 @@ function AddressField(props: { view: WebTileView }) {
             const field = e.target as HTMLInputElement;
             if (e.key === "ArrowDown" && suggestions.length) {
               e.preventDefault();
+              setAllowComplete(false);
               setPick((p) => (p + 1) % suggestions.length);
             } else if (e.key === "ArrowUp" && suggestions.length) {
               e.preventDefault();
+              setAllowComplete(false);
               setPick((p) => (p <= 0 ? suggestions.length - 1 : p - 1));
+            } else if (
+              (e.key === "ArrowRight" || e.key === "End") && completion
+            ) {
+              // Accepting the inline completion moves the caret to the end without navigating.
+              setDraft(`${completion.prefix}${completion.suffix}`);
+              setAllowComplete(false);
             } else if (e.key === "Enter") {
               e.preventDefault();
-              go(suggestions[pick]?.url ?? draft ?? url, field);
+              const target = pick >= 0
+                ? suggestions[pick]?.url
+                : completion?.url ?? draft ?? url;
+              go(target ?? url, field);
             } else if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();
-              if (suggestions.length) {
+              if (suggestions.length || completion) {
                 setListClosed(true);
+                setAllowComplete(false);
                 setPick(-1);
                 return;
               }
@@ -454,6 +517,28 @@ function AddressField(props: { view: WebTileView }) {
           {zoomLabel(view.zoom)}
         </button>
       )}
+      {parsed && view.embeddable && (
+        <button
+          type="button"
+          class={`web-reader-btn${
+            view.reader.status !== "off" ? " is-on" : ""
+          }`}
+          data-testid="web-reader-btn"
+          aria-label={view.reader.status !== "off"
+            ? "Exit Reader view"
+            : "Show Reader view"}
+          aria-pressed={view.reader.status !== "off"}
+          title={view.reader.status !== "off"
+            ? "Exit Reader view"
+            : "Show Reader view"}
+          onClick={(e) => {
+            e.stopPropagation();
+            view.toggleReader();
+          }}
+        >
+          <WebIcon name="reader" size={13} />
+        </button>
+      )}
       {parsed && (
         <button
           type="button"
@@ -479,6 +564,17 @@ function AddressField(props: { view: WebTileView }) {
           onGo={(s) => {
             const field = pillRef.current?.querySelector("input");
             if (field) go(s.url, field);
+          }}
+        />
+      )}
+      {siteOpen && parsed && secRef.current && (
+        <SiteSettingsPopover
+          view={view}
+          anchor={rectOf(secRef.current)}
+          toggleRef={secRef}
+          onClose={() => {
+            setSiteOpen(false);
+            view.focusPage();
           }}
         />
       )}

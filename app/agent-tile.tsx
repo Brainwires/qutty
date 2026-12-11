@@ -152,12 +152,7 @@ import {
 import { shortTokens } from "../lib/agent/claude-stream.ts";
 import { sessionChanges } from "../lib/agent/changes.ts";
 import type { AgentPreset } from "../lib/agent/presets.ts";
-import {
-  highlight,
-  type MdInline,
-  parseInline,
-  parseMarkdown,
-} from "../lib/agent/markdown.ts";
+import { Markdown } from "./markdown.tsx";
 import { lastReply } from "../lib/agent/prompt-box.ts";
 import {
   isPlanApproval,
@@ -2047,101 +2042,6 @@ function permissionAlways(
     label: alwaysLabel(rule, cwd),
     title: `Allow ${ruleText(rule, cwd)} for the rest of this session`,
   };
-}
-
-// ---------------------------------------------------------------------------------------------
-// Markdown
-// ---------------------------------------------------------------------------------------------
-
-function Inline(props: { text: string; openUrl(url: string): void }) {
-  return (
-    <>
-      {parseInline(props.text).map((r: MdInline, i) => {
-        switch (r.kind) {
-          case "text":
-            return r.text;
-          case "code":
-            return <code key={i} class="md-code">{r.text}</code>;
-          case "strong":
-            return <strong key={i}>{r.text}</strong>;
-          case "em":
-            return <em key={i}>{r.text}</em>;
-          case "link":
-            return (
-              <a
-                key={i}
-                href={r.href}
-                class="md-link"
-                title={r.href}
-                onClick={(e) => {
-                  e.preventDefault();
-                  props.openUrl(r.href);
-                }}
-              >
-                {r.text}
-              </a>
-            );
-        }
-      })}
-    </>
-  );
-}
-
-function Markdown(props: { text: string; openUrl(url: string): void }) {
-  const blocks = parseMarkdown(props.text);
-  return (
-    <div class="md">
-      {blocks.map((b, i): ReactNode => {
-        switch (b.kind) {
-          case "heading":
-            return (
-              <div key={i} class={`md-h md-h${Math.min(b.level, 3)}`}>
-                <Inline text={b.text} openUrl={props.openUrl} />
-              </div>
-            );
-          case "paragraph":
-            return (
-              <p key={i} class="md-p">
-                <Inline text={b.text} openUrl={props.openUrl} />
-              </p>
-            );
-          case "list":
-            return (
-              <div key={i} class="md-list">
-                {b.items.map((item, j) => (
-                  <div class="md-li" key={j}>
-                    <span class="md-li-mark">
-                      {b.ordered ? `${b.start + j}.` : "-"}
-                    </span>
-                    <span>
-                      <Inline text={item} openUrl={props.openUrl} />
-                    </span>
-                  </div>
-                ))}
-              </div>
-            );
-          case "quote":
-            return (
-              <div key={i} class="md-quote">
-                <Inline text={b.text} openUrl={props.openUrl} />
-              </div>
-            );
-          case "rule":
-            return <div key={i} class="md-rule" />;
-          case "code":
-            return (
-              <pre key={i} class="md-pre" data-lang={b.lang || undefined}>
-                {highlight(b.text, b.lang).map((tok, j) =>
-                  tok.t === "plain"
-                    ? tok.s
-                    : <span key={j} class={`hl-${tok.t}`}>{tok.s}</span>
-                )}
-              </pre>
-            );
-        }
-      })}
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------------------------------------

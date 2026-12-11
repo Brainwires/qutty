@@ -12,6 +12,7 @@ import {
 } from "../lib/workspace/keys.ts";
 import {
   bareUrl,
+  inlineCompletion,
   MAX_VISITS,
   NO_VISITS,
   recordVisit,
@@ -236,6 +237,63 @@ Deno.test("suggestions: bookmarks and visited pages, prefix first, a URL once", 
   ]);
   assertEquals(suggest("   ", b, h), []);
   assertEquals(suggest("e", b, h, 2).length, 2);
+});
+
+Deno.test("inline completion: host first before slash, full path after, none for searches or spaces", () => {
+  let b = emptyBookmarks();
+  b = addBookmark(b, {
+    title: "Qutty",
+    url: "https://github.com/Brainwires/qutty",
+  }).bookmarks;
+  let h = NO_VISITS;
+  h = recordVisit(
+    h,
+    { url: "https://docs.deno.com/runtime/", title: "Deno" },
+    1,
+  );
+  // Before a slash: completes to the host root first.
+  const gh = inlineCompletion("git", suggest("git", b, h));
+  assertEquals(gh, {
+    prefix: "git",
+    suffix: "hub.com",
+    url: "https://github.com/",
+  });
+  // Preserves user's typed casing in the prefix.
+  assertEquals(inlineCompletion("Git", suggest("Git", b, h)), {
+    prefix: "Git",
+    suffix: "hub.com",
+    url: "https://github.com/",
+  });
+  // After a slash: completes the full matching path.
+  assertEquals(
+    inlineCompletion("github.com/br", suggest("github.com/br", b, h)),
+    {
+      prefix: "github.com/br",
+      suffix: "ainwires/qutty",
+      url: "https://github.com/Brainwires/qutty",
+    },
+  );
+  // Explicit scheme: completes directly against the full URL.
+  assertEquals(
+    inlineCompletion("https://docs.d", suggest("https://docs.d", b, h)),
+    {
+      prefix: "https://docs.d",
+      suffix: "eno.com/runtime/",
+      url: "https://docs.deno.com/runtime/",
+    },
+  );
+  // Spaces, empty input, or non-prefix word matches produce no inline completion.
+  assertEquals(inlineCompletion("", suggest("", b, h)), null);
+  assertEquals(inlineCompletion("git hub", suggest("git hub", b, h)), null);
+  assertEquals(inlineCompletion("qutty", suggest("qutty", b, h)), null);
+  assertEquals(
+    inlineCompletion("git", [{
+      url: "https://www.google.com/search?q=git",
+      title: "Search Google",
+      kind: "search",
+    }]),
+    null,
+  );
 });
 
 Deno.test("suggestions: a bookmark beats a visit of the same rank; more visits beat fewer", () => {

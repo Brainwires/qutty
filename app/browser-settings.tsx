@@ -160,6 +160,22 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
       <label class="field field-check">
         <input
           type="checkbox"
+          data-testid="setting-browser-https-only"
+          checked={settings.httpsOnly}
+          onChange={(e) =>
+            onChange({ httpsOnly: (e.target as HTMLInputElement).checked })}
+        />
+        <span class="field-label">HTTPS-Only Mode</span>
+      </label>
+      <span class="field-hint">
+        Automatically upgrade <code>http://</code> addresses to{" "}
+        <code>https://</code>{" "}
+        and warn before falling back to an unencrypted connection. Localhost
+        development servers are exempt.
+      </span>
+      <label class="field field-check">
+        <input
+          type="checkbox"
           data-testid="setting-links-notify-downloads"
           checked={settings.notifyDownloads}
           onChange={(e) =>

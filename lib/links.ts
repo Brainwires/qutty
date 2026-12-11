@@ -567,6 +567,11 @@ export interface LinkSettings {
   search: SearchEngineId;
   /** Its custom URL template (`search: "custom"`), checked; empty: none yet. */
   searchCustom: string;
+  /**
+   * Settings → Browser → "HTTPS-Only Mode": upgrade non-loopback `http://` navigations to
+   * `https://` and warn before falling back (lib/web/https-only.ts).
+   */
+  httpsOnly: boolean;
 }
 
 /**
@@ -587,6 +592,7 @@ export const DEFAULT_LINKS: LinkSettings = {
   notifyDownloads: true,
   search: DEFAULT_SEARCH_ENGINE,
   searchCustom: "",
+  httpsOnly: false,
 };
 
 const EDITOR_CHOICES = new Set(["auto", "default", "tile", "custom"]);
@@ -614,6 +620,7 @@ export function sanitizeLinks(
   if (typeof r.notifyDownloads === "boolean") {
     out.notifyDownloads = r.notifyDownloads;
   }
+  if (typeof r.httpsOnly === "boolean") out.httpsOnly = r.httpsOnly;
   if (typeof r.home === "string") {
     out.home = r.home.trim() === ""
       ? ""

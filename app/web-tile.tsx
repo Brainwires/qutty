@@ -83,7 +83,13 @@ import {
 import { recordIf } from "../lib/web/private.ts";
 import type { SearchOffer } from "../lib/web/visits.ts";
 import { StartPage } from "./start-page.tsx";
+import { ReaderView } from "./reader-view.tsx";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
+import {
+  buildReaderArticle,
+  READER_HTML_SCRIPT,
+  type ReaderArticle,
+} from "../lib/web/reader.ts";
 import {
   areaOverlays,
   coveredByArea,
@@ -97,8 +103,15 @@ import {
   hostLabel,
   isLocalPage,
   isStartPage,
+  START_PAGE,
   type WebPage,
 } from "../lib/web/url.ts";
+import {
+  httpsOnlyHostKey,
+  type HttpsUpgradeWarning,
+  upgradeToHttps,
+} from "../lib/web/https-only.ts";
+import { WebIcon } from "./web-icons.tsx";
 import { answerNewWindow } from "../lib/web/new-window.ts";
 import {
   FAVICON_SCRIPT,
@@ -109,6 +122,8 @@ import {
 
 /** The origins whose favicon this window has asked a page for (each once). */
 const faviconAsked = new Set<string>();
+/** Hosts the user explicitly allowed over unencrypted HTTP for this window session. */
+const allowedHttpHosts = new Set<string>();
 
 /**
  * Read page `url`'s favicon in view `v` into the favicon store, unless its origin has one (or
@@ -165,6 +180,8 @@ export interface WebTileHooks {
   privateWindow?: boolean;
   /** Settings → Links → "Show bookmarks bar" (default on). */
   bookmarksBar?: boolean;
+  /** Settings → Browser → "HTTPS-Only Mode" (default off). */
+  httpsOnly?: boolean;
   /**
    * The shared zoom level while tiles zoom together (View → "Zoom All Tiles Together"), else
    * `null`: a page without a zoom of its own shows it (lib/workspace/tile-zoom.ts).
@@ -289,7 +306,26 @@ export interface WebTileView {
   permissionPrompt: WebPermissionRequest | null;
   /** Answer it (`remember`: the site keeps the answer for each permission it asked for). */
   answerPermission(allow: boolean, remember: boolean): void;
+  /** Distraction-free Reader view (app/reader-view.tsx). */
+  reader: ReaderState;
+  /** Enter or exit Reader view for the current page. */
+  toggleReader(): void;
+  /** HTTPS-Only upgrade failed: warn before falling back to unencrypted HTTP. */
+  httpsWarning: HttpsUpgradeWarning | null;
+  /** Go back from the HTTPS-Only warning without loading the HTTP site. */
+  httpsWarningBack(): void;
+  /** Allow this host over HTTP for this window session and load the original HTTP URL. */
+  httpsWarningContinue(): void;
 }
+
+/** Reader mode state for a web tile. */
+export type ReaderState =
+  | { status: "off" }
+  | { status: "loading" }
+  | { status: "ready"; article: ReaderArticle }
+  | { status: "empty"; reason: string };
+
+const READER_OFF: ReaderState = { status: "off" };
 
 /** The find bar's state. */
 export interface FindState {
@@ -466,9 +502,24 @@ export function useWebTile(
   const focusRef = useRef({ focused, onFocus });
   focusRef.current = { focused, onFocus };
   // The URL the view should show: the saved page at first, then whatever the address field asks.
-  const [target, setTarget] = useState(page?.url ?? "");
+  const initialUpgrade = upgradeToHttps(
+    page?.url ?? "",
+    hooks?.httpsOnly === true,
+    allowedHttpHosts,
+  );
+  const [target, setTarget] = useState(initialUpgrade.url);
+  const pendingUpgradeRef = useRef<
+    { httpsUrl: string; httpUrl: string } | null
+  >(
+    initialUpgrade.upgradedFrom
+      ? { httpsUrl: initialUpgrade.url, httpUrl: initialUpgrade.upgradedFrom }
+      : null,
+  );
+  const [httpsWarning, setHttpsWarning] = useState<HttpsUpgradeWarning | null>(
+    null,
+  );
   const [view, setView] = useState<ViewState>({
-    url: page?.url ?? "",
+    url: initialUpgrade.url,
     load: "loading",
     canGoBack: false,
     canGoForward: false,
@@ -516,13 +567,25 @@ export function useWebTile(
       return sameInsets(was, now) ? was : now;
     });
   }, [native, layout.key, overlaysOpen, areaTick, embeddable]);
-  const covered = layout.occluded || (native && (overlaysOpen || areaCovered));
+  const [reader, setReader] = useState<ReaderState>(READER_OFF);
+  const readerRef = useRef<ReaderState>(READER_OFF);
+  readerRef.current = reader;
+  const readerSeqRef = useRef(0);
+  const closeReader = useCallback(() => {
+    readerSeqRef.current++;
+    if (readerRef.current.status !== "off") setReader(READER_OFF);
+  }, []);
+  const readerOpen = reader.status !== "off";
+  const covered = layout.occluded || readerOpen || httpsWarning !== null ||
+    (native && (overlaysOpen || areaCovered));
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const zRef = useRef(layout.z);
   zRef.current = layout.z;
   /** The page should have the keyboard (native): the tile is focused, shown, and no cycle runs. */
-  const wantsPage = native && focused && shown && hooks?.cycling !== true;
+  const wantsPage = native && focused && shown && !readerOpen &&
+    httpsWarning === null &&
+    hooks?.cycling !== true;
   const wantsPageRef = useRef(wantsPage);
   wantsPageRef.current = wantsPage;
   const popupAt = useRef(0);
@@ -597,6 +660,7 @@ export function useWebTile(
           }));
           report({ url: e.url });
           urlRef.current = e.url;
+          closeReader();
           const step = stepRef.current;
           stepRef.current = step === 0 ? 0 : step - Math.sign(step);
           setTrail((t) => followUrl(t, e.url, Math.sign(step)));
@@ -607,7 +671,18 @@ export function useWebTile(
           setView((s) => ({ ...s, load: e.state }));
           // A new page: what the old one asked for is refused (the runtime does so too).
           if (e.state === "loading") dropPrompts(v);
+          if (e.state === "failed" && pendingUpgradeRef.current) {
+            const pending = pendingUpgradeRef.current;
+            pendingUpgradeRef.current = null;
+            setHttpsWarning({
+              httpUrl: pending.httpUrl,
+              httpsUrl: pending.httpsUrl,
+              host: hostLabel(pending.httpUrl),
+              ...(e.error?.message ? { error: e.error.message } : {}),
+            });
+          }
           if (e.state === "complete" && e.url) {
+            pendingUpgradeRef.current = null;
             // A private window records no visit (lib/web/private.ts).
             recordIf(
               recording.history,
@@ -806,6 +881,9 @@ export function useWebTile(
   };
 
   const navigate = useCallback((input: string): boolean => {
+    closeReader();
+    setHttpsWarning(null);
+    pendingUpgradeRef.current = null;
     const text = input.trim();
     if (isLocalPage(text)) {
       // The start page or the blank page (Home, the address field): drawn here, so a mounted
@@ -823,10 +901,22 @@ export function useWebTile(
     }
     // Words that are not an address search with the default engine (Settings → Browser). With
     // the iframe engine the results page opens in the default browser (the tile's card).
-    const url = addressToUrl(input, {
+    const resolved = addressToUrl(input, {
       search: hooksRef.current?.search?.template ?? true,
     });
-    if (!url) return false;
+    if (!resolved) return false;
+    const upgraded = upgradeToHttps(
+      resolved,
+      hooksRef.current?.httpsOnly === true,
+      allowedHttpHosts,
+    );
+    const url = upgraded.url;
+    if (upgraded.upgradedFrom) {
+      pendingUpgradeRef.current = {
+        httpsUrl: url,
+        httpUrl: upgraded.upgradedFrom,
+      };
+    }
     const v = viewRef.current;
     if (v && engine?.canEmbed(url)) {
       // It refuses only a URL that is not http(s), which `addressToUrl` never returns.
@@ -859,6 +949,7 @@ export function useWebTile(
   const goBy = useCallback((n: number) => {
     const v = viewRef.current;
     if (!v || n === 0) return;
+    closeReader();
     stepRef.current = n;
     void (async () => {
       for (let i = 0; i < Math.abs(n); i++) {
@@ -1008,7 +1099,10 @@ export function useWebTile(
       (isStartPage(home) || native || !!engine?.canEmbed(home)),
     back: () => goBy(-1),
     forward: () => goBy(1),
-    reload: () => void viewRef.current?.reload(),
+    reload: () => {
+      closeReader();
+      void viewRef.current?.reload();
+    },
     stop: () => void viewRef.current?.stop(),
     openExternal: () => {
       if (url) hooksRef.current?.openExternal(url);
@@ -1059,6 +1153,60 @@ export function useWebTile(
     revealLabel: revealLabel(hooks?.platform ?? "mac"),
     permissionPrompt: prompts[0] ?? null,
     answerPermission,
+    reader,
+    toggleReader: () => {
+      if (readerRef.current.status !== "off") {
+        closeReader();
+        const v = viewRef.current;
+        if (v && native && focused && shown) void v.focus();
+        return;
+      }
+      if (!embeddable || !url) return;
+      const seq = ++readerSeqRef.current;
+      const targetUrl = url;
+      const fallbackTitle = page.title ?? "";
+      setReader({ status: "loading" });
+      const readHtml = async (): Promise<string> => {
+        const v = viewRef.current;
+        if (v?.evaluate && engine?.capabilities.evaluate) {
+          const raw = await v.evaluate(READER_HTML_SCRIPT);
+          if (typeof raw === "string" && raw.trim()) return raw;
+        }
+        // Fallback for the in-browser iframe engine (local pages in demo/e2e).
+        const res = await fetch(targetUrl);
+        return res.ok ? await res.text() : "";
+      };
+      void readHtml().then((html) => {
+        if (readerSeqRef.current !== seq) return;
+        const article = buildReaderArticle(html, targetUrl, fallbackTitle);
+        setReader(
+          article ? { status: "ready", article } : {
+            status: "empty",
+            reason: "Nothing readable was found on this page.",
+          },
+        );
+      }, () => {
+        if (readerSeqRef.current !== seq) return;
+        setReader({
+          status: "empty",
+          reason: "Could not read this page for Reader view.",
+        });
+      });
+    },
+    httpsWarning,
+    httpsWarningBack: () => {
+      setHttpsWarning(null);
+      if (embeddable && view.canGoBack) goBy(-1);
+      else navigate(hooksRef.current?.home || START_PAGE);
+    },
+    httpsWarningContinue: () => {
+      if (!httpsWarning) return;
+      const key = httpsOnlyHostKey(httpsWarning.httpUrl);
+      if (key) allowedHttpHosts.add(key);
+      const original = httpsWarning.httpUrl;
+      setHttpsWarning(null);
+      navigate(original);
+    },
     focusPage: () => {
       const v = viewRef.current;
       if (v && wantsPageRef.current) void v.focus();
@@ -1100,6 +1248,49 @@ export function WebBody(props: { view: WebTileView }) {
         />
       )}
       {view.startPage && <StartPage view={view} />}
+      {view.reader.status !== "off" && <ReaderView view={view} />}
+      {view.httpsWarning && (
+        <div
+          class="web-https-warning"
+          data-testid="web-https-warning"
+          role="alertdialog"
+          aria-label="HTTPS-Only Mode warning"
+        >
+          <div class="web-https-warning-card">
+            <div class="web-https-warning-head">
+              <WebIcon name="warn" size={18} />
+              <h2>HTTPS-Only Mode: Secure connection unavailable</h2>
+            </div>
+            <p>
+              <strong>{view.httpsWarning.host}</strong>{" "}
+              does not support a secure HTTPS connection. Information you enter
+              or view on an unencrypted HTTP page can be seen by others on the
+              network.
+            </p>
+            {view.httpsWarning.error && (
+              <p class="web-https-warning-err">{view.httpsWarning.error}</p>
+            )}
+            <div class="web-https-warning-actions">
+              <button
+                type="button"
+                class="btn-primary"
+                data-testid="https-warning-back"
+                onClick={view.httpsWarningBack}
+              >
+                Go Back
+              </button>
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="https-warning-continue"
+                onClick={view.httpsWarningContinue}
+              >
+                Continue to HTTP Site
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {!view.embeddable && !view.blank && !view.startPage && !view.pending && (
         <div class="web-notice" data-testid="web-notice">
           {view.native

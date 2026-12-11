@@ -27,14 +27,22 @@ function fakeWindows(wins: Win[], front: string[] = wins.map((w) => w.id)) {
   return { windows, log };
 }
 
-/** A registry with `active` focused last and `joined` windows → workspaces. */
+/** A registry with `focus` order (most recent first), `joined` windows → workspaces, and `priv` private windows. */
 function fakeRegistry(
-  active: string | undefined,
+  active: string | string[] | undefined,
   joined: Record<string, string>,
+  priv: readonly string[] = [],
 ) {
+  const focus = active === undefined
+    ? []
+    : Array.isArray(active)
+    ? active
+    : [active];
+  const privSet = new Set(priv);
   return {
-    activeWindow: () => active,
+    focusOrder: () => focus,
     workspaceOfWindow: (w: string) => joined[w],
+    isPrivateWindow: (w: string) => privSet.has(w),
   };
 }
 
@@ -126,4 +134,56 @@ Deno.test("open url: only http(s) links open", () => {
     }),
     false,
   );
+});
+
+Deno.test("open url: private windows are skipped for OS links", () => {
+  const { windows } = fakeWindows([
+    { id: "main", kind: "main" },
+    { id: "window-2", kind: "window" },
+    { id: "window-priv", kind: "window" },
+  ], ["window-priv", "window-2", "main"]);
+  // Private window focused last: route to the most recently focused normal window.
+  assertEquals(
+    openUrlTarget(
+      fakeRegistry(
+        ["window-priv", "main", "window-2"],
+        { main: "ws-1", "window-2": "ws-2", "window-priv": "ws-priv" },
+        ["window-priv"],
+      ),
+      windows,
+    ),
+    { kind: "window", window: "main", workspace: "ws-1" },
+  );
+  // Only a private window is open: open a new (normal) window instead.
+  const onlyPrivate = fakeWindows([{ id: "window-priv", kind: "window" }]);
+  assertEquals(
+    openUrlTarget(
+      fakeRegistry("window-priv", { "window-priv": "ws-priv" }, [
+        "window-priv",
+      ]),
+      onlyPrivate.windows,
+    ),
+    { kind: "new" },
+  );
+  // Stacking-order fallback also skips private windows.
+  const pushed: [string, DockCommand][] = [];
+  assertEquals(
+    openWebLink("https://example.org/from-mail", {
+      registry: fakeRegistry(
+        undefined,
+        { "window-priv": "ws-priv" },
+        ["window-priv"],
+      ),
+      windows: onlyPrivate.windows,
+      showWorkspace: () => {},
+      newWindow: () => "window-fresh",
+      commands: {
+        push: (w: string, c: DockCommand) => void pushed.push([w, c]),
+      },
+    }),
+    true,
+  );
+  assertEquals(pushed, [
+    ["window-fresh", { openUrl: "https://example.org/from-mail" }],
+  ]);
 });

@@ -6,6 +6,7 @@ import { assertEquals } from "@std/assert";
 import {
   clearSitePermissions,
   decideRequest,
+  DEFAULT_SITE_PERMISSION_KINDS,
   forgetPermission,
   NO_SITE_PERMISSIONS,
   originKey,
@@ -14,8 +15,11 @@ import {
   permissionsLabel,
   rememberChoice,
   sanitizeSitePermissions,
+  setSitePermission,
   SITE_PERMISSIONS_STORAGE_KEY,
+  siteHasRememberedPermissions,
   sitePermission,
+  sitePermissionRows,
 } from "../lib/web/site-permissions.ts";
 import { syncedStore } from "../lib/web/synced.ts";
 
@@ -153,4 +157,43 @@ Deno.test("permissions: the synced store keeps them on their own key", () => {
   );
   assertEquals(decideRequest(again.get(), SITE, ["camera"]), "allow");
   assertEquals(SITE_PERMISSIONS_STORAGE_KEY, "qutty.web-permissions.v1");
+});
+
+Deno.test("permissions: site settings rows include defaults plus extra remembered kinds", () => {
+  assertEquals(sitePermissionRows(NO_SITE_PERMISSIONS, "qutty:start"), []);
+  assertEquals(
+    siteHasRememberedPermissions(NO_SITE_PERMISSIONS, SITE),
+    false,
+  );
+  assertEquals(
+    sitePermissionRows(NO_SITE_PERMISSIONS, `${SITE}/room/1`),
+    DEFAULT_SITE_PERMISSION_KINDS.map((kind) => ({
+      kind,
+      decision: "ask",
+    })),
+  );
+  let p = setSitePermission(NO_SITE_PERMISSIONS, SITE, "camera", "allow");
+  p = setSitePermission(p, SITE, "clipboard-read", "deny");
+  p = setSitePermission(p, SITE, "autoplay", "allow");
+  assertEquals(siteHasRememberedPermissions(p, SITE), true);
+  assertEquals(sitePermissionRows(p, SITE), [
+    { kind: "camera", decision: "allow" },
+    { kind: "microphone", decision: "ask" },
+    { kind: "geolocation", decision: "ask" },
+    { kind: "notifications", decision: "ask" },
+    { kind: "autoplay", decision: "allow" },
+    { kind: "clipboard-read", decision: "deny" },
+  ]);
+  // Setting back to "ask" forgets the override; extra kinds disappear once reset.
+  p = setSitePermission(p, SITE, "camera", "ask");
+  p = setSitePermission(p, SITE, "autoplay", "ask");
+  p = setSitePermission(p, SITE, "clipboard-read", "ask");
+  assertEquals(siteHasRememberedPermissions(p, SITE), false);
+  assertEquals(
+    sitePermissionRows(p, SITE),
+    DEFAULT_SITE_PERMISSION_KINDS.map((kind) => ({
+      kind,
+      decision: "ask",
+    })),
+  );
 });

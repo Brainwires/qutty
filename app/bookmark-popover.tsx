@@ -7,7 +7,7 @@
 // stays inside), Enter saves, Escape closes keeping what is saved (the star's bookmark stays, as
 // in the browsers). A click outside saves and closes.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "denext";
+import { useEffect, useRef, useState } from "denext";
 import {
   addFolder,
   bookmarkUrl,
@@ -18,6 +18,11 @@ import {
   updateNode,
 } from "../lib/web/bookmarks.ts";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
+import {
+  trapTabKey,
+  useOutsidePointerClose,
+  usePopoverPosition,
+} from "./use-popover.ts";
 import { bookmarksStore, useSynced } from "./web-stores.ts";
 import type { Anchor } from "./web-menu.tsx";
 
@@ -45,7 +50,7 @@ export function BookmarkPopover(props: BookmarkPopoverProps) {
     t.mode === "newFolder" ? t.parentId : node?.parentId ?? "bar",
   );
   const ref = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const pos = usePopoverPosition(ref, props.anchor, "right");
   const savedRef = useRef(false);
 
   const save = () => {
@@ -71,32 +76,15 @@ export function BookmarkPopover(props: BookmarkPopoverProps) {
     if (keep) save();
     props.onClose();
   };
-  const closeRef = useRef(close);
-  closeRef.current = close;
+  const closeRef = useRef(() => close(true));
+  closeRef.current = () => close(true);
 
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const vw = globalThis.innerWidth || 1000;
-    const vh = globalThis.innerHeight || 800;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    const a = props.anchor;
-    setPos({
-      left: Math.max(4, Math.min(a.right - w, vw - w - 4, a.left)),
-      top: a.bottom + 4 + h <= vh ? a.bottom + 4 : Math.max(4, a.top - h - 4),
-    });
-  }, []);
+  useOutsidePointerClose(ref, closeRef);
 
   useEffect(() => {
     const field = ref.current?.querySelector<HTMLInputElement>("input");
     field?.focus();
     field?.select();
-    const onDown = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) closeRef.current(true);
-    };
-    globalThis.addEventListener("pointerdown", onDown, true);
-    return () => globalThis.removeEventListener("pointerdown", onDown, true);
   }, []);
 
   // The bookmark went (deleted in another window): nothing is left to edit.
@@ -142,18 +130,7 @@ export function BookmarkPopover(props: BookmarkPopoverProps) {
           e.preventDefault();
           close(true);
         } else if (e.key === "Tab") {
-          const all = [
-            ...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []),
-          ];
-          const first = all[0];
-          const last = all[all.length - 1];
-          if (e.shiftKey && document.activeElement === first) {
-            e.preventDefault();
-            last?.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
-            e.preventDefault();
-            first?.focus();
-          }
+          trapTabKey(e, ref.current, FOCUSABLE);
         }
       }}
     >

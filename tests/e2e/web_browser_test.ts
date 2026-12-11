@@ -10,7 +10,16 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { type App, suite, waitFor, type WebPages } from "./harness.ts";
 import { textOf, tileSel } from "./ssh_helpers.ts";
 import { pickInSub } from "./launch_helpers.ts";
-import { frameSrc, goTo, openPageA, shows, withPages } from "./web_helpers.ts";
+import { modClick } from "./link_helpers.ts";
+import {
+  frameSrc,
+  goTo,
+  newWebTile,
+  openPageA,
+  printUrl,
+  shows,
+  withPages,
+} from "./web_helpers.ts";
 
 /** The titles on web tile `id`'s bookmarks bar. */
 const barTitles = (app: App, id: string) =>
@@ -738,6 +747,299 @@ suite("web browser", (test) => {
       } finally {
         await peer.page.close();
       }
+    });
+  });
+
+  test("site settings popover: padlock opens security status and per-site permissions", async (app) => {
+    await withPages(async (pages) => {
+      const { web } = await openPageA(app, pages);
+      // Clicking the security button opens the Site Settings popover.
+      await app.click(`${tileSel(web)} [data-testid=web-security]`);
+      await waitFor(
+        () => app.exists("[data-testid=site-popover]"),
+        3000,
+        "site settings popover",
+      );
+      assertEquals(
+        await app.attr("[data-testid=site-popover]", "data-secure"),
+        "false",
+      );
+      // Change Camera permission from Ask to Allow; Reset permissions appears.
+      await app.eval(() => {
+        const sel = document.querySelector<HTMLSelectElement>(
+          '[data-testid="site-info-perm-select"][data-kind="camera"]',
+        );
+        if (!sel) throw new Error("camera select missing");
+        sel.value = "allow";
+        sel.dispatchEvent(new Event("input", { bubbles: true }));
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await waitFor(
+        () => app.exists("[data-testid=site-info-reset-perms]"),
+        3000,
+        "reset permissions button",
+      );
+      assertEquals(
+        await app.eval(() =>
+          document.querySelector<HTMLSelectElement>(
+            '[data-testid="site-info-perm-select"][data-kind="camera"]',
+          )?.value
+        ),
+        "allow",
+      );
+      // Resetting permissions returns Camera to Ask and hides the reset button.
+      await app.click("[data-testid=site-info-reset-perms]");
+      await waitFor(
+        async () => !(await app.exists("[data-testid=site-info-reset-perms]")),
+        3000,
+        "reset permissions hidden",
+      );
+      assertEquals(
+        await app.eval(() =>
+          document.querySelector<HTMLSelectElement>(
+            '[data-testid="site-info-perm-select"][data-kind="camera"]',
+          )?.value
+        ),
+        "ask",
+      );
+      // Escape closes the popover.
+      await app.page.keyboard.press("Escape");
+      await waitFor(
+        async () => !(await app.exists("[data-testid=site-popover]")),
+        3000,
+        "site settings closed",
+      );
+    });
+  });
+
+  test("address bar inline completion: completes host/path with selected suffix, Enter goes, Backspace clears", async (app) => {
+    await withPages(async (pages) => {
+      const { web, a } = await openAThenB(app, pages);
+      const u = new URL(a);
+      const host = u.host; // e.g. localhost:54321
+
+      // Type a short prefix of the host ("loc"): input autocompletes host with suffix selected.
+      await app.click(`${tileSel(web)} [data-testid=web-address]`);
+      await waitFor(
+        async () => (await activeTestid(app)) === "web-address",
+        2000,
+        "address focused",
+      );
+      await app.page.keyboard.type("loc");
+      await waitFor(
+        async () =>
+          await app.eval((sel: string) => {
+            const el = document.querySelector<HTMLInputElement>(sel);
+            return el?.value ?? "";
+          }, `${tileSel(web)} [data-testid=web-address]`) === host,
+        2000,
+        "inline host completion",
+      );
+      const sel = await app.eval((s: string) => {
+        const el = document.querySelector<HTMLInputElement>(s)!;
+        return [el.selectionStart, el.selectionEnd];
+      }, `${tileSel(web)} [data-testid=web-address]`);
+      assertEquals(sel, [3, host.length]);
+
+      // Backspace clears the selected completion without immediately re-completing.
+      await app.press("Backspace");
+      await waitFor(
+        async () =>
+          await app.eval(
+            (s: string) =>
+              document.querySelector<HTMLInputElement>(s)?.value ?? "",
+            `${tileSel(web)} [data-testid=web-address]`,
+          ) === "loc",
+        2000,
+        "completion cleared on Backspace",
+      );
+
+      // Typing past the slash completes the full path, ArrowRight accepts it, and Enter navigates.
+      await focusBody(app, web);
+      await app.shortcut("KeyL");
+      await waitFor(
+        async () => (await activeTestid(app)) === "web-address",
+        2000,
+        "address focused via ⌘L",
+      );
+      await app.page.keyboard.type(`${host}/`);
+      let completed = "";
+      await waitFor(
+        async () => {
+          completed = await app.eval(
+            (s: string) =>
+              document.querySelector<HTMLInputElement>(s)?.value ?? "",
+            `${tileSel(web)} [data-testid=web-address]`,
+          );
+          return completed === `${host}/a` || completed === `${host}/b`;
+        },
+        2000,
+        "inline path completion",
+      );
+      await app.press("ArrowRight");
+      const accepted = await app.eval((s: string) => {
+        const el = document.querySelector<HTMLInputElement>(s)!;
+        return [el.selectionStart, el.selectionEnd, el.value.length];
+      }, `${tileSel(web)} [data-testid=web-address]`);
+      assertEquals(accepted[0], accepted[2]);
+      assertEquals(accepted[1], accepted[2]);
+      await app.press("Enter");
+      await waitFor(
+        async () => (await frameSrc(app, web)) === `http://${completed}`,
+        5000,
+        `navigated to http://${completed}`,
+      );
+    });
+  });
+
+  test("reader mode: toggles clean article view, adjusts typography, and exits", async (app) => {
+    const ac = new AbortController();
+    let resolvePort: (p: number) => void;
+    const portReady = new Promise<number>((r) => resolvePort = r);
+    const server = Deno.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      signal: ac.signal,
+      onListen: (addr) => resolvePort(addr.port),
+    }, () =>
+      new Response(
+        `<!doctype html><html><head><title>Reader Test Essay</title></head><body>` +
+          `<nav>Site Navigation Junk</nav>` +
+          `<article><h1>Reader Test Essay</h1>` +
+          `<p>Qutty extracts the main article cleanly without clutter.</p></article>` +
+          `<footer>Footer Copyright Junk</footer></body></html>`,
+        {
+          headers: {
+            "content-type": "text/html",
+            "cache-control": "no-store",
+            "access-control-allow-origin": "*",
+          },
+        },
+      ));
+    try {
+      const url = `http://localhost:${await portReady}/essay`;
+      const term = await printUrl(app, url);
+      await modClick(app, term, url);
+      const web = await newWebTile(app, [term]);
+      await waitFor(
+        async () => (await frameSrc(app, web)) === url,
+        5000,
+        "essay loaded",
+      );
+      await waitFor(
+        async () =>
+          (await app.attr(
+            `${tileSel(web)} [data-testid=web-body]`,
+            "data-load",
+          )) ===
+            "complete",
+        5000,
+        "essay complete",
+      );
+      // Click the Reader button in the address bar.
+      await app.click(`${tileSel(web)} [data-testid=web-reader-btn]`);
+      await waitFor(
+        () =>
+          app.exists(
+            `${tileSel(web)} [data-testid=web-reader][data-status=ready]`,
+          ),
+        4000,
+        "reader view ready",
+      );
+      assertEquals(
+        await app.attr(
+          `${tileSel(web)} [data-testid=web-reader-btn]`,
+          "aria-pressed",
+        ),
+        "true",
+      );
+      const readerText = await app.eval(
+        (s: string) => document.querySelector(s)?.textContent ?? "",
+        `${tileSel(web)} [data-testid=web-reader]`,
+      );
+      assert(readerText.includes("Reader Test Essay"), readerText);
+      assert(
+        readerText.includes("extracts the main article cleanly"),
+        readerText,
+      );
+      assert(!readerText.includes("Site Navigation Junk"), readerText);
+      // Increase font size and toggle Serif typeface.
+      const beforeSize = Number(
+        await app.attr(
+          `${tileSel(web)} [data-testid=web-reader]`,
+          "data-font-size",
+        ),
+      );
+      await app.click(`${tileSel(web)} [data-testid=web-reader-larger]`);
+      assertEquals(
+        Number(
+          await app.attr(
+            `${tileSel(web)} [data-testid=web-reader]`,
+            "data-font-size",
+          ),
+        ),
+        beforeSize + 1,
+      );
+      await app.click(`${tileSel(web)} [data-testid=web-reader-font]`);
+      assertEquals(
+        await app.attr(
+          `${tileSel(web)} [data-testid=web-reader]`,
+          "data-serif",
+        ),
+        "true",
+      );
+      // Exit Reader returns to the live page.
+      await app.click(`${tileSel(web)} [data-testid=web-reader-exit]`);
+      await waitFor(
+        async () =>
+          !(await app.exists(`${tileSel(web)} [data-testid=web-reader]`)),
+        3000,
+        "reader view closed",
+      );
+      assertEquals(
+        await app.attr(
+          `${tileSel(web)} [data-testid=web-reader-btn]`,
+          "aria-pressed",
+        ),
+        "false",
+      );
+    } finally {
+      ac.abort();
+      await server.finished;
+    }
+  });
+
+  test("HTTPS-Only mode: setting upgrades http:// addresses while exempting localhost", async (app) => {
+    await withPages(async (pages) => {
+      const { web, url: localUrl } = await openPageA(app, pages);
+      // Turn on Settings → Links & web → Browser → HTTPS-Only Mode.
+      await app.openSettings("links");
+      await app.eval(() =>
+        document.querySelector<HTMLInputElement>(
+          "[data-testid=setting-browser-https-only]",
+        )!.click()
+      );
+      await waitFor(
+        async () => (await app.settings()).links.httpsOnly === true,
+        2000,
+        "httpsOnly enabled",
+      );
+      await app.closeSettings();
+      // Navigating to an http:// remote address upgrades it to https://.
+      await goTo(app, web, "http://example.com/secure-check");
+      await waitFor(
+        async () =>
+          await app.eval(
+            (s: string) =>
+              document.querySelector<HTMLInputElement>(s)?.value ?? "",
+            `${tileSel(web)} [data-testid=web-address]`,
+          ) === "https://example.com/secure-check",
+        3000,
+        "upgraded to https",
+      );
+      // Localhost remains http:// without upgrading.
+      await goTo(app, web, localUrl);
+      await shows(app, pages, web, localUrl);
     });
   });
 });

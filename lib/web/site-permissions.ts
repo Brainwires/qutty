@@ -152,6 +152,61 @@ export function clearSitePermissions(): SitePermissions {
   return NO_SITE_PERMISSIONS;
 }
 
+/** The everyday permissions shown in the address bar's Site Settings popover. */
+export const DEFAULT_SITE_PERMISSION_KINDS: readonly string[] = [
+  "camera",
+  "microphone",
+  "geolocation",
+  "notifications",
+];
+
+/** One permission row for a site in the Site Settings popover. */
+export interface SitePermissionRow {
+  kind: string;
+  decision: PermissionDecision;
+}
+
+/**
+ * The permission rows for `origin`: {@linkcode DEFAULT_SITE_PERMISSION_KINDS} first, followed by
+ * any other remembered kinds for `origin` (sorted). Empty when `origin` is not http(s).
+ */
+export function sitePermissionRows(
+  p: SitePermissions,
+  origin: string,
+): SitePermissionRow[] {
+  const key = originKey(origin);
+  if (!key) return [];
+  const remembered = Object.hasOwn(p.sites, key) ? p.sites[key] : {};
+  const defaults = new Set(DEFAULT_SITE_PERMISSION_KINDS);
+  const extra = Object.keys(remembered).filter((k) => !defaults.has(k)).sort();
+  return [...DEFAULT_SITE_PERMISSION_KINDS, ...extra].map((kind) => ({
+    kind,
+    decision: Object.hasOwn(remembered, kind) ? remembered[kind] : "ask",
+  }));
+}
+
+/** Whether `origin` has any remembered allow/deny permission choices. */
+export function siteHasRememberedPermissions(
+  p: SitePermissions,
+  origin: string,
+): boolean {
+  const key = originKey(origin);
+  if (!key || !Object.hasOwn(p.sites, key)) return false;
+  return Object.keys(p.sites[key]).length > 0;
+}
+
+/** Set `kind` on `origin` to `"allow"`, `"deny"`, or `"ask"` (forgets the remembered choice). */
+export function setSitePermission(
+  p: SitePermissions,
+  origin: string,
+  kind: string,
+  decision: PermissionDecision,
+): SitePermissions {
+  return decision === "ask"
+    ? forgetPermission(p, origin, kind)
+    : rememberChoice(p, origin, [kind], decision);
+}
+
 /** One remembered choice, as Settings lists it. */
 export interface PermissionEntry {
   origin: string;

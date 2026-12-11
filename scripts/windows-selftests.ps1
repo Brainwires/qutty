@@ -144,10 +144,10 @@ try {
       }
       # The terminal check is QUTTY_PTY_SELFTEST=1 (desktop/pty.ts).
       "pty" { $ok = Invoke-Launch "1" "pty" "pty self-test: OK" }
-      # A web view needs a shown window: this launch alone runs without the headless variables.
-      "webtrap" {
+      # A web view needs a shown window: these launches run without the headless variables.
+      { $_ -in "webtrap", "webview" } {
         Remove-Item Env:DENEXT_DESKTOP_HEADLESS, Env:LAUFEY_HEADLESS -ErrorAction SilentlyContinue
-        try { $ok = Invoke-Launch "webtrap" "webtrap" "webtrap self-test: OK" }
+        try { $ok = Invoke-Launch $t $t "$t self-test: OK" }
         finally { $env:DENEXT_DESKTOP_HEADLESS = "1"; $env:LAUFEY_HEADLESS = "1" }
       }
       default { $ok = Invoke-Launch $t $t "$t self-test: OK" }

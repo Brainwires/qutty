@@ -562,6 +562,7 @@ function WorkspaceView() {
     ...(desktop ? { newPrivateWindow: openPrivateWindow } : {}),
     privateWindow: privateWindow !== undefined,
     bookmarksBar: state.settings.links.bookmarksBar,
+    httpsOnly: state.settings.links.httpsOnly,
     sharedZoom: tileZoom.web.sharedZoom,
     setSharedZoom: tileZoom.web.setSharedZoom,
     copy: (text) =>
@@ -582,6 +583,7 @@ function WorkspaceView() {
     openWebTile,
     state.settings.links.home,
     state.settings.links.bookmarksBar,
+    state.settings.links.httpsOnly,
     webSearch,
     desktop,
     openPrivateWindow,

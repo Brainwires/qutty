@@ -331,6 +331,70 @@ Deno.test("native: popups open in windows of their own where the runtime can", a
   }]);
 });
 
+Deno.test("native: tracked popup windows close when their opener tile closes", async () => {
+  const f = fakeViews({ ...ALL, popupWindows: true });
+  const engine = createNativeEngine(f.views, { ...ALL, popupWindows: true });
+  const view = await engine.mount(fakeHost().host, "https://example.com/");
+
+  const makePopup = (name: string) => {
+    const handlers = new Map<string, Set<(e: unknown) => void>>();
+    let closed = 0;
+    return {
+      name,
+      closed: () => closed,
+      fire(ev: string, data: unknown) {
+        for (const fn of handlers.get(ev) ?? []) fn(data);
+      },
+      on(ev: string, fn: (e: unknown) => void) {
+        let set = handlers.get(ev);
+        if (!set) handlers.set(ev, set = new Set());
+        set.add(fn);
+        return () => void set!.delete(fn);
+      },
+      close() {
+        closed++;
+        return Promise.resolve();
+      },
+    };
+  };
+
+  const p1 = makePopup("oauth");
+  const p2 = makePopup("self-closed");
+  const nested = makePopup("nested");
+  f.raws[0].fire("new-window", {
+    url: "https://accounts.example/oauth",
+    disposition: "popup-window",
+    windowId: 10,
+    webViewId: "p1",
+    webView: p1,
+  });
+  f.raws[0].fire("new-window", {
+    url: "https://accounts.example/done",
+    disposition: "popup-window",
+    windowId: 11,
+    webViewId: "p2",
+    webView: p2,
+  });
+  // A popup that opens a nested popup is tracked too.
+  p1.fire("new-window", {
+    url: "https://accounts.example/mfa",
+    disposition: "popup-window",
+    windowId: 12,
+    webViewId: "nested",
+    webView: nested,
+  });
+  // p2 closes on its own (e.g. login finished): closing the opener must not close it again.
+  p2.fire("closed", {});
+  assertEquals(p1.closed(), 0);
+  assertEquals(p2.closed(), 0);
+  assertEquals(nested.closed(), 0);
+
+  await view.close();
+  assertEquals(p1.closed(), 1);
+  assertEquals(p2.closed(), 0);
+  assertEquals(nested.closed(), 1);
+});
+
 Deno.test("native: the view's events and state come through the tile's interface", async () => {
   const { view, raws, log } = await shownView();
   const seen: unknown[] = [];

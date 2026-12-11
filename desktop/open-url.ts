@@ -24,22 +24,26 @@ export type OpenUrlTarget =
   | { kind: "new" };
 
 /**
- * The window a web link opens in: the workspace window focused last (`activeWindow`) while it is
- * open, else the front-most of the app's windows that is not the panel or the companion's (a
- * window whose page has not joined its workspace yet: the one a cold start opens), else a new
- * window.
+ * The window a web link opens in: the non-private workspace window focused last (`focusOrder`)
+ * while it is open, else the front-most of the app's windows that is not the panel, the
+ * companion's, or a private window (a window whose page has not joined its workspace yet: the one
+ * a cold start opens), else a new window. Private windows are always skipped, as Chrome and Safari
+ * do: an external link never lands in a private browsing session.
  */
 export function openUrlTarget(
-  registry: Pick<WorkspaceRegistry, "activeWindow" | "workspaceOfWindow">,
+  registry: Pick<
+    WorkspaceRegistry,
+    "focusOrder" | "workspaceOfWindow" | "isPrivateWindow"
+  >,
   windows: Pick<DesktopWindows, "list" | "order">,
 ): OpenUrlTarget {
   const open = new Map(windows.list().map((w) => [w.id, w]));
-  const active = registry.activeWindow();
-  if (active !== undefined && open.has(active)) {
-    const workspace = registry.workspaceOfWindow(active);
+  for (const id of registry.focusOrder()) {
+    if (!open.has(id) || registry.isPrivateWindow(id)) continue;
+    const workspace = registry.workspaceOfWindow(id);
     return {
       kind: "window",
-      window: active,
+      window: id,
       ...(workspace !== undefined ? { workspace } : {}),
     };
   }
@@ -50,7 +54,8 @@ export function openUrlTarget(
   const candidates = [...ids, ...open.keys()];
   const window = candidates.find((id) => {
     const w = open.get(id);
-    return w !== undefined && w.kind !== "panel" && !isCompanionWindow(id);
+    return w !== undefined && w.kind !== "panel" && !isCompanionWindow(id) &&
+      !registry.isPrivateWindow(id);
   });
   if (window === undefined) return { kind: "new" };
   const workspace = registry.workspaceOfWindow(window);
@@ -63,7 +68,10 @@ export function openUrlTarget(
 
 /** What {@linkcode openWebLink} drives. */
 export interface OpenWebLinkDeps {
-  registry: Pick<WorkspaceRegistry, "activeWindow" | "workspaceOfWindow">;
+  registry: Pick<
+    WorkspaceRegistry,
+    "focusOrder" | "workspaceOfWindow" | "isPrivateWindow"
+  >;
   windows: Pick<DesktopWindows, "list" | "order" | "get">;
   /** Bring workspace `id`'s window forward (tray mode's: the app leaves the tray). */
   showWorkspace(id: string): void;
