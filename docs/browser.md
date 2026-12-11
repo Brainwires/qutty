@@ -86,13 +86,15 @@ start page.
 - **Clear browsing data…:**
   - a time range: the last hour, today, or all time
   - **Browsing history:** clears now. A page last visited in the range is
-    forgotten whole.
-  - **Cookies and site data** and **Cached images and files:** disabled, with
-    "needs a runtime update". Denext 4.25.3 cannot clear a web view partition
-    yet. Qutty checks for the runtime's `clearWebViewData` function (and that
-    `webViewCapabilities()` does not say `clearData: false`) each time the panel
-    opens, and turns these on once it is there. The runtime clears the partition
-    whole, whatever the range.
+    forgotten whole. Where the runtime can clear a partition, the web view's own
+    history for the range goes too.
+  - **Cookies and site data** (cookies, local storage, IndexedDB, service
+    workers) and **Cached images and files:** the window's profile's partition,
+    for the same range (Denext's `clearBrowsingData`, runtime 3.0.0-denext.43).
+    What the engine cannot clear for a range is left as it was, and the panel
+    says what. On an older runtime these are disabled, with "needs a runtime
+    update" (Qutty asks `webViewCapabilities()` for `clearBrowsingData` each
+    time the panel opens).
 
 ## Private windows
 
@@ -142,10 +144,11 @@ with it, or delete it.
   that profile, as moving one between a private and a normal window does.
 - **Deleting** asks first. It deletes the profile's History, bookmarks,
   favicons, permissions and zoom, and its files in the app-support folder
-  (`profiles/<id>/`). Its cookies and site data are cleared when the runtime can
-  clear a partition (`clearWebViewData`, not in Denext 4.25.3); until then they
-  stay on disk, unused, and Settings says so. The profile a window uses cannot
-  be deleted from that window; other windows using it keep their tiles.
+  (`profiles/<id>/`), and the runtime clears its partition whole: cookies, site
+  data, the cache and the web view's history (`clearBrowsingData`, runtime
+  3.0.0-denext.43). On an older runtime they stay on disk, unused, and Settings
+  says so. The profile a window uses cannot be deleted from that window; other
+  windows using it keep their tiles.
 - A private window is private whatever profile it came from: it uses an
   in-memory partition and records nothing.
 

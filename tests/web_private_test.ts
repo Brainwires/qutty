@@ -16,9 +16,12 @@ import { withFavicon } from "../lib/web/favicon.ts";
 import {
   clearDataFn,
   clearDataSupport,
+  clearKinds,
   clearPartitionData,
   NO_CLEAR_DATA,
+  unclearedText,
 } from "../lib/web/clear-data.ts";
+import type { ClearBrowsingDataKind } from "denext/desktop/window";
 import {
   ITEM,
   menuAction,
@@ -109,43 +112,83 @@ Deno.test("private windows write no records: History, favicons, session, site se
   assertEquals(visits.writes, 1);
 });
 
-Deno.test("clear data: off until the runtime has the call; then the partition's", async () => {
-  // Denext 4.25.3: no function, whatever the capabilities say.
-  assertEquals(clearDataSupport({ supported: true }, {}), NO_CLEAR_DATA);
+Deno.test("clear data: off until the runtime says it can; then the partition's", async () => {
+  // No function, whatever the capabilities say.
+  assertEquals(
+    clearDataSupport({ clearBrowsingData: true }, {}),
+    NO_CLEAR_DATA,
+  );
   assertEquals(clearDataSupport(null, null), NO_CLEAR_DATA);
-  assertEquals(clearDataFn({ clearWebViewData: "no" }), undefined);
+  assertEquals(clearDataFn({ clearBrowsingData: "no" }), undefined);
   const calls: unknown[] = [];
+  let unsupported: ClearBrowsingDataKind[] = [];
   const runtime = {
-    clearWebViewData: (r: unknown) => {
+    clearBrowsingData: (r: unknown) => {
       calls.push(r);
-      return Promise.resolve();
+      return Promise.resolve({
+        unsupported,
+        ...(unsupported.length ? { reason: "WebKit keeps no passwords" } : {}),
+      });
     },
   };
-  assertEquals(clearDataSupport({ supported: true }, runtime), {
-    siteData: true,
-    cache: true,
-  });
-  // A runtime that says it cannot, even with the function.
-  assertEquals(clearDataSupport({ clearData: false }, runtime), NO_CLEAR_DATA);
+  // Denext 4.27 with an older runtime: the function, but the capability says no.
+  assertEquals(
+    clearDataSupport({ supported: true, clearBrowsingData: false }, runtime),
+    NO_CLEAR_DATA,
+  );
+  assertEquals(clearDataSupport({ supported: true }, runtime), NO_CLEAR_DATA);
+  const on = clearDataSupport({ clearBrowsingData: true }, runtime);
+  assertEquals(on, { siteData: true, cache: true });
+  // The dialog's choices as the runtime's kinds.
+  assertEquals(
+    clearKinds({ history: true, siteData: true, cache: false }, on),
+    ["history", "cookies", "storage", "serviceWorkers"],
+  );
+  assertEquals(
+    clearKinds({ history: false, siteData: false, cache: true }, on),
+    ["cache"],
+  );
+  assertEquals(
+    clearKinds({ history: true, siteData: true, cache: true }, NO_CLEAR_DATA),
+    [],
+    "History alone is the app's",
+  );
   const request = {
     partition: "qutty-web",
-    cookies: true,
-    storage: true,
-    cache: false,
+    kinds: ["cookies", "storage"] as ClearBrowsingDataKind[],
+    since: 1_000,
   };
-  assertEquals(await clearPartitionData(clearDataFn(runtime), request), true);
+  assertEquals(await clearPartitionData(clearDataFn(runtime), request), {
+    unsupported: [],
+  });
   assertEquals(calls, [request]);
+  // All time: no `since`.
+  await clearPartitionData(clearDataFn(runtime), {
+    partition: "persist:profile-ab12",
+    kinds: "all",
+    since: 0,
+  });
+  assertEquals(calls[1], { partition: "persist:profile-ab12", kinds: "all" });
   assertEquals(
-    await clearPartitionData(clearDataFn(runtime), {
-      ...request,
-      cookies: false,
-      storage: false,
-    }),
-    false,
+    await clearPartitionData(clearDataFn(runtime), { ...request, kinds: [] }),
+    null,
     "nothing asked",
   );
-  assertEquals(await clearPartitionData(undefined, request), false);
-  assertEquals(calls.length, 1);
+  assertEquals(await clearPartitionData(undefined, request), null);
+  assertEquals(calls.length, 2);
+  // What the engine left is said.
+  assertEquals(unclearedText(null), "");
+  assertEquals(unclearedText({ unsupported: [] }), "");
+  unsupported = ["passwords", "storage", "serviceWorkers"];
+  assertEquals(
+    unclearedText(
+      await clearPartitionData(clearDataFn(runtime), {
+        partition: "qutty-web",
+        kinds: "all",
+      }),
+    ),
+    "Not cleared: saved passwords, site data (WebKit keeps no passwords).",
+  );
 });
 
 Deno.test("menus: Shell → New Private Window (⌘⇧N, none on Windows); Window → History…", () => {

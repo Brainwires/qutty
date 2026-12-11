@@ -49,20 +49,26 @@ export interface ProfileDeletion {
 }
 
 /**
- * Clear profile `id`'s web views' partition through the runtime (`clearWebViewData`, when
- * Denext has it: lib/web/clear-data.ts). `false` where it cannot (Denext 4.25.3 cannot).
+ * Clear profile `id`'s web views' partition whole through the runtime (Denext's
+ * `clearBrowsingData`, runtime 3.0.0-denext.43: lib/web/clear-data.ts). `false` where it cannot;
+ * the kinds the engine could not clear (saved passwords where it keeps none) are logged.
  */
 async function clearProfilePartition(id: string): Promise<boolean> {
   if (!isDesktop()) return false;
   try {
     const caps = await denextWebViews.capabilities();
     if (!clearDataSupport(caps, denextWindow).siteData) return false;
-    return await clearPartitionData(clearDataFn(denextWindow), {
+    const result = await clearPartitionData(clearDataFn(denextWindow), {
       partition: profilePartition(id),
-      cookies: true,
-      storage: true,
-      cache: true,
+      kinds: "all",
     });
+    if (result && result.unsupported.length > 0) {
+      console.warn(
+        `profiles: ${id}'s partition kept ${result.unsupported.join(", ")}`,
+        result.reason ?? "",
+      );
+    }
+    return result !== null;
   } catch (err) {
     console.warn(`profiles: could not clear ${id}'s partition`, err);
     return false;

@@ -1,24 +1,34 @@
 /**
- * History → Clear browsing data…: History is the app's own (lib/web/visits.ts) and always clears;
- * cookies, site data and the cache belong to the web views' storage partition, which only the
- * runtime can clear.
+ * History → Clear browsing data… and a deleted profile's data: History is the app's own
+ * (lib/web/visits.ts) and always clears; cookies, site data, the cache and the engine's own history
+ * belong to the web views' storage partition, which only the runtime can clear.
  *
- * Denext 4.25.3 has no per-partition clear-data call yet (it is queued). The dialog asks
- * {@linkcode clearDataSupport} and shows those choices disabled, saying they need a runtime
- * update, until the runtime has one: a `clearWebViewData` function in `denext/desktop/window`
- * that `webViewCapabilities()` does not deny (`clearData: false`). The call is expected to take
- * the partition and what to clear:
+ * Denext 4.27 clears a partition with `clearBrowsingData({ partition, kinds, since })` from
+ * `denext/desktop/window`, where `webViewCapabilities().clearBrowsingData` says the runtime can
+ * (runtime 3.0.0-denext.43). {@linkcode clearDataSupport} asks for both, so on an older runtime
+ * those choices stay off and the dialog says they need a runtime update. The call clears only what
+ * was stored at or after `since` (absent: everything), and answers the kinds the engine could not
+ * clear (`unsupported`, with a `reason`), which were left as they were.
  *
- * ```ts
- * clearWebViewData({ partition: "qutty-web", cookies: true, storage: true, cache: true })
- * ```
+ * What the dialog's choices clear ({@linkcode clearKinds}):
  *
- * When it ships with that shape the choices light up with no change here; another shape needs
- * {@linkcode clearPartitionData} adjusted. Pure apart from {@linkcode clearPartitionData}, which
- * calls the runtime (tests/web_clear_data_test.ts).
+ * - **Browsing history** → `history` (the history the engine keeps besides Qutty's own; never a
+ *   live view's back / forward list)
+ * - **Cookies and site data** → `cookies`, `storage` (local storage, IndexedDB …) and
+ *   `serviceWorkers`
+ * - **Cached images and files** → `cache`
+ *
+ * A deleted profile's partition is cleared whole (`"all"`, saved passwords too). Pure apart from
+ * {@linkcode clearPartitionData}, which calls the runtime (tests/web_private_test.ts).
  *
  * @module
  */
+
+import type {
+  ClearBrowsingDataKind,
+  ClearBrowsingDataOptions,
+  ClearBrowsingDataResult,
+} from "denext/desktop/window";
 
 /** What the runtime can clear of a web view partition. */
 export interface ClearDataSupport {
@@ -28,19 +38,30 @@ export interface ClearDataSupport {
   cache: boolean;
 }
 
-/** What to clear of a partition. */
-export interface ClearDataRequest {
-  partition: string;
-  cookies: boolean;
-  storage: boolean;
+/** What the dialog asks to clear, as its choices say it. */
+export interface ClearChoices {
+  /** Browsing history (the engine's own besides Qutty's History). */
+  history: boolean;
+  /** Cookies and site data. */
+  siteData: boolean;
+  /** Cached images and files. */
   cache: boolean;
 }
 
-/** The runtime function that clears a partition (absent: the runtime has none yet). */
-export type ClearDataFn = (request: ClearDataRequest) => Promise<unknown>;
+/** What to clear of a partition: some kinds, or `"all"`, from `since` (ms; absent: all time). */
+export interface ClearDataRequest {
+  partition: string;
+  kinds: ClearBrowsingDataKind[] | "all";
+  since?: number;
+}
 
-/** The name Denext's clear-data function is expected under (`denext/desktop/window`). */
-const CLEAR_DATA_FN = "clearWebViewData";
+/** The runtime function that clears a partition (Denext's `clearBrowsingData`). */
+export type ClearDataFn = (
+  options: ClearBrowsingDataOptions,
+) => Promise<ClearBrowsingDataResult>;
+
+/** The name of Denext's clear-data function (`denext/desktop/window`). */
+const CLEAR_DATA_FN = "clearBrowsingData";
 
 /** The clear-data function a module (`denext/desktop/window`) exports, if any. */
 export function clearDataFn(module: unknown): ClearDataFn | undefined {
@@ -51,16 +72,15 @@ export function clearDataFn(module: unknown): ClearDataFn | undefined {
 
 /**
  * What can be cleared, from the runtime's web view capabilities (`null`: unknown) and its module:
- * both, when it has the function and its capabilities do not say `clearData: false`; else none.
+ * both, when it has the function and its capabilities say `clearBrowsingData: true`; else none.
  */
 export function clearDataSupport(
   caps: unknown,
   module: unknown,
 ): ClearDataSupport {
-  const fn = clearDataFn(module);
-  const denied = !!caps && typeof caps === "object" &&
-    (caps as { clearData?: unknown }).clearData === false;
-  const on = fn !== undefined && !denied;
+  const said = !!caps && typeof caps === "object" &&
+    (caps as { clearBrowsingData?: unknown }).clearBrowsingData === true;
+  const on = said && clearDataFn(module) !== undefined;
   return { siteData: on, cache: on };
 }
 
@@ -71,16 +91,58 @@ export const NO_CLEAR_DATA: ClearDataSupport = {
 };
 
 /**
+ * The partition's kinds the dialog's `choices` clear, of what `support` allows. Empty when the
+ * runtime can clear nothing: History is then the app's alone.
+ */
+export function clearKinds(
+  choices: ClearChoices,
+  support: ClearDataSupport,
+): ClearBrowsingDataKind[] {
+  const kinds: ClearBrowsingDataKind[] = [];
+  // The engine's own history goes with Qutty's, where the runtime clears a partition at all.
+  if (choices.history && (support.siteData || support.cache)) {
+    kinds.push("history");
+  }
+  if (choices.siteData && support.siteData) {
+    kinds.push("cookies", "storage", "serviceWorkers");
+  }
+  if (choices.cache && support.cache) kinds.push("cache");
+  return kinds;
+}
+
+/**
  * Clear what `request` asks of its partition through `fn` (from {@linkcode clearDataFn}).
- * Resolves `false` when there is nothing to call or nothing asked, `true` once cleared.
+ * Resolves `null` when there is nothing to call or nothing asked, else the runtime's answer (the
+ * kinds it could not clear).
  */
 export async function clearPartitionData(
   fn: ClearDataFn | undefined,
   request: ClearDataRequest,
-): Promise<boolean> {
-  if (!fn || !(request.cookies || request.storage || request.cache)) {
-    return false;
+): Promise<ClearBrowsingDataResult | null> {
+  if (!fn || (request.kinds !== "all" && request.kinds.length === 0)) {
+    return null;
   }
-  await fn(request);
-  return true;
+  return await fn({
+    partition: request.partition,
+    kinds: request.kinds,
+    ...(request.since ? { since: request.since } : {}),
+  });
 }
+
+/** The kinds the runtime left, in words for the dialog ("" when it cleared all it was asked). */
+export function unclearedText(result: ClearBrowsingDataResult | null): string {
+  if (!result || result.unsupported.length === 0) return "";
+  const names = [...new Set(result.unsupported.map((k) => KIND_NAMES[k]))];
+  const why = result.reason ? ` (${result.reason})` : "";
+  return `Not cleared: ${names.join(", ")}${why}.`;
+}
+
+/** Each kind as the dialog names it. */
+const KIND_NAMES: Record<ClearBrowsingDataKind, string> = {
+  history: "the web view's history",
+  cookies: "cookies",
+  storage: "site data",
+  serviceWorkers: "site data",
+  cache: "the cache",
+  passwords: "saved passwords",
+};
