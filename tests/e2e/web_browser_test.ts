@@ -802,4 +802,84 @@ suite("web browser", (test) => {
       );
     });
   });
+
+  test("address bar inline completion: completes host/path with selected suffix, Enter goes, Backspace clears", async (app) => {
+    await withPages(async (pages) => {
+      const { web, a } = await openAThenB(app, pages);
+      const u = new URL(a);
+      const host = u.host; // e.g. localhost:54321
+
+      // Type a short prefix of the host ("loc"): input autocompletes host with suffix selected.
+      await app.click(`${tileSel(web)} [data-testid=web-address]`);
+      await waitFor(
+        async () => (await activeTestid(app)) === "web-address",
+        2000,
+        "address focused",
+      );
+      await app.page.keyboard.type("loc");
+      await waitFor(
+        async () =>
+          await app.eval((sel: string) => {
+            const el = document.querySelector<HTMLInputElement>(sel);
+            return el?.value ?? "";
+          }, `${tileSel(web)} [data-testid=web-address]`) === host,
+        2000,
+        "inline host completion",
+      );
+      const sel = await app.eval((s: string) => {
+        const el = document.querySelector<HTMLInputElement>(s)!;
+        return [el.selectionStart, el.selectionEnd];
+      }, `${tileSel(web)} [data-testid=web-address]`);
+      assertEquals(sel, [3, host.length]);
+
+      // Backspace clears the selected completion without immediately re-completing.
+      await app.press("Backspace");
+      await waitFor(
+        async () =>
+          await app.eval(
+            (s: string) =>
+              document.querySelector<HTMLInputElement>(s)?.value ?? "",
+            `${tileSel(web)} [data-testid=web-address]`,
+          ) === "loc",
+        2000,
+        "completion cleared on Backspace",
+      );
+
+      // Typing past the slash completes the full path, ArrowRight accepts it, and Enter navigates.
+      await focusBody(app, web);
+      await app.shortcut("KeyL");
+      await waitFor(
+        async () => (await activeTestid(app)) === "web-address",
+        2000,
+        "address focused via ⌘L",
+      );
+      await app.page.keyboard.type(`${host}/`);
+      let completed = "";
+      await waitFor(
+        async () => {
+          completed = await app.eval(
+            (s: string) =>
+              document.querySelector<HTMLInputElement>(s)?.value ?? "",
+            `${tileSel(web)} [data-testid=web-address]`,
+          );
+          return completed === `${host}/a` || completed === `${host}/b`;
+        },
+        2000,
+        "inline path completion",
+      );
+      await app.press("ArrowRight");
+      const accepted = await app.eval((s: string) => {
+        const el = document.querySelector<HTMLInputElement>(s)!;
+        return [el.selectionStart, el.selectionEnd, el.value.length];
+      }, `${tileSel(web)} [data-testid=web-address]`);
+      assertEquals(accepted[0], accepted[2]);
+      assertEquals(accepted[1], accepted[2]);
+      await app.press("Enter");
+      await waitFor(
+        async () => (await frameSrc(app, web)) === `http://${completed}`,
+        5000,
+        `navigated to http://${completed}`,
+      );
+    });
+  });
 });
