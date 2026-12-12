@@ -124,7 +124,12 @@ import {
 } from "./freeform.ts";
 import { reduceView, type ViewAction } from "./view.ts";
 import { isUiSize, type UiSize } from "./ui-scale.ts";
-import { appendId, sanitizeOrder, swapIds } from "./tile-order.ts";
+import {
+  appendId,
+  moveSlotInOrder,
+  sanitizeOrder,
+  swapIds,
+} from "./tile-order.ts";
 import {
   clampTileZoom,
   isActualSize,
@@ -544,6 +549,8 @@ export type WorkspaceAction =
   | { type: "setFocusToMain"; on: boolean }
   /** Tiles `a` and `b` trade places in the tile order (a header dragged onto another tile). */
   | { type: "swapTiles"; a: string; b: string }
+  /** Move the focused tile to the next or previous slot in tile order (turns focusToMain off if needed). */
+  | { type: "moveFocusedSlot"; dir: "next" | "prev" }
   | { type: "setTheme"; theme: ThemeId }
   | { type: "setThemeAuto"; on: boolean }
   /** Settings → Appearance → Skin. */
@@ -1662,6 +1669,18 @@ function reduceCore(
     case "swapTiles": {
       const order = swapIds(state.order, action.a, action.b);
       return order === state.order ? state : { ...state, order: [...order] };
+    }
+    case "moveFocusedSlot": {
+      const id = state.focusedId;
+      if (!id) return state;
+      const base = state.settings.focusToMain
+        ? withSettings(state, { ...state.settings, focusToMain: false })
+        : state;
+      const minimized = new Set(
+        base.terminals.filter((t) => t.minimized).map((t) => t.id),
+      );
+      const order = moveSlotInOrder(base.order, id, action.dir, minimized);
+      return order === base.order ? base : { ...base, order: [...order] };
     }
     case "setTheme": {
       const theme = sanitizeThemeId(action.theme);

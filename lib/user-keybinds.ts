@@ -32,6 +32,8 @@ export const USER_KEYBIND_ACTIONS = [
   { id: "close_tile", label: "Close Focused Tile" },
   { id: "next_tile", label: "Focus Next Tile" },
   { id: "prev_tile", label: "Focus Previous Tile" },
+  { id: "move_tile_next", label: "Move Focused Tile to Next Slot" },
+  { id: "move_tile_prev", label: "Move Focused Tile to Previous Slot" },
   { id: "toggle_monocle", label: "Toggle Monocle" },
   { id: "prompt_prev", label: "Jump to Previous Prompt (OSC 133)" },
   { id: "prompt_next", label: "Jump to Next Prompt (OSC 133)" },

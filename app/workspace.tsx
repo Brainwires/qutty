@@ -1714,6 +1714,12 @@ function WorkspaceView() {
         case "prev_tile":
           runCommand({ kind: "cycle", dir: -1 });
           break;
+        case "move_tile_next":
+          run({ type: "moveFocusedSlot", dir: "next" });
+          break;
+        case "move_tile_prev":
+          run({ type: "moveFocusedSlot", dir: "prev" });
+          break;
         case "toggle_monocle":
           runCommand({ kind: "toggleMonocle" });
           break;
@@ -2471,6 +2477,20 @@ function WorkspaceView() {
         category: "Settings",
         keywords: "upgrade update qutty brew release",
         run: () => void runUpdateAction("upgrade-qutty"),
+      },
+      {
+        id: "tile-move-slot-next",
+        title: "Tile: Move Focused Tile to Next Slot",
+        category: "Layout",
+        keywords: "move swap tile slot next order keyboard",
+        run: () => run({ type: "moveFocusedSlot", dir: "next" }),
+      },
+      {
+        id: "tile-move-slot-prev",
+        title: "Tile: Move Focused Tile to Previous Slot",
+        category: "Layout",
+        keywords: "move swap tile slot previous prev order keyboard",
+        run: () => run({ type: "moveFocusedSlot", dir: "prev" }),
       },
     );
     for (

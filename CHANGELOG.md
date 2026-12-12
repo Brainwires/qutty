@@ -2,6 +2,16 @@
 
 ## 0.8.44 — 2026-12-12
 
+- Terminal renderer performance: added `AdaptiveWriteBatcher` (0 ms interactive
+  echo passthrough + 16 ms / 64 KB burst coalescing for smooth WebGL throughput
+  under heavy output) and architectural evaluation of `libghostty-vt` vs
+  xterm.js + WebGL (`docs/terminal-performance.md`).
+- Move focused tile by keyboard: added `moveFocusedSlot` (`next`/`prev`,
+  skipping minimized tiles) wired to Command Palette and User Keybinds
+  (`move_tile_next`, `move_tile_prev`) without inventing non-OS default
+  shortcuts.
+- Housekeeping: drafted Apple Keychain / browser review follow-up note for case
+  `HPNSZQ83U8` (`docs/apple-keychain-followup.md`).
 - Built-in Brainwires Install & Upgrade Manager (`desktop/updates.ts`, Settings
   → General → **Updates & Brainwires tools**, Command Palette, and subtle
   switcher-bar update indicator): checks latest versions and provides one-click
