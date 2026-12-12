@@ -215,6 +215,11 @@ export interface WebEngineCapabilities {
 
 /** One page view (Denext's `WebViewHandle`, minus `capture`, `evaluate` and `setBounds`). */
 export interface WebViewHandle {
+  /**
+   * The runtime's own id for the view, where it has one (the native engine): what content
+   * blocking gives the trusted sites to (lib/blocking/engine.ts `allowSites`).
+   */
+  readonly nativeId?: string;
   /** Go to `url` (http or https; anything else is refused). */
   navigate(url: string): Promise<void>;
   back(): Promise<void>;

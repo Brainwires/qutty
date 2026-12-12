@@ -1,6 +1,10 @@
 import type { DenextConfig } from "denext/server";
+import { blocklistsPlugin } from "./lib/blocking/plugin.ts";
 
 export default {
+  // The bundled content-blocking lists (resources/blocklists/), served at /blocklists/ for the web
+  // tiles to compile (lib/blocking/plugin.ts): published with the build, never fetched at runtime.
+  plugins: [blocklistsPlugin()],
   desktop: {
     // Unique per app: keys the OS storage dirs and the secureStore keychain service. Keep it equal
     // to deno.json's desktop.app.identifier.
@@ -157,6 +161,16 @@ export default {
         // profile's `passkeys.json` in the app-support folder (through libc). The page only lists
         // and deletes them (Settings → Passwords & passkeys) and tells each window's profile.
         "./desktop/passkeys.ts",
+        // Qutty's saved passwords (`desktop/passwords.ts`): each value in this extension's
+        // namespace of the secure store (`org.qutty.Qutty/ext/passwords`), the metadata in
+        // `passwords.json` in the app-support folder (through libc). The page lists, edits,
+        // imports and exports them (Settings → Passwords & passkeys); a value reaches it only
+        // after the OS's confirmation box. Autofill uses Denext's hook where it runs isolated.
+        "./desktop/passwords.ts",
+        // Qutty's FedCM account chooser (`desktop/fedcm.ts`): installs `host.setFedcmHandler` so
+        // sites using FedCM ("Continue with Google" etc.) present a native account chooser and
+        // sign-in-needed flow inside Qutty's web tiles (runtime 3.0.0-denext.44+).
+        "./desktop/fedcm.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It
@@ -173,7 +187,8 @@ export default {
           "Qutty listens only while you hold the talk key or the mic button, to turn your speech into text for the companion or the focused tile.",
       },
       // The OS credential store (macOS Keychain, Linux Secret Service) for the API keys of the
-      // cloud voices (Deepgram, ElevenLabs) and the companion's API key brain (Anthropic). Only
+      // cloud voices (Deepgram, ElevenLabs), the companion's API key brain (Anthropic) and the
+      // saved passwords (`org.qutty.Qutty/ext/passwords`, desktop/passwords.ts). Only
       // the extensions use it, each through its own namespace (`ctx.secureStore` /
       // `host.secureStore`: `org.qutty.Qutty/ext/voice`, `org.qutty.Qutty/ext/hub`), which no page
       // can read; the page only sets, clears and asks whether a key is set

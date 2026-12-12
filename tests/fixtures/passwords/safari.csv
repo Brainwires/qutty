@@ -1,0 +1,4 @@
+﻿Title,URL,Username,Password,Notes,OTPAuth
+example.com (ada@example.com),https://example.com/,ada@example.com,Fixture-Pass-1,,
+Mail,https://mail.example.org/,ada,Fixture-Pass-5,"two
+line note",otpauth://totp/x?secret=ABC

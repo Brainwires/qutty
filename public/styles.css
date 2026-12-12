@@ -5779,6 +5779,28 @@ html:has(.floating-companion) body {
 .web-zoom:hover {
   background: rgba(var(--accent-rgb), 0.24);
 }
+/* Content blocking's shield: on (filled, with the page's blocked count) or the site allowed. */
+.web-shield {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--ui-scale));
+  height: calc(16px * var(--ui-scale));
+  padding: 0 calc(4px * var(--ui-scale));
+  border: 0;
+  border-radius: calc(999px * var(--ui-scale));
+  background: transparent;
+  color: var(--accent);
+  font: 600 calc(9.5px * var(--ui-scale))/1 var(--sans);
+  cursor: pointer;
+}
+.web-shield:hover {
+  background: rgba(var(--hi-rgb), 0.08);
+}
+.web-shield.is-allowed {
+  color: var(--text-3);
+}
 .web-star,
 .web-reader-btn {
   appearance: none;
@@ -10711,4 +10733,158 @@ textarea.agent-input::placeholder {
   .tile-head {
     border-bottom: 1px solid CanvasText;
   }
+}
+
+/* Settings → Passwords & passkeys → Passwords (app/password-settings.tsx). */
+.password-tools,
+.password-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.password-search {
+  flex: 1;
+  min-width: 120px;
+}
+.password-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.password {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.password-what {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.password-site,
+.password-user,
+.password-note,
+.password-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.password-site {
+  color: var(--text);
+}
+.password-user,
+.password-note {
+  color: var(--text-2);
+}
+.password-value {
+  color: var(--text);
+  user-select: all;
+}
+.password-reused {
+  color: var(--amber);
+  font-style: italic;
+}
+.password-actions {
+  display: flex;
+  gap: 4px;
+}
+.password .btn-quiet,
+.password-confirm .btn-quiet,
+.password-import .btn-quiet {
+  padding: 2px 8px;
+}
+.password-editor {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.password-editor input {
+  flex: 1;
+  min-width: 120px;
+}
+.password-confirm,
+.password-import {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+}
+.address-settings {
+  display: grid;
+  gap: 8px;
+}
+.address-toolbar {
+  display: flex;
+  gap: 8px;
+}
+.address-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.address-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.address-summary {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.address-title {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.address-meta {
+  color: var(--text-2);
+  font-size: calc(11px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.address-actions {
+  display: flex;
+  gap: 4px;
+}
+.address-row .btn-quiet {
+  padding: 2px 8px;
+}
+.address-form {
+  flex-basis: 100%;
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+}
+.address-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+}
+.address-field {
+  display: grid;
+  gap: 2px;
+  font-size: calc(11px * var(--ui-scale));
+  color: var(--text-2);
+}
+.address-form-actions {
+  display: flex;
+  gap: 6px;
 }

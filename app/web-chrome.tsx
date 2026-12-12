@@ -50,9 +50,11 @@ import { SiteSettingsPopover } from "./site-settings-popover.tsx";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import { type Anchor, type MenuEntry, PopupMenu } from "./web-menu.tsx";
 import { WebIcon, type WebIconName } from "./web-icons.tsx";
+import { addressSummary, type SavedAddress } from "../lib/web/addresses.ts";
 import {
   bookmarksStore,
   openWebDialog,
+  useAddresses,
   useSynced,
   visitsStore,
 } from "./web-stores.ts";
@@ -130,7 +132,10 @@ function ToolButton(props: {
  * The toolbar's browser menu (⋯): New Private Window, History, Clear Browsing Data, the bookmark
  * manager and the Download Manager.
  */
-function browserMenuEntries(view: WebTileView): MenuEntry[] {
+function browserMenuEntries(
+  view: WebTileView,
+  addresses: readonly SavedAddress[],
+): MenuEntry[] {
   const item = (
     id: string,
     label: string,
@@ -143,6 +148,8 @@ function browserMenuEntries(view: WebTileView): MenuEntry[] {
     icon: <WebIcon name={icon} size={12} />,
     run,
   });
+  const canFillAddress = Boolean(view.url && view.embeddable) &&
+    addresses.length > 0;
   return [
     ...(view.newPrivateWindow
       ? [
@@ -175,7 +182,76 @@ function browserMenuEntries(view: WebTileView): MenuEntry[] {
       "download",
       () => openWebDialog({ kind: "downloads" }),
     ),
+    ...(canFillAddress
+      ? [
+        { kind: "sep" as const },
+        {
+          kind: "submenu" as const,
+          id: "fill-address",
+          label: "Fill Address",
+          entries: () =>
+            addresses.map((a) => ({
+              kind: "item" as const,
+              id: `fill-address-${a.id}`,
+              label: addressSummary(a),
+              run: () => view.fillAddress(a),
+            })),
+        },
+      ]
+      : []),
+    ...(view.blocking
+      ? [
+        { kind: "sep" as const },
+        item(
+          "blocking-site",
+          view.blocking.allowed
+            ? "Block Ads on This Site"
+            : "Allow Ads on This Site",
+          "shield",
+          view.toggleSiteBlocking,
+        ),
+      ]
+      : []),
   ];
+}
+
+/**
+ * The address bar's shield while content blocking is on for the page: how many loads were
+ * blocked (where the runtime reports it), or just that blocking is on; dimmed on an allowed site.
+ * A click lets the site through, or blocks it again.
+ */
+function BlockingShield(props: { view: WebTileView }) {
+  const { view } = props;
+  const b = view.blocking;
+  if (!b) return null;
+  const what = b.mode === "ads" ? "Ads and trackers" : "Trackers";
+  const title = b.allowed
+    ? `${what} are allowed on this site. Click to block them again.`
+    : `${what} are blocked${
+      b.count === null ? "" : ` (${b.count} on this page)`
+    }. Click to allow ads on this site.`;
+  return (
+    <button
+      type="button"
+      class={`web-shield${b.allowed ? " is-allowed" : ""}`}
+      data-testid="web-shield"
+      data-allowed={b.allowed ? "true" : "false"}
+      aria-label={title}
+      aria-pressed={!b.allowed}
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation();
+        view.toggleSiteBlocking();
+      }}
+    >
+      <WebIcon name="shield" size={12} filled={!b.allowed} />
+      {b.count !== null && b.count > 0 && (
+        <span class="web-shield-count" data-testid="web-shield-count">
+          {b.count > 999 ? "999+" : b.count}
+        </span>
+      )}
+    </button>
+  );
 }
 
 /** The toolbar in a web tile's header. */
@@ -186,6 +262,7 @@ export function WebToolbar(props: { view: WebTileView }) {
     { dir: -1 | 1; anchor: Anchor } | null
   >(null);
   const [toolsMenu, setToolsMenu] = useState<Anchor | null>(null);
+  const addresses = useAddresses();
   const list = navMenu?.dir === -1 ? view.backList : view.forwardList;
   return (
     <span
@@ -261,7 +338,7 @@ export function WebToolbar(props: { view: WebTileView }) {
           at={toolsMenu}
           label="Browser menu"
           testid="web-tools-menu"
-          entries={browserMenuEntries(view)}
+          entries={browserMenuEntries(view, addresses.items)}
           onClose={() => setToolsMenu(null)}
         />
       )}
@@ -503,6 +580,7 @@ function AddressField(props: { view: WebTileView }) {
           </span>
         )}
       </span>
+      <BlockingShield view={view} />
       {view.zoom !== 1 && (
         <button
           type="button"

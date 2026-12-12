@@ -410,6 +410,12 @@ class NativeView implements WebViewHandle {
     () => void
   >();
 
+  /** The runtime's id for the view (Denext's `WebViewHandle.id`): content blocking applies by it. */
+  get nativeId(): string | undefined {
+    const id = (this.#raw as { id?: unknown }).id;
+    return typeof id === "string" ? id : undefined;
+  }
+
   constructor(raw: RawWebView, host: HTMLElement, shared: Shared) {
     this.#raw = raw;
     this.#host = host;

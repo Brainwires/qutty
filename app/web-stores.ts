@@ -24,7 +24,16 @@ import {
   SITE_PERMISSIONS_STORAGE_KEY,
   type SitePermissions,
 } from "../lib/web/site-permissions.ts";
-import { profileSyncedStore, type SyncedStore } from "../lib/web/synced.ts";
+import {
+  profileSyncedStore,
+  type SyncedStore,
+  syncedStore,
+} from "../lib/web/synced.ts";
+import {
+  ALLOWED_SITES_STORAGE_KEY,
+  type AllowedSites,
+  sanitizeAllowedSites,
+} from "../lib/blocking/sites.ts";
 import {
   type Favicons,
   FAVICONS_STORAGE_KEY,
@@ -57,6 +66,11 @@ import {
   type SiteZoom,
   ZOOM_STORAGE_KEY,
 } from "../lib/web/zoom.ts";
+import {
+  ADDRESSES_STORAGE_KEY,
+  sanitizeAddresses,
+  type SavedAddresses,
+} from "../lib/web/addresses.ts";
 
 /** The profile this window's URL names (`?profile=<id>`), read once; `undefined`: none. */
 export const queryProfile: string | undefined = (() => {
@@ -131,6 +145,11 @@ export const sitePermissionsStore: SyncedStore<SitePermissions> = perProfile(
   SITE_PERMISSIONS_STORAGE_KEY,
   sanitizeSitePermissions,
 );
+/** The sites content blocking lets through (lib/blocking/sites.ts). */
+export const allowedSitesStore: SyncedStore<AllowedSites> = syncedStore(
+  ALLOWED_SITES_STORAGE_KEY,
+  sanitizeAllowedSites,
+);
 /** The web tiles' favicons by origin, for their chips (lib/web/favicon.ts). */
 export const faviconStore: SyncedStore<Favicons> = perProfile(
   FAVICONS_STORAGE_KEY,
@@ -140,6 +159,11 @@ export const faviconStore: SyncedStore<Favicons> = perProfile(
 export const hiddenSitesStore: SyncedStore<HiddenSites> = perProfile(
   HIDDEN_SITES_STORAGE_KEY,
   sanitizeHiddenSites,
+);
+/** Saved postal/contact addresses for form autofill (lib/web/addresses.ts). */
+export const addressesStore: SyncedStore<SavedAddresses> = perProfile(
+  ADDRESSES_STORAGE_KEY,
+  sanitizeAddresses,
 );
 
 /**
@@ -178,6 +202,11 @@ export function useSynced<T>(store: SyncedStore<T>): T {
     return store.subscribe(setValue);
   }, [store]);
   return value;
+}
+
+/** Follow this profile's saved addresses. */
+export function useAddresses(): SavedAddresses {
+  return useSynced(addressesStore);
 }
 
 /**

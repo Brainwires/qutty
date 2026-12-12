@@ -1,0 +1,4 @@
+folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+,,login,Example,,,0,https://example.com/,ada@example.com,Fixture-Pass-1,
+Work,1,login,Git,"note",,0,"https://git.example.org/,https://git.example.org/alt",ada,Fixture-Pass-9,
+,,note,A note,secret note,,0,,,,

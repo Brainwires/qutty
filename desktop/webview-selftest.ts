@@ -18,7 +18,12 @@
 //
 //   HOME=$(mktemp -d) QUTTY_PTY_SELFTEST=webview deno task desktop
 
-import type { DesktopRuntime, WebViewHandle } from "denext/desktop";
+import {
+  autofillCapabilities,
+  type DesktopRuntime,
+  fedcmCapabilities,
+  type WebViewHandle,
+} from "denext/desktop";
 import { insertTextScript, WEB_PARTITION } from "../lib/web/native-engine.ts";
 import { forwardAccelerators } from "../lib/workspace/keys.ts";
 import {
@@ -192,8 +197,9 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
         "popupWindows",
         "downloadEvents",
         "permissionRequests",
+        "contentBlocking",
       ].map((k) => `${k}=${caps?.[k] === true}`).join(" ")
-    }`,
+    } autofill=${autofillCapabilities().isolatedWorld} fedcm=${fedcmCapabilities().isolatedWorld}`,
   );
 
   const fixture = await startFixtureServer();

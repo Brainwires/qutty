@@ -1604,7 +1604,8 @@ function reduceCore(
         links.notifyDownloads === before.notifyDownloads &&
         links.search === before.search &&
         links.searchCustom === before.searchCustom &&
-        links.httpsOnly === before.httpsOnly
+        links.httpsOnly === before.httpsOnly &&
+        links.contentBlocking === before.contentBlocking
       ) {
         return state;
       }

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.40 — 2026-12-12
+
+- Runtime 3.0.0-denext.44 (was .43), pinned in `deno.json`, on Denext 4.28.0
+  (was 4.27.0): content-blocking rule lists, isolated-world autofill, and FedCM.
+- Content blocking for web tiles (`docs/browser.md` → Content blocking):
+  Settings → Links & web → Browser offers Off (the default), Block trackers, or
+  Block ads & trackers using bundled EasyList and EasyPrivacy lists (pinned by
+  revision and SHA-256, never fetched at runtime; CC BY-SA 3.0, see `NOTICE`).
+  Each window's profile or private window compiles the lists natively, and the
+  address bar shield and `⋯` menu let you allow or block ads per site.
+- Saved passwords and autofill (`docs/browser.md`): Settings → Passwords &
+  passkeys lists saved logins with search, Show/Copy (behind native OS
+  confirmation), Edit, Delete, reuse warnings, "Offer to save passwords", "Never
+  save" sites, and CSV import/export (Chrome, Edge, Safari, Firefox, 1Password,
+  Bitwarden). Password values live only in the OS secure store, scoped per
+  browser profile, and autofill in web tiles via Denext's isolated autofill hook
+  on macOS and Linux.
+- FedCM ("Continue with Google" account chooser): Qutty now handles web tiles'
+  `navigator.credentials.get({ identity })` requests through OS-native account
+  chooser and sign-in-needed dialogs (`desktop/fedcm.ts`), opening provider
+  sign-in pages in the same window/partition and retrying cleanly.
+- Address autofill: Settings → Passwords & passkeys → Addresses stores
+  per-profile postal and contact addresses (no payment cards), fillable on
+  demand from any web tile's `⋯` menu → Fill Address while strictly skipping
+  password, OTP, and payment fields.
+
 ## 0.8.39 — 2026-12-11
 
 - Default browser: links opened from other apps skip private windows and open in

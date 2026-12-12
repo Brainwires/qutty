@@ -1,19 +1,19 @@
 {
   "//": "Denext comes from JSR. To dogfood a local checkout instead, add \"links\": [\"../denext\"].",
-  "version": "0.8.39",
+  "version": "0.8.40",
   "license": "MIT",
   "tasks": {
-    "dev": "deno run -A jsr:@denext/denext@^4.27.0/cli dev .",
-    "build": "deno run -A jsr:@denext/denext@^4.27.0/cli build .",
-    "start": "deno run --allow-net --allow-read --allow-env --allow-write=.denext jsr:@denext/denext@^4.27.0/cli start .",
-    "test": "deno run -A jsr:@denext/denext@^4.27.0/cli deno test -A --ignore=tests/e2e tests/ lib/",
+    "dev": "deno run -A jsr:@denext/denext@^4.28.0/cli dev .",
+    "build": "deno run -A jsr:@denext/denext@^4.28.0/cli build .",
+    "start": "deno run --allow-net --allow-read --allow-env --allow-write=.denext jsr:@denext/denext@^4.28.0/cli start .",
+    "test": "deno run -A jsr:@denext/denext@^4.28.0/cli deno test -A --ignore=tests/e2e tests/ lib/",
     "test:e2e": "deno run -A tests/e2e/run.ts",
     "check": "deno check desktop.ts desktop/ lib/ app/ tests/",
-    "export": "deno run -A jsr:@denext/denext@^4.27.0/cli export .",
-    "desktop": "deno run -A jsr:@denext/denext@^4.27.0/cli desktop run .",
-    "desktop:dev": "deno run -A jsr:@denext/denext@^4.27.0/cli desktop dev .",
-    "desktop:scripts": "deno run -A jsr:@denext/denext@^4.27.0/cli desktop package --regenerate-scripts .",
-    "desktop:package": "deno run -A jsr:@denext/denext@^4.27.0/cli desktop package .",
+    "export": "deno run -A jsr:@denext/denext@^4.28.0/cli export .",
+    "desktop": "deno run -A jsr:@denext/denext@^4.28.0/cli desktop run .",
+    "desktop:dev": "deno run -A jsr:@denext/denext@^4.28.0/cli desktop dev .",
+    "desktop:scripts": "deno run -A jsr:@denext/denext@^4.28.0/cli desktop package --regenerate-scripts .",
+    "desktop:package": "deno run -A jsr:@denext/denext@^4.28.0/cli desktop package .",
     "desktop:package:linux": "deno run -A scripts/package-linux.ts",
     "desktop:package:windows": "deno run -A scripts/package-windows.ts",
     "install": "sh scripts/install-macos.sh",
@@ -43,19 +43,19 @@
   },
   "imports": {
     "@std/toml": "jsr:@std/toml@^1.0.11",
-    "denext": "jsr:@denext/denext@^4.27.0",
-    "denext/jsx-runtime": "jsr:@denext/denext@^4.27.0/jsx-runtime",
-    "denext/jsx-dev-runtime": "jsr:@denext/denext@^4.27.0/jsx-dev-runtime",
-    "denext/server": "jsr:@denext/denext@^4.27.0/server",
-    "denext/client": "jsr:@denext/denext@^4.27.0/client",
-    "denext/auth": "jsr:@denext/denext@^4.27.0/auth",
-    "denext/testing": "jsr:@denext/denext@^4.27.0/testing",
-    "denext/deploy": "jsr:@denext/denext@^4.27.0/deploy",
-    "denext/desktop": "jsr:@denext/denext@^4.27.0/desktop",
-    "denext/desktop/client": "jsr:@denext/denext@^4.27.0/desktop/client",
-    "denext/desktop/window": "jsr:@denext/denext@^4.27.0/desktop/window",
-    "denext/desktop/app": "jsr:@denext/denext@^4.27.0/desktop/app",
-    "denext/mobile": "jsr:@denext/denext@^4.27.0/mobile",
+    "denext": "jsr:@denext/denext@^4.28.0",
+    "denext/jsx-runtime": "jsr:@denext/denext@^4.28.0/jsx-runtime",
+    "denext/jsx-dev-runtime": "jsr:@denext/denext@^4.28.0/jsx-dev-runtime",
+    "denext/server": "jsr:@denext/denext@^4.28.0/server",
+    "denext/client": "jsr:@denext/denext@^4.28.0/client",
+    "denext/auth": "jsr:@denext/denext@^4.28.0/auth",
+    "denext/testing": "jsr:@denext/denext@^4.28.0/testing",
+    "denext/deploy": "jsr:@denext/denext@^4.28.0/deploy",
+    "denext/desktop": "jsr:@denext/denext@^4.28.0/desktop",
+    "denext/desktop/client": "jsr:@denext/denext@^4.28.0/desktop/client",
+    "denext/desktop/window": "jsr:@denext/denext@^4.28.0/desktop/window",
+    "denext/desktop/app": "jsr:@denext/denext@^4.28.0/desktop/app",
+    "denext/mobile": "jsr:@denext/denext@^4.28.0/mobile",
     "@astral/astral": "jsr:@astral/astral@~0.5.3",
     "@std/assert": "jsr:@std/assert@^1.0.0",
     "@std/http": "jsr:@std/http@^1.0.0",
@@ -89,7 +89,7 @@
   },
   "lint": {
     "plugins": [
-      "jsr:@denext/denext@^4.27.0/lint-plugin"
+      "jsr:@denext/denext@^4.28.0/lint-plugin"
     ],
     "exclude": [
       "vendor/",
@@ -108,7 +108,8 @@
   "fmt": {
     "exclude": [
       "vendor/",
-      "site/"
+      "site/",
+      "resources/blocklists/"
     ]
   },
   "minimumDependencyAge": {
@@ -143,8 +144,8 @@
   },
   "denext": {
     "runtime": {
-      "version": "3.0.0-denext.43",
-      "integrity": "sha256-98fb5be133f9df425bb251ee217de2de5e602c78ad9a716df5001b526e03f695"
+      "version": "3.0.0-denext.44",
+      "integrity": "sha256-0ea24ad0e71b6d8368d803338e9da5ab5092300a2930709b698b3c0df4068da2"
     }
   }
 }

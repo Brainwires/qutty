@@ -183,6 +183,7 @@ import {
   useWindowProfile,
   webPartitionOf,
 } from "./web-stores.ts";
+import { useWindowBlocking } from "./content-blocking.ts";
 import { useProfiles } from "./use-profiles.ts";
 import { isDefaultProfile } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
@@ -564,6 +565,7 @@ function WorkspaceView() {
     bookmarksBar: state.settings.links.bookmarksBar,
     httpsOnly: state.settings.links.httpsOnly,
     sharedZoom: tileZoom.web.sharedZoom,
+    contentBlocking: state.settings.links.contentBlocking,
     setSharedZoom: tileZoom.web.setSharedZoom,
     copy: (text) =>
       void globalThis.navigator?.clipboard?.writeText(text).catch((err) =>
@@ -585,6 +587,7 @@ function WorkspaceView() {
     state.settings.links.bookmarksBar,
     state.settings.links.httpsOnly,
     webSearch,
+    state.settings.links.contentBlocking,
     desktop,
     openPrivateWindow,
     webControl,
@@ -674,12 +677,20 @@ function WorkspaceView() {
       live = false;
     };
   }, [webPartition, profileKnown]);
+  // Content blocking: the window's partition gets the lists of the mode (app/content-blocking.ts).
+  useWindowBlocking(
+    webPartition,
+    state.settings.links.contentBlocking,
+    isDesktop() && profileKnown,
+  );
   // Qutty's passkeys answer this window's web tiles with its profile's (desktop/passkeys.ts):
   // until the backend is told, they get the engine's own WebAuthn.
   useEffect(() => {
     const backend = ready ? managerRef.current?.backend : undefined;
     if (!backend || !profileKnown) return;
     void backend.passkeys.windowProfile(windowProfile).catch(() => {});
+    // Its saved passwords too (desktop/passwords.ts): Settings and the web tiles' forms.
+    void backend.passwords.windowProfile(windowProfile).catch(() => {});
   }, [ready, profileKnown, windowProfile]);
 
   useCompanion({
