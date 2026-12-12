@@ -1676,6 +1676,7 @@ function reduceCore(
         links.search === before.search &&
         links.searchCustom === before.searchCustom &&
         links.httpsOnly === before.httpsOnly &&
+        links.safeBrowsing === before.safeBrowsing &&
         links.contentBlocking === before.contentBlocking
       ) {
         return state;

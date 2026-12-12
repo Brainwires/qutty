@@ -547,8 +547,8 @@ Deno.test("Windows home: backslash files, Git Bash and PowerShell hook commands,
     "~/.claude/settings.json",
   ]);
   assertEquals(byTarget.codex.changes[0].path, "~/.codex/config.toml");
-  // The shell rows on Windows: Git Bash and PowerShell can be installed; zsh and Command Prompt
-  // say why not, with no Install.
+  // The shell rows on Windows: Git Bash, PowerShell and Command Prompt can be installed; zsh
+  // says why not, with no Install.
   assertEquals(
     status.map((r) => r.target),
     ["claude", "codex", "hermes", "zsh", "bash", "powershell", "cmd"],
@@ -556,21 +556,19 @@ Deno.test("Windows home: backslash files, Git Bash and PowerShell hook commands,
   assertEquals(byTarget.bash.label, "Shell agent (Git Bash)");
   assertEquals(byTarget.bash.unavailable, undefined);
   assertEquals(byTarget.powershell.unavailable, undefined);
-  for (
-    const [t, why] of [
-      ["zsh", "zsh is not a Windows shell"],
-      ["cmd", "Command Prompt (cmd.exe) is not supported"],
-    ] as const
-  ) {
-    assertEquals(byTarget[t].installed, false, t);
-    assertEquals(byTarget[t].changes, [], t);
-    assertStringIncludes(byTarget[t].unavailable ?? "", why);
-    await assertRejects(
-      () => installIntegration(fs, files, paths, t),
-      Error,
-      why,
-    );
-  }
+  assertEquals(byTarget.cmd.unavailable, undefined);
+  assertEquals(byTarget.cmd.changes.length, 1);
+  assertEquals(byTarget.zsh.installed, false, "zsh");
+  assertEquals(byTarget.zsh.changes, [], "zsh");
+  assertStringIncludes(
+    byTarget.zsh.unavailable ?? "",
+    "zsh is not a Windows shell",
+  );
+  await assertRejects(
+    () => installIntegration(fs, files, paths, "zsh"),
+    Error,
+    "zsh is not a Windows shell",
+  );
   // Hermes runs natively on Windows now: its installer's `%LOCALAPPDATA%\hermes\config.yaml`.
   const local = "C:\\Users\\Jane Doe\\AppData\\Local\\hermes";
   const winFiles = integrationFiles(home, paths, local);

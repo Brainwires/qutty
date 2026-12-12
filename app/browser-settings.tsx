@@ -193,6 +193,20 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
       <label class="field field-check">
         <input
           type="checkbox"
+          data-testid="setting-browser-safe-browsing"
+          checked={settings.safeBrowsing}
+          onChange={(e) =>
+            onChange({ safeBrowsing: (e.target as HTMLInputElement).checked })}
+        />
+        <span class="field-label">Phishing &amp; malware protection</span>
+      </label>
+      <span class="field-hint">
+        Warn before opening deceptive or dangerous sites using local hash-prefix
+        matching. Never sends URLs or browsing history.
+      </span>
+      <label class="field field-check">
+        <input
+          type="checkbox"
           data-testid="setting-links-notify-downloads"
           checked={settings.notifyDownloads}
           onChange={(e) =>

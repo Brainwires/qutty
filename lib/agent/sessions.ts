@@ -206,6 +206,7 @@ const MAX_NAME = 40;
 export class AgentSessions {
   #deps: AgentSessionsDeps;
   #sessions = new Map<string, Session>();
+  #listeners = new Set<(id: string) => void>();
   #next = 0;
 
   constructor(deps: AgentSessionsDeps) {
@@ -866,16 +867,34 @@ export class AgentSessions {
     adapter?.stop();
   }
 
+  /** Subscribe to session transcript updates (returns an unsubscribe callback). */
+  onUpdate(fn: (id: string) => void): () => void {
+    this.#listeners.add(fn);
+    return () => {
+      this.#listeners.delete(fn);
+    };
+  }
+
+  #notifyListeners(id: string): void {
+    for (const fn of [...this.#listeners]) {
+      try {
+        fn(id);
+      } catch { /* never break session event handling */ }
+    }
+  }
+
   #emit(s: Session, event: AgentEvent): void {
     s.transcript = reduceTranscript(s.transcript, event);
     s.seq++;
     if (event.kind === "log") return;
     this.#deps.emit({ id: s.id, seq: s.seq, event });
+    this.#notifyListeners(s.id);
   }
 
   #emitSnapshot(s: Session): void {
     s.seq++;
     this.#deps.emit({ id: s.id, seq: s.seq, snapshot: this.#snapshot(s) });
+    this.#notifyListeners(s.id);
   }
 }
 

@@ -105,6 +105,8 @@ import {
   type LinkHoverState,
   TerminalLinks,
 } from "./terminal-links.ts";
+import { KittyKeyboardState, SyncOutputBuffer } from "./terminal-protocols.ts";
+import { KittyGraphicsState } from "./kitty-graphics.ts";
 
 /** The line written into a terminal whose program could not be started. */
 function spawnFailure(profile: TerminalProfile, why: string): string {
@@ -233,6 +235,12 @@ interface Managed {
   replaying: boolean;
   /** The program's latest title not yet passed on, and the timer that passes it on. */
   title: { text: string; timer: ReturnType<typeof setTimeout> } | null;
+  /** DEC mode 2026 synchronized output frame buffer. */
+  syncOutput: SyncOutputBuffer;
+  /** Kitty keyboard protocol mode stack and CSI u encoder. */
+  kittyKeys: KittyKeyboardState;
+  /** Kitty graphics protocol (APC `ESC _ G`) parser bridging placements to xterm's image addon. */
+  kittyGfx: KittyGraphicsState;
 }
 
 /** A terminal's state as the e2e test hooks read it (see lib/test-hooks.ts). */
@@ -512,8 +520,43 @@ export class TerminalManager {
       spans: [],
       replaying: false,
       title: null,
+      syncOutput: new SyncOutputBuffer((chunk) => {
+        const rendered = m.kittyGfx.process(chunk);
+        if (rendered) term.write(rendered);
+      }),
+      kittyKeys: new KittyKeyboardState(),
+      kittyGfx: new KittyGraphicsState((reply) => {
+        if (!m.replaying && m.ptyId && !m.exited) {
+          void this.#backend.write(m.ptyId, reply).catch(() => {});
+        }
+      }),
     };
     this.#terms.set(id, m);
+    // Kitty keyboard protocol (CSI > / < / = / ? u) and DECRQM for DEC mode 2026.
+    const toNums = (params: readonly (number | number[])[]) =>
+      params.map((p) => Array.isArray(p) ? (p[0] ?? 0) : p);
+    for (const prefix of [">", "<", "=", "?"] as const) {
+      term.parser.registerCsiHandler({ prefix, final: "u" }, (params) => {
+        const reply = m.kittyKeys.handleCsi(prefix, toNums(params));
+        if (reply && !m.replaying && m.ptyId && !m.exited) {
+          void this.#backend.write(m.ptyId, reply).catch(() => {});
+        }
+        return true;
+      });
+    }
+    term.parser.registerCsiHandler(
+      { prefix: "?", intermediates: "$", final: "p" },
+      (params) => {
+        const mode = toNums(params)[0];
+        if (mode !== 2026) return false;
+        if (!m.replaying && m.ptyId && !m.exited) {
+          void this.#backend.write(m.ptyId, m.syncOutput.decrqmReply()).catch(
+            () => {},
+          );
+        }
+        return true;
+      },
+    );
     // OSC 7 (`ESC ] 7 ; file://host/path BEL`): where the shell is. An SSH tile's is remote (where
     // a dropped file is uploaded to); a local tile's resolves the relative paths it prints.
     term.parser.registerOscHandler(7, (data) => {
@@ -583,6 +626,17 @@ export class TerminalManager {
         }
         e.preventDefault();
         return false;
+      }
+      // Kitty keyboard protocol: when the running TUI pushed progressive enhancement flags, encode
+      // disambiguated / modified / key-event sequences as CSI u instead of legacy xterm bytes.
+      if (m.kittyKeys.active && m.ptyId && !m.exited) {
+        const encoded = m.kittyKeys.encodeKey(e);
+        if (encoded !== null) {
+          m.origin = null;
+          this.#input(m, encoded, "key");
+          e.preventDefault();
+          return false;
+        }
       }
       return true;
     });
@@ -807,6 +861,13 @@ export class TerminalManager {
     }
   }
 
+  /** Write raw bytes/text directly to terminal `id`'s PTY (e.g. a user `send_text` keybind). */
+  writeText(id: string, data: string): void {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed || !data) return;
+    this.#write(m, data);
+  }
+
   /**
    * Handle Option+click on the active prompt line (moves the shell cursor horizontally) and
    * Option+triple-click on command output (selects that command's OSC 133 output range).
@@ -1029,7 +1090,7 @@ export class TerminalManager {
   #wire(m: Managed, ptyId: string): void {
     m.unsubs.push(this.#backend.onData(ptyId, (data) => {
       if (m.disposed) return;
-      m.term.write(data);
+      m.syncOutput.write(data);
       this.#events.onOutput?.(m.id, data);
       const now = Date.now();
       if (now - m.lastActivity >= ACTIVITY_THROTTLE_MS) {
@@ -1043,6 +1104,9 @@ export class TerminalManager {
     if (fg) m.unsubs.push(fg);
     m.unsubs.push(this.#backend.onExit(ptyId, (exit) => {
       if (m.disposed || m.ptyId !== ptyId) return;
+      m.syncOutput.flush();
+      m.kittyKeys.reset();
+      m.kittyGfx.reset();
       m.exited = true;
       m.term.write(`\r\n${DIM}${this.#exitBanner(m, exit)}${RESET}\r\n`);
       this.#events.onExit(m.id, exit);
@@ -1292,6 +1356,9 @@ export class TerminalManager {
     if (!m) return;
     m.disposed = true;
     this.#terms.delete(id);
+    m.syncOutput.dispose();
+    m.kittyKeys.reset();
+    m.kittyGfx.reset();
     if (m.fitTimer !== undefined) clearTimeout(m.fitTimer);
     if (m.originTimer !== undefined) clearTimeout(m.originTimer);
     if (m.title) clearTimeout(m.title.timer);

@@ -39,6 +39,10 @@ export interface ShellAgentPaths {
   bash: string;
   /** `~/.qutty/shell/qutty.ps1` */
   powershell: string;
+  /** `~/.qutty/shell/qutty.cmd` */
+  cmd: string;
+  /** `~/.qutty/shell/cmd-autorun.cmd` (opt-in init loaded by Qutty's cmd.exe tiles). */
+  cmdAutorun: string;
   /** What Install created (`~/.qutty/shell-integration.json`). */
   state: string;
 }
@@ -51,6 +55,8 @@ export function shellAgentPaths(paths: HubPaths): ShellAgentPaths {
     zsh: joinLike(dir, "qutty.zsh"),
     bash: joinLike(dir, "qutty.bash"),
     powershell: joinLike(dir, "qutty.ps1"),
+    cmd: joinLike(dir, "qutty.cmd"),
+    cmdAutorun: joinLike(dir, "cmd-autorun.cmd"),
     state: joinLike(paths.dir, "shell-integration.json"),
   };
 }
@@ -64,6 +70,10 @@ const BEGIN =
 const BEGIN_PS =
   "# >>> qutty shell agent (Settings > Agent integration; Uninstall removes this block) >>>";
 const END = "# <<< qutty shell agent <<<";
+/** The Command Prompt init file's markers: ASCII batch comments. */
+const BEGIN_CMD =
+  "rem >>> qutty shell agent (Settings > Agent integration; Uninstall removes this block) >>>";
+const END_CMD = "rem <<< qutty shell agent <<<";
 
 /** The block's body: source the plugin, only inside a Qutty tile. */
 export function shellRcLine(plugin: string): string {
@@ -83,37 +93,63 @@ export function powershellProfileLine(plugin: string, home: string): string {
   return `if (($env:QUTTY_SOCK -or $env:QUTTY_HUB) -and (Test-Path -LiteralPath ${path})) { . ${path} }`;
 }
 
+/**
+ * The Command Prompt init line: register the doskey `,` macro inside a Qutty tile only.
+ * Spelled with `%USERPROFILE%` when under the home folder so the batch file stays ASCII.
+ */
+export function cmdAutorunLine(plugin: string, home: string): string {
+  const path = plugin.startsWith(`${home}\\`)
+    ? `%USERPROFILE%${plugin.slice(home.length)}`
+    : plugin;
+  return `@if defined QUTTY_HUB if exist "${path}" call "${path}" --init`;
+}
+
 /** The markers and the line of `target`'s block. */
 function blockParts(
   target: ShellTarget,
   sp: ShellAgentPaths,
   home: string,
-): { begin: string; line: string } {
+): { begin: string; end: string; line: string } {
   if (target === "powershell") {
     return {
       begin: BEGIN_PS,
+      end: END,
       line: powershellProfileLine(sp.powershell, home),
+    };
+  }
+  if (target === "cmd") {
+    return {
+      begin: BEGIN_CMD,
+      end: END_CMD,
+      line: cmdAutorunLine(sp.cmd, home),
     };
   }
   const plugin = target === "zsh" ? sp.zsh : sp.bash;
   // Git Bash reads `C:/Users/...`; a backslash path would need MSYS's conversion.
   return {
     begin: BEGIN,
+    end: END,
     line: shellRcLine(isWindowsAbsolute(plugin) ? toSlashes(plugin) : plugin),
   };
 }
 
-const blockText = (b: { begin: string; line: string }) =>
-  `${b.begin}\n${b.line}\n${END}\n`;
+const blockText = (b: { begin: string; end: string; line: string }) =>
+  `${b.begin}\n${b.line}\n${b.end}\n`;
 
 /**
- * Where the block is: from its BEGIN line (either spelling) to after END's line break. Its lines
+ * Where the block is: from its BEGIN line (any spelling) to after END's line break. Its lines
  * may end in CRLF: a profile an editor or git (`core.autocrlf`) turned to Windows line ends still
  * shows as installed, and Install and Uninstall still find the block (before, they added a second
  * one and could remove neither).
  */
 function findBlock(text: string): { start: number; end: number } | undefined {
-  for (const begin of [BEGIN, BEGIN_PS]) {
+  for (
+    const [begin, endMarker] of [
+      [BEGIN, END],
+      [BEGIN_PS, END],
+      [BEGIN_CMD, END_CMD],
+    ] as const
+  ) {
     let start = -1;
     for (const nl of ["\n", "\r\n"]) {
       if (text.startsWith(`${begin}${nl}`)) start = 0;
@@ -125,9 +161,9 @@ function findBlock(text: string): { start: number; end: number } | undefined {
       if (start >= 0) break;
     }
     if (start < 0) continue;
-    const e = text.indexOf(`\n${END}`, start);
+    const e = text.indexOf(`\n${endMarker}`, start);
     if (e < 0) return undefined;
-    const after = e + 1 + END.length;
+    const after = e + 1 + endMarker.length;
     const nl = text.startsWith("\r\n", after)
       ? 2
       : text[after] === "\n"
@@ -206,16 +242,17 @@ export function powershellProfilePaths(
 
 /**
  * The rc files of a target: `~/.zshrc`; `~/.bashrc` (+ `~/.bash_profile` when it exists); the
- * PowerShell profiles; none for Command Prompt.
+ * PowerShell profiles; `~/.qutty/shell/cmd-autorun.cmd` for Command Prompt.
  */
 async function rcFiles(
   fs: ConfigFs,
   home: string,
+  sp: ShellAgentPaths,
   target: ShellTarget,
   opts: ShellRcOptions,
 ): Promise<string[]> {
   if (target === "powershell") return [...(opts.powershellProfiles ?? [])];
-  if (target === "cmd") return [];
+  if (target === "cmd") return [sp.cmdAutorun];
   if (target === "zsh") return [joinLike(home, ".zshrc")];
   const profile = joinLike(home, ".bash_profile");
   const hasProfile = await fs.read(await fs.realPath(profile)) !== undefined;
@@ -272,7 +309,7 @@ async function editRcFiles(
   const sp = shellAgentPaths(paths);
   const state = await readState(fs, sp.state);
   const block = blockText(blockParts(target, sp, home));
-  for (const file of await rcFiles(fs, home, target, opts)) {
+  for (const file of await rcFiles(fs, home, sp, target, opts)) {
     const st: RcState = state[file] ?? {};
     await change(fs, file, (t) => edit(t, block, st));
     if (keep) state[file] = st;
@@ -325,10 +362,6 @@ export function shellUnavailable(
     return "zsh is not a Windows shell. In Git Bash use the bash row, and in PowerShell the " +
       "PowerShell row.";
   }
-  if (target === "cmd") {
-    return "Command Prompt (cmd.exe) is not supported: it has no prompt or line-editing hooks " +
-      "for the shell agent. Use PowerShell or Git Bash.";
-  }
   return undefined;
 }
 
@@ -343,7 +376,10 @@ const NOTE =
   "In a Qutty tile, a line starting with “, ” goes to the model; the proposed command lands " +
   "in your prompt, never run for you. Open a new tile after installing.";
 
-/** PowerShell's note: the same, and the execution policy a profile needs. */
+/** Command Prompt's note: loaded only inside Qutty's cmd.exe tiles (never alters global AutoRun). */
+const NOTE_CMD =
+  `${NOTE} Qutty loads this init script only in Command Prompt tiles opened by Qutty ` +
+  "(leaving Windows' global cmd.exe AutoRun untouched).";
 const NOTE_PS =
   `${NOTE} A profile runs only under an execution policy that allows local ` +
   "scripts; Windows PowerShell's default on Windows 10 and 11 is Restricted " +
@@ -379,7 +415,7 @@ export async function shellRcStatus(
       rows.push({ target, label, installed: false, unavailable, changes: [] });
       continue;
     }
-    const files = await rcFiles(fs, home, target, opts);
+    const files = await rcFiles(fs, home, sp, target, opts);
     const present = await Promise.all(
       files.map(async (f) => {
         const text = await fs.read(await fs.realPath(f));
@@ -396,6 +432,8 @@ export async function shellRcStatus(
         ? "Partly installed: Install completes it."
         : target === "powershell"
         ? NOTE_PS
+        : target === "cmd"
+        ? NOTE_CMD
         : NOTE,
       changes: files.map((f) => ({ path: tilde(f), adds: block })),
     });

@@ -94,6 +94,75 @@ if [ "${1:-}" = "say" ]; then
   exit 0
 fi
 
+if [ "${1:-}" = "prompt" ]; then
+  shift
+  wait_flag="false"
+  wait_for=15
+  timeout_json=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --wait) wait_flag="true"; wait_for=130; shift ;;
+      --timeout)
+        case "${2:-}" in
+          '' | *[!0-9]*) echo "usage: qutty-hook prompt [--wait] [--timeout ms] <tile> <text...>" >&2; exit 2 ;;
+        esac
+        timeout_json=",\"timeoutMs\":$2"
+        wait_for=$(( ($2 / 1000) + 10 ))
+        shift 2 ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  tile="${1:-}"
+  shift 2>/dev/null || true
+  text="$*"
+  if [ -z "$tile" ] || [ -z "$text" ]; then
+    echo "usage: qutty-hook prompt [--wait] [--timeout ms] <tile> <text...>" >&2
+    exit 2
+  fi
+  reply="$(ask_hub "$wait_for" "{\"qutty\":\"prompt\",\"tile\":$(json_str "$tile"),\"text\":$(json_str "$text"),\"wait\":$wait_flag$timeout_json}")"
+  case "$reply" in
+    *'"error":'*) printf '%s\n' "$reply" >&2; exit 1 ;;
+    "{"*) printf '%s\n' "$reply" ;;
+  esac
+  exit 0
+fi
+
+if [ "${1:-}" = "events" ]; then
+  shift
+  after_seq=0
+  timeout_ms=0
+  tile_json=""
+  types_json=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --after) after_seq="${2:-0}"; shift 2 ;;
+      --timeout) timeout_ms="${2:-0}"; shift 2 ;;
+      --tile) tile_json=",\"tile\":$(json_str "${2:-}")"; shift 2 ;;
+      --type) types_json="${types_json:+$types_json,}$(json_str "${2:-}")"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  [ -z "$types_json" ] || types_json=",\"types\":[$types_json]"
+  req="{\"qutty\":\"events\",\"afterSeq\":$after_seq,\"timeoutMs\":$timeout_ms$tile_json$types_json}"
+  wait_for=$(( (timeout_ms / 1000) + 5 ))
+  if [ -n "${QUTTY_HUB:-}" ]; then
+    host="${QUTTY_HUB%:*}" port="${QUTTY_HUB##*:}"
+    if exec 3<>"/dev/tcp/$host/$port"; then
+      printf '%s\n%s\n' "$QUTTY_TILE_TOKEN" "$req" >&3
+      while IFS= read -r -t "$wait_for" ev <&3; do printf '%s\n' "$ev"; done
+      exec 3>&-
+    elif command -v nc >/dev/null 2>&1; then
+      printf '%s\n%s\n' "$QUTTY_TILE_TOKEN" "$req" | nc -w "$wait_for" "$host" "$port"
+    fi
+  elif command -v nc >/dev/null 2>&1 && nc -h 2>&1 | grep -q -- '-U'; then
+    printf '%s\n' "$req" | nc -w "$wait_for" -U "$QUTTY_SOCK"
+  elif command -v socat >/dev/null 2>&1; then
+    printf '%s\n' "$req" | socat -t "$wait_for" - "UNIX-CONNECT:$QUTTY_SOCK"
+  fi 2>/dev/null
+  exit 0
+fi
+
 if [ "${1:-}" = "open" ]; then
   url="${2:-}"
   case "$url" in

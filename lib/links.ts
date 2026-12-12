@@ -574,6 +574,11 @@ export interface LinkSettings {
    */
   httpsOnly: boolean;
   /**
+   * Settings → Browser → "Warn about deceptive & dangerous sites": local Safe Browsing
+   * hash-prefix protection before loading web tiles (lib/web/safe-browsing.ts).
+   */
+  safeBrowsing: boolean;
+  /**
    * Settings → Browser → Content blocking (lib/blocking/): off (the default), trackers, or ads
    * and trackers. Offered only where the runtime can block (lib/blocking/engine.ts).
    */
@@ -599,6 +604,7 @@ export const DEFAULT_LINKS: LinkSettings = {
   search: DEFAULT_SEARCH_ENGINE,
   searchCustom: "",
   httpsOnly: false,
+  safeBrowsing: true,
   contentBlocking: "off",
 };
 
@@ -628,6 +634,7 @@ export function sanitizeLinks(
     out.notifyDownloads = r.notifyDownloads;
   }
   if (typeof r.httpsOnly === "boolean") out.httpsOnly = r.httpsOnly;
+  if (typeof r.safeBrowsing === "boolean") out.safeBrowsing = r.safeBrowsing;
   if (typeof r.home === "string") {
     out.home = r.home.trim() === ""
       ? ""

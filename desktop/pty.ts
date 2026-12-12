@@ -930,7 +930,14 @@ export class PtyHost {
           file = exe;
         } else {
           // Each shell's own arguments (no blanket `-l`): lib/shells/windows.ts.
-          argv = winShellArgs(shell);
+          let cmdInit: string | undefined;
+          if (shellFlavor(shell) === "cmd") {
+            const candidate = `${home}\\.qutty\\shell\\cmd-autorun.cmd`;
+            try {
+              if ((await Deno.stat(candidate)).isFile) cmdInit = candidate;
+            } catch { /* not installed */ }
+          }
+          argv = winShellArgs(shell, cmdInit ? { cmdInit } : undefined);
         }
       }
       try {

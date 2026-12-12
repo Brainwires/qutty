@@ -44,6 +44,7 @@ export function agentToolHost(deps: CompanionToolDeps): AgentToolHost {
       }).answer ?? Promise.resolve(null),
     companionName: () => deps.name(),
     permissionMode: () => deps.settings().permissionMode,
+    onSessionUpdate: (fn) => deps.agents().onUpdate(fn),
   };
 }
 

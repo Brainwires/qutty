@@ -24,6 +24,12 @@ import {
   type TileStatus,
 } from "./protocol.ts";
 import { type HubCore, HubError } from "./core.ts";
+import {
+  HUB_EVENT_TYPES,
+  MAX_EVENTS_LIMIT,
+  parseEventTypes,
+  waitForScreenOutput,
+} from "./events.ts";
 import { MAX_WAIT_MS } from "./mailbox.ts";
 import { tileInput } from "./tile-input.ts";
 import { MAX_READ_LINES } from "./mirror.ts";
@@ -132,6 +138,8 @@ export const TOOL_HINTS: Readonly<Record<string, ToolHints>> = {
   list_peers: READS,
   read_screen: READS,
   read_scrollback: READS,
+  wait_for_output: READS,
+  wait_for_events: READS,
   set_name: LOCAL,
   set_status: LOCAL,
   send_message: LOCAL,
@@ -385,6 +393,83 @@ export function buildToolRegistry(
         start: page.start,
         text: page.lines.map((l) => `${l.n}: ${l.text}`).join("\n"),
       };
+    },
+  );
+  add(
+    "wait_for_output",
+    "Wait until a pattern appears on a tile's visible screen (or timeoutMs passes). Set regex: " +
+      "true to match a regular expression (case-insensitive by default; caseSensitive: true for " +
+      "exact case).",
+    obj({
+      tile: TILE_ARG,
+      pattern: {
+        type: "string",
+        description: "Text or regular expression to wait for",
+      },
+      regex: { type: "boolean", description: "Treat pattern as a RegExp" },
+      caseSensitive: { type: "boolean" },
+      timeoutMs: { type: "integer", minimum: 0, maximum: MAX_WAIT_MS },
+    }, ["tile", "pattern"]),
+    async (a, _who, ctx) => {
+      const tile = core.tile(str(a, "tile", 256));
+      const mirror = core.envMirror(tile.id);
+      const pattern = str(a, "pattern", 500);
+      const regex = optBool(a, "regex") ?? false;
+      const caseSensitive = optBool(a, "caseSensitive") ?? false;
+      const timeoutMs = optInt(a, "timeoutMs", 0, MAX_WAIT_MS) ?? 30_000;
+      try {
+        const res = await waitForScreenOutput({
+          tileId: tile.id,
+          readScreen: () => mirror.screen(),
+          events: core.events,
+          pattern,
+          regex,
+          caseSensitive,
+          timeoutMs,
+          signal: ctx.signal,
+        });
+        return { tile: tile.id, name: tile.name, ...res };
+      } catch (e) {
+        throw e instanceof HubError ? e : new HubError((e as Error).message);
+      }
+    },
+  );
+  add(
+    "wait_for_events",
+    "Read or wait for hub events (tile-open, tile-close, status, output, message). Pass " +
+      "afterSeq from the previous response's nextSeq to stream events without gaps.",
+    obj({
+      afterSeq: { type: "integer", minimum: 0 },
+      types: {
+        type: "array",
+        items: { type: "string", enum: [...HUB_EVENT_TYPES] },
+      },
+      tile: TILE_ARG,
+      limit: { type: "integer", minimum: 1, maximum: MAX_EVENTS_LIMIT },
+      timeoutMs: { type: "integer", minimum: 0, maximum: MAX_WAIT_MS },
+    }),
+    async (a, _who, ctx) => {
+      let types;
+      try {
+        types = parseEventTypes(a.types);
+      } catch (e) {
+        throw new HubError((e as Error).message);
+      }
+      const tileTarget = optStr(a, "tile", 256);
+      const tileId = tileTarget ? core.tile(tileTarget).id : undefined;
+      const afterSeq = optInt(a, "afterSeq", 0, Number.MAX_SAFE_INTEGER) ?? 0;
+      const limit = optInt(a, "limit", 1, MAX_EVENTS_LIMIT) ?? MAX_EVENTS_LIMIT;
+      const timeoutMs = optInt(a, "timeoutMs", 0, MAX_WAIT_MS) ?? 30_000;
+      return await core.events.waitForEvents({
+        afterSeq,
+        filter: {
+          ...(types ? { types } : {}),
+          ...(tileId ? { tileId } : {}),
+        },
+        limit,
+        timeoutMs,
+        signal: ctx.signal,
+      });
     },
   );
   add(

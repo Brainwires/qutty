@@ -24,7 +24,8 @@
 
 import { HubError } from "./core.ts";
 import type { TileInfo, TileStatus } from "./protocol.ts";
-import { optInt, optStr, str } from "./tool-args.ts";
+import { optBool, optInt, optStr, str } from "./tool-args.ts";
+import { MAX_WAIT_MS } from "./mailbox.ts";
 import {
   type AgentKind,
   agentLabel,
@@ -66,6 +67,11 @@ export interface AgentToolHost {
   companionName(): string;
   /** `answer_permission`'s mode (Settings → Companion → Tools). */
   permissionMode(): PermissionAnswerMode;
+  /**
+   * Optional instant-wakeup subscription for `prompt_agent({ wait: true })`: called whenever
+   * session `id` updates (returns unsubscribe). When absent, `prompt_agent` polls cleanly.
+   */
+  onSessionUpdate?(fn: (id: string) => void): () => void;
 }
 
 /** One Coding tile tool. */
@@ -293,6 +299,82 @@ export function chatPage(
     : { messages, more: false };
 }
 
+const DEFAULT_PROMPT_WAIT_MS = 120_000;
+
+/**
+ * Wait until a turn started after `baselineRows` finishes (a new `footer` row appears and
+ * `running` is false, or the session stops), or `timeoutMs` / `signal` expires.
+ */
+function waitForTurnEnd(
+  host: AgentToolHost,
+  tileId: string,
+  baselineRows: number,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ completed: boolean; snap: AgentSnapshot | undefined }> {
+  const isDone = (snap: AgentSnapshot | undefined): boolean => {
+    if (!snap) return true;
+    const rows = snap.transcript.rows;
+    const sawFooter = rows.slice(baselineRows).some((r) => r.type === "footer");
+    return sawFooter && !snap.transcript.running;
+  };
+  const cur = host.snapshot(tileId);
+  if (isDone(cur)) return Promise.resolve({ completed: true, snap: cur });
+  if (timeoutMs <= 0 || signal?.aborted) {
+    return Promise.resolve({ completed: false, snap: cur });
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (completed: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(deadline);
+      clearInterval(poll);
+      unsub?.();
+      signal?.removeEventListener("abort", onAbort);
+      resolve({ completed, snap: host.snapshot(tileId) });
+    };
+    const check = () => {
+      if (isDone(host.snapshot(tileId))) finish(true);
+    };
+    const onAbort = () => finish(false);
+    const unsub = host.onSessionUpdate?.((id) => {
+      if (id === tileId) check();
+    });
+    const poll = setInterval(check, 50);
+    const deadline = setTimeout(() => finish(false), timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    check();
+  });
+}
+
+/** Extract the final assistant reply and turn outcome from rows added after `baselineRows`. */
+function summarizeTurn(
+  snap: AgentSnapshot | undefined,
+  baselineRows: number,
+): {
+  outcome?: "done" | "failed" | "interrupted";
+  reply?: string;
+  durationMs?: number;
+} {
+  if (!snap) return {};
+  const added = snap.transcript.rows.slice(baselineRows);
+  const footer = added.findLast((r) => r.type === "footer");
+  const texts = added.filter((r) => r.type === "text").map((r) => r.text);
+  const reply = texts.length > 0 ? cut(texts.join("\n\n"), MAX_REPLY).text : "";
+  return {
+    ...(footer && footer.type === "footer"
+      ? {
+        outcome: footer.outcome,
+        ...(footer.durationMs !== undefined
+          ? { durationMs: footer.durationMs }
+          : {}),
+      }
+      : {}),
+    ...(reply ? { reply } : {}),
+  };
+}
+
 /** The Coding tile `target` names and its session, or a {@linkcode HubError}. */
 function codingTile(
   host: AgentToolHost,
@@ -417,11 +499,22 @@ export const AGENT_TOOLS: readonly AgentToolSpec[] = [
     description:
       "(Companion only.) Send a Coding tile's agent a message, as if the user typed it in the " +
       'tile. Returns "started" when the agent takes it now, or its position in the tile\'s ' +
-      "queue while a turn runs. attachments: files as {name, kind: image|text, mediaType, data " +
-      "(base64 for an image, the text itself for text)}.",
+      "queue while a turn runs. Set wait: true to wait atomically for the turn to finish " +
+      "(returning its outcome and assistant reply). attachments: files as {name, kind: image|text, " +
+      "mediaType, data (base64 for an image, the text itself for text)}.",
     schema: obj({
       tile: TILE,
       text: { type: "string" },
+      wait: {
+        type: "boolean",
+        description: "Wait atomically until the turn finishes",
+      },
+      timeoutMs: {
+        type: "integer",
+        minimum: 0,
+        maximum: MAX_WAIT_MS,
+        description: "Max ms to wait when wait is true (default 120000)",
+      },
       attachments: {
         type: "array",
         maxItems: 8,
@@ -437,22 +530,43 @@ export const AGENT_TOOLS: readonly AgentToolSpec[] = [
         },
       },
     }, ["tile", "text"]),
-    run(a, host) {
+    async run(a, host, signal) {
       const { tile, snap } = codingTile(host, str(a, "tile", 256));
       const message = sanitizeMessage({
         text: str(a, "text", 100_000),
         ...(Array.isArray(a.attachments) ? { attachments: a.attachments } : {}),
       });
       if (!message) throw new HubError("the message is empty");
+      const wait = optBool(a, "wait") ?? false;
+      const timeoutMs = optInt(a, "timeoutMs", 0, MAX_WAIT_MS) ??
+        DEFAULT_PROMPT_WAIT_MS;
       const t = snap.transcript;
+      const baselineRows = t.rows.length;
       const busy = t.running || t.queue.length > 0;
       if (!host.send(tile.id, message)) {
         throw new HubError(`${tile.name}'s session has ended`);
       }
-      if (!busy) return Promise.resolve({ tile: tile.id, queued: "started" });
-      const after = host.snapshot(tile.id)?.transcript.queue.length ??
-        t.queue.length + 1;
-      return Promise.resolve({ tile: tile.id, queued: after });
+      const queued: "started" | number = !busy
+        ? "started"
+        : (host.snapshot(tile.id)?.transcript.queue.length ??
+          t.queue.length + 1);
+      if (!wait) return { tile: tile.id, queued };
+      const res = await waitForTurnEnd(
+        host,
+        tile.id,
+        baselineRows,
+        timeoutMs,
+        signal,
+      );
+      const summary = summarizeTurn(res.snap, baselineRows);
+      return {
+        tile: tile.id,
+        queued,
+        waited: true,
+        completed: res.completed,
+        ...(res.completed ? {} : { timedOut: true }),
+        ...summary,
+      };
     },
   },
   {

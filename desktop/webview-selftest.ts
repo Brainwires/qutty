@@ -32,6 +32,8 @@ import {
   parsePageRead,
 } from "../lib/web/page-script.ts";
 import { extractPage } from "../lib/web/extract.ts";
+import { fillAddressScript } from "../lib/web/addresses.ts";
+import { CLEAR_ORIGIN_DATA_SCRIPT } from "../lib/web/site-permissions.ts";
 
 const TIMEOUT_MS = 45_000;
 
@@ -90,6 +92,43 @@ function startFixtureServer(): Promise<{
         `<!doctype html><html><head><title>Storage Check</title></head><body>` +
           `<p>Partition isolation fixture</p></body></html>`,
       );
+    }
+    if (path === "/compat") {
+      return html(
+        `<!doctype html><html><head><title>Compat Fixture</title></head><body>` +
+          `<form id="addr">` +
+          `<input id="f-name" name="name" autocomplete="name" />` +
+          `<input id="f-email" name="email" autocomplete="email" />` +
+          `<input id="f-street" name="street" autocomplete="street-address" />` +
+          `<input id="f-zip" name="zip" autocomplete="postal-code" />` +
+          `<input id="f-pw" type="password" name="password" autocomplete="current-password" />` +
+          `<input id="f-cc" name="cc" autocomplete="cc-number" />` +
+          `<input id="f-otp" name="otp" autocomplete="one-time-code" />` +
+          `</form>` +
+          `<input id="f-file" type="file" />` +
+          `<a id="f-dl" href="/download">Download fixture</a>` +
+          `<video id="f-video" muted playsinline></video>` +
+          `</body></html>`,
+      );
+    }
+    if (path === "/upload" && req.method === "POST") {
+      return req.formData().then(async (fd) => {
+        const f = fd.get("file");
+        if (!(f instanceof File)) {
+          return new Response("missing file", { status: 400 });
+        }
+        const text = await f.text();
+        return Response.json({ name: f.name, size: f.size, text });
+      });
+    }
+    if (path === "/download") {
+      return new Response("qutty download smoke payload\n", {
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-disposition": 'attachment; filename="qutty-smoke.txt"',
+          "cache-control": "no-store",
+        },
+      });
     }
     return new Response("not found", { status: 404 });
   });
@@ -206,6 +245,7 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
   const page1 = `${fixture.origin}/`;
   const page2 = `${fixture.origin}/page2`;
   const storageUrl = `${fixture.origin}/storage`;
+  const compatUrl = `${fixture.origin}/compat`;
   const platform = Deno.build.os === "darwin" ? "mac" : "other";
   const keys = [
     ...new Set([
@@ -231,7 +271,7 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
         visible: false,
         partition: WEB_PARTITION,
         allowPopups: "deny",
-        downloads: "ask",
+        downloads: caps?.downloadEvents === true ? "app" : "ask",
         permissions: "deny",
         forwardKeys: keys,
       }),
@@ -374,7 +414,7 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
         visible: false,
         partition: "ephemeral:selftest-private",
         allowPopups: "deny",
-        downloads: "ask",
+        downloads: caps?.downloadEvents === true ? "app" : "ask",
         permissions: "deny",
       }),
     );
@@ -421,7 +461,122 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
     if (leaked.ls !== null || leaked.cookie.includes("qutty_priv_cookie")) {
       throw new Error(`private partition leaked: ${JSON.stringify(leaked)}`);
     }
-    log("ephemeral partition isolation: OK");
+    // Verify per-site data clear script clears origin storage & accessible cookies.
+    await within(
+      "priv clear site data",
+      privView.evaluate<boolean>(CLEAR_ORIGIN_DATA_SCRIPT),
+    );
+    const afterClear = await within(
+      "priv storage after clear",
+      privView.evaluate<{ ls: string | null; cookie: string }>(
+        `({ ls: localStorage.getItem("qutty_priv"), cookie: document.cookie })`,
+      ),
+    );
+    if (
+      afterClear.ls !== null || afterClear.cookie.includes("qutty_priv_cookie")
+    ) {
+      throw new Error(
+        `CLEAR_ORIGIN_DATA_SCRIPT failed: ${JSON.stringify(afterClear)}`,
+      );
+    }
+    log("ephemeral partition isolation + site data clear: OK");
+
+    // 3b. Site-compatibility smoke: address autofill (skipping sensitive fields), multipart file
+    // upload, media/WebSocket APIs, and download event delivery across all 3 native engines.
+    const compatNav = waitForNextLoad(
+      view,
+      "compat",
+      (u) => u === compatUrl,
+      log,
+    );
+    await within("navigate compat", view.navigate(compatUrl));
+    await compatNav;
+    const filled = await within(
+      "address autofill",
+      view.evaluate<number>(
+        fillAddressScript({
+          id: "smoke",
+          label: "Home",
+          fullName: "Ada Lovelace",
+          organization: "",
+          email: "ada@example.com",
+          phone: "",
+          street: "123 Analytical Way",
+          street2: "",
+          city: "London",
+          region: "",
+          postalCode: "SW1A 1AA",
+          country: "GB",
+          updatedAt: 1,
+        }),
+      ),
+    );
+    const formVals = await within(
+      "read compat form",
+      view.evaluate<Record<string, string>>(
+        `({` +
+          `name: document.getElementById("f-name").value,` +
+          `email: document.getElementById("f-email").value,` +
+          `street: document.getElementById("f-street").value,` +
+          `zip: document.getElementById("f-zip").value,` +
+          `pw: document.getElementById("f-pw").value,` +
+          `cc: document.getElementById("f-cc").value,` +
+          `otp: document.getElementById("f-otp").value,` +
+          `media: String(typeof document.getElementById("f-video").canPlayType),` +
+          `ws: String(typeof WebSocket),` +
+          `})`,
+      ),
+    );
+    if (
+      filled < 4 || formVals.name !== "Ada Lovelace" ||
+      formVals.email !== "ada@example.com" ||
+      formVals.street !== "123 Analytical Way" ||
+      formVals.zip !== "SW1A 1AA" ||
+      formVals.pw !== "" || formVals.cc !== "" || formVals.otp !== "" ||
+      formVals.media !== "function" || formVals.ws !== "function"
+    ) {
+      throw new Error(
+        `compat form check failed (filled=${filled}): ${
+          JSON.stringify(formVals)
+        }`,
+      );
+    }
+    const uploadResult = await within(
+      "file upload round-trip",
+      view.evaluate<{ name: string; size: number; text: string }>(
+        `(() => {` +
+          `const dt = new DataTransfer();` +
+          `dt.items.add(new File(["hello upload"], "note.txt", { type: "text/plain" }));` +
+          `const inp = document.getElementById("f-file");` +
+          `inp.files = dt.files;` +
+          `const fd = new FormData();` +
+          `fd.append("file", inp.files[0]);` +
+          `return fetch("/upload", { method: "POST", body: fd }).then((r) => r.json());` +
+          `})()`,
+      ),
+    );
+    if (
+      uploadResult.name !== "note.txt" || uploadResult.text !== "hello upload"
+    ) {
+      throw new Error(`file upload mismatch: ${JSON.stringify(uploadResult)}`);
+    }
+    if (caps?.downloadEvents === true) {
+      const dlSeen = new Promise<{ filename: string }>((resolve) => {
+        const off = view.on("will-download", (item) => {
+          off();
+          const filename = item.filename;
+          void item.cancel().catch(() => {});
+          resolve({ filename });
+        });
+      });
+      await view.evaluate(`document.getElementById("f-dl").click()`);
+      const dl = await within("will-download event", dlSeen);
+      if (!dl.filename.includes("qutty-smoke")) {
+        throw new Error(`unexpected download filename: ${dl.filename}`);
+      }
+      log(`download event: OK (${dl.filename})`);
+    }
+    log("site-compatibility smoke (autofill, upload, media, download): OK");
 
     // 4. Failed load event delivery (what triggers HTTPS-Only fallback warnings).
     const badPort = closedLocalPort();

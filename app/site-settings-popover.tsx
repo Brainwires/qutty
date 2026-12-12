@@ -5,7 +5,7 @@
 //
 // Keyboard: Escape closes; Tab stays inside the popover. Clicking outside closes it.
 
-import { useEffect, useRef } from "denext";
+import { useEffect, useRef, useState } from "denext";
 import { recordIf } from "../lib/web/private.ts";
 import {
   forgetPermission,
@@ -49,6 +49,7 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
   const parsed = parseWebUrl(view.url);
   const stored = useSynced(sitePermissionsStore);
   const ref = useRef<HTMLDivElement | null>(null);
+  const [cleared, setCleared] = useState(false);
   const pos = usePopoverPosition(ref, props.anchor, "left");
   const closeRef = useRef(props.onClose);
   closeRef.current = props.onClose;
@@ -170,6 +171,21 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
         )}
       </div>
 
+      {view.blocking && (
+        <div class="site-popover-zoom" data-testid="site-info-blocking">
+          <span class="site-popover-label">Content blocking</span>
+          <button
+            type="button"
+            class="btn-quiet"
+            data-testid="site-info-blocking-toggle"
+            aria-pressed={!view.blocking.allowed}
+            onClick={view.toggleSiteBlocking}
+          >
+            {view.blocking.allowed ? "Paused on this site" : "Blocking active"}
+          </button>
+        </div>
+      )}
+
       {view.can.zoom && (
         <div class="site-popover-zoom" data-testid="site-info-zoom">
           <span class="site-popover-label">Zoom</span>
@@ -209,6 +225,17 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
       )}
 
       <div class="site-popover-actions">
+        <button
+          type="button"
+          class="btn-quiet"
+          data-testid="site-info-clear-site"
+          disabled={cleared}
+          onClick={() => {
+            void view.clearSiteData().then(() => setCleared(true));
+          }}
+        >
+          {cleared ? "Site data cleared" : "Clear site data"}
+        </button>
         <button
           type="button"
           class="btn-quiet"
