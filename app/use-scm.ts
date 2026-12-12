@@ -15,6 +15,7 @@ import type {
   ScmResult,
   ScmStash,
   ScmStatus,
+  ScmTag,
   ScmWorktree,
 } from "../lib/scm/types.ts";
 
@@ -25,6 +26,7 @@ interface ScmData {
   log: ScmCommit[];
   stashes: ScmStash[];
   worktrees: ScmWorktree[];
+  tags: ScmTag[];
 }
 
 const EMPTY: ScmData = {
@@ -33,6 +35,7 @@ const EMPTY: ScmData = {
   log: [],
   stashes: [],
   worktrees: [],
+  tags: [],
 };
 
 /** How many commits the history lists. */
@@ -75,15 +78,18 @@ export function useScm(o: {
   const load = useCallback(async () => {
     const r = rootRef.current;
     if (!r) return;
-    const [status, branches, log, stashes, worktrees] = await Promise.all([
-      client.status(r),
-      client.branches(r).catch(() => []),
-      client.log(r, LOG_LIMIT).catch(() => []),
-      client.stashes(r).catch(() => []),
-      client.worktrees(r).catch(() => []),
-    ]);
+    const [status, branches, log, stashes, worktrees, tags] = await Promise.all(
+      [
+        client.status(r),
+        client.branches(r).catch(() => []),
+        client.log(r, LOG_LIMIT).catch(() => []),
+        client.stashes(r).catch(() => []),
+        client.worktrees(r).catch(() => []),
+        client.tags(r).catch(() => []),
+      ],
+    );
     if (rootRef.current !== r) return;
-    setData({ status, branches, log, stashes, worktrees });
+    setData({ status, branches, log, stashes, worktrees, tags });
     setLoaded(true);
   }, [client]);
 

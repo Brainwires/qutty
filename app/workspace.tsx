@@ -1331,6 +1331,7 @@ function WorkspaceView() {
     run,
     nextId: () => `t${++seqRef.current}`,
     openTile,
+    openInBuiltinEditor: (path) => openEditorTile({ path }),
     openInEditor,
     agents: agentsRef,
   });

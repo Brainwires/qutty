@@ -49,6 +49,8 @@ import {
   Section,
   StashForm,
   StashList,
+  TagForm,
+  TagList,
   WorktreeForm,
   WorktreeList,
 } from "./scm-history.tsx";
@@ -67,8 +69,10 @@ export interface ScmTileHooks {
   terminalFolders(): Promise<string[]>;
   /** Paths (relative to `root`) agent tiles in `root` changed and nobody reviewed yet. */
   agentPaths(root: string): ReadonlySet<string>;
-  /** Open a file in the editor (Settings → Links); absent: no editor. */
+  /** Open a file in the external editor (Settings → Links); absent: no editor. */
   openFile?: (path: string) => void;
+  /** Open a file directly in Qutty's Built-in VS Code-style Editor tile. */
+  openInBuiltinEditor?: (path: string) => void;
   /** Show a file or folder in Finder / the file manager. */
   reveal(path: string): void;
   /** A terminal in `cwd`, beside this tile. */
@@ -292,6 +296,7 @@ function Panel(props: {
   const [open, setOpen] = useState({
     history: true,
     stashes: false,
+    tags: false,
     worktrees: false,
   });
   const [openOid, setOpenOid] = useState<string | null>(null);
@@ -601,6 +606,23 @@ function Panel(props: {
               onFilter={setFilter}
               onPick={(name) => checkout(name)}
               onCreate={(name) => checkout(name, true)}
+              onMerge={(branch) => {
+                setMenu(null);
+                void view.act(() => client.mergeBranch({ root, branch }));
+              }}
+              onRebase={(branch) => {
+                setMenu(null);
+                ask({
+                  text: (
+                    <>
+                      Rebase current branch onto <b>{branch}</b>?
+                    </>
+                  ),
+                  label: "Rebase",
+                  run: () =>
+                    void view.act(() => client.rebaseBranch({ root, branch })),
+                });
+              }}
               onClose={() => setMenu(null)}
             />
           )}
@@ -924,6 +946,46 @@ function Panel(props: {
                     class="scm-row-actions"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    {c.group === "merge" && (
+                      <>
+                        {(["ours", "theirs", "both"] as const).map((side) => (
+                          <button
+                            type="button"
+                            key={side}
+                            class="scm-link-btn"
+                            data-testid={`scm-resolve-${side}`}
+                            title={`Accept ${side} and stage`}
+                            disabled={busy}
+                            onClick={() =>
+                              void view.act(() =>
+                                client.resolveConflict({
+                                  root,
+                                  path: c.path,
+                                  side,
+                                })
+                              )}
+                          >
+                            {side === "ours"
+                              ? "Ours"
+                              : side === "theirs"
+                              ? "Theirs"
+                              : "Both"}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                    {hooks.openInBuiltinEditor && c.letter !== "D" && (
+                      <button
+                        type="button"
+                        class="scm-icon-btn"
+                        data-testid="scm-file-edit-builtin"
+                        title="Open in Qutty Built-in Editor"
+                        aria-label="Open in Qutty Built-in Editor"
+                        onClick={() => hooks.openInBuiltinEditor!(abs(c.path))}
+                      >
+                        ✎
+                      </button>
+                    )}
                     {hooks.openFile && c.letter !== "D" && (
                       <button
                         type="button"
@@ -985,9 +1047,55 @@ function Panel(props: {
               now={now}
               openOid={openOid}
               files={commitFiles}
+              busy={busy}
               onOpen={setOpenOid}
               onFile={(oid, path) => setTarget({ path, kind: "commit", oid })}
+              onCherryPick={(oid) =>
+                void view.act(() => client.cherryPick({ root, oid }))}
+              onRevert={(oid) =>
+                void view.act(() => client.revertCommit({ root, oid }))}
+              onReset={(oid, mode) =>
+                ask({
+                  text: (
+                    <>
+                      Reset current branch ({mode}) to <b>{oid.slice(0, 8)}</b>?
+                    </>
+                  ),
+                  label: `Reset ${mode}`,
+                  danger: mode === "mixed",
+                  run: () =>
+                    void view.act(() => client.reset({ root, oid, mode })),
+                })}
               selectedPath={target?.kind === "commit" ? target.path : null}
+            />
+          </Section>
+          <Section
+            id="tags"
+            title="Tags"
+            count={view.data.tags.length}
+            open={open.tags}
+            onToggle={() => setOpen({ ...open, tags: !open.tags })}
+          >
+            <TagForm
+              busy={busy}
+              onCreate={(name) =>
+                void view.act(() => client.createTag({ root, name }))}
+            />
+            <TagList
+              tags={view.data.tags}
+              busy={busy}
+              onDelete={(name) =>
+                ask({
+                  text: (
+                    <>
+                      Delete local tag <b>{name}</b>?
+                    </>
+                  ),
+                  label: "Delete Tag",
+                  danger: true,
+                  run: () =>
+                    void view.act(() => client.deleteTag({ root, name })),
+                })}
             />
           </Section>
           <Section
@@ -1117,6 +1225,16 @@ function DiffFileActions(props: {
   );
   return (
     <>
+      {props.hooks.openInBuiltinEditor && (
+        <button
+          type="button"
+          class="scm-link-btn"
+          onClick={() =>
+            props.hooks.openInBuiltinEditor!(`${props.root}/${target.path}`)}
+        >
+          Edit in Qutty
+        </button>
+      )}
       {props.hooks.openFile && (
         <button
           type="button"
@@ -1144,13 +1262,15 @@ function DiffFileActions(props: {
   );
 }
 
-/** The branch picker's menu: filter, local then remote branches, and "Create branch". */
+/** The branch picker's menu: filter, local then remote branches, merge/rebase, and "Create branch". */
 function BranchMenu(props: {
   view: ScmView;
   filter: string;
   onFilter(v: string): void;
   onPick(name: string): void;
   onCreate(name: string): void;
+  onMerge?(name: string): void;
+  onRebase?(name: string): void;
   onClose(): void;
 }) {
   const f = props.filter.trim();
@@ -1195,22 +1315,52 @@ function BranchMenu(props: {
       )}
       <div class="scm-branch-list">
         {refs.map((b) => (
-          <button
-            type="button"
-            role="menuitem"
-            class={`menu-item${b.current ? " is-active" : ""}`}
-            data-testid="scm-branch-item"
-            data-name={b.name}
+          <div
+            class="scm-branch-row"
             key={`${b.remote ? "r" : "l"}:${b.name}`}
-            disabled={b.current}
-            onClick={() => props.onPick(b.name)}
           >
-            <span class="menu-check" aria-hidden="true">
-              {b.current ? "✓" : ""}
-            </span>
-            <span class="menu-label">{b.name}</span>
-            <span class="scm-dim">{b.remote ? "remote" : b.oid}</span>
-          </button>
+            <button
+              type="button"
+              role="menuitem"
+              class={`menu-item${b.current ? " is-active" : ""}`}
+              data-testid="scm-branch-item"
+              data-name={b.name}
+              disabled={b.current}
+              onClick={() => props.onPick(b.name)}
+            >
+              <span class="menu-check" aria-hidden="true">
+                {b.current ? "✓" : ""}
+              </span>
+              <span class="menu-label">{b.name}</span>
+              <span class="scm-dim">{b.remote ? "remote" : b.oid}</span>
+            </button>
+            {!b.current && (props.onMerge || props.onRebase) && (
+              <span class="scm-branch-ops">
+                {props.onMerge && (
+                  <button
+                    type="button"
+                    class="scm-link-btn"
+                    data-testid="scm-branch-merge"
+                    title={`Merge ${b.name} into current branch`}
+                    onClick={() => props.onMerge?.(b.name)}
+                  >
+                    Merge
+                  </button>
+                )}
+                {props.onRebase && (
+                  <button
+                    type="button"
+                    class="scm-link-btn"
+                    data-testid="scm-branch-rebase"
+                    title={`Rebase current branch onto ${b.name}`}
+                    onClick={() => props.onRebase?.(b.name)}
+                  >
+                    Rebase
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
         ))}
       </div>
     </div>

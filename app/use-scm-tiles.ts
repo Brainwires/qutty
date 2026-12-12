@@ -68,6 +68,7 @@ export function useScmTiles(o: {
   nextId(): string;
   openTile(profile: TerminalProfile): string | null;
   openInEditor(path: string, line?: number): void;
+  openInBuiltinEditor?(path: string): void;
   agents: RefObject<AgentTilesView | null>;
 }) {
   const { backend, manager, state, dispatch, run, nextId, openTile } = o;
@@ -142,7 +143,7 @@ export function useScmTiles(o: {
     openTile({ kind: "shell", sandbox: false, cwd: mark.path });
   }, [backend, openTile]);
 
-  const { openInEditor, agents, platform } = o;
+  const { openInEditor, openInBuiltinEditor, agents, platform } = o;
   const terminals = state.terminals;
   const hooks = useMemo<ScmTileHooks | undefined>(() => {
     if (!client || !backend) return undefined;
@@ -180,6 +181,7 @@ export function useScmTiles(o: {
         return out;
       },
       openFile: (path) => openInEditor(path),
+      ...(openInBuiltinEditor ? { openInBuiltinEditor } : {}),
       reveal: (path) =>
         void backend.linkOpen({ kind: "reveal", path }).catch((e) =>
           console.warn("scm: reveal failed", e)
@@ -201,6 +203,7 @@ export function useScmTiles(o: {
     terminals,
     agents,
     openInEditor,
+    openInBuiltinEditor,
     openTile,
     openScm,
     openWorktree,

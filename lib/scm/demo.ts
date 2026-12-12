@@ -11,6 +11,7 @@
  */
 
 import { parseDiff } from "./parse.ts";
+import { resolveConflictText } from "./conflicts.ts";
 import type {
   CommitFile,
   DiffFile,
@@ -24,6 +25,7 @@ import type {
   ScmResult,
   ScmStash,
   ScmStatus,
+  ScmTag,
   ScmWorktree,
 } from "./types.ts";
 
@@ -171,6 +173,7 @@ export function createDemoScm(): ScmClient {
   let seq = 1;
   const now = Math.floor(Date.now() / 1000);
   const commits = new Map<string, DemoCommit>();
+  const tags = new Map<string, ScmTag>();
   const add = (
     parents: string[],
     subject: string,
@@ -631,6 +634,102 @@ export function createDemoScm(): ScmClient {
     },
     worktreeAdd: () => later(fail("Worktrees need the desktop app.")),
     worktreeRemove: () => later(fail("Worktrees need the desktop app.")),
+    resolveConflict: (req) => {
+      const raw = work.get(req.path);
+      if (raw === undefined) return later(fail(`Not found: ${req.path}`));
+      const { resolved } = resolveConflictText(raw, req.side);
+      work.set(req.path, resolved);
+      index.set(req.path, resolved);
+      return done();
+    },
+    cherryPick: (req) => {
+      const c = commits.get(req.oid);
+      if (!c) return later(fail(`Unknown commit: ${req.oid}`));
+      const oid = oidOf(seq++);
+      commits.set(oid, {
+        oid,
+        parents: [head],
+        author: c.author,
+        time: Math.floor(Date.now() / 1000),
+        subject: c.subject,
+        message: c.subject,
+        files: new Map(work),
+      });
+      head = oid;
+      if (current) branches.set(current, oid);
+      return done();
+    },
+    revertCommit: (req) => {
+      const c = commits.get(req.oid);
+      if (!c) return later(fail(`Unknown commit: ${req.oid}`));
+      const oid = oidOf(seq++);
+      const subject = `Revert "${c.subject}"`;
+      commits.set(oid, {
+        oid,
+        parents: [head],
+        author: "You",
+        time: Math.floor(Date.now() / 1000),
+        subject,
+        message: subject,
+        files: new Map(work),
+      });
+      head = oid;
+      if (current) branches.set(current, oid);
+      return done();
+    },
+    reset: (req) => {
+      const c = commits.get(req.oid);
+      if (!c) return later(fail(`Unknown commit: ${req.oid}`));
+      head = c.oid;
+      if (current) branches.set(current, c.oid);
+      if (req.mode === "mixed") {
+        index.clear();
+        for (const [p, v] of c.files) index.set(p, v);
+      }
+      return done();
+    },
+    mergeBranch: (req) => {
+      const oid = branches.get(req.branch) ?? remotes.get(req.branch);
+      if (!oid) return later(fail(`Unknown branch: ${req.branch}`));
+      const next = oidOf(seq++);
+      const subject = `Merge branch '${req.branch}'`;
+      commits.set(next, {
+        oid: next,
+        parents: [head, oid],
+        author: "You",
+        time: Math.floor(Date.now() / 1000),
+        subject,
+        message: subject,
+        files: new Map(work),
+      });
+      head = next;
+      if (current) branches.set(current, next);
+      return done();
+    },
+    rebaseBranch: (req) => {
+      const oid = branches.get(req.branch) ?? remotes.get(req.branch);
+      if (!oid) return later(fail(`Unknown branch: ${req.branch}`));
+      return done();
+    },
+    tags: () => later([...tags.values()]),
+    createTag: (req) => {
+      const name = req.name.trim();
+      if (!name) return later(fail("Invalid tag name."));
+      if (tags.has(name)) return later(fail(`Tag '${name}' already exists.`));
+      const targetOid = req.oid ?? head;
+      tags.set(name, {
+        name,
+        oid: targetOid.slice(0, 7),
+        subject: commits.get(targetOid)?.subject,
+      });
+      return done();
+    },
+    deleteTag: (req) => {
+      if (!tags.delete(req.name)) {
+        return later(fail(`Tag '${req.name}' not found.`));
+      }
+      return done();
+    },
     watch: () => later(() => {}),
     onChanged: (cb) => {
       changed.add(cb);

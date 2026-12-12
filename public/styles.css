@@ -12144,3 +12144,33 @@ textarea.agent-input::placeholder {
   margin-left: auto;
   color: var(--accent);
 }
+
+/* Visual Studio-parity Source Control additions */
+.scm-history-search {
+  padding: 4px 8px 6px;
+}
+.scm-commit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.02);
+  font-size: 11px;
+}
+.scm-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.scm-branch-row > .menu-item {
+  flex: 1;
+  min-width: 0;
+}
+.scm-branch-ops {
+  display: inline-flex;
+  gap: 4px;
+  padding-right: 6px;
+  flex: none;
+}

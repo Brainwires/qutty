@@ -56,6 +56,15 @@ export function createDesktopScm(
     worktrees: (root) => scm.worktrees({ root }),
     worktreeAdd: (request) => scm.worktreeAdd(request),
     worktreeRemove: (request) => scm.worktreeRemove(request),
+    resolveConflict: (request) => scm.resolveConflict(request),
+    cherryPick: (request) => scm.cherryPick(request),
+    revertCommit: (request) => scm.revertCommit(request),
+    reset: (request) => scm.reset(request),
+    mergeBranch: (request) => scm.mergeBranch(request),
+    rebaseBranch: (request) => scm.rebaseBranch(request),
+    tags: (root) => scm.tags({ root }),
+    createTag: (request) => scm.createTag(request),
+    deleteTag: (request) => scm.deleteTag(request),
     watch: async (root) => {
       listen();
       const id = await scm.watch({ root });
