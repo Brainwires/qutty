@@ -195,6 +195,7 @@ import {
 import {
   QUTTY_AGENT_SCRIPT,
   QUTTY_BASH_PLUGIN,
+  QUTTY_CMD_PLUGIN,
   QUTTY_POWERSHELL_PLUGIN,
   QUTTY_ZSH_PLUGIN,
 } from "../lib/hub/shell-scripts.ts";
@@ -390,6 +391,7 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
   await writeIfChanged(shell.bash, QUTTY_BASH_PLUGIN, 0o644);
   if (windows) {
     await writeIfChanged(shell.powershell, QUTTY_POWERSHELL_PLUGIN, 0o644);
+    await writeIfChanged(shell.cmd, QUTTY_CMD_PLUGIN, 0o644);
     await installSandboxHubFiles(paths);
   }
 }

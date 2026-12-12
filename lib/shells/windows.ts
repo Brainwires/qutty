@@ -262,10 +262,15 @@ const LOGIN_SHELLS: readonly string[] = ["bash", "sh", "zsh", "fish", "dash"];
  * (their profile sets `PATH` up), and none for anything else, System32's `bash.exe` included
  * (WSL's old launcher, which takes Linux arguments for the distro, not its own).
  */
-export function winShellArgs(path: string): string[] {
+export function winShellArgs(
+  path: string,
+  opts?: { cmdInit?: string },
+): string[] {
   const name = winProgramName(path);
   if (name === "pwsh" || name === "powershell") return ["-NoLogo"];
-  if (name === "cmd") return [];
+  if (name === "cmd") {
+    return opts?.cmdInit ? ["/K", "call", opts.cmdInit] : [];
+  }
   if (
     LOGIN_SHELLS.includes(name) &&
     !/[\\/]system32[\\/][^\\/]+$/i.test(path)

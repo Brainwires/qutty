@@ -101,7 +101,7 @@ Deno.test("powershellProfileLine: from $env:USERPROFILE under the home (ASCII), 
   assertEquals(powershellProfilePaths(DOCS, false).length, 1);
 });
 
-Deno.test("Windows shell rows: Git Bash and PowerShell installable, zsh and Command Prompt say why", async () => {
+Deno.test("Windows shell rows: Git Bash, PowerShell and Command Prompt installable, zsh says why", async () => {
   const files = new Map<string, string>();
   const fs = memoryFs(files);
   const rows = await shellRcStatus(fs, HOME, PATHS, {
@@ -111,11 +111,10 @@ Deno.test("Windows shell rows: Git Bash and PowerShell installable, zsh and Comm
   const by = Object.fromEntries(rows.map((r) => [r.target, r]));
   assertEquals(rows.map((r) => r.target), ["zsh", "bash", "powershell", "cmd"]);
   assertStringIncludes(by.zsh.unavailable ?? "", "zsh is not a Windows shell");
-  assertStringIncludes(
-    by.cmd.unavailable ?? "",
-    "Command Prompt (cmd.exe) is not supported",
-  );
+  assertEquals(by.cmd.unavailable, undefined);
   assertEquals(by.cmd.label, "Shell agent (Command Prompt)");
+  assertEquals(by.cmd.installed, false);
+  assertEquals(by.cmd.changes.length, 1);
   assertEquals(by.bash.label, "Shell agent (Git Bash)");
   assertEquals(by.bash.changes, [{
     path: "~/.bashrc",

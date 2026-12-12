@@ -47,7 +47,7 @@ export interface ShellRequest {
   text: string;
   /** The shell's current folder. */
   cwd: string;
-  /** `zsh`, `bash` or `powershell` (resources/shell/qutty.ps1, Windows). */
+  /** `zsh`, `bash`, `powershell` (resources/shell/qutty.ps1) or `cmd` (resources/shell/qutty.cmd). */
   shell: string;
   /** `uname -s`. */
   os: string;
@@ -403,6 +403,10 @@ const SHELL_LANGS = new Set([
   "powershell",
   "pwsh",
   "ps1",
+  "cmd",
+  "bat",
+  "batch",
+  "dos",
 ]);
 
 /**
@@ -418,7 +422,9 @@ export function parseModelReply(text: string): ParsedReply {
   if (block) {
     command = block[2]
       .split("\n")
-      .map((l) => l.replace(/^\s*\$\s+/, "").replace(/\s+$/, ""))
+      .map((l) =>
+        l.replace(/^\s*(?:\$|[A-Za-z]:\\[^>\r\n]*>)\s+/, "").replace(/\s+$/, "")
+      )
       .join("\n")
       .replace(/^\n+|\n+$/g, "");
   }
@@ -469,6 +475,19 @@ const QUTTY_WARN_PATTERNS: [RegExp, string][] = [
     /\b(?:Remove-Item|ri|del|erase|rd|rmdir)\b[^;|\n]*\s-(?:Recurse|Force|r)\b/i,
     "Remove-Item -Recurse / -Force deletes files without asking",
   ],
+  // Command Prompt's (resources/shell/qutty.cmd): case-insensitive flags with `/`.
+  [
+    /\b(?:del|erase)\b[^&|\n]*\s\/[sqf]/i,
+    "del /s /q /f deletes files without asking",
+  ],
+  [
+    /\b(?:rd|rmdir)\b[^&|\n]*\s\/[sq]/i,
+    "rd / rmdir /s /q removes folders without asking",
+  ],
+  [
+    /\bformat\s+[a-z]:/i,
+    "format erases a drive",
+  ],
 ];
 
 /** A shell (`sh -c`, `bash -lc`, …), `eval`, or a command substitution: quoted text is code. */
@@ -513,8 +532,9 @@ export function dangerFlags(command: string): DangerFlag[] {
 }
 
 /** A blocked command as it lands in the buffer: every line commented out. */
-export function commentOut(command: string): string {
-  return command.split("\n").map((l) => `# ${l}`).join("\n");
+export function commentOut(command: string, shell = ""): string {
+  const prefix = shell === "cmd" ? "REM " : "# ";
+  return command.split("\n").map((l) => `${prefix}${l}`).join("\n");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -698,7 +718,9 @@ export async function handleShellRequest(
       : flags.map((f) => `careful: ${f.reason}`);
     return ok(
       parsed.explanation,
-      blocks.length > 0 ? commentOut(parsed.command) : parsed.command,
+      blocks.length > 0
+        ? commentOut(parsed.command, req.shell)
+        : parsed.command,
       warnings,
     );
   } catch (e) {
