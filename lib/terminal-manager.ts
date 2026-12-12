@@ -41,7 +41,13 @@
 // xterm.css is linked from app/layout.tsx as public/xterm.css (a copy of
 // @xterm/xterm/css/xterm.css): denext's CSS pipeline does not accept an `npm:` stylesheet import.
 
-import { FitAddon, type ITheme, Terminal, WebglAddon } from "./xterm.ts";
+import {
+  FitAddon,
+  type ITheme,
+  Terminal,
+  UnicodeGraphemesAddon,
+  WebglAddon,
+} from "./xterm.ts";
 import type { PtyBackend, PtyExit, PtyProcessInfo } from "./pty-client.ts";
 import type { JoinedPty } from "./workspace/session.ts";
 import {
@@ -423,6 +429,13 @@ export class TerminalManager {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    try {
+      const graphemes = new UnicodeGraphemesAddon();
+      term.loadAddon(graphemes);
+      if (term.unicode?.versions.includes("15-graphemes")) {
+        term.unicode.activeVersion = "15-graphemes";
+      }
+    } catch { /* grapheme clustering is progressive enhancement */ }
     const m: Managed = {
       id,
       term,
