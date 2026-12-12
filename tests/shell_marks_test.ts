@@ -4,9 +4,16 @@
 
 import { assert, assertEquals } from "@std/assert";
 import {
+  adjacentPromptLine,
+  type CommandSpan,
+  commandSpanAtLine,
+  extractSpanText,
+  lastCompletedSpan,
   type MarkState,
   NO_MARKS,
+  optionClickCursorSeq,
   parseOsc133,
+  recordCommandSpan,
   type ShellMark,
   stepMarks,
 } from "../lib/shell-marks.ts";
@@ -271,4 +278,74 @@ Deno.test({
     });
     assertEquals(marksIn(off), []);
   },
+});
+
+Deno.test("OSC 133 spans: prompt navigation, output selection, text extraction, and Option+click cursor", () => {
+  const spans: CommandSpan[] = [];
+  recordCommandSpan(spans, { kind: "prompt" }, 0);
+  recordCommandSpan(spans, { kind: "run", command: "ls" }, 0);
+  recordCommandSpan(spans, { kind: "done", exitCode: 0 }, 4);
+  recordCommandSpan(spans, { kind: "prompt" }, 4);
+  recordCommandSpan(spans, { kind: "run", command: "cat notes.txt" }, 4);
+  recordCommandSpan(spans, { kind: "done", exitCode: 0 }, 9);
+  recordCommandSpan(spans, { kind: "prompt" }, 9);
+
+  assertEquals(spans.length, 3);
+  assertEquals(spans[0], {
+    promptLine: 0,
+    outputStartLine: 1,
+    outputEndLine: 3,
+    command: "ls",
+    exitCode: 0,
+  });
+  assertEquals(spans[1], {
+    promptLine: 4,
+    outputStartLine: 5,
+    outputEndLine: 8,
+    command: "cat notes.txt",
+    exitCode: 0,
+  });
+  assertEquals(spans[2], { promptLine: 9 });
+
+  // Prompt navigation prev / next from various scroll positions.
+  assertEquals(adjacentPromptLine(spans, 9, "prev"), 4);
+  assertEquals(adjacentPromptLine(spans, 4, "prev"), 0);
+  assertEquals(adjacentPromptLine(spans, 0, "prev"), null);
+  assertEquals(adjacentPromptLine(spans, 0, "next"), 4);
+  assertEquals(adjacentPromptLine(spans, 4, "next"), 9);
+  assertEquals(adjacentPromptLine(spans, 9, "next"), null);
+
+  // Command output lookup by line and last completed span.
+  assertEquals(commandSpanAtLine(spans, 2)?.command, "ls");
+  assertEquals(commandSpanAtLine(spans, 6)?.command, "cat notes.txt");
+  assertEquals(commandSpanAtLine(spans, 4), null);
+  assertEquals(lastCompletedSpan(spans)?.command, "cat notes.txt");
+
+  // Buffer text extraction joins wrapped lines cleanly.
+  const rows = [
+    { text: "$ ls", isWrapped: false },
+    { text: "README.md", isWrapped: false },
+    { text: "very-long-part-", isWrapped: false },
+    { text: "continued.ts", isWrapped: true },
+  ];
+  assertEquals(
+    extractSpanText(
+      (i) =>
+        rows[i]
+          ? {
+            translateToString: () => rows[i].text,
+            isWrapped: rows[i].isWrapped,
+          }
+          : undefined,
+      1,
+      3,
+    ),
+    "README.md\nvery-long-part-continued.ts",
+  );
+
+  // Option+click cursor movement escape sequences.
+  assertEquals(optionClickCursorSeq(5, 5), "");
+  assertEquals(optionClickCursorSeq(5, 8), "\x1b[C\x1b[C\x1b[C");
+  assertEquals(optionClickCursorSeq(5, 3), "\x1b[D\x1b[D");
+  assertEquals(optionClickCursorSeq(0, 1000, 10).length, 30);
 });

@@ -112,6 +112,8 @@ export interface SwitcherBarProps {
   /** The native menus are on: the Window menu lists the tiles, so this menu does not. */
   nativeMenus?: boolean;
   onToggleSettings(): void;
+  paletteOpen?: boolean;
+  onTogglePalette?(): void;
   /** The system meter's figures (Settings → System monitor); absent: no meter. */
   stats?: Smoothed;
   /** The Workspaces menu (desktop app), before the settings button. */
@@ -1083,6 +1085,34 @@ export function SwitcherBar(props: SwitcherBarProps) {
           )}
         </div>
         {props.workspaces}
+        {props.onTogglePalette && (
+          <button
+            type="button"
+            class={`bar-btn bar-palette${props.paletteOpen ? " is-open" : ""}`}
+            data-testid="bar-palette"
+            onClick={props.onTogglePalette}
+            aria-expanded={props.paletteOpen === true}
+            aria-label="Command Palette"
+            title="Command Palette…"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <circle
+                cx="7"
+                cy="7"
+                r="4.5"
+                stroke="currentColor"
+                stroke-width="1.5"
+                fill="none"
+              />
+              <path
+                d="M10.5 10.5L14 14"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        )}
         <button
           type="button"
           class={`bar-btn bar-settings${props.settingsOpen ? " is-open" : ""}`}

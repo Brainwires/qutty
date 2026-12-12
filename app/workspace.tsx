@@ -89,7 +89,10 @@ import {
   applyChromeTheme,
   resolveThemeId,
   themeById,
+  THEMES,
 } from "../lib/workspace/themes.ts";
+import type { PaletteCommand } from "../lib/workspace/palette.ts";
+import { CommandPalette } from "./command-palette.tsx";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -260,6 +263,7 @@ function WorkspaceView() {
   const [platform, setPlatform] = useState<KeyPlatform>("mac");
   const [mqReducedMotion, setReducedMotion] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   /** Window → Save Layout…'s name question is open (app/use-layouts.tsx). */
   const [savingLayout, setSavingLayout] = useState(false);
   /** A tile group's name or close question (app/use-tile-groups.tsx). */
@@ -1733,6 +1737,186 @@ function WorkspaceView() {
   const manager = managerRef.current;
   const showStrip = desktop && barPosition !== "top";
 
+  const paletteCommands = useMemo((): PaletteCommand[] => {
+    if (!paletteOpen) return [];
+    const cmds: PaletteCommand[] = [];
+    for (const t of state.terminals) {
+      const kind = isWebTile(state.terminals, t.id)
+        ? "Web"
+        : isAgentTile(state.terminals, t.id)
+        ? "Agent"
+        : isScmTile(state.terminals, t.id)
+        ? "Source Control"
+        : "Terminal";
+      cmds.push({
+        id: `tile:${t.id}`,
+        title: `Focus: ${t.title}`,
+        category: "Tiles",
+        hint: kind,
+        run: () => focusTerminal(t.id),
+      });
+    }
+    cmds.push(
+      {
+        id: "new-terminal",
+        title: "New Terminal",
+        category: "Tiles",
+        run: newTerminal,
+      },
+      {
+        id: "new-web",
+        title: "New Web Tile",
+        category: "Tiles",
+        keywords: "browser tab",
+        run: () =>
+          void openWebTile(newWebTileUrl(stateRef.current.settings.links)),
+      },
+    );
+    if (focusedId) {
+      const fid = focusedId;
+      cmds.push(
+        {
+          id: "close-focused",
+          title: "Close Focused Tile",
+          category: "Tiles",
+          run: () => closeTerminal(fid),
+        },
+        {
+          id: "toggle-maximize",
+          title: state.settings.layout.pattern === "monocle"
+            ? "Restore Tiled Layout"
+            : "Maximize Focused Tile",
+          category: "View",
+          run: () => run({ type: "toggleMonocle" }),
+        },
+      );
+      if (
+        !isWebTile(state.terminals, fid) &&
+        !isAgentTile(state.terminals, fid) &&
+        !isScmTile(state.terminals, fid)
+      ) {
+        cmds.push(
+          {
+            id: "prompt-prev",
+            title: "Jump to Previous Prompt",
+            category: "Terminal",
+            keywords: "osc 133 scroll up",
+            run: () => void managerRef.current?.jumpToPrompt(fid, "prev"),
+          },
+          {
+            id: "prompt-next",
+            title: "Jump to Next Prompt",
+            category: "Terminal",
+            keywords: "osc 133 scroll down",
+            run: () => void managerRef.current?.jumpToPrompt(fid, "next"),
+          },
+          {
+            id: "copy-last-output",
+            title: "Copy Last Command Output",
+            category: "Terminal",
+            keywords: "osc 133 select clipboard",
+            run: () => {
+              const out = managerRef.current?.selectCommandOutput(fid);
+              if (out) {
+                void globalThis.navigator?.clipboard?.writeText(out).catch(
+                  () => {},
+                );
+              }
+            },
+          },
+        );
+      }
+    }
+    cmds.push(
+      {
+        id: "view-toggle",
+        title: state.view === "tiled"
+          ? "Switch to Free-Form View"
+          : "Switch to Tiled View",
+        category: "View",
+        run: () => view.setView(state.view === "tiled" ? "freeform" : "tiled"),
+      },
+      {
+        id: "cycle-pattern",
+        title: "Cycle Layout Pattern",
+        category: "View",
+        run: () => run({ type: "cyclePattern" }),
+      },
+      {
+        id: "browser-bookmarks",
+        title: "Bookmarks…",
+        category: "Browser",
+        run: () => openWebDialog({ kind: "bookmarks" }),
+      },
+      {
+        id: "browser-history",
+        title: "History…",
+        category: "Browser",
+        run: () => openWebDialog({ kind: "history" }),
+      },
+      {
+        id: "browser-clear",
+        title: "Clear Browsing Data…",
+        category: "Browser",
+        run: () => openWebDialog({ kind: "history", clear: true }),
+      },
+      {
+        id: "browser-downloads",
+        title: "Downloads…",
+        category: "Browser",
+        run: () => openWebDialog({ kind: "downloads" }),
+      },
+    );
+    for (
+      const [tabId, tabLabel] of [
+        ["general", "General"],
+        ["appearance", "Appearance"],
+        ["layout", "Layout"],
+        ["tiles", "Tiles"],
+        ["links", "Links & web"],
+        ["passkeys", "Passwords, passkeys & addresses"],
+        ["sandbox", "Sandbox"],
+        ["agents", "Agents"],
+        ["companion", "Companion"],
+        ["voice", "Voice"],
+        ["monitor", "System monitor"],
+        ["scm", "Source Control"],
+      ] as const
+    ) {
+      cmds.push({
+        id: `settings:${tabId}`,
+        title: `Settings: ${tabLabel}`,
+        category: "Settings",
+        run: () => openSettings(tabId),
+      });
+    }
+    cmds.push({
+      id: "theme-auto",
+      title: state.settings.themeAuto
+        ? "Theme: Disable Follow System Appearance"
+        : "Theme: Follow System Light/Dark Appearance",
+      category: "Theme",
+      run: () => run({ type: "setThemeAuto", on: !state.settings.themeAuto }),
+    });
+    for (const t of THEMES) {
+      cmds.push({
+        id: `theme:${t.id}`,
+        title: `Theme: ${t.label}`,
+        category: "Theme",
+        hint: t.scheme,
+        run: () => run({ type: "setTheme", theme: t.id }),
+      });
+    }
+    return cmds;
+  }, [
+    paletteOpen,
+    state.terminals,
+    focusedId,
+    state.view,
+    state.settings.layout.pattern,
+    state.settings.themeAuto,
+  ]);
+
   return (
     <div
       class={`app bar-${barPosition}${desktop ? " is-desktop" : ""}${
@@ -1845,6 +2029,8 @@ function WorkspaceView() {
         faviconOf={(t) => faviconFor(favicons, t.web?.url)}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}
+        paletteOpen={paletteOpen}
+        onTogglePalette={() => setPaletteOpen((v) => !v)}
         {...(monitor.meter ? { stats: sys.stats } : {})}
         workspaces={
           <>
@@ -2039,6 +2225,12 @@ function WorkspaceView() {
           </div>
         )}
       </div>
+      {paletteOpen && (
+        <CommandPalette
+          commands={paletteCommands}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
       {settingsOpen && (
         <SettingsPanel
           settings={settings}

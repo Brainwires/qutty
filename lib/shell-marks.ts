@@ -168,3 +168,169 @@ export function stepMarks(
       return { state };
   }
 }
+
+/** A shell prompt and its command output line range in xterm's scrollback buffer (0-based). */
+export interface CommandSpan {
+  /** Buffer line where `OSC 133;A` (prompt start) arrived. */
+  promptLine: number;
+  /** Buffer line where `OSC 133;C` (command execution / output) started. */
+  outputStartLine?: number;
+  /** Inclusive buffer line where `OSC 133;D` (command finished) arrived (line above the next prompt). */
+  outputEndLine?: number;
+  command?: string;
+  exitCode?: number | null;
+}
+
+const MAX_SPANS = 300;
+
+/**
+ * Append/update `spans` in place from `mark` occurring at absolute buffer line `line`
+ * (`buffer.baseY + buffer.cursorY`). Keeps at most `maxSpans` most recent prompts.
+ */
+export function recordCommandSpan(
+  spans: CommandSpan[],
+  mark: ShellMark,
+  line: number,
+  maxSpans = MAX_SPANS,
+): void {
+  const safeLine = Math.max(0, Math.floor(line));
+  switch (mark.kind) {
+    case "prompt": {
+      // Close any unclosed previous span right above this prompt.
+      const prev = spans[spans.length - 1];
+      if (
+        prev && prev.outputStartLine !== undefined &&
+        prev.outputEndLine === undefined
+      ) {
+        prev.outputEndLine = Math.max(prev.outputStartLine, safeLine - 1);
+      }
+      if (prev && prev.promptLine === safeLine) return;
+      spans.push({ promptLine: safeLine });
+      if (spans.length > maxSpans) spans.splice(0, spans.length - maxSpans);
+      return;
+    }
+    case "input":
+      return;
+    case "run": {
+      let cur = spans[spans.length - 1];
+      if (!cur || cur.outputStartLine !== undefined) {
+        cur = { promptLine: safeLine };
+        spans.push(cur);
+        if (spans.length > maxSpans) spans.splice(0, spans.length - maxSpans);
+      }
+      // Output begins on the line below the submitted prompt line (or same line if already moved).
+      cur.outputStartLine = safeLine > cur.promptLine ? safeLine : safeLine + 1;
+      if (mark.command !== undefined) cur.command = mark.command;
+      return;
+    }
+    case "done": {
+      const cur = spans[spans.length - 1];
+      if (!cur) return;
+      if (cur.outputStartLine === undefined) {
+        // Shells like bash may emit D without C: output lies between promptLine+1 and safeLine.
+        if (safeLine > cur.promptLine) cur.outputStartLine = cur.promptLine + 1;
+      }
+      if (cur.outputStartLine !== undefined) {
+        cur.outputEndLine = Math.max(
+          cur.outputStartLine,
+          safeLine > cur.outputStartLine ? safeLine - 1 : safeLine,
+        );
+      }
+      if (mark.command !== undefined && cur.command === undefined) {
+        cur.command = mark.command;
+      }
+      cur.exitCode = mark.exitCode;
+      return;
+    }
+  }
+}
+
+/**
+ * Find the target prompt buffer line when jumping from `viewportLine` to the previous or next
+ * prompt (`null` when there is none in that direction).
+ */
+export function adjacentPromptLine(
+  spans: readonly CommandSpan[],
+  viewportLine: number,
+  dir: "prev" | "next",
+): number | null {
+  if (spans.length === 0) return null;
+  if (dir === "prev") {
+    for (let i = spans.length - 1; i >= 0; i--) {
+      if (spans[i].promptLine < viewportLine) return spans[i].promptLine;
+    }
+    return null;
+  }
+  for (let i = 0; i < spans.length; i++) {
+    if (spans[i].promptLine > viewportLine) return spans[i].promptLine;
+  }
+  return null;
+}
+
+/** Return the command span whose output covers `line` (`null` if none). */
+export function commandSpanAtLine(
+  spans: readonly CommandSpan[],
+  line: number,
+): CommandSpan | null {
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const s = spans[i];
+    if (s.outputStartLine === undefined || s.outputEndLine === undefined) {
+      continue;
+    }
+    if (line >= s.outputStartLine && line <= s.outputEndLine) return s;
+  }
+  return null;
+}
+
+/** Return the most recent command span that has recorded output lines (`null` if none). */
+export function lastCompletedSpan(
+  spans: readonly CommandSpan[],
+): CommandSpan | null {
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const s = spans[i];
+    if (s.outputStartLine !== undefined && s.outputEndLine !== undefined) {
+      return s;
+    }
+  }
+  return null;
+}
+
+/** Extract trimmed text from inclusive buffer lines `[startLine, endLine]`, joining wrapped lines. */
+export function extractSpanText(
+  getLine: (
+    line: number,
+  ) =>
+    | { translateToString(trimRight?: boolean): string; isWrapped?: boolean }
+    | undefined,
+  startLine: number,
+  endLine: number,
+): string {
+  if (endLine < startLine) return "";
+  const parts: string[] = [];
+  for (let i = startLine; i <= endLine; i++) {
+    const row = getLine(i);
+    if (!row) continue;
+    const text = row.translateToString(true);
+    if (row.isWrapped && parts.length > 0) {
+      parts[parts.length - 1] += text;
+    } else {
+      parts.push(text);
+    }
+  }
+  return parts.join("\n").replace(/\n+$/, "");
+}
+
+/**
+ * Arrow-key escape sequence to move the shell prompt cursor horizontally from `fromCol` to `toCol`
+ * on Option+click (capped to prevent pathological bursts).
+ */
+export function optionClickCursorSeq(
+  fromCol: number,
+  toCol: number,
+  maxSteps = 400,
+): string {
+  const delta = Math.trunc(toCol) - Math.trunc(fromCol);
+  if (delta === 0) return "";
+  const steps = Math.min(Math.abs(delta), maxSteps);
+  return (delta > 0 ? "\x1b[C" : "\x1b[D").repeat(steps);
+}
