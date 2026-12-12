@@ -109,6 +109,13 @@ import {
   reduceAgentMode,
 } from "../lib/workspace/window-mode.ts";
 import { AgentModeBanner } from "./agent-mode-banner.tsx";
+import {
+  IoInspectorLog,
+  resolveTerminalFilter,
+  terminalShaderStore,
+} from "../lib/terminal-inspector.ts";
+import { crashReporter } from "../lib/crash-report.ts";
+import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -298,6 +305,13 @@ function WorkspaceView() {
   const [agentMode, setAgentMode] = useState(initialAgentModeState);
   const agentModeRef = useRef(agentMode);
   agentModeRef.current = agentMode;
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspectorOpenRef = useRef(false);
+  inspectorOpenRef.current = inspectorOpen;
+  const ioLogRef = useRef<IoInspectorLog | null>(null);
+  if (!ioLogRef.current) ioLogRef.current = new IoInspectorLog();
+  const shaderCfg = useSynced(terminalShaderStore);
+  const terminalFilter = resolveTerminalFilter(shaderCfg);
   const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -1238,6 +1252,12 @@ function WorkspaceView() {
       dispatch({ type: "hydrateSettings", settings: rest });
     };
     globalThis.addEventListener("storage", onStorage);
+    const onWinError = (e: ErrorEvent) =>
+      crashReporter.capture("error", e.error ?? e.message);
+    const onRejection = (e: PromiseRejectionEvent) =>
+      crashReporter.capture("rejection", e.reason);
+    globalThis.addEventListener("error", onWinError);
+    globalThis.addEventListener("unhandledrejection", onRejection);
 
     // `?test=1` (the e2e suite): record PTY kills and resizes and expose terminal state on
     // `window.__e2e`.
@@ -1275,7 +1295,12 @@ function WorkspaceView() {
       onRestart: (id) => dispatch({ type: "restarted", id, now: Date.now() }),
       onActivity: (id) => dispatch({ type: "activity", id }),
       // A login tile's output, read for its sign-in link (the fallback: lib/agent/login.ts).
-      onOutput: (id, data) => agentsRef.current?.loginOutput(id, data),
+      onOutput: (id, data) => {
+        agentsRef.current?.loginOutput(id, data);
+        if (inspectorOpenRef.current) {
+          ioLogRef.current?.record(id, "out", data);
+        }
+      },
       // The shell needs a moment to start its foreground process before `info` is meaningful.
       onSpawned: (id) => setTimeout(() => void pollTitle(id), 400),
       onLink: (id, hit, e, how) =>
@@ -1312,6 +1337,8 @@ function WorkspaceView() {
     return () => {
       mq?.removeEventListener?.("change", onMq);
       globalThis.removeEventListener("storage", onStorage);
+      globalThis.removeEventListener("error", onWinError);
+      globalThis.removeEventListener("unhandledrejection", onRejection);
       // The xterms go; the PTYs keep running for the next page that shows this workspace.
       manager.disposeAll();
       managerRef.current = null;
@@ -2081,6 +2108,15 @@ function WorkspaceView() {
         category: "Browser",
         run: () => openWebDialog({ kind: "downloads" }),
       },
+      {
+        id: "toggle-io-inspector",
+        title: inspectorOpen
+          ? "Close Terminal I/O Inspector"
+          : "Open Terminal I/O Inspector",
+        category: "Terminal",
+        keywords: "debug vt escape csi osc stream inspector",
+        run: () => setInspectorOpen((v) => !v),
+      },
     );
     for (
       const [tabId, tabLabel] of [
@@ -2145,6 +2181,10 @@ function WorkspaceView() {
       data-focused={focusedId ?? ""}
       data-activity-mode={settings.activity.indicators}
       data-window-mode={windowMode.kind}
+      data-shader={shaderCfg.preset}
+      style={terminalFilter
+        ? { "--terminal-filter": terminalFilter } as Record<string, string>
+        : undefined}
     >
       {windowMode.kind === "agent" && (
         <AgentModeBanner
@@ -2474,6 +2514,15 @@ function WorkspaceView() {
           </button>
         </div>
       )}
+      {inspectorOpen && ioLogRef.current && (
+        <IoInspectorDrawer
+          log={ioLogRef.current}
+          tileId={focusedId}
+          tileTitle={state.terminals.find((t) => t.id === focusedId)?.title ??
+            ""}
+          onClose={() => setInspectorOpen(false)}
+        />
+      )}
       {paletteOpen && (
         <CommandPalette
           commands={paletteCommands}
@@ -2484,6 +2533,7 @@ function WorkspaceView() {
         <SettingsPanel
           settings={settings}
           platform={platform}
+          tileCount={state.terminals.length}
           onLayout={(patch) => run({ type: "setLayout", patch })}
           view={state.view}
           onView={view.setView}

@@ -23,6 +23,10 @@ import {
 import { type LayoutOptions, PATTERN_INFO } from "../lib/layout/mod.ts";
 import { KeybindSettings } from "./keybind-settings.tsx";
 import { PluginSettings } from "./plugin-settings.tsx";
+import {
+  DiagnosticsSettings,
+  ShaderSettings,
+} from "./diagnostics-settings.tsx";
 import { type KeyPlatform, shortcutDocs } from "../lib/workspace/keys.ts";
 import { appIconPlace } from "../lib/os-labels.ts";
 import {
@@ -106,6 +110,8 @@ import type { MonitorSettings } from "../lib/sysstats.ts";
 export interface SettingsPanelProps {
   settings: Settings;
   platform: KeyPlatform;
+  /** Live tile count for the Diagnostics report summary. */
+  tileCount?: number;
   onLayout(patch: Partial<LayoutOptions>): void;
   /** This workspace's view. */
   view: ViewMode;
@@ -555,6 +561,16 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <SettingsGroup title="Plugins" testid="plugins-section">
           <PluginSettings />
         </SettingsGroup>
+        <SettingsGroup
+          title="Diagnostics & crash reports"
+          testid="diagnostics-section"
+        >
+          <DiagnosticsSettings
+            platform={props.platform}
+            tileCount={props.tileCount ?? 0}
+            theme={props.settings.theme}
+          />
+        </SettingsGroup>
         {props.onTour && (
           <SettingsGroup title="Tour" testid="tour-section">
             <div class="field">
@@ -751,6 +767,12 @@ export function SettingsPanel(props: SettingsPanelProps) {
                 : "Every terminal is fitted to its own tile and resized when the layout changes."}
             </span>
           </div>
+        </SettingsGroup>
+        <SettingsGroup
+          title="Terminal shaders & effects"
+          testid="shaders-section"
+        >
+          <ShaderSettings />
         </SettingsGroup>
       </>
     ),
