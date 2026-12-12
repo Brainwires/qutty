@@ -6,6 +6,7 @@ export type PaletteCategory =
   | "Terminal"
   | "View"
   | "Browser"
+  | "Plugins"
   | "Settings"
   | "Theme";
 

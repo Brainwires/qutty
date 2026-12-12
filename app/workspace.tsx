@@ -99,6 +99,7 @@ import {
   type UserKeybind,
   userKeybindsStore,
 } from "../lib/user-keybinds.ts";
+import { collectPluginActions, pluginsStore } from "../lib/plugins.ts";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -1895,6 +1896,37 @@ function WorkspaceView() {
           void openWebTile(newWebTileUrl(stateRef.current.settings.links)),
       },
     );
+    for (const act of collectPluginActions(pluginsStore.get())) {
+      cmds.push({
+        id: act.id,
+        title: act.title,
+        category: "Plugins",
+        ...(act.subtitle ? { hint: act.subtitle } : {}),
+        run: () => {
+          if (act.kind === "open_url") {
+            void openWebTile(act.value);
+          } else if (act.kind === "send_text") {
+            const fid = stateRef.current.focusedId;
+            if (fid) {
+              managerRef.current?.writeText(fid, unescapeSendText(act.value));
+            }
+          } else if (act.kind === "spawn_shell") {
+            newTerminal();
+            if (act.value) {
+              setTimeout(() => {
+                const fid = stateRef.current.focusedId;
+                if (fid) {
+                  managerRef.current?.writeText(
+                    fid,
+                    unescapeSendText(`${act.value}\r`),
+                  );
+                }
+              }, 250);
+            }
+          }
+        },
+      });
+    }
     if (focusedId) {
       const fid = focusedId;
       cmds.push(

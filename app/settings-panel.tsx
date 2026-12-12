@@ -22,6 +22,7 @@ import {
 } from "denext";
 import { type LayoutOptions, PATTERN_INFO } from "../lib/layout/mod.ts";
 import { KeybindSettings } from "./keybind-settings.tsx";
+import { PluginSettings } from "./plugin-settings.tsx";
 import { type KeyPlatform, shortcutDocs } from "../lib/workspace/keys.ts";
 import { appIconPlace } from "../lib/os-labels.ts";
 import {
@@ -550,6 +551,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
           testid="custom-keybinds-section"
         >
           <KeybindSettings platform={props.platform} />
+        </SettingsGroup>
+        <SettingsGroup title="Plugins" testid="plugins-section">
+          <PluginSettings />
         </SettingsGroup>
         {props.onTour && (
           <SettingsGroup title="Tour" testid="tour-section">
