@@ -143,6 +143,12 @@ export function fakeExtensionHost(open: WindowInfo[] = []) {
     // (unused by these tests; the passkey tests fake them: tests/passkeys_provider_test.ts).
     onOpenUrl: () => () => {},
     setWebAuthnProvider: () => false,
+    // Denext 4.28's: autofill and FedCM hooks (unused by these tests).
+    setAutofillHandler: () => false,
+    onAutofillRefused: () => () => {},
+    setFedcmHandler: () => false,
+    onFedcmRefused: () => () => {},
+    onFedcmCancel: () => () => {},
     authenticator: {
       capabilities: (): never => {
         throw new Error("unused");
