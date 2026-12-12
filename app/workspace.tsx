@@ -150,7 +150,13 @@ import { type InstallRequest, useInstaller } from "./use-installer.ts";
 import { InstallDialog } from "./install-dialog.tsx";
 import type { AgentKind } from "../lib/agent/adapter.ts";
 import { useHub } from "./use-hub.ts";
-import { useDockBadge } from "./use-dock-badge.ts";
+import {
+  playNotifySound,
+  resolveAgentSound,
+  wantsSystemNotify,
+  wantsToastNotify,
+} from "../lib/hub/notify-prefs.ts";
+import { type AgentAlertEvent, useDockBadge } from "./use-dock-badge.ts";
 import { isResumable } from "../lib/agent/resume.ts";
 import { useShellsLost } from "./shells-lost.tsx";
 import { AskDialog } from "./ask-dialog.tsx";
@@ -264,6 +270,11 @@ function WorkspaceView() {
   const [mqReducedMotion, setReducedMotion] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  useEffect(() => () => clearTimeout(toastTimerRef.current), []);
   /** Window → Save Layout…'s name question is open (app/use-layouts.tsx). */
   const [savingLayout, setSavingLayout] = useState(false);
   /** A tile group's name or close question (app/use-tile-groups.tsx). */
@@ -474,10 +485,25 @@ function WorkspaceView() {
     managerRef.current,
     {
       badge: state.settings.dockBadge,
-      notify: state.settings.notifyAgents,
+      notify: wantsSystemNotify(
+        state.settings.notifyAgents,
+        state.settings.agentNotifyPrefs,
+      ),
       bounce: state.settings.bounceForPermission,
     },
     state.focusedId ? hubTileOf(state.focusedId) : undefined,
+    (alert) => {
+      const s = stateRef.current.settings;
+      if (!s.notifyAgents) return;
+      playNotifySound(
+        resolveAgentSound(s.agentNotifyPrefs, alert.agent, alert.kind),
+      );
+      if (wantsToastNotify(s.notifyAgents, s.agentNotifyPrefs)) {
+        setAgentToast(alert);
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = setTimeout(() => setAgentToast(null), 8_000);
+      }
+    },
   );
   // Every web tile's downloads, app-wide (the backend's; the Download Manager shows them).
   useDownloads(managerRef.current?.backend ?? null, {
@@ -2225,6 +2251,26 @@ function WorkspaceView() {
           </div>
         )}
       </div>
+      {agentToast && (
+        <div
+          class="agent-toast"
+          data-testid="agent-toast"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="agent-toast-text">
+            <strong>{agentToast.title}</strong>{" "}
+            {agentToast.kind === "needsYou" ? "needs your input" : "finished"}
+          </span>
+          <button
+            type="button"
+            class="btn-quiet"
+            onClick={() => setAgentToast(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {paletteOpen && (
         <CommandPalette
           commands={paletteCommands}
@@ -2250,6 +2296,8 @@ function WorkspaceView() {
           onNotifyAgents={(on) => run({ type: "setNotifyAgents", on })}
           onBounceForPermission={(on) =>
             run({ type: "setBounceForPermission", on })}
+          onAgentNotifyPrefs={(patch) =>
+            run({ type: "setAgentNotifyPrefs", patch })}
           onFont={(patch) => run({ type: "setFont", patch })}
           onChatTextSize={(size) => run({ type: "setChatTextSize", size })}
           onUiSize={(size) => run({ type: "setUiSize", size })}

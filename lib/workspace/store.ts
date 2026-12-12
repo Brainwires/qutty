@@ -61,6 +61,11 @@ import {
   sanitizeVoice,
   type VoiceSettings,
 } from "../voice/settings.ts";
+import {
+  type AgentNotifyPrefs,
+  DEFAULT_AGENT_NOTIFY_PREFS,
+  sanitizeAgentNotifyPrefs,
+} from "../hub/notify-prefs.ts";
 import { DEFAULT_LINKS, type LinkSettings, sanitizeLinks } from "../links.ts";
 import { type AgentPreset, sanitizePresets } from "../agent/presets.ts";
 import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
@@ -327,6 +332,8 @@ export interface Settings extends FontSettings {
   notifyAgents: boolean;
   /** Settings → Agents → Waiting agents: bounce the Dock icon too, for permission prompts only. */
   bounceForPermission: boolean;
+  /** Settings → Agents → Waiting agents: delivery choice and per-agent sounds. */
+  agentNotifyPrefs: AgentNotifyPrefs;
   /** Settings → Appearance → Chat text: the agent chat's type scale ({@linkcode ChatTextSize}). */
   chatTextSize: ChatTextSize;
   /**
@@ -455,6 +462,8 @@ export type WorkspaceAction =
   | { type: "setNotifyAgents"; on: boolean }
   /** Settings → Agents: "Bounce the Dock icon for permission prompts". */
   | { type: "setBounceForPermission"; on: boolean }
+  /** Settings → Agents: delivery choice and per-agent notification sounds. */
+  | { type: "setAgentNotifyPrefs"; patch: Partial<AgentNotifyPrefs> }
   /** Settings → Appearance → Chat text: the agent chat's type scale. */
   | { type: "setChatTextSize"; size: ChatTextSize }
   /** Settings → Appearance → Interface size. */
@@ -577,6 +586,7 @@ export const DEFAULT_SETTINGS: Settings = {
   dockBadge: true,
   notifyAgents: true,
   bounceForPermission: false,
+  agentNotifyPrefs: { ...DEFAULT_AGENT_NOTIFY_PREFS, perAgent: {} },
   chatTextSize: "medium",
   uiSize: "default",
   followSystemTextSize: true,
@@ -728,6 +738,12 @@ export function sanitizeSettings(
   if (typeof r.notifyAgents === "boolean") out.notifyAgents = r.notifyAgents;
   if (typeof r.bounceForPermission === "boolean") {
     out.bounceForPermission = r.bounceForPermission;
+  }
+  if (r.agentNotifyPrefs !== undefined) {
+    out.agentNotifyPrefs = sanitizeAgentNotifyPrefs(
+      r.agentNotifyPrefs,
+      out.agentNotifyPrefs,
+    );
   }
   if (CHAT_TEXT_SIZES.includes(r.chatTextSize as ChatTextSize)) {
     out.chatTextSize = r.chatTextSize as ChatTextSize;
@@ -1393,6 +1409,18 @@ function reduceCore(
         ...state.settings,
         bounceForPermission: action.on === true,
       });
+    case "setAgentNotifyPrefs": {
+      const next = sanitizeAgentNotifyPrefs(
+        action.patch,
+        state.settings.agentNotifyPrefs,
+      );
+      if (
+        JSON.stringify(next) === JSON.stringify(state.settings.agentNotifyPrefs)
+      ) {
+        return state;
+      }
+      return withSettings(state, { ...state.settings, agentNotifyPrefs: next });
+    }
     case "setChatTextSize":
       if (
         state.settings.chatTextSize === action.size ||

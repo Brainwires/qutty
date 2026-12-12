@@ -9,17 +9,28 @@ import { useEffect, useState } from "denext";
 import type { NotifyPermission, PtyBackend } from "../lib/pty-client.ts";
 import { attentionLabel } from "../lib/os-labels.ts";
 import type { KeyPlatform } from "../lib/workspace/keys.ts";
+import {
+  type AgentNotifyPrefs,
+  NOTIFY_AGENTS,
+  NOTIFY_DELIVERIES,
+  NOTIFY_SOUNDS,
+  type NotifyDelivery,
+  type NotifySound,
+  playNotifySound,
+} from "../lib/hub/notify-prefs.ts";
 
 export function AgentNotifySettings(props: {
   backend: PtyBackend;
   notify: boolean;
   bounce: boolean;
+  prefs: AgentNotifyPrefs;
   onNotify(on: boolean): void;
   onBounce(on: boolean): void;
+  onPrefs(patch: Partial<AgentNotifyPrefs>): void;
   /** The OS's words ("Bounce the Dock icon", "Flash the taskbar button"). */
   platform: KeyPlatform;
 }) {
-  const { backend, notify } = props;
+  const { backend, notify, prefs } = props;
   const [permission, setPermission] = useState<NotifyPermission | null>(null);
   useEffect(() => {
     let live = true;
@@ -35,6 +46,23 @@ export function AgentNotifySettings(props: {
     };
   }, [backend, notify]);
 
+  const setPerAgent = (
+    agentId: string,
+    field: "done" | "needsYou",
+    sound: NotifySound,
+  ) => {
+    const cur = prefs.perAgent[agentId] ?? {
+      done: prefs.defaultDone,
+      needsYou: prefs.defaultNeedsYou,
+    };
+    props.onPrefs({
+      perAgent: {
+        ...prefs.perAgent,
+        [agentId]: { ...cur, [field]: sound },
+      },
+    });
+  };
+
   return (
     <>
       <label class="field field-check">
@@ -48,25 +76,41 @@ export function AgentNotifySettings(props: {
         <span class="field-label">Notify when an agent needs you</span>
       </label>
       <span class="field-hint">
-        While Qutty is in the background, a notification says which agent waits
-        and why: a permission prompt, a question, or a finished turn. One per
-        wait; it goes away once the agent moves on or you look at the tile, and
-        clicking it brings the tile up. Coding tiles and agents in terminals
-        both count, in every window, and with every window closed.
+        While Qutty is in the background (or in-app with toasts), get alerted
+        when an agent needs permission, asks a question, or finishes a turn.
       </span>
-      {notify && permission === "denied" && (
+      {notify && permission === "denied" &&
+        (prefs.delivery === "system" || prefs.delivery === "both") && (
         <span class="field-hint" data-testid="notify-permission-hint">
           Notifications are turned off for Qutty in the system settings (on
           macOS: System Settings → Notifications → Qutty). Turn them on there to
           get these.
         </span>
       )}
+      <label class="field">
+        <span class="field-label">Delivery</span>
+        <select
+          class="settings-select"
+          data-testid="setting-notify-delivery"
+          disabled={!props.notify}
+          value={prefs.delivery}
+          onChange={(e) =>
+            props.onPrefs({
+              delivery: (e.currentTarget as HTMLSelectElement)
+                .value as NotifyDelivery,
+            })}
+        >
+          {NOTIFY_DELIVERIES.map((d) => (
+            <option key={d.id} value={d.id}>{d.label}</option>
+          ))}
+        </select>
+      </label>
       <label class="field field-check">
         <input
           type="checkbox"
           data-testid="setting-bounce-permission"
           checked={props.bounce}
-          disabled={!props.notify}
+          disabled={!props.notify || prefs.delivery === "off"}
           onChange={(e) =>
             props.onBounce((e.target as HTMLInputElement).checked)}
         />
@@ -74,6 +118,90 @@ export function AgentNotifySettings(props: {
           {attentionLabel(props.platform)} for permission prompts
         </span>
       </label>
+      <div class="notify-sounds" data-testid="notify-sounds">
+        <span class="field-label">Default sounds</span>
+        <div class="notify-sound-row">
+          <span>Done</span>
+          <select
+            class="settings-select"
+            data-testid="setting-sound-done"
+            disabled={!props.notify || prefs.delivery === "off"}
+            value={prefs.defaultDone}
+            onChange={(e) => {
+              const s = (e.currentTarget as HTMLSelectElement)
+                .value as NotifySound;
+              props.onPrefs({ defaultDone: s });
+              playNotifySound(s);
+            }}
+          >
+            {NOTIFY_SOUNDS.map((s) => (
+              <option key={s.id} value={s.id}>{s.label}</option>
+            ))}
+          </select>
+          <span>Needs you</span>
+          <select
+            class="settings-select"
+            data-testid="setting-sound-needs"
+            disabled={!props.notify || prefs.delivery === "off"}
+            value={prefs.defaultNeedsYou}
+            onChange={(e) => {
+              const s = (e.currentTarget as HTMLSelectElement)
+                .value as NotifySound;
+              props.onPrefs({ defaultNeedsYou: s });
+              playNotifySound(s);
+            }}
+          >
+            {NOTIFY_SOUNDS.map((s) => (
+              <option key={s.id} value={s.id}>{s.label}</option>
+            ))}
+          </select>
+        </div>
+        <span class="field-label">Per-agent sounds</span>
+        <div class="notify-agent-grid">
+          {NOTIFY_AGENTS.map((a) => {
+            const prof = prefs.perAgent[a.id];
+            const done = prof?.done ?? prefs.defaultDone;
+            const needs = prof?.needsYou ?? prefs.defaultNeedsYou;
+            return (
+              <div class="notify-sound-row" key={a.id} data-agent={a.id}>
+                <span class="notify-agent-name">{a.label}</span>
+                <select
+                  class="settings-select"
+                  aria-label={`${a.label} done sound`}
+                  disabled={!props.notify || prefs.delivery === "off"}
+                  value={done}
+                  onChange={(e) => {
+                    const s = (e.currentTarget as HTMLSelectElement)
+                      .value as NotifySound;
+                    setPerAgent(a.id, "done", s);
+                    playNotifySound(s);
+                  }}
+                >
+                  {NOTIFY_SOUNDS.map((s) => (
+                    <option key={s.id} value={s.id}>{s.label}</option>
+                  ))}
+                </select>
+                <select
+                  class="settings-select"
+                  aria-label={`${a.label} needs you sound`}
+                  disabled={!props.notify || prefs.delivery === "off"}
+                  value={needs}
+                  onChange={(e) => {
+                    const s = (e.currentTarget as HTMLSelectElement)
+                      .value as NotifySound;
+                    setPerAgent(a.id, "needsYou", s);
+                    playNotifySound(s);
+                  }}
+                >
+                  {NOTIFY_SOUNDS.map((s) => (
+                    <option key={s.id} value={s.id}>{s.label}</option>
+                  ))}
+                </select>
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </>
   );
 }

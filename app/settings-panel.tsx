@@ -65,6 +65,7 @@ import type { LaunchSection, PlusOpens } from "../lib/launcher.ts";
 import { ThemePreview } from "./theme-preview.tsx";
 import { AgentIntegration } from "./agent-integration.tsx";
 import { AgentPresetsSection } from "./agent-presets-settings.tsx";
+import type { AgentNotifyPrefs } from "../lib/hub/notify-prefs.ts";
 import { AgentNotifySettings } from "./agent-notify-settings.tsx";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 import { CompanionSettingsSection } from "./companion/companion-settings.tsx";
@@ -119,6 +120,8 @@ export interface SettingsPanelProps {
   onNotifyAgents(on: boolean): void;
   /** Settings → Agents → "Bounce the Dock icon for permission prompts". */
   onBounceForPermission(on: boolean): void;
+  /** Settings → Agents → Delivery choice and per-agent sounds. */
+  onAgentNotifyPrefs(patch: Partial<AgentNotifyPrefs>): void;
   /** Settings → Tiles. */
   onActivity(patch: Partial<ActivitySettings>): void;
   onTileTitle(tileTitle: TileTitle): void;
@@ -921,8 +924,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
             backend={props.backend}
             notify={settings.notifyAgents}
             bounce={settings.bounceForPermission}
+            prefs={settings.agentNotifyPrefs}
             onNotify={props.onNotifyAgents}
             onBounce={props.onBounceForPermission}
+            onPrefs={props.onAgentNotifyPrefs}
             platform={props.platform}
           />
         </SettingsGroup>
