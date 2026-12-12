@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.8.42 — 2026-12-12
+
+- Windows: shell agent in Command Prompt (`cmd.exe`) — bundled `qutty.cmd`
+  plugin with `doskey ,=` macro, opt-in `cmd-autorun.cmd` loaded only inside
+  Qutty tiles (never modifying global Windows AutoRun), `cmd`/`bat` fence
+  parsing, `del /s /q` / `rd /s /q` / `format` danger warnings, and `REM`
+  commenting for blocked commands.
+- Agents: scripting primitives — atomic `prompt_agent(..., wait: true)` (and
+  `qutty-hook prompt --wait`), `wait_for_output` (plain text or regex against a
+  tile's screen mirror), and a sequenced hub event stream (`wait_for_events` +
+  `qutty-hook events` NDJSON covering `tile-open`, `tile-close`, `status`,
+  `output`, and `message`).
+- Terminal: Kitty keyboard protocol (`CSI > / < / = / ? u` progressive
+  enhancement stack & key encoder) and synchronized output (DEC mode 2026
+  `CSI ? 2026 h/l` atomic frame buffering + `DECRQM`) for flicker-free redraws
+  and unambiguous keys in Neovim, Helix, Claude Code, and TUI apps.
+- Terminal: Kitty graphics protocol (`ESC _ G ... ESC \`) with capability
+  queries (`a=q`), chunked PNG (`f=100`) and raw RGB/RGBA (`f=24`/`f=32`)
+  transfers, image cache/put/delete (`a=t`/`T`/`p`/`d`), completing inline
+  images alongside Sixel and iTerm2.
+- Terminal: user-defined keybinds and multi-key leader sequences (e.g.
+  `Ctrl+B > c`, `send_text` escape sequences) in Settings → General with zero
+  invented default bindings (honoring OS defaults and macOS
+  `DefaultKeyBinding.dict`).
+- Web tiles: Site Settings popover now includes per-site Pop-ups & redirects
+  control, per-site Content Blocking toggle, and one-click "Clear site data"
+  (origin storage, accessible cookies, zoom, and site permissions).
+- Web tiles: local phishing & malware protection (Safe Browsing v4 URL
+  canonicalization and local SHA-256 hash-prefix matching — never sending URLs
+  or history), warning interstitial with per-session host bypass, and toggle in
+  Settings → Links & web → Browser.
+- Browser CI: expanded the 3-OS native webview smoke suite (`WKWebView`,
+  `WebView2`, `WebKitGTK`) with deterministic checks for address autofill
+  (skipping sensitive fields), multipart file upload, download events, media &
+  WebSocket APIs, and per-site data clearing.
+
 ## 0.8.41 — 2026-12-12
 
 - Terminal: Unicode 15 grapheme clustering (`@xterm/addon-unicode-graphemes`) so

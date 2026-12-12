@@ -58,6 +58,19 @@ export const COMPANION_TOOL_CATALOG: readonly ToolEntry[] = [
     allows: "Read and search a tile's scrollback history.",
   },
   {
+    name: "wait_for_output",
+    group: "terminals",
+    shared: true,
+    allows: "Wait until a text or regex pattern appears on a tile's screen.",
+  },
+  {
+    name: "wait_for_events",
+    group: "terminals",
+    shared: true,
+    allows:
+      "Stream hub events (tile opens/closes, status changes, output, messages).",
+  },
+  {
     name: "write_tile",
     group: "terminals",
     allows:
