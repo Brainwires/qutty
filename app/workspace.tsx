@@ -2481,14 +2481,14 @@ function WorkspaceView() {
       {
         id: "tile-move-slot-next",
         title: "Tile: Move Focused Tile to Next Slot",
-        category: "Layout",
+        category: "Tiles",
         keywords: "move swap tile slot next order keyboard",
         run: () => run({ type: "moveFocusedSlot", dir: "next" }),
       },
       {
         id: "tile-move-slot-prev",
         title: "Tile: Move Focused Tile to Previous Slot",
-        category: "Layout",
+        category: "Tiles",
         keywords: "move swap tile slot previous prev order keyboard",
         run: () => run({ type: "moveFocusedSlot", dir: "prev" }),
       },
