@@ -1,7 +1,16 @@
 # Changelog
 
-## 0.8.44 — 2026-12-12
+## 0.8.43 — 2026-12-12
 
+- Default document opener & OS file associations: register Qutty as the OS
+  default opener for supported document formats (`.txt`/logs, `.md`/Markdown,
+  source code & config, `.html`/`.htm`/`.svg`, and CSV/data/binary hex) right
+  beside **Default browser** in **Settings → Links & web → Document
+  associations** (macOS CoreServices UTI registration + `CFBundleDocumentTypes`
+  in `Info.plist`, Linux `xdg-mime` + `.desktop` `MimeType`, Windows per-user
+  `Qutty.Document` ProgID + `RegisteredApplications` + Default Apps). Files
+  opened from the OS or CLI route directly into a Qutty Built-in Editor tile in
+  the active workspace window (`docs/editor.md`).
 - Companion built-in looks: added **Puppy** (warm golden pup with floppy drop
   ears, caramel eye patch, cream muzzle, button nose, and Lively ear wiggle) and
   **Kitten** (ginger tabby with pointed pink-lined ears, forehead & cheek
@@ -46,9 +55,6 @@
   branch **Merge** and **Rebase**, collapsible **Tags** management (list,
   create, delete), and one-click **Edit in Qutty** from every file row and diff
   toolbar (`docs/source-control.md`).
-
-## 0.8.43 — 2026-12-12
-
 - ReachMyDevice: built-in, zero-install ReachMyDevice remote desktop client with
   sign-on at `reachmy.dev` (or any self-hosted rendezvous server), internal
   `reachmy.dev` web console access inside a Qutty web tile, and direct WebRTC

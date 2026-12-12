@@ -221,6 +221,8 @@ export function withBackendSpy(
       spy.links.push({ kind: "edit", ...request });
       return backend.linkEdit(request);
     },
+    fileAssociationsStatus: () => backend.fileAssociationsStatus(),
+    setFileAssociations: (groups) => backend.setFileAssociations(groups),
     skins: backend.skins,
     // The e2e suite plays an OS accessibility reading by setting `window.__e2eOsA11y` and
     // focusing the window (app/use-ui-scale.ts reads again on focus).

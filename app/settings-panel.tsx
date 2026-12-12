@@ -91,6 +91,7 @@ import type { PtyBackend } from "../lib/pty-client.ts";
 import type { LinkSettings } from "../lib/links.ts";
 import { LinksSettingsSection } from "./links-settings.tsx";
 import { BrowserSettingsSection } from "./browser-settings.tsx";
+import { FileAssociationsSettingsSection } from "./file-associations-settings.tsx";
 import { SitePermissionsSection } from "./site-permissions-settings.tsx";
 import { ProfileSettingsSection } from "./profile-settings.tsx";
 import { PasskeySettingsSection } from "./passkey-settings.tsx";
@@ -895,6 +896,12 @@ export function SettingsPanel(props: SettingsPanelProps) {
             platform={props.platform}
             onChange={props.onLinks}
           />
+        </SettingsGroup>
+        <SettingsGroup
+          title="Document associations"
+          testid="file-associations-section"
+        >
+          <FileAssociationsSettingsSection backend={props.backend} />
         </SettingsGroup>
         <SettingsGroup title="Profiles" testid="profiles-section">
           <ProfileSettingsSection />

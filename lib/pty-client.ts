@@ -31,6 +31,12 @@ import type ollamaExtension from "../desktop/ollama.ts";
 import type linksExtension from "../desktop/links.ts";
 import type { LinkEditRequest, LinkOpenRequest, LinkTarget } from "./links.ts";
 import { createDemoLinks } from "./links-demo.ts";
+import {
+  createDemoFileAssociations,
+  type FileAssociationGroupId,
+  type FileAssociationsStatus,
+  type SetFileAssociationsResult,
+} from "./file-associations.ts";
 import type skinsExtension from "../desktop/skins.ts";
 import type a11yExtension from "../desktop/os-a11y.ts";
 import {
@@ -350,6 +356,12 @@ export interface PtyBackend {
   linkEditors(): Promise<string[]>;
   /** Run an editor command template on a file. */
   linkEdit(request: LinkEditRequest): Promise<void>;
+  /** Query OS default document opener status for Qutty's supported file formats. */
+  fileAssociationsStatus(): Promise<FileAssociationsStatus>;
+  /** Register Qutty as the OS default document opener for one or more format groups. */
+  setFileAssociations(
+    groups?: readonly FileAssociationGroupId[],
+  ): Promise<SetFileAssociationsResult>;
 
   // --- Skins (desktop/skins.ts) --------------------------------------------------------------
 
@@ -1124,6 +1136,11 @@ export function createDesktopBackend(
     linkOpen: (request) => links.open(request),
     linkEditors: () => links.editors({}),
     linkEdit: (request) => links.edit(request),
+    fileAssociationsStatus: () => links.fileAssociationsStatus({}),
+    setFileAssociations: (groups) =>
+      links.setFileAssociations(
+        groups === undefined ? {} : { groups: [...groups] },
+      ),
     skins: {
       list: () => skins.list({}),
       get: (id) => skins.get({ id }),
@@ -2408,6 +2425,7 @@ export function createDemoBackend(): PtyBackend {
   const ollama = createDemoOllama();
   const installs = createDemoInstalls();
   const links = createDemoLinks();
+  const fileAssocs = createDemoFileAssociations();
   const skins = createDemoSkins();
   const demoLooks: DemoLooks = createDemoLooks();
   // The e2e suite adds the looks it read from disk through desktop/companion-looks.ts.
@@ -2694,6 +2712,9 @@ export function createDemoBackend(): PtyBackend {
     linkOpen: (request) => links.open(request),
     linkEditors: () => links.editors(),
     linkEdit: (request) => links.edit(request),
+    fileAssociationsStatus: () => fileAssocs.status(),
+    setFileAssociations: (groups) =>
+      fileAssocs.set(groups ?? ["text", "markdown", "source", "web", "data"]),
     skins,
     osA11y: () => Promise.resolve({ ...UNKNOWN_A11Y }),
     scm: createDemoScm(),

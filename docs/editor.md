@@ -38,3 +38,41 @@ Switch between modes at any time from the editor toolbar:
 Toggle the **Files** sidebar in any Editor tile to browse directories, step up
 parent folders, and open files without leaving your workspace. All writes are
 performed atomically (temp-file + rename) with no extra Deno permissions.
+
+## Default Document Opener & OS File Associations
+
+Right beside **Default browser** in **Settings → Links & web → Document
+associations** (or via Command Palette:
+`Settings: Default Document Opener & File Associations`), you can register Qutty
+as the OS default opener for all or any combination of its supported format
+groups:
+
+- **Plain text & logs:** `.txt`, `.log`, `.cfg`, `.ini`, `.conf`, `.env`,
+  `.properties`
+- **Markdown:** `.md`, `.markdown`, `.mdx` (opens directly in Markdown Preview
+  with instant switch to Code or WYSIWYG)
+- **Source code & config:** `.ts`, `.tsx`, `.js`, `.jsx`, `.json`, `.jsonc`,
+  `.yaml`, `.yml`, `.toml`, `.rs`, `.py`, `.go`, `.c`, `.h`, `.cpp`, `.java`,
+  `.kt`, `.swift`, `.rb`, `.php`, `.sh`, `.css`, `.scss`, `.sql`, `.xml`,
+  `.graphql`, `.vue`, `.svelte`, `.lua`, `.zig`, `.gleam`, and more
+- **HTML & web documents:** `.html`, `.htm`, `.xhtml`, `.svg`
+- **CSV, data & binary / hex:** `.csv`, `.tsv`, `.bin`, `.wasm`, `.dat` (binary
+  files open automatically in Hex Editor mode)
+
+Platform integration:
+
+- **macOS:** Packaged `Qutty.app` declares all supported UTIs and extensions in
+  `Contents/Info.plist` (`CFBundleDocumentTypes`), and Settings uses
+  CoreServices LaunchServices APIs (`LSCopyDefaultRoleHandlerForContentType` /
+  `LSSetDefaultRoleHandlerForContentType`) to inspect and set default handlers
+  immediately.
+- **Linux:** Packaged `.desktop` entries advertise all supported MIME types, and
+  Settings queries/sets defaults via `xdg-mime`.
+- **Windows:** Settings registers Qutty's per-user `Qutty.Document` ProgID,
+  `OpenWithProgids`, and `RegisteredApplications` (no admin rights required) and
+  opens Windows Settings → Default apps to confirm.
+
+Files double-clicked in Finder / Explorer / your file manager, dragged onto the
+Qutty icon, or passed on the command line open directly in a Built-in Editor
+tile in your active workspace window with its File Explorer rooted at the file's
+folder.

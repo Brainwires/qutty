@@ -58,6 +58,13 @@ import {
 } from "../lib/links.ts";
 import { homeDir } from "./os/env.ts";
 import { safariVersion } from "./web-ua.ts";
+import { FileAssociationsService } from "./file-associations.ts";
+import {
+  type FileAssociationGroupId,
+  type FileAssociationsStatus,
+  isFileAssociationGroupId,
+  type SetFileAssociationsResult,
+} from "../lib/file-associations.ts";
 
 /** How many paths one `resolve` call may ask about (one terminal line's worth, generously). */
 const MAX_RESOLVE = 64;
@@ -289,10 +296,16 @@ export class LinkService {
 }
 
 let service: LinkService | undefined;
+let assocService: FileAssociationsService | undefined;
 
 function requireService(): LinkService {
   if (!service) throw new Error("links are not available");
   return service;
+}
+
+function requireAssocService(): FileAssociationsService {
+  if (!assocService) throw new Error("file associations are not available");
+  return assocService;
 }
 
 const resolveInput = objectSchema<{ cwd?: string; paths: string[] }>(
@@ -351,10 +364,31 @@ export function aboutQuestion(version: string): DesktopConfirmOptions {
   };
 }
 
+const setFileAssociationsInput = objectSchema<{
+  groups?: FileAssociationGroupId[];
+}>((v, issues) => {
+  if (v.groups === undefined) return {};
+  const raw = strList(v, "groups", issues, 16, 32);
+  const groups: FileAssociationGroupId[] = [];
+  for (const id of raw) {
+    if (!isFileAssociationGroupId(id)) {
+      issues.push({
+        message: `unknown file association group: ${id}`,
+        path: ["groups"],
+      });
+    } else {
+      groups.push(id);
+    }
+  }
+  return { groups };
+});
+
 export default defineDesktopExtension({
   name: "links",
   setup: (host) => {
-    service = new LinkService({ runner: helperRunner() });
+    const runner = helperRunner();
+    service = new LinkService({ runner });
+    assocService = new FileAssociationsService({ runner });
     const openRepo = () =>
       service?.open({ kind: "url", url: REPO_URL }).catch((err) =>
         console.error("links: could not open the project page", err)
@@ -405,6 +439,20 @@ export default defineDesktopExtension({
       input: editInput,
       handler: (args: unknown): Promise<void> =>
         requireService().edit(args as LinkEditRequest),
+    },
+    /** Query OS default document opener status for Qutty's supported file format groups. */
+    fileAssociationsStatus: {
+      input: emptyInput,
+      handler: (): Promise<FileAssociationsStatus> =>
+        requireAssocService().status(),
+    },
+    /** Register Qutty as the OS default document opener for one or more format groups. */
+    setFileAssociations: {
+      input: setFileAssociationsInput,
+      handler: (args: unknown): Promise<SetFileAssociationsResult> => {
+        const a = args as { groups?: FileAssociationGroupId[] };
+        return requireAssocService().set(a.groups);
+      },
     },
   },
 });

@@ -23,6 +23,11 @@ export interface DockCommandHandlers {
    * `url` (an http(s) URL the app process checked).
    */
   openUrl(url: string): void;
+  /**
+   * A local document file the OS handed Qutty as default document opener (desktop/open-file.ts):
+   * a new built-in editor tile showing `path`.
+   */
+  openFile?(path: string): void;
 }
 
 /**
@@ -36,8 +41,10 @@ export function runDockCommands(
   modalOpen: boolean,
 ): void {
   for (const command of commands) {
-    if (typeof command === "object") handlers.openUrl(command.openUrl);
-    else if (modalOpen) continue;
+    if (typeof command === "object") {
+      if ("openUrl" in command) handlers.openUrl(command.openUrl);
+      else if ("openFile" in command) handlers.openFile?.(command.openFile);
+    } else if (modalOpen) continue;
     else if (command === "newTerminal") handlers.newTerminal();
     else if (command === "agentChat") handlers.agentChat();
     else if (command === "codexChat") handlers.codexChat();

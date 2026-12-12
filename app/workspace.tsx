@@ -256,6 +256,11 @@ import { isDefaultProfile } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
 import { parseWebUrl } from "../lib/web/url.ts";
+import {
+  classifyOpenedFile,
+  parentDirectoryOf,
+} from "../lib/file-associations.ts";
+import { onOpenFile as onOsOpenFile } from "denext/mobile";
 import { privateQuery } from "../lib/web/private.ts";
 import { searchEngineLabel, searchTemplate } from "../lib/web/search.ts";
 import { denextWebViews } from "../lib/web/native-engine.ts";
@@ -2077,6 +2082,32 @@ function WorkspaceView() {
       toggleGroup: tileGroups.toggle,
     },
   });
+  const lastOsOpenedRef = useRef<{ path: string; at: number } | null>(null);
+  const openOsDocumentFile = useCallback((path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    const prev = lastOsOpenedRef.current;
+    if (prev && prev.path === trimmed && now - prev.at < 2000) return;
+    lastOsOpenedRef.current = { path: trimmed, at: now };
+    const classified = classifyOpenedFile(trimmed);
+    const root = parentDirectoryOf(trimmed);
+    openEditorTile({
+      path: trimmed,
+      mode: classified.editorMode,
+      ...(root ? { root } : {}),
+    });
+  }, [openEditorTile]);
+
+  // Files handed to Qutty directly by the OS (macOS Finder "Open With → Qutty", double-click on
+  // an associated document, or drag onto the Dock icon) arrive via Denext's `onOpenFile`.
+  useEffect(() => {
+    if (!ready) return;
+    return onOsOpenFile((file) => {
+      if (file.path) openOsDocumentFile(file.path);
+    });
+  }, [ready, openOsDocumentFile]);
+
   useDockCommands({
     source: ready
       ? managerRef.current?.backend.session.dockCommands
@@ -2090,6 +2121,8 @@ function WorkspaceView() {
       openUrl: (url) => {
         if (parseWebUrl(url)) void openWebTile(url);
       },
+      // A local document file the OS handed Qutty (desktop/open-file.ts): a built-in editor tile.
+      openFile: openOsDocumentFile,
     },
     modalOpen,
   });
@@ -2439,6 +2472,14 @@ function WorkspaceView() {
         category: "Terminal",
         keywords: "editor hex binary bytes dump inspector",
         run: () => openEditorTile({ mode: "hex" }),
+      },
+      {
+        id: "settings-file-associations",
+        title: "Settings: Default Document Opener & File Associations",
+        category: "Settings",
+        keywords:
+          "default document opener file associations txt md markdown html source code register",
+        run: () => openSettings("links"),
       },
       {
         id: "updates-check-all",

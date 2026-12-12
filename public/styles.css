@@ -12405,3 +12405,73 @@ textarea.agent-input::placeholder {
   gap: 6px;
   margin-top: 2px;
 }
+
+/* ---- Default document opener / OS file associations (app/file-associations-settings.tsx) ---- */
+.file-assoc-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.file-assoc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.file-assoc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.file-assoc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(var(--hi-rgb), 0.02);
+}
+.file-assoc-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.file-assoc-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.file-assoc-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+.file-assoc-badge.is-default {
+  color: #3fb950;
+  border-color: color-mix(in srgb, #3fb950 45%, transparent);
+}
+.file-assoc-badge.is-partial {
+  color: #e3b341;
+  border-color: color-mix(in srgb, #e3b341 45%, transparent);
+}
+.file-assoc-exts {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-assoc-btn {
+  flex: none;
+}

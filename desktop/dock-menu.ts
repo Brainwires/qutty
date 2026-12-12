@@ -50,7 +50,8 @@ export type DockCommand =
   | "codexChat"
   | "claudeTerminal"
   | "codexTerminal"
-  | { openUrl: string };
+  | { openUrl: string }
+  | { openFile: string };
 
 /** A Dock menu entry before it goes to the runtime. */
 export type DockMenuEntry =

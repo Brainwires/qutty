@@ -79,11 +79,19 @@ Deno.test("linux packaging: the config's desktop entry, license and no-reply ema
   assertEquals(meta.name, "Qutty");
   assertEquals(meta.license, "MIT");
   assertEquals(meta.email, "155631428+Brainwires@users.noreply.github.com");
-  assertEquals(meta.desktopEntry?.categories, ["System", "TerminalEmulator"]);
+  assertEquals(meta.desktopEntry?.categories, [
+    "System",
+    "TerminalEmulator",
+    "Development",
+    "TextEditor",
+  ]);
   assertEquals(meta.desktopEntry?.genericName, "Terminal");
   // The launchers run the app as its id (LAUFEY_APP_ID), which is its window class.
   assertEquals(meta.desktopEntry?.startupWMClass, ID);
   assert(meta.desktopEntry?.keywords?.includes("terminal"));
+  assert(meta.desktopEntry?.mimeTypes?.includes("text/plain"));
+  assert(meta.desktopEntry?.mimeTypes?.includes("text/markdown"));
+  assert(meta.desktopEntry?.mimeTypes?.includes("text/html"));
 });
 
 Deno.test(
@@ -126,12 +134,15 @@ Deno.test(
           "Name=Qutty",
           "GenericName=Terminal",
           `StartupWMClass=${ID}`,
-          "Categories=System;TerminalEmulator;",
-          "Keywords=terminal;shell;console;command line;tiling;ssh;",
+          "Categories=System;TerminalEmulator;Development;TextEditor;",
+          "Keywords=terminal;shell;console;command line;tiling;ssh;editor;markdown;code;browser;",
         ]
       ) {
         assert(entry.split("\n").includes(line), `${line} in:\n${entry}`);
       }
+      assertStringIncludes(entry, "text/plain;");
+      assertStringIncludes(entry, "text/markdown;");
+      assertStringIncludes(entry, "text/html;");
       const icon = /^Icon=(.+)$/m.exec(entry)?.[1];
       assert(icon, `an Icon= line in:\n${entry}`);
       assert(
