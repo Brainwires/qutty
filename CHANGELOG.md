@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.8.43 — 2026-12-12
+
+- Plugins: declarative manifest plugin system
+  (`~/.qutty/plugins/<id>/manifest.json`) with Settings → General management,
+  safe enable/disable toggles, and automatic Command Palette `"Plugins"`
+  category registration.
+- Agent mode & User mode windows: `?mode=agent` opens a dedicated Agent mode
+  window with an unmistakable top banner (Pause / Resume / Stop / Take Over +
+  live activity log), enforcing the shared Docker sandbox and an isolated
+  ephemeral browser partition until you take over.
+- Quick Terminal: `?quick=1` compact drop-down style Quick Terminal window
+  accessible from the Command Palette and user keybinds.
+- Terminal: I/O inspector drawer (decodes CSI, OSC, APC, C0, and printable text
+  with live pause, JSONL export, and automatic password-input redaction),
+  terminal visual effect / shader presets & allowlisted CSS filters in Settings
+  → Appearance, and local secret-scrubbed crash diagnostics in Settings →
+  General.
+- Terminal (macOS niceties): interactive password/passphrase prompt detection
+  with a `SECURE` tile header indicator and automatic I/O inspector redaction,
+  macOS Quick Look (`qlmanage -p`) in local file link menus, and a clickable
+  active-folder proxy pill in terminal headers to reveal the directory in
+  Finder.
+- Terminal automation: `~/.qutty/bin/qutty-ctl` CLI and authenticated hub
+  control endpoint (`list-tiles`, `new-tile`, `focus-tile`, `close-tile`,
+  `input`, `send-key`, `open-url`, `applescript`) with ready-to-copy AppleScript
+  & macOS Shortcuts snippets in Settings → General.
+- Remote machines: read-only SSH probing (`BatchMode=yes` over ControlMaster)
+  for remote `tmux` sessions and running coding agents (`claude`, `codex`,
+  `opencode`, `hermes`) surfaced in a "Remote machines" section inside the
+  Agents menu with one-click Connect and tmux Attach.
+
 ## 0.8.42 — 2026-12-12
 
 - Windows: shell agent in Command Prompt (`cmd.exe`) — bundled `qutty.cmd`
