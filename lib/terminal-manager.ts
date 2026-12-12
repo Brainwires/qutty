@@ -861,6 +861,13 @@ export class TerminalManager {
     }
   }
 
+  /** Write raw bytes/text directly to terminal `id`'s PTY (e.g. a user `send_text` keybind). */
+  writeText(id: string, data: string): void {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed || !data) return;
+    this.#write(m, data);
+  }
+
   /**
    * Handle Option+click on the active prompt line (moves the shell cursor horizontally) and
    * Option+triple-click on command output (selects that command's OSC 133 output range).

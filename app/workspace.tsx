@@ -93,6 +93,12 @@ import {
 } from "../lib/workspace/themes.ts";
 import type { PaletteCommand } from "../lib/workspace/palette.ts";
 import { CommandPalette } from "./command-palette.tsx";
+import {
+  KeySequenceMatcher,
+  unescapeSendText,
+  type UserKeybind,
+  userKeybindsStore,
+} from "../lib/user-keybinds.ts";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -1364,6 +1370,62 @@ function WorkspaceView() {
   // own handler declines the same keys so they bubble here.
   useEffect(() => {
     if (!ready) return;
+    const seqMatcher = {
+      cur: new KeySequenceMatcher(userKeybindsStore.get(), platform),
+    };
+    const offBinds = userKeybindsStore.subscribe((list) => {
+      seqMatcher.cur = new KeySequenceMatcher(list, platform);
+    });
+    const runUserBind = (bind: UserKeybind) => {
+      const fid = stateRef.current.focusedId;
+      switch (bind.action) {
+        case "command_palette":
+          setPaletteOpen((v) => !v);
+          break;
+        case "new_terminal":
+          runCommand({ kind: "newTerminal" });
+          break;
+        case "new_web_tile":
+          openWebTile(stateRef.current.settings.links.home || "qutty:start");
+          break;
+        case "close_tile":
+          runCommand({ kind: "closeFocused" });
+          break;
+        case "next_tile":
+          runCommand({ kind: "cycle", dir: 1 });
+          break;
+        case "prev_tile":
+          runCommand({ kind: "cycle", dir: -1 });
+          break;
+        case "toggle_monocle":
+          runCommand({ kind: "toggleMonocle" });
+          break;
+        case "prompt_prev":
+          if (fid) managerRef.current?.jumpToPrompt(fid, "prev");
+          break;
+        case "prompt_next":
+          if (fid) managerRef.current?.jumpToPrompt(fid, "next");
+          break;
+        case "copy_last_output":
+          if (fid) {
+            const out = managerRef.current?.selectCommandOutput(fid);
+            if (out) {
+              void globalThis.navigator?.clipboard?.writeText(out).catch(
+                () => {},
+              );
+            }
+          }
+          break;
+        case "open_settings":
+          setSettingsOpen(true);
+          break;
+        case "send_text":
+          if (fid && bind.text) {
+            managerRef.current?.writeText(fid, unescapeSendText(bind.text));
+          }
+          break;
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       // The tour has the keyboard while it shows (its own keys: app/tour.tsx).
       if (tourActiveRef.current) return;
@@ -1373,6 +1435,27 @@ function WorkspaceView() {
         e.stopPropagation();
         closeSettings();
         return;
+      }
+      if (!modalOpen && !settingsOpen && seqMatcher.cur.hasBindings) {
+        const target = e.target as HTMLElement | null;
+        const inField = !!target &&
+          (target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" || target.isContentEditable) &&
+          !target.classList.contains("xterm-helper-textarea");
+        if (!inField) {
+          const res = seqMatcher.cur.feed(e);
+          if (res.kind === "pending") {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          if (res.kind === "match") {
+            e.preventDefault();
+            e.stopPropagation();
+            runUserBind(res.bind);
+            return;
+          }
+        }
       }
       // A cycle whose modifier was let go unheard (a native web view had the keyboard, and it
       // reports no key release) ends at the next key pressed without it.
@@ -1416,6 +1499,7 @@ function WorkspaceView() {
     globalThis.addEventListener("keyup", onKeyUp, true);
     globalThis.addEventListener("blur", onBlur);
     return () => {
+      offBinds();
       globalThis.removeEventListener("keydown", onKeyDown, true);
       globalThis.removeEventListener("keyup", onKeyUp, true);
       globalThis.removeEventListener("blur", onBlur);
