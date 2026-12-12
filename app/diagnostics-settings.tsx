@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "denext";
 import { crashReporter } from "../lib/crash-report.ts";
+import { appleScriptTemplate } from "../lib/automation.ts";
 import {
   sanitizeCustomFilter,
   TERMINAL_SHADER_PRESETS,
@@ -68,6 +69,7 @@ export function DiagnosticsSettings(props: {
 }) {
   const [, setTick] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
 
   useEffect(() => {
     return crashReporter.subscribe(() => setTick((t) => t + 1));
@@ -81,6 +83,16 @@ export function DiagnosticsSettings(props: {
       () => {
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
+      },
+      () => {},
+    );
+  };
+
+  const copyAppleScript = () => {
+    void globalThis.navigator?.clipboard?.writeText(appleScriptTemplate()).then(
+      () => {
+        setCopiedScript(true);
+        setTimeout(() => setCopiedScript(false), 1500);
       },
       () => {},
     );
@@ -102,6 +114,15 @@ export function DiagnosticsSettings(props: {
           onClick={copyReport}
         >
           {copied ? "Report copied" : "Copy diagnostic report"}
+        </button>
+        <button
+          type="button"
+          class="btn-quiet"
+          data-testid="automation-copy-applescript"
+          title="Copy an AppleScript / macOS Shortcuts template using ~/.qutty/bin/qutty-ctl"
+          onClick={copyAppleScript}
+        >
+          {copiedScript ? "Snippet copied" : "Copy AppleScript / Shortcuts"}
         </button>
         {entries.length > 0 && (
           <button
