@@ -2,6 +2,11 @@
 
 ## 0.8.44 — 2026-12-12
 
+- Companion built-in looks: added **Puppy** (warm golden pup with floppy drop
+  ears, caramel eye patch, cream muzzle, button nose, and Lively ear wiggle) and
+  **Kitten** (ginger tabby with pointed pink-lined ears, forehead & cheek
+  stripes, pink triangle nose, six curved whiskers, and Lively ear twitch)
+  alongside Cutie, Bubbles, and Mooey in Settings → Companion → Look.
 - Terminal renderer performance: added `AdaptiveWriteBatcher` (0 ms interactive
   echo passthrough + 16 ms / 64 KB burst coalescing for smooth WebGL throughput
   under heavy output) and architectural evaluation of `libghostty-vt` vs

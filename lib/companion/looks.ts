@@ -1,7 +1,7 @@
 /**
  * Companion looks: what the companion looks like (Settings → Companion → Look). The built-in looks
- * ({@linkcode BUILTIN_LOOKS}: Cutie, Bubbles, Mooey) are the hand-drawn face
- * (app/companion/companion-face.tsx) on three bodies (app/companion/look-bodies.tsx). A user look
+ * ({@linkcode BUILTIN_LOOKS}: Cutie, Bubbles, Mooey, Puppy, Kitten) are the hand-drawn face
+ * (app/companion/companion-face.tsx) on five bodies (app/companion/look-bodies.tsx). A user look
  * is a folder of pictures in the app-support folder's `companions/` (desktop/companion-looks.ts
  * reads it):
  *
@@ -60,6 +60,20 @@ export const BUILTIN_LOOKS = [
     name: "Mooey",
     description: "A cow: soft spots, floppy ears, small horns and a big muzzle",
     tint: "#e08aa2",
+  },
+  {
+    id: "puppy",
+    name: "Puppy",
+    description:
+      "A golden puppy: velvety floppy ears, eye patch and button nose",
+    tint: "#d99b52",
+  },
+  {
+    id: "kitten",
+    name: "Kitten",
+    description:
+      "A ginger tabby kitten: perky ears, stripes, pink nose and whiskers",
+    tint: "#f29b68",
   },
 ] as const satisfies readonly BuiltinLook[];
 
