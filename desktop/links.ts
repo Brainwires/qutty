@@ -63,6 +63,7 @@ import { safariVersion } from "./web-ua.ts";
 const MAX_RESOLVE = 64;
 const MAX_PATH = 4096;
 const RUN_TIMEOUT_MS = 15_000;
+const QUICKLOOK_TIMEOUT_MS = 300_000;
 
 /**
  * File extensions a default-app open would run (or install) rather than show: programs, scripts,
@@ -131,14 +132,16 @@ async function realStat(path: string) {
  */
 export function openCommand(
   os: "darwin" | "linux",
-  action: "url" | "open" | "reveal",
+  action: "url" | "open" | "reveal" | "quicklook",
   target: string,
 ): string[] {
   if (os === "darwin") {
+    if (action === "quicklook") return ["/usr/bin/qlmanage", "-p", target];
     return action === "reveal"
       ? ["/usr/bin/open", "-R", target]
       : ["/usr/bin/open", target];
   }
+  if (action === "quicklook") return ["xdg-open", target];
   if (action !== "reveal") return ["xdg-open", target];
   return [
     "dbus-send",
@@ -218,6 +221,15 @@ export class LinkService {
     }
     const s = await this.#stat(path);
     if (!s) throw new Error(`${path} does not exist`);
+    if (req.kind === "quicklook") {
+      if (this.#os !== "darwin") {
+        throw new Error("Quick Look is only available on macOS");
+      }
+      return await this.#run(
+        openCommand("darwin", "quicklook", path),
+        QUICKLOOK_TIMEOUT_MS,
+      );
+    }
     const reveal = req.kind === "reveal" || s.isDirectory ||
       runsOnOpen(path, s.mode);
     if (this.#os === "windows") {
@@ -262,11 +274,11 @@ export class LinkService {
     await this.#run(await this.editArgv(req));
   }
 
-  async #run(argv: string[]): Promise<void> {
+  async #run(argv: string[], timeoutMs = RUN_TIMEOUT_MS): Promise<void> {
     const [program, ...args] = argv;
     const path = isAbsolutePath(program) ? program : await this.#find(program);
     if (!path) throw new Error(`${program} is not installed`);
-    const r = await this.#runner.run(path, args, { timeoutMs: RUN_TIMEOUT_MS });
+    const r = await this.#runner.run(path, args, { timeoutMs });
     if (r.code !== 0) {
       const why = r.out.trim().split("\n").at(-1) ?? "";
       throw new Error(
@@ -297,14 +309,18 @@ const openInput = objectSchema<LinkOpenRequest>((v, issues) => {
   if (v.kind === "url") {
     return { kind: "url", url: str(v, "url", issues, 8192) };
   }
-  if (v.kind !== "open" && v.kind !== "reveal") {
+  if (v.kind !== "open" && v.kind !== "reveal" && v.kind !== "quicklook") {
     issues.push({
-      message: "kind must be url, open or reveal",
+      message: "kind must be url, open, reveal or quicklook",
       path: ["kind"],
     });
   }
   return {
-    kind: v.kind === "reveal" ? "reveal" : "open",
+    kind: v.kind === "reveal"
+      ? "reveal"
+      : v.kind === "quicklook"
+      ? "quicklook"
+      : "open",
     path: str(v, "path", issues, MAX_PATH),
   };
 });

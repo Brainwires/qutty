@@ -140,6 +140,8 @@ export interface TerminalManagerEvents {
    * lib/agent/login.ts `authUrlIn`). Keep it cheap: it runs on all output.
    */
   onOutput?(id: string, data: string): void;
+  /** Keystrokes or text sent to terminal `id`'s PTY (used for password-prompt redaction & I/O inspector). */
+  onInput?(id: string, data: string): void;
   /** A shortcut the workspace owns was pressed while xterm had focus: decline it. */
   isWorkspaceShortcut(e: KeyLike): boolean;
   /** A spawn failed (the message is already on screen). */
@@ -857,6 +859,7 @@ export class TerminalManager {
 
   #write(m: Managed, data: string): void {
     if (m.ptyId && !m.exited) {
+      this.#events.onInput?.(m.id, data);
       void this.#backend.write(m.ptyId, data).catch(() => {});
     }
   }

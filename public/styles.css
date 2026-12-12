@@ -11299,3 +11299,29 @@ textarea.agent-input::placeholder {
 .vt-c0 {
   background: rgba(210, 153, 34, 0.2);
 }
+
+/* macOS niceties: secure password prompt badge & active folder proxy pill (#37) */
+.tile-badge-secure {
+  background: color-mix(in srgb, #e5a93c 22%, transparent);
+  color: #f0b849;
+  border-color: color-mix(in srgb, #e5a93c 45%, transparent);
+}
+.tile-proxy-dir {
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 11px;
+  padding: 1px 6px;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tile-proxy-dir:hover {
+  color: var(--text-1);
+  border-color: var(--border);
+  background: var(--bg-2);
+}

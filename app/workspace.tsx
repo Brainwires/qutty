@@ -115,6 +115,10 @@ import {
   terminalShaderStore,
 } from "../lib/terminal-inspector.ts";
 import { crashReporter } from "../lib/crash-report.ts";
+import {
+  PasswordPromptTracker,
+  proxyFolderName,
+} from "../lib/terminal-password-detect.ts";
 import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
@@ -310,6 +314,16 @@ function WorkspaceView() {
   inspectorOpenRef.current = inspectorOpen;
   const ioLogRef = useRef<IoInspectorLog | null>(null);
   if (!ioLogRef.current) ioLogRef.current = new IoInspectorLog();
+  const passwordTrackerRef = useRef<PasswordPromptTracker | null>(null);
+  if (!passwordTrackerRef.current) {
+    passwordTrackerRef.current = new PasswordPromptTracker();
+  }
+  const [secureTiles, setSecureTiles] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [tileCwds, setTileCwds] = useState<
+    Record<string, { cwd: string; home?: string }>
+  >({});
   const shaderCfg = useSynced(terminalShaderStore);
   const terminalFilter = resolveTerminalFilter(shaderCfg);
   const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
@@ -335,6 +349,15 @@ function WorkspaceView() {
     if (!r || !managerRef.current) return;
     // An agent tool's tile names the tool ("claude — ~/proj"), whatever its process is called.
     const entry = stateRef.current.terminals.find((t) => t.id === id);
+    if (r.info.cwd && !entry?.ssh && !entry?.sandbox) {
+      const nextCwd = r.info.cwd;
+      const nextHome = r.home;
+      setTileCwds((prev) =>
+        prev[id]?.cwd === nextCwd && prev[id]?.home === nextHome
+          ? prev
+          : { ...prev, [id]: { cwd: nextCwd, home: nextHome } }
+      );
+    }
     dispatch({
       type: "title",
       id,
@@ -566,6 +589,19 @@ function WorkspaceView() {
     agentsRef.current?.loginExited(id, { exitCode: -1, signal: "closed" });
     managerRef.current?.dispose(id);
     sshRef.current.forget(id);
+    passwordTrackerRef.current?.remove(id);
+    setSecureTiles((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setTileCwds((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     run({ type: "remove", id });
   }, [run]);
   const closeRef = useRef(closeTerminal);
@@ -1297,8 +1333,25 @@ function WorkspaceView() {
       // A login tile's output, read for its sign-in link (the fallback: lib/agent/login.ts).
       onOutput: (id, data) => {
         agentsRef.current?.loginOutput(id, data);
+        const tracker = passwordTrackerRef.current;
+        const wasSecure = tracker?.isSecure(id) ?? false;
+        const nowSecure = tracker?.onOutput(id, data) ?? false;
+        if (wasSecure !== nowSecure && tracker) {
+          setSecureTiles(tracker.secureIds());
+        }
         if (inspectorOpenRef.current) {
           ioLogRef.current?.record(id, "out", data);
+        }
+      },
+      onInput: (id, data) => {
+        const tracker = passwordTrackerRef.current;
+        const wasSecure = tracker?.isSecure(id) ?? false;
+        if (inspectorOpenRef.current) {
+          ioLogRef.current?.record(id, "in", data, { suppressed: wasSecure });
+        }
+        const nowSecure = tracker?.onInput(id, data) ?? false;
+        if (wasSecure !== nowSecure && tracker) {
+          setSecureTiles(tracker.secureIds());
         }
       },
       // The shell needs a moment to start its foreground process before `info` is meaningful.
@@ -1310,6 +1363,10 @@ function WorkspaceView() {
       onCommandDone: (id, done) => {
         // A harness that quit back to its shell: the next prompt's foreground process says so.
         void pollTitle(id);
+        const tracker = passwordTrackerRef.current;
+        if (tracker?.clear(id)) {
+          setSecureTiles(tracker.secureIds());
+        }
         dispatch({
           type: "commandDone",
           id,
@@ -2359,14 +2416,41 @@ function WorkspaceView() {
             web={webHooks}
             agent={agentTiles.hooks}
             scm={scmTiles.hooks}
-            renderHeadActions={(entry) =>
-              entry.ssh && (
-                <SshHeadActions
-                  entry={entry}
-                  onDownload={() => ssh.browse(entry.id)}
-                  onForwards={() => setForwardsFor(entry.id)}
-                />
-              )}
+            renderHeadActions={(entry) => {
+              const dir = !entry.ssh && !entry.web && !entry.chat &&
+                  !entry.scm && !entry.sandbox
+                ? tileCwds[entry.id]
+                : undefined;
+              return (
+                <>
+                  {dir && (
+                    <button
+                      type="button"
+                      class="tile-proxy-dir"
+                      data-testid="tile-proxy-dir"
+                      data-keep-focus
+                      title={`Reveal ${dir.cwd} in ${
+                        platform === "mac" ? "Finder" : "file manager"
+                      }`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        links.revealPath(dir.cwd);
+                      }}
+                    >
+                      {proxyFolderName(dir.cwd, dir.home)}
+                    </button>
+                  )}
+                  {entry.ssh && (
+                    <SshHeadActions
+                      entry={entry}
+                      onDownload={() => ssh.browse(entry.id)}
+                      onForwards={() => setForwardsFor(entry.id)}
+                    />
+                  )}
+                </>
+              );
+            }}
             renderHeadLead={(entry) => (
               <>
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm && (
@@ -2375,6 +2459,15 @@ function WorkspaceView() {
                     ssh={entry.ssh !== undefined}
                     onChange={(on) => broadcast.setChecked(entry.id, on)}
                   />
+                )}
+                {secureTiles.has(entry.id) && (
+                  <span
+                    class="tile-badge tile-badge-secure"
+                    data-testid="tile-secure-badge"
+                    title="Password prompt detected — sensitive keystrokes are redacted in the I/O inspector"
+                  >
+                    SECURE
+                  </span>
                 )}
                 {entry.id === focusedId && dictating(voice.state) && (
                   <DictatingBadge state={voice.state} level={voice.level} />

@@ -326,11 +326,12 @@ export interface LinkTarget {
   kind: "file" | "dir";
 }
 
-/** What `linkOpen` does: a URL in the browser, a file in its default app, a path in the file manager. */
+/** What `linkOpen` does: a URL in the browser, a file in its default app, a path in the file manager, or macOS Quick Look. */
 export type LinkOpenRequest =
   | { kind: "url"; url: string }
   | { kind: "open"; path: string }
-  | { kind: "reveal"; path: string };
+  | { kind: "reveal"; path: string }
+  | { kind: "quicklook"; path: string };
 
 /** `linkEdit`: run an editor command template on a file. */
 export interface LinkEditRequest {
