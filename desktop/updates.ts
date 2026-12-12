@@ -253,11 +253,12 @@ export class UpdatesHostService {
       if (verRes.code === 0) {
         denextInstalledVer = parseDenextCliVersion(verRes.out);
       }
-      if (rtRes.code === 0 && rtRes.out.trim()) {
+      if (rtRes.out.trim()) {
         try {
           const jsonStart = rtRes.out.indexOf("{");
-          if (jsonStart >= 0) {
-            runtimeJson = JSON.parse(rtRes.out.slice(jsonStart));
+          const jsonEnd = rtRes.out.lastIndexOf("}");
+          if (jsonStart >= 0 && jsonEnd > jsonStart) {
+            runtimeJson = JSON.parse(rtRes.out.slice(jsonStart, jsonEnd + 1));
           }
         } catch { /* ignore non-JSON output */ }
       }

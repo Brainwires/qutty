@@ -164,6 +164,9 @@ export function parseDenextRuntimeJson(
   const rt = (r.runtime && typeof r.runtime === "object")
     ? r.runtime as Record<string, unknown>
     : undefined;
+  const def = (r.default && typeof r.default === "object")
+    ? r.default as Record<string, unknown>
+    : undefined;
   const bun = (r.bundled && typeof r.bundled === "object")
     ? r.bundled as Record<string, unknown>
     : undefined;
@@ -176,6 +179,10 @@ export function parseDenextRuntimeJson(
 
   const installed = typeof rt?.version === "string" && rt.version.trim()
     ? rt.version.trim()
+    : typeof def?.version === "string" && def.version.trim()
+    ? def.version.trim()
+    : typeof bun?.version === "string" && bun.version.trim()
+    ? bun.version.trim()
     : undefined;
   const bundled = typeof bun?.version === "string" && bun.version.trim()
     ? bun.version.trim()

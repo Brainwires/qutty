@@ -50,6 +50,17 @@ Deno.test("parseDenextRuntimeJson detects independent runtime upgrades without a
   });
   assertEquals(revokedRt.revoked, true);
   assertEquals(revokedRt.upgradeAvailable, true);
+
+  // Project-pin runtime.error falls back to user's default runtime version cleanly
+  const pinnedErrRt = parseDenextRuntimeJson({
+    runtime: { error: "project pins newer runtime" },
+    default: { version: "3.0.0-denext.34" },
+    bundled: { version: "3.0.0-denext.30" },
+    channel: { state: "current", available: "3.0.0-denext.36" },
+  });
+  assertEquals(pinnedErrRt.installed, "3.0.0-denext.34");
+  assertEquals(pinnedErrRt.channelAvailable, "3.0.0-denext.36");
+  assertEquals(pinnedErrRt.upgradeAvailable, true);
 });
 
 Deno.test("parseDenextCliVersion, parsePlistVersion, and pickFleetReleaseAsset parse real outputs", () => {
