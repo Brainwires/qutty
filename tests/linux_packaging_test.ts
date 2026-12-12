@@ -79,12 +79,7 @@ Deno.test("linux packaging: the config's desktop entry, license and no-reply ema
   assertEquals(meta.name, "Qutty");
   assertEquals(meta.license, "MIT");
   assertEquals(meta.email, "155631428+Brainwires@users.noreply.github.com");
-  assertEquals(meta.desktopEntry?.categories, [
-    "System",
-    "TerminalEmulator",
-    "Development",
-    "TextEditor",
-  ]);
+  assertEquals(meta.desktopEntry?.categories, ["System", "TerminalEmulator"]);
   assertEquals(meta.desktopEntry?.genericName, "Terminal");
   // The launchers run the app as its id (LAUFEY_APP_ID), which is its window class.
   assertEquals(meta.desktopEntry?.startupWMClass, ID);
@@ -134,7 +129,7 @@ Deno.test(
           "Name=Qutty",
           "GenericName=Terminal",
           `StartupWMClass=${ID}`,
-          "Categories=System;TerminalEmulator;Development;TextEditor;",
+          "Categories=System;TerminalEmulator;",
           "Keywords=terminal;shell;console;command line;tiling;ssh;editor;markdown;code;browser;",
         ]
       ) {

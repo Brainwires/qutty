@@ -63,7 +63,7 @@ export default {
       // tarball and the AppImage carry) lists Qutty with the terminals. The window class is the
       // app id: the launchers start the app with LAUFEY_APP_ID=org.qutty.Qutty.
       desktopEntry: {
-        categories: ["System", "TerminalEmulator", "Development", "TextEditor"],
+        categories: ["System", "TerminalEmulator"],
         keywords: [
           "terminal",
           "shell",
