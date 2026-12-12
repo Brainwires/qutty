@@ -92,6 +92,7 @@ import {
   READER_HTML_SCRIPT,
   type ReaderArticle,
 } from "../lib/web/reader.ts";
+import { fillAddressScript, type SavedAddress } from "../lib/web/addresses.ts";
 import {
   areaOverlays,
   coveredByArea,
@@ -324,6 +325,8 @@ export interface WebTileView {
   blocking: BlockingState | null;
   /** "Allow ads on this site", or block them again. */
   toggleSiteBlocking(): void;
+  /** Fill matching address fields in the current page on explicit user click. */
+  fillAddress(address: SavedAddress): void;
 }
 
 /** Reader mode state for a web tile. */
@@ -1173,6 +1176,12 @@ export function useWebTile(
     permissionPrompt: prompts[0] ?? null,
     blocking: embeddable ? blocking.state : null,
     toggleSiteBlocking: blocking.toggleSite,
+    fillAddress: (address) => {
+      const v = viewRef.current;
+      if (v?.evaluate && engine?.capabilities.evaluate) {
+        void v.evaluate(fillAddressScript(address)).catch(() => {});
+      }
+    },
     answerPermission,
     reader,
     toggleReader: () => {

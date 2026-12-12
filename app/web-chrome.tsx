@@ -50,9 +50,11 @@ import { SiteSettingsPopover } from "./site-settings-popover.tsx";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import { type Anchor, type MenuEntry, PopupMenu } from "./web-menu.tsx";
 import { WebIcon, type WebIconName } from "./web-icons.tsx";
+import { addressSummary, type SavedAddress } from "../lib/web/addresses.ts";
 import {
   bookmarksStore,
   openWebDialog,
+  useAddresses,
   useSynced,
   visitsStore,
 } from "./web-stores.ts";
@@ -130,7 +132,10 @@ function ToolButton(props: {
  * The toolbar's browser menu (⋯): New Private Window, History, Clear Browsing Data, the bookmark
  * manager and the Download Manager.
  */
-function browserMenuEntries(view: WebTileView): MenuEntry[] {
+function browserMenuEntries(
+  view: WebTileView,
+  addresses: readonly SavedAddress[],
+): MenuEntry[] {
   const item = (
     id: string,
     label: string,
@@ -143,6 +148,8 @@ function browserMenuEntries(view: WebTileView): MenuEntry[] {
     icon: <WebIcon name={icon} size={12} />,
     run,
   });
+  const canFillAddress = Boolean(view.url && view.embeddable) &&
+    addresses.length > 0;
   return [
     ...(view.newPrivateWindow
       ? [
@@ -175,6 +182,23 @@ function browserMenuEntries(view: WebTileView): MenuEntry[] {
       "download",
       () => openWebDialog({ kind: "downloads" }),
     ),
+    ...(canFillAddress
+      ? [
+        { kind: "sep" as const },
+        {
+          kind: "submenu" as const,
+          id: "fill-address",
+          label: "Fill Address",
+          entries: () =>
+            addresses.map((a) => ({
+              kind: "item" as const,
+              id: `fill-address-${a.id}`,
+              label: addressSummary(a),
+              run: () => view.fillAddress(a),
+            })),
+        },
+      ]
+      : []),
     ...(view.blocking
       ? [
         { kind: "sep" as const },
@@ -238,6 +262,7 @@ export function WebToolbar(props: { view: WebTileView }) {
     { dir: -1 | 1; anchor: Anchor } | null
   >(null);
   const [toolsMenu, setToolsMenu] = useState<Anchor | null>(null);
+  const addresses = useAddresses();
   const list = navMenu?.dir === -1 ? view.backList : view.forwardList;
   return (
     <span
@@ -313,7 +338,7 @@ export function WebToolbar(props: { view: WebTileView }) {
           at={toolsMenu}
           label="Browser menu"
           testid="web-tools-menu"
-          entries={browserMenuEntries(view)}
+          entries={browserMenuEntries(view, addresses.items)}
           onClose={() => setToolsMenu(null)}
         />
       )}

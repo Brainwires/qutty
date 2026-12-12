@@ -10815,3 +10815,76 @@ textarea.agent-input::placeholder {
   border: 1px solid var(--line-2);
   border-radius: 6px;
 }
+.address-settings {
+  display: grid;
+  gap: 8px;
+}
+.address-toolbar {
+  display: flex;
+  gap: 8px;
+}
+.address-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.address-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.address-summary {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.address-title {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.address-meta {
+  color: var(--text-2);
+  font-size: calc(11px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.address-actions {
+  display: flex;
+  gap: 4px;
+}
+.address-row .btn-quiet {
+  padding: 2px 8px;
+}
+.address-form {
+  flex-basis: 100%;
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+}
+.address-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+}
+.address-field {
+  display: grid;
+  gap: 2px;
+  font-size: calc(11px * var(--ui-scale));
+  color: var(--text-2);
+}
+.address-form-actions {
+  display: flex;
+  gap: 6px;
+}

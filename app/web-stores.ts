@@ -66,6 +66,11 @@ import {
   type SiteZoom,
   ZOOM_STORAGE_KEY,
 } from "../lib/web/zoom.ts";
+import {
+  ADDRESSES_STORAGE_KEY,
+  sanitizeAddresses,
+  type SavedAddresses,
+} from "../lib/web/addresses.ts";
 
 /** The profile this window's URL names (`?profile=<id>`), read once; `undefined`: none. */
 export const queryProfile: string | undefined = (() => {
@@ -155,6 +160,11 @@ export const hiddenSitesStore: SyncedStore<HiddenSites> = perProfile(
   HIDDEN_SITES_STORAGE_KEY,
   sanitizeHiddenSites,
 );
+/** Saved postal/contact addresses for form autofill (lib/web/addresses.ts). */
+export const addressesStore: SyncedStore<SavedAddresses> = perProfile(
+  ADDRESSES_STORAGE_KEY,
+  sanitizeAddresses,
+);
 
 /**
  * This window's private id (lib/web/private.ts: `?private=<id>` in its URL), read once;
@@ -192,6 +202,11 @@ export function useSynced<T>(store: SyncedStore<T>): T {
     return store.subscribe(setValue);
   }, [store]);
   return value;
+}
+
+/** Follow this profile's saved addresses. */
+export function useAddresses(): SavedAddresses {
+  return useSynced(addressesStore);
 }
 
 /**
