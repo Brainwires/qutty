@@ -9,6 +9,7 @@ LICENSE):
 | `addon-fit.mjs` | `@xterm/addon-fit@0.11.0` |
 | `addon-webgl.mjs` | `@xterm/addon-webgl@0.19.0` |
 | `addon-unicode-graphemes.mjs` | `@xterm/addon-unicode-graphemes@0.4.0` |
+| `addon-image.mjs` | `@xterm/addon-image@0.9.0` |
 
 Why not `npm:` imports: the packages' `main` is a UMD/CommonJS bundle whose named exports Deno
 cannot detect when denext evaluates a client module on the server, and denext's unbundled dev

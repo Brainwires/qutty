@@ -43,6 +43,7 @@
 
 import {
   FitAddon,
+  ImageAddon,
   type ITheme,
   Terminal,
   UnicodeGraphemesAddon,
@@ -445,6 +446,17 @@ export class TerminalManager {
         term.unicode.activeVersion = "15-graphemes";
       }
     } catch { /* grapheme clustering is progressive enhancement */ }
+    try {
+      term.loadAddon(
+        new ImageAddon({
+          sixelSupport: true,
+          iipSupport: true,
+          pixelLimit: 16_777_216,
+          storageLimit: 64,
+          showPlaceholder: true,
+        }),
+      );
+    } catch { /* inline images require a DOM canvas and fail cleanly in headless tests */ }
     const m: Managed = {
       id,
       term,

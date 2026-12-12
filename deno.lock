@@ -51,6 +51,7 @@
     "jsr:@std/yaml@1": "1.3.0",
     "jsr:@zip-js/zip-js@^2.7.52": "2.25.1",
     "npm:@xterm/addon-fit@0.11.0": "0.11.0",
+    "npm:@xterm/addon-image@0.9.0": "0.9.0",
     "npm:@xterm/addon-unicode-graphemes@0.4.0": "0.4.0",
     "npm:@xterm/addon-webgl@0.19.0": "0.19.0",
     "npm:@xterm/headless@6.0.0": "6.0.0",
@@ -361,6 +362,9 @@
     "@xterm/addon-fit@0.11.0": {
       "integrity": "sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g=="
     },
+    "@xterm/addon-image@0.9.0": {
+      "integrity": "sha512-oYWA8/QAr5/Emwl1xL7WCoOqeG3IZfpzEz/OVq1j4Oi9934TQmHiyubClikRf0D/jL3JNiNuz/Lsqx0kXQ02BA=="
+    },
     "@xterm/addon-unicode-graphemes@0.4.0": {
       "integrity": "sha512-9+/CqwbKcnlkJU4d3wIgO+wjsL8f6vyz+UwUWLu6nADQz8Gr8ONqGCJfdDjIdI+yYZLABQqQy47FzEM6AWELjw=="
     },
@@ -459,6 +463,7 @@
       "jsr:@std/toml@^1.0.11",
       "jsr:@std/yaml@1",
       "npm:@xterm/addon-fit@0.11.0",
+      "npm:@xterm/addon-image@0.9.0",
       "npm:@xterm/addon-unicode-graphemes@0.4.0",
       "npm:@xterm/addon-webgl@0.19.0",
       "npm:@xterm/headless@6.0.0",
