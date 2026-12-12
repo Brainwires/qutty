@@ -8,10 +8,12 @@ import {
   controlPathFits,
   controlPathFor,
   escapeRemoteGlob,
+  installTerminfoCommand,
   lastErrorLine,
   parseScpProgress,
   parseSftpListing,
   pushRecent,
+  QUTTY_TERMINFO_SOURCE,
   remoteBaseName,
   remoteOperandPath,
   scpArgv,
@@ -20,6 +22,7 @@ import {
   sftpQuote,
   shellQuote,
   sshArgv,
+  terminfoInstallArgv,
   uniqueName,
 } from "../lib/ssh-command.ts";
 
@@ -32,6 +35,12 @@ const SHARED = [
   `ControlPath=${CP}`,
   "-o",
   "ControlPersist=10m",
+];
+const TERM_ENV = [
+  "-o",
+  "SendEnv=COLORTERM",
+  "-o",
+  "SendEnv=TERM_PROGRAM",
 ];
 const BATCH = [
   "-o",
@@ -67,33 +76,69 @@ Deno.test("ControlPath: under ~/.ssh when it fits the socket limit, else /tmp", 
 });
 
 Deno.test("ssh argv: alias, quick target, port, config file, destination after --", () => {
-  assertEquals(sshArgv({ alias: "web" }, conn), [...SHARED, "--", "web"]);
+  assertEquals(sshArgv({ alias: "web" }, conn), [
+    ...SHARED,
+    ...TERM_ENV,
+    "--",
+    "web",
+  ]);
   assertEquals(
     sshArgv({ host: "h.example.com", user: "me", port: 2222 }, conn),
     [
       ...SHARED,
+      ...TERM_ENV,
       "-p",
       "2222",
       "--",
       "me@h.example.com",
     ],
   );
-  assertEquals(sshArgv({ host: "::1" }, conn), [...SHARED, "--", "::1"]);
+  assertEquals(sshArgv({ host: "::1" }, conn), [
+    ...SHARED,
+    ...TERM_ENV,
+    "--",
+    "::1",
+  ]);
   assertEquals(
     sshArgv({ alias: "web" }, { controlPath: CP, configFile: "/t/cfg" }),
     [
       ...SHARED,
       "-F",
       "/t/cfg",
+      ...TERM_ENV,
       "--",
       "web",
     ],
   );
 });
 
+Deno.test("ssh terminfo: installTerminfoCommand and terminfoInstallArgv install xterm-qutty cleanly", () => {
+  assert(QUTTY_TERMINFO_SOURCE.includes("use=xterm-256color"));
+  assert(QUTTY_TERMINFO_SOURCE.includes("Tc,"));
+  const cmd = installTerminfoCommand();
+  assert(cmd.includes("infocmp xterm-qutty"));
+  assert(cmd.includes("tic -x -"));
+  assert(cmd.endsWith("|| true"));
+  const argv = terminfoInstallArgv({
+    host: "box.example",
+    user: "dev",
+    port: 2222,
+  }, conn);
+  assertEquals(argv.slice(0, BATCH.length), BATCH);
+  assertEquals(argv.slice(BATCH.length, BATCH.length + 5), [
+    "-p",
+    "2222",
+    "-T",
+    "--",
+    "dev@box.example",
+  ]);
+  assertEquals(argv[argv.length - 1], cmd);
+});
+
 Deno.test("ssh argv: tmux on connect and remote command", () => {
   assertEquals(sshArgv({ alias: "a" }, conn, { tmux: true }), [
     ...SHARED,
+    ...TERM_ENV,
     "-t",
     "--",
     "a",
@@ -105,6 +150,7 @@ Deno.test("ssh argv: tmux on connect and remote command", () => {
   ]);
   assertEquals(sshArgv({ alias: "a" }, conn, { remoteCommand: "htop -d 5" }), [
     ...SHARED,
+    ...TERM_ENV,
     "-t",
     "--",
     "a",

@@ -41,10 +41,21 @@ Deno.test("ssh on Windows: no ControlPath, no Control options, no socket length 
   // A home far longer than a unix socket allows is fine: there is no socket.
   assertEquals(controlPathFor(`C:\\${"x".repeat(200)}`, "windows"), undefined);
   const conn = { controlPath: controlPathFor(WIN_HOME, "windows") };
-  assertEquals(sshArgv({ alias: "web" }, conn), ["--", "web"]);
+  assertEquals(sshArgv({ alias: "web" }, conn), [
+    "-o",
+    "SendEnv=COLORTERM",
+    "-o",
+    "SendEnv=TERM_PROGRAM",
+    "--",
+    "web",
+  ]);
   assertEquals(
     sshArgv({ host: "h.example", user: "u", port: 2222 }, conn, { tmux: true }),
     [
+      "-o",
+      "SendEnv=COLORTERM",
+      "-o",
+      "SendEnv=TERM_PROGRAM",
       "-p",
       "2222",
       "-t",
@@ -249,7 +260,14 @@ Deno.test({
         cmd.program,
         String.raw`C:\Windows\System32\OpenSSH\ssh.exe`,
       );
-      assertEquals(cmd.args, ["--", "u@h.example"]);
+      assertEquals(cmd.args, [
+        "-o",
+        "SendEnv=COLORTERM",
+        "-o",
+        "SendEnv=TERM_PROGRAM",
+        "--",
+        "u@h.example",
+      ]);
       assert(!cmd.args.some((a) => a.startsWith("Control")));
       assert((await Deno.stat(join(home, ".ssh"))).isDirectory);
       assertEquals(await svc.forwards({ alias: "web" }), {
