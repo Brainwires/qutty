@@ -60,6 +60,11 @@ import { installNativeMenus } from "./desktop/menus.ts";
 import { menusSelfTest } from "./desktop/menus-selftest.ts";
 import { focusKeeper } from "./desktop/focus-after-close.ts";
 import { openWebLink } from "./desktop/open-url.ts";
+import {
+  extractLaunchFilePaths,
+  fileUrlToLocalPath,
+  openLocalFile,
+} from "./desktop/open-file.ts";
 
 // The Windows jump list's clicks (desktop/jump-list.ts): a task that started the app is delivered
 // as soon as something listens, so listen before anything else.
@@ -92,18 +97,41 @@ if (!app.sidecarChild) {
   // `session` extension follows the windows opened from now on, these were open before.
   for (const w of app.windows.list()) focusKeeper.follow(w.id, w.window);
   trayMode.install(app, workspaces);
-  // Qutty as the web browser (`desktop.app.webBrowser`): a link the OS hands it opens in a web
-  // tile of the window used last, or a new window (desktop/open-url.ts). The link that started
-  // the app is replayed to this late subscription, once tray mode can open a window.
-  app.onOpenUrl(({ url }) =>
-    void openWebLink(url, {
-      registry: workspaces,
-      windows: app.windows,
-      showWorkspace: (id) => trayMode.showWorkspace(id),
-      newWindow: () => trayMode.newWindow(),
-      commands: dockCommands,
-    })
-  );
+  // Qutty as the web browser (`desktop.app.webBrowser`) and default document opener: an http(s)
+  // link opens in a web tile; a local `file://` URL or CLI/second-instance file path opens in a
+  // built-in editor tile of the window used last, or a new window (desktop/open-url.ts,
+  // desktop/open-file.ts).
+  const openDeps = {
+    registry: workspaces,
+    windows: app.windows,
+    showWorkspace: (id: string) => trayMode.showWorkspace(id),
+    newWindow: () => trayMode.newWindow(),
+    commands: dockCommands,
+  };
+  app.onOpenUrl(({ url }) => {
+    const localPath = fileUrlToLocalPath(url);
+    if (localPath) {
+      void openLocalFile(localPath, openDeps);
+      return;
+    }
+    void openWebLink(url, openDeps);
+  });
+  // Files passed to a second launch (Linux / Windows "Open With → Qutty" or CLI `qutty file.md`).
+  app.onSecondInstance(({ args, cwd }) => {
+    for (const p of extractLaunchFilePaths(args, cwd)) {
+      void openLocalFile(p, openDeps);
+    }
+  });
+  // Files passed on the initial launch (excluding self-test launches).
+  if (!Deno.env.get("QUTTY_PTY_SELFTEST") && Deno.args.length > 0) {
+    let cwd: string | undefined;
+    try {
+      cwd = Deno.cwd();
+    } catch { /* ignore */ }
+    for (const p of extractLaunchFilePaths(Deno.args, cwd)) {
+      void openLocalFile(p, openDeps);
+    }
+  }
   installNativeMenus(app);
   // The Dock menu (macOS; desktop/dock-menu.ts): Denext's backend Dock menu (`setDockMenu`). On
   // Windows the same items, flat, are the jump list's tasks (desktop/jump-list.ts).

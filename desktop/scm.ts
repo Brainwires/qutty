@@ -59,7 +59,14 @@ import {
 } from "./run-command.ts";
 import { moveToRecycleBin } from "./os/win32.ts";
 import { hostOs } from "./os/env.ts";
-import { isAbsolutePath, parentDir, toSlashes } from "../lib/os-path.ts";
+import {
+  isAbsolutePath,
+  joinLike,
+  parentDir,
+  toSlashes,
+} from "../lib/os-path.ts";
+import { writeFileAtomic } from "./libc.ts";
+import { resolveConflictText } from "../lib/scm/conflicts.ts";
 import {
   LOG_FORMAT,
   parseDiff,
@@ -75,6 +82,7 @@ import {
 import type {
   CommitFile,
   CommitRequest,
+  ConflictSide,
   DiffFile,
   DiffRequest,
   DiscardUntrackedResult,
@@ -88,6 +96,7 @@ import type {
   ScmResult,
   ScmStash,
   ScmStatus,
+  ScmTag,
   ScmWorktree,
   WorktreeRemoveResult,
 } from "../lib/scm/types.ts";
@@ -842,6 +851,120 @@ export class ScmService {
     ]);
   }
 
+  async resolveConflict(
+    req: { root: string; path: string; side: ConflictSide },
+  ): Promise<ScmResult> {
+    if (!this.#safeRel(req.path)) {
+      return { ok: false, error: "Not a path in the repository." };
+    }
+    return await this.#serial(req.root, async () => {
+      if (req.side === "ours" || req.side === "theirs") {
+        const flag = req.side === "ours" ? "--ours" : "--theirs";
+        const co = await this.git(
+          req.root,
+          ["checkout", flag, "--", req.path],
+          {
+            timeoutMs: WRITE_TIMEOUT_MS,
+          },
+        );
+        if (co.code !== 0) return result(co);
+      } else {
+        const full = joinLike(req.root, req.path);
+        const raw = await Deno.readTextFile(full);
+        const { resolved } = resolveConflictText(raw, "both");
+        writeFileAtomic(full, new TextEncoder().encode(resolved), 0o644);
+      }
+      return result(
+        await this.git(req.root, ["add", "--", req.path], {
+          timeoutMs: WRITE_TIMEOUT_MS,
+        }),
+      );
+    });
+  }
+
+  cherryPick(req: { root: string; oid: string }): Promise<ScmResult> {
+    if (!OID.test(req.oid)) {
+      return Promise.resolve({ ok: false, error: "Not a commit id." });
+    }
+    return this.#write(req.root, ["cherry-pick", req.oid]);
+  }
+
+  revertCommit(req: { root: string; oid: string }): Promise<ScmResult> {
+    if (!OID.test(req.oid)) {
+      return Promise.resolve({ ok: false, error: "Not a commit id." });
+    }
+    return this.#write(req.root, ["revert", "--no-edit", req.oid]);
+  }
+
+  reset(
+    req: { root: string; oid: string; mode: "soft" | "mixed" },
+  ): Promise<ScmResult> {
+    if (!OID.test(req.oid)) {
+      return Promise.resolve({ ok: false, error: "Not a commit id." });
+    }
+    return this.#write(req.root, ["reset", `--${req.mode}`, req.oid]);
+  }
+
+  mergeBranch(req: { root: string; branch: string }): Promise<ScmResult> {
+    if (req.branch.startsWith("-")) {
+      return Promise.resolve({ ok: false, error: "Not a branch name." });
+    }
+    return this.#write(req.root, ["merge", req.branch]);
+  }
+
+  rebaseBranch(req: { root: string; branch: string }): Promise<ScmResult> {
+    if (req.branch.startsWith("-")) {
+      return Promise.resolve({ ok: false, error: "Not a branch name." });
+    }
+    return this.#write(req.root, ["rebase", req.branch]);
+  }
+
+  async tags(root: string): Promise<ScmTag[]> {
+    const r = await this.git(root, [
+      "for-each-ref",
+      "--sort=-creatordate",
+      "--format=%(refname:short)%00%(objectname:short)%00%(subject)",
+      "refs/tags",
+    ]);
+    if (r.code !== 0 || !r.stdout.trim()) return [];
+    const out: ScmTag[] = [];
+    for (const line of r.stdout.split("\n")) {
+      if (!line) continue;
+      const [name, oid, subject] = line.split("\0");
+      if (!name) continue;
+      out.push({
+        name,
+        oid: oid ?? "",
+        ...(subject ? { subject } : {}),
+      });
+    }
+    return out;
+  }
+
+  createTag(
+    req: { root: string; name: string; oid?: string },
+  ): Promise<ScmResult> {
+    const name = req.name.trim();
+    if (!name || name.startsWith("-") || /\s/.test(name)) {
+      return Promise.resolve({ ok: false, error: "Invalid tag name." });
+    }
+    if (req.oid && !OID.test(req.oid)) {
+      return Promise.resolve({ ok: false, error: "Not a commit id." });
+    }
+    return this.#write(
+      req.root,
+      req.oid ? ["tag", name, req.oid] : ["tag", name],
+    );
+  }
+
+  deleteTag(req: { root: string; name: string }): Promise<ScmResult> {
+    const name = req.name.trim();
+    if (!name || name.startsWith("-") || /\s/.test(name)) {
+      return Promise.resolve({ ok: false, error: "Invalid tag name." });
+    }
+    return this.#write(req.root, ["tag", "-d", name]);
+  }
+
   /** Watch `root` and its git folder for `owner`; resolves to the watch's id. */
   async watch(root: string, owner: string): Promise<string> {
     const gitDir = (await this.git(root, ["rev-parse", "--absolute-git-dir"]))
@@ -1128,6 +1251,40 @@ const watchIdInput = objectSchema<{ id: string }>((v, issues) => ({
   id: str(v, "id", issues, 32),
 }));
 
+const resolveConflictInput = objectSchema<
+  { root: string; path: string; side: ConflictSide }
+>((v, issues) => ({
+  root: rootOf(v, issues),
+  path: str(v, "path", issues, MAX_PATH),
+  side: oneOf(v, "side", ["ours", "theirs", "both"] as const, issues),
+}));
+
+const resetInput = objectSchema<
+  { root: string; oid: string; mode: "soft" | "mixed" }
+>((v, issues) => ({
+  root: rootOf(v, issues),
+  oid: str(v, "oid", issues, 64),
+  mode: oneOf(v, "mode", ["soft", "mixed"] as const, issues),
+}));
+
+const branchOpInput = objectSchema<{ root: string; branch: string }>(
+  (v, issues) => ({
+    root: rootOf(v, issues),
+    branch: str(v, "branch", issues, 256),
+  }),
+);
+
+const tagInput = objectSchema<{ root: string; name: string; oid?: string }>(
+  (v, issues) => {
+    const oid = v.oid === undefined ? undefined : str(v, "oid", issues, 64);
+    return {
+      root: rootOf(v, issues),
+      name: str(v, "name", issues, 256),
+      ...(oid ? { oid } : {}),
+    };
+  },
+);
+
 type Ctx = { emit: Emit; windowId?: string };
 
 /** A method: a thrown error (a failed read) reaches the page with git's message. */
@@ -1272,6 +1429,62 @@ export default defineDesktopExtension({
         s,
         a: { root: string; path: string; force?: boolean },
       ) => s.worktreeRemove(a)),
+    },
+    resolveConflict: {
+      input: resolveConflictInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((
+        s,
+        a: { root: string; path: string; side: ConflictSide },
+      ) => s.resolveConflict(a)),
+    },
+    cherryPick: {
+      input: commitIdInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: { root: string; oid: string }) => s.cherryPick(a)),
+    },
+    revertCommit: {
+      input: commitIdInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: { root: string; oid: string }) => s.revertCommit(a)),
+    },
+    reset: {
+      input: resetInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((
+        s,
+        a: { root: string; oid: string; mode: "soft" | "mixed" },
+      ) => s.reset(a)),
+    },
+    mergeBranch: {
+      input: branchOpInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: { root: string; branch: string }) =>
+        s.mergeBranch(a)
+      ),
+    },
+    rebaseBranch: {
+      input: branchOpInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: { root: string; branch: string }) =>
+        s.rebaseBranch(a)
+      ),
+    },
+    tags: {
+      input: rootInput,
+      handler: call((s, a: { root: string }) => s.tags(a.root)),
+    },
+    createTag: {
+      input: tagInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: { root: string; name: string; oid?: string }) =>
+        s.createTag(a)
+      ),
+    },
+    deleteTag: {
+      input: tagInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: { root: string; name: string }) => s.deleteTag(a)),
     },
     watch: {
       input: rootInput,

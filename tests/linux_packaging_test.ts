@@ -84,6 +84,9 @@ Deno.test("linux packaging: the config's desktop entry, license and no-reply ema
   // The launchers run the app as its id (LAUFEY_APP_ID), which is its window class.
   assertEquals(meta.desktopEntry?.startupWMClass, ID);
   assert(meta.desktopEntry?.keywords?.includes("terminal"));
+  assert(meta.desktopEntry?.mimeTypes?.includes("text/plain"));
+  assert(meta.desktopEntry?.mimeTypes?.includes("text/markdown"));
+  assert(meta.desktopEntry?.mimeTypes?.includes("text/html"));
 });
 
 Deno.test(
@@ -127,11 +130,14 @@ Deno.test(
           "GenericName=Terminal",
           `StartupWMClass=${ID}`,
           "Categories=System;TerminalEmulator;",
-          "Keywords=terminal;shell;console;command line;tiling;ssh;",
+          "Keywords=terminal;shell;console;command line;tiling;ssh;editor;markdown;code;browser;",
         ]
       ) {
         assert(entry.split("\n").includes(line), `${line} in:\n${entry}`);
       }
+      assertStringIncludes(entry, "text/plain;");
+      assertStringIncludes(entry, "text/markdown;");
+      assertStringIncludes(entry, "text/html;");
       const icon = /^Icon=(.+)$/m.exec(entry)?.[1];
       assert(icon, `an Icon= line in:\n${entry}`);
       assert(

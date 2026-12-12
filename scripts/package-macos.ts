@@ -69,6 +69,7 @@
  */
 
 import type { DesktopPackageArgs } from "denext/desktop";
+import { mergeMacosDocumentTypesPlist } from "../lib/file-associations.ts";
 
 // Load denext/desktop with --node-modules-dir=none, so its own build dependencies (esbuild, ws)
 // come from Deno's cache whatever this project's node_modules mode is: in a pnpm workspace
@@ -176,6 +177,12 @@ async function buildApp(out: string, target?: string): Promise<void> {
   if (await writeLaufeyLaunchConfig(import.meta.url, "darwin", out)) {
     resealNeeded = true;
   }
+  // Declare Qutty's supported document formats (.txt, .md, source code, .html/.htm, CSV/data)
+  // in Contents/Info.plist CFBundleDocumentTypes so macOS Finder ("Open With → Qutty"),
+  // LaunchServices, and Settings → Default document opener recognize Qutty natively.
+  if (await injectMacosDocumentTypes(out)) {
+    resealNeeded = true;
+  }
   // desktop.bundle.libraries built for this arch, copied into Contents/Frameworks: sign() signs
   // each with the app's identity before the bundle, so the bundle's seal covers them.
   const libraries = await bundleDesktopLibraries(
@@ -189,6 +196,21 @@ async function buildApp(out: string, target?: string): Promise<void> {
 
 /** Set when a bundle was modified after `deno desktop` signed it (see buildApp). */
 let resealNeeded = false;
+
+/**
+ * Inject Qutty's supported document types (`CFBundleDocumentTypes`) into `app/Contents/Info.plist`,
+ * converting to XML first if binary, merging idempotently, and verifying with `plutil -lint`.
+ */
+async function injectMacosDocumentTypes(app: string): Promise<boolean> {
+  const plistPath = `${app}/Contents/Info.plist`;
+  await run(["plutil", "-convert", "xml1", plistPath]);
+  const original = await Deno.readTextFile(plistPath);
+  const updated = mergeMacosDocumentTypesPlist(original);
+  if (updated === original) return false;
+  await Deno.writeTextFile(plistPath, updated);
+  await run(["plutil", "-lint", plistPath]);
+  return true;
+}
 
 /** List the Mach-O files inside a .app bundle (executables + dylibs). */
 async function machOFiles(app: string): Promise<string[]> {

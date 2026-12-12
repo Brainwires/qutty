@@ -10,8 +10,9 @@
       },
       "keepAlive": true,
       "singleInstance": true,
-      "restoreWindows": true,
-      "maxWindows": 16
+      "restoreWindows": false,
+      "maxWindows": 16,
+      "webBrowser": true
     },
     "installers": {
       "publisher": "Brainwires",
@@ -62,15 +63,27 @@
         "./desktop/voice.ts",
         "./desktop/ollama.ts",
         "./desktop/links.ts",
+        "./desktop/downloads.ts",
         "./desktop/skins.ts",
         "./desktop/companion-looks.ts",
-        "./desktop/scm.ts"
+        "./desktop/scm.ts",
+        "./desktop/os-a11y.ts",
+        "./desktop/passkeys.ts",
+        "./desktop/passwords.ts",
+        "./desktop/fedcm.ts",
+        "./desktop/rmd.ts",
+        "./desktop/remote.ts",
+        "./desktop/fleet.ts",
+        "./desktop/editor.ts",
+        "./desktop/updates.ts"
       ],
       "systemStats": true,
       "microphone": {
         "usageDescription": "Qutty listens only while you hold the talk key or the mic button, to turn your speech into text for the companion or the focused tile."
       },
-      "secureStore": true
+      "secureStore": true,
+      "notifications": true,
+      "dialogs": true
     },
     "sidecars": [
       {

@@ -1,5 +1,6 @@
 import type { DenextConfig } from "denext/server";
 import { blocklistsPlugin } from "./lib/blocking/plugin.ts";
+import { ALL_ASSOCIATED_MIME_TYPES } from "./lib/file-associations.ts";
 
 export default {
   // The bundled content-blocking lists (resources/blocklists/), served at /blocklists/ for the web
@@ -70,9 +71,14 @@ export default {
           "command line",
           "tiling",
           "ssh",
+          "editor",
+          "markdown",
+          "code",
+          "browser",
         ],
         genericName: "Terminal",
         startupWMClass: "org.qutty.Qutty",
+        mimeTypes: [...ALL_ASSOCIATED_MIME_TYPES],
       },
       // No `appImage.requires`: the AppImage's metainfo already lists the webview backend's
       // WebKitGTK 4.1 and GTK 3, and nothing else Qutty loads on Linux comes from the host but
@@ -171,6 +177,17 @@ export default {
         // sites using FedCM ("Continue with Google" etc.) present a native account chooser and
         // sign-in-needed flow inside Qutty's web tiles (runtime 3.0.0-denext.44+).
         "./desktop/fedcm.ts",
+        // Built-in ReachMyDevice client (`desktop/rmd.ts`): talks to reachmy.dev or a self-hosted
+        // rendezvous server over curl via helperRunner (no `--allow-net`, no browser CORS).
+        "./desktop/rmd.ts",
+        // Built-in VNC (RFB 3.8) TCP bridge & VNC/RDP saved connection managers (`desktop/remote.ts`).
+        "./desktop/remote.ts",
+        // Built-in Fleet awareness & interactive Fleet Dashboard tile (`desktop/fleet.ts`).
+        "./desktop/fleet.ts",
+        // Built-in VS Code-style Code / Markdown Preview / Markdown WYSIWYG / Hex Editor (`desktop/editor.ts`).
+        "./desktop/editor.ts",
+        // Built-in Brainwires Install & Update Manager for Qutty, Denext (CLI + Runtime), and Fleet (`desktop/updates.ts`).
+        "./desktop/updates.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

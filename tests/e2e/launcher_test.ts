@@ -250,11 +250,11 @@ suite("launcher", (test) => {
       "first row focused",
     );
     await app.press("ArrowUp");
-    assertEquals(await focusedItem(app), "launch-worktrees", "↑ wraps");
+    assertEquals(await focusedItem(app), "launch-editor", "↑ wraps");
     await app.press("ArrowDown");
     assertEquals(await focusedItem(app), "sub:web", "↓ wraps back");
     await app.press("End");
-    assertEquals(await focusedItem(app), "launch-worktrees");
+    assertEquals(await focusedItem(app), "launch-editor");
     await app.press("Home");
     await app.press("ArrowDown");
     assertEquals(await focusedItem(app), "sub:shell");

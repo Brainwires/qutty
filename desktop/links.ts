@@ -58,11 +58,19 @@ import {
 } from "../lib/links.ts";
 import { homeDir } from "./os/env.ts";
 import { safariVersion } from "./web-ua.ts";
+import { FileAssociationsService } from "./file-associations.ts";
+import {
+  type FileAssociationGroupId,
+  type FileAssociationsStatus,
+  isFileAssociationGroupId,
+  type SetFileAssociationsResult,
+} from "../lib/file-associations.ts";
 
 /** How many paths one `resolve` call may ask about (one terminal line's worth, generously). */
 const MAX_RESOLVE = 64;
 const MAX_PATH = 4096;
 const RUN_TIMEOUT_MS = 15_000;
+const QUICKLOOK_TIMEOUT_MS = 300_000;
 
 /**
  * File extensions a default-app open would run (or install) rather than show: programs, scripts,
@@ -131,14 +139,16 @@ async function realStat(path: string) {
  */
 export function openCommand(
   os: "darwin" | "linux",
-  action: "url" | "open" | "reveal",
+  action: "url" | "open" | "reveal" | "quicklook",
   target: string,
 ): string[] {
   if (os === "darwin") {
+    if (action === "quicklook") return ["/usr/bin/qlmanage", "-p", target];
     return action === "reveal"
       ? ["/usr/bin/open", "-R", target]
       : ["/usr/bin/open", target];
   }
+  if (action === "quicklook") return ["xdg-open", target];
   if (action !== "reveal") return ["xdg-open", target];
   return [
     "dbus-send",
@@ -218,6 +228,15 @@ export class LinkService {
     }
     const s = await this.#stat(path);
     if (!s) throw new Error(`${path} does not exist`);
+    if (req.kind === "quicklook") {
+      if (this.#os !== "darwin") {
+        throw new Error("Quick Look is only available on macOS");
+      }
+      return await this.#run(
+        openCommand("darwin", "quicklook", path),
+        QUICKLOOK_TIMEOUT_MS,
+      );
+    }
     const reveal = req.kind === "reveal" || s.isDirectory ||
       runsOnOpen(path, s.mode);
     if (this.#os === "windows") {
@@ -262,11 +281,11 @@ export class LinkService {
     await this.#run(await this.editArgv(req));
   }
 
-  async #run(argv: string[]): Promise<void> {
+  async #run(argv: string[], timeoutMs = RUN_TIMEOUT_MS): Promise<void> {
     const [program, ...args] = argv;
     const path = isAbsolutePath(program) ? program : await this.#find(program);
     if (!path) throw new Error(`${program} is not installed`);
-    const r = await this.#runner.run(path, args, { timeoutMs: RUN_TIMEOUT_MS });
+    const r = await this.#runner.run(path, args, { timeoutMs });
     if (r.code !== 0) {
       const why = r.out.trim().split("\n").at(-1) ?? "";
       throw new Error(
@@ -277,10 +296,16 @@ export class LinkService {
 }
 
 let service: LinkService | undefined;
+let assocService: FileAssociationsService | undefined;
 
 function requireService(): LinkService {
   if (!service) throw new Error("links are not available");
   return service;
+}
+
+function requireAssocService(): FileAssociationsService {
+  if (!assocService) throw new Error("file associations are not available");
+  return assocService;
 }
 
 const resolveInput = objectSchema<{ cwd?: string; paths: string[] }>(
@@ -297,14 +322,18 @@ const openInput = objectSchema<LinkOpenRequest>((v, issues) => {
   if (v.kind === "url") {
     return { kind: "url", url: str(v, "url", issues, 8192) };
   }
-  if (v.kind !== "open" && v.kind !== "reveal") {
+  if (v.kind !== "open" && v.kind !== "reveal" && v.kind !== "quicklook") {
     issues.push({
-      message: "kind must be url, open or reveal",
+      message: "kind must be url, open, reveal or quicklook",
       path: ["kind"],
     });
   }
   return {
-    kind: v.kind === "reveal" ? "reveal" : "open",
+    kind: v.kind === "reveal"
+      ? "reveal"
+      : v.kind === "quicklook"
+      ? "quicklook"
+      : "open",
     path: str(v, "path", issues, MAX_PATH),
   };
 });
@@ -335,10 +364,31 @@ export function aboutQuestion(version: string): DesktopConfirmOptions {
   };
 }
 
+const setFileAssociationsInput = objectSchema<{
+  groups?: FileAssociationGroupId[];
+}>((v, issues) => {
+  if (v.groups === undefined) return {};
+  const raw = strList(v, "groups", issues, 16, 32);
+  const groups: FileAssociationGroupId[] = [];
+  for (const id of raw) {
+    if (!isFileAssociationGroupId(id)) {
+      issues.push({
+        message: `unknown file association group: ${id}`,
+        path: ["groups"],
+      });
+    } else {
+      groups.push(id);
+    }
+  }
+  return { groups };
+});
+
 export default defineDesktopExtension({
   name: "links",
   setup: (host) => {
-    service = new LinkService({ runner: helperRunner() });
+    const runner = helperRunner();
+    service = new LinkService({ runner });
+    assocService = new FileAssociationsService({ runner });
     const openRepo = () =>
       service?.open({ kind: "url", url: REPO_URL }).catch((err) =>
         console.error("links: could not open the project page", err)
@@ -389,6 +439,20 @@ export default defineDesktopExtension({
       input: editInput,
       handler: (args: unknown): Promise<void> =>
         requireService().edit(args as LinkEditRequest),
+    },
+    /** Query OS default document opener status for Qutty's supported file format groups. */
+    fileAssociationsStatus: {
+      input: emptyInput,
+      handler: (): Promise<FileAssociationsStatus> =>
+        requireAssocService().status(),
+    },
+    /** Register Qutty as the OS default document opener for one or more format groups. */
+    setFileAssociations: {
+      input: setFileAssociationsInput,
+      handler: (args: unknown): Promise<SetFileAssociationsResult> => {
+        const a = args as { groups?: FileAssociationGroupId[] };
+        return requireAssocService().set(a.groups);
+      },
     },
   },
 });

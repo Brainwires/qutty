@@ -12,6 +12,7 @@ import type {
   ScmCommit,
   ScmRef,
   ScmStash,
+  ScmTag,
   ScmWorktree,
 } from "../lib/scm/types.ts";
 
@@ -96,18 +97,45 @@ export function HistoryList(props: {
   /** The commit whose files are listed. */
   openOid: string | null;
   files: CommitFile[] | null;
+  busy?: boolean;
   onOpen(oid: string | null): void;
   onFile(oid: string, path: string): void;
+  onCherryPick?(oid: string): void;
+  onRevert?(oid: string): void;
+  onReset?(oid: string, mode: "soft" | "mixed"): void;
   selectedPath: string | null;
 }) {
-  const rows = graphRows(props.commits);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const filtered = needle
+    ? props.commits.filter((c) =>
+      c.subject.toLowerCase().includes(needle) ||
+      c.author.toLowerCase().includes(needle) ||
+      c.oid.toLowerCase().startsWith(needle) ||
+      c.refs.some((r) => r.toLowerCase().includes(needle))
+    )
+    : props.commits;
+  const rows = graphRows(filtered);
   const width = graphWidth(rows);
   if (props.commits.length === 0) {
     return <div class="scm-dim scm-pad">No commits yet.</div>;
   }
   return (
     <div class="scm-history" data-testid="scm-history">
-      {props.commits.map((c, i) => (
+      <div class="scm-history-search">
+        <input
+          type="text"
+          class="scm-input"
+          data-testid="scm-history-filter"
+          placeholder="Filter commits by message, author, SHA, or ref…"
+          value={query}
+          onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+        />
+      </div>
+      {filtered.length === 0 && (
+        <div class="scm-dim scm-pad">No commits match “{query}”.</div>
+      )}
+      {filtered.map((c, i) => (
         <div key={c.oid}>
           <button
             type="button"
@@ -133,6 +161,59 @@ export function HistoryList(props: {
           </button>
           {props.openOid === c.oid && (
             <div class="scm-commit-files" data-testid="scm-commit-files">
+              {(props.onCherryPick || props.onRevert || props.onReset) && (
+                <div
+                  class="scm-commit-actions"
+                  data-testid="scm-commit-actions"
+                >
+                  <span class="scm-dim">{c.oid.slice(0, 8)}</span>
+                  {props.onCherryPick && (
+                    <button
+                      type="button"
+                      class="scm-link-btn"
+                      data-testid="scm-commit-cherry-pick"
+                      disabled={props.busy}
+                      onClick={() => props.onCherryPick?.(c.oid)}
+                    >
+                      Cherry-pick
+                    </button>
+                  )}
+                  {props.onRevert && (
+                    <button
+                      type="button"
+                      class="scm-link-btn"
+                      data-testid="scm-commit-revert"
+                      disabled={props.busy}
+                      onClick={() => props.onRevert?.(c.oid)}
+                    >
+                      Revert
+                    </button>
+                  )}
+                  {props.onReset && (
+                    <>
+                      <button
+                        type="button"
+                        class="scm-link-btn"
+                        data-testid="scm-commit-reset-soft"
+                        disabled={props.busy}
+                        onClick={() => props.onReset?.(c.oid, "soft")}
+                      >
+                        Reset Soft…
+                      </button>
+                      <button
+                        type="button"
+                        class="scm-link-btn is-danger"
+                        data-testid="scm-commit-reset-mixed"
+                        disabled={props.busy}
+                        onClick={() =>
+                          props.onReset?.(c.oid, "mixed")}
+                      >
+                        Reset Mixed…
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
               {props.files === null && (
                 <div class="scm-dim scm-pad">Loading…</div>
               )}
@@ -392,6 +473,77 @@ export function WorktreeForm(props: {
         disabled={props.busy || !branch || !folder}
       >
         {create ? "Create Branch and Worktree" : "New Worktree"}
+      </button>
+    </form>
+  );
+}
+
+/** Repository tags list with delete action. */
+export function TagList(props: {
+  tags: ScmTag[];
+  busy: boolean;
+  onDelete(name: string): void;
+}) {
+  if (props.tags.length === 0) {
+    return <div class="scm-dim scm-pad">No tags.</div>;
+  }
+  return (
+    <div data-testid="scm-tags">
+      {props.tags.map((t) => (
+        <div class="scm-row" data-testid="scm-tag" key={t.name}>
+          <span class="scm-path" title={t.subject ?? t.oid}>
+            <b>{t.name}</b> <span class="scm-dim">{t.oid}</span>
+          </span>
+          <span class="scm-row-actions">
+            <button
+              type="button"
+              class="scm-link-btn is-danger"
+              data-testid="scm-tag-delete"
+              disabled={props.busy}
+              onClick={() =>
+                props.onDelete(t.name)}
+            >
+              Delete…
+            </button>
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Create a lightweight tag at HEAD. */
+export function TagForm(props: {
+  busy: boolean;
+  onCreate(name: string): void;
+}) {
+  const [name, setName] = useState("");
+  return (
+    <form
+      class="scm-form"
+      data-testid="scm-tag-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        props.onCreate(trimmed);
+        setName("");
+      }}
+    >
+      <input
+        class="scm-input"
+        data-testid="scm-tag-name"
+        placeholder="New tag name (e.g. v1.0.0)"
+        value={name}
+        onInput={(e) => setName((e.target as HTMLInputElement).value)}
+      />
+      <button
+        type="submit"
+        class="btn-quiet scm-btn"
+        data-testid="scm-tag-create"
+        disabled={props.busy || !name.trim()}
+      >
+        Create Tag
       </button>
     </form>
   );

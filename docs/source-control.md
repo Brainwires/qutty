@@ -21,12 +21,13 @@ it to another window, and it comes back when the workspace is restored.
 ## The panel
 
 - **Header**: the repository's name and the branch picker. In the picker you can
-  filter branches, switch to one (local or remote), or create a branch from
-  HEAD. If you have uncommitted changes, switching asks first. The header also
-  shows ahead / behind counts against the upstream, and has **Fetch**, **Pull**,
-  **Push**, **Sync** (pull, then push) and **Refresh**. A running remote
-  operation shows git's progress line and a **Cancel** button. Push publishes a
-  branch that has no upstream (`push -u origin HEAD`).
+  filter branches, switch to one (local or remote), **Merge** or **Rebase** onto
+  any branch, or create a branch from HEAD. If you have uncommitted changes,
+  switching asks first. The header also shows ahead / behind counts against the
+  upstream, and has **Fetch**, **Pull**, **Push**, **Sync** (pull, then push)
+  and **Refresh**. A running remote operation shows git's progress line and a
+  **Cancel** button. Push publishes a branch that has no upstream
+  (`push -u origin HEAD`).
 - **Commit box**: type the message. **Commit** commits the staged changes; ⌘↩
   (Ctrl+Enter on Linux) in the box does the same. That key is Maximize Tile
   everywhere else, and the box takes it only while it has the keyboard. The ▾
@@ -35,14 +36,16 @@ it to another window, and it comes back when the workspace is restored.
   Commit offers to stage everything and commit.
 - **Changes**, grouped into Merge Changes (conflicts), Staged Changes, Changes
   and Untracked. Each row shows its letter: M modified, A added, D deleted, R
-  renamed, T type changed, U untracked, C conflict. Hover a row for Open File
-  (the editor from Settings → Links), Reveal, Stage / Unstage and Discard. Each
-  group has Stage All, Unstage All or Discard All. Every discard asks first.
-  Untracked files go to the Trash where the OS has a `trash` command (macOS 15
-  and later, or `gio trash` on Linux). Otherwise Qutty asks once more and then
-  deletes them. If an agent tile in this repository changed a file and nobody
-  has reviewed the change in its Changes tab yet, the row wears an **agent**
-  badge.
+  renamed, T type changed, U untracked, C conflict. Merge Changes rows offer
+  inline **Ours**, **Theirs**, and **Both** conflict resolution (supporting
+  standard and `diff3` conflict markers) plus auto-staging. Hover any row for
+  **Edit in Qutty** (opens directly in Qutty's built-in Editor tile), Open File
+  (the external editor from Settings → Links), Reveal, Stage / Unstage and
+  Discard.
+- **History & Tags**: Filter commit history live by message, author, SHA, or
+  ref, and act on any commit directly with **Cherry-pick**, **Revert**, **Reset
+  Soft**, or **Reset Mixed**. Manage lightweight repository tags (create at
+  HEAD, delete) from the collapsible **Tags** section.
 - **Diff**: click a row to see its diff in the tile, unified or side by side. On
   a change, **Stage Hunk** and **Discard Hunk** (asks first) act on one hunk. On
   a staged file, **Unstage Hunk** does. Created, deleted, renamed and binary

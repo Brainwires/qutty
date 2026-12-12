@@ -23,6 +23,8 @@ const LOOKS = [
     "g.companion-bead.companion-bubbles circle.companion-bubble-ball",
   ],
   ["mooey", "g.companion-bead.companion-mooey .companion-mooey-muzzle"],
+  ["puppy", "g.companion-bead.companion-puppy .companion-puppy-nose"],
+  ["kitten", "g.companion-bead.companion-kitten .companion-kitten-whiskers"],
 ] as const;
 
 /** The companion as drawn: its look, mood and move, and whether `part` is in it. */
@@ -57,10 +59,10 @@ function closeBubble(app: App) {
 }
 
 suite("companion built-in looks", (test) => {
-  test("the picker lists Cutie, Bubbles and Mooey, each drawn by the look itself", async (app) => {
+  test("the picker lists Cutie, Bubbles, Mooey, Puppy and Kitten, each drawn by the look itself", async (app) => {
     await app.openSettings("companion");
     await waitFor(
-      () => app.exists(`${CHOICE}[data-value="mooey"]`),
+      () => app.exists(`${CHOICE}[data-value="kitten"]`),
       3000,
       "the built-in looks",
     );
@@ -81,20 +83,24 @@ suite("companion built-in looks", (test) => {
       CHOICE,
     );
     assertEquals(
-      choices.slice(0, 3).map((c) => [c.id, c.name, c.thumb]),
+      choices.slice(0, 5).map((c) => [c.id, c.name, c.thumb]),
       [
         ["cutie", "Cutie", "cutie"],
         ["bubbles", "Bubbles", "bubbles"],
         ["mooey", "Mooey", "mooey"],
+        ["puppy", "Puppy", "puppy"],
+        ["kitten", "Kitten", "kitten"],
       ],
     );
     // Cutie is the default; each thumbnail sits in its 56 px square.
-    assertEquals(choices.map((c) => c.checked).slice(0, 3), [
+    assertEquals(choices.map((c) => c.checked).slice(0, 5), [
       "true",
       "false",
       "false",
+      "false",
+      "false",
     ]);
-    for (const c of choices.slice(0, 3)) {
+    for (const c of choices.slice(0, 5)) {
       assertEquals(c.size, [56, 56], c.id);
     }
     await app.closeSettings();

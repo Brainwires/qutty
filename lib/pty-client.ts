@@ -31,6 +31,12 @@ import type ollamaExtension from "../desktop/ollama.ts";
 import type linksExtension from "../desktop/links.ts";
 import type { LinkEditRequest, LinkOpenRequest, LinkTarget } from "./links.ts";
 import { createDemoLinks } from "./links-demo.ts";
+import {
+  createDemoFileAssociations,
+  type FileAssociationGroupId,
+  type FileAssociationsStatus,
+  type SetFileAssociationsResult,
+} from "./file-associations.ts";
 import type skinsExtension from "../desktop/skins.ts";
 import type a11yExtension from "../desktop/os-a11y.ts";
 import {
@@ -124,6 +130,20 @@ import type { CompanionKeyService } from "./companion/keys.ts";
 import type { LooksBackend } from "./companion/looks.ts";
 import { createDemoLooks, type DemoLooks } from "./companion/looks-demo.ts";
 import type looksExtension from "../desktop/companion-looks.ts";
+import { createDemoRmd, type RmdBackend } from "./rmd/demo.ts";
+import type rmdExtension from "../desktop/rmd.ts";
+import {
+  createDemoRemote,
+  type RemoteBackend,
+  type VncStreamEvent,
+} from "./remote/demo.ts";
+import type remoteExtension from "../desktop/remote.ts";
+import { createDemoFleet, type FleetBackend } from "./fleet/demo.ts";
+import type fleetExtension from "../desktop/fleet.ts";
+import { createDemoEditor, type EditorBackend } from "./editor/demo.ts";
+import type editorExtension from "../desktop/editor.ts";
+import { createDemoUpdates, type UpdatesBackend } from "./updates/demo.ts";
+import type updatesExtension from "../desktop/updates.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -336,6 +356,12 @@ export interface PtyBackend {
   linkEditors(): Promise<string[]>;
   /** Run an editor command template on a file. */
   linkEdit(request: LinkEditRequest): Promise<void>;
+  /** Query OS default document opener status for Qutty's supported file formats. */
+  fileAssociationsStatus(): Promise<FileAssociationsStatus>;
+  /** Register Qutty as the OS default document opener for one or more format groups. */
+  setFileAssociations(
+    groups?: readonly FileAssociationGroupId[],
+  ): Promise<SetFileAssociationsResult>;
 
   // --- Skins (desktop/skins.ts) --------------------------------------------------------------
 
@@ -418,6 +444,10 @@ export interface PtyBackend {
   sshForwardCancel(args: SshForwardArgs): Promise<SshForwardStatus>;
   /** Replace a Qutty host's favourite forwards (its `# qutty:` metadata in qutty.conf). */
   sshSaveForwards(args: SshSaveForwardsArgs): Promise<SshHost>;
+  /** Probe a remote SSH host for live tmux sessions and running coding agents (read-only, BatchMode). */
+  sshProbe(
+    target: SshTarget,
+  ): Promise<import("./remote-machines.ts").RemoteMachineProbe>;
   /** Progress and completion of every transfer. Subscribe before starting one. */
   onTransfer(cb: (event: SshTransferEvent) => void): () => void;
 
@@ -602,6 +632,16 @@ export interface PtyBackend {
    * (desktop/companion-looks.ts; the demo's, in memory: lib/companion/looks-demo.ts).
    */
   readonly looks: LooksBackend;
+  /** Built-in ReachMyDevice client backend (desktop/rmd.ts; demo: lib/rmd/demo.ts). */
+  readonly rmd: RmdBackend;
+  /** Built-in VNC & Windows Remote Desktop (RDP) backend (desktop/remote.ts; demo: lib/remote/demo.ts). */
+  readonly remote: RemoteBackend;
+  /** Built-in Fleet awareness & dashboard backend (desktop/fleet.ts; demo: lib/fleet/demo.ts). */
+  readonly fleet: FleetBackend;
+  /** Built-in VS Code-style Editor backend (desktop/editor.ts; demo: lib/editor/demo.ts). */
+  readonly editor: EditorBackend;
+  /** Built-in Brainwires Install & Update Manager (desktop/updates.ts; demo: lib/updates/demo.ts). */
+  readonly updates: UpdatesBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -894,6 +934,11 @@ export function createDesktopBackend(
   const skins = desktopExtension<typeof skinsExtension>("skins");
   const a11y = desktopExtension<typeof a11yExtension>("a11y");
   const looks = desktopExtension<typeof looksExtension>("looks");
+  const rmd = desktopExtension<typeof rmdExtension>("rmd");
+  const remote = desktopExtension<typeof remoteExtension>("remote");
+  const fleet = desktopExtension<typeof fleetExtension>("fleet");
+  const editor = desktopExtension<typeof editorExtension>("editor");
+  const updates = desktopExtension<typeof updatesExtension>("updates");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1091,6 +1136,11 @@ export function createDesktopBackend(
     linkOpen: (request) => links.open(request),
     linkEditors: () => links.editors({}),
     linkEdit: (request) => links.edit(request),
+    fileAssociationsStatus: () => links.fileAssociationsStatus({}),
+    setFileAssociations: (groups) =>
+      links.setFileAssociations(
+        groups === undefined ? {} : { groups: [...groups] },
+      ),
     skins: {
       list: () => skins.list({}),
       get: (id) => skins.get({ id }),
@@ -1155,6 +1205,9 @@ export function createDesktopBackend(
     },
     async sshForwards(target) {
       return await ssh.sshForwards({ target });
+    },
+    async sshProbe(target) {
+      return await ssh.sshProbe({ target });
     },
     async sshForwardAdd(args) {
       return await ssh.sshForwardAdd(args);
@@ -1340,6 +1393,61 @@ export function createDesktopBackend(
       get: (id) => looks.get({ id }),
       create: () => looks.create({}),
       openFolder: () => looks.openFolder({}),
+    },
+    rmd: {
+      rmdSession: (serverUrl) => rmd.rmdSession({ serverUrl }),
+      rmdLogin: (args) => rmd.rmdLogin(args),
+      rmdLogout: (serverUrl) => rmd.rmdLogout({ serverUrl }),
+      rmdDevices: (serverUrl) => rmd.rmdDevices({ serverUrl }),
+      rmdRenameDevice: (args) => rmd.rmdRenameDevice(args),
+      rmdDeleteDevice: (args) => rmd.rmdDeleteDevice(args),
+      rmdIce: (serverUrl) => rmd.rmdIce({ serverUrl }),
+      rmdWsTicket: (serverUrl) => rmd.rmdWsTicket({ serverUrl }),
+    },
+    remote: {
+      remoteList: () => remote.remoteList({}),
+      remoteClients: () => remote.remoteClients({}),
+      remoteSaveVnc: (conn, password) =>
+        remote.remoteSaveVnc({
+          conn,
+          ...(password !== undefined ? { password } : {}),
+        }),
+      remoteDeleteVnc: (id) => remote.remoteDeleteVnc({ id }),
+      remoteSaveRdp: (conn, password) =>
+        remote.remoteSaveRdp({
+          conn,
+          ...(password !== undefined ? { password } : {}),
+        }),
+      remoteDeleteRdp: (id) => remote.remoteDeleteRdp({ id }),
+      remoteLaunchRdp: (id) => remote.remoteLaunchRdp({ id }),
+      remoteLaunchVncExternal: (args) => remote.remoteLaunchVncExternal(args),
+      remoteVncConnect: (args) => remote.remoteVncConnect(args),
+      remoteVncSend: (sessionId, dataBase64) =>
+        remote.remoteVncSend({ sessionId, dataBase64 }),
+      remoteVncDisconnect: (sessionId) =>
+        remote.remoteVncDisconnect({ sessionId }),
+      remoteVncSavedPassword: (connectionId) =>
+        remote.remoteVncSavedPassword({ connectionId }),
+      onRemoteVnc: (cb) =>
+        onDesktopEvent<VncStreamEvent>("remote", "vncData", cb),
+    },
+    fleet: {
+      fleetSnapshot: () => fleet.fleetSnapshot({}),
+      fleetEvents: (limit) =>
+        fleet.fleetEvents(limit !== undefined ? { limit } : {}),
+      fleetMachines: () => fleet.fleetMachines({}),
+      fleetRerunFailed: (args) => fleet.fleetRerunFailed(args),
+      fleetCancelRun: (args) => fleet.fleetCancelRun(args),
+      fleetOpenApp: () => fleet.fleetOpenApp({}),
+    },
+    editor: {
+      editorRead: (path) => editor.editorRead({ path }),
+      editorWrite: (path, base64) => editor.editorWrite({ path, base64 }),
+      editorListDir: (path) => editor.editorListDir({ path }),
+    },
+    updates: {
+      updatesCheck: (force) =>
+        updates.updatesCheck(force !== undefined ? { force } : {}),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2317,6 +2425,7 @@ export function createDemoBackend(): PtyBackend {
   const ollama = createDemoOllama();
   const installs = createDemoInstalls();
   const links = createDemoLinks();
+  const fileAssocs = createDemoFileAssociations();
   const skins = createDemoSkins();
   const demoLooks: DemoLooks = createDemoLooks();
   // The e2e suite adds the looks it read from disk through desktop/companion-looks.ts.
@@ -2603,6 +2712,9 @@ export function createDemoBackend(): PtyBackend {
     linkOpen: (request) => links.open(request),
     linkEditors: () => links.editors(),
     linkEdit: (request) => links.edit(request),
+    fileAssociationsStatus: () => fileAssocs.status(),
+    setFileAssociations: (groups) =>
+      fileAssocs.set(groups ?? ["text", "markdown", "source", "web", "data"]),
     skins,
     osA11y: () => Promise.resolve({ ...UNKNOWN_A11Y }),
     scm: createDemoScm(),
@@ -2632,6 +2744,7 @@ export function createDemoBackend(): PtyBackend {
     sshList: (args) => ssh.sshList(args),
     sshCancel: (transferId) => ssh.sshCancel(transferId),
     sshForwards: (target) => ssh.sshForwards(target),
+    sshProbe: (target) => ssh.sshProbe(target),
     sshForwardAdd: (args) => ssh.sshForwardAdd(args),
     sshForwardCancel: (args) => ssh.sshForwardCancel(args),
     sshSaveForwards: (args) => ssh.sshSaveForwards(args),
@@ -2693,6 +2806,11 @@ export function createDemoBackend(): PtyBackend {
     },
     onCompanionDockDrop: (cb) => dockDrops.on(cb),
     looks: demoLooks,
+    rmd: createDemoRmd(),
+    remote: createDemoRemote(),
+    fleet: createDemoFleet(),
+    editor: createDemoEditor(),
+    updates: createDemoUpdates(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

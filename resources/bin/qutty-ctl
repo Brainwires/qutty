@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# qutty-ctl: automate a running Qutty desktop instance from the shell, macOS AppleScript
+# (`do shell script`), or macOS Shortcuts ("Run Shell Script"). Installed to ~/.qutty/bin by Qutty.
+#
+# Usage:
+#   qutty-ctl list-tiles
+#   qutty-ctl new-tile [--profile <id>] [--command <cmd>]
+#   qutty-ctl focus-tile <tile>
+#   qutty-ctl close-tile <tile>
+#   qutty-ctl input [--submit] <tile> <text...>
+#   qutty-ctl send-key <tile> <enter|tab|escape|up|down|left|right|ctrl-c|ctrl-d|ctrl-l|ctrl-z>
+#   qutty-ctl open-url <https://...>
+#   qutty-ctl applescript
+
+set -euo pipefail
+
+json_str() {
+  local s
+  s="$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013\014\016-\037')"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\t'/\\t}"
+  s="${s//$'\n'/\\n}"
+  printf '"%s"' "$s"
+}
+
+# Find a live Qutty hub socket: prefer $QUTTY_SOCK, else scan this user's per-user socket folder.
+discover_sock() {
+  if [ -n "${QUTTY_SOCK:-}" ] && [ -S "$QUTTY_SOCK" ]; then
+    printf '%s' "$QUTTY_SOCK"
+    return 0
+  fi
+  local uid base dir pid sock
+  uid="$(id -u)"
+  for base in "${TMPDIR:-}" /tmp; do
+    [ -n "$base" ] || continue
+    base="${base%/}/qutty-${uid}"
+    [ -d "$base" ] || continue
+    for dir in "$base"/*; do
+      [ -d "$dir" ] || continue
+      pid="${dir##*/}"
+      case "$pid" in '' | *[!0-9]*) continue ;; esac
+      kill -0 "$pid" 2>/dev/null || continue
+      for sock in "$dir"/*.sock; do
+        if [ -S "$sock" ]; then
+          printf '%s' "$sock"
+          return 0
+        fi
+      done
+    done
+  done
+  return 1
+}
+
+send_ctl() {
+  local payload="$1" reply=""
+  if [ -n "${QUTTY_HUB:-}" ] && [ -n "${QUTTY_TILE_TOKEN:-}" ]; then
+    local host="${QUTTY_HUB%:*}" port="${QUTTY_HUB##*:}"
+    if exec 3<>"/dev/tcp/$host/$port" 2>/dev/null; then
+      printf '%s\n%s\n' "$QUTTY_TILE_TOKEN" "$payload" >&3
+      IFS= read -r -t 15 reply <&3 || true
+      exec 3>&-
+    elif command -v nc >/dev/null 2>&1; then
+      reply="$(printf '%s\n%s\n' "$QUTTY_TILE_TOKEN" "$payload" | nc -w 15 "$host" "$port" 2>/dev/null | head -n 1)"
+    fi
+  else
+    local sock
+    if ! sock="$(discover_sock)"; then
+      echo "qutty-ctl: no running Qutty hub socket found" >&2
+      exit 1
+    fi
+    if command -v nc >/dev/null 2>&1 && nc -h 2>&1 | grep -q -- '-U'; then
+      reply="$(printf '%s\n' "$payload" | nc -w 15 -U "$sock" 2>/dev/null | head -n 1)"
+    elif command -v socat >/dev/null 2>&1; then
+      reply="$(printf '%s\n' "$payload" | socat -t 15 - "UNIX-CONNECT:$sock" 2>/dev/null | head -n 1)"
+    else
+      echo "qutty-ctl: need nc (-U) or socat to talk to $sock" >&2
+      exit 1
+    fi
+  fi
+  if [ -z "$reply" ]; then
+    echo "qutty-ctl: empty reply from Qutty hub" >&2
+    exit 1
+  fi
+  printf '%s\n' "$reply"
+  case "$reply" in
+    *'"ok":false'* | *'"error":'*) exit 1 ;;
+  esac
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  list-tiles)
+    send_ctl '{"qutty":"ctl","op":"list-tiles"}'
+    ;;
+  new-tile)
+    profile_json=""
+    command_json=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --profile) profile_json=",\"profile\":$(json_str "${2:-}")"; shift 2 ;;
+        --command) command_json=",\"command\":$(json_str "${2:-}")"; shift 2 ;;
+        *) echo "usage: qutty-ctl new-tile [--profile <id>] [--command <cmd>]" >&2; exit 2 ;;
+      esac
+    done
+    send_ctl "{\"qutty\":\"ctl\",\"op\":\"new-tile\"${profile_json}${command_json}}"
+    ;;
+  focus-tile)
+    [ -n "${1:-}" ] || { echo "usage: qutty-ctl focus-tile <tile>" >&2; exit 2; }
+    send_ctl "{\"qutty\":\"ctl\",\"op\":\"focus-tile\",\"tile\":$(json_str "$1")}"
+    ;;
+  close-tile)
+    [ -n "${1:-}" ] || { echo "usage: qutty-ctl close-tile <tile>" >&2; exit 2; }
+    send_ctl "{\"qutty\":\"ctl\",\"op\":\"close-tile\",\"tile\":$(json_str "$1")}"
+    ;;
+  input)
+    submit="false"
+    if [ "${1:-}" = "--submit" ]; then submit="true"; shift; fi
+    tile="${1:-}"
+    shift 2>/dev/null || true
+    text="$*"
+    [ -n "$tile" ] || { echo "usage: qutty-ctl input [--submit] <tile> <text...>" >&2; exit 2; }
+    send_ctl "{\"qutty\":\"ctl\",\"op\":\"input\",\"tile\":$(json_str "$tile"),\"text\":$(json_str "$text"),\"submit\":$submit}"
+    ;;
+  send-key)
+    [ -n "${1:-}" ] && [ -n "${2:-}" ] || { echo "usage: qutty-ctl send-key <tile> <key>" >&2; exit 2; }
+    send_ctl "{\"qutty\":\"ctl\",\"op\":\"send-key\",\"tile\":$(json_str "$1"),\"key\":$(json_str "$2")}"
+    ;;
+  open-url)
+    [ -n "${1:-}" ] || { echo "usage: qutty-ctl open-url <url>" >&2; exit 2; }
+    send_ctl "{\"qutty\":\"ctl\",\"op\":\"open-url\",\"url\":$(json_str "$1")}"
+    ;;
+  applescript)
+    cat <<'EOF'
+-- Qutty automation via AppleScript / macOS Shortcuts
+set tilesJson to do shell script "$HOME/.qutty/bin/qutty-ctl list-tiles"
+do shell script "$HOME/.qutty/bin/qutty-ctl new-tile --command 'git status'"
+do shell script "$HOME/.qutty/bin/qutty-ctl input --submit t1 'echo hello from AppleScript'"
+EOF
+    ;;
+  *)
+    echo "usage: qutty-ctl <list-tiles|new-tile|focus-tile|close-tile|input|send-key|open-url|applescript>" >&2
+    exit 2
+    ;;
+esac

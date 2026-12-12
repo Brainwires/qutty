@@ -221,6 +221,8 @@ export function withBackendSpy(
       spy.links.push({ kind: "edit", ...request });
       return backend.linkEdit(request);
     },
+    fileAssociationsStatus: () => backend.fileAssociationsStatus(),
+    setFileAssociations: (groups) => backend.setFileAssociations(groups),
     skins: backend.skins,
     // The e2e suite plays an OS accessibility reading by setting `window.__e2eOsA11y` and
     // focusing the window (app/use-ui-scale.ts reads again on focus).
@@ -247,6 +249,7 @@ export function withBackendSpy(
     sshList: (args) => backend.sshList(args),
     sshCancel: (transferId) => backend.sshCancel(transferId),
     sshForwards: (target) => backend.sshForwards(target),
+    sshProbe: (target) => backend.sshProbe(target),
     sshForwardAdd: (args) => backend.sshForwardAdd(args),
     sshForwardCancel: (args) => backend.sshForwardCancel(args),
     sshSaveForwards: (args) => backend.sshSaveForwards(args),
@@ -303,6 +306,11 @@ export function withBackendSpy(
     companionDockDrop: (grab) => backend.companionDockDrop(grab),
     onCompanionDockDrop: (cb) => backend.onCompanionDockDrop(cb),
     looks: backend.looks,
+    rmd: backend.rmd,
+    remote: backend.remote,
+    fleet: backend.fleet,
+    editor: backend.editor,
+    updates: backend.updates,
     agentStart: (req) => backend.agentStart(req),
     agentSend: (id, message) => backend.agentSend(id, message),
     agentInterrupt: (id) => backend.agentInterrupt(id),

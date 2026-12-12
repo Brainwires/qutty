@@ -22,6 +22,12 @@ import {
 } from "denext";
 import { type LayoutOptions, PATTERN_INFO } from "../lib/layout/mod.ts";
 import { KeybindSettings } from "./keybind-settings.tsx";
+import { PluginSettings } from "./plugin-settings.tsx";
+import { UpdatesPanel, type UpdatesPanelProps } from "./updates-panel.tsx";
+import {
+  DiagnosticsSettings,
+  ShaderSettings,
+} from "./diagnostics-settings.tsx";
 import { type KeyPlatform, shortcutDocs } from "../lib/workspace/keys.ts";
 import { appIconPlace } from "../lib/os-labels.ts";
 import {
@@ -85,6 +91,7 @@ import type { PtyBackend } from "../lib/pty-client.ts";
 import type { LinkSettings } from "../lib/links.ts";
 import { LinksSettingsSection } from "./links-settings.tsx";
 import { BrowserSettingsSection } from "./browser-settings.tsx";
+import { FileAssociationsSettingsSection } from "./file-associations-settings.tsx";
 import { SitePermissionsSection } from "./site-permissions-settings.tsx";
 import { ProfileSettingsSection } from "./profile-settings.tsx";
 import { PasskeySettingsSection } from "./passkey-settings.tsx";
@@ -105,6 +112,10 @@ import type { MonitorSettings } from "../lib/sysstats.ts";
 export interface SettingsPanelProps {
   settings: Settings;
   platform: KeyPlatform;
+  /** Live tile count for the Diagnostics report summary. */
+  tileCount?: number;
+  /** Brainwires Updates & Install Manager (Qutty, Denext CLI + Runtime, Fleet). */
+  updates?: UpdatesPanelProps;
   onLayout(patch: Partial<LayoutOptions>): void;
   /** This workspace's view. */
   view: ViewMode;
@@ -551,6 +562,27 @@ export function SettingsPanel(props: SettingsPanelProps) {
         >
           <KeybindSettings platform={props.platform} />
         </SettingsGroup>
+        {props.updates && (
+          <SettingsGroup
+            title="Updates & Brainwires tools"
+            testid="updates-section"
+          >
+            <UpdatesPanel {...props.updates} />
+          </SettingsGroup>
+        )}
+        <SettingsGroup title="Plugins" testid="plugins-section">
+          <PluginSettings />
+        </SettingsGroup>
+        <SettingsGroup
+          title="Diagnostics & crash reports"
+          testid="diagnostics-section"
+        >
+          <DiagnosticsSettings
+            platform={props.platform}
+            tileCount={props.tileCount ?? 0}
+            theme={props.settings.theme}
+          />
+        </SettingsGroup>
         {props.onTour && (
           <SettingsGroup title="Tour" testid="tour-section">
             <div class="field">
@@ -748,6 +780,12 @@ export function SettingsPanel(props: SettingsPanelProps) {
             </span>
           </div>
         </SettingsGroup>
+        <SettingsGroup
+          title="Terminal shaders & effects"
+          testid="shaders-section"
+        >
+          <ShaderSettings />
+        </SettingsGroup>
       </>
     ),
     layout: (
@@ -858,6 +896,12 @@ export function SettingsPanel(props: SettingsPanelProps) {
             platform={props.platform}
             onChange={props.onLinks}
           />
+        </SettingsGroup>
+        <SettingsGroup
+          title="Document associations"
+          testid="file-associations-section"
+        >
+          <FileAssociationsSettingsSection backend={props.backend} />
         </SettingsGroup>
         <SettingsGroup title="Profiles" testid="profiles-section">
           <ProfileSettingsSection />

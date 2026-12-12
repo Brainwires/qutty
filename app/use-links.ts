@@ -115,6 +115,10 @@ export function useLinks(opts: UseLinksOptions) {
   };
   const reveal = (path: string) =>
     void backend()?.linkOpen({ kind: "reveal", path }).catch(warn("reveal"));
+  const quickLook = (path: string) =>
+    void backend()?.linkOpen({ kind: "quicklook", path }).catch(
+      warn("quicklook"),
+    );
   const openFile = (path: string) =>
     void backend()?.linkOpen({ kind: "open", path }).catch(warn("open"));
 
@@ -191,6 +195,13 @@ export function useLinks(opts: UseLinksOptions) {
         return [
           ...(hit.isDir ? [] : [
             { action: "open", label: "Open", run: () => openFile(hit.path) },
+            ...(optsRef.current.platform === "mac"
+              ? [{
+                action: "quicklook",
+                label: "Quick Look",
+                run: () => quickLook(hit.path),
+              }]
+              : []),
             ...(hit.line === undefined ? [] : [{
               action: "edit",
               label: `Open in editor at line ${hit.line}`,
@@ -245,6 +256,8 @@ export function useLinks(opts: UseLinksOptions) {
     openInBrowser: openUrl,
     /** Open a local file at a line in the editor Settings → Links picks (an agent's Changes). */
     openInEditor: (path: string, line?: number) => void edit(path, line),
+    /** Reveal a local folder or file in Finder / the OS file manager. */
+    revealPath: reveal,
     closeMenu() {
       setMenu(null);
       optsRef.current.refocus();

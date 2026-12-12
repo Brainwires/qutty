@@ -250,3 +250,28 @@ Deno.test("tile order: the session snapshot keeps it; a restore completes it", (
   });
   assertEquals(junk.order, plan.mru);
 });
+
+Deno.test("tile order: moveFocusedSlot moves the focused tile to next/previous slot and skips minimized tiles", () => {
+  let s = inPlace();
+  // Initial order is ["d", "c", "b", "a"], focused is "d"
+  assertEquals(s.order, ["d", "c", "b", "a"]);
+  s = reduce(s, { type: "moveFocusedSlot", dir: "next" });
+  assertEquals(s.order, ["c", "d", "b", "a"]);
+  assertEquals(s.focusedId, "d");
+
+  // Minimize "b", moving "d" next skips "b" and swaps with "a"
+  s = reduce(s, { type: "minimize", id: "b", now: 10 });
+  s = reduce(s, { type: "moveFocusedSlot", dir: "next" });
+  assertEquals(s.order, ["c", "a", "b", "d"]);
+
+  // Moving prev swaps "d" back with "a"
+  s = reduce(s, { type: "moveFocusedSlot", dir: "prev" });
+  assertEquals(s.order, ["c", "d", "b", "a"]);
+
+  // Moving from focusToMain=true disables focusToMain cleanly first
+  const mruState = run([add("x"), add("y"), add("z")]);
+  assertEquals(mruState.settings.focusToMain, true);
+  const moved = reduce(mruState, { type: "moveFocusedSlot", dir: "next" });
+  assertEquals(moved.settings.focusToMain, false);
+  assertEquals(moved.order, ["y", "z", "x"]);
+});

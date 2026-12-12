@@ -1,0 +1,570 @@
+// VNC (all RFB servers) + Windows Remote Desktop (RDP) desktop extension (`remote`).
+//
+// - Persists saved VNC and RDP connections in `<appSupportDir>/remote-connections.json` via libc.
+// - Stores optional VNC/RDP passwords exclusively in the OS secure store (`ctx.secureStore`).
+// - Bridges binary TCP VNC (`host:port`) sessions for the built-in RFB 3.8 viewer tile via
+//   `desktop/tcp-client.ts` (zero `--allow-net` needed).
+// - Launches native RDP clients across Windows (`mstsc.exe`), macOS (`Windows App` / `FreeRDP`),
+//   and Linux (`xfreerdp3` / `xfreerdp` / `wlfreerdp` / `remmina`) as well as external `vnc://`.
+
+import { defineDesktopExtension } from "denext/desktop";
+import { emptyInput, objectSchema, optInt, optStr, str } from "./schema.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
+import { unlinkPath } from "./hub-socket.ts";
+import { type CommandRunner, helperRunner } from "./ollama.ts";
+import { findProgram } from "./run-command.ts";
+import { type HostOs, hostOs, tempDir } from "./os/env.ts";
+import { shellOpen } from "./os/win32.ts";
+import { connectRawTcp, type RawTcpConn } from "./tcp-client.ts";
+import {
+  type DetectedRemoteClients,
+  type RdpConnection,
+  type RemoteConnectionsFile,
+  sanitizeConnectionsFile,
+  sanitizeRdpConnection,
+  sanitizeVncConnection,
+  type VncConnection,
+  vncExternalUrl,
+} from "../lib/remote/store.ts";
+import { freerdpArgv, generateRdpFile } from "../lib/remote/rdp.ts";
+import type { VncStreamEvent } from "../lib/remote/demo.ts";
+
+const enc = new TextEncoder();
+
+interface SecretBag {
+  get(key: string): Promise<string | null | undefined>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function pathExists(path: string): boolean {
+  try {
+    Deno.statSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export class RemoteService {
+  #filePath: string;
+  #dir: string;
+  #runner: CommandRunner;
+  #find: (name: string) => Promise<string | undefined>;
+  #os: HostOs;
+  #secrets: SecretBag | undefined;
+  #connectTcp: (host: string, port: number) => Promise<RawTcpConn>;
+  #emit: (ev: VncStreamEvent) => void;
+  #sessions = new Map<string, RawTcpConn>();
+  #seq = 0;
+
+  constructor(opts: {
+    dir: string;
+    runner: CommandRunner;
+    find?: (name: string) => Promise<string | undefined>;
+    os?: HostOs;
+    secrets?: SecretBag;
+    connectTcp?: (host: string, port: number) => Promise<RawTcpConn>;
+    emit: (ev: VncStreamEvent) => void;
+  }) {
+    this.#dir = opts.dir.replace(/[\\/]+$/, "");
+    this.#filePath = `${this.#dir}/remote-connections.json`;
+    this.#runner = opts.runner;
+    this.#find = opts.find ?? ((name) => findProgram(name));
+    this.#os = opts.os ?? hostOs;
+    this.#secrets = opts.secrets;
+    this.#connectTcp = opts.connectTcp ?? connectRawTcp;
+    this.#emit = opts.emit;
+  }
+
+  #read(): RemoteConnectionsFile {
+    try {
+      const txt = Deno.readTextFileSync(this.#filePath);
+      return sanitizeConnectionsFile(JSON.parse(txt));
+    } catch {
+      return { version: 1, vnc: [], rdp: [] };
+    }
+  }
+
+  #write(data: RemoteConnectionsFile): void {
+    ensureDir(this.#dir, 0o700);
+    writeFileAtomic(
+      this.#filePath,
+      enc.encode(`${JSON.stringify(data, null, 2)}\n`),
+      0o600,
+    );
+  }
+
+  list(): RemoteConnectionsFile {
+    return this.#read();
+  }
+
+  async clients(): Promise<DetectedRemoteClients> {
+    const rdp: string[] = [];
+    const vnc: string[] = ["Built-in RFB 3.8"];
+    if (this.#os === "darwin") {
+      vnc.push("macOS Screen Sharing");
+      if (pathExists("/Applications/Windows App.app")) rdp.push("Windows App");
+      else if (pathExists("/Applications/Microsoft Remote Desktop.app")) {
+        rdp.push("Microsoft Remote Desktop");
+      }
+      for (const bin of ["xfreerdp3", "xfreerdp", "sdl-freerdp"]) {
+        if (await this.#find(bin)) {
+          rdp.push(bin);
+          break;
+        }
+      }
+    } else if (this.#os === "windows") {
+      rdp.push("mstsc.exe");
+      if (await this.#find("vncviewer")) vnc.push("vncviewer");
+    } else {
+      for (const bin of ["xfreerdp3", "xfreerdp", "wlfreerdp", "sdl-freerdp"]) {
+        if (await this.#find(bin)) rdp.push(bin);
+      }
+      if (await this.#find("remmina")) rdp.push("remmina");
+      if (await this.#find("vncviewer")) vnc.push("vncviewer");
+    }
+    return { os: this.#os, rdp, vnc };
+  }
+
+  async saveVnc(
+    raw: VncConnection,
+    password?: string,
+  ): Promise<VncConnection> {
+    const clean = sanitizeVncConnection(raw);
+    if (!clean) throw new Error("Invalid VNC connection settings");
+    const cur = this.#read();
+    const existing = cur.vnc.find((c) => c.id === clean.id);
+    let hasPassword = existing?.hasPassword === true;
+    if (password !== undefined && this.#secrets) {
+      if (password.length > 0) {
+        await this.#secrets.set(`vnc:${clean.id}`, password);
+        hasPassword = true;
+      } else {
+        await this.#secrets.delete(`vnc:${clean.id}`);
+        hasPassword = false;
+      }
+    }
+    const next: VncConnection = {
+      ...clean,
+      ...(hasPassword ? { hasPassword: true } : {}),
+    };
+    cur.vnc = [...cur.vnc.filter((c) => c.id !== next.id), next];
+    this.#write(cur);
+    return next;
+  }
+
+  async deleteVnc(id: string): Promise<void> {
+    const cur = this.#read();
+    cur.vnc = cur.vnc.filter((c) => c.id !== id);
+    this.#write(cur);
+    await this.#secrets?.delete(`vnc:${id}`).catch(() => {});
+  }
+
+  async saveRdp(
+    raw: RdpConnection,
+    password?: string,
+  ): Promise<RdpConnection> {
+    const clean = sanitizeRdpConnection(raw);
+    if (!clean) throw new Error("Invalid RDP connection settings");
+    const cur = this.#read();
+    const existing = cur.rdp.find((c) => c.id === clean.id);
+    let hasPassword = existing?.hasPassword === true;
+    if (password !== undefined && this.#secrets) {
+      if (password.length > 0) {
+        await this.#secrets.set(`rdp:${clean.id}`, password);
+        hasPassword = true;
+      } else {
+        await this.#secrets.delete(`rdp:${clean.id}`);
+        hasPassword = false;
+      }
+    }
+    const next: RdpConnection = {
+      ...clean,
+      ...(hasPassword ? { hasPassword: true } : {}),
+    };
+    cur.rdp = [...cur.rdp.filter((c) => c.id !== next.id), next];
+    this.#write(cur);
+    return next;
+  }
+
+  async deleteRdp(id: string): Promise<void> {
+    const cur = this.#read();
+    cur.rdp = cur.rdp.filter((c) => c.id !== id);
+    this.#write(cur);
+    await this.#secrets?.delete(`rdp:${id}`).catch(() => {});
+  }
+
+  async vncSavedPassword(connectionId: string): Promise<{ password?: string }> {
+    const pw = await this.#secrets?.get(`vnc:${connectionId}`).catch(() =>
+      undefined
+    );
+    return pw ? { password: pw } : {};
+  }
+
+  async launchRdp(id: string): Promise<{ launcher: string }> {
+    const cur = this.#read();
+    const conn = cur.rdp.find((c) => c.id === id);
+    if (!conn) throw new Error("RDP connection not found");
+
+    // Update lastConnectedAt
+    conn.lastConnectedAt = Date.now();
+    this.#write(cur);
+
+    const rdpText = generateRdpFile(conn);
+    const tmp = tempDir().replace(/[\\/]+$/, "");
+    const rdpPath = `${tmp}/qutty-rdp-${Deno.pid}-${++this.#seq}.rdp`;
+
+    if (this.#os === "windows") {
+      writeFileAtomic(rdpPath, enc.encode(rdpText), 0o600);
+      setTimeout(() => {
+        try {
+          unlinkPath(rdpPath);
+        } catch { /* cleaned */ }
+      }, 30_000);
+      shellOpen(rdpPath);
+      return { launcher: "mstsc.exe" };
+    }
+
+    if (this.#os === "darwin") {
+      const hasWinApp = pathExists("/Applications/Windows App.app") ||
+        pathExists("/Applications/Microsoft Remote Desktop.app");
+      if (hasWinApp) {
+        writeFileAtomic(rdpPath, enc.encode(rdpText), 0o600);
+        setTimeout(() => {
+          try {
+            unlinkPath(rdpPath);
+          } catch { /* cleaned */ }
+        }, 30_000);
+        const r = await this.#runner.run("/usr/bin/open", [rdpPath], {
+          timeoutMs: 15_000,
+        });
+        if (r.code !== 0) {
+          throw new Error(`Could not launch Windows App (exit ${r.code})`);
+        }
+        return { launcher: "Windows App" };
+      }
+      for (const bin of ["xfreerdp3", "xfreerdp", "sdl-freerdp"]) {
+        const prog = await this.#find(bin);
+        if (prog) {
+          void this.#runner.run(prog, freerdpArgv(conn), {
+            timeoutMs: 3_600_000,
+          }).catch(() => {});
+          return { launcher: bin };
+        }
+      }
+      // Fallback: still open .rdp via macOS default handler (shows helpful OS app dialog if none)
+      writeFileAtomic(rdpPath, enc.encode(rdpText), 0o600);
+      setTimeout(() => {
+        try {
+          unlinkPath(rdpPath);
+        } catch { /* cleaned */ }
+      }, 30_000);
+      const r = await this.#runner.run("/usr/bin/open", [rdpPath], {
+        timeoutMs: 15_000,
+      });
+      if (r.code !== 0) {
+        throw new Error(
+          "No RDP client found. Install Microsoft Windows App (Mac App Store) or FreeRDP (`brew install freerdp`).",
+        );
+      }
+      return { launcher: "open" };
+    }
+
+    // Linux: prefer FreeRDP, then Remmina, then xdg-open on `.rdp`
+    for (const bin of ["xfreerdp3", "xfreerdp", "wlfreerdp", "sdl-freerdp"]) {
+      const prog = await this.#find(bin);
+      if (prog) {
+        void this.#runner.run(prog, freerdpArgv(conn), {
+          timeoutMs: 3_600_000,
+        }).catch(() => {});
+        return { launcher: bin };
+      }
+    }
+    const remmina = await this.#find("remmina");
+    if (remmina) {
+      writeFileAtomic(rdpPath, enc.encode(rdpText), 0o600);
+      setTimeout(() => {
+        try {
+          unlinkPath(rdpPath);
+        } catch { /* cleaned */ }
+      }, 30_000);
+      void this.#runner.run(remmina, ["-c", rdpPath], { timeoutMs: 3_600_000 })
+        .catch(() => {});
+      return { launcher: "remmina" };
+    }
+    throw new Error(
+      "No RDP client found. Install FreeRDP (`sudo apt install freerdp3-x11` or `freerdp2-x11`) or Remmina.",
+    );
+  }
+
+  async launchVncExternal(args: {
+    host: string;
+    port: number;
+    username?: string;
+  }): Promise<void> {
+    const url = vncExternalUrl(args);
+    if (this.#os === "windows") {
+      shellOpen(url);
+      return;
+    }
+    if (this.#os === "darwin") {
+      const r = await this.#runner.run("/usr/bin/open", [url], {
+        timeoutMs: 15_000,
+      });
+      if (r.code !== 0) throw new Error(`open exited with ${r.code}`);
+      return;
+    }
+    const vncviewer = await this.#find("vncviewer");
+    if (vncviewer) {
+      void this.#runner.run(vncviewer, [`${args.host}:${args.port}`], {
+        timeoutMs: 3_600_000,
+      }).catch(() => {});
+      return;
+    }
+    const xdg = await this.#find("xdg-open");
+    if (!xdg) {
+      throw new Error("No external VNC viewer found (install vncviewer)");
+    }
+    await this.#runner.run(xdg, [url], { timeoutMs: 15_000 });
+  }
+
+  async vncConnect(args: {
+    host: string;
+    port: number;
+    connectionId?: string;
+  }): Promise<{ sessionId: string; hasSavedPassword: boolean }> {
+    const conn = await this.#connectTcp(args.host, args.port);
+    const sessionId = `vnc-${Date.now()}-${++this.#seq}`;
+    this.#sessions.set(sessionId, conn);
+
+    let hasSavedPassword = false;
+    if (args.connectionId) {
+      const pw = await this.#secrets?.get(`vnc:${args.connectionId}`).catch(
+        () => undefined,
+      );
+      hasSavedPassword = Boolean(pw);
+      // Update lastConnectedAt
+      const cur = this.#read();
+      const entry = cur.vnc.find((c) => c.id === args.connectionId);
+      if (entry) {
+        entry.lastConnectedAt = Date.now();
+        this.#write(cur);
+      }
+    }
+
+    // Pump incoming RFB bytes to the page as base64 chunks
+    void (async () => {
+      try {
+        while (this.#sessions.get(sessionId) === conn) {
+          const chunk = await conn.read();
+          if (!chunk) break;
+          this.#emit({
+            sessionId,
+            kind: "data",
+            dataBase64: bytesToBase64(chunk),
+          });
+        }
+        if (this.#sessions.get(sessionId) === conn) {
+          this.#sessions.delete(sessionId);
+          this.#emit({ sessionId, kind: "close" });
+        }
+      } catch (e) {
+        if (this.#sessions.get(sessionId) === conn) {
+          this.#sessions.delete(sessionId);
+          this.#emit({
+            sessionId,
+            kind: "error",
+            message: e instanceof Error ? e.message : String(e),
+          });
+        }
+      } finally {
+        conn.close();
+      }
+    })();
+
+    return { sessionId, hasSavedPassword };
+  }
+
+  async vncSend(sessionId: string, dataBase64: string): Promise<void> {
+    const conn = this.#sessions.get(sessionId);
+    if (!conn) return;
+    await conn.write(base64ToBytes(dataBase64));
+  }
+
+  vncDisconnect(sessionId: string): void {
+    const conn = this.#sessions.get(sessionId);
+    if (!conn) return;
+    this.#sessions.delete(sessionId);
+    conn.close();
+  }
+}
+
+let service: RemoteService | undefined;
+
+function requireService(): RemoteService {
+  if (!service) throw new Error("remote connections service not initialized");
+  return service;
+}
+
+const idInput = objectSchema<{ id: string }>((v, issues) => ({
+  id: str(v, "id", issues, 64),
+}));
+
+const saveVncInput = objectSchema<{ conn: VncConnection; password?: string }>(
+  (v, issues) => ({
+    conn: v.conn as VncConnection,
+    ...(typeof v.password === "string" ? { password: v.password } : {}),
+    ...(v.conn && typeof v.conn === "object" ? {} : (() => {
+      issues.push({ message: "conn object required", path: ["conn"] });
+      return {};
+    })()),
+  }),
+);
+
+const saveRdpInput = objectSchema<{ conn: RdpConnection; password?: string }>(
+  (v, issues) => ({
+    conn: v.conn as RdpConnection,
+    ...(typeof v.password === "string" ? { password: v.password } : {}),
+    ...(v.conn && typeof v.conn === "object" ? {} : (() => {
+      issues.push({ message: "conn object required", path: ["conn"] });
+      return {};
+    })()),
+  }),
+);
+
+const vncExtInput = objectSchema<
+  { host: string; port: number; username?: string }
+>((v, issues) => ({
+  host: str(v, "host", issues, 253),
+  port: optInt(v, "port", issues, 1, 65535) ?? 5900,
+  username: optStr(v, "username", issues, 128),
+}));
+
+const vncConnectInput = objectSchema<
+  { host: string; port: number; connectionId?: string }
+>((v, issues) => ({
+  host: str(v, "host", issues, 253),
+  port: optInt(v, "port", issues, 1, 65535) ?? 5900,
+  connectionId: optStr(v, "connectionId", issues, 64),
+}));
+
+const vncSendInput = objectSchema<{ sessionId: string; dataBase64: string }>(
+  (v, issues) => ({
+    sessionId: str(v, "sessionId", issues, 128),
+    dataBase64: str(v, "dataBase64", issues, 2_000_000),
+  }),
+);
+
+const vncSessionInput = objectSchema<{ sessionId: string }>((v, issues) => ({
+  sessionId: str(v, "sessionId", issues, 128),
+}));
+
+const vncPwInput = objectSchema<{ connectionId: string }>((v, issues) => ({
+  connectionId: str(v, "connectionId", issues, 64),
+}));
+
+export default defineDesktopExtension({
+  name: "remote",
+  events: ["vncData"],
+  setup: (host) => {
+    service = new RemoteService({
+      dir: host.appSupportDir,
+      runner: helperRunner(),
+      secrets: host.secureStore,
+      emit: (ev) => host.emit("vncData", ev),
+    });
+  },
+  methods: {
+    remoteList: {
+      input: emptyInput,
+      handler: (): Promise<RemoteConnectionsFile> =>
+        Promise.resolve(requireService().list()),
+    },
+    remoteClients: {
+      input: emptyInput,
+      handler: (): Promise<DetectedRemoteClients> => requireService().clients(),
+    },
+    remoteSaveVnc: {
+      input: saveVncInput,
+      handler: (args: unknown): Promise<VncConnection> => {
+        const a = args as { conn: VncConnection; password?: string };
+        return requireService().saveVnc(a.conn, a.password);
+      },
+    },
+    remoteDeleteVnc: {
+      input: idInput,
+      handler: (args: unknown): Promise<void> =>
+        requireService().deleteVnc((args as { id: string }).id),
+    },
+    remoteSaveRdp: {
+      input: saveRdpInput,
+      handler: (args: unknown): Promise<RdpConnection> => {
+        const a = args as { conn: RdpConnection; password?: string };
+        return requireService().saveRdp(a.conn, a.password);
+      },
+    },
+    remoteDeleteRdp: {
+      input: idInput,
+      handler: (args: unknown): Promise<void> =>
+        requireService().deleteRdp((args as { id: string }).id),
+    },
+    remoteLaunchRdp: {
+      input: idInput,
+      handler: (args: unknown): Promise<{ launcher: string }> =>
+        requireService().launchRdp((args as { id: string }).id),
+    },
+    remoteLaunchVncExternal: {
+      input: vncExtInput,
+      handler: (args: unknown): Promise<void> =>
+        requireService().launchVncExternal(
+          args as { host: string; port: number; username?: string },
+        ),
+    },
+    remoteVncConnect: {
+      input: vncConnectInput,
+      handler: (
+        args: unknown,
+      ): Promise<{ sessionId: string; hasSavedPassword: boolean }> =>
+        requireService().vncConnect(
+          args as { host: string; port: number; connectionId?: string },
+        ),
+    },
+    remoteVncSend: {
+      input: vncSendInput,
+      handler: (args: unknown): Promise<void> => {
+        const a = args as { sessionId: string; dataBase64: string };
+        return requireService().vncSend(a.sessionId, a.dataBase64);
+      },
+    },
+    remoteVncDisconnect: {
+      input: vncSessionInput,
+      handler: (args: unknown): Promise<void> => {
+        requireService().vncDisconnect(
+          (args as { sessionId: string }).sessionId,
+        );
+        return Promise.resolve();
+      },
+    },
+    remoteVncSavedPassword: {
+      input: vncPwInput,
+      handler: (args: unknown): Promise<{ password?: string }> =>
+        requireService().vncSavedPassword(
+          (args as { connectionId: string }).connectionId,
+        ),
+    },
+  },
+});

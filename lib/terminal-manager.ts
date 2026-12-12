@@ -106,6 +106,7 @@ import {
   TerminalLinks,
 } from "./terminal-links.ts";
 import { KittyKeyboardState, SyncOutputBuffer } from "./terminal-protocols.ts";
+import { AdaptiveWriteBatcher } from "./terminal-batcher.ts";
 import { KittyGraphicsState } from "./kitty-graphics.ts";
 
 /** The line written into a terminal whose program could not be started. */
@@ -140,6 +141,8 @@ export interface TerminalManagerEvents {
    * lib/agent/login.ts `authUrlIn`). Keep it cheap: it runs on all output.
    */
   onOutput?(id: string, data: string): void;
+  /** Keystrokes or text sent to terminal `id`'s PTY (used for password-prompt redaction & I/O inspector). */
+  onInput?(id: string, data: string): void;
   /** A shortcut the workspace owns was pressed while xterm had focus: decline it. */
   isWorkspaceShortcut(e: KeyLike): boolean;
   /** A spawn failed (the message is already on screen). */
@@ -237,6 +240,8 @@ interface Managed {
   title: { text: string; timer: ReturnType<typeof setTimeout> } | null;
   /** DEC mode 2026 synchronized output frame buffer. */
   syncOutput: SyncOutputBuffer;
+  /** Adaptive frame-coalesced write batcher (0 ms interactive echo, 16 ms / 64 KB bursts). */
+  writeBatcher: AdaptiveWriteBatcher;
   /** Kitty keyboard protocol mode stack and CSI u encoder. */
   kittyKeys: KittyKeyboardState;
   /** Kitty graphics protocol (APC `ESC _ G`) parser bridging placements to xterm's image addon. */
@@ -522,7 +527,10 @@ export class TerminalManager {
       title: null,
       syncOutput: new SyncOutputBuffer((chunk) => {
         const rendered = m.kittyGfx.process(chunk);
-        if (rendered) term.write(rendered);
+        if (rendered) m.writeBatcher.write(rendered);
+      }),
+      writeBatcher: new AdaptiveWriteBatcher((chunk) => {
+        if (!m.disposed) term.write(chunk);
       }),
       kittyKeys: new KittyKeyboardState(),
       kittyGfx: new KittyGraphicsState((reply) => {
@@ -857,6 +865,7 @@ export class TerminalManager {
 
   #write(m: Managed, data: string): void {
     if (m.ptyId && !m.exited) {
+      this.#events.onInput?.(m.id, data);
       void this.#backend.write(m.ptyId, data).catch(() => {});
     }
   }
@@ -1105,6 +1114,7 @@ export class TerminalManager {
     m.unsubs.push(this.#backend.onExit(ptyId, (exit) => {
       if (m.disposed || m.ptyId !== ptyId) return;
       m.syncOutput.flush();
+      m.writeBatcher.flush();
       m.kittyKeys.reset();
       m.kittyGfx.reset();
       m.exited = true;
@@ -1357,6 +1367,7 @@ export class TerminalManager {
     m.disposed = true;
     this.#terms.delete(id);
     m.syncOutput.dispose();
+    m.writeBatcher.dispose();
     m.kittyKeys.reset();
     m.kittyGfx.reset();
     if (m.fitTimer !== undefined) clearTimeout(m.fitTimer);

@@ -81,6 +81,14 @@ export interface LaunchMenuProps {
    * (`show`): the same at its worktrees (app/scm-tile.tsx).
    */
   onSourceControl?(show?: "worktrees"): void;
+  /** Built-in ReachMyDevice client & reachmy.dev console dialog. */
+  onRmd?(): void;
+  /** VNC & Windows Remote Desktop (RDP) saved connection managers. */
+  onRemoteDesktop?(tab?: "vnc" | "rdp"): void;
+  /** Open built-in Fleet CI & Runner Pool dashboard tile. */
+  onFleet?(): void;
+  /** Open built-in VS Code-style Editor tile. */
+  onEditor?(): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -530,7 +538,8 @@ export function LaunchMenu(props: LaunchMenuProps) {
               ]
               : groupRow(group)
           )}
-          {(props.sandbox || props.onSourceControl) && (
+          {(props.sandbox || props.onSourceControl || props.onRmd ||
+            props.onRemoteDesktop || props.onFleet || props.onEditor) && (
             <div class="launch-sep" role="separator" />
           )}
           {props.sandbox && (
@@ -582,6 +591,62 @@ export function LaunchMenu(props: LaunchMenuProps) {
                 <span class="menu-label">Worktrees…</span>
               </button>
             </>
+          )}
+          {props.onRmd && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-rmd"
+              title="Built-in ReachMyDevice remote desktop client & reachmy.dev console"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onRmd?.()}
+            >
+              <LaunchIcon kind="ssh" />
+              <span class="menu-label">ReachMyDevice…</span>
+            </button>
+          )}
+          {props.onRemoteDesktop && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-remote-desktop"
+              title="VNC (all RFB servers) & Windows Remote Desktop (RDP) Connection Managers"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onRemoteDesktop?.("vnc")}
+            >
+              <LaunchIcon kind="ssh" />
+              <span class="menu-label">VNC &amp; Windows RDP…</span>
+            </button>
+          )}
+          {props.onFleet && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-fleet"
+              title="Interactive Fleet CI & Runner Pool dashboard tile"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onFleet?.()}
+            >
+              <LaunchIcon kind="scm" />
+              <span class="menu-label">Fleet CI Dashboard</span>
+            </button>
+          )}
+          {props.onEditor && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-editor"
+              title="Built-in Code, Markdown Preview, Markdown WYSIWYG, and Hex Editor"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onEditor?.()}
+            >
+              <LaunchIcon kind="scm" />
+              <span class="menu-label">Editor (Code / Markdown / Hex)</span>
+            </button>
           )}
         </div>
       )}

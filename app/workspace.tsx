@@ -99,6 +99,53 @@ import {
   type UserKeybind,
   userKeybindsStore,
 } from "../lib/user-keybinds.ts";
+import { collectPluginActions, pluginsStore } from "../lib/plugins.ts";
+import {
+  agentWindowQuery,
+  effectiveSandboxForMode,
+  initialAgentModeState,
+  parseWindowMode,
+  quickTerminalQuery,
+  reduceAgentMode,
+} from "../lib/workspace/window-mode.ts";
+import { AgentModeBanner } from "./agent-mode-banner.tsx";
+import {
+  IoInspectorLog,
+  resolveTerminalFilter,
+  terminalShaderStore,
+} from "../lib/terminal-inspector.ts";
+import { crashReporter } from "../lib/crash-report.ts";
+import {
+  PasswordPromptTracker,
+  proxyFolderName,
+} from "../lib/terminal-password-detect.ts";
+import {
+  type RemoteMachineProbe,
+  summarizeRemoteMachines,
+  tmuxAttachCommand,
+} from "../lib/remote-machines.ts";
+import type { SshHost } from "../lib/ssh-config.ts";
+import { targetLabel } from "../lib/ssh-config.ts";
+import { IoInspectorDrawer } from "./io-inspector.tsx";
+import { RmdDialog } from "./rmd-dialog.tsx";
+import {
+  RemoteConnectionsDialog,
+  type RemoteManagerTab,
+} from "./remote-connections-dialog.tsx";
+import {
+  consoleUrlFor,
+  rmdSettingsStore,
+  type RmdTile,
+} from "../lib/rmd/client.ts";
+import type { VncTile } from "../lib/remote/store.ts";
+import type { FleetSnapshotView, FleetTile } from "../lib/fleet/types.ts";
+import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
+import {
+  buildUpdateActionPlan,
+  type UpdateActionKind,
+  updateActionProfile,
+  type UpdatesSnapshot,
+} from "../lib/updates/types.ts";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -209,6 +256,11 @@ import { isDefaultProfile } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
 import { parseWebUrl } from "../lib/web/url.ts";
+import {
+  classifyOpenedFile,
+  parentDirectoryOf,
+} from "../lib/file-associations.ts";
+import { onOpenFile as onOsOpenFile } from "denext/mobile";
 import { privateQuery } from "../lib/web/private.ts";
 import { searchEngineLabel, searchTemplate } from "../lib/web/search.ts";
 import { denextWebViews } from "../lib/web/native-engine.ts";
@@ -276,6 +328,47 @@ function WorkspaceView() {
   const [mqReducedMotion, setReducedMotion] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const windowMode = useMemo(
+    () =>
+      parseWindowMode(
+        typeof globalThis.location === "object"
+          ? globalThis.location.search
+          : "",
+      ),
+    [],
+  );
+  const [agentMode, setAgentMode] = useState(initialAgentModeState);
+  const agentModeRef = useRef(agentMode);
+  agentModeRef.current = agentMode;
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspectorOpenRef = useRef(false);
+  inspectorOpenRef.current = inspectorOpen;
+  const ioLogRef = useRef<IoInspectorLog | null>(null);
+  if (!ioLogRef.current) ioLogRef.current = new IoInspectorLog();
+  const passwordTrackerRef = useRef<PasswordPromptTracker | null>(null);
+  if (!passwordTrackerRef.current) {
+    passwordTrackerRef.current = new PasswordPromptTracker();
+  }
+  const [secureTiles, setSecureTiles] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [tileCwds, setTileCwds] = useState<
+    Record<string, { cwd: string; home?: string }>
+  >({});
+  const [sshHosts, setSshHosts] = useState<SshHost[]>([]);
+  const [fleetSnap, setFleetSnap] = useState<FleetSnapshotView | null>(null);
+  const [updatesSnap, setUpdatesSnap] = useState<UpdatesSnapshot | null>(null);
+  const [updatesChecking, setUpdatesChecking] = useState(false);
+  const [remoteProbes, setRemoteProbes] = useState<
+    Record<string, RemoteMachineProbe>
+  >({});
+  const [remoteScanning, setRemoteScanning] = useState(false);
+  const [rmdOpen, setRmdOpen] = useState(false);
+  const [remoteDialogTab, setRemoteDialogTab] = useState<
+    RemoteManagerTab | null
+  >(null);
+  const shaderCfg = useSynced(terminalShaderStore);
+  const terminalFilter = resolveTerminalFilter(shaderCfg);
   const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -299,6 +392,15 @@ function WorkspaceView() {
     if (!r || !managerRef.current) return;
     // An agent tool's tile names the tool ("claude — ~/proj"), whatever its process is called.
     const entry = stateRef.current.terminals.find((t) => t.id === id);
+    if (r.info.cwd && !entry?.ssh && !entry?.sandbox) {
+      const nextCwd = r.info.cwd;
+      const nextHome = r.home;
+      setTileCwds((prev) =>
+        prev[id]?.cwd === nextCwd && prev[id]?.home === nextHome
+          ? prev
+          : { ...prev, [id]: { cwd: nextCwd, home: nextHome } }
+      );
+    }
     dispatch({
       type: "title",
       id,
@@ -320,7 +422,9 @@ function WorkspaceView() {
     const id = after.focusedId;
     if (
       id && id !== before.focusedId && !isWebTile(after.terminals, id) &&
-      !isAgentTile(after.terminals, id) && !isScmTile(after.terminals, id)
+      !isAgentTile(after.terminals, id) && !isScmTile(after.terminals, id) &&
+      !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id) &&
+      !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -334,12 +438,89 @@ function WorkspaceView() {
     if (isWebTile(stateRef.current.terminals, id)) focusWebTile(id);
     else if (isAgentTile(stateRef.current.terminals, id)) focusAgentTile(id);
     else if (isScmTile(stateRef.current.terminals, id)) focusScmTile(id);
-    else managerRef.current?.focus(id);
+    else if (
+      isRmdTile(stateRef.current.terminals, id) ||
+      isVncTile(stateRef.current.terminals, id) ||
+      isFleetTile(stateRef.current.terminals, id) ||
+      isEditorTile(stateRef.current.terminals, id)
+    ) {
+      /* Non-PTY tiles manage their own internal focus */
+    } else managerRef.current?.focus(id);
   }, []);
   /** The agent tiles (app/use-agent-tiles.tsx), for what is declared before them. */
   const agentsRef = useRef<AgentTilesView | null>(null);
   /** The Source Control tiles (app/use-scm-tiles.ts), likewise. */
   const scmTilesRef = useRef<ReturnType<typeof useScmTiles> | null>(null);
+
+  /** Open (or focus existing) built-in Fleet CI & Runner Pool dashboard tile. */
+  const openFleetTile = useCallback((tile: FleetTile = { tab: "overview" }) => {
+    const existing = stateRef.current.terminals.find((t) =>
+      t.fleet !== undefined
+    );
+    if (existing) {
+      run({ type: "focus", id: existing.id, now: Date.now() });
+      return existing.id;
+    }
+    const id = `t${++seqRef.current}`;
+    run({ type: "add", id, now: Date.now(), fleet: tile });
+    return id;
+  }, [run]);
+
+  /** Open a built-in VS Code-style Editor tile (Code, Markdown Preview, Markdown WYSIWYG, Hex). */
+  const openEditorTile = useCallback(
+    (opts: { path?: string; mode?: EditorMode; root?: string } = {}) => {
+      const focused = stateRef.current.focusedId;
+      const focusedCwd = focused ? tileCwds[focused]?.cwd : undefined;
+      const editor: EditorTile = {
+        ...(opts.path ? { path: opts.path } : {}),
+        ...(opts.mode ? { mode: opts.mode } : {}),
+        ...(opts.root
+          ? { root: opts.root }
+          : focusedCwd
+          ? { root: focusedCwd }
+          : {}),
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), editor });
+      return id;
+    },
+    [run, tileCwds],
+  );
+
+  // Fleet awareness: lightweight background snapshot poll for the live bar pill.
+  useEffect(() => {
+    if (!ready) return;
+    const fleet = managerRef.current?.backend.fleet;
+    if (!fleet) return;
+    let alive = true;
+    const poll = () => {
+      fleet.fleetSnapshot().then((snap) => {
+        if (alive) setFleetSnap(snap.available ? snap : null);
+      }, () => {});
+    };
+    poll();
+    const t = setInterval(poll, 15_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [ready]);
+
+  const checkUpdates = useCallback((force = false) => {
+    const updates = managerRef.current?.backend.updates;
+    if (!updates) return;
+    setUpdatesChecking(true);
+    updates.updatesCheck(force).then(
+      (snap) => setUpdatesSnap(snap),
+      () => {},
+    ).finally(() => setUpdatesChecking(false));
+  }, []);
+
+  // Check Qutty, Denext (CLI + Runtime), and Fleet versions once on desktop startup.
+  useEffect(() => {
+    if (!ready || !desktop) return;
+    checkUpdates(false);
+  }, [ready, desktop, checkUpdates]);
 
   /**
    * A web tile showing `url`, beside the focused tile (it becomes the focused one). Opened from
@@ -373,7 +554,12 @@ function WorkspaceView() {
     if (!manager) return null;
     const id = `t${++seqRef.current}`;
     // A shell or agent opens in the sandbox per the picker's choice, else the default.
-    const sandboxSettings = stateRef.current.settings.sandbox;
+    // Agent Mode windows force terminals and agents into the shared Docker sandbox until Take Over.
+    const sandboxSettings = effectiveSandboxForMode(
+      windowMode,
+      agentModeRef.current.status,
+      stateRef.current.settings.sandbox,
+    );
     const profile: TerminalProfile = asked.kind === "ssh" ? asked : {
       ...asked,
       sandbox: opensInSandbox(sandboxSettings, asked.sandbox),
@@ -525,6 +711,19 @@ function WorkspaceView() {
     agentsRef.current?.loginExited(id, { exitCode: -1, signal: "closed" });
     managerRef.current?.dispose(id);
     sshRef.current.forget(id);
+    passwordTrackerRef.current?.remove(id);
+    setSecureTiles((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setTileCwds((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     run({ type: "remove", id });
   }, [run]);
   const closeRef = useRef(closeTerminal);
@@ -585,6 +784,16 @@ function WorkspaceView() {
     void managerRef.current?.backend.session.newWindow(
       privateQuery(newWorkspaceId()),
     ).catch((e) => console.warn("could not open a private window", e));
+  }, []);
+  const openAgentWindow = useCallback(() => {
+    void managerRef.current?.backend.session.newWindow(
+      agentWindowQuery(newWorkspaceId()),
+    ).catch((e) => console.warn("could not open an agent mode window", e));
+  }, []);
+  const openQuickTerminal = useCallback(() => {
+    void managerRef.current?.backend.session.newWindow(
+      quickTerminalQuery(),
+    ).catch((e) => console.warn("could not open quick terminal", e));
   }, []);
   const webHooks = useMemo<WebTileHooks>(() => ({
     engine: webEngine,
@@ -768,6 +977,36 @@ function WorkspaceView() {
     setSettingsTarget(null);
     refocus();
   }, [refocus]);
+
+  const runUpdateAction = useCallback(async (kind: UpdateActionKind) => {
+    const updates = managerRef.current?.backend.updates;
+    let snap = updatesSnap;
+    if (!snap && updates) {
+      setUpdatesChecking(true);
+      try {
+        snap = await updates.updatesCheck(false);
+        setUpdatesSnap(snap);
+      } catch {
+        /* ignore */
+      } finally {
+        setUpdatesChecking(false);
+      }
+    }
+    if (!snap) return;
+    const plan = buildUpdateActionPlan(kind, snap);
+    if (plan) {
+      closeSettings();
+      openTile(updateActionProfile(plan));
+      return;
+    }
+    const url = kind === "upgrade-qutty"
+      ? snap.qutty.releaseUrl
+      : kind === "install-fleet" || kind === "upgrade-fleet"
+      ? snap.fleet.releaseUrl
+      : snap.denext.releaseUrl;
+    closeSettings();
+    openWebTile(url);
+  }, [updatesSnap, closeSettings, openTile, openWebTile]);
   /**
    * Open Settings on `tab` (and scroll to the control `target`, a `data-testid`); with no tab, on
    * the one used last (the native app menu's Settings…, ⌘,).
@@ -1083,6 +1322,54 @@ function WorkspaceView() {
   const openBackend = ready ? managerRef.current?.backend : undefined;
   useEffect(() => {
     if (!openBackend) return;
+    let alive = true;
+    void openBackend.sshHosts().then((r) => {
+      if (alive) setSshHosts(r.hosts);
+    }).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [openBackend]);
+
+  const remoteMachines = useMemo(() => {
+    const live = state.terminals
+      .filter((t) => t.ssh && !t.exited)
+      .map((t) => ({ id: t.id, target: t.ssh!.target }));
+    return summarizeRemoteMachines(sshHosts, live, remoteProbes);
+  }, [sshHosts, state.terminals, remoteProbes]);
+
+  const scanRemoteMachines = useCallback(async () => {
+    const be = managerRef.current?.backend;
+    if (!be || remoteScanning) return;
+    setRemoteScanning(true);
+    try {
+      const { hosts } = await be.sshHosts();
+      setSshHosts(hosts);
+      const batch = hosts.slice(0, 8);
+      const results = await Promise.all(
+        batch.map((h) =>
+          be.sshProbe({ alias: h.alias }).catch((e): RemoteMachineProbe => ({
+            target: targetLabel({ alias: h.alias }),
+            reachable: false,
+            sessions: [],
+            agents: [],
+            checkedAt: Date.now(),
+            error: e instanceof Error ? e.message : String(e),
+          }))
+        ),
+      );
+      setRemoteProbes((prev) => {
+        const next = { ...prev };
+        for (const p of results) next[p.target] = p;
+        return next;
+      });
+    } finally {
+      setRemoteScanning(false);
+    }
+  }, [remoteScanning]);
+
+  useEffect(() => {
+    if (!openBackend) return;
     return openBackend.onHubOpen(({ ptyId, url }) => {
       if (agentsRef.current?.hubOpen(ptyId, url)) return;
       const manager = managerRef.current;
@@ -1103,6 +1390,7 @@ function WorkspaceView() {
     run,
     nextId: () => `t${++seqRef.current}`,
     openTile,
+    openInBuiltinEditor: (path) => openEditorTile({ path }),
     openInEditor,
     agents: agentsRef,
   });
@@ -1201,6 +1489,12 @@ function WorkspaceView() {
       dispatch({ type: "hydrateSettings", settings: rest });
     };
     globalThis.addEventListener("storage", onStorage);
+    const onWinError = (e: ErrorEvent) =>
+      crashReporter.capture("error", e.error ?? e.message);
+    const onRejection = (e: PromiseRejectionEvent) =>
+      crashReporter.capture("rejection", e.reason);
+    globalThis.addEventListener("error", onWinError);
+    globalThis.addEventListener("unhandledrejection", onRejection);
 
     // `?test=1` (the e2e suite): record PTY kills and resizes and expose terminal state on
     // `window.__e2e`.
@@ -1238,7 +1532,29 @@ function WorkspaceView() {
       onRestart: (id) => dispatch({ type: "restarted", id, now: Date.now() }),
       onActivity: (id) => dispatch({ type: "activity", id }),
       // A login tile's output, read for its sign-in link (the fallback: lib/agent/login.ts).
-      onOutput: (id, data) => agentsRef.current?.loginOutput(id, data),
+      onOutput: (id, data) => {
+        agentsRef.current?.loginOutput(id, data);
+        const tracker = passwordTrackerRef.current;
+        const wasSecure = tracker?.isSecure(id) ?? false;
+        const nowSecure = tracker?.onOutput(id, data) ?? false;
+        if (wasSecure !== nowSecure && tracker) {
+          setSecureTiles(tracker.secureIds());
+        }
+        if (inspectorOpenRef.current) {
+          ioLogRef.current?.record(id, "out", data);
+        }
+      },
+      onInput: (id, data) => {
+        const tracker = passwordTrackerRef.current;
+        const wasSecure = tracker?.isSecure(id) ?? false;
+        if (inspectorOpenRef.current) {
+          ioLogRef.current?.record(id, "in", data, { suppressed: wasSecure });
+        }
+        const nowSecure = tracker?.onInput(id, data) ?? false;
+        if (wasSecure !== nowSecure && tracker) {
+          setSecureTiles(tracker.secureIds());
+        }
+      },
       // The shell needs a moment to start its foreground process before `info` is meaningful.
       onSpawned: (id) => setTimeout(() => void pollTitle(id), 400),
       onLink: (id, hit, e, how) =>
@@ -1248,6 +1564,10 @@ function WorkspaceView() {
       onCommandDone: (id, done) => {
         // A harness that quit back to its shell: the next prompt's foreground process says so.
         void pollTitle(id);
+        const tracker = passwordTrackerRef.current;
+        if (tracker?.clear(id)) {
+          setSecureTiles(tracker.secureIds());
+        }
         dispatch({
           type: "commandDone",
           id,
@@ -1275,6 +1595,8 @@ function WorkspaceView() {
     return () => {
       mq?.removeEventListener?.("change", onMq);
       globalThis.removeEventListener("storage", onStorage);
+      globalThis.removeEventListener("error", onWinError);
+      globalThis.removeEventListener("unhandledrejection", onRejection);
       // The xterms go; the PTYs keep running for the next page that shows this workspace.
       manager.disposeAll();
       managerRef.current = null;
@@ -1397,6 +1719,12 @@ function WorkspaceView() {
         case "prev_tile":
           runCommand({ kind: "cycle", dir: -1 });
           break;
+        case "move_tile_next":
+          run({ type: "moveFocusedSlot", dir: "next" });
+          break;
+        case "move_tile_prev":
+          run({ type: "moveFocusedSlot", dir: "prev" });
+          break;
         case "toggle_monocle":
           runCommand({ kind: "toggleMonocle" });
           break;
@@ -1418,6 +1746,12 @@ function WorkspaceView() {
           break;
         case "open_settings":
           setSettingsOpen(true);
+          break;
+        case "new_agent_window":
+          openAgentWindow();
+          break;
+        case "open_quick_terminal":
+          openQuickTerminal();
           break;
         case "send_text":
           if (fid && bind.text) {
@@ -1748,6 +2082,32 @@ function WorkspaceView() {
       toggleGroup: tileGroups.toggle,
     },
   });
+  const lastOsOpenedRef = useRef<{ path: string; at: number } | null>(null);
+  const openOsDocumentFile = useCallback((path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    const prev = lastOsOpenedRef.current;
+    if (prev && prev.path === trimmed && now - prev.at < 2000) return;
+    lastOsOpenedRef.current = { path: trimmed, at: now };
+    const classified = classifyOpenedFile(trimmed);
+    const root = parentDirectoryOf(trimmed);
+    openEditorTile({
+      path: trimmed,
+      mode: classified.editorMode,
+      ...(root ? { root } : {}),
+    });
+  }, [openEditorTile]);
+
+  // Files handed to Qutty directly by the OS (macOS Finder "Open With → Qutty", double-click on
+  // an associated document, or drag onto the Dock icon) arrive via Denext's `onOpenFile`.
+  useEffect(() => {
+    if (!ready) return;
+    return onOsOpenFile((file) => {
+      if (file.path) openOsDocumentFile(file.path);
+    });
+  }, [ready, openOsDocumentFile]);
+
   useDockCommands({
     source: ready
       ? managerRef.current?.backend.session.dockCommands
@@ -1761,6 +2121,8 @@ function WorkspaceView() {
       openUrl: (url) => {
         if (parseWebUrl(url)) void openWebTile(url);
       },
+      // A local document file the OS handed Qutty (desktop/open-file.ts): a built-in editor tile.
+      openFile: openOsDocumentFile,
     },
     modalOpen,
   });
@@ -1894,7 +2256,56 @@ function WorkspaceView() {
         run: () =>
           void openWebTile(newWebTileUrl(stateRef.current.settings.links)),
       },
+      ...(desktop
+        ? [
+          {
+            id: "new-agent-window",
+            title: "New Agent Mode Window (Sandboxed)",
+            category: "Tiles" as const,
+            keywords: "agent mode sandbox companion autonomous window",
+            run: openAgentWindow,
+          },
+          {
+            id: "open-quick-terminal",
+            title: "Open Quick Terminal (Drop-Down)",
+            category: "Terminal" as const,
+            keywords: "quick dropdown quake popup",
+            run: openQuickTerminal,
+          },
+        ]
+        : []),
     );
+    for (const act of collectPluginActions(pluginsStore.get())) {
+      cmds.push({
+        id: act.id,
+        title: act.title,
+        category: "Plugins",
+        ...(act.subtitle ? { hint: act.subtitle } : {}),
+        run: () => {
+          if (act.kind === "open_url") {
+            void openWebTile(act.value);
+          } else if (act.kind === "send_text") {
+            const fid = stateRef.current.focusedId;
+            if (fid) {
+              managerRef.current?.writeText(fid, unescapeSendText(act.value));
+            }
+          } else if (act.kind === "spawn_shell") {
+            newTerminal();
+            if (act.value) {
+              setTimeout(() => {
+                const fid = stateRef.current.focusedId;
+                if (fid) {
+                  managerRef.current?.writeText(
+                    fid,
+                    unescapeSendText(`${act.value}\r`),
+                  );
+                }
+              }, 250);
+            }
+          }
+        },
+      });
+    }
     if (focusedId) {
       const fid = focusedId;
       cmds.push(
@@ -1989,6 +2400,139 @@ function WorkspaceView() {
         category: "Browser",
         run: () => openWebDialog({ kind: "downloads" }),
       },
+      {
+        id: "toggle-io-inspector",
+        title: inspectorOpen
+          ? "Close Terminal I/O Inspector"
+          : "Open Terminal I/O Inspector",
+        category: "Terminal",
+        keywords: "debug vt escape csi osc stream inspector",
+        run: () => setInspectorOpen((v) => !v),
+      },
+      {
+        id: "rmd-open-dialog",
+        title: "ReachMyDevice: Sign in & Connect to Device…",
+        category: "Terminal",
+        keywords: "reachmydevice rmd remote desktop kvm reachmy.dev rmdd",
+        run: () => setRmdOpen(true),
+      },
+      {
+        id: "rmd-open-console",
+        title: "ReachMyDevice: Open reachmy.dev Console",
+        category: "Browser",
+        keywords: "reachmydevice rmd console reachmy.dev rendezvous turn",
+        run: () => openWebTile(consoleUrlFor(rmdSettingsStore.get().serverUrl)),
+      },
+      {
+        id: "remote-vnc-manager",
+        title: "VNC Connections Manager…",
+        category: "Terminal",
+        keywords:
+          "vnc rfb tigervnc tightvnc realvnc screen sharing remote desktop",
+        run: () => setRemoteDialogTab("vnc"),
+      },
+      {
+        id: "remote-rdp-manager",
+        title: "Windows Remote Desktop (RDP) Manager…",
+        category: "Terminal",
+        keywords: "rdp windows remote desktop mstsc freerdp remmina",
+        run: () => setRemoteDialogTab("rdp"),
+      },
+      {
+        id: "fleet-open-dashboard",
+        title: "Fleet: Open CI & Runner Pool Dashboard",
+        category: "Terminal",
+        keywords: "fleet ci runners pools actions github dashboard tile",
+        run: () => openFleetTile({ tab: "overview" }),
+      },
+      {
+        id: "editor-open-code",
+        title: "Editor: Open Built-in Code / Text Editor",
+        category: "Terminal",
+        keywords: "editor vscode code text file explorer",
+        run: () => openEditorTile({ mode: "code" }),
+      },
+      {
+        id: "editor-open-md-preview",
+        title: "Editor: Open Markdown Preview",
+        category: "Terminal",
+        keywords: "editor markdown preview md split",
+        run: () => openEditorTile({ mode: "markdown-preview" }),
+      },
+      {
+        id: "editor-open-md-wysiwyg",
+        title: "Editor: Open Markdown WYSIWYG Editor",
+        category: "Terminal",
+        keywords: "editor markdown wysiwyg rich text md",
+        run: () => openEditorTile({ mode: "markdown-wysiwyg" }),
+      },
+      {
+        id: "editor-open-hex",
+        title: "Editor: Open Hex Viewer / Editor",
+        category: "Terminal",
+        keywords: "editor hex binary bytes dump inspector",
+        run: () => openEditorTile({ mode: "hex" }),
+      },
+      {
+        id: "settings-file-associations",
+        title: "Settings: Default Document Opener & File Associations",
+        category: "Settings",
+        keywords:
+          "default document opener file associations txt md markdown html source code register",
+        run: () => openSettings("links"),
+      },
+      {
+        id: "updates-check-all",
+        title: "Updates: Check Qutty, Denext & Fleet Versions",
+        category: "Settings",
+        keywords: "update upgrade version check qutty denext runtime fleet",
+        run: () => {
+          openSettings("general");
+          checkUpdates(true);
+        },
+      },
+      {
+        id: "updates-install-denext",
+        title: "Denext: Install / Upgrade Denext CLI & Runtime",
+        category: "Terminal",
+        keywords: "install upgrade denext framework cli runtime",
+        run: () => void runUpdateAction("install-denext"),
+      },
+      {
+        id: "updates-upgrade-denext-runtime",
+        title: "Denext: Upgrade Runtime Only (denext runtime upgrade)",
+        category: "Terminal",
+        keywords: "denext runtime upgrade channel deno toolchain",
+        run: () => void runUpdateAction("upgrade-denext-runtime"),
+      },
+      {
+        id: "updates-install-fleet",
+        title: "Fleet: Install / Upgrade Fleet",
+        category: "Terminal",
+        keywords: "install upgrade fleet ci runners tray",
+        run: () => void runUpdateAction("install-fleet"),
+      },
+      {
+        id: "updates-upgrade-qutty",
+        title: "Qutty: Upgrade Qutty",
+        category: "Settings",
+        keywords: "upgrade update qutty brew release",
+        run: () => void runUpdateAction("upgrade-qutty"),
+      },
+      {
+        id: "tile-move-slot-next",
+        title: "Tile: Move Focused Tile to Next Slot",
+        category: "Tiles",
+        keywords: "move swap tile slot next order keyboard",
+        run: () => run({ type: "moveFocusedSlot", dir: "next" }),
+      },
+      {
+        id: "tile-move-slot-prev",
+        title: "Tile: Move Focused Tile to Previous Slot",
+        category: "Tiles",
+        keywords: "move swap tile slot previous prev order keyboard",
+        run: () => run({ type: "moveFocusedSlot", dir: "prev" }),
+      },
     );
     for (
       const [tabId, tabLabel] of [
@@ -2052,7 +2596,25 @@ function WorkspaceView() {
       data-view={state.view}
       data-focused={focusedId ?? ""}
       data-activity-mode={settings.activity.indicators}
+      data-window-mode={windowMode.kind}
+      data-shader={shaderCfg.preset}
+      style={terminalFilter
+        ? { "--terminal-filter": terminalFilter } as Record<string, string>
+        : undefined}
     >
+      {windowMode.kind === "agent" && (
+        <AgentModeBanner
+          state={agentMode}
+          onPause={() =>
+            setAgentMode((s) => reduceAgentMode(s, { type: "pause" }))}
+          onResume={() =>
+            setAgentMode((s) => reduceAgentMode(s, { type: "resume" }))}
+          onStop={() =>
+            setAgentMode((s) => reduceAgentMode(s, { type: "stop" }))}
+          onTakeOver={() =>
+            setAgentMode((s) => reduceAgentMode(s, { type: "takeOver" }))}
+        />
+      )}
       {showStrip && (
         <div
           class="drag-strip"
@@ -2112,6 +2674,10 @@ function WorkspaceView() {
             : {}),
           onAgentChat: openChat,
           onSourceControl: scmTiles.openForFocused,
+          onRmd: () => setRmdOpen(true),
+          onRemoteDesktop: (tab) => setRemoteDialogTab(tab ?? "vnc"),
+          onFleet: () => openFleetTile({ tab: "overview" }),
+          onEditor: () => openEditorTile({ mode: "code" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
         }}
@@ -2157,12 +2723,65 @@ function WorkspaceView() {
         {...(monitor.meter ? { stats: sys.stats } : {})}
         workspaces={
           <>
+            {fleetSnap?.available && (
+              <button
+                type="button"
+                class={`bar-btn bar-fleet is-${fleetSnap.summary.severity}`}
+                data-testid="bar-fleet"
+                onClick={() => openFleetTile({ tab: "overview" })}
+                title={`Fleet CI (${fleetSnap.summary.severity}): ${fleetSnap.summary.running} running, ${fleetSnap.summary.queued} queued — click to open Fleet tile`}
+              >
+                <span class="bar-fleet-dot" aria-hidden="true" />
+                <span>
+                  Fleet {fleetSnap.summary.running}/{fleetSnap.summary.queued}
+                </span>
+              </button>
+            )}
+            {updatesSnap && updatesSnap.pendingCount > 0 && (
+              <button
+                type="button"
+                class="bar-btn bar-updates"
+                data-testid="bar-updates"
+                onClick={() => openSettings("general")}
+                title={`${updatesSnap.pendingCount} update${
+                  updatesSnap.pendingCount === 1 ? "" : "s"
+                } available for Qutty / Denext / Fleet`}
+              >
+                ↑ {updatesSnap.pendingCount}
+              </button>
+            )}
             {state.worktree && <WorktreeBadge mark={state.worktree} />}
             <AgentsMenu
               agents={agentTiles.summaries}
               nameOf={(id) =>
                 state.terminals.find((t) => t.id === id)?.title ?? id}
               onFocus={focusTerminal}
+              remoteMachines={remoteMachines}
+              remoteScanning={remoteScanning}
+              onScanRemote={() => void scanRemoteMachines()}
+              onConnectHost={(host) => {
+                openTile({
+                  kind: "ssh",
+                  target: { alias: host.alias },
+                  label: host.alias,
+                  ...(host.tint ? { tint: host.tint } : {}),
+                });
+              }}
+              onAttachSession={(host, sessionName) => {
+                const cmd = tmuxAttachCommand(sessionName);
+                const id = openTile({
+                  kind: "ssh",
+                  target: { alias: host.alias },
+                  label: `${host.alias}:${sessionName}`,
+                  ...(host.tint ? { tint: host.tint } : {}),
+                });
+                if (id && cmd) {
+                  setTimeout(
+                    () => managerRef.current?.writeText(id, `${cmd}\r`),
+                    1200,
+                  );
+                }
+              }}
             />
             <WorkspacesMenu
               session={session}
@@ -2213,22 +2832,81 @@ function WorkspaceView() {
             web={webHooks}
             agent={agentTiles.hooks}
             scm={scmTiles.hooks}
-            renderHeadActions={(entry) =>
-              entry.ssh && (
-                <SshHeadActions
-                  entry={entry}
-                  onDownload={() => ssh.browse(entry.id)}
-                  onForwards={() => setForwardsFor(entry.id)}
-                />
-              )}
+            rmd={manager
+              ? {
+                rmd: manager.backend.rmd,
+                onOpenConsole: (url) => openWebTile(url),
+              }
+              : undefined}
+            vnc={manager ? { remote: manager.backend.remote } : undefined}
+            fleet={manager
+              ? {
+                fleet: manager.backend.fleet,
+                onOpenWebUrl: (url) => openWebTile(url),
+                onInstallFleet: () => void runUpdateAction("install-fleet"),
+              }
+              : undefined}
+            editor={manager
+              ? {
+                backend: manager.backend.editor,
+                onChange: (id, patch) =>
+                  run({ type: "updateEditor", id, patch }),
+              }
+              : undefined}
+            renderHeadActions={(entry) => {
+              const dir = !entry.ssh && !entry.web && !entry.chat &&
+                  !entry.scm && !entry.rmd && !entry.vnc && !entry.fleet &&
+                  !entry.editor && !entry.sandbox
+                ? tileCwds[entry.id]
+                : undefined;
+              return (
+                <>
+                  {dir && (
+                    <button
+                      type="button"
+                      class="tile-proxy-dir"
+                      data-testid="tile-proxy-dir"
+                      data-keep-focus
+                      title={`Reveal ${dir.cwd} in ${
+                        platform === "mac" ? "Finder" : "file manager"
+                      }`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        links.revealPath(dir.cwd);
+                      }}
+                    >
+                      {proxyFolderName(dir.cwd, dir.home)}
+                    </button>
+                  )}
+                  {entry.ssh && (
+                    <SshHeadActions
+                      entry={entry}
+                      onDownload={() => ssh.browse(entry.id)}
+                      onForwards={() => setForwardsFor(entry.id)}
+                    />
+                  )}
+                </>
+              );
+            }}
             renderHeadLead={(entry) => (
               <>
-                {broadcast.on && !entry.web && !entry.chat && !entry.scm && (
+                {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
+                  !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
                     onChange={(on) => broadcast.setChecked(entry.id, on)}
                   />
+                )}
+                {secureTiles.has(entry.id) && (
+                  <span
+                    class="tile-badge tile-badge-secure"
+                    data-testid="tile-secure-badge"
+                    title="Password prompt detected — sensitive keystrokes are redacted in the I/O inspector"
+                  >
+                    SECURE
+                  </span>
                 )}
                 {entry.id === focusedId && dictating(voice.state) && (
                   <DictatingBadge state={voice.state} level={voice.level} />
@@ -2368,16 +3046,60 @@ function WorkspaceView() {
           </button>
         </div>
       )}
+      {inspectorOpen && ioLogRef.current && (
+        <IoInspectorDrawer
+          log={ioLogRef.current}
+          tileId={focusedId}
+          tileTitle={state.terminals.find((t) => t.id === focusedId)?.title ??
+            ""}
+          onClose={() => setInspectorOpen(false)}
+        />
+      )}
       {paletteOpen && (
         <CommandPalette
           commands={paletteCommands}
           onClose={() => setPaletteOpen(false)}
         />
       )}
+      {rmdOpen && manager && (
+        <RmdDialog
+          rmd={manager.backend.rmd}
+          onClose={() => setRmdOpen(false)}
+          onConnect={(rmd: RmdTile) => {
+            const id = `t${++seqRef.current}`;
+            run({ type: "add", id, now: Date.now(), rmd });
+          }}
+          onOpenConsole={(url) => openWebTile(url)}
+          onOpenProject={(url) => linksRef.current.openLink(url)}
+        />
+      )}
+      {remoteDialogTab && manager && (
+        <RemoteConnectionsDialog
+          remote={manager.backend.remote}
+          initialTab={remoteDialogTab}
+          onClose={() => setRemoteDialogTab(null)}
+          onConnectVnc={(vnc: VncTile) => {
+            const id = `t${++seqRef.current}`;
+            run({ type: "add", id, now: Date.now(), vnc });
+          }}
+          onOpenRmd={() => setRmdOpen(true)}
+        />
+      )}
       {settingsOpen && (
         <SettingsPanel
           settings={settings}
           platform={platform}
+          tileCount={state.terminals.length}
+          updates={{
+            snapshot: updatesSnap,
+            checking: updatesChecking,
+            onCheck: (force) => checkUpdates(force),
+            onRunAction: (kind) => void runUpdateAction(kind),
+            onOpenUrl: (url) => {
+              closeSettings();
+              openWebTile(url);
+            },
+          }}
           onLayout={(patch) => run({ type: "setLayout", patch })}
           view={state.view}
           onView={view.setView}
@@ -2630,6 +3352,38 @@ function isScmTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.scm !== undefined);
+}
+
+/** Whether tile `id` is a built-in ReachMyDevice remote desktop tile (no terminal). */
+function isRmdTile(
+  terminals: readonly { id: string; rmd?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.rmd !== undefined);
+}
+
+/** Whether tile `id` is a built-in VNC remote desktop tile (no terminal). */
+function isVncTile(
+  terminals: readonly { id: string; vnc?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.vnc !== undefined);
+}
+
+/** Whether tile `id` is a built-in Fleet dashboard tile (no terminal). */
+function isFleetTile(
+  terminals: readonly { id: string; fleet?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.fleet !== undefined);
+}
+
+/** Whether tile `id` is a built-in VS Code-style Editor tile (no terminal). */
+function isEditorTile(
+  terminals: readonly { id: string; editor?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.editor !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

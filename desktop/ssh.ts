@@ -86,6 +86,7 @@ import {
   parseSftpListing,
   pushRecent,
   remoteBaseName,
+  remoteProbeArgv,
   scpArgv,
   sftpArgv,
   sftpListBatch,
@@ -103,6 +104,10 @@ import {
   startProcess,
 } from "./run-command.ts";
 import { isAbsolutePath } from "../lib/os-path.ts";
+import {
+  parseRemoteProbeOutput,
+  type RemoteMachineProbe,
+} from "../lib/remote-machines.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Windows: the system's OpenSSH, and the ssh-agent hint
@@ -990,6 +995,46 @@ export class SshService {
     return { master, active: [...(this.#forwards.get(key) ?? [])] };
   }
 
+  /** Probe a remote SSH host for live tmux sessions and running coding agents (read-only, BatchMode). */
+  async probe(
+    target: SshTarget,
+    owner = "main",
+  ): Promise<RemoteMachineProbe> {
+    const label = targetLabel(target);
+    try {
+      const r = await this.#capture(
+        "ssh",
+        remoteProbeArgv(target, this.#conn),
+        owner,
+        {
+          timeoutMs: CONTROL_TIMEOUT_MS,
+          max: MAX_CONTROL_TEXT,
+          what: "ssh probe",
+        },
+      );
+      if (r.exitCode !== 0) {
+        return {
+          target: label,
+          reachable: false,
+          sessions: [],
+          agents: [],
+          checkedAt: Date.now(),
+          error: lastErrorLine(r.text) || `ssh exited with ${r.exitCode}`,
+        };
+      }
+      return parseRemoteProbeOutput(label, r.text);
+    } catch (e) {
+      return {
+        target: label,
+        reachable: false,
+        sessions: [],
+        agents: [],
+        checkedAt: Date.now(),
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+  }
+
   /** Best-effort install `xterm-qutty` terminfo once per live master host (falls back to xterm-256color). */
   #ensureTerminfo(target: SshTarget, key: string, owner: string): void {
     if (this.#terminfoDone.has(key) || this.#conn.controlPath === undefined) {
@@ -1346,6 +1391,15 @@ export default defineDesktopExtension({
       input: saveForwardsInput,
       handler: (args: unknown, ctx): Promise<SshHost> =>
         getService(ctx).saveForwards(args as SshSaveForwardsArgs),
+    },
+    sshProbe: {
+      input: targetInput,
+      timeoutMs: CONTROL_TIMEOUT_MS + 5_000,
+      handler: (args: unknown, ctx): Promise<RemoteMachineProbe> =>
+        getService(ctx).probe(
+          (args as { target: SshTarget }).target,
+          ctx.windowId ?? "main",
+        ),
     },
   },
 });

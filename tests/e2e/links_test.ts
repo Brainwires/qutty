@@ -188,7 +188,12 @@ suite("links", (test) => {
     const pt = await pointOf(app, id, "~/notes.md");
     await rightClick(app, pt);
     const actions = await menuActions(app);
-    assertEquals(actions, ["open", "reveal", "copy"]);
+    assertEquals(
+      actions,
+      Deno.build.os === "darwin"
+        ? ["open", "quicklook", "reveal", "copy"]
+        : ["open", "reveal", "copy"],
+    );
     await app.click('[data-testid=link-menu-item][data-action="reveal"]');
     await waitFor(
       async () => !(await app.exists("[data-testid=link-menu]")),

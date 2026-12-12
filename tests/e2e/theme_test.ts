@@ -197,6 +197,7 @@ suite("theme", (test) => {
       "Chat text",
       "Zoom",
       "Inactive tiles",
+      "Terminal shaders & effects",
     ]);
     assert(
       await app.exists(

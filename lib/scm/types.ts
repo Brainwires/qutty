@@ -109,6 +109,16 @@ export interface ScmRef {
   current: boolean;
 }
 
+/** One git tag (`git tag --sort=-creatordate`). */
+export interface ScmTag {
+  name: string;
+  oid: string;
+  subject?: string;
+}
+
+/** Which side to keep when resolving a merge conflict. */
+export type ConflictSide = "ours" | "theirs" | "both";
+
 /** One stash entry (`git stash list`). */
 export interface ScmStash {
   /** `stash@{0}`: only valid until the stack changes; actions check `oid` first. */
@@ -260,6 +270,30 @@ export interface ScmClient {
   worktreeRemove(
     request: { root: string; path: string; force?: boolean },
   ): Promise<WorktreeRemoveResult>;
+  /** Resolve a merge conflict by keeping ours, theirs, or both, then stage the file. */
+  resolveConflict(
+    request: { root: string; path: string; side: ConflictSide },
+  ): Promise<ScmResult>;
+  /** Cherry-pick commit `oid` onto HEAD. */
+  cherryPick(request: { root: string; oid: string }): Promise<ScmResult>;
+  /** Revert commit `oid` (no-edit). */
+  revertCommit(request: { root: string; oid: string }): Promise<ScmResult>;
+  /** Reset current branch to `oid` (`soft` or `mixed`). */
+  reset(
+    request: { root: string; oid: string; mode: "soft" | "mixed" },
+  ): Promise<ScmResult>;
+  /** Merge `branch` into the current branch. */
+  mergeBranch(request: { root: string; branch: string }): Promise<ScmResult>;
+  /** Rebase the current branch onto `branch`. */
+  rebaseBranch(request: { root: string; branch: string }): Promise<ScmResult>;
+  /** List repository tags (newest first). */
+  tags(root: string): Promise<ScmTag[]>;
+  /** Create a lightweight tag `name` at `oid` (or HEAD). */
+  createTag(
+    request: { root: string; name: string; oid?: string },
+  ): Promise<ScmResult>;
+  /** Delete local tag `name`. */
+  deleteTag(request: { root: string; name: string }): Promise<ScmResult>;
   /** Watch `root` (debounced): `onChanged` hears it. Resolves to the unwatch. */
   watch(root: string): Promise<() => void>;
   onChanged(cb: (e: ScmChanged) => void): () => void;

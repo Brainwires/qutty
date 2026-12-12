@@ -71,6 +71,18 @@ import { type AgentPreset, sanitizePresets } from "../agent/presets.ts";
 import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
+import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
+import { sanitizeVncTile, type VncTile, vncTitle } from "../remote/store.ts";
+import {
+  type FleetTile,
+  fleetTitle,
+  sanitizeFleetTile,
+} from "../fleet/types.ts";
+import {
+  type EditorTile,
+  editorTitle,
+  sanitizeEditorTile,
+} from "../editor/types.ts";
 import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
@@ -112,7 +124,12 @@ import {
 } from "./freeform.ts";
 import { reduceView, type ViewAction } from "./view.ts";
 import { isUiSize, type UiSize } from "./ui-scale.ts";
-import { appendId, sanitizeOrder, swapIds } from "./tile-order.ts";
+import {
+  appendId,
+  moveSlotInOrder,
+  sanitizeOrder,
+  swapIds,
+} from "./tile-order.ts";
 import {
   clampTileZoom,
   isActualSize,
@@ -237,6 +254,14 @@ export interface TerminalEntry extends TileSignals {
   chat?: AgentChat;
   /** Set for a Source Control tile (app/scm-tile.tsx): the repository it shows, no PTY. */
   scm?: ScmTile;
+  /** Set for a built-in ReachMyDevice remote desktop tile (app/rmd-tile.tsx), no PTY. */
+  rmd?: RmdTile;
+  /** Set for a built-in VNC (RFB 3.8) remote desktop tile (app/vnc-tile.tsx), no PTY. */
+  vnc?: VncTile;
+  /** Set for a built-in Fleet CI & Runner Pool tile (app/fleet-tile.tsx), no PTY. */
+  fleet?: FleetTile;
+  /** Set for a built-in VS Code-style Editor tile (app/editor-tile.tsx), no PTY. */
+  editor?: EditorTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -405,6 +430,14 @@ export type WorkspaceAction =
     chat?: AgentChat;
     /** A Source Control tile (no PTY). */
     scm?: ScmTile;
+    /** A built-in ReachMyDevice remote desktop tile (no PTY). */
+    rmd?: RmdTile;
+    /** A built-in VNC remote desktop tile (no PTY). */
+    vnc?: VncTile;
+    /** A built-in Fleet CI & Runner Pool tile (no PTY). */
+    fleet?: FleetTile;
+    /** A built-in VS Code-style Editor tile (no PTY). */
+    editor?: EditorTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -417,6 +450,8 @@ export type WorkspaceAction =
     background?: boolean;
   }
   | { type: "remove"; id: string }
+  /** Update an Editor tile's open file / mode & sync its tile header title. */
+  | { type: "updateEditor"; id: string; patch: Partial<EditorTile> }
   /**
    * A tile moved here from another window (lib/workspace/tile-move.ts): its entry under its new
    * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`;
@@ -514,6 +549,8 @@ export type WorkspaceAction =
   | { type: "setFocusToMain"; on: boolean }
   /** Tiles `a` and `b` trade places in the tile order (a header dragged onto another tile). */
   | { type: "swapTiles"; a: string; b: string }
+  /** Move the focused tile to the next or previous slot in tile order (turns focusToMain off if needed). */
+  | { type: "moveFocusedSlot"; dir: "next" | "prev" }
   | { type: "setTheme"; theme: ThemeId }
   | { type: "setThemeAuto"; on: boolean }
   /** Settings → Appearance → Skin. */
@@ -1223,6 +1260,16 @@ function reduceCore(
       const web = sanitizeWebPage(action.web);
       const chat = web ? undefined : sanitizeChat(action.chat);
       const scm = web || chat ? undefined : sanitizeScmTile(action.scm);
+      const rmd = web || chat || scm ? undefined : sanitizeRmdTile(action.rmd);
+      const vnc = web || chat || scm || rmd
+        ? undefined
+        : sanitizeVncTile(action.vnc);
+      const fleet = web || chat || scm || rmd || vnc
+        ? undefined
+        : sanitizeFleetTile(action.fleet);
+      const editor = web || chat || scm || rmd || vnc || fleet
+        ? undefined
+        : sanitizeEditorTile(action.editor);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1232,6 +1279,14 @@ function reduceCore(
             ? "claude"
             : scm
             ? scmTitle(scm)
+            : rmd
+            ? rmdTitle(rmd)
+            : vnc
+            ? vncTitle(vnc)
+            : fleet
+            ? fleetTitle(fleet)
+            : editor
+            ? editorTitle(editor)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1244,6 +1299,10 @@ function reduceCore(
         ...(web ? { web } : {}),
         ...(chat ? { chat } : {}),
         ...(scm ? { scm } : {}),
+        ...(rmd ? { rmd } : {}),
+        ...(vnc ? { vnc } : {}),
+        ...(fleet ? { fleet } : {}),
+        ...(editor ? { editor } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.
@@ -1305,6 +1364,23 @@ function reduceCore(
         id,
         action.group,
       );
+    }
+    case "updateEditor": {
+      return {
+        ...state,
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id || !t.editor) return t;
+          const nextEditor = sanitizeEditorTile({
+            ...t.editor,
+            ...action.patch,
+          }) ?? t.editor;
+          return {
+            ...t,
+            editor: nextEditor,
+            title: editorTitle(nextEditor),
+          };
+        }),
+      };
     }
     case "remove": {
       if (!state.terminals.some((t) => t.id === action.id)) return state;
@@ -1593,6 +1669,18 @@ function reduceCore(
     case "swapTiles": {
       const order = swapIds(state.order, action.a, action.b);
       return order === state.order ? state : { ...state, order: [...order] };
+    }
+    case "moveFocusedSlot": {
+      const id = state.focusedId;
+      if (!id) return state;
+      const base = state.settings.focusToMain
+        ? withSettings(state, { ...state.settings, focusToMain: false })
+        : state;
+      const minimized = new Set(
+        base.terminals.filter((t) => t.minimized).map((t) => t.id),
+      );
+      const order = moveSlotInOrder(base.order, id, action.dir, minimized);
+      return order === base.order ? base : { ...base, order: [...order] };
     }
     case "setTheme": {
       const theme = sanitizeThemeId(action.theme);

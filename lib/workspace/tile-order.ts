@@ -42,6 +42,24 @@ export function swapIds(
 }
 
 /**
+ * Swap `id` with its adjacent non-minimized neighbor in `order` (`next` or `prev`, wrapping).
+ * Returns the original array when fewer than 2 eligible tiles exist.
+ */
+export function moveSlotInOrder(
+  order: readonly string[],
+  id: string,
+  dir: "next" | "prev",
+  minimized: ReadonlySet<string> = new Set(),
+): readonly string[] {
+  const shown = order.filter((x) => !minimized.has(x));
+  const idx = shown.indexOf(id);
+  if (idx < 0 || shown.length < 2) return order;
+  const step = dir === "next" ? 1 : -1;
+  const neighbor = shown[(idx + step + shown.length) % shown.length];
+  return swapIds(order, id, neighbor);
+}
+
+/**
  * A tile order from storage, fitted to the tiles there are: the known ids once each (strings
  * only), then every id of `fallback` it left out, in that order (an older snapshot without an
  * order gets the fallback, the MRU, which is what was on screen).

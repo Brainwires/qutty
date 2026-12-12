@@ -196,9 +196,15 @@ import {
 } from "../lib/hub/integration.ts";
 import {
   QUTTY_BROWSER_SCRIPT,
+  QUTTY_CTL_SCRIPT,
   QUTTY_HOOK_SCRIPT,
   QUTTY_MCP_SCRIPT,
 } from "../lib/hub/scripts.ts";
+import {
+  type CtlCommand,
+  ctlKeyBytes,
+  parseCtlLine,
+} from "../lib/automation.ts";
 import {
   QUTTY_AGENT_SCRIPT,
   QUTTY_BASH_PLUGIN,
@@ -371,6 +377,11 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
   } else {
     await writeIfChanged(paths.mcp, QUTTY_MCP_SCRIPT, 0o755);
     await writeIfChanged(paths.hook, QUTTY_HOOK_SCRIPT, 0o755);
+    await writeIfChanged(
+      joinLike(paths.bin, "qutty-ctl"),
+      QUTTY_CTL_SCRIPT,
+      0o755,
+    );
     const browser = loginBrowserPath(paths);
     if (browser) await writeIfChanged(browser, QUTTY_BROWSER_SCRIPT, 0o755);
   }
@@ -609,6 +620,8 @@ export class HubService {
   #tilesChanged: ((tiles: readonly TileInfo[]) => void) | undefined;
   /** Windows' integration rows (desktop/hub-windows.ts). */
   #windows: WindowsIntegration | undefined;
+  /** Write raw text/bytes into a tile (terminal PTY or Coding agent tile). */
+  #writeToTile: (id: string, text: string) => Promise<void>;
 
   constructor(opts: HubServiceOptions) {
     this.paths = hubPaths(opts.home);
@@ -632,20 +645,21 @@ export class HubService {
     });
     this.#codexHooks = opts.codexHooks ?? (() => this.#installedCodexHooks());
     const write = opts.write ?? writeTerminal;
+    this.#writeToTile = (id, text) => {
+      if (!this.agents.has(id)) return write(id, text);
+      try {
+        this.agents.typed(id, text);
+      } catch (e) {
+        throw new HubError(e instanceof Error ? e.message : String(e));
+      }
+      return Promise.resolve();
+    };
     this.core = new HubCore({
       // Each tile's git checkout (its folder's nearest `.git`), for list_peers.
       worktreeOf: (cwd) => worktreeOf(cwd, denoWorktreeFs),
       // An agent tile's "screen" is its transcript; typing into it sends a prompt.
       mirror: (id) => this.#agentMirror(id) ?? this.#mirrors.get(id),
-      write: (id, text) => {
-        if (!this.agents.has(id)) return write(id, text);
-        try {
-          this.agents.typed(id, text);
-        } catch (e) {
-          throw new HubError(e instanceof Error ? e.message : String(e));
-        }
-        return Promise.resolve();
-      },
+      write: (id, text) => this.#writeToTile(id, text),
       ask: (request) => this.#emit("ask", request),
       askClosed: (id) => this.#emit("askClosed", { id }),
       control: (command) => {
@@ -1178,6 +1192,11 @@ export class HubService {
         };
       }
     }
+    const ctl = parseCtlLine(line);
+    if (ctl) {
+      const reply = await this.handleCtl(ctl, identity.tileId);
+      return { action: "close", reply: JSON.stringify(reply) };
+    }
     const control = parseAgentControlLine(line);
     if (control) {
       return {
@@ -1205,6 +1224,86 @@ export class HubService {
       return { action: "close", reply: JSON.stringify(reply) };
     }
     return { action: "mcp" };
+  }
+
+  /** Handle a `qutty-ctl` automation command (AppleScript / Shortcuts / CLI, #36). */
+  async handleCtl(
+    cmd: CtlCommand,
+    fromTileId: string,
+  ): Promise<Record<string, unknown>> {
+    try {
+      switch (cmd.op) {
+        case "list-tiles":
+          return { ok: true, tiles: this.core.snapshot().tiles };
+        case "new-tile": {
+          const res = await this.companion.control({
+            kind: "spawn",
+            ...(cmd.command ? { command: cmd.command } : {}),
+            ...(cmd.profile ? { profile: cmd.profile } : {}),
+          });
+          return res.ok
+            ? { ok: true, ...(res.tileId ? { tileId: res.tileId } : {}) }
+            : { ok: false, error: res.error };
+        }
+        case "focus-tile": {
+          const t = this.core.tile(cmd.tile);
+          const res = await this.companion.control({
+            kind: "focus",
+            tileId: t.id,
+          });
+          return res.ok
+            ? { ok: true, tileId: t.id }
+            : { ok: false, error: res.error };
+        }
+        case "close-tile": {
+          const t = this.core.tile(cmd.tile);
+          const res = await this.companion.control({
+            kind: "close",
+            tileId: t.id,
+          });
+          return res.ok
+            ? { ok: true, tileId: t.id }
+            : { ok: false, error: res.error };
+        }
+        case "input": {
+          const t = this.core.tile(cmd.tile);
+          const data = cmd.submit ? `${cmd.text}\r` : cmd.text;
+          await this.#writeToTile(t.id, data);
+          return { ok: true, tileId: t.id, bytes: data.length };
+        }
+        case "send-key": {
+          const t = this.core.tile(cmd.tile);
+          const seq = ctlKeyBytes(cmd.key);
+          await this.#writeToTile(t.id, seq);
+          return { ok: true, tileId: t.id, key: cmd.key };
+        }
+        case "open-url": {
+          let href: string;
+          try {
+            const u = new URL(cmd.url);
+            if (u.protocol !== "http:" && u.protocol !== "https:") {
+              return { ok: false, error: "not an http(s) URL" };
+            }
+            href = u.href;
+          } catch {
+            return { ok: false, error: "invalid URL" };
+          }
+          const event: HubOpenEvent = {
+            id: newToken().slice(0, 16),
+            tileId: fromTileId,
+            url: href,
+            at: Date.now(),
+          };
+          this.#emit("open", event);
+          return { ok: true, url: href };
+        }
+      }
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
   }
 
   /**

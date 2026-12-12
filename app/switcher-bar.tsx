@@ -91,6 +91,10 @@ export interface SwitcherBarProps {
     | "onHistory"
     | "onDownloads"
     | "onSourceControl"
+    | "onRmd"
+    | "onRemoteDesktop"
+    | "onFleet"
+    | "onEditor"
     | "installHost"
   >;
   /** The picker opened (the workspace refreshes its entries). */
@@ -769,6 +773,38 @@ export function SwitcherBar(props: SwitcherBarProps) {
               onSourceControl: (show?: "worktrees") => {
                 setMenu("none");
                 props.launch.onSourceControl?.(show);
+              },
+            }
+            : {})}
+          {...(props.launch.onRmd
+            ? {
+              onRmd: () => {
+                setMenu("none");
+                props.launch.onRmd?.();
+              },
+            }
+            : {})}
+          {...(props.launch.onRemoteDesktop
+            ? {
+              onRemoteDesktop: (tab?: "vnc" | "rdp") => {
+                setMenu("none");
+                props.launch.onRemoteDesktop?.(tab);
+              },
+            }
+            : {})}
+          {...(props.launch.onFleet
+            ? {
+              onFleet: () => {
+                setMenu("none");
+                props.launch.onFleet?.();
+              },
+            }
+            : {})}
+          {...(props.launch.onEditor
+            ? {
+              onEditor: () => {
+                setMenu("none");
+                props.launch.onEditor?.();
               },
             }
             : {})}

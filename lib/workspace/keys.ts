@@ -238,11 +238,25 @@ export function webCommandForKey(
   e: KeyLike,
   platform: KeyPlatform,
 ): WebKeyCommand | null {
+  const code = e.code;
+  // OS-defined non-Mod browser keys (Windows / Linux: F5, Ctrl+F5, Alt+Left/Right, Alt+D, F12).
+  if (platform !== "mac" && !e.metaKey) {
+    if (code === "F5" && !e.altKey) {
+      return { kind: "reload", ignoreCache: e.ctrlKey || e.shiftKey };
+    }
+    if (code === "F12" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      return { kind: "devTools" };
+    }
+    if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+      if (code === "ArrowLeft") return { kind: "back" };
+      if (code === "ArrowRight") return { kind: "forward" };
+      if (code === "KeyD") return { kind: "focusAddress" };
+    }
+  }
   const mod = platform === "mac"
     ? e.metaKey && !e.ctrlKey
     : e.ctrlKey && !e.metaKey;
   if (!mod) return null;
-  const code = e.code;
   if (e.altKey) {
     return code === "KeyI" && !e.shiftKey ? { kind: "devTools" } : null;
   }
@@ -250,6 +264,7 @@ export function webCommandForKey(
   if (e.shiftKey) {
     if (code === "KeyR") return { kind: "reload", ignoreCache: true };
     if (code === "KeyG") return { kind: "findNext", dir: -1 };
+    if (platform !== "mac" && code === "KeyI") return { kind: "devTools" };
     return null;
   }
   switch (code) {
@@ -269,6 +284,10 @@ export function webCommandForKey(
       return { kind: "back" };
     case "BracketRight":
       return { kind: "forward" };
+    case "ArrowLeft":
+      return platform === "mac" ? { kind: "back" } : null;
+    case "ArrowRight":
+      return platform === "mac" ? { kind: "forward" } : null;
     case "KeyD":
       return { kind: "bookmark" };
     case "KeyF":

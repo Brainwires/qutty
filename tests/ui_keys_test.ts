@@ -5,6 +5,7 @@ import {
   isModifierRelease,
   type KeyLike,
   shortcutLabel,
+  webCommandForKey,
 } from "../lib/workspace/keys.ts";
 import { formatAge, makeTitle, shortenPath } from "../lib/workspace/format.ts";
 
@@ -164,4 +165,50 @@ Deno.test("zoom shortcuts: Mod+= / Mod++ / Mod+- / Mod+0 on mac and other", () =
   assertEquals(shortcutLabel("Mod+=", "mac"), "⌘=");
   assertEquals(shortcutLabel("Mod+-", "other"), "Ctrl+-");
   assertEquals(shortcutLabel("Mod+0", "other"), "Ctrl+0");
+});
+
+Deno.test("web browser keys: OS-defined back/forward, reload, address bar, and devtools", () => {
+  // macOS: Cmd+ArrowLeft/Right alongside Cmd+[/]
+  assertEquals(
+    webCommandForKey(key("ArrowLeft", { metaKey: true }), "mac"),
+    { kind: "back" },
+  );
+  assertEquals(
+    webCommandForKey(key("ArrowRight", { metaKey: true }), "mac"),
+    { kind: "forward" },
+  );
+  // Windows & Linux: Alt+ArrowLeft/Right, Alt+D, F5, Ctrl+F5, F12, Ctrl+Shift+I
+  for (const plat of ["other", "win"] as const) {
+    assertEquals(
+      webCommandForKey(key("ArrowLeft", { altKey: true }), plat),
+      { kind: "back" },
+    );
+    assertEquals(
+      webCommandForKey(key("ArrowRight", { altKey: true }), plat),
+      { kind: "forward" },
+    );
+    assertEquals(
+      webCommandForKey(key("KeyD", { altKey: true }), plat),
+      { kind: "focusAddress" },
+    );
+    assertEquals(
+      webCommandForKey(key("F5"), plat),
+      { kind: "reload", ignoreCache: false },
+    );
+    assertEquals(
+      webCommandForKey(key("F5", { ctrlKey: true }), plat),
+      { kind: "reload", ignoreCache: true },
+    );
+    assertEquals(
+      webCommandForKey(key("F12"), plat),
+      { kind: "devTools" },
+    );
+    assertEquals(
+      webCommandForKey(key("KeyI", { ctrlKey: true, shiftKey: true }), plat),
+      { kind: "devTools" },
+    );
+  }
+  // F5/F12 do not hijack on macOS
+  assertEquals(webCommandForKey(key("F5"), "mac"), null);
+  assertEquals(webCommandForKey(key("F12"), "mac"), null);
 });

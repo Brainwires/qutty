@@ -563,7 +563,7 @@ Deno.test("the look setting: a look id is kept, anything else is not", () => {
   assertEquals(DEFAULT_COMPANION.look, BUILTIN_LOOK_ID);
   assertEquals(sanitizeCompanion({ look: "pixel-blob" }).look, "pixel-blob");
   assertEquals(sanitizeCompanion({ look: BUILTIN_LOOK_ID }).look, "cutie");
-  for (const look of ["bubbles", "mooey"]) {
+  for (const look of ["bubbles", "mooey", "puppy", "kitten"]) {
     assertEquals(sanitizeCompanion({ look }).look, look);
   }
   for (const look of ["", "../x", "Has Space", 7, null, "a".repeat(60)]) {
@@ -589,16 +589,38 @@ Deno.test("the look setting: Loopy, saved by 0.8.8 and earlier, is read as Cutie
   );
   // Only the old built-in id moves; the rest stay as saved.
   assertEquals(migrateLookId("loopy"), "cutie");
-  for (const id of ["cutie", "bubbles", "mooey", "pixel-blob", "loopy-2"]) {
+  for (
+    const id of [
+      "cutie",
+      "bubbles",
+      "mooey",
+      "puppy",
+      "kitten",
+      "pixel-blob",
+      "loopy-2",
+    ]
+  ) {
     assertEquals(migrateLookId(id), id);
   }
   // An inherited name is no alias.
   assertEquals(migrateLookId("constructor"), "constructor");
 });
 
-Deno.test("the built-in looks: Cutie first, then Bubbles and Mooey, each with its own colour", () => {
-  assertEquals(BUILTIN_LOOKS.map((l) => l.id), ["cutie", "bubbles", "mooey"]);
-  assertEquals(BUILTIN_LOOKS.map((l) => l.name), ["Cutie", "Bubbles", "Mooey"]);
+Deno.test("the built-in looks: Cutie first, then Bubbles, Mooey, Puppy and Kitten, each with its own colour", () => {
+  assertEquals(BUILTIN_LOOKS.map((l) => l.id), [
+    "cutie",
+    "bubbles",
+    "mooey",
+    "puppy",
+    "kitten",
+  ]);
+  assertEquals(BUILTIN_LOOKS.map((l) => l.name), [
+    "Cutie",
+    "Bubbles",
+    "Mooey",
+    "Puppy",
+    "Kitten",
+  ]);
   assertEquals(BUILTIN_LOOK_ID, "cutie");
   assertEquals(BUILTIN_LOOK_NAME, "Cutie");
   for (const l of BUILTIN_LOOKS) {
@@ -609,8 +631,8 @@ Deno.test("the built-in looks: Cutie first, then Bubbles and Mooey, each with it
   // Cutie keeps the theme's accent; the others bring their own colour, each different.
   assertEquals(builtinLook("cutie")?.tint, null);
   const tints = BUILTIN_LOOKS.flatMap((l) => l.tint ? [l.tint] : []);
-  assertEquals(tints.length, 2);
-  assertEquals(new Set(tints).size, 2);
+  assertEquals(tints.length, 4);
+  assertEquals(new Set(tints).size, 4);
   for (const t of tints) assertMatch(t, /^#[0-9a-f]{6}$/);
   // An alias names its look; a user look's id, or none, names no built-in look.
   assertEquals(builtinLook("loopy")?.id, "cutie");

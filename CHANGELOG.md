@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.8.43 — 2026-12-12
+
+- Default document opener & OS file associations: register Qutty as the OS
+  default opener for supported document formats (`.txt`/logs, `.md`/Markdown,
+  source code & config, `.html`/`.htm`/`.svg`, and CSV/data/binary hex) right
+  beside **Default browser** in **Settings → Links & web → Document
+  associations** (macOS CoreServices UTI registration + `CFBundleDocumentTypes`
+  in `Info.plist`, Linux `xdg-mime` + `.desktop` `MimeType`, Windows per-user
+  `Qutty.Document` ProgID + `RegisteredApplications` + Default Apps). Files
+  opened from the OS or CLI route directly into a Qutty Built-in Editor tile in
+  the active workspace window (`docs/editor.md`).
+- Companion built-in looks: added **Puppy** (warm golden pup with floppy drop
+  ears, caramel eye patch, cream muzzle, button nose, and Lively ear wiggle) and
+  **Kitten** (ginger tabby with pointed pink-lined ears, forehead & cheek
+  stripes, pink triangle nose, six curved whiskers, and Lively ear twitch)
+  alongside Cutie, Bubbles, and Mooey in Settings → Companion → Look.
+- Terminal renderer performance: added `AdaptiveWriteBatcher` (0 ms interactive
+  echo passthrough + 16 ms / 64 KB burst coalescing for smooth WebGL throughput
+  under heavy output) and architectural evaluation of `libghostty-vt` vs
+  xterm.js + WebGL (`docs/terminal-performance.md`).
+- Move focused tile by keyboard: added `moveFocusedSlot` (`next`/`prev`,
+  skipping minimized tiles) wired to Command Palette and User Keybinds
+  (`move_tile_next`, `move_tile_prev`) without inventing non-OS default
+  shortcuts.
+- Housekeeping: drafted Apple Keychain / browser review follow-up note for case
+  `HPNSZQ83U8` (`docs/apple-keychain-followup.md`).
+- Built-in Brainwires Install & Upgrade Manager (`desktop/updates.ts`, Settings
+  → General → **Updates & Brainwires tools**, Command Palette, and subtle
+  switcher-bar update indicator): checks latest versions and provides one-click
+  install/upgrade in transparent terminal tiles for **Qutty** itself, **Denext**
+  (tracking both the Denext CLI release AND independent signed-channel **Denext
+  Runtime** upgrades via `denext runtime upgrade` + revocation alerts without
+  needing a full Denext release), and **Fleet** (with SHA-256 checksum
+  verification and direct install from the Fleet tile empty state).
+- Fleet awareness & built-in Fleet CI Dashboard tile: Qutty discovers
+  [Fleet](https://github.com/Brainwires/fleet)'s local OS data directory
+  read-only, renders a live `Fleet running/queued` health pill in the switcher
+  bar when Fleet is running, and opens an interactive Fleet tile
+  (`+ ▾ → Fleet
+  CI Dashboard` or Command Palette) with runner pools, live
+  jobs, recent runs (guarded Re-run Failed, Cancel, Open in Web Tile), machine
+  telemetry, and event journal (`docs/fleet.md`).
+- Built-in VS Code-style Editors: new Editor tile (`+ ▾ → Editor`, Command
+  Palette, or `✎` from Source Control) featuring a collapsible File Explorer
+  sidebar and four modes — **Code / Text Editor** (line-number gutter, Tab
+  indent, Find & Replace, `Cmd/Ctrl+S` atomic save), split live **Markdown
+  Preview**, **Markdown WYSIWYG** rich-text editor (bidirectional GFM Markdown),
+  and **Hex View / Editor** (16-byte offset/hex/ASCII view with inline byte
+  editing & hex/ASCII search) (`docs/editor.md`).
+- Source Control (Visual Studio parity): inline 3-way merge conflict resolution
+  (**Ours / Theirs / Both**, standard & `diff3` markers), live **Commit History
+  search**, per-commit **Cherry-pick / Revert / Reset (Soft & Mixed)**, inline
+  branch **Merge** and **Rebase**, collapsible **Tags** management (list,
+  create, delete), and one-click **Edit in Qutty** from every file row and diff
+  toolbar (`docs/source-control.md`).
+- ReachMyDevice: built-in, zero-install ReachMyDevice remote desktop client with
+  sign-on at `reachmy.dev` (or any self-hosted rendezvous server), internal
+  `reachmy.dev` web console access inside a Qutty web tile, and direct WebRTC
+  remote desktop viewer tiles with Ed25519 v3 host verification, TOFU pinning,
+  SAS codes, multi-monitor switching, view-only mode, and clipboard push. Added
+  `docs/reachmydevice.md` pointing to `github.com/Brainwires/reachmydevice` for
+  installing `rmdd` hosts and self-hosting a rendezvous/TURN server.
+- VNC & Windows Remote Desktop (RDP): built-in RFB 3.3/3.7/3.8 VNC viewer tiles
+  (Raw, CopyRect, DesktopSize, RFC 6143 VNC Auth, X11 keysyms, Ctrl+Alt+Del,
+  clipboard, TCP & WebSocket transports) plus tabbed VNC and Windows RDP
+  connection managers with OS Keychain passwords, `.rdp` import/export, and
+  native launch via `mstsc.exe`, Windows App, FreeRDP, or Remmina
+  (`docs/remote-desktop.md`).
+- Plugins: declarative manifest plugin system
+  (`~/.qutty/plugins/<id>/manifest.json`) with Settings → General management,
+  safe enable/disable toggles, and automatic Command Palette `"Plugins"`
+  category registration.
+- Agent mode & User mode windows: `?mode=agent` opens a dedicated Agent mode
+  window with an unmistakable top banner (Pause / Resume / Stop / Take Over +
+  live activity log), enforcing the shared Docker sandbox and an isolated
+  ephemeral browser partition until you take over.
+- Quick Terminal: `?quick=1` compact drop-down style Quick Terminal window
+  accessible from the Command Palette and user keybinds.
+- Terminal: I/O inspector drawer (decodes CSI, OSC, APC, C0, and printable text
+  with live pause, JSONL export, and automatic password-input redaction),
+  terminal visual effect / shader presets & allowlisted CSS filters in Settings
+  → Appearance, and local secret-scrubbed crash diagnostics in Settings →
+  General.
+- Terminal (macOS niceties): interactive password/passphrase prompt detection
+  with a `SECURE` tile header indicator and automatic I/O inspector redaction,
+  macOS Quick Look (`qlmanage -p`) in local file link menus, and a clickable
+  active-folder proxy pill in terminal headers to reveal the directory in
+  Finder.
+- Terminal automation: `~/.qutty/bin/qutty-ctl` CLI and authenticated hub
+  control endpoint (`list-tiles`, `new-tile`, `focus-tile`, `close-tile`,
+  `input`, `send-key`, `open-url`, `applescript`) with ready-to-copy AppleScript
+  & macOS Shortcuts snippets in Settings → General.
+- Remote machines: read-only SSH probing (`BatchMode=yes` over ControlMaster)
+  for remote `tmux` sessions and running coding agents (`claude`, `codex`,
+  `opencode`, `hermes`) surfaced in a "Remote machines" section inside the
+  Agents menu with one-click Connect and tmux Attach.
+
 ## 0.8.42 — 2026-12-12
 
 - Windows: shell agent in Command Prompt (`cmd.exe`) — bundled `qutty.cmd`

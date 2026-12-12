@@ -10,7 +10,11 @@ import {
   CompanionFace,
   type CompanionFaceProps,
 } from "../app/companion/companion-face.tsx";
-import { MOOEY_HEAD } from "../app/companion/look-bodies.tsx";
+import {
+  KITTEN_HEAD,
+  MOOEY_HEAD,
+  PUPPY_HEAD,
+} from "../app/companion/look-bodies.tsx";
 import { MOODS } from "../lib/companion/face-machine.ts";
 import { BUILTIN_LOOKS } from "../lib/companion/looks.ts";
 import {
@@ -52,6 +56,8 @@ const BODY: Record<string, string> = {
   cutie: '<circle class="companion-bead"',
   bubbles: '<g class="companion-bead companion-bubbles"',
   mooey: '<g class="companion-bead companion-mooey"',
+  puppy: '<g class="companion-bead companion-puppy"',
+  kitten: '<g class="companion-bead companion-kitten"',
 };
 
 /** The body element of look `id` in `html` (Denext closes every SVG element with its end tag). */
@@ -111,6 +117,8 @@ Deno.test("built-in looks: Cutie is the default, drawn as before", async () => {
   assert(!plain.includes("companion-look-defs"));
   assert(!plain.includes("companion-bubble"));
   assert(!plain.includes("companion-mooey"));
+  assert(!plain.includes("companion-puppy"));
+  assert(!plain.includes("companion-kitten"));
 });
 
 Deno.test("built-in looks: Mooey has ears, horns, spots and a muzzle with nostrils", async () => {
@@ -148,6 +156,76 @@ Deno.test("built-in looks: Mooey's head is narrower than tall, inside the bead's
   const ratio = width / height;
   assert(ratio > 0.8 && ratio < 0.9, String(ratio));
   // Within Cutie's bead box (centre (80, 76), radius 29, plus a little), so the face fits.
+  assert(Math.min(...xs) >= 50 && Math.max(...xs) <= 110);
+  assert(Math.min(...ys) >= 44 && Math.max(...ys) <= 106);
+});
+
+Deno.test("built-in looks: Puppy has floppy ears, eye patch, tuft, muzzle and button nose", async () => {
+  const html = await render({ builtin: "puppy" });
+  for (
+    const part of [
+      "companion-puppy-ear",
+      "companion-puppy-head",
+      "companion-puppy-patch",
+      "companion-puppy-tuft",
+      "companion-puppy-muzzle",
+      "companion-puppy-nose",
+      "companion-puppy-nose-shine",
+    ]
+  ) assert(html.includes(`class="${part}`), part);
+  assertEquals(
+    element(html, '<g class="companion-puppy-ears">').split("<path").length - 1,
+    2,
+  );
+  // Eye patch clips cleanly to Puppy's head.
+  assert(html.includes('clip-path="url(#companion-puppy-clip)"'));
+  assert(html.includes('id="companion-puppy-clip"'));
+  assert(html.includes(`<path class="companion-puppy-head" d="${PUPPY_HEAD}"`));
+  assertEquals(html.split(`d="${PUPPY_HEAD}"`).length - 1, 2);
+  // Head sits inside Cutie's bead box so the shared face fits.
+  const nums = PUPPY_HEAD.match(/-?[\d.]+/g)!.map(Number);
+  const xs = nums.filter((_, i) => i % 2 === 0);
+  const ys = nums.filter((_, i) => i % 2 === 1);
+  assert(Math.min(...xs) >= 50 && Math.max(...xs) <= 110);
+  assert(Math.min(...ys) >= 44 && Math.max(...ys) <= 106);
+});
+
+Deno.test("built-in looks: Kitten has pointed ears, tabby stripes, muzzle, nose and whiskers", async () => {
+  const html = await render({ builtin: "kitten" });
+  for (
+    const part of [
+      "companion-kitten-ear-out",
+      "companion-kitten-ear-in",
+      "companion-kitten-head",
+      "companion-kitten-stripes",
+      "companion-kitten-muzzle",
+      "companion-kitten-nose",
+      "companion-kitten-whiskers",
+    ]
+  ) assert(html.includes(`class="${part}`), part);
+  assertEquals(
+    element(html, '<g class="companion-kitten-ears">').split(
+      "companion-kitten-ear-in",
+    ).length - 1,
+    2,
+  );
+  // Three whisker strokes per side (six total).
+  assertEquals(
+    element(html, '<g class="companion-kitten-whiskers">').split("<path")
+      .length - 1,
+    6,
+  );
+  // Tabby stripes clip cleanly to Kitten's head.
+  assert(html.includes('clip-path="url(#companion-kitten-clip)"'));
+  assert(html.includes('id="companion-kitten-clip"'));
+  assert(
+    html.includes(`<path class="companion-kitten-head" d="${KITTEN_HEAD}"`),
+  );
+  assertEquals(html.split(`d="${KITTEN_HEAD}"`).length - 1, 2);
+  // Head sits inside Cutie's bead box so the shared face fits.
+  const nums = KITTEN_HEAD.match(/-?[\d.]+/g)!.map(Number);
+  const xs = nums.filter((_, i) => i % 2 === 0);
+  const ys = nums.filter((_, i) => i % 2 === 1);
   assert(Math.min(...xs) >= 50 && Math.max(...xs) <= 110);
   assert(Math.min(...ys) >= 44 && Math.max(...ys) <= 106);
 });
@@ -194,9 +272,9 @@ Deno.test("built-in looks: the glass behind the companion takes each look's colo
     const tinted = BUILTIN_LOOKS.flatMap((l) =>
       l.tint ? [companionGlass(theme, l.tint)] : []
     );
-    assertEquals(tinted.length, 2);
+    assertEquals(tinted.length, 4);
     for (const g of tinted) assertNotEquals(g.tint, plain.tint);
-    assertNotEquals(tinted[0].tint, tinted[1].tint);
+    assertEquals(new Set(tinted.map((g) => g.tint)).size, 4);
     // A tint that is no colour is ignored.
     assertEquals(companionGlass(theme, "pink"), plain);
   }
