@@ -121,6 +121,12 @@ import {
   type HttpsUpgradeWarning,
   upgradeToHttps,
 } from "../lib/web/https-only.ts";
+import {
+  checkSafeBrowsing,
+  safeBrowsingCopy,
+  safeBrowsingHostKey,
+  type SafeBrowsingWarning,
+} from "../lib/web/safe-browsing.ts";
 import { WebIcon } from "./web-icons.tsx";
 import { answerNewWindow } from "../lib/web/new-window.ts";
 import {
@@ -134,6 +140,8 @@ import {
 const faviconAsked = new Set<string>();
 /** Hosts the user explicitly allowed over unencrypted HTTP for this window session. */
 const allowedHttpHosts = new Set<string>();
+/** Hosts the user explicitly bypassed past a Safe Browsing warning for this window session. */
+const allowedUnsafeHosts = new Set<string>();
 
 /**
  * Read page `url`'s favicon in view `v` into the favicon store, unless its origin has one (or
@@ -192,6 +200,8 @@ export interface WebTileHooks {
   bookmarksBar?: boolean;
   /** Settings → Browser → "HTTPS-Only Mode" (default off). */
   httpsOnly?: boolean;
+  /** Settings → Browser → Phishing & malware protection (default on; local hash prefixes). */
+  safeBrowsing?: boolean;
   /** Settings → Browser → Content blocking (default off; app/content-blocking.ts). */
   contentBlocking?: BlockingMode;
   /**
@@ -332,6 +342,12 @@ export interface WebTileView {
   httpsWarningBack(): void;
   /** Allow this host over HTTP for this window session and load the original HTTP URL. */
   httpsWarningContinue(): void;
+  /** Safe Browsing match: block loading and warn before proceeding. */
+  safeBrowsingWarning: SafeBrowsingWarning | null;
+  /** Leave the blocked phishing/malware URL and go back to safety. */
+  safeBrowsingBack(): void;
+  /** Bypass the Safe Browsing warning for this host in this window session. */
+  safeBrowsingProceed(): void;
   /** What the address bar's shield shows (`null`: content blocking is not on for this page). */
   blocking: BlockingState | null;
   /** "Allow ads on this site", or block them again. */
@@ -539,7 +555,13 @@ export function useWebTile(
     hooks?.httpsOnly === true,
     allowedHttpHosts,
   );
-  const [target, setTarget] = useState(initialUpgrade.url);
+  const initialSafeHit = checkSafeBrowsing(initialUpgrade.url, {
+    enabled: hooks?.safeBrowsing !== false,
+    allowedHosts: allowedUnsafeHosts,
+  });
+  const [target, setTarget] = useState(
+    initialSafeHit ? "" : initialUpgrade.url,
+  );
   const pendingUpgradeRef = useRef<
     { httpsUrl: string; httpUrl: string } | null
   >(
@@ -550,6 +572,9 @@ export function useWebTile(
   const [httpsWarning, setHttpsWarning] = useState<HttpsUpgradeWarning | null>(
     null,
   );
+  const [safeBrowsingWarning, setSafeBrowsingWarning] = useState<
+    SafeBrowsingWarning | null
+  >(initialSafeHit);
   const [view, setView] = useState<ViewState>({
     url: initialUpgrade.url,
     load: "loading",
@@ -624,6 +649,7 @@ export function useWebTile(
   }, []);
   const readerOpen = reader.status !== "off" || source.status !== "off";
   const covered = layout.occluded || readerOpen || httpsWarning !== null ||
+    safeBrowsingWarning !== null ||
     (native && (overlaysOpen || areaCovered));
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
@@ -970,6 +996,15 @@ export function useWebTile(
       allowedHttpHosts,
     );
     const url = upgraded.url;
+    const threat = checkSafeBrowsing(url, {
+      enabled: hooksRef.current?.safeBrowsing !== false,
+      allowedHosts: allowedUnsafeHosts,
+    });
+    if (threat) {
+      setSafeBrowsingWarning(threat);
+      return true;
+    }
+    setSafeBrowsingWarning(null);
     if (upgraded.upgradedFrom) {
       pendingUpgradeRef.current = {
         httpsUrl: url,
@@ -1320,6 +1355,20 @@ export function useWebTile(
       setHttpsWarning(null);
       navigate(original);
     },
+    safeBrowsingWarning,
+    safeBrowsingBack: () => {
+      setSafeBrowsingWarning(null);
+      if (embeddable && view.canGoBack) goBy(-1);
+      else navigate(hooksRef.current?.home || START_PAGE);
+    },
+    safeBrowsingProceed: () => {
+      if (!safeBrowsingWarning) return;
+      const key = safeBrowsingHostKey(safeBrowsingWarning.url);
+      if (key) allowedUnsafeHosts.add(key);
+      const dest = safeBrowsingWarning.url;
+      setSafeBrowsingWarning(null);
+      navigate(dest);
+    },
     focusPage: () => {
       const v = viewRef.current;
       if (v && wantsPageRef.current) void v.focus();
@@ -1363,6 +1412,45 @@ export function WebBody(props: { view: WebTileView }) {
       {view.startPage && <StartPage view={view} />}
       {view.reader.status !== "off" && <ReaderView view={view} />}
       {view.source.status !== "off" && <SourceView view={view} />}
+      {view.safeBrowsingWarning && (() => {
+        const copy = safeBrowsingCopy(view.safeBrowsingWarning.kind);
+        return (
+          <div
+            class="web-https-warning web-safe-browsing-warning"
+            data-testid="safe-browsing-warning"
+            role="alertdialog"
+            aria-label={copy.title}
+          >
+            <div class="web-https-warning-card">
+              <div class="web-https-warning-head">
+                <WebIcon name="warn" size={18} />
+                <h2>{copy.title}</h2>
+              </div>
+              <p>
+                <strong>{view.safeBrowsingWarning.host}</strong> — {copy.detail}
+              </p>
+              <div class="web-https-warning-actions">
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-testid="safe-browsing-back"
+                  onClick={view.safeBrowsingBack}
+                >
+                  Back to safety
+                </button>
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  data-testid="safe-browsing-proceed"
+                  onClick={view.safeBrowsingProceed}
+                >
+                  Proceed anyway (unsafe)
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {view.httpsWarning && (
         <div
           class="web-https-warning"

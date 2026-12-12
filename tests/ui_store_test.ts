@@ -402,6 +402,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     search: "google",
     searchCustom: "",
     httpsOnly: false,
+    safeBrowsing: true,
     contentBlocking: "off",
   });
   assertEquals(
@@ -418,6 +419,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
       search: "google",
       searchCustom: "",
       httpsOnly: false,
+      safeBrowsing: true,
       contentBlocking: "off",
     },
   );
@@ -454,6 +456,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     search: "google",
     searchCustom: "",
     httpsOnly: false,
+    safeBrowsing: true,
     contentBlocking: "off",
   });
 });

@@ -291,6 +291,7 @@ Deno.test("sanitizeLinks and editorChoice", () => {
     search: "google",
     searchCustom: "",
     httpsOnly: false,
+    safeBrowsing: true,
     contentBlocking: "off",
   });
   assertEquals(sanitizeLinks({ bookmarksBar: false }).bookmarksBar, false);
