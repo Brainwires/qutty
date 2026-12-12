@@ -85,7 +85,12 @@ import {
   tileActivity,
 } from "../lib/workspace/activity.ts";
 import { terminalFontOptions } from "../lib/workspace/fonts.ts";
-import { applyChromeTheme, themeById } from "../lib/workspace/themes.ts";
+import {
+  applyChromeTheme,
+  resolveThemeId,
+  themeById,
+} from "../lib/workspace/themes.ts";
+import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
 import {
@@ -997,14 +1002,16 @@ function WorkspaceView() {
     state.settings.skin,
   );
   const skinColors = state.settings.skin.colors;
+  const systemDark = useSystemDark();
+  const activeThemeId = resolveThemeId(state.settings, systemDark);
   const theme = useMemo(
     () =>
       effectiveTheme(
-        themeById(state.settings.theme),
+        themeById(activeThemeId),
         skins.active,
         skinColors,
       ),
-    [state.settings.theme, skins.active, skinColors],
+    [activeThemeId, skins.active, skinColors],
   );
   const skinFont = skinColors ? skins.active.terminal?.fontFamily : undefined;
 
@@ -2059,6 +2066,8 @@ function WorkspaceView() {
           systemTextScale={ui.os.textScale}
           onZoomTogether={(on) => run({ type: "setZoomTogether", on })}
           onTheme={(theme) => run({ type: "setTheme", theme })}
+          onThemeAuto={(on) => run({ type: "setThemeAuto", on })}
+          activeThemeId={activeThemeId}
           skins={skins}
           onSkin={(patch) => run({ type: "setSkin", patch })}
           onTab={(tab) => run({ type: "setSettingsTab", tab })}

@@ -4,11 +4,14 @@ import {
   applyChromeTheme,
   CHROME_TOKENS,
   type ColorTheme,
+  DEFAULT_LIGHT_THEME_ID,
   DEFAULT_THEME_ID,
   isTintId,
   mixHex,
+  resolveThemeId,
   RGB_TOKENS,
   rgbTriplet,
+  sanitizeSchemeThemeId,
   sanitizeThemeId,
   THEME_IDS,
   themeById,
@@ -77,25 +80,60 @@ function assertContrast(
   );
 }
 
-Deno.test("themes: three dark then three light, unique ids, Sea Glass the default", () => {
+Deno.test("themes: dark themes then light themes, unique ids, Sea Glass the default", () => {
   assertEquals(THEME_IDS, [
     "sea-glass",
     "plum",
     "ember",
+    "tokyo-night",
+    "catppuccin-mocha",
+    "gruvbox-dark",
+    "dracula",
+    "nord",
+    "solarized-dark",
     "paper",
     "cloud",
     "sakura",
+    "catppuccin-latte",
+    "gruvbox-light",
+    "solarized-light",
+    "tokyo-day",
   ]);
-  assertEquals(THEMES.map((t) => t.scheme), [
-    "dark",
-    "dark",
-    "dark",
-    "light",
-    "light",
-    "light",
-  ]);
+  const darkCount = THEMES.filter((t) => t.scheme === "dark").length;
+  const lightCount = THEMES.filter((t) => t.scheme === "light").length;
+  assertEquals(darkCount, 9);
+  assertEquals(lightCount, 7);
+  assertEquals(
+    THEMES.map((t) => t.scheme),
+    [...Array(darkCount).fill("dark"), ...Array(lightCount).fill("light")],
+  );
   assertEquals(new Set(THEMES.map((t) => t.label)).size, THEMES.length);
   assertEquals(DEFAULT_THEME_ID, "sea-glass");
+  assertEquals(DEFAULT_LIGHT_THEME_ID, "paper");
+});
+
+Deno.test("themes: resolveThemeId and sanitizeSchemeThemeId follow system appearance", () => {
+  assertEquals(sanitizeSchemeThemeId("tokyo-night", "dark"), "tokyo-night");
+  assertEquals(sanitizeSchemeThemeId("paper", "dark"), "sea-glass");
+  assertEquals(sanitizeSchemeThemeId("tokyo-day", "light"), "tokyo-day");
+  assertEquals(sanitizeSchemeThemeId("dracula", "light"), "paper");
+
+  const opts = {
+    theme: "plum" as const,
+    themeAuto: false,
+    darkTheme: "tokyo-night" as const,
+    lightTheme: "tokyo-day" as const,
+  };
+  assertEquals(resolveThemeId(opts, true), "plum");
+  assertEquals(resolveThemeId(opts, false), "plum");
+  assertEquals(
+    resolveThemeId({ ...opts, themeAuto: true }, true),
+    "tokyo-night",
+  );
+  assertEquals(
+    resolveThemeId({ ...opts, themeAuto: true }, false),
+    "tokyo-day",
+  );
 });
 
 Deno.test("themes: every theme defines every chrome token and every terminal colour", () => {

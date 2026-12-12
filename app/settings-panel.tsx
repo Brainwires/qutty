@@ -134,6 +134,8 @@ export interface SettingsPanelProps {
   /** Settings → Appearance → Zoom (also View → "Zoom All Tiles Together"). */
   onZoomTogether(on: boolean): void;
   onTheme(theme: ThemeId): void;
+  onThemeAuto(on: boolean): void;
+  activeThemeId: ThemeId;
   /** Settings → Appearance → Skin: the skins on offer and the one in use (app/use-skins.ts). */
   skins: SkinsApi;
   onSkin(patch: Partial<SkinSettings>): void;
@@ -611,13 +613,35 @@ export function SettingsPanel(props: SettingsPanelProps) {
           </span>
         </SettingsGroup>
         <SettingsGroup title="Theme" testid="theme-section">
-          <ThemePicker current={settings.theme} onTheme={props.onTheme} />
+          <label class="settings-check" data-testid="setting-theme-auto">
+            <input
+              type="checkbox"
+              checked={settings.themeAuto}
+              onChange={(e) =>
+                props.onThemeAuto(
+                  (e.currentTarget as HTMLInputElement).checked,
+                )}
+            />
+            <span>Follow system light/dark appearance</span>
+          </label>
+          <span class="settings-hint">
+            {settings.themeAuto
+              ? "Switches automatically between your selected dark and light themes when the OS appearance changes."
+              : "Pick a fixed theme, or follow system appearance to pair a dark and light theme."}
+          </span>
+          <ThemePicker
+            current={settings.theme}
+            themeAuto={settings.themeAuto}
+            darkTheme={settings.darkTheme}
+            lightTheme={settings.lightTheme}
+            onTheme={props.onTheme}
+          />
         </SettingsGroup>
         <SettingsGroup title="Skin" testid="skin-section">
           <SkinSettingsSection
             settings={settings.skin}
             skins={props.skins}
-            theme={themeById(settings.theme)}
+            theme={themeById(props.activeThemeId)}
             platform={props.platform}
             onSkin={props.onSkin}
           />
@@ -1098,45 +1122,56 @@ function PlusOpensField(props: {
   );
 }
 
-/** The theme tiles, dark and light groups of three. */
+/** The theme tiles, grouped by dark and light. */
 function ThemePicker(
-  { current, onTheme }: { current: ThemeId; onTheme(theme: ThemeId): void },
+  { current, themeAuto, darkTheme, lightTheme, onTheme }: {
+    current: ThemeId;
+    themeAuto: boolean;
+    darkTheme: ThemeId;
+    lightTheme: ThemeId;
+    onTheme(theme: ThemeId): void;
+  },
 ) {
   return (
     <div class="theme-picker" role="radiogroup" aria-label="Theme">
-      {(["dark", "light"] as const).map((scheme) => (
-        <div class="theme-group" key={scheme} data-scheme={scheme}>
-          <span class="theme-group-label" id={`theme-group-${scheme}`}>
-            {scheme === "dark" ? "Dark" : "Light"}
-          </span>
-          <div
-            class="theme-grid"
-            role="group"
-            aria-labelledby={`theme-group-${scheme}`}
-          >
-            {THEMES.filter((t) =>
-              t.scheme === scheme
-            ).map((t) => (
-              <button
-                type="button"
-                key={t.id}
-                role="radio"
-                aria-checked={t.id === current}
-                class={`pattern-option theme-option${
-                  t.id === current ? " is-active" : ""
-                }`}
-                data-testid="setting-theme"
-                data-value={t.id}
-                title={`${t.label} (${scheme})`}
-                onClick={() => onTheme(t.id)}
-              >
-                <ThemePreview theme={t} />
-                <span>{t.label}</span>
-              </button>
-            ))}
+      {(["dark", "light"] as const).map((scheme) => {
+        const selected = themeAuto
+          ? (scheme === "dark" ? darkTheme : lightTheme)
+          : current;
+        return (
+          <div class="theme-group" key={scheme} data-scheme={scheme}>
+            <span class="theme-group-label" id={`theme-group-${scheme}`}>
+              {scheme === "dark"
+                ? (themeAuto ? "Dark (night)" : "Dark")
+                : (themeAuto ? "Light (day)" : "Light")}
+            </span>
+            <div
+              class="theme-grid"
+              role="group"
+              aria-labelledby={`theme-group-${scheme}`}
+            >
+              {THEMES.filter((t) => t.scheme === scheme).map((t) => (
+                <button
+                  type="button"
+                  key={t.id}
+                  role="radio"
+                  aria-checked={t.id === selected}
+                  class={`pattern-option theme-option${
+                    t.id === selected ? " is-active" : ""
+                  }`}
+                  data-testid="setting-theme"
+                  data-value={t.id}
+                  title={`${t.label} (${scheme})`}
+                  onClick={() => onTheme(t.id)}
+                >
+                  <ThemePreview theme={t} />
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

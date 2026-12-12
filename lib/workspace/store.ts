@@ -21,7 +21,14 @@ import {
   type FontSettings,
   sanitizeFont,
 } from "./fonts.ts";
-import { DEFAULT_THEME_ID, sanitizeThemeId, type ThemeId } from "./themes.ts";
+import {
+  DEFAULT_LIGHT_THEME_ID,
+  DEFAULT_THEME_ID,
+  sanitizeSchemeThemeId,
+  sanitizeThemeId,
+  themeById,
+  type ThemeId,
+} from "./themes.ts";
 import {
   DEFAULT_SKIN,
   sanitizeSkinSettings,
@@ -265,6 +272,12 @@ export interface Settings extends FontSettings {
   skin: SkinSettings;
   /** The colour theme (see themes.ts). */
   theme: ThemeId;
+  /** Follow OS light/dark appearance, switching between `darkTheme` and `lightTheme`. */
+  themeAuto: boolean;
+  /** Dark theme used when `themeAuto` is on. */
+  darkTheme: ThemeId;
+  /** Light theme used when `themeAuto` is on. */
+  lightTheme: ThemeId;
   /** The Settings tab selected last (the dialog opens on it). */
   settingsTab: SettingsTab;
   /** What plain `+` (and ⌘T) opens: the default shell, the last pick, or one picker entry. */
@@ -493,6 +506,7 @@ export type WorkspaceAction =
   /** Tiles `a` and `b` trade places in the tile order (a header dragged onto another tile). */
   | { type: "swapTiles"; a: string; b: string }
   | { type: "setTheme"; theme: ThemeId }
+  | { type: "setThemeAuto"; on: boolean }
   /** Settings → Appearance → Skin. */
   | { type: "setSkin"; patch: Partial<SkinSettings> }
   | { type: "setPlusOpens"; plusOpens: PlusOpens }
@@ -539,6 +553,9 @@ export const DEFAULT_SETTINGS: Settings = {
   inactiveTiles: "resize",
   focusToMain: true,
   theme: DEFAULT_THEME_ID,
+  themeAuto: false,
+  darkTheme: DEFAULT_THEME_ID,
+  lightTheme: DEFAULT_LIGHT_THEME_ID,
   skin: { ...DEFAULT_SKIN },
   settingsTab: "general",
   plusOpens: "default",
@@ -726,6 +743,13 @@ export function sanitizeSettings(
   }
   // Present but unknown (a removed theme, junk) falls back to the default theme.
   if (r.theme !== undefined) out.theme = sanitizeThemeId(r.theme);
+  if (typeof r.themeAuto === "boolean") out.themeAuto = r.themeAuto;
+  if (r.darkTheme !== undefined) {
+    out.darkTheme = sanitizeSchemeThemeId(r.darkTheme, "dark");
+  }
+  if (r.lightTheme !== undefined) {
+    out.lightTheme = sanitizeSchemeThemeId(r.lightTheme, "light");
+  }
   if (r.skin !== undefined) out.skin = sanitizeSkinSettings(r.skin, out.skin);
   if (r.plusOpens !== undefined) out.plusOpens = sanitizePlusOpens(r.plusOpens);
   if (r.lastLaunch === null || isEntryId(r.lastLaunch)) {
@@ -1542,8 +1566,25 @@ function reduceCore(
     }
     case "setTheme": {
       const theme = sanitizeThemeId(action.theme);
+      if (state.settings.themeAuto) {
+        const scheme = themeById(theme).scheme;
+        if (scheme === "dark") {
+          if (state.settings.darkTheme === theme) return state;
+          return {
+            ...state,
+            settings: { ...state.settings, darkTheme: theme },
+          };
+        }
+        if (state.settings.lightTheme === theme) return state;
+        return { ...state, settings: { ...state.settings, lightTheme: theme } };
+      }
       if (state.settings.theme === theme) return state;
       return { ...state, settings: { ...state.settings, theme } };
+    }
+    case "setThemeAuto": {
+      const themeAuto = action.on === true;
+      if (state.settings.themeAuto === themeAuto) return state;
+      return { ...state, settings: { ...state.settings, themeAuto } };
     }
     case "setWindowClose": {
       const windowClose = sanitizeWindowClose(action.windowClose);
