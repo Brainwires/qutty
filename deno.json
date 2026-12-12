@@ -1,6 +1,6 @@
 {
   "//": "Denext comes from JSR. To dogfood a local checkout instead, add \"links\": [\"../denext\"].",
-  "version": "0.8.40",
+  "version": "0.8.41",
   "license": "MIT",
   "tasks": {
     "dev": "deno run -A jsr:@denext/denext@^4.28.0/cli dev .",
@@ -83,9 +83,13 @@
     "@xterm/xterm": "./vendor/xterm/xterm.mjs",
     "@xterm/addon-fit": "./vendor/xterm/addon-fit.mjs",
     "@xterm/addon-webgl": "./vendor/xterm/addon-webgl.mjs",
+    "@xterm/addon-unicode-graphemes": "./vendor/xterm/addon-unicode-graphemes.mjs",
+    "@xterm/addon-image": "./vendor/xterm/addon-image.mjs",
     "@xterm/xterm/types": "npm:@xterm/xterm@6.0.0/typings/xterm.d.ts",
     "@xterm/addon-fit/types": "npm:@xterm/addon-fit@0.11.0/typings/addon-fit.d.ts",
-    "@xterm/addon-webgl/types": "npm:@xterm/addon-webgl@0.19.0/typings/addon-webgl.d.ts"
+    "@xterm/addon-webgl/types": "npm:@xterm/addon-webgl@0.19.0/typings/addon-webgl.d.ts",
+    "@xterm/addon-unicode-graphemes/types": "npm:@xterm/addon-unicode-graphemes@0.4.0/typings/addon-unicode-graphemes.d.ts",
+    "@xterm/addon-image/types": "npm:@xterm/addon-image@0.9.0/typings/addon-image.d.ts"
   },
   "lint": {
     "plugins": [

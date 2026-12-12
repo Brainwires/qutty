@@ -19,3 +19,7 @@ export type {
 export { FitAddon } from "@xterm/addon-fit";
 // @ts-types="@xterm/addon-webgl/types"
 export { WebglAddon } from "@xterm/addon-webgl";
+// @ts-types="@xterm/addon-unicode-graphemes/types"
+export { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
+// @ts-types="@xterm/addon-image/types"
+export { ImageAddon } from "@xterm/addon-image";

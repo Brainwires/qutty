@@ -41,7 +41,14 @@
 // xterm.css is linked from app/layout.tsx as public/xterm.css (a copy of
 // @xterm/xterm/css/xterm.css): denext's CSS pipeline does not accept an `npm:` stylesheet import.
 
-import { FitAddon, type ITheme, Terminal, WebglAddon } from "./xterm.ts";
+import {
+  FitAddon,
+  ImageAddon,
+  type ITheme,
+  Terminal,
+  UnicodeGraphemesAddon,
+  WebglAddon,
+} from "./xterm.ts";
 import type { PtyBackend, PtyExit, PtyProcessInfo } from "./pty-client.ts";
 import type { JoinedPty } from "./workspace/session.ts";
 import {
@@ -56,9 +63,11 @@ import {
   NO_KEY_BINDINGS,
 } from "./key-bindings.ts";
 import {
+  cssFontFeatureSettings,
   DEFAULT_FONT_SETTINGS,
   type TerminalFontOptions,
   terminalFontOptions,
+  wantsDomForFontFeatures,
 } from "./workspace/fonts.ts";
 import { isActualSize, zoomedFontSize } from "./workspace/tile-zoom.ts";
 import { DEFAULT_THEME_ID, themeById } from "./workspace/themes.ts";
@@ -78,10 +87,17 @@ import {
   pasteNeedsConfirm,
 } from "./broadcast.ts";
 import {
+  adjacentPromptLine,
   type CommandDone,
+  type CommandSpan,
+  commandSpanAtLine,
+  extractSpanText,
+  lastCompletedSpan,
   type MarkState,
   NO_MARKS,
+  optionClickCursorSeq,
   parseOsc133,
+  recordCommandSpan,
   stepMarks,
 } from "./shell-marks.ts";
 import {
@@ -211,6 +227,8 @@ interface Managed {
   originTimer: ReturnType<typeof setTimeout> | undefined;
   /** The shell integration marks so far (OSC 133): the command running, if any. */
   marks: MarkState;
+  /** Recorded OSC 133 prompt and command output line ranges for navigation and output copy. */
+  spans: CommandSpan[];
   /** A replay is being drawn (`adopt`): its marks are old news, not finished commands. */
   replaying: boolean;
   /** The program's latest title not yet passed on, and the timer that passes it on. */
@@ -275,9 +293,13 @@ export class TerminalManager {
     const prev = this.#font;
     if (
       prev.fontFamily === font.fontFamily && prev.fontSize === font.fontSize &&
-      prev.lineHeight === font.lineHeight && prev.fontWeight === font.fontWeight
+      prev.lineHeight === font.lineHeight &&
+      prev.fontWeight === font.fontWeight &&
+      prev.fontLigatures === font.fontLigatures &&
+      prev.fontFeatures === font.fontFeatures
     ) return;
     this.#font = { ...font };
+    const wantDom = wantsDomForFontFeatures(this.#font);
     for (const m of this.#terms.values()) {
       if (m.disposed) continue;
       const o = m.term.options;
@@ -286,8 +308,27 @@ export class TerminalManager {
       if (o.fontSize !== size) o.fontSize = size;
       if (o.lineHeight !== font.lineHeight) o.lineHeight = font.lineHeight;
       if (o.fontWeight !== font.fontWeight) o.fontWeight = font.fontWeight;
+      this.#applyFontFeatures(m);
+      if (wantDom && m.webgl) {
+        try {
+          m.webgl.dispose();
+        } catch { /* already disposed */ }
+        m.webgl = null;
+      } else if (!wantDom && !m.webgl && m.term.element) {
+        this.#tryWebgl(m);
+      }
       this.#refont(m);
     }
+  }
+
+  /** Apply CSS ligature and OpenType font-feature-settings onto `m`'s xterm DOM root. */
+  #applyFontFeatures(m: Managed): void {
+    const el = m.term.element;
+    if (!el) return;
+    const lig = this.#font.fontLigatures === true;
+    const ffs = cssFontFeatureSettings(lig, this.#font.fontFeatures ?? "");
+    el.style.fontVariantLigatures = lig ? "contextual" : "none";
+    el.style.fontFeatureSettings = ffs;
   }
 
   /**
@@ -423,6 +464,26 @@ export class TerminalManager {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    try {
+      const graphemes = new UnicodeGraphemesAddon();
+      term.loadAddon(graphemes);
+      if (term.unicode?.versions.includes("15-graphemes")) {
+        term.unicode.activeVersion = "15-graphemes";
+      }
+    } catch { /* grapheme clustering is progressive enhancement */ }
+    try {
+      term.loadAddon(
+        new ImageAddon({
+          sixelSupport: true,
+          iipSupport: true,
+          pixelLimit: 16_777_216,
+          storageLimit: 64,
+          showPlaceholder: true,
+        }),
+      );
+    } catch {
+      /* inline images require a DOM canvas and fail cleanly in headless tests */
+    }
     const m: Managed = {
       id,
       term,
@@ -448,6 +509,7 @@ export class TerminalManager {
       origin: null,
       originTimer: undefined,
       marks: NO_MARKS,
+      spans: [],
       replaying: false,
       title: null,
     };
@@ -461,10 +523,13 @@ export class TerminalManager {
       return true;
     });
     // OSC 133 (`ESC ] 133 ; A|B|C|D;exit BEL`): the shell's prompt and command marks, so the
-    // workspace hears when a command ends, how, and how long it ran (the companion's reactions).
+    // workspace hears when a command ends, how, and how long it ran (the companion's reactions),
+    // and the user can jump between prompts or select a command's output.
     term.parser.registerOscHandler(133, (data) => {
       const mark = parseOsc133(data);
       if (!mark) return false;
+      const buf = term.buffer.active;
+      recordCommandSpan(m.spans, mark, buf.baseY + buf.cursorY);
       const step = stepMarks(m.marks, mark, Date.now());
       const wasRunning = m.marks.running !== null;
       m.marks = step.state;
@@ -592,8 +657,10 @@ export class TerminalManager {
       if (m.term.element) {
         m.links?.attach(m.term.element);
         this.#watchInput(m, m.term.element);
+        this.#watchPromptClicks(m, m.term.element);
+        this.#applyFontFeatures(m);
       }
-      this.#tryWebgl(m);
+      if (!wantsDomForFontFeatures(this.#font)) this.#tryWebgl(m);
     }
     const before = { cols: m.term.cols, rows: m.term.rows };
     this.fitNow(id);
@@ -738,6 +805,112 @@ export class TerminalManager {
     if (m.ptyId && !m.exited) {
       void this.#backend.write(m.ptyId, data).catch(() => {});
     }
+  }
+
+  /**
+   * Handle Option+click on the active prompt line (moves the shell cursor horizontally) and
+   * Option+triple-click on command output (selects that command's OSC 133 output range).
+   */
+  #watchPromptClicks(m: Managed, el: HTMLElement): void {
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || !e.altKey || e.metaKey || e.ctrlKey) return;
+      const screen = el.querySelector(".xterm-screen") as HTMLElement | null;
+      if (!screen) return;
+      const rect = screen.getBoundingClientRect();
+      if (
+        rect.width <= 0 || rect.height <= 0 || m.term.cols <= 0 ||
+        m.term.rows <= 0
+      ) {
+        return;
+      }
+      const col = Math.max(
+        0,
+        Math.min(
+          m.term.cols - 1,
+          Math.floor(((e.clientX - rect.left) / rect.width) * m.term.cols),
+        ),
+      );
+      const row = Math.max(
+        0,
+        Math.min(
+          m.term.rows - 1,
+          Math.floor(((e.clientY - rect.top) / rect.height) * m.term.rows),
+        ),
+      );
+      if (e.detail >= 3) {
+        const line = m.term.buffer.active.viewportY + row;
+        if (this.selectCommandOutput(m.id, line) !== null) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
+      if (e.detail === 1 && this.optionClickPrompt(m.id, col, row)) {
+        e.preventDefault();
+      }
+    };
+    el.addEventListener("mousedown", onMouseDown, true);
+    m.unsubs.push(() => el.removeEventListener("mousedown", onMouseDown, true));
+  }
+
+  /**
+   * Jump terminal `id`'s scrollback viewport to the previous or next OSC 133 prompt mark.
+   * Returns `true` when a prompt existed in that direction.
+   */
+  jumpToPrompt(id: string, dir: "prev" | "next"): boolean {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return false;
+    const target = adjacentPromptLine(
+      m.spans,
+      m.term.buffer.active.viewportY,
+      dir,
+    );
+    if (target === null) return false;
+    m.term.scrollToLine(target);
+    return true;
+  }
+
+  /**
+   * Select a command's OSC 133 output in terminal `id` (the command at `bufferLine`, or the most
+   * recent completed command when omitted) and return its text (`null` when none is recorded).
+   */
+  selectCommandOutput(id: string, bufferLine?: number): string | null {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return null;
+    const span = bufferLine !== undefined
+      ? commandSpanAtLine(m.spans, bufferLine)
+      : lastCompletedSpan(m.spans);
+    if (
+      !span || span.outputStartLine === undefined ||
+      span.outputEndLine === undefined
+    ) {
+      return null;
+    }
+    m.term.selectLines(span.outputStartLine, span.outputEndLine);
+    m.term.scrollToLine(span.outputStartLine);
+    return extractSpanText(
+      (line) => m.term.buffer.active.getLine(line),
+      span.outputStartLine,
+      span.outputEndLine,
+    );
+  }
+
+  /**
+   * Option+click on the active prompt line: move the shell cursor horizontally to `col` when
+   * no command is running and the click landed on the cursor's row.
+   */
+  optionClickPrompt(id: string, col: number, viewportRow: number): boolean {
+    const m = this.#writable(id);
+    if (!m || m.marks.running !== null) return false;
+    const buf = m.term.buffer.active;
+    if (buf.type !== "normal") return false;
+    const clickedLine = buf.viewportY + viewportRow;
+    const cursorLine = buf.baseY + buf.cursorY;
+    if (clickedLine !== cursorLine) return false;
+    const seq = optionClickCursorSeq(buf.cursorX, col);
+    if (!seq) return false;
+    this.#write(m, seq);
+    return true;
   }
 
   /**

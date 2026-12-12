@@ -64,11 +64,19 @@ export function useWindowActive(
   return active;
 }
 
+export interface AgentAlertEvent {
+  tileId: string;
+  agent: string;
+  title: string;
+  kind: "done" | "needsYou";
+}
+
 export function useDockBadge(
   manager: TerminalManager | null,
   settings: WaitingAgentSettings,
   /** The hub tile of this window's focused tile (`undefined`: none, or no agent hub). */
   focused: TileInfo | undefined,
+  onAlert?: (alert: AgentAlertEvent) => void,
 ): void {
   const active = useWindowActive(manager?.backend ?? null, true);
 
@@ -104,6 +112,34 @@ export function useDockBadge(
   }, [manager]);
 
   const count = tiles === null ? null : badgeCount(tiles, settings.badge);
+  const onAlertRef = useRef(onAlert);
+  onAlertRef.current = onAlert;
+  const prevStateRef = useRef<Map<string, "idle" | "done" | "needsYou"> | null>(
+    null,
+  );
+  useEffect(() => {
+    if (tiles === null) return;
+    const next = new Map<string, "idle" | "done" | "needsYou">();
+    for (const t of tiles) {
+      if (t.kind === "web" || !t.harness) continue;
+      const state: "idle" | "done" | "needsYou" = t.status === "waiting"
+        ? "needsYou"
+        : t.attention === true
+        ? "done"
+        : "idle";
+      next.set(t.id, state);
+      const prev = prevStateRef.current?.get(t.id);
+      if (prevStateRef.current !== null && state !== "idle" && prev !== state) {
+        onAlertRef.current?.({
+          tileId: t.id,
+          agent: t.harness,
+          title: t.label || t.name || t.harness,
+          kind: state,
+        });
+      }
+    }
+    prevStateRef.current = next;
+  }, [tiles]);
   // Set once the tiles are known (a reload puts the current count back), then on each change.
   useEffect(() => {
     if (!manager || count === null) return;

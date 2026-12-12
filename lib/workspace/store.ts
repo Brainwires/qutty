@@ -21,7 +21,14 @@ import {
   type FontSettings,
   sanitizeFont,
 } from "./fonts.ts";
-import { DEFAULT_THEME_ID, sanitizeThemeId, type ThemeId } from "./themes.ts";
+import {
+  DEFAULT_LIGHT_THEME_ID,
+  DEFAULT_THEME_ID,
+  sanitizeSchemeThemeId,
+  sanitizeThemeId,
+  themeById,
+  type ThemeId,
+} from "./themes.ts";
 import {
   DEFAULT_SKIN,
   sanitizeSkinSettings,
@@ -54,6 +61,11 @@ import {
   sanitizeVoice,
   type VoiceSettings,
 } from "../voice/settings.ts";
+import {
+  type AgentNotifyPrefs,
+  DEFAULT_AGENT_NOTIFY_PREFS,
+  sanitizeAgentNotifyPrefs,
+} from "../hub/notify-prefs.ts";
 import { DEFAULT_LINKS, type LinkSettings, sanitizeLinks } from "../links.ts";
 import { type AgentPreset, sanitizePresets } from "../agent/presets.ts";
 import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
@@ -265,6 +277,12 @@ export interface Settings extends FontSettings {
   skin: SkinSettings;
   /** The colour theme (see themes.ts). */
   theme: ThemeId;
+  /** Follow OS light/dark appearance, switching between `darkTheme` and `lightTheme`. */
+  themeAuto: boolean;
+  /** Dark theme used when `themeAuto` is on. */
+  darkTheme: ThemeId;
+  /** Light theme used when `themeAuto` is on. */
+  lightTheme: ThemeId;
   /** The Settings tab selected last (the dialog opens on it). */
   settingsTab: SettingsTab;
   /** What plain `+` (and ⌘T) opens: the default shell, the last pick, or one picker entry. */
@@ -314,6 +332,8 @@ export interface Settings extends FontSettings {
   notifyAgents: boolean;
   /** Settings → Agents → Waiting agents: bounce the Dock icon too, for permission prompts only. */
   bounceForPermission: boolean;
+  /** Settings → Agents → Waiting agents: delivery choice and per-agent sounds. */
+  agentNotifyPrefs: AgentNotifyPrefs;
   /** Settings → Appearance → Chat text: the agent chat's type scale ({@linkcode ChatTextSize}). */
   chatTextSize: ChatTextSize;
   /**
@@ -442,6 +462,8 @@ export type WorkspaceAction =
   | { type: "setNotifyAgents"; on: boolean }
   /** Settings → Agents: "Bounce the Dock icon for permission prompts". */
   | { type: "setBounceForPermission"; on: boolean }
+  /** Settings → Agents: delivery choice and per-agent notification sounds. */
+  | { type: "setAgentNotifyPrefs"; patch: Partial<AgentNotifyPrefs> }
   /** Settings → Appearance → Chat text: the agent chat's type scale. */
   | { type: "setChatTextSize"; size: ChatTextSize }
   /** Settings → Appearance → Interface size. */
@@ -493,6 +515,7 @@ export type WorkspaceAction =
   /** Tiles `a` and `b` trade places in the tile order (a header dragged onto another tile). */
   | { type: "swapTiles"; a: string; b: string }
   | { type: "setTheme"; theme: ThemeId }
+  | { type: "setThemeAuto"; on: boolean }
   /** Settings → Appearance → Skin. */
   | { type: "setSkin"; patch: Partial<SkinSettings> }
   | { type: "setPlusOpens"; plusOpens: PlusOpens }
@@ -539,6 +562,9 @@ export const DEFAULT_SETTINGS: Settings = {
   inactiveTiles: "resize",
   focusToMain: true,
   theme: DEFAULT_THEME_ID,
+  themeAuto: false,
+  darkTheme: DEFAULT_THEME_ID,
+  lightTheme: DEFAULT_LIGHT_THEME_ID,
   skin: { ...DEFAULT_SKIN },
   settingsTab: "general",
   plusOpens: "default",
@@ -560,6 +586,7 @@ export const DEFAULT_SETTINGS: Settings = {
   dockBadge: true,
   notifyAgents: true,
   bounceForPermission: false,
+  agentNotifyPrefs: { ...DEFAULT_AGENT_NOTIFY_PREFS, perAgent: {} },
   chatTextSize: "medium",
   uiSize: "default",
   followSystemTextSize: true,
@@ -712,6 +739,12 @@ export function sanitizeSettings(
   if (typeof r.bounceForPermission === "boolean") {
     out.bounceForPermission = r.bounceForPermission;
   }
+  if (r.agentNotifyPrefs !== undefined) {
+    out.agentNotifyPrefs = sanitizeAgentNotifyPrefs(
+      r.agentNotifyPrefs,
+      out.agentNotifyPrefs,
+    );
+  }
   if (CHAT_TEXT_SIZES.includes(r.chatTextSize as ChatTextSize)) {
     out.chatTextSize = r.chatTextSize as ChatTextSize;
   }
@@ -726,6 +759,13 @@ export function sanitizeSettings(
   }
   // Present but unknown (a removed theme, junk) falls back to the default theme.
   if (r.theme !== undefined) out.theme = sanitizeThemeId(r.theme);
+  if (typeof r.themeAuto === "boolean") out.themeAuto = r.themeAuto;
+  if (r.darkTheme !== undefined) {
+    out.darkTheme = sanitizeSchemeThemeId(r.darkTheme, "dark");
+  }
+  if (r.lightTheme !== undefined) {
+    out.lightTheme = sanitizeSchemeThemeId(r.lightTheme, "light");
+  }
   if (r.skin !== undefined) out.skin = sanitizeSkinSettings(r.skin, out.skin);
   if (r.plusOpens !== undefined) out.plusOpens = sanitizePlusOpens(r.plusOpens);
   if (r.lastLaunch === null || isEntryId(r.lastLaunch)) {
@@ -780,6 +820,8 @@ function pickFont(s: FontSettings): FontSettings {
     fontSize: s.fontSize,
     lineHeight: s.lineHeight,
     fontWeight: s.fontWeight,
+    fontLigatures: s.fontLigatures,
+    fontFeatures: s.fontFeatures,
   };
 }
 
@@ -1369,6 +1411,18 @@ function reduceCore(
         ...state.settings,
         bounceForPermission: action.on === true,
       });
+    case "setAgentNotifyPrefs": {
+      const next = sanitizeAgentNotifyPrefs(
+        action.patch,
+        state.settings.agentNotifyPrefs,
+      );
+      if (
+        JSON.stringify(next) === JSON.stringify(state.settings.agentNotifyPrefs)
+      ) {
+        return state;
+      }
+      return withSettings(state, { ...state.settings, agentNotifyPrefs: next });
+    }
     case "setChatTextSize":
       if (
         state.settings.chatTextSize === action.size ||
@@ -1542,8 +1596,25 @@ function reduceCore(
     }
     case "setTheme": {
       const theme = sanitizeThemeId(action.theme);
+      if (state.settings.themeAuto) {
+        const scheme = themeById(theme).scheme;
+        if (scheme === "dark") {
+          if (state.settings.darkTheme === theme) return state;
+          return {
+            ...state,
+            settings: { ...state.settings, darkTheme: theme },
+          };
+        }
+        if (state.settings.lightTheme === theme) return state;
+        return { ...state, settings: { ...state.settings, lightTheme: theme } };
+      }
       if (state.settings.theme === theme) return state;
       return { ...state, settings: { ...state.settings, theme } };
+    }
+    case "setThemeAuto": {
+      const themeAuto = action.on === true;
+      if (state.settings.themeAuto === themeAuto) return state;
+      return { ...state, settings: { ...state.settings, themeAuto } };
     }
     case "setWindowClose": {
       const windowClose = sanitizeWindowClose(action.windowClose);

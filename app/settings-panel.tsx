@@ -44,6 +44,7 @@ import { SkinSettingsSection } from "./skin-settings.tsx";
 import type { SkinsApi } from "./use-skins.ts";
 import {
   browserFontProbe,
+  cssFontFeatureSettings,
   CUSTOM_FONT_ID,
   detectInstalledFonts,
   FONT_RANGES,
@@ -65,6 +66,7 @@ import type { LaunchSection, PlusOpens } from "../lib/launcher.ts";
 import { ThemePreview } from "./theme-preview.tsx";
 import { AgentIntegration } from "./agent-integration.tsx";
 import { AgentPresetsSection } from "./agent-presets-settings.tsx";
+import type { AgentNotifyPrefs } from "../lib/hub/notify-prefs.ts";
 import { AgentNotifySettings } from "./agent-notify-settings.tsx";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 import { CompanionSettingsSection } from "./companion/companion-settings.tsx";
@@ -119,6 +121,8 @@ export interface SettingsPanelProps {
   onNotifyAgents(on: boolean): void;
   /** Settings → Agents → "Bounce the Dock icon for permission prompts". */
   onBounceForPermission(on: boolean): void;
+  /** Settings → Agents → Delivery choice and per-agent sounds. */
+  onAgentNotifyPrefs(patch: Partial<AgentNotifyPrefs>): void;
   /** Settings → Tiles. */
   onActivity(patch: Partial<ActivitySettings>): void;
   onTileTitle(tileTitle: TileTitle): void;
@@ -134,6 +138,8 @@ export interface SettingsPanelProps {
   /** Settings → Appearance → Zoom (also View → "Zoom All Tiles Together"). */
   onZoomTogether(on: boolean): void;
   onTheme(theme: ThemeId): void;
+  onThemeAuto(on: boolean): void;
+  activeThemeId: ThemeId;
   /** Settings → Appearance → Skin: the skins on offer and the one in use (app/use-skins.ts). */
   skins: SkinsApi;
   onSkin(patch: Partial<SkinSettings>): void;
@@ -611,13 +617,35 @@ export function SettingsPanel(props: SettingsPanelProps) {
           </span>
         </SettingsGroup>
         <SettingsGroup title="Theme" testid="theme-section">
-          <ThemePicker current={settings.theme} onTheme={props.onTheme} />
+          <label class="settings-check" data-testid="setting-theme-auto">
+            <input
+              type="checkbox"
+              checked={settings.themeAuto}
+              onChange={(e) =>
+                props.onThemeAuto(
+                  (e.currentTarget as HTMLInputElement).checked,
+                )}
+            />
+            <span>Follow system light/dark appearance</span>
+          </label>
+          <span class="settings-hint">
+            {settings.themeAuto
+              ? "Switches automatically between your selected dark and light themes when the OS appearance changes."
+              : "Pick a fixed theme, or follow system appearance to pair a dark and light theme."}
+          </span>
+          <ThemePicker
+            current={settings.theme}
+            themeAuto={settings.themeAuto}
+            darkTheme={settings.darkTheme}
+            lightTheme={settings.lightTheme}
+            onTheme={props.onTheme}
+          />
         </SettingsGroup>
         <SettingsGroup title="Skin" testid="skin-section">
           <SkinSettingsSection
             settings={settings.skin}
             skins={props.skins}
-            theme={themeById(settings.theme)}
+            theme={themeById(props.activeThemeId)}
             platform={props.platform}
             onSkin={props.onSkin}
           />
@@ -897,8 +925,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
             backend={props.backend}
             notify={settings.notifyAgents}
             bounce={settings.bounceForPermission}
+            prefs={settings.agentNotifyPrefs}
             onNotify={props.onNotifyAgents}
             onBounce={props.onBounceForPermission}
+            onPrefs={props.onAgentNotifyPrefs}
             platform={props.platform}
           />
         </SettingsGroup>
@@ -1098,45 +1128,56 @@ function PlusOpensField(props: {
   );
 }
 
-/** The theme tiles, dark and light groups of three. */
+/** The theme tiles, grouped by dark and light. */
 function ThemePicker(
-  { current, onTheme }: { current: ThemeId; onTheme(theme: ThemeId): void },
+  { current, themeAuto, darkTheme, lightTheme, onTheme }: {
+    current: ThemeId;
+    themeAuto: boolean;
+    darkTheme: ThemeId;
+    lightTheme: ThemeId;
+    onTheme(theme: ThemeId): void;
+  },
 ) {
   return (
     <div class="theme-picker" role="radiogroup" aria-label="Theme">
-      {(["dark", "light"] as const).map((scheme) => (
-        <div class="theme-group" key={scheme} data-scheme={scheme}>
-          <span class="theme-group-label" id={`theme-group-${scheme}`}>
-            {scheme === "dark" ? "Dark" : "Light"}
-          </span>
-          <div
-            class="theme-grid"
-            role="group"
-            aria-labelledby={`theme-group-${scheme}`}
-          >
-            {THEMES.filter((t) =>
-              t.scheme === scheme
-            ).map((t) => (
-              <button
-                type="button"
-                key={t.id}
-                role="radio"
-                aria-checked={t.id === current}
-                class={`pattern-option theme-option${
-                  t.id === current ? " is-active" : ""
-                }`}
-                data-testid="setting-theme"
-                data-value={t.id}
-                title={`${t.label} (${scheme})`}
-                onClick={() => onTheme(t.id)}
-              >
-                <ThemePreview theme={t} />
-                <span>{t.label}</span>
-              </button>
-            ))}
+      {(["dark", "light"] as const).map((scheme) => {
+        const selected = themeAuto
+          ? (scheme === "dark" ? darkTheme : lightTheme)
+          : current;
+        return (
+          <div class="theme-group" key={scheme} data-scheme={scheme}>
+            <span class="theme-group-label" id={`theme-group-${scheme}`}>
+              {scheme === "dark"
+                ? (themeAuto ? "Dark (night)" : "Dark")
+                : (themeAuto ? "Light (day)" : "Light")}
+            </span>
+            <div
+              class="theme-grid"
+              role="group"
+              aria-labelledby={`theme-group-${scheme}`}
+            >
+              {THEMES.filter((t) => t.scheme === scheme).map((t) => (
+                <button
+                  type="button"
+                  key={t.id}
+                  role="radio"
+                  aria-checked={t.id === selected}
+                  class={`pattern-option theme-option${
+                    t.id === selected ? " is-active" : ""
+                  }`}
+                  data-testid="setting-theme"
+                  data-value={t.id}
+                  title={`${t.label} (${scheme})`}
+                  onClick={() => onTheme(t.id)}
+                >
+                  <ThemePreview theme={t} />
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -1319,6 +1360,45 @@ function FontSection(props: FontSectionProps) {
         </div>
       </div>
 
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-font-ligatures"
+          checked={settings.fontLigatures}
+          onChange={(e) =>
+            props.onFont({
+              fontLigatures: (e.currentTarget as HTMLInputElement).checked,
+            })}
+        />
+        <span class="field-label">Font ligatures</span>
+      </label>
+      <span class="field-hint">
+        Shapes programming ligatures (<code>-&gt;</code>, <code>!==</code>,{" "}
+        <code>=&gt;</code>) using the DOM renderer when enabled.
+      </span>
+
+      <label class="field">
+        <span class="field-label">OpenType features</span>
+        <input
+          type="text"
+          class="font-custom"
+          placeholder="ss01, zero, cv02, -calt"
+          value={settings.fontFeatures}
+          data-testid="setting-font-features"
+          onBlur={(e) =>
+            props.onFont({
+              fontFeatures: (e.currentTarget as HTMLInputElement).value,
+            })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              props.onFont({
+                fontFeatures: (e.currentTarget as HTMLInputElement).value,
+              });
+            }
+          }}
+        />
+      </label>
+
       <div
         class="font-sample"
         data-testid="font-sample"
@@ -1327,6 +1407,11 @@ function FontSection(props: FontSectionProps) {
           fontSize: `${settings.fontSize}px`,
           lineHeight: String(settings.lineHeight),
           fontWeight: settings.fontWeight,
+          fontVariantLigatures: settings.fontLigatures ? "contextual" : "none",
+          fontFeatureSettings: cssFontFeatureSettings(
+            settings.fontLigatures,
+            settings.fontFeatures,
+          ),
         }}
       >
         {SAMPLE}

@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertStrictEquals } from "@std/assert";
 import {
+  cssFontFeatureSettings,
   CUSTOM_FAMILY_MAX,
   DEFAULT_FONT_SETTINGS,
   detectInstalledFonts,
@@ -9,9 +10,11 @@ import {
   isFamilyInstalled,
   sanitizeCustomFamily,
   sanitizeFont,
+  sanitizeFontFeatures,
   sortByInstalled,
   stepFontSize,
   terminalFontOptions,
+  wantsDomForFontFeatures,
 } from "../lib/workspace/fonts.ts";
 import {
   CHAT_TEXT_SIZES,
@@ -101,7 +104,34 @@ Deno.test("fontStack: the family then monospace, custom quoted, fallbacks", () =
     fontSize: 13,
     lineHeight: 1.15,
     fontWeight: "normal",
+    fontLigatures: false,
+    fontFeatures: "",
   });
+});
+
+Deno.test("font ligatures and OpenType features: sanitize and CSS formatting", () => {
+  assertEquals(
+    sanitizeFontFeatures(" ss01, ZERO , -calt, cv02=2, evil;drop, 12 "),
+    "ss01, zero, -calt, cv02=2",
+  );
+  assertEquals(cssFontFeatureSettings(false, ""), "normal");
+  assertEquals(cssFontFeatureSettings(true, ""), '"calt" 1, "liga" 1');
+  assertEquals(
+    cssFontFeatureSettings(true, "-calt, ss01"),
+    '"calt" 0, "liga" 1, "ss01" 1',
+  );
+  assertEquals(
+    wantsDomForFontFeatures({ fontLigatures: false, fontFeatures: "" }),
+    false,
+  );
+  assertEquals(
+    wantsDomForFontFeatures({ fontLigatures: true, fontFeatures: "" }),
+    true,
+  );
+  assertEquals(
+    wantsDomForFontFeatures({ fontLigatures: false, fontFeatures: "ss01" }),
+    true,
+  );
 });
 
 Deno.test("sanitizeCustomFamily: trims, collapses, strips CSS punctuation, caps length", () => {

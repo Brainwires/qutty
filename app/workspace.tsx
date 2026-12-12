@@ -85,7 +85,15 @@ import {
   tileActivity,
 } from "../lib/workspace/activity.ts";
 import { terminalFontOptions } from "../lib/workspace/fonts.ts";
-import { applyChromeTheme, themeById } from "../lib/workspace/themes.ts";
+import {
+  applyChromeTheme,
+  resolveThemeId,
+  themeById,
+  THEMES,
+} from "../lib/workspace/themes.ts";
+import type { PaletteCommand } from "../lib/workspace/palette.ts";
+import { CommandPalette } from "./command-palette.tsx";
+import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
 import {
@@ -142,7 +150,13 @@ import { type InstallRequest, useInstaller } from "./use-installer.ts";
 import { InstallDialog } from "./install-dialog.tsx";
 import type { AgentKind } from "../lib/agent/adapter.ts";
 import { useHub } from "./use-hub.ts";
-import { useDockBadge } from "./use-dock-badge.ts";
+import {
+  playNotifySound,
+  resolveAgentSound,
+  wantsSystemNotify,
+  wantsToastNotify,
+} from "../lib/hub/notify-prefs.ts";
+import { type AgentAlertEvent, useDockBadge } from "./use-dock-badge.ts";
 import { isResumable } from "../lib/agent/resume.ts";
 import { useShellsLost } from "./shells-lost.tsx";
 import { AskDialog } from "./ask-dialog.tsx";
@@ -255,6 +269,12 @@ function WorkspaceView() {
   const [platform, setPlatform] = useState<KeyPlatform>("mac");
   const [mqReducedMotion, setReducedMotion] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  useEffect(() => () => clearTimeout(toastTimerRef.current), []);
   /** Window → Save Layout…'s name question is open (app/use-layouts.tsx). */
   const [savingLayout, setSavingLayout] = useState(false);
   /** A tile group's name or close question (app/use-tile-groups.tsx). */
@@ -465,10 +485,25 @@ function WorkspaceView() {
     managerRef.current,
     {
       badge: state.settings.dockBadge,
-      notify: state.settings.notifyAgents,
+      notify: wantsSystemNotify(
+        state.settings.notifyAgents,
+        state.settings.agentNotifyPrefs,
+      ),
       bounce: state.settings.bounceForPermission,
     },
     state.focusedId ? hubTileOf(state.focusedId) : undefined,
+    (alert) => {
+      const s = stateRef.current.settings;
+      if (!s.notifyAgents) return;
+      playNotifySound(
+        resolveAgentSound(s.agentNotifyPrefs, alert.agent, alert.kind),
+      );
+      if (wantsToastNotify(s.notifyAgents, s.agentNotifyPrefs)) {
+        setAgentToast(alert);
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = setTimeout(() => setAgentToast(null), 8_000);
+      }
+    },
   );
   // Every web tile's downloads, app-wide (the backend's; the Download Manager shows them).
   useDownloads(managerRef.current?.backend ?? null, {
@@ -997,14 +1032,16 @@ function WorkspaceView() {
     state.settings.skin,
   );
   const skinColors = state.settings.skin.colors;
+  const systemDark = useSystemDark();
+  const activeThemeId = resolveThemeId(state.settings, systemDark);
   const theme = useMemo(
     () =>
       effectiveTheme(
-        themeById(state.settings.theme),
+        themeById(activeThemeId),
         skins.active,
         skinColors,
       ),
-    [state.settings.theme, skins.active, skinColors],
+    [activeThemeId, skins.active, skinColors],
   );
   const skinFont = skinColors ? skins.active.terminal?.fontFamily : undefined;
 
@@ -1238,8 +1275,15 @@ function WorkspaceView() {
 
   // The terminal font: applied to every terminal (and to new ones) whenever it changes. Declared
   // before the first-terminal effect so the hydrated font is in place when that one is created.
-  const { fontFamily, fontFamilyCustom, fontSize, lineHeight, fontWeight } =
-    state.settings;
+  const {
+    fontFamily,
+    fontFamilyCustom,
+    fontSize,
+    lineHeight,
+    fontWeight,
+    fontLigatures,
+    fontFeatures,
+  } = state.settings;
   useEffect(() => {
     if (!ready) return;
     const font = terminalFontOptions({
@@ -1248,6 +1292,8 @@ function WorkspaceView() {
       fontSize,
       lineHeight,
       fontWeight,
+      fontLigatures,
+      fontFeatures,
     });
     // A skin's terminal font goes ahead of the chosen one (which stays as its fallback).
     managerRef.current?.setFont({
@@ -1261,6 +1307,8 @@ function WorkspaceView() {
     fontSize,
     lineHeight,
     fontWeight,
+    fontLigatures,
+    fontFeatures,
     skinFont,
   ]);
 
@@ -1726,6 +1774,186 @@ function WorkspaceView() {
   const manager = managerRef.current;
   const showStrip = desktop && barPosition !== "top";
 
+  const paletteCommands = useMemo((): PaletteCommand[] => {
+    if (!paletteOpen) return [];
+    const cmds: PaletteCommand[] = [];
+    for (const t of state.terminals) {
+      const kind = isWebTile(state.terminals, t.id)
+        ? "Web"
+        : isAgentTile(state.terminals, t.id)
+        ? "Agent"
+        : isScmTile(state.terminals, t.id)
+        ? "Source Control"
+        : "Terminal";
+      cmds.push({
+        id: `tile:${t.id}`,
+        title: `Focus: ${t.title}`,
+        category: "Tiles",
+        hint: kind,
+        run: () => focusTerminal(t.id),
+      });
+    }
+    cmds.push(
+      {
+        id: "new-terminal",
+        title: "New Terminal",
+        category: "Tiles",
+        run: newTerminal,
+      },
+      {
+        id: "new-web",
+        title: "New Web Tile",
+        category: "Tiles",
+        keywords: "browser tab",
+        run: () =>
+          void openWebTile(newWebTileUrl(stateRef.current.settings.links)),
+      },
+    );
+    if (focusedId) {
+      const fid = focusedId;
+      cmds.push(
+        {
+          id: "close-focused",
+          title: "Close Focused Tile",
+          category: "Tiles",
+          run: () => closeTerminal(fid),
+        },
+        {
+          id: "toggle-maximize",
+          title: state.settings.layout.pattern === "monocle"
+            ? "Restore Tiled Layout"
+            : "Maximize Focused Tile",
+          category: "View",
+          run: () => run({ type: "toggleMonocle" }),
+        },
+      );
+      if (
+        !isWebTile(state.terminals, fid) &&
+        !isAgentTile(state.terminals, fid) &&
+        !isScmTile(state.terminals, fid)
+      ) {
+        cmds.push(
+          {
+            id: "prompt-prev",
+            title: "Jump to Previous Prompt",
+            category: "Terminal",
+            keywords: "osc 133 scroll up",
+            run: () => void managerRef.current?.jumpToPrompt(fid, "prev"),
+          },
+          {
+            id: "prompt-next",
+            title: "Jump to Next Prompt",
+            category: "Terminal",
+            keywords: "osc 133 scroll down",
+            run: () => void managerRef.current?.jumpToPrompt(fid, "next"),
+          },
+          {
+            id: "copy-last-output",
+            title: "Copy Last Command Output",
+            category: "Terminal",
+            keywords: "osc 133 select clipboard",
+            run: () => {
+              const out = managerRef.current?.selectCommandOutput(fid);
+              if (out) {
+                void globalThis.navigator?.clipboard?.writeText(out).catch(
+                  () => {},
+                );
+              }
+            },
+          },
+        );
+      }
+    }
+    cmds.push(
+      {
+        id: "view-toggle",
+        title: state.view === "tiled"
+          ? "Switch to Free-Form View"
+          : "Switch to Tiled View",
+        category: "View",
+        run: () => view.setView(state.view === "tiled" ? "freeform" : "tiled"),
+      },
+      {
+        id: "cycle-pattern",
+        title: "Cycle Layout Pattern",
+        category: "View",
+        run: () => run({ type: "cyclePattern" }),
+      },
+      {
+        id: "browser-bookmarks",
+        title: "Bookmarks…",
+        category: "Browser",
+        run: () => openWebDialog({ kind: "bookmarks" }),
+      },
+      {
+        id: "browser-history",
+        title: "History…",
+        category: "Browser",
+        run: () => openWebDialog({ kind: "history" }),
+      },
+      {
+        id: "browser-clear",
+        title: "Clear Browsing Data…",
+        category: "Browser",
+        run: () => openWebDialog({ kind: "history", clear: true }),
+      },
+      {
+        id: "browser-downloads",
+        title: "Downloads…",
+        category: "Browser",
+        run: () => openWebDialog({ kind: "downloads" }),
+      },
+    );
+    for (
+      const [tabId, tabLabel] of [
+        ["general", "General"],
+        ["appearance", "Appearance"],
+        ["layout", "Layout"],
+        ["tiles", "Tiles"],
+        ["links", "Links & web"],
+        ["passkeys", "Passwords, passkeys & addresses"],
+        ["sandbox", "Sandbox"],
+        ["agents", "Agents"],
+        ["companion", "Companion"],
+        ["voice", "Voice"],
+        ["monitor", "System monitor"],
+        ["scm", "Source Control"],
+      ] as const
+    ) {
+      cmds.push({
+        id: `settings:${tabId}`,
+        title: `Settings: ${tabLabel}`,
+        category: "Settings",
+        run: () => openSettings(tabId),
+      });
+    }
+    cmds.push({
+      id: "theme-auto",
+      title: state.settings.themeAuto
+        ? "Theme: Disable Follow System Appearance"
+        : "Theme: Follow System Light/Dark Appearance",
+      category: "Theme",
+      run: () => run({ type: "setThemeAuto", on: !state.settings.themeAuto }),
+    });
+    for (const t of THEMES) {
+      cmds.push({
+        id: `theme:${t.id}`,
+        title: `Theme: ${t.label}`,
+        category: "Theme",
+        hint: t.scheme,
+        run: () => run({ type: "setTheme", theme: t.id }),
+      });
+    }
+    return cmds;
+  }, [
+    paletteOpen,
+    state.terminals,
+    focusedId,
+    state.view,
+    state.settings.layout.pattern,
+    state.settings.themeAuto,
+  ]);
+
   return (
     <div
       class={`app bar-${barPosition}${desktop ? " is-desktop" : ""}${
@@ -1838,6 +2066,8 @@ function WorkspaceView() {
         faviconOf={(t) => faviconFor(favicons, t.web?.url)}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}
+        paletteOpen={paletteOpen}
+        onTogglePalette={() => setPaletteOpen((v) => !v)}
         {...(monitor.meter ? { stats: sys.stats } : {})}
         workspaces={
           <>
@@ -2032,6 +2262,32 @@ function WorkspaceView() {
           </div>
         )}
       </div>
+      {agentToast && (
+        <div
+          class="agent-toast"
+          data-testid="agent-toast"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="agent-toast-text">
+            <strong>{agentToast.title}</strong>{" "}
+            {agentToast.kind === "needsYou" ? "needs your input" : "finished"}
+          </span>
+          <button
+            type="button"
+            class="btn-quiet"
+            onClick={() => setAgentToast(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {paletteOpen && (
+        <CommandPalette
+          commands={paletteCommands}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
       {settingsOpen && (
         <SettingsPanel
           settings={settings}
@@ -2051,6 +2307,8 @@ function WorkspaceView() {
           onNotifyAgents={(on) => run({ type: "setNotifyAgents", on })}
           onBounceForPermission={(on) =>
             run({ type: "setBounceForPermission", on })}
+          onAgentNotifyPrefs={(patch) =>
+            run({ type: "setAgentNotifyPrefs", patch })}
           onFont={(patch) => run({ type: "setFont", patch })}
           onChatTextSize={(size) => run({ type: "setChatTextSize", size })}
           onUiSize={(size) => run({ type: "setUiSize", size })}
@@ -2059,6 +2317,8 @@ function WorkspaceView() {
           systemTextScale={ui.os.textScale}
           onZoomTogether={(on) => run({ type: "setZoomTogether", on })}
           onTheme={(theme) => run({ type: "setTheme", theme })}
+          onThemeAuto={(on) => run({ type: "setThemeAuto", on })}
+          activeThemeId={activeThemeId}
           skins={skins}
           onSkin={(patch) => run({ type: "setSkin", patch })}
           onTab={(tab) => run({ type: "setSettingsTab", tab })}

@@ -72,6 +72,48 @@ export interface SshConnectionOptions {
   configFile?: string;
 }
 
+/**
+ * Extended terminfo source for `xterm-qutty` (inherits `xterm-256color`, adds truecolor `RGB`/`Tc`,
+ * curly/colored underlines `Smulx`/`Setulc`, and OSC 52 clipboard `Ms`).
+ */
+export const QUTTY_TERMINFO_SOURCE = [
+  "xterm-qutty|Qutty terminal emulator,",
+  "\tuse=xterm-256color,",
+  "\tTc,",
+  "\tRGB,",
+  "\tSmulx=\\E[4:%p1%dm,",
+  "\tSetulc=\\E[58:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%d%;m,",
+  "\tMs=\\E]52;%p1%s;%p2%s\\007,",
+].join("\n");
+
+/**
+ * Remote shell command that installs `xterm-qutty` into `$HOME/.terminfo` via `tic -x -` when
+ * missing and `tic` is available (otherwise silently falls back to `xterm-256color`).
+ */
+export function installTerminfoCommand(
+  source = QUTTY_TERMINFO_SOURCE,
+): string {
+  return `infocmp xterm-qutty >/dev/null 2>&1 || (command -v tic >/dev/null 2>&1 && printf %s ${
+    shellQuote(`${source}\n`)
+  } | tic -x - >/dev/null 2>&1) || true`;
+}
+
+/** Batch SSH argv to install Qutty's terminfo on a remote host over the shared master socket. */
+export function terminfoInstallArgv(
+  target: SshTarget,
+  opts: SshConnectionOptions,
+): string[] {
+  assertTarget(target);
+  return [
+    ...sharedArgs(opts, "no"),
+    ...portArgs(target, "-p"),
+    "-T",
+    "--",
+    destination(target),
+    installTerminfoCommand(),
+  ];
+}
+
 /** The tmux session `tmux` hosts attach to. */
 const TMUX_SESSION = "qutty";
 
@@ -132,7 +174,14 @@ export function sshArgv(
   meta: Pick<SshHostMeta, "tmux" | "remoteCommand"> = {},
 ): string[] {
   assertTarget(target);
-  const args = [...sharedArgs(opts, "auto"), ...portArgs(target, "-p")];
+  const args = [
+    ...sharedArgs(opts, "auto"),
+    "-o",
+    "SendEnv=COLORTERM",
+    "-o",
+    "SendEnv=TERM_PROGRAM",
+    ...portArgs(target, "-p"),
+  ];
   const remote: string[] = [];
   if (meta.tmux) {
     remote.push("tmux", "new", "-A", "-s", TMUX_SESSION);

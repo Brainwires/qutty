@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.8.41 — 2026-12-12
+
+- Terminal: Unicode 15 grapheme clustering (`@xterm/addon-unicode-graphemes`) so
+  regional flags, skin-tone modifiers, and ZWJ emoji render as single cells with
+  accurate cursor movement.
+- Terminal: 10 new WCAG-verified themes (Tokyo Night, Catppuccin Mocha/Latte,
+  Gruvbox Dark/Light, Dracula, Nord, Solarized Dark/Light, Tokyo Day — 16 total)
+  plus automatic system light/dark theme switching in Settings → Appearance.
+- Terminal: OSC 133 prompt navigation and output selection — jump between
+  previous/next prompts, select or copy the last command's output, Option+click
+  to move the cursor on the active prompt, and Option+triple-click to select an
+  entire command's output.
+- Workspace: searchable Command Palette in the switcher bar for quick access to
+  workspace actions, terminals, web tiles, prompt navigation, settings, and
+  themes.
+- Terminal: inline images via Sixel and iTerm2 image protocol
+  (`@xterm/addon-image`).
+- Terminal: SSH helper forwards `COLORTERM` / `TERM_PROGRAM` and includes a
+  best-effort once-per-host remote terminfo installer over live ControlMaster
+  connections so remote shells render colors and keys cleanly.
+- Terminal: font ligatures toggle and custom OpenType `font-feature-settings`
+  control (with live preview and automatic DOM-renderer fallback when enabled)
+  in Settings → Appearance.
+- Web tiles: View Page Source overlay in the `⋯` menu with line numbers, word
+  wrap toggle, and one-click Copy.
+- Agents: per-agent notification sound picker (`none`, `chime`, `ping`, `soft`,
+  `bell`) and delivery mode (`system`, `toast`, `both`, `off`) for finished and
+  needs-input alerts in Settings → Agents.
+
 ## 0.8.40 — 2026-12-12
 
 - Runtime 3.0.0-denext.44 (was .43), pinned in `deno.json`, on Denext 4.28.0

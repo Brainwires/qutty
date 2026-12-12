@@ -3,7 +3,7 @@
 
 import { assert, assertEquals } from "@std/assert";
 import { SETTINGS_STORAGE_KEY } from "../../lib/workspace/store.ts";
-import { THEME_IDS, themeById } from "../../lib/workspace/themes.ts";
+import { THEME_IDS, themeById, THEMES } from "../../lib/workspace/themes.ts";
 import { type App, suite, waitFor } from "./harness.ts";
 
 /** The document's theme as the page sees it. */
@@ -76,7 +76,7 @@ async function assertTheme(app: App, id: string): Promise<void> {
 suite("theme", (test) => {
   // ---- Themes ---------------------------------------------------------------------------------
 
-  test("theme: Sea Glass by default, with six tiles in a dark and a light group", async (app) => {
+  test("theme: Sea Glass by default, with dark and light groups", async (app) => {
     await assertTheme(app, "sea-glass");
     await app.openSettings("appearance");
     const groups = await app.eval(() =>
@@ -91,12 +91,12 @@ suite("theme", (test) => {
       {
         scheme: "dark",
         label: "Dark",
-        ids: ["sea-glass", "plum", "ember"],
+        ids: THEMES.filter((t) => t.scheme === "dark").map((t) => t.id),
       },
       {
         scheme: "light",
         label: "Light",
-        ids: ["paper", "cloud", "sakura"],
+        ids: THEMES.filter((t) => t.scheme === "light").map((t) => t.id),
       },
     ]);
     assertEquals(

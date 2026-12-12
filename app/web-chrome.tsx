@@ -182,6 +182,19 @@ function browserMenuEntries(
       "download",
       () => openWebDialog({ kind: "downloads" }),
     ),
+    ...(view.url && view.embeddable
+      ? [
+        { kind: "sep" as const },
+        item(
+          "view-source",
+          view.source.status !== "off"
+            ? "Close Page Source"
+            : "View Page Source",
+          "reader",
+          view.toggleViewSource,
+        ),
+      ]
+      : []),
     ...(canFillAddress
       ? [
         { kind: "sep" as const },

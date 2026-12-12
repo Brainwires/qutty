@@ -61,7 +61,12 @@ import {
   SETTINGS_STORAGE_KEY,
 } from "../../lib/workspace/store.ts";
 import { brainChoice, companionOn } from "../../lib/companion/settings.ts";
-import { applyChromeTheme, themeById } from "../../lib/workspace/themes.ts";
+import {
+  applyChromeTheme,
+  resolveThemeId,
+  themeById,
+} from "../../lib/workspace/themes.ts";
+import { useSystemDark } from "../use-system-dark.ts";
 import {
   detectKeyPlatform,
   type KeyPlatform,
@@ -167,16 +172,18 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
     dock ? backend : null,
     dock ? settings.skin : DEFAULT_SKIN,
   );
+  const systemDark = useSystemDark();
+  const activeThemeId = resolveThemeId(settings, systemDark);
   const theme = useMemo(
     () =>
       dock
         ? effectiveTheme(
-          themeById(settings.theme),
+          themeById(activeThemeId),
           skins.active,
           settings.skin.colors,
         )
-        : themeById(settings.theme),
-    [dock, settings.theme, skins.active, settings.skin.colors],
+        : themeById(activeThemeId),
+    [dock, activeThemeId, skins.active, settings.skin.colors],
   );
   const lookTint = builtinLook(companion.look)?.tint ?? null;
   useLayoutEffect(() => {

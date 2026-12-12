@@ -88,6 +88,10 @@ export interface FontSettings {
   /** A multiple of the cell height, `FONT_RANGES.lineHeight`. */
   lineHeight: number;
   fontWeight: FontWeightSetting;
+  /** Render programming font ligatures (`calt`, `liga`; uses xterm DOM renderer when enabled). */
+  fontLigatures: boolean;
+  /** Optional comma-separated OpenType feature tags (e.g. `ss01, zero, -calt`). */
+  fontFeatures: string;
 }
 
 export const DEFAULT_FONT_SETTINGS: FontSettings = {
@@ -96,6 +100,8 @@ export const DEFAULT_FONT_SETTINGS: FontSettings = {
   fontSize: 13,
   lineHeight: 1.15,
   fontWeight: "normal",
+  fontLigatures: false,
+  fontFeatures: "",
 };
 
 /** The range each numeric font setting is clamped to. */
@@ -169,6 +175,12 @@ export function sanitizeFont(
       ? "normal"
       : base.fontWeight;
   }
+  if (typeof patch.fontLigatures === "boolean") {
+    out.fontLigatures = patch.fontLigatures;
+  }
+  if (patch.fontFeatures !== undefined) {
+    out.fontFeatures = sanitizeFontFeatures(patch.fontFeatures);
+  }
   return out;
 }
 
@@ -194,12 +206,68 @@ export function fontStack(
   return `${opt.css}, monospace`;
 }
 
+const FEATURE_TAG_RE = /^([+-]?)([a-z0-9]{4})(?:=(\d+))?$/i;
+
+/**
+ * Clean comma/space-separated OpenType feature tokens (`ss01, zero, -calt, cv02=1`) into a safe
+ * canonical string (empty when none are valid).
+ */
+export function sanitizeFontFeatures(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const seen = new Map<string, string>();
+  for (const part of raw.split(/[\s,]+/)) {
+    const m = FEATURE_TAG_RE.exec(part.trim());
+    if (!m) continue;
+    const [, sign, tagRaw, num] = m;
+    const tag = tagRaw.toLowerCase();
+    const norm = sign === "-"
+      ? `-${tag}`
+      : num !== undefined
+      ? `${tag}=${Math.min(99, Number(num))}`
+      : tag;
+    seen.set(tag, norm);
+    if (seen.size >= 16) break;
+  }
+  return [...seen.values()].join(", ");
+}
+
+/** Build the CSS `font-feature-settings` value from `ligatures` + `features` (`"normal"` when off). */
+export function cssFontFeatureSettings(
+  ligatures: boolean,
+  features: string,
+): string {
+  const map = new Map<string, number>();
+  if (ligatures) {
+    map.set("calt", 1);
+    map.set("liga", 1);
+  }
+  for (const part of sanitizeFontFeatures(features).split(/[\s,]+/)) {
+    const m = FEATURE_TAG_RE.exec(part.trim());
+    if (!m) continue;
+    const [, sign, tagRaw, num] = m;
+    const tag = tagRaw.toLowerCase();
+    map.set(tag, sign === "-" ? 0 : num !== undefined ? Number(num) : 1);
+  }
+  if (map.size === 0) return "normal";
+  return [...map.entries()].map(([t, v]) => `"${t}" ${v}`).join(", ");
+}
+
+/** Whether ligatures or OpenType features require xterm's DOM renderer (WebGL skips shaping). */
+export function wantsDomForFontFeatures(
+  font: Pick<TerminalFontOptions, "fontLigatures" | "fontFeatures">,
+): boolean {
+  return font.fontLigatures === true ||
+    sanitizeFontFeatures(font.fontFeatures ?? "") !== "";
+}
+
 /** The xterm options the settings map to. */
 export interface TerminalFontOptions {
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
   fontWeight: FontWeightSetting;
+  fontLigatures?: boolean;
+  fontFeatures?: string;
 }
 
 /** The xterm font options for the settings. */
@@ -209,6 +277,8 @@ export function terminalFontOptions(s: FontSettings): TerminalFontOptions {
     fontSize: s.fontSize,
     lineHeight: s.lineHeight,
     fontWeight: s.fontWeight,
+    fontLigatures: s.fontLigatures,
+    fontFeatures: s.fontFeatures,
   };
 }
 

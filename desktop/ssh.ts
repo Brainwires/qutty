@@ -93,6 +93,7 @@ import {
   type SshConnectionOptions,
   type SshListing,
   type SshRecent,
+  terminfoInstallArgv,
   uniqueName,
 } from "../lib/ssh-command.ts";
 import { homeDir, type HostOs, hostOs } from "./os/env.ts";
@@ -567,6 +568,7 @@ export class SshService {
   readonly #byPty = new Map<string, Transfer | Capture>();
   /** The forwards added through the panel, per connection (`targetLabel`), while its master lives. */
   readonly #forwards = new Map<string, SshForward[]>();
+  readonly #terminfoDone = new Set<string>();
   /** Plain processes (Windows) and the window that owns each. */
   readonly #piped = new Map<ProcessHandle, string>();
   readonly #windows: boolean;
@@ -984,7 +986,26 @@ export class SshService {
     const r = await this.#control(target, { op: "check" }, owner);
     const master = masterRunning(r.exitCode, r.text);
     if (!master) this.#forwards.delete(key);
+    else this.#ensureTerminfo(target, key, owner);
     return { master, active: [...(this.#forwards.get(key) ?? [])] };
+  }
+
+  /** Best-effort install `xterm-qutty` terminfo once per live master host (falls back to xterm-256color). */
+  #ensureTerminfo(target: SshTarget, key: string, owner: string): void {
+    if (this.#terminfoDone.has(key) || this.#conn.controlPath === undefined) {
+      return;
+    }
+    this.#terminfoDone.add(key);
+    void this.#capture(
+      "ssh",
+      terminfoInstallArgv(target, this.#conn),
+      owner,
+      {
+        timeoutMs: CONTROL_TIMEOUT_MS,
+        max: MAX_CONTROL_TEXT,
+        what: "ssh terminfo",
+      },
+    ).catch(() => {});
   }
 
   /** Add a forward to the running master (`ssh -O forward`); ssh's error when it refuses. */
