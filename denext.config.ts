@@ -1,6 +1,10 @@
 import type { DenextConfig } from "denext/server";
+import { blocklistsPlugin } from "./lib/blocking/plugin.ts";
 
 export default {
+  // The bundled content-blocking lists (resources/blocklists/), served at /blocklists/ for the web
+  // tiles to compile (lib/blocking/plugin.ts): published with the build, never fetched at runtime.
+  plugins: [blocklistsPlugin()],
   desktop: {
     // Unique per app: keys the OS storage dirs and the secureStore keychain service. Keep it equal
     // to deno.json's desktop.app.identifier.

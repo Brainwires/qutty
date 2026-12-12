@@ -1,0 +1,22 @@
+Qutty
+Copyright (c) 2026 Joshua Guyette. MIT licensed (see LICENSE).
+
+Third-party material bundled with Qutty
+---------------------------------------
+
+Content-blocking lists (resources/blocklists/*.json)
+
+  Converted by scripts/build-blocklists.ts from EasyList and EasyPrivacy,
+  by The EasyList authors (https://easylist.to/), at the revisions pinned in
+  that script (resources/blocklists/NOTICE.txt lists the sources and hashes).
+
+  EasyList and EasyPrivacy are dual licensed under the GNU General Public
+  License version 3 (or later) and Creative Commons Attribution-ShareAlike 3.0
+  Unported (or later): https://easylist.to/pages/licence.html
+
+  Qutty uses them under CC BY-SA 3.0
+  (https://creativecommons.org/licenses/by-sa/3.0/). The converted lists are
+  adaptations of them and are distributed under the same licence. This
+  applies to those list files only, not to the rest of Qutty.
+
+xterm.js (vendor/xterm/): MIT licensed, see vendor/xterm/LICENSE.

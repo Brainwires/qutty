@@ -5779,6 +5779,28 @@ html:has(.floating-companion) body {
 .web-zoom:hover {
   background: rgba(var(--accent-rgb), 0.24);
 }
+/* Content blocking's shield: on (filled, with the page's blocked count) or the site allowed. */
+.web-shield {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--ui-scale));
+  height: calc(16px * var(--ui-scale));
+  padding: 0 calc(4px * var(--ui-scale));
+  border: 0;
+  border-radius: calc(999px * var(--ui-scale));
+  background: transparent;
+  color: var(--accent);
+  font: 600 calc(9.5px * var(--ui-scale))/1 var(--sans);
+  cursor: pointer;
+}
+.web-shield:hover {
+  background: rgba(var(--hi-rgb), 0.08);
+}
+.web-shield.is-allowed {
+  color: var(--text-3);
+}
 .web-star,
 .web-reader-btn {
   appearance: none;

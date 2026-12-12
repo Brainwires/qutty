@@ -37,6 +37,7 @@ import {
   sanitizeSearchTemplate,
   type SearchEngineId,
 } from "./web/search.ts";
+import { type BlockingMode, isBlockingMode } from "./blocking/lists.ts";
 import { isAbsolutePath, isWindowsAbsolute } from "./os-path.ts";
 import { powershellQuote } from "./hub/launch.ts";
 
@@ -572,6 +573,11 @@ export interface LinkSettings {
    * `https://` and warn before falling back (lib/web/https-only.ts).
    */
   httpsOnly: boolean;
+  /**
+   * Settings → Browser → Content blocking (lib/blocking/): off (the default), trackers, or ads
+   * and trackers. Offered only where the runtime can block (lib/blocking/engine.ts).
+   */
+  contentBlocking: BlockingMode;
 }
 
 /**
@@ -593,6 +599,7 @@ export const DEFAULT_LINKS: LinkSettings = {
   search: DEFAULT_SEARCH_ENGINE,
   searchCustom: "",
   httpsOnly: false,
+  contentBlocking: "off",
 };
 
 const EDITOR_CHOICES = new Set(["auto", "default", "tile", "custom"]);
@@ -634,6 +641,9 @@ export function sanitizeLinks(
     out.searchCustom = r.searchCustom.trim() === ""
       ? ""
       : sanitizeSearchTemplate(r.searchCustom) ?? out.searchCustom;
+  }
+  if (isBlockingMode(r.contentBlocking)) {
+    out.contentBlocking = r.contentBlocking;
   }
   return out;
 }

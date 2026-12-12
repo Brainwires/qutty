@@ -175,7 +175,59 @@ function browserMenuEntries(view: WebTileView): MenuEntry[] {
       "download",
       () => openWebDialog({ kind: "downloads" }),
     ),
+    ...(view.blocking
+      ? [
+        { kind: "sep" as const },
+        item(
+          "blocking-site",
+          view.blocking.allowed
+            ? "Block Ads on This Site"
+            : "Allow Ads on This Site",
+          "shield",
+          view.toggleSiteBlocking,
+        ),
+      ]
+      : []),
   ];
+}
+
+/**
+ * The address bar's shield while content blocking is on for the page: how many loads were
+ * blocked (where the runtime reports it), or just that blocking is on; dimmed on an allowed site.
+ * A click lets the site through, or blocks it again.
+ */
+function BlockingShield(props: { view: WebTileView }) {
+  const { view } = props;
+  const b = view.blocking;
+  if (!b) return null;
+  const what = b.mode === "ads" ? "Ads and trackers" : "Trackers";
+  const title = b.allowed
+    ? `${what} are allowed on this site. Click to block them again.`
+    : `${what} are blocked${
+      b.count === null ? "" : ` (${b.count} on this page)`
+    }. Click to allow ads on this site.`;
+  return (
+    <button
+      type="button"
+      class={`web-shield${b.allowed ? " is-allowed" : ""}`}
+      data-testid="web-shield"
+      data-allowed={b.allowed ? "true" : "false"}
+      aria-label={title}
+      aria-pressed={!b.allowed}
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation();
+        view.toggleSiteBlocking();
+      }}
+    >
+      <WebIcon name="shield" size={12} filled={!b.allowed} />
+      {b.count !== null && b.count > 0 && (
+        <span class="web-shield-count" data-testid="web-shield-count">
+          {b.count > 999 ? "999+" : b.count}
+        </span>
+      )}
+    </button>
+  );
 }
 
 /** The toolbar in a web tile's header. */
@@ -503,6 +555,7 @@ function AddressField(props: { view: WebTileView }) {
           </span>
         )}
       </span>
+      <BlockingShield view={view} />
       {view.zoom !== 1 && (
         <button
           type="button"

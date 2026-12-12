@@ -108,7 +108,8 @@
   "fmt": {
     "exclude": [
       "vendor/",
-      "site/"
+      "site/",
+      "resources/blocklists/"
     ]
   },
   "minimumDependencyAge": {

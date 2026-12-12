@@ -136,6 +136,112 @@ Windows), or New Private Window in a web tile's ⋯ menu.
 - It still reads your bookmarks and History (the start page and suggestions show
   them), and a bookmark added there is kept.
 
+## Content blocking
+
+Settings → Links & web → Browser → **Content blocking**:
+
+- **Off** (the default; nothing changes until you pick another).
+- **Block trackers:** the EasyPrivacy list.
+- **Block ads & trackers:** EasyList and EasyPrivacy.
+
+**It needs a runtime update.** It works with Denext's rule-list API (runtime
+3.0.0-denext.44 and the Denext release after 4.26). Before that the choice is
+shown disabled with "needs a runtime update". Qutty turns it on when
+`webViewCapabilities().contentBlocking` is `true`. It checks when Settings opens
+and when a window starts. The runtime then blocks with the engine's own content
+blocker: WKWebView's `WKContentRuleListStore`, WebKitGTK's
+`WebKitUserContentFilterStore`, and WebView2's request filtering.
+
+- **Per window:** the window's partition (its profile's, or a private window's)
+  gets the lists of the mode, and every web tile in it follows them, popups too.
+- **Allow ads on this site:** in a web tile's ⋯ menu, or click the shield in the
+  address bar. It lets the site and its subdomains through, from the tile's next
+  page load. Do it again to block them. The allowed sites are kept, and every
+  window shares them.
+- **The shield** shows in the address bar while blocking is on for the page. It
+  shows the page's blocked count where the runtime reports one (WebView2), or
+  just that blocking is on (WKWebView and WebKitGTK cannot count). It is dimmed
+  on an allowed site.
+- **A list the runtime refuses** is left out, and Settings says which, with the
+  rule at fault ("The runtime refused EasyList at rule 1234"). The build checks
+  the lists the way the runtime does, so a shipped list should never be.
+- Rules the engine keeps but cannot enforce (`block-cookies` on WebView2) are
+  logged once.
+
+### The lists
+
+The lists ship with Qutty. They were converted when Qutty was built, and Qutty
+never downloads them while it runs.
+
+`scripts/build-blocklists.ts` fetches EasyList and EasyPrivacy at a pinned
+revision of github.com/easylist/easylist. It checks each against its pinned
+sha256, then converts them into Safari's content-blocker JSON
+(`resources/blocklists/`). The same inputs give the same bytes.
+
+| List        | Filters | Converted | Rules  | File size |
+| ----------- | ------- | --------- | ------ | --------- |
+| EasyList    | 81,536  | 80,089    | 61,679 | 8.1 MB    |
+| EasyPrivacy | 56,987  | 56,888    | 56,884 | 7.1 MB    |
+
+**What converts:**
+
+- **Network filters:** `||domain^`, `|…|`, `*` and `^`, with these options:
+  - `$third-party` / `$~third-party`
+  - `$domain=` with includes or excludes, but not both (Safari takes one or the
+    other)
+  - resource types and their negations: `script`, `image`, `stylesheet`,
+    `xmlhttprequest`, `subdocument`, `media`, `font`, `popup`, `websocket`,
+    `ping`, `other`
+  - `$match-case`
+  - `subdocument` (frames) as a `document` rule, only where it cannot match the
+    top-level page: a third-party one, or one on other sites (`$domain=`) than
+    its own host. The runtime refuses `load-context`, so a first-party frame
+    filter is skipped, or its frames part dropped when it names other types too
+    (counted as `partial`).
+- **Exceptions:** `@@` filters, as `ignore-previous-rules` placed after
+  everything else. `@@||site^$document` turns blocking off on that site.
+- **Element hiding:** `##selector`, `domain##selector`, `~domain##selector` and
+  `#@#` exceptions, as `css-display-none`. Selectors with the same domains share
+  a rule, up to 100 per rule.
+
+Patterns become the limited regex Safari's format accepts: no `|`, no `{n}`.
+
+**What is skipped:** anything the format cannot express. Each skip is counted by
+reason in `lib/blocking/bundled.ts`:
+
+- regex filters
+- `$csp`, `$redirect`, `$removeparam`, `$generichide`, `$document` blocks and
+  similar modifiers
+- scriptlets (`##+js(…)`)
+- extended CSS (`#?#`, `:has-text()`, `:-abp-…`, `:upward()` …)
+- CSS injection
+- HTML filters
+- wildcard domains (`google.*`)
+- non-ASCII patterns
+- first-party frame filters (`subdocument-first-party`)
+- what the runtime would refuse: a selector over 8 KB, a pattern over 4 KB
+
+The build checks every list the way the runtime does
+(`lib/blocking/rules-check.ts`: no `load-context`, `if-frame-url`,
+`request-method`, `notify`, `redirect`, `modify-headers` or unknown field) and
+writes none that fails.
+
+A list over Safari's 150,000 rules is split into parts, and every part ends with
+all the exceptions.
+
+**Licence:** EasyList and EasyPrivacy are by The EasyList authors
+(https://easylist.to/). They are dual licensed under GPLv3 (or later) and CC
+BY-SA 3.0 (or later). Qutty uses them under CC BY-SA 3.0. The converted lists
+are adaptations, distributed under that same licence with attribution (NOTICE,
+`resources/blocklists/NOTICE.txt`). Qutty's own code stays MIT.
+
+To move the pins:
+
+1. Put a newer gh-pages commit in `SOURCES`.
+2. Run `deno run -A scripts/build-blocklists.ts --print-hashes`.
+3. Put the new sha256s in.
+4. Run the script again, and commit what it writes.
+
 ## Profiles
 
 Separate web identities, like Chrome's and Edge's profiles. Settings → Links &
@@ -211,6 +317,19 @@ provider hook, runtime 3.0.0-denext.42 or later).
 - `lib/web/private.ts`: private windows: the query, the partition, what is
   recorded (`webRecording`, `recordIf`).
 - `lib/web/clear-data.ts`: the clear-data capability gate.
+- `lib/blocking/`: content blocking.
+  - `abp.ts`: the filter converter.
+  - `lists.ts`: modes, splitting and the setting's text.
+  - `sites.ts`: allowed sites.
+  - `blocker.ts`: compiles each list once, applies lists per partition, reports
+    refused lists.
+  - `rules-check.ts`: the runtime's strict list checks (the build and the tests'
+    fake runtime use them).
+  - `plugin.ts`: serves `resources/blocklists/` at `/blocklists/`.
+  - `engine.ts`: the one file that talks to Denext's rule-list API (`compile`,
+    `setPartition`, `allowSites`, `blockedCount`) and the capability gate.
+- `app/content-blocking.ts`: the window hook (its partition's lists), the tile
+  hook (allowed sites, the shield's state) and Settings' refused lists.
 - `lib/web/profiles.ts`: profiles: the list (`sanitizeProfiles`), the partition
   (`profilePartition`), and the `profiles/<id>/` namespace every per-profile
   store uses: localStorage keys (`profileStorageKey`), secure-store keys

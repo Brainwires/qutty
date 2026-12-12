@@ -402,6 +402,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     search: "google",
     searchCustom: "",
     httpsOnly: false,
+    contentBlocking: "off",
   });
   assertEquals(
     sanitizeSettings({
@@ -417,6 +418,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
       search: "google",
       searchCustom: "",
       httpsOnly: false,
+      contentBlocking: "off",
     },
   );
   assertEquals(
@@ -452,6 +454,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     search: "google",
     searchCustom: "",
     httpsOnly: false,
+    contentBlocking: "off",
   });
 });
 

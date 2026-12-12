@@ -24,7 +24,16 @@ import {
   SITE_PERMISSIONS_STORAGE_KEY,
   type SitePermissions,
 } from "../lib/web/site-permissions.ts";
-import { profileSyncedStore, type SyncedStore } from "../lib/web/synced.ts";
+import {
+  profileSyncedStore,
+  type SyncedStore,
+  syncedStore,
+} from "../lib/web/synced.ts";
+import {
+  ALLOWED_SITES_STORAGE_KEY,
+  type AllowedSites,
+  sanitizeAllowedSites,
+} from "../lib/blocking/sites.ts";
 import {
   type Favicons,
   FAVICONS_STORAGE_KEY,
@@ -130,6 +139,11 @@ export const zoomStore: SyncedStore<SiteZoom> = perProfile(
 export const sitePermissionsStore: SyncedStore<SitePermissions> = perProfile(
   SITE_PERMISSIONS_STORAGE_KEY,
   sanitizeSitePermissions,
+);
+/** The sites content blocking lets through (lib/blocking/sites.ts). */
+export const allowedSitesStore: SyncedStore<AllowedSites> = syncedStore(
+  ALLOWED_SITES_STORAGE_KEY,
+  sanitizeAllowedSites,
 );
 /** The web tiles' favicons by origin, for their chips (lib/web/favicon.ts). */
 export const faviconStore: SyncedStore<Favicons> = perProfile(

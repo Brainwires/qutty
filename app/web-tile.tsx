@@ -81,6 +81,8 @@ import {
   zoomStore,
 } from "./web-stores.ts";
 import { recordIf } from "../lib/web/private.ts";
+import type { BlockingMode } from "../lib/blocking/lists.ts";
+import { type BlockingState, useTileBlocking } from "./content-blocking.ts";
 import type { SearchOffer } from "../lib/web/visits.ts";
 import { StartPage } from "./start-page.tsx";
 import { ReaderView } from "./reader-view.tsx";
@@ -182,6 +184,8 @@ export interface WebTileHooks {
   bookmarksBar?: boolean;
   /** Settings → Browser → "HTTPS-Only Mode" (default off). */
   httpsOnly?: boolean;
+  /** Settings → Browser → Content blocking (default off; app/content-blocking.ts). */
+  contentBlocking?: BlockingMode;
   /**
    * The shared zoom level while tiles zoom together (View → "Zoom All Tiles Together"), else
    * `null`: a page without a zoom of its own shows it (lib/workspace/tile-zoom.ts).
@@ -316,6 +320,10 @@ export interface WebTileView {
   httpsWarningBack(): void;
   /** Allow this host over HTTP for this window session and load the original HTTP URL. */
   httpsWarningContinue(): void;
+  /** What the address bar's shield shows (`null`: content blocking is not on for this page). */
+  blocking: BlockingState | null;
+  /** "Allow ads on this site", or block them again. */
+  toggleSiteBlocking(): void;
 }
 
 /** Reader mode state for a web tile. */
@@ -527,6 +535,15 @@ export function useWebTile(
   const [failed, setFailed] = useState("");
   const engine = hooks?.engine ?? null;
   const native = engine?.capabilities.drawsAboveHtml === true;
+  // The mounted view (state, so content blocking follows it; `viewRef` is what the calls use).
+  const [mountedView, setMountedView] = useState<WebViewHandle | null>(null);
+  const blocking = useTileBlocking(
+    mountedView,
+    view.url,
+    view.load,
+    hooks?.contentBlocking ?? "off",
+    native,
+  );
   // The blank page and the start page are drawn here: no engine loads them.
   const local = isLocalPage(target);
   const embeddable = !!engine && !!target && !local && !failed &&
@@ -640,6 +657,7 @@ export function useWebTile(
     void engine.mount(host, target).then((v) => {
       if (!live) return void v.close();
       viewRef.current = v;
+      setMountedView(v);
       hooksRef.current?.onView?.(id, v);
       const report = (patch: Partial<WebPage>) => {
         void v.state().then((s) =>
@@ -794,6 +812,7 @@ export function useWebTile(
       if (viewRef.current) hooksRef.current?.onView?.(id, null);
       void viewRef.current?.close();
       viewRef.current = null;
+      setMountedView(null);
     };
     // `target` is read at mount only: later navigations go through the view.
   }, [engine, embeddable, id]);
@@ -1152,6 +1171,8 @@ export function useWebTile(
     downloadAction,
     revealLabel: revealLabel(hooks?.platform ?? "mac"),
     permissionPrompt: prompts[0] ?? null,
+    blocking: embeddable ? blocking.state : null,
+    toggleSiteBlocking: blocking.toggleSite,
     answerPermission,
     reader,
     toggleReader: () => {

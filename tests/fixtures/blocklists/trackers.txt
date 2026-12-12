@@ -1,0 +1,5 @@
+[Adblock Plus 1.1]
+! Title: Fixture trackers (Qutty tests)
+||tracker.example^$third-party
+||pixel.example/collect$image
+||beacon.example^$ping
