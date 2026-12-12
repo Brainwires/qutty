@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.44 — 2026-12-12
+
+- Fleet awareness & built-in Fleet CI Dashboard tile: Qutty discovers
+  [Fleet](https://github.com/Brainwires/fleet)'s local OS data directory
+  read-only, renders a live `Fleet running/queued` health pill in the switcher
+  bar when Fleet is running, and opens an interactive Fleet tile
+  (`+ ▾ → Fleet
+  CI Dashboard` or Command Palette) with runner pools, live
+  jobs, recent runs (guarded Re-run Failed, Cancel, Open in Web Tile), machine
+  telemetry, and event journal (`docs/fleet.md`).
+- Built-in VS Code-style Editors: new Editor tile (`+ ▾ → Editor`, Command
+  Palette, or `✎` from Source Control) featuring a collapsible File Explorer
+  sidebar and four modes — **Code / Text Editor** (line-number gutter, Tab
+  indent, Find & Replace, `Cmd/Ctrl+S` atomic save), split live **Markdown
+  Preview**, **Markdown WYSIWYG** rich-text editor (bidirectional GFM Markdown),
+  and **Hex View / Editor** (16-byte offset/hex/ASCII view with inline byte
+  editing & hex/ASCII search) (`docs/editor.md`).
+- Source Control (Visual Studio parity): inline 3-way merge conflict resolution
+  (**Ours / Theirs / Both**, standard & `diff3` markers), live **Commit History
+  search**, per-commit **Cherry-pick / Revert / Reset (Soft & Mixed)**, inline
+  branch **Merge** and **Rebase**, collapsible **Tags** management (list,
+  create, delete), and one-click **Edit in Qutty** from every file row and diff
+  toolbar (`docs/source-control.md`).
+
 ## 0.8.43 — 2026-12-12
 
 - ReachMyDevice: built-in, zero-install ReachMyDevice remote desktop client with

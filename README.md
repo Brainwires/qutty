@@ -56,10 +56,21 @@ Website: <https://qutty.org>
   different tiles can message each other over a per-terminal MCP server. A tool
   that is not installed yet is still listed: pick it and Qutty offers to install
   it the vendor's official way, in a terminal tile you watch, then opens it.
-- **Source Control** in a tile, like VS Code's: stage files or single hunks,
-  commit, switch branches, fetch / pull / push, history, stashes, and git
-  worktrees that open as workspaces of their own
+- **Source Control** in a tile with Visual Studio / VS Code parity: unified &
+  side-by-side diffs, hunk staging, inline 3-way merge conflict resolution (Ours
+  / Theirs / Both), commit history search, cherry-pick, revert, soft/mixed
+  reset, branch merge & rebase, tag management, stashes, git worktrees, and
+  one-click open in Qutty's built-in Editor
   ([docs/source-control.md](docs/source-control.md)).
+- **Fleet awareness & built-in Fleet CI Dashboard tile**: live switcher-bar pool
+  health indicator when [Fleet](https://github.com/Brainwires/fleet) is running,
+  plus an interactive Fleet tile showing runner pools, live jobs, recent runs
+  (with guarded Re-run Failed / Cancel / Open in Web Tile), machine telemetry,
+  and event journal ([docs/fleet.md](docs/fleet.md)).
+- **Built-in VS Code-style Editors**: Code / Text editor (line-number gutter,
+  Find & Replace, file explorer sidebar), split live **Markdown Preview**,
+  **Markdown WYSIWYG** visual rich-text editor, and **Hex View / Editor** with
+  inline byte editing and hex/ASCII search ([docs/editor.md](docs/editor.md)).
 - **Built-in ReachMyDevice remote desktop client** (no install needed): sign in
   at `reachmy.dev` or open the `reachmy.dev` console internally in a Qutty web
   tile, and connect directly to end-to-end-encrypted remote desktops inside your
