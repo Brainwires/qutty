@@ -106,6 +106,7 @@ import {
   TerminalLinks,
 } from "./terminal-links.ts";
 import { KittyKeyboardState, SyncOutputBuffer } from "./terminal-protocols.ts";
+import { KittyGraphicsState } from "./kitty-graphics.ts";
 
 /** The line written into a terminal whose program could not be started. */
 function spawnFailure(profile: TerminalProfile, why: string): string {
@@ -238,6 +239,8 @@ interface Managed {
   syncOutput: SyncOutputBuffer;
   /** Kitty keyboard protocol mode stack and CSI u encoder. */
   kittyKeys: KittyKeyboardState;
+  /** Kitty graphics protocol (APC `ESC _ G`) parser bridging placements to xterm's image addon. */
+  kittyGfx: KittyGraphicsState;
 }
 
 /** A terminal's state as the e2e test hooks read it (see lib/test-hooks.ts). */
@@ -517,8 +520,16 @@ export class TerminalManager {
       spans: [],
       replaying: false,
       title: null,
-      syncOutput: new SyncOutputBuffer((chunk) => term.write(chunk)),
+      syncOutput: new SyncOutputBuffer((chunk) => {
+        const rendered = m.kittyGfx.process(chunk);
+        if (rendered) term.write(rendered);
+      }),
       kittyKeys: new KittyKeyboardState(),
+      kittyGfx: new KittyGraphicsState((reply) => {
+        if (!m.replaying && m.ptyId && !m.exited) {
+          void this.#backend.write(m.ptyId, reply).catch(() => {});
+        }
+      }),
     };
     this.#terms.set(id, m);
     // Kitty keyboard protocol (CSI > / < / = / ? u) and DECRQM for DEC mode 2026.
@@ -1088,6 +1099,7 @@ export class TerminalManager {
       if (m.disposed || m.ptyId !== ptyId) return;
       m.syncOutput.flush();
       m.kittyKeys.reset();
+      m.kittyGfx.reset();
       m.exited = true;
       m.term.write(`\r\n${DIM}${this.#exitBanner(m, exit)}${RESET}\r\n`);
       this.#events.onExit(m.id, exit);
@@ -1339,6 +1351,7 @@ export class TerminalManager {
     this.#terms.delete(id);
     m.syncOutput.dispose();
     m.kittyKeys.reset();
+    m.kittyGfx.reset();
     if (m.fitTimer !== undefined) clearTimeout(m.fitTimer);
     if (m.originTimer !== undefined) clearTimeout(m.originTimer);
     if (m.title) clearTimeout(m.title.timer);
