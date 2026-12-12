@@ -8,7 +8,9 @@ Deno.test("AdaptiveWriteBatcher passes interactive small chunks through immediat
     interactiveThreshold: 512,
   });
   batcher.write("a");
-  assertEquals(out, ["a"]);
+  batcher.write("b");
+  batcher.write("c");
+  assertEquals(out, ["a", "b", "c"]);
   assertEquals(batcher.bufferedChars, 0);
   batcher.dispose();
 });

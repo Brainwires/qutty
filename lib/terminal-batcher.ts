@@ -26,7 +26,8 @@ export class AdaptiveWriteBatcher {
   #parts: string[] = [];
   #buffered = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #lastFlushAt = 0;
+  #windowStart = 0;
+  #windowBytes = 0;
   #disposed = false;
 
   constructor(emit: (chunk: string) => void, opts: WriteBatcherOptions = {}) {
@@ -44,19 +45,24 @@ export class AdaptiveWriteBatcher {
   write(data: string): void {
     if (this.#disposed || !data) return;
     const now = Date.now();
-    // Interactive fast path: small chunk arriving while idle (outside an active burst window)
-    // passes straight through with 0 ms added latency.
+    if (now - this.#windowStart >= this.#flushMs) {
+      this.#windowStart = now;
+      this.#windowBytes = 0;
+    }
+    // Interactive fast path: rapid small chunks (keystrokes, short command echoes) staying within
+    // the per-frame interactive budget pass straight through with 0 ms added latency. Only
+    // sustained throughput bursts exceeding `interactiveThreshold` per frame coalesce.
     if (
       this.#buffered === 0 &&
       this.#timer === undefined &&
-      data.length <= this.#interactive &&
-      now - this.#lastFlushAt >= this.#flushMs
+      this.#windowBytes + data.length <= this.#interactive
     ) {
-      this.#lastFlushAt = now;
+      this.#windowBytes += data.length;
       this.#emit(data);
       return;
     }
 
+    this.#windowBytes += data.length;
     this.#parts.push(data);
     this.#buffered += data.length;
 
@@ -84,7 +90,6 @@ export class AdaptiveWriteBatcher {
       : this.#parts.join("");
     this.#parts = [];
     this.#buffered = 0;
-    this.#lastFlushAt = Date.now();
     this.#emit(merged);
   }
 
