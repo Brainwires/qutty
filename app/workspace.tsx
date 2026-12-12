@@ -119,6 +119,13 @@ import {
   PasswordPromptTracker,
   proxyFolderName,
 } from "../lib/terminal-password-detect.ts";
+import {
+  type RemoteMachineProbe,
+  summarizeRemoteMachines,
+  tmuxAttachCommand,
+} from "../lib/remote-machines.ts";
+import type { SshHost } from "../lib/ssh-config.ts";
+import { targetLabel } from "../lib/ssh-config.ts";
 import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
@@ -324,6 +331,11 @@ function WorkspaceView() {
   const [tileCwds, setTileCwds] = useState<
     Record<string, { cwd: string; home?: string }>
   >({});
+  const [sshHosts, setSshHosts] = useState<SshHost[]>([]);
+  const [remoteProbes, setRemoteProbes] = useState<
+    Record<string, RemoteMachineProbe>
+  >({});
+  const [remoteScanning, setRemoteScanning] = useState(false);
   const shaderCfg = useSynced(terminalShaderStore);
   const terminalFilter = resolveTerminalFilter(shaderCfg);
   const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
@@ -1168,6 +1180,54 @@ function WorkspaceView() {
   // `qutty-hook open <url>` from one of this page's terminals: a login tile's sign-in page opens
   // as its login says; any other terminal's link opens as a clicked one does (Settings → Links).
   const openBackend = ready ? managerRef.current?.backend : undefined;
+  useEffect(() => {
+    if (!openBackend) return;
+    let alive = true;
+    void openBackend.sshHosts().then((r) => {
+      if (alive) setSshHosts(r.hosts);
+    }).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [openBackend]);
+
+  const remoteMachines = useMemo(() => {
+    const live = state.terminals
+      .filter((t) => t.ssh && !t.exited)
+      .map((t) => ({ id: t.id, target: t.ssh!.target }));
+    return summarizeRemoteMachines(sshHosts, live, remoteProbes);
+  }, [sshHosts, state.terminals, remoteProbes]);
+
+  const scanRemoteMachines = useCallback(async () => {
+    const be = managerRef.current?.backend;
+    if (!be || remoteScanning) return;
+    setRemoteScanning(true);
+    try {
+      const { hosts } = await be.sshHosts();
+      setSshHosts(hosts);
+      const batch = hosts.slice(0, 8);
+      const results = await Promise.all(
+        batch.map((h) =>
+          be.sshProbe({ alias: h.alias }).catch((e): RemoteMachineProbe => ({
+            target: targetLabel({ alias: h.alias }),
+            reachable: false,
+            sessions: [],
+            agents: [],
+            checkedAt: Date.now(),
+            error: e instanceof Error ? e.message : String(e),
+          }))
+        ),
+      );
+      setRemoteProbes((prev) => {
+        const next = { ...prev };
+        for (const p of results) next[p.target] = p;
+        return next;
+      });
+    } finally {
+      setRemoteScanning(false);
+    }
+  }, [remoteScanning]);
+
   useEffect(() => {
     if (!openBackend) return;
     return openBackend.onHubOpen(({ ptyId, url }) => {
@@ -2366,6 +2426,32 @@ function WorkspaceView() {
               nameOf={(id) =>
                 state.terminals.find((t) => t.id === id)?.title ?? id}
               onFocus={focusTerminal}
+              remoteMachines={remoteMachines}
+              remoteScanning={remoteScanning}
+              onScanRemote={() => void scanRemoteMachines()}
+              onConnectHost={(host) => {
+                openTile({
+                  kind: "ssh",
+                  target: { alias: host.alias },
+                  label: host.alias,
+                  ...(host.tint ? { tint: host.tint } : {}),
+                });
+              }}
+              onAttachSession={(host, sessionName) => {
+                const cmd = tmuxAttachCommand(sessionName);
+                const id = openTile({
+                  kind: "ssh",
+                  target: { alias: host.alias },
+                  label: `${host.alias}:${sessionName}`,
+                  ...(host.tint ? { tint: host.tint } : {}),
+                });
+                if (id && cmd) {
+                  setTimeout(
+                    () => managerRef.current?.writeText(id, `${cmd}\r`),
+                    1200,
+                  );
+                }
+              }}
             />
             <WorkspacesMenu
               session={session}

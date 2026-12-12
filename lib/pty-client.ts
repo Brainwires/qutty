@@ -418,6 +418,10 @@ export interface PtyBackend {
   sshForwardCancel(args: SshForwardArgs): Promise<SshForwardStatus>;
   /** Replace a Qutty host's favourite forwards (its `# qutty:` metadata in qutty.conf). */
   sshSaveForwards(args: SshSaveForwardsArgs): Promise<SshHost>;
+  /** Probe a remote SSH host for live tmux sessions and running coding agents (read-only, BatchMode). */
+  sshProbe(
+    target: SshTarget,
+  ): Promise<import("./remote-machines.ts").RemoteMachineProbe>;
   /** Progress and completion of every transfer. Subscribe before starting one. */
   onTransfer(cb: (event: SshTransferEvent) => void): () => void;
 
@@ -1155,6 +1159,9 @@ export function createDesktopBackend(
     },
     async sshForwards(target) {
       return await ssh.sshForwards({ target });
+    },
+    async sshProbe(target) {
+      return await ssh.sshProbe({ target });
     },
     async sshForwardAdd(args) {
       return await ssh.sshForwardAdd(args);
@@ -2632,6 +2639,7 @@ export function createDemoBackend(): PtyBackend {
     sshList: (args) => ssh.sshList(args),
     sshCancel: (transferId) => ssh.sshCancel(transferId),
     sshForwards: (target) => ssh.sshForwards(target),
+    sshProbe: (target) => ssh.sshProbe(target),
     sshForwardAdd: (args) => ssh.sshForwardAdd(args),
     sshForwardCancel: (args) => ssh.sshForwardCancel(args),
     sshSaveForwards: (args) => ssh.sshSaveForwards(args),

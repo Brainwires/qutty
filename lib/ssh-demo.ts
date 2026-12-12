@@ -22,6 +22,7 @@ import {
   type SshTarget,
   targetLabel,
 } from "./ssh-config.ts";
+import type { RemoteMachineProbe } from "./remote-machines.ts";
 import {
   remoteBaseName,
   remoteOperandPath,
@@ -267,6 +268,20 @@ export function createDemoSsh(emit: (event: SshTransferEvent) => void) {
     },
     sshForwards(target: SshTarget): Promise<SshForwardStatus> {
       return Promise.resolve(status(targetLabel(target)));
+    },
+    sshProbe(target: SshTarget): Promise<RemoteMachineProbe> {
+      const label = targetLabel(target);
+      const up = masters.has(label);
+      return Promise.resolve({
+        target: label,
+        reachable: up,
+        sessions: up ? [{ name: "qutty", windows: 2, attached: true }] : [],
+        agents: up
+          ? [{ pid: 4210, harness: "claude", command: "claude --continue" }]
+          : [],
+        checkedAt: Date.now(),
+        ...(up ? {} : { error: "not connected" }),
+      });
     },
     /** Like ssh: no master, no forward; a privileged port is refused the way bind(2) would be. */
     sshForwardAdd(args: SshForwardArgs): Promise<SshForwardStatus> {

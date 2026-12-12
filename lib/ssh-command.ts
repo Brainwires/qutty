@@ -19,6 +19,7 @@ import {
 } from "./ssh-config.ts";
 import { forwardArgs, type SshForward } from "./ssh-forward.ts";
 import { isAbsolutePath } from "./os-path.ts";
+import { REMOTE_PROBE_SCRIPT } from "./remote-machines.ts";
 
 // ---------------------------------------------------------------------------------------------
 // ControlPath
@@ -235,6 +236,25 @@ export function controlArgv(
 /** Whether `ssh -O check` said the master is up (`Master running (pid=…)`). */
 export function masterRunning(exitCode: number | null, text: string): boolean {
   return exitCode === 0 && /Master running/.test(text);
+}
+
+/**
+ * Non-interactive `ssh` argv that probes a remote host for tmux sessions and coding agents (#42).
+ * Uses `BatchMode=yes` and reuses an existing ControlMaster when available so it never prompts.
+ */
+export function remoteProbeArgv(
+  target: SshTarget,
+  opts: SshConnectionOptions,
+): string[] {
+  assertTarget(target);
+  return [
+    ...sharedArgs(opts, "no"),
+    ...portArgs(target, "-p"),
+    "-T",
+    "--",
+    destination(target),
+    REMOTE_PROBE_SCRIPT,
+  ];
 }
 
 // ---------------------------------------------------------------------------------------------

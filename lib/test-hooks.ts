@@ -247,6 +247,7 @@ export function withBackendSpy(
     sshList: (args) => backend.sshList(args),
     sshCancel: (transferId) => backend.sshCancel(transferId),
     sshForwards: (target) => backend.sshForwards(target),
+    sshProbe: (target) => backend.sshProbe(target),
     sshForwardAdd: (args) => backend.sshForwardAdd(args),
     sshForwardCancel: (args) => backend.sshForwardCancel(args),
     sshSaveForwards: (args) => backend.sshSaveForwards(args),
