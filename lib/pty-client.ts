@@ -126,6 +126,12 @@ import { createDemoLooks, type DemoLooks } from "./companion/looks-demo.ts";
 import type looksExtension from "../desktop/companion-looks.ts";
 import { createDemoRmd, type RmdBackend } from "./rmd/demo.ts";
 import type rmdExtension from "../desktop/rmd.ts";
+import {
+  createDemoRemote,
+  type RemoteBackend,
+  type VncStreamEvent,
+} from "./remote/demo.ts";
+import type remoteExtension from "../desktop/remote.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -610,6 +616,8 @@ export interface PtyBackend {
   readonly looks: LooksBackend;
   /** Built-in ReachMyDevice client backend (desktop/rmd.ts; demo: lib/rmd/demo.ts). */
   readonly rmd: RmdBackend;
+  /** Built-in VNC & Windows Remote Desktop (RDP) backend (desktop/remote.ts; demo: lib/remote/demo.ts). */
+  readonly remote: RemoteBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -903,6 +911,7 @@ export function createDesktopBackend(
   const a11y = desktopExtension<typeof a11yExtension>("a11y");
   const looks = desktopExtension<typeof looksExtension>("looks");
   const rmd = desktopExtension<typeof rmdExtension>("rmd");
+  const remote = desktopExtension<typeof remoteExtension>("remote");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1362,6 +1371,33 @@ export function createDesktopBackend(
       rmdDeleteDevice: (args) => rmd.rmdDeleteDevice(args),
       rmdIce: (serverUrl) => rmd.rmdIce({ serverUrl }),
       rmdWsTicket: (serverUrl) => rmd.rmdWsTicket({ serverUrl }),
+    },
+    remote: {
+      remoteList: () => remote.remoteList({}),
+      remoteClients: () => remote.remoteClients({}),
+      remoteSaveVnc: (conn, password) =>
+        remote.remoteSaveVnc({
+          conn,
+          ...(password !== undefined ? { password } : {}),
+        }),
+      remoteDeleteVnc: (id) => remote.remoteDeleteVnc({ id }),
+      remoteSaveRdp: (conn, password) =>
+        remote.remoteSaveRdp({
+          conn,
+          ...(password !== undefined ? { password } : {}),
+        }),
+      remoteDeleteRdp: (id) => remote.remoteDeleteRdp({ id }),
+      remoteLaunchRdp: (id) => remote.remoteLaunchRdp({ id }),
+      remoteLaunchVncExternal: (args) => remote.remoteLaunchVncExternal(args),
+      remoteVncConnect: (args) => remote.remoteVncConnect(args),
+      remoteVncSend: (sessionId, dataBase64) =>
+        remote.remoteVncSend({ sessionId, dataBase64 }),
+      remoteVncDisconnect: (sessionId) =>
+        remote.remoteVncDisconnect({ sessionId }),
+      remoteVncSavedPassword: (connectionId) =>
+        remote.remoteVncSavedPassword({ connectionId }),
+      onRemoteVnc: (cb) =>
+        onDesktopEvent<VncStreamEvent>("remote", "vncData", cb),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2717,6 +2753,7 @@ export function createDemoBackend(): PtyBackend {
     onCompanionDockDrop: (cb) => dockDrops.on(cb),
     looks: demoLooks,
     rmd: createDemoRmd(),
+    remote: createDemoRemote(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

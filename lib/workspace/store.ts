@@ -72,6 +72,7 @@ import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
 import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
+import { sanitizeVncTile, type VncTile, vncTitle } from "../remote/store.ts";
 import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
@@ -240,6 +241,8 @@ export interface TerminalEntry extends TileSignals {
   scm?: ScmTile;
   /** Set for a built-in ReachMyDevice remote desktop tile (app/rmd-tile.tsx), no PTY. */
   rmd?: RmdTile;
+  /** Set for a built-in VNC (RFB 3.8) remote desktop tile (app/vnc-tile.tsx), no PTY. */
+  vnc?: VncTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -410,6 +413,8 @@ export type WorkspaceAction =
     scm?: ScmTile;
     /** A built-in ReachMyDevice remote desktop tile (no PTY). */
     rmd?: RmdTile;
+    /** A built-in VNC remote desktop tile (no PTY). */
+    vnc?: VncTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -1229,6 +1234,9 @@ function reduceCore(
       const chat = web ? undefined : sanitizeChat(action.chat);
       const scm = web || chat ? undefined : sanitizeScmTile(action.scm);
       const rmd = web || chat || scm ? undefined : sanitizeRmdTile(action.rmd);
+      const vnc = web || chat || scm || rmd
+        ? undefined
+        : sanitizeVncTile(action.vnc);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1240,6 +1248,8 @@ function reduceCore(
             ? scmTitle(scm)
             : rmd
             ? rmdTitle(rmd)
+            : vnc
+            ? vncTitle(vnc)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1253,6 +1263,7 @@ function reduceCore(
         ...(chat ? { chat } : {}),
         ...(scm ? { scm } : {}),
         ...(rmd ? { rmd } : {}),
+        ...(vnc ? { vnc } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.

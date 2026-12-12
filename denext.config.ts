@@ -176,6 +176,8 @@ export default {
         // Built-in ReachMyDevice client (`desktop/rmd.ts`): talks to reachmy.dev or a self-hosted
         // rendezvous server over curl via helperRunner (no `--allow-net`, no browser CORS).
         "./desktop/rmd.ts",
+        // Built-in VNC (RFB 3.8) TCP bridge & VNC/RDP saved connection managers (`desktop/remote.ts`).
+        "./desktop/remote.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

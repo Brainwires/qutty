@@ -83,6 +83,8 @@ export interface LaunchMenuProps {
   onSourceControl?(show?: "worktrees"): void;
   /** Built-in ReachMyDevice client & reachmy.dev console dialog. */
   onRmd?(): void;
+  /** VNC & Windows Remote Desktop (RDP) saved connection managers. */
+  onRemoteDesktop?(tab?: "vnc" | "rdp"): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -532,7 +534,8 @@ export function LaunchMenu(props: LaunchMenuProps) {
               ]
               : groupRow(group)
           )}
-          {(props.sandbox || props.onSourceControl || props.onRmd) && (
+          {(props.sandbox || props.onSourceControl || props.onRmd ||
+            props.onRemoteDesktop) && (
             <div class="launch-sep" role="separator" />
           )}
           {props.sandbox && (
@@ -597,6 +600,20 @@ export function LaunchMenu(props: LaunchMenuProps) {
             >
               <LaunchIcon kind="ssh" />
               <span class="menu-label">ReachMyDevice…</span>
+            </button>
+          )}
+          {props.onRemoteDesktop && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-remote-desktop"
+              title="VNC (all RFB servers) & Windows Remote Desktop (RDP) Connection Managers"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onRemoteDesktop?.("vnc")}
+            >
+              <LaunchIcon kind="ssh" />
+              <span class="menu-label">VNC &amp; Windows RDP…</span>
             </button>
           )}
         </div>

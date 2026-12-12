@@ -67,6 +67,12 @@ Website: <https://qutty.org>
   `rmdd` on machines you want to reach — and optionally self-host your own
   rendezvous + TURN server — from
   [github.com/Brainwires/reachmydevice](https://github.com/Brainwires/reachmydevice).
+- **VNC & Windows Remote Desktop (RDP) connection managers**: built-in RFB 3.8
+  VNC viewer tiles (TigerVNC, TightVNC, RealVNC, Apple Screen Sharing, `x11vnc`,
+  WayVNC, QEMU/KVM, and `websockify`), plus saved Windows RDP connections with
+  `.rdp` import/export, OS Keychain password storage, and native launch via
+  `mstsc.exe`, Windows App, FreeRDP, or Remmina
+  ([docs/remote-desktop.md](docs/remote-desktop.md)).
 - **Adjustable font** typeface and size.
 - **Your macOS key bindings** (`DefaultKeyBinding.dict`) work inside the
   terminal.

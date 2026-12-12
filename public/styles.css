@@ -11560,3 +11560,63 @@ textarea.agent-input::placeholder {
   background: color-mix(in srgb, var(--bg-1) 94%, transparent);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
+
+/* VNC & Windows Remote Desktop (RDP) Connection Managers */
+.tile-badge-vnc {
+  background: color-mix(in srgb, #a371f7 22%, transparent);
+  color: #bc8cff;
+  border-color: color-mix(in srgb, #a371f7 45%, transparent);
+}
+.remote-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+}
+.remote-tab {
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.remote-tab.is-active {
+  color: var(--text-1);
+  background: var(--bg-2);
+  border-color: var(--border);
+}
+.remote-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.remote-edit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-2);
+}
+.remote-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.remote-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-1);
+  cursor: pointer;
+}
+.remote-import-label {
+  cursor: pointer;
+}

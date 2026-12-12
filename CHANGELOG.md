@@ -9,6 +9,12 @@
   SAS codes, multi-monitor switching, view-only mode, and clipboard push. Added
   `docs/reachmydevice.md` pointing to `github.com/Brainwires/reachmydevice` for
   installing `rmdd` hosts and self-hosting a rendezvous/TURN server.
+- VNC & Windows Remote Desktop (RDP): built-in RFB 3.3/3.7/3.8 VNC viewer tiles
+  (Raw, CopyRect, DesktopSize, RFC 6143 VNC Auth, X11 keysyms, Ctrl+Alt+Del,
+  clipboard, TCP & WebSocket transports) plus tabbed VNC and Windows RDP
+  connection managers with OS Keychain passwords, `.rdp` import/export, and
+  native launch via `mstsc.exe`, Windows App, FreeRDP, or Remmina
+  (`docs/remote-desktop.md`).
 - Plugins: declarative manifest plugin system
   (`~/.qutty/plugins/<id>/manifest.json`) with Settings → General management,
   safe enable/disable toggles, and automatic Command Palette `"Plugins"`

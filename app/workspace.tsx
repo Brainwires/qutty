@@ -129,10 +129,15 @@ import { targetLabel } from "../lib/ssh-config.ts";
 import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { RmdDialog } from "./rmd-dialog.tsx";
 import {
+  RemoteConnectionsDialog,
+  type RemoteManagerTab,
+} from "./remote-connections-dialog.tsx";
+import {
   consoleUrlFor,
   rmdSettingsStore,
   type RmdTile,
 } from "../lib/rmd/client.ts";
+import type { VncTile } from "../lib/remote/store.ts";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -343,6 +348,9 @@ function WorkspaceView() {
   >({});
   const [remoteScanning, setRemoteScanning] = useState(false);
   const [rmdOpen, setRmdOpen] = useState(false);
+  const [remoteDialogTab, setRemoteDialogTab] = useState<
+    RemoteManagerTab | null
+  >(null);
   const shaderCfg = useSynced(terminalShaderStore);
   const terminalFilter = resolveTerminalFilter(shaderCfg);
   const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
@@ -399,7 +407,7 @@ function WorkspaceView() {
     if (
       id && id !== before.focusedId && !isWebTile(after.terminals, id) &&
       !isAgentTile(after.terminals, id) && !isScmTile(after.terminals, id) &&
-      !isRmdTile(after.terminals, id)
+      !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -413,8 +421,11 @@ function WorkspaceView() {
     if (isWebTile(stateRef.current.terminals, id)) focusWebTile(id);
     else if (isAgentTile(stateRef.current.terminals, id)) focusAgentTile(id);
     else if (isScmTile(stateRef.current.terminals, id)) focusScmTile(id);
-    else if (isRmdTile(stateRef.current.terminals, id)) {
-      /* RmdBody manages its own viewport focus on props.focused */
+    else if (
+      isRmdTile(stateRef.current.terminals, id) ||
+      isVncTile(stateRef.current.terminals, id)
+    ) {
+      /* RmdBody / VncBody manage their own viewport focus on props.focused */
     } else managerRef.current?.focus(id);
   }, []);
   /** The agent tiles (app/use-agent-tiles.tsx), for what is declared before them. */
@@ -2258,6 +2269,21 @@ function WorkspaceView() {
         keywords: "reachmydevice rmd console reachmy.dev rendezvous turn",
         run: () => openWebTile(consoleUrlFor(rmdSettingsStore.get().serverUrl)),
       },
+      {
+        id: "remote-vnc-manager",
+        title: "VNC Connections Manager…",
+        category: "Terminal",
+        keywords:
+          "vnc rfb tigervnc tightvnc realvnc screen sharing remote desktop",
+        run: () => setRemoteDialogTab("vnc"),
+      },
+      {
+        id: "remote-rdp-manager",
+        title: "Windows Remote Desktop (RDP) Manager…",
+        category: "Terminal",
+        keywords: "rdp windows remote desktop mstsc freerdp remmina",
+        run: () => setRemoteDialogTab("rdp"),
+      },
     );
     for (
       const [tabId, tabLabel] of [
@@ -2400,6 +2426,7 @@ function WorkspaceView() {
           onAgentChat: openChat,
           onSourceControl: scmTiles.openForFocused,
           onRmd: () => setRmdOpen(true),
+          onRemoteDesktop: (tab) => setRemoteDialogTab(tab ?? "vnc"),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
         }}
@@ -2533,9 +2560,10 @@ function WorkspaceView() {
                 onOpenConsole: (url) => openWebTile(url),
               }
               : undefined}
+            vnc={manager ? { remote: manager.backend.remote } : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
-                  !entry.scm && !entry.rmd && !entry.sandbox
+                  !entry.scm && !entry.rmd && !entry.vnc && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -2571,7 +2599,7 @@ function WorkspaceView() {
             renderHeadLead={(entry) => (
               <>
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
-                  !entry.rmd && (
+                  !entry.rmd && !entry.vnc && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -2750,6 +2778,18 @@ function WorkspaceView() {
           }}
           onOpenConsole={(url) => openWebTile(url)}
           onOpenProject={(url) => linksRef.current.openLink(url)}
+        />
+      )}
+      {remoteDialogTab && manager && (
+        <RemoteConnectionsDialog
+          remote={manager.backend.remote}
+          initialTab={remoteDialogTab}
+          onClose={() => setRemoteDialogTab(null)}
+          onConnectVnc={(vnc: VncTile) => {
+            const id = `t${++seqRef.current}`;
+            run({ type: "add", id, now: Date.now(), vnc });
+          }}
+          onOpenRmd={() => setRmdOpen(true)}
         />
       )}
       {settingsOpen && (
@@ -3017,6 +3057,14 @@ function isRmdTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.rmd !== undefined);
+}
+
+/** Whether tile `id` is a built-in VNC remote desktop tile (no terminal). */
+function isVncTile(
+  terminals: readonly { id: string; vnc?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.vnc !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */
