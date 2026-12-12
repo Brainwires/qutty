@@ -63,9 +63,11 @@ import {
   NO_KEY_BINDINGS,
 } from "./key-bindings.ts";
 import {
+  cssFontFeatureSettings,
   DEFAULT_FONT_SETTINGS,
   type TerminalFontOptions,
   terminalFontOptions,
+  wantsDomForFontFeatures,
 } from "./workspace/fonts.ts";
 import { isActualSize, zoomedFontSize } from "./workspace/tile-zoom.ts";
 import { DEFAULT_THEME_ID, themeById } from "./workspace/themes.ts";
@@ -291,9 +293,13 @@ export class TerminalManager {
     const prev = this.#font;
     if (
       prev.fontFamily === font.fontFamily && prev.fontSize === font.fontSize &&
-      prev.lineHeight === font.lineHeight && prev.fontWeight === font.fontWeight
+      prev.lineHeight === font.lineHeight &&
+      prev.fontWeight === font.fontWeight &&
+      prev.fontLigatures === font.fontLigatures &&
+      prev.fontFeatures === font.fontFeatures
     ) return;
     this.#font = { ...font };
+    const wantDom = wantsDomForFontFeatures(this.#font);
     for (const m of this.#terms.values()) {
       if (m.disposed) continue;
       const o = m.term.options;
@@ -302,8 +308,27 @@ export class TerminalManager {
       if (o.fontSize !== size) o.fontSize = size;
       if (o.lineHeight !== font.lineHeight) o.lineHeight = font.lineHeight;
       if (o.fontWeight !== font.fontWeight) o.fontWeight = font.fontWeight;
+      this.#applyFontFeatures(m);
+      if (wantDom && m.webgl) {
+        try {
+          m.webgl.dispose();
+        } catch { /* already disposed */ }
+        m.webgl = null;
+      } else if (!wantDom && !m.webgl && m.term.element) {
+        this.#tryWebgl(m);
+      }
       this.#refont(m);
     }
+  }
+
+  /** Apply CSS ligature and OpenType font-feature-settings onto `m`'s xterm DOM root. */
+  #applyFontFeatures(m: Managed): void {
+    const el = m.term.element;
+    if (!el) return;
+    const lig = this.#font.fontLigatures === true;
+    const ffs = cssFontFeatureSettings(lig, this.#font.fontFeatures ?? "");
+    el.style.fontVariantLigatures = lig ? "contextual" : "none";
+    el.style.fontFeatureSettings = ffs;
   }
 
   /**
@@ -456,7 +481,9 @@ export class TerminalManager {
           showPlaceholder: true,
         }),
       );
-    } catch { /* inline images require a DOM canvas and fail cleanly in headless tests */ }
+    } catch {
+      /* inline images require a DOM canvas and fail cleanly in headless tests */
+    }
     const m: Managed = {
       id,
       term,
@@ -631,8 +658,9 @@ export class TerminalManager {
         m.links?.attach(m.term.element);
         this.#watchInput(m, m.term.element);
         this.#watchPromptClicks(m, m.term.element);
+        this.#applyFontFeatures(m);
       }
-      this.#tryWebgl(m);
+      if (!wantsDomForFontFeatures(this.#font)) this.#tryWebgl(m);
     }
     const before = { cols: m.term.cols, rows: m.term.rows };
     this.fitNow(id);

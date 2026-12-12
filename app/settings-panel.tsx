@@ -44,6 +44,7 @@ import { SkinSettingsSection } from "./skin-settings.tsx";
 import type { SkinsApi } from "./use-skins.ts";
 import {
   browserFontProbe,
+  cssFontFeatureSettings,
   CUSTOM_FONT_ID,
   detectInstalledFonts,
   FONT_RANGES,
@@ -1359,6 +1360,45 @@ function FontSection(props: FontSectionProps) {
         </div>
       </div>
 
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-font-ligatures"
+          checked={settings.fontLigatures}
+          onChange={(e) =>
+            props.onFont({
+              fontLigatures: (e.currentTarget as HTMLInputElement).checked,
+            })}
+        />
+        <span class="field-label">Font ligatures</span>
+      </label>
+      <span class="field-hint">
+        Shapes programming ligatures (<code>-&gt;</code>, <code>!==</code>,{" "}
+        <code>=&gt;</code>) using the DOM renderer when enabled.
+      </span>
+
+      <label class="field">
+        <span class="field-label">OpenType features</span>
+        <input
+          type="text"
+          class="font-custom"
+          placeholder="ss01, zero, cv02, -calt"
+          value={settings.fontFeatures}
+          data-testid="setting-font-features"
+          onBlur={(e) =>
+            props.onFont({
+              fontFeatures: (e.currentTarget as HTMLInputElement).value,
+            })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              props.onFont({
+                fontFeatures: (e.currentTarget as HTMLInputElement).value,
+              });
+            }
+          }}
+        />
+      </label>
+
       <div
         class="font-sample"
         data-testid="font-sample"
@@ -1367,6 +1407,11 @@ function FontSection(props: FontSectionProps) {
           fontSize: `${settings.fontSize}px`,
           lineHeight: String(settings.lineHeight),
           fontWeight: settings.fontWeight,
+          fontVariantLigatures: settings.fontLigatures ? "contextual" : "none",
+          fontFeatureSettings: cssFontFeatureSettings(
+            settings.fontLigatures,
+            settings.fontFeatures,
+          ),
         }}
       >
         {SAMPLE}

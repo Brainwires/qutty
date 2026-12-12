@@ -1275,8 +1275,15 @@ function WorkspaceView() {
 
   // The terminal font: applied to every terminal (and to new ones) whenever it changes. Declared
   // before the first-terminal effect so the hydrated font is in place when that one is created.
-  const { fontFamily, fontFamilyCustom, fontSize, lineHeight, fontWeight } =
-    state.settings;
+  const {
+    fontFamily,
+    fontFamilyCustom,
+    fontSize,
+    lineHeight,
+    fontWeight,
+    fontLigatures,
+    fontFeatures,
+  } = state.settings;
   useEffect(() => {
     if (!ready) return;
     const font = terminalFontOptions({
@@ -1285,6 +1292,8 @@ function WorkspaceView() {
       fontSize,
       lineHeight,
       fontWeight,
+      fontLigatures,
+      fontFeatures,
     });
     // A skin's terminal font goes ahead of the chosen one (which stays as its fallback).
     managerRef.current?.setFont({
@@ -1298,6 +1307,8 @@ function WorkspaceView() {
     fontSize,
     lineHeight,
     fontWeight,
+    fontLigatures,
+    fontFeatures,
     skinFont,
   ]);
 

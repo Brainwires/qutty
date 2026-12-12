@@ -376,6 +376,8 @@ export function useAgentTiles(o: {
       fontSize,
       lineHeight,
       fontWeight,
+      fontLigatures: false,
+      fontFeatures: "",
     });
     const term = theme.terminal;
     return {

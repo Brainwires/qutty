@@ -820,6 +820,8 @@ function pickFont(s: FontSettings): FontSettings {
     fontSize: s.fontSize,
     lineHeight: s.lineHeight,
     fontWeight: s.fontWeight,
+    fontLigatures: s.fontLigatures,
+    fontFeatures: s.fontFeatures,
   };
 }
 
