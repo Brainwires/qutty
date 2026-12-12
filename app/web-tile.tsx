@@ -86,6 +86,7 @@ import { type BlockingState, useTileBlocking } from "./content-blocking.ts";
 import type { SearchOffer } from "../lib/web/visits.ts";
 import { StartPage } from "./start-page.tsx";
 import { ReaderView } from "./reader-view.tsx";
+import { SourceView } from "./source-view.tsx";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import {
   buildReaderArticle,
@@ -315,6 +316,10 @@ export interface WebTileView {
   reader: ReaderState;
   /** Enter or exit Reader view for the current page. */
   toggleReader(): void;
+  /** Read-only View Page Source overlay (app/source-view.tsx). */
+  source: SourceState;
+  /** Enter or exit View Page Source for the current page. */
+  toggleViewSource(): void;
   /** HTTPS-Only upgrade failed: warn before falling back to unencrypted HTTP. */
   httpsWarning: HttpsUpgradeWarning | null;
   /** Go back from the HTTPS-Only warning without loading the HTTP site. */
@@ -336,7 +341,15 @@ export type ReaderState =
   | { status: "ready"; article: ReaderArticle }
   | { status: "empty"; reason: string };
 
+/** View Page Source state for a web tile. */
+export type SourceState =
+  | { status: "off" }
+  | { status: "loading" }
+  | { status: "ready"; html: string }
+  | { status: "error"; reason: string };
+
 const READER_OFF: ReaderState = { status: "off" };
+const SOURCE_OFF: SourceState = { status: "off" };
 
 /** The find bar's state. */
 export interface FindState {
@@ -591,11 +604,17 @@ export function useWebTile(
   const readerRef = useRef<ReaderState>(READER_OFF);
   readerRef.current = reader;
   const readerSeqRef = useRef(0);
+  const [source, setSource] = useState<SourceState>(SOURCE_OFF);
+  const sourceRef = useRef<SourceState>(SOURCE_OFF);
+  sourceRef.current = source;
+  const sourceSeqRef = useRef(0);
   const closeReader = useCallback(() => {
     readerSeqRef.current++;
     if (readerRef.current.status !== "off") setReader(READER_OFF);
+    sourceSeqRef.current++;
+    if (sourceRef.current.status !== "off") setSource(SOURCE_OFF);
   }, []);
-  const readerOpen = reader.status !== "off";
+  const readerOpen = reader.status !== "off" || source.status !== "off";
   const covered = layout.occluded || readerOpen || httpsWarning !== null ||
     (native && (overlaysOpen || areaCovered));
   const coveredRef = useRef(covered);
@@ -1096,6 +1115,15 @@ export function useWebTile(
   };
   const backList = trail.entries.slice(0, trail.index).reverse();
   const forwardList = trail.entries.slice(trail.index + 1);
+  const readPageHtml = async (targetUrl: string): Promise<string> => {
+    const v = viewRef.current;
+    if (v?.evaluate && engine?.capabilities.evaluate) {
+      const raw = await v.evaluate(READER_HTML_SCRIPT);
+      if (typeof raw === "string" && raw.trim()) return raw;
+    }
+    const res = await fetch(targetUrl);
+    return res.ok ? await res.text() : "";
+  };
   return {
     hostRef,
     url,
@@ -1192,21 +1220,13 @@ export function useWebTile(
         return;
       }
       if (!embeddable || !url) return;
+      sourceSeqRef.current++;
+      if (sourceRef.current.status !== "off") setSource(SOURCE_OFF);
       const seq = ++readerSeqRef.current;
       const targetUrl = url;
       const fallbackTitle = page.title ?? "";
       setReader({ status: "loading" });
-      const readHtml = async (): Promise<string> => {
-        const v = viewRef.current;
-        if (v?.evaluate && engine?.capabilities.evaluate) {
-          const raw = await v.evaluate(READER_HTML_SCRIPT);
-          if (typeof raw === "string" && raw.trim()) return raw;
-        }
-        // Fallback for the in-browser iframe engine (local pages in demo/e2e).
-        const res = await fetch(targetUrl);
-        return res.ok ? await res.text() : "";
-      };
-      void readHtml().then((html) => {
+      void readPageHtml(targetUrl).then((html) => {
         if (readerSeqRef.current !== seq) return;
         const article = buildReaderArticle(html, targetUrl, fallbackTitle);
         setReader(
@@ -1220,6 +1240,35 @@ export function useWebTile(
         setReader({
           status: "empty",
           reason: "Could not read this page for Reader view.",
+        });
+      });
+    },
+    source,
+    toggleViewSource: () => {
+      if (sourceRef.current.status !== "off") {
+        closeReader();
+        const v = viewRef.current;
+        if (v && native && focused && shown) void v.focus();
+        return;
+      }
+      if (!embeddable || !url) return;
+      readerSeqRef.current++;
+      if (readerRef.current.status !== "off") setReader(READER_OFF);
+      const seq = ++sourceSeqRef.current;
+      const targetUrl = url;
+      setSource({ status: "loading" });
+      void readPageHtml(targetUrl).then((html) => {
+        if (sourceSeqRef.current !== seq) return;
+        setSource(
+          html
+            ? { status: "ready", html }
+            : { status: "error", reason: "No source available for this page." },
+        );
+      }, () => {
+        if (sourceSeqRef.current !== seq) return;
+        setSource({
+          status: "error",
+          reason: "Could not read page source.",
         });
       });
     },
@@ -1279,6 +1328,7 @@ export function WebBody(props: { view: WebTileView }) {
       )}
       {view.startPage && <StartPage view={view} />}
       {view.reader.status !== "off" && <ReaderView view={view} />}
+      {view.source.status !== "off" && <SourceView view={view} />}
       {view.httpsWarning && (
         <div
           class="web-https-warning"

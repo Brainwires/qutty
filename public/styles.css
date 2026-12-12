@@ -10969,3 +10969,65 @@ textarea.agent-input::placeholder {
   color: var(--text-3);
   font-size: calc(12px * var(--ui-scale));
 }
+.source-view {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  background: var(--tile);
+  color: var(--text);
+}
+.source-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--head);
+  border-bottom: 1px solid var(--line);
+  font-size: calc(11.5px * var(--ui-scale));
+}
+.source-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  color: var(--text-2);
+}
+.source-meta {
+  flex: none;
+  color: var(--text-3);
+}
+.source-actions {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+.source-body {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 12px;
+  font: 400 calc(12px * var(--ui-scale))/1.45 var(--mono);
+}
+.source-body.is-wrap .source-line code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.source-body:not(.is-wrap) .source-line code {
+  white-space: pre;
+}
+.source-lines {
+  margin: 0;
+  padding-left: 44px;
+  color: var(--text-3);
+}
+.source-line code {
+  color: var(--text);
+}
+.source-status {
+  color: var(--text-2);
+  padding: 16px;
+}
