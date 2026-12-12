@@ -60,6 +60,13 @@ Website: <https://qutty.org>
   commit, switch branches, fetch / pull / push, history, stashes, and git
   worktrees that open as workspaces of their own
   ([docs/source-control.md](docs/source-control.md)).
+- **Built-in ReachMyDevice remote desktop client** (no install needed): sign in
+  at `reachmy.dev` or open the `reachmy.dev` console internally in a Qutty web
+  tile, and connect directly to end-to-end-encrypted remote desktops inside your
+  tiling workspace ([docs/reachmydevice.md](docs/reachmydevice.md)). Install
+  `rmdd` on machines you want to reach — and optionally self-host your own
+  rendezvous + TURN server — from
+  [github.com/Brainwires/reachmydevice](https://github.com/Brainwires/reachmydevice).
 - **Adjustable font** typeface and size.
 - **Your macOS key bindings** (`DefaultKeyBinding.dict`) work inside the
   terminal.

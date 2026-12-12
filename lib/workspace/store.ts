@@ -71,6 +71,7 @@ import { type AgentPreset, sanitizePresets } from "../agent/presets.ts";
 import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
+import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
 import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
@@ -237,6 +238,8 @@ export interface TerminalEntry extends TileSignals {
   chat?: AgentChat;
   /** Set for a Source Control tile (app/scm-tile.tsx): the repository it shows, no PTY. */
   scm?: ScmTile;
+  /** Set for a built-in ReachMyDevice remote desktop tile (app/rmd-tile.tsx), no PTY. */
+  rmd?: RmdTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -405,6 +408,8 @@ export type WorkspaceAction =
     chat?: AgentChat;
     /** A Source Control tile (no PTY). */
     scm?: ScmTile;
+    /** A built-in ReachMyDevice remote desktop tile (no PTY). */
+    rmd?: RmdTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -1223,6 +1228,7 @@ function reduceCore(
       const web = sanitizeWebPage(action.web);
       const chat = web ? undefined : sanitizeChat(action.chat);
       const scm = web || chat ? undefined : sanitizeScmTile(action.scm);
+      const rmd = web || chat || scm ? undefined : sanitizeRmdTile(action.rmd);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1232,6 +1238,8 @@ function reduceCore(
             ? "claude"
             : scm
             ? scmTitle(scm)
+            : rmd
+            ? rmdTitle(rmd)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1244,6 +1252,7 @@ function reduceCore(
         ...(web ? { web } : {}),
         ...(chat ? { chat } : {}),
         ...(scm ? { scm } : {}),
+        ...(rmd ? { rmd } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.

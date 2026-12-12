@@ -124,6 +124,8 @@ import type { CompanionKeyService } from "./companion/keys.ts";
 import type { LooksBackend } from "./companion/looks.ts";
 import { createDemoLooks, type DemoLooks } from "./companion/looks-demo.ts";
 import type looksExtension from "../desktop/companion-looks.ts";
+import { createDemoRmd, type RmdBackend } from "./rmd/demo.ts";
+import type rmdExtension from "../desktop/rmd.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -606,6 +608,8 @@ export interface PtyBackend {
    * (desktop/companion-looks.ts; the demo's, in memory: lib/companion/looks-demo.ts).
    */
   readonly looks: LooksBackend;
+  /** Built-in ReachMyDevice client backend (desktop/rmd.ts; demo: lib/rmd/demo.ts). */
+  readonly rmd: RmdBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -898,6 +902,7 @@ export function createDesktopBackend(
   const skins = desktopExtension<typeof skinsExtension>("skins");
   const a11y = desktopExtension<typeof a11yExtension>("a11y");
   const looks = desktopExtension<typeof looksExtension>("looks");
+  const rmd = desktopExtension<typeof rmdExtension>("rmd");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1347,6 +1352,16 @@ export function createDesktopBackend(
       get: (id) => looks.get({ id }),
       create: () => looks.create({}),
       openFolder: () => looks.openFolder({}),
+    },
+    rmd: {
+      rmdSession: (serverUrl) => rmd.rmdSession({ serverUrl }),
+      rmdLogin: (args) => rmd.rmdLogin(args),
+      rmdLogout: (serverUrl) => rmd.rmdLogout({ serverUrl }),
+      rmdDevices: (serverUrl) => rmd.rmdDevices({ serverUrl }),
+      rmdRenameDevice: (args) => rmd.rmdRenameDevice(args),
+      rmdDeleteDevice: (args) => rmd.rmdDeleteDevice(args),
+      rmdIce: (serverUrl) => rmd.rmdIce({ serverUrl }),
+      rmdWsTicket: (serverUrl) => rmd.rmdWsTicket({ serverUrl }),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2701,6 +2716,7 @@ export function createDemoBackend(): PtyBackend {
     },
     onCompanionDockDrop: (cb) => dockDrops.on(cb),
     looks: demoLooks,
+    rmd: createDemoRmd(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

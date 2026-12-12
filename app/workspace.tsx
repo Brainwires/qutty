@@ -127,6 +127,12 @@ import {
 import type { SshHost } from "../lib/ssh-config.ts";
 import { targetLabel } from "../lib/ssh-config.ts";
 import { IoInspectorDrawer } from "./io-inspector.tsx";
+import { RmdDialog } from "./rmd-dialog.tsx";
+import {
+  consoleUrlFor,
+  rmdSettingsStore,
+  type RmdTile,
+} from "../lib/rmd/client.ts";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -336,6 +342,7 @@ function WorkspaceView() {
     Record<string, RemoteMachineProbe>
   >({});
   const [remoteScanning, setRemoteScanning] = useState(false);
+  const [rmdOpen, setRmdOpen] = useState(false);
   const shaderCfg = useSynced(terminalShaderStore);
   const terminalFilter = resolveTerminalFilter(shaderCfg);
   const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
@@ -391,7 +398,8 @@ function WorkspaceView() {
     const id = after.focusedId;
     if (
       id && id !== before.focusedId && !isWebTile(after.terminals, id) &&
-      !isAgentTile(after.terminals, id) && !isScmTile(after.terminals, id)
+      !isAgentTile(after.terminals, id) && !isScmTile(after.terminals, id) &&
+      !isRmdTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -405,7 +413,9 @@ function WorkspaceView() {
     if (isWebTile(stateRef.current.terminals, id)) focusWebTile(id);
     else if (isAgentTile(stateRef.current.terminals, id)) focusAgentTile(id);
     else if (isScmTile(stateRef.current.terminals, id)) focusScmTile(id);
-    else managerRef.current?.focus(id);
+    else if (isRmdTile(stateRef.current.terminals, id)) {
+      /* RmdBody manages its own viewport focus on props.focused */
+    } else managerRef.current?.focus(id);
   }, []);
   /** The agent tiles (app/use-agent-tiles.tsx), for what is declared before them. */
   const agentsRef = useRef<AgentTilesView | null>(null);
@@ -2234,6 +2244,20 @@ function WorkspaceView() {
         keywords: "debug vt escape csi osc stream inspector",
         run: () => setInspectorOpen((v) => !v),
       },
+      {
+        id: "rmd-open-dialog",
+        title: "ReachMyDevice: Sign in & Connect to Device…",
+        category: "Terminal",
+        keywords: "reachmydevice rmd remote desktop kvm reachmy.dev rmdd",
+        run: () => setRmdOpen(true),
+      },
+      {
+        id: "rmd-open-console",
+        title: "ReachMyDevice: Open reachmy.dev Console",
+        category: "Browser",
+        keywords: "reachmydevice rmd console reachmy.dev rendezvous turn",
+        run: () => openWebTile(consoleUrlFor(rmdSettingsStore.get().serverUrl)),
+      },
     );
     for (
       const [tabId, tabLabel] of [
@@ -2375,6 +2399,7 @@ function WorkspaceView() {
             : {}),
           onAgentChat: openChat,
           onSourceControl: scmTiles.openForFocused,
+          onRmd: () => setRmdOpen(true),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
         }}
@@ -2502,9 +2527,15 @@ function WorkspaceView() {
             web={webHooks}
             agent={agentTiles.hooks}
             scm={scmTiles.hooks}
+            rmd={manager
+              ? {
+                rmd: manager.backend.rmd,
+                onOpenConsole: (url) => openWebTile(url),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
-                  !entry.scm && !entry.sandbox
+                  !entry.scm && !entry.rmd && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -2539,7 +2570,8 @@ function WorkspaceView() {
             }}
             renderHeadLead={(entry) => (
               <>
-                {broadcast.on && !entry.web && !entry.chat && !entry.scm && (
+                {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
+                  !entry.rmd && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -2706,6 +2738,18 @@ function WorkspaceView() {
         <CommandPalette
           commands={paletteCommands}
           onClose={() => setPaletteOpen(false)}
+        />
+      )}
+      {rmdOpen && manager && (
+        <RmdDialog
+          rmd={manager.backend.rmd}
+          onClose={() => setRmdOpen(false)}
+          onConnect={(rmd: RmdTile) => {
+            const id = `t${++seqRef.current}`;
+            run({ type: "add", id, now: Date.now(), rmd });
+          }}
+          onOpenConsole={(url) => openWebTile(url)}
+          onOpenProject={(url) => linksRef.current.openLink(url)}
         />
       )}
       {settingsOpen && (
@@ -2965,6 +3009,14 @@ function isScmTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.scm !== undefined);
+}
+
+/** Whether tile `id` is a built-in ReachMyDevice remote desktop tile (no terminal). */
+function isRmdTile(
+  terminals: readonly { id: string; rmd?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.rmd !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

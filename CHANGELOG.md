@@ -2,6 +2,13 @@
 
 ## 0.8.43 — 2026-12-12
 
+- ReachMyDevice: built-in, zero-install ReachMyDevice remote desktop client with
+  sign-on at `reachmy.dev` (or any self-hosted rendezvous server), internal
+  `reachmy.dev` web console access inside a Qutty web tile, and direct WebRTC
+  remote desktop viewer tiles with Ed25519 v3 host verification, TOFU pinning,
+  SAS codes, multi-monitor switching, view-only mode, and clipboard push. Added
+  `docs/reachmydevice.md` pointing to `github.com/Brainwires/reachmydevice` for
+  installing `rmdd` hosts and self-hosting a rendezvous/TURN server.
 - Plugins: declarative manifest plugin system
   (`~/.qutty/plugins/<id>/manifest.json`) with Settings → General management,
   safe enable/disable toggles, and automatic Command Palette `"Plugins"`

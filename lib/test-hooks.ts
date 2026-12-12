@@ -304,6 +304,7 @@ export function withBackendSpy(
     companionDockDrop: (grab) => backend.companionDockDrop(grab),
     onCompanionDockDrop: (cb) => backend.onCompanionDockDrop(cb),
     looks: backend.looks,
+    rmd: backend.rmd,
     agentStart: (req) => backend.agentStart(req),
     agentSend: (id, message) => backend.agentSend(id, message),
     agentInterrupt: (id) => backend.agentInterrupt(id),

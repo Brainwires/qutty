@@ -81,6 +81,8 @@ export interface LaunchMenuProps {
    * (`show`): the same at its worktrees (app/scm-tile.tsx).
    */
   onSourceControl?(show?: "worktrees"): void;
+  /** Built-in ReachMyDevice client & reachmy.dev console dialog. */
+  onRmd?(): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -530,7 +532,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
               ]
               : groupRow(group)
           )}
-          {(props.sandbox || props.onSourceControl) && (
+          {(props.sandbox || props.onSourceControl || props.onRmd) && (
             <div class="launch-sep" role="separator" />
           )}
           {props.sandbox && (
@@ -582,6 +584,20 @@ export function LaunchMenu(props: LaunchMenuProps) {
                 <span class="menu-label">Worktrees…</span>
               </button>
             </>
+          )}
+          {props.onRmd && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-rmd"
+              title="Built-in ReachMyDevice remote desktop client & reachmy.dev console"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onRmd?.()}
+            >
+              <LaunchIcon kind="ssh" />
+              <span class="menu-label">ReachMyDevice…</span>
+            </button>
           )}
         </div>
       )}

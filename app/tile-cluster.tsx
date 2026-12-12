@@ -78,6 +78,7 @@ import { zoomLabel } from "../lib/web/zoom.ts";
 import { useHtmlOverlay, useTileMotion } from "./use-html-overlay.ts";
 import { AgentBody, AgentHead, type AgentTileHooks } from "./agent-tile.tsx";
 import { ScmBody, type ScmTileHooks } from "./scm-tile.tsx";
+import { RmdBody, type RmdTileHooks } from "./rmd-tile.tsx";
 import { HARNESS_COLORS } from "../lib/agent/avatar.ts";
 import { agentHarness } from "../lib/agent/tile.ts";
 
@@ -99,6 +100,8 @@ interface TileExtras {
   agent?: AgentTileHooks;
   /** What Source Control tiles (an entry with `scm`) are drawn with (app/scm-tile.tsx). */
   scm?: ScmTileHooks;
+  /** What built-in ReachMyDevice tiles (an entry with `rmd`) are drawn with (app/rmd-tile.tsx). */
+  rmd?: RmdTileHooks;
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
   /** A header dragged out of the window may move its tile to another window. */
@@ -188,6 +191,7 @@ export function TileCluster(props: TileClusterProps) {
           web={props.web}
           agent={props.agent}
           scm={props.scm}
+          rmd={props.rmd}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -383,9 +387,13 @@ function TerminalTile(props: TerminalTileProps) {
   const agent = entry.chat ? props.agent : undefined;
   // A Source Control tile: its panel (no terminal either).
   const scm = entry.scm ? props.scm : undefined;
+  // A built-in ReachMyDevice remote desktop tile (no terminal either).
+  const rmd = entry.rmd && props.rmd
+    ? { tile: entry.rmd, hooks: props.rmd }
+    : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
-  const zoom = web ? 1 : props.zoomOf?.(entry) ?? 1;
+  const zoom = web || rmd ? 1 : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
   // The agent tile's backend's brand colour, for its cards.
   const tileStyle = {
@@ -393,11 +401,12 @@ function TerminalTile(props: TerminalTileProps) {
     ...(agent ? { "--harness": HARNESS_COLORS[agentHarness(entry.chat)] } : {}),
     ...(zoomed ? { "--tile-zoom": String(zoom) } : {}),
   };
-  // A web or agent tile's body is never scaled: it has no terminal to keep at one size.
-  const full = web || agent || scm ? null : props.full;
+  // A web, agent, scm, or rmd tile's body is never scaled: it has no terminal to keep at one size.
+  const full = web || agent || scm || rmd ? null : props.full;
   const classes = ["tile", `is-${phase}`];
   if (agent) classes.push("is-agent");
   if (scm) classes.push("is-scm");
+  if (rmd) classes.push("is-rmd");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -506,6 +515,14 @@ function TerminalTile(props: TerminalTileProps) {
           {props.renderHeadLead?.(entry)}
           {entry.ssh && (
             <span class="tile-badge" data-testid="tile-ssh-badge">SSH</span>
+          )}
+          {entry.rmd && (
+            <span
+              class="tile-badge tile-badge-rmd"
+              data-testid="tile-rmd-badge"
+            >
+              RMD
+            </span>
           )}
           {entry.sandbox && (
             <span
@@ -630,6 +647,8 @@ function TerminalTile(props: TerminalTileProps) {
           )
           : scm
           ? <ScmBody entry={entry} hooks={scm} focused={focused} />
+          : rmd
+          ? <RmdBody tile={rmd.tile} hooks={rmd.hooks} focused={focused} />
           : (
             <div
               class="tile-body"
