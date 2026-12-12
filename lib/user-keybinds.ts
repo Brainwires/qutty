@@ -37,6 +37,8 @@ export const USER_KEYBIND_ACTIONS = [
   { id: "prompt_next", label: "Jump to Next Prompt (OSC 133)" },
   { id: "copy_last_output", label: "Copy Last Command Output" },
   { id: "open_settings", label: "Open Settings" },
+  { id: "new_agent_window", label: "New Agent Mode Window (Sandboxed)" },
+  { id: "open_quick_terminal", label: "Open Quick Terminal" },
   { id: "send_text", label: "Send Text / Escape Sequence to Terminal" },
 ] as const;
 

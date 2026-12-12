@@ -100,6 +100,15 @@ import {
   userKeybindsStore,
 } from "../lib/user-keybinds.ts";
 import { collectPluginActions, pluginsStore } from "../lib/plugins.ts";
+import {
+  agentWindowQuery,
+  effectiveSandboxForMode,
+  initialAgentModeState,
+  parseWindowMode,
+  quickTerminalQuery,
+  reduceAgentMode,
+} from "../lib/workspace/window-mode.ts";
+import { AgentModeBanner } from "./agent-mode-banner.tsx";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -277,6 +286,18 @@ function WorkspaceView() {
   const [mqReducedMotion, setReducedMotion] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const windowMode = useMemo(
+    () =>
+      parseWindowMode(
+        typeof globalThis.location === "object"
+          ? globalThis.location.search
+          : "",
+      ),
+    [],
+  );
+  const [agentMode, setAgentMode] = useState(initialAgentModeState);
+  const agentModeRef = useRef(agentMode);
+  agentModeRef.current = agentMode;
   const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -374,7 +395,12 @@ function WorkspaceView() {
     if (!manager) return null;
     const id = `t${++seqRef.current}`;
     // A shell or agent opens in the sandbox per the picker's choice, else the default.
-    const sandboxSettings = stateRef.current.settings.sandbox;
+    // Agent Mode windows force terminals and agents into the shared Docker sandbox until Take Over.
+    const sandboxSettings = effectiveSandboxForMode(
+      windowMode,
+      agentModeRef.current.status,
+      stateRef.current.settings.sandbox,
+    );
     const profile: TerminalProfile = asked.kind === "ssh" ? asked : {
       ...asked,
       sandbox: opensInSandbox(sandboxSettings, asked.sandbox),
@@ -586,6 +612,16 @@ function WorkspaceView() {
     void managerRef.current?.backend.session.newWindow(
       privateQuery(newWorkspaceId()),
     ).catch((e) => console.warn("could not open a private window", e));
+  }, []);
+  const openAgentWindow = useCallback(() => {
+    void managerRef.current?.backend.session.newWindow(
+      agentWindowQuery(newWorkspaceId()),
+    ).catch((e) => console.warn("could not open an agent mode window", e));
+  }, []);
+  const openQuickTerminal = useCallback(() => {
+    void managerRef.current?.backend.session.newWindow(
+      quickTerminalQuery(),
+    ).catch((e) => console.warn("could not open quick terminal", e));
   }, []);
   const webHooks = useMemo<WebTileHooks>(() => ({
     engine: webEngine,
@@ -1420,6 +1456,12 @@ function WorkspaceView() {
         case "open_settings":
           setSettingsOpen(true);
           break;
+        case "new_agent_window":
+          openAgentWindow();
+          break;
+        case "open_quick_terminal":
+          openQuickTerminal();
+          break;
         case "send_text":
           if (fid && bind.text) {
             managerRef.current?.writeText(fid, unescapeSendText(bind.text));
@@ -1895,6 +1937,24 @@ function WorkspaceView() {
         run: () =>
           void openWebTile(newWebTileUrl(stateRef.current.settings.links)),
       },
+      ...(desktop
+        ? [
+          {
+            id: "new-agent-window",
+            title: "New Agent Mode Window (Sandboxed)",
+            category: "Tiles" as const,
+            keywords: "agent mode sandbox companion autonomous window",
+            run: openAgentWindow,
+          },
+          {
+            id: "open-quick-terminal",
+            title: "Open Quick Terminal (Drop-Down)",
+            category: "Terminal" as const,
+            keywords: "quick dropdown quake popup",
+            run: openQuickTerminal,
+          },
+        ]
+        : []),
     );
     for (const act of collectPluginActions(pluginsStore.get())) {
       cmds.push({
@@ -2084,7 +2144,21 @@ function WorkspaceView() {
       data-view={state.view}
       data-focused={focusedId ?? ""}
       data-activity-mode={settings.activity.indicators}
+      data-window-mode={windowMode.kind}
     >
+      {windowMode.kind === "agent" && (
+        <AgentModeBanner
+          state={agentMode}
+          onPause={() =>
+            setAgentMode((s) => reduceAgentMode(s, { type: "pause" }))}
+          onResume={() =>
+            setAgentMode((s) => reduceAgentMode(s, { type: "resume" }))}
+          onStop={() =>
+            setAgentMode((s) => reduceAgentMode(s, { type: "stop" }))}
+          onTakeOver={() =>
+            setAgentMode((s) => reduceAgentMode(s, { type: "takeOver" }))}
+        />
+      )}
       {showStrip && (
         <div
           class="drag-strip"
