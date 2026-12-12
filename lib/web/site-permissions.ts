@@ -158,7 +158,47 @@ export const DEFAULT_SITE_PERMISSION_KINDS: readonly string[] = [
   "microphone",
   "geolocation",
   "notifications",
+  "popups",
 ];
+
+/**
+ * Per-site pop-up policy for `origin` (`"deny"` blocks page-initiated pop-ups from that site;
+ * `"allow"` or `"ask"` lets the browser's normal handling apply).
+ */
+export function sitePopupPolicy(
+  p: SitePermissions,
+  origin: string,
+): PermissionDecision {
+  return sitePermission(p, origin, "popups") ?? "ask";
+}
+
+/**
+ * Client-side script that clears origin-scoped web storage and accessible cookies for the page
+ * currently loaded in a web tile ("Clear data for this site" in Site Settings).
+ */
+export const CLEAR_ORIGIN_DATA_SCRIPT = `(() => {
+  try { localStorage.clear(); } catch {}
+  try { sessionStorage.clear(); } catch {}
+  try {
+    const parts = (document.cookie || "").split(";");
+    const host = location.hostname;
+    for (const part of parts) {
+      const eq = part.indexOf("=");
+      const name = (eq > -1 ? part.slice(0, eq) : part).trim();
+      if (!name) continue;
+      document.cookie = name + "=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";
+      if (host) {
+        document.cookie = name + "=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/;domain=" + host;
+      }
+    }
+  } catch {}
+  try {
+    if (globalThis.caches && typeof caches.keys === "function") {
+      caches.keys().then((ks) => ks.forEach((k) => caches.delete(k))).catch(() => {});
+    }
+  } catch {}
+  return true;
+})()`;
 
 /** One permission row for a site in the Site Settings popover. */
 export interface SitePermissionRow {
@@ -266,6 +306,7 @@ const KIND_LABELS: Readonly<Record<string, string>> = {
   "file-system": "edit files on this computer",
   "multiple-downloads": "download several files",
   autoplay: "play media on its own",
+  popups: "open pop-ups and redirects",
 };
 
 /** `kind` in plain words, as the end of "example.com wants to …". */
@@ -284,6 +325,7 @@ export function permissionsLabel(kinds: readonly string[]): string {
 export function permissionName(kind: string): string {
   if (kind === "geolocation") return "Location";
   if (kind === "storage-access") return "Cross-site cookies";
+  if (kind === "popups") return "Pop-ups and redirects";
   const words = kind.replace(/-/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }

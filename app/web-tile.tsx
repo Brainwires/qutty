@@ -63,7 +63,13 @@ import {
   revealLabel,
   type WebDownload,
 } from "../lib/web/downloads.ts";
-import { decideRequest, rememberChoice } from "../lib/web/site-permissions.ts";
+import {
+  CLEAR_ORIGIN_DATA_SCRIPT,
+  decideRequest,
+  forgetPermission,
+  rememberChoice,
+  sitePopupPolicy,
+} from "../lib/web/site-permissions.ts";
 import {
   followUrl,
   startHistory,
@@ -332,6 +338,8 @@ export interface WebTileView {
   toggleSiteBlocking(): void;
   /** Fill matching address fields in the current page on explicit user click. */
   fillAddress(address: SavedAddress): void;
+  /** Clear storage, accessible cookies, and saved site settings for the current origin. */
+  clearSiteData(): Promise<boolean>;
 }
 
 /** Reader mode state for a web tile. */
@@ -781,6 +789,16 @@ export function useWebTile(
           (e) => setPrompts((list) => list.filter((r) => r.id !== e.id)),
         ),
         v.on("new-window", (e) => {
+          // Honor per-site Pop-ups Block in Site Settings (background ⌘/middle-clicks still open).
+          if (
+            e.disposition !== "background-tab" &&
+            sitePopupPolicy(
+                sitePermissionsStore.get(),
+                urlRef.current,
+              ) === "deny"
+          ) {
+            return;
+          }
           // A popup or a ⌘- / middle-clicked link opens beside the tile, in a tile of its own
           // (a ⌘-click's in the background); a page that asks for many gets one a second
           // (lib/web/new-window.ts).
@@ -1209,6 +1227,22 @@ export function useWebTile(
       if (v?.evaluate && engine?.capabilities.evaluate) {
         void v.evaluate(fillAddressScript(address)).catch(() => {});
       }
+    },
+    clearSiteData: async () => {
+      const curUrl = urlRef.current || target;
+      const v = viewRef.current;
+      if (v?.evaluate && engine?.capabilities.evaluate) {
+        try {
+          await v.evaluate(CLEAR_ORIGIN_DATA_SCRIPT);
+        } catch { /* best effort */ }
+      }
+      if (!hooksRef.current?.privateWindow && curUrl) {
+        sitePermissionsStore.set(
+          forgetPermission(sitePermissionsStore.get(), curUrl),
+        );
+      }
+      zoomReset();
+      return true;
     },
     answerPermission,
     reader,

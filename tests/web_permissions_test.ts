@@ -2,8 +2,9 @@
 // answered with, remembering and forgetting, the stored value checked, the list Settings shows,
 // the words the permission bar uses, and the synced store's own key.
 
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import {
+  CLEAR_ORIGIN_DATA_SCRIPT,
   clearSitePermissions,
   decideRequest,
   DEFAULT_SITE_PERMISSION_KINDS,
@@ -20,6 +21,7 @@ import {
   siteHasRememberedPermissions,
   sitePermission,
   sitePermissionRows,
+  sitePopupPolicy,
 } from "../lib/web/site-permissions.ts";
 import { syncedStore } from "../lib/web/synced.ts";
 
@@ -181,9 +183,17 @@ Deno.test("permissions: site settings rows include defaults plus extra remembere
     { kind: "microphone", decision: "ask" },
     { kind: "geolocation", decision: "ask" },
     { kind: "notifications", decision: "ask" },
+    { kind: "popups", decision: "ask" },
     { kind: "autoplay", decision: "allow" },
     { kind: "clipboard-read", decision: "deny" },
   ]);
+  // Pop-ups policy & label + origin data clear script.
+  assertEquals(permissionName("popups"), "Pop-ups and redirects");
+  assertEquals(sitePopupPolicy(p, SITE), "ask");
+  const blockedPopups = setSitePermission(p, SITE, "popups", "deny");
+  assertEquals(sitePopupPolicy(blockedPopups, SITE), "deny");
+  assert(CLEAR_ORIGIN_DATA_SCRIPT.includes("localStorage.clear"));
+  assert(CLEAR_ORIGIN_DATA_SCRIPT.includes("document.cookie"));
   // Setting back to "ask" forgets the override; extra kinds disappear once reset.
   p = setSitePermission(p, SITE, "camera", "ask");
   p = setSitePermission(p, SITE, "autoplay", "ask");
