@@ -167,6 +167,10 @@ export default {
         // imports and exports them (Settings → Passwords & passkeys); a value reaches it only
         // after the OS's confirmation box. Autofill uses Denext's hook where it runs isolated.
         "./desktop/passwords.ts",
+        // Qutty's FedCM account chooser (`desktop/fedcm.ts`): installs `host.setFedcmHandler` so
+        // sites using FedCM ("Continue with Google" etc.) present a native account chooser and
+        // sign-in-needed flow inside Qutty's web tiles (runtime 3.0.0-denext.44+).
+        "./desktop/fedcm.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It
