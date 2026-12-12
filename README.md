@@ -67,6 +67,11 @@ Website: <https://qutty.org>
   plus an interactive Fleet tile showing runner pools, live jobs, recent runs
   (with guarded Re-run Failed / Cancel / Open in Web Tile), machine telemetry,
   and event journal ([docs/fleet.md](docs/fleet.md)).
+- **Built-in Install & Upgrade Manager**: check for updates and install or
+  upgrade **Qutty**, **Denext** (both the Denext CLI and independent
+  signed-channel **Denext Runtime** upgrades via `denext runtime upgrade`
+  without a full Denext release), and **Fleet** directly from Settings → General
+  or the Command Palette.
 - **Built-in VS Code-style Editors**: Code / Text editor (line-number gutter,
   Find & Replace, file explorer sidebar), split live **Markdown Preview**,
   **Markdown WYSIWYG** visual rich-text editor, and **Hex View / Editor** with

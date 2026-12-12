@@ -308,6 +308,7 @@ export function withBackendSpy(
     remote: backend.remote,
     fleet: backend.fleet,
     editor: backend.editor,
+    updates: backend.updates,
     agentStart: (req) => backend.agentStart(req),
     agentSend: (id, message) => backend.agentSend(id, message),
     agentInterrupt: (id) => backend.agentInterrupt(id),

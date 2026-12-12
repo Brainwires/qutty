@@ -154,6 +154,7 @@ Deno.test("desktop: kind, extension name, and no bridge traffic at creation", ()
     "remote",
     "fleet",
     "editor",
+    "updates",
     "session",
     "scm",
     "downloads",

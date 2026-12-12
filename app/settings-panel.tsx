@@ -23,6 +23,7 @@ import {
 import { type LayoutOptions, PATTERN_INFO } from "../lib/layout/mod.ts";
 import { KeybindSettings } from "./keybind-settings.tsx";
 import { PluginSettings } from "./plugin-settings.tsx";
+import { UpdatesPanel, type UpdatesPanelProps } from "./updates-panel.tsx";
 import {
   DiagnosticsSettings,
   ShaderSettings,
@@ -112,6 +113,8 @@ export interface SettingsPanelProps {
   platform: KeyPlatform;
   /** Live tile count for the Diagnostics report summary. */
   tileCount?: number;
+  /** Brainwires Updates & Install Manager (Qutty, Denext CLI + Runtime, Fleet). */
+  updates?: UpdatesPanelProps;
   onLayout(patch: Partial<LayoutOptions>): void;
   /** This workspace's view. */
   view: ViewMode;
@@ -558,6 +561,14 @@ export function SettingsPanel(props: SettingsPanelProps) {
         >
           <KeybindSettings platform={props.platform} />
         </SettingsGroup>
+        {props.updates && (
+          <SettingsGroup
+            title="Updates & Brainwires tools"
+            testid="updates-section"
+          >
+            <UpdatesPanel {...props.updates} />
+          </SettingsGroup>
+        )}
         <SettingsGroup title="Plugins" testid="plugins-section">
           <PluginSettings />
         </SettingsGroup>

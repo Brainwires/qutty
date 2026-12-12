@@ -2,6 +2,14 @@
 
 ## 0.8.44 — 2026-12-12
 
+- Built-in Brainwires Install & Upgrade Manager (`desktop/updates.ts`, Settings
+  → General → **Updates & Brainwires tools**, Command Palette, and subtle
+  switcher-bar update indicator): checks latest versions and provides one-click
+  install/upgrade in transparent terminal tiles for **Qutty** itself, **Denext**
+  (tracking both the Denext CLI release AND independent signed-channel **Denext
+  Runtime** upgrades via `denext runtime upgrade` + revocation alerts without
+  needing a full Denext release), and **Fleet** (with SHA-256 checksum
+  verification and direct install from the Fleet tile empty state).
 - Fleet awareness & built-in Fleet CI Dashboard tile: Qutty discovers
   [Fleet](https://github.com/Brainwires/fleet)'s local OS data directory
   read-only, renders a live `Fleet running/queued` health pill in the switcher

@@ -136,6 +136,8 @@ import { createDemoFleet, type FleetBackend } from "./fleet/demo.ts";
 import type fleetExtension from "../desktop/fleet.ts";
 import { createDemoEditor, type EditorBackend } from "./editor/demo.ts";
 import type editorExtension from "../desktop/editor.ts";
+import { createDemoUpdates, type UpdatesBackend } from "./updates/demo.ts";
+import type updatesExtension from "../desktop/updates.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -626,6 +628,8 @@ export interface PtyBackend {
   readonly fleet: FleetBackend;
   /** Built-in VS Code-style Editor backend (desktop/editor.ts; demo: lib/editor/demo.ts). */
   readonly editor: EditorBackend;
+  /** Built-in Brainwires Install & Update Manager (desktop/updates.ts; demo: lib/updates/demo.ts). */
+  readonly updates: UpdatesBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -922,6 +926,7 @@ export function createDesktopBackend(
   const remote = desktopExtension<typeof remoteExtension>("remote");
   const fleet = desktopExtension<typeof fleetExtension>("fleet");
   const editor = desktopExtension<typeof editorExtension>("editor");
+  const updates = desktopExtension<typeof updatesExtension>("updates");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1422,6 +1427,10 @@ export function createDesktopBackend(
       editorRead: (path) => editor.editorRead({ path }),
       editorWrite: (path, base64) => editor.editorWrite({ path, base64 }),
       editorListDir: (path) => editor.editorListDir({ path }),
+    },
+    updates: {
+      updatesCheck: (force) =>
+        updates.updatesCheck(force !== undefined ? { force } : {}),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2780,6 +2789,7 @@ export function createDemoBackend(): PtyBackend {
     remote: createDemoRemote(),
     fleet: createDemoFleet(),
     editor: createDemoEditor(),
+    updates: createDemoUpdates(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

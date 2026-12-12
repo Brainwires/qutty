@@ -180,6 +180,8 @@ export default {
         "./desktop/fleet.ts",
         // Built-in VS Code-style Code / Markdown Preview / Markdown WYSIWYG / Hex Editor (`desktop/editor.ts`).
         "./desktop/editor.ts",
+        // Built-in Brainwires Install & Update Manager for Qutty, Denext (CLI + Runtime), and Fleet (`desktop/updates.ts`).
+        "./desktop/updates.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

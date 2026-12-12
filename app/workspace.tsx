@@ -140,6 +140,12 @@ import {
 import type { VncTile } from "../lib/remote/store.ts";
 import type { FleetSnapshotView, FleetTile } from "../lib/fleet/types.ts";
 import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
+import {
+  buildUpdateActionPlan,
+  type UpdateActionKind,
+  updateActionProfile,
+  type UpdatesSnapshot,
+} from "../lib/updates/types.ts";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -346,6 +352,8 @@ function WorkspaceView() {
   >({});
   const [sshHosts, setSshHosts] = useState<SshHost[]>([]);
   const [fleetSnap, setFleetSnap] = useState<FleetSnapshotView | null>(null);
+  const [updatesSnap, setUpdatesSnap] = useState<UpdatesSnapshot | null>(null);
+  const [updatesChecking, setUpdatesChecking] = useState(false);
   const [remoteProbes, setRemoteProbes] = useState<
     Record<string, RemoteMachineProbe>
   >({});
@@ -492,6 +500,22 @@ function WorkspaceView() {
       clearInterval(t);
     };
   }, [ready]);
+
+  const checkUpdates = useCallback((force = false) => {
+    const updates = managerRef.current?.backend.updates;
+    if (!updates) return;
+    setUpdatesChecking(true);
+    updates.updatesCheck(force).then(
+      (snap) => setUpdatesSnap(snap),
+      () => {},
+    ).finally(() => setUpdatesChecking(false));
+  }, []);
+
+  // Check Qutty, Denext (CLI + Runtime), and Fleet versions once on desktop startup.
+  useEffect(() => {
+    if (!ready || !desktop) return;
+    checkUpdates(false);
+  }, [ready, desktop, checkUpdates]);
 
   /**
    * A web tile showing `url`, beside the focused tile (it becomes the focused one). Opened from
@@ -948,6 +972,36 @@ function WorkspaceView() {
     setSettingsTarget(null);
     refocus();
   }, [refocus]);
+
+  const runUpdateAction = useCallback(async (kind: UpdateActionKind) => {
+    const updates = managerRef.current?.backend.updates;
+    let snap = updatesSnap;
+    if (!snap && updates) {
+      setUpdatesChecking(true);
+      try {
+        snap = await updates.updatesCheck(false);
+        setUpdatesSnap(snap);
+      } catch {
+        /* ignore */
+      } finally {
+        setUpdatesChecking(false);
+      }
+    }
+    if (!snap) return;
+    const plan = buildUpdateActionPlan(kind, snap);
+    if (plan) {
+      closeSettings();
+      openTile(updateActionProfile(plan));
+      return;
+    }
+    const url = kind === "upgrade-qutty"
+      ? snap.qutty.releaseUrl
+      : kind === "install-fleet" || kind === "upgrade-fleet"
+      ? snap.fleet.releaseUrl
+      : snap.denext.releaseUrl;
+    closeSettings();
+    openWebTile(url);
+  }, [updatesSnap, closeSettings, openTile, openWebTile]);
   /**
    * Open Settings on `tab` (and scroll to the control `target`, a `data-testid`); with no tab, on
    * the one used last (the native app menu's Settings…, ⌘,).
@@ -2380,6 +2434,44 @@ function WorkspaceView() {
         keywords: "editor hex binary bytes dump inspector",
         run: () => openEditorTile({ mode: "hex" }),
       },
+      {
+        id: "updates-check-all",
+        title: "Updates: Check Qutty, Denext & Fleet Versions",
+        category: "Settings",
+        keywords: "update upgrade version check qutty denext runtime fleet",
+        run: () => {
+          openSettings("general");
+          checkUpdates(true);
+        },
+      },
+      {
+        id: "updates-install-denext",
+        title: "Denext: Install / Upgrade Denext CLI & Runtime",
+        category: "Terminal",
+        keywords: "install upgrade denext framework cli runtime",
+        run: () => void runUpdateAction("install-denext"),
+      },
+      {
+        id: "updates-upgrade-denext-runtime",
+        title: "Denext: Upgrade Runtime Only (denext runtime upgrade)",
+        category: "Terminal",
+        keywords: "denext runtime upgrade channel deno toolchain",
+        run: () => void runUpdateAction("upgrade-denext-runtime"),
+      },
+      {
+        id: "updates-install-fleet",
+        title: "Fleet: Install / Upgrade Fleet",
+        category: "Terminal",
+        keywords: "install upgrade fleet ci runners tray",
+        run: () => void runUpdateAction("install-fleet"),
+      },
+      {
+        id: "updates-upgrade-qutty",
+        title: "Qutty: Upgrade Qutty",
+        category: "Settings",
+        keywords: "upgrade update qutty brew release",
+        run: () => void runUpdateAction("upgrade-qutty"),
+      },
     );
     for (
       const [tabId, tabLabel] of [
@@ -2584,6 +2676,19 @@ function WorkspaceView() {
                 </span>
               </button>
             )}
+            {updatesSnap && updatesSnap.pendingCount > 0 && (
+              <button
+                type="button"
+                class="bar-btn bar-updates"
+                data-testid="bar-updates"
+                onClick={() => openSettings("general")}
+                title={`${updatesSnap.pendingCount} update${
+                  updatesSnap.pendingCount === 1 ? "" : "s"
+                } available for Qutty / Denext / Fleet`}
+              >
+                ↑ {updatesSnap.pendingCount}
+              </button>
+            )}
             {state.worktree && <WorktreeBadge mark={state.worktree} />}
             <AgentsMenu
               agents={agentTiles.summaries}
@@ -2677,6 +2782,7 @@ function WorkspaceView() {
               ? {
                 fleet: manager.backend.fleet,
                 onOpenWebUrl: (url) => openWebTile(url),
+                onInstallFleet: () => void runUpdateAction("install-fleet"),
               }
               : undefined}
             editor={manager
@@ -2923,6 +3029,16 @@ function WorkspaceView() {
           settings={settings}
           platform={platform}
           tileCount={state.terminals.length}
+          updates={{
+            snapshot: updatesSnap,
+            checking: updatesChecking,
+            onCheck: (force) => checkUpdates(force),
+            onRunAction: (kind) => void runUpdateAction(kind),
+            onOpenUrl: (url) => {
+              closeSettings();
+              openWebTile(url);
+            },
+          }}
           onLayout={(patch) => run({ type: "setLayout", patch })}
           view={state.view}
           onView={view.setView}

@@ -14,6 +14,7 @@ import {
 export interface FleetTileHooks {
   fleet: FleetBackend;
   onOpenWebUrl(url: string): void;
+  onInstallFleet?(): void;
 }
 
 const POLL_MS = 5000;
@@ -179,13 +180,25 @@ export function FleetBody(props: {
               active CI jobs, machine telemetry, and live events) without
               consuming extra GitHub API quota.
             </p>
-            <button
-              type="button"
-              class="btn-primary"
-              onClick={() => props.hooks.onOpenWebUrl(FLEET_PROJECT_URL)}
-            >
-              Open github.com/Brainwires/fleet in Qutty
-            </button>
+            <div class="updates-actions" style={{ justifyContent: "center" }}>
+              {props.hooks.onInstallFleet && (
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-testid="fleet-install-btn"
+                  onClick={props.hooks.onInstallFleet}
+                >
+                  Install Fleet
+                </button>
+              )}
+              <button
+                type="button"
+                class="btn-quiet"
+                onClick={() => props.hooks.onOpenWebUrl(FLEET_PROJECT_URL)}
+              >
+                Open github.com/Brainwires/fleet in Qutty
+              </button>
+            </div>
           </div>
         )
         : (
