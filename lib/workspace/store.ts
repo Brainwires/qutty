@@ -74,6 +74,16 @@ import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
 import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
 import { sanitizeVncTile, type VncTile, vncTitle } from "../remote/store.ts";
 import {
+  type FleetTile,
+  fleetTitle,
+  sanitizeFleetTile,
+} from "../fleet/types.ts";
+import {
+  type EditorTile,
+  editorTitle,
+  sanitizeEditorTile,
+} from "../editor/types.ts";
+import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
   sanitizeWorktreeMark,
@@ -243,6 +253,10 @@ export interface TerminalEntry extends TileSignals {
   rmd?: RmdTile;
   /** Set for a built-in VNC (RFB 3.8) remote desktop tile (app/vnc-tile.tsx), no PTY. */
   vnc?: VncTile;
+  /** Set for a built-in Fleet CI & Runner Pool tile (app/fleet-tile.tsx), no PTY. */
+  fleet?: FleetTile;
+  /** Set for a built-in VS Code-style Editor tile (app/editor-tile.tsx), no PTY. */
+  editor?: EditorTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -415,6 +429,10 @@ export type WorkspaceAction =
     rmd?: RmdTile;
     /** A built-in VNC remote desktop tile (no PTY). */
     vnc?: VncTile;
+    /** A built-in Fleet CI & Runner Pool tile (no PTY). */
+    fleet?: FleetTile;
+    /** A built-in VS Code-style Editor tile (no PTY). */
+    editor?: EditorTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -427,6 +445,8 @@ export type WorkspaceAction =
     background?: boolean;
   }
   | { type: "remove"; id: string }
+  /** Update an Editor tile's open file / mode & sync its tile header title. */
+  | { type: "updateEditor"; id: string; patch: Partial<EditorTile> }
   /**
    * A tile moved here from another window (lib/workspace/tile-move.ts): its entry under its new
    * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`;
@@ -1237,6 +1257,12 @@ function reduceCore(
       const vnc = web || chat || scm || rmd
         ? undefined
         : sanitizeVncTile(action.vnc);
+      const fleet = web || chat || scm || rmd || vnc
+        ? undefined
+        : sanitizeFleetTile(action.fleet);
+      const editor = web || chat || scm || rmd || vnc || fleet
+        ? undefined
+        : sanitizeEditorTile(action.editor);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1250,6 +1276,10 @@ function reduceCore(
             ? rmdTitle(rmd)
             : vnc
             ? vncTitle(vnc)
+            : fleet
+            ? fleetTitle(fleet)
+            : editor
+            ? editorTitle(editor)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1264,6 +1294,8 @@ function reduceCore(
         ...(scm ? { scm } : {}),
         ...(rmd ? { rmd } : {}),
         ...(vnc ? { vnc } : {}),
+        ...(fleet ? { fleet } : {}),
+        ...(editor ? { editor } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.
@@ -1325,6 +1357,23 @@ function reduceCore(
         id,
         action.group,
       );
+    }
+    case "updateEditor": {
+      return {
+        ...state,
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id || !t.editor) return t;
+          const nextEditor = sanitizeEditorTile({
+            ...t.editor,
+            ...action.patch,
+          }) ?? t.editor;
+          return {
+            ...t,
+            editor: nextEditor,
+            title: editorTitle(nextEditor),
+          };
+        }),
+      };
     }
     case "remove": {
       if (!state.terminals.some((t) => t.id === action.id)) return state;

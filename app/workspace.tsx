@@ -138,6 +138,8 @@ import {
   type RmdTile,
 } from "../lib/rmd/client.ts";
 import type { VncTile } from "../lib/remote/store.ts";
+import type { FleetSnapshotView, FleetTile } from "../lib/fleet/types.ts";
+import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
 import { useSkins } from "./use-skins.ts";
@@ -343,6 +345,7 @@ function WorkspaceView() {
     Record<string, { cwd: string; home?: string }>
   >({});
   const [sshHosts, setSshHosts] = useState<SshHost[]>([]);
+  const [fleetSnap, setFleetSnap] = useState<FleetSnapshotView | null>(null);
   const [remoteProbes, setRemoteProbes] = useState<
     Record<string, RemoteMachineProbe>
   >({});
@@ -407,7 +410,8 @@ function WorkspaceView() {
     if (
       id && id !== before.focusedId && !isWebTile(after.terminals, id) &&
       !isAgentTile(after.terminals, id) && !isScmTile(after.terminals, id) &&
-      !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id)
+      !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id) &&
+      !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -423,15 +427,71 @@ function WorkspaceView() {
     else if (isScmTile(stateRef.current.terminals, id)) focusScmTile(id);
     else if (
       isRmdTile(stateRef.current.terminals, id) ||
-      isVncTile(stateRef.current.terminals, id)
+      isVncTile(stateRef.current.terminals, id) ||
+      isFleetTile(stateRef.current.terminals, id) ||
+      isEditorTile(stateRef.current.terminals, id)
     ) {
-      /* RmdBody / VncBody manage their own viewport focus on props.focused */
+      /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
   }, []);
   /** The agent tiles (app/use-agent-tiles.tsx), for what is declared before them. */
   const agentsRef = useRef<AgentTilesView | null>(null);
   /** The Source Control tiles (app/use-scm-tiles.ts), likewise. */
   const scmTilesRef = useRef<ReturnType<typeof useScmTiles> | null>(null);
+
+  /** Open (or focus existing) built-in Fleet CI & Runner Pool dashboard tile. */
+  const openFleetTile = useCallback((tile: FleetTile = { tab: "overview" }) => {
+    const existing = stateRef.current.terminals.find((t) =>
+      t.fleet !== undefined
+    );
+    if (existing) {
+      run({ type: "focus", id: existing.id, now: Date.now() });
+      return existing.id;
+    }
+    const id = `t${++seqRef.current}`;
+    run({ type: "add", id, now: Date.now(), fleet: tile });
+    return id;
+  }, [run]);
+
+  /** Open a built-in VS Code-style Editor tile (Code, Markdown Preview, Markdown WYSIWYG, Hex). */
+  const openEditorTile = useCallback(
+    (opts: { path?: string; mode?: EditorMode; root?: string } = {}) => {
+      const focused = stateRef.current.focusedId;
+      const focusedCwd = focused ? tileCwds[focused]?.cwd : undefined;
+      const editor: EditorTile = {
+        ...(opts.path ? { path: opts.path } : {}),
+        ...(opts.mode ? { mode: opts.mode } : {}),
+        ...(opts.root
+          ? { root: opts.root }
+          : focusedCwd
+          ? { root: focusedCwd }
+          : {}),
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), editor });
+      return id;
+    },
+    [run, tileCwds],
+  );
+
+  // Fleet awareness: lightweight background snapshot poll for the live bar pill.
+  useEffect(() => {
+    if (!ready) return;
+    const fleet = managerRef.current?.backend.fleet;
+    if (!fleet) return;
+    let alive = true;
+    const poll = () => {
+      fleet.fleetSnapshot().then((snap) => {
+        if (alive) setFleetSnap(snap.available ? snap : null);
+      }, () => {});
+    };
+    poll();
+    const t = setInterval(poll, 15_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [ready]);
 
   /**
    * A web tile showing `url`, beside the focused tile (it becomes the focused one). Opened from
@@ -2284,6 +2344,41 @@ function WorkspaceView() {
         keywords: "rdp windows remote desktop mstsc freerdp remmina",
         run: () => setRemoteDialogTab("rdp"),
       },
+      {
+        id: "fleet-open-dashboard",
+        title: "Fleet: Open CI & Runner Pool Dashboard",
+        category: "Terminal",
+        keywords: "fleet ci runners pools actions github dashboard tile",
+        run: () => openFleetTile({ tab: "overview" }),
+      },
+      {
+        id: "editor-open-code",
+        title: "Editor: Open Built-in Code / Text Editor",
+        category: "Terminal",
+        keywords: "editor vscode code text file explorer",
+        run: () => openEditorTile({ mode: "code" }),
+      },
+      {
+        id: "editor-open-md-preview",
+        title: "Editor: Open Markdown Preview",
+        category: "Terminal",
+        keywords: "editor markdown preview md split",
+        run: () => openEditorTile({ mode: "markdown-preview" }),
+      },
+      {
+        id: "editor-open-md-wysiwyg",
+        title: "Editor: Open Markdown WYSIWYG Editor",
+        category: "Terminal",
+        keywords: "editor markdown wysiwyg rich text md",
+        run: () => openEditorTile({ mode: "markdown-wysiwyg" }),
+      },
+      {
+        id: "editor-open-hex",
+        title: "Editor: Open Hex Viewer / Editor",
+        category: "Terminal",
+        keywords: "editor hex binary bytes dump inspector",
+        run: () => openEditorTile({ mode: "hex" }),
+      },
     );
     for (
       const [tabId, tabLabel] of [
@@ -2427,6 +2522,8 @@ function WorkspaceView() {
           onSourceControl: scmTiles.openForFocused,
           onRmd: () => setRmdOpen(true),
           onRemoteDesktop: (tab) => setRemoteDialogTab(tab ?? "vnc"),
+          onFleet: () => openFleetTile({ tab: "overview" }),
+          onEditor: () => openEditorTile({ mode: "code" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
         }}
@@ -2472,6 +2569,20 @@ function WorkspaceView() {
         {...(monitor.meter ? { stats: sys.stats } : {})}
         workspaces={
           <>
+            {fleetSnap?.available && (
+              <button
+                type="button"
+                class={`bar-btn bar-fleet is-${fleetSnap.summary.severity}`}
+                data-testid="bar-fleet"
+                onClick={() => openFleetTile({ tab: "overview" })}
+                title={`Fleet CI (${fleetSnap.summary.severity}): ${fleetSnap.summary.running} running, ${fleetSnap.summary.queued} queued — click to open Fleet tile`}
+              >
+                <span class="bar-fleet-dot" aria-hidden="true" />
+                <span>
+                  Fleet {fleetSnap.summary.running}/{fleetSnap.summary.queued}
+                </span>
+              </button>
+            )}
             {state.worktree && <WorktreeBadge mark={state.worktree} />}
             <AgentsMenu
               agents={agentTiles.summaries}
@@ -2561,9 +2672,23 @@ function WorkspaceView() {
               }
               : undefined}
             vnc={manager ? { remote: manager.backend.remote } : undefined}
+            fleet={manager
+              ? {
+                fleet: manager.backend.fleet,
+                onOpenWebUrl: (url) => openWebTile(url),
+              }
+              : undefined}
+            editor={manager
+              ? {
+                backend: manager.backend.editor,
+                onChange: (id, patch) =>
+                  run({ type: "updateEditor", id, patch }),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
-                  !entry.scm && !entry.rmd && !entry.vnc && !entry.sandbox
+                  !entry.scm && !entry.rmd && !entry.vnc && !entry.fleet &&
+                  !entry.editor && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -2599,7 +2724,7 @@ function WorkspaceView() {
             renderHeadLead={(entry) => (
               <>
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
-                  !entry.rmd && !entry.vnc && (
+                  !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -3065,6 +3190,22 @@ function isVncTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.vnc !== undefined);
+}
+
+/** Whether tile `id` is a built-in Fleet dashboard tile (no terminal). */
+function isFleetTile(
+  terminals: readonly { id: string; fleet?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.fleet !== undefined);
+}
+
+/** Whether tile `id` is a built-in VS Code-style Editor tile (no terminal). */
+function isEditorTile(
+  terminals: readonly { id: string; editor?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.editor !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

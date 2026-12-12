@@ -80,6 +80,10 @@ import { AgentBody, AgentHead, type AgentTileHooks } from "./agent-tile.tsx";
 import { ScmBody, type ScmTileHooks } from "./scm-tile.tsx";
 import { RmdBody, type RmdTileHooks } from "./rmd-tile.tsx";
 import { VncBody, type VncTileHooks } from "./vnc-tile.tsx";
+import { FleetBody, type FleetTileHooks } from "./fleet-tile.tsx";
+import { EditorTileBody } from "./editor-tile.tsx";
+import type { EditorBackend } from "../lib/editor/demo.ts";
+import type { EditorTile } from "../lib/editor/types.ts";
 import { HARNESS_COLORS } from "../lib/agent/avatar.ts";
 import { agentHarness } from "../lib/agent/tile.ts";
 
@@ -105,6 +109,13 @@ interface TileExtras {
   rmd?: RmdTileHooks;
   /** What built-in VNC tiles (an entry with `vnc`) are drawn with (app/vnc-tile.tsx). */
   vnc?: VncTileHooks;
+  /** What built-in Fleet tiles (an entry with `fleet`) are drawn with (app/fleet-tile.tsx). */
+  fleet?: FleetTileHooks;
+  /** What built-in Editor tiles (an entry with `editor`) are drawn with (app/editor-tile.tsx). */
+  editor?: {
+    backend: EditorBackend;
+    onChange(id: string, patch: Partial<EditorTile>): void;
+  };
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
   /** A header dragged out of the window may move its tile to another window. */
@@ -196,6 +207,8 @@ export function TileCluster(props: TileClusterProps) {
           scm={props.scm}
           rmd={props.rmd}
           vnc={props.vnc}
+          fleet={props.fleet}
+          editor={props.editor}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -399,9 +412,19 @@ function TerminalTile(props: TerminalTileProps) {
   const vnc = entry.vnc && props.vnc
     ? { tile: entry.vnc, hooks: props.vnc }
     : undefined;
+  // A built-in Fleet CI & runner pool dashboard tile (no terminal either).
+  const fleet = entry.fleet && props.fleet
+    ? { tile: entry.fleet, hooks: props.fleet }
+    : undefined;
+  // A built-in VS Code-style editor tile (no terminal either).
+  const editor = entry.editor && props.editor
+    ? { tile: entry.editor, hooks: props.editor }
+    : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
-  const zoom = web || rmd || vnc ? 1 : props.zoomOf?.(entry) ?? 1;
+  const zoom = web || rmd || vnc || fleet || editor
+    ? 1
+    : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
   // The agent tile's backend's brand colour, for its cards.
   const tileStyle = {
@@ -409,13 +432,17 @@ function TerminalTile(props: TerminalTileProps) {
     ...(agent ? { "--harness": HARNESS_COLORS[agentHarness(entry.chat)] } : {}),
     ...(zoomed ? { "--tile-zoom": String(zoom) } : {}),
   };
-  // A web, agent, scm, rmd, or vnc tile's body is never scaled: it has no terminal to keep at one size.
-  const full = web || agent || scm || rmd || vnc ? null : props.full;
+  // A web, agent, scm, rmd, vnc, fleet, or editor tile's body is never scaled: it has no terminal to keep at one size.
+  const full = web || agent || scm || rmd || vnc || fleet || editor
+    ? null
+    : props.full;
   const classes = ["tile", `is-${phase}`];
   if (agent) classes.push("is-agent");
   if (scm) classes.push("is-scm");
   if (rmd) classes.push("is-rmd");
   if (vnc) classes.push("is-vnc");
+  if (fleet) classes.push("is-fleet");
+  if (editor) classes.push("is-editor");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -539,6 +566,22 @@ function TerminalTile(props: TerminalTileProps) {
               data-testid="tile-vnc-badge"
             >
               VNC
+            </span>
+          )}
+          {entry.fleet && (
+            <span
+              class="tile-badge tile-badge-fleet"
+              data-testid="tile-fleet-badge"
+            >
+              FLEET
+            </span>
+          )}
+          {entry.editor && (
+            <span
+              class="tile-badge tile-badge-editor"
+              data-testid="tile-editor-badge"
+            >
+              EDIT
             </span>
           )}
           {entry.sandbox && (
@@ -668,6 +711,16 @@ function TerminalTile(props: TerminalTileProps) {
           ? <RmdBody tile={rmd.tile} hooks={rmd.hooks} focused={focused} />
           : vnc
           ? <VncBody tile={vnc.tile} hooks={vnc.hooks} focused={focused} />
+          : fleet
+          ? <FleetBody tile={fleet.tile} hooks={fleet.hooks} />
+          : editor
+          ? (
+            <EditorTileBody
+              tile={editor.tile}
+              backend={editor.hooks.backend}
+              onTileChange={(patch) => editor.hooks.onChange(id, patch)}
+            />
+          )
           : (
             <div
               class="tile-body"

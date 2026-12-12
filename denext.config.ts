@@ -176,6 +176,10 @@ export default {
         "./desktop/rmd.ts",
         // Built-in VNC (RFB 3.8) TCP bridge & VNC/RDP saved connection managers (`desktop/remote.ts`).
         "./desktop/remote.ts",
+        // Built-in Fleet awareness & interactive Fleet Dashboard tile (`desktop/fleet.ts`).
+        "./desktop/fleet.ts",
+        // Built-in VS Code-style Code / Markdown Preview / Markdown WYSIWYG / Hex Editor (`desktop/editor.ts`).
+        "./desktop/editor.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It
