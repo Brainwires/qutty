@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.40 — 2026-12-12
+
+- Runtime 3.0.0-denext.44 (was .43), pinned in `deno.json`, on Denext 4.28.0
+  (was 4.27.0): content-blocking rule lists, isolated-world autofill, and FedCM.
+- Content blocking for web tiles (`docs/browser.md` → Content blocking):
+  Settings → Links & web → Browser offers Off (the default), Block trackers, or
+  Block ads & trackers using bundled EasyList and EasyPrivacy lists (pinned by
+  revision and SHA-256, never fetched at runtime; CC BY-SA 3.0, see `NOTICE`).
+  Each window's profile or private window compiles the lists natively, and the
+  address bar shield and `⋯` menu let you allow or block ads per site.
+- Saved passwords and autofill (`docs/browser.md`): Settings → Passwords &
+  passkeys lists saved logins with search, Show/Copy (behind native OS
+  confirmation), Edit, Delete, reuse warnings, "Offer to save passwords", "Never
+  save" sites, and CSV import/export (Chrome, Edge, Safari, Firefox, 1Password,
+  Bitwarden). Password values live only in the OS secure store, scoped per
+  browser profile, and autofill in web tiles via Denext's isolated autofill hook
+  on macOS and Linux.
+- FedCM ("Continue with Google" account chooser): Qutty now handles web tiles'
+  `navigator.credentials.get({ identity })` requests through OS-native account
+  chooser and sign-in-needed dialogs (`desktop/fedcm.ts`), opening provider
+  sign-in pages in the same window/partition and retrying cleanly.
+- Address autofill: Settings → Passwords & passkeys → Addresses stores
+  per-profile postal and contact addresses (no payment cards), fillable on
+  demand from any web tile's `⋯` menu → Fill Address while strictly skipping
+  password, OTP, and payment fields.
+
 ## 0.8.39 — 2026-12-11
 
 - Default browser: links opened from other apps skip private windows and open in
@@ -53,34 +79,6 @@
   differs between macOS versions (0.8.36's release build failed on GitHub's
   macOS 15 image and was never published). Same content as 0.8.36: passkey keys
   in the Secure Enclave.
-
-- Content blocking for web tiles, built and waiting on a runtime update
-  (docs/browser.md → Content blocking). Settings → Links & web → Browser has
-  Content blocking: Off (the default), Block trackers, or Block ads & trackers.
-  It shows disabled with "needs a runtime update" until the runtime has Denext's
-  rule-list API (runtime 3.0.0-denext.44). Then each window's profile (or
-  private window) gets the lists, a web tile's ⋯ menu and the address bar's
-  shield get "Allow ads on this site", and the shield shows the page's blocked
-  count where the runtime reports one (on/off only on macOS and Linux). A list
-  the runtime refuses is left out and Settings names the rule at fault.
-- EasyList and EasyPrivacy ship with Qutty, converted at build time into
-  Safari's content-blocker format. They are pinned by revision and sha256 and
-  never fetched while Qutty runs. Their licence is CC BY-SA 3.0 (see NOTICE).
-  The build checks them the way the runtime does (no `load-context` or other
-  refused field): frame filters become plain document rules where they cannot
-  match the page itself, and first-party ones are skipped.
-
-- Saved passwords (docs/browser.md). Settings → Passwords & passkeys lists them
-  with search, Show and Copy (after a confirmation), Edit and Delete, the "Offer
-  to save passwords" switch and the "Never save" sites. Import… reads Chrome,
-  Edge, Safari, Firefox, 1Password and Bitwarden CSV exports with a preview
-  first, then offers to move the plain-text file to the Trash; Export… writes a
-  CSV behind a strong warning. Passwords used on more than one site are marked
-  (checked on this computer only). Values live in the OS secure store only. Each
-  browser profile has its own passwords; deleting a profile deletes them.
-  Filling and saving in web tiles use Denext's autofill hook (runtime
-  3.0.0-denext.44), on macOS and Linux where it runs in an isolated world;
-  Settings says whether it is available. Windows comes later.
 
 ## 0.8.36 — 2026-12-08
 
