@@ -689,6 +689,8 @@ function WorkspaceView() {
     const backend = ready ? managerRef.current?.backend : undefined;
     if (!backend || !profileKnown) return;
     void backend.passkeys.windowProfile(windowProfile).catch(() => {});
+    // Its saved passwords too (desktop/passwords.ts): Settings and the web tiles' forms.
+    void backend.passwords.windowProfile(windowProfile).catch(() => {});
   }, [ready, profileKnown, windowProfile]);
 
   useCompanion({

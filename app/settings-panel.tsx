@@ -85,6 +85,7 @@ import { BrowserSettingsSection } from "./browser-settings.tsx";
 import { SitePermissionsSection } from "./site-permissions-settings.tsx";
 import { ProfileSettingsSection } from "./profile-settings.tsx";
 import { PasskeySettingsSection } from "./passkey-settings.tsx";
+import { PasswordSettingsSection } from "./password-settings.tsx";
 import { Modal } from "./modal.tsx";
 import { MonitorSettingsSection } from "./monitor-settings.tsx";
 import { ScmSettingsSection } from "./scm-settings.tsx";
@@ -834,12 +835,20 @@ export function SettingsPanel(props: SettingsPanelProps) {
       </>
     ),
     passkeys: props.backend && (
-      <SettingsGroup title="Passkeys" testid="passkeys-section">
-        <PasskeySettingsSection
-          passkeys={props.backend.passkeys}
-          active={tab === "passkeys"}
-        />
-      </SettingsGroup>
+      <>
+        <SettingsGroup title="Passwords" testid="passwords-section">
+          <PasswordSettingsSection
+            passwords={props.backend.passwords}
+            active={tab === "passkeys"}
+          />
+        </SettingsGroup>
+        <SettingsGroup title="Passkeys" testid="passkeys-section">
+          <PasskeySettingsSection
+            passkeys={props.backend.passkeys}
+            active={tab === "passkeys"}
+          />
+        </SettingsGroup>
+      </>
     ),
     sandbox: (
       <SettingsGroup title="Shared container" testid="sandbox-section">

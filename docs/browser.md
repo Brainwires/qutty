@@ -305,6 +305,58 @@ provider hook, runtime 3.0.0-denext.42 or later).
   passkeys (Google's, for example) need Apple's browser entitlement, which Qutty
   does not have yet; passkeys Qutty made work without it.
 
+## Saved passwords
+
+Settings → Passwords & passkeys → Passwords. Qutty is the password manager of
+its web tiles.
+
+- **Where they live.** Each password is in the OS secure store (the macOS
+  Keychain, the Windows credential vault, the Linux Secret Service), in the
+  `passwords` extension's own namespace, which no page can read. The list of
+  sites, user names, dates and notes is `passwords.json` in the app-support
+  folder, and never holds a password.
+- **Per profile.** A web tile uses its window's profile's passwords, and
+  Settings lists the window's profile's. Each profile's values have their own
+  keys in the secure store; deleting a profile deletes them.
+- **Which site gets which.** A page is offered the passwords saved for its exact
+  origin first, then those of the same site (the registrable domain, from the
+  Public Suffix List: `accounts.example.com` and `example.com`). http and https
+  never mix, and a look-alike domain is another site. The page's origin is the
+  web engine's, never what the page says.
+- **Filling needs you.** A password is filled only when you click the key in a
+  field or pick an account in the chooser. It is never filled on its own when a
+  page loads: an injected or invisible form on a site you trust would otherwise
+  collect it with nobody at the keyboard. There is no setting to change that.
+- **Hints.** `autocomplete="new-password"` fields are offered a strong generated
+  password (20 characters by default, no look-alike characters, within the
+  field's `minlength`, `maxlength` and `pattern`); `one-time-code` fields are
+  left alone.
+- **Saving.** After you sign in, Qutty asks "Save password for <site>?" with
+  Save, Never for this site, and Not now; a changed password asks to update. The
+  Never list is in Settings. "Offer to save passwords" turns the question off.
+- **Private windows** never save and never ask to; saved passwords can still be
+  filled there.
+- **Reveal, copy and export** ask first, in the OS's own dialog. Export writes a
+  plain-text CSV (Chrome's format, which every manager imports), behind a strong
+  warning; OS user verification (Touch ID, Windows Hello) is added when the
+  runtime can ask for it.
+- **Import** reads CSV exports of Chrome, Edge, Safari, Firefox, 1Password (7
+  and 8) and Bitwarden, told apart by their header. A preview counts what is
+  new, updated or already saved, and lists the lines it skips; nothing is saved
+  until you press Import. Then Qutty offers to move the CSV, which holds every
+  password in plain text, to the Trash.
+- **Reuse check.** Passwords used on more than one site are marked. The check
+  runs on this computer only; nothing is sent anywhere.
+
+**Autofill needs a runtime update:** Denext's autofill hook (runtime
+3.0.0-denext.44 and the Denext release after 4.26). The runtime finds the login
+forms and draws the key icon and the account chooser (labels only); Qutty only
+decides. Qutty installs it only where the hook's script runs in an isolated
+world, which page script cannot reach: macOS (forms in cross-origin frames too,
+each by its frame's own origin) and Linux (forms in same-site frames). Windows
+comes later. Settings → Passwords & passkeys says which applies. An answer the
+runtime refuses is logged, and its fill is not tried again.
+
 ## For developers
 
 - `lib/web/url.ts`: the address heuristics (`addressToUrl`, `looksLikeAddress`)
@@ -348,3 +400,13 @@ provider hook, runtime 3.0.0-denext.42 or later).
   `/` as `.`).
 - `app/start-page.tsx`, `app/history-dialog.tsx`, `app/browser-settings.tsx`,
   `app/profile-settings.tsx`, `app/use-profiles.ts`.
+
+- `lib/passwords/`: saved passwords: the store and vault (`store.ts`), matching
+  (`match.ts`), the generator, CSV import and export (`csv.ts`), the reuse
+  check, the save flow (`flow.ts`), autofill (`autofill.ts`) and the autofill
+  hook's events and answers (`hook.ts`, Denext's final contract).
+  `desktop/passwords.ts` is the extension (a service per profile, the window
+  profiles, `installAutofill`: the capability gate, routing by window,
+  refusals); `app/password-settings.tsx` the Settings section. Value keys are
+  `profileSecretKey(profile, "password.<id>")`, with an index per profile so a
+  deleted profile's values can be wiped.

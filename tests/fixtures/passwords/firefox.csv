@@ -1,0 +1,4 @@
+"url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"
+"https://example.com","ada@example.com","Fixture-Pass-1",,"https://example.com","{1}","1700000000000","1700000000000","1700000000000"
+"https://router.example.com","admin","Fixture-Pass-6","Router",,"{2}","1","1","1"
+"chrome://FirefoxAccounts","ada","Fixture-Pass-7",,,"{3}","1","1","1"

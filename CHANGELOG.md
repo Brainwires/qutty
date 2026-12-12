@@ -70,6 +70,18 @@
   refused field): frame filters become plain document rules where they cannot
   match the page itself, and first-party ones are skipped.
 
+- Saved passwords (docs/browser.md). Settings → Passwords & passkeys lists them
+  with search, Show and Copy (after a confirmation), Edit and Delete, the "Offer
+  to save passwords" switch and the "Never save" sites. Import… reads Chrome,
+  Edge, Safari, Firefox, 1Password and Bitwarden CSV exports with a preview
+  first, then offers to move the plain-text file to the Trash; Export… writes a
+  CSV behind a strong warning. Passwords used on more than one site are marked
+  (checked on this computer only). Values live in the OS secure store only. Each
+  browser profile has its own passwords; deleting a profile deletes them.
+  Filling and saving in web tiles use Denext's autofill hook (runtime
+  3.0.0-denext.44), on macOS and Linux where it runs in an isolated world;
+  Settings says whether it is available. Windows comes later.
+
 ## 0.8.36 — 2026-12-08
 
 - Passkey keys live in the Secure Enclave on macOS (signed with a keychain
