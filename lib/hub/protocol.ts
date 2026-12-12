@@ -169,6 +169,8 @@ export const TILE_TOOLS = [
   "wait_for_message",
   "read_screen",
   "read_scrollback",
+  "wait_for_output",
+  "wait_for_events",
   "read_page",
   "ask_user",
 ] as const;

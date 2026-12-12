@@ -31,6 +31,7 @@ import {
   type WaitDetail,
 } from "./hooks.ts";
 import type { ScrollbackPage } from "./mirror.ts";
+import { clipOutputChunk, HubEventStream } from "./events.ts";
 import type { TileWorktree } from "../scm/worktree-info.ts";
 import { type WebTileReport, WebTiles } from "./web-tiles.ts";
 import type { PageRequest } from "../web/page-script.ts";
@@ -170,14 +171,17 @@ export class HubCore {
   readonly mailboxes: Mailboxes;
   /** The windows' web tiles, in the registry as `web-<n>`. */
   readonly webTiles: WebTiles;
+  /** Sequenced hub event stream (`tile-open`, `tile-close`, `status`, `output`, `message`). */
+  readonly events = new HubEventStream();
   #env: HubEnv;
   #asks = new Map<string, OpenAsk>();
   #nextAsk = 0;
+  #seenTiles = new Map<string, TileInfo>();
 
   constructor(env: HubEnv) {
     this.#env = env;
     this.registry = new Registry(
-      () => this.#env.changed(this.snapshot()),
+      () => this.#onRegistryChange(),
       (cwd) => this.#env.worktreeOf?.(cwd),
     );
     this.mailboxes = new Mailboxes((owner) => {
@@ -188,6 +192,49 @@ export class HubCore {
       }
     });
     this.webTiles = new WebTiles(this.registry, (id) => this.removeTile(id));
+  }
+
+  #onRegistryChange(): void {
+    const snap = this.snapshot();
+    const next = new Map<string, TileInfo>();
+    for (const tile of snap.tiles) {
+      next.set(tile.id, tile);
+      const prev = this.#seenTiles.get(tile.id);
+      if (!prev) {
+        this.events.emit({
+          type: "tile-open",
+          tileId: tile.id,
+          name: tile.name,
+          tile,
+        });
+      } else if (prev.status !== tile.status || prev.note !== tile.note) {
+        this.events.emit({
+          type: "status",
+          tileId: tile.id,
+          name: tile.name,
+          status: tile.status,
+          previous: prev.status,
+          ...(tile.note !== undefined ? { note: tile.note } : {}),
+        });
+      }
+    }
+    for (const [id, prev] of this.#seenTiles) {
+      if (!next.has(id)) {
+        this.events.emit({ type: "tile-close", tileId: id, name: prev.name });
+      }
+    }
+    this.#seenTiles = next;
+    this.#env.changed(snap);
+  }
+
+  /** Record a terminal output chunk on the event stream (for `wait_for_output` & event streams). */
+  recordOutput(tileId: string, chunk: string): void {
+    if (!chunk) return;
+    this.events.emit({
+      type: "output",
+      tileId,
+      chunk: clipOutputChunk(chunk),
+    });
   }
 
   snapshot(): HubSnapshot {
@@ -294,15 +341,23 @@ export class HubCore {
     if (recipients.length === 1 && recipients[0] === sender.id) {
       throw new HubError("a tile cannot message itself");
     }
-    return recipients.map((r) =>
-      this.mailboxes.post({
+    return recipients.map((r) => {
+      const msg = this.mailboxes.post({
         from: sender.id,
         fromName: sender.name,
         to: r,
         text,
         ...(replyTo ? { replyTo } : {}),
-      })
-    );
+      });
+      this.events.emit({
+        type: "message",
+        id: msg.id,
+        from: msg.from,
+        fromName: msg.fromName,
+        to: msg.to,
+      });
+      return msg;
+    });
   }
 
   /** The tile `target` names, unless it is a web tile (no agent reads messages there). */

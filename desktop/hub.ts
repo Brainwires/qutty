@@ -159,6 +159,13 @@ import {
 import type { AuditEntry, CompanionStatus } from "../lib/companion/protocol.ts";
 import { ScreenMirror } from "../lib/hub/mirror.ts";
 import {
+  formatEventLine,
+  type HubEventType,
+  MAX_EVENTS_LIMIT,
+  parseEventTypes,
+} from "../lib/hub/events.ts";
+import { AGENT_TOOLS, type AgentToolHost } from "../lib/hub/agent-tools.ts";
+import {
   buildToolRegistry,
   companionToolbox,
   createHubHandler,
@@ -556,6 +563,7 @@ export class HubService {
   readonly core: HubCore;
   /** The agent tiles' sessions (desktop/agent-host.ts): each one a hub tile of its own. */
   readonly agents: AgentSessions;
+  #agentTools!: AgentToolHost;
   readonly paths: HubPaths;
   readonly files: IntegrationFiles;
   readonly socketDir: string;
@@ -682,8 +690,9 @@ export class HubService {
       settings: () => this.companion.tools,
       name: () => this.companion.name,
     };
+    this.#agentTools = agentToolHost(toolDeps);
     const toolRegistry = buildToolRegistry(this.core, {
-      agents: agentToolHost(toolDeps),
+      agents: this.#agentTools,
       fetch: fetchToolHost(toolDeps),
     });
     const handler = createHubHandler(this.core, toolRegistry, {
@@ -921,6 +930,7 @@ export class HubService {
 
   data(id: string, text: string): void {
     this.#mirrors.get(id)?.write(text);
+    this.core.recordOutput(id, text);
     this.detector.data(id);
   }
 
@@ -1115,6 +1125,58 @@ export class HubService {
         error: e instanceof Error ? e.message : String(e),
       }));
       return { action: "close", reply: JSON.stringify(reply) };
+    }
+    const evReq = parseEventsLine(line);
+    if (evReq) {
+      try {
+        const tileId = evReq.tile ? this.core.tile(evReq.tile).id : undefined;
+        const { events } = await this.core.events.waitForEvents({
+          afterSeq: evReq.afterSeq,
+          filter: {
+            ...(evReq.types ? { types: evReq.types } : {}),
+            ...(tileId ? { tileId } : {}),
+          },
+          limit: evReq.limit,
+          timeoutMs: evReq.timeoutMs,
+        });
+        return {
+          action: "close",
+          reply: events.map(formatEventLine),
+        };
+      } catch (e) {
+        return {
+          action: "close",
+          reply: JSON.stringify({
+            error: e instanceof Error ? e.message : String(e),
+          }),
+        };
+      }
+    }
+    const promptReq = parsePromptLine(line);
+    if (promptReq) {
+      const tool = AGENT_TOOLS.find((t) => t.name === "prompt_agent");
+      try {
+        if (!tool) throw new HubError("prompt_agent unavailable");
+        const result = await tool.run(
+          {
+            tile: promptReq.tile,
+            text: promptReq.text,
+            wait: promptReq.wait,
+            ...(promptReq.timeoutMs !== undefined
+              ? { timeoutMs: promptReq.timeoutMs }
+              : {}),
+          },
+          this.#agentTools,
+        );
+        return { action: "close", reply: JSON.stringify(result) };
+      } catch (e) {
+        return {
+          action: "close",
+          reply: JSON.stringify({
+            error: e instanceof Error ? e.message : String(e),
+          }),
+        };
+      }
     }
     const control = parseAgentControlLine(line);
     if (control) {
@@ -1422,6 +1484,90 @@ export function parseSayLine(line: string): string[] | undefined {
   }
   return args.filter((a): a is string => typeof a === "string")
     .map((a) => a.slice(0, 2000));
+}
+
+/** A `qutty-hook events` line: `{"qutty":"events","afterSeq":0,...}`, else `undefined`. */
+export function parseEventsLine(line: string): {
+  afterSeq: number;
+  types?: HubEventType[];
+  tile?: string;
+  limit: number;
+  timeoutMs: number;
+} | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (
+    typeof v !== "object" || v === null ||
+    (v as { qutty?: unknown }).qutty !== "events"
+  ) {
+    return undefined;
+  }
+  const o = v as Record<string, unknown>;
+  let types: HubEventType[] | undefined;
+  try {
+    types = parseEventTypes(o.types);
+  } catch {
+    types = undefined;
+  }
+  const afterSeq = typeof o.afterSeq === "number" && Number.isFinite(o.afterSeq)
+    ? Math.max(0, Math.floor(o.afterSeq))
+    : 0;
+  const limit = typeof o.limit === "number" && Number.isFinite(o.limit)
+    ? Math.max(1, Math.min(MAX_EVENTS_LIMIT, Math.floor(o.limit)))
+    : MAX_EVENTS_LIMIT;
+  const timeoutMs =
+    typeof o.timeoutMs === "number" && Number.isFinite(o.timeoutMs)
+      ? Math.max(0, Math.min(120_000, Math.floor(o.timeoutMs)))
+      : 0;
+  const tile = typeof o.tile === "string" && o.tile.length <= 256
+    ? o.tile
+    : undefined;
+  return {
+    afterSeq,
+    limit,
+    timeoutMs,
+    ...(types ? { types } : {}),
+    ...(tile ? { tile } : {}),
+  };
+}
+
+/** A `qutty-hook prompt` line: `{"qutty":"prompt","tile":...,"text":...,"wait":true}`, else `undefined`. */
+export function parsePromptLine(line: string): {
+  tile: string;
+  text: string;
+  wait: boolean;
+  timeoutMs?: number;
+} | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (
+    typeof v !== "object" || v === null ||
+    (v as { qutty?: unknown }).qutty !== "prompt"
+  ) {
+    return undefined;
+  }
+  const o = v as Record<string, unknown>;
+  if (typeof o.tile !== "string" || typeof o.text !== "string") {
+    return undefined;
+  }
+  const timeoutMs =
+    typeof o.timeoutMs === "number" && Number.isFinite(o.timeoutMs)
+      ? Math.max(0, Math.min(600_000, Math.floor(o.timeoutMs)))
+      : undefined;
+  return {
+    tile: o.tile.slice(0, 256),
+    text: o.text.slice(0, 100_000),
+    wait: o.wait === true,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
 }
 
 /** A `qutty-hook` line: `{"qutty":"hook","harness":"claude","input":{…}}`, else `undefined`. */
