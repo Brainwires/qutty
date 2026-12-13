@@ -584,6 +584,16 @@ export interface LinkSettings {
    * and trackers. Offered only where the runtime can block (lib/blocking/engine.ts).
    */
   contentBlocking: BlockingMode;
+  /**
+   * Settings → Browser → "Block third-party cookies" (default on): per-partition third-party
+   * cookie blocking (Denext 4.29.0 `setWebViewPrivacyPolicy`).
+   */
+  blockThirdPartyCookies: boolean;
+  /**
+   * Settings → Browser → "Send Global Privacy Control (GPC)" (default on): sets
+   * `navigator.globalPrivacyControl = true` and `Sec-GPC: 1` where supported.
+   */
+  globalPrivacyControl: boolean;
 }
 
 /**
@@ -607,6 +617,8 @@ export const DEFAULT_LINKS: LinkSettings = {
   httpsOnly: false,
   safeBrowsing: true,
   contentBlocking: "off",
+  blockThirdPartyCookies: true,
+  globalPrivacyControl: true,
 };
 
 const EDITOR_CHOICES = new Set(["auto", "default", "tile", "custom"]);
@@ -652,6 +664,12 @@ export function sanitizeLinks(
   }
   if (isBlockingMode(r.contentBlocking)) {
     out.contentBlocking = r.contentBlocking;
+  }
+  if (typeof r.blockThirdPartyCookies === "boolean") {
+    out.blockThirdPartyCookies = r.blockThirdPartyCookies;
+  }
+  if (typeof r.globalPrivacyControl === "boolean") {
+    out.globalPrivacyControl = r.globalPrivacyControl;
   }
   return out;
 }

@@ -279,6 +279,9 @@ import type { LinkMenuItem } from "./link-menu.tsx";
 import { useUiScale } from "./use-ui-scale.ts";
 import { type AgentTilesView, useAgentTiles } from "./use-agent-tiles.tsx";
 import { AgentsMenu } from "./agents-panel.tsx";
+import { saveFile } from "denext/mobile";
+import { localPathToFileUrl } from "../lib/web/file-url.ts";
+import { bytesToBase64 } from "../lib/web/pdf.ts";
 import {
   detectWebEngine,
   IframeEngine,
@@ -828,12 +831,30 @@ function WorkspaceView() {
     reportDownload: (id, download) =>
       void managerRef.current?.backend.downloads.report(id, download)
         .catch((err) => console.warn("web tile: download not reported", err)),
+    openFileInEditor: (path) => {
+      const classified = classifyOpenedFile(path);
+      const root = parentDirectoryOf(path);
+      openEditorTile({
+        path,
+        mode: classified.editorMode,
+        ...(root ? { root } : {}),
+      });
+    },
+    savePdf: async (bytes, suggestedName) => {
+      const saved = await saveFile(bytesToBase64(bytes), {
+        suggestedName,
+        types: ["application/pdf"],
+        encoding: "base64",
+      });
+      return saved !== null;
+    },
     platform,
   }), [
     webEngine,
     cycling,
     platform,
     openWebTile,
+    openEditorTile,
     state.settings.links.home,
     state.settings.links.bookmarksBar,
     state.settings.links.httpsOnly,
@@ -935,6 +956,17 @@ function WorkspaceView() {
     state.settings.links.contentBlocking,
     isDesktop() && profileKnown,
   );
+  // Per-partition privacy controls: third-party cookie blocking + Global Privacy Control (Denext 4.29.0).
+  const { blockThirdPartyCookies, globalPrivacyControl } = state.settings.links;
+  useEffect(() => {
+    if (!webEngine?.setPrivacyPolicy) return;
+    void webEngine.setPrivacyPolicy({
+      blockThirdPartyCookies,
+      globalPrivacyControl,
+    }).catch((err) =>
+      console.warn("web tile: privacy policy update failed", err)
+    );
+  }, [webEngine, blockThirdPartyCookies, globalPrivacyControl]);
   // Qutty's passkeys answer this window's web tiles with its profile's (desktop/passkeys.ts):
   // until the backend is told, they get the engine's own WebAuthn.
   useEffect(() => {
@@ -2091,13 +2123,23 @@ function WorkspaceView() {
     if (prev && prev.path === trimmed && now - prev.at < 2000) return;
     lastOsOpenedRef.current = { path: trimmed, at: now };
     const classified = classifyOpenedFile(trimmed);
+    // Open local HTML documents directly in a native web tile via scoped `file://` URL when
+    // Denext 4.29.0's `fileUrl` capability is available; users can 1-click "Edit in Qutty Editor"
+    // from the Browser menu or Site Settings popover.
+    if (classified.isHtml && webEngine?.capabilities.fileUrl) {
+      const fileUrl = localPathToFileUrl(trimmed);
+      if (fileUrl) {
+        void openWebTile(fileUrl);
+        return;
+      }
+    }
     const root = parentDirectoryOf(trimmed);
     openEditorTile({
       path: trimmed,
       mode: classified.editorMode,
       ...(root ? { root } : {}),
     });
-  }, [openEditorTile]);
+  }, [openEditorTile, openWebTile, webEngine]);
 
   // Files handed to Qutty directly by the OS (macOS Finder "Open With → Qutty", double-click on
   // an associated document, or drag onto the Dock icon) arrive via Denext's `onOpenFile`.

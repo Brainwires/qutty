@@ -111,7 +111,16 @@ export default {
     // Denext never lets one load the app's own origin. The views do their own networking in the
     // engine (WKWebView / CEF), so they need no Deno `net` permission: `netConnect` below stays
     // as it is.
-    webViews: { limit: 16 },
+    // Denext 4.29.0 / runtime 3.0.0-denext.46 unlocks:
+    // - `allowFileUrls`: native scoped `file://` loading for local HTML documents
+    // - `allowInspectable`: runtime per-view DevTools / Web Inspector in release builds
+    // - `allowCertBypass`: user-confirmed bypass from the TLS certificate error interstitial
+    webViews: {
+      limit: 16,
+      allowFileUrls: true,
+      allowInspectable: true,
+      allowCertBypass: true,
+    },
     capabilities: {
       // The PTY backend (the runtime's `Deno.openPty`) runs in the app's Deno process:
       // `desktop/pty.ts`. The SSH

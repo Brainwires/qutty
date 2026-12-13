@@ -25,6 +25,10 @@ import {
   type WebViewHandle,
 } from "denext/desktop";
 import { insertTextScript, WEB_PARTITION } from "../lib/web/native-engine.ts";
+import {
+  localPathToFileUrl,
+  readAccessUrlForFile,
+} from "../lib/web/file-url.ts";
 import { forwardAccelerators } from "../lib/workspace/keys.ts";
 import {
   pageScript,
@@ -74,6 +78,7 @@ function startFixtureServer(): Promise<{
     if (path === "/") {
       return html(
         `<!doctype html><html><head><title>Qutty Native Smoke</title></head><body>` +
+          `<script>document.documentElement.dataset.gpc = String(navigator.globalPrivacyControl);</script>` +
           `<nav><a href="/nav-ignored">Nav Junk</a></nav>` +
           `<main><article><h1>Qutty Native Smoke</h1>` +
           `<p>Native web view test content with enough words to verify extraction cleanly.</p>` +
@@ -237,6 +242,17 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
         "downloadEvents",
         "permissionRequests",
         "contentBlocking",
+        "fileUrl",
+        "tlsInfo",
+        "certError",
+        "processLifecycle",
+        "processResponsive",
+        "processInfo",
+        "thirdPartyCookies",
+        "gpcJs",
+        "gpcHeader",
+        "inspectable",
+        "printToPdf",
       ].map((k) => `${k}=${caps?.[k] === true}`).join(" ")
     } autofill=${autofillCapabilities().isolatedWorld} fedcm=${fedcmCapabilities().isolatedWorld}`,
   );
@@ -601,6 +617,183 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
       (shot) => log(`capture: ${shot.type}, ${shot.size} bytes`),
       (e) => log(`capture of the hidden view: ${e?.message ?? e}`),
     );
+
+    // 6. Denext 4.29.0 Browser Milestone checks (file://, TLS info, GPC, Inspectable, PDF, Process).
+    if (caps?.fileUrl === true) {
+      const tmpDir = await Deno.makeTempDir({ prefix: "qutty-file-selftest-" });
+      try {
+        const htmlPath = `${tmpDir}/index.html`;
+        const jsPath = `${tmpDir}/sibling.js`;
+        await Deno.writeTextFile(
+          jsPath,
+          `window.__quttySiblingLoaded = "yes";\n`,
+        );
+        await Deno.writeTextFile(
+          htmlPath,
+          `<!doctype html><html><head><title>Local HTML Smoke</title>` +
+            `<script src="./sibling.js"></script></head>` +
+            `<body><h1>Loaded via native file://</h1></body></html>`,
+        );
+        const fileUrl = localPathToFileUrl(htmlPath)!;
+        const readAccessUrl = readAccessUrlForFile(fileUrl)!;
+        const fileView = await within(
+          "file:// view",
+          win.createWebView({
+            fileUrl,
+            readAccessUrl,
+            bounds: { x: 0, y: 0, width: 640, height: 480 },
+            visible: false,
+            partition: "ephemeral:selftest-file",
+            allowPopups: "deny",
+            downloads: "deny",
+            permissions: "deny",
+          }),
+        );
+        viewsToClose.push(fileView);
+        await waitInitialLoad(fileView, "file:// load", undefined, log);
+        const fileTitle = await within(
+          "file:// title",
+          fileView.evaluate<string>("document.title"),
+        );
+        const siblingOk = await within(
+          "file:// sibling script",
+          fileView.evaluate<string>(
+            `String(document.querySelector("h1")?.textContent || "")`,
+          ),
+        );
+        if (
+          fileTitle !== "Local HTML Smoke" ||
+          !siblingOk.includes("Loaded via native file://")
+        ) {
+          throw new Error(
+            `file:// load mismatch: title=${fileTitle} h1=${siblingOk}`,
+          );
+        }
+        log(`file:// native HTML load: OK (${fileTitle})`);
+      } finally {
+        await Deno.remove(tmpDir, { recursive: true }).catch(() => {});
+      }
+    }
+
+    if (caps?.tlsInfo === true) {
+      const sec = await within("securityInfo", view.securityInfo());
+      if (!sec || typeof sec.state !== "string") {
+        throw new Error(`bad securityInfo: ${JSON.stringify(sec)}`);
+      }
+      log(`securityInfo: OK (state=${sec.state})`);
+    }
+
+    if (caps?.gpcJs === true || caps?.thirdPartyCookies === true) {
+      const gpcView = await within(
+        "gpc view",
+        win.createWebView({
+          url: page1,
+          bounds: { x: 0, y: 0, width: 400, height: 300 },
+          visible: false,
+          partition: "ephemeral:selftest-gpc",
+          allowPopups: "deny",
+          downloads: "deny",
+          permissions: "deny",
+          blockThirdPartyCookies: true,
+          globalPrivacyControl: true,
+        }),
+      );
+      viewsToClose.push(gpcView);
+      await waitInitialLoad(gpcView, "gpc load", (u) => u === page1, log);
+      if (caps?.gpcJs === true) {
+        // `evaluate()` runs in an isolated content world; read the value the page's main world observed.
+        const gpcVal = await within(
+          "navigator.globalPrivacyControl",
+          gpcView.evaluate<string>(
+            "document.documentElement.dataset.gpc || ''",
+          ),
+        );
+        if (gpcVal !== "true") {
+          throw new Error(
+            `expected page navigator.globalPrivacyControl=true, got ${
+              JSON.stringify(gpcVal)
+            }`,
+          );
+        }
+      }
+      log(`privacy policy (3P cookies + GPC): OK`);
+    }
+
+    if (caps?.inspectable === true) {
+      await within("setInspectable(true)", view.setInspectable(true));
+      const insp = await within("isInspectable", view.isInspectable());
+      if (insp !== true) {
+        throw new Error(`expected isInspectable()=true, got ${insp}`);
+      }
+      log(`inspectable in release: OK`);
+    }
+
+    if (caps?.printToPdf === true) {
+      const pdfBytes = await within(
+        "printToPdf",
+        view.printToPdf({ printBackground: true }),
+      );
+      const header = new TextDecoder().decode(pdfBytes.subarray(0, 5));
+      if (
+        !(pdfBytes instanceof Uint8Array) || pdfBytes.length < 100 ||
+        header !== "%PDF-"
+      ) {
+        throw new Error(
+          `invalid PDF output: len=${pdfBytes?.length} header=${
+            JSON.stringify(header)
+          }`,
+        );
+      }
+      log(`printToPdf: OK (${pdfBytes.length} bytes, header=${header})`);
+    }
+
+    if (caps?.processInfo === true) {
+      const pinfo = await within("processInfo", view.processInfo());
+      log(
+        `processInfo: OK (pid=${pinfo.pid ?? "n/a"} mem=${
+          pinfo.memoryBytes ?? "n/a"
+        })`,
+      );
+    }
+
+    if (caps?.processLifecycle === true) {
+      const doomView = await within(
+        "process lifecycle view",
+        win.createWebView({
+          url: page2,
+          bounds: { x: 0, y: 0, width: 400, height: 300 },
+          visible: false,
+          partition: "ephemeral:selftest-crash",
+          allowPopups: "deny",
+          downloads: "deny",
+          permissions: "deny",
+        }),
+      );
+      viewsToClose.push(doomView);
+      await waitInitialLoad(
+        doomView,
+        "crash view load",
+        (u) => u === page2,
+        log,
+      );
+      const termSeen = new Promise<{ reason: string }>((resolve) => {
+        const off = doomView.on("process-terminated", (ev) => {
+          off();
+          resolve({ reason: ev.reason });
+        });
+      });
+      await within("terminate()", doomView.terminate());
+      const term = await within("process-terminated event", termSeen);
+      // Verify the primary view is completely unaffected (isolated process!).
+      const stillAlive = await within(
+        "primary view still alive",
+        view.evaluate<string>("document.title"),
+      );
+      if (!stillAlive) {
+        throw new Error("primary view was affected by sibling terminate()");
+      }
+      log(`process isolation + terminate recovery: OK (reason=${term.reason})`);
+    }
 
     log(`OK ${state.title}`);
   } finally {

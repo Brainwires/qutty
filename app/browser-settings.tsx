@@ -207,6 +207,38 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
       <label class="field field-check">
         <input
           type="checkbox"
+          data-testid="setting-browser-block-3p-cookies"
+          checked={settings.blockThirdPartyCookies}
+          onChange={(e) =>
+            onChange({
+              blockThirdPartyCookies: (e.target as HTMLInputElement).checked,
+            })}
+        />
+        <span class="field-label">Block third-party cookies</span>
+      </label>
+      <span class="field-hint">
+        Prevent cross-site tracking cookies in this profile's web tiles while
+        keeping first-party logins working.
+      </span>
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-browser-gpc"
+          checked={settings.globalPrivacyControl}
+          onChange={(e) =>
+            onChange({
+              globalPrivacyControl: (e.target as HTMLInputElement).checked,
+            })}
+        />
+        <span class="field-label">Send Global Privacy Control (GPC)</span>
+      </label>
+      <span class="field-hint">
+        Signal websites not to sell or share your data via{" "}
+        <code>Sec-GPC: 1</code> and <code>navigator.globalPrivacyControl</code>.
+      </span>
+      <label class="field field-check">
+        <input
+          type="checkbox"
           data-testid="setting-links-notify-downloads"
           checked={settings.notifyDownloads}
           onChange={(e) =>

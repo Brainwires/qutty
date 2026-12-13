@@ -15,6 +15,16 @@ import {
   siteHasRememberedPermissions,
   sitePermissionRows,
 } from "../lib/web/site-permissions.ts";
+import { isLocalHtmlFileUrl, localHtmlFilePath } from "../lib/web/file-url.ts";
+import {
+  certificateCommonName,
+  certificateIssuerName,
+  certValidityStatus,
+  formatCertDate,
+  formatProcessMemory,
+  securityBadgeOf,
+  type WebCertificateInfo,
+} from "../lib/web/security.ts";
 import { hostLabel, parseWebUrl } from "../lib/web/url.ts";
 import { zoomLabel } from "../lib/web/zoom.ts";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
@@ -47,9 +57,16 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
   useHtmlOverlay();
   const { view } = props;
   const parsed = parseWebUrl(view.url);
+  const localPath = isLocalHtmlFileUrl(view.url)
+    ? localHtmlFilePath(view.url)
+    : null;
+  const badge = securityBadgeOf(view.url, view.securityInfo);
   const stored = useSynced(sitePermissionsStore);
   const ref = useRef<HTMLDivElement | null>(null);
   const [cleared, setCleared] = useState(false);
+  const [certOpen, setCertOpen] = useState(false);
+  const [chainIdx, setChainIdx] = useState(0);
+  const [copiedCert, setCopiedCert] = useState<"fp" | "pem" | null>(null);
   const pos = usePopoverPosition(ref, props.anchor, "left");
   const closeRef = useRef(props.onClose);
   closeRef.current = props.onClose;
@@ -60,11 +77,22 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
     ref.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
   }, []);
 
-  if (!parsed) return null;
-  const secure = parsed.protocol === "https:";
+  if (!badge) return null;
+  const secure = badge.kind === "secure";
   const host = hostLabel(view.url);
-  const rows = sitePermissionRows(stored, view.url);
-  const hasRemembered = siteHasRememberedPermissions(stored, view.url);
+  const rows = parsed ? sitePermissionRows(stored, view.url) : [];
+  const hasRemembered = parsed
+    ? siteHasRememberedPermissions(stored, view.url)
+    : false;
+  const secInfo = view.securityInfo;
+  const chain: readonly WebCertificateInfo[] = secInfo?.chain?.length
+    ? secInfo.chain
+    : secInfo?.certificate
+    ? [secInfo.certificate]
+    : [];
+  const activeCert = chain[Math.min(chainIdx, Math.max(0, chain.length - 1))];
+  const proc = view.processInfo;
+  const procMem = formatProcessMemory(proc?.memoryBytes);
 
   const onPermissionChange = (kind: string, decision: PermissionDecision) => {
     recordIf(
@@ -82,6 +110,7 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
       aria-label={`Site settings for ${host}`}
       data-testid="site-popover"
       data-secure={secure ? "true" : "false"}
+      data-security-state={badge.kind}
       style={{
         left: `${pos?.left ?? -9999}px`,
         top: `${pos?.top ?? -9999}px`,
@@ -97,7 +126,10 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
       }}
     >
       <div class="site-popover-head">
-        <span class="site-popover-host" title={parsed.origin}>
+        <span
+          class="site-popover-host"
+          title={parsed?.origin ?? localPath ?? view.url}
+        >
           {host}
         </span>
         <button
@@ -112,64 +144,189 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
       </div>
 
       <div
-        class={`site-popover-security${secure ? " is-secure" : " is-insecure"}`}
+        class={`site-popover-security${
+          badge.kind === "secure"
+            ? " is-secure"
+            : badge.kind === "local-file"
+            ? " is-file"
+            : " is-insecure"
+        }`}
         data-testid="site-info-security"
       >
-        <WebIcon name={secure ? "lock" : "warn"} size={13} />
+        <WebIcon name={badge.icon} size={13} />
         <div class="site-popover-sec-text">
-          <div class="site-popover-sec-title">
-            {secure ? "Connection is secure" : "Connection is not secure"}
-          </div>
-          <div class="site-popover-sec-hint">
-            {secure
-              ? "Your connection to this site is encrypted (HTTPS)."
-              : "Information sent on this page is not encrypted."}
-          </div>
+          <div class="site-popover-sec-title">{badge.title}</div>
+          <div class="site-popover-sec-hint">{badge.detail}</div>
         </div>
       </div>
 
-      <div class="site-popover-section" data-testid="site-info-permissions">
-        <div class="site-popover-label">Permissions</div>
-        {rows.map((row) => (
-          <label class="site-popover-row" key={row.kind}>
-            <span>{permissionName(row.kind)}</span>
-            <select
-              data-testid="site-info-perm-select"
-              data-kind={row.kind}
-              aria-label={permissionName(row.kind)}
-              disabled={view.privateWindow}
-              value={row.decision}
-              onChange={(e) =>
-                onPermissionChange(
-                  row.kind,
-                  (e.target as HTMLSelectElement).value as PermissionDecision,
-                )}
-            >
-              <option value="ask">Ask (default)</option>
-              <option value="allow">Allow</option>
-              <option value="deny">Block</option>
-            </select>
-          </label>
-        ))}
-        {view.privateWindow && (
-          <div class="site-popover-hint" data-testid="site-info-private-hint">
-            Private window: site permissions are not saved.
-          </div>
-        )}
-        {!view.privateWindow && hasRemembered && (
+      {chain.length > 0 && activeCert && (
+        <div class="site-popover-cert" data-testid="site-info-cert">
           <button
             type="button"
-            class="btn-quiet site-popover-reset"
-            data-testid="site-info-reset-perms"
+            class="btn-quiet site-popover-cert-toggle"
+            data-testid="site-info-cert-toggle"
+            aria-expanded={certOpen}
             onClick={() =>
-              sitePermissionsStore.set(
-                forgetPermission(sitePermissionsStore.get(), view.url),
+              setCertOpen((v) =>
+                !v
               )}
           >
-            Reset permissions
+            {certOpen ? "Hide certificate" : "View certificate"}
           </button>
-        )}
-      </div>
+          {certOpen && (
+            <div class="web-cert-viewer" data-testid="site-info-cert-viewer">
+              {chain.length > 1 && (
+                <div
+                  class="web-cert-chain"
+                  role="tablist"
+                  aria-label="Certificate chain"
+                >
+                  {chain.map((c, idx) => (
+                    <button
+                      type="button"
+                      role="tab"
+                      key={c.sha256Fingerprint || idx}
+                      aria-selected={idx === chainIdx}
+                      class={`web-cert-chain-btn${
+                        idx === chainIdx ? " is-active" : ""
+                      }`}
+                      onClick={() => setChainIdx(idx)}
+                    >
+                      {idx === 0
+                        ? "Leaf"
+                        : idx === chain.length - 1
+                        ? "Root"
+                        : `CA ${idx}`}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <dl class="web-cert-grid">
+                <dt>Subject</dt>
+                <dd title={activeCert.subject}>
+                  {certificateCommonName(activeCert)}
+                </dd>
+                <dt>Issuer</dt>
+                <dd title={activeCert.issuer}>
+                  {certificateIssuerName(activeCert)}
+                </dd>
+                <dt>Status</dt>
+                <dd>
+                  {certValidityStatus(activeCert) === "valid"
+                    ? "Valid"
+                    : certValidityStatus(activeCert) === "expired"
+                    ? "Expired"
+                    : certValidityStatus(activeCert) === "not_yet_valid"
+                    ? "Not yet valid"
+                    : "Unknown"}
+                </dd>
+                <dt>Valid From</dt>
+                <dd>{formatCertDate(activeCert.validFromMs)}</dd>
+                <dt>Valid Until</dt>
+                <dd>{formatCertDate(activeCert.validToMs)}</dd>
+                <dt>SHA-256</dt>
+                <dd class="web-cert-fp">{activeCert.sha256Fingerprint}</dd>
+              </dl>
+              <div class="web-cert-actions">
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  data-testid="site-info-cert-copy-fp"
+                  onClick={() => {
+                    view.copy(activeCert.sha256Fingerprint);
+                    setCopiedCert("fp");
+                  }}
+                >
+                  {copiedCert === "fp" ? "Copied fingerprint" : "Copy SHA-256"}
+                </button>
+                {activeCert.pem && (
+                  <button
+                    type="button"
+                    class="btn-quiet"
+                    data-testid="site-info-cert-copy-pem"
+                    onClick={() => {
+                      view.copy(activeCert.pem);
+                      setCopiedCert("pem");
+                    }}
+                  >
+                    {copiedCert === "pem" ? "Copied PEM" : "Copy PEM"}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {localPath && view.editLocalFile && (
+        <div class="site-popover-actions">
+          <button
+            type="button"
+            class="btn-quiet"
+            data-testid="site-info-edit-file"
+            onClick={() => {
+              props.onClose();
+              view.editLocalFile?.();
+            }}
+          >
+            Edit in Qutty Editor
+          </button>
+        </div>
+      )}
+
+      {proc && (proc.pid !== undefined || procMem) && (
+        <div class="site-popover-proc" data-testid="site-info-process">
+          Isolated renderer process
+          {proc.pid !== undefined ? ` · PID ${proc.pid}` : ""}
+          {procMem ? ` · ${procMem}` : ""}
+        </div>
+      )}
+
+      {parsed && (
+        <div class="site-popover-section" data-testid="site-info-permissions">
+          <div class="site-popover-label">Permissions</div>
+          {rows.map((row) => (
+            <label class="site-popover-row" key={row.kind}>
+              <span>{permissionName(row.kind)}</span>
+              <select
+                data-testid="site-info-perm-select"
+                data-kind={row.kind}
+                aria-label={permissionName(row.kind)}
+                disabled={view.privateWindow}
+                value={row.decision}
+                onChange={(e) =>
+                  onPermissionChange(
+                    row.kind,
+                    (e.target as HTMLSelectElement).value as PermissionDecision,
+                  )}
+              >
+                <option value="ask">Ask (default)</option>
+                <option value="allow">Allow</option>
+                <option value="deny">Block</option>
+              </select>
+            </label>
+          ))}
+          {view.privateWindow && (
+            <div class="site-popover-hint" data-testid="site-info-private-hint">
+              Private window: site permissions are not saved.
+            </div>
+          )}
+          {!view.privateWindow && hasRemembered && (
+            <button
+              type="button"
+              class="btn-quiet site-popover-reset"
+              data-testid="site-info-reset-perms"
+              onClick={() =>
+                sitePermissionsStore.set(
+                  forgetPermission(sitePermissionsStore.get(), view.url),
+                )}
+            >
+              Reset permissions
+            </button>
+          )}
+        </div>
+      )}
 
       {view.blocking && (
         <div class="site-popover-zoom" data-testid="site-info-blocking">

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.8.44 — 2026-12-13
+
+- Upgraded Denext to `4.29.0` (pinned desktop runtime `3.0.0-denext.46`),
+  unlocking six major native browser capabilities across macOS WKWebView,
+  Windows WebView2, and Linux WebKitGTK:
+- Native local `file://` HTML loading: opening `.html`/`.htm`/`.xhtml`/`.svg`
+  files from Finder/Explorer/CLI or typing a local HTML `file://` URL in the
+  address bar now opens directly in a native web tile with scoped sibling
+  directory read access (`desktop.webViews.allowFileUrls`, never widening to `/`
+  or home directories, and strictly refusing non-HTML system files like
+  `/etc/passwd`), plus a one-click **Edit in Qutty Editor** action in the
+  Browser menu and Site Settings popover.
+- TLS security indicator, Certificate Viewer & Certificate Error Interstitial:
+  the address bar security badge now reflects live TLS state (`secure`, `mixed`,
+  `insecure`, or local `File`), Site Settings shows negotiated TLS
+  protocol/cipher with an interactive **Certificate Viewer** (Subject, Issuer,
+  validity dates/status, full chain switcher, SHA-256 fingerprint & PEM copy),
+  and TLS failures present an interceptable **Certificate Error Interstitial**
+  with error diagnostics, **Back to safety**, and an **Advanced → Proceed
+  (unsafe)** bypass (`desktop.webViews.allowCertBypass`).
+- Third-party cookie blocking & Global Privacy Control (GPC): per-partition
+  privacy controls enabled by default in **Settings → Links & web → Browser**
+  (`setWebViewPrivacyPolicy`, blocking cross-site tracking cookies and sending
+  `Sec-GPC: 1` + `navigator.globalPrivacyControl = true`).
+- Per-tile process isolation & crash/hang recovery: each web tile runs in its
+  own isolated renderer process (shown with PID & memory in Site Settings); if a
+  page hangs, an **Unresponsive** banner offers **Wait** or **Reload Process**,
+  and if a process crashes, an **Aw, Snap!** recovery card lets you cleanly
+  recreate that tile's process without affecting any other tile.
+- Inspect Element in release builds: runtime per-view Web Inspector / DevTools
+  is now enabled in packaged release builds
+  (`desktop.webViews.allowInspectable`) via page context menu (**Inspect
+  Element**), Browser menu, and OS DevTools shortcuts (`⌘⌥I` / `Ctrl+Shift+I` /
+  `F12`).
+- Save Page as PDF: added **Save Page as PDF…** to the Browser menu and page
+  context menu using native `printToPdf` + OS save panel.
+
 ## 0.8.43 — 2026-12-12
 
 - Default document opener & OS file associations: register Qutty as the OS

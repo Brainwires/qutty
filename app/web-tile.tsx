@@ -52,9 +52,21 @@ import type {
   WebEngine,
   WebLoadState,
   WebPermissionRequest,
+  WebProcessInfo,
+  WebProcessTerminated,
   WebViewEventMap,
   WebViewHandle,
 } from "../lib/web/engine.ts";
+import { isLocalHtmlFileUrl, localHtmlFilePath } from "../lib/web/file-url.ts";
+import { suggestedPdfFilename } from "../lib/web/pdf.ts";
+import {
+  certificateCommonName,
+  certificateIssuerName,
+  formatCertDate,
+  formatCertErrorReason,
+  type WebCertError,
+  type WebSecurityInfo,
+} from "../lib/web/security.ts";
 import {
   applyDownload,
   dismissDownload,
@@ -219,6 +231,10 @@ export interface WebTileHooks {
   reportDownload?(id: string, download: WebDownload): void;
   /** The OS, for the words the tile uses ("Show in Finder"). */
   platform?: "mac" | "other" | "win";
+  /** Open a local HTML file being previewed in this web tile in Qutty's Built-in Editor. */
+  openFileInEditor?(path: string): void;
+  /** Save raw PDF bytes from `printToPdf()` via the OS save dialog. */
+  savePdf?(bytes: Uint8Array, suggestedName: string): Promise<boolean>;
 }
 
 /** Where a web tile is, as its frame knows it (app/tile-cluster.tsx). */
@@ -286,9 +302,47 @@ export interface WebTileView {
   /** Reload past the cache. */
   reloadHard(): void;
   /** What the engine can do beyond showing the page. */
-  can: { zoom: boolean; find: boolean; print: boolean; devTools: boolean };
+  can: {
+    zoom: boolean;
+    find: boolean;
+    print: boolean;
+    printToPdf: boolean;
+    devTools: boolean;
+    tlsInfo: boolean;
+    processInfo: boolean;
+  };
   print(): void;
+  /** Render the current page to PDF bytes and open the OS save dialog. */
+  savePdf(): void;
+  /** `true` while a PDF export is in flight. */
+  pdfSaving: boolean;
   devTools(): void;
+  /** Live TLS / certificate metadata reported by the native engine (Denext 4.29.0). */
+  securityInfo: WebSecurityInfo | null;
+  /** Pending interceptable TLS certificate error (shows the interstitial). */
+  certError: WebCertError | null;
+  /** Refuse the pending certificate error and return to safety. */
+  certErrorBack(): void;
+  /** Explicitly bypass the pending certificate error for this navigation. */
+  certErrorProceed(): void;
+  /** Renderer process termination state (`null` while alive). */
+  crashed: WebProcessTerminated | null;
+  /** Recreate this tile's isolated native webview after a renderer crash. */
+  reloadCrashed(): void;
+  /** Navigate to Home / Start Page after a renderer crash. */
+  goHomeAfterCrash(): void;
+  /** Renderer process is currently hung / unresponsive. */
+  unresponsive: boolean;
+  /** Dismiss the unresponsive banner and keep waiting. */
+  waitUnresponsive(): void;
+  /** Terminate the hung renderer process and reload cleanly. */
+  terminateUnresponsive(): void;
+  /** Latest renderer process info (PID / resident memory), if supported. */
+  processInfo: WebProcessInfo | null;
+  /** Query fresh renderer process info (called when opening Site Settings). */
+  refreshProcessInfo(): void;
+  /** When viewing a local HTML `file://` page, open it in Qutty's Built-in Editor. */
+  editLocalFile?: () => void;
   /** The find bar: open, its text, and the matches the engine reported. */
   find: FindState;
   setFind(patch: Partial<FindState>): void;
@@ -575,6 +629,16 @@ export function useWebTile(
   const [safeBrowsingWarning, setSafeBrowsingWarning] = useState<
     SafeBrowsingWarning | null
   >(initialSafeHit);
+  const [securityInfo, setSecurityInfo] = useState<WebSecurityInfo | null>(
+    null,
+  );
+  const [certError, setCertError] = useState<WebCertError | null>(null);
+  const [crashed, setCrashed] = useState<WebProcessTerminated | null>(null);
+  const [unresponsive, setUnresponsive] = useState(false);
+  const [processInfo, setProcessInfo] = useState<WebProcessInfo | null>(null);
+  const [pdfSaving, setPdfSaving] = useState(false);
+  // Bumped to cleanly recreate the isolated native webview after a renderer crash.
+  const [mountGen, setMountGen] = useState(0);
   const [view, setView] = useState<ViewState>({
     url: initialUpgrade.url,
     load: "loading",
@@ -649,7 +713,7 @@ export function useWebTile(
   }, []);
   const readerOpen = reader.status !== "off" || source.status !== "off";
   const covered = layout.occluded || readerOpen || httpsWarning !== null ||
-    safeBrowsingWarning !== null ||
+    safeBrowsingWarning !== null || certError !== null || crashed !== null ||
     (native && (overlaysOpen || areaCovered));
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
@@ -657,7 +721,7 @@ export function useWebTile(
   zRef.current = layout.z;
   /** The page should have the keyboard (native): the tile is focused, shown, and no cycle runs. */
   const wantsPage = native && focused && shown && !readerOpen &&
-    httpsWarning === null &&
+    httpsWarning === null && certError === null && crashed === null &&
     hooks?.cycling !== true;
   const wantsPageRef = useRef(wantsPage);
   wantsPageRef.current = wantsPage;
@@ -765,7 +829,33 @@ export function useWebTile(
             );
             // Its chip's favicon, read from the page once per origin.
             if (engine.capabilities.evaluate) readFavicon(v, e.url);
+            // Refresh live TLS / certificate info on load completion.
+            if (engine.capabilities.tlsInfo && v.securityInfo) {
+              void v.securityInfo().then(
+                (info) => live && setSecurityInfo(info),
+                () => {},
+              );
+            }
           }
+        }),
+        v.on("security-changed", (info) => {
+          if (live) setSecurityInfo(info);
+        }),
+        v.on("certificate-error", (ev) => {
+          if (!live) return;
+          if (ev.state === "requested") setCertError(ev);
+          else {
+            setCertError((cur) => (cur && cur.id === ev.id ? null : cur));
+          }
+        }),
+        v.on("process-terminated", (ev) => {
+          if (!live) return;
+          setUnresponsive(false);
+          setCertError(null);
+          setCrashed(ev);
+        }),
+        v.on("responsive", (ev) => {
+          if (live) setUnresponsive(!ev.responsive);
         }),
         v.on("title", (e) => {
           report({});
@@ -845,6 +935,12 @@ export function useWebTile(
         urlRef.current = s.url;
         applyZoom(zoomOf(s.url), false);
       });
+      if (engine.capabilities.tlsInfo && v.securityInfo) {
+        void v.securityInfo().then(
+          (info) => live && setSecurityInfo(info),
+          () => {},
+        );
+      }
       void v.setZOrder(zRef.current);
       if (coveredRef.current) void v.setOccluded(true);
       if (engine.capabilities.drawsAboveHtml) {
@@ -879,9 +975,14 @@ export function useWebTile(
       void viewRef.current?.close();
       viewRef.current = null;
       setMountedView(null);
+      setSecurityInfo(null);
+      setCertError(null);
+      setUnresponsive(false);
+      setProcessInfo(null);
     };
     // `target` is read at mount only: later navigations go through the view.
-  }, [engine, embeddable, id]);
+    // `mountGen` bumps on crash recovery to cleanly remount a fresh isolated process.
+  }, [engine, embeddable, id, mountGen]);
 
   // Focused from the workspace (the bar, a shortcut, the cycle): the keyboard goes to the body,
   // and with the native engine on to the page. A tile that loses the focus gives the keyboard up.
@@ -968,6 +1069,9 @@ export function useWebTile(
   const navigate = useCallback((input: string): boolean => {
     closeReader();
     setHttpsWarning(null);
+    setCertError(null);
+    setCrashed(null);
+    setUnresponsive(false);
     pendingUpgradeRef.current = null;
     const text = input.trim();
     if (isLocalPage(text)) {
@@ -1085,8 +1189,42 @@ export function useWebTile(
     zoom: !!engine?.capabilities.zoom,
     find: !!engine?.capabilities.find,
     print: !!engine?.capabilities.print,
-    devTools: !!engine?.capabilities.devTools,
+    printToPdf: !!engine?.capabilities.printToPdf,
+    devTools: !!engine?.capabilities.devTools ||
+      !!engine?.capabilities.inspectable,
+    tlsInfo: !!engine?.capabilities.tlsInfo,
+    processInfo: !!engine?.capabilities.processInfo,
   };
+  const savePdf = useCallback(() => {
+    const v = viewRef.current;
+    const saver = hooksRef.current?.savePdf;
+    if (!v?.printToPdf || !engine?.capabilities.printToPdf || !saver) return;
+    setPdfSaving(true);
+    const filename = suggestedPdfFilename(
+      page?.title ?? "",
+      urlRef.current || target,
+    );
+    void v.printToPdf({ printBackground: true })
+      .then((bytes) => saver(bytes, filename))
+      .catch((err) => console.warn("web tile: Save Page as PDF failed", err))
+      .finally(() => setPdfSaving(false));
+  }, [engine, page?.title, target]);
+  const refreshProcessInfo = useCallback(() => {
+    const v = viewRef.current;
+    if (!v?.processInfo || !engine?.capabilities.processInfo) return;
+    void v.processInfo().then(
+      (info) => setProcessInfo(info),
+      () => {},
+    );
+  }, [engine]);
+  const reloadCrashed = useCallback(() => {
+    const dest = urlRef.current || target;
+    setCrashed(null);
+    setUnresponsive(false);
+    setCertError(null);
+    if (dest) setTarget(dest);
+    setMountGen((n) => n + 1);
+  }, [target]);
   const reloadHard = () => void viewRef.current?.reload({ ignoreCache: true });
   const runCommand = (cmd: WebKeyCommand) => {
     const v = viewRef.current;
@@ -1227,7 +1365,56 @@ export function useWebTile(
     reloadHard,
     can,
     print: () => runCommand({ kind: "print" }),
+    savePdf,
+    pdfSaving,
     devTools: () => runCommand({ kind: "devTools" }),
+    securityInfo,
+    certError,
+    certErrorBack: () => {
+      const err = certError;
+      setCertError(null);
+      if (err) {
+        void viewRef.current?.respondToCertificateError?.(err.id, false)
+          .catch(() => {});
+      }
+      if (embeddable && view.canGoBack) goBy(-1);
+      else navigate(hooksRef.current?.home || START_PAGE);
+    },
+    certErrorProceed: () => {
+      const err = certError;
+      setCertError(null);
+      if (err) {
+        void viewRef.current?.respondToCertificateError?.(err.id, true)
+          .catch((e) => console.warn("web tile: cert bypass refused", e));
+      }
+    },
+    crashed,
+    reloadCrashed,
+    goHomeAfterCrash: () => {
+      setCrashed(null);
+      navigate(hooksRef.current?.home || START_PAGE);
+    },
+    unresponsive,
+    waitUnresponsive: () => setUnresponsive(false),
+    terminateUnresponsive: () => {
+      setUnresponsive(false);
+      const v = viewRef.current;
+      if (v?.terminate && engine?.capabilities.processLifecycle) {
+        void v.terminate().catch(() => reloadCrashed());
+      } else {
+        reloadCrashed();
+      }
+    },
+    processInfo,
+    refreshProcessInfo,
+    ...(isLocalHtmlFileUrl(url) && hooks?.openFileInEditor
+      ? {
+        editLocalFile: () => {
+          const p = localHtmlFilePath(url);
+          if (p) hooksRef.current?.openFileInEditor?.(p);
+        },
+      }
+      : {}),
     find: { ...find, open: find.open && can.find },
     findFocus: findFocusTick.current,
     setFind: (patch) => {
@@ -1493,6 +1680,8 @@ export function WebBody(props: { view: WebTileView }) {
           </div>
         </div>
       )}
+      {view.certError && <CertErrorCard view={view} />}
+      {view.crashed && <CrashRecoveryCard view={view} />}
       {!view.embeddable && !view.blank && !view.startPage && !view.pending && (
         <div class="web-notice" data-testid="web-notice">
           {view.native
@@ -1519,6 +1708,133 @@ export function WebBody(props: { view: WebTileView }) {
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** TLS certificate error interstitial (Denext 4.29.0 `certificate-error`). */
+function CertErrorCard(props: { view: WebTileView }) {
+  const { view } = props;
+  const err = view.certError!;
+  const [advanced, setAdvanced] = useState(false);
+  const host = err.host || (err.url ? hostLabel(err.url) : "this site");
+  const copy = formatCertErrorReason(err.errors);
+  const cert = err.certificate;
+  return (
+    <div
+      class="web-https-warning web-cert-warning"
+      data-testid="cert-error-warning"
+      role="alertdialog"
+      aria-label="Certificate error"
+    >
+      <div class="web-https-warning-card">
+        <div class="web-https-warning-head">
+          <WebIcon name="warn" size={18} />
+          <h2>{copy.headline}</h2>
+        </div>
+        <p>
+          <strong>{host}</strong> — {copy.detail}
+        </p>
+        <div class="web-cert-error-tags" data-testid="cert-error-tags">
+          {copy.tags.map((t) => <code class="web-cert-tag" key={t}>{t}</code>)}
+        </div>
+        <div class="web-https-warning-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            data-testid="cert-error-back"
+            onClick={view.certErrorBack}
+          >
+            Back to safety
+          </button>
+          <button
+            type="button"
+            class="btn-quiet"
+            data-testid="cert-error-advanced-toggle"
+            aria-expanded={advanced}
+            onClick={() => setAdvanced((v) => !v)}
+          >
+            {advanced ? "Hide advanced" : "Advanced"}
+          </button>
+        </div>
+        {advanced && (
+          <div class="web-cert-advanced" data-testid="cert-error-advanced">
+            {cert && (
+              <dl class="web-cert-grid">
+                <dt>Subject</dt>
+                <dd>{certificateCommonName(cert)}</dd>
+                <dt>Issuer</dt>
+                <dd>{certificateIssuerName(cert)}</dd>
+                <dt>Valid</dt>
+                <dd>
+                  {formatCertDate(cert.validFromMs)} →{" "}
+                  {formatCertDate(cert.validToMs)}
+                </dd>
+                <dt>SHA-256</dt>
+                <dd class="web-cert-fp">{cert.sha256Fingerprint}</dd>
+              </dl>
+            )}
+            <button
+              type="button"
+              class="btn-quiet is-danger"
+              data-testid="cert-error-proceed"
+              onClick={view.certErrorProceed}
+            >
+              Proceed to {host} (unsafe)
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Chrome-style crash recovery card for a single isolated web tile process. */
+function CrashRecoveryCard(props: { view: WebTileView }) {
+  const { view } = props;
+  const crash = view.crashed!;
+  const detail = crash.reason === "memory"
+    ? "This page ran out of memory and its isolated process was closed. Your other tiles were not affected."
+    : crash.reason === "killed"
+    ? "This page's isolated renderer process was terminated. Your other tiles were not affected."
+    : "Something went wrong while displaying this page. Because each web tile runs in its own isolated process, your other tiles were not affected.";
+  return (
+    <div
+      class="web-https-warning web-crashed"
+      data-testid="web-crashed"
+      data-reason={crash.reason}
+      role="alertdialog"
+      aria-label="Page crashed"
+    >
+      <div class="web-https-warning-card">
+        <div class="web-https-warning-head">
+          <WebIcon name="warn" size={18} />
+          <h2>Aw, Snap! This page ran into a problem</h2>
+        </div>
+        <p>{detail}</p>
+        <p class="web-https-warning-err">
+          Reason: <code>{crash.reason}</code>
+          {crash.exitCode !== undefined ? ` (exit code ${crash.exitCode})` : ""}
+        </p>
+        <div class="web-https-warning-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            data-testid="web-crashed-reload"
+            onClick={view.reloadCrashed}
+          >
+            Reload Page
+          </button>
+          <button
+            type="button"
+            class="btn-quiet"
+            data-testid="web-crashed-home"
+            onClick={view.goHomeAfterCrash}
+          >
+            Go Home
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

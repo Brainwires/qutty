@@ -3,8 +3,8 @@
   "specifiers": {
     "jsr:@astral/astral@~0.5.3": "0.5.6",
     "jsr:@denext/avif@0.2": "0.2.0",
-    "jsr:@denext/denext@^4.28.0": "4.28.0",
-    "jsr:@denext/docs-corpus@4.28.0": "4.28.0",
+    "jsr:@denext/denext@^4.29.0": "4.29.0",
+    "jsr:@denext/docs-corpus@4.29.0": "4.29.0",
     "jsr:@denext/lightningcss@^1.0.0-rc.72": "1.0.0-rc.72.1",
     "jsr:@denext/og@~0.1.2": "0.1.2",
     "jsr:@denext/photon@~0.3.6": "0.3.6",
@@ -82,9 +82,10 @@
     "@denext/avif@0.2.0": {
       "integrity": "862466c78ba3bf4c60a24b45fc8c9bfdd9153f6deff0e0846f3eddb56e5661ee"
     },
-    "@denext/denext@4.28.0": {
-      "integrity": "f96fec3b8b89acc8924979558d2995134695a9e87168b60f52dc238f5c9542ec",
+    "@denext/denext@4.29.0": {
+      "integrity": "8891d67c14f4e620150b65c598e29222923886eda1d5a628e964ddb985cd7f72",
       "dependencies": [
+        "jsr:@astral/astral",
         "jsr:@denext/avif",
         "jsr:@denext/docs-corpus",
         "jsr:@denext/lightningcss",
@@ -105,8 +106,8 @@
         "npm:ws"
       ]
     },
-    "@denext/docs-corpus@4.28.0": {
-      "integrity": "72f9aa50ec76a5a3d1f987be6c4465a503930ab52895a333e83168474a8bd94b"
+    "@denext/docs-corpus@4.29.0": {
+      "integrity": "7db563fcabcb6baaae7e6b7ac4daeb9b315e05f73682dacd226f757f7da28bb1"
     },
     "@denext/lightningcss@1.0.0-rc.72.1": {
       "integrity": "3c719d7987f85f8c35e129cddbc715ad5ca159c209ea9f2e739dea9a33beafb8"
@@ -1651,7 +1652,7 @@
   "workspace": {
     "dependencies": [
       "jsr:@astral/astral@~0.5.3",
-      "jsr:@denext/denext@^4.28.0",
+      "jsr:@denext/denext@^4.29.0",
       "jsr:@rullama/agent@~0.12.1",
       "jsr:@rullama/core@~0.12.4",
       "jsr:@rullama/inference@~0.12.2",

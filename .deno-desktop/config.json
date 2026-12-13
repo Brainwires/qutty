@@ -31,10 +31,40 @@
           "console",
           "command line",
           "tiling",
-          "ssh"
+          "ssh",
+          "editor",
+          "markdown",
+          "code",
+          "browser"
         ],
         "genericName": "Terminal",
-        "startupWMClass": "org.qutty.Qutty"
+        "startupWMClass": "org.qutty.Qutty",
+        "mimeTypes": [
+          "text/plain",
+          "text/markdown",
+          "text/x-markdown",
+          "application/json",
+          "application/yaml",
+          "application/x-yaml",
+          "application/toml",
+          "text/javascript",
+          "application/typescript",
+          "text/css",
+          "text/x-python",
+          "text/x-rust",
+          "text/x-c",
+          "text/x-c++",
+          "text/x-go",
+          "text/x-shellscript",
+          "application/xml",
+          "text/xml",
+          "text/html",
+          "application/xhtml+xml",
+          "image/svg+xml",
+          "text/csv",
+          "text/tab-separated-values",
+          "application/wasm"
+        ]
       }
     },
     "window": {
@@ -51,7 +81,10 @@
     },
     "titleBar": "hiddenInset",
     "webViews": {
-      "limit": 16
+      "limit": 16,
+      "allowFileUrls": true,
+      "allowInspectable": true,
+      "allowCertBypass": true
     },
     "capabilities": {
       "extensions": [

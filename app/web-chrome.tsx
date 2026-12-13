@@ -30,6 +30,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "denext";
 import { addBookmark, bookmarksFor } from "../lib/web/bookmarks.ts";
+import { isLocalHtmlFileUrl } from "../lib/web/file-url.ts";
+import { securityBadgeOf } from "../lib/web/security.ts";
 import { hostLabel, parseWebUrl } from "../lib/web/url.ts";
 import {
   addressSuggestions,
@@ -185,6 +187,16 @@ function browserMenuEntries(
     ...(view.url && view.embeddable
       ? [
         { kind: "sep" as const },
+        ...(view.editLocalFile
+          ? [
+            item(
+              "edit-local-file",
+              "Edit in Qutty Editor",
+              "page",
+              view.editLocalFile,
+            ),
+          ]
+          : []),
         item(
           "view-source",
           view.source.status !== "off"
@@ -193,6 +205,22 @@ function browserMenuEntries(
           "reader",
           view.toggleViewSource,
         ),
+        ...(view.can.printToPdf
+          ? [
+            item(
+              "save-pdf",
+              view.pdfSaving ? "Saving PDF…" : "Save Page as PDF…",
+              "download",
+              view.savePdf,
+            ),
+          ]
+          : []),
+        ...(view.can.print
+          ? [item("print", "Print…", "page", view.print)]
+          : []),
+        ...(view.can.devTools
+          ? [item("inspect", "Inspect Element", "search", view.devTools)]
+          : []),
       ]
       : []),
     ...(canFillAddress
@@ -408,6 +436,8 @@ function AddressField(props: { view: WebTileView }) {
 
   const url = view.url;
   const parsed = parseWebUrl(url);
+  const isLocalFile = isLocalHtmlFileUrl(url);
+  const badge = securityBadgeOf(url, view.securityInfo);
   const marked = bookmarksFor(bookmarks, url);
   const suggestions: Suggestion[] = editing && draft !== null && !listClosed
     ? addressSuggestions(draft, bookmarks, visits, view.search, 8)
@@ -429,10 +459,10 @@ function AddressField(props: { view: WebTileView }) {
     el.setSelectionRange(completion.prefix.length, full.length);
   }, [completion?.prefix, completion?.suffix]);
 
-  // Navigating away from an http(s) page (e.g. to the start page) closes site settings.
+  // Navigating away from an http(s) or local HTML file page closes site settings.
   useEffect(() => {
-    if (!parsed && siteOpen) setSiteOpen(false);
-  }, [parsed === null, siteOpen]);
+    if (!parsed && !isLocalFile && siteOpen) setSiteOpen(false);
+  }, [parsed === null && !isLocalFile, siteOpen]);
 
   // ⌘D or the star: the page is bookmarked (on the bar) and its popover opens.
   useEffect(() => {
@@ -471,32 +501,35 @@ function AddressField(props: { view: WebTileView }) {
       data-testid="web-omnibox"
       ref={pillRef}
     >
-      {parsed && (
+      {badge && (
         <button
           type="button"
           ref={secRef}
           class={`web-security${
-            parsed.protocol === "https:" ? "" : " is-insecure"
+            badge.kind === "insecure"
+              ? " is-insecure"
+              : badge.kind === "mixed"
+              ? " is-mixed"
+              : badge.kind === "local-file"
+              ? " is-file"
+              : ""
           }${siteOpen ? " is-open" : ""}`}
           data-testid="web-security"
-          data-secure={parsed.protocol === "https:" ? "true" : "false"}
+          data-secure={badge.kind === "secure" ? "true" : "false"}
+          data-security-state={badge.kind}
           aria-label="Site settings"
           aria-haspopup="dialog"
           aria-expanded={siteOpen}
-          title={parsed.protocol === "https:"
-            ? "Connection is secure (HTTPS) — click for site settings"
-            : "Not secure (HTTP) — click for site settings"}
+          title={`${badge.title} — ${badge.detail} Click for site & certificate info`}
           onClick={(e) => {
             e.stopPropagation();
+            if (!siteOpen) view.refreshProcessInfo();
             setSiteOpen((open) => !open);
           }}
         >
-          <WebIcon
-            name={parsed.protocol === "https:" ? "lock" : "warn"}
-            size={11}
-          />
-          {parsed.protocol !== "https:" && (
-            <span class="web-security-label">Not secure</span>
+          <WebIcon name={badge.icon} size={11} />
+          {badge.shortLabel && (
+            <span class="web-security-label">{badge.shortLabel}</span>
           )}
         </button>
       )}
@@ -658,7 +691,7 @@ function AddressField(props: { view: WebTileView }) {
           }}
         />
       )}
-      {siteOpen && parsed && secRef.current && (
+      {siteOpen && badge && secRef.current && (
         <SiteSettingsPopover
           view={view}
           anchor={rectOf(secRef.current)}
@@ -750,6 +783,7 @@ export function WebChrome(props: { view: WebTileView }) {
       />
       {view.showBar && <BookmarksBar open={view.openUrl} />}
       {view.login && <LoginBar login={view.login} />}
+      {view.unresponsive && !view.crashed && <UnresponsiveBar view={view} />}
       {view.permissionPrompt && (
         <PermissionBar key={view.permissionPrompt.id} view={view} />
       )}
@@ -1092,10 +1126,13 @@ function PageContextMenu(props: { view: WebTileView }) {
   sep();
   item("bookmark", "Bookmark this page…", () => view.setStarOpen(true));
   if (view.can.find) item("find", "Find in Page…", view.openFind);
+  if (view.can.printToPdf) {
+    item("save-pdf", "Save Page as PDF…", view.savePdf);
+  }
   if (view.can.print) item("print", "Print…", view.print);
   if (view.can.devTools) {
     sep();
-    item("inspect", "Inspect", view.devTools);
+    item("inspect", "Inspect Element", view.devTools);
   }
   return (
     <PopupMenu
@@ -1105,5 +1142,40 @@ function PageContextMenu(props: { view: WebTileView }) {
       entries={entries}
       onClose={view.closePageMenu}
     />
+  );
+}
+
+/** Banner shown when a web tile's isolated renderer process becomes unresponsive. */
+function UnresponsiveBar(props: { view: WebTileView }) {
+  const { view } = props;
+  return (
+    <div
+      class="web-permission web-unresponsive"
+      role="alertdialog"
+      aria-label="Page unresponsive"
+      data-testid="web-unresponsive"
+    >
+      <WebIcon name="warn" size={12} />
+      <span class="web-permission-text">
+        <strong>Page unresponsive.</strong>{" "}
+        You can wait for it to become responsive or reload its isolated process.
+      </span>
+      <button
+        type="button"
+        class="web-bar-btn"
+        data-testid="web-unresponsive-wait"
+        onClick={view.waitUnresponsive}
+      >
+        Wait
+      </button>
+      <button
+        type="button"
+        class="web-bar-btn is-primary"
+        data-testid="web-unresponsive-terminate"
+        onClick={view.terminateUnresponsive}
+      >
+        Reload Process
+      </button>
+    </div>
   );
 }

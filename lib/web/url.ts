@@ -22,6 +22,12 @@
  * @module
  */
 
+import {
+  fileUrlLabel,
+  isLocalHtmlFileUrl,
+  parseLocalHtmlFileUrl,
+} from "./file-url.ts";
+
 /** The page a web tile shows, as the workspace keeps and saves it. */
 export interface WebPage {
   url: string;
@@ -146,7 +152,7 @@ function isHostLike(host: string): boolean {
 function addressOf(text: string): string | null {
   if (/\s/.test(text)) return null;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
-    return parseWebUrl(text)?.href ?? null;
+    return parseWebUrl(text)?.href ?? parseLocalHtmlFileUrl(text)?.href ?? null;
   }
   // `localhost:3000` parses as a URL with the scheme `localhost:`: anything with a colon before
   // the first slash that is not `//` is a host and port here, not a scheme.
@@ -159,8 +165,9 @@ function addressOf(text: string): string | null {
   return parseWebUrl(`${scheme}://${text}`)?.href ?? null;
 }
 
-/** The header's label for a page whose title is unknown: its host (with the port). */
+/** The header's label for a page whose title is unknown: its host (or filename for local HTML). */
 export function hostLabel(raw: string): string {
+  if (isLocalHtmlFileUrl(raw)) return fileUrlLabel(raw);
   return parseWebUrl(raw)?.host ?? raw.slice(0, 80);
 }
 
@@ -197,13 +204,16 @@ const BLANK_TITLE = "New Tab";
 /** What the start page's tile and chip are called. */
 const START_TITLE = "Start Page";
 
-/** A stored or reported page, checked: an http(s) URL (or a local page) and a short title. */
+/** A stored or reported page, checked: an http(s) URL, a local HTML `file://` URL, or a local page. */
 export function sanitizeWebPage(v: unknown): WebPage | undefined {
   if (!v || typeof v !== "object") return undefined;
   const r = v as Record<string, unknown>;
   if (isBlankPage(r.url as string)) return { url: BLANK_PAGE };
   if (isStartPage(r.url as string)) return { url: START_PAGE };
-  if (typeof r.url !== "string" || !parseWebUrl(r.url)) return undefined;
+  if (
+    typeof r.url !== "string" ||
+    (!parseWebUrl(r.url) && !parseLocalHtmlFileUrl(r.url))
+  ) return undefined;
   const title = typeof r.title === "string"
     // deno-lint-ignore no-control-regex -- control characters are what it strips
     ? r.title.replace(/[\0-\x1f]/g, " ").trim().slice(0, MAX_TITLE)
