@@ -66,6 +66,46 @@ import {
   type WebHistory,
 } from "./history.ts";
 import type { WebDownload } from "./downloads.ts";
+import type { WebCertError, WebSecurityInfo } from "./security.ts";
+
+/** Reason a web tile's renderer process terminated (mirrors Denext `WebViewProcessTerminatedReason`). */
+export type WebProcessTerminatedReason =
+  | "crash"
+  | "memory"
+  | "killed"
+  | "unknown";
+
+/** Process termination event payload. */
+export interface WebProcessTerminated {
+  reason: WebProcessTerminatedReason;
+  exitCode?: number;
+}
+
+/** Per-view renderer process info (PID and resident memory, where exposed). */
+export interface WebProcessInfo {
+  pid?: number;
+  memoryBytes?: number;
+}
+
+/** Per-partition privacy policy toggles (third-party cookie blocking + Global Privacy Control). */
+export interface WebPrivacyPolicy {
+  blockThirdPartyCookies: boolean;
+  globalPrivacyControl: boolean;
+}
+
+/** PDF export options (mirrors Denext `WebViewPdfOptions`). */
+export interface WebPdfOptions {
+  landscape?: boolean;
+  printBackground?: boolean;
+  scale?: number;
+  paperWidthIn?: number;
+  paperHeightIn?: number;
+  marginTopIn?: number;
+  marginBottomIn?: number;
+  marginLeftIn?: number;
+  marginRightIn?: number;
+  pageRanges?: string;
+}
 
 /** Where a page load is (Denext's `WebViewLoadState`). */
 export type WebLoadState = "loading" | "interactive" | "complete" | "failed";
@@ -155,6 +195,14 @@ export interface WebViewEventMap {
   "permission-request": WebPermissionRequest;
   /** A request went away unanswered (refused): the page navigated, or it waited too long. */
   "permission-cancelled": { id: number };
+  /** The view's TLS / certificate security state changed (Denext 4.29.0). */
+  "security-changed": WebSecurityInfo;
+  /** An interceptable TLS certificate error occurred (Denext 4.29.0). */
+  "certificate-error": WebCertError;
+  /** The view's web content / renderer process terminated (crash, OOM, killed). */
+  "process-terminated": WebProcessTerminated;
+  /** The view's web content process became unresponsive (`false`) or responsive again (`true`). */
+  responsive: { responsive: boolean };
   closed: Record<string, never>;
 }
 
@@ -211,6 +259,28 @@ export interface WebEngineCapabilities {
   downloadPause: boolean;
   /** A page's permission requests come as `permission-request`, answered by the tile. */
   permissionRequests: boolean;
+  /** Native scoped `file://` loading for local HTML documents (`loadFile` / `fileUrl`). */
+  fileUrl: boolean;
+  /** Live TLS / certificate metadata (`securityInfo`, `security-changed`). */
+  tlsInfo: boolean;
+  /** Interceptable TLS certificate errors (`certificate-error`, `respondToCertificateError`). */
+  certError: boolean;
+  /** Isolated renderer process lifecycle (`process-terminated`, `terminate`). */
+  processLifecycle: boolean;
+  /** Renderer hang / recovery detection (`responsive`). */
+  processResponsive: boolean;
+  /** Per-view renderer process info (`processInfo`). */
+  processInfo: boolean;
+  /** Per-partition third-party cookie blocking (`setWebViewPrivacyPolicy`). */
+  thirdPartyCookies: boolean;
+  /** Global Privacy Control JS (`navigator.globalPrivacyControl = true`). */
+  gpcJs: boolean;
+  /** Global Privacy Control `Sec-GPC: 1` HTTP header injection. */
+  gpcHeader: boolean;
+  /** Runtime per-view DevTools / Web Inspector inspectability in release builds. */
+  inspectable: boolean;
+  /** Save page as raw PDF bytes (`printToPdf`). */
+  printToPdf: boolean;
 }
 
 /** One page view (Denext's `WebViewHandle`, minus `capture`, `evaluate` and `setBounds`). */
@@ -272,6 +342,18 @@ export interface WebViewHandle {
   print(): Promise<void>;
   /** The engine's developer tools for the page. */
   openDevTools(): Promise<void>;
+  /** Query live TLS / certificate info for the current document (Denext 4.29.0). */
+  securityInfo?(): Promise<WebSecurityInfo>;
+  /** Answer a pending `certificate-error` event (Denext 4.29.0). */
+  respondToCertificateError?(id: number, allow: boolean): Promise<void>;
+  /** Terminate this view's web content / renderer process (`process-terminated` follows). */
+  terminate?(): Promise<void>;
+  /** Query this view's renderer process info (PID / resident memory bytes). */
+  processInfo?(): Promise<WebProcessInfo>;
+  /** Toggle runtime DevTools / Web Inspector inspectability for this view. */
+  setInspectable?(inspectable: boolean): Promise<void>;
+  /** Render the current page to raw PDF bytes. */
+  printToPdf?(opts?: WebPdfOptions): Promise<Uint8Array>;
   /**
    * Pause, resume or cancel download `id` (a `download` event's). Absent where the engine does not
    * report downloads (the iframe).
@@ -303,6 +385,11 @@ export interface WebEngine {
    * `capabilities.forwardKeys` have none.
    */
   setForwardKeys?(keys: readonly string[]): void;
+  /**
+   * Apply per-partition privacy controls (third-party cookie blocking and Global Privacy Control)
+   * to this engine's storage partition and future views.
+   */
+  setPrivacyPolicy?(policy: WebPrivacyPolicy): Promise<void>;
   /** Whether this engine can show `url` (else it goes to the default browser). */
   canEmbed(url: string): boolean;
   /** Open `url` in a view that follows `host` (its bounds and visibility). */
@@ -676,6 +763,17 @@ export const IframeEngine: WebEngine = {
     downloads: false,
     downloadPause: false,
     permissionRequests: false,
+    fileUrl: false,
+    tlsInfo: false,
+    certError: false,
+    processLifecycle: false,
+    processResponsive: false,
+    processInfo: false,
+    thirdPartyCookies: false,
+    gpcJs: false,
+    gpcHeader: false,
+    inspectable: false,
+    printToPdf: false,
   },
   canEmbed: (url) => canEmbedInFrame(url, appOrigin()),
   mount: (host, url) => Promise.resolve(new IframeView(host, url)),

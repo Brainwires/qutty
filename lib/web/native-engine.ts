@@ -82,20 +82,27 @@ import {
   focusWindow,
   onWindowBlur,
   onWindowFocus,
+  setWebViewPrivacyPolicy,
   type WebViewCapabilities,
   webViewCapabilities,
   type WebViewDownloadItem,
   type WebViewHandle as DenextWebView,
   type WebViewPermissionRequest,
+  type WebViewPrivacyPolicyOptions,
 } from "denext/desktop/window";
 import type {
   WebEngine,
+  WebPdfOptions,
+  WebPrivacyPolicy,
+  WebProcessInfo,
   WebViewEventMap,
   WebViewHandle,
   WebViewState,
 } from "./engine.ts";
+import type { WebSecurityInfo } from "./security.ts";
 import { desktopExtension } from "denext/desktop/client";
 import type linksExtension from "../../desktop/links.ts";
+import { parseLocalHtmlFileUrl, readAccessUrlForFile } from "./file-url.ts";
 import { parseWebUrl } from "./url.ts";
 import { webTileUserAgent } from "./user-agent.ts";
 import type { WebDownload } from "./downloads.ts";
@@ -117,32 +124,46 @@ const PERMISSION_WAIT_MS = 5 * 60_000;
 export const MAX_FORWARD_KEYS = 64;
 
 /** The slice of Denext's `WebViewHandle` the engine drives. */
-export type RawWebView = Pick<
-  DenextWebView,
-  | "setBounds"
-  | "setVisible"
-  | "navigate"
-  | "back"
-  | "forward"
-  | "reload"
-  | "stop"
-  | "focus"
-  | "blur"
-  | "state"
-  | "capture"
-  | "evaluate"
-  | "setZOrder"
-  | "setForwardKeys"
-  | "setZoom"
-  | "getZoom"
-  | "find"
-  | "stopFind"
-  | "print"
-  | "openDevTools"
-  | "on"
-  | "close"
-  | "setPermissionRequestHandler"
->;
+export type RawWebView =
+  & Pick<
+    DenextWebView,
+    | "setBounds"
+    | "setVisible"
+    | "navigate"
+    | "back"
+    | "forward"
+    | "reload"
+    | "stop"
+    | "focus"
+    | "blur"
+    | "state"
+    | "capture"
+    | "evaluate"
+    | "setZOrder"
+    | "setForwardKeys"
+    | "setZoom"
+    | "getZoom"
+    | "find"
+    | "stopFind"
+    | "print"
+    | "openDevTools"
+    | "on"
+    | "close"
+    | "setPermissionRequestHandler"
+  >
+  & Partial<
+    Pick<
+      DenextWebView,
+      | "loadFile"
+      | "securityInfo"
+      | "respondToCertificateError"
+      | "terminate"
+      | "processInfo"
+      | "setInspectable"
+      | "isInspectable"
+      | "printToPdf"
+    >
+  >;
 
 /** What `attachWebView` drives: the engine's stand-in for the view. */
 export type AttachedView = Pick<RawWebView, "setBounds" | "setVisible" | "on">;
@@ -175,6 +196,17 @@ export type NativeCapabilities =
       | "downloadPause"
       | "permissionRequests"
       | "popupWindows"
+      | "fileUrl"
+      | "tlsInfo"
+      | "certError"
+      | "processLifecycle"
+      | "processResponsive"
+      | "processInfo"
+      | "thirdPartyCookies"
+      | "gpcJs"
+      | "gpcHeader"
+      | "inspectable"
+      | "printToPdf"
     >
   >;
 
@@ -215,6 +247,8 @@ export interface NativeWebViews {
    * keep the engine's own. Absent: the engine's own.
    */
   userAgent?(): Promise<string | undefined>;
+  /** Configure per-partition privacy controls (Denext 4.29.0 `setWebViewPrivacyPolicy`). */
+  setPrivacyPolicy?(opts: WebViewPrivacyPolicyOptions): Promise<void>;
 }
 
 /**
@@ -235,6 +269,7 @@ export const denextWebViews: NativeWebViews = {
   capabilities: () => webViewCapabilities(),
   create: (options) => createWebView(options),
   userAgent: denextUserAgent,
+  setPrivacyPolicy: (options) => setWebViewPrivacyPolicy(options),
   // `attachWebView` calls only `setBounds`, `setVisible` and `on("closed")` on its handle.
   attach: (view, element) =>
     attachWebView(view as unknown as DenextWebView, element, {
@@ -276,8 +311,16 @@ export const denextWebViews: NativeWebViews = {
   },
 };
 
-/** Whether the native engine shows `url`: any http(s) page but the app's own origin. */
-export function canEmbedNatively(raw: string, appOrigin?: string): boolean {
+/**
+ * Whether the native engine shows `url`: any http(s) page but the app's own origin, plus local
+ * HTML `file://` URLs when `allowFileUrls` is enabled (Denext 4.29.0 `fileUrl` capability).
+ */
+export function canEmbedNatively(
+  raw: string,
+  appOrigin?: string,
+  allowFileUrls = false,
+): boolean {
+  if (allowFileUrls && parseLocalHtmlFileUrl(raw)) return true;
   const url = parseWebUrl(raw);
   return !!url && (appOrigin === undefined || url.origin !== appOrigin);
 }
@@ -360,6 +403,7 @@ interface Shared {
   readonly views: NativeWebViews;
   readonly caps: NativeCapabilities;
   forwardKeys: string[];
+  privacyPolicy: WebPrivacyPolicy | null;
   /** A view gave the keyboard up: the app's page gets it unless a view takes it this turn. */
   releaseKeyboard(): void;
   /** A view takes the keyboard. */
@@ -494,6 +538,37 @@ class NativeView implements WebViewHandle {
       this.#offs.push(raw.on("permission-request", (e) => {
         if (e.state === "cancelled") this.#dropPermission(e.id);
       }));
+    }
+    if (shared.caps.tlsInfo) {
+      this.#offs.push(
+        raw.on("security-changed", (e) => this.#emit("security-changed", e)),
+      );
+    }
+    if (shared.caps.certError) {
+      this.#offs.push(
+        raw.on("certificate-error", (e) => this.#emit("certificate-error", e)),
+      );
+    }
+    if (shared.caps.processLifecycle) {
+      this.#offs.push(
+        raw.on(
+          "process-terminated",
+          (e) =>
+            this.#emit("process-terminated", {
+              reason: e.reason,
+              ...(e.exitCode !== undefined ? { exitCode: e.exitCode } : {}),
+            }),
+        ),
+      );
+    }
+    if (shared.caps.processResponsive) {
+      this.#offs.push(
+        raw.on(
+          "responsive",
+          (e) =>
+            this.#emit("responsive", { responsive: e.responsive === true }),
+        ),
+      );
     }
     this.#attach();
   }
@@ -693,6 +768,16 @@ class NativeView implements WebViewHandle {
   }
 
   navigate(url: string): Promise<void> {
+    const fileUrl = this.#shared.caps.fileUrl
+      ? parseLocalHtmlFileUrl(url)
+      : null;
+    if (fileUrl) {
+      const readAccess = readAccessUrlForFile(fileUrl.href);
+      if (!readAccess || !this.#raw.loadFile) {
+        return Promise.reject(new Error("local file loading is not available"));
+      }
+      return this.#raw.loadFile(fileUrl.href, readAccess);
+    }
     const parsed = parseWebUrl(url);
     if (!parsed) return Promise.reject(new Error("not an http(s) URL"));
     return this.#raw.navigate(parsed.href);
@@ -817,8 +902,66 @@ class NativeView implements WebViewHandle {
     return this.#closed ? Promise.resolve() : this.#raw.print();
   }
 
-  openDevTools(): Promise<void> {
-    return this.#closed ? Promise.resolve() : this.#raw.openDevTools();
+  async openDevTools(): Promise<void> {
+    if (this.#closed) return;
+    if (this.#shared.caps.inspectable && this.#raw.setInspectable) {
+      await this.#raw.setInspectable(true).catch(() => {});
+    }
+    await this.#raw.openDevTools();
+  }
+
+  securityInfo(): Promise<WebSecurityInfo> {
+    if (this.#closed || !this.#shared.caps.tlsInfo || !this.#raw.securityInfo) {
+      return Promise.resolve({ state: "unknown" });
+    }
+    return this.#raw.securityInfo();
+  }
+
+  respondToCertificateError(id: number, allow: boolean): Promise<void> {
+    if (
+      this.#closed || !this.#shared.caps.certError ||
+      !this.#raw.respondToCertificateError
+    ) {
+      return Promise.resolve();
+    }
+    return this.#raw.respondToCertificateError(id, allow);
+  }
+
+  terminate(): Promise<void> {
+    if (
+      this.#closed || !this.#shared.caps.processLifecycle ||
+      !this.#raw.terminate
+    ) {
+      return Promise.resolve();
+    }
+    return this.#raw.terminate();
+  }
+
+  processInfo(): Promise<WebProcessInfo> {
+    if (
+      this.#closed || !this.#shared.caps.processInfo || !this.#raw.processInfo
+    ) {
+      return Promise.resolve({});
+    }
+    return this.#raw.processInfo();
+  }
+
+  setInspectable(inspectable: boolean): Promise<void> {
+    if (
+      this.#closed || !this.#shared.caps.inspectable ||
+      !this.#raw.setInspectable
+    ) {
+      return Promise.resolve();
+    }
+    return this.#raw.setInspectable(inspectable);
+  }
+
+  printToPdf(opts?: WebPdfOptions): Promise<Uint8Array> {
+    if (this.#closed) return Promise.reject(new Error("the view is closed"));
+    if (!this.#shared.caps.printToPdf || !this.#raw.printToPdf) {
+      return Promise.reject(new Error("this runtime cannot export PDF"));
+    }
+    return this.#raw.printToPdf(opts);
   }
 
   setForwardKeys(keys: string[]): void {
@@ -928,6 +1071,7 @@ export function createNativeEngine(
     views,
     caps,
     forwardKeys: [],
+    privacyPolicy: null,
     releaseKeyboard() {
       if (toPage) return;
       toPage = true;
@@ -962,18 +1106,54 @@ export function createNativeEngine(
       downloadPause: caps.downloadEvents === true &&
         caps.downloadPause === true,
       permissionRequests: caps.permissionRequests === true,
+      fileUrl: caps.fileUrl === true,
+      tlsInfo: caps.tlsInfo === true,
+      certError: caps.certError === true,
+      processLifecycle: caps.processLifecycle === true,
+      processResponsive: caps.processResponsive === true,
+      processInfo: caps.processInfo === true,
+      thirdPartyCookies: caps.thirdPartyCookies === true,
+      gpcJs: caps.gpcJs === true,
+      gpcHeader: caps.gpcHeader === true,
+      inspectable: caps.inspectable === true,
+      printToPdf: caps.printToPdf === true,
     },
-    canEmbed: (url) => canEmbedNatively(url, appOrigin),
+    canEmbed: (url) => canEmbedNatively(url, appOrigin, caps.fileUrl === true),
     setForwardKeys(keys) {
       shared.forwardKeys = [...new Set(keys)].slice(0, MAX_FORWARD_KEYS);
       if (!caps.forwardKeys) return;
       for (const view of live) view.setForwardKeys(shared.forwardKeys);
     },
+    async setPrivacyPolicy(policy) {
+      shared.privacyPolicy = { ...policy };
+      if (
+        !views.setPrivacyPolicy ||
+        (!caps.thirdPartyCookies && !caps.gpcJs && !caps.gpcHeader)
+      ) return;
+      await views.setPrivacyPolicy({
+        partition,
+        ...(caps.thirdPartyCookies
+          ? { blockThirdPartyCookies: policy.blockThirdPartyCookies }
+          : {}),
+        ...(caps.gpcJs || caps.gpcHeader
+          ? { globalPrivacyControl: policy.globalPrivacyControl }
+          : {}),
+      });
+    },
     async mount(host, url) {
       const keys = shared.forwardKeys;
       const ua = await viewUserAgent();
+      const fileUrl = caps.fileUrl === true ? parseLocalHtmlFileUrl(url) : null;
+      const readAccessUrl = fileUrl ? readAccessUrlForFile(fileUrl.href) : null;
+      const targetOpts: Pick<
+        CreateWebViewOptions,
+        "url" | "fileUrl" | "readAccessUrl"
+      > = fileUrl && readAccessUrl
+        ? { fileUrl: fileUrl.href, readAccessUrl }
+        : { url };
+      const policy = shared.privacyPolicy;
       const raw = await views.create({
-        url,
+        ...targetOpts,
         // The attachment puts it on the element; hidden until then.
         bounds: { x: 0, y: 0, width: 0, height: 0 },
         visible: false,
@@ -989,6 +1169,15 @@ export function createNativeEngine(
         ...(caps.forwardKeys ? { forwardKeys: keys } : {}),
         // macOS WKWebView: the standard WebKit browser identity (lib/web/user-agent.ts).
         ...(ua ? { userAgent: ua } : {}),
+        // Release-build Inspect Element / Web Inspector (desktop.webViews.allowInspectable: true).
+        ...(caps.inspectable ? { inspectable: true } : {}),
+        // Per-view privacy overrides matching the active partition policy.
+        ...(policy && caps.thirdPartyCookies
+          ? { blockThirdPartyCookies: policy.blockThirdPartyCookies }
+          : {}),
+        ...(policy && (caps.gpcJs || caps.gpcHeader)
+          ? { globalPrivacyControl: policy.globalPrivacyControl }
+          : {}),
       });
       const view = new NativeView(raw, host, shared);
       live.add(view);

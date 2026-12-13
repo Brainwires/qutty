@@ -404,6 +404,8 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     httpsOnly: false,
     safeBrowsing: true,
     contentBlocking: "off",
+    blockThirdPartyCookies: true,
+    globalPrivacyControl: true,
   });
   assertEquals(
     sanitizeSettings({
@@ -421,6 +423,8 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
       httpsOnly: false,
       safeBrowsing: true,
       contentBlocking: "off",
+      blockThirdPartyCookies: true,
+      globalPrivacyControl: true,
     },
   );
   assertEquals(
@@ -458,6 +462,8 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     httpsOnly: false,
     safeBrowsing: true,
     contentBlocking: "off",
+    blockThirdPartyCookies: true,
+    globalPrivacyControl: true,
   });
 });
 

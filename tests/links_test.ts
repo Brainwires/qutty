@@ -293,6 +293,8 @@ Deno.test("sanitizeLinks and editorChoice", () => {
     httpsOnly: false,
     safeBrowsing: true,
     contentBlocking: "off",
+    blockThirdPartyCookies: true,
+    globalPrivacyControl: true,
   });
   assertEquals(sanitizeLinks({ bookmarksBar: false }).bookmarksBar, false);
   assertEquals(sanitizeLinks({ bookmarksBar: "no" }).bookmarksBar, true);
