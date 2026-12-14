@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.49 — 2026-12-14
+
+- Consistent glass card and easier dragging for the companion:
+  - You can now drag the companion's blurred glass card background (not just the
+    companion face itself) to move it to another corner on both web pages and
+    CLI tiles.
+  - Brought the companion's rounded frosted glass card (`backdrop-filter` blur +
+    theme-matched tint, sheen, hairline edge, and soft shadow) to CLI / terminal
+    tiles as well, matching web tiles consistently and controlled by **Settings
+    → Companion → Glass card behind the companion**.
+  - Raised the in-window companion's corner insets from `6px` bottom/top (`14px`
+    sides) to `22px` bottom/top (`16px` sides) so the glass card sits `12px` off
+    the edge (matching web tiles) and no longer feels smashed against the bottom
+    of the window or tile.
+
 ## 0.8.48 — 2026-12-14
 
 - Automatically hide "Open in default browser" buttons and menu items whenever

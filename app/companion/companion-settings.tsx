@@ -231,13 +231,14 @@ export function CompanionSettingsSection(props: CompanionSettingsProps) {
               })}
           />
           <span class="field-label">
-            Glass card behind the companion over web pages
+            Glass card behind the companion
           </span>
         </label>
         <span class="field-hint" data-testid="companion-glass-hint">
-          Over a web tile, the companion, its buttons and its bubble sit on a
-          rounded card in its own colours, light or dark with the theme, so it
-          reads on any page. Off: the companion stands on the page itself.
+          The companion, its buttons and its bubble sit on a rounded glass card
+          in its own colours, light or dark with the theme, so it reads cleanly
+          over terminals and web pages. Drag the card or the companion to move
+          it. Off: the companion stands directly on the tile.
         </span>
         <label class="field field-check">
           <input

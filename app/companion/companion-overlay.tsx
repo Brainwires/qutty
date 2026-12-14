@@ -115,6 +115,7 @@ import {
   useCompanionDrag,
   type WindowMover,
 } from "./use-companion-drag.ts";
+import { useInlineGlass } from "./use-dock-glass.ts";
 import {
   type CompanionSpot,
   useCompanionDodge,
@@ -199,6 +200,12 @@ export interface CompanionOverlayProps {
   onDockBack?(): void;
   /** Floating: a drag moves the window. */
   mover?: WindowMover;
+  /** Extra drag handle (the glass card behind the companion in its dock window). */
+  dragHandle?: { readonly current: HTMLElement | null };
+  /** Re-bind drag listeners when `dragHandle` mounts or unmounts. */
+  dragHandleKey?: boolean;
+  /** Draw the rounded glass card behind the companion in-window (over CLI / terminal tiles). */
+  glass?: boolean;
   /** Floating: the window takes the keyboard (the chat box opened, or was pressed). */
   takeKeyboard?(): void;
   /**
@@ -583,13 +590,18 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
   const squashRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const pokeRef = useRef<HTMLButtonElement>(null);
+  const inlineGlassRef = useRef<HTMLDivElement>(null);
+  const inlineGlass = props.glass === true && !props.floating && !props.docked;
   const [chatOpen, setChatOpen] = useState(false);
   const drag = useCompanionDrag({
     target: pokeRef,
+    handle: props.dragHandle ?? inlineGlassRef,
+    handleKey: props.dragHandle ? props.dragHandleKey : inlineGlass,
     overlay: overlayRef,
     onDrop: (corner) => props.onCorner?.(corner),
     ...(props.mover ? { mover: props.mover } : {}),
   });
+  useInlineGlass(overlayRef, inlineGlassRef, inlineGlass);
   // Dropped in its dock: the same corner as a drop here (see the module comment).
   const dockDropRef = useRef(props);
   dockDropRef.current = props;
@@ -823,6 +835,15 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
       data-agents-busy={agents.busy > 0 ? String(agents.busy) : undefined}
       data-look={look?.id}
     >
+      {inlineGlass && (
+        <div
+          ref={inlineGlassRef}
+          class="companion-glass"
+          data-part="companion-glass"
+          data-testid="companion-glass"
+          aria-hidden="true"
+        />
+      )}
       {look?.css && <style data-testid="companion-look-css">{look.css}</style>}
       <div class="bubble-slot">
         {current && (
