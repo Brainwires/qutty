@@ -128,14 +128,20 @@ function useReducedMotion(): boolean {
 function useDockState(
   backend: PtyBackend | null,
   dock: boolean,
-): CompanionDockState | null {
+): { state: CompanionDockState | null; shownSeq: number } {
   const [state, setState] = useState<CompanionDockState | null>(null);
+  const [shownSeq, setShownSeq] = useState(0);
   useEffect(() => {
     if (!backend || !dock) return;
     let live = true;
-    const off = backend.onCompanionDock((s) => live && setState(s));
+    const apply = (s: CompanionDockState) => {
+      if (!live) return;
+      setState(s);
+      if (s.shown) setShownSeq((n) => n + 1);
+    };
+    const off = backend.onCompanionDock(apply);
     backend.companionDockReady().then(
-      (s) => live && s && setState(s),
+      (s) => s && apply(s),
       () => {},
     );
     return () => {
@@ -143,7 +149,7 @@ function useDockState(
       off();
     };
   }, [backend, dock]);
-  return state;
+  return { state, shownSeq };
 }
 
 export function FloatingCompanion(props: { dock?: boolean } = {}) {
@@ -202,13 +208,14 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
     companion.floatAllSpaces,
     dock,
   );
-  const dockState = useDockState(backend, dock);
+  const { state: dockState, shownSeq } = useDockState(backend, dock);
   const hidden = dock && dockState?.shown !== true;
   const glass = useDockGlass({
     root: rootRef,
     backend,
     dock,
     state: dockState,
+    shownSeq,
     enabled: companion.blurOverWeb,
     scheme: theme.scheme,
   });

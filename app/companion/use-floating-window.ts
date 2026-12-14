@@ -286,6 +286,17 @@ export function useFloatingWindow(
           if (last) savePosition(last);
         },
     ),
-    takeKeyboard: () => void focusWindow().catch(() => {}),
+    takeKeyboard: () => {
+      if (dock && backendRef.current) {
+        void backendRef.current.companionDockFocus().then(
+          (focused) => {
+            if (!focused) void focusWindow().catch(() => {});
+          },
+          () => void focusWindow().catch(() => {}),
+        );
+        return;
+      }
+      void focusWindow().catch(() => {});
+    },
   }), []);
 }

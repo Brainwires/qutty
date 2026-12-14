@@ -339,6 +339,14 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* While shown alone as a tab (monocle or maximized), the tab chip already displays the title:
+   hide the redundant title text on the tile while keeping the flex spacer / double-click target. */
+.tile:not(.is-web, .is-agent)[data-maximized="true"] .tile-title {
+  color: transparent;
+  text-shadow: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
 .tile-meta {
   display: flex;
   align-items: center;
@@ -5752,6 +5760,11 @@ html:has(.floating-companion) body {
 .tile.is-web .tile-title {
   flex: 0 1 auto;
   max-width: 28%;
+}
+/* In tabs / monocle / maximized mode the tab chip shows the page title, so give the web toolbar
+   and address bar the full header width. */
+.tile.is-web[data-maximized="true"] .tile-title {
+  display: none;
 }
 .web-toolbar {
   flex: 1;

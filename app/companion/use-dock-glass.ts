@@ -172,6 +172,8 @@ export interface UseDockGlassOptions {
   dock: boolean;
   /** The dock's state, from the hub. */
   state: CompanionDockState | null;
+  /** Incremented on each `shown: true` hub event so batched hide→show still re-fits the window. */
+  shownSeq?: number;
   /** Settings → Companion → Glass card behind the companion over web pages. */
   enabled: boolean;
   /** The theme's scheme: the macOS material (lib/companion/glass.ts `glassBackdrop`). */
@@ -189,7 +191,7 @@ export interface DockGlass {
 
 /** The glass card behind a dock's companion; see the module comment. */
 export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
-  const { root, backend, dock, state, enabled, scheme } = opts;
+  const { root, backend, dock, state, shownSeq = 0, enabled, scheme } = opts;
   const [caps, setCaps] = useState<GlassCaps | null>(null);
   const [native, setNative] = useState(false);
   /** The runtime said no to the backdrop: the card alone from now. */
@@ -313,14 +315,26 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
         if (el.querySelector(`.companion-overlay[${DRAGGING}]`)) return;
         const extent = drawnExtent(el, corner, frame, pad);
         const key = extent ? `${extent.width}x${extent.height}+${pad}` : "";
-        if (key === last) return;
+        const shrunk = globalThis.innerWidth <= 2 ||
+          globalThis.innerHeight <= 2;
+        if (key === last && !shrunk) return;
         last = key;
         backend.companionDockFit(
           extent ? { fit: true, extent, pad } : { fit: true, pad },
         ).catch(() => {});
       },
     );
-  }, [card, shown, backend, corner, frame?.width, frame?.height, pad, native]);
+  }, [
+    card,
+    shown,
+    shownSeq,
+    backend,
+    corner,
+    frame?.width,
+    frame?.height,
+    pad,
+    native,
+  ]);
 
   return { fit: card, glass: card, native };
 }

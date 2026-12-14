@@ -68,6 +68,8 @@ export interface OpenedDock {
   readonly id: string;
   /** Its runtime window (`DesktopWindowRef.window`), to move it and hear its focus. */
   readonly window?: unknown;
+  /** Focus the dock window (for its chat box). */
+  focus?(): void;
   close(): void;
   onClosed(handler: () => void): () => void;
 }
@@ -152,6 +154,9 @@ interface Dock {
   parentKey: boolean;
   /** The dock has the keyboard (its chat box). */
   dockKey: boolean;
+  /** Focus is transferring between parent and dock: keep shown across the brief blur→focus gap. */
+  focusing: boolean;
+  focusTimer: ReturnType<typeof setTimeout> | undefined;
   minimized: boolean;
   /** Its page draws its glass card: the window is fitted to what it shows. */
   fit: boolean;
@@ -236,6 +241,8 @@ export class CompanionDocks {
       ready: false,
       parentKey: deps.active() === parent,
       dockKey: false,
+      focusing: false,
+      focusTimer: undefined,
       minimized: false,
       fit: false,
       extent: null,
@@ -255,7 +262,10 @@ export class CompanionDocks {
     };
     on("move", () => this.#place(dock));
     on("resize", () => this.#place(dock));
-    on("focus", () => set({ parentKey: true }));
+    on("focus", () => {
+      this.#clearFocusHold(dock);
+      set({ parentKey: true });
+    });
     on("blur", () => set({ parentKey: false }));
     on("minimize", () => set({ minimized: true }));
     on("restore", () => set({ minimized: false }));
@@ -315,11 +325,47 @@ export class CompanionDocks {
     return true;
   }
 
+  /**
+   * Dock `windowId`'s page asked for keyboard focus (its chat box): hold the dock shown across
+   * the parent window's `blur` → dock's `focus` handoff so the dock never hides or shrinks to
+   * 1 x 1 on click, and focus its window. Returns whether the window was focused here.
+   */
+  focus(windowId: string | undefined): boolean {
+    const parent = windowId === undefined ? undefined : this.parentOf(windowId);
+    const d = parent === undefined ? undefined : this.#docks.get(parent);
+    if (!d || !d.win) return false;
+    this.#holdFocus(d);
+    this.#changed(d);
+    if (typeof d.win.focus === "function") {
+      try {
+        d.win.focus();
+        return true;
+      } catch (e) {
+        console.error("companion: could not focus its dock", e);
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Dock `windowId`'s page is giving the keyboard back to its workspace window: hold the dock
+   * shown across the dock's `blur` → parent's `focus` handoff and return the parent window's id.
+   */
+  returnFocus(windowId: string | undefined): string | undefined {
+    const parent = windowId === undefined ? undefined : this.parentOf(windowId);
+    const d = parent === undefined ? undefined : this.#docks.get(parent);
+    if (!d) return undefined;
+    this.#holdFocus(d);
+    this.#changed(d);
+    return d.parent;
+  }
+
   /** Close workspace window `parent`'s dock (it stopped asking, or closed). */
   close(parent: string): void {
     const d = this.#docks.get(parent);
     if (!d) return;
     this.#docks.delete(parent);
+    this.#clearFocusHold(d);
     for (const off of d.offs) off();
     this.#closeWindow(d);
     d.ready = false;
@@ -355,6 +401,7 @@ export class CompanionDocks {
     const rt = runtimeWindow(win.window);
     if (rt) {
       const focus = () => {
+        this.#clearFocusHold(d);
         d.dockKey = true;
         this.#changed(d);
       };
@@ -371,8 +418,28 @@ export class CompanionDocks {
     }
   }
 
+  /** Keep `d` shown briefly while OS focus moves between its parent and dock windows. */
+  #holdFocus(d: Dock, ms = 300): void {
+    d.focusing = true;
+    clearTimeout(d.focusTimer);
+    d.focusTimer = setTimeout(() => {
+      d.focusTimer = undefined;
+      if (!d.focusing) return;
+      d.focusing = false;
+      if (this.#docks.get(d.parent) === d) this.#changed(d);
+    }, ms);
+  }
+
+  /** End any pending focus-transfer hold on `d`. */
+  #clearFocusHold(d: Dock): void {
+    clearTimeout(d.focusTimer);
+    d.focusTimer = undefined;
+    d.focusing = false;
+  }
+
   /** Close `d`'s window (its dock stays, to be opened again or forgotten). */
   #closeWindow(d: Dock): void {
+    this.#clearFocusHold(d);
     for (const off of d.winOffs.splice(0)) off();
     const win = d.win;
     d.win = undefined;
@@ -437,7 +504,7 @@ export class CompanionDocks {
 
 /** Whether `d` draws its companion: ready, its window in use (or its own chat box), not minimized. */
 function shownOf(d: Dock): boolean {
-  return d.ready && !d.minimized && (d.parentKey || d.dockKey);
+  return d.ready && !d.minimized && (d.parentKey || d.dockKey || d.focusing);
 }
 
 /** A rectangle's size. */

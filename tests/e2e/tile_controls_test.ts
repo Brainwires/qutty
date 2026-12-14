@@ -147,9 +147,25 @@ suite("tile window controls", (test) => {
     await patternIs(app, "monocle");
     assertEquals(await app.focusedId(), a);
     await app.settle();
+    // In monocle (tabs) mode the tab chip already shows the title, so the tile's own title text
+    // is hidden while the header remains a double-click target to restore.
+    assertEquals(
+      await app.eval(
+        (sel: string) => getComputedStyle(document.querySelector(sel)!).color,
+        `${tileSel(a)} [data-testid=tile-title]`,
+      ),
+      "rgba(0, 0, 0, 0)",
+    );
     await doubleClick(app, `${tileSel(a)} [data-testid=tile-title]`);
     await patternIs(app, "cascade");
     await app.settle();
+    assert(
+      (await app.eval(
+        (sel: string) => getComputedStyle(document.querySelector(sel)!).color,
+        `${tileSel(a)} [data-testid=tile-title]`,
+      )) !== "rgba(0, 0, 0, 0)",
+      "title is visible again in cascade",
+    );
     // A double click on Maximize is two clicks on its buttons (Maximize, then Restore in its
     // place), never a header double click on top.
     await doubleClick(app, `${tileSel(a)} [data-testid=tile-maximize]`);

@@ -303,6 +303,7 @@ export function withBackendSpy(
     onCompanionDock: (cb) => backend.onCompanionDock(cb),
     companionDockReady: () => backend.companionDockReady(),
     companionDockFit: (fit) => backend.companionDockFit(fit),
+    companionDockFocus: () => backend.companionDockFocus(),
     companionDockDrop: (grab) => backend.companionDockDrop(grab),
     onCompanionDockDrop: (cb) => backend.onCompanionDockDrop(cb),
     looks: backend.looks,

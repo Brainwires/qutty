@@ -2366,6 +2366,15 @@ export default defineDesktopExtension({
         companionDocks.fit(ctx.windowId, args as CompanionDockFit),
     },
     /**
+     * A dock's page asked for keyboard focus (its chat box): hold the dock shown across the
+     * parent blur → dock focus handoff and focus the dock window.
+     */
+    companionDockFocus: {
+      input: emptyInput,
+      handler: (_args: unknown, ctx): boolean =>
+        companionDocks.focus(ctx.windowId),
+    },
+    /**
      * A dock's companion was dragged and dropped, held by `{ x, y }` in its page: told to its
      * workspace window, which snaps it to a corner (`false`: not a dock).
      */
@@ -2404,8 +2413,9 @@ export default defineDesktopExtension({
      */
     companionRefocus: {
       input: emptyInput,
-      handler: (): void => {
-        const window = workspaces.activeWindow();
+      handler: (_args: unknown, ctx): void => {
+        const parent = companionDocks.returnFocus(ctx.windowId);
+        const window = parent ?? workspaces.activeWindow();
         if (window !== undefined) focusAppWindow(window);
       },
     },
