@@ -4984,21 +4984,21 @@ kbd {
   transition: none;
 }
 .companion-overlay[data-corner="bottom-right"] {
-  right: 14px;
-  bottom: 6px;
+  right: 16px;
+  bottom: 22px;
 }
 .companion-overlay[data-corner="bottom-left"] {
-  left: 14px;
-  bottom: 6px;
+  left: 16px;
+  bottom: 22px;
 }
 .companion-overlay[data-corner="top-right"] {
-  right: 14px;
-  top: 6px;
+  right: 16px;
+  top: 22px;
   flex-direction: column-reverse;
 }
 .companion-overlay[data-corner="top-left"] {
-  left: 14px;
-  top: 6px;
+  left: 16px;
+  top: 22px;
   flex-direction: column-reverse;
 }
 /* The floating companion's own window (app/companion/floating-companion.tsx): a transparent page,
@@ -5075,9 +5075,21 @@ html:has(.floating-companion) body {
     var(--companion-glass, transparent);
   box-shadow: var(--companion-glass-shadow, none);
   pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
 }
+.companion-overlay .companion-glass {
+  z-index: -1;
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+.companion-overlay .companion-glass:not([data-placed]),
 .floating-companion:not([data-dock-native]) .companion-glass:not([data-placed]) {
   visibility: hidden;
+}
+.companion-overlay[data-dragging] .companion-glass,
+.floating-companion:has(.companion-overlay[data-dragging]) .companion-glass {
+  cursor: grabbing;
 }
 .floating-companion[data-dock-native] .companion-glass {
   inset: 0;
@@ -10859,6 +10871,8 @@ textarea.agent-input::placeholder {
 }
 :root[data-transparency="reduce"] .companion-glass {
   background: var(--panel);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 @media (prefers-reduced-transparency: reduce) {
   :is(.tile-overlay, .tile-strip, .modal, .ask, .agent-prompt),
@@ -10869,6 +10883,8 @@ textarea.agent-input::placeholder {
   }
   .companion-glass {
     background: var(--panel);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 

@@ -255,9 +255,78 @@ suite("companion drag", (test) => {
       assertEquals(await app.exists(INPUT), false, "the drag is not a click");
     }
 
+    // Dragging by the glass card's edge (outside the companion face) moves the dock too.
+    await app.eval(() => {
+      const g = globalThis as unknown as {
+        __e2eDock: { show(s: Record<string, unknown>): void };
+      };
+      g.__e2eDock.show({
+        corner: "bottom-right",
+        frame: { width: 260, height: 440 },
+      });
+    });
+    await waitFor(
+      () => app.exists("[data-testid=companion-glass][data-placed]"),
+      2000,
+      "dock glass card placed",
+    );
+    const glassEdge = await app.eval(() => {
+      const g = document.querySelector<HTMLElement>(
+        "[data-testid=companion-glass]",
+      )!;
+      const r = g.getBoundingClientRect();
+      return { x: r.left + 4, y: r.top + r.height / 2 };
+    });
+    const ghand = press(app, glassEdge.x, glassEdge.y);
+    await ghand.down();
+    await ghand.moveTo(glassEdge.x - 180, glassEdge.y - 120, 6);
+    assertEquals(await app.attr(sel, "data-dragging"), "true", "glass drag");
+    await ghand.up();
+    dropped++;
+    await waitFor(
+      async () => (await drops()) === dropped,
+      2000,
+      "glass drag sent a drop",
+    );
+    await waitFor(
+      async () => (await app.attr(sel, "data-dragging")) === null,
+      2000,
+      "glass drag over",
+    );
+
     // A click (no drag) still opens the chat, and drops nothing.
     await app.click(POKE);
     await waitFor(() => app.exists(INPUT), 2000, "the chat box");
     assertEquals(await drops(), dropped);
+  });
+
+  test("CLI tiles: companion sits on a glass card with breathing room and can be dragged by the card", async (app) => {
+    await landed(app);
+    await waitFor(
+      () => app.exists(`${OVERLAY} [data-testid=companion-glass][data-placed]`),
+      2000,
+      "the in-window glass card placed",
+    );
+    const start = await where(app);
+    assert(start.bottom >= 14, `not smashed to bottom: ${start.bottom}`);
+    const edge = await app.eval((o: string) => {
+      const g = document.querySelector<HTMLElement>(
+        `${o} [data-testid=companion-glass]`,
+      )!;
+      const r = g.getBoundingClientRect();
+      return { x: r.left + 4, y: r.top + r.height / 2 };
+    }, OVERLAY);
+    const hand = press(app, edge.x, edge.y);
+    await hand.down();
+    await hand.moveTo(60, start.y, 8);
+    assertEquals(await app.attr(OVERLAY, "data-dragging"), "true");
+    await hand.up();
+    await waitFor(
+      async () => (await app.attr(OVERLAY, "data-corner")) === "bottom-left",
+      2000,
+      "snapped to bottom-left via glass card drag",
+    );
+    assertEquals((await app.settings()).companion.corner, "bottom-left");
+    assertEquals(await app.exists(INPUT), false, "card drag did not open chat");
   });
 });

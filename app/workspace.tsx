@@ -214,6 +214,8 @@ import { isResumable } from "../lib/agent/resume.ts";
 import { useShellsLost } from "./shells-lost.tsx";
 import { AskDialog } from "./ask-dialog.tsx";
 import { CompanionOverlay } from "./companion/companion-overlay.tsx";
+import { applyCompanionGlass, companionGlass } from "../lib/companion/glass.ts";
+import { builtinLook } from "../lib/companion/looks.ts";
 import { useCompanion } from "./use-companion.ts";
 import { useWebControl } from "./use-web-control.ts";
 import { useVoice } from "./use-voice.ts";
@@ -1678,10 +1680,15 @@ function WorkspaceView() {
   // too). A layout effect, so a hydrated theme is in place before the first paint after it and
   // before the first terminal is created.
   // With a skin that brings its own colours (and Settings → Skin lets it), those are the theme.
+  const lookTint = builtinLook(state.settings.companion.look)?.tint ?? null;
   useLayoutEffect(() => {
     applyChromeTheme(document.documentElement, theme);
+    applyCompanionGlass(
+      document.documentElement,
+      companionGlass(theme, lookTint),
+    );
     if (ready) managerRef.current?.setTheme(theme.terminal);
-  }, [ready, theme]);
+  }, [ready, theme, lookTint]);
 
   // Settings → Appearance → Interface size and the OS accessibility settings: `--ui-scale` and the
   // chrome's sizes on <html>, `data-contrast` / `data-transparency` (app/use-ui-scale.ts).
@@ -2989,6 +2996,7 @@ function WorkspaceView() {
             brain={settings.companion.brain}
             lively={settings.companion.lively}
             look={settings.companion.look}
+            glass={settings.companion.blurOverWeb}
             reducedMotion={reducedMotion}
             docked={docked}
             avoidWeb={dock.avoidWeb}

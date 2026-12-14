@@ -75,10 +75,10 @@ const boxOf = (r: DOMRect): DockBox => ({
   bottom: r.bottom,
 });
 
-/** The overlay's parts that draw: its children, the stage's own (the companion, its buttons). */
+/** The overlay's parts that draw: its children (not the card itself), the stage's own. */
 function drawnParts(overlay: Element): Element[] {
   return [...overlay.children].flatMap((e) =>
-    e.tagName === "STYLE"
+    e.tagName === "STYLE" || e.getAttribute("data-part") === "companion-glass"
       ? []
       : e.classList.contains("stage")
       ? [...e.children]
@@ -337,4 +337,55 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
   ]);
 
   return { fit: card, glass: card, native };
+}
+
+/**
+ * Lay the in-window glass card (`cardRef`) round what `overlayRef` draws (relative to the overlay,
+ * so dragging and dodging move both together). Keeps the same look as the web-tile dock's card.
+ */
+export function useInlineGlass(
+  overlayRef: { readonly current: HTMLElement | null },
+  cardRef: { readonly current: HTMLElement | null },
+  enabled: boolean,
+): void {
+  useEffect(() => {
+    const overlay = overlayRef.current;
+    const card = cardRef.current;
+    if (!enabled || !overlay || !card) return;
+    const place = () => {
+      const o = overlay.getBoundingClientRect();
+      const parts = drawnParts(overlay).filter(showsSomething).map((e) => {
+        const r = e.getBoundingClientRect();
+        return {
+          left: r.left - o.left,
+          top: r.top - o.top,
+          right: r.right - o.left,
+          bottom: r.bottom - o.top,
+        };
+      });
+      const box = dockCardBox(parts);
+      const s = card.style;
+      if (!box) {
+        for (const p of ["left", "top", "width", "height"]) {
+          s.removeProperty(p);
+        }
+        s.removeProperty(RADIUS_CAP);
+        card.removeAttribute(PLACED);
+        return;
+      }
+      const width = box.right - box.left;
+      const height = box.bottom - box.top;
+      s.left = `${box.left}px`;
+      s.top = `${box.top}px`;
+      s.width = `${width}px`;
+      s.height = `${height}px`;
+      s.setProperty(RADIUS_CAP, `${dockCardRadius(width, height)}px`);
+      card.setAttribute(PLACED, "true");
+    };
+    return followLayout(
+      overlay,
+      () => [overlay, ...drawnParts(overlay)],
+      place,
+    );
+  }, [enabled]);
 }

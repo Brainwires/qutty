@@ -159,6 +159,7 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
   const [settings, setSettings] = useSharedSettings();
   const reducedMotion = useReducedMotion();
   const rootRef = useRef<HTMLDivElement>(null);
+  const glassRef = useRef<HTMLDivElement>(null);
   const { companion } = settings;
 
   useEffect(() => {
@@ -262,6 +263,7 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
     >
       {glass.glass && !hidden && (
         <div
+          ref={glassRef}
           class="companion-glass"
           data-part="companion-glass"
           data-testid="companion-glass"
@@ -280,6 +282,8 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
           reducedMotion={reducedMotion}
           floating
           mover={win.mover}
+          dragHandle={glassRef}
+          dragHandleKey={glass.glass && !hidden}
           takeKeyboard={win.takeKeyboard}
           onRefocus={() => {
             // Only when this window took the keyboard (its chat box): give it back.

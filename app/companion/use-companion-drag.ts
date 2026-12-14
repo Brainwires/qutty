@@ -35,6 +35,10 @@ export function dropCorner(
 export interface CompanionDragOptions {
   /** The poke target: the press starts on it. */
   readonly target: { readonly current: HTMLElement | null };
+  /** Extra drag handle (the glass card behind the companion), if mounted. */
+  readonly handle?: { readonly current: HTMLElement | null };
+  /** Re-bind listeners when `handle` mounts or unmounts. */
+  readonly handleKey?: boolean;
   /** The overlay: it moves while dragged, and its offset parent is the area of the corners. */
   readonly overlay: { readonly current: HTMLElement | null };
   /** The companion was dropped: the corner it snaps to. */
@@ -81,8 +85,12 @@ export function useCompanionDrag(opts: CompanionDragOptions): CompanionDrag {
   optsRef.current = opts;
 
   useEffect(() => {
-    const target = opts.target.current;
-    if (!target) return;
+    const els: HTMLElement[] = [];
+    if (opts.target.current) els.push(opts.target.current);
+    if (opts.handle?.current && opts.handle.current !== opts.target.current) {
+      els.push(opts.handle.current);
+    }
+    if (els.length === 0) return;
     let press: Press | null = null;
     let clear: ReturnType<typeof setTimeout> | undefined;
     const move = (dx: number, dy: number) => {
@@ -109,13 +117,14 @@ export function useCompanionDrag(opts: CompanionDragOptions): CompanionDrag {
     const onDown = (e: PointerEvent) => {
       swallow.current = false;
       if (!e.isPrimary || e.button !== 0) return;
+      const hit = e.currentTarget as HTMLElement | null;
       press = {
         id: e.pointerId,
         start: { x: e.clientX, y: e.clientY },
         screen: { x: e.screenX, y: e.screenY },
         dragging: false,
       };
-      target.setPointerCapture?.(e.pointerId);
+      hit?.setPointerCapture?.(e.pointerId);
     };
     const onMove = (e: PointerEvent) => {
       if (!press || !mine(e)) return;
@@ -150,19 +159,23 @@ export function useCompanionDrag(opts: CompanionDragOptions): CompanionDrag {
       if (mine(e)) end();
     };
 
-    target.addEventListener("pointerdown", onDown);
-    target.addEventListener("pointermove", onMove);
-    target.addEventListener("pointerup", onUp);
-    target.addEventListener("pointercancel", onCancel);
+    for (const el of els) {
+      el.addEventListener("pointerdown", onDown);
+      el.addEventListener("pointermove", onMove);
+      el.addEventListener("pointerup", onUp);
+      el.addEventListener("pointercancel", onCancel);
+    }
     return () => {
-      target.removeEventListener("pointerdown", onDown);
-      target.removeEventListener("pointermove", onMove);
-      target.removeEventListener("pointerup", onUp);
-      target.removeEventListener("pointercancel", onCancel);
+      for (const el of els) {
+        el.removeEventListener("pointerdown", onDown);
+        el.removeEventListener("pointermove", onMove);
+        el.removeEventListener("pointerup", onUp);
+        el.removeEventListener("pointercancel", onCancel);
+      }
       clearTimeout(clear);
       end();
     };
-  }, []);
+  }, [opts.handleKey]);
 
   return {
     dragging,
