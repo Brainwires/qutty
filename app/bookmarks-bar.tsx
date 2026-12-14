@@ -37,6 +37,7 @@ import {
   PopupMenu,
 } from "./web-menu.tsx";
 import { WebIcon } from "./web-icons.tsx";
+import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { bookmarksStore, openWebDialog, useSynced } from "./web-stores.ts";
 import { liveUiMetrics } from "./use-ui-scale.ts";
 
@@ -121,6 +122,7 @@ const OVERFLOW_W = 26;
 
 export function BookmarksBar(props: BookmarksBarProps) {
   const bookmarks = useSynced(bookmarksStore);
+  const isDefaultBrowser = useIsDefaultBrowser();
   const items = childrenOf(bookmarks, BAR_ID);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [fit, setFit] = useState(items.length);
@@ -244,12 +246,12 @@ export function BookmarksBar(props: BookmarksBarProps) {
           label: "Open in new tile",
           run: () => open(node.url!, "tile"),
         },
-        {
-          kind: "item",
+        ...(isDefaultBrowser ? [] : [{
+          kind: "item" as const,
           id: "browser",
           label: "Open in default browser",
           run: () => open(node.url!, "browser"),
-        },
+        }]),
         { kind: "sep" },
       );
     }

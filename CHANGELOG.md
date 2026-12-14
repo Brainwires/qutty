@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.48 — 2026-12-14
+
+- Automatically hide "Open in default browser" buttons and menu items whenever
+  Qutty is already the OS's default browser:
+  - Added a shared `useIsDefaultBrowser()` hook (`app/use-default-browser.ts`)
+    backed by `defaultBrowserStatus()`, refreshed on mount, on window focus, and
+    immediately after clicking **Make Qutty the default browser** in **Settings
+    → Links & web**.
+  - Hides the web toolbar's **Open in default browser** button, the page context
+    menu's **Open link in default browser**, the bookmarks bar's **Open in
+    default browser**, the terminal link menu's **Open in default browser**, and
+    the non-embeddable notice button whenever Qutty is the default browser.
+
 ## 0.8.47 — 2026-12-14
 
 - Fixed clicking the companion on a web tab hiding it instead of opening the ask

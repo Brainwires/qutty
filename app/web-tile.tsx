@@ -140,6 +140,7 @@ import {
   type SafeBrowsingWarning,
 } from "../lib/web/safe-browsing.ts";
 import { WebIcon } from "./web-icons.tsx";
+import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { answerNewWindow } from "../lib/web/new-window.ts";
 import {
   FAVICON_SCRIPT,
@@ -1566,6 +1567,7 @@ export function useWebTile(
 /** A web tile's body: the engine's view, or the card for a page it cannot show. */
 export function WebBody(props: { view: WebTileView }) {
   const { view } = props;
+  const isDefaultBrowser = useIsDefaultBrowser();
   const inset = view.inset;
   return (
     <div
@@ -1698,14 +1700,16 @@ export function WebBody(props: { view: WebTileView }) {
                 pages (localhost, *.localhost, *.test) for now.
               </p>
             )}
-          <button
-            type="button"
-            class="btn-primary"
-            data-testid="web-notice-open"
-            onClick={view.openExternal}
-          >
-            Open in default browser
-          </button>
+          {!isDefaultBrowser && (
+            <button
+              type="button"
+              class="btn-primary"
+              data-testid="web-notice-open"
+              onClick={view.openExternal}
+            >
+              Open in default browser
+            </button>
+          )}
         </div>
       )}
     </div>

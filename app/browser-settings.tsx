@@ -16,6 +16,7 @@ import {
   type DefaultBrowserView,
   setOutcomeText,
 } from "../lib/web/default-browser.ts";
+import { notifyDefaultBrowser } from "./use-default-browser.ts";
 import {
   SEARCH_ENGINES,
   type SearchEngineId,
@@ -311,7 +312,10 @@ function DefaultBrowserField(props: { platform: "mac" | "other" | "win" }) {
     let live = true;
     const read = () =>
       desktopApp.defaultBrowserStatus().then(
-        (status) => live && setView({ kind: "status", status }),
+        (status) => {
+          notifyDefaultBrowser(status.isDefault === true);
+          if (live) setView({ kind: "status", status });
+        },
         (err) => live && setView(defaultBrowserFailure(err)),
       );
     read();
@@ -328,6 +332,7 @@ function DefaultBrowserField(props: { platform: "mac" | "other" | "win" }) {
     setNote("");
     try {
       const outcome = await desktopApp.setAsDefaultBrowser();
+      notifyDefaultBrowser(outcome.status.isDefault === true);
       setView({ kind: "status", status: outcome.status });
       setNote(setOutcomeText(outcome));
     } catch (err) {

@@ -32,6 +32,7 @@ import { webEngine } from "../lib/web/engine.ts";
 import type { LinkMenuItem } from "./link-menu.tsx";
 import { isWindowsPage } from "../lib/workspace/keys.ts";
 import { revealLabel } from "../lib/os-labels.ts";
+import { useIsDefaultBrowser } from "./use-default-browser.ts";
 
 export interface UseLinksOptions {
   manager: TerminalManager | null;
@@ -70,6 +71,9 @@ function titleOf(hit: LinkHit): string {
 export function useLinks(opts: UseLinksOptions) {
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  const isDefaultBrowser = useIsDefaultBrowser();
+  const isDefaultRef = useRef(isDefaultBrowser);
+  isDefaultRef.current = isDefaultBrowser;
   const [menu, setMenu] = useState<LinkMenuState | null>(null);
   /** The installed editor presets (asked once, when a line link is first opened). */
   const editorsRef = useRef<Promise<string[]> | null>(null);
@@ -166,15 +170,18 @@ export function useLinks(opts: UseLinksOptions) {
       case "url":
         return [
           ...(parseWebUrl(hit.url)
-            ? [{
-              action: "tile",
-              label: "Open in Qutty tile",
-              run: () => optsRef.current.openWebTile(hit.url),
-            }, {
-              action: "browser",
-              label: "Open in default browser",
-              run: () => openUrl(hit.url),
-            }]
+            ? [
+              {
+                action: "tile",
+                label: "Open in Qutty tile",
+                run: () => optsRef.current.openWebTile(hit.url),
+              },
+              ...(isDefaultRef.current ? [] : [{
+                action: "browser",
+                label: "Open in default browser",
+                run: () => openUrl(hit.url),
+              }]),
+            ]
             : [{
               action: "open",
               label: "Open link",
