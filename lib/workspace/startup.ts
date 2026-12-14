@@ -29,16 +29,22 @@ export interface StartupPrefs {
   /** The layout `"layout"` opens (its id; a missing one opens one empty window). */
   layout: string | null;
   /**
+   * Save every open tab & window on a full exit (`session.json`) so they can be reopened on the
+   * next startup (default on). Turning it off clears the saved session on exit.
+   */
+  saveTabsOnExit: boolean;
+  /**
    * A restored terminal that ran a `+` menu program (`claude` in a Terminal tile) runs it again;
    * off, it comes back as a shell in the same folder. Arbitrary commands are never re-run.
    */
   restartPrograms: boolean;
 }
 
-/** The defaults: restore the last session, programs come back as shells. */
+/** The defaults: save tabs on exit, restore the last session, programs come back as shells. */
 export const DEFAULT_STARTUP: StartupPrefs = {
   mode: "restore",
   layout: null,
+  saveTabsOnExit: true,
   restartPrograms: false,
 };
 
@@ -54,6 +60,9 @@ export function sanitizeStartup(v: unknown): StartupPrefs {
         /^(user|builtin):[a-z0-9-]{1,48}$/.test(r.layout)
       ? r.layout
       : null,
+    saveTabsOnExit: typeof r.saveTabsOnExit === "boolean"
+      ? r.saveTabsOnExit
+      : DEFAULT_STARTUP.saveTabsOnExit,
     restartPrograms: r.restartPrograms === true,
   };
 }

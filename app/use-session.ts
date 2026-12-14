@@ -154,7 +154,10 @@ export function useSession(opts: {
       for (const t of plan.tiles) {
         if ("chat" in t) o.chat?.restored(t.id, t.rows);
         else if ("fresh" in t && t.fresh) m.create(t.id, t.profile);
-        else if (!("web" in t) && !("scm" in t)) {
+        else if (
+          !("web" in t) && !("scm" in t) && !("editor" in t) &&
+          !("rmd" in t) && !("vnc" in t) && !("fleet" in t)
+        ) {
           m.adopt(t.id, t.profile, t.pty, t.home);
         }
       }
@@ -321,16 +324,27 @@ export function useSession(opts: {
       if (now - cwdAskedRef.current < CWD_REFRESH_MS) return save();
       cwdAskedRef.current = now;
       const ids = optsRef.current.state.terminals.filter((t) =>
-        !t.web && !t.chat && !t.scm && !t.ssh
+        !t.web && !t.chat && !t.scm && !t.ssh && !t.editor && !t.rmd &&
+        !t.vnc && !t.fleet
       ).map((t) => t.id);
       void Promise.all(ids.map((id) => manager.cwd(id).catch(() => undefined)))
         .finally(save);
     };
+    const onVisibility = () => {
+      if (globalThis.document?.visibilityState === "hidden") save();
+    };
     const timer = setTimeout(refresh, SAVE_DEBOUNCE_MS);
     globalThis.addEventListener("pagehide", save);
+    globalThis.addEventListener("beforeunload", save);
+    globalThis.document?.addEventListener("visibilitychange", onVisibility);
     return () => {
       clearTimeout(timer);
       globalThis.removeEventListener("pagehide", save);
+      globalThis.removeEventListener("beforeunload", save);
+      globalThis.document?.removeEventListener(
+        "visibilitychange",
+        onVisibility,
+      );
     };
   }, [
     manager,

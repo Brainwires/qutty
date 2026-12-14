@@ -29,6 +29,11 @@ import {
 } from "./group-defs.ts";
 import { isTintId } from "./themes.ts";
 import { isDefaultProfile, isProfileId } from "../web/profiles.ts";
+import { parseLocalHtmlFileUrl } from "../web/file-url.ts";
+import { type EditorTile, sanitizeEditorTile } from "../editor/types.ts";
+import { type RmdTile, sanitizeRmdTile } from "../rmd/client.ts";
+import { sanitizeVncTile, type VncTile } from "../remote/store.ts";
+import { type FleetTile, sanitizeFleetTile } from "../fleet/types.ts";
 
 /** A rect as shares of the area: `x`, `y`, `w`, `h` in 0..1. */
 export interface FracRect {
@@ -57,7 +62,15 @@ export type TileSpec =
   /** A Coding tile; no `cwd`: the last folder a Coding tile used, else the folder question. */
   | { kind: "coding"; agent?: AgentKind; cwd?: string; preset?: string }
   /** A Source Control tile; no `root`: the repository chooser. */
-  | { kind: "scm"; root?: string };
+  | { kind: "scm"; root?: string }
+  /** A Built-in Editor tile (file path, workspace root, and view mode). */
+  | { kind: "editor"; editor: EditorTile }
+  /** A ReachMyDevice remote desktop tile. */
+  | { kind: "rmd"; rmd: RmdTile }
+  /** A VNC / Remote Desktop tile. */
+  | { kind: "vnc"; vnc: VncTile }
+  /** A Fleet CI Dashboard tile. */
+  | { kind: "fleet"; fleet: FleetTile };
 
 /**
  * One tile of a layout: what it starts and where, and the tile group it opens in (the `key` of
@@ -169,9 +182,11 @@ export function cleanLayoutName(v: unknown): string | undefined {
   return name || undefined;
 }
 
-/** An http(s) URL without its user name and password, or `undefined`. */
+/** An http(s) URL without its user name and password, or a local HTML `file://` URL, or `undefined`. */
 export function cleanLayoutUrl(v: unknown): string | undefined {
   if (typeof v !== "string" || v.length > MAX_URL) return undefined;
+  const localHtml = parseLocalHtmlFileUrl(v);
+  if (localHtml) return localHtml.href;
   try {
     const url = new URL(v);
     if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
@@ -237,6 +252,22 @@ function specOf(v: Record<string, unknown>): TileSpec | undefined {
     case "scm": {
       const root = pathOf(v.root);
       return { kind: "scm", ...(root ? { root } : {}) };
+    }
+    case "editor": {
+      const editor = sanitizeEditorTile(v.editor);
+      return editor ? { kind: "editor", editor } : undefined;
+    }
+    case "rmd": {
+      const rmd = sanitizeRmdTile(v.rmd);
+      return rmd ? { kind: "rmd", rmd } : undefined;
+    }
+    case "vnc": {
+      const vnc = sanitizeVncTile(v.vnc);
+      return vnc ? { kind: "vnc", vnc } : undefined;
+    }
+    case "fleet": {
+      const fleet = sanitizeFleetTile(v.fleet);
+      return fleet ? { kind: "fleet", fleet } : undefined;
     }
     default:
       return undefined;
@@ -381,7 +412,10 @@ export function rectToFrac(r: Rect, bounds: Rect, gap: number): FracRect {
 
 /** What a tile is, for {@linkcode tileSpecOf}: its entry, and a terminal's profile and folder. */
 export interface TileFacts {
-  entry: Pick<TerminalEntry, "web" | "chat" | "scm">;
+  entry: Pick<
+    TerminalEntry,
+    "web" | "chat" | "scm" | "editor" | "rmd" | "vnc" | "fleet"
+  >;
   /** A terminal's profile (none: not a terminal). */
   profile?: TerminalProfile;
   /** A terminal's working folder as last known. */
@@ -412,6 +446,22 @@ export function tileSpecOf(t: TileFacts): TileSpec | undefined {
   if (entry.scm) {
     const root = pathOf(entry.scm.root);
     return { kind: "scm", ...(root ? { root } : {}) };
+  }
+  if (entry.editor) {
+    const editor = sanitizeEditorTile(entry.editor);
+    return editor ? { kind: "editor", editor } : undefined;
+  }
+  if (entry.rmd) {
+    const rmd = sanitizeRmdTile(entry.rmd);
+    return rmd ? { kind: "rmd", rmd } : undefined;
+  }
+  if (entry.vnc) {
+    const vnc = sanitizeVncTile(entry.vnc);
+    return vnc ? { kind: "vnc", vnc } : undefined;
+  }
+  if (entry.fleet) {
+    const fleet = sanitizeFleetTile(entry.fleet);
+    return fleet ? { kind: "fleet", fleet } : undefined;
   }
   if (!profile || profile.kind === "ssh") return undefined;
   const cwd = pathOf(t.cwd ?? profile.cwd);

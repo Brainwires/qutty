@@ -85,10 +85,12 @@ const app = await runDesktop({
 
 if (!app.sidecarChild) {
   // Settings → Startup (desktop/layouts.ts): restore the windows open at the last quit (each with
-  // its tiles), or open a saved layout / one empty window in the first window instead.
+  // all of its saved tabs), or open a saved layout / one empty window in the first window instead.
   void startupKeeper().decide(app.windows.lastSession().map((w) => w.key))
     .then((action) => {
-      if (action.kind === "restore") reopenLastSession(app.windows);
+      if (action.kind === "restore") {
+        reopenLastSession(app.windows, startupKeeper().reopenTargets());
+      }
     }, (err) => console.error("startup: could not restore the session", err));
   forgetEndedWorkspaces(workspaces, app.windows);
 

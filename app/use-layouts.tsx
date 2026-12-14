@@ -190,6 +190,42 @@ export function useLayouts(host: LayoutHost): LayoutsView {
             scm: { root: tile.root ?? null },
           });
           break;
+        case "editor":
+          id = h.nextId();
+          h.run({
+            type: "add",
+            id,
+            now: Date.now(),
+            editor: tile.editor,
+          });
+          break;
+        case "rmd":
+          id = h.nextId();
+          h.run({
+            type: "add",
+            id,
+            now: Date.now(),
+            rmd: tile.rmd,
+          });
+          break;
+        case "vnc":
+          id = h.nextId();
+          h.run({
+            type: "add",
+            id,
+            now: Date.now(),
+            vnc: tile.vnc,
+          });
+          break;
+        case "fleet":
+          id = h.nextId();
+          h.run({
+            type: "add",
+            id,
+            now: Date.now(),
+            fleet: tile.fleet,
+          });
+          break;
         case "coding": {
           id = h.nextId();
           const cwd = tile.cwd ?? lastCodingFolder();
@@ -269,7 +305,8 @@ export function useLayouts(host: LayoutHost): LayoutsView {
     for (const drawn of drawnTiles) {
       const entry = byId.get(drawn.id);
       if (!entry) continue;
-      const terminal = !entry.web && !entry.chat && !entry.scm;
+      const terminal = !entry.web && !entry.chat && !entry.scm &&
+        !entry.editor && !entry.rmd && !entry.vnc && !entry.fleet;
       const profile = terminal ? manager.profile(drawn.id) : undefined;
       const cwd = terminal
         ? await manager.cwd(drawn.id).catch(() => undefined)

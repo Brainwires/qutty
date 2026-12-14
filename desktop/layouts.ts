@@ -28,6 +28,8 @@ import {
   startupAction,
 } from "../lib/workspace/startup.ts";
 import { CoalescedWriter } from "../lib/ptyd/live.ts";
+import { snapshotBrowserProfile } from "../lib/workspace/session.ts";
+import { withProfileQuery } from "../lib/web/profiles.ts";
 
 /** The startup settings and saved layouts, in the app-support folder. */
 export const LAYOUTS_FILE = "layouts.json";
@@ -45,6 +47,8 @@ export interface SessionWorkspace {
   id: string;
   name: string;
   snapshot: unknown;
+  /** Whether a window was showing this workspace at the last exit (reopened at startup). */
+  open?: boolean;
 }
 
 /** The files the keeper reads and writes (the real ones through libc, or fakes in tests). */
@@ -74,6 +78,7 @@ export function parseSessionRecord(
         id: w.id,
         name: w.name.slice(0, 80),
         snapshot: w.snapshot,
+        ...(w.open === true ? { open: true } : {}),
       });
     }
   } catch { /* a corrupt record: nothing to restore */ }
@@ -178,17 +183,40 @@ export class StartupKeeper {
 
   /**
    * What this launch opens, given the windows open at the last quit (`keys`). Restore keeps their
-   * workspaces' snapshots for their pages (and drops the rest); the other choices drop them all.
+   * workspaces' snapshots — plus any workspace Qutty recorded as `open: true` at exit (and all
+   * saved workspaces when `keys` is empty, e.g. after closing the last window or an unclean exit)
+   * — for their pages; the other choices drop them all.
    */
   async decide(keys: readonly string[]): Promise<StartupAction> {
     await this.#loaded;
     this.#action = startupAction(this.#store.startup, this.#store.layouts);
-    const keep = new Set(this.#action.kind === "restore" ? keys : []);
-    for (const id of [...this.#pending.keys()]) {
-      if (!keep.has(id)) this.#pending.delete(id);
+    if (this.#action.kind !== "restore") {
+      this.#pending.clear();
+    } else if (keys.length > 0) {
+      const keep = new Set(keys);
+      for (const [id, w] of [...this.#pending.entries()]) {
+        if (!keep.has(id) && w.open !== true) this.#pending.delete(id);
+      }
     }
     this.#decide();
     return this.#action;
+  }
+
+  /**
+   * Saved open workspace windows to reopen on startup under `"restore"` (beyond whatever Denext's
+   * `windows.lastSession()` already lists). Each carries its saved browser profile query if any.
+   */
+  reopenTargets(): { key: string; url: string }[] {
+    if (this.#action.kind !== "restore") return [];
+    const out: { key: string; url: string }[] = [];
+    for (const w of this.#pending.values()) {
+      const profile = snapshotBrowserProfile(w.snapshot);
+      out.push({
+        key: w.id,
+        url: `/${withProfileQuery("", profile)}`,
+      });
+    }
+    return out;
   }
 
   /** The startup settings and the user's layouts. */
@@ -223,19 +251,34 @@ export class StartupKeeper {
 
   /** A page saved its snapshot: the session record follows (debounced). */
   saved(): void {
+    if (!this.#store.startup.saveTabsOnExit) return;
     this.#writer?.poke();
   }
 
   /** A quit goes ahead: write the record now and nothing after (windows close, workspaces end). */
   quitting(): void {
     if (this.#frozen) return;
-    this.#writeSession();
+    if (!this.#store.startup.saveTabsOnExit) {
+      this.#clearSession();
+    } else {
+      this.#writeSession();
+    }
     this.#frozen = true;
     this.#writer?.stop();
   }
 
+  #clearSession(): void {
+    if (this.#frozen || !this.#files) return;
+    try {
+      this.#files.write(SESSION_FILE, JSON.stringify({ v: 1, workspaces: [] }));
+    } catch (err) {
+      console.warn("session: could not clear the session record", err);
+    }
+  }
+
   #writeSession(): void {
     if (this.#frozen || !this.#files) return;
+    if (!this.#store.startup.saveTabsOnExit) return;
     try {
       this.#files.write(
         SESSION_FILE,
