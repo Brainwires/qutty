@@ -370,4 +370,40 @@ suite("web tiles", (test) => {
       assertEquals((await app.chips()).length, 1);
     });
   });
+
+  test("Open in default browser disappears when Qutty is the default browser", async (app) => {
+    await withPages(async (pages) => {
+      const { web } = await openPageA(app, pages);
+      const extSel = `${tileSel(web)} [data-testid=web-external]`;
+      assert(await app.exists(extSel), "shown while not the default browser");
+      try {
+        await app.eval(() => {
+          (globalThis as { __e2eDefaultBrowser?: boolean })
+            .__e2eDefaultBrowser = true;
+          globalThis.dispatchEvent(new Event("focus"));
+        });
+        await waitFor(
+          async () => !(await app.exists(extSel)),
+          3000,
+          "web-external hidden when Qutty is default browser",
+        );
+        await app.eval(() => {
+          (globalThis as { __e2eDefaultBrowser?: boolean })
+            .__e2eDefaultBrowser = false;
+          globalThis.dispatchEvent(new Event("focus"));
+        });
+        await waitFor(
+          () => app.exists(extSel),
+          3000,
+          "web-external restored when another browser is default",
+        );
+      } finally {
+        await app.eval(() => {
+          delete (globalThis as { __e2eDefaultBrowser?: boolean })
+            .__e2eDefaultBrowser;
+          globalThis.dispatchEvent(new Event("focus"));
+        });
+      }
+    });
+  });
 });

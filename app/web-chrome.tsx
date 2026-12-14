@@ -52,6 +52,7 @@ import { SiteSettingsPopover } from "./site-settings-popover.tsx";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import { type Anchor, type MenuEntry, PopupMenu } from "./web-menu.tsx";
 import { WebIcon, type WebIconName } from "./web-icons.tsx";
+import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { addressSummary, type SavedAddress } from "../lib/web/addresses.ts";
 import {
   bookmarksStore,
@@ -298,6 +299,7 @@ function BlockingShield(props: { view: WebTileView }) {
 /** The toolbar in a web tile's header. */
 export function WebToolbar(props: { view: WebTileView }) {
   const { view } = props;
+  const isDefaultBrowser = useIsDefaultBrowser();
   const loading = view.load === "loading";
   const [navMenu, setNavMenu] = useState<
     { dir: -1 | 1; anchor: Anchor } | null
@@ -353,12 +355,14 @@ export function WebToolbar(props: { view: WebTileView }) {
         disabled={!view.hasHome}
       />
       <AddressField view={view} />
-      <ToolButton
-        testid="web-external"
-        label="Open in default browser"
-        icon="external"
-        run={view.openExternal}
-      />
+      {!isDefaultBrowser && (
+        <ToolButton
+          testid="web-external"
+          label="Open in default browser"
+          icon="external"
+          run={view.openExternal}
+        />
+      )}
       <DownloadsButton />
       <button
         type="button"
@@ -1074,6 +1078,7 @@ function DownloadRow(
 /** The page's right-click menu (the native engine hands it to the tile). */
 function PageContextMenu(props: { view: WebTileView }) {
   const { view } = props;
+  const isDefaultBrowser = useIsDefaultBrowser();
   const m = view.pageMenu!;
   const entries: MenuEntry[] = [];
   const item = (id: string, label: string, run: () => void, disabled = false) =>
@@ -1090,11 +1095,13 @@ function PageContextMenu(props: { view: WebTileView }) {
       "Open link in new tile",
       () => view.openUrl(link, "tile"),
     );
-    item(
-      "link-browser",
-      "Open link in default browser",
-      () => view.openUrl(link, "browser"),
-    );
+    if (!isDefaultBrowser) {
+      item(
+        "link-browser",
+        "Open link in default browser",
+        () => view.openUrl(link, "browser"),
+      );
+    }
     item("link-copy", "Copy link address", () => view.copy(link));
     sep();
   }
