@@ -11,6 +11,34 @@ Terminals that don't fit move to the switcher bar.
 
 Website: <https://qutty.org>
 
+![Qutty cascade tiling workspace with three live terminals and the desktop companion](docs/screenshots/cascade-workspace.png)
+
+_Cascade layout with three live terminal tiles and the interactive companion
+celebrating a completed build._
+
+## Screenshots
+
+### Coding Agents & Built-in Web Browser
+
+![Qutty running a Claude Code agent tile alongside a terminal and the built-in web browser](docs/screenshots/coding-and-browser.png)
+
+_Headless Claude Code chat tile with inline diff approval alongside a terminal
+and Qutty's built-in web browser._
+
+### Built-in Editor & Source Control
+
+![Qutty Columns layout with the built-in Markdown preview editor and Source Control diff view](docs/screenshots/editor-and-source-control.png)
+
+_Columns layout pairing the built-in Code / Markdown Preview / WYSIWYG / Hex
+editor with the Source Control tile._
+
+### Skins & Companion Looks
+
+![Qutty using the Classic 90s skin in Cascade layout with the Puppy companion](docs/screenshots/classic-skin.png)
+
+_The built-in Classic skin (late-90s beveled window chrome) with the Puppy
+companion look._
+
 ## Features
 
 - **A one-minute tour** for new users, on the first launch. Take it again from
