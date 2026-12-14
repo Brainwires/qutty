@@ -9,16 +9,16 @@ import {
 } from "./scale.ts";
 
 Deno.test("tileBodySize: the rect minus the border and header", () => {
-  // The Default interface size's 26px header (Compact's is 23px).
-  assertEquals(TILE_BODY_INSET, { w: 2, h: 28 });
+  // The Default interface size's 32px header (Compact's is 29px).
+  assertEquals(TILE_BODY_INSET, { w: 2, h: 34 });
   assertEquals(tileBodySize({ x: 5, y: 9, w: 800, h: 600 }), {
     w: 798,
-    h: 572,
+    h: 566,
   });
-  assertEquals(tileBodyInset(26), { w: 2, h: 28 });
-  assertEquals(tileBodySize({ x: 5, y: 9, w: 800, h: 600 }, 26), {
+  assertEquals(tileBodyInset(32), { w: 2, h: 34 });
+  assertEquals(tileBodySize({ x: 5, y: 9, w: 800, h: 600 }, 32), {
     w: 798,
-    h: 572,
+    h: 566,
   });
   assertEquals(tileBodySize({ x: 0, y: 0, w: 800, h: 600 }, 36).h, 562);
   // Position does not matter; a rect smaller than the chrome gives 0, never negative.

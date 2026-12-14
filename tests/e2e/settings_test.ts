@@ -103,22 +103,28 @@ suite("settings", (test) => {
           scale: Number(root.style.getPropertyValue("--ui-scale")),
         };
       });
-    // Default is the original look: a 26px header with 11.5px text (Compact a little tighter).
+    // Default: a 32px header with 13px text (Compact tighter, Large/Larger roomier).
     assertEquals(DEFAULT_SETTINGS.uiSize, "default");
     let c = await chrome();
-    assertEquals([c.size, c.scale, c.head], ["default", 1, 26]);
-    assert(Math.abs(c.headFont - 11.5) < 0.01, `${c.headFont}`);
+    assertEquals([c.size, c.scale, c.head], ["default", 1, 32]);
+    assert(Math.abs(c.headFont - 13) < 0.01, `${c.headFont}`);
     await app.openSettings("appearance");
     await app.click("[data-testid=setting-ui-size][data-value=compact]");
-    await waitFor(async () => (await chrome()).head === 23, 3000, "23px");
+    await waitFor(async () => (await chrome()).head === 29, 3000, "29px");
     c = await chrome();
     assertEquals([c.size, c.scale], ["compact", 0.9]);
-    assert(Math.abs(c.headFont - 10.35) < 0.01, `${c.headFont}`);
+    assert(Math.abs(c.headFont - 11.7) < 0.01, `${c.headFont}`);
     assertEquals((await app.settings()).uiSize, "compact");
+    await app.click("[data-testid=setting-ui-size][data-value=large]");
+    await waitFor(async () => (await chrome()).head === 38, 3000, "38px");
+    const large = await chrome();
+    assertEquals([large.size, large.scale], ["large", 1.2]);
+    assert(Math.abs(large.headFont - 15.6) < 0.01, `${large.headFont}`);
     await app.click("[data-testid=setting-ui-size][data-value=larger]");
-    await waitFor(async () => (await chrome()).head === 34, 3000, "34px");
+    await waitFor(async () => (await chrome()).head === 45, 3000, "45px");
     const larger = await chrome();
     assert(larger.bar > c.bar, `bar ${larger.bar} > ${c.bar}`);
+    assert(Math.abs(larger.headFont - 18.2) < 0.01, `${larger.headFont}`);
     assertEquals(
       await app.attr(
         "[data-testid=setting-ui-size][data-value=larger]",
@@ -136,12 +142,12 @@ suite("settings", (test) => {
       globalThis.dispatchEvent(new Event("focus"));
     });
     await waitFor(
-      async () => (await chrome()).head === 29,
+      async () => (await chrome()).head === 36,
       3000,
       "the header at the system text size",
     );
     await app.click("[data-testid=setting-follow-system-text]");
-    await waitFor(async () => (await chrome()).head === 26, 3000, "26px");
+    await waitFor(async () => (await chrome()).head === 32, 3000, "32px");
     assertEquals((await app.settings()).followSystemTextSize, false);
     await app.closeSettings();
     await app.eval(() => {

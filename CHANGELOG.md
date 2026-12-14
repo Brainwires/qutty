@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.46 — 2026-12-14
+
+- Taller, easier-to-read tile headers and improved Interface size scaling:
+  - Raised the base tile header height (`--tile-head-h` / `BASE_METRICS.headH`)
+    from `26px` to `32px` and tile header typography from `11.5px` to `13px`
+    medium (`line-height: 1.2`), with matching bumps to header badges, recency
+    pills, zoom pills, window controls (`22px`), web tile omnibox (`25px`,
+    `12.5px` URL text), web toolbar buttons (`25×24px`), switcher chips (`28px`,
+    `12.5px` text), and the Classic skin title bar.
+  - Widened **Settings → Appearance → Interface size** presets from
+    `0.9 / 1.0 / 1.15 / 1.3` to `0.9 / 1.0 / 1.2 / 1.4` (`UI_SCALE_RANGE.max`
+    `2.2`), giving `29px` (Compact), `32px` (Default), `38px` (Large, `15.6px`
+    header text), and `45px` (Larger, `18.2px` header text) tile headers.
+  - Fixed `WebIcon` (`svg.web-icon`) toolbar and omnibox icons not scaling with
+    `--ui-scale` because the SVG zoom selector previously excluded classed SVGs.
+
 ## 0.8.45 — 2026-12-13
 
 - Save tabs on exit & restore at startup for **all** tab types:

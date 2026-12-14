@@ -83,8 +83,8 @@ Deno.test("uiScale: the size's step, times the system text size when following i
   assertEquals(UI_SIZE_SCALE, {
     compact: 0.9,
     default: 1,
-    large: 1.15,
-    larger: 1.3,
+    large: 1.2,
+    larger: 1.4,
   });
   for (const size of UI_SIZES) {
     assertEquals(uiScale(size, false, 1.5), UI_SIZE_SCALE[size]);
@@ -100,32 +100,32 @@ Deno.test("uiScale: the size's step, times the system text size when following i
   assertEquals(uiScale("larger", true, 4), UI_SCALE_RANGE.max);
   // Junk system scales count as the default.
   for (const v of [NaN, -1, 0, Infinity]) {
-    assertEquals(uiScale("large", true, v), 1.15);
+    assertEquals(uiScale("large", true, v), 1.2);
   }
 });
 
-Deno.test("uiMetrics: whole px, Default the original look", () => {
+Deno.test("uiMetrics: whole px, Default matches styles.css", () => {
   assertEquals(uiMetrics(1), { scale: 1, ...BASE_METRICS });
-  assertEquals(uiMetrics(1), { scale: 1, headH: 26, barH: 38, barW: 216 });
+  assertEquals(uiMetrics(1), { scale: 1, headH: 32, barH: 38, barW: 216 });
   assertEquals(DEFAULT_UI_METRICS, {
     scale: 1,
-    headH: 26,
+    headH: 32,
     barH: 38,
     barW: 216,
   });
-  assertEquals(uiMetrics(0.9).headH, 23);
-  assertEquals(uiMetrics(1.15).headH, 30);
-  assertEquals(uiMetrics(1.3).headH, 34);
+  assertEquals(uiMetrics(0.9).headH, 29);
+  assertEquals(uiMetrics(1.2).headH, 38);
+  assertEquals(uiMetrics(1.4).headH, 45);
   assertEquals(uiMetrics(NaN), uiMetrics(1));
   assertEquals(uiScaleProperties(DEFAULT_UI_METRICS), {
     "--ui-scale": "1",
-    "--tile-head-h": "26px",
+    "--tile-head-h": "32px",
     "--bar-h": "38px",
     "--bar-w": "216px",
   });
   // The geometry's defaults are the Default size's.
-  assertEquals(HEAD_H, 26);
-  assertEquals(TILE_BODY_INSET, { w: 2, h: 28 });
+  assertEquals(HEAD_H, 32);
+  assertEquals(TILE_BODY_INSET, { w: 2, h: 34 });
 });
 
 Deno.test("styles.css: the first paint is the Default size, and the chrome follows --ui-scale", () => {
@@ -143,4 +143,8 @@ Deno.test("styles.css: the first paint is the Default size, and the chrome follo
   for (const sel of [".chip", ".bar-btn", ".menu-item", ".tile-head"]) {
     assert(rule(sel).includes("var(--ui-scale)"), `${sel} follows --ui-scale`);
   }
+  assert(
+    CSS.includes("svg.web-icon) {\n  zoom: var(--ui-scale);"),
+    "WebIcon SVGs scale with --ui-scale",
+  );
 });

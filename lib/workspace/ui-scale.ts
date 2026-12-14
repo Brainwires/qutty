@@ -7,11 +7,12 @@
  * bookmarks bar, the Agents panel. Not the terminal's font (Settings → Font) and not the agent
  * chat's text (Settings → Appearance → Chat text, `--chat-size`), which have their own sizes.
  *
- * Scale 1 is Default, the original look (11.5px UI text, a 26px tile header); Compact is a little
- * tighter, Large and Larger bigger. The system's text size counts for half (macOS's largest text,
- * 124%, adds 12%), so a big system setting enlarges the chrome without doubling up with a step. The sizes the layout code measures by are rounded to whole
- * px here ({@linkcode uiMetrics}) and set on <html> beside the scale, so the CSS and the geometry
- * (lib/layout/scale.ts, lib/workspace/freeform.ts) agree.
+ * Scale 1 is Default (13px tile header text, a 32px tile header); Compact is a little tighter,
+ * Large (1.2×) and Larger (1.4×) genuinely roomier and easier to read. The system's text size
+ * counts for half (macOS's largest text, 124%, adds 12%), so a big system setting enlarges the
+ * chrome without doubling up with a step. The sizes the layout code measures by are rounded to
+ * whole px here ({@linkcode uiMetrics}) and set on <html> beside the scale, so the CSS and the
+ * geometry (lib/layout/scale.ts, lib/workspace/freeform.ts) agree.
  *
  * @module
  */
@@ -27,21 +28,21 @@ export const UI_SIZES: readonly UiSize[] = [
   "larger",
 ];
 
-/** Each size's scale, 1 being Compact (the chrome's px in styles.css). */
+/** Each size's scale, 1 being Default (the chrome's px in styles.css). */
 export const UI_SIZE_SCALE: Readonly<Record<UiSize, number>> = Object.freeze({
   compact: 0.9,
   default: 1,
-  large: 1.15,
-  larger: 1.3,
+  large: 1.2,
+  larger: 1.4,
 });
 
 /** The scale's bounds once the system text size is applied. */
-export const UI_SCALE_RANGE = { min: 0.85, max: 2 } as const;
+export const UI_SCALE_RANGE = { min: 0.85, max: 2.2 } as const;
 
 /** The chrome's px at scale 1 (public/styles.css). */
 export const BASE_METRICS = Object.freeze({
   /** `.tile-head` (its 1px rule included). */
-  headH: 26,
+  headH: 32,
   /** The switcher bar on the top or bottom edge. */
   barH: 38,
   /** The switcher bar on the left or right edge. */
