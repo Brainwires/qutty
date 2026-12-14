@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.45 — 2026-12-13
+
+- Save tabs on exit & restore at startup for **all** tab types:
+  - Added full session save/restore and Saved Layouts support for **Built-in
+    Editor** (`path`, `root`, `mode`), **ReachMyDevice**, **VNC / Remote
+    Desktop**, and **Fleet CI Dashboard** tiles alongside terminals (reopened in
+    their folders), web browser tabs (including local HTML `file://` URLs),
+    Coding/Agent tiles, and Source Control tiles, preserving tile groups,
+    layouts, window profiles, and maximized state across a full exit and cold
+    startup.
+  - Added an explicit **Save open tabs & windows on exit** toggle in **Settings
+    → General → Startup** (enabled by default; turning it off clears the saved
+    session on exit).
+  - Fixed closing the last window when it holds only non-shell tabs (web,
+    editor, Fleet, Source Control, VNC, ReachMyDevice) so its tabs are preserved
+    into `session.json` on auto-quit rather than wiped, and ensured startup
+    restore reopens saved open workspace windows even when the runtime's window
+    session list is empty.
+  - Hardened private windows so they are never written to `session.json` and
+    flushed workspace snapshots on `beforeunload` / `visibilitychange`.
+
 ## 0.8.44 — 2026-12-13
 
 - Upgraded Denext to `4.29.0` (pinned desktop runtime `3.0.0-denext.46`),

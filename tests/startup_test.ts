@@ -39,6 +39,8 @@ import {
   sessionRecord,
   StartupKeeper,
 } from "../desktop/layouts.ts";
+import { WorkspaceRegistry } from "../desktop/workspace-host.ts";
+import { reopenLastSession } from "../desktop/windows.ts";
 
 const MINE: Arrangement = {
   id: "user:a1",
@@ -56,18 +58,30 @@ Deno.test("startup: the settings are sanitized; anything unknown is the default"
   assertEquals(DEFAULT_STARTUP, {
     mode: "restore",
     layout: null,
+    saveTabsOnExit: true,
     restartPrograms: false,
   });
   assertEquals(
     sanitizeStartup({
       mode: "layout",
       layout: "user:a1",
+      saveTabsOnExit: false,
       restartPrograms: true,
     }),
-    { mode: "layout", layout: "user:a1", restartPrograms: true },
+    {
+      mode: "layout",
+      layout: "user:a1",
+      saveTabsOnExit: false,
+      restartPrograms: true,
+    },
   );
   assertEquals(
-    sanitizeStartup({ mode: "boot", layout: "../x", restartPrograms: "yes" }),
+    sanitizeStartup({
+      mode: "boot",
+      layout: "../x",
+      saveTabsOnExit: "no",
+      restartPrograms: "yes",
+    }),
     DEFAULT_STARTUP,
   );
   const store = sanitizeLayoutStore({
@@ -77,7 +91,12 @@ Deno.test("startup: the settings are sanitized; anything unknown is the default"
   });
   assertEquals(store, {
     v: 1,
-    startup: { mode: "empty", layout: null, restartPrograms: false },
+    startup: {
+      mode: "empty",
+      layout: null,
+      saveTabsOnExit: true,
+      restartPrograms: false,
+    },
     layouts: [MINE],
   });
   assertEquals(sanitizeLayoutStore("junk"), emptyLayoutStore());
@@ -423,6 +442,7 @@ Deno.test("keeper: a startup layout goes to the first window; nothing is restore
   assertEquals(kept.startup, {
     mode: "empty",
     layout: null,
+    saveTabsOnExit: true,
     restartPrograms: true,
   });
   assertEquals(kept.layouts, [MINE]);
@@ -466,4 +486,193 @@ Deno.test("keeper: the session record is read with care and capped", () => {
   );
   assertEquals(rec.workspaces.map((w) => w.id), ["a", "c"]);
   assertEquals(rec.workspaces[0].snapshot, { v: 1, terminals: [] });
+});
+
+Deno.test("relaunch: saves and restores ALL tile types (editor, rmd, vnc, fleet, file:// web) across full exit", () => {
+  let s = initialState();
+  s = reduce(s, {
+    type: "add",
+    id: "t1",
+    now: 1,
+    web: { url: "file:///Users/alice/site/index.html" },
+  });
+  s = reduce(s, {
+    type: "add",
+    id: "t2",
+    now: 2,
+    editor: {
+      path: "/Users/alice/project/README.md",
+      root: "/Users/alice/project",
+      mode: "markdown-preview",
+    },
+  });
+  s = reduce(s, {
+    type: "add",
+    id: "t3",
+    now: 3,
+    rmd: {
+      serverUrl: "https://reachmy.dev",
+      hostId: "host-abc",
+      hostName: "Workstation",
+    },
+  });
+  s = reduce(s, {
+    type: "add",
+    id: "t4",
+    now: 4,
+    vnc: {
+      name: "Lab Mac",
+      host: "10.0.0.5",
+      port: 5900,
+    },
+  });
+  s = reduce(s, {
+    type: "add",
+    id: "t5",
+    now: 5,
+    fleet: { tab: "runs", filterRepo: "Brainwires/qutty" },
+  });
+  const raw = JSON.parse(JSON.stringify(snapshotOf(
+    s,
+    5,
+    () => undefined,
+    () => [],
+    { maximized: false },
+  )));
+  const plan = planRestore(
+    relaunchSnapshot(raw, { resumeAgents: true, restartPrograms: false }),
+    [],
+  )!;
+  assertEquals(plan.terminals.map((t) => t.id), ["t1", "t2", "t3", "t4", "t5"]);
+  assertEquals(byId(plan.tiles, "t1"), {
+    id: "t1",
+    web: { url: "file:///Users/alice/site/index.html" },
+  });
+  assertEquals(byId(plan.tiles, "t2"), {
+    id: "t2",
+    editor: {
+      path: "/Users/alice/project/README.md",
+      root: "/Users/alice/project",
+      mode: "markdown-preview",
+    },
+  });
+  assertEquals(byId(plan.tiles, "t3"), {
+    id: "t3",
+    rmd: {
+      serverUrl: "https://app.reachmy.dev",
+      hostId: "host-abc",
+      hostName: "Workstation",
+    },
+  });
+  assertEquals(byId(plan.tiles, "t4"), {
+    id: "t4",
+    vnc: {
+      name: "Lab Mac",
+      host: "10.0.0.5",
+      port: 5900,
+      shared: true,
+      viewOnly: false,
+    },
+  });
+  assertEquals(byId(plan.tiles, "t5"), {
+    id: "t5",
+    fleet: { tab: "runs", filterRepo: "Brainwires/qutty" },
+  });
+});
+
+Deno.test("keeper: saveTabsOnExit=false clears session on exit; empty lastSession still restores open tabs", async () => {
+  // 1. Turning saveTabsOnExit off clears session.json on quit.
+  const f1 = fakeIo({
+    [LAYOUTS_FILE]: JSON.stringify({
+      startup: { mode: "restore", saveTabsOnExit: false },
+      layouts: [],
+    }),
+  });
+  const k1 = new StartupKeeper();
+  await k1.start(f1.io, {
+    live: () => [{ ...ws("main"), open: true }],
+    later: f1.later,
+  });
+  await k1.decide(["main"]);
+  k1.saved();
+  f1.runTimers();
+  assertEquals(f1.files.get(SESSION_FILE), undefined);
+  k1.quitting();
+  assertEquals(JSON.parse(f1.files.get(SESSION_FILE)!), {
+    v: 1,
+    workspaces: [],
+  });
+
+  // 2. Even when Denext's lastSession() is empty (e.g. close-last-window auto-quit or crash),
+  //    open workspaces in session.json are still restored and reported in reopenTargets().
+  const f2 = fakeIo({
+    [SESSION_FILE]: JSON.stringify({
+      v: 1,
+      workspaces: [
+        { ...ws("main"), open: true },
+        {
+          id: "ws-2",
+          name: "Work",
+          snapshot: { v: 1, terminals: [], browserProfile: "p-1234abcd" },
+          open: true,
+        },
+      ],
+    }),
+  });
+  const k2 = new StartupKeeper();
+  await k2.start(f2.io, { later: f2.later });
+  assertEquals(await k2.decide([]), { kind: "restore" });
+  assertEquals(k2.reopenTargets(), [
+    { key: "main", url: "/" },
+    { key: "ws-2", url: "/?profile=p-1234abcd" },
+  ]);
+  assertEquals(k2.takeRelaunch("main")?.id, "main");
+  assertEquals(k2.takeRelaunch("ws-2")?.id, "ws-2");
+});
+
+Deno.test("workspace-host & reopenLastSession: closing last non-shell window preserves snapshot; private excluded; extra windows reopened", () => {
+  const reg = new WorkspaceRegistry();
+  reg.join("w1", "main");
+  reg.save("main", {
+    v: 1,
+    terminals: [{ id: "t1", web: { url: "https://qutty.dev/" } }],
+  });
+  // Private window must never appear in snapshots().
+  reg.join("w2", "priv-1", { private: true });
+  reg.save("priv-1", {
+    v: 1,
+    terminals: [{ id: "t1", web: { url: "https://secret.test/" } }],
+  });
+  assertEquals(reg.snapshots().map((w) => w.id), ["main"]);
+  // Closing private window leaves main open.
+  reg.windowClosed("w2");
+  // Closing the last window (zero PTYs, only web/editor/fleet tabs) preserves its snapshot for auto-quit!
+  reg.windowClosed("w1");
+  const snaps = reg.snapshots();
+  assertEquals(snaps.length, 1);
+  assertEquals(snaps[0].id, "main");
+  assertEquals(snaps[0].open, true);
+
+  // Explicitly ending a workspace clears any preserved snapshot.
+  reg.end("main");
+  assertEquals(reg.snapshots(), []);
+
+  // reopenLastSession reopens both lastSession() AND extra open workspaces from session.json (deduping open keys).
+  const opened: Array<{ key?: string; url?: string }> = [];
+  const count = reopenLastSession(
+    {
+      lastSession: () => [{ key: "main", url: "/" }],
+      byKey: (k) => (k === "main" ? ({} as never) : undefined),
+      open: (opts) => {
+        opened.push({ key: opts.key, url: opts.url });
+        return {} as never;
+      },
+    },
+    [
+      { key: "main", url: "/" },
+      { key: "ws-2", url: "/?profile=p%3Awork" },
+    ],
+  );
+  assertEquals(count, 1);
+  assertEquals(opened, [{ key: "ws-2", url: "/?profile=p%3Awork" }]);
 });

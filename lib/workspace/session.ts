@@ -26,6 +26,18 @@ import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
 import { isDefaultProfile, isProfileId } from "../web/profiles.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
+import {
+  type EditorTile,
+  editorTitle,
+  sanitizeEditorTile,
+} from "../editor/types.ts";
+import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
+import { sanitizeVncTile, type VncTile, vncTitle } from "../remote/store.ts";
+import {
+  type FleetTile,
+  fleetTitle,
+  sanitizeFleetTile,
+} from "../fleet/types.ts";
 import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
 import { type Row, sanitizeRows, savedRows } from "../agent/transcript.ts";
 import { sanitizeOrder } from "./tile-order.ts";
@@ -72,12 +84,36 @@ export interface ScmTileSnapshot {
   scm: ScmTile;
 }
 
-/** One tile as saved: a terminal, a web tile, an agent tile or a Source Control tile. */
+/** A Built-in Editor tile: its open file, workspace root, and view mode (no PTY). */
+export interface EditorTileSnapshot {
+  editor: EditorTile;
+}
+
+/** A ReachMyDevice tile: its server URL and device identity (no PTY). */
+export interface RmdTileSnapshot {
+  rmd: RmdTile;
+}
+
+/** A VNC / Remote Desktop tile: its target host/connection metadata (no PTY). */
+export interface VncTileSnapshot {
+  vnc: VncTile;
+}
+
+/** A Fleet CI Dashboard tile: its active tab and optional repo filter (no PTY). */
+export interface FleetTileSnapshot {
+  fleet: FleetTile;
+}
+
+/** One tile as saved: every Qutty tile type is preserved across detach and full exit. */
 export type TileSnapshot =
   | TerminalTileSnapshot
   | WebTileSnapshot
   | ChatTileSnapshot
-  | ScmTileSnapshot;
+  | ScmTileSnapshot
+  | EditorTileSnapshot
+  | RmdTileSnapshot
+  | VncTileSnapshot
+  | FleetTileSnapshot;
 
 /** What the page saves of its workspace. */
 export interface WorkspaceSnapshot {
@@ -150,12 +186,40 @@ export interface RestoredScmTile {
   scm: ScmTile;
 }
 
+/** One Built-in Editor tile to rebuild (its open file and mode are in its entry). */
+export interface RestoredEditorTile {
+  id: string;
+  editor: EditorTile;
+}
+
+/** One ReachMyDevice tile to rebuild (its server and host are in its entry). */
+export interface RestoredRmdTile {
+  id: string;
+  rmd: RmdTile;
+}
+
+/** One VNC / Remote Desktop tile to rebuild (its target is in its entry). */
+export interface RestoredVncTile {
+  id: string;
+  vnc: VncTile;
+}
+
+/** One Fleet CI Dashboard tile to rebuild (its active tab and filter are in its entry). */
+export interface RestoredFleetTile {
+  id: string;
+  fleet: FleetTile;
+}
+
 /** One tile to rebuild. */
 export type RestoredTile =
   | RestoredTerminalTile
   | RestoredWebTile
   | RestoredChatTile
-  | RestoredScmTile;
+  | RestoredScmTile
+  | RestoredEditorTile
+  | RestoredRmdTile
+  | RestoredVncTile
+  | RestoredFleetTile;
 
 /** How to rebuild a workspace. */
 export interface RestorePlan {
@@ -200,6 +264,14 @@ export function snapshotOf(
       ? { chat: { ...t.chat }, rows: savedRows(chatRows(t.id)) }
       : t.scm
       ? { scm: { ...t.scm } }
+      : t.editor
+      ? { editor: { ...t.editor } }
+      : t.rmd
+      ? { rmd: { ...t.rmd } }
+      : t.vnc
+      ? { vnc: { ...t.vnc } }
+      : t.fleet
+      ? { fleet: { ...t.fleet } }
       : tile(t.id);
     if (s) tiles[t.id] = s;
   }
@@ -303,7 +375,7 @@ function entryOf(v: unknown): TerminalEntry | undefined {
   };
 }
 
-/** One tile's snapshot from storage: a web page, or a terminal with a known profile. */
+/** One tile's snapshot from storage: every supported Qutty tile type or a terminal profile. */
 function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
   if (!isObject(t)) return undefined;
   const web = sanitizeWebPage(t.web);
@@ -312,6 +384,16 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
   if (chat) return { chat, rows: sanitizeRows(t.rows) };
   const scm = t.scm === undefined ? undefined : sanitizeScmTile(t.scm);
   if (scm) return { scm };
+  const editor = t.editor === undefined
+    ? undefined
+    : sanitizeEditorTile(t.editor);
+  if (editor) return { editor };
+  const rmd = t.rmd === undefined ? undefined : sanitizeRmdTile(t.rmd);
+  if (rmd) return { rmd };
+  const vnc = t.vnc === undefined ? undefined : sanitizeVncTile(t.vnc);
+  if (vnc) return { vnc };
+  const fleet = t.fleet === undefined ? undefined : sanitizeFleetTile(t.fleet);
+  if (fleet) return { fleet };
   const profile = profileOf(t.profile);
   if (!profile) return undefined;
   return {
@@ -438,6 +520,11 @@ export function planRestore(
         sandbox: _b,
         exitMessage: _m,
         chat: _c,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        fleet: _fl,
         zoom: _z,
         ...rest
       } = entry;
@@ -451,11 +538,116 @@ export function planRestore(
       tiles.push({ id: entry.id, web: tile.web });
       continue;
     }
+    if ("editor" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        rmd: _rmd,
+        vnc: _vnc,
+        fleet: _fl,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        editor: tile.editor,
+        title: editorTitle(tile.editor),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, editor: tile.editor });
+      continue;
+    }
+    if ("rmd" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        vnc: _vnc,
+        fleet: _fl,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        rmd: tile.rmd,
+        title: rmdTitle(tile.rmd),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, rmd: tile.rmd });
+      continue;
+    }
+    if ("vnc" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        fleet: _fl,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        vnc: tile.vnc,
+        title: vncTitle(tile.vnc),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, vnc: tile.vnc });
+      continue;
+    }
+    if ("fleet" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        fleet: tile.fleet,
+        title: fleetTitle(tile.fleet),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, fleet: tile.fleet });
+      continue;
+    }
     const pty = tile.ptyId !== null ? byId.get(tile.ptyId) : undefined;
     if (pty) claimed.add(pty.id);
     const exit = pty ? pty.exit : undefined;
-    // A terminal's entry never carries a page (a web tile is known by its tile snapshot).
-    const { web: _web, chat: _chat, scm: _scm, ...term } = entry;
+    // A terminal's entry never carries a non-terminal tile payload.
+    const {
+      web: _web,
+      chat: _chat,
+      scm: _scm,
+      editor: _editor,
+      rmd: _rmd,
+      vnc: _vnc,
+      fleet: _fleet,
+      ...term
+    } = entry;
     if (tile.fresh && !pty) {
       // A relaunch: the tile starts its program afresh (a `+` menu program that comes back as a
       // shell loses its agent mark).
@@ -596,7 +788,10 @@ export function relaunchSnapshot(
       tiles[id] = opts.resumeAgents && session
         ? { chat: { ...chat, session }, rows: tile.rows }
         : { chat, rows: [] };
-    } else if ("web" in tile || "scm" in tile) {
+    } else if (
+      "web" in tile || "scm" in tile || "editor" in tile || "rmd" in tile ||
+      "vnc" in tile || "fleet" in tile
+    ) {
       tiles[id] = tile;
     } else {
       const profile = relaunchProfile(
@@ -666,7 +861,17 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
   // An agent tile is known by its tile snapshot; any other tile's entry never carries a session.
   if (!("chat" in tile) && entry.chat) return undefined;
   if (chat && !("chat" in tile)) return undefined;
-  const { minimized: _m, web: _w, scm: _c, group: _g, ...rest } = entry;
+  const {
+    minimized: _m,
+    web: _w,
+    scm: _c,
+    editor: _ed,
+    rmd: _rmd,
+    vnc: _vnc,
+    fleet: _fl,
+    group: _g,
+    ...rest
+  } = entry;
   const def = sanitizeGroupDef(raw.group);
   const group = def ? { group: def } : {};
   const size = isObject(raw.size) && isSize(raw.size.w) && isSize(raw.size.h)
@@ -694,6 +899,14 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       ? { ...rest, web: tile.web }
       : "scm" in tile
       ? { ...rest, scm: tile.scm }
+      : "editor" in tile
+      ? { ...rest, editor: tile.editor }
+      : "rmd" in tile
+      ? { ...rest, rmd: tile.rmd }
+      : "vnc" in tile
+      ? { ...rest, vnc: tile.vnc }
+      : "fleet" in tile
+      ? { ...rest, fleet: tile.fleet }
       : rest,
     tile,
     ...size,

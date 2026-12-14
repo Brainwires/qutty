@@ -22,14 +22,14 @@ import {
 import { LAYOUTS_CHANGED } from "./use-layouts.tsx";
 
 const MODE_LABELS: Record<StartupMode, string> = {
-  restore: "Restore last session",
+  restore: "Restore tabs & windows from last exit",
   layout: "Open a saved layout",
   empty: "One empty window",
 };
 
 const MODE_HINTS: Record<StartupMode, string> = {
   restore:
-    "The windows open at the last quit come back with their tiles: web pages, terminals in their folders (kept shells reattach), Coding tiles, Source Control, the layout and whether the window was maximized.",
+    "After a full exit, every open window and tab reopens automatically: web browser tabs, terminals in their folders (kept shells reattach), Built-in Editors, Source Control, Coding tiles, ReachMyDevice, VNC/RDP, and Fleet, along with tile groups, layout, and window state.",
   layout:
     "One window opens with the layout. Save one with Window → Save Layout…; kept shells still come back in their own windows.",
   empty: "One window with a new shell.",
@@ -107,6 +107,23 @@ export function StartupSettingsSection() {
           </select>
         </label>
       )}
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-save-tabs-on-exit"
+          checked={startup.saveTabsOnExit}
+          onChange={(e) =>
+            setStartup({
+              saveTabsOnExit: (e.target as HTMLInputElement).checked,
+            })}
+        />
+        <span class="field-label">Save open tabs &amp; windows on exit</span>
+        <span class="field-hint">
+          {startup.saveTabsOnExit
+            ? "Saves every open tab (shells, web pages, editors, Source Control, agents, VNC/RDP, ReachMyDevice, and Fleet) when you quit Qutty so they reopen on startup."
+            : "Does not save open tabs when you quit Qutty; existing saved session tabs are cleared on exit."}
+        </span>
+      </label>
       <label class="field field-check">
         <input
           type="checkbox"

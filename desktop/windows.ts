@@ -31,16 +31,20 @@ export function dockReopenWindow(
 
 /**
  * Settings → Startup → "Restore last session": reopen the keyed windows open at the last quit
- * (`windows.lastSession()`, at their saved frames), as Denext's `restoreWindows` did; a key already
- * open (the main window) is skipped. Each page then rebuilds its workspace (desktop/layouts.ts).
- * How many opened.
+ * (`windows.lastSession()`, at their saved frames, plus any additional saved open workspaces in
+ * `extra` from `session.json` if Denext's session list missed them); a key already open (the main
+ * window) is skipped. Each page then rebuilds its workspace (desktop/layouts.ts). How many opened.
  */
 export function reopenLastSession(
   windows: Pick<DesktopWindows, "lastSession" | "byKey" | "open">,
+  extra: readonly { key: string; url: string }[] = [],
 ): number {
   let n = 0;
-  for (const { key, url } of windows.lastSession()) {
-    if (windows.byKey(key)) continue;
+  const seen = new Set<string>();
+  const targets = [...windows.lastSession(), ...extra];
+  for (const { key, url } of targets) {
+    if (seen.has(key) || windows.byKey(key)) continue;
+    seen.add(key);
     try {
       windows.open({ url, key, title: "Qutty" });
       n++;

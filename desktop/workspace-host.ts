@@ -148,6 +148,13 @@ export class WorkspaceRegistry {
   /** Ended workspaces whose terminals still run in other workspaces (moved there). */
   readonly #retiring = new Set<string>();
   #retired = new Set<(id: string) => void>();
+  /**
+   * Last non-private workspace snapshot dropped when the final window closed with no live PTYs
+   * (e.g. a window holding only web, editor, Source Control, VNC, RMD, or Fleet tabs). Kept so a
+   * close-last-window auto-quit still writes its tabs to `session.json` for startup restore.
+   */
+  #lastClosedSnapshot: { id: string; name: string; snapshot: unknown } | null =
+    null;
   readonly #now: () => number;
 
   constructor(opts: { now?: () => number } = {}) {
@@ -201,6 +208,7 @@ export class WorkspaceRegistry {
     ws.window = windowId;
     ws.detachedAt = undefined;
     this.#byWindow.set(windowId, id);
+    this.#lastClosedSnapshot = null;
     this.focused(windowId);
     this.#notify();
     return { id, name: ws.name, snapshot: ws.snapshot, created };
@@ -273,6 +281,19 @@ export class WorkspaceRegistry {
     if (
       ws.ptys.size === 0 && ws.arrivals.length === 0 && !this.#ownsAgents(id)
     ) {
+      // If this was the last open non-private window and it had saved tabs (e.g. web/editor/fleet
+      // tabs without running shells), preserve its snapshot for `quitting()` so closing the last
+      // window doesn't wipe the session record before startup restore.
+      if (
+        !ws.private && this.#byWindow.size === 0 &&
+        ws.snapshot !== null && ws.snapshot !== undefined
+      ) {
+        this.#lastClosedSnapshot = {
+          id: ws.id,
+          name: ws.name,
+          snapshot: ws.snapshot,
+        };
+      }
       this.#workspaces.delete(id);
       return;
     }
@@ -462,6 +483,7 @@ export class WorkspaceRegistry {
    * its terminals, the sandbox stops its container) are told. Returns its terminals.
    */
   end(id: string): string[] {
+    if (this.#lastClosedSnapshot?.id === id) this.#lastClosedSnapshot = null;
     const ws = this.#workspaces.get(id);
     if (!ws) return [];
     this.#workspaces.delete(id);
@@ -682,10 +704,26 @@ export class WorkspaceRegistry {
    * Every workspace with a snapshot (the session record a relaunch restores from,
    * desktop/layouts.ts): its id, name and the page's last snapshot.
    */
-  snapshots(): { id: string; name: string; snapshot: unknown }[] {
-    return [...this.#workspaces.values()]
-      .filter((ws) => ws.snapshot !== null && ws.snapshot !== undefined)
-      .map((ws) => ({ id: ws.id, name: ws.name, snapshot: ws.snapshot }));
+  snapshots(): {
+    id: string;
+    name: string;
+    snapshot: unknown;
+    open?: boolean;
+  }[] {
+    const live = [...this.#workspaces.values()]
+      .filter((ws) =>
+        !ws.private && ws.snapshot !== null && ws.snapshot !== undefined
+      )
+      .map((ws) => ({
+        id: ws.id,
+        name: ws.name,
+        snapshot: ws.snapshot,
+        ...(ws.window !== undefined ? { open: true } : {}),
+      }));
+    if (live.length === 0 && this.#lastClosedSnapshot) {
+      return [{ ...this.#lastClosedSnapshot, open: true }];
+    }
+    return live;
   }
 
   /** Forget everything (the app is quitting; tests). */
@@ -698,6 +736,7 @@ export class WorkspaceRegistry {
     this.#endOnClose.clear();
     this.#origin.clear();
     this.#retiring.clear();
+    this.#lastClosedSnapshot = null;
     this.#confirmedAt = undefined;
   }
 }
