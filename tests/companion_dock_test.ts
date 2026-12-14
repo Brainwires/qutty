@@ -470,6 +470,7 @@ function fixture(active = "main") {
     id: string;
     options: Record<string, unknown>;
     rt: FakeWindow;
+    focused: number;
     closed: boolean;
     onClosed: () => void;
   }[] = [];
@@ -484,6 +485,7 @@ function fixture(active = "main") {
         id: `window-${n++}`,
         options,
         rt,
+        focused: 0,
         closed: false,
         onClosed: () => {},
       };
@@ -491,6 +493,7 @@ function fixture(active = "main") {
       const win: OpenedDock = {
         id: entry.id,
         window: rt,
+        focus: () => void (entry.focused += 1),
         close: () => void (entry.closed = true),
         onClosed: (h) => {
           entry.onClosed = h;
@@ -967,4 +970,52 @@ Deno.test("docks: a drop from no dock is refused; one with no window position is
   assert(docks.drop(opened[0].id, { x: 10, y: 10 }));
   assertEquals(drops, []);
   assertEquals(rt.bounds, { x: 1106, y: 404, width: 260, height: 440 });
+});
+
+Deno.test("docks: focus and returnFocus hold the dock shown across the blur -> focus handoff", () => {
+  const { docks, parents, opened, told } = fixture();
+  const main = parents.get("main")!;
+  docks.request("main", { open: true, rect: RECT, corner: "bottom-right" });
+  const id = opened[0].id;
+  const rt = opened[0].rt;
+  docks.ready(id);
+  docks.fit(id, { fit: true, extent: { width: 177, height: 129 } });
+  const fitted = { x: 1106, y: 715, width: 177, height: 129 };
+  assertEquals(rt.bounds, fitted);
+
+  // Unknown window is ignored.
+  assertEquals(docks.focus("main"), false);
+  assertEquals(docks.focus(undefined), false);
+  assertEquals(docks.returnFocus("main"), undefined);
+
+  // Clicking the companion to open its chat box: focus() holds the dock shown while
+  // macOS blurs the parent window before focusing the dock panel, so it never shrinks to 1x1.
+  const before = told.length;
+  assertEquals(docks.focus(id), true);
+  assertEquals(opened[0].focused, 1);
+  main.fire("blur");
+  assertEquals(docks.state("main").shown, true);
+  assertEquals(rt.bounds, fitted);
+  rt.fire("focus");
+  assertEquals(docks.state("main").shown, true);
+  assertEquals(rt.bounds, fitted);
+  assertEquals(
+    told.slice(before).some((t) => t.state.shown === false),
+    false,
+  );
+
+  // Returning focus to the parent (closing chat): returnFocus() holds across dock blur -> parent focus.
+  assertEquals(docks.returnFocus(id), "main");
+  rt.fire("blur");
+  assertEquals(docks.state("main").shown, true);
+  assertEquals(rt.bounds, fitted);
+  main.fire("focus");
+  assertEquals(docks.state("main").shown, true);
+  assertEquals(rt.bounds, fitted);
+
+  // Switching away to another app afterwards still hides and shrinks to 1x1 cleanly.
+  main.fire("blur");
+  assertEquals(docks.state("main").shown, false);
+  assertEquals(rt.bounds, { x: 1106, y: 843, width: 1, height: 1 });
+  docks.close("main");
 });

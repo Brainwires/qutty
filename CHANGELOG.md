@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.47 — 2026-12-14
+
+- Fixed clicking the companion on a web tab hiding it instead of opening the ask
+  / chat box:
+  - Added a focus-transfer hold (`companionDockFocus` / `CompanionDocks.focus()`
+    and `returnFocus()`) so focusing the companion's non-activating dock window
+    over a native web view never treats the parent window's transient `blur` as
+    switching away from Qutty (which previously shrank the dock window to `1×1`
+    and hid it).
+  - Hardened `useDockGlass` to always re-fit the dock window on each `shown`
+    transition and whenever the window is shrunk (`<= 2px`), and ensured the
+    companion chat input focuses once the dock window becomes key.
+- Hid redundant tile titles when tiles are shown alone as tabs (Monocle /
+  maximized mode):
+  - Web tiles drop `.tile-title` (`display: none`) in Monocle / maximized mode
+    so the browser toolbar and address bar span the full header width while the
+    tab chip shows the page title.
+  - Terminal and other tiles visually hide `.tile-title` text in Monocle /
+    maximized mode while keeping the header spacer and double-click-to-restore
+    target intact.
+
 ## 0.8.46 — 2026-12-14
 
 - Taller, easier-to-read tile headers and improved Interface size scaling:

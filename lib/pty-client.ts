@@ -617,6 +617,11 @@ export interface PtyBackend {
    */
   companionDockFit(fit: CompanionDockFit): Promise<boolean>;
   /**
+   * A dock's page (called from that page) wants keyboard focus for its chat box: holds the dock
+   * shown across the parent blur → dock focus handoff and focuses the dock window.
+   */
+  companionDockFocus(): Promise<boolean>;
+  /**
    * A dock's page (called from that page): its companion was dragged and dropped, held by `grab`
    * in the page; the hub tells its workspace window (`onCompanionDockDrop`). `false` from any
    * other window.
@@ -1382,6 +1387,9 @@ export function createDesktopBackend(
     },
     async companionDockFit(fit) {
       return await hub.companionDockFit(fit);
+    },
+    async companionDockFocus() {
+      return await hub.companionDockFocus({});
     },
     async companionDockDrop(grab) {
       return await hub.companionDockDrop(grab);
@@ -2800,6 +2808,7 @@ export function createDemoBackend(): PtyBackend {
     onCompanionDock: (cb) => dockStates.on(cb),
     companionDockReady: () => Promise.resolve(null),
     companionDockFit: () => Promise.resolve(false),
+    companionDockFocus: () => Promise.resolve(false),
     companionDockDrop: (grab) => {
       e2eDock?.drops.push(grab);
       return Promise.resolve(false);

@@ -453,8 +453,17 @@ function ChatBox(props: {
 }) {
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => inputRef.current?.focus(), []);
   const off = !props.brain;
+  useEffect(() => {
+    const focus = () => {
+      if (!off && document.activeElement !== inputRef.current) {
+        inputRef.current?.focus();
+      }
+    };
+    focus();
+    globalThis.addEventListener("focus", focus);
+    return () => globalThis.removeEventListener("focus", focus);
+  }, [off]);
   return (
     <form
       class="companion-chat"
