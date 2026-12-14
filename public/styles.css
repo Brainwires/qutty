@@ -43,7 +43,7 @@
      size's, for the first paint. Not the terminal's font (Settings → Font) and not the agent
      chat's (`--chat-size`). */
   --ui-scale: 1;
-  --tile-head-h: 26px;
+  --tile-head-h: 32px;
   --bar-h: 38px;
   --bar-w: 216px;
   --radius: 8px;
@@ -322,10 +322,10 @@ kbd {
   display: flex;
   align-items: center;
   gap: calc(8px * var(--ui-scale));
-  padding: 0 calc(6px * var(--ui-scale)) 0 calc(10px * var(--ui-scale));
+  padding: 0 calc(8px * var(--ui-scale)) 0 calc(11px * var(--ui-scale));
   background: var(--head);
   border-bottom: 1px solid var(--line);
-  font: calc(11.5px * var(--ui-scale))/1 var(--mono);
+  font: 500 calc(13px * var(--ui-scale))/1.2 var(--mono);
   color: var(--text-2);
   cursor: default;
 }
@@ -347,35 +347,35 @@ kbd {
 }
 .tile-age {
   color: var(--text-3);
-  font-size: calc(10.5px * var(--ui-scale));
+  font-size: calc(11.5px * var(--ui-scale));
 }
 .tile-rank {
-  min-width: calc(16px * var(--ui-scale));
-  height: calc(16px * var(--ui-scale));
-  padding: 0 calc(4px * var(--ui-scale));
+  min-width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  padding: 0 calc(5px * var(--ui-scale));
   display: inline-grid;
   place-items: center;
   border-radius: calc(4px * var(--ui-scale));
   background: var(--line);
   color: var(--text-2);
-  font-size: calc(10px * var(--ui-scale));
+  font-size: calc(11px * var(--ui-scale));
 }
 .tile-exited {
   color: var(--red);
-  font-size: calc(10.5px * var(--ui-scale));
+  font-size: calc(11.5px * var(--ui-scale));
 }
 /* A tile not at 100% (lib/workspace/tile-zoom.ts): its zoom, like a web page's zoom pill; a
    click goes back to actual size. */
 .tile-zoom {
   appearance: none;
   flex: none;
-  height: calc(14px * var(--ui-scale));
-  padding: 0 calc(6px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  padding: 0 calc(7px * var(--ui-scale));
   border: 0;
   border-radius: calc(999px * var(--ui-scale));
   background: rgba(var(--accent-rgb), 0.14);
   color: var(--accent);
-  font: 600 calc(9.5px * var(--ui-scale))/calc(14px * var(--ui-scale))
+  font: 600 calc(10.5px * var(--ui-scale))/calc(18px * var(--ui-scale))
     var(--sans);
   cursor: pointer;
 }
@@ -393,11 +393,11 @@ kbd {
   appearance: none;
   border: 0;
   background: transparent;
-  width: calc(18px * var(--ui-scale));
-  height: calc(18px * var(--ui-scale));
-  border-radius: calc(4px * var(--ui-scale));
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
   color: var(--text-3);
-  font: calc(15px * var(--ui-scale))/1 var(--sans);
+  font: calc(16px * var(--ui-scale))/1 var(--sans);
   cursor: pointer;
   opacity: 0;
   transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
@@ -425,13 +425,15 @@ kbd {
   padding: 0;
 }
 .tile-ctl svg {
+  width: 11px;
+  height: 11px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.2;
+  stroke-width: 1.25;
 }
-/* The chrome's icons are drawn at their own width/height attributes (px at Compact): they grow
-   with the interface size. A classed icon is sized by its own rule. */
-:is(.bar, .tile-head, .menu, .bm-bar, .web-toolbar, .settings-dialog) svg[width]:not([class]) {
+/* The chrome's icons are drawn at their own width/height attributes: they grow with the
+   interface size (including WebIcon's `.web-icon` SVGs). Other classed icons size themselves. */
+:is(.bar, .tile-head, .menu, .bm-bar, .web-toolbar, .settings-dialog) :is(svg[width]:not([class]), svg.web-icon) {
   zoom: var(--ui-scale);
 }
 .tile-ctl:hover {
@@ -752,13 +754,13 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: calc(6px * var(--ui-scale));
-  height: calc(26px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   max-width: calc(220px * var(--ui-scale));
-  padding: 0 calc(4px * var(--ui-scale)) 0 calc(6px * var(--ui-scale));
+  padding: 0 calc(4px * var(--ui-scale)) 0 calc(7px * var(--ui-scale));
   border-radius: calc(6px * var(--ui-scale));
   border: 1px solid transparent;
   color: var(--text-2);
-  font: calc(11.5px * var(--ui-scale))/1 var(--mono);
+  font: calc(12.5px * var(--ui-scale))/1.1 var(--mono);
   cursor: pointer;
   background: transparent;
   transition: transform var(--tile-ms) var(--ease), background 120ms ease, color
@@ -1653,11 +1655,11 @@ kbd {
 
 .tile-badge {
   flex: none;
-  padding: calc(2px * var(--ui-scale)) calc(4px * var(--ui-scale));
+  padding: calc(2px * var(--ui-scale)) calc(5px * var(--ui-scale));
   border-radius: calc(3px * var(--ui-scale));
   border: 1px solid var(--line-2);
   color: var(--text-2);
-  font: 600 calc(9px * var(--ui-scale))/1 var(--sans);
+  font: 600 calc(10px * var(--ui-scale))/1.1 var(--sans);
   letter-spacing: 0.08em;
 }
 .tile.has-tint {
@@ -3163,12 +3165,12 @@ kbd {
   align-items: center;
   gap: calc(5px * var(--ui-scale));
   max-width: 45%;
-  height: calc(16px * var(--ui-scale));
-  padding: 0 calc(5px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
+  padding: 0 calc(6px * var(--ui-scale));
   border-radius: calc(4px * var(--ui-scale));
   border: 1px solid var(--line-2);
   color: var(--text-2);
-  font: calc(10.5px * var(--ui-scale))/1 var(--mono);
+  font: calc(11.5px * var(--ui-scale))/1.1 var(--mono);
 }
 .tile-agent-dot {
   flex: none;
@@ -3211,7 +3213,7 @@ kbd {
   border-radius: calc(4px * var(--ui-scale));
   border: 1px solid var(--line-2);
   color: var(--text-3);
-  font: calc(10px * var(--ui-scale))/calc(14px * var(--ui-scale)) var(--mono);
+  font: calc(11px * var(--ui-scale))/calc(18px * var(--ui-scale)) var(--mono);
 }
 .tile-agent-unread {
   min-width: calc(14px * var(--ui-scale));
@@ -5763,8 +5765,8 @@ html:has(.floating-companion) body {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: calc(22px * var(--ui-scale));
-  height: calc(20px * var(--ui-scale));
+  width: calc(25px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
   padding: 0;
   border: 0;
   border-radius: calc(5px * var(--ui-scale));
@@ -5811,12 +5813,12 @@ html:has(.floating-companion) body {
 .web-omnibox {
   flex: 1;
   min-width: calc(80px * var(--ui-scale));
-  height: calc(20px * var(--ui-scale));
+  height: calc(25px * var(--ui-scale));
   margin: 0 calc(4px * var(--ui-scale));
   display: flex;
   align-items: center;
-  gap: calc(2px * var(--ui-scale));
-  padding: 0 calc(3px * var(--ui-scale)) 0 calc(7px * var(--ui-scale));
+  gap: calc(3px * var(--ui-scale));
+  padding: 0 calc(4px * var(--ui-scale)) 0 calc(8px * var(--ui-scale));
   border: 1px solid var(--line);
   border-radius: calc(999px * var(--ui-scale));
   background: var(--ink);
@@ -5861,7 +5863,7 @@ html:has(.floating-companion) body {
   color: var(--text-2);
 }
 .web-security-label {
-  font: 600 calc(9.5px * var(--ui-scale))/1 var(--sans);
+  font: 600 calc(10.5px * var(--ui-scale))/1 var(--sans);
   letter-spacing: 0.02em;
   white-space: nowrap;
 }
@@ -5881,7 +5883,7 @@ html:has(.floating-companion) body {
   border: 0;
   background: transparent;
   color: var(--text);
-  font: calc(11px * var(--ui-scale))/1 var(--mono);
+  font: calc(12.5px * var(--ui-scale))/1.2 var(--mono);
 }
 .web-address:focus {
   outline: none;
@@ -5898,7 +5900,7 @@ html:has(.floating-companion) body {
   overflow: hidden;
   white-space: pre;
   pointer-events: none;
-  font: calc(11px * var(--ui-scale))/1 var(--mono);
+  font: calc(12.5px * var(--ui-scale))/1.2 var(--mono);
   text-overflow: ellipsis;
 }
 .web-address-dim {
@@ -5916,13 +5918,13 @@ html:has(.floating-companion) body {
 .web-zoom {
   appearance: none;
   flex: none;
-  height: calc(14px * var(--ui-scale));
-  padding: 0 calc(6px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  padding: 0 calc(7px * var(--ui-scale));
   border: 0;
   border-radius: calc(999px * var(--ui-scale));
   background: rgba(var(--accent-rgb), 0.14);
   color: var(--accent);
-  font: 600 calc(9.5px * var(--ui-scale))/calc(14px * var(--ui-scale))
+  font: 600 calc(10.5px * var(--ui-scale))/calc(18px * var(--ui-scale))
     var(--sans);
   cursor: pointer;
 }
@@ -5936,13 +5938,13 @@ html:has(.floating-companion) body {
   display: inline-flex;
   align-items: center;
   gap: calc(3px * var(--ui-scale));
-  height: calc(16px * var(--ui-scale));
-  padding: 0 calc(4px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
+  padding: 0 calc(5px * var(--ui-scale));
   border: 0;
   border-radius: calc(999px * var(--ui-scale));
   background: transparent;
   color: var(--accent);
-  font: 600 calc(9.5px * var(--ui-scale))/1 var(--sans);
+  font: 600 calc(10.5px * var(--ui-scale))/1 var(--sans);
   cursor: pointer;
 }
 .web-shield:hover {
@@ -5957,8 +5959,8 @@ html:has(.floating-companion) body {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: calc(18px * var(--ui-scale));
-  height: calc(16px * var(--ui-scale));
+  width: calc(20px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
   padding: 0;
   border: 0;
   border-radius: calc(999px * var(--ui-scale));
@@ -10220,7 +10222,7 @@ textarea.agent-input::placeholder {
   order: -1;
 }
 :root[data-frame-buttons="left"] .tile:not(.is-agent) .tile-head {
-  padding: 0 calc(10px * var(--ui-scale)) 0 calc(6px * var(--ui-scale));
+  padding: 0 calc(11px * var(--ui-scale)) 0 calc(8px * var(--ui-scale));
 }
 :root[data-frame-buttons="left"] .tile.is-agent .tile-buttons {
   gap: calc(2px * var(--ui-scale));
