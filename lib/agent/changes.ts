@@ -398,6 +398,70 @@ export function revertPlan(
   return { ok: true, content: text };
 }
 
+/** Reference to a single hunk (`patch[index]` or `edits[index]`) inside one tool row. */
+export interface RevertHunkRef {
+  rowId: string;
+  index: number;
+}
+
+/**
+ * How to take a single hunk of `changes` back, leaving sibling hunks and unrelated edits in
+ * `current` untouched.
+ */
+export function revertHunkPlan(
+  changes: readonly FileChange[],
+  hunk: RevertHunkRef,
+  current: string | null,
+): RevertPlan {
+  const change = changes.find((c) => c.rowId === hunk.rowId);
+  if (!change) {
+    return { ok: false, reason: "hunk not found in session changes" };
+  }
+  if (hunk.index < 0 || !Number.isInteger(hunk.index)) {
+    return { ok: false, reason: "invalid hunk index" };
+  }
+  if (change.patch && change.patch.length > 0) {
+    const target = change.patch[hunk.index];
+    if (!target) return { ok: false, reason: "hunk not found in patch" };
+    if (current === null) return { ok: false, reason: "the file is gone" };
+    const back = unapplyPatch(current, [target]);
+    if (back === undefined) {
+      return {
+        ok: false,
+        reason: "the file changed since this hunk was applied",
+      };
+    }
+    if (change.original === null && back === "") {
+      return { ok: true, content: null };
+    }
+    return { ok: true, content: back };
+  }
+  if (change.edits.length > 0) {
+    const e = change.edits[hunk.index];
+    if (!e) return { ok: false, reason: "edit hunk not found" };
+    if (current === null) return { ok: false, reason: "the file is gone" };
+    const back = applyEdit(current, {
+      oldText: e.newText,
+      newText: e.oldText,
+      all: e.all,
+    });
+    if (back === undefined) {
+      return {
+        ok: false,
+        reason: "the file changed since this edit was applied",
+      };
+    }
+    return { ok: true, content: back };
+  }
+  if (change.tool === "Write" && hunk.index === 0) {
+    return revertPlan([change], current);
+  }
+  return {
+    ok: false,
+    reason: "this hunk is not known well enough to undo individually",
+  };
+}
+
 /** The file system a revert reads and writes (absolute paths). */
 export interface RevertFs {
   /** The file's text, `null` when it does not exist. */
@@ -406,26 +470,29 @@ export interface RevertFs {
   remove(path: string): Promise<void>;
 }
 
-/** One file of a revert: which, and how it went. */
+/** One file (or hunk) of a revert: which, and how it went. */
 export interface RevertResult {
   path: string;
   ok: boolean;
   /** Why it was not reverted. */
   reason?: string;
-  /** The last change reverted (its row id), when it was. */
+  /** The last change reverted (its row id), when a whole file was reverted. */
   through?: string;
+  /** The individual hunk key (`${rowId}:${index}`), when a single hunk was reverted. */
+  hunkKey?: string;
 }
 
-/** What to revert: a file, and the changes already accepted (up to and including a row id). */
+/** What to revert: a file (optionally a single hunk), and the changes already accepted. */
 export interface RevertTarget {
   path: string;
   after?: string;
+  hunk?: RevertHunkRef;
 }
 
 /**
  * Revert `targets` to before the session's changes (`rows`, in folder `cwd`): only files the
- * session changed, inside `cwd`. Each file on its own (one that cannot be reverted is left as it
- * is and says why).
+ * session changed, inside `cwd`. Each target on its own (one that cannot be reverted is left as
+ * it is and says why). When `target.hunk` is set, only that single hunk is undone.
  */
 export async function revertFiles(
   rows: readonly Row[],
@@ -454,14 +521,25 @@ export async function revertFiles(
       continue;
     }
     try {
-      const plan = revertPlan(file.changes, await fs.read(path));
+      const current = await fs.read(path);
+      const plan = target.hunk
+        ? revertHunkPlan(file.changes, target.hunk, current)
+        : revertPlan(file.changes, current);
       if (!plan.ok) {
         out.push({ path, ok: false, reason: plan.reason });
         continue;
       }
       if (plan.content === null) await fs.remove(path);
       else await fs.write(path, plan.content);
-      out.push({ path, ok: true, through: file.changes.at(-1)!.rowId });
+      out.push(
+        target.hunk
+          ? {
+            path,
+            ok: true,
+            hunkKey: `${target.hunk.rowId}:${target.hunk.index}`,
+          }
+          : { path, ok: true, through: file.changes.at(-1)!.rowId },
+      );
     } catch (e) {
       out.push({
         path,
