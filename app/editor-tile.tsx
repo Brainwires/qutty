@@ -49,6 +49,13 @@ import {
   type ProjectSearchHit,
   symbolAtOffset,
 } from "../lib/editor/symbols.ts";
+import type { ScmClient } from "../lib/scm/types.ts";
+import {
+  type BlameLine,
+  formatBlameAge,
+  type GutterMark,
+  gutterMarksFromDiff,
+} from "../lib/scm/blame.ts";
 
 function parentDir(path: string): string {
   const clean = path.replace(/[\\/]+$/, "");
@@ -79,6 +86,7 @@ function joinPath(dir: string, name: string): string {
 export interface EditorTileProps {
   tile: EditorTile;
   backend: EditorBackend;
+  scm?: ScmClient;
   onTileChange?(patch: Partial<EditorTile>): void;
 }
 
@@ -135,6 +143,10 @@ export function EditorTileBody(props: EditorTileProps) {
   const [staleConflict, setStaleConflict] = useState<string | null>(null);
   const [closingDirty, setClosingDirty] = useState<string | null>(null);
   const [wordWrap, setWordWrap] = useState(false);
+  const [gitGutter, setGitGutter] = useState<Record<number, GutterMark>>({});
+  const [blameOn, setBlameOn] = useState(false);
+  const [blameByLine, setBlameByLine] = useState<Record<number, BlameLine>>({});
+  const [blameLoading, setBlameLoading] = useState(false);
 
   // Sidebar state (Files vs Search)
   const [explorerOpen, setExplorerOpen] = useState(!tile.path);
@@ -911,6 +923,50 @@ export function EditorTileBody(props: EditorTileProps) {
     void openFile(pathInput);
   };
 
+  // Refresh inline Git gutter marks (and optional blame) for the active file.
+  useEffect(() => {
+    const scm = props.scm;
+    if (!scm || !activePath || binary) {
+      setGitGutter({});
+      setBlameByLine({});
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      try {
+        const root = await scm.repoRoot(parentDir(activePath) || activePath);
+        if (!alive || !root) {
+          if (alive) {
+            setGitGutter({});
+            setBlameByLine({});
+          }
+          return;
+        }
+        const rel = relPath(activePath, root);
+        if (!rel || rel === activePath) return;
+        const diff = await scm.diff({ root, path: rel, kind: "changes" });
+        if (alive) setGitGutter(gutterMarksFromDiff(diff));
+        if (blameOn) {
+          setBlameLoading(true);
+          const rows = await scm.blame({ root, path: rel });
+          if (alive) {
+            const map: Record<number, BlameLine> = {};
+            for (const r of rows) map[r.line] = r;
+            setBlameByLine(map);
+            setBlameLoading(false);
+          }
+        }
+      } catch {
+        if (alive) setBlameLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [props.scm, activePath, binary, activeTab?.mtimeMs, blameOn]);
+
+  const activeBlame = blameOn ? blameByLine[cursorLine] : undefined;
+
   return (
     <div
       class="editor-tile"
@@ -1668,12 +1724,19 @@ export function EditorTileBody(props: EditorTileProps) {
                 >
                   {Array.from({ length: lineCount }, (_, i) => {
                     const n = i + 1;
+                    const gm = gitGutter[n];
+                    const bl = blameOn ? blameByLine[n] : undefined;
                     return (
                       <span
                         key={n}
                         class={`editor-gutter-ln${
                           n === cursorLine ? " is-active" : ""
-                        }`}
+                        }${gm ? ` is-git-${gm}` : ""}`}
+                        title={bl
+                          ? `${bl.oid.slice(0, 7)} · ${bl.author} (${
+                            formatBlameAge(bl.authorTime)
+                          }): ${bl.summary}`
+                          : undefined}
                       >
                         {n}
                       </span>
@@ -1994,7 +2057,30 @@ export function EditorTileBody(props: EditorTileProps) {
             >
               Find / Replace
             </button>
+            {props.scm && (
+              <button
+                type="button"
+                class={`editor-status-btn${blameOn ? " is-on" : ""}`}
+                data-testid="editor-blame-toggle"
+                onClick={() => setBlameOn((v) => !v)}
+              >
+                {blameLoading ? "Blame…" : blameOn ? "Blame: On" : "Git Blame"}
+              </button>
+            )}
           </>
+        )}
+        {activeBlame && (
+          <span
+            class="editor-status-blame"
+            data-testid="editor-status-blame"
+            title={activeBlame.summary}
+          >
+            {activeBlame.uncommitted
+              ? "Uncommitted"
+              : `${activeBlame.oid.slice(0, 7)} · ${activeBlame.author} · ${
+                formatBlameAge(activeBlame.authorTime)
+              } · ${activeBlame.summary.slice(0, 60)}`}
+          </span>
         )}
         {notice && <span class="editor-status-notice">{notice}</span>}
       </div>

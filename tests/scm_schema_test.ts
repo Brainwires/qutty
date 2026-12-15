@@ -13,6 +13,7 @@ Deno.test("scm schema: declared events and methods", () => {
     events: ["changed", "progress"],
     methods: [
       "applyPatch",
+      "blame",
       "branches",
       "cancel",
       "checkout",
@@ -25,6 +26,8 @@ Deno.test("scm schema: declared events and methods", () => {
       "diff",
       "discard",
       "discardUntracked",
+      "forgeCreatePr",
+      "forgePrs",
       "lastMessage",
       "log",
       "mergeBranch",

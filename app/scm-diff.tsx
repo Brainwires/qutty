@@ -1,9 +1,9 @@
-// The Source Control tile's diff view: one file's diff, unified or side by side, with per-hunk
-// actions where git can take a hunk on its own (lib/scm/patch.ts): Stage Hunk on a change,
-// Unstage Hunk on a staged one, Discard Hunk (asks first) on a change. A commit's diff is
-// read-only. Drawn with the agent tile's diff classes (`diff-line diff-add`…, styles.css).
+// The Source Control tile's diff view: one file's diff, unified or side by side, with syntax
+// highlighting (lib/editor/syntax.ts), per-hunk actions (Stage / Unstage / Discard Hunk), and
+// line-level selection in unified mode for staging / unstaging / discarding individual lines
+// (lib/scm/patch.ts `linePatch`). A commit's diff is read-only.
 
-import type { ReactNode } from "denext";
+import { type ReactNode, useEffect, useState } from "denext";
 import { hunksApply } from "../lib/scm/patch.ts";
 import {
   type LineKind,
@@ -12,6 +12,9 @@ import {
   unifiedLines,
 } from "../lib/scm/rows.ts";
 import type { DiffFile, DiffHunk } from "../lib/scm/types.ts";
+import { languageFamily, tokenizeCode } from "../lib/editor/syntax.ts";
+
+type LangFamily = ReturnType<typeof languageFamily>;
 
 /** What the view shows and what its hunks can do. */
 export interface DiffTarget {
@@ -22,7 +25,7 @@ export interface DiffTarget {
   oid?: string;
 }
 
-/** The hunk actions offered for a diff of `kind`. */
+/** The hunk/line actions offered for a diff of `kind`. */
 export type HunkAction = "stage" | "unstage" | "discard";
 
 function hunkActions(kind: DiffTarget["kind"]): HunkAction[] {
@@ -37,6 +40,12 @@ const ACTION_LABEL: Record<HunkAction, string> = {
   discard: "Discard Hunk",
 };
 
+const LINE_ACTION_LABEL: Record<HunkAction, string> = {
+  stage: "Stage",
+  unstage: "Unstage",
+  discard: "Discard",
+};
+
 const cls = (kind: LineKind) =>
   `diff-line diff-${kind === "note" ? "hunk" : kind}`;
 const SIGN: Record<LineKind, string> = {
@@ -46,39 +55,84 @@ const SIGN: Record<LineKind, string> = {
   note: "",
 };
 
-function UnifiedHunk(props: { hunk: DiffHunk }) {
+function SyntaxText(
+  props: { text: string; lang: LangFamily; enabled: boolean },
+) {
+  if (!props.enabled || props.lang === "plain" || !props.text) {
+    return <>{props.text}</>;
+  }
+  const tokens = tokenizeCode(props.text, props.lang);
   return (
     <>
-      {unifiedLines(props.hunk).map((l, i) => (
-        <div class={cls(l.kind)} key={i}>
-          <span class="scm-ln">{l.oldNo ?? ""}</span>
-          <span class="scm-ln">{l.newNo ?? ""}</span>
-          <span class="diff-sign">{SIGN[l.kind]}</span>
-          {l.text}
-        </div>
-      ))}
+      {tokens.map((t, i) =>
+        t.kind === "plain"
+          ? t.text
+          : <span class={`ed-tok-${t.kind}`} key={i}>{t.text}</span>
+      )}
     </>
   );
 }
 
-function Cell(props: { cell?: SideCell }) {
+function UnifiedHunk(props: {
+  hunk: DiffHunk;
+  lang: LangFamily;
+  syntax: boolean;
+  selectable: boolean;
+  selected: ReadonlySet<number>;
+  onToggleLine(index: number): void;
+}) {
+  return (
+    <>
+      {unifiedLines(props.hunk).map((l, i) => {
+        const canSelect = props.selectable &&
+          (l.kind === "add" || l.kind === "del");
+        const isSelected = canSelect && props.selected.has(i);
+        return (
+          <div
+            class={`${cls(l.kind)}${canSelect ? " is-selectable" : ""}${
+              isSelected ? " is-selected" : ""
+            }`}
+            data-testid={isSelected ? "scm-line-selected" : undefined}
+            key={i}
+            onClick={canSelect ? () => props.onToggleLine(i) : undefined}
+          >
+            <span class="scm-ln">{l.oldNo ?? ""}</span>
+            <span class="scm-ln">{l.newNo ?? ""}</span>
+            <span class="diff-sign">{SIGN[l.kind]}</span>
+            <SyntaxText
+              text={l.text}
+              lang={props.lang}
+              enabled={props.syntax}
+            />
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function Cell(
+  props: { cell?: SideCell; lang: LangFamily; syntax: boolean },
+) {
   const c = props.cell;
   if (!c) return <div class="scm-side-cell is-empty" />;
   return (
     <div class={`scm-side-cell ${cls(c.kind)}`}>
       <span class="scm-ln">{c.no ?? ""}</span>
-      {c.text}
+      <SyntaxText text={c.text} lang={props.lang} enabled={props.syntax} />
     </div>
   );
 }
 
-function SideHunk(props: { hunk: DiffHunk }) {
+function SideHunk(
+  props: { hunk: DiffHunk; lang: LangFamily; syntax: boolean },
+) {
   return (
     <>
       {sideBySide(props.hunk).map((r, i) => (
         <div class="scm-side-row" key={i}>
-          <Cell cell={r.left} />
-          <Cell cell={r.right} />
+          <Cell cell={r.left} lang={props.lang} syntax={props.syntax} />
+          <Cell cell={r.right} lang={props.lang} syntax={props.syntax} />
         </div>
       ))}
     </>
@@ -95,12 +149,41 @@ export function DiffView(props: {
   busy: boolean;
   /** Apply a hunk action (discard asks first, in the tile). */
   onHunk(action: HunkAction, index: number): void;
+  /** Apply a line-level patch for the selected line indices inside hunk `index`. */
+  onLines?(
+    action: HunkAction,
+    index: number,
+    selected: ReadonlySet<number>,
+  ): void;
   /** The file's own actions in the view's bar. */
   actions?: ReactNode;
   onClose(): void;
 }) {
   const { file, target } = props;
+  const [syntax, setSyntax] = useState(true);
+  const [selectedByHunk, setSelectedByHunk] = useState<
+    Record<number, number[]>
+  >({});
+
+  // Clear line selections whenever the diff target or file content refreshes.
+  useEffect(() => {
+    setSelectedByHunk({});
+  }, [target.path, target.kind, target.oid, file]);
+
   const perHunk = file && hunksApply(file) ? hunkActions(target.kind) : [];
+  const canSelectLines = !props.sideBySide && perHunk.length > 0 &&
+    Boolean(props.onLines);
+  const lang = languageFamily(target.path);
+
+  const toggleLine = (hunkIndex: number, lineIndex: number) => {
+    setSelectedByHunk((cur) => {
+      const prev = new Set(cur[hunkIndex] ?? []);
+      if (prev.has(lineIndex)) prev.delete(lineIndex);
+      else prev.add(lineIndex);
+      return { ...cur, [hunkIndex]: [...prev] };
+    });
+  };
+
   return (
     <div
       class="scm-diff"
@@ -121,6 +204,16 @@ export function DiffView(props: {
         </span>
         <span class="scm-spacer" />
         {props.actions}
+        <button
+          type="button"
+          class={`scm-seg-btn scm-syntax-btn${syntax ? " is-on" : ""}`}
+          aria-pressed={syntax}
+          data-testid="scm-diff-syntax"
+          title="Toggle syntax highlighting"
+          onClick={() => setSyntax((v) => !v)}
+        >
+          Syntax
+        </button>
         <div class="scm-seg" role="group" aria-label="Diff layout">
           <button
             type="button"
@@ -164,29 +257,80 @@ export function DiffView(props: {
             No changes to show (a mode or rename change only).
           </div>
         )}
-        {file?.hunks.map((h, i) => (
-          <div class="scm-hunk" data-testid="scm-hunk" key={`${i}:${h.header}`}>
-            <div class="scm-hunk-head">
-              <span class="scm-hunk-range">{h.header}</span>
-              <span class="scm-spacer" />
-              {perHunk.map((a) => (
-                <button
-                  type="button"
-                  key={a}
-                  class={`scm-link-btn${a === "discard" ? " is-danger" : ""}`}
-                  data-testid={`scm-hunk-${a}`}
-                  disabled={props.busy}
-                  onClick={() => props.onHunk(a, i)}
-                >
-                  {ACTION_LABEL[a]}
-                </button>
-              ))}
+        {file?.hunks.map((h, i) => {
+          const picked = new Set(selectedByHunk[i] ?? []);
+          const pickedCount = picked.size;
+          return (
+            <div
+              class="scm-hunk"
+              data-testid="scm-hunk"
+              key={`${i}:${h.header}`}
+            >
+              <div class="scm-hunk-head">
+                <span class="scm-hunk-range">{h.header}</span>
+                {canSelectLines && pickedCount === 0 && (
+                  <span class="scm-dim scm-hunk-tip">
+                    Click +/- lines to stage individually
+                  </span>
+                )}
+                <span class="scm-spacer" />
+                {canSelectLines && pickedCount > 0 && (
+                  <>
+                    {perHunk.map((a) => (
+                      <button
+                        type="button"
+                        key={`lines-${a}`}
+                        class={`scm-link-btn${
+                          a === "discard" ? " is-danger" : " is-accent"
+                        }`}
+                        data-testid={`scm-lines-${a}`}
+                        disabled={props.busy}
+                        onClick={() => props.onLines!(a, i, picked)}
+                      >
+                        {LINE_ACTION_LABEL[a]} {pickedCount}{" "}
+                        {pickedCount === 1 ? "line" : "lines"}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      class="scm-link-btn"
+                      onClick={() =>
+                        setSelectedByHunk((cur) => ({ ...cur, [i]: [] }))}
+                    >
+                      Clear
+                    </button>
+                  </>
+                )}
+                {perHunk.map((a) => (
+                  <button
+                    type="button"
+                    key={a}
+                    class={`scm-link-btn${a === "discard" ? " is-danger" : ""}`}
+                    data-testid={`scm-hunk-${a}`}
+                    disabled={props.busy}
+                    onClick={() => props.onHunk(a, i)}
+                  >
+                    {ACTION_LABEL[a]}
+                  </button>
+                ))}
+              </div>
+              <pre class="scm-hunk-lines">
+                {props.sideBySide
+                  ? <SideHunk hunk={h} lang={lang} syntax={syntax} />
+                  : (
+                    <UnifiedHunk
+                      hunk={h}
+                      lang={lang}
+                      syntax={syntax}
+                      selectable={canSelectLines}
+                      selected={picked}
+                      onToggleLine={(idx) => toggleLine(i, idx)}
+                    />
+                  )}
+              </pre>
             </div>
-            <pre class="scm-hunk-lines">
-              {props.sideBySide ? <SideHunk hunk={h} /> : <UnifiedHunk hunk={h} />}
-            </pre>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

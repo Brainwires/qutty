@@ -814,6 +814,7 @@ function TerminalTile(props: TerminalTileProps) {
             <EditorTileBody
               tile={editor.tile}
               backend={editor.hooks.backend}
+              {...(props.scm?.client ? { scm: props.scm.client } : {})}
               onTileChange={(patch) => editor.hooks.onChange(id, patch)}
             />
           )
