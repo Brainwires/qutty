@@ -136,7 +136,11 @@ import {
   sanitizeTileZoom,
   stepTileZoom,
 } from "./tile-zoom.ts";
-import { sanitizeToursSeen, withTourSeen } from "../tour/seen.ts";
+import {
+  sanitizeToursSeen,
+  withoutTourSeen,
+  withTourSeen,
+} from "../tour/seen.ts";
 import {
   dropEmptyGroups,
   expandGroupOf,
@@ -493,6 +497,7 @@ export type WorkspaceAction =
   | { type: "setDockBadge"; on: boolean }
   /** An app tour ended (finished or left): it counts as seen (lib/tour/seen.ts). */
   | { type: "markTourSeen"; tour: TourId }
+  | { type: "resetToursSeen"; tour?: TourId }
   /** Settings → Agents: "Notify when an agent needs you". */
   | { type: "setNotifyAgents"; on: boolean }
   /** Settings → Agents: "Bounce the Dock icon for permission prompts". */
@@ -1469,6 +1474,16 @@ function reduceCore(
         ...state.settings,
         toursSeen: withTourSeen(state.settings.toursSeen, action.tour),
       });
+    case "resetToursSeen": {
+      const next = action.tour
+        ? withoutTourSeen(state.settings.toursSeen, action.tour)
+        : [];
+      if (next.length === state.settings.toursSeen.length) return state;
+      return withSettings(state, {
+        ...state.settings,
+        toursSeen: next,
+      });
+    }
     case "setDockBadge":
       if (state.settings.dockBadge === action.on) return state;
       return withSettings(state, {

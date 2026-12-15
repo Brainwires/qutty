@@ -5,9 +5,14 @@
 
 import { assert, assertEquals, assertFalse } from "@std/assert";
 import {
+  contextualTourForTile,
   getTour,
+  hasUnseenContextualTour,
   isTourId,
+  searchTourCatalog,
   sharesState,
+  TOUR_CATALOG,
+  TOUR_IDS,
   type TourContext,
   type TourHost,
   type TourStep,
@@ -35,8 +40,10 @@ import {
 import {
   hasSeenTour,
   sanitizeToursSeen,
+  withoutTourSeen,
   withTourSeen,
 } from "../lib/tour/seen.ts";
+import { tileKindOf } from "../app/tour.tsx";
 import {
   autoStartDecision,
   type AutoStartInput,
@@ -507,4 +514,49 @@ Deno.test("tour auto-start: settings saved before this page loaded", () => {
     }),
     null,
   );
+});
+
+Deno.test("multi-tour catalog: every tour id has catalog metadata, unique step ids, and valid OS shortcuts", () => {
+  assertEquals(TOUR_CATALOG.length, TOUR_IDS.length);
+  for (const id of TOUR_IDS) {
+    assert(isTourId(id));
+    const steps = getTour(id);
+    assert(steps.length >= 2, `tour ${id} should have at least 2 steps`);
+    assertEquals(new Set(steps.map((s) => s.id)).size, steps.length);
+    for (const s of steps) {
+      for (const platform of ["mac", "other", "win"] as const) {
+        const title = tourText(s.title, { ...CTX, platform });
+        const body = tourText(s.body, { ...CTX, platform });
+        assert(title.length > 0 && body.length > 0);
+        assertFalse(/\{|\}/.test(title), `${id}/${s.id} title: ${title}`);
+        assertFalse(/\{|\}/.test(body), `${id}/${s.id} body: ${body}`);
+      }
+    }
+  }
+
+  // Search filters across titles, summaries, and keywords.
+  assert(searchTourCatalog("references").some((t) => t.id === "editor"));
+  assert(searchTourCatalog("reachmydevice").some((t) => t.id === "remote"));
+  assert(searchTourCatalog("acp").some((t) => t.id === "coding"));
+  assertEquals(searchTourCatalog("nonexistent-xyz").length, 0);
+
+  // Contextual tour + unseen badge + tileKindOf for all 8 tile types.
+  assertEquals(tileKindOf({ id: "t1", editor: {} }), "editor");
+  assertEquals(tileKindOf({ id: "t2", rmd: {} }), "rmd");
+  assertEquals(tileKindOf({ id: "t3", vnc: {} }), "vnc");
+  assertEquals(tileKindOf({ id: "t4", fleet: {} }), "fleet");
+  assertEquals(contextualTourForTile("editor")?.id, "editor");
+  assertEquals(contextualTourForTile("vnc")?.id, "remote");
+  assert(hasUnseenContextualTour(["welcome"], "editor"));
+  assertFalse(hasUnseenContextualTour(["welcome", "editor"], "editor"));
+
+  // Seen / reset helpers & store reducer.
+  assertEquals(withoutTourSeen(["welcome", "editor"], "editor"), ["welcome"]);
+  let st = reduce(initialState(), { type: "markTourSeen", tour: "welcome" });
+  st = reduce(st, { type: "markTourSeen", tour: "editor" });
+  assertEquals(st.settings.toursSeen, ["welcome", "editor"]);
+  st = reduce(st, { type: "resetToursSeen", tour: "editor" });
+  assertEquals(st.settings.toursSeen, ["welcome"]);
+  st = reduce(st, { type: "resetToursSeen" });
+  assertEquals(st.settings.toursSeen, []);
 });

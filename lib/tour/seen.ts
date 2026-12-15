@@ -27,3 +27,11 @@ export function withTourSeen(
 ): TourId[] {
   return sanitizeToursSeen([...seen, id]);
 }
+
+/** `seen` with `id` removed (so a single tour can be marked unseen again). */
+export function withoutTourSeen(
+  seen: readonly TourId[],
+  id: TourId,
+): TourId[] {
+  return seen.filter((t) => t !== id);
+}

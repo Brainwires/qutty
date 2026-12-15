@@ -177,7 +177,9 @@ import { CloseWindowDialog } from "./close-window-dialog.tsx";
 import type { WindowClose } from "../lib/workspace/windows.ts";
 import { useFreeformView } from "./use-freeform-view.ts";
 import { useNativeMenus } from "./use-native-menus.ts";
-import { useTour, useTourAutoStart } from "./tour.tsx";
+import { tileKindOf, useTour, useTourAutoStart } from "./tour.tsx";
+import { HelpDrawer } from "./help-drawer.tsx";
+import { hasUnseenContextualTour } from "../lib/tour/steps.ts";
 import { useDockCommands } from "./use-dock-commands.ts";
 import { WorkspacesMenu } from "./workspaces-menu.tsx";
 import { TileCluster } from "./tile-cluster.tsx";
@@ -332,6 +334,7 @@ function WorkspaceView() {
   const [platform, setPlatform] = useState<KeyPlatform>("mac");
   const [mqReducedMotion, setReducedMotion] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const windowMode = useMemo(
     () =>
@@ -1170,7 +1173,7 @@ function WorkspaceView() {
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
     webDialog !== null || installer.dialog !== null || savingLayout ||
-    groupDialog !== null;
+    groupDialog !== null || helpOpen;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
     if (windowClose.asking) setSettingsOpen(false);
@@ -2767,6 +2770,17 @@ function WorkspaceView() {
         faviconOf={(t) => faviconFor(favicons, t.web?.url)}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}
+        helpOpen={helpOpen}
+        helpBadge={hasUnseenContextualTour(
+          state.settings.toursSeen,
+          (() => {
+            const focused = state.terminals.find((t) =>
+              t.id === state.focusedId
+            );
+            return focused ? tileKindOf(focused) : undefined;
+          })(),
+        )}
+        onToggleHelp={() => setHelpOpen((v) => !v)}
         paletteOpen={paletteOpen}
         onTogglePalette={() => setPaletteOpen((v) => !v)}
         {...(monitor.meter ? { stats: sys.stats } : {})}
@@ -3225,6 +3239,24 @@ function WorkspaceView() {
             run({ type: "setOllama", patch: { libraryLookedAt: Date.now() } })}
           onClose={() => {
             setOllamaOpen(false);
+            refocus();
+          }}
+        />
+      )}
+      {helpOpen && (
+        <HelpDrawer
+          platform={platform}
+          seen={state.settings.toursSeen}
+          {...(() => {
+            const focused = state.terminals.find((t) =>
+              t.id === state.focusedId
+            );
+            return focused ? { activeTileKind: tileKindOf(focused) } : {};
+          })()}
+          onStartTour={(id) => tour.start(id)}
+          onResetTours={(id) => run({ type: "resetToursSeen", tour: id })}
+          onClose={() => {
+            setHelpOpen(false);
             refocus();
           }}
         />
