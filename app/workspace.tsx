@@ -224,6 +224,8 @@ import {
 import { ConnectionsDialog } from "./connections-dialog.tsx";
 import { RemoteBrowser } from "./remote-browser.tsx";
 import { SshHeadActions, SshTileOverlay } from "./ssh-overlays.tsx";
+import { TerminalOverlay } from "./terminal-overlay.tsx";
+import { formatBlockForAgent } from "../lib/terminal-find.ts";
 import { ForwardsDialog } from "./forwards-panel.tsx";
 import { useBroadcast } from "./use-broadcast.ts";
 import { useTileZoom } from "./use-tile-zoom.ts";
@@ -368,6 +370,10 @@ function WorkspaceView() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [splitTree, setSplitTree] = useState<SplitNode | null>(null);
+  const [termFindOpen, setTermFindOpen] = useState<Record<string, boolean>>({});
+  const [termBlocksOpen, setTermBlocksOpen] = useState<Record<string, boolean>>(
+    {},
+  );
   const windowMode = useMemo(
     () =>
       parseWindowMode(
@@ -1688,7 +1694,11 @@ function WorkspaceView() {
       platform: plat,
       isWorkspaceShortcut: (e) =>
         commandForKey(e, plat) !== null ||
-        isTalkKey(e, talkKeysRef.current, plat),
+        isTalkKey(e, talkKeysRef.current, plat) ||
+        (e.code === "KeyF" && !e.altKey &&
+          (plat === "mac"
+            ? e.metaKey && !e.ctrlKey && !e.shiftKey
+            : e.ctrlKey && e.shiftKey && !e.metaKey)),
     });
     managerRef.current = manager;
     if (testMode) installE2eHooks(manager, spy);
@@ -1908,6 +1918,27 @@ function WorkspaceView() {
         e.key === "Enter" && (platform === "mac" ? e.metaKey : e.ctrlKey) &&
         (e.target as Element | null)?.closest?.("[data-commit-box]")
       ) return;
+      // Plain/SSH terminal tile Scrollback Find: Cmd+F on macOS, Ctrl+Shift+F on Linux/Windows.
+      if (
+        !modalOpen && !settingsOpen && e.code === "KeyF" && !e.altKey &&
+        (platform === "mac"
+          ? e.metaKey && !e.ctrlKey && !e.shiftKey
+          : e.ctrlKey && e.shiftKey && !e.metaKey)
+      ) {
+        const fid = stateRef.current.focusedId;
+        const entry = fid
+          ? stateRef.current.terminals.find((t) => t.id === fid)
+          : undefined;
+        if (
+          entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
+          !entry.vnc && !entry.fleet && !entry.editor
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          setTermFindOpen((cur) => ({ ...cur, [entry.id]: true }));
+          return;
+        }
+      }
       // The one router: over a focused web tile its browser keys first (⌘L, ⌘R, ⌘[ …).
       const focusedId = stateRef.current.focusedId;
       const routed = routeKey(
@@ -2550,6 +2581,51 @@ function WorkspaceView() {
               const out = managerRef.current?.selectCommandOutput(fid);
               if (out) {
                 void globalThis.navigator?.clipboard?.writeText(out).catch(
+                  () => {},
+                );
+              }
+            },
+          },
+          {
+            id: "term-find",
+            title: "Find in Terminal Scrollback",
+            category: "Terminal",
+            keywords: "search regex buffer scrollback cmd+f",
+            run: () => setTermFindOpen((cur) => ({ ...cur, [fid]: true })),
+          },
+          {
+            id: "term-blocks",
+            title: "Toggle Terminal Command Blocks",
+            category: "Terminal",
+            keywords: "osc 133 history status exit code",
+            run: () =>
+              setTermBlocksOpen((cur) => ({ ...cur, [fid]: !cur[fid] })),
+          },
+          {
+            id: "term-send-agent",
+            title: "Send Terminal Output to Coding Tile",
+            category: "Terminal",
+            keywords: "ask agent claude codex debug error",
+            run: () => {
+              const mgr = managerRef.current;
+              if (!mgr) return;
+              const out = mgr.selectCommandOutput(fid) ??
+                mgr.readRecentOutput(fid, 120);
+              const entry = stateRef.current.terminals.find((t) =>
+                t.id === fid
+              );
+              const prompt = formatBlockForAgent({
+                title: entry?.title,
+                output: out,
+              });
+              const target = [...stateRef.current.terminals].reverse().find((
+                t,
+              ) => t.chat);
+              if (target && agentsRef.current?.store) {
+                run({ type: "focus", id: target.id, now: Date.now() });
+                agentsRef.current.store.insert(target.id, prompt);
+              } else {
+                void globalThis.navigator?.clipboard?.writeText(prompt).catch(
                   () => {},
                 );
               }
@@ -3277,16 +3353,56 @@ function WorkspaceView() {
               </>
             )}
             broadcastIds={broadcast.on ? broadcast.members : undefined}
-            renderOverlay={(entry, focused) =>
-              entry.ssh && (
-                <SshTileOverlay
-                  entry={entry}
-                  focused={focused}
-                  onReconnect={() => void manager.restart(entry.id)}
-                  onClose={() => closeTerminal(entry.id)}
-                  {...ssh.tile(entry.id)}
-                />
-              )}
+            renderOverlay={(entry, focused) => {
+              const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
+                !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor;
+              const sendPromptToAgent = (prompt: string) => {
+                const target = [...stateRef.current.terminals].reverse().find(
+                  (t) => t.chat,
+                );
+                if (target && agentsRef.current?.store) {
+                  run({ type: "focus", id: target.id, now: Date.now() });
+                  agentsRef.current.store.insert(target.id, prompt);
+                } else {
+                  void globalThis.navigator?.clipboard?.writeText(prompt).catch(
+                    () => {},
+                  );
+                }
+              };
+              return (
+                <>
+                  {entry.ssh && (
+                    <SshTileOverlay
+                      entry={entry}
+                      focused={focused}
+                      onReconnect={() => void manager.restart(entry.id)}
+                      onClose={() => closeTerminal(entry.id)}
+                      {...ssh.tile(entry.id)}
+                    />
+                  )}
+                  {isPlainTerm && (
+                    <TerminalOverlay
+                      tileId={entry.id}
+                      title={entry.title}
+                      manager={manager}
+                      findOpen={Boolean(termFindOpen[entry.id])}
+                      blocksOpen={Boolean(termBlocksOpen[entry.id])}
+                      onCloseFind={() =>
+                        setTermFindOpen((cur) => ({
+                          ...cur,
+                          [entry.id]: false,
+                        }))}
+                      onToggleBlocks={(open) =>
+                        setTermBlocksOpen((cur) => ({
+                          ...cur,
+                          [entry.id]: open,
+                        }))}
+                      onSendToAgent={sendPromptToAgent}
+                    />
+                  )}
+                </>
+              );
+            }}
           />
         )}
         {tileMove.hover && (

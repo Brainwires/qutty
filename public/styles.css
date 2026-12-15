@@ -9132,6 +9132,207 @@ pre.agent-detail {
   color: var(--accent);
 }
 
+/* Terminal scrollback find & visual OSC 133 command blocks (app/terminal-overlay.tsx). */
+.term-overlay-stack {
+  position: absolute;
+  top: calc(var(--head-h, 38px) + 8px);
+  right: 10px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  max-width: min(460px, calc(100% - 20px));
+}
+.term-overlay-stack > * {
+  pointer-events: auto;
+}
+.term-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-1, #15171c) 94%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.term-find-input {
+  width: 180px;
+  padding: 3px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: var(--bg-0, rgba(0, 0, 0, 0.25));
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12px;
+}
+.term-find-count {
+  min-width: 34px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.term-find-btn {
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.term-find-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-1) 10%, transparent);
+  color: var(--text-1);
+}
+.term-find-btn.is-on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text-1);
+}
+.term-find-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.term-blocks-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-1, #15171c) 88%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--text-1);
+  font-size: 11px;
+  cursor: pointer;
+}
+.term-blocks-pill.is-ok .term-block-dot {
+  color: #5cc97f;
+}
+.term-blocks-pill.is-fail .term-block-dot {
+  color: var(--red, #e07a74);
+}
+.term-blocks-pill.is-running .term-block-dot {
+  color: var(--accent);
+}
+.term-block-dim {
+  color: var(--text-3);
+}
+.term-blocks-drawer {
+  width: min(440px, 85vw);
+  max-height: 280px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-1, #15171c) 96%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+.term-blocks-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.term-blocks-empty {
+  padding: 14px 12px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.term-blocks-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.term-block-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line-2) 60%, transparent);
+}
+.term-block-row:last-child {
+  border-bottom: 0;
+}
+.term-block-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.term-block-badge {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  font-family: var(--mono);
+}
+.term-block-badge.is-ok {
+  background: color-mix(in srgb, #5cc97f 18%, transparent);
+  color: #5cc97f;
+}
+.term-block-badge.is-fail {
+  background: color-mix(in srgb, var(--red, #e07a74) 20%, transparent);
+  color: var(--red, #e07a74);
+}
+.term-block-badge.is-running {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
+}
+.term-block-badge.is-unknown {
+  background: color-mix(in srgb, var(--text-3) 18%, transparent);
+  color: var(--text-3);
+}
+.term-block-cmd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-1);
+}
+.term-block-meta {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.term-block-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.term-block-btn {
+  padding: 1px 7px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.term-block-btn:hover {
+  color: var(--text-1);
+  border-color: var(--text-3);
+}
+.term-block-btn.is-accent {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line-2));
+  color: var(--accent);
+}
+
 /* A preset in the + menu, under "Claude Code (chat)". */
 .launch-preset .menu-label {
   padding-left: 10px;

@@ -87,6 +87,12 @@ import {
   pasteNeedsConfirm,
 } from "./broadcast.ts";
 import {
+  type ScrollbackFindOptions,
+  type ScrollbackMatch,
+  type ScrollbackSearchResult,
+  searchScrollbackLines,
+} from "./terminal-find.ts";
+import {
   adjacentPromptLine,
   type CommandDone,
   type CommandSpan,
@@ -272,6 +278,7 @@ export class TerminalManager {
   #keyBindings: KeyBindings = NO_KEY_BINDINGS;
   #events: TerminalManagerEvents;
   #terms = new Map<string, Managed>();
+  #spanListeners = new Map<string, Set<() => void>>();
   #webglOk = true;
   /** A terminal asked to focus before it was opened (a new one): focused once attached. */
   #pendingFocus: string | null = null;
@@ -580,8 +587,10 @@ export class TerminalManager {
       const mark = parseOsc133(data);
       if (!mark) return false;
       const buf = term.buffer.active;
-      recordCommandSpan(m.spans, mark, buf.baseY + buf.cursorY);
-      const step = stepMarks(m.marks, mark, Date.now());
+      const now = Date.now();
+      recordCommandSpan(m.spans, mark, buf.baseY + buf.cursorY, undefined, now);
+      this.#notifySpans(m.id);
+      const step = stepMarks(m.marks, mark, now);
       const wasRunning = m.marks.running !== null;
       m.marks = step.state;
       if (m.replaying) return true;
@@ -975,6 +984,83 @@ export class TerminalManager {
     return extractSpanText((line) => buf.getLine(line), start, end).trimEnd();
   }
 
+  #notifySpans(id: string): void {
+    const listeners = this.#spanListeners.get(id);
+    if (!listeners) return;
+    for (const cb of listeners) cb();
+  }
+
+  /** Subscribe to OSC 133 command-block updates for terminal `id`. */
+  onSpansChange(id: string, cb: () => void): () => void {
+    let set = this.#spanListeners.get(id);
+    if (!set) {
+      set = new Set();
+      this.#spanListeners.set(id, set);
+    }
+    set.add(cb);
+    return () => {
+      set?.delete(cb);
+      if (set && set.size === 0) this.#spanListeners.delete(id);
+    };
+  }
+
+  /** Snapshot of recorded OSC 133 command spans for terminal `id`. */
+  commandSpans(id: string): CommandSpan[] {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return [];
+    return m.spans.map((s) => ({ ...s }));
+  }
+
+  /** Extract output text for a recorded `CommandSpan` in terminal `id`. */
+  readSpanOutput(id: string, span: CommandSpan): string {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return "";
+    const buf = m.term.buffer.active;
+    const start = span.outputStartLine ?? span.promptLine;
+    const end = span.outputEndLine ?? Math.max(start, buf.baseY + buf.cursorY);
+    return extractSpanText((line) => buf.getLine(line), start, end);
+  }
+
+  /** Read the most recent `maxLines` lines from terminal `id`'s active buffer. */
+  readRecentOutput(id: string, maxLines = 120): string {
+    return this.recentOutput(id, maxLines);
+  }
+
+  /** Scroll terminal `id` to an absolute 0-based buffer line. */
+  scrollToBufferLine(id: string, line: number): void {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return;
+    m.term.scrollToLine(Math.max(0, line));
+  }
+
+  /** Search terminal `id`'s active scrollback buffer for `query`. */
+  searchScrollback(
+    id: string,
+    query: string,
+    opts?: ScrollbackFindOptions,
+  ): ScrollbackSearchResult {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return { matches: [], truncated: false };
+    const buf = m.term.buffer.active;
+    return searchScrollbackLines(
+      buf.length,
+      (line) => buf.getLine(line)?.translateToString(true) ?? "",
+      query,
+      opts,
+    );
+  }
+
+  /** Highlight and scroll to `match` in terminal `id`. */
+  selectScrollbackMatch(id: string, match: ScrollbackMatch | null): void {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return;
+    if (!match) {
+      m.term.clearSelection();
+      return;
+    }
+    m.term.select(match.col, match.line, match.length);
+    m.term.scrollToLine(Math.max(0, match.line - 3));
+  }
   /**
    * Option+click on the active prompt line: move the shell cursor horizontally to `col` when
    * no command is running and the click landed on the cursor's row.
