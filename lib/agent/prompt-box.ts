@@ -14,13 +14,150 @@ import type { Row } from "./transcript.ts";
 /** The localStorage keys (bump the suffix when the shape changes incompatibly). */
 export const HISTORY_STORAGE_KEY = "qutty.agentPrompts.history.v1";
 export const SAVED_STORAGE_KEY = "qutty.agentPrompts.saved.v1";
+export const DRAFT_STORAGE_KEY = "qutty.agentPrompts.drafts.v1";
+export const STASH_STORAGE_KEY = "qutty.agentPrompts.stash.v1";
 
 /** The most prompts the history keeps. */
 export const HISTORY_MAX = 100;
 /** The most saved prompts. */
 export const SAVED_MAX = 50;
+/** Maximum persisted per-tile drafts kept in localStorage. */
+const DRAFTS_MAX = 40;
+/** Maximum stashed drafts kept on the stack. */
+const STASH_MAX = 20;
 /** The longest prompt kept in either list (characters). */
 const ITEM_MAX = 20_000;
+
+/** A reusable prompt template with optional `{{placeholder}}` markers. */
+export interface PromptTemplate {
+  id: string;
+  name: string;
+  description: string;
+  body: string;
+}
+
+/** Built-in developer prompt templates surfaced in the prompt composer. */
+export const BUILTIN_PROMPT_TEMPLATES: readonly PromptTemplate[] = [
+  {
+    id: "review-diff",
+    name: "Review session diff",
+    description: "Audit pending edits for bugs, races, and edge cases",
+    body:
+      "Review @diff for bugs, edge cases, race conditions, and maintainability improvements. Be concise and list concrete fixes.",
+  },
+  {
+    id: "debug-terminal",
+    name: "Debug terminal failure",
+    description: "Inspect recent terminal output and diagnose the root cause",
+    body:
+      "Analyze @terminal, diagnose the root cause of the error, and propose or apply a minimal, verified fix.",
+  },
+  {
+    id: "write-tests",
+    name: "Write unit tests",
+    description: "Add thorough tests for a file or symbol",
+    body:
+      "Write thorough unit tests for {{target}} covering happy paths, edge cases, and error handling, then run the test suite.",
+  },
+  {
+    id: "explain-code",
+    name: "Explain code",
+    description: "Walk through how a file or range works",
+    body:
+      "Explain how {{target}} works step by step, including key invariants, data flow, and potential pitfalls.",
+  },
+  {
+    id: "refactor-clean",
+    name: "Refactor cleanly",
+    description: "Simplify code without changing behavior",
+    body:
+      "Refactor {{target}} for clarity and modularity without changing external behavior. Verify all tests stay green.",
+  },
+  {
+    id: "pr-summary",
+    name: "Draft PR summary",
+    description: "Summarize current edits into a crisp PR description",
+    body:
+      "Summarize @diff into a crisp PR description with Summary, Key Changes, and Verification sections.",
+  },
+];
+
+/** Find the first `{{placeholder}}` span inside `text`, or `null` if none exists. */
+export function firstPlaceholderRange(
+  text: string,
+): { start: number; end: number } | null {
+  const m = /\{\{[^}\n]+\}\}/.exec(text);
+  if (!m) return null;
+  return { start: m.index, end: m.index + m[0].length };
+}
+
+/** Parse a persisted `tileId -> draft` JSON map safely. */
+export function parseDraftMap(
+  raw: string | null | undefined,
+): Record<string, string> {
+  if (!raw) return {};
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      typeof k === "string" && k.length > 0 && k.length <= 128 &&
+      typeof v === "string" && v.length > 0 && v.length <= ITEM_MAX
+    ) {
+      out[k] = v;
+    }
+    if (Object.keys(out).length >= DRAFTS_MAX) break;
+  }
+  return out;
+}
+
+/** Update `drafts[key]` with `text` (deleting when empty and bounding total keys). */
+export function updateDraftMap(
+  drafts: Readonly<Record<string, string>>,
+  key: string,
+  text: string,
+): Record<string, string> {
+  const next: Record<string, string> = { ...drafts };
+  if (!text || text.length > ITEM_MAX) {
+    delete next[key];
+    return next;
+  }
+  // Delete and re-insert so the most recently updated draft stays newest.
+  delete next[key];
+  next[key] = text;
+  const keys = Object.keys(next);
+  while (keys.length > DRAFTS_MAX) {
+    const oldest = keys.shift();
+    if (oldest) delete next[oldest];
+  }
+  return next;
+}
+
+/** Push a stashed draft onto the top of the stash stack (bounded, deduplicated). */
+export function pushStash(
+  list: readonly string[],
+  text: string,
+): string[] {
+  return pushPrompt(list, text, STASH_MAX);
+}
+
+/** Pop the most recently stashed draft off the stack. */
+export function popStash(
+  list: readonly string[],
+): { text: string | null; rest: string[] } {
+  if (list.length === 0) return { text: null, rest: [] };
+  return {
+    text: list[list.length - 1],
+    rest: list.slice(0, -1),
+  };
+}
 
 /** `text` added as the newest entry of `list` (an equal older one moves up); at most `max`. */
 export function pushPrompt(

@@ -4,15 +4,21 @@
 import { assertEquals } from "@std/assert";
 import {
   addSaved,
+  BUILTIN_PROMPT_TEMPLATES,
+  firstPlaceholderRange,
   historyStep,
   insertAtCaret,
   lastReply,
   mergeHistory,
+  parseDraftMap,
   parsePromptList,
+  popStash,
   pushPrompt,
+  pushStash,
   recallsHistory,
   removeSaved,
   SAVED_MAX,
+  updateDraftMap,
 } from "../lib/agent/prompt-box.ts";
 import type { Row } from "../lib/agent/transcript.ts";
 
@@ -115,4 +121,30 @@ Deno.test("lastReply: the latest turn's answer after its tools, else the turn be
   assertEquals(lastReply(rows.slice(0, 5)), "I'll look first.");
   assertEquals(lastReply(rows.slice(0, 1)), "");
   assertEquals(lastReply([]), "");
+});
+
+Deno.test("draft persistence, stash stack, and prompt templates", () => {
+  const d0 = parseDraftMap(null);
+  assertEquals(d0, {});
+  const d1 = updateDraftMap(d0, "t1", "half written prompt");
+  assertEquals(parseDraftMap(JSON.stringify(d1)), {
+    t1: "half written prompt",
+  });
+  assertEquals(updateDraftMap(d1, "t1", ""), {});
+
+  const s1 = pushStash([], "first idea");
+  const s2 = pushStash(s1, "second idea");
+  assertEquals(s2, ["first idea", "second idea"]);
+  const p1 = popStash(s2);
+  assertEquals(p1, { text: "second idea", rest: ["first idea"] });
+  const p2 = popStash(p1.rest);
+  assertEquals(p2, { text: "first idea", rest: [] });
+  assertEquals(popStash(p2.rest), { text: null, rest: [] });
+
+  assertEquals(BUILTIN_PROMPT_TEMPLATES.length >= 5, true);
+  assertEquals(
+    firstPlaceholderRange("Refactor {{target}} cleanly"),
+    { start: 9, end: 19 },
+  );
+  assertEquals(firstPlaceholderRange("No placeholders here"), null);
 });

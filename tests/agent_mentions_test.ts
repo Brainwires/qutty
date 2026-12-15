@@ -4,15 +4,19 @@
 
 import { assert, assertEquals } from "@std/assert";
 import {
+  extractContextMentions,
   type FileList,
   fileScore,
   fileUri,
   FRESH_MS,
+  matchContextMentions,
   mentionedPaths,
+  mentionedRefs,
   MentionFiles,
   mentionQuery,
   mentionText,
   parseLsFiles,
+  parseMentionRef,
   plainMentions,
   rankFiles,
   sanitizeFileList,
@@ -141,4 +145,44 @@ Deno.test("send time: Codex gets plain paths, an ACP agent resource links beside
   ]);
   // Without the folder (older callers): text only.
   assertEquals(acpPrompt(msg), [{ type: "text", text: "explain @src/a.ts" }]);
+});
+
+Deno.test("rich mentions: @file:line-range, @terminal, @diff, @changes", () => {
+  assertEquals(parseMentionRef("src/app.ts:10-45"), {
+    path: "src/app.ts",
+    startLine: 10,
+    endLine: 45,
+  });
+  assertEquals(parseMentionRef("src/app.ts:42"), {
+    path: "src/app.ts",
+    startLine: 42,
+  });
+  assertEquals(parseMentionRef("C:\\work\\a.ts:5-9"), {
+    path: "C:\\work\\a.ts",
+    startLine: 5,
+    endLine: 9,
+  });
+  assertEquals(parseMentionRef("C:\\work\\a.ts"), { path: "C:\\work\\a.ts" });
+
+  const prompt =
+    'Compare @src/a.ts:12-30 with @"docs/my notes.md":5 and inspect @terminal and @diff!';
+  assertEquals(mentionedPaths(prompt), ["src/a.ts", "docs/my notes.md"]);
+  assertEquals(mentionedRefs(prompt), [
+    { path: "src/a.ts", startLine: 12, endLine: 30 },
+    { path: "docs/my notes.md", startLine: 5 },
+  ]);
+  assertEquals(extractContextMentions(prompt), ["terminal", "diff"]);
+  assertEquals(
+    plainMentions(prompt),
+    'Compare src/a.ts:12-30 with "docs/my notes.md":5 and inspect @terminal and @diff!',
+  );
+
+  assertEquals(
+    matchContextMentions("term").map((m) => m.token),
+    ["@terminal"],
+  );
+  assertEquals(
+    matchContextMentions("diff").map((m) => m.token),
+    ["@diff", "@changes"],
+  );
 });

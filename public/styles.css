@@ -8557,6 +8557,50 @@ pre.agent-detail {
 .agent-change-file .agent-diff {
   margin-top: 4px;
 }
+.agent-context-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 4px 8px 0;
+  font-size: 11px;
+}
+.agent-context-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line-2));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text-1);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.agent-stash-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: color-mix(in srgb, var(--text-1) 6%, transparent);
+  color: var(--text-2);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.agent-stash-pill:hover {
+  border-color: var(--accent);
+  color: var(--text-1);
+}
+.agent-pop-section {
+  padding: 4px 10px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+}
 
 /* A preset in the + menu, under "Claude Code (chat)". */
 .launch-preset .menu-label {

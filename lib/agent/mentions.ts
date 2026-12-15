@@ -214,32 +214,156 @@ export class MentionFiles {
   }
 }
 
-/** The `@` mentions in a prompt: `@path` or `@"path with spaces"` at a word's start. */
-const MENTION = /(^|\s)@(?:"([^"\n]+)"|([^\s"@]+))/g;
+/** The `@` mentions in a prompt: `@path` or `@"path with spaces"` (with optional `:line` or `:start-end`). */
+const MENTION = /(^|\s)@(?:"([^"\n]+)"|([^\s"@]+))(?::(\d+)(?:-(\d+))?)?/g;
 
-/** Whether `s` looks like a file path (not `@agent-x` or an e-mail's tail). */
-function pathLike(s: string): boolean {
-  return !s.startsWith("agent-") && /[./]/.test(s) && !/^https?:/.test(s);
+/** Built-in rich context mentions that expand to live workspace attachments at send time. */
+export type ContextMentionKind = "terminal" | "diff" | "changes";
+
+export interface ContextMentionSpec {
+  kind: ContextMentionKind;
+  token: string;
+  label: string;
+  detail: string;
 }
 
-/** The file paths a prompt mentions (`@src/a.ts`, `@"my notes.md"`), each once, in order. */
+const CONTEXT_MENTIONS: readonly ContextMentionSpec[] = [
+  {
+    kind: "terminal",
+    token: "@terminal",
+    label: "@terminal",
+    detail: "Attach recent output from your active terminal tile",
+  },
+  {
+    kind: "diff",
+    token: "@diff",
+    label: "@diff",
+    detail: "Attach this session's current file diffs",
+  },
+  {
+    kind: "changes",
+    token: "@changes",
+    label: "@changes",
+    detail: "Attach a summary + diff of this session's pending edits",
+  },
+];
+
+/** Filter rich context mentions matching `query` (case-insensitive substring/prefix). */
+export function matchContextMentions(query: string): ContextMentionSpec[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...CONTEXT_MENTIONS];
+  return CONTEXT_MENTIONS.filter((m) =>
+    m.kind.includes(q) || m.detail.toLowerCase().includes(q)
+  );
+}
+
+/** Detect rich context mentions (`@terminal`, `@diff`, `@changes`) referenced in `text`. */
+export function extractContextMentions(text: string): ContextMentionKind[] {
+  const found: ContextMentionKind[] = [];
+  for (
+    const m of text.matchAll(
+      /(^|\s)@(terminal|diff|changes)(?=$|[\s,.;:!?)\]}])/gi,
+    )
+  ) {
+    const k = m[2].toLowerCase() as ContextMentionKind;
+    if (!found.includes(k)) found.push(k);
+  }
+  return found;
+}
+
+/** Parsed `@file[:start[-end]]` mention reference. */
+export interface MentionRef {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+/**
+ * Parse a raw mention target such as `src/app.ts:10-45`, `src/app.ts:42`, or `C:\a\b.ts:8-12`
+ * into its path and optional 1-based line range.
+ */
+export function parseMentionRef(raw: string): MentionRef {
+  const cleaned = raw.replace(/[,;:!?)]+$/, "");
+  const m = /^(.*?):(\d+)(?:-(\d+))?$/.exec(cleaned);
+  if (m && m[1] && !/^[A-Za-z]$/.test(m[1])) {
+    const startLine = Number(m[2]);
+    const endLine = m[3] ? Number(m[3]) : undefined;
+    if (startLine > 0) {
+      return {
+        path: m[1],
+        startLine,
+        ...(endLine && endLine >= startLine ? { endLine } : {}),
+      };
+    }
+  }
+  return { path: cleaned };
+}
+
+/** Whether `s` looks like a file path (not `@agent-x`, `@terminal`, or an e-mail's tail). */
+function pathLike(s: string): boolean {
+  const base = parseMentionRef(s).path;
+  if (
+    base === "terminal" || base === "diff" || base === "changes" ||
+    base.startsWith("agent-")
+  ) {
+    return false;
+  }
+  return /[./]/.test(base) && !/^https?:/.test(base);
+}
+
+/** The file paths a prompt mentions (`@src/a.ts`, `@src/a.ts:10-20`, `@"my notes.md"`), each once. */
 export function mentionedPaths(text: string): string[] {
   const out: string[] = [];
   for (const m of text.matchAll(MENTION)) {
-    const p = (m[2] ?? m[3] ?? "").replace(/[,;:!?)]+$/, "");
-    if (p && pathLike(p) && !out.includes(p)) out.push(p);
+    const raw = m[2] ?? m[3] ?? "";
+    const parsed = parseMentionRef(raw);
+    if (parsed.path && pathLike(parsed.path) && !out.includes(parsed.path)) {
+      out.push(parsed.path);
+    }
   }
   return out;
 }
 
-/** The prompt with its `@path` mentions as plain paths (quoted when they have a space): Codex. */
+/** All parsed `@file[:line[-end]]` references in `text`, in order (preserving line ranges). */
+export function mentionedRefs(text: string): MentionRef[] {
+  const out: MentionRef[] = [];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(MENTION)) {
+    const raw = m[2] ?? m[3] ?? "";
+    const parsed = parseMentionRef(raw);
+    if (!parsed.path || !pathLike(parsed.path)) continue;
+    const startLine = m[4] ? Number(m[4]) : parsed.startLine;
+    const endLine = m[5] ? Number(m[5]) : parsed.endLine;
+    const ref: MentionRef = {
+      path: parsed.path,
+      ...(startLine && startLine > 0 ? { startLine } : {}),
+      ...(endLine && startLine && endLine >= startLine ? { endLine } : {}),
+    };
+    const key = `${ref.path}:${ref.startLine ?? ""}-${ref.endLine ?? ""}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(ref);
+    }
+  }
+  return out;
+}
+
+/** The prompt with its `@path` mentions as plain paths (preserving `:line-range`): Codex. */
 export function plainMentions(text: string): string {
   return text.replace(
     MENTION,
-    (all, lead: string, quoted?: string, bare?: string) => {
+    (
+      all,
+      lead: string,
+      quoted?: string,
+      bare?: string,
+      start?: string,
+      end?: string,
+    ) => {
       const p = quoted ?? bare ?? "";
       if (!pathLike(p)) return all;
-      return `${lead}${quoted ? `"${quoted}"` : bare}`;
+      const suffix = start ? `:${start}${end ? `-${end}` : ""}` : "";
+      return `${lead}${quoted ? `"${quoted}"` : bare}${suffix}`;
     },
   );
 }
