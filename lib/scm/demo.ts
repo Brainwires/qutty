@@ -730,6 +730,45 @@ export function createDemoScm(): ScmClient {
       }
       return done();
     },
+    blame: (req) => {
+      const content = work.get(req.path) ?? "";
+      const c = commits.get(head);
+      const lines = content.split("\n").map((_, idx) => ({
+        line: idx + 1,
+        oid: head,
+        author: c?.author ?? "Demo",
+        authorTime: c?.time ?? Math.floor(Date.now() / 1000) - 3600,
+        summary: c?.subject ?? "Initial commit",
+        uncommitted: false,
+      }));
+      return later(lines);
+    },
+    forgePrs: () =>
+      later({
+        ok: true,
+        prs: [
+          {
+            number: 42,
+            title: "Add inline blame and line-level staging",
+            state: "OPEN",
+            url: "https://github.com/Brainwires/qutty/pull/42",
+            headRefName: "feat/scm-blame",
+            baseRefName: "main",
+            author: "demo",
+            isDraft: false,
+            checks: "pass" as const,
+          },
+        ],
+      }),
+    forgeCreatePr: (req) =>
+      later(
+        req.title.trim()
+          ? {
+            ok: true,
+            url: "https://github.com/Brainwires/qutty/pull/99",
+          }
+          : fail("Pull request title is required."),
+      ),
     watch: () => later(() => {}),
     onChanged: (cb) => {
       changed.add(cb);

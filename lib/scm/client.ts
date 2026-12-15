@@ -65,6 +65,9 @@ export function createDesktopScm(
     tags: (root) => scm.tags({ root }),
     createTag: (request) => scm.createTag(request),
     deleteTag: (request) => scm.deleteTag(request),
+    blame: (request) => scm.blame(request),
+    forgePrs: (root) => scm.forgePrs({ root }),
+    forgeCreatePr: (request) => scm.forgeCreatePr(request),
     watch: async (root) => {
       listen();
       const id = await scm.watch({ root });

@@ -32,7 +32,8 @@ import {
   repoName,
   type ScmTile,
 } from "../lib/scm/tile.ts";
-import { hunkPatch } from "../lib/scm/patch.ts";
+import { hunkPatch, linePatch } from "../lib/scm/patch.ts";
+import type { ForgePr } from "../lib/scm/blame.ts";
 import type {
   CommitFile,
   DiffFile,
@@ -298,7 +299,34 @@ function Panel(props: {
     stashes: false,
     tags: false,
     worktrees: false,
+    prs: false,
   });
+  const [prs, setPrs] = useState<ForgePr[]>([]);
+  const [prsError, setPrsError] = useState<string | null>(null);
+  const [prsLoading, setPrsLoading] = useState(false);
+  const [prTitle, setPrTitle] = useState("");
+  const [prBase, setPrBase] = useState("");
+  const [prBody, setPrBody] = useState("");
+  const [prDraft, setPrDraft] = useState(false);
+  const [prNotice, setPrNotice] = useState<string | null>(null);
+
+  const loadPrs = async () => {
+    setPrsLoading(true);
+    setPrsError(null);
+    try {
+      const res = await client.forgePrs(root);
+      if (!res.ok) setPrsError(res.error ?? "Unable to list pull requests.");
+      else setPrs(res.prs);
+    } catch (e) {
+      setPrsError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPrsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open.prs) void loadPrs();
+  }, [open.prs, root]);
   const [openOid, setOpenOid] = useState<string | null>(null);
   const [commitFiles, setCommitFiles] = useState<CommitFile[] | null>(null);
   const [filter, setFilter] = useState("");
@@ -543,6 +571,31 @@ function Panel(props: {
         </>
       ),
       label: "Discard Hunk",
+      danger: true,
+      run,
+    });
+  };
+
+  const onLines = (
+    action: HunkAction,
+    index: number,
+    selected: ReadonlySet<number>,
+  ) => {
+    const file = diff.file;
+    if (!file) return;
+    const patch = linePatch(file, index, selected, action !== "stage");
+    if (!patch) return;
+    const run = () =>
+      void view.act(() => client.applyPatch({ root, patch, action }));
+    if (action !== "discard") return run();
+    ask({
+      text: (
+        <>
+          Discard {selected.size} selected{" "}
+          {selected.size === 1 ? "line" : "lines"} in <b>{target?.path}</b>?
+        </>
+      ),
+      label: "Discard Lines",
       danger: true,
       run,
     });
@@ -1180,6 +1233,149 @@ function Panel(props: {
               }}
             />
           </Section>
+          <Section
+            id="prs"
+            title="Pull Requests"
+            count={prs.length}
+            open={open.prs}
+            onToggle={() => setOpen({ ...open, prs: !open.prs })}
+          >
+            <div class="scm-prs" data-testid="scm-prs">
+              <div class="scm-prs-bar">
+                <span class="scm-dim">Forge (GitHub CLI)</span>
+                <span class="scm-spacer" />
+                <button
+                  type="button"
+                  class="scm-link-btn"
+                  data-testid="scm-prs-refresh"
+                  disabled={prsLoading}
+                  onClick={() => void loadPrs()}
+                >
+                  {prsLoading ? "Loading…" : "Refresh"}
+                </button>
+              </div>
+              {prsError && (
+                <div class="scm-dim scm-pad" data-testid="scm-prs-error">
+                  {prsError}
+                </div>
+              )}
+              {!prsError && prs.length === 0 && !prsLoading && (
+                <div class="scm-dim scm-pad">No open pull requests.</div>
+              )}
+              {prs.map((pr) => (
+                <div
+                  class="scm-pr-row"
+                  data-testid="scm-pr-row"
+                  key={pr.number}
+                >
+                  <div class="scm-pr-top">
+                    <span class="scm-pr-num">#{pr.number}</span>
+                    <span class="scm-pr-title" title={pr.title}>
+                      {pr.title}
+                    </span>
+                    {pr.isDraft && <span class="scm-pr-badge">Draft</span>}
+                    {pr.checks && pr.checks !== "none" && (
+                      <span class={`scm-pr-check is-${pr.checks}`}>
+                        {pr.checks === "pass"
+                          ? "✓"
+                          : pr.checks === "fail"
+                          ? "✗"
+                          : "●"}
+                      </span>
+                    )}
+                  </div>
+                  <div class="scm-pr-meta">
+                    <span>
+                      {pr.headRefName} → {pr.baseRefName}
+                    </span>
+                    {pr.author && <span>· @{pr.author}</span>}
+                    {pr.url && (
+                      <a
+                        class="scm-link-btn"
+                        href={pr.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Open
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ))}
+              <form
+                class="scm-pr-form"
+                data-testid="scm-pr-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!prTitle.trim()) return;
+                  setPrNotice(null);
+                  const res = await client.forgeCreatePr({
+                    root,
+                    title: prTitle.trim(),
+                    body: prBody,
+                    ...(prBase.trim() ? { base: prBase.trim() } : {}),
+                    ...(prDraft ? { draft: true } : {}),
+                  });
+                  if (!res.ok) {
+                    setPrsError(res.error ?? "Failed to create pull request.");
+                  } else {
+                    setPrTitle("");
+                    setPrBody("");
+                    setPrNotice(res.url ? `Created: ${res.url}` : "PR created");
+                    void loadPrs();
+                  }
+                }}
+              >
+                <input
+                  type="text"
+                  class="scm-pr-input"
+                  data-testid="scm-pr-title"
+                  placeholder="New PR title…"
+                  value={prTitle}
+                  onInput={(e) =>
+                    setPrTitle((e.currentTarget as HTMLInputElement).value)}
+                />
+                <input
+                  type="text"
+                  class="scm-pr-input"
+                  placeholder="Base branch (optional, e.g. main)"
+                  value={prBase}
+                  onInput={(e) =>
+                    setPrBase((e.currentTarget as HTMLInputElement).value)}
+                />
+                <textarea
+                  class="scm-pr-input"
+                  rows={2}
+                  placeholder="Description…"
+                  value={prBody}
+                  onInput={(e) =>
+                    setPrBody((e.currentTarget as HTMLTextAreaElement).value)}
+                />
+                <div class="scm-pr-actions">
+                  <label class="scm-check">
+                    <input
+                      type="checkbox"
+                      checked={prDraft}
+                      onChange={(e) => setPrDraft(
+                        (e.currentTarget as HTMLInputElement).checked,
+                      )}
+                    />
+                    Draft
+                  </label>
+                  <span class="scm-spacer" />
+                  <button
+                    type="submit"
+                    class="btn-primary scm-btn"
+                    data-testid="scm-pr-create"
+                    disabled={!prTitle.trim() || busy}
+                  >
+                    Create PR
+                  </button>
+                </div>
+                {prNotice && <div class="scm-pr-notice">{prNotice}</div>}
+              </form>
+            </div>
+          </Section>
         </div>
         {target && (
           <DiffView
@@ -1190,6 +1386,7 @@ function Panel(props: {
             onSideBySide={setSplit}
             busy={busy}
             onHunk={onHunk}
+            onLines={onLines}
             onClose={() => setTarget(null)}
             actions={target.kind !== "commit" && (
               <DiffFileActions

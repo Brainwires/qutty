@@ -30,6 +30,12 @@
 
 import { defineDesktopExtension } from "denext/desktop";
 import {
+  type BlameLine,
+  type ForgePr,
+  parseGhPrList,
+  parsePorcelainBlame,
+} from "../lib/scm/blame.ts";
+import {
   asValidation,
   type Issue,
   objectSchema,
@@ -965,6 +971,98 @@ export class ScmService {
     return this.#write(req.root, ["tag", "-d", name]);
   }
 
+  /** Inline `git blame --line-porcelain` for `path` inside `root`. */
+  async blame(req: { root: string; path: string }): Promise<BlameLine[]> {
+    const rel = req.path.trim();
+    if (!rel || rel.startsWith("-") || rel.includes("..")) return [];
+    const r = await this.git(req.root, [
+      "blame",
+      "--line-porcelain",
+      "--",
+      rel,
+    ]);
+    if (r.code !== 0) return [];
+    return parsePorcelainBlame(r.stdout);
+  }
+
+  /** List open pull requests via the official `gh` CLI (if installed and authenticated). */
+  async forgePrs(
+    root: string,
+  ): Promise<{ ok: boolean; prs: ForgePr[]; error?: string }> {
+    try {
+      const cmd = new Deno.Command("gh", {
+        args: [
+          "pr",
+          "list",
+          "--limit",
+          "25",
+          "--json",
+          "number,title,state,url,headRefName,baseRefName,author,isDraft,statusCheckRollup",
+        ],
+        cwd: root,
+        stdout: "piped",
+        stderr: "piped",
+      });
+      const out = await cmd.output();
+      const dec = new TextDecoder();
+      if (!out.success) {
+        return {
+          ok: false,
+          prs: [],
+          error: dec.decode(out.stderr).trim() || "gh pr list failed",
+        };
+      }
+      return { ok: true, prs: parseGhPrList(dec.decode(out.stdout)) };
+    } catch (e) {
+      return {
+        ok: false,
+        prs: [],
+        error: e instanceof Error
+          ? e.message
+          : "GitHub CLI (`gh`) not available",
+      };
+    }
+  }
+
+  /** Create a pull request via the official `gh` CLI. */
+  async forgeCreatePr(req: {
+    root: string;
+    title: string;
+    body: string;
+    base?: string;
+    draft?: boolean;
+  }): Promise<ScmResult & { url?: string }> {
+    const title = req.title.trim();
+    if (!title) return { ok: false, error: "Pull request title is required." };
+    const args = ["pr", "create", "--title", title, "--body", req.body ?? ""];
+    if (req.base?.trim()) args.push("--base", req.base.trim());
+    if (req.draft) args.push("--draft");
+    try {
+      const cmd = new Deno.Command("gh", {
+        args,
+        cwd: req.root,
+        stdout: "piped",
+        stderr: "piped",
+      });
+      const out = await cmd.output();
+      const dec = new TextDecoder();
+      const stdout = dec.decode(out.stdout).trim();
+      const stderr = dec.decode(out.stderr).trim();
+      if (!out.success) {
+        return { ok: false, error: stderr || stdout || "gh pr create failed" };
+      }
+      const url = stdout.split(/\s+/).find((s) => /^https?:\/\//.test(s));
+      return { ok: true, ...(url ? { url } : {}) };
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error
+          ? e.message
+          : "GitHub CLI (`gh`) not available",
+      };
+    }
+  }
+
   /** Watch `root` and its git folder for `owner`; resolves to the watch's id. */
   async watch(root: string, owner: string): Promise<string> {
     const gitDir = (await this.git(root, ["rev-parse", "--absolute-git-dir"]))
@@ -1285,6 +1383,32 @@ const tagInput = objectSchema<{ root: string; name: string; oid?: string }>(
   },
 );
 
+const blameInput = objectSchema<{ root: string; path: string }>(
+  (v, issues) => ({
+    root: rootOf(v, issues),
+    path: str(v, "path", issues, MAX_PATH),
+  }),
+);
+
+const forgeCreatePrInput = objectSchema<{
+  root: string;
+  title: string;
+  body: string;
+  base?: string;
+  draft?: boolean;
+}>((v, issues) => {
+  const draft = optBool(v, "draft", issues);
+  return {
+    root: rootOf(v, issues),
+    title: str(v, "title", issues, 512),
+    body: typeof v.body === "string" ? v.body.slice(0, MAX_TEXT) : "",
+    ...(typeof v.base === "string" && v.base.trim()
+      ? { base: v.base.trim().slice(0, 256) }
+      : {}),
+    ...(draft ? { draft } : {}),
+  };
+});
+
 type Ctx = { emit: Emit; windowId?: string };
 
 /** A method: a thrown error (a failed read) reaches the page with git's message. */
@@ -1485,6 +1609,29 @@ export default defineDesktopExtension({
       input: tagInput,
       timeoutMs: WRITE_TIMEOUT_MS,
       handler: call((s, a: { root: string; name: string }) => s.deleteTag(a)),
+    },
+    blame: {
+      input: blameInput,
+      handler: call((s, a: { root: string; path: string }) => s.blame(a)),
+    },
+    forgePrs: {
+      input: rootInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: { root: string }) => s.forgePrs(a.root)),
+    },
+    forgeCreatePr: {
+      input: forgeCreatePrInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((
+        s,
+        a: {
+          root: string;
+          title: string;
+          body: string;
+          base?: string;
+          draft?: boolean;
+        },
+      ) => s.forgeCreatePr(a)),
     },
     watch: {
       input: rootInput,

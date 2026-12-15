@@ -10,6 +10,8 @@
  * @module
  */
 
+import type { BlameLine, ForgePr } from "./blame.ts";
+
 /** The four change groups, in the order the tile lists them (VS Code's). */
 export type ScmGroup = "merge" | "staged" | "changes" | "untracked";
 
@@ -294,6 +296,20 @@ export interface ScmClient {
   ): Promise<ScmResult>;
   /** Delete local tag `name`. */
   deleteTag(request: { root: string; name: string }): Promise<ScmResult>;
+  /** Inline git blame for `path` (relative to `root`). */
+  blame(request: { root: string; path: string }): Promise<BlameLine[]>;
+  /** List open pull requests via official Forge CLI (`gh pr list`). */
+  forgePrs(
+    root: string,
+  ): Promise<{ ok: boolean; prs: ForgePr[]; error?: string }>;
+  /** Create a pull request via official Forge CLI (`gh pr create`). */
+  forgeCreatePr(request: {
+    root: string;
+    title: string;
+    body: string;
+    base?: string;
+    draft?: boolean;
+  }): Promise<ScmResult & { url?: string }>;
   /** Watch `root` (debounced): `onChanged` hears it. Resolves to the unwatch. */
   watch(root: string): Promise<() => void>;
   onChanged(cb: (e: ScmChanged) => void): () => void;

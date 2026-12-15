@@ -71,3 +71,74 @@ export function hunkPatch(
   if (head.length !== 3) return null;
   return [...head, soloHeader(hunk, reverse), ...hunk.lines, ""].join("\n");
 }
+
+/**
+ * Build a valid unified diff patch containing ONLY the selected changed lines (`selected` = 0-based
+ * indices into `hunk.lines`) for line-level staging (`reverse = false`) or unstaging/discarding
+ * (`reverse = true`). Unselected lines on the anchor side become context lines; unselected lines
+ * on the target side are omitted. Returns `null` when no changed lines are selected.
+ */
+export function linePatch(
+  file: DiffFile,
+  hunkIndex: number,
+  selected: ReadonlySet<number>,
+  reverse = false,
+): string | null {
+  const hunk = file.hunks[hunkIndex];
+  if (!hunk || !hunksApply(file) || selected.size === 0) return null;
+  const head = file.header.filter((l) =>
+    l.startsWith("diff --git ") || l.startsWith("--- ") || l.startsWith("+++ ")
+  );
+  if (head.length !== 3) return null;
+
+  const lines: string[] = [];
+  let oldLines = 0;
+  let newLines = 0;
+  let keptChanges = 0;
+
+  for (let i = 0; i < hunk.lines.length; i++) {
+    const line = hunk.lines[i];
+    const ch = line[0];
+    const picked = selected.has(i);
+    if (ch === " ") {
+      lines.push(line);
+      oldLines++;
+      newLines++;
+    } else if (ch === "\\") {
+      lines.push(line);
+    } else if (ch === "+") {
+      if (picked) {
+        lines.push(line);
+        newLines++;
+        keptChanges++;
+      } else if (reverse) {
+        // Reversing against the new side: unselected `+` already exists in the anchor file → context.
+        lines.push(` ${line.slice(1)}`);
+        oldLines++;
+        newLines++;
+      }
+      // Forward staging: unselected `+` is omitted completely.
+    } else if (ch === "-") {
+      if (picked) {
+        lines.push(line);
+        oldLines++;
+        keptChanges++;
+      } else if (!reverse) {
+        // Forward staging against the old side: unselected `-` stays in the file → context.
+        lines.push(` ${line.slice(1)}`);
+        oldLines++;
+        newLines++;
+      }
+      // Reverse unstaging/discarding: unselected `-` is omitted completely.
+    }
+  }
+
+  if (keptChanges === 0) return null;
+  const synthetic: DiffHunk = {
+    ...hunk,
+    oldLines,
+    newLines,
+    lines,
+  };
+  return [...head, soloHeader(synthetic, reverse), ...lines, ""].join("\n");
+}
