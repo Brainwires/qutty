@@ -110,6 +110,14 @@ import {
 import type { PaletteCommand } from "../lib/workspace/palette.ts";
 import { CommandPalette } from "./command-palette.tsx";
 import {
+  AttentionJumpBar,
+  WorktreeLifecycleBar,
+} from "./agent-worktree-bar.tsx";
+import {
+  collectAttentionTiles,
+  nextAttentionTile,
+} from "../lib/agent/jump-bar.ts";
+import {
   KeySequenceMatcher,
   unescapeSendText,
   type UserKeybind,
@@ -1400,6 +1408,10 @@ function WorkspaceView() {
     ...(state.worktree ? { worktree: state.worktree.path } : {}),
   });
   agentsRef.current = agentTiles;
+  const attentionTiles = useMemo(
+    () => collectAttentionTiles(agentTiles.summaries, state.focusedId),
+    [agentTiles.summaries, state.focusedId],
+  );
   // `qutty-hook open <url>` from one of this page's terminals: a login tile's sign-in page opens
   // as its login says; any other terminal's link opens as a clicked one does (Settings → Links).
   const openBackend = ready ? managerRef.current?.backend : undefined;
@@ -2592,6 +2604,16 @@ function WorkspaceView() {
         ]
         : []),
       {
+        id: "agent-jump-waiting",
+        title: "Jump to Next Waiting Coding Tile",
+        category: "Tiles",
+        keywords: "unread prompt approval permission agent jump",
+        run: () => {
+          const next = nextAttentionTile(attentionTiles, focusedId);
+          if (next) run({ type: "focus", id: next.id, now: Date.now() });
+        },
+      },
+      {
         id: "browser-bookmarks",
         title: "Bookmarks…",
         category: "Browser",
@@ -3315,6 +3337,17 @@ function WorkspaceView() {
           onClose={() => setPaletteOpen(false)}
         />
       )}
+      {state.worktree && (
+        <WorktreeLifecycleBar
+          worktree={state.worktree}
+          scm={manager?.backend.scm}
+          onOpenScm={() => scmTiles.openForFocused()}
+        />
+      )}
+      <AttentionJumpBar
+        items={attentionTiles}
+        onFocus={(id) => run({ type: "focus", id, now: Date.now() })}
+      />
       {rmdOpen && manager && (
         <RmdDialog
           rmd={manager.backend.rmd}

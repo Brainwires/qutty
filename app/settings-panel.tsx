@@ -74,6 +74,7 @@ import { ThemePreview } from "./theme-preview.tsx";
 import { AgentIntegration } from "./agent-integration.tsx";
 import { AgentPresetsSection } from "./agent-presets-settings.tsx";
 import { AcpProvidersSection } from "./acp-providers-settings.tsx";
+import { McpServersSection } from "./mcp-settings.tsx";
 import type { AgentNotifyPrefs } from "../lib/hub/notify-prefs.ts";
 import { AgentNotifySettings } from "./agent-notify-settings.tsx";
 import type { AgentPreset } from "../lib/agent/presets.ts";
@@ -1001,6 +1002,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
             />
           </SettingsGroup>
         )}
+        <SettingsGroup title="MCP Servers" testid="mcp-section">
+          <McpServersSection />
+        </SettingsGroup>
         {props.ollama && (
           <SettingsGroup title="Ollama" testid="ollama-section">
             <OllamaSettingsSection
