@@ -7352,8 +7352,73 @@ html:has(.floating-companion) body {
 .web-https-warning-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: calc(8px * var(--ui-scale));
   margin-top: calc(4px * var(--ui-scale));
+}
+.web-recovered-banner {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-1) 94%, transparent);
+  font-size: calc(12px * var(--ui-scale));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+.web-crash-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+  font: calc(11px * var(--ui-scale))/1.4 var(--mono);
+  color: var(--text-2);
+}
+.web-crash-history-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tm-summary-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+  font-size: calc(12px * var(--ui-scale));
+}
+.tm-health-pill {
+  font: calc(10.5px * var(--ui-scale))/1 var(--mono);
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  text-transform: uppercase;
+}
+.tm-health-running {
+  color: #3fb950;
+  border-color: color-mix(in srgb, #3fb950 45%, transparent);
+}
+.tm-health-restarting {
+  color: #d29922;
+  border-color: color-mix(in srgb, #d29922 45%, transparent);
+}
+.tm-health-crash-loop,
+.tm-health-unresponsive,
+.tm-health-stopped {
+  color: #f85149;
+  border-color: color-mix(in srgb, #f85149 45%, transparent);
 }
 
 /* ---- The Qutty start page (app/start-page.tsx) ------------------------------------------- */
