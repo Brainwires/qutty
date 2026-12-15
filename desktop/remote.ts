@@ -19,14 +19,21 @@ import { connectRawTcp, type RawTcpConn } from "./tcp-client.ts";
 import {
   type DetectedRemoteClients,
   type RdpConnection,
+  type RdpTile,
   type RemoteConnectionsFile,
   sanitizeConnectionsFile,
   sanitizeRdpConnection,
+  sanitizeRdpTile,
   sanitizeVncConnection,
   type VncConnection,
   vncExternalUrl,
 } from "../lib/remote/store.ts";
 import { freerdpArgv, generateRdpFile } from "../lib/remote/rdp.ts";
+import {
+  buildRdpConnectionRequest,
+  parseRdpConnectionConfirm,
+  type RdpProbeResult,
+} from "../lib/remote/rdp-protocol.ts";
 import type { VncStreamEvent } from "../lib/remote/demo.ts";
 
 const enc = new TextEncoder();
@@ -66,7 +73,11 @@ export class RemoteService {
   #find: (name: string) => Promise<string | undefined>;
   #os: HostOs;
   #secrets: SecretBag | undefined;
-  #connectTcp: (host: string, port: number) => Promise<RawTcpConn>;
+  #connectTcp: (
+    host: string,
+    port: number,
+    opts?: { preferTlsCapable?: boolean },
+  ) => Promise<RawTcpConn>;
   #emit: (ev: VncStreamEvent) => void;
   #sessions = new Map<string, RawTcpConn>();
   #seq = 0;
@@ -77,7 +88,11 @@ export class RemoteService {
     find?: (name: string) => Promise<string | undefined>;
     os?: HostOs;
     secrets?: SecretBag;
-    connectTcp?: (host: string, port: number) => Promise<RawTcpConn>;
+    connectTcp?: (
+      host: string,
+      port: number,
+      opts?: { preferTlsCapable?: boolean },
+    ) => Promise<RawTcpConn>;
     emit: (ev: VncStreamEvent) => void;
   }) {
     this.#dir = opts.dir.replace(/[\\/]+$/, "");
@@ -114,7 +129,7 @@ export class RemoteService {
 
   async clients(): Promise<DetectedRemoteClients> {
     const rdp: string[] = [];
-    const vnc: string[] = ["Built-in RFB 3.8"];
+    const vnc: string[] = ["Built-in RFB 3.8 (Tight/ZRLE/TLS)"];
     if (this.#os === "darwin") {
       vnc.push("macOS Screen Sharing");
       if (pathExists("/Applications/Windows App.app")) rdp.push("Windows App");
@@ -215,6 +230,145 @@ export class RemoteService {
     return pw ? { password: pw } : {};
   }
 
+  async vncSavePassword(
+    connectionId: string,
+    password: string,
+  ): Promise<void> {
+    if (!this.#secrets) return;
+    if (password.length > 0) {
+      await this.#secrets.set(`vnc:${connectionId}`, password);
+    } else {
+      await this.#secrets.delete(`vnc:${connectionId}`);
+    }
+    const cur = this.#read();
+    const entry = cur.vnc.find((c) => c.id === connectionId);
+    if (entry) {
+      if (password.length > 0) entry.hasPassword = true;
+      else delete entry.hasPassword;
+      this.#write(cur);
+    }
+  }
+
+  async rdpSavePassword(
+    connectionId: string,
+    password: string,
+  ): Promise<void> {
+    if (!this.#secrets) return;
+    if (password.length > 0) {
+      await this.#secrets.set(`rdp:${connectionId}`, password);
+    } else {
+      await this.#secrets.delete(`rdp:${connectionId}`);
+    }
+    const cur = this.#read();
+    const entry = cur.rdp.find((c) => c.id === connectionId);
+    if (entry) {
+      if (password.length > 0) entry.hasPassword = true;
+      else delete entry.hasPassword;
+      this.#write(cur);
+    }
+  }
+
+  /**
+   * Perform a live MS-RDPBCGR TPKT / X.224 Connection Request handshake probe to discover
+   * reachability, RTT, and negotiated security protocol (CredSSP/NLA, TLS, or Standard RDP).
+   */
+  async rdpProbe(args: {
+    host: string;
+    port: number;
+    username?: string;
+    connectionId?: string;
+  }): Promise<RdpProbeResult> {
+    const t0 = Date.now();
+    const [det, savedPw] = await Promise.all([
+      this.clients(),
+      args.connectionId
+        ? this.#secrets?.get(`rdp:${args.connectionId}`).catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
+    const hasSavedPassword = Boolean(savedPw);
+
+    let conn: RawTcpConn | undefined;
+    try {
+      conn = await this.#connectTcp(args.host, args.port);
+      const req = buildRdpConnectionRequest({
+        ...(args.username ? { username: args.username } : {}),
+      });
+      await conn.write(req);
+
+      let buf = new Uint8Array(0);
+      let negotiation = undefined;
+      for (let i = 0; i < 8; i++) {
+        const chunk = await conn.read();
+        if (!chunk || chunk.length === 0) break;
+        const next = new Uint8Array(buf.length + chunk.length);
+        next.set(buf, 0);
+        next.set(chunk, buf.length);
+        buf = next;
+        negotiation = parseRdpConnectionConfirm(buf);
+        if (negotiation) break;
+      }
+      const rttMs = Math.max(1, Date.now() - t0);
+      if (!negotiation) {
+        return {
+          reachable: true,
+          rttMs,
+          hasSavedPassword,
+          detectedClients: det.rdp,
+          error:
+            "Connected on TCP, but server did not return an X.224 RDP Confirm PDU",
+        };
+      }
+      return {
+        reachable: true,
+        rttMs,
+        negotiation,
+        hasSavedPassword,
+        detectedClients: det.rdp,
+        ...(negotiation.ok ? {} : { error: negotiation.failureReason }),
+      };
+    } catch (e) {
+      return {
+        reachable: false,
+        rttMs: Math.max(1, Date.now() - t0),
+        hasSavedPassword,
+        detectedClients: det.rdp,
+        error: e instanceof Error ? e.message : String(e),
+      };
+    } finally {
+      conn?.close();
+    }
+  }
+
+  async launchRdpTile(rawTile: RdpTile): Promise<{ launcher: string }> {
+    const tile = sanitizeRdpTile(rawTile);
+    if (!tile) throw new Error("Invalid RDP tile settings");
+    const conn: RdpConnection = {
+      id: tile.connectionId ?? `adhoc-${Date.now()}`,
+      name: tile.name,
+      host: tile.host,
+      port: tile.port,
+      ...(tile.username ? { username: tile.username } : {}),
+      ...(tile.domain ? { domain: tile.domain } : {}),
+      width: tile.width,
+      height: tile.height,
+      fullscreen: tile.fullscreen,
+      clipboard: tile.clipboard,
+      driveRedirect: tile.driveRedirect,
+      ...(tile.gateway ? { gateway: tile.gateway } : {}),
+      ...(tile.webUrl ? { webUrl: tile.webUrl } : {}),
+      ignoreCert: tile.ignoreCert,
+    };
+    if (tile.connectionId) {
+      const cur = this.#read();
+      const saved = cur.rdp.find((c) => c.id === tile.connectionId);
+      if (saved) {
+        saved.lastConnectedAt = Date.now();
+        this.#write(cur);
+      }
+    }
+    return await this.#launchRdpConn(conn);
+  }
+
   async launchRdp(id: string): Promise<{ launcher: string }> {
     const cur = this.#read();
     const conn = cur.rdp.find((c) => c.id === id);
@@ -224,6 +378,10 @@ export class RemoteService {
     conn.lastConnectedAt = Date.now();
     this.#write(cur);
 
+    return await this.#launchRdpConn(conn);
+  }
+
+  async #launchRdpConn(conn: RdpConnection): Promise<{ launcher: string }> {
     const rdpText = generateRdpFile(conn);
     const tmp = tempDir().replace(/[\\/]+$/, "");
     const rdpPath = `${tmp}/qutty-rdp-${Deno.pid}-${++this.#seq}.rdp`;
@@ -346,8 +504,11 @@ export class RemoteService {
     host: string;
     port: number;
     connectionId?: string;
+    tls?: boolean;
   }): Promise<{ sessionId: string; hasSavedPassword: boolean }> {
-    const conn = await this.#connectTcp(args.host, args.port);
+    const conn = await this.#connectTcp(args.host, args.port, {
+      preferTlsCapable: args.tls === true,
+    });
     const sessionId = `vnc-${Date.now()}-${++this.#seq}`;
     this.#sessions.set(sessionId, conn);
 
@@ -366,12 +527,18 @@ export class RemoteService {
       }
     }
 
+    this.#pumpVnc(sessionId, conn);
+    return { sessionId, hasSavedPassword };
+  }
+
+  #pumpVnc(sessionId: string, conn: RawTcpConn): void {
     // Pump incoming RFB bytes to the page as base64 chunks
     void (async () => {
       try {
         while (this.#sessions.get(sessionId) === conn) {
           const chunk = await conn.read();
           if (!chunk) break;
+          if (this.#sessions.get(sessionId) !== conn) break;
           this.#emit({
             sessionId,
             kind: "data",
@@ -392,11 +559,30 @@ export class RemoteService {
           });
         }
       } finally {
-        conn.close();
+        if (this.#sessions.get(sessionId) !== conn) {
+          // Swapped to upgraded TLS conn; do not close the underlying upgraded socket.
+        } else {
+          conn.close();
+        }
       }
     })();
+  }
 
-    return { sessionId, hasSavedPassword };
+  async vncStartTls(
+    sessionId: string,
+    host: string,
+  ): Promise<{ ok: boolean }> {
+    const conn = this.#sessions.get(sessionId);
+    if (!conn) throw new Error("VNC session not found");
+    if (!conn.startTls) {
+      throw new Error(
+        "TLS upgrade requires a TLS-capable TCP socket (enable TLS on the connection or use wss:// WebSocket VNC)",
+      );
+    }
+    const tlsConn = await conn.startTls(host);
+    this.#sessions.set(sessionId, tlsConn);
+    this.#pumpVnc(sessionId, tlsConn);
+    return { ok: true };
   }
 
   async vncSend(sessionId: string, dataBase64: string): Promise<void> {
@@ -455,11 +641,51 @@ const vncExtInput = objectSchema<
 }));
 
 const vncConnectInput = objectSchema<
-  { host: string; port: number; connectionId?: string }
+  { host: string; port: number; connectionId?: string; tls?: boolean }
 >((v, issues) => ({
   host: str(v, "host", issues, 253),
   port: optInt(v, "port", issues, 1, 65535) ?? 5900,
   connectionId: optStr(v, "connectionId", issues, 64),
+  ...(typeof v.tls === "boolean" ? { tls: v.tls } : {}),
+}));
+
+const vncStartTlsInput = objectSchema<{ sessionId: string; host: string }>(
+  (v, issues) => ({
+    sessionId: str(v, "sessionId", issues, 128),
+    host: str(v, "host", issues, 253),
+  }),
+);
+
+const savePwInput = objectSchema<{ connectionId: string; password: string }>(
+  (v, issues) => ({
+    connectionId: str(v, "connectionId", issues, 64),
+    password: typeof v.password === "string"
+      ? v.password.slice(0, 512)
+      : (() => {
+        issues.push({
+          message: "password string required",
+          path: ["password"],
+        });
+        return "";
+      })(),
+  }),
+);
+
+const rdpProbeInput = objectSchema<
+  { host: string; port: number; username?: string; connectionId?: string }
+>((v, issues) => ({
+  host: str(v, "host", issues, 253),
+  port: optInt(v, "port", issues, 1, 65535) ?? 3389,
+  username: optStr(v, "username", issues, 128),
+  connectionId: optStr(v, "connectionId", issues, 64),
+}));
+
+const launchRdpTileInput = objectSchema<{ tile: RdpTile }>((v, issues) => ({
+  tile: v.tile as RdpTile,
+  ...(v.tile && typeof v.tile === "object" ? {} : (() => {
+    issues.push({ message: "tile object required", path: ["tile"] });
+    return {};
+  })()),
 }));
 
 const vncSendInput = objectSchema<{ sessionId: string; dataBase64: string }>(
@@ -540,8 +766,51 @@ export default defineDesktopExtension({
         args: unknown,
       ): Promise<{ sessionId: string; hasSavedPassword: boolean }> =>
         requireService().vncConnect(
-          args as { host: string; port: number; connectionId?: string },
+          args as {
+            host: string;
+            port: number;
+            connectionId?: string;
+            tls?: boolean;
+          },
         ),
+    },
+    remoteVncStartTls: {
+      input: vncStartTlsInput,
+      handler: (args: unknown): Promise<{ ok: boolean }> => {
+        const a = args as { sessionId: string; host: string };
+        return requireService().vncStartTls(a.sessionId, a.host);
+      },
+    },
+    remoteVncSavePassword: {
+      input: savePwInput,
+      handler: (args: unknown): Promise<void> => {
+        const a = args as { connectionId: string; password: string };
+        return requireService().vncSavePassword(a.connectionId, a.password);
+      },
+    },
+    remoteRdpProbe: {
+      input: rdpProbeInput,
+      handler: (args: unknown): Promise<RdpProbeResult> =>
+        requireService().rdpProbe(
+          args as {
+            host: string;
+            port: number;
+            username?: string;
+            connectionId?: string;
+          },
+        ),
+    },
+    remoteRdpSavePassword: {
+      input: savePwInput,
+      handler: (args: unknown): Promise<void> => {
+        const a = args as { connectionId: string; password: string };
+        return requireService().rdpSavePassword(a.connectionId, a.password);
+      },
+    },
+    remoteRdpLaunchTile: {
+      input: launchRdpTileInput,
+      handler: (args: unknown): Promise<{ launcher: string }> =>
+        requireService().launchRdpTile((args as { tile: RdpTile }).tile),
     },
     remoteVncSend: {
       input: vncSendInput,

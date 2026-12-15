@@ -1438,12 +1438,20 @@ export function createDesktopBackend(
       remoteLaunchRdp: (id) => remote.remoteLaunchRdp({ id }),
       remoteLaunchVncExternal: (args) => remote.remoteLaunchVncExternal(args),
       remoteVncConnect: (args) => remote.remoteVncConnect(args),
+      remoteVncStartTls: (sessionId, host) =>
+        remote.remoteVncStartTls({ sessionId, host }),
       remoteVncSend: (sessionId, dataBase64) =>
         remote.remoteVncSend({ sessionId, dataBase64 }),
       remoteVncDisconnect: (sessionId) =>
         remote.remoteVncDisconnect({ sessionId }),
       remoteVncSavedPassword: (connectionId) =>
         remote.remoteVncSavedPassword({ connectionId }),
+      remoteVncSavePassword: (connectionId, password) =>
+        remote.remoteVncSavePassword({ connectionId, password }),
+      remoteRdpProbe: (args) => remote.remoteRdpProbe(args),
+      remoteRdpSavePassword: (connectionId, password) =>
+        remote.remoteRdpSavePassword({ connectionId, password }),
+      remoteRdpLaunchTile: (tile) => remote.remoteRdpLaunchTile({ tile }),
       onRemoteVnc: (cb) =>
         onDesktopEvent<VncStreamEvent>("remote", "vncData", cb),
     },

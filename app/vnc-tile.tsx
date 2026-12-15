@@ -8,7 +8,11 @@
 import { useCallback, useEffect, useRef, useState } from "denext";
 import type { RemoteBackend } from "../lib/remote/demo.ts";
 import type { VncTile } from "../lib/remote/store.ts";
-import { domKeyToKeysym, RfbClient } from "../lib/remote/rfb.ts";
+import {
+  domKeyToKeysym,
+  RfbClient,
+  type VncQualityProfile,
+} from "../lib/remote/rfb.ts";
 
 export interface VncTileHooks {
   remote: RemoteBackend;
@@ -71,7 +75,16 @@ export function VncBody(props: {
   const [status, setStatus] = useState("Connecting…");
   const [error, setError] = useState<string | null>(null);
   const [viewOnly, setViewOnly] = useState(props.tile.viewOnly === true);
+  const [quality, setQuality] = useState<VncQualityProfile>("auto");
+  const [scaleMode, setScaleMode] = useState<"fit" | "actual">("fit");
+  const [activeEnc, setActiveEnc] = useState<string | null>(null);
+  const [tlsLabel, setTlsLabel] = useState<string | null>(
+    props.tile.wsUrl?.startsWith("wss://") ? "WSS TLS" : null,
+  );
   const [pwDraft, setPwDraft] = useState("");
+  const [rememberPw, setRememberPw] = useState(
+    Boolean(props.tile.connectionId),
+  );
   const [fbSize, setFbSize] = useState<{ w: number; h: number }>({
     w: 0,
     h: 0,
@@ -106,9 +119,34 @@ export function VncBody(props: {
     const startClient = (savedPassword?: string) => {
       const rfb = new RfbClient({
         shared: props.tile.shared !== false,
+        quality,
+        ...(props.tile.username ? { username: props.tile.username } : {}),
         ...(savedPassword !== undefined ? { password: savedPassword } : {}),
         callbacks: {
           send: sendRaw,
+          onStartTls: !props.tile.wsUrl
+            ? (_sub, label) => {
+              if (!alive || !tcpSessionId) return;
+              setStatus(`Upgrading to ${label}…`);
+              void props.hooks.remote.remoteVncStartTls(
+                tcpSessionId,
+                props.tile.host,
+              ).then(() => {
+                if (alive) rfb.completeTlsUpgrade();
+              }).catch((err) => {
+                if (!alive) return;
+                setPhase("error");
+                setError(err instanceof Error ? err.message : String(err));
+                setStatus("TLS handshake failed");
+              });
+            }
+            : undefined,
+          onTlsActive: (label) => {
+            if (alive) setTlsLabel(label);
+          },
+          onEncodingUsed: (encName) => {
+            if (alive) setActiveEnc(encName);
+          },
           onPasswordRequired: () => {
             if (!alive) return;
             setPhase("password");
@@ -146,6 +184,19 @@ export function VncBody(props: {
               height,
             );
             ctx.putImageData(img, x, y);
+          },
+          onEncodedRect: (x, y, width, height, mime, bytes) => {
+            const ctx = canvasRef.current?.getContext("2d");
+            if (!ctx || width <= 0 || height <= 0) return;
+            const copy = new Uint8Array(bytes.byteLength);
+            copy.set(bytes);
+            const blob = new Blob([copy], { type: mime });
+            if (typeof createImageBitmap === "function") {
+              void createImageBitmap(blob).then((bmp) => {
+                if (alive) ctx.drawImage(bmp, x, y, width, height);
+                bmp.close();
+              }).catch(() => {});
+            }
           },
           onCopyRect: (srcX, srcY, x, y, width, height) => {
             const canvas = canvasRef.current;
@@ -242,6 +293,7 @@ export function VncBody(props: {
           ...(props.tile.connectionId
             ? { connectionId: props.tile.connectionId }
             : {}),
+          ...(props.tile.tls ? { tls: true } : {}),
         });
         if (!alive) {
           void props.hooks.remote.remoteVncDisconnect(connected.sessionId)
@@ -339,7 +391,46 @@ export function VncBody(props: {
         <span class="rmd-status-text" data-testid="vnc-status-text">
           {status}
         </span>
+        {tlsLabel && (
+          <span class="remote-pill" title={tlsLabel} data-testid="vnc-tls-pill">
+            TLS
+          </span>
+        )}
+        {activeEnc && (
+          <span
+            class="remote-pill"
+            title={`Active RFB encoding: ${activeEnc}`}
+            data-testid="vnc-enc-pill"
+          >
+            {activeEnc}
+          </span>
+        )}
         <span class="rmd-toolbar-spacer" />
+        <select
+          class="rmd-toolbar-btn"
+          aria-label="VNC quality profile"
+          data-testid="vnc-quality-select"
+          value={quality}
+          onChange={(e) => {
+            const next = (e.currentTarget as HTMLSelectElement)
+              .value as VncQualityProfile;
+            setQuality(next);
+            rfbRef.current?.setQualityProfile(next);
+          }}
+        >
+          <option value="auto">Auto (Tight/ZRLE)</option>
+          <option value="high">High Quality</option>
+          <option value="low">Low Bandwidth</option>
+          <option value="raw">Raw</option>
+        </select>
+        <button
+          type="button"
+          class={`rmd-toolbar-btn${scaleMode === "actual" ? " is-active" : ""}`}
+          title="Toggle Fit vs 1:1 native pixel scaling"
+          onClick={() => setScaleMode((m) => (m === "fit" ? "actual" : "fit"))}
+        >
+          {scaleMode === "fit" ? "Fit" : "1:1"}
+        </button>
         <button
           type="button"
           class={`rmd-toolbar-btn${viewOnly ? " is-active" : ""}`}
@@ -424,7 +515,12 @@ export function VncBody(props: {
           updatePointer(we, buttonsRef.current);
         }}
       >
-        <canvas ref={canvasRef} class="rmd-video" />
+        <canvas
+          ref={canvasRef}
+          class={`rmd-video${
+            scaleMode === "actual" ? " vnc-video-actual" : ""
+          }`}
+        />
 
         {phase === "password" && (
           <form
@@ -432,7 +528,13 @@ export function VncBody(props: {
             onSubmit={(e) => {
               e.preventDefault();
               if (!pwDraft) return;
-              rfbRef.current?.submitPassword(pwDraft);
+              if (rememberPw && props.tile.connectionId) {
+                void props.hooks.remote.remoteVncSavePassword(
+                  props.tile.connectionId,
+                  pwDraft,
+                ).catch(() => {});
+              }
+              rfbRef.current?.submitPassword(pwDraft, props.tile.username);
               setPwDraft("");
               setPhase("connecting");
               setStatus("Authenticating…");
@@ -451,6 +553,19 @@ export function VncBody(props: {
               onInput={(e) =>
                 setPwDraft((e.currentTarget as HTMLInputElement).value)}
             />
+            {props.tile.connectionId && (
+              <label class="remote-check">
+                <input
+                  type="checkbox"
+                  checked={rememberPw}
+                  onChange={(e) =>
+                    setRememberPw(
+                      (e.currentTarget as HTMLInputElement).checked,
+                    )}
+                />
+                Save password in OS Keychain
+              </label>
+            )}
             <button type="submit" class="btn-primary">Connect</button>
           </form>
         )}

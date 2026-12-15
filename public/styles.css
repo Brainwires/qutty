@@ -11941,6 +11941,57 @@ textarea.agent-input::placeholder {
   color: #bc8cff;
   border-color: color-mix(in srgb, #a371f7 45%, transparent);
 }
+.tile-badge-rdp {
+  background: color-mix(in srgb, #38bdf8 22%, transparent);
+  color: #7dd3fc;
+  border-color: color-mix(in srgb, #38bdf8 45%, transparent);
+}
+.vnc-video-actual {
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  object-fit: none;
+}
+.rdp-viewport {
+  overflow: auto;
+  padding: 16px;
+}
+.rdp-web-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #000;
+}
+.rdp-session-console {
+  width: 100%;
+  max-width: 560px;
+}
+.rdp-console-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-1) 96%, transparent);
+}
+.rdp-console-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rdp-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  font-size: 12px;
+}
+.rdp-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .remote-tabs {
   display: flex;
   align-items: center;

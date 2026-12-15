@@ -3,11 +3,13 @@
 import {
   type DetectedRemoteClients,
   type RdpConnection,
+  type RdpTile,
   type RemoteConnectionsFile,
   sanitizeRdpConnection,
   sanitizeVncConnection,
   type VncConnection,
 } from "./store.ts";
+import { RDP_PROTO_HYBRID, type RdpProbeResult } from "./rdp-protocol.ts";
 
 export interface VncStreamEvent {
   sessionId: string;
@@ -39,10 +41,21 @@ export interface RemoteBackend {
     host: string;
     port: number;
     connectionId?: string;
+    tls?: boolean;
   }): Promise<{ sessionId: string; hasSavedPassword: boolean }>;
+  remoteVncStartTls(sessionId: string, host: string): Promise<{ ok: boolean }>;
   remoteVncSend(sessionId: string, dataBase64: string): Promise<void>;
   remoteVncDisconnect(sessionId: string): Promise<void>;
   remoteVncSavedPassword(connectionId: string): Promise<{ password?: string }>;
+  remoteVncSavePassword(connectionId: string, password: string): Promise<void>;
+  remoteRdpProbe(args: {
+    host: string;
+    port: number;
+    username?: string;
+    connectionId?: string;
+  }): Promise<RdpProbeResult>;
+  remoteRdpSavePassword(connectionId: string, password: string): Promise<void>;
+  remoteRdpLaunchTile(tile: RdpTile): Promise<{ launcher: string }>;
   onRemoteVnc(cb: (ev: VncStreamEvent) => void): () => void;
 }
 
@@ -155,6 +168,7 @@ export function createDemoRemote(): RemoteBackend {
       }, 20);
       return Promise.resolve({ sessionId, hasSavedPassword });
     },
+    remoteVncStartTls: () => Promise.resolve({ ok: true }),
     remoteVncSend: () => Promise.resolve(),
     remoteVncDisconnect: () => Promise.resolve(),
     remoteVncSavedPassword(connectionId) {
@@ -162,6 +176,33 @@ export function createDemoRemote(): RemoteBackend {
         password: passwords.get(`vnc:${connectionId}`),
       });
     },
+    remoteVncSavePassword(connectionId, password) {
+      if (password) passwords.set(`vnc:${connectionId}`, password);
+      else passwords.delete(`vnc:${connectionId}`);
+      return Promise.resolve();
+    },
+    remoteRdpProbe({ connectionId }) {
+      return Promise.resolve({
+        reachable: true,
+        rttMs: 12,
+        negotiation: {
+          ok: true,
+          selectedProtocol: RDP_PROTO_HYBRID,
+          protocolName: "CredSSP / NLA (TLS)",
+          flags: 0,
+        },
+        hasSavedPassword: Boolean(
+          connectionId && passwords.has(`rdp:${connectionId}`),
+        ),
+        detectedClients: ["Windows App", "xfreerdp3"],
+      });
+    },
+    remoteRdpSavePassword(connectionId, password) {
+      if (password) passwords.set(`rdp:${connectionId}`, password);
+      else passwords.delete(`rdp:${connectionId}`);
+      return Promise.resolve();
+    },
+    remoteRdpLaunchTile: () => Promise.resolve({ launcher: "demo-rdp" }),
     onRemoteVnc(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);

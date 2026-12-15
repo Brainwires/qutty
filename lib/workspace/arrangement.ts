@@ -32,7 +32,12 @@ import { isDefaultProfile, isProfileId } from "../web/profiles.ts";
 import { parseLocalHtmlFileUrl } from "../web/file-url.ts";
 import { type EditorTile, sanitizeEditorTile } from "../editor/types.ts";
 import { type RmdTile, sanitizeRmdTile } from "../rmd/client.ts";
-import { sanitizeVncTile, type VncTile } from "../remote/store.ts";
+import {
+  type RdpTile,
+  sanitizeRdpTile,
+  sanitizeVncTile,
+  type VncTile,
+} from "../remote/store.ts";
 import { type FleetTile, sanitizeFleetTile } from "../fleet/types.ts";
 
 /** A rect as shares of the area: `x`, `y`, `w`, `h` in 0..1. */
@@ -69,6 +74,8 @@ export type TileSpec =
   | { kind: "rmd"; rmd: RmdTile }
   /** A VNC / Remote Desktop tile. */
   | { kind: "vnc"; vnc: VncTile }
+  /** A Windows Remote Desktop (RDP) tile. */
+  | { kind: "rdp"; rdp: RdpTile }
   /** A Fleet CI Dashboard tile. */
   | { kind: "fleet"; fleet: FleetTile };
 
@@ -265,6 +272,10 @@ function specOf(v: Record<string, unknown>): TileSpec | undefined {
       const vnc = sanitizeVncTile(v.vnc);
       return vnc ? { kind: "vnc", vnc } : undefined;
     }
+    case "rdp": {
+      const rdp = sanitizeRdpTile(v.rdp);
+      return rdp ? { kind: "rdp", rdp } : undefined;
+    }
     case "fleet": {
       const fleet = sanitizeFleetTile(v.fleet);
       return fleet ? { kind: "fleet", fleet } : undefined;
@@ -414,7 +425,7 @@ export function rectToFrac(r: Rect, bounds: Rect, gap: number): FracRect {
 export interface TileFacts {
   entry: Pick<
     TerminalEntry,
-    "web" | "chat" | "scm" | "editor" | "rmd" | "vnc" | "fleet"
+    "web" | "chat" | "scm" | "editor" | "rmd" | "vnc" | "rdp" | "fleet"
   >;
   /** A terminal's profile (none: not a terminal). */
   profile?: TerminalProfile;
@@ -458,6 +469,10 @@ export function tileSpecOf(t: TileFacts): TileSpec | undefined {
   if (entry.vnc) {
     const vnc = sanitizeVncTile(entry.vnc);
     return vnc ? { kind: "vnc", vnc } : undefined;
+  }
+  if (entry.rdp) {
+    const rdp = sanitizeRdpTile(entry.rdp);
+    return rdp ? { kind: "rdp", rdp } : undefined;
   }
   if (entry.fleet) {
     const fleet = sanitizeFleetTile(entry.fleet);
