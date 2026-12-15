@@ -1,8 +1,8 @@
 // Minimal zero-dependency proto3 wire encoder/decoder for ReachMyDevice (`package rmd.v1`).
-// Matches `reachmydevice/crates/protocol/proto/rmd.proto` (PROTOCOL_MAJOR=1, PROTOCOL_MINOR=8).
+// Matches `reachmydevice/crates/protocol/proto/rmd.proto` (PROTOCOL_MAJOR=1, PROTOCOL_MINOR=9).
 
 export const PROTOCOL_MAJOR = 1;
-export const PROTOCOL_MINOR = 8;
+export const PROTOCOL_MINOR = 9;
 
 const ROLE_VIEWER = 2;
 export const VIDEO_CODEC_H264 = 1;
@@ -18,6 +18,17 @@ export const CLIPBOARD_KIND_TEXT = 1;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+
+/** 64-bit FNV-1a hash for clipboard `origin_hash` echo-loop prevention. */
+export function fnv1a64(bytes: Uint8Array): bigint {
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= BigInt(bytes[i]);
+    hash = BigInt.asUintN(64, hash * prime);
+  }
+  return hash;
+}
 
 // --- Primitive proto3 writer ----------------------------------------------------------------
 
@@ -169,6 +180,19 @@ class ProtoReader {
     return v;
   }
 
+  readDouble(): number {
+    if (this.#pos + 8 > this.#buf.length) {
+      throw new Error("proto3: truncated double");
+    }
+    const v = new DataView(
+      this.#buf.buffer,
+      this.#buf.byteOffset + this.#pos,
+      8,
+    ).getFloat64(0, true);
+    this.#pos += 8;
+    return v;
+  }
+
   skip(wireType: number): void {
     switch (wireType) {
       case 0:
@@ -217,6 +241,53 @@ export interface DisplayDescriptor {
   primary: boolean;
 }
 
+export interface FileOfferMsg {
+  transferId: string;
+  name: string;
+  size: bigint;
+  mime: string;
+}
+
+export interface FileChunkMsg {
+  transferId: string;
+  offset: bigint;
+  data: Uint8Array;
+}
+
+export interface FileAckMsg {
+  transferId: string;
+  offset: bigint;
+}
+
+export interface FileCompleteMsg {
+  transferId: string;
+  sha256: Uint8Array;
+}
+
+export interface FileCancelMsg {
+  transferId: string;
+  reason: string;
+}
+
+export interface AudioFrameMsg {
+  opus: Uint8Array;
+  seq: bigint;
+}
+
+export interface ViewportTileMsg {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  width: number;
+  height: number;
+  seq: bigint;
+  tileId: number;
+  chunkIndex: number;
+  totalChunks: number;
+  data: Uint8Array;
+}
+
 export type DecodedEnvelope =
   | {
     protocolMajor: number;
@@ -238,6 +309,48 @@ export type DecodedEnvelope =
     data: Uint8Array;
     seq: bigint;
     originHash: bigint;
+  }
+  | {
+    protocolMajor: number;
+    protocolMinor: number;
+    kind: "fileOffer";
+    offer: FileOfferMsg;
+  }
+  | {
+    protocolMajor: number;
+    protocolMinor: number;
+    kind: "fileChunk";
+    chunk: FileChunkMsg;
+  }
+  | {
+    protocolMajor: number;
+    protocolMinor: number;
+    kind: "fileAck";
+    ack: FileAckMsg;
+  }
+  | {
+    protocolMajor: number;
+    protocolMinor: number;
+    kind: "fileComplete";
+    complete: FileCompleteMsg;
+  }
+  | {
+    protocolMajor: number;
+    protocolMinor: number;
+    kind: "fileCancel";
+    cancel: FileCancelMsg;
+  }
+  | {
+    protocolMajor: number;
+    protocolMinor: number;
+    kind: "audio";
+    audio: AudioFrameMsg;
+  }
+  | {
+    protocolMajor: number;
+    protocolMinor: number;
+    kind: "viewportTile";
+    tile: ViewportTileMsg;
   }
   | {
     protocolMajor: number;
@@ -340,6 +453,12 @@ export function encodeKeyEvent(
   return wrapEnvelope(12, inp.finish());
 }
 
+export function encodePing(tMicros: bigint): Uint8Array {
+  const p = new ProtoWriter();
+  p.writeUint64(1, tMicros);
+  return wrapEnvelope(13, p.finish());
+}
+
 export function encodePong(tMicros: bigint): Uint8Array {
   const p = new ProtoWriter();
   p.writeUint64(1, tMicros);
@@ -355,14 +474,53 @@ export function encodeBye(reason: string): Uint8Array {
 export function encodeClipboardText(
   text: string,
   seq: bigint,
-  originHash: bigint,
+  originHash?: bigint,
 ): Uint8Array {
+  const bytes = enc.encode(text);
   const c = new ProtoWriter();
   c.writeUint32(1, CLIPBOARD_KIND_TEXT);
-  c.writeBytes(2, enc.encode(text));
+  c.writeBytes(2, bytes);
   c.writeUint64(3, seq);
-  c.writeFixed64(4, originHash);
+  c.writeFixed64(4, originHash ?? fnv1a64(bytes));
   return wrapEnvelope(16, c.finish());
+}
+
+export function encodeFileOffer(offer: FileOfferMsg): Uint8Array {
+  const w = new ProtoWriter();
+  w.writeString(1, offer.transferId);
+  w.writeString(2, offer.name);
+  w.writeUint64(3, offer.size);
+  w.writeString(4, offer.mime);
+  return wrapEnvelope(17, w.finish());
+}
+
+export function encodeFileChunk(chunk: FileChunkMsg): Uint8Array {
+  const w = new ProtoWriter();
+  w.writeString(1, chunk.transferId);
+  w.writeUint64(2, chunk.offset);
+  w.writeBytes(3, chunk.data);
+  return wrapEnvelope(18, w.finish());
+}
+
+export function encodeFileAck(ack: FileAckMsg): Uint8Array {
+  const w = new ProtoWriter();
+  w.writeString(1, ack.transferId);
+  w.writeUint64(2, ack.offset);
+  return wrapEnvelope(19, w.finish());
+}
+
+export function encodeFileComplete(complete: FileCompleteMsg): Uint8Array {
+  const w = new ProtoWriter();
+  w.writeString(1, complete.transferId);
+  w.writeBytes(3, complete.sha256);
+  return wrapEnvelope(20, w.finish());
+}
+
+export function encodeFileCancel(cancel: FileCancelMsg): Uint8Array {
+  const w = new ProtoWriter();
+  w.writeString(1, cancel.transferId);
+  w.writeString(2, cancel.reason);
+  return wrapEnvelope(21, w.finish());
 }
 
 export function encodeSelectDisplay(id: number): Uint8Array {
@@ -380,6 +538,42 @@ export function encodeViewOnly(enabled: boolean): Uint8Array {
   v.writeBool(1, enabled);
   return wrapEnvelope(25, v.finish());
 }
+
+export function encodeSetZoom(rect: {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}): Uint8Array {
+  const z = new ProtoWriter();
+  z.writeDouble(1, Math.max(0, Math.min(1, rect.x)));
+  z.writeDouble(2, Math.max(0, Math.min(1, rect.y)));
+  z.writeDouble(3, Math.max(0.01, Math.min(1, rect.w)));
+  z.writeDouble(4, Math.max(0.01, Math.min(1, rect.h)));
+  return wrapEnvelope(27, z.finish());
+}
+
+export function encodeViewportHint(hint: {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  maxWidth: number;
+  maxHeight: number;
+  seq: bigint;
+}): Uint8Array {
+  const v = new ProtoWriter();
+  v.writeDouble(1, hint.x);
+  v.writeDouble(2, hint.y);
+  v.writeDouble(3, hint.w);
+  v.writeDouble(4, hint.h);
+  v.writeUint32(5, hint.maxWidth);
+  v.writeUint32(6, hint.maxHeight);
+  v.writeUint64(7, hint.seq);
+  return wrapEnvelope(28, v.finish());
+}
+
+// --- Decoders -------------------------------------------------------------------------------
 
 function decodeHelloAck(bytes: Uint8Array): HelloAckMsg {
   const r = new ProtoReader(bytes);
@@ -479,6 +673,143 @@ function decodeDisplayList(bytes: Uint8Array): DisplayDescriptor[] {
   return displays;
 }
 
+function decodeFileOffer(bytes: Uint8Array): FileOfferMsg {
+  const r = new ProtoReader(bytes);
+  const msg: FileOfferMsg = { transferId: "", name: "", size: 0n, mime: "" };
+  while (!r.eof) {
+    const { field, wireType } = r.readTag();
+    if (field === 1 && wireType === 2) msg.transferId = r.readString();
+    else if (field === 2 && wireType === 2) msg.name = r.readString();
+    else if (field === 3 && wireType === 0) msg.size = r.readVarint();
+    else if (field === 4 && wireType === 2) msg.mime = r.readString();
+    else r.skip(wireType);
+  }
+  return msg;
+}
+
+function decodeFileChunk(bytes: Uint8Array): FileChunkMsg {
+  const r = new ProtoReader(bytes);
+  const msg: FileChunkMsg = {
+    transferId: "",
+    offset: 0n,
+    data: new Uint8Array(0),
+  };
+  while (!r.eof) {
+    const { field, wireType } = r.readTag();
+    if (field === 1 && wireType === 2) msg.transferId = r.readString();
+    else if (field === 2 && wireType === 0) msg.offset = r.readVarint();
+    else if (field === 3 && wireType === 2) msg.data = r.readBytes().slice();
+    else r.skip(wireType);
+  }
+  return msg;
+}
+
+function decodeFileAck(bytes: Uint8Array): FileAckMsg {
+  const r = new ProtoReader(bytes);
+  const msg: FileAckMsg = { transferId: "", offset: 0n };
+  while (!r.eof) {
+    const { field, wireType } = r.readTag();
+    if (field === 1 && wireType === 2) msg.transferId = r.readString();
+    else if (field === 2 && wireType === 0) msg.offset = r.readVarint();
+    else r.skip(wireType);
+  }
+  return msg;
+}
+
+function decodeFileComplete(bytes: Uint8Array): FileCompleteMsg {
+  const r = new ProtoReader(bytes);
+  const msg: FileCompleteMsg = { transferId: "", sha256: new Uint8Array(0) };
+  while (!r.eof) {
+    const { field, wireType } = r.readTag();
+    if (field === 1 && wireType === 2) msg.transferId = r.readString();
+    else if (field === 3 && wireType === 2) msg.sha256 = r.readBytes().slice();
+    else r.skip(wireType);
+  }
+  return msg;
+}
+
+function decodeFileCancel(bytes: Uint8Array): FileCancelMsg {
+  const r = new ProtoReader(bytes);
+  const msg: FileCancelMsg = { transferId: "", reason: "" };
+  while (!r.eof) {
+    const { field, wireType } = r.readTag();
+    if (field === 1 && wireType === 2) msg.transferId = r.readString();
+    else if (field === 2 && wireType === 2) msg.reason = r.readString();
+    else r.skip(wireType);
+  }
+  return msg;
+}
+
+function decodeAudioFrame(bytes: Uint8Array): AudioFrameMsg {
+  const r = new ProtoReader(bytes);
+  const msg: AudioFrameMsg = { opus: new Uint8Array(0), seq: 0n };
+  while (!r.eof) {
+    const { field, wireType } = r.readTag();
+    if (field === 1 && wireType === 2) msg.opus = r.readBytes().slice();
+    else if (field === 2 && wireType === 0) msg.seq = r.readVarint();
+    else r.skip(wireType);
+  }
+  return msg;
+}
+
+function decodeViewportTile(bytes: Uint8Array): ViewportTileMsg {
+  const r = new ProtoReader(bytes);
+  const t: ViewportTileMsg = {
+    x: 0,
+    y: 0,
+    w: 0,
+    h: 0,
+    width: 0,
+    height: 0,
+    seq: 0n,
+    tileId: 0,
+    chunkIndex: 0,
+    totalChunks: 0,
+    data: new Uint8Array(0),
+  };
+  while (!r.eof) {
+    const { field, wireType } = r.readTag();
+    switch (field) {
+      case 1:
+        t.x = r.readDouble();
+        break;
+      case 2:
+        t.y = r.readDouble();
+        break;
+      case 3:
+        t.w = r.readDouble();
+        break;
+      case 4:
+        t.h = r.readDouble();
+        break;
+      case 5:
+        t.width = Number(r.readVarint());
+        break;
+      case 6:
+        t.height = Number(r.readVarint());
+        break;
+      case 7:
+        t.seq = r.readVarint();
+        break;
+      case 8:
+        t.tileId = Number(r.readVarint());
+        break;
+      case 9:
+        t.chunkIndex = Number(r.readVarint());
+        break;
+      case 10:
+        t.totalChunks = Number(r.readVarint());
+        break;
+      case 11:
+        t.data = r.readBytes().slice();
+        break;
+      default:
+        r.skip(wireType);
+    }
+  }
+  return t;
+}
+
 /** Decode a single `rmd.v1.Envelope` binary data-channel frame. */
 export function decodeEnvelope(bytes: Uint8Array): DecodedEnvelope {
   const r = new ProtoReader(bytes);
@@ -556,12 +887,61 @@ export function decodeEnvelope(bytes: Uint8Array): DecodedEnvelope {
         seq,
         originHash,
       };
+    } else if (field === 17 && wireType === 2) {
+      result = {
+        protocolMajor,
+        protocolMinor,
+        kind: "fileOffer",
+        offer: decodeFileOffer(r.readBytes()),
+      };
+    } else if (field === 18 && wireType === 2) {
+      result = {
+        protocolMajor,
+        protocolMinor,
+        kind: "fileChunk",
+        chunk: decodeFileChunk(r.readBytes()),
+      };
+    } else if (field === 19 && wireType === 2) {
+      result = {
+        protocolMajor,
+        protocolMinor,
+        kind: "fileAck",
+        ack: decodeFileAck(r.readBytes()),
+      };
+    } else if (field === 20 && wireType === 2) {
+      result = {
+        protocolMajor,
+        protocolMinor,
+        kind: "fileComplete",
+        complete: decodeFileComplete(r.readBytes()),
+      };
+    } else if (field === 21 && wireType === 2) {
+      result = {
+        protocolMajor,
+        protocolMinor,
+        kind: "fileCancel",
+        cancel: decodeFileCancel(r.readBytes()),
+      };
     } else if (field === 22 && wireType === 2) {
       result = {
         protocolMajor,
         protocolMinor,
         kind: "displayList",
         displays: decodeDisplayList(r.readBytes()),
+      };
+    } else if (field === 26 && wireType === 2) {
+      result = {
+        protocolMajor,
+        protocolMinor,
+        kind: "audio",
+        audio: decodeAudioFrame(r.readBytes()),
+      };
+    } else if (field === 29 && wireType === 2) {
+      result = {
+        protocolMajor,
+        protocolMinor,
+        kind: "viewportTile",
+        tile: decodeViewportTile(r.readBytes()),
       };
     } else {
       r.skip(wireType);

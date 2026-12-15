@@ -1411,6 +1411,9 @@ export function createDesktopBackend(
       rmdDeleteDevice: (args) => rmd.rmdDeleteDevice(args),
       rmdIce: (serverUrl) => rmd.rmdIce({ serverUrl }),
       rmdWsTicket: (serverUrl) => rmd.rmdWsTicket({ serverUrl }),
+      rmdSaveHostPassword: (args) => rmd.rmdSaveHostPassword(args),
+      rmdGetHostPassword: (args) => rmd.rmdGetHostPassword(args),
+      rmdClearHostPassword: (args) => rmd.rmdClearHostPassword(args),
     },
     remote: {
       remoteList: () => remote.remoteList({}),

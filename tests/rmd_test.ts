@@ -11,15 +11,24 @@ import {
   decodeEnvelope,
   encodeBye,
   encodeClipboardText,
+  encodeFileAck,
+  encodeFileCancel,
+  encodeFileChunk,
+  encodeFileComplete,
+  encodeFileOffer,
   encodeHello,
   encodeKeyEvent,
   encodeMouseButton,
   encodeMouseMove,
   encodeMouseScroll,
+  encodePing,
   encodePong,
   encodeRequestKeyframe,
   encodeSelectDisplay,
+  encodeSetZoom,
   encodeViewOnly,
+  encodeViewportHint,
+  fnv1a64,
   MOUSE_BTN_LEFT,
   PROOF_ALG_ED25519_V3,
   PROTOCOL_MAJOR,
@@ -27,6 +36,13 @@ import {
   VIDEO_CODEC_AV1,
   VIDEO_CODEC_H264,
 } from "../lib/rmd/protocol.ts";
+import {
+  mapZoomedPoint,
+  RmdFileTransferManager,
+  type RmdFileTransferState,
+  ViewportTileAssembler,
+  zoomRect,
+} from "../lib/rmd/transfer.ts";
 import {
   RmdViewerSession,
   type RmdViewerState,
@@ -278,7 +294,7 @@ Deno.test("RmdService: authenticates via curl config file (no creds in argv) and
       find: () => Promise.resolve("/usr/bin/curl"),
       tempDir: tmp,
     });
-    assertEquals(svc.session().signedIn, false);
+    assertEquals((await svc.session()).signedIn, false);
     const st = await svc.login({
       username: "alice",
       password: "secret-password",
@@ -303,8 +319,8 @@ Deno.test("RmdService: authenticates via curl config file (no creds in argv) and
     const ticket = await svc.wsTicket();
     assertEquals(ticket.ticket, "ws_tok_1");
 
-    svc.logout();
-    assertEquals(svc.session().signedIn, false);
+    await svc.logout();
+    assertEquals((await svc.session()).signedIn, false);
     await assertRejects(() => svc.devices(), Error, "Not signed in");
   } finally {
     Deno.removeSync(tmp, { recursive: true });
@@ -529,5 +545,235 @@ Deno.test("rmd viewer: buffers early ICE candidates, handles pre-open data chann
     (globalThis as unknown as Record<string, unknown>).RTCPeerConnection =
       origPC;
     (globalThis as unknown as Record<string, unknown>).WebSocket = origWS;
+  }
+});
+
+Deno.test("rmd v1.9 protocol: encodes/decodes Ping, FileTransfer, SetZoom, ViewportHint, and fnv1a64", () => {
+  assertEquals(PROTOCOL_MINOR, 9);
+  const ping = decodeEnvelope(encodePing(987654n));
+  assertEquals(ping.kind, "ping");
+  if (ping.kind === "ping") assertEquals(ping.tMicros, 987654n);
+
+  const offer = decodeEnvelope(encodeFileOffer({
+    transferId: "tx-1",
+    name: "report.pdf",
+    size: 4096n,
+    mime: "application/pdf",
+  }));
+  assertEquals(offer.kind, "fileOffer");
+  if (offer.kind === "fileOffer") {
+    assertEquals(offer.offer.transferId, "tx-1");
+    assertEquals(offer.offer.name, "report.pdf");
+    assertEquals(offer.offer.size, 4096n);
+  }
+
+  const chunk = decodeEnvelope(encodeFileChunk({
+    transferId: "tx-1",
+    offset: 16n,
+    data: new Uint8Array([1, 2, 3, 4]),
+  }));
+  assertEquals(chunk.kind, "fileChunk");
+  if (chunk.kind === "fileChunk") {
+    assertEquals(chunk.chunk.offset, 16n);
+    assertEquals(chunk.chunk.data, new Uint8Array([1, 2, 3, 4]));
+  }
+
+  const ack = decodeEnvelope(
+    encodeFileAck({ transferId: "tx-1", offset: 20n }),
+  );
+  assertEquals(ack.kind, "fileAck");
+  if (ack.kind === "fileAck") assertEquals(ack.ack.offset, 20n);
+
+  const complete = decodeEnvelope(encodeFileComplete({
+    transferId: "tx-1",
+    sha256: new Uint8Array(32).fill(0xab),
+  }));
+  assertEquals(complete.kind, "fileComplete");
+  if (complete.kind === "fileComplete") {
+    assertEquals(complete.complete.sha256.length, 32);
+  }
+
+  const cancel = decodeEnvelope(encodeFileCancel({
+    transferId: "tx-1",
+    reason: "user cancelled",
+  }));
+  assertEquals(cancel.kind, "fileCancel");
+  if (cancel.kind === "fileCancel") {
+    assertEquals(cancel.cancel.reason, "user cancelled");
+  }
+
+  assert(encodeSetZoom({ x: 0.25, y: 0.25, w: 0.5, h: 0.5 }).length > 10);
+  assert(
+    encodeViewportHint({
+      x: 0.1,
+      y: 0.2,
+      w: 0.5,
+      h: 0.5,
+      maxWidth: 1200,
+      maxHeight: 800,
+      seq: 3n,
+    }).length > 10,
+  );
+  assert(fnv1a64(new TextEncoder().encode("abc")) !== 0n);
+});
+
+Deno.test("rmd v1.9 transfer: ViewportTileAssembler, zoom math, and SHA-256 E2E file transfer", async () => {
+  const rect = zoomRect(2, 0.5, 0.5);
+  assertEquals(rect, { x: 0.25, y: 0.25, w: 0.5, h: 0.5 });
+  assertEquals(mapZoomedPoint({ x: 0.5, y: 0.5 }, rect), { x: 0.5, y: 0.5 });
+  assertEquals(mapZoomedPoint({ x: 0, y: 1 }, rect), { x: 0.25, y: 0.75 });
+
+  // Multi-chunk PNG viewport tile assembly + CLEAR signal.
+  const assembler = new ViewportTileAssembler();
+  const r1 = assembler.push({
+    x: 0.25,
+    y: 0.25,
+    w: 0.5,
+    h: 0.5,
+    width: 800,
+    height: 600,
+    seq: 2n,
+    tileId: 1,
+    chunkIndex: 1,
+    totalChunks: 2,
+    data: new Uint8Array([3, 4]),
+  });
+  assertEquals(r1.kind, "pending");
+  const r2 = assembler.push({
+    x: 0.25,
+    y: 0.25,
+    w: 0.5,
+    h: 0.5,
+    width: 800,
+    height: 600,
+    seq: 2n,
+    tileId: 1,
+    chunkIndex: 0,
+    totalChunks: 2,
+    data: new Uint8Array([1, 2]),
+  });
+  assertEquals(r2.kind, "tile");
+  if (r2.kind === "tile") {
+    assertEquals(r2.tile.png, new Uint8Array([1, 2, 3, 4]));
+  }
+  const cleared = assembler.push({
+    x: 0,
+    y: 0,
+    w: 0,
+    h: 0,
+    width: 0,
+    height: 0,
+    seq: 3n,
+    tileId: 0,
+    chunkIndex: 0,
+    totalChunks: 0,
+    data: new Uint8Array(0),
+  });
+  assertEquals(cleared.kind, "clear");
+
+  // Full E2E upload <-> download loopback with SHA-256 verification.
+  const payload = new TextEncoder().encode(
+    "Hello ReachMyDevice v1.9 E2E file!",
+  );
+  let downloaded: { name: string; data: Uint8Array } | undefined;
+  let senderStates: RmdFileTransferState[] = [];
+  let receiverStates: RmdFileTransferState[] = [];
+
+  const queue: { to: "sender" | "receiver"; bytes: Uint8Array }[] = [];
+  const sender = new RmdFileTransferManager({
+    send: (bytes) => queue.push({ to: "receiver", bytes }),
+    onChange: (s) => senderStates = s,
+  });
+  const receiver = new RmdFileTransferManager({
+    send: (bytes) => queue.push({ to: "sender", bytes }),
+    onChange: (s) => receiverStates = s,
+    onDownloadComplete: (f) => downloaded = f,
+  });
+
+  await sender.startUpload({
+    name: "hello.txt",
+    mime: "text/plain",
+    data: payload,
+  });
+
+  while (queue.length > 0) {
+    const frame = queue.shift()!;
+    const env = decodeEnvelope(frame.bytes);
+    const target = frame.to === "receiver" ? receiver : sender;
+    if (env.kind === "fileOffer") target.handleOffer(env.offer);
+    else if (env.kind === "fileAck") target.handleAck(env.ack);
+    else if (env.kind === "fileChunk") target.handleChunk(env.chunk);
+    else if (env.kind === "fileComplete") {
+      await target.handleComplete(env.complete);
+    }
+  }
+
+  assertEquals(downloaded?.name, "hello.txt");
+  assertEquals(downloaded?.data, payload);
+  assertEquals(senderStates.at(-1)?.status, "done");
+  assertEquals(receiverStates.at(-1)?.status, "done");
+});
+
+Deno.test("RmdService: persists sessions and host passwords across restarts via OS Keychain", async () => {
+  const bag = new Map<string, string>();
+  const secrets = {
+    get: (k: string) => Promise.resolve(bag.get(k) ?? null),
+    set: (k: string, v: string) => {
+      bag.set(k, v);
+      return Promise.resolve();
+    },
+    delete: (k: string) => {
+      bag.delete(k);
+      return Promise.resolve();
+    },
+  };
+  const tmp = Deno.makeTempDirSync({ prefix: "qutty-rmd-kc-" });
+  const fakeRunner = {
+    run() {
+      return Promise.resolve({
+        code: 0,
+        out:
+          '{"session":"persisted_tok","username":"bob"}\n__QUTTY_HTTP_STATUS__:200',
+      });
+    },
+  };
+  try {
+    const svc1 = new RmdService({
+      runner: fakeRunner,
+      find: () => Promise.resolve("/usr/bin/curl"),
+      tempDir: tmp,
+      secrets,
+    });
+    await svc1.login({ username: "bob", password: "pw" });
+    await svc1.saveHostPassword({
+      deviceId: "host-99",
+      password: "host-secret",
+    });
+
+    // Simulate app restart with a fresh RmdService sharing the same OS Keychain.
+    const svc2 = new RmdService({
+      runner: fakeRunner,
+      find: () => Promise.resolve("/usr/bin/curl"),
+      tempDir: tmp,
+      secrets,
+    });
+    const restored = await svc2.session();
+    assertEquals(restored, {
+      serverUrl: DEFAULT_RMD_SERVER,
+      signedIn: true,
+      username: "bob",
+    });
+    assertEquals(
+      await svc2.getHostPassword({ deviceId: "host-99" }),
+      "host-secret",
+    );
+
+    await svc2.clearHostPassword({ deviceId: "host-99" });
+    assertEquals(await svc2.getHostPassword({ deviceId: "host-99" }), null);
+
+    await svc2.logout();
+    assertEquals((await svc2.session()).signedIn, false);
+  } finally {
+    Deno.removeSync(tmp, { recursive: true });
   }
 });

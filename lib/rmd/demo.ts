@@ -23,6 +23,15 @@ export interface RmdBackend {
   ): Promise<void>;
   rmdIce(serverUrl?: string): Promise<RmdIceResponse>;
   rmdWsTicket(serverUrl?: string): Promise<{ ticket: string }>;
+  rmdSaveHostPassword?(
+    args: { serverUrl?: string; deviceId: string; password: string },
+  ): Promise<void>;
+  rmdGetHostPassword?(
+    args: { serverUrl?: string; deviceId: string },
+  ): Promise<string | null>;
+  rmdClearHostPassword?(
+    args: { serverUrl?: string; deviceId: string },
+  ): Promise<void>;
 }
 
 const DEMO_DEVICES: RmdDevice[] = [
@@ -48,6 +57,7 @@ const DEMO_DEVICES: RmdDevice[] = [
 
 export function createDemoRmd(): RmdBackend {
   const sessions = new Map<string, string>();
+  const hostPasswords = new Map<string, string>();
   let devices = DEMO_DEVICES.map((d) => ({ ...d }));
 
   const norm = (raw?: string) =>
@@ -121,6 +131,19 @@ export function createDemoRmd(): RmdBackend {
         return Promise.reject(new Error("not signed in"));
       }
       return Promise.resolve({ ticket: "demo-ws-ticket" });
+    },
+    rmdSaveHostPassword({ serverUrl, deviceId, password }) {
+      hostPasswords.set(`${norm(serverUrl)}:${deviceId}`, password);
+      return Promise.resolve();
+    },
+    rmdGetHostPassword({ serverUrl, deviceId }) {
+      return Promise.resolve(
+        hostPasswords.get(`${norm(serverUrl)}:${deviceId}`) ?? null,
+      );
+    },
+    rmdClearHostPassword({ serverUrl, deviceId }) {
+      hostPasswords.delete(`${norm(serverUrl)}:${deviceId}`);
+      return Promise.resolve();
     },
   };
 }

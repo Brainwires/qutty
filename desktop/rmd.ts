@@ -4,10 +4,11 @@
 // over `curl` via `helperRunner()` — the same pattern as `desktop/ollama.ts` so the packaged app
 // needs no `--allow-net` permission and the UI page hits zero browser CORS restrictions.
 //
-// Secrets (account passwords during login, opaque session bearer tokens afterwards) are passed to
-// `curl` via a temporary `0600` config/body file deleted in `finally`, so credentials never appear
-// in process `argv` (`ps`). Passwords are never persisted; opaque session tokens live in-memory
-// per server URL for the lifetime of the desktop process.
+// Secrets (account passwords during login, opaque session bearer tokens afterwards, and optional
+// saved host connection passwords) are passed to `curl` via a temporary `0600` config/body file
+// deleted in `finally`, so credentials never appear in process `argv` (`ps`). Opaque session tokens
+// and optional host connection passwords are persisted exclusively in the OS keychain
+// (`ctx.secureStore`) so signing into `reachmy.dev` survives Qutty restarts.
 
 import { defineDesktopExtension } from "denext/desktop";
 import { objectSchema, optStr, str } from "./schema.ts";
@@ -31,6 +32,16 @@ interface StoredSession {
   token: string;
   username: string;
 }
+
+interface SecretBag {
+  get(key: string): Promise<string | null | undefined>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+const sessionKey = (serverUrl: string) => `rmd:session:${serverUrl}`;
+const hostPwKey = (serverUrl: string, hostId: string) =>
+  `rmd:hostpw:${serverUrl}:${hostId}`;
 
 function curlQuote(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -67,6 +78,7 @@ export class RmdService {
   #runner: CommandRunner;
   #find: (name: string) => Promise<string | undefined>;
   #tempDir: string;
+  #secrets: SecretBag | undefined;
   #sessions = new Map<string, StoredSession>();
   #seq = 0;
 
@@ -74,10 +86,35 @@ export class RmdService {
     runner: CommandRunner;
     find?: (name: string) => Promise<string | undefined>;
     tempDir?: string;
+    secrets?: SecretBag;
   }) {
     this.#runner = opts.runner;
     this.#find = opts.find ?? ((name) => findProgram(name));
     this.#tempDir = opts.tempDir ?? defaultTempDir();
+    this.#secrets = opts.secrets;
+  }
+
+  async #loadSession(serverUrl: string): Promise<StoredSession | undefined> {
+    const cached = this.#sessions.get(serverUrl);
+    if (cached) return cached;
+    if (!this.#secrets) return undefined;
+    try {
+      const raw = await this.#secrets.get(sessionKey(serverUrl));
+      if (!raw) return undefined;
+      const parsed = JSON.parse(raw) as Partial<StoredSession>;
+      if (
+        typeof parsed.token === "string" && parsed.token &&
+        typeof parsed.username === "string" && parsed.username
+      ) {
+        const s: StoredSession = {
+          token: parsed.token,
+          username: parsed.username,
+        };
+        this.#sessions.set(serverUrl, s);
+        return s;
+      }
+    } catch { /* corrupt or unavailable keychain entry */ }
+    return undefined;
   }
 
   #server(raw?: string): string {
@@ -90,8 +127,8 @@ export class RmdService {
     return norm;
   }
 
-  #requireSession(serverUrl: string): StoredSession {
-    const s = this.#sessions.get(serverUrl);
+  async #requireSession(serverUrl: string): Promise<StoredSession> {
+    const s = await this.#loadSession(serverUrl);
     if (!s) throw new Error("Not signed in to this ReachMyDevice server");
     return s;
   }
@@ -181,9 +218,9 @@ export class RmdService {
     }
   }
 
-  session(serverUrl?: string): RmdSessionStatus {
+  async session(serverUrl?: string): Promise<RmdSessionStatus> {
     const s = this.#server(serverUrl);
-    const cur = this.#sessions.get(s);
+    const cur = await this.#loadSession(s);
     return {
       serverUrl: s,
       signedIn: cur !== undefined,
@@ -214,22 +251,57 @@ export class RmdService {
       throw new Error("Server did not return a session token");
     }
     const resolvedUser = res.username?.trim() || username;
-    this.#sessions.set(serverUrl, {
+    const stored: StoredSession = {
       token: res.session,
       username: resolvedUser,
-    });
+    };
+    this.#sessions.set(serverUrl, stored);
+    await this.#secrets?.set(sessionKey(serverUrl), JSON.stringify(stored))
+      .catch(() => {});
     return { serverUrl, signedIn: true, username: resolvedUser };
   }
 
-  logout(serverUrl?: string): RmdSessionStatus {
+  async logout(serverUrl?: string): Promise<RmdSessionStatus> {
     const s = this.#server(serverUrl);
     this.#sessions.delete(s);
+    await this.#secrets?.delete(sessionKey(s)).catch(() => {});
     return { serverUrl: s, signedIn: false };
+  }
+
+  async saveHostPassword(args: {
+    serverUrl?: string;
+    deviceId: string;
+    password: string;
+  }): Promise<void> {
+    const s = this.#server(args.serverUrl);
+    if (!this.#secrets || !args.password) return;
+    await this.#secrets.set(hostPwKey(s, args.deviceId), args.password);
+  }
+
+  async getHostPassword(args: {
+    serverUrl?: string;
+    deviceId: string;
+  }): Promise<string | null> {
+    const s = this.#server(args.serverUrl);
+    if (!this.#secrets) return null;
+    try {
+      return (await this.#secrets.get(hostPwKey(s, args.deviceId))) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async clearHostPassword(args: {
+    serverUrl?: string;
+    deviceId: string;
+  }): Promise<void> {
+    const s = this.#server(args.serverUrl);
+    await this.#secrets?.delete(hostPwKey(s, args.deviceId)).catch(() => {});
   }
 
   async devices(serverUrl?: string): Promise<RmdDevice[]> {
     const s = this.#server(serverUrl);
-    const { token } = this.#requireSession(s);
+    const { token } = await this.#requireSession(s);
     const res = await this.#requestJson<
       RmdDevice[] | { devices?: RmdDevice[] }
     >(
@@ -248,7 +320,7 @@ export class RmdService {
     name: string;
   }): Promise<void> {
     const s = this.#server(args.serverUrl);
-    const { token } = this.#requireSession(s);
+    const { token } = await this.#requireSession(s);
     await this.#requestJson({
       method: "PATCH",
       url: `${s}/api/devices/${encodeURIComponent(args.deviceId)}`,
@@ -262,7 +334,7 @@ export class RmdService {
     deviceId: string;
   }): Promise<void> {
     const s = this.#server(args.serverUrl);
-    const { token } = this.#requireSession(s);
+    const { token } = await this.#requireSession(s);
     await this.#requestJson({
       method: "DELETE",
       url: `${s}/api/devices/${encodeURIComponent(args.deviceId)}`,
@@ -272,7 +344,7 @@ export class RmdService {
 
   async ice(serverUrl?: string): Promise<RmdIceResponse> {
     const s = this.#server(serverUrl);
-    const { token } = this.#requireSession(s);
+    const { token } = await this.#requireSession(s);
     const res = await this.#requestJson<RmdIceResponse>({
       method: "GET",
       url: `${s}/api/ice`,
@@ -286,7 +358,7 @@ export class RmdService {
 
   async wsTicket(serverUrl?: string): Promise<{ ticket: string }> {
     const s = this.#server(serverUrl);
-    const { token } = this.#requireSession(s);
+    const { token } = await this.#requireSession(s);
     const res = await this.#requestJson<{ ticket?: string }>({
       method: "GET",
       url: `${s}/api/ws-ticket`,
@@ -335,18 +407,27 @@ const deviceInput = objectSchema<{ serverUrl?: string; deviceId: string }>(
   }),
 );
 
+const hostPwInput = objectSchema<
+  { serverUrl?: string; deviceId: string; password: string }
+>((v, issues) => ({
+  serverUrl: optStr(v, "serverUrl", issues, 512) ?? DEFAULT_RMD_SERVER,
+  deviceId: str(v, "deviceId", issues, 128),
+  password: str(v, "password", issues, 1024),
+}));
+
 export default defineDesktopExtension({
   name: "rmd",
-  setup: () => {
-    service = new RmdService({ runner: helperRunner() });
+  setup: (ctx) => {
+    service = new RmdService({
+      runner: helperRunner(),
+      secrets: ctx?.secureStore,
+    });
   },
   methods: {
     rmdSession: {
       input: serverInput,
       handler: (args: unknown): Promise<RmdSessionStatus> =>
-        Promise.resolve(
-          requireService().session((args as { serverUrl?: string }).serverUrl),
-        ),
+        requireService().session((args as { serverUrl?: string }).serverUrl),
     },
     rmdLogin: {
       input: loginInput,
@@ -358,8 +439,27 @@ export default defineDesktopExtension({
     rmdLogout: {
       input: serverInput,
       handler: (args: unknown): Promise<RmdSessionStatus> =>
-        Promise.resolve(
-          requireService().logout((args as { serverUrl?: string }).serverUrl),
+        requireService().logout((args as { serverUrl?: string }).serverUrl),
+    },
+    rmdSaveHostPassword: {
+      input: hostPwInput,
+      handler: (args: unknown): Promise<void> =>
+        requireService().saveHostPassword(
+          args as { serverUrl?: string; deviceId: string; password: string },
+        ),
+    },
+    rmdGetHostPassword: {
+      input: deviceInput,
+      handler: (args: unknown): Promise<string | null> =>
+        requireService().getHostPassword(
+          args as { serverUrl?: string; deviceId: string },
+        ),
+    },
+    rmdClearHostPassword: {
+      input: deviceInput,
+      handler: (args: unknown): Promise<void> =>
+        requireService().clearHostPassword(
+          args as { serverUrl?: string; deviceId: string },
         ),
     },
     rmdDevices: {
