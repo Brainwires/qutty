@@ -201,6 +201,10 @@ suite("launcher", (test) => {
       "Claude Code",
       "Codex",
       "Antigravity",
+      "Gemini CLI",
+      "OpenCode",
+      "Goose",
+      "Aider",
       "Ollama",
       "Ollama models…",
     ];
