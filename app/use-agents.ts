@@ -19,7 +19,11 @@ import {
 import type { AcpLaunchSpec } from "../lib/agent/acp-registry.ts";
 import { type FileList, MentionFiles } from "../lib/agent/mentions.ts";
 import type { PastSessions } from "../lib/agent/past-sessions.ts";
-import type { RevertHunkRef, RevertResult } from "../lib/agent/changes.ts";
+import type {
+  RevertHunkRef,
+  RevertResult,
+  RevertTarget,
+} from "../lib/agent/changes.ts";
 import type {
   AgentRestartPatch,
   AgentSnapshot,
@@ -579,6 +583,21 @@ export class AgentStore {
       hunk,
     }]);
     return results[0] ?? { path, ok: false, reason: "no result" };
+  }
+
+  /** Revert explicit `{ path, after }` targets (used by turn-checkpoint rewind). */
+  async revertTargets(
+    tileId: string,
+    targets: readonly RevertTarget[],
+  ): Promise<RevertResult[]> {
+    const id = this.agentOf(tileId);
+    if (!id) throw new Error("the session is not open");
+    if (targets.length === 0) return [];
+    const results = await this.#backend.agentRevert(id, [...targets]);
+    const marks: Record<string, string> = {};
+    for (const r of results) if (r.ok && r.through) marks[r.path] = r.through;
+    if (Object.keys(marks).length > 0) this.markReviewed(tileId, marks);
+    return results;
   }
 
   /** Rename the tile's agent; resolves with the name, rejects with the reason. */
