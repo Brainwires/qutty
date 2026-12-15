@@ -172,6 +172,7 @@ export function useAgentTiles(o: {
   speech?: AgentTileHooks["speech"];
   capture?: AgentTileHooks["capture"];
   openInEditor?: AgentTileHooks["openInEditor"];
+  readTerminalContext?: AgentTileHooks["readTerminalContext"];
   /** An agent finished a turn (Source Control tiles refresh). */
   turnEnded?: () => void;
   /** This is a worktree workspace: new agent tiles start in its folder (lib/scm/worktrees.ts). */
@@ -452,6 +453,9 @@ export function useAgentTiles(o: {
       ...(o.dictation ? { dictation: o.dictation } : {}),
       ...(o.speech ? { speech: o.speech } : {}),
       ...(o.capture ? { capture: o.capture } : {}),
+      ...(o.readTerminalContext
+        ? { readTerminalContext: o.readTerminalContext }
+        : {}),
     };
   }, [
     store,
@@ -473,6 +477,7 @@ export function useAgentTiles(o: {
     o.speech,
     o.capture,
     o.openInEditor,
+    o.readTerminalContext,
   ]);
 
   const hubIdOf = useCallback((id: string) => store?.agentOf(id), [store]);

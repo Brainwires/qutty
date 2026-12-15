@@ -32,18 +32,30 @@ import {
 import type { AgentAttachment } from "../lib/agent/adapter.ts";
 import {
   addSaved,
+  BUILTIN_PROMPT_TEMPLATES,
+  DRAFT_STORAGE_KEY,
+  firstPlaceholderRange,
   HISTORY_MAX,
   HISTORY_STORAGE_KEY,
   historyStep,
   insertAtCaret,
   mergeHistory,
+  parseDraftMap,
   parsePromptList,
+  popStash,
   pushPrompt,
+  pushStash,
   recallsHistory,
   removeSaved,
   SAVED_MAX,
   SAVED_STORAGE_KEY,
+  STASH_STORAGE_KEY,
+  updateDraftMap,
 } from "../lib/agent/prompt-box.ts";
+import {
+  extractContextMentions,
+  mentionedRefs,
+} from "../lib/agent/mentions.ts";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 
 /** Close a popover on a press outside `ref` or Escape. */
@@ -383,6 +395,8 @@ export interface PromptBoxProps {
   complete?(text: string, caret: number): Completion | undefined;
   /** The box took the keyboard (the `@` picker's files are refreshed). */
   onFocusInput?(): void;
+  /** Per-tile key for persisting unsent drafts across reloads (`undefined`: disabled). */
+  draftKey?: string;
 }
 
 /** One queued message: edit it in place, or remove it, before it goes. */
@@ -470,7 +484,20 @@ export function PromptBox(props: PromptBoxProps) {
   const ownInput = useRef<HTMLTextAreaElement | null>(null);
   const inputRef = props.inputRef ?? ownInput;
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => {
+    if (!props.draftKey) return "";
+    try {
+      const drafts = parseDraftMap(
+        globalThis.localStorage?.getItem(DRAFT_STORAGE_KEY),
+      );
+      return drafts[props.draftKey] ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [stashes, setStashes] = useState<string[]>(() =>
+    loadPrompts(STASH_STORAGE_KEY, 20)
+  );
   const [files, setFiles] = useState<AgentAttachment[]>([]);
   const [note, setNote] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -485,8 +512,8 @@ export function PromptBox(props: PromptBoxProps) {
   const recall = useRef(-1);
   const walk = useRef<string[]>([]);
   const draft = useRef("");
-  /** Where the caret goes once the text set with it renders. */
-  const caret = useRef<number | null>(null);
+  /** Where the caret/selection goes once the text set with it renders. */
+  const caret = useRef<number | { start: number; end: number } | null>(null);
   const pressAt = useRef<number | undefined>(undefined);
   /** The caret, for the completion menu; the entry it highlights; the menu closed by Escape. */
   const [caretAt, setCaretAt] = useState(0);
@@ -517,17 +544,61 @@ export function PromptBox(props: PromptBoxProps) {
     const em = parseFloat(css.fontSize) || 14;
     el.style.height = `${Math.min(el.scrollHeight, max) / em}em`;
     if (caret.current !== null) {
-      el.selectionStart = el.selectionEnd = caret.current;
+      if (typeof caret.current === "number") {
+        el.selectionStart = el.selectionEnd = caret.current;
+      } else {
+        el.selectionStart = caret.current.start;
+        el.selectionEnd = caret.current.end;
+      }
       caret.current = null;
     }
   }, [text]);
 
-  /** Show `value` with the caret at `at` (its end by default) and the keyboard in the box. */
-  const place = (value: string, at = value.length) => {
+  // Persist unsent draft per tile when `draftKey` is provided.
+  useEffect(() => {
+    if (!props.draftKey) return;
+    try {
+      const current = parseDraftMap(
+        globalThis.localStorage?.getItem(DRAFT_STORAGE_KEY),
+      );
+      const next = updateDraftMap(current, props.draftKey, text);
+      globalThis.localStorage?.setItem(DRAFT_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Storage blocked or full: keep going in memory.
+    }
+  }, [props.draftKey, text]);
+
+  /** Show `value` with the caret/selection at `at` (its end by default) and focus the box. */
+  const place = (
+    value: string,
+    at: number | { start: number; end: number } = value.length,
+  ) => {
     caret.current = at;
-    setCaretAt(at);
+    setCaretAt(typeof at === "number" ? at : at.end);
     setText(value);
     inputRef.current?.focus({ preventScroll: true });
+  };
+  const stashCurrent = () => {
+    if (!text.trim()) return;
+    const next = pushStash(loadPrompts(STASH_STORAGE_KEY, 20), text);
+    savePrompts(STASH_STORAGE_KEY, next);
+    setStashes(next);
+    recall.current = -1;
+    place("", 0);
+  };
+  const popStashed = () => {
+    const { text: popped, rest } = popStash(loadPrompts(STASH_STORAGE_KEY, 20));
+    if (!popped) return;
+    savePrompts(STASH_STORAGE_KEY, rest);
+    setStashes(rest);
+    recall.current = -1;
+    place(popped);
+  };
+  const applyTemplate = (body: string) => {
+    setMenu("none");
+    recall.current = -1;
+    const ph = firstPlaceholderRange(body);
+    place(body, ph ?? body.length);
   };
   /** The completion's entry `item` in place of the typed word. */
   const acceptCompletion = (item: CompletionItem) => {
@@ -685,6 +756,12 @@ export function PromptBox(props: PromptBoxProps) {
     pressAt.current = undefined;
   };
   const empty = !text && files.length === 0;
+  const contextTags = extractContextMentions(text);
+  const rangedRefs = mentionedRefs(text).filter((r) =>
+    r.startLine !== undefined
+  );
+  const hasContextChips = contextTags.length > 0 || rangedRefs.length > 0 ||
+    stashes.length > 0;
   return (
     <div
       class={`agent-prompt${dragging ? " is-dragging" : ""}`}
@@ -693,6 +770,45 @@ export function PromptBox(props: PromptBoxProps) {
       data-empty={empty ? "true" : undefined}
       ref={promptRef}
     >
+      {hasContextChips && (
+        <div class="agent-context-bar" data-testid={`${p}-context-bar`}>
+          {contextTags.map((tag) => (
+            <span
+              class="agent-context-chip"
+              data-testid={`${p}-context-chip`}
+              data-kind={tag}
+              key={`ctx-${tag}`}
+            >
+              ⚡ @{tag}
+            </span>
+          ))}
+          {rangedRefs.map((ref) => {
+            const label = `${ref.path}:${ref.startLine}${
+              ref.endLine ? `-${ref.endLine}` : ""
+            }`;
+            return (
+              <span
+                class="agent-context-chip"
+                data-testid={`${p}-range-chip`}
+                key={`ref-${label}`}
+              >
+                ▤ {label}
+              </span>
+            );
+          })}
+          {stashes.length > 0 && (
+            <button
+              type="button"
+              class="agent-stash-pill"
+              data-testid={`${p}-stash-pop`}
+              title="Restore your most recently stashed draft"
+              onClick={popStashed}
+            >
+              ↩ Restore draft ({stashes.length})
+            </button>
+          )}
+        </div>
+      )}
       {queue.length > 0 && (
         <div
           class="agent-queue"
@@ -884,11 +1000,19 @@ export function PromptBox(props: PromptBoxProps) {
           )}
           <ToolButton
             testid={`${p}-saved`}
-            label="Saved prompts"
+            label="Saved prompts & templates"
             expanded={menu === "saved"}
             onClick={() => openMenu("saved")}
           >
             <path d="M4 2.5h8v11l-4-3-4 3z" />
+          </ToolButton>
+          <ToolButton
+            testid={`${p}-stash`}
+            label="Stash current draft for later"
+            disabled={!text.trim()}
+            onClick={stashCurrent}
+          >
+            <path d="M2.5 5.5h11v7.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM2 3h12v2.5H2zM6 8.5h4" />
           </ToolButton>
           <ToolButton
             testid={`${p}-history`}
@@ -1055,6 +1179,23 @@ export function PromptBox(props: PromptBoxProps) {
             >
               <span class="menu-label">+ Save the current prompt</span>
             </button>
+            <div class="menu-sep" />
+            <div class="agent-pop-section">Templates</div>
+            {BUILTIN_PROMPT_TEMPLATES.map((tpl) => (
+              <button
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                data-testid={`${p}-template-item`}
+                data-template={tpl.id}
+                key={tpl.id}
+                title={tpl.description}
+                onClick={() => applyTemplate(tpl.body)}
+              >
+                <span class="menu-label">{tpl.name}</span>
+                <span class="menu-hint">{tpl.description}</span>
+              </button>
+            ))}
           </div>
         )}
         {menu === "history" && (

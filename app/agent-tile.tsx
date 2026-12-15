@@ -77,7 +77,13 @@ import {
   menuCommands,
   slashQuery,
 } from "../lib/agent/commands.ts";
-import { mentionQuery, mentionText, rankFiles } from "../lib/agent/mentions.ts";
+import {
+  extractContextMentions,
+  matchContextMentions,
+  mentionQuery,
+  mentionText,
+  rankFiles,
+} from "../lib/agent/mentions.ts";
 import {
   exportFileName,
   rowText,
@@ -106,6 +112,7 @@ import {
 } from "./agent-find.tsx";
 import type { Completion } from "./prompt-box.tsx";
 import {
+  type AgentAttachment,
   type AgentKind,
   agentLabel,
   PERMISSION_MODES,
@@ -150,7 +157,7 @@ import {
   ruleText,
 } from "../lib/agent/permission-rules.ts";
 import { shortTokens } from "../lib/agent/claude-stream.ts";
-import { sessionChanges } from "../lib/agent/changes.ts";
+import { sessionChanges, shortPath } from "../lib/agent/changes.ts";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 import { Markdown } from "./markdown.tsx";
 import { lastReply } from "../lib/agent/prompt-box.ts";
@@ -218,6 +225,8 @@ export interface AgentTileHooks {
   speech?: Speech;
   /** Pictures of other tiles to attach (web tiles where the engine can take one; absent: none). */
   capture?: Capture;
+  /** Read recent output from the workspace's most recently active terminal tile (`@terminal`). */
+  readTerminalContext?: () => { title: string; text: string } | null;
 }
 
 /** The selector of agent tile `id`'s prompt box. */
@@ -2102,19 +2111,32 @@ function Prompt(
     const list = store.filesNow(cwd);
     if (!list) void store.files(cwd).then(filesArrived, () => {});
     const rest = /^\S*/.exec(text.slice(caret))![0];
+    const queryBase = mention.query.split(":")[0] ?? mention.query;
+    const fileItems = rankFiles(list?.files ?? [], queryBase, 50).map((f) => {
+      const slash = f.lastIndexOf("/");
+      return {
+        key: f,
+        label: f.slice(slash + 1),
+        ...(slash > 0 ? { detail: f.slice(0, slash) } : {}),
+        insert: mentionText(f),
+      };
+    });
+    const ctxItems = matchContextMentions(mention.query).map((c) => ({
+      key: c.token,
+      label: c.label,
+      detail: c.detail,
+      insert: `${c.token} `,
+    }));
+    // Keep ranked files first when matching a file query; place matching context mentions
+    // alongside so `@terminal` / `@diff` / `@changes` complete naturally.
+    const items = fileItems.length > 0
+      ? [...fileItems, ...ctxItems]
+      : [...ctxItems, ...fileItems];
     return {
       kind: "file",
       start: mention.start,
       end: caret + rest.length,
-      items: rankFiles(list?.files ?? [], mention.query, 50).map((f) => {
-        const slash = f.lastIndexOf("/");
-        return {
-          key: f,
-          label: f.slice(slash + 1),
-          ...(slash > 0 ? { detail: f.slice(0, slash) } : {}),
-          insert: mentionText(f),
-        };
-      }),
+      items,
       empty: list ? "No matching files" : "Listing the folder's files…",
     };
   };
@@ -2157,6 +2179,7 @@ function Prompt(
         </div>
       )}
       <PromptBox
+        draftKey={id}
         complete={complete}
         onFocusInput={() => {
           // The `@` picker's list, refreshed when it is older than a few seconds (if it was ever
@@ -2196,9 +2219,60 @@ function Prompt(
             } else store.restart(id, { fresh: true });
             return;
           }
+          const extra: AgentAttachment[] = [];
+          const ctxTags = extractContextMentions(text);
+          if (ctxTags.includes("terminal") && hooks.readTerminalContext) {
+            const snap = hooks.readTerminalContext();
+            if (snap && snap.text.trim()) {
+              extra.push({
+                name: `terminal-${
+                  snap.title.replace(/[^a-zA-Z0-9._-]+/g, "_") || "output"
+                }.txt`,
+                kind: "text",
+                mediaType: "text/plain",
+                data: snap.text.slice(-64_000),
+              });
+            }
+          }
+          if (
+            (ctxTags.includes("diff") || ctxTags.includes("changes")) && t
+          ) {
+            const pending = sessionChanges(
+              t.rows,
+              cwd,
+              store.get(id)?.reviewed,
+            );
+            if (pending.length > 0) {
+              const diffText = pending.map((f) => {
+                const rel = shortPath(f.path, cwd);
+                const body = f.changes.flatMap((c) => {
+                  if (c.patch?.length) {
+                    return diffLines(c.patch).map((l) =>
+                      l.sign === "@" ? l.text : `${l.sign}${l.text}`
+                    );
+                  }
+                  if (c.tool === "Write") {
+                    return (c.content ?? "").split("\n").map((l) => `+${l}`);
+                  }
+                  return c.edits.flatMap((e) => [
+                    ...e.oldText.split("\n").map((l) => `-${l}`),
+                    ...e.newText.split("\n").map((l) => `+${l}`),
+                  ]);
+                }).join("\n");
+                return `--- a/${rel}\n+++ b/${rel}\n${body}`;
+              }).join("\n\n");
+              extra.push({
+                name: "session-changes.diff",
+                kind: "text",
+                mediaType: "text/plain",
+                data: diffText.slice(0, 128_000),
+              });
+            }
+          }
+          const allFiles = [...files, ...extra];
           store.send(id, {
             text,
-            ...(files.length > 0 ? { attachments: files } : {}),
+            ...(allFiles.length > 0 ? { attachments: allFiles } : {}),
           });
           props.onSent();
         }}

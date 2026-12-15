@@ -965,6 +965,16 @@ export class TerminalManager {
     );
   }
 
+  /** Read the most recent `maxLines` lines from terminal `id`'s active buffer. */
+  recentOutput(id: string, maxLines = 150): string {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return "";
+    const buf = m.term.buffer.active;
+    const end = Math.max(0, buf.length - 1);
+    const start = Math.max(0, end - Math.max(1, maxLines) + 1);
+    return extractSpanText((line) => buf.getLine(line), start, end).trimEnd();
+  }
+
   /**
    * Option+click on the active prompt line: move the shell cursor horizontally to `col` when
    * no command is running and the click landed on the cursor's row.

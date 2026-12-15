@@ -1347,6 +1347,19 @@ function WorkspaceView() {
     speech,
     ...(capture ? { capture } : {}),
     openInEditor,
+    readTerminalContext: () => {
+      const mgr = managerRef.current;
+      if (!mgr) return null;
+      // Prefer any live terminal tile (newest first) that has output in its buffer.
+      const terms = [...stateRef.current.terminals].reverse().filter((t) =>
+        !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet && !t.editor
+      );
+      for (const term of terms) {
+        const text = mgr.recentOutput(term.id, 150);
+        if (text.trim()) return { title: term.title, text };
+      }
+      return null;
+    },
     turnEnded: () => scmTilesRef.current?.agentTurnEnded(),
     ...(state.worktree ? { worktree: state.worktree.path } : {}),
   });
