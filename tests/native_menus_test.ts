@@ -804,6 +804,7 @@ const NOT_INSTALLED = [
   "Antigravity (Install…)",
   "Aider (Install…)",
   "opencode (Install…)",
+  "Goose (Install…)",
   "Hermes Agent (Install…)",
   "OpenClaw (Install…)",
 ];
@@ -832,6 +833,10 @@ Deno.test("native menus: a tool that is not installed is listed, offered for ins
         "Claude Code (Install…)",
         "Codex",
         "Antigravity (Install…)",
+        "Gemini CLI (Install…)",
+        "OpenCode (Install…)",
+        "Goose (Install…)",
+        "Aider (Install…)",
         "Ollama (Install…)",
         "-",
         "Ollama models… (Install…)",

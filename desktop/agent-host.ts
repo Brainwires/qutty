@@ -22,9 +22,14 @@ import {
   type AgentKind,
   type AgentSessionSpec,
   type AnswerDetail,
+  isAcpAgent,
   PERMISSION_MODES,
   type PermissionMode,
 } from "../lib/agent/adapter.ts";
+import {
+  type AcpLaunchSpec,
+  sanitizeAcpLaunch,
+} from "../lib/agent/acp-registry.ts";
 import { isModelName, isSessionId } from "../lib/agent/claude-stream.ts";
 import { isAgentMode } from "../lib/agent/acp.ts";
 import { type Row, sanitizeRows } from "../lib/agent/transcript.ts";
@@ -38,7 +43,8 @@ import { isAbsolutePath, isWindowsAbsolute, joinLike } from "../lib/os-path.ts";
 import type { RevertFs, RevertTarget } from "../lib/agent/changes.ts";
 import { ClaudeAgentAdapter, cliAuthStatus } from "./agent-claude.ts";
 import { CodexAgentAdapter } from "./agent-codex.ts";
-import { AcpAgentAdapter, antigravityProfile } from "./agent-acp.ts";
+import { AcpAgentAdapter, acpProfileFor } from "./agent-acp.ts";
+import { AiderAgentAdapter } from "./agent-aider.ts";
 import { anthropicAgent, deferredOllamaAgent } from "./agent-inference.ts";
 import { type Issue, objectSchema, str } from "./schema.ts";
 
@@ -78,21 +84,30 @@ export function createAgentAdapter(
   const inference = {
     anthropicKey: opts.anthropicKey ?? (() => Promise.resolve(null)),
   };
-  switch (spec.agent ?? "claude") {
+  const kind = spec.agent ?? "claude";
+  if (isAcpAgent(kind)) {
+    const profile = acpProfileFor(spec);
+    if (!profile) {
+      throw new Error(
+        "custom ACP provider is missing its launch configuration",
+      );
+    }
+    const hubMcp = opts.hubMcp?.();
+    return new AcpAgentAdapter({
+      profile,
+      env: tile.env,
+      ...(hubMcp ? { hubMcp } : {}),
+      ...(opts.version ? { version: opts.version } : {}),
+    });
+  }
+  switch (kind) {
     case "codex":
       return new CodexAgentAdapter({
         env: tile.env,
         ...(opts.version ? { version: opts.version } : {}),
       });
-    case "antigravity": {
-      const hubMcp = opts.hubMcp?.();
-      return new AcpAgentAdapter({
-        profile: antigravityProfile,
-        env: tile.env,
-        ...(hubMcp ? { hubMcp } : {}),
-        ...(opts.version ? { version: opts.version } : {}),
-      });
-    }
+    case "aider":
+      return new AiderAgentAdapter({ env: tile.env });
     case "ollama":
       return deferredOllamaAgent(spec, inference);
     case "anthropic":
@@ -120,6 +135,7 @@ export function agentSessions(opts: AgentSessionsOptions): AgentSessions {
 /** `agentStart`'s input. */
 export interface AgentStartInput {
   agent?: AgentKind;
+  acp?: AcpLaunchSpec;
   cwd: string;
   model?: string;
   resumeId?: string;
@@ -195,12 +211,20 @@ export const agentStartInput = objectSchema<AgentStartInput>((v, issues) => {
       path: ["agent"],
     });
   }
+  const acp = agent === "acp" ? sanitizeAcpLaunch(v.acp) : undefined;
+  if (agent === "acp" && !acp) {
+    issues.push({
+      message: "acp provider requires id, label, and program",
+      path: ["acp"],
+    });
+  }
   const systemPrompt = cleanSystemPrompt(v.systemPrompt);
   const allowedTools = cleanTools(v.allowedTools);
   const effort = optEffort(v, issues);
   const agentMode = optAgentMode(v, issues);
   return {
     ...(agent && agent !== "claude" ? { agent } : {}),
+    ...(acp ? { acp } : {}),
     cwd: str(v, "cwd", issues, 4096),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
@@ -252,7 +276,7 @@ export async function agentFolder(raw: string, home: string): Promise<string> {
 
 /** `agentPastSessions`' input: the backend and the folder. */
 export const pastSessionsInput = objectSchema<
-  { agent: AgentKind; cwd: string }
+  { agent: AgentKind; cwd: string; acp?: AcpLaunchSpec }
 >(
   (v, issues) => {
     const agent = AGENT_KINDS.find((k) => k === v.agent);
@@ -262,7 +286,12 @@ export const pastSessionsInput = objectSchema<
         path: ["agent"],
       });
     }
-    return { agent: agent ?? "claude", cwd: str(v, "cwd", issues, 4096) };
+    const acp = agent === "acp" ? sanitizeAcpLaunch(v.acp) : undefined;
+    return {
+      agent: agent ?? "claude",
+      cwd: str(v, "cwd", issues, 4096),
+      ...(acp ? { acp } : {}),
+    };
   },
 );
 
@@ -290,6 +319,7 @@ export async function agentStartRequest(
     : [];
   return {
     ...(input.agent ? { agent: input.agent } : {}),
+    ...(input.acp ? { acp: input.acp } : {}),
     cwd: folder,
     ...(input.model ? { model: input.model } : {}),
     ...(input.resumeId ? { resumeId: input.resumeId } : {}),

@@ -73,9 +73,11 @@ import type { LaunchSection, PlusOpens } from "../lib/launcher.ts";
 import { ThemePreview } from "./theme-preview.tsx";
 import { AgentIntegration } from "./agent-integration.tsx";
 import { AgentPresetsSection } from "./agent-presets-settings.tsx";
+import { AcpProvidersSection } from "./acp-providers-settings.tsx";
 import type { AgentNotifyPrefs } from "../lib/hub/notify-prefs.ts";
 import { AgentNotifySettings } from "./agent-notify-settings.tsx";
 import type { AgentPreset } from "../lib/agent/presets.ts";
+import type { CustomAcpProvider } from "../lib/agent/acp-registry.ts";
 import { CompanionSettingsSection } from "./companion/companion-settings.tsx";
 import type { CompanionSettings } from "../lib/companion/settings.ts";
 import type { FloatingSupport } from "../lib/companion/floating.ts";
@@ -180,6 +182,8 @@ export interface SettingsPanelProps {
   onLinks(patch: Partial<LinkSettings>): void;
   /** Settings → Agents → Presets (the whole list). */
   onAgentPresets(presets: AgentPreset[]): void;
+  /** Settings → Agents → ACP Providers (the whole list). */
+  onAcpProviders?(providers: CustomAcpProvider[]): void;
   /** Settings → System monitor. */
   onMonitor(patch: Partial<MonitorSettings>): void;
   /** Settings → Source Control. */
@@ -989,6 +993,14 @@ export function SettingsPanel(props: SettingsPanelProps) {
             onChange={props.onAgentPresets}
           />
         </SettingsGroup>
+        {props.onAcpProviders && (
+          <SettingsGroup title="ACP Providers" testid="acp-providers-section">
+            <AcpProvidersSection
+              providers={settings.acpProviders}
+              onChange={props.onAcpProviders}
+            />
+          </SettingsGroup>
+        )}
         {props.ollama && (
           <SettingsGroup title="Ollama" testid="ollama-section">
             <OllamaSettingsSection

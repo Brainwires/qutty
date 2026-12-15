@@ -22,6 +22,7 @@
  * @module
  */
 
+import type { AcpLaunchSpec } from "./acp-registry.ts";
 import {
   type AgentAdapter,
   agentDefaultName,
@@ -70,6 +71,8 @@ export interface AgentRestartPatch {
 export interface AgentStartRequest {
   /** The backend (absent: Claude Code). */
   agent?: AgentKind;
+  /** Runtime launch details when `agent === "acp"` (a custom ACP provider). */
+  acp?: AcpLaunchSpec;
   cwd: string;
   model?: string;
   /** Resume this Claude Code session. */
@@ -225,6 +228,7 @@ export class AgentSessions {
     const id = `agent-${++this.#next}`;
     const spec: AgentSessionSpec = {
       ...(req.agent && req.agent !== "claude" ? { agent: req.agent } : {}),
+      ...(req.acp ? { acp: req.acp } : {}),
       cwd: req.cwd,
       ...(req.model ? { model: req.model } : {}),
       ...(req.resumeId ? { resumeId: req.resumeId } : {}),
@@ -256,7 +260,7 @@ export class AgentSessions {
     }
     const s: Session = {
       id,
-      name: hub?.name ?? req.name ?? agentDefaultName(req.agent),
+      name: hub?.name ?? req.name ?? agentDefaultName(req.agent, req.acp),
       ...(req.owner ? { owner: req.owner } : {}),
       spec,
       env: hub?.env ?? {},

@@ -34,7 +34,12 @@ import {
   parseLsFiles,
   WALK_SKIP,
 } from "../lib/agent/mentions.ts";
-import type { AgentKind } from "../lib/agent/adapter.ts";
+import {
+  type AgentKind,
+  agentLabel,
+  isAcpAgent,
+} from "../lib/agent/adapter.ts";
+import type { AcpLaunchSpec } from "../lib/agent/acp-registry.ts";
 import { resolveProgram } from "./pty.ts";
 
 /** The most of a transcript file read for its listing (bytes). */
@@ -96,13 +101,19 @@ export async function claudePastSessions(
   return sortPast(out);
 }
 
-/** How each backend lists its past sessions (the hub supplies Codex's and the ACP agent's). */
+/** How each backend lists its past sessions (the hub supplies Codex's and ACP agents'). */
 export interface PastListers {
   home: string;
   configDir?: string;
   codex(cwd: string): Promise<PastSession[]>;
   /** `undefined`: the agent does not list its sessions. */
-  antigravity(cwd: string): Promise<PastSession[] | undefined>;
+  antigravity?(cwd: string): Promise<PastSession[] | undefined>;
+  /** Universal ACP session lister for any built-in or custom ACP agent. */
+  acp?(
+    agent: AgentKind,
+    cwd: string,
+    acp?: AcpLaunchSpec,
+  ): Promise<PastSession[] | undefined>;
 }
 
 /** Folder `cwd`'s past sessions on backend `agent`, or why there are none. */
@@ -110,8 +121,23 @@ export async function pastSessions(
   agent: AgentKind,
   cwd: string,
   l: PastListers,
+  acp?: AcpLaunchSpec,
 ): Promise<PastSessions> {
   try {
+    if (isAcpAgent(agent)) {
+      const sessions = l.acp
+        ? await l.acp(agent, cwd, acp)
+        : agent === "antigravity" && l.antigravity
+        ? await l.antigravity(cwd)
+        : undefined;
+      return sessions ? { agent, sessions } : {
+        agent,
+        sessions: [],
+        note: `${
+          agentLabel(agent, acp)
+        } does not list its sessions (no ACP session/list).`,
+      };
+    }
     switch (agent) {
       case "claude":
         return {
@@ -120,14 +146,12 @@ export async function pastSessions(
         };
       case "codex":
         return { agent, sessions: await l.codex(cwd) };
-      case "antigravity": {
-        const sessions = await l.antigravity(cwd);
-        return sessions ? { agent, sessions } : {
+      case "aider":
+        return {
           agent,
           sessions: [],
-          note: "Antigravity does not list its sessions (no ACP session/list).",
+          note: "Aider sessions keep their chat history per tile.",
         };
-      }
       default:
         return {
           agent,

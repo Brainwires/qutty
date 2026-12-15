@@ -113,6 +113,10 @@ import {
   type PermissionMode,
 } from "../lib/agent/adapter.ts";
 import {
+  type AcpLaunchSpec,
+  DEFAULT_ACP_GLYPH,
+} from "../lib/agent/acp-registry.ts";
+import {
   bannerText,
   contextPercent,
   diffLines,
@@ -258,10 +262,30 @@ function agentOf(
 /** The backend's name and glyph: the prompt box's placeholder ("Ask Claude…"), the avatars. */
 function backendLook(
   kind: AgentKind | undefined,
+  acp?: Pick<AcpLaunchSpec, "id" | "label" | "glyph">,
 ): { id: string; label: string; glyph: string } {
   if (kind === "ollama") return { id: "ollama", label: "Ollama", glyph: "◆" };
   if (kind === "antigravity") {
     return { id: "antigravity", label: "Antigravity", glyph: "▲" };
+  }
+  if (kind === "gemini") {
+    return { id: "gemini", label: "Gemini CLI", glyph: "✦" };
+  }
+  if (kind === "opencode") {
+    return { id: "opencode", label: "OpenCode", glyph: "◈" };
+  }
+  if (kind === "goose") {
+    return { id: "goose", label: "Goose", glyph: "❖" };
+  }
+  if (kind === "aider") {
+    return { id: "aider", label: "Aider", glyph: "◇" };
+  }
+  if (kind === "acp") {
+    return {
+      id: acp?.id ?? "acp",
+      label: acp?.label ?? "Custom ACP",
+      glyph: acp?.glyph ?? DEFAULT_ACP_GLYPH,
+    };
   }
   return harnessSpec(kind === "codex" ? "codex" : "claude");
 }
@@ -336,11 +360,12 @@ export function AgentHead(
     }), [hooks.store, id]);
   const model = entry.chat?.model ?? state?.snap?.spec.model;
   const agent = agentOf(entry, state);
+  const acpSpec = entry.chat?.acp ?? state?.snap?.spec.acp;
   /** The conversation as Markdown (Copy conversation, Export). */
   const markdown = () =>
     transcriptMarkdown(t?.rows ?? [], {
       title: entry.title,
-      agent: agentLabel(agent),
+      agent: agentLabel(agent, acpSpec),
       ...((t?.cwd ?? entry.chat?.cwd)
         ? { cwd: t?.cwd ?? entry.chat?.cwd }
         : {}),
@@ -352,9 +377,10 @@ export function AgentHead(
   const effort = entry.chat?.effort ?? state?.snap?.spec.effort ?? "";
   const efforts = agentEfforts(agent, t?.models, model);
   const ctx = t ? contextPercent(t) : undefined;
-  // Ollama and the API run in Qutty: no terminal UI to open the session in.
+  // Ollama, the API, and custom ACP providers have no built-in terminal UI command to resume in.
   const hasTerminal = agent === undefined || agent === "claude" ||
-    agent === "codex" || agent === "antigravity";
+    agent === "codex" || agent === "antigravity" || agent === "gemini" ||
+    agent === "opencode" || agent === "goose" || agent === "aider";
   const mode: PermissionMode = entry.chat?.mode ??
     state?.snap?.spec.permissionMode ?? "default";
   // A backend with modes of its own (an ACP agent's): what it listed, and the one it is in.
@@ -385,7 +411,7 @@ export function AgentHead(
         onRename={(name) => hooks.rename(id, name)}
       />
       <span class="agent-backend" data-testid="agent-backend">
-        {agentLabel(agent)}
+        {agentLabel(agent, acpSpec)}
       </span>
       <button
         type="button"
@@ -665,14 +691,16 @@ export function AgentHead(
             <span class="menu-label">Export conversation…</span>
           </button>
           <div class="menu-sep" />
-          {agent === "antigravity" && (
+          {(agent === "antigravity" || agent === "gemini") && (
             <button
               type="button"
               role="menuitemcheckbox"
               aria-checked={sandbox}
               class={`menu-item${sandbox ? " is-active" : ""}`}
               data-testid="agent-sandbox"
-              title="Run Antigravity's commands in its sandbox (agy acp --sandbox); it starts over, resumed"
+              title={`Run ${
+                agentLabel(agent)
+              }'s commands in its sandbox (--sandbox); it starts over, resumed`}
               onClick={() => {
                 setMenu("none");
                 hooks.store.restart(id, { sandbox: !sandbox });
@@ -1021,7 +1049,10 @@ export function AgentBody(
     if (root && !root.contains(document.activeElement)) focusAgentTile(id);
   }, [props.focused, id, !!state?.snap]);
 
-  const backend = backendLook(agentOf(entry, state));
+  const backend = backendLook(
+    agentOf(entry, state),
+    entry.chat?.acp ?? state?.snap?.spec.acp,
+  );
   const style: Record<string, string> = {
     "--agent-font": hooks.font.family,
     "--agent-size": `${hooks.font.size}px`,
@@ -2247,6 +2278,8 @@ export function AgentLaunchDialog(
     initialCwd: string;
     /** The backend (absent: Claude Code). */
     agent?: AgentKind;
+    /** Custom ACP provider details when `agent === "acp"`. */
+    acp?: AcpLaunchSpec;
     /** Settings → Agents → Presets (the backend's). */
     presets: readonly AgentPreset[];
     /** The preset picked in the `+` menu. */
@@ -2330,7 +2363,9 @@ export function AgentLaunchDialog(
           void submit();
         }}
       >
-        <div class="agent-launch-title">✻ {agentLabel(props.agent)} (chat)</div>
+        <div class="agent-launch-title">
+          ✻ {agentLabel(props.agent, props.acp)} (chat)
+        </div>
         <label class="agent-launch-label" for="agent-launch-cwd">
           Working folder
         </label>

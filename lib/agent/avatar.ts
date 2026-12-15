@@ -14,6 +14,10 @@ export type AgentHarness =
   | "codex"
   | "antigravity"
   | "gemini"
+  | "opencode"
+  | "goose"
+  | "aider"
+  | "acp"
   | "ollama"
   | "anthropic";
 
@@ -24,6 +28,10 @@ export const HARNESS_COLORS: Readonly<Record<AgentHarness, string>> = {
   // Antigravity's blue (Google's), a shade off Gemini CLI's.
   antigravity: "#3186ff",
   gemini: "#4c8df6",
+  opencode: "#6366f1",
+  goose: "#e07a5f",
+  aider: "#14b8a6",
+  acp: "#8b5cf6",
   // Ollama has no brand colour (black and white): a slate that reads on both themes.
   ollama: "#8e9aaf",
   // Anthropic's API through Qutty's loop: Anthropic's tan, apart from Claude Code's coral.

@@ -77,6 +77,10 @@ export function defaultLoginBrowser(
 ): LoginBrowser {
   switch (agent ?? "claude") {
     case "antigravity":
+    case "gemini":
+    case "opencode":
+    case "goose":
+    case "acp":
       return "system";
     case "codex":
       return os === "linux" ? "tile" : "system";

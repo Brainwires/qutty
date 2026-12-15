@@ -172,7 +172,8 @@ import {
   sortPast,
 } from "./agent/past-sessions.ts";
 import { type FileList, sanitizeFileList } from "./agent/mentions.ts";
-import { agentDefaultName } from "./agent/adapter.ts";
+import { agentDefaultName, isAcpAgent } from "./agent/adapter.ts";
+import type { AcpLaunchSpec } from "./agent/acp-registry.ts";
 import {
   DemoAccount,
   DemoAgentAdapter,
@@ -701,7 +702,11 @@ export interface PtyBackend {
    * Folder `cwd`'s past sessions on backend `agent` (the Coding launch dialog's "Resume a past
    * session"), newest first, or why there are none.
    */
-  agentPastSessions(agent: AgentKind, cwd: string): Promise<PastSessions>;
+  agentPastSessions(
+    agent: AgentKind,
+    cwd: string,
+    acp?: AcpLaunchSpec,
+  ): Promise<PastSessions>;
   /** Folder `cwd`'s files for the prompt box's `@` picker (git's list, else a walk). */
   agentFiles(cwd: string): Promise<FileList>;
   /**
@@ -1495,9 +1500,9 @@ export function createDesktopBackend(
     async agentStop(id) {
       await hub.agentStop({ id });
     },
-    async agentPastSessions(agent, cwd) {
+    async agentPastSessions(agent, cwd, acp) {
       return sanitizePastSessions(
-        await hub.agentPastSessions({ agent, cwd }),
+        await hub.agentPastSessions({ agent, cwd, ...(acp ? { acp } : {}) }),
         agent,
       );
     },
@@ -2398,7 +2403,7 @@ export function createDemoBackend(): PtyBackend {
     createAdapter: (spec) =>
       spec.agent === "codex"
         ? new DemoCodexAdapter({ account: agentAccount, files: agentFiles })
-        : spec.agent === "antigravity"
+        : isAcpAgent(spec.agent)
         ? new DemoAcpAdapter({ account: agentAccount })
         : new DemoAgentAdapter({
           files: agentFiles,
@@ -2414,11 +2419,11 @@ export function createDemoBackend(): PtyBackend {
       setStatus: (id, status, note) => hub.setStatus(id, status, note),
       rename: (id, name) => hub.rename(id, name),
     },
-    // `claude auth status` / `codex login status` as the demo's accounts say; Antigravity has
-    // no such command (its login tile's exit decides).
+    // `claude auth status` / `codex login status` as the demo's accounts say; ACP agents have
+    // no such command (their login tile's exit decides).
     authStatus: (spec) =>
       Promise.resolve(
-        spec.agent === "antigravity"
+        isAcpAgent(spec.agent) || spec.agent === "aider"
           ? undefined
           : agentAccount.status(spec.agent ?? "claude"),
       ),
@@ -2872,7 +2877,7 @@ export function createDemoBackend(): PtyBackend {
           account: agentAccount,
           files: agentFiles,
         }).listThreads(folder);
-      } else if (agent === "antigravity") {
+      } else if (isAcpAgent(agent)) {
         sessions = await new DemoAcpAdapter({ account: agentAccount })
           .listSessions(folder);
       }

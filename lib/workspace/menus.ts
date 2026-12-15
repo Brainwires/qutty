@@ -169,6 +169,8 @@ const LAUNCH_PREFIX = "qutty:launch:";
 const CHAT_PREFIX = `${ITEM.agentChat}:`;
 /** New Tile With → Coding → a preset: this, its backend, `:` and its id. */
 const PRESET_PREFIX = "qutty:launch-agent-preset:";
+/** New Tile With → Coding → a custom ACP provider: this and its id. */
+const ACP_PREFIX = "qutty:launch-agent-acp:";
 /** Denext's longest item id and label. */
 const MAX_ID = 128;
 const MAX_LABEL = 256;
@@ -331,6 +333,8 @@ export interface LaunchMenuInput {
   anthropic?: boolean;
   /** Coding: Settings → Agents → Presets, under their backends. */
   presets?: LaunchTreeOptions["presets"];
+  /** Coding: Settings → Agents → ACP Providers, custom ACP CLIs. */
+  acpProviders?: LaunchTreeOptions["acpProviders"];
   /** "Source Control" and "Worktrees…" (app/scm-tile.tsx). */
   sourceControl?: boolean;
 }
@@ -370,7 +374,9 @@ function launchNodeItem(
       return { id: ITEM.ollama, label: node.label };
     case "agentChat":
       return {
-        id: cmd.presetId !== undefined
+        id: cmd.acpProvider !== undefined
+          ? `${ACP_PREFIX}${cmd.acpProvider}`
+          : cmd.presetId !== undefined
           ? `${PRESET_PREFIX}${cmd.agent}:${cmd.presetId}`
           : cmd.agent === "claude"
           ? ITEM.agentChat
@@ -401,6 +407,7 @@ function launchItems(
     ...(launch?.install ? { install: launch.install } : {}),
     anthropic: launch?.anthropic === true,
     ...(launch?.presets ? { presets: launch.presets } : {}),
+    ...(launch?.acpProviders ? { acpProviders: launch.acpProviders } : {}),
   });
   const out: DesktopMenuItemSpec[] = [];
   for (const group of groups) {
@@ -938,6 +945,7 @@ export type MenuAction =
     kind: "agentChat";
     agent?: Exclude<AgentKind, "claude">;
     presetId?: string;
+    acpProvider?: string;
   }
   /** View → "Zoom All Tiles Together" on / off. */
   | { kind: "zoomTogether" }
@@ -1008,6 +1016,12 @@ export function menuAction(id: string): MenuAction | null {
   if (id.startsWith(CHAT_PREFIX)) {
     const agent = chatAgent(id.slice(CHAT_PREFIX.length));
     return agent ? { kind: "agentChat", agent } : null;
+  }
+  if (id.startsWith(ACP_PREFIX)) {
+    const acpProvider = id.slice(ACP_PREFIX.length);
+    return acpProvider
+      ? { kind: "agentChat", agent: "acp", acpProvider }
+      : null;
   }
   if (id.startsWith(PRESET_PREFIX)) {
     const rest = id.slice(PRESET_PREFIX.length);

@@ -27,6 +27,7 @@
  */
 
 import type { Row } from "./transcript.ts";
+import type { AcpLaunchSpec } from "./acp-registry.ts";
 
 /** Claude Code's permission modes (`--permission-mode`); `default` asks for edits and commands. */
 export type PermissionMode =
@@ -43,14 +44,20 @@ export const PERMISSION_MODES: readonly PermissionMode[] = [
 ];
 
 /**
- * Which backend a session runs on: Claude Code, Codex, Antigravity (Google's `agy`, over the Agent
- * Client Protocol), or the in-process loop over a local Ollama model or Anthropic's API with the
- * user's key. Absent means Claude Code.
+ * Which backend a session runs on: Claude Code, Codex, built-in ACP harnesses (Antigravity,
+ * Gemini CLI, OpenCode, Goose), Aider, any user-configured custom ACP provider (`acp`), or the
+ * in-process loop over a local Ollama model or Anthropic's API with the user's key. Absent means
+ * Claude Code.
  */
 export type AgentKind =
   | "claude"
   | "codex"
   | "antigravity"
+  | "gemini"
+  | "opencode"
+  | "goose"
+  | "aider"
+  | "acp"
   | "ollama"
   | "anthropic";
 
@@ -58,17 +65,41 @@ export const AGENT_KINDS: readonly AgentKind[] = [
   "claude",
   "codex",
   "antigravity",
+  "gemini",
+  "opencode",
+  "goose",
+  "aider",
+  "acp",
   "ollama",
   "anthropic",
 ];
 
+/** Whether `kind` runs over the Agent Client Protocol (ACP). */
+export function isAcpAgent(kind: AgentKind | undefined): boolean {
+  return kind === "antigravity" || kind === "gemini" || kind === "opencode" ||
+    kind === "goose" || kind === "acp";
+}
+
 /** What the tile and the `+` menu call a backend. */
-export function agentLabel(kind: AgentKind | undefined): string {
+export function agentLabel(
+  kind: AgentKind | undefined,
+  acp?: Pick<AcpLaunchSpec, "label">,
+): string {
   switch (kind ?? "claude") {
     case "codex":
       return "Codex";
     case "antigravity":
       return "Antigravity";
+    case "gemini":
+      return "Gemini CLI";
+    case "opencode":
+      return "OpenCode";
+    case "goose":
+      return "Goose";
+    case "aider":
+      return "Aider";
+    case "acp":
+      return acp?.label || "Custom ACP";
     case "ollama":
       return "Ollama";
     case "anthropic":
@@ -79,17 +110,24 @@ export function agentLabel(kind: AgentKind | undefined): string {
 }
 
 /**
- * A new tile's name (its hub name until renamed): `claude`, `codex`, `antigravity`, `ollama`,
- * `api`.
+ * A new tile's name (its hub name until renamed): `claude`, `codex`, `antigravity`, `gemini`,
+ * `opencode`, `goose`, `aider`, custom ACP's id, `ollama`, `api`.
  */
-export function agentDefaultName(kind: AgentKind | undefined): string {
-  return kind === "anthropic" ? "api" : kind ?? "claude";
+export function agentDefaultName(
+  kind: AgentKind | undefined,
+  acp?: Pick<AcpLaunchSpec, "id">,
+): string {
+  if (kind === "anthropic") return "api";
+  if (kind === "acp") return acp?.id || "acp";
+  return kind ?? "claude";
 }
 
 /** What a session starts with. */
 export interface AgentSessionSpec {
   /** The backend (absent: Claude Code). */
   agent?: AgentKind;
+  /** Runtime launch details when `agent === "acp"` (a custom ACP provider). */
+  acp?: AcpLaunchSpec;
   /** The working folder (absolute). */
   cwd: string;
   /** A model alias or name (`opus`, `sonnet[1m]`); the user's default when absent. */

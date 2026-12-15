@@ -87,6 +87,7 @@ export interface SwitcherBarProps {
     | "onAgentChat"
     | "apiKeyChat"
     | "agentPresets"
+    | "acpProviders"
     | "onBookmarks"
     | "onHistory"
     | "onDownloads"

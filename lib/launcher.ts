@@ -19,6 +19,7 @@ import {
 } from "./ollama/settings.ts";
 import { harnessLabel } from "./ollama/harnesses.ts";
 import { type AgentKind, agentLabel } from "./agent/adapter.ts";
+import type { CustomAcpProvider } from "./agent/acp-registry.ts";
 import { installHint, type InstallHost } from "./install.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -52,6 +53,7 @@ export const AGENT_TOOLS: readonly AgentToolSpec[] = [
   { name: "agy", label: "Antigravity" },
   { name: "aider", label: "Aider" },
   { name: "opencode", label: "opencode", dirs: [".opencode/bin"] },
+  { name: "goose", label: "Goose" },
   { name: "hermes", label: "Hermes Agent" },
   { name: "openclaw", label: "OpenClaw" },
 ];
@@ -391,8 +393,13 @@ export type LaunchCommand =
   | { kind: "webDownloads" }
   /** SSH → Connections Manager (app/connections-dialog.tsx). */
   | { kind: "connections" }
-  /** Coding → an agent chat tile (app/agent-tile.tsx) on `agent`, with a preset's id or none. */
-  | { kind: "agentChat"; agent: AgentKind; presetId?: string }
+  /** Coding → an agent chat tile (app/agent-tile.tsx) on `agent`, with a preset's id or custom ACP id. */
+  | {
+    kind: "agentChat";
+    agent: AgentKind;
+    presetId?: string;
+    acpProvider?: string;
+  }
   /** Coding → "Ollama models…" (app/ollama-dialog.tsx). */
   | { kind: "ollamaModels" };
 
@@ -454,6 +461,8 @@ export interface LaunchTreeOptions {
   anthropic?: boolean;
   /** Settings → Agents → Presets, each under its backend's row (`agent` absent: Claude Code's). */
   presets?: readonly { id: string; name: string; agent?: AgentKind }[];
+  /** Settings → Agents → ACP Providers: custom ACP CLIs shown in the Coding submenu. */
+  acpProviders?: readonly CustomAcpProvider[];
 }
 
 /** A Coding row's tooltip. */
@@ -465,6 +474,16 @@ function chatDetail(agent: AgentKind): string {
       return "Qutty's chat view; Codex runs headless (app-server)";
     case "antigravity":
       return "Qutty's chat view; Antigravity runs headless (agy acp)";
+    case "gemini":
+      return "Qutty's chat view; Gemini CLI runs headless (gemini --acp)";
+    case "opencode":
+      return "Qutty's chat view; OpenCode runs headless (opencode acp)";
+    case "goose":
+      return "Qutty's chat view; Goose runs headless (goose acp)";
+    case "aider":
+      return "Qutty's chat view; Aider runs headless with your local CLI";
+    case "acp":
+      return "Qutty's chat view over the Agent Client Protocol (ACP)";
     case "ollama":
       return "Qutty's chat view on a local Ollama model";
     case "anthropic":
@@ -636,19 +655,40 @@ export function launchTree(
       ? undefined
       : chatTool(agent);
   const chats: AgentKind[] = opts.chat
-    ? (["claude", "codex", "antigravity", "ollama", "anthropic"] as const)
+    ? ([
+      "claude",
+      "codex",
+      "antigravity",
+      "gemini",
+      "opencode",
+      "goose",
+      "aider",
+      "ollama",
+      "anthropic",
+    ] as const)
       .filter((a) =>
         a === "ollama"
           ? opts.ollama === true || opts.ollamaMissing === true
           : a === "anthropic"
           ? opts.anthropic === true
-          // Claude Code, Codex and Antigravity (its CLI is `agy`): installed, or offered for install
-          // once the backend answered.
+          // Built-in CLI harnesses: installed, or offered for install once the backend answered.
           : loaded ||
             agents.some((e) =>
               e.kind === "agent" &&
               e.agent.name === chatTool(a)
             )
+      )
+    : [];
+  const customAcpRows: LaunchNode[] = opts.chat
+    ? (opts.acpProviders ?? [])
+      .filter((p) => p.enabled !== false)
+      .map((p) =>
+        commandNode(
+          `agent-acp:${p.id}`,
+          p.label,
+          `Qutty's chat view via ACP (${[p.program, ...p.args].join(" ")})`,
+          { kind: "agentChat", agent: "acp", acpProvider: p.id },
+        )
       )
     : [];
   const ollamaModels = commandNode(
@@ -696,6 +736,7 @@ export function launchTree(
       detail: "Qutty's chat view, with the agent running headless",
       items: joinRuns([
         chats.flatMap((a) => chatRows(a, opts.presets, chatMissing(a), host)),
+        customAcpRows,
         opts.ollama
           ? [ollamaModels]
           : opts.ollamaMissing

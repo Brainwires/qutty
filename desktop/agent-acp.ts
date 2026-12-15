@@ -33,6 +33,7 @@ import type {
 import { ACP_READY, AcpClient, type AcpFs } from "../lib/agent/acp.ts";
 import type { PastSession } from "../lib/agent/past-sessions.ts";
 import type { TestedCli } from "../lib/agent/cli-version.ts";
+import type { AcpLaunchSpec } from "../lib/agent/acp-registry.ts";
 import { HUB_ENV_NAMES } from "../lib/hub/wiring.ts";
 
 /** How long the agent may take to get its terminal ready and answer the handshake. */
@@ -46,6 +47,8 @@ export interface AcpProfile {
   program: string;
   /** The arguments that start its ACP server on stdio, for a session spec. */
   args(spec: AgentSessionSpec): string[];
+  /** Optional extra environment variables (hub env vars always take precedence). */
+  env?: Readonly<Record<string, string>>;
   /** Its entry in lib/agent/cli-version.ts `TESTED_CLI` (its `--version` is checked). */
   cli?: TestedCli;
 }
@@ -60,6 +63,55 @@ export const antigravityProfile: AcpProfile = {
   args: (spec) => ["acp", ...(spec.sandbox ? ["--sandbox"] : [])],
   cli: "agy",
 };
+
+/** Gemini CLI: `gemini --acp`, sandboxed (`--sandbox`) when the tile's Sandbox is on. */
+export const geminiProfile: AcpProfile = {
+  label: "Gemini CLI",
+  program: "gemini",
+  args: (spec) => ["--acp", ...(spec.sandbox ? ["--sandbox"] : [])],
+};
+
+/** OpenCode: `opencode acp`. */
+export const opencodeProfile: AcpProfile = {
+  label: "OpenCode",
+  program: "opencode",
+  args: () => ["acp"],
+};
+
+/** Goose (Block / AAIF): `goose acp`. */
+export const gooseProfile: AcpProfile = {
+  label: "Goose",
+  program: "goose",
+  args: () => ["acp"],
+};
+
+/** Build an {@linkcode AcpProfile} from a user-configured custom ACP provider launch spec. */
+export function customAcpProfile(launch: AcpLaunchSpec): AcpProfile {
+  return {
+    label: launch.label,
+    program: launch.program,
+    args: () => [...launch.args],
+    ...(launch.env ? { env: launch.env } : {}),
+  };
+}
+
+/** Built-in ACP profiles keyed by {@linkcode AgentKind}. */
+export const BUILTIN_ACP_PROFILES: Readonly<
+  Partial<Record<NonNullable<AgentSessionSpec["agent"]>, AcpProfile>>
+> = {
+  antigravity: antigravityProfile,
+  gemini: geminiProfile,
+  opencode: opencodeProfile,
+  goose: gooseProfile,
+};
+
+/** Resolve the {@linkcode AcpProfile} for `spec`, or `undefined` if `spec` is not an ACP agent. */
+export function acpProfileFor(spec: AgentSessionSpec): AcpProfile | undefined {
+  if (spec.agent === "acp") {
+    return spec.acp ? customAcpProfile(spec.acp) : undefined;
+  }
+  return spec.agent ? BUILTIN_ACP_PROFILES[spec.agent] : undefined;
+}
 
 /**
  * The hub's MCP server as an entry of `session/new`'s `mcpServers` (ACP's stdio server:
@@ -212,7 +264,11 @@ export class AcpAgentAdapter implements AgentAdapter {
     this.#client = client;
     this.#proc = await startAgentProcess(
       acpAgentLaunch(
-        { program, args: profile.args(spec), env: this.#opts.env },
+        {
+          program,
+          args: profile.args(spec),
+          env: { ...profile.env, ...this.#opts.env },
+        },
         Deno.build.os,
         envGet,
       ),

@@ -65,6 +65,7 @@ const GEMINI_DOCS = "https://geminicli.com/docs/get-started/installation/";
 const GEMINI_README = "https://github.com/google-gemini/gemini-cli";
 const AIDER_INSTALL = "https://aider.chat/docs/install.html";
 const OPENCODE_DOCS = "https://opencode.ai/docs/";
+const GOOSE_DOCS = "https://goose-docs.ai/";
 const HERMES_DOCS =
   "https://hermes-agent.nousresearch.com/docs/getting-started/installation";
 const OPENCLAW_DOCS = "https://docs.openclaw.ai/install";
@@ -157,6 +158,21 @@ const OPENCODE = sh(
   OPENCODE_DOCS,
   { installsTo: "~/.opencode/bin/opencode" },
 );
+const GOOSE = [
+  sh(
+    "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+    ["curl", "bash"],
+    "Goose's official CLI installer",
+    GOOSE_DOCS,
+    { installsTo: "~/.local/bin/goose" },
+  ),
+  sh(
+    "brew install block-goose-cli",
+    ["brew"],
+    "Homebrew (block-goose-cli)",
+    GOOSE_DOCS,
+  ),
+];
 const HERMES = sh(
   "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
   ["curl", "bash", "git", "tar"],
@@ -263,6 +279,16 @@ export const INSTALLS: Readonly<Record<string, InstallSpec>> = Object.freeze({
     pageOnly: {
       windows:
         "opencode has no Windows install command: its page lists the downloads.",
+    },
+  },
+  goose: {
+    id: "goose",
+    label: "Goose",
+    docs: GOOSE_DOCS,
+    os: { darwin: GOOSE, linux: GOOSE },
+    pageOnly: {
+      windows:
+        "Goose has no Windows shell installer: its docs page lists the downloads.",
     },
   },
   hermes: {

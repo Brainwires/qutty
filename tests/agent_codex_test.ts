@@ -512,9 +512,15 @@ Deno.test("agent kinds: the tile's chat and the start request keep the backend",
     agent: "codex",
     cwd: "/p",
   });
-  // Claude Code is the default (not stored); an unknown backend is dropped.
+  // Claude Code is the default (not stored); built-in ACP backends stay; an unknown backend is dropped.
   assertEquals(sanitizeChat({ cwd: "/p", agent: "claude" }), { cwd: "/p" });
-  assertEquals(sanitizeChat({ cwd: "/p", agent: "gemini" }), { cwd: "/p" });
+  assertEquals(sanitizeChat({ cwd: "/p", agent: "gemini" }), {
+    agent: "gemini",
+    cwd: "/p",
+  });
+  assertEquals(sanitizeChat({ cwd: "/p", agent: "unknown-backend" }), {
+    cwd: "/p",
+  });
   const ok = await agentStartInput["~standard"].validate({
     cwd: "/p",
     agent: "ollama",
@@ -527,7 +533,7 @@ Deno.test("agent kinds: the tile's chat and the start request keep the backend",
   });
   const bad = await agentStartInput["~standard"].validate({
     cwd: "/p",
-    agent: "gemini",
+    agent: "unknown-backend",
   });
   assert("issues" in bad && bad.issues?.[0].path?.[0] === "agent");
 });

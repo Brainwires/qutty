@@ -207,7 +207,7 @@ Deno.test("avatars and presets follow the tile's backend", () => {
     sanitizePresets([
       { id: "p1", name: "Codex", agent: "codex", model: "gpt-5-codex" },
       { id: "p2", name: "Claude", agent: "claude" },
-      { id: "p3", name: "Odd", agent: "gemini" },
+      { id: "p3", name: "Odd", agent: "unknown-backend" },
     ]),
     [
       { id: "p1", name: "Codex", agent: "codex", model: "gpt-5-codex" },
