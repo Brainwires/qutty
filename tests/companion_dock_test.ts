@@ -1019,3 +1019,106 @@ Deno.test("docks: focus and returnFocus hold the dock shown across the blur -> f
   assertEquals(rt.bounds, { x: 1106, y: 843, width: 1, height: 1 });
   docks.close("main");
 });
+
+Deno.test("docks: native child-window attachment (Denext 4.30.0 parent) stays shown on blur and hides only on minimize", () => {
+  assertEquals(
+    dockSupport({
+      transparent: true,
+      hitRegion: true,
+      setPosition: true,
+      sessionType: null,
+      childWindow: true,
+    }),
+    { ok: true, childWindow: true },
+  );
+  assertEquals(
+    dockRequestFrom({
+      open: true,
+      rect: RECT,
+      corner: "bottom-right",
+      child: true,
+    }),
+    { open: true, rect: RECT, corner: "bottom-right", child: true },
+  );
+
+  // Attached window options set `parent` and omit `alwaysOnTop`.
+  const opts = dockWindowOptions(RECT, "status", "main");
+  assertEquals(opts.parent, "main");
+  assertEquals("alwaysOnTop" in opts, false);
+
+  const { docks, parents, opened } = fixture();
+  const main = parents.get("main")!;
+  docks.request("main", {
+    open: true,
+    rect: RECT,
+    corner: "bottom-right",
+    child: true,
+  });
+  assertEquals(opened[0].options.parent, "main");
+  assertEquals("alwaysOnTop" in opened[0].options, false);
+  const id = opened[0].id;
+  const rt = opened[0].rt;
+  docks.ready(id);
+  assertEquals(docks.state("main").attached, true);
+  assertEquals(docks.state("main").shown, true);
+
+  docks.fit(id, { fit: true, extent: { width: 177, height: 129 } });
+  const fitted = { x: 1106, y: 715, width: 177, height: 129 };
+  assertEquals(rt.bounds, fitted);
+
+  // Parent loses focus (e.g. clicking a system notification or side-by-side window):
+  // attached child dock stays shown and never shrinks/flickers!
+  main.fire("blur");
+  assertEquals(docks.state("main").shown, true);
+  assertEquals(rt.bounds, fitted);
+
+  // Minimizing the parent hides and cuts to 1x1; restoring shows again.
+  main.fire("minimize");
+  assertEquals(docks.state("main").shown, false);
+  assertEquals(rt.bounds, { x: 1106, y: 843, width: 1, height: 1 });
+  main.fire("restore");
+  assertEquals(docks.state("main").shown, true);
+  docks.close("main");
+});
+
+Deno.test("docks: child-window open failure falls back cleanly to alwaysOnTop", () => {
+  const parents = new Map<string, FakeWindow>([["main", new FakeWindow()]]);
+  const calls: Record<string, unknown>[] = [];
+  const docks = new CompanionDocks();
+  docks.install({
+    open(options) {
+      calls.push(options);
+      if (options.parent !== undefined) {
+        throw new Error("unsupported: childWindow");
+      }
+      const rt = new FakeWindow();
+      return {
+        id: "window-99",
+        window: rt,
+        close: () => {},
+        onClosed: () => () => {},
+      };
+    },
+    parent: (id) => parents.get(id),
+    active: () => "main",
+    emit: () => {},
+    dropped: () => {},
+    level: () => "floating",
+  });
+  docks.request("main", {
+    open: true,
+    rect: RECT,
+    corner: "bottom-right",
+    child: true,
+  });
+  assertEquals(calls.length, 2);
+  assertEquals(calls[0].parent, "main");
+  assertEquals(calls[1].alwaysOnTop, "floating");
+  assertEquals("parent" in calls[1], false);
+  docks.ready("window-99");
+  assertEquals(docks.state("main").attached, undefined);
+  assertEquals(docks.state("main").shown, true);
+  parents.get("main")!.fire("blur");
+  assertEquals(docks.state("main").shown, false);
+  docks.close("main");
+});

@@ -26,6 +26,7 @@ import {
   overFace,
   type Point,
   type Sample,
+  screenPointerToClient,
   type Target,
   trackExcitement,
 } from "../lib/companion/face-life.ts";
@@ -328,4 +329,71 @@ Deno.test("life: hovering over the face; the eyes' geometry is the neutral face'
   assert(/<svg[^>]* data-lively=""/.test(lively));
   assert(/<svg[^>]* data-expr="tilt"/.test(lively));
   assert(!/data-lively|data-expr/.test(html), "off: today's avatar");
+});
+
+Deno.test("life: screenPointerToClient maps OS coordinates on macOS/Linux points, Windows high-DPI, negative dock offsets, and rejects degenerate rects", () => {
+  // macOS Retina (scaleFactor 2, but contentBounds and getPointer are in points = CSS px).
+  const dock = { x: 1100, y: 720, width: 160, height: 120 };
+  assertEquals(
+    screenPointerToClient(
+      { x: 400, y: 300 },
+      dock,
+      { width: 160, height: 120 },
+      2,
+    ),
+    { x: -700, y: -420 },
+  );
+
+  // Windows WebView2 at 150% DPI: both pointer and contentBounds are in physical pixels.
+  const winDock = { x: 1650, y: 1080, width: 240, height: 180 };
+  const winPt = screenPointerToClient(
+    { x: 600, y: 450 },
+    winDock,
+    { width: 160, height: 120 },
+    1.5,
+  );
+  assert(winPt !== null);
+  assertAlmostEquals(winPt.x, -700, 1e-6);
+  assertAlmostEquals(winPt.y, -420, 1e-6);
+
+  // Without scaleFactor, matching non-unit axis ratios still infer physical DPI cleanly.
+  const inferred = screenPointerToClient(
+    { x: 600, y: 450 },
+    winDock,
+    { width: 160, height: 120 },
+  );
+  assert(inferred !== null);
+  assertAlmostEquals(inferred.x, -700, 1e-6);
+  assertAlmostEquals(inferred.y, -420, 1e-6);
+
+  // Transient 1-frame dock resize mismatch on macOS: aspect ratio differs, stays at scale 1.
+  assertEquals(
+    screenPointerToClient(
+      { x: 1000, y: 700 },
+      { x: 1100, y: 720, width: 130, height: 110 },
+      { width: 320, height: 200 },
+      2,
+    ),
+    { x: -100, y: -20 },
+  );
+
+  // Hidden 1x1 dock or non-finite input returns null.
+  assertEquals(
+    screenPointerToClient(
+      { x: 400, y: 300 },
+      { x: 1100, y: 720, width: 1, height: 1 },
+      { width: 1, height: 1 },
+      2,
+    ),
+    null,
+  );
+  assertEquals(
+    screenPointerToClient(
+      { x: Number.NaN, y: 300 },
+      dock,
+      { width: 160, height: 120 },
+      2,
+    ),
+    null,
+  );
 });

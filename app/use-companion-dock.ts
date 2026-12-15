@@ -47,7 +47,7 @@ export interface CompanionDock {
 
 /** Two asks that would place the dock the same. */
 function sameAsk(a: CompanionDockRequest, b: CompanionDockRequest): boolean {
-  return a.open === b.open && a.corner === b.corner &&
+  return a.open === b.open && a.corner === b.corner && a.child === b.child &&
     a.rect?.x === b.rect?.x && a.rect?.y === b.rect?.y &&
     a.rect?.width === b.rect?.width && a.rect?.height === b.rect?.height;
 }
@@ -107,8 +107,9 @@ export function useCompanionDock(opts: UseCompanionDockOptions): CompanionDock {
       height: globalThis.innerHeight,
     }, spot.web)
     : null;
+  const child = support?.ok === true && support.childWindow === true;
   const ask: CompanionDockRequest = rect
-    ? { open: true, rect, corner }
+    ? { open: true, rect, corner, ...(child ? { child: true } : {}) }
     : { open: false };
   // A look from before the corner changed: wait for the next.
   const stale = spot !== null && spot.corner !== corner;
@@ -123,6 +124,7 @@ export function useCompanionDock(opts: UseCompanionDockOptions): CompanionDock {
     stale,
     ask.open,
     ask.corner,
+    ask.child,
     ask.rect?.x,
     ask.rect?.y,
     ask.rect?.width,

@@ -329,4 +329,119 @@ suite("companion drag", (test) => {
     assertEquals((await app.settings()).companion.corner, "bottom-left");
     assertEquals(await app.exists(INPUT), false, "card drag did not open chat");
   });
+
+  test("in its dock over a web tile: the eyes follow the OS pointer across the web page and ignore other apps", async (app) => {
+    await app.setViewport(260, 440);
+    await app.page.goto(`${app.origin}/companion/dock/?pty=demo&test=1`, {
+      waitUntil: "load",
+    });
+    const sel = `[data-testid=companion-dock] ${OVERLAY}`;
+    await waitFor(() => app.exists(sel), 5000, "the dock's companion");
+
+    // Install a desktop pointer stub before showing the dock so OS polling starts with it.
+    await app.eval(() => {
+      const g = globalThis as unknown as {
+        __e2eDock: { show(s: Record<string, unknown>): void; hide(): void };
+        __e2ePointerState: {
+          x: number;
+          y: number;
+          window: string | null;
+        };
+        __e2ePointer: {
+          capabilities(): Promise<{ pointer: boolean }>;
+          getPointer(): Promise<
+            { x: number; y: number; buttons: number; window: string | null }
+          >;
+          getWindowState(): Promise<{
+            contentBounds: {
+              x: number;
+              y: number;
+              width: number;
+              height: number;
+            };
+            bounds: { x: number; y: number; width: number; height: number };
+            screen: { scaleFactor: number };
+          }>;
+        };
+      };
+      g.__e2ePointerState = { x: 1100, y: 700, window: "main" };
+      g.__e2ePointer = {
+        capabilities: () => Promise.resolve({ pointer: true }),
+        getPointer: () =>
+          Promise.resolve({ ...g.__e2ePointerState, buttons: 0 }),
+        getWindowState: () =>
+          Promise.resolve({
+            contentBounds: { x: 1000, y: 400, width: 260, height: 440 },
+            bounds: { x: 1000, y: 400, width: 260, height: 440 },
+            screen: { scaleFactor: 2 },
+          }),
+      };
+      g.__e2eDock.show({
+        corner: "bottom-right",
+        frame: { width: 260, height: 440 },
+      });
+    });
+    await landed(app);
+
+    const readGaze = () =>
+      app.eval((s: string) => {
+        const holder = document.querySelector<HTMLElement>(
+          `${s} svg.companion-avatar`,
+        )?.parentElement;
+        if (!holder) return null;
+        const n = (k: string) =>
+          parseFloat(holder.style.getPropertyValue(`--companion-gaze-${k}`)) ||
+          0;
+        return { lx: n("lx"), ly: n("ly"), rx: n("rx"), ry: n("ry") };
+      }, sel);
+
+    // Move pointer far to the left and above the dock (over the parent web tile in `"main"`).
+    await app.eval(() => {
+      const g = globalThis as unknown as {
+        __e2ePointerState: { x: number; y: number; window: string | null };
+      };
+      g.__e2ePointerState = { x: 300, y: 120, window: "main" };
+    });
+    await waitFor(
+      async () => {
+        const g = await readGaze();
+        return g !== null && g.lx < -2 && g.ly < -2;
+      },
+      2500,
+      "dock eyes looking left and up toward web tile pointer",
+    );
+
+    // Move pointer to the right and far below the companion inside the workspace window.
+    await app.eval(() => {
+      const g = globalThis as unknown as {
+        __e2ePointerState: { x: number; y: number; window: string | null };
+      };
+      g.__e2ePointerState = { x: 1500, y: 1500, window: "main" };
+    });
+    await waitFor(
+      async () => {
+        const g = await readGaze();
+        return g !== null && g.rx > 2 && g.ry > 1;
+      },
+      2500,
+      "dock eyes looking right and down",
+    );
+
+    // Pointer leaves Qutty onto another app (`window: null`): eyes drift back to neutral.
+    await app.eval(() => {
+      const g = globalThis as unknown as {
+        __e2ePointerState: { x: number; y: number; window: string | null };
+      };
+      g.__e2ePointerState = { x: 50, y: 50, window: null };
+    });
+    await waitFor(
+      async () => {
+        const g = await readGaze();
+        return g !== null && Math.abs(g.lx) < 0.1 && Math.abs(g.ly) < 0.1 &&
+          Math.abs(g.rx) < 0.1 && Math.abs(g.ry) < 0.1;
+      },
+      3500,
+      "dock eyes drifted back to neutral when pointer left app",
+    );
+  });
 });

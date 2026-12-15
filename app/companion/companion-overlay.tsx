@@ -109,7 +109,7 @@ import {
   TALK_STEP_MS,
   talkStep,
 } from "../../lib/companion/lip-sync.ts";
-import { useCompanionLife } from "./use-companion-life.ts";
+import { type OsPointerMode, useCompanionLife } from "./use-companion-life.ts";
 import {
   dropCorner,
   useCompanionDrag,
@@ -208,6 +208,13 @@ export interface CompanionOverlayProps {
   glass?: boolean;
   /** Floating: the window takes the keyboard (the chat box opened, or was pressed). */
   takeKeyboard?(): void;
+  /**
+   * Explicit awake signal for non-activating dock/floating windows whose DOM focus does not
+   * reflect whether the companion is in use.
+   */
+  lifeActive?: boolean;
+  /** Follow the OS pointer (`getPointer()`) in addition to DOM `pointermove` (over web views / outside dock). */
+  osPointer?: OsPointerMode;
   /**
    * Settings → Companion: the quote of the day and encouragement, said here (absent: this is not
    * the place for them, or the companion is off).
@@ -775,6 +782,8 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     stage: squashRef,
     reducedMotion: props.reducedMotion,
     dispatch,
+    ...(props.lifeActive !== undefined ? { active: props.lifeActive } : {}),
+    ...(props.osPointer !== undefined ? { osPointer: props.osPointer } : {}),
   });
   const face = chooseFace({
     ...inputs,

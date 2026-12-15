@@ -24,7 +24,15 @@ import {
   PROOF_ALG_ED25519_V3,
   PROTOCOL_MAJOR,
   PROTOCOL_MINOR,
+  VIDEO_CODEC_AV1,
+  VIDEO_CODEC_H264,
 } from "../lib/rmd/protocol.ts";
+import {
+  RmdViewerSession,
+  type RmdViewerState,
+  supportedVideoCodecs,
+} from "../lib/rmd/viewer.ts";
+import { csp as homeCsp } from "../app/page.tsx";
 import {
   accessProofMessage,
   deviceIdFromPublicKey,
@@ -317,4 +325,209 @@ Deno.test("createDemoRmd: supports login, device management, ice, and ws-ticket"
   assertEquals(after[0].name, "renamed-mac");
   assert((await demo.rmdIce()).ice_servers.length >= 1);
   assertEquals((await demo.rmdWsTicket()).ticket, "demo-ws-ticket");
+});
+
+Deno.test("rmd viewer: home page CSP allows wss: and loopback ws: for signaling", () => {
+  assert(
+    homeCsp.connectSrc.includes("wss:"),
+    "home CSP connectSrc must include wss: for ReachMyDevice signaling",
+  );
+  assert(homeCsp.connectSrc.includes("ws://localhost:*"));
+  assert(homeCsp.connectSrc.includes("ws://127.0.0.1:*"));
+});
+
+Deno.test("rmd viewer: advertises AV1 only when WebRTC receiver reports video/av1", () => {
+  assertEquals(supportedVideoCodecs([]), [VIDEO_CODEC_H264]);
+  assertEquals(supportedVideoCodecs([{ mimeType: "video/H264" }]), [
+    VIDEO_CODEC_H264,
+  ]);
+  assertEquals(
+    supportedVideoCodecs([{ mimeType: "video/H264" }, {
+      mimeType: "video/AV1",
+    }]),
+    [VIDEO_CODEC_AV1, VIDEO_CODEC_H264],
+  );
+});
+
+Deno.test("rmd viewer: buffers early ICE candidates, handles pre-open data channels, and surfaces WebSocket errors", async () => {
+  const origPC = globalThis.RTCPeerConnection;
+  const origWS = globalThis.WebSocket;
+
+  try {
+    // 1. Synchronous WebSocket throw (e.g. CSP) transitions to disconnected instead of rejecting.
+    class FakePC {
+      connectionState = "new";
+      iceConnectionState = "new";
+      localDescription: { type: string; sdp: string } | null = null;
+      ontrack: unknown;
+      onicecandidate: unknown;
+      ondatachannel: ((ev: { channel: FakeDC }) => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      oniceconnectionstatechange: (() => void) | null = null;
+      remoteSet = false;
+      addedCandidates: string[] = [];
+      #resolveRemote?: () => void;
+      remoteGate = new Promise<void>((r) => this.#resolveRemote = r);
+      releaseRemote() {
+        this.#resolveRemote?.();
+      }
+      async setRemoteDescription() {
+        await this.remoteGate;
+        this.remoteSet = true;
+      }
+      createAnswer() {
+        return Promise.resolve({
+          type: "answer",
+          sdp: "v=0\r\na=fingerprint:sha-256 11:22:33:44\r\n",
+        });
+      }
+      setLocalDescription(d: { type: string; sdp: string }) {
+        this.localDescription = d;
+        return Promise.resolve();
+      }
+      addIceCandidate(c: { candidate: string }) {
+        if (!this.remoteSet) {
+          return Promise.reject(new Error("InvalidStateError"));
+        }
+        this.addedCandidates.push(c.candidate);
+        return Promise.resolve();
+      }
+      close() {}
+    }
+
+    class FakeDC {
+      binaryType = "";
+      readyState = "open";
+      sent: Uint8Array[] = [];
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      send(data: Uint8Array) {
+        this.sent.push(data);
+      }
+      close() {}
+    }
+
+    let lastPC: FakePC | null = null;
+    let lastWS: FakeWS | null = null;
+
+    class FakeWS {
+      static readonly OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+      sent: string[] = [];
+      constructor(_url: string) {
+        lastWS = this;
+      }
+      send(s: string) {
+        this.sent.push(s);
+      }
+      close() {}
+    }
+
+    (globalThis as unknown as Record<string, unknown>).RTCPeerConnection = class
+      extends FakePC {
+      constructor() {
+        super();
+        lastPC = this;
+      }
+    };
+    (globalThis as unknown as Record<string, unknown>).WebSocket = class {
+      constructor() {
+        throw new Error("Blocked by CSP");
+      }
+    };
+
+    const states1: RmdViewerState[] = [];
+    const video = {
+      srcObject: null,
+      play: () => Promise.resolve(),
+    } as unknown as HTMLVideoElement;
+    const transport = {
+      fetchIce: () =>
+        Promise.resolve({ ice_servers: [{ urls: "stun:stun.test:3478" }] }),
+      mintWsTicket: () => Promise.resolve({ ticket: "tk1" }),
+    };
+
+    const s1 = new RmdViewerSession({
+      serverUrl: DEFAULT_RMD_SERVER,
+      hostId: "host1",
+      transport,
+      video,
+      onState: (st) => states1.push(st),
+    });
+    await s1.start();
+    assertEquals(states1.at(-1)?.phase, "disconnected");
+    assert(states1.at(-1)?.error?.includes("Blocked by CSP"));
+
+    // 2. Early candidate buffered until setRemoteDescription resolves, and pre-open DC sends Hello.
+    (globalThis as unknown as Record<string, unknown>).WebSocket = FakeWS;
+    const states2: RmdViewerState[] = [];
+    const s2 = new RmdViewerSession({
+      serverUrl: DEFAULT_RMD_SERVER,
+      hostId: "host1",
+      transport,
+      video,
+      onState: (st) => states2.push(st),
+    });
+    await s2.start();
+    assert(lastWS !== null && lastPC !== null);
+    const ws = lastWS as FakeWS;
+    const pc = lastPC as FakePC;
+
+    ws.onopen?.();
+    // Send offer (which blocks on remoteGate) AND an ICE candidate right behind it.
+    ws.onmessage?.({
+      data: JSON.stringify({
+        from: "host1",
+        payload: {
+          kind: "signal",
+          msg: {
+            type: "offer",
+            data: JSON.stringify({
+              type: "offer",
+              sdp: "v=0\r\na=fingerprint:sha-256 aa:bb:cc:dd\r\n",
+            }),
+          },
+        },
+      }),
+    });
+    ws.onmessage?.({
+      data: JSON.stringify({
+        from: "host1",
+        payload: {
+          kind: "signal",
+          msg: {
+            type: "candidate",
+            data: "candidate:1 1 udp 1 1.2.3.4 9 typ host",
+          },
+        },
+      }),
+    });
+
+    // Candidate must not fail before setRemoteDescription resolves; once released, it flushes.
+    pc.releaseRemote();
+    await new Promise((r) => setTimeout(r, 30));
+    assertEquals(pc.addedCandidates, [
+      "candidate:1 1 udp 1 1.2.3.4 9 typ host",
+    ]);
+
+    // Pre-open data channel (WKWebView behavior) immediately sends Hello without needing onopen.
+    const dc = new FakeDC();
+    pc.ondatachannel?.({ channel: dc });
+    assertEquals(dc.sent.length, 1);
+    assertEquals(states2.at(-1)?.phase, "verifying");
+
+    // Socket close before connected surfaces an error.
+    ws.onclose?.({ code: 1006, reason: "" });
+    assertEquals(states2.at(-1)?.phase, "disconnected");
+    assert(states2.at(-1)?.error?.includes("1006"));
+    s2.close();
+  } finally {
+    (globalThis as unknown as Record<string, unknown>).RTCPeerConnection =
+      origPC;
+    (globalThis as unknown as Record<string, unknown>).WebSocket = origWS;
+  }
 });

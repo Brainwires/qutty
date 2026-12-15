@@ -2999,6 +2999,10 @@ function WorkspaceView() {
             glass={settings.companion.blurOverWeb}
             reducedMotion={reducedMotion}
             docked={docked}
+            osPointer={!docked &&
+                state.terminals.some((t) => t.web !== undefined)
+              ? "web"
+              : false}
             avoidWeb={dock.avoidWeb}
             onSpot={dock.onSpot}
             onDockBack={dock.putBack}

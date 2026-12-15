@@ -146,6 +146,60 @@ export interface Point {
   readonly y: number;
 }
 
+/** A window's screen rectangle (same coordinate space as `getPointer()`). */
+export interface ScreenRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Convert an OS screen pointer (`getPointer()`) into this page's viewport coordinates (CSS px),
+ * given the page's screen rectangle (`contentBounds`, or `bounds` as fallback) and its viewport
+ * size (`innerWidth` x `innerHeight`).
+ *
+ * On macOS and Linux, both screen coordinates and CSS pixels are in points (`scale = 1`). On
+ * Windows WebView2, screen coordinates (`getPointer()` and `contentBounds`) are in physical pixels
+ * while the viewport is in CSS pixels (`content.width / viewport.width ≈ scaleFactor`). Checking
+ * both axes keeps a transient 1-frame aspect mismatch during a window resize from distorting the
+ * scale. Returns `null` when the geometry is degenerate (e.g. a 1 x 1 hidden dock).
+ */
+export function screenPointerToClient(
+  pointer: Point,
+  content: ScreenRect,
+  viewport: { readonly width: number; readonly height: number },
+  scaleFactor?: number | null,
+): Point | null {
+  if (
+    !Number.isFinite(pointer.x) || !Number.isFinite(pointer.y) ||
+    !Number.isFinite(content.x) || !Number.isFinite(content.y) ||
+    !(content.width >= 2) || !(content.height >= 2) ||
+    !(viewport.width >= 2) || !(viewport.height >= 2)
+  ) {
+    return null;
+  }
+  const rx = content.width / viewport.width;
+  const ry = content.height / viewport.height;
+  let scale = 1;
+  if (
+    scaleFactor !== undefined && scaleFactor !== null &&
+    Number.isFinite(scaleFactor) && scaleFactor > 1.05 &&
+    Math.abs(rx - scaleFactor) < 0.12 && Math.abs(ry - scaleFactor) < 0.12
+  ) {
+    scale = scaleFactor;
+  } else if (
+    (scaleFactor === undefined || scaleFactor === null) &&
+    Math.abs(rx - ry) < 0.08 && Math.abs(rx - 1) > 0.08 && rx > 0.25 && rx < 8
+  ) {
+    scale = (rx + ry) / 2;
+  }
+  return {
+    x: (pointer.x - content.x) / scale,
+    y: (pointer.y - content.y) / scale,
+  };
+}
+
 /** The origin: pupils where the face draws them. */
 export const ZERO: Point = { x: 0, y: 0 };
 

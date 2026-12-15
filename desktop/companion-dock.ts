@@ -117,10 +117,16 @@ function innerOf(w: DockRuntimeWindow | undefined): [number, number] | null {
   }
 }
 
-/** The options a dock opens with, at `bounds` on screen. */
+/**
+ * The options a dock opens with, at `bounds` on screen. When `parent` is provided (Denext 4.30.0+
+ * `childWindow`), attaches as a native OS child/owned window directly above `parent` without
+ * `alwaysOnTop` — so it shares the parent's z-order, stays visible when the parent is unfocused,
+ * and is naturally covered by other apps stacked in front of the parent.
+ */
 export function dockWindowOptions(
   bounds: DockRect | null,
   level: CompanionLevel,
+  parent?: string,
 ): Record<string, unknown> {
   return {
     url: COMPANION_DOCK_URL,
@@ -132,9 +138,11 @@ export function dockWindowOptions(
     // A non-activating panel: showing it or clicking its bubble never takes the keyboard from the
     // page; its page takes it only for its chat box.
     focusable: false,
-    // Above its window, and one level higher while a workspace window is set Always on Top
-    // (lib/workspace/pin.ts `companionLevel`; its page changes it as windows are pinned).
-    alwaysOnTop: level,
+    ...(parent !== undefined
+      ? { parent }
+      // Fallback when native child windows aren't available: float above the window (and one level
+      // higher while pinned Always on Top).
+      : { alwaysOnTop: level }),
     skipTaskbar: true,
     // On the Space its window is on, not every Space.
     visibleOnAllWorkspaces: false,
@@ -148,6 +156,10 @@ interface Dock {
   readonly parent: string;
   rect: DockRect;
   corner: CompanionCorner;
+  /** Caller requested native OS child-window attachment (`openWindow({ parent })`). */
+  child: boolean;
+  /** The current dock window is attached as a native OS child window of `parent`. */
+  attached: boolean;
   win: OpenedDock | undefined;
   ready: boolean;
   /** The workspace window is the one in use (it has the focus). */
@@ -191,6 +203,7 @@ export class CompanionDocks {
       shown: d !== undefined && shownOf(d),
       corner: d?.corner ?? "bottom-right",
       frame: d ? sizeOf(d.rect) : null,
+      ...(d?.attached ? { attached: true } : {}),
     };
   }
 
@@ -237,6 +250,8 @@ export class CompanionDocks {
       parent,
       rect: request.rect,
       corner: request.corner,
+      child: request.child === true,
+      attached: false,
       win: undefined,
       ready: false,
       parentKey: deps.active() === parent,
@@ -381,10 +396,21 @@ export class CompanionDocks {
     d.fit = false;
     d.extent = null;
     d.pad = 0;
+    d.attached = false;
+    const bounds = this.#bounds(d);
+    const level = deps.level?.(d.parent) ?? "status";
     try {
-      win = deps.open(
-        dockWindowOptions(this.#bounds(d), deps.level?.(d.parent) ?? "status"),
-      );
+      if (d.child) {
+        try {
+          win = deps.open(dockWindowOptions(bounds, level, d.parent));
+          d.attached = true;
+        } catch {
+          // Runtime or compositor refused native child-window attachment: fall back cleanly.
+          win = deps.open(dockWindowOptions(bounds, level));
+        }
+      } else {
+        win = deps.open(dockWindowOptions(bounds, level));
+      }
     } catch (e) {
       console.error("companion: could not open its dock", e);
       // No window: no dock (the next ask tries again).
@@ -494,6 +520,7 @@ export class CompanionDocks {
       shown: live && shownOf(d),
       corner: d.corner,
       frame: live ? sizeOf(d.rect) : null,
+      ...(live && d.attached ? { attached: true } : {}),
     };
     const told = JSON.stringify([state, to]);
     if (told === d.told) return;
@@ -502,9 +529,16 @@ export class CompanionDocks {
   }
 }
 
-/** Whether `d` draws its companion: ready, its window in use (or its own chat box), not minimized. */
+/**
+ * Whether `d` draws its companion: ready, not minimized, and — when not attached as a native OS
+ * child window of its workspace window — its window in use (or its own chat box). An attached
+ * child window shares its parent's OS z-order, so it stays visible while unfocused without
+ * floating over other apps or flickering on brief focus loss.
+ */
 function shownOf(d: Dock): boolean {
-  return d.ready && !d.minimized && (d.parentKey || d.dockKey || d.focusing);
+  if (!d.ready || d.minimized) return false;
+  if (d.attached) return true;
+  return d.parentKey || d.dockKey || d.focusing;
 }
 
 /** A rectangle's size. */
