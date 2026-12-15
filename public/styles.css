@@ -3012,6 +3012,22 @@ kbd {
 .remote-browser .form-error {
   margin: 0 calc(16px * var(--ui-scale)) calc(10px * var(--ui-scale));
 }
+.remote-sftp-ops {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.remote-op-input {
+  flex: 1 1 auto;
+  padding: 4px 7px;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: var(--bg-0, transparent);
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12px;
+}
 .remote-list {
   flex: 1;
   min-height: 0;

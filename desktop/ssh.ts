@@ -89,6 +89,8 @@ import {
   remoteProbeArgv,
   scpArgv,
   sftpArgv,
+  type SftpFileOp,
+  sftpFileOpBatch,
   sftpListBatch,
   sshArgv,
   type SshConnectionOptions,
@@ -205,6 +207,16 @@ export interface SshListArgs {
   target: SshTarget;
   /** The remote folder (default `~`). */
   path?: string;
+}
+
+/** `sshFileOp` arguments: SFTP file manager mutation (`mkdir`, `rename`, `remove`, `chmod`). */
+export interface SshFileOpArgs {
+  target: SshTarget;
+  op: "mkdir" | "rename" | "remove" | "chmod";
+  path: string;
+  to?: string;
+  isDir?: boolean;
+  mode?: string;
 }
 
 /** `sshForwardAdd` / `sshForwardCancel` arguments. */
@@ -428,6 +440,28 @@ const listInput = objectSchema<SshListArgs>((v, issues) => ({
   target: target(v, issues),
   path: configValue(v, "path", issues),
 }));
+
+const fileOpInput = objectSchema<SshFileOpArgs>((v, issues) => {
+  const op = (["mkdir", "rename", "remove", "chmod"] as const).find(
+    (k) => k === v.op,
+  );
+  if (!op) {
+    issues.push({
+      message: "op must be mkdir, rename, remove or chmod",
+      path: ["op"],
+    });
+  }
+  const to = configValue(v, "to", issues);
+  const mode = configValue(v, "mode", issues);
+  return {
+    target: target(v, issues),
+    op: op ?? "mkdir",
+    path: str(v, "path", issues, MAX_PATH),
+    ...(to ? { to } : {}),
+    ...(v.isDir === true ? { isDir: true } : {}),
+    ...(mode ? { mode } : {}),
+  };
+});
 
 const MAX_FAVORITE_FORWARDS = 32;
 
@@ -916,6 +950,44 @@ export class SshService {
     );
   }
 
+  /** Mutate a remote path (`mkdir`, `rename`, `remove`, `chmod`) over SFTP. */
+  async fileOp(req: SshFileOpArgs, owner = "main"): Promise<void> {
+    let batch: string;
+    try {
+      const op: SftpFileOp = req.op === "rename"
+        ? { op: "rename", path: req.path, to: req.to ?? "" }
+        : req.op === "chmod"
+        ? { op: "chmod", path: req.path, mode: req.mode ?? "" }
+        : req.op === "remove"
+        ? {
+          op: "remove",
+          path: req.path,
+          ...(req.isDir ? { isDir: true } : {}),
+        }
+        : { op: "mkdir", path: req.path };
+      batch = sftpFileOpBatch(op);
+    } catch (e) {
+      throw new DesktopCapError(
+        "ssh_failed",
+        e instanceof Error ? e.message : String(e),
+      );
+    }
+    const args = sftpArgv(req.target, this.#conn);
+    const r = await this.#capture("sftp", args, owner, {
+      timeoutMs: LIST_TIMEOUT_MS,
+      max: MAX_LISTING_TEXT,
+      what: `sftp ${req.op}`,
+      stdin: batch,
+    });
+    if (r.exitCode === 0) return;
+    throw new DesktopCapError(
+      "ssh_failed",
+      await this.#withAgentHint(
+        lastErrorLine(r.text) || `sftp ${req.op} failed`,
+      ),
+    );
+  }
+
   /**
    * Run `program` in a hidden PTY and answer its exit code and output (bounded to `max`, the
    * end kept). `stdin` is typed into it once it runs. Killed, and rejected, after `timeoutMs`.
@@ -1353,6 +1425,12 @@ export default defineDesktopExtension({
       timeoutMs: LIST_TIMEOUT_MS + 5_000,
       handler: (args: unknown, ctx): Promise<SshListing> =>
         getService(ctx).list(args as SshListArgs, ctx.windowId ?? "main"),
+    },
+    sshFileOp: {
+      input: fileOpInput,
+      timeoutMs: LIST_TIMEOUT_MS + 5_000,
+      handler: (args: unknown, ctx): Promise<void> =>
+        getService(ctx).fileOp(args as SshFileOpArgs, ctx.windowId ?? "main"),
     },
     sshCancel: {
       input: transferIdInput,
