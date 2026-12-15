@@ -93,6 +93,7 @@ import type {
 import type {
   SshCommand,
   SshDownloadArgs,
+  SshFileOpArgs,
   SshForwardArgs,
   SshForwardStatus,
   SshHostsResult,
@@ -228,6 +229,7 @@ import { isWindowsPage } from "./workspace/keys.ts";
 export type {
   SshCommand,
   SshDownloadArgs,
+  SshFileOpArgs,
   SshForwardArgs,
   SshForwardStatus,
   SshHostsResult,
@@ -435,6 +437,8 @@ export interface PtyBackend {
   sshDownload(args: SshDownloadArgs): Promise<SshTransferStarted>;
   /** List a remote folder (the download picker). */
   sshList(args: SshListArgs): Promise<SshListing>;
+  /** Mutate a remote path via SFTP (`mkdir`, `rename`, `remove`, `chmod`). */
+  sshFileOp?(args: SshFileOpArgs): Promise<void>;
   /** Stop a transfer; its final event has `error: "cancelled"`. */
   sshCancel(transferId: string): Promise<void>;
   /** Whether the target's shared connection is up, and the forwards added on it (`ssh -O check`). */
@@ -1209,6 +1213,9 @@ export function createDesktopBackend(
     },
     async sshList(args) {
       return await ssh.sshList(args);
+    },
+    async sshFileOp(args) {
+      await ssh.sshFileOp(args);
     },
     async sshCancel(transferId) {
       await ssh.sshCancel({ transferId });
@@ -2778,6 +2785,7 @@ export function createDemoBackend(): PtyBackend {
     sshUpload: (args) => ssh.sshUpload(args),
     sshDownload: (args) => ssh.sshDownload(args),
     sshList: (args) => ssh.sshList(args),
+    sshFileOp: (args) => ssh.sshFileOp(args),
     sshCancel: (transferId) => ssh.sshCancel(transferId),
     sshForwards: (target) => ssh.sshForwards(target),
     sshProbe: (target) => ssh.sshProbe(target),

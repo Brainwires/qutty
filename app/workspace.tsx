@@ -109,6 +109,12 @@ import {
 } from "../lib/workspace/themes.ts";
 import type { PaletteCommand } from "../lib/workspace/palette.ts";
 import { CommandPalette } from "./command-palette.tsx";
+import { tmuxControlCommand } from "../lib/tmux-control.ts";
+import {
+  buildProjectTemplate,
+  parseProjectTemplate,
+  serializeProjectTemplate,
+} from "../lib/workspace/project-template.ts";
 import {
   AttentionJumpBar,
   WorktreeLifecycleBar,
@@ -2691,6 +2697,92 @@ function WorkspaceView() {
         run: () => openFleetTile({ tab: "overview" }),
       },
       {
+        id: "tmux-control-attach",
+        title: "Attach tmux Control Mode (tmux -CC)",
+        category: "Terminal",
+        keywords: "tmux cc control mode multiplexer ssh",
+        run: () => {
+          const fid = stateRef.current.focusedId;
+          if (fid) {
+            managerRef.current?.writeText(fid, `${tmuxControlCommand()}\n`);
+          }
+        },
+      },
+      {
+        id: "project-template-load",
+        title: "Open Project Template (.qutty.json)",
+        category: "Tiles",
+        keywords: "qutty.json workspace template repo setup",
+        run: () => {
+          const mgr = managerRef.current;
+          if (!mgr?.backend.editor) return;
+          const fid = stateRef.current.focusedId;
+          const cwd = (fid ? tileCwds[fid]?.cwd : undefined) ??
+            stateRef.current.worktree?.path;
+          if (!cwd) return;
+          const tplPath = `${cwd.replace(/\/+$/, "")}/.qutty.json`;
+          void mgr.backend.editor.editorRead(tplPath).then((res) => {
+            if (!res.text) return;
+            const parsed = parseProjectTemplate(res.text);
+            if (!parsed.ok) return;
+            const tpl = parsed.template;
+            if (tpl.layout) {
+              run({ type: "setLayout", patch: { pattern: tpl.layout } });
+            }
+            for (const tile of tpl.tiles) {
+              if (tile.kind === "terminal") {
+                const tid = openTile();
+                if (tid && tile.command) {
+                  setTimeout(
+                    () => mgr.writeText(tid, `${tile.command}\n`),
+                    250,
+                  );
+                }
+              } else if (tile.kind === "web") {
+                openWebTile(tile.url);
+              } else if (tile.kind === "editor") {
+                openEditorTile({
+                  ...(tile.path
+                    ? {
+                      path: tile.path.startsWith("/")
+                        ? tile.path
+                        : `${cwd}/${tile.path}`,
+                    }
+                    : {}),
+                  ...(tile.mode ? { mode: tile.mode } : {}),
+                  root: cwd,
+                });
+              } else if (tile.kind === "scm") {
+                scmTiles.openForFocused();
+              } else if (tile.kind === "fleet") {
+                openFleetTile();
+              } else if (tile.kind === "agent") {
+                void agentTiles.openCoding({
+                  folder: tile.cwd ?? cwd,
+                  ...(tile.agent ? { agent: tile.agent } : {}),
+                  ...(tile.model ? { model: tile.model } : {}),
+                });
+              }
+            }
+          }).catch(() => {});
+        },
+      },
+      {
+        id: "project-template-export",
+        title: "Copy Workspace as .qutty.json Template",
+        category: "Tiles",
+        keywords: "qutty.json save export workspace template",
+        run: () => {
+          const tpl = buildProjectTemplate(
+            stateRef.current.terminals,
+            stateRef.current.settings.layout.pattern,
+          );
+          void globalThis.navigator?.clipboard?.writeText(
+            serializeProjectTemplate(tpl),
+          ).catch(() => {});
+        },
+      },
+      {
         id: "editor-open-code",
         title: "Editor: Open Built-in Code / Text Editor",
         category: "Terminal",
@@ -3599,6 +3691,20 @@ function WorkspaceView() {
           id={ssh.browseFor}
           manager={manager}
           onPick={(path) => void ssh.download(ssh.browseFor!, path)}
+          onEditRemote={(remotePath) => {
+            const tileId = ssh.browseFor!;
+            const profile = manager.profile(tileId);
+            if (profile?.kind !== "ssh") return;
+            ssh.closeBrowser();
+            void manager.backend.sshDownload({
+              target: profile.target,
+              remotePath,
+            }).then((started) => {
+              if (started.localPath) {
+                openEditorTile({ path: started.localPath, mode: "code" });
+              }
+            }).catch(() => {});
+          }}
           onClose={ssh.closeBrowser}
         />
       )}
@@ -3634,6 +3740,7 @@ function BrowserFor(props: {
   id: string;
   manager: TerminalManager;
   onPick(path: string): void;
+  onEditRemote?(path: string): void;
   onClose(): void;
 }) {
   const profile = props.manager.profile(props.id);
@@ -3644,6 +3751,7 @@ function BrowserFor(props: {
       target={profile.target}
       label={profile.label}
       onPick={props.onPick}
+      onEditRemote={props.onEditRemote}
       onClose={props.onClose}
     />
   );

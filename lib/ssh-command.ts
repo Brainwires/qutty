@@ -401,6 +401,39 @@ export function sftpListBatch(path: string): string {
   return `${p ? `cd ${sftpQuote(p)}\n` : ""}pwd\nls -la\nbye\n`;
 }
 
+/** One SFTP file-management mutation (`mkdir`, `rename`, `remove`, `chmod`). */
+export type SftpFileOp =
+  | { op: "mkdir"; path: string }
+  | { op: "rename"; path: string; to: string }
+  | { op: "remove"; path: string; isDir?: boolean }
+  | { op: "chmod"; path: string; mode: string };
+
+/** Build an `sftp -b -` batch script for a single remote file-manager operation. */
+export function sftpFileOpBatch(action: SftpFileOp): string {
+  const p = remoteOperandPath(action.path);
+  if (!p) throw new Error("Remote path is required.");
+  switch (action.op) {
+    case "mkdir":
+      return `mkdir ${sftpQuote(p)}\nbye\n`;
+    case "rename": {
+      const to = remoteOperandPath(action.to);
+      if (!to) throw new Error("Destination path is required.");
+      return `rename ${sftpQuote(p)} ${sftpQuote(to)}\nbye\n`;
+    }
+    case "remove":
+      return `${action.isDir ? "rmdir" : "rm"} ${sftpQuote(p)}\nbye\n`;
+    case "chmod": {
+      const mode = action.mode.trim();
+      if (!/^[0-7]{3,4}$/.test(mode)) {
+        throw new Error(
+          "Mode must be a 3- or 4-digit octal number (e.g. 755).",
+        );
+      }
+      return `chmod ${mode} ${sftpQuote(p)}\nbye\n`;
+    }
+  }
+}
+
 /** One entry of a remote directory. */
 export interface SshDirEntry {
   name: string;

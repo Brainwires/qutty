@@ -251,6 +251,35 @@ export function createDemoSsh(emit: (event: SshTransferEvent) => void) {
         ? Promise.resolve({ path, entries: [...entries] })
         : Promise.reject(new Error("No such file or directory"));
     },
+    sshFileOp(args: {
+      target: SshTarget;
+      op: "mkdir" | "rename" | "remove" | "chmod";
+      path: string;
+      to?: string;
+      isDir?: boolean;
+      mode?: string;
+    }): Promise<void> {
+      const clean = args.path.replace(/\/+$/, "");
+      const sep = clean.lastIndexOf("/");
+      const parent = sep > 0 ? clean.slice(0, sep) : "/home/demo";
+      const name = sep >= 0 ? clean.slice(sep + 1) : clean;
+      const list = DEMO_TREE[parent];
+      if (!list) return Promise.reject(new Error("No such file or directory"));
+      if (args.op === "mkdir") {
+        if (!list.some((e) => e.name === name)) {
+          list.push({ name, kind: "dir", size: 4096 });
+          DEMO_TREE[`${parent}/${name}`] = [];
+        }
+      } else if (args.op === "remove") {
+        const idx = list.findIndex((e) => e.name === name);
+        if (idx >= 0) list.splice(idx, 1);
+      } else if (args.op === "rename" && args.to) {
+        const newName = args.to.replace(/\/+$/, "").split("/").pop() ?? "";
+        const item = list.find((e) => e.name === name);
+        if (item && newName) item.name = newName;
+      }
+      return Promise.resolve();
+    },
     sshCancel(transferId: string): Promise<void> {
       const r = stop(transferId);
       if (r) {

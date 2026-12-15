@@ -21,6 +21,8 @@ export interface RemoteBrowserProps {
   label: string;
   /** Download this remote path (a file or a folder). */
   onPick(remotePath: string): void;
+  /** Download & open a remote file directly in Qutty's built-in Editor tile. */
+  onEditRemote?(remotePath: string): void;
   onClose(): void;
 }
 
@@ -33,6 +35,13 @@ export function RemoteBrowser(props: RemoteBrowserProps) {
   const [index, setIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [opMode, setOpMode] = useState<
+    | null
+    | { kind: "mkdir"; value: string }
+    | { kind: "rename"; from: string; value: string }
+    | { kind: "chmod"; path: string; value: string }
+  >(null);
+  const [opBusy, setOpBusy] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const open = async (path?: string) => {
@@ -73,6 +82,25 @@ export function RemoteBrowser(props: RemoteBrowserProps) {
   const up = () => {
     if (listing && listing.path !== "/") void open(parentRemote(listing.path));
   };
+  const runFileOp = async (
+    args: Omit<
+      Parameters<NonNullable<PtyBackend["sshFileOp"]>>[0],
+      "target"
+    >,
+  ) => {
+    if (!props.backend.sshFileOp || !listing) return;
+    setOpBusy(true);
+    setError(null);
+    try {
+      await props.backend.sshFileOp({ target: props.target, ...args });
+      setOpMode(null);
+      await open(listing.path);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setOpBusy(false);
+    }
+  };
 
   return (
     <Modal
@@ -110,7 +138,117 @@ export function RemoteBrowser(props: RemoteBrowserProps) {
           {listing?.path ?? "~"}
         </span>
         {loading && <span class="remote-loading">listing…</span>}
+        {props.backend.sshFileOp && listing && (
+          <span class="remote-sftp-ops">
+            <button
+              type="button"
+              class="btn-quiet"
+              data-testid="remote-mkdir"
+              disabled={opBusy}
+              onClick={() => setOpMode({ kind: "mkdir", value: "" })}
+            >
+              + Folder
+            </button>
+            {selected && (
+              <>
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  data-testid="remote-rename"
+                  disabled={opBusy}
+                  onClick={() =>
+                    setOpMode({
+                      kind: "rename",
+                      from: pathOf(selected),
+                      value: selected.name,
+                    })}
+                >
+                  Rename
+                </button>
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  data-testid="remote-chmod"
+                  disabled={opBusy}
+                  onClick={() =>
+                    setOpMode({
+                      kind: "chmod",
+                      path: pathOf(selected),
+                      value: "644",
+                    })}
+                >
+                  chmod
+                </button>
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  data-testid="remote-delete"
+                  disabled={opBusy}
+                  onClick={() =>
+                    void runFileOp({
+                      op: "remove",
+                      path: pathOf(selected),
+                      isDir: selected.kind === "dir",
+                    })}
+                >
+                  Delete
+                </button>
+              </>
+            )}
+          </span>
+        )}
       </div>
+      {opMode && listing && (
+        <form
+          class="remote-path"
+          data-testid="remote-op-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const val = opMode.value.trim();
+            if (!val) return;
+            if (opMode.kind === "mkdir") {
+              void runFileOp({
+                op: "mkdir",
+                path: joinRemote(listing.path, val),
+              });
+            } else if (opMode.kind === "rename") {
+              void runFileOp({
+                op: "rename",
+                path: opMode.from,
+                to: joinRemote(listing.path, val),
+              });
+            } else {
+              void runFileOp({ op: "chmod", path: opMode.path, mode: val });
+            }
+          }}
+        >
+          <input
+            type="text"
+            class="remote-op-input"
+            placeholder={opMode.kind === "mkdir"
+              ? "New folder name…"
+              : opMode.kind === "rename"
+              ? "New name…"
+              : "Octal mode (e.g. 755)…"}
+            value={opMode.value}
+            onInput={(e) =>
+              setOpMode({
+                ...opMode,
+                value: (e.currentTarget as HTMLInputElement).value,
+              })}
+          />
+          <button type="submit" class="btn-primary" disabled={opBusy}>
+            Apply
+          </button>
+          <button
+            type="button"
+            class="btn-quiet"
+            onClick={() => setOpMode(null)}
+          >
+            Cancel
+          </button>
+        </form>
+      )}
       {error && (
         <p class="form-error" role="alert" data-testid="remote-error">
           {error}
@@ -176,6 +314,17 @@ export function RemoteBrowser(props: RemoteBrowserProps) {
           >
             Cancel
           </button>
+          {props.onEditRemote && selected && selected.kind !== "dir" && (
+            <button
+              type="button"
+              class="btn-quiet"
+              data-testid="remote-edit"
+              title="Download this file and open it in Qutty's built-in Editor"
+              onClick={() => props.onEditRemote!(pathOf(selected))}
+            >
+              Edit in Qutty
+            </button>
+          )}
           <button
             type="button"
             class="btn-primary"
