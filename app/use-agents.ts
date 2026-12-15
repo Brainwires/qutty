@@ -16,6 +16,7 @@ import {
   type AnswerDetail,
   type PermissionDecision,
 } from "../lib/agent/adapter.ts";
+import type { AcpLaunchSpec } from "../lib/agent/acp-registry.ts";
 import { type FileList, MentionFiles } from "../lib/agent/mentions.ts";
 import type { PastSessions } from "../lib/agent/past-sessions.ts";
 import type { RevertResult } from "../lib/agent/changes.ts";
@@ -135,8 +136,12 @@ export class AgentStore {
   }
 
   /** Folder `cwd`'s past sessions on backend `agent` (the launch dialog). */
-  pastSessions(agent: AgentKind, cwd: string): Promise<PastSessions> {
-    return this.#backend.agentPastSessions(agent, cwd);
+  pastSessions(
+    agent: AgentKind,
+    cwd: string,
+    acp?: AcpLaunchSpec,
+  ): Promise<PastSessions> {
+    return this.#backend.agentPastSessions(agent, cwd, acp);
   }
 
   /** Save text to a file the user picks (Export conversation…). */
@@ -201,7 +206,8 @@ export class AgentStore {
   summaries(): AgentSummary[] {
     return [...this.#tiles].map(([id, s]) => ({
       id,
-      name: s.snap?.name ?? agentDefaultName(s.snap?.spec.agent),
+      name: s.snap?.name ??
+        agentDefaultName(s.snap?.spec.agent, s.snap?.spec.acp),
       group: this.#group(s),
       detail: this.#detail(s),
       harness: agentHarness(s.snap?.spec.agent),
@@ -263,6 +269,7 @@ export class AgentStore {
     try {
       const snap = await this.#backend.agentStart({
         ...(chat.agent ? { agent: chat.agent } : {}),
+        ...(chat.acp ? { acp: chat.acp } : {}),
         cwd: chat.cwd,
         ...(chat.model ? { model: chat.model } : {}),
         ...(chat.session ? { resumeId: chat.session } : {}),
@@ -273,7 +280,8 @@ export class AgentStore {
         ...(chat.agentMode ? { agentMode: chat.agentMode } : {}),
         ...(chat.sandbox ? { sandbox: true } : {}),
         ...(chat.agentId ? { attach: chat.agentId } : {}),
-        ...(entry.title && entry.title !== agentDefaultName(chat.agent)
+        ...(entry.title &&
+            entry.title !== agentDefaultName(chat.agent, chat.acp)
           ? { name: entry.title }
           : {}),
         ...(rows ? { rows } : {}),

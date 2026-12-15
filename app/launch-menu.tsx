@@ -43,6 +43,7 @@ import {
 } from "../lib/launcher.ts";
 import { isTintId } from "../lib/workspace/themes.ts";
 import type { AgentKind } from "../lib/agent/adapter.ts";
+import type { CustomAcpProvider } from "../lib/agent/acp-registry.ts";
 import type { InstallHost } from "../lib/install.ts";
 
 export interface LaunchMenuProps {
@@ -65,11 +66,17 @@ export interface LaunchMenuProps {
    * installed, Anthropic API with a saved key): a new agent tile (app/agent-tile.tsx) on that
    * backend; with a preset's id, one of the presets listed under its backend's row.
    */
-  onAgentChat?(agent: AgentKind, presetId?: string): void;
+  onAgentChat?(
+    agent: AgentKind,
+    presetId?: string,
+    acpProvider?: string,
+  ): void;
   /** An Anthropic API key is saved: offer Coding → Anthropic API. */
   apiKeyChat?: boolean;
   /** Settings → Agents → Presets: each a row under its backend's (`agent` absent: Claude Code's). */
   agentPresets?: readonly { id: string; name: string; agent?: AgentKind }[];
+  /** Settings → Agents → ACP Providers: custom ACP CLIs shown in the Coding submenu. */
+  acpProviders?: readonly CustomAcpProvider[];
   /** Web Browser → Bookmark Manager (app/bookmark-manager.tsx). */
   onBookmarks?(): void;
   /** Web Browser → History: the pages web tiles visited (app/history-dialog.tsx). */
@@ -177,6 +184,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
         ...(props.installHost ? { install: props.installHost } : {}),
         anthropic: props.apiKeyChat === true,
         ...(props.agentPresets ? { presets: props.agentPresets } : {}),
+        ...(props.acpProviders ? { acpProviders: props.acpProviders } : {}),
       }),
     [
       props.sections,
@@ -190,6 +198,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
       props.installHost,
       props.apiKeyChat === true,
       props.agentPresets,
+      props.acpProviders,
     ],
   );
   const openGroup = groups.find((g) => g.id === sub);
@@ -358,9 +367,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
       case "connections":
         return props.onConnections();
       case "agentChat":
-        return cmd.presetId === undefined
-          ? props.onAgentChat?.(cmd.agent)
-          : props.onAgentChat?.(cmd.agent, cmd.presetId);
+        return props.onAgentChat?.(cmd.agent, cmd.presetId, cmd.acpProvider);
       case "ollamaModels":
         return props.ollama?.onOpen();
     }

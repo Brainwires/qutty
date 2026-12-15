@@ -1554,6 +1554,26 @@ Deno.test("launcher: Coding ▸ Antigravity when `agy` is installed", () => {
         "Antigravity",
         "Qutty's chat view; Antigravity runs headless (agy acp)",
       ],
+      [
+        "agent-chat-gemini",
+        "Gemini CLI",
+        "Not installed: click to install Gemini CLI (API key)",
+      ],
+      [
+        "agent-chat-opencode",
+        "OpenCode",
+        "Not installed: click to install opencode",
+      ],
+      [
+        "agent-chat-goose",
+        "Goose",
+        "Not installed: click to install Goose",
+      ],
+      [
+        "agent-chat-aider",
+        "Aider",
+        "Not installed: click to install Aider",
+      ],
     ],
   );
   const row = rows[2];

@@ -284,7 +284,8 @@ import {
 import { revertFiles, shortPath } from "../lib/agent/changes.ts";
 import { folderFiles, pastSessions } from "./agent-past.ts";
 import { CodexAgentAdapter } from "./agent-codex.ts";
-import { AcpAgentAdapter, antigravityProfile } from "./agent-acp.ts";
+import { AcpAgentAdapter, acpProfileFor } from "./agent-acp.ts";
+import type { AcpLaunchSpec } from "../lib/agent/acp-registry.ts";
 import type { PastSessions } from "../lib/agent/past-sessions.ts";
 import type { FileList } from "../lib/agent/mentions.ts";
 import { ScreenDetector } from "../lib/hub/screen-detect.ts";
@@ -2632,17 +2633,27 @@ export default defineDesktopExtension({
       input: pastSessionsInput,
       handler: (args: unknown) =>
         asValidation(async (): Promise<PastSessions> => {
-          const { agent, cwd: raw } = args as { agent: AgentKind; cwd: string };
+          const { agent, cwd: raw, acp } = args as {
+            agent: AgentKind;
+            cwd: string;
+            acp?: AcpLaunchSpec;
+          };
           const home = homeDir() ?? "/";
           const cwd = await agentFolder(raw, home);
           return await pastSessions(agent, cwd, {
             home,
             configDir: Deno.env.get("CLAUDE_CONFIG_DIR"),
             codex: (c) => new CodexAgentAdapter({ env: {} }).listThreads(c),
-            antigravity: (c) =>
-              new AcpAgentAdapter({ profile: antigravityProfile, env: {} })
-                .listSessions(c),
-          });
+            acp: (kind, c, custom) => {
+              const profile = acpProfileFor({
+                agent: kind,
+                cwd: c,
+                ...(custom ? { acp: custom } : {}),
+              });
+              if (!profile) return Promise.resolve(undefined);
+              return new AcpAgentAdapter({ profile, env: {} }).listSessions(c);
+            },
+          }, acp);
         }),
     },
     /** A folder's files for the prompt box's `@` picker (git's list, else a walk). */

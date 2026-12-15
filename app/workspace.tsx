@@ -1138,10 +1138,17 @@ function WorkspaceView() {
   /** Ollama is known not to be installed (its rows offer an install). */
   const ollamaMissing = ollama.loaded && !ollama.status.installed;
   /** Coding → an agent tile on `agent`, or first its install when its tool is missing. */
-  const openChat = useCallback((agent?: AgentKind, presetId?: string) => {
+  const openChat = useCallback((
+    agent?: AgentKind,
+    presetId?: string,
+    acpProvider?: string,
+  ) => {
     const kind = agent ?? "claude";
-    const tool = kind === "claude" || kind === "codex"
+    const tool = kind === "claude" || kind === "codex" || kind === "gemini" ||
+        kind === "opencode" || kind === "goose" || kind === "aider"
       ? kind
+      : kind === "antigravity"
+      ? "agy"
       : kind === "ollama"
       ? "ollama"
       : undefined;
@@ -1161,7 +1168,12 @@ function WorkspaceView() {
           ...(presetId ? { presetId } : {}),
         },
       });
-    } else agentsRef.current?.openLaunch(agent, presetId);
+    } else {agentsRef.current?.openLaunch(
+        agent,
+        presetId,
+        undefined,
+        acpProvider,
+      );}
   }, [launcher.sections, ollamaMissing, installer.request]);
   /** Coding → "Ollama models…", or first Ollama's install. */
   const openOllamaModels = useCallback(() => {
@@ -2087,6 +2099,7 @@ function WorkspaceView() {
     agentChat: true,
     anthropic: agentTiles.apiKey,
     presets: state.settings.agentPresets,
+    acpProviders: state.settings.acpProviders,
     sourceControl: true,
     modalOpen,
     ...(pinInput ? { pin: pinInput } : {}),
@@ -2732,6 +2745,7 @@ function WorkspaceView() {
           onEditor: () => openEditorTile({ mode: "code" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
+          acpProviders: state.settings.acpProviders,
         }}
         onLaunchOpen={() => {
           launcher.refresh();
@@ -3211,6 +3225,8 @@ function WorkspaceView() {
           onLinks={(patch) => run({ type: "setLinks", patch })}
           onAgentPresets={(presets) =>
             run({ type: "setAgentPresets", presets })}
+          onAcpProviders={(providers) =>
+            run({ type: "setAcpProviders", providers })}
           onMonitor={(patch) => run({ type: "setMonitor", patch })}
           onScm={(patch) => run({ type: "setScm", patch })}
           {...(windowClose.guarded

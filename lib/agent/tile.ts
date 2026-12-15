@@ -12,9 +12,11 @@ import {
   AGENT_KINDS,
   type AgentKind,
   type AgentModeInfo,
+  isAcpAgent,
   PERMISSION_MODES,
   type PermissionMode,
 } from "./adapter.ts";
+import { type AcpLaunchSpec, sanitizeAcpLaunch } from "./acp-registry.ts";
 import { isAgentMode } from "./acp.ts";
 import { CLAUDE_EFFORTS, isModelName, isSessionId } from "./claude-stream.ts";
 import type { Transcript } from "./transcript.ts";
@@ -25,6 +27,8 @@ import { cleanSystemPrompt, cleanTools, MAX_PRESET_NAME } from "./presets.ts";
 export interface AgentChat {
   /** The backend (absent: Claude Code). */
   agent?: AgentKind;
+  /** Runtime launch details when `agent === "acp"` (a custom ACP provider). */
+  acp?: AcpLaunchSpec;
   /** Its working folder (`~` until the backend says where). */
   cwd: string;
   /** The model alias picked in the header (absent: the user's default). */
@@ -63,6 +67,7 @@ export function sanitizeChat(raw: unknown): AgentChat | undefined {
   }
   const mode = PERMISSION_MODES.find((m) => m === r.mode);
   const agent = AGENT_KINDS.find((k) => k === r.agent);
+  const acp = agent === "acp" ? sanitizeAcpLaunch(r.acp) : undefined;
   const systemPrompt = cleanSystemPrompt(r.systemPrompt);
   const allowedTools = cleanTools(r.allowedTools);
   const preset = typeof r.preset === "string"
@@ -70,6 +75,7 @@ export function sanitizeChat(raw: unknown): AgentChat | undefined {
     : "";
   return {
     ...(agent && agent !== "claude" ? { agent } : {}),
+    ...(acp ? { acp } : {}),
     cwd: r.cwd,
     ...(typeof r.model === "string" && isModelName(r.model)
       ? { model: r.model }
@@ -144,15 +150,16 @@ export function agentModes(
   agent: AgentKind | undefined,
   listed?: readonly AgentModeInfo[],
 ): readonly AgentModeInfo[] | undefined {
-  if (agent !== "antigravity") return undefined;
-  return listed && listed.length > 0 ? listed : ANTIGRAVITY_MODES;
+  if (!isAcpAgent(agent)) return undefined;
+  if (listed && listed.length > 0) return listed;
+  return agent === "antigravity" ? ANTIGRAVITY_MODES : undefined;
 }
 
 /**
  * The efforts the header's effort pill offers (`""` first: the backend's default): Claude Code's
  * `--effort` levels, the Codex model's `supportedReasoningEfforts` (the picked model's, else the
- * first listed's), the thinking levels an Antigravity session lists, none for the in-process
- * backends (no pill).
+ * first listed's), the thinking levels an ACP session lists, none for the in-process backends
+ * (no pill).
  */
 export function agentEfforts(
   agent: AgentKind | undefined,
@@ -170,6 +177,13 @@ export function agentEfforts(
     case "antigravity": {
       const own = listed?.find((m) => m.efforts);
       return ["", ...(own?.efforts ?? ANTIGRAVITY_EFFORTS)];
+    }
+    case "gemini":
+    case "opencode":
+    case "goose":
+    case "acp": {
+      const own = listed?.find((m) => m.efforts);
+      return own?.efforts ? ["", ...own.efforts] : [];
     }
     default:
       return [];
@@ -201,6 +215,24 @@ export function loginCommand(
         program: "agy",
         args: ["acp", "--login"],
         label: "Antigravity login",
+      };
+    case "opencode":
+      return {
+        program: "opencode",
+        args: ["acp", "--login"],
+        label: "OpenCode login",
+      };
+    case "goose":
+      return {
+        program: "goose",
+        args: ["configure"],
+        label: "Goose configure",
+      };
+    case "gemini":
+      return {
+        program: "gemini",
+        args: [],
+        label: "Gemini CLI login",
       };
     default:
       return undefined;

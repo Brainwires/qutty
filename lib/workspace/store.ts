@@ -68,6 +68,10 @@ import {
 } from "../hub/notify-prefs.ts";
 import { DEFAULT_LINKS, type LinkSettings, sanitizeLinks } from "../links.ts";
 import { type AgentPreset, sanitizePresets } from "../agent/presets.ts";
+import {
+  type CustomAcpProvider,
+  sanitizeAcpProviders,
+} from "../agent/acp-registry.ts";
 import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
@@ -349,6 +353,8 @@ export interface Settings extends FontSettings {
   sharedZoom: number;
   /** Settings → Agents → Presets: agent tile roles, picked in the `+` menu (lib/agent/presets.ts). */
   agentPresets: AgentPreset[];
+  /** Settings → Agents → ACP Providers: custom ACP CLI harnesses (lib/agent/acp-registry.ts). */
+  acpProviders: CustomAcpProvider[];
   /**
    * Settings → Agents → Waiting agents: the app icon's badge (the Dock on macOS) counts the tiles
    * whose agent waits for the user (lib/hub/badge.ts).
@@ -568,6 +574,7 @@ export type WorkspaceAction =
   | { type: "setLinks"; patch: Partial<LinkSettings> }
   /** Settings → Agents → Presets: the whole list. */
   | { type: "setAgentPresets"; presets: unknown }
+  | { type: "setAcpProviders"; providers: unknown }
   | { type: "setMonitor"; patch: Partial<MonitorSettings> }
   | { type: "setScm"; patch: Partial<ScmSettings> }
   /** This workspace was opened for a worktree (`null`: it is an ordinary one). */
@@ -625,6 +632,7 @@ export const DEFAULT_SETTINGS: Settings = {
   zoomTogether: false,
   sharedZoom: 1,
   agentPresets: [],
+  acpProviders: [],
   dockBadge: true,
   notifyAgents: true,
   bounceForPermission: false,
@@ -670,6 +678,11 @@ function cloneSettings(s: Settings): Settings {
     agentPresets: s.agentPresets.map((p) => ({
       ...p,
       ...(p.allowedTools ? { allowedTools: [...p.allowedTools] } : {}),
+    })),
+    acpProviders: s.acpProviders.map((p) => ({
+      ...p,
+      args: [...p.args],
+      ...(p.env ? { env: { ...p.env } } : {}),
     })),
     ollama: {
       ...s.ollama,
@@ -844,6 +857,9 @@ export function sanitizeSettings(
   }
   if (r.agentPresets !== undefined) {
     out.agentPresets = sanitizePresets(r.agentPresets);
+  }
+  if (r.acpProviders !== undefined) {
+    out.acpProviders = sanitizeAcpProviders(r.acpProviders);
   }
   if (r.toursSeen !== undefined) {
     out.toursSeen = sanitizeToursSeen(r.toursSeen);
@@ -1795,6 +1811,16 @@ function reduceCore(
         return state;
       }
       return { ...state, settings: { ...state.settings, agentPresets } };
+    }
+    case "setAcpProviders": {
+      const acpProviders = sanitizeAcpProviders(action.providers);
+      if (
+        JSON.stringify(acpProviders) ===
+          JSON.stringify(state.settings.acpProviders)
+      ) {
+        return state;
+      }
+      return { ...state, settings: { ...state.settings, acpProviders } };
     }
     case "setMonitor": {
       const monitor = sanitizeMonitor(action.patch, state.settings.monitor);

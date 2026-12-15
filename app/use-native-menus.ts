@@ -65,6 +65,7 @@ import {
   type LaunchSection,
 } from "../lib/launcher.ts";
 import type { AgentKind } from "../lib/agent/adapter.ts";
+import type { CustomAcpProvider } from "../lib/agent/acp-registry.ts";
 import type { InstallHost } from "../lib/install.ts";
 
 /**
@@ -103,6 +104,7 @@ export interface NativeMenuHandlers {
   openAgentChat(
     agent?: Exclude<AgentKind, "claude">,
     presetId?: string,
+    acpProvider?: string,
   ): void;
   /** View → Source Control, New Tile With → Source Control / Worktrees… */
   openSourceControl(show?: "worktrees"): void;
@@ -149,6 +151,8 @@ export interface NativeMenusOptions {
   anthropic?: boolean;
   /** Coding: Settings → Agents → Presets. */
   presets?: readonly { id: string; name: string; agent?: AgentKind }[];
+  /** Coding: Settings → Agents → ACP Providers. */
+  acpProviders?: readonly CustomAcpProvider[];
   /** "Source Control" and "Worktrees…" in the launch submenu. */
   sourceControl?: boolean;
   /** A modal dialog has the keyboard. */
@@ -276,6 +280,7 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
         agentChat: opts.agentChat,
         anthropic: opts.anthropic === true,
         ...(opts.presets ? { presets: opts.presets } : {}),
+        ...(opts.acpProviders ? { acpProviders: opts.acpProviders } : {}),
         sourceControl: opts.sourceControl === true,
       }),
     [
@@ -289,6 +294,7 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
       opts.agentChat,
       opts.anthropic,
       opts.presets,
+      opts.acpProviders,
       opts.sourceControl,
     ],
   );
@@ -382,7 +388,11 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
         case "moveTile":
           return h.moveTile(action.to);
         case "agentChat":
-          return h.openAgentChat(action.agent, action.presetId);
+          return h.openAgentChat(
+            action.agent,
+            action.presetId,
+            action.acpProvider,
+          );
         case "zoomTogether":
           return h.toggleZoomTogether();
         case "alwaysOnTop":

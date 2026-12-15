@@ -177,9 +177,9 @@ export function AgentPresetsSection(
                 });
               }}
             >
-              {AGENT_KINDS.map((k) => (
-                <option value={k} key={k}>{agentLabel(k)}</option>
-              ))}
+              {AGENT_KINDS.filter((k) =>
+                k !== "acp"
+              ).map((k) => <option value={k} key={k}>{agentLabel(k)}</option>)}
             </select>
           </label>
           <label class="field">

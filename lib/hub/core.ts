@@ -33,6 +33,7 @@ import {
 import type { ScrollbackPage } from "./mirror.ts";
 import { clipOutputChunk, HubEventStream } from "./events.ts";
 import type { TileWorktree } from "../scm/worktree-info.ts";
+import type { AgentKind } from "../agent/adapter.ts";
 import { type WebTileReport, WebTiles } from "./web-tiles.ts";
 import type { PageRequest } from "../web/page-script.ts";
 
@@ -100,7 +101,7 @@ export type ControlCommand =
  */
 export interface CodingCommand {
   kind: "coding";
-  agent?: "claude" | "codex" | "antigravity" | "ollama" | "anthropic";
+  agent?: AgentKind;
   folder: string;
   preset?: string;
   model?: string;

@@ -21,7 +21,15 @@ import type {
 import { terminalFontOptions } from "../lib/workspace/fonts.ts";
 import type { ColorTheme } from "../lib/workspace/themes.ts";
 import { withSkinFont } from "../lib/skins/skin.ts";
-import { agentDefaultName, type AgentKind } from "../lib/agent/adapter.ts";
+import {
+  agentDefaultName,
+  type AgentKind,
+  isAcpAgent,
+} from "../lib/agent/adapter.ts";
+import {
+  type AcpLaunchSpec,
+  toAcpLaunchSpec,
+} from "../lib/agent/acp-registry.ts";
 import { type AgentStore, type AgentSummary, useAgents } from "./use-agents.ts";
 import { AgentLaunchDialog, type AgentTileHooks } from "./agent-tile.tsx";
 import type { AgentChat } from "../lib/agent/tile.ts";
@@ -49,7 +57,12 @@ export interface AgentTilesView {
    * "Claude Code (chat)" (or another backend's, or one of their presets): ask for the folder,
    * then open the tile (as tile `tileId` when given: a saved layout's place for it).
    */
-  openLaunch(agent?: AgentKind, presetId?: string, tileId?: string): void;
+  openLaunch(
+    agent?: AgentKind,
+    presetId?: string,
+    tileId?: string,
+    acpProvider?: string,
+  ): void;
   /**
    * A saved layout's Coding tile (lib/workspace/arrangement.ts): open tile `id` in `cwd` on
    * `agent`, with the preset named `preset` (by name; none when it is gone). No folder question.
@@ -201,14 +214,25 @@ export function useAgentTiles(o: {
   });
 
   const [asking, setAsking] = useState<
-    { cwd: string; agent?: AgentKind; preset?: string; tileId?: string } | null
+    {
+      cwd: string;
+      agent?: AgentKind;
+      preset?: string;
+      tileId?: string;
+      acp?: AcpLaunchSpec;
+    } | null
   >(null);
   const { manager, state, worktree } = o;
   const openLaunch = useCallback((
     agent?: AgentKind,
     preset?: string,
     tileId?: string,
+    acpProviderId?: string,
   ) => {
+    const provider = agent === "acp" && acpProviderId
+      ? state.settings.acpProviders.find((p) => p.id === acpProviderId)
+      : undefined;
+    const acp = provider ? toAcpLaunchSpec(provider) : undefined;
     // In a worktree workspace a folder outside the worktree gives way to the worktree's.
     const ask = (asked: string) => {
       const cwd = worktree && !isInside(asked, worktree) && asked !== worktree
@@ -219,6 +243,7 @@ export function useAgentTiles(o: {
         ...(agent && agent !== "claude" ? { agent } : {}),
         ...(preset ? { preset } : {}),
         ...(tileId ? { tileId } : {}),
+        ...(acp ? { acp } : {}),
       });
     };
     // The folder of the focused tile when it is known (shell marks, OSC 7, the process's), else
@@ -230,7 +255,13 @@ export function useAgentTiles(o: {
       (cwd) => ask(cwd ?? "~"),
       () => ask("~"),
     );
-  }, [manager, state.terminals, state.focusedId, worktree]);
+  }, [
+    manager,
+    state.terminals,
+    state.focusedId,
+    state.settings.acpProviders,
+    worktree,
+  ]);
 
   const [apiKey, setApiKey] = useState(false);
   const { backend } = o;
@@ -427,6 +458,46 @@ export function useAgentTiles(o: {
             cwd,
             sandbox: false,
           });
+        } else if (agent === "gemini") {
+          openTile({
+            kind: "agent",
+            program: "gemini",
+            name: "gemini",
+            label: "Gemini CLI",
+            args: [],
+            cwd,
+            sandbox: false,
+          });
+        } else if (agent === "opencode") {
+          openTile({
+            kind: "agent",
+            program: "opencode",
+            name: "opencode",
+            label: "OpenCode",
+            args: [],
+            cwd,
+            sandbox: false,
+          });
+        } else if (agent === "goose") {
+          openTile({
+            kind: "agent",
+            program: "goose",
+            name: "goose",
+            label: "Goose",
+            args: ["session"],
+            cwd,
+            sandbox: false,
+          });
+        } else if (agent === "aider") {
+          openTile({
+            kind: "agent",
+            program: "aider",
+            name: "aider",
+            label: "Aider",
+            args: [],
+            cwd,
+            sandbox: false,
+          });
         } else if (agent === "claude") {
           openTile({
             kind: "agent",
@@ -574,14 +645,15 @@ export function useAgentTiles(o: {
     <AgentLaunchDialog
       initialCwd={asking.cwd}
       {...(asking.agent ? { agent: asking.agent } : {})}
+      {...(asking.acp ? { acp: asking.acp } : {})}
       presets={presets.filter((p) => p.agent === asking.agent)}
       {...(asking.preset ? { initialPreset: asking.preset } : {})}
       {...(store &&
           (asking.agent === undefined || asking.agent === "codex" ||
-            asking.agent === "antigravity")
+            isAcpAgent(asking.agent))
         ? {
           listPast: (cwd: string) =>
-            store.pastSessions(asking.agent ?? "claude", cwd),
+            store.pastSessions(asking.agent ?? "claude", cwd, asking.acp),
         }
         : {})}
       worktrees={backend?.kind === "desktop"}
@@ -602,13 +674,14 @@ export function useAgentTiles(o: {
           folder,
           asking.agent,
           presets.find((p) => p.id === presetId),
+          asking.acp,
         );
         run({
           type: "add",
           id: asking.tileId ?? o.nextId(),
           now: Date.now(),
           chat: choice?.resume ? { ...chat, session: choice.resume } : chat,
-          title: agentDefaultName(asking.agent),
+          title: agentDefaultName(asking.agent, asking.acp),
         });
         return undefined;
       }}
@@ -665,8 +738,13 @@ function presetChat(
   cwd: string,
   agent: AgentKind | undefined,
   preset: AgentPreset | undefined,
+  acp?: AcpLaunchSpec,
 ): AgentChat {
-  const base: AgentChat = { cwd, ...(agent ? { agent } : {}) };
+  const base: AgentChat = {
+    cwd,
+    ...(agent ? { agent } : {}),
+    ...(acp ? { acp } : {}),
+  };
   if (!preset) return base;
   return {
     ...base,
