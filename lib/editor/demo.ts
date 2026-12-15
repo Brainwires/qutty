@@ -5,11 +5,44 @@ import {
   type EditorFileData,
   isBinaryBytes,
 } from "./types.ts";
+import { findInText, type FindOptions } from "./syntax.ts";
+import {
+  type EditorReference,
+  type EditorSymbol,
+  extractFileSymbols,
+  findReferencesInText,
+  fuzzyScore,
+  type ProjectSearchHit,
+} from "./symbols.ts";
 
 export interface EditorBackend {
   editorRead(path: string): Promise<EditorFileData>;
-  editorWrite(path: string, base64: string): Promise<{ size: number }>;
+  editorStat?(
+    path: string,
+  ): Promise<{ exists: boolean; size?: number; mtimeMs?: number }>;
+  editorWrite(
+    path: string,
+    base64: string,
+  ): Promise<{ size: number; mtimeMs?: number }>;
+  editorCreateFile?(path: string): Promise<{ path: string }>;
+  editorCreateDir?(path: string): Promise<{ path: string }>;
+  editorRename?(from: string, to: string): Promise<{ path: string }>;
+  editorDelete?(path: string): Promise<{ ok: true }>;
   editorListDir(path: string): Promise<EditorDirEntry[]>;
+  editorListFiles?(root: string): Promise<string[]>;
+  editorSearch?(
+    root: string,
+    query: string,
+    opts?: FindOptions,
+  ): Promise<ProjectSearchHit[]>;
+  editorFindReferences?(
+    root: string,
+    symbol: string,
+  ): Promise<EditorReference[]>;
+  editorWorkspaceSymbols?(
+    root: string,
+    query: string,
+  ): Promise<EditorSymbol[]>;
 }
 
 const enc = new TextEncoder();
@@ -33,7 +66,19 @@ export function createDemoEditor(): EditorBackend {
     [
       "/workspace/README.md",
       enc.encode(
-        "# Qutty Workspace\n\nWelcome to the **built-in** Qutty editor.\n\n- Code editor\n- Markdown preview & WYSIWYG\n- Hex viewer / editor\n",
+        "# Qutty Workspace\n\nWelcome to the **built-in** Qutty editor.\n\n- Code editor with syntax highlighting\n- Find All References & Go to Definition\n- Markdown preview & WYSIWYG\n- Hex viewer / editor\n",
+      ),
+    ],
+    [
+      "/workspace/src/main.ts",
+      enc.encode(
+        'import { greetUser } from "./greet.ts";\n\nexport function runApp(name: string): string {\n  return greetUser(name);\n}\n',
+      ),
+    ],
+    [
+      "/workspace/src/greet.ts",
+      enc.encode(
+        "export function greetUser(name: string): string {\n  return `Hello, ${name}!`;\n}\n",
       ),
     ],
     [
@@ -63,6 +108,10 @@ export function createDemoEditor(): EditorBackend {
     ],
   ]);
 
+  const mtimes = new Map<string, number>();
+  const now = Date.now();
+  for (const k of files.keys()) mtimes.set(k, now);
+
   return {
     editorRead(path) {
       const bytes = files.get(path);
@@ -74,24 +123,127 @@ export function createDemoEditor(): EditorBackend {
         binary,
         ...(binary ? {} : { text: dec.decode(bytes) }),
         base64: toB64(bytes),
-        mtimeMs: Date.now(),
+        mtimeMs: mtimes.get(path) ?? Date.now(),
+      });
+    },
+    editorStat(path) {
+      const bytes = files.get(path);
+      if (!bytes) return Promise.resolve({ exists: false });
+      return Promise.resolve({
+        exists: true,
+        size: bytes.length,
+        mtimeMs: mtimes.get(path),
       });
     },
     editorWrite(path, base64) {
       const bytes = fromB64(base64);
+      const t = Date.now();
       files.set(path, bytes);
-      return Promise.resolve({ size: bytes.length });
+      mtimes.set(path, t);
+      return Promise.resolve({ size: bytes.length, mtimeMs: t });
+    },
+    editorCreateFile(path) {
+      if (files.has(path)) {
+        return Promise.reject(new Error(`Already exists: ${path}`));
+      }
+      files.set(path, new Uint8Array(0));
+      mtimes.set(path, Date.now());
+      return Promise.resolve({ path });
+    },
+    editorCreateDir(path) {
+      return Promise.resolve({ path });
+    },
+    editorRename(from, to) {
+      const bytes = files.get(from);
+      if (!bytes) return Promise.reject(new Error(`File not found: ${from}`));
+      files.delete(from);
+      files.set(to, bytes);
+      mtimes.set(to, Date.now());
+      return Promise.resolve({ path: to });
+    },
+    editorDelete(path) {
+      files.delete(path);
+      mtimes.delete(path);
+      return Promise.resolve({ ok: true });
     },
     editorListDir(path) {
       const prefix = path.replace(/\/+$/, "") || "/workspace";
-      const out: EditorDirEntry[] = [];
+      const out = new Map<string, EditorDirEntry>();
       for (const p of files.keys()) {
-        if (p.startsWith(`${prefix}/`) || prefix === "/workspace") {
-          const name = p.slice(p.lastIndexOf("/") + 1);
-          out.push({ name, path: p, isDir: false });
+        if (!p.startsWith(`${prefix}/`)) continue;
+        const rest = p.slice(prefix.length + 1);
+        const slash = rest.indexOf("/");
+        if (slash >= 0) {
+          const dirName = rest.slice(0, slash);
+          const dirFull = `${prefix}/${dirName}`;
+          out.set(dirFull, { name: dirName, path: dirFull, isDir: true });
+        } else {
+          out.set(p, { name: rest, path: p, isDir: false });
         }
       }
-      return Promise.resolve(out.sort((a, b) => a.name.localeCompare(b.name)));
+      return Promise.resolve(
+        [...out.values()].sort((a, b) =>
+          a.isDir !== b.isDir
+            ? (a.isDir ? -1 : 1)
+            : a.name.localeCompare(b.name)
+        ),
+      );
+    },
+    editorListFiles(root) {
+      const prefix = root.replace(/\/+$/, "") || "/workspace";
+      const out: string[] = [];
+      for (const p of files.keys()) {
+        if (p.startsWith(`${prefix}/`)) out.push(p.slice(prefix.length + 1));
+      }
+      return Promise.resolve(out.sort());
+    },
+    editorSearch(root, query, opts) {
+      const prefix = root.replace(/\/+$/, "") || "/workspace";
+      const hits: ProjectSearchHit[] = [];
+      for (const [p, bytes] of files.entries()) {
+        if (!p.startsWith(`${prefix}/`) || isBinaryBytes(bytes, p)) continue;
+        const text = dec.decode(bytes);
+        const lines = text.split(/\r?\n/);
+        for (const m of findInText(text, query, opts)) {
+          hits.push({
+            path: p,
+            line: m.line,
+            col: m.col,
+            preview: (lines[m.line - 1] ?? "").trim(),
+          });
+        }
+      }
+      return Promise.resolve(hits);
+    },
+    editorFindReferences(root, symbol) {
+      const prefix = root.replace(/\/+$/, "") || "/workspace";
+      const refs: EditorReference[] = [];
+      for (const [p, bytes] of files.entries()) {
+        if (!p.startsWith(`${prefix}/`) || isBinaryBytes(bytes, p)) continue;
+        refs.push(...findReferencesInText(dec.decode(bytes), p, symbol));
+      }
+      const rank = (r: EditorReference["role"]) =>
+        r === "definition" ? 0 : r === "reference" ? 1 : 2;
+      refs.sort((a, b) =>
+        rank(a.role) - rank(b.role) || a.path.localeCompare(b.path) ||
+        a.line - b.line
+      );
+      return Promise.resolve(refs);
+    },
+    editorWorkspaceSymbols(root, query) {
+      const prefix = root.replace(/\/+$/, "") || "/workspace";
+      const scored: { sym: EditorSymbol; score: number }[] = [];
+      for (const [p, bytes] of files.entries()) {
+        if (!p.startsWith(`${prefix}/`) || isBinaryBytes(bytes, p)) continue;
+        for (const sym of extractFileSymbols(dec.decode(bytes), p)) {
+          const s = query.trim() ? fuzzyScore(query, sym.name) : 0;
+          if (s >= 0) scored.push({ sym, score: s });
+        }
+      }
+      scored.sort((a, b) =>
+        b.score - a.score || a.sym.name.localeCompare(b.sym.name)
+      );
+      return Promise.resolve(scored.map((x) => x.sym));
     },
   };
 }
