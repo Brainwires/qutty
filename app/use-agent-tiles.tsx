@@ -9,6 +9,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "denext";
 import { isInside } from "../lib/agent/changes.ts";
+import {
+  buildForkContextPrompt,
+  sliceTranscriptThrough,
+  type TurnCheckpoint,
+} from "../lib/agent/timeline.ts";
 import { isAbsolutePath } from "../lib/os-path.ts";
 import type { ReactNode } from "denext";
 import type { PtyBackend } from "../lib/pty-client.ts";
@@ -520,6 +525,27 @@ export function useAgentTiles(o: {
         dispatch({ type: "title", id, title: got });
       },
       close: closeTile,
+      forkFrom: (sourceTileId: string, turn: TurnCheckpoint) => {
+        const src = state.terminals.find((e) => e.id === sourceTileId);
+        if (!src?.chat) return;
+        const rows = store.rows(sourceTileId);
+        const sliced = sliceTranscriptThrough(rows, turn.lastRowId);
+        const newId = o.nextId();
+        store.restored(newId, sliced);
+        const { session: _s, agentId: _a, ...restChat } = src.chat;
+        run({
+          type: "add",
+          id: newId,
+          now: Date.now(),
+          chat: restChat,
+          after: sourceTileId,
+          title: `${src.title} (fork #${turn.index})`,
+        });
+        const handoff = buildForkContextPrompt(rows, turn.lastRowId);
+        setTimeout(() => {
+          store.insert(newId, `${handoff}\n\nContinue from here: `);
+        }, 200);
+      },
       ...(o.openInEditor ? { openInEditor: o.openInEditor } : {}),
       ...(o.dictation ? { dictation: o.dictation } : {}),
       ...(o.speech ? { speech: o.speech } : {}),

@@ -184,6 +184,12 @@ import { type AgentStore, type AgentTileState } from "./use-agents.ts";
 import { Modal } from "./modal.tsx";
 import { AgentAvatar } from "./agent-avatar.tsx";
 import { ChangesView, diffClass } from "./agent-changes.tsx";
+import { TimelineView } from "./agent-timeline.tsx";
+import {
+  extractTurnCheckpoints,
+  rewindTargetsAtTurn,
+  type TurnCheckpoint,
+} from "../lib/agent/timeline.ts";
 import {
   type Capture,
   type Dictation,
@@ -231,6 +237,8 @@ export interface AgentTileHooks {
   capture?: Capture;
   /** Read recent output from the workspace's most recently active terminal tile (`@terminal`). */
   readTerminalContext?: () => { title: string; text: string } | null;
+  /** Fork a Coding tile from a specific turn checkpoint into a sibling Coding tile. */
+  forkFrom?: (tileId: string, turn: TurnCheckpoint) => void;
 }
 
 /** The selector of agent tile `id`'s prompt box. */
@@ -1071,13 +1079,19 @@ export function AgentBody(
   const elapsed = useElapsed(t?.running ? t.turnStartedAt : undefined);
   const reply = lastReply(t?.rows ?? []);
   const cwd = t?.cwd ?? entry.chat?.cwd;
-  const [tab, setTab] = useState<"log" | "changes">("log");
+  const [tab, setTab] = useState<"log" | "changes" | "timeline">("log");
   // Every file the session changed, and those left to review (the Changes tab's).
   const changedAny = t ? sessionChanges(t.rows, cwd).length > 0 : false;
   const pending = t && changedAny
     ? sessionChanges(t.rows, cwd, state?.reviewed)
     : [];
+  const turns = useMemo(
+    () => extractTurnCheckpoints(t?.rows ?? [], cwd, t?.running ?? false),
+    [t?.rows, cwd, t?.running],
+  );
   const showChanges = tab === "changes" && changedAny;
+  const showTimeline = tab === "timeline" && turns.length > 0;
+  const showTabs = changedAny || turns.length > 0;
   const agent = agentOf(entry, state);
   const banner = t ? bannerText(t, Date.now()) : undefined;
 
@@ -1113,7 +1127,7 @@ export function AgentBody(
         }
       }}
     >
-      {find.open && !showChanges && (
+      {find.open && !showChanges && !showTimeline && (
         <FindBar
           query={find.query}
           index={matchIndex}
@@ -1124,34 +1138,49 @@ export function AgentBody(
           onClose={closeFind}
         />
       )}
-      {changedAny && (
+      {showTabs && (
         <div class="agent-tabs" role="tablist" data-testid="agent-tabs">
           <button
             type="button"
             role="tab"
             class="agent-tab"
-            aria-selected={!showChanges}
+            aria-selected={!showChanges && !showTimeline}
             data-testid="agent-tab-log"
             onClick={() =>
               setTab("log")}
           >
             Transcript
           </button>
-          <button
-            type="button"
-            role="tab"
-            class="agent-tab"
-            aria-selected={showChanges}
-            data-testid="agent-tab-changes"
-            data-count={String(pending.length)}
-            onClick={() =>
-              setTab("changes")}
-          >
-            Changes
-            {pending.length > 0 && (
-              <span class="agent-tab-count">{pending.length}</span>
-            )}
-          </button>
+          {changedAny && (
+            <button
+              type="button"
+              role="tab"
+              class="agent-tab"
+              aria-selected={showChanges}
+              data-testid="agent-tab-changes"
+              data-count={String(pending.length)}
+              onClick={() => setTab("changes")}
+            >
+              Changes
+              {pending.length > 0 && (
+                <span class="agent-tab-count">{pending.length}</span>
+              )}
+            </button>
+          )}
+          {turns.length > 0 && (
+            <button
+              type="button"
+              role="tab"
+              class="agent-tab"
+              aria-selected={showTimeline}
+              data-testid="agent-tab-timeline"
+              data-count={String(turns.length)}
+              onClick={() => setTab("timeline")}
+            >
+              Timeline
+              <span class="agent-tab-count">{turns.length}</span>
+            </button>
+          )}
         </div>
       )}
       {banner && (
@@ -1190,12 +1219,51 @@ export function AgentBody(
           />
         </div>
       )}
+      {showTimeline && (
+        <div class="agent-scroll" data-testid="agent-timeline-scroll">
+          <TimelineView
+            turns={turns}
+            onJump={(rowId) => {
+              setTab("log");
+              requestAnimationFrame(() => {
+                logRef.current?.querySelector<HTMLElement>(
+                  `[data-row="${CSS.escape(rowId)}"]`,
+                )?.scrollIntoView({ block: "center" });
+              });
+            }}
+            {...(hooks.forkFrom
+              ? {
+                onFork: (turn) =>
+                  hooks.forkFrom!(id, turn),
+              }
+              : {})}
+            onRewind={async (turn) => {
+              const targets = rewindTargetsAtTurn(
+                t?.rows ?? [],
+                turn.rowId,
+                cwd,
+              );
+              if (targets.length === 0) {
+                return "No file edits to rewind.";
+              }
+              const res = await hooks.store.revertTargets(id, targets);
+              const okCount = res.filter((r) =>
+                r.ok
+              ).length;
+              const failCount = res.length - okCount;
+              return failCount === 0
+                ? `Rewound ${okCount} ${okCount === 1 ? "file" : "files"}`
+                : `Rewound ${okCount}/${res.length} files (${failCount} skipped)`;
+            }}
+          />
+        </div>
+      )}
       <div
         class="agent-scroll"
         ref={scrollRef}
         data-testid="agent-scroll"
         onScroll={onScroll}
-        hidden={showChanges}
+        hidden={showChanges || showTimeline}
       >
         {t?.todos && t.todos.items.length > 0 && (
           <TodoPanel items={t.todos.items} />

@@ -123,6 +123,7 @@ import {
   collectAttentionTiles,
   nextAttentionTile,
 } from "../lib/agent/jump-bar.ts";
+import { GlobalTranscriptSearchModal } from "./agent-timeline.tsx";
 import {
   KeySequenceMatcher,
   unescapeSendText,
@@ -374,6 +375,7 @@ function WorkspaceView() {
   const [termBlocksOpen, setTermBlocksOpen] = useState<Record<string, boolean>>(
     {},
   );
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const windowMode = useMemo(
     () =>
       parseWindowMode(
@@ -2696,6 +2698,13 @@ function WorkspaceView() {
         },
       },
       {
+        id: "agent-global-search",
+        title: "Search All Coding Transcripts",
+        category: "Tiles",
+        keywords: "find search history chat claude codex transcript",
+        run: () => setGlobalSearchOpen(true),
+      },
+      {
         id: "browser-bookmarks",
         title: "Bookmarks…",
         category: "Browser",
@@ -3556,6 +3565,29 @@ function WorkspaceView() {
         items={attentionTiles}
         onFocus={(id) => run({ type: "focus", id, now: Date.now() })}
       />
+      {globalSearchOpen && (
+        <GlobalTranscriptSearchModal
+          sources={state.terminals
+            .filter((t) => t.chat !== undefined)
+            .map((t) => ({
+              tileId: t.id,
+              title: t.title,
+              ...(t.chat?.agent ? { agent: t.chat.agent } : {}),
+              rows: agentTiles.store?.rows(t.id) ?? [],
+            }))}
+          onPick={(hit) => {
+            run({ type: "focus", id: hit.tileId, now: Date.now() });
+            requestAnimationFrame(() => {
+              document.querySelector<HTMLElement>(
+                `[data-testid=tile][data-id="${
+                  CSS.escape(hit.tileId)
+                }"] [data-row="${CSS.escape(hit.rowId)}"]`,
+              )?.scrollIntoView({ block: "center" });
+            });
+          }}
+          onClose={() => setGlobalSearchOpen(false)}
+        />
+      )}
       {rmdOpen && manager && (
         <RmdDialog
           rmd={manager.backend.rmd}
