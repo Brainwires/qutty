@@ -179,6 +179,10 @@ export interface CommandSpan {
   outputEndLine?: number;
   command?: string;
   exitCode?: number | null;
+  /** Wall-clock ms when command execution started (`OSC 133;C`). */
+  startedAt?: number;
+  /** Wall-clock ms when command execution finished (`OSC 133;D`). */
+  finishedAt?: number;
 }
 
 const MAX_SPANS = 300;
@@ -192,6 +196,7 @@ export function recordCommandSpan(
   mark: ShellMark,
   line: number,
   maxSpans = MAX_SPANS,
+  now?: number,
 ): void {
   const safeLine = Math.max(0, Math.floor(line));
   switch (mark.kind) {
@@ -220,6 +225,7 @@ export function recordCommandSpan(
       }
       // Output begins on the line below the submitted prompt line (or same line if already moved).
       cur.outputStartLine = safeLine > cur.promptLine ? safeLine : safeLine + 1;
+      if (now !== undefined) cur.startedAt = now;
       if (mark.command !== undefined) cur.command = mark.command;
       return;
     }
@@ -240,6 +246,7 @@ export function recordCommandSpan(
         cur.command = mark.command;
       }
       cur.exitCode = mark.exitCode;
+      if (now !== undefined) cur.finishedAt = now;
       return;
     }
   }
