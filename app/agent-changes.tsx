@@ -552,7 +552,7 @@ export function ChangesView(
                       data-hunk={h.id}
                       key={h.id}
                     >
-                      <div class="agent-hunk-head">
+                      <div class="diff-line diff-hunk agent-hunk-head">
                         <span class="agent-hunk-range">{h.header}</span>
                         <span class="agent-change-add">+{h.added}</span>
                         <span class="agent-change-del">−{h.removed}</span>
