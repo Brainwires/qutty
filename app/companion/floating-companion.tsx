@@ -168,9 +168,6 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
   }, []);
   // Its window having the focus keeps Qutty frontmost for the agent notifications.
   useWindowActive(backend, false);
-  // One level higher while a workspace window is set Always on Top (app/companion/
-  // use-companion-level.ts).
-  useCompanionLevel(backend);
 
   // The theme's colours for the bubble and the chat box: a dock's are the skin's when it brings
   // some (its workspace window's), with the companion's tint for the glass (the built-in look's
@@ -210,6 +207,12 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
     dock,
   );
   const { state: dockState, shownSeq } = useDockState(backend, dock);
+  // One level higher while a workspace window is set Always on Top (app/companion/
+  // use-companion-level.ts) — skipped for an OS-attached child dock, which inherits its parent's
+  // stacking level natively without `alwaysOnTop`.
+  useCompanionLevel(
+    dock ? (dockState && !dockState.attached ? backend : null) : backend,
+  );
   const hidden = dock && dockState?.shown !== true;
   const glass = useDockGlass({
     root: rootRef,
@@ -281,6 +284,8 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
           look={companion.look}
           reducedMotion={reducedMotion}
           floating
+          lifeActive={dock ? !hidden : true}
+          osPointer={dock ? (!hidden ? "app" : false) : "any"}
           mover={win.mover}
           dragHandle={glassRef}
           dragHandleKey={glass.glass && !hidden}

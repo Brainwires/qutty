@@ -111,10 +111,11 @@ export default {
     // Denext never lets one load the app's own origin. The views do their own networking in the
     // engine (WKWebView / CEF), so they need no Deno `net` permission: `netConnect` below stays
     // as it is.
-    // Denext 4.29.0 / runtime 3.0.0-denext.46 unlocks:
+    // Denext 4.29.0+ / 4.30.0 (runtime 3.0.0-denext.47) unlocks:
     // - `allowFileUrls`: native scoped `file://` loading for local HTML documents
     // - `allowInspectable`: runtime per-view DevTools / Web Inspector in release builds
     // - `allowCertBypass`: user-confirmed bypass from the TLS certificate error interstitial
+    // - `openWindow({ parent })`: OS-attached child windows for companion docks over web tiles
     webViews: {
       limit: 16,
       allowFileUrls: true,

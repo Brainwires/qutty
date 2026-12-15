@@ -176,16 +176,23 @@ export function dockScreenBounds(
 
 /** Whether the companion can be docked here, and why not. */
 export type DockSupport =
-  | { readonly ok: true }
+  | { readonly ok: true; readonly childWindow?: boolean }
   | { readonly ok: false; readonly reason: string };
 
 /**
  * Whether this system can dock the companion over a web tile: what the floating companion needs
  * (a transparent window that lets clicks through, lib/companion/floating.ts `floatingSupport`),
  * and a window the app can place (not Wayland, where no window is placed by its app).
+ * `childWindow: true` when Denext 4.30.0's `openWindow({ parent })` attaches the dock directly
+ * above its workspace window in the OS z-order.
  */
 export function dockSupport(
-  caps: (FloatingCaps & { readonly setPosition?: unknown }) | null,
+  caps:
+    | (FloatingCaps & {
+      readonly setPosition?: unknown;
+      readonly childWindow?: unknown;
+    })
+    | null,
 ): DockSupport {
   const floating = floatingSupport(caps);
   if (!floating.ok) return floating;
@@ -195,7 +202,9 @@ export function dockSupport(
       reason: "This system can't place a window over another one.",
     };
   }
-  return { ok: true };
+  return caps.childWindow === true
+    ? { ok: true, childWindow: true }
+    : { ok: true };
 }
 
 /** What a workspace window asks of its dock. */
@@ -206,6 +215,8 @@ export interface CompanionDockRequest {
   readonly rect?: DockRect;
   /** The corner the companion sits in (the dock draws it there). */
   readonly corner?: CompanionCorner;
+  /** Attach as a native OS child window of the workspace window (`openWindow({ parent })`). */
+  readonly child?: boolean;
 }
 
 /** A size in CSS px. */
@@ -220,7 +231,7 @@ export interface CompanionDockState {
   readonly parent: string;
   /** Its dock's page loaded and shows the companion: the window draws none of its own. */
   readonly ready: boolean;
-  /** The dock shows (its window is the one in use); else it draws nothing and lets every click by. */
+  /** The dock shows; else it draws nothing and lets every click by. */
   readonly shown: boolean;
   /** The corner the companion sits in. */
   readonly corner: CompanionCorner;
@@ -229,6 +240,11 @@ export interface CompanionDockState {
    * companion out in while its window is fitted to less of it; `null` with no dock.
    */
   readonly frame: DockSize | null;
+  /**
+   * Attached as a native OS child window of `parent` (`openWindow({ parent })`): shares its
+   * parent's z-order without `alwaysOnTop` and stays visible when the parent is unfocused.
+   */
+  readonly attached?: boolean;
 }
 
 /** The farthest a coordinate may be (screens far apart still fit). */
@@ -259,6 +275,7 @@ export function dockRequestFrom(
     open: true,
     rect: { x: r.x, y: r.y, width: r.width, height: r.height },
     corner: v.corner as CompanionCorner,
+    ...(v.child === true ? { child: true } : {}),
   };
 }
 
