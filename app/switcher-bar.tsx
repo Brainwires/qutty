@@ -116,6 +116,9 @@ export interface SwitcherBarProps {
   /** The native menus are on: the Window menu lists the tiles, so this menu does not. */
   nativeMenus?: boolean;
   onToggleSettings(): void;
+  helpOpen?: boolean;
+  helpBadge?: boolean;
+  onToggleHelp?(): void;
   paletteOpen?: boolean;
   onTogglePalette?(): void;
   /** The system meter's figures (Settings → System monitor); absent: no meter. */
@@ -1147,6 +1150,26 @@ export function SwitcherBar(props: SwitcherBarProps) {
                 stroke-linecap="round"
               />
             </svg>
+          </button>
+        )}
+        {props.onToggleHelp && (
+          <button
+            type="button"
+            class={`bar-btn bar-help${props.helpOpen ? " is-open" : ""}`}
+            data-testid="bar-help"
+            onClick={props.onToggleHelp}
+            aria-expanded={props.helpOpen}
+            aria-label="Help and guided tours"
+            title="Help & Guided Tours"
+          >
+            <span aria-hidden="true">?</span>
+            {props.helpBadge && (
+              <span
+                class="bar-help-dot"
+                data-testid="bar-help-badge"
+                aria-hidden="true"
+              />
+            )}
           </button>
         )}
         <button

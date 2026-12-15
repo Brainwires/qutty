@@ -110,11 +110,27 @@ function closeBarMenu(menu: TourMenu): void {
 }
 
 /** The tile entries `findTile` looks through (lib/workspace/store.ts `TerminalEntry`). */
-interface TileLike {
+export interface TileLike {
   id: string;
   web?: unknown;
   chat?: unknown;
   scm?: unknown;
+  editor?: unknown;
+  rmd?: unknown;
+  vnc?: unknown;
+  fleet?: unknown;
+}
+
+/** Determine the {@linkcode TourTileKind} of tile `t`. */
+export function tileKindOf(t: TileLike): TourTileKind {
+  if (t.chat !== undefined) return "agent";
+  if (t.scm !== undefined) return "scm";
+  if (t.web !== undefined) return "web";
+  if (t.editor !== undefined) return "editor";
+  if (t.rmd !== undefined) return "rmd";
+  if (t.vnc !== undefined) return "vnc";
+  if (t.fleet !== undefined) return "fleet";
+  return "terminal";
 }
 
 /** The newest tile of `kind`, if any. */
@@ -122,15 +138,7 @@ function findTile(
   tiles: readonly TileLike[],
   kind: TourTileKind,
 ): string | null {
-  const is = (t: TileLike) =>
-    kind === "agent"
-      ? t.chat !== undefined
-      : kind === "scm"
-      ? t.scm !== undefined
-      : kind === "web"
-      ? t.web !== undefined
-      : t.web === undefined && t.chat === undefined && t.scm === undefined;
-  return tiles.findLast(is)?.id ?? null;
+  return tiles.findLast((t) => tileKindOf(t) === kind)?.id ?? null;
 }
 
 /**

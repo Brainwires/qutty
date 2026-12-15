@@ -12622,3 +12622,144 @@ textarea.agent-input::placeholder {
 .file-assoc-btn {
   flex: none;
 }
+
+/* Guided Tours & Contextual Help Drawer (app/help-drawer.tsx) */
+.bar-help {
+  position: relative;
+  font-weight: 700;
+  font-size: 13px;
+}
+.bar-help-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.help-drawer {
+  width: min(560px, 92vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+}
+.help-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.help-drawer-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.help-drawer-search {
+  width: 100%;
+  box-sizing: border-box;
+}
+.help-contextual-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: rgba(var(--hi-rgb), 0.04);
+}
+.help-contextual-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.help-badge {
+  display: inline-block;
+  width: fit-content;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+.help-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.help-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.help-tour-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.help-tour-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(var(--hi-rgb), 0.02);
+}
+.help-tour-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.help-tour-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+.help-tour-meta {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.help-tour-status {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(var(--hi-rgb), 0.08);
+  color: var(--accent);
+}
+.help-tour-status.is-seen {
+  color: #3fb950;
+}
+.help-shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 6px;
+}
+.help-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.help-shortcut-row kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(var(--hi-rgb), 0.08);
+  color: var(--text);
+}
