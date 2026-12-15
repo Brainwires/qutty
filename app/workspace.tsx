@@ -128,6 +128,7 @@ import type { SshHost } from "../lib/ssh-config.ts";
 import { targetLabel } from "../lib/ssh-config.ts";
 import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { RmdDialog } from "./rmd-dialog.tsx";
+import { TaskManagerDialog } from "./task-manager-dialog.tsx";
 import {
   RemoteConnectionsDialog,
   type RemoteManagerTab,
@@ -372,6 +373,7 @@ function WorkspaceView() {
   >({});
   const [remoteScanning, setRemoteScanning] = useState(false);
   const [rmdOpen, setRmdOpen] = useState(false);
+  const [taskManagerOpen, setTaskManagerOpen] = useState(false);
   const [remoteDialogTab, setRemoteDialogTab] = useState<
     RemoteManagerTab | null
   >(null);
@@ -2517,6 +2519,14 @@ function WorkspaceView() {
         run: () => setRemoteDialogTab("rdp"),
       },
       {
+        id: "browser-task-manager",
+        title: "Task Manager — Tab Processes & Crash Recovery…",
+        category: "Browser",
+        keywords:
+          "task manager process pid memory crash loop isolated restart kill tab",
+        run: () => setTaskManagerOpen(true),
+      },
+      {
         id: "fleet-open-dashboard",
         title: "Fleet: Open CI & Runner Pool Dashboard",
         category: "Terminal",
@@ -3178,6 +3188,16 @@ function WorkspaceView() {
             run({ type: "add", id, now: Date.now(), vnc });
           }}
           onOpenRmd={() => setRmdOpen(true)}
+        />
+      )}
+      {taskManagerOpen && (
+        <TaskManagerDialog
+          terminals={state.terminals}
+          onFocusTile={(id) => {
+            run({ type: "focus", id, now: Date.now() });
+            focusKeyboard(id);
+          }}
+          onClose={() => setTaskManagerOpen(false)}
         />
       )}
       {settingsOpen && (

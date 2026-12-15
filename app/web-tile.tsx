@@ -139,6 +139,12 @@ import {
   safeBrowsingHostKey,
   type SafeBrowsingWarning,
 } from "../lib/web/safe-browsing.ts";
+import {
+  type CrashRecord,
+  registerWebTabProcess,
+  TabCrashGuard,
+  unregisterWebTabProcess,
+} from "../lib/web/crash-guard.ts";
 import { WebIcon } from "./web-icons.tsx";
 import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { answerNewWindow } from "../lib/web/new-window.ts";
@@ -328,6 +334,24 @@ export interface WebTileView {
   certErrorProceed(): void;
   /** Renderer process termination state (`null` while alive). */
   crashed: WebProcessTerminated | null;
+  /** Active crash-loop circuit breaker state when repeated crashes halt auto-restart. */
+  crashLoop: {
+    recentCrashes: number;
+    windowMs: number;
+    history: readonly CrashRecord[];
+  } | null;
+  /** Active automatic process restart state (during backoff before remounting a fresh process). */
+  restarting: {
+    attempt: number;
+    maxAttempts: number;
+    reason: WebProcessTerminated["reason"];
+  } | null;
+  /** Transient banner confirming an isolated tab process was automatically restarted. */
+  recoveredNotice: string | null;
+  /** Cancel a pending automatic restart and stay on the crash recovery card. */
+  cancelAutoRestart(): void;
+  /** Dismiss the post-recovery notice banner. */
+  dismissRecoveredNotice(): void;
   /** Recreate this tile's isolated native webview after a renderer crash. */
   reloadCrashed(): void;
   /** Navigate to Home / Start Page after a renderer crash. */
@@ -635,9 +659,30 @@ export function useWebTile(
   );
   const [certError, setCertError] = useState<WebCertError | null>(null);
   const [crashed, setCrashed] = useState<WebProcessTerminated | null>(null);
+  const [crashLoop, setCrashLoop] = useState<
+    {
+      recentCrashes: number;
+      windowMs: number;
+      history: readonly CrashRecord[];
+    } | null
+  >(null);
+  const [restarting, setRestarting] = useState<
+    {
+      attempt: number;
+      maxAttempts: number;
+      reason: WebProcessTerminated["reason"];
+    } | null
+  >(null);
+  const [recoveredNotice, setRecoveredNotice] = useState<string | null>(null);
   const [unresponsive, setUnresponsive] = useState(false);
   const [processInfo, setProcessInfo] = useState<WebProcessInfo | null>(null);
   const [pdfSaving, setPdfSaving] = useState(false);
+  const crashGuardRef = useRef(new TabCrashGuard());
+  const manualKillRef = useRef(false);
+  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stableTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTerminatedRef = useRef<WebProcessTerminated | null>(null);
   // Bumped to cleanly recreate the isolated native webview after a renderer crash.
   const [mountGen, setMountGen] = useState(0);
   const [view, setView] = useState<ViewState>({
@@ -715,7 +760,7 @@ export function useWebTile(
   const readerOpen = reader.status !== "off" || source.status !== "off";
   const covered = layout.occluded || readerOpen || httpsWarning !== null ||
     safeBrowsingWarning !== null || certError !== null || crashed !== null ||
-    (native && (overlaysOpen || areaCovered));
+    restarting !== null || (native && (overlaysOpen || areaCovered));
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const zRef = useRef(layout.z);
@@ -723,7 +768,7 @@ export function useWebTile(
   /** The page should have the keyboard (native): the tile is focused, shown, and no cycle runs. */
   const wantsPage = native && focused && shown && !readerOpen &&
     httpsWarning === null && certError === null && crashed === null &&
-    hooks?.cycling !== true;
+    restarting === null && hooks?.cycling !== true;
   const wantsPageRef = useRef(wantsPage);
   wantsPageRef.current = wantsPage;
   const popupAt = useRef(0);
@@ -837,6 +882,20 @@ export function useWebTile(
                 () => {},
               );
             }
+            // Refresh isolated process PID/memory for Task Manager & schedule crash-guard reset.
+            if (engine.capabilities.processInfo && v.processInfo) {
+              void v.processInfo().then(
+                (info) => live && setProcessInfo(info),
+                () => {},
+              );
+            }
+            if (stableTimerRef.current !== null) {
+              clearTimeout(stableTimerRef.current);
+            }
+            stableTimerRef.current = setTimeout(() => {
+              stableTimerRef.current = null;
+              crashGuardRef.current.markHealthy();
+            }, crashGuardRef.current.config.stableResetMs);
           }
         }),
         v.on("security-changed", (info) => {
@@ -853,7 +912,60 @@ export function useWebTile(
           if (!live) return;
           setUnresponsive(false);
           setCertError(null);
-          setCrashed(ev);
+          lastTerminatedRef.current = ev;
+          if (stableTimerRef.current !== null) {
+            clearTimeout(stableTimerRef.current);
+            stableTimerRef.current = null;
+          }
+          const manualKill = manualKillRef.current;
+          manualKillRef.current = false;
+          const destUrl = urlRef.current || target;
+          const decision = crashGuardRef.current.recordTermination(
+            ev,
+            destUrl,
+            Date.now(),
+            { manualKill },
+          );
+          if (decision.action === "auto-restart") {
+            setCrashed(null);
+            setCrashLoop(null);
+            setRestarting({
+              attempt: decision.attempt,
+              maxAttempts: decision.maxAttempts,
+              reason: ev.reason,
+            });
+            if (restartTimerRef.current !== null) {
+              clearTimeout(restartTimerRef.current);
+            }
+            restartTimerRef.current = setTimeout(() => {
+              restartTimerRef.current = null;
+              setRestarting(null);
+              if (destUrl) setTarget(destUrl);
+              setMountGen((n) => n + 1);
+              setRecoveredNotice(
+                `Tab process restarted automatically (${decision.attempt}/${decision.maxAttempts})`,
+              );
+              if (noticeTimerRef.current !== null) {
+                clearTimeout(noticeTimerRef.current);
+              }
+              noticeTimerRef.current = setTimeout(() => {
+                noticeTimerRef.current = null;
+                setRecoveredNotice(null);
+              }, 6_000);
+            }, decision.delayMs);
+          } else if (decision.action === "halt-crash-loop") {
+            setRestarting(null);
+            setCrashLoop({
+              recentCrashes: decision.recentCrashes,
+              windowMs: decision.windowMs,
+              history: decision.history,
+            });
+            setCrashed(ev);
+          } else {
+            setRestarting(null);
+            setCrashLoop(null);
+            setCrashed(ev);
+          }
         }),
         v.on("responsive", (ev) => {
           if (live) setUnresponsive(!ev.responsive);
@@ -1219,13 +1331,99 @@ export function useWebTile(
     );
   }, [engine]);
   const reloadCrashed = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    crashGuardRef.current.resetForManualReload();
     const dest = urlRef.current || target;
     setCrashed(null);
+    setCrashLoop(null);
+    setRestarting(null);
     setUnresponsive(false);
     setCertError(null);
     if (dest) setTarget(dest);
     setMountGen((n) => n + 1);
   }, [target]);
+
+  const cancelAutoRestart = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    setRestarting(null);
+    setCrashed(lastTerminatedRef.current ?? { reason: "crash" });
+  }, []);
+
+  const terminateManual = useCallback(() => {
+    const v = viewRef.current;
+    manualKillRef.current = true;
+    if (v?.terminate && engine?.capabilities.processLifecycle) {
+      void v.terminate().catch(() => {
+        manualKillRef.current = false;
+        setCrashed({ reason: "killed" });
+      });
+    } else {
+      manualKillRef.current = false;
+      setCrashed({ reason: "killed" });
+    }
+  }, [engine]);
+
+  // Clean up crash-guard timers on tile unmount.
+  useEffect(() => {
+    return () => {
+      if (restartTimerRef.current !== null) {
+        clearTimeout(restartTimerRef.current);
+      }
+      if (stableTimerRef.current !== null) {
+        clearTimeout(stableTimerRef.current);
+      }
+      if (noticeTimerRef.current !== null) {
+        clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Keep Qutty's live Task Manager process registry synchronized for this web tile.
+  useEffect(() => {
+    if (!isWeb) return;
+    const snap = crashGuardRef.current.snapshot(Date.now(), {
+      unresponsive,
+      restarting: restarting !== null,
+      stopped: crashed !== null && crashLoop === null,
+    });
+    registerWebTabProcess({
+      tileId: id,
+      title: page?.title || hostLabel(view.url || target) || "Web Tab",
+      url: view.url || target,
+      isolated: native && !!engine?.capabilities.processLifecycle,
+      processInfo,
+      health: snap.health,
+      totalCrashes: snap.totalCrashes,
+      autoRestarts: snap.autoRestarts,
+      loopTripped: snap.loopTripped,
+      restart: reloadCrashed,
+      terminate: terminateManual,
+      refreshInfo: refreshProcessInfo,
+    });
+    return () => unregisterWebTabProcess(id);
+  }, [
+    isWeb,
+    id,
+    page?.title,
+    view.url,
+    target,
+    native,
+    engine,
+    processInfo,
+    unresponsive,
+    restarting,
+    crashed,
+    crashLoop,
+    reloadCrashed,
+    terminateManual,
+    refreshProcessInfo,
+  ]);
   const reloadHard = () => void viewRef.current?.reload({ ignoreCache: true });
   const runCommand = (cmd: WebKeyCommand) => {
     const v = viewRef.current;
@@ -1390,9 +1588,17 @@ export function useWebTile(
       }
     },
     crashed,
+    crashLoop,
+    restarting,
+    recoveredNotice,
+    cancelAutoRestart,
+    dismissRecoveredNotice: () => setRecoveredNotice(null),
     reloadCrashed,
     goHomeAfterCrash: () => {
+      crashGuardRef.current.resetForManualReload();
       setCrashed(null);
+      setCrashLoop(null);
+      setRestarting(null);
       navigate(hooksRef.current?.home || START_PAGE);
     },
     unresponsive,
@@ -1682,7 +1888,53 @@ export function WebBody(props: { view: WebTileView }) {
           </div>
         </div>
       )}
+      {view.recoveredNotice && (
+        <div
+          class="web-recovered-banner"
+          data-testid="web-recovered-banner"
+          role="status"
+        >
+          <span>{view.recoveredNotice}</span>
+          <button
+            type="button"
+            class="btn-quiet"
+            onClick={view.dismissRecoveredNotice}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {view.certError && <CertErrorCard view={view} />}
+      {view.restarting && (
+        <div
+          class="web-https-warning web-crashed"
+          data-testid="web-restarting"
+          role="status"
+        >
+          <div class="web-https-warning-card">
+            <div class="web-https-warning-head">
+              <WebIcon name="warn" size={18} />
+              <h2>Restarting isolated tab process…</h2>
+            </div>
+            <p>
+              This tab's renderer process exited (
+              <code>{view.restarting.reason}</code>). Spawning a fresh isolated
+              process automatically (attempt {view.restarting.attempt} of{" "}
+              {view.restarting.maxAttempts}). Your other tabs were not affected.
+            </p>
+            <div class="web-https-warning-actions">
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="web-restarting-cancel"
+                onClick={view.cancelAutoRestart}
+              >
+                Stop Auto-Restart
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {view.crashed && <CrashRecoveryCard view={view} />}
       {!view.embeddable && !view.blank && !view.startPage && !view.pending && (
         <div class="web-notice" data-testid="web-notice">
@@ -1797,29 +2049,51 @@ function CertErrorCard(props: { view: WebTileView }) {
 function CrashRecoveryCard(props: { view: WebTileView }) {
   const { view } = props;
   const crash = view.crashed!;
-  const detail = crash.reason === "memory"
+  const loop = view.crashLoop;
+  const headline = loop
+    ? "Crash Loop Detected — Auto-Restart Paused"
+    : "Aw, Snap! This page ran into a problem";
+  const detail = loop
+    ? `This tab's isolated process crashed ${loop.recentCrashes} times within ${
+      Math.round(loop.windowMs / 1000)
+    }s. Automatic restart has been paused so it cannot spin your CPU. Your other tiles were not affected.`
+    : crash.reason === "memory"
     ? "This page ran out of memory and its isolated process was closed. Your other tiles were not affected."
     : crash.reason === "killed"
-    ? "This page's isolated renderer process was terminated. Your other tiles were not affected."
+    ? "This page's isolated renderer process was ended. Your other tiles were not affected."
     : "Something went wrong while displaying this page. Because each web tile runs in its own isolated process, your other tiles were not affected.";
   return (
     <div
       class="web-https-warning web-crashed"
       data-testid="web-crashed"
       data-reason={crash.reason}
+      data-crash-loop={loop ? "true" : "false"}
       role="alertdialog"
-      aria-label="Page crashed"
+      aria-label={loop ? "Crash loop detected" : "Page crashed"}
     >
       <div class="web-https-warning-card">
         <div class="web-https-warning-head">
           <WebIcon name="warn" size={18} />
-          <h2>Aw, Snap! This page ran into a problem</h2>
+          <h2>{headline}</h2>
         </div>
         <p>{detail}</p>
         <p class="web-https-warning-err">
           Reason: <code>{crash.reason}</code>
           {crash.exitCode !== undefined ? ` (exit code ${crash.exitCode})` : ""}
         </p>
+        {loop && loop.history.length > 0 && (
+          <div class="web-crash-history" data-testid="web-crash-history">
+            {loop.history.slice(-4).map((h, i) => (
+              <div key={`${h.at}-${i}`} class="web-crash-history-row">
+                <code>{new Date(h.at).toLocaleTimeString()}</code>
+                <span>{h.reason}</span>
+                <span>
+                  {h.autoRestarted ? "auto-restarted" : "halted"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
         <div class="web-https-warning-actions">
           <button
             type="button"
@@ -1827,8 +2101,19 @@ function CrashRecoveryCard(props: { view: WebTileView }) {
             data-testid="web-crashed-reload"
             onClick={view.reloadCrashed}
           >
-            Reload Page
+            {loop ? "Reload Anyway" : "Reload Page"}
           </button>
+          {loop && (
+            <button
+              type="button"
+              class="btn-quiet"
+              data-testid="web-crashed-clear-reload"
+              onClick={() =>
+                void view.clearSiteData().finally(() => view.reloadCrashed())}
+            >
+              Clear Site Data &amp; Reload
+            </button>
+          )}
           <button
             type="button"
             class="btn-quiet"
