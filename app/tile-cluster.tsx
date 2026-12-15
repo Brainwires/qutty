@@ -52,6 +52,10 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "denext";
 import { type LayoutTile, rankScale, type Rect } from "../lib/layout/mod.ts";
+import {
+  ratioFromPointer,
+  type SplitGutter,
+} from "../lib/layout/split-tree.ts";
 import { EDGES } from "../lib/workspace/freeform.ts";
 import {
   type FreeformTiles,
@@ -158,6 +162,73 @@ export interface TileClusterProps extends TileExtras {
   onRestore(id: string): void;
   /** A double click on a header's empty part (the OS title-bar double-click action). */
   onHeadDoubleClick(id: string): void;
+  /** Draggable resize gutters between tiled/split panes. */
+  gutters?: readonly SplitGutter[];
+  onGutterResize?(id: string, ratio: number): void;
+  onGutterReset?(id: string): void;
+}
+
+/** Interactive drag-to-resize split gutters rendered over tile gaps. */
+function SplitGutters(props: {
+  gutters: readonly SplitGutter[];
+  onResize(id: string, ratio: number): void;
+  onReset?(id: string): void;
+}) {
+  const [activeId, setActiveId] = useState<string | null>(null);
+  return (
+    <>
+      {props.gutters.map((g) => (
+        <div
+          key={g.id}
+          class={`split-gutter is-${g.axis}${
+            activeId === g.id ? " is-dragging" : ""
+          }`}
+          data-testid="split-gutter"
+          data-gutter-id={g.id}
+          data-axis={g.axis}
+          role="separator"
+          aria-orientation={g.axis === "horizontal" ? "vertical" : "horizontal"}
+          title="Drag to resize split · Double-click to reset"
+          style={{
+            left: `${g.x}px`,
+            top: `${g.y}px`,
+            width: `${g.w}px`,
+            height: `${g.h}px`,
+          }}
+          onDoubleClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onReset?.(g.id);
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const el = e.currentTarget as HTMLElement;
+            const host = el.parentElement;
+            if (!host) return;
+            const origin = host.getBoundingClientRect();
+            setActiveId(g.id);
+            const onMove = (ev: PointerEvent) => {
+              const pos = g.axis === "horizontal"
+                ? ev.clientX - origin.left
+                : ev.clientY - origin.top;
+              props.onResize(g.id, ratioFromPointer(g, pos));
+            };
+            const onUp = () => {
+              setActiveId(null);
+              globalThis.removeEventListener("pointermove", onMove, true);
+              globalThis.removeEventListener("pointerup", onUp, true);
+              globalThis.removeEventListener("pointercancel", onUp, true);
+            };
+            globalThis.addEventListener("pointermove", onMove, true);
+            globalThis.addEventListener("pointerup", onUp, true);
+            globalThis.addEventListener("pointercancel", onUp, true);
+          }}
+        />
+      ))}
+    </>
+  );
 }
 
 export function TileCluster(props: TileClusterProps) {
@@ -220,6 +291,13 @@ export function TileCluster(props: TileClusterProps) {
             : undefined}
         />
       ))}
+      {props.gutters && props.gutters.length > 0 && props.onGutterResize && (
+        <SplitGutters
+          gutters={props.gutters}
+          onResize={props.onGutterResize}
+          onReset={props.onGutterReset}
+        />
+      )}
     </div>
   );
 }

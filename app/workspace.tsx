@@ -50,7 +50,23 @@ import { windowButtonPosition } from "../lib/workspace/window-buttons.ts";
  * was off on .42, whose placement moved them up).
  */
 const CENTRE_WINDOW_BUTTONS = true;
-import { computeLayout, type Rect } from "../lib/layout/mod.ts";
+import {
+  computeLayout,
+  DEFAULT_LAYOUT_OPTIONS,
+  type Rect,
+} from "../lib/layout/mod.ts";
+import {
+  buildSplitTreeFromIds,
+  detectTiledGutters,
+  equalizeSplits,
+  layoutSplitTree,
+  setSplitRatio,
+  type SplitAxis,
+  type SplitNode,
+  splitPane,
+  swapPanes,
+  syncSplitTree,
+} from "../lib/layout/split-tree.ts";
 import { getPtyBackend, isDesktop } from "../lib/pty-client.ts";
 import { TerminalManager } from "../lib/terminal-manager.ts";
 import {
@@ -336,6 +352,7 @@ function WorkspaceView() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [splitTree, setSplitTree] = useState<SplitNode | null>(null);
   const windowMode = useMemo(
     () =>
       parseWindowMode(
@@ -2007,13 +2024,93 @@ function WorkspaceView() {
     () => keep ? slotOrder(stateRef.current, true) : shown,
     [keep, shown, state.order, minimizedKey],
   );
-  const layout = useMemo(
-    () =>
-      bounds.w > 0 && bounds.h > 0
-        ? withRecencyRanks(computeLayout(slots, bounds, settings.layout), shown)
-        : { tiles: [], overflow: slots },
-    [slots, shown, bounds, settings.layout],
-  );
+  const layoutWithGutters = useMemo(() => {
+    if (bounds.w <= 0 || bounds.h <= 0) {
+      return {
+        layout: { tiles: [], overflow: slots },
+        gutters: [] as ReturnType<typeof detectTiledGutters>,
+      };
+    }
+    if (
+      splitTree && state.view === "tiled" &&
+      settings.layout.pattern !== "monocle"
+    ) {
+      const synced = syncSplitTree(splitTree, slots, focusedId);
+      const { tiles, gutters } = layoutSplitTree(
+        synced,
+        bounds,
+        settings.layout.gap,
+      );
+      return {
+        layout: withRecencyRanks({ tiles, overflow: [] }, shown),
+        gutters,
+      };
+    }
+    const base = withRecencyRanks(
+      computeLayout(slots, bounds, settings.layout),
+      shown,
+    );
+    const gutters = state.view === "tiled"
+      ? detectTiledGutters(
+        base.tiles,
+        bounds,
+        settings.layout.gap,
+        settings.layout.pattern,
+        settings.layout.masterRatio,
+      )
+      : [];
+    return { layout: base, gutters };
+  }, [
+    splitTree,
+    state.view,
+    slots,
+    shown,
+    focusedId,
+    bounds,
+    settings.layout,
+  ]);
+  const layout = layoutWithGutters.layout;
+  const splitGutters = layoutWithGutters.gutters;
+
+  // Keep custom split tree synced when tiles open or close.
+  useEffect(() => {
+    if (!splitTree) return;
+    const synced = syncSplitTree(splitTree, slots, focusedId);
+    if (synced !== splitTree) setSplitTree(synced);
+  }, [slots, focusedId, splitTree]);
+
+  const splitFocusedPane = useCallback((axis: SplitAxis) => {
+    const fid = stateRef.current.focusedId;
+    const newId = openTile();
+    if (!newId) return;
+    setSplitTree((cur) => {
+      const base = cur
+        ? syncSplitTree(cur, slots, fid)
+        : buildSplitTreeFromIds(slots);
+      if (!base) return buildSplitTreeFromIds([newId]);
+      const target = fid && slots.includes(fid) ? fid : slots[slots.length - 1];
+      return target ? splitPane(base, target, newId, axis, 0.5) : base;
+    });
+  }, [openTile, slots]);
+
+  const handleGutterResize = useCallback((gutterId: string, ratio: number) => {
+    if (gutterId === "master") {
+      run({ type: "setLayout", patch: { masterRatio: ratio } });
+      return;
+    }
+    setSplitTree((cur) => (cur ? setSplitRatio(cur, gutterId, ratio) : cur));
+  }, [run]);
+
+  const handleGutterReset = useCallback((gutterId: string) => {
+    if (gutterId === "master") {
+      run({
+        type: "setLayout",
+        patch: { masterRatio: DEFAULT_LAYOUT_OPTIONS.masterRatio },
+      });
+      return;
+    }
+    setSplitTree((cur) => (cur ? setSplitRatio(cur, gutterId, 0.5) : cur));
+  }, [run]);
   // Tiles in place: a hidden tile that got the focus takes the least recently used shown tile's
   // slot (before the frame is painted without it).
   useLayoutEffect(() => {
@@ -2452,8 +2549,44 @@ function WorkspaceView() {
         id: "cycle-pattern",
         title: "Cycle Layout Pattern",
         category: "View",
-        run: () => run({ type: "cyclePattern" }),
+        run: () => {
+          setSplitTree(null);
+          run({ type: "cyclePattern" });
+        },
       },
+      {
+        id: "split-pane-right",
+        title: "Split Pane Right (Binary Split)",
+        category: "View",
+        keywords: "split horizontal pane tmux cmux",
+        run: () => splitFocusedPane("horizontal"),
+      },
+      {
+        id: "split-pane-down",
+        title: "Split Pane Down (Binary Split)",
+        category: "View",
+        keywords: "split vertical pane tmux cmux",
+        run: () => splitFocusedPane("vertical"),
+      },
+      ...(splitTree
+        ? [
+          {
+            id: "split-pane-equalize",
+            title: "Equalize Split Panes",
+            category: "View" as const,
+            keywords: "balance reset split ratio",
+            run: () =>
+              setSplitTree((cur) => (cur ? equalizeSplits(cur) : null)),
+          },
+          {
+            id: "split-pane-exit",
+            title: "Return to Auto-Tiled Pattern",
+            category: "View" as const,
+            keywords: "reset layout cascade grid",
+            run: () => setSplitTree(null),
+          },
+        ]
+        : []),
       {
         id: "browser-bookmarks",
         title: "Bookmarks…",
@@ -2777,7 +2910,10 @@ function WorkspaceView() {
           members: broadcast.members,
         }}
         onBroadcast={broadcast.toggle}
-        onPattern={(pattern) => run({ type: "setLayout", patch: { pattern } })}
+        onPattern={(pattern) => {
+          setSplitTree(null);
+          run({ type: "setLayout", patch: { pattern } });
+        }}
         onMenuItem={view.menuItem}
         nativeMenus={nativeMenus}
         {...(pinInput
@@ -2904,8 +3040,16 @@ function WorkspaceView() {
               !view.freeform}
             headH={ui.metrics.headH}
             onSwap={keep && !view.freeform
-              ? (a, b) => run({ type: "swapTiles", a, b })
+              ? (a, b) => {
+                if (splitTree) {
+                  setSplitTree((cur) => (cur ? swapPanes(cur, a, b) : null));
+                }
+                run({ type: "swapTiles", a, b });
+              }
               : undefined}
+            gutters={splitGutters}
+            onGutterResize={handleGutterResize}
+            onGutterReset={handleGutterReset}
             onFocus={focusTerminal}
             onClose={closeTerminal}
             maximizedId={maximizedId(state)}
