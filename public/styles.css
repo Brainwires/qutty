@@ -8644,7 +8644,7 @@ pre.agent-detail {
 /* Terminal scrollback find & visual OSC 133 command blocks (app/terminal-overlay.tsx). */
 .term-overlay-stack {
   position: absolute;
-  top: 8px;
+  top: calc(var(--head-h, 38px) + 8px);
   right: 10px;
   z-index: 12;
   display: flex;
