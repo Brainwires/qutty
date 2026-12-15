@@ -281,7 +281,11 @@ import {
   revertFs,
   sendAgentInput,
 } from "./agent-host.ts";
-import { revertFiles, shortPath } from "../lib/agent/changes.ts";
+import {
+  revertFiles,
+  type RevertTarget,
+  shortPath,
+} from "../lib/agent/changes.ts";
 import { folderFiles, pastSessions } from "./agent-past.ts";
 import { CodexAgentAdapter } from "./agent-codex.ts";
 import { AcpAgentAdapter, acpProfileFor } from "./agent-acp.ts";
@@ -2601,7 +2605,7 @@ export default defineDesktopExtension({
       handler: async (args: unknown) => {
         const { id, files } = args as {
           id: string;
-          files: { path: string; after?: string }[];
+          files: RevertTarget[];
         };
         const agents = requireService().agents;
         const snap = agents.snapshot(id);

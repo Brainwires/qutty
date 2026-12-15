@@ -405,11 +405,20 @@ export const revertAgentInput = objectSchema<
         continue;
       }
       const t = f as RevertTarget;
+      const hunk = typeof t.hunk === "object" && t.hunk !== null &&
+          typeof t.hunk.rowId === "string" && t.hunk.rowId.length > 0 &&
+          t.hunk.rowId.length <= 128 &&
+          typeof t.hunk.index === "number" &&
+          Number.isInteger(t.hunk.index) && t.hunk.index >= 0 &&
+          t.hunk.index < 10_000
+        ? { rowId: t.hunk.rowId, index: t.hunk.index }
+        : undefined;
       files.push({
         path: t.path,
         ...(typeof t.after === "string" && t.after.length <= 128
           ? { after: t.after }
           : {}),
+        ...(hunk ? { hunk } : {}),
       });
     }
   }

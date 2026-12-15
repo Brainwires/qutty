@@ -19,7 +19,7 @@ import {
 import type { AcpLaunchSpec } from "../lib/agent/acp-registry.ts";
 import { type FileList, MentionFiles } from "../lib/agent/mentions.ts";
 import type { PastSessions } from "../lib/agent/past-sessions.ts";
-import type { RevertResult } from "../lib/agent/changes.ts";
+import type { RevertHunkRef, RevertResult } from "../lib/agent/changes.ts";
 import type {
   AgentRestartPatch,
   AgentSnapshot,
@@ -562,6 +562,23 @@ export class AgentStore {
     for (const r of results) if (r.ok && r.through) marks[r.path] = r.through;
     if (Object.keys(marks).length > 0) this.markReviewed(tileId, marks);
     return results;
+  }
+
+  /** Revert a single hunk of `path` on disk without touching sibling hunks. */
+  async revertHunk(
+    tileId: string,
+    path: string,
+    hunk: RevertHunkRef,
+  ): Promise<RevertResult> {
+    const id = this.agentOf(tileId);
+    if (!id) throw new Error("the session is not open");
+    const reviewed = this.#tiles.get(tileId)?.reviewed ?? {};
+    const results = await this.#backend.agentRevert(id, [{
+      path,
+      ...(reviewed[path] ? { after: reviewed[path] } : {}),
+      hunk,
+    }]);
+    return results[0] ?? { path, ok: false, reason: "no result" };
   }
 
   /** Rename the tile's agent; resolves with the name, rejects with the reason. */

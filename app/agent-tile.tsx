@@ -1176,6 +1176,13 @@ export function AgentBody(
               // Codex's changes are known as diffs: they revert by applying them in reverse.
               revert: (paths: string[]) =>
                 hooks.store.revert(id, paths),
+              revertHunk: (path, hunk) =>
+                hooks.store.revertHunk(id, path, hunk),
+              sendComment: (text: string) => {
+                hooks.store.send(id, { text });
+                setTab("log");
+                jump();
+              },
               ...(hooks.openInEditor
                 ? { openInEditor: hooks.openInEditor }
                 : {}),
