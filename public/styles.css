@@ -8558,6 +8558,45 @@ pre.agent-detail {
   margin-top: 4px;
 }
 
+/* Interactive drag-to-resize split gutters (app/tile-cluster.tsx). */
+.split-gutter {
+  position: absolute;
+  z-index: 150;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.split-gutter.is-horizontal {
+  cursor: col-resize;
+}
+.split-gutter.is-vertical {
+  cursor: row-resize;
+}
+.split-gutter::after {
+  content: "";
+  position: absolute;
+  border-radius: 999px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.split-gutter.is-horizontal::after {
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+}
+.split-gutter.is-vertical::after {
+  left: 8px;
+  right: 8px;
+  top: 50%;
+  height: 3px;
+  transform: translateY(-50%);
+}
+.split-gutter:hover::after,
+.split-gutter.is-dragging::after {
+  background: var(--accent);
+}
+
 /* A preset in the + menu, under "Claude Code (chat)". */
 .launch-preset .menu-label {
   padding-left: 10px;
