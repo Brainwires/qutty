@@ -80,6 +80,7 @@ import { AgentBody, AgentHead, type AgentTileHooks } from "./agent-tile.tsx";
 import { ScmBody, type ScmTileHooks } from "./scm-tile.tsx";
 import { RmdBody, type RmdTileHooks } from "./rmd-tile.tsx";
 import { VncBody, type VncTileHooks } from "./vnc-tile.tsx";
+import { RdpBody, type RdpTileHooks } from "./rdp-tile.tsx";
 import { FleetBody, type FleetTileHooks } from "./fleet-tile.tsx";
 import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
@@ -109,6 +110,8 @@ interface TileExtras {
   rmd?: RmdTileHooks;
   /** What built-in VNC tiles (an entry with `vnc`) are drawn with (app/vnc-tile.tsx). */
   vnc?: VncTileHooks;
+  /** What built-in Windows RDP tiles (an entry with `rdp`) are drawn with (app/rdp-tile.tsx). */
+  rdp?: RdpTileHooks;
   /** What built-in Fleet tiles (an entry with `fleet`) are drawn with (app/fleet-tile.tsx). */
   fleet?: FleetTileHooks;
   /** What built-in Editor tiles (an entry with `editor`) are drawn with (app/editor-tile.tsx). */
@@ -207,6 +210,7 @@ export function TileCluster(props: TileClusterProps) {
           scm={props.scm}
           rmd={props.rmd}
           vnc={props.vnc}
+          rdp={props.rdp}
           fleet={props.fleet}
           editor={props.editor}
           freeform={props.freeform}
@@ -412,6 +416,10 @@ function TerminalTile(props: TerminalTileProps) {
   const vnc = entry.vnc && props.vnc
     ? { tile: entry.vnc, hooks: props.vnc }
     : undefined;
+  // A built-in Windows Remote Desktop (RDP) tile (no terminal either).
+  const rdp = entry.rdp && props.rdp
+    ? { tile: entry.rdp, hooks: props.rdp }
+    : undefined;
   // A built-in Fleet CI & runner pool dashboard tile (no terminal either).
   const fleet = entry.fleet && props.fleet
     ? { tile: entry.fleet, hooks: props.fleet }
@@ -422,7 +430,7 @@ function TerminalTile(props: TerminalTileProps) {
     : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
-  const zoom = web || rmd || vnc || fleet || editor
+  const zoom = web || rmd || vnc || rdp || fleet || editor
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -568,6 +576,14 @@ function TerminalTile(props: TerminalTileProps) {
               VNC
             </span>
           )}
+          {entry.rdp && (
+            <span
+              class="tile-badge tile-badge-rdp"
+              data-testid="tile-rdp-badge"
+            >
+              RDP
+            </span>
+          )}
           {entry.fleet && (
             <span
               class="tile-badge tile-badge-fleet"
@@ -711,6 +727,8 @@ function TerminalTile(props: TerminalTileProps) {
           ? <RmdBody tile={rmd.tile} hooks={rmd.hooks} focused={focused} />
           : vnc
           ? <VncBody tile={vnc.tile} hooks={vnc.hooks} focused={focused} />
+          : rdp
+          ? <RdpBody tile={rdp.tile} hooks={rdp.hooks} focused={focused} />
           : fleet
           ? <FleetBody tile={fleet.tile} hooks={fleet.hooks} />
           : editor

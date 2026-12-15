@@ -11,6 +11,8 @@ export interface VncConnection {
   username?: string;
   viewOnly: boolean;
   shared: boolean;
+  /** Prefer TLS (VeNCrypt / direct TLS) when available. */
+  tls?: boolean;
   notes?: string;
   /** True when a password is saved in the OS secure store (never sent to the UI). */
   hasPassword?: boolean;
@@ -30,6 +32,8 @@ export interface RdpConnection {
   clipboard: boolean;
   driveRedirect: boolean;
   gateway?: string;
+  /** Optional HTML5 RDP gateway URL (e.g. Apache Guacamole / IronRDP web proxy) for embedded frame view. */
+  webUrl?: string;
   ignoreCert: boolean;
   notes?: string;
   /** True when a password is saved in the OS secure store (never sent to the UI). */
@@ -59,6 +63,25 @@ export interface VncTile {
   username?: string;
   viewOnly?: boolean;
   shared?: boolean;
+  tls?: boolean;
+}
+
+/** Workspace tile entry for an in-tile Windows Remote Desktop (RDP) viewer tile. */
+export interface RdpTile {
+  connectionId?: string;
+  name: string;
+  host: string;
+  port: number;
+  username?: string;
+  domain?: string;
+  width: number;
+  height: number;
+  fullscreen: boolean;
+  clipboard: boolean;
+  driveRedirect: boolean;
+  gateway?: string;
+  webUrl?: string;
+  ignoreCert: boolean;
 }
 
 const SAFE_HOST_RE = /^[A-Za-z0-9._:\-[\]]{1,253}$/;
@@ -77,6 +100,19 @@ function normalizeWsUrl(raw: string | undefined): string | undefined {
   try {
     const u = new URL(s);
     if (u.protocol !== "ws:" && u.protocol !== "wss:") return undefined;
+    return u.href;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeHttpUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const s = raw.trim();
+  if (!s) return undefined;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
     return u.href;
   } catch {
     return undefined;
@@ -121,6 +157,7 @@ export function sanitizeVncConnection(raw: unknown): VncConnection | undefined {
     ...(username && SAFE_USER_RE.test(username) ? { username } : {}),
     viewOnly: r.viewOnly === true,
     shared: r.shared !== false,
+    ...(r.tls === true ? { tls: true } : {}),
     ...(notes ? { notes } : {}),
     ...(r.hasPassword === true ? { hasPassword: true } : {}),
     ...(typeof r.lastConnectedAt === "number" &&
@@ -141,6 +178,9 @@ export function sanitizeRdpConnection(raw: unknown): RdpConnection | undefined {
   const username = cleanStr(r.username, 128);
   const domain = cleanStr(r.domain, 128);
   const gateway = cleanStr(r.gateway, 253);
+  const webUrl = normalizeHttpUrl(
+    typeof r.webUrl === "string" ? r.webUrl : undefined,
+  );
   const notes = cleanStr(r.notes, 512);
   const width = Math.max(
     640,
@@ -163,6 +203,7 @@ export function sanitizeRdpConnection(raw: unknown): RdpConnection | undefined {
     clipboard: r.clipboard !== false,
     driveRedirect: r.driveRedirect === true,
     ...(gateway && isSafeRemoteHost(gateway) ? { gateway } : {}),
+    ...(webUrl ? { webUrl } : {}),
     ignoreCert: r.ignoreCert === true,
     ...(notes ? { notes } : {}),
     ...(r.hasPassword === true ? { hasPassword: true } : {}),
@@ -213,11 +254,57 @@ export function sanitizeVncTile(raw: unknown): VncTile | undefined {
     ...(username ? { username } : {}),
     viewOnly: r.viewOnly === true,
     shared: r.shared !== false,
+    ...(r.tls === true ? { tls: true } : {}),
+  };
+}
+
+export function sanitizeRdpTile(raw: unknown): RdpTile | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const host = cleanStr(r.host, 253);
+  if (!host || !isSafeRemoteHost(host)) return undefined;
+  const port = clampPort(r.port, 3389);
+  const name = cleanStr(r.name, 128) ??
+    (port === 3389 ? host : `${host}:${port}`);
+  const connectionId = cleanStr(r.connectionId, 64);
+  const username = cleanStr(r.username, 128);
+  const domain = cleanStr(r.domain, 128);
+  const gateway = cleanStr(r.gateway, 253);
+  const webUrl = normalizeHttpUrl(
+    typeof r.webUrl === "string" ? r.webUrl : undefined,
+  );
+  const width = Math.max(
+    640,
+    Math.min(7680, typeof r.width === "number" ? Math.floor(r.width) : 1920),
+  );
+  const height = Math.max(
+    480,
+    Math.min(4320, typeof r.height === "number" ? Math.floor(r.height) : 1080),
+  );
+  return {
+    ...(connectionId ? { connectionId } : {}),
+    name,
+    host,
+    port,
+    ...(username && SAFE_USER_RE.test(username) ? { username } : {}),
+    ...(domain && SAFE_USER_RE.test(domain) ? { domain } : {}),
+    width,
+    height,
+    fullscreen: r.fullscreen === true,
+    clipboard: r.clipboard !== false,
+    driveRedirect: r.driveRedirect === true,
+    ...(gateway && isSafeRemoteHost(gateway) ? { gateway } : {}),
+    ...(webUrl ? { webUrl } : {}),
+    ignoreCert: r.ignoreCert === true,
   };
 }
 
 export function vncTitle(tile: VncTile): string {
   return `VNC — ${tile.name}`;
+}
+
+export function rdpTitle(tile: RdpTile): string {
+  return `RDP — ${tile.name}`;
 }
 
 /** Build a `vnc://[user@]host[:port]` URL for launching macOS Screen Sharing or a system VNC app. */

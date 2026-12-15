@@ -156,7 +156,7 @@ export function useSession(opts: {
         else if ("fresh" in t && t.fresh) m.create(t.id, t.profile);
         else if (
           !("web" in t) && !("scm" in t) && !("editor" in t) &&
-          !("rmd" in t) && !("vnc" in t) && !("fleet" in t)
+          !("rmd" in t) && !("vnc" in t) && !("rdp" in t) && !("fleet" in t)
         ) {
           m.adopt(t.id, t.profile, t.pty, t.home);
         }

@@ -11,10 +11,12 @@ import {
   type DetectedRemoteClients,
   parseVncQuickTarget,
   type RdpConnection,
+  type RdpTile,
   type VncConnection,
   type VncTile,
 } from "../lib/remote/store.ts";
 import { generateRdpFile, parseRdpFile } from "../lib/remote/rdp.ts";
+import { parseRdpQuickTarget } from "../lib/remote/rdp-protocol.ts";
 import { Modal } from "./modal.tsx";
 
 export type RemoteManagerTab = "vnc" | "rdp";
@@ -24,6 +26,7 @@ export interface RemoteConnectionsDialogProps {
   initialTab?: RemoteManagerTab;
   onClose(): void;
   onConnectVnc(tile: VncTile): void;
+  onConnectRdp?(tile: RdpTile): void;
   onOpenRmd(): void;
 }
 
@@ -41,6 +44,7 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [quickVnc, setQuickVnc] = useState("");
+  const [quickRdp, setQuickRdp] = useState("");
 
   // VNC editor state
   const [vncForm, setVncForm] = useState<
@@ -88,6 +92,33 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
     });
   };
 
+  const submitQuickRdp = (e: { preventDefault(): void }) => {
+    e.preventDefault();
+    const parsed = parseRdpQuickTarget(quickRdp);
+    if (!parsed) {
+      setError(
+        "Enter a valid RDP target (e.g. win-box.local, 10.0.0.5:3389, or CORP\\admin@win-box.local)",
+      );
+      return;
+    }
+    props.onClose();
+    props.onConnectRdp?.({
+      name: parsed.port === 3389
+        ? parsed.host
+        : `${parsed.host}:${parsed.port}`,
+      host: parsed.host,
+      port: parsed.port,
+      ...(parsed.username ? { username: parsed.username } : {}),
+      ...(parsed.domain ? { domain: parsed.domain } : {}),
+      width: 1920,
+      height: 1080,
+      fullscreen: false,
+      clipboard: true,
+      driveRedirect: false,
+      ignoreCert: false,
+    });
+  };
+
   const saveVnc = async (e: { preventDefault(): void }) => {
     e.preventDefault();
     if (!vncForm) return;
@@ -105,6 +136,7 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
           : {}),
         viewOnly: vncForm.viewOnly === true,
         shared: vncForm.shared !== false,
+        ...(vncForm.tls === true ? { tls: true } : {}),
         ...(vncForm.notes?.trim() ? { notes: vncForm.notes.trim() } : {}),
       };
       await props.remote.remoteSaveVnc(
@@ -139,6 +171,7 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
         clipboard: rdpForm.clipboard !== false,
         driveRedirect: rdpForm.driveRedirect === true,
         ...(rdpForm.gateway?.trim() ? { gateway: rdpForm.gateway.trim() } : {}),
+        ...(rdpForm.webUrl?.trim() ? { webUrl: rdpForm.webUrl.trim() } : {}),
         ignoreCert: rdpForm.ignoreCert === true,
         ...(rdpForm.notes?.trim() ? { notes: rdpForm.notes.trim() } : {}),
       };
@@ -424,6 +457,18 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
                     />
                     View only
                   </label>
+                  <label class="remote-check">
+                    <input
+                      type="checkbox"
+                      checked={vncForm.tls === true}
+                      onChange={(e) =>
+                        setVncForm({
+                          ...vncForm,
+                          tls: (e.currentTarget as HTMLInputElement).checked,
+                        })}
+                    />
+                    Prefer TLS (VeNCrypt)
+                  </label>
                   <span class="rmd-toolbar-spacer" />
                   <button
                     type="button"
@@ -464,6 +509,7 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
                       {c.hasPassword && (
                         <span class="remote-pill">keychain</span>
                       )}
+                      {c.tls && <span class="remote-pill">TLS</span>}
                       {c.wsUrl && <span class="remote-pill">WS</span>}
                     </div>
                     <div class="rmd-device-meta">
@@ -487,6 +533,7 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
                           ...(c.username ? { username: c.username } : {}),
                           viewOnly: c.viewOnly,
                           shared: c.shared,
+                          ...(c.tls ? { tls: true } : {}),
                         });
                       }}
                     >
@@ -535,6 +582,27 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
 
         {tab === "rdp" && (
           <div class="remote-tab-body" data-testid="remote-rdp-panel">
+            {props.onConnectRdp && (
+              <form class="rmd-inline-group" onSubmit={submitQuickRdp}>
+                <input
+                  type="text"
+                  class="field-input"
+                  data-testid="rdp-quick-input"
+                  placeholder="Quick RDP tile: win-box.local, 10.0.0.5:3389, or CORP\user@host"
+                  value={quickRdp}
+                  onInput={(e) =>
+                    setQuickRdp((e.currentTarget as HTMLInputElement).value)}
+                />
+                <button
+                  type="submit"
+                  class="btn-primary"
+                  data-testid="rdp-quick-connect"
+                  disabled={!quickRdp.trim()}
+                >
+                  Open Tile
+                </button>
+              </form>
+            )}
             <div class="rmd-inline-group">
               <button
                 type="button"
@@ -817,13 +885,41 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
                     </div>
                   </div>
                   <div class="rmd-inline-group">
+                    {props.onConnectRdp && (
+                      <button
+                        type="button"
+                        class="btn-primary"
+                        data-testid="rdp-open-tile-btn"
+                        onClick={() => {
+                          props.onClose();
+                          props.onConnectRdp?.({
+                            connectionId: c.id,
+                            name: c.name,
+                            host: c.host,
+                            port: c.port,
+                            ...(c.username ? { username: c.username } : {}),
+                            ...(c.domain ? { domain: c.domain } : {}),
+                            width: c.width,
+                            height: c.height,
+                            fullscreen: c.fullscreen,
+                            clipboard: c.clipboard,
+                            driveRedirect: c.driveRedirect,
+                            ...(c.gateway ? { gateway: c.gateway } : {}),
+                            ...(c.webUrl ? { webUrl: c.webUrl } : {}),
+                            ignoreCert: c.ignoreCert,
+                          });
+                        }}
+                      >
+                        Open Tile
+                      </button>
+                    )}
                     <button
                       type="button"
-                      class="btn-primary"
+                      class={props.onConnectRdp ? "btn-quiet" : "btn-primary"}
                       data-testid="rdp-connect-btn"
                       onClick={() => void launchRdp(c)}
                     >
-                      Connect
+                      {props.onConnectRdp ? "Native" : "Connect"}
                     </button>
                     <button
                       type="button"

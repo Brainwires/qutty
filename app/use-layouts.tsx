@@ -217,6 +217,15 @@ export function useLayouts(host: LayoutHost): LayoutsView {
             vnc: tile.vnc,
           });
           break;
+        case "rdp":
+          id = h.nextId();
+          h.run({
+            type: "add",
+            id,
+            now: Date.now(),
+            rdp: tile.rdp,
+          });
+          break;
         case "fleet":
           id = h.nextId();
           h.run({

@@ -32,7 +32,14 @@ import {
   sanitizeEditorTile,
 } from "../editor/types.ts";
 import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
-import { sanitizeVncTile, type VncTile, vncTitle } from "../remote/store.ts";
+import {
+  type RdpTile,
+  rdpTitle,
+  sanitizeRdpTile,
+  sanitizeVncTile,
+  type VncTile,
+  vncTitle,
+} from "../remote/store.ts";
 import {
   type FleetTile,
   fleetTitle,
@@ -99,6 +106,11 @@ export interface VncTileSnapshot {
   vnc: VncTile;
 }
 
+/** A Windows Remote Desktop (RDP) tile: its target host/connection metadata (no PTY). */
+export interface RdpTileSnapshot {
+  rdp: RdpTile;
+}
+
 /** A Fleet CI Dashboard tile: its active tab and optional repo filter (no PTY). */
 export interface FleetTileSnapshot {
   fleet: FleetTile;
@@ -113,6 +125,7 @@ export type TileSnapshot =
   | EditorTileSnapshot
   | RmdTileSnapshot
   | VncTileSnapshot
+  | RdpTileSnapshot
   | FleetTileSnapshot;
 
 /** What the page saves of its workspace. */
@@ -204,6 +217,12 @@ export interface RestoredVncTile {
   vnc: VncTile;
 }
 
+/** One Windows Remote Desktop (RDP) tile to rebuild (its target is in its entry). */
+export interface RestoredRdpTile {
+  id: string;
+  rdp: RdpTile;
+}
+
 /** One Fleet CI Dashboard tile to rebuild (its active tab and filter are in its entry). */
 export interface RestoredFleetTile {
   id: string;
@@ -219,6 +238,7 @@ export type RestoredTile =
   | RestoredEditorTile
   | RestoredRmdTile
   | RestoredVncTile
+  | RestoredRdpTile
   | RestoredFleetTile;
 
 /** How to rebuild a workspace. */
@@ -270,6 +290,8 @@ export function snapshotOf(
       ? { rmd: { ...t.rmd } }
       : t.vnc
       ? { vnc: { ...t.vnc } }
+      : t.rdp
+      ? { rdp: { ...t.rdp } }
       : t.fleet
       ? { fleet: { ...t.fleet } }
       : tile(t.id);
@@ -392,6 +414,8 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
   if (rmd) return { rmd };
   const vnc = t.vnc === undefined ? undefined : sanitizeVncTile(t.vnc);
   if (vnc) return { vnc };
+  const rdp = t.rdp === undefined ? undefined : sanitizeRdpTile(t.rdp);
+  if (rdp) return { rdp };
   const fleet = t.fleet === undefined ? undefined : sanitizeFleetTile(t.fleet);
   if (fleet) return { fleet };
   const profile = profileOf(t.profile);
@@ -524,6 +548,7 @@ export function planRestore(
         editor: _ed,
         rmd: _rmd,
         vnc: _vnc,
+        rdp: _rdp,
         fleet: _fl,
         zoom: _z,
         ...rest
@@ -549,6 +574,7 @@ export function planRestore(
         scm: _scm,
         rmd: _rmd,
         vnc: _vnc,
+        rdp: _rdp,
         fleet: _fl,
         ...rest
       } = entry;
@@ -573,6 +599,7 @@ export function planRestore(
         scm: _scm,
         editor: _ed,
         vnc: _vnc,
+        rdp: _rdp,
         fleet: _fl,
         ...rest
       } = entry;
@@ -597,6 +624,7 @@ export function planRestore(
         scm: _scm,
         editor: _ed,
         rmd: _rmd,
+        rdp: _rdp,
         fleet: _fl,
         ...rest
       } = entry;
@@ -608,6 +636,31 @@ export function planRestore(
         exitCode: null,
       });
       tiles.push({ id: entry.id, vnc: tile.vnc });
+      continue;
+    }
+    if ("rdp" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        fleet: _fl,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        rdp: tile.rdp,
+        title: rdpTitle(tile.rdp),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, rdp: tile.rdp });
       continue;
     }
     if ("fleet" in tile) {
@@ -622,6 +675,7 @@ export function planRestore(
         editor: _ed,
         rmd: _rmd,
         vnc: _vnc,
+        rdp: _rdp,
         ...rest
       } = entry;
       terminals.push({
@@ -645,6 +699,7 @@ export function planRestore(
       editor: _editor,
       rmd: _rmd,
       vnc: _vnc,
+      rdp: _rdp,
       fleet: _fleet,
       ...term
     } = entry;
@@ -790,7 +845,7 @@ export function relaunchSnapshot(
         : { chat, rows: [] };
     } else if (
       "web" in tile || "scm" in tile || "editor" in tile || "rmd" in tile ||
-      "vnc" in tile || "fleet" in tile
+      "vnc" in tile || "rdp" in tile || "fleet" in tile
     ) {
       tiles[id] = tile;
     } else {
@@ -905,6 +960,8 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       ? { ...rest, rmd: tile.rmd }
       : "vnc" in tile
       ? { ...rest, vnc: tile.vnc }
+      : "rdp" in tile
+      ? { ...rest, rdp: tile.rdp }
       : "fleet" in tile
       ? { ...rest, fleet: tile.fleet }
       : rest,

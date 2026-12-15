@@ -1,17 +1,39 @@
 // Pure TypeScript RFB 3.3 / 3.7 / 3.8 client state machine (RFC 6143).
 //
 // Compatible with TigerVNC, TightVNC, RealVNC (Standard VNC Auth / None), Apple Screen Sharing,
-// x11vnc, WayVNC, QEMU/KVM, and websockify/noVNC. Handles arbitrary chunk boundaries, Raw (0),
-// CopyRect (1), and DesktopSize (-223) encodings, clipboard sync, and X11 keysyms.
+// x11vnc, WayVNC, QEMU/KVM, and websockify/noVNC. Handles arbitrary chunk boundaries, Tight (7),
+// ZRLE (16), CopyRect (1), Raw (0), and DesktopSize (-223) encodings, VeNCrypt (19) TLS
+// negotiation, clipboard sync, and X11 keysyms.
 
 import { vncEncryptChallenge } from "./des.ts";
+import {
+  decodeZrleRect,
+  tryDecodeTightRect,
+  ZlibInflateStream,
+} from "./rfb-encodings.ts";
 
 const RFB_SEC_NONE = 1;
 export const RFB_SEC_VNC_AUTH = 2;
+export const RFB_SEC_VENCRYPT = 19;
+
+// VeNCrypt 0.2 subtype identifiers
+const VENCRYPT_PLAIN = 256;
+export const VENCRYPT_TLS_NONE = 257;
+const VENCRYPT_TLS_VNC = 258;
+const VENCRYPT_TLS_PLAIN = 259;
+const VENCRYPT_X509_NONE = 260;
+export const VENCRYPT_X509_VNC = 261;
+const VENCRYPT_X509_PLAIN = 262;
 
 export const RFB_ENC_RAW = 0;
 export const RFB_ENC_COPY_RECT = 1;
+export const RFB_ENC_TIGHT = 7;
+export const RFB_ENC_ZRLE = 16;
 export const RFB_ENC_DESKTOP_SIZE = -223;
+const RFB_ENC_COMPRESS_LEVEL_0 = -256;
+const RFB_ENC_QUALITY_LEVEL_0 = -32;
+
+export type VncQualityProfile = "auto" | "high" | "low" | "raw";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -19,6 +41,10 @@ const dec = new TextDecoder();
 export type RfbPhase =
   | "version"
   | "sec_types"
+  | "vencrypt_ver"
+  | "vencrypt_subtypes"
+  | "vencrypt_ack"
+  | "vencrypt_tls"
   | "sec_challenge"
   | "sec_result"
   | "server_init"
@@ -37,6 +63,14 @@ export interface RfbCallbacks {
     height: number,
     rgba: Uint8ClampedArray,
   ): void;
+  onEncodedRect?(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    mime: "image/jpeg" | "image/png",
+    bytes: Uint8Array,
+  ): void;
   onCopyRect?(
     srcX: number,
     srcY: number,
@@ -45,6 +79,9 @@ export interface RfbCallbacks {
     width: number,
     height: number,
   ): void;
+  onEncodingUsed?(name: "Tight" | "ZRLE" | "CopyRect" | "Raw"): void;
+  onStartTls?(subtype: number, label: string): void;
+  onTlsActive?(label: string): void;
   onClipboard?(text: string): void;
   onPasswordRequired?(): void;
   onError?(message: string): void;
@@ -70,11 +107,36 @@ class ByteQueue {
     return this.#buf.subarray(0, n);
   }
 
+  peekFrom(offset: number): Uint8Array {
+    return this.#buf.subarray(offset);
+  }
+
   take(n: number): Uint8Array | undefined {
     if (this.#buf.length < n) return undefined;
     const out = this.#buf.slice(0, n);
     this.#buf = this.#buf.subarray(n);
     return out;
+  }
+}
+
+function vencryptSubtypeLabel(sub: number): string {
+  switch (sub) {
+    case VENCRYPT_X509_NONE:
+      return "VeNCrypt X509+None (TLS)";
+    case VENCRYPT_X509_VNC:
+      return "VeNCrypt X509+VNCAuth (TLS)";
+    case VENCRYPT_X509_PLAIN:
+      return "VeNCrypt X509+Plain (TLS)";
+    case VENCRYPT_TLS_NONE:
+      return "VeNCrypt TLS+None";
+    case VENCRYPT_TLS_VNC:
+      return "VeNCrypt TLS+VNCAuth";
+    case VENCRYPT_TLS_PLAIN:
+      return "VeNCrypt TLS+Plain";
+    case VENCRYPT_PLAIN:
+      return "VeNCrypt Plain";
+    default:
+      return `VeNCrypt #${sub}`;
   }
 }
 
@@ -86,20 +148,40 @@ export class RfbClient {
   #minor = 8;
   #pendingChallenge: Uint8Array | undefined;
   #password: string | undefined;
+  #username: string | undefined;
   #width = 0;
   #height = 0;
   #name = "";
   #pendingRects = 0;
   #inFbUpdate = false;
+  #quality: VncQualityProfile = "auto";
+  #vencryptSubtype = 0;
+  #vencryptPlainPending = false;
+  #tlsActive = false;
+  #zrleStream = new ZlibInflateStream();
+  #tightStreams = [
+    new ZlibInflateStream(),
+    new ZlibInflateStream(),
+    new ZlibInflateStream(),
+    new ZlibInflateStream(),
+  ];
 
   constructor(opts: {
     callbacks: RfbCallbacks;
     shared?: boolean;
     password?: string;
+    username?: string;
+    quality?: VncQualityProfile;
   }) {
     this.#cb = opts.callbacks;
     this.#shared = opts.shared !== false;
     this.#password = opts.password;
+    this.#username = opts.username;
+    this.#quality = opts.quality ?? "auto";
+  }
+
+  get tlsActive(): boolean {
+    return this.#tlsActive;
   }
 
   get phase(): RfbPhase {
@@ -128,14 +210,39 @@ export class RfbClient {
   }
 
   /** Supply VNC password when `#phase === "password"`. */
-  submitPassword(password: string): void {
+  submitPassword(password: string, username?: string): void {
     this.#password = password;
+    if (username !== undefined) this.#username = username;
+    if (this.#phase === "password" && this.#vencryptPlainPending) {
+      this.#vencryptPlainPending = false;
+      this.#sendPlainAuth(this.#username ?? "", password);
+      this.#phase = "sec_result";
+      while (this.#step()) { /* drain buffered bytes */ }
+      return;
+    }
     if (this.#phase === "password" && this.#pendingChallenge) {
       const resp = vncEncryptChallenge(this.#pendingChallenge, password);
       this.#pendingChallenge = undefined;
       this.#phase = "sec_result";
       this.#cb.send(resp);
       while (this.#step()) { /* drain buffered bytes */ }
+    }
+  }
+
+  /** Complete a VeNCrypt TLS upgrade after the host transport has wrapped the socket in TLS. */
+  completeTlsUpgrade(): void {
+    if (this.#phase !== "vencrypt_tls") return;
+    this.#tlsActive = true;
+    this.#cb.onTlsActive?.(vencryptSubtypeLabel(this.#vencryptSubtype));
+    this.#enterVencryptInnerAuth();
+    while (this.#step()) { /* drain any buffered post-TLS bytes */ }
+  }
+
+  /** Dynamically change encoding/quality preferences during an active session. */
+  setQualityProfile(profile: VncQualityProfile): void {
+    this.#quality = profile;
+    if (this.#phase === "ready") {
+      this.#sendEncodings();
     }
   }
 
@@ -258,6 +365,12 @@ export class RfbClient {
         const list = this.#q.take(1 + count);
         if (!list) return false;
         const types = [...list.subarray(1)];
+        // Prefer VeNCrypt TLS when offered AND transport supports TLS upgrade
+        if (types.includes(RFB_SEC_VENCRYPT) && this.#cb.onStartTls) {
+          this.#cb.send(new Uint8Array([RFB_SEC_VENCRYPT]));
+          this.#phase = "vencrypt_ver";
+          return true;
+        }
         if (types.includes(RFB_SEC_NONE)) {
           this.#cb.send(new Uint8Array([RFB_SEC_NONE]));
           this.#phase = this.#minor >= 8 ? "sec_result" : "server_init";
@@ -269,12 +382,90 @@ export class RfbClient {
           this.#phase = "sec_challenge";
           return true;
         }
+        if (types.includes(RFB_SEC_VENCRYPT)) {
+          this.#cb.send(new Uint8Array([RFB_SEC_VENCRYPT]));
+          this.#phase = "vencrypt_ver";
+          return true;
+        }
         return this.#fail(
           `Server requires VNC security type [${
             types.join(", ")
-          }] (e.g. Apple ARD / VeNCrypt). Use "System Viewer" for proprietary auth or enable VNC Auth on the server.`,
+          }] (e.g. Apple ARD). Use "System Viewer" for proprietary auth or enable VeNCrypt/VNC Auth on the server.`,
         );
       }
+
+      case "vencrypt_ver": {
+        const ver = this.#q.take(2);
+        if (!ver) return false;
+        // Request VeNCrypt 0.2
+        this.#cb.send(new Uint8Array([0, 2]));
+        this.#phase = "vencrypt_subtypes";
+        return true;
+      }
+
+      case "vencrypt_subtypes": {
+        const hdr = this.#q.peek(2);
+        if (!hdr) return false;
+        const status = hdr[0];
+        if (status !== 0) {
+          this.#q.take(1);
+          return this.#fail(`Server rejected VeNCrypt 0.2 (status ${status})`);
+        }
+        const subCount = hdr[1];
+        const full = this.#q.take(2 + subCount * 4);
+        if (!full) return false;
+        const dv = new DataView(full.buffer, full.byteOffset + 2);
+        const offered: number[] = [];
+        for (let i = 0; i < subCount; i++) {
+          offered.push(dv.getUint32(i * 4, false));
+        }
+        const preferred = this.#cb.onStartTls
+          ? [
+            VENCRYPT_X509_NONE,
+            VENCRYPT_X509_VNC,
+            VENCRYPT_TLS_NONE,
+            VENCRYPT_TLS_VNC,
+            VENCRYPT_X509_PLAIN,
+            VENCRYPT_TLS_PLAIN,
+            VENCRYPT_PLAIN,
+          ]
+          : [VENCRYPT_PLAIN];
+        const chosen = preferred.find((s) => offered.includes(s));
+        if (chosen === undefined) {
+          return this.#fail(
+            `No supported VeNCrypt sub-type in [${offered.join(", ")}]`,
+          );
+        }
+        this.#vencryptSubtype = chosen;
+        const out = new Uint8Array(4);
+        new DataView(out.buffer).setUint32(0, chosen, false);
+        this.#cb.send(out);
+        if (chosen === VENCRYPT_PLAIN) {
+          this.#enterVencryptInnerAuth();
+        } else {
+          this.#phase = "vencrypt_ack";
+        }
+        return true;
+      }
+
+      case "vencrypt_ack": {
+        const ack = this.#q.take(1);
+        if (!ack) return false;
+        if (ack[0] !== 1) {
+          return this.#fail(
+            `VeNCrypt TLS handshake rejected by server (ack=${ack[0]})`,
+          );
+        }
+        this.#phase = "vencrypt_tls";
+        this.#cb.onStartTls?.(
+          this.#vencryptSubtype,
+          vencryptSubtypeLabel(this.#vencryptSubtype),
+        );
+        return false;
+      }
+
+      case "vencrypt_tls":
+        return false;
 
       case "sec_challenge": {
         const chal = this.#q.take(16);
@@ -347,6 +538,45 @@ export class RfbClient {
     }
   }
 
+  #enterVencryptInnerAuth(): void {
+    switch (this.#vencryptSubtype) {
+      case VENCRYPT_TLS_NONE:
+      case VENCRYPT_X509_NONE:
+        this.#phase = "sec_result";
+        break;
+      case VENCRYPT_TLS_VNC:
+      case VENCRYPT_X509_VNC:
+        this.#phase = "sec_challenge";
+        break;
+      case VENCRYPT_PLAIN:
+      case VENCRYPT_TLS_PLAIN:
+      case VENCRYPT_X509_PLAIN:
+        if (this.#password !== undefined) {
+          this.#sendPlainAuth(this.#username ?? "", this.#password);
+          this.#phase = "sec_result";
+        } else {
+          this.#vencryptPlainPending = true;
+          this.#phase = "password";
+          this.#cb.onPasswordRequired?.();
+        }
+        break;
+      default:
+        this.#fail(`Unhandled VeNCrypt subtype ${this.#vencryptSubtype}`);
+    }
+  }
+
+  #sendPlainAuth(username: string, password: string): void {
+    const u = enc.encode(username);
+    const p = enc.encode(password);
+    const msg = new Uint8Array(8 + u.length + p.length);
+    const dv = new DataView(msg.buffer);
+    dv.setUint32(0, u.length, false);
+    dv.setUint32(4, p.length, false);
+    msg.set(u, 8);
+    msg.set(p, 8 + u.length);
+    this.#cb.send(msg);
+  }
+
   #sendClientInit(): void {
     this.#phase = "server_init";
     this.#cb.send(new Uint8Array([this.#shared ? 1 : 0]));
@@ -368,9 +598,44 @@ export class RfbClient {
     spf[15] = 8; // green-shift
     spf[16] = 16; // blue-shift
     this.#cb.send(spf);
+    this.#sendEncodings();
+  }
 
-    // SetEncodings: CopyRect (1), Raw (0), DesktopSize (-223)
-    const encs = [RFB_ENC_COPY_RECT, RFB_ENC_RAW, RFB_ENC_DESKTOP_SIZE];
+  #sendEncodings(): void {
+    let encs: number[];
+    if (this.#quality === "raw") {
+      encs = [RFB_ENC_COPY_RECT, RFB_ENC_RAW, RFB_ENC_DESKTOP_SIZE];
+    } else if (this.#quality === "high") {
+      encs = [
+        RFB_ENC_TIGHT,
+        RFB_ENC_ZRLE,
+        RFB_ENC_COPY_RECT,
+        RFB_ENC_RAW,
+        RFB_ENC_DESKTOP_SIZE,
+        RFB_ENC_QUALITY_LEVEL_0 + 9,
+        RFB_ENC_COMPRESS_LEVEL_0 + 2,
+      ];
+    } else if (this.#quality === "low") {
+      encs = [
+        RFB_ENC_TIGHT,
+        RFB_ENC_ZRLE,
+        RFB_ENC_COPY_RECT,
+        RFB_ENC_RAW,
+        RFB_ENC_DESKTOP_SIZE,
+        RFB_ENC_QUALITY_LEVEL_0 + 3,
+        RFB_ENC_COMPRESS_LEVEL_0 + 8,
+      ];
+    } else {
+      encs = [
+        RFB_ENC_TIGHT,
+        RFB_ENC_ZRLE,
+        RFB_ENC_COPY_RECT,
+        RFB_ENC_RAW,
+        RFB_ENC_DESKTOP_SIZE,
+        RFB_ENC_QUALITY_LEVEL_0 + 6,
+        RFB_ENC_COMPRESS_LEVEL_0 + 5,
+      ];
+    }
     const se = new Uint8Array(4 + encs.length * 4);
     const sdv = new DataView(se.buffer);
     se[0] = 2; // SetEncodings
@@ -443,6 +708,7 @@ export class RfbClient {
       const cdv = new DataView(full.buffer);
       const srcX = cdv.getUint16(12, false);
       const srcY = cdv.getUint16(14, false);
+      this.#cb.onEncodingUsed?.("CopyRect");
       this.#cb.onCopyRect?.(srcX, srcY, x, y, w, h);
     } else if (encoding === RFB_ENC_RAW) {
       const byteLen = w * h * 4;
@@ -455,7 +721,42 @@ export class RfbClient {
         pixels[i + 2] = full[12 + i + 2];
         pixels[i + 3] = 255;
       }
+      this.#cb.onEncodingUsed?.("Raw");
       this.#cb.onRawRect?.(x, y, w, h, pixels);
+    } else if (encoding === RFB_ENC_ZRLE) {
+      const lenHdr = this.#q.peek(16);
+      if (!lenHdr) return false;
+      const zlen = new DataView(lenHdr.buffer, lenHdr.byteOffset + 12, 4)
+        .getUint32(0, false);
+      const full = this.#q.take(16 + zlen);
+      if (!full) return false;
+      try {
+        const inflated = this.#zrleStream.inflate(full.subarray(16));
+        const pixels = decodeZrleRect(inflated, w, h);
+        this.#cb.onEncodingUsed?.("ZRLE");
+        this.#cb.onRawRect?.(x, y, w, h, pixels);
+      } catch (e) {
+        return this.#fail(
+          `ZRLE decode failed: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    } else if (encoding === RFB_ENC_TIGHT) {
+      const rest = this.#q.peekFrom(12);
+      try {
+        const res = tryDecodeTightRect(rest, w, h, this.#tightStreams);
+        if (res.kind === "need_more") return false;
+        this.#q.take(12 + res.consumed);
+        this.#cb.onEncodingUsed?.("Tight");
+        if (res.kind === "rgba") {
+          this.#cb.onRawRect?.(x, y, w, h, res.rgba);
+        } else {
+          this.#cb.onEncodedRect?.(x, y, w, h, res.mime, res.bytes);
+        }
+      } catch (e) {
+        return this.#fail(
+          `Tight decode failed: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
     } else {
       return this.#fail(`Unsupported RFB rectangle encoding ${encoding}`);
     }

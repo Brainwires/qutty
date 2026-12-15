@@ -23,6 +23,8 @@ export interface RawTcpConn {
   read(): Promise<Uint8Array | null>;
   write(bytes: Uint8Array): Promise<void>;
   close(): void;
+  /** Upgrade an open TCP connection to TLS in-place (used by VeNCrypt TLS). */
+  startTls?(hostname: string): Promise<RawTcpConn>;
 }
 
 const SYMBOLS = {
@@ -140,13 +142,15 @@ class PosixTcpConn implements RawTcpConn {
   }
 }
 
-class DenoTcpConn implements RawTcpConn {
-  #conn: Deno.TcpConn;
+class DenoStreamConn implements RawTcpConn {
+  #conn: Deno.Conn;
   #buf = new Uint8Array(65536);
   #closed = false;
+  #canStartTls: boolean;
 
-  constructor(conn: Deno.TcpConn) {
+  constructor(conn: Deno.Conn, canStartTls = false) {
     this.#conn = conn;
+    this.#canStartTls = canStartTls;
   }
 
   async read(): Promise<Uint8Array | null> {
@@ -167,6 +171,16 @@ class DenoTcpConn implements RawTcpConn {
     }
   }
 
+  async startTls(hostname: string): Promise<RawTcpConn> {
+    if (!this.#canStartTls) {
+      throw new Error("Connection is already wrapped in TLS");
+    }
+    const tlsConn = await Deno.startTls(this.#conn as Deno.TcpConn, {
+      hostname,
+    });
+    return new DenoStreamConn(tlsConn, false);
+  }
+
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
@@ -180,17 +194,21 @@ class DenoTcpConn implements RawTcpConn {
 export async function connectRawTcp(
   host: string,
   port: number,
+  opts: { preferTlsCapable?: boolean } = {},
 ): Promise<RawTcpConn> {
-  if (IS_WINDOWS) {
+  if (IS_WINDOWS || opts.preferTlsCapable) {
     try {
       const conn = await Deno.connect({ hostname: host, port });
-      return new DenoTcpConn(conn);
+      return new DenoStreamConn(conn, true);
     } catch (e) {
-      throw new Error(
-        `Direct TCP VNC is unavailable on this Windows build (${
-          e instanceof Error ? e.message : String(e)
-        }); use a WebSocket VNC URL (ws:// / wss://) or System Viewer.`,
-      );
+      if (IS_WINDOWS) {
+        throw new Error(
+          `Direct TCP VNC is unavailable on this Windows build (${
+            e instanceof Error ? e.message : String(e)
+          }); use a WebSocket VNC URL (ws:// / wss://) or System Viewer.`,
+        );
+      }
+      // Fall through to POSIX libc FFI when Deno --allow-net is not granted
     }
   }
 

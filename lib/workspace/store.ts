@@ -76,7 +76,14 @@ import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
 import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
-import { sanitizeVncTile, type VncTile, vncTitle } from "../remote/store.ts";
+import {
+  type RdpTile,
+  rdpTitle,
+  sanitizeRdpTile,
+  sanitizeVncTile,
+  type VncTile,
+  vncTitle,
+} from "../remote/store.ts";
 import {
   type FleetTile,
   fleetTitle,
@@ -266,6 +273,8 @@ export interface TerminalEntry extends TileSignals {
   rmd?: RmdTile;
   /** Set for a built-in VNC (RFB 3.8) remote desktop tile (app/vnc-tile.tsx), no PTY. */
   vnc?: VncTile;
+  /** Set for a built-in Windows Remote Desktop (RDP) tile (app/rdp-tile.tsx), no PTY. */
+  rdp?: RdpTile;
   /** Set for a built-in Fleet CI & Runner Pool tile (app/fleet-tile.tsx), no PTY. */
   fleet?: FleetTile;
   /** Set for a built-in VS Code-style Editor tile (app/editor-tile.tsx), no PTY. */
@@ -444,6 +453,8 @@ export type WorkspaceAction =
     rmd?: RmdTile;
     /** A built-in VNC remote desktop tile (no PTY). */
     vnc?: VncTile;
+    /** A built-in Windows Remote Desktop (RDP) tile (no PTY). */
+    rdp?: RdpTile;
     /** A built-in Fleet CI & Runner Pool tile (no PTY). */
     fleet?: FleetTile;
     /** A built-in VS Code-style Editor tile (no PTY). */
@@ -1285,10 +1296,13 @@ function reduceCore(
       const vnc = web || chat || scm || rmd
         ? undefined
         : sanitizeVncTile(action.vnc);
-      const fleet = web || chat || scm || rmd || vnc
+      const rdp = web || chat || scm || rmd || vnc
+        ? undefined
+        : sanitizeRdpTile(action.rdp);
+      const fleet = web || chat || scm || rmd || vnc || rdp
         ? undefined
         : sanitizeFleetTile(action.fleet);
-      const editor = web || chat || scm || rmd || vnc || fleet
+      const editor = web || chat || scm || rmd || vnc || rdp || fleet
         ? undefined
         : sanitizeEditorTile(action.editor);
       const entry: TerminalEntry = {
@@ -1304,6 +1318,8 @@ function reduceCore(
             ? rmdTitle(rmd)
             : vnc
             ? vncTitle(vnc)
+            : rdp
+            ? rdpTitle(rdp)
             : fleet
             ? fleetTitle(fleet)
             : editor
@@ -1322,6 +1338,7 @@ function reduceCore(
         ...(scm ? { scm } : {}),
         ...(rmd ? { rmd } : {}),
         ...(vnc ? { vnc } : {}),
+        ...(rdp ? { rdp } : {}),
         ...(fleet ? { fleet } : {}),
         ...(editor ? { editor } : {}),
       };

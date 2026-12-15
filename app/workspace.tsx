@@ -137,7 +137,7 @@ import {
   rmdSettingsStore,
   type RmdTile,
 } from "../lib/rmd/client.ts";
-import type { VncTile } from "../lib/remote/store.ts";
+import type { RdpTile, VncTile } from "../lib/remote/store.ts";
 import type { FleetSnapshotView, FleetTile } from "../lib/fleet/types.ts";
 import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
 import {
@@ -432,6 +432,7 @@ function WorkspaceView() {
       id && id !== before.focusedId && !isWebTile(after.terminals, id) &&
       !isAgentTile(after.terminals, id) && !isScmTile(after.terminals, id) &&
       !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id) &&
+      !isRdpTile(after.terminals, id) &&
       !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
@@ -449,6 +450,7 @@ function WorkspaceView() {
     else if (
       isRmdTile(stateRef.current.terminals, id) ||
       isVncTile(stateRef.current.terminals, id) ||
+      isRdpTile(stateRef.current.terminals, id) ||
       isFleetTile(stateRef.current.terminals, id) ||
       isEditorTile(stateRef.current.terminals, id)
     ) {
@@ -2916,6 +2918,7 @@ function WorkspaceView() {
               }
               : undefined}
             vnc={manager ? { remote: manager.backend.remote } : undefined}
+            rdp={manager ? { remote: manager.backend.remote } : undefined}
             fleet={manager
               ? {
                 fleet: manager.backend.fleet,
@@ -2932,7 +2935,8 @@ function WorkspaceView() {
               : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
-                  !entry.scm && !entry.rmd && !entry.vnc && !entry.fleet &&
+                  !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
+                  !entry.fleet &&
                   !entry.editor && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
@@ -2969,7 +2973,8 @@ function WorkspaceView() {
             renderHeadLead={(entry) => (
               <>
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
-                  !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor && (
+                  !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
+                  !entry.editor && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -3163,6 +3168,10 @@ function WorkspaceView() {
           onConnectVnc={(vnc: VncTile) => {
             const id = `t${++seqRef.current}`;
             run({ type: "add", id, now: Date.now(), vnc });
+          }}
+          onConnectRdp={(rdp: RdpTile) => {
+            const id = `t${++seqRef.current}`;
+            run({ type: "add", id, now: Date.now(), rdp });
           }}
           onOpenRmd={() => setRmdOpen(true)}
         />
@@ -3470,6 +3479,14 @@ function isVncTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.vnc !== undefined);
+}
+
+/** Whether tile `id` is a built-in Windows Remote Desktop (RDP) tile (no terminal). */
+function isRdpTile(
+  terminals: readonly { id: string; rdp?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.rdp !== undefined);
 }
 
 /** Whether tile `id` is a built-in Fleet dashboard tile (no terminal). */
