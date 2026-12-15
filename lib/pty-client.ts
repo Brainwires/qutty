@@ -1450,8 +1450,20 @@ export function createDesktopBackend(
     },
     editor: {
       editorRead: (path) => editor.editorRead({ path }),
+      editorStat: (path) => editor.editorStat({ path }),
       editorWrite: (path, base64) => editor.editorWrite({ path, base64 }),
+      editorCreateFile: (path) => editor.editorCreateFile({ path }),
+      editorCreateDir: (path) => editor.editorCreateDir({ path }),
+      editorRename: (from, to) => editor.editorRename({ from, to }),
+      editorDelete: (path) => editor.editorDelete({ path }),
       editorListDir: (path) => editor.editorListDir({ path }),
+      editorListFiles: (path) => editor.editorListFiles({ path }),
+      editorSearch: (root, query, opts) =>
+        editor.editorSearch({ root, query, ...(opts ?? {}) }),
+      editorFindReferences: (root, symbol) =>
+        editor.editorFindReferences({ root, symbol }),
+      editorWorkspaceSymbols: (root, query) =>
+        editor.editorWorkspaceSymbols({ root, query }),
     },
     updates: {
       updatesCheck: (force) =>

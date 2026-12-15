@@ -1,9 +1,11 @@
 // Built-in VS Code-style Editor tile:
-// - Code / Text editor (line-number gutter, Find & Replace, Tab indent, Cmd/Ctrl+S save)
-// - Markdown Preview (split live preview)
-// - Markdown WYSIWYG editor (visual rich-text formatting toolbar ↔ clean GFM Markdown)
-// - Hex View / Editor (16-byte offset / hex / ASCII inspector with inline byte editing & search)
-// Plus a collapsible File Explorer sidebar.
+// - Multi-tab open file buffers with unsaved-change protection & external-change detection
+// - Syntax-highlighted Code Editor (Tab/Shift+Tab, Cmd+/ comment toggle, auto-indent, bracket
+//   auto-close, Alt+Up/Down move lines, Word Wrap, Go to Line Cmd+G, incremental Find & Replace)
+// - Code Navigation: Find All References (Shift+F12), Go to Definition (F12), Go to Symbol
+//   (Cmd+Shift+O / Cmd+T), Quick Open (Cmd+P), Project Find-in-Files (Cmd+Shift+F)
+// - Collapsible File Explorer with CRUD (New File, New Folder, Rename, Delete, Copy Path)
+// - Markdown Preview (split live preview), Markdown WYSIWYG, and Hex View / Byte Editor
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "denext";
 import type { EditorBackend } from "../lib/editor/demo.ts";
@@ -24,6 +26,30 @@ import {
   searchHexOrAscii,
   setHexByte,
 } from "../lib/editor/hex.ts";
+import {
+  findInText,
+  type FindOptions,
+  highlightCodeHtml,
+} from "../lib/editor/syntax.ts";
+import {
+  autoIndentNewline,
+  autoPairDelimiter,
+  type EditResult,
+  indentSelection,
+  lineColAtOffset,
+  moveLines,
+  offsetAtLineCol,
+  toggleLineComments,
+} from "../lib/editor/editing.ts";
+import {
+  type EditorReference,
+  type EditorSymbol,
+  extractFileSymbols,
+  fuzzyScore,
+  type ProjectSearchHit,
+  symbolAtOffset,
+} from "../lib/editor/symbols.ts";
+
 function parentDir(path: string): string {
   const clean = path.replace(/[\\/]+$/, "");
   const sep = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
@@ -32,11 +58,48 @@ function parentDir(path: string): string {
   return clean.slice(0, sep);
 }
 
+function baseName(path: string): string {
+  const sep = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return sep >= 0 ? path.slice(sep + 1) || path : path;
+}
+
+function relPath(full: string, root: string): string {
+  const cleanRoot = root.replace(/[\\/]+$/, "");
+  if (cleanRoot && full.startsWith(`${cleanRoot}/`)) {
+    return full.slice(cleanRoot.length + 1);
+  }
+  return full;
+}
+
+function joinPath(dir: string, name: string): string {
+  const clean = dir.replace(/[\\/]+$/, "");
+  return clean ? `${clean}/${name}` : `/${name}`;
+}
+
 export interface EditorTileProps {
   tile: EditorTile;
   backend: EditorBackend;
   onTileChange?(patch: Partial<EditorTile>): void;
 }
+
+interface EditorTab {
+  path: string;
+  mode: EditorMode;
+  text: string;
+  bytes: Uint8Array;
+  binary: boolean;
+  dirty: boolean;
+  mtimeMs?: number;
+  cursorLine: number;
+  cursorCol: number;
+}
+
+type OverlayKind =
+  | "quick-open"
+  | "go-to-line"
+  | "symbols-file"
+  | "symbols-workspace";
+type SidebarTab = "files" | "search";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -62,30 +125,57 @@ function formatSize(bytes: number): string {
 
 export function EditorTileBody(props: EditorTileProps) {
   const { backend, tile, onTileChange } = props;
-  const [pathInput, setPathInput] = useState(tile.path ?? "");
+  const [tabs, setTabs] = useState<EditorTab[]>([]);
   const [activePath, setActivePath] = useState(tile.path ?? "");
-  const [mode, setMode] = useState<EditorMode>(tile.mode ?? "code");
-  const [text, setText] = useState("");
-  const [bytes, setBytes] = useState<Uint8Array>(new Uint8Array());
-  const [binary, setBinary] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const [pathInput, setPathInput] = useState(tile.path ?? "");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [staleConflict, setStaleConflict] = useState<string | null>(null);
+  const [closingDirty, setClosingDirty] = useState<string | null>(null);
+  const [wordWrap, setWordWrap] = useState(false);
 
-  // Explorer sidebar state
+  // Sidebar state (Files vs Search)
   const [explorerOpen, setExplorerOpen] = useState(!tile.path);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("files");
+  const [workspaceRoot, setWorkspaceRoot] = useState(
+    tile.root ?? (tile.path ? parentDir(tile.path) : "/"),
+  );
   const [dirPath, setDirPath] = useState(
     tile.root ?? (tile.path ? parentDir(tile.path) : "/"),
   );
   const [entries, setEntries] = useState<EditorDirEntry[]>([]);
   const [dirError, setDirError] = useState<string | null>(null);
+  const [crudAction, setCrudAction] = useState<
+    | { kind: "new-file" | "new-folder"; value: string }
+    | { kind: "rename"; from: string; value: string }
+    | null
+  >(null);
 
-  // Code find & replace
+  // Project-wide Find-in-Files state
+  const [projectQuery, setProjectQuery] = useState("");
+  const [projectOpts, setProjectOpts] = useState<FindOptions>({});
+  const [projectHits, setProjectHits] = useState<ProjectSearchHit[]>([]);
+  const [projectSearching, setProjectSearching] = useState(false);
+
+  // In-file Find & Replace state
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [replaceQuery, setReplaceQuery] = useState("");
+  const [findOpts, setFindOpts] = useState<FindOptions>({});
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  // Code Navigation Overlays (Quick Open, Go to Line, File/Workspace Symbols)
+  const [overlay, setOverlay] = useState<OverlayKind | null>(null);
+  const [overlayQuery, setOverlayQuery] = useState("");
+  const [quickFiles, setQuickFiles] = useState<string[]>([]);
+  const [workspaceSyms, setWorkspaceSyms] = useState<EditorSymbol[]>([]);
+
+  // Find All References / Definitions bottom panel
+  const [refsPanel, setRefsPanel] = useState<
+    { symbol: string; items: EditorReference[]; loading: boolean } | null
+  >(null);
 
   // Hex state
   const [hexOffset, setHexOffset] = useState(0);
@@ -93,9 +183,38 @@ export function EditorTileBody(props: EditorTileProps) {
   const [byteEdit, setByteEdit] = useState("");
   const [hexQuery, setHexQuery] = useState("");
 
-  // WYSIWYG editor ref
+  // DOM refs
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const highlightRef = useRef<HTMLPreElement | null>(null);
+  const gutterRef = useRef<HTMLPreElement | null>(null);
   const wysiwygRef = useRef<HTMLDivElement | null>(null);
   const wysiwygSyncedPath = useRef<string>("");
+  const pendingJumpRef = useRef<
+    { path: string; line: number; col: number } | null
+  >(
+    null,
+  );
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.path === activePath),
+    [tabs, activePath],
+  );
+  const mode: EditorMode = activeTab?.mode ?? tile.mode ?? "code";
+  const text = activeTab?.text ?? "";
+  const bytes = activeTab?.bytes ?? new Uint8Array();
+  const binary = activeTab?.binary ?? false;
+  const dirty = activeTab?.dirty ?? false;
+  const cursorLine = activeTab?.cursorLine ?? 1;
+  const cursorCol = activeTab?.cursorCol ?? 1;
+
+  const updateActiveTab = useCallback(
+    (updater: (tab: EditorTab) => EditorTab) => {
+      setTabs((prev) =>
+        prev.map((t) => (t.path === activePath ? updater(t) : t))
+      );
+    },
+    [activePath],
+  );
 
   const loadDir = useCallback(async (dir: string) => {
     if (!dir) return;
@@ -109,45 +228,133 @@ export function EditorTileBody(props: EditorTileProps) {
     }
   }, [backend]);
 
+  const jumpToOffset = useCallback(
+    (line: number, col = 1, sourceText?: string) => {
+      const el = textareaRef.current;
+      const content = sourceText ?? text;
+      const offset = offsetAtLineCol(content, line, col);
+      updateActiveTab((t) => ({ ...t, cursorLine: line, cursorCol: col }));
+      if (!el) return;
+      queueMicrotask(() => {
+        el.focus();
+        el.setSelectionRange(offset, offset);
+        // Approximate line height scroll centering (12.5px * 1.5 = 18.75px).
+        const targetTop = Math.max(0, (line - 6) * 18.75);
+        el.scrollTop = targetTop;
+        if (highlightRef.current) highlightRef.current.scrollTop = el.scrollTop;
+        if (gutterRef.current) gutterRef.current.scrollTop = el.scrollTop;
+      });
+    },
+    [text, updateActiveTab],
+  );
+
   const openFile = useCallback(
-    async (filePath: string, forcedMode?: EditorMode) => {
+    async (
+      filePath: string,
+      opts?: {
+        forcedMode?: EditorMode;
+        line?: number;
+        col?: number;
+        forceReload?: boolean;
+      },
+    ) => {
       const trimmed = filePath.trim();
       if (!trimmed) return;
+      const existing = tabs.find((t) => t.path === trimmed);
+      if (existing && !opts?.forceReload) {
+        setActivePath(existing.path);
+        setPathInput(existing.path);
+        setStaleConflict(null);
+        if (opts?.forcedMode && opts.forcedMode !== existing.mode) {
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.path === existing.path ? { ...t, mode: opts.forcedMode! } : t
+            )
+          );
+        }
+        onTileChange?.({
+          path: existing.path,
+          mode: opts?.forcedMode ?? existing.mode,
+        });
+        if (opts?.line) {
+          pendingJumpRef.current = {
+            path: existing.path,
+            line: opts.line,
+            col: opts.col ?? 1,
+          };
+        }
+        return;
+      }
+
       setLoading(true);
       setError(null);
       setNotice(null);
+      setStaleConflict(null);
       try {
         const data = await backend.editorRead(trimmed);
         const rawBytes = base64ToBytes(data.base64);
-        const nextMode = forcedMode ??
+        const nextMode = opts?.forcedMode ??
           detectDefaultMode(data.path, data.binary);
+        const nextTab: EditorTab = {
+          path: data.path,
+          mode: nextMode,
+          text: data.text ?? "",
+          bytes: rawBytes,
+          binary: data.binary,
+          dirty: false,
+          mtimeMs: data.mtimeMs,
+          cursorLine: opts?.line ?? 1,
+          cursorCol: opts?.col ?? 1,
+        };
+        setTabs((prev) => {
+          const idx = prev.findIndex((t) => t.path === data.path);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = nextTab;
+            return copy;
+          }
+          return [...prev, nextTab];
+        });
         setActivePath(data.path);
         setPathInput(data.path);
-        setBytes(rawBytes);
-        setBinary(data.binary);
-        setText(data.text ?? "");
-        setMode(nextMode);
-        setDirty(false);
         setHexOffset(0);
         setSelectedByte(null);
         wysiwygSyncedPath.current = "";
         onTileChange?.({ path: data.path, mode: nextMode });
         const parent = parentDir(data.path);
-        if (parent) void loadDir(parent);
+        if (parent) {
+          setWorkspaceRoot((prev) => (prev === "/" ? parent : prev));
+          void loadDir(parent);
+        }
+        if (opts?.line) {
+          pendingJumpRef.current = {
+            path: data.path,
+            line: opts.line,
+            col: opts.col ?? 1,
+          };
+        }
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setLoading(false);
       }
     },
-    [backend, loadDir, onTileChange],
+    [backend, loadDir, onTileChange, tabs],
   );
+
+  // Execute pending line/column jump once the target tab is mounted.
+  useEffect(() => {
+    const jump = pendingJumpRef.current;
+    if (!jump || jump.path !== activePath || !activeTab) return;
+    pendingJumpRef.current = null;
+    jumpToOffset(jump.line, jump.col, activeTab.text);
+  }, [activePath, activeTab, jumpToOffset]);
 
   // Initial load on mount or when tile.path changes externally (e.g. "Edit" from SCM).
   useEffect(() => {
     if (tile.path && tile.path !== activePath) {
-      void openFile(tile.path, tile.mode);
-    } else if (!tile.path && dirPath) {
+      void openFile(tile.path, { forcedMode: tile.mode });
+    } else if (!tile.path && dirPath && entries.length === 0) {
       void loadDir(dirPath);
     }
   }, [tile.path, tile.mode]);
@@ -167,90 +374,449 @@ export function EditorTileBody(props: EditorTileProps) {
     }
   }, [mode, activePath]);
 
-  const saveFile = useCallback(async () => {
-    if (!activePath || saving) return;
-    setSaving(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const payload = mode === "hex" || binary ? bytes : enc.encode(text);
-      const res = await backend.editorWrite(activePath, bytesToBase64(payload));
-      setBytes(payload);
-      setDirty(false);
-      setNotice(`Saved ${formatSize(res.size)}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  }, [activePath, backend, binary, bytes, mode, saving, text]);
+  const saveFile = useCallback(
+    async (forceOverwrite = false) => {
+      if (!activeTab || saving) return;
+      setSaving(true);
+      setError(null);
+      setNotice(null);
+      try {
+        if (!forceOverwrite && activeTab.mtimeMs && backend.editorStat) {
+          const st = await backend.editorStat(activeTab.path);
+          if (
+            st.exists && st.mtimeMs &&
+            Math.abs(st.mtimeMs - activeTab.mtimeMs) > 1000
+          ) {
+            setStaleConflict(activeTab.path);
+            setSaving(false);
+            return;
+          }
+        }
+        const payload = activeTab.mode === "hex" || activeTab.binary
+          ? activeTab.bytes
+          : enc.encode(activeTab.text);
+        const res = await backend.editorWrite(
+          activeTab.path,
+          bytesToBase64(payload),
+        );
+        setStaleConflict(null);
+        updateActiveTab((t) => ({
+          ...t,
+          bytes: payload,
+          dirty: false,
+          mtimeMs: res.mtimeMs ?? Date.now(),
+        }));
+        setNotice(`Saved ${formatSize(res.size)}`);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [activeTab, backend, saving, updateActiveTab],
+  );
+
+  const closeTab = useCallback(
+    (path: string, force = false) => {
+      const tab = tabs.find((t) => t.path === path);
+      if (!tab) return;
+      if (tab.dirty && !force) {
+        setClosingDirty(path);
+        return;
+      }
+      setClosingDirty(null);
+      const nextTabs = tabs.filter((t) => t.path !== path);
+      setTabs(nextTabs);
+      if (activePath === path) {
+        const fallback = nextTabs.at(-1);
+        setActivePath(fallback?.path ?? "");
+        setPathInput(fallback?.path ?? "");
+        onTileChange?.({
+          path: fallback?.path,
+          mode: fallback?.mode ?? "code",
+        });
+      }
+    },
+    [activePath, onTileChange, tabs],
+  );
 
   const switchMode = (next: EditorMode) => {
-    if (next === mode) return;
-    if (mode === "hex" && next !== "hex" && !binary) {
-      setText(dec.decode(bytes));
-    } else if (mode !== "hex" && next === "hex" && !binary) {
-      setBytes(enc.encode(text));
-    }
-    setMode(next);
+    if (!activeTab || next === mode) return;
+    updateActiveTab((t) => {
+      if (t.mode === "hex" && next !== "hex" && !t.binary) {
+        return { ...t, mode: next, text: dec.decode(t.bytes) };
+      }
+      if (t.mode !== "hex" && next === "hex" && !t.binary) {
+        return { ...t, mode: next, bytes: enc.encode(t.text) };
+      }
+      return { ...t, mode: next };
+    });
     onTileChange?.({ mode: next });
   };
 
-  const onTextEdit = (nextText: string) => {
-    setText(nextText);
-    setDirty(true);
+  const onTextEdit = useCallback((nextText: string) => {
+    updateActiveTab((t) => ({ ...t, text: nextText, dirty: true }));
     setNotice(null);
+  }, [updateActiveTab]);
+
+  const applyEditResult = useCallback(
+    (res: EditResult) => {
+      onTextEdit(res.text);
+      const el = textareaRef.current;
+      const lc = lineColAtOffset(res.text, res.selectionStart);
+      updateActiveTab((t) => ({
+        ...t,
+        text: res.text,
+        dirty: true,
+        cursorLine: lc.line,
+        cursorCol: lc.col,
+      }));
+      if (el) {
+        queueMicrotask(() => {
+          el.selectionStart = res.selectionStart;
+          el.selectionEnd = res.selectionEnd;
+        });
+      }
+    },
+    [onTextEdit, updateActiveTab],
+  );
+
+  const syncCursor = useCallback((el: HTMLTextAreaElement) => {
+    const lc = lineColAtOffset(el.value, el.selectionStart);
+    updateActiveTab((t) =>
+      t.cursorLine === lc.line && t.cursorCol === lc.col
+        ? t
+        : { ...t, cursorLine: lc.line, cursorCol: lc.col }
+    );
+  }, [updateActiveTab]);
+
+  const syncScroll = (el: HTMLTextAreaElement) => {
+    if (highlightRef.current) {
+      highlightRef.current.scrollTop = el.scrollTop;
+      highlightRef.current.scrollLeft = el.scrollLeft;
+    }
+    if (gutterRef.current) {
+      gutterRef.current.scrollTop = el.scrollTop;
+    }
   };
 
-  const onPathSubmit = (e: { preventDefault(): void }) => {
-    e.preventDefault();
-    void openFile(pathInput);
+  // Code Navigation: Find All References (Shift+F12) & Go to Definition (F12)
+  const triggerFindReferences = useCallback(
+    async (explicitSymbol?: string, jumpIfSingleDef = false) => {
+      if (!backend.editorFindReferences) return;
+      let sym = explicitSymbol?.trim();
+      if (!sym && textareaRef.current) {
+        const hit = symbolAtOffset(text, textareaRef.current.selectionStart);
+        sym = hit?.name;
+      }
+      if (!sym) {
+        setNotice("Place cursor on a symbol to find references");
+        return;
+      }
+      const root = workspaceRoot || dirPath ||
+        (activePath ? parentDir(activePath) : "/");
+      setRefsPanel({ symbol: sym, items: [], loading: true });
+      try {
+        const items = await backend.editorFindReferences(root, sym);
+        if (jumpIfSingleDef) {
+          const defs = items.filter((r) => r.role === "definition");
+          if (defs.length === 1) {
+            setRefsPanel(null);
+            await openFile(defs[0].path, {
+              forcedMode: "code",
+              line: defs[0].line,
+              col: defs[0].col,
+            });
+            setNotice(`Definition: ${baseName(defs[0].path)}:${defs[0].line}`);
+            return;
+          }
+          if (defs.length > 1) {
+            setRefsPanel({ symbol: sym, items: defs, loading: false });
+            return;
+          }
+        }
+        setRefsPanel({ symbol: sym, items, loading: false });
+      } catch (e) {
+        setRefsPanel(null);
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [activePath, backend, dirPath, openFile, text, workspaceRoot],
+  );
+
+  // Overlays: Quick Open (Cmd+P), Go to Line (Cmd+G), File/Workspace Symbols (Cmd+Shift+O / Cmd+T)
+  const openOverlay = useCallback(async (kind: OverlayKind) => {
+    setOverlay(kind);
+    setOverlayQuery("");
+    const root = workspaceRoot || dirPath ||
+      (activePath ? parentDir(activePath) : "/");
+    if (kind === "quick-open" && backend.editorListFiles) {
+      try {
+        const files = await backend.editorListFiles(root);
+        setQuickFiles(files);
+      } catch {
+        setQuickFiles([]);
+      }
+    } else if (kind === "symbols-workspace" && backend.editorWorkspaceSymbols) {
+      try {
+        const syms = await backend.editorWorkspaceSymbols(root, "");
+        setWorkspaceSyms(syms);
+      } catch {
+        setWorkspaceSyms([]);
+      }
+    }
+  }, [activePath, backend, dirPath, workspaceRoot]);
+
+  // Refresh workspace symbols when query changes inside workspace symbol overlay.
+  useEffect(() => {
+    if (overlay !== "symbols-workspace" || !backend.editorWorkspaceSymbols) {
+      return;
+    }
+    const root = workspaceRoot || dirPath ||
+      (activePath ? parentDir(activePath) : "/");
+    let cancelled = false;
+    const t = setTimeout(() => {
+      void backend.editorWorkspaceSymbols!(root, overlayQuery).then((syms) => {
+        if (!cancelled) setWorkspaceSyms(syms);
+      });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [overlay, overlayQuery, activePath, backend, dirPath, workspaceRoot]);
+
+  // Project-wide search trigger
+  const runProjectSearch = useCallback(async () => {
+    if (!backend.editorSearch || !projectQuery.trim()) {
+      setProjectHits([]);
+      return;
+    }
+    const root = workspaceRoot || dirPath ||
+      (activePath ? parentDir(activePath) : "/");
+    setProjectSearching(true);
+    try {
+      const hits = await backend.editorSearch(root, projectQuery, projectOpts);
+      setProjectHits(hits);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProjectSearching(false);
+    }
+  }, [activePath, backend, dirPath, projectOpts, projectQuery, workspaceRoot]);
+
+  // File Tree CRUD submit
+  const submitCrud = async () => {
+    if (!crudAction) return;
+    const val = crudAction.value.trim();
+    if (!val) {
+      setCrudAction(null);
+      return;
+    }
+    setError(null);
+    try {
+      if (crudAction.kind === "new-file" && backend.editorCreateFile) {
+        const full = joinPath(dirPath, val);
+        await backend.editorCreateFile(full);
+        await loadDir(dirPath);
+        await openFile(full, { forcedMode: "code", forceReload: true });
+      } else if (crudAction.kind === "new-folder" && backend.editorCreateDir) {
+        await backend.editorCreateDir(joinPath(dirPath, val));
+        await loadDir(dirPath);
+      } else if (crudAction.kind === "rename" && backend.editorRename) {
+        const target = joinPath(parentDir(crudAction.from), val);
+        await backend.editorRename(crudAction.from, target);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.path === crudAction.from ? { ...t, path: target } : t
+          )
+        );
+        if (activePath === crudAction.from) {
+          setActivePath(target);
+          setPathInput(target);
+        }
+        await loadDir(dirPath);
+      }
+      setCrudAction(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
   };
 
+  const deleteEntry = async (entry: EditorDirEntry) => {
+    if (!backend.editorDelete) return;
+    try {
+      await backend.editorDelete(entry.path);
+      closeTab(entry.path, true);
+      await loadDir(dirPath);
+      setNotice(`Deleted ${entry.name}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // In-file Find matches
+  const findMatches = useMemo(
+    () =>
+      findOpen && mode === "code" && findQuery
+        ? findInText(text, findQuery, findOpts)
+        : [],
+    [findOpen, mode, findQuery, text, findOpts],
+  );
+  const clampedMatchIdx = findMatches.length > 0
+    ? ((activeMatchIdx % findMatches.length) + findMatches.length) %
+      findMatches.length
+    : -1;
+
+  const jumpToMatch = (idx: number) => {
+    if (findMatches.length === 0) return;
+    const next = ((idx % findMatches.length) + findMatches.length) %
+      findMatches.length;
+    setActiveMatchIdx(next);
+    const m = findMatches[next];
+    const el = textareaRef.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(m.start, m.end);
+      el.scrollTop = Math.max(0, (m.line - 6) * 18.75);
+      syncScroll(el);
+    }
+  };
+
+  const replaceCurrent = () => {
+    if (clampedMatchIdx < 0) return;
+    const m = findMatches[clampedMatchIdx];
+    const next = text.slice(0, m.start) + replaceQuery + text.slice(m.end);
+    onTextEdit(next);
+    setNotice("Replaced 1 occurrence");
+  };
+
+  const applyReplaceAll = () => {
+    if (findMatches.length === 0) {
+      setNotice("No matches found");
+      return;
+    }
+    let out = "";
+    let last = 0;
+    for (const m of findMatches) {
+      out += text.slice(last, m.start) + replaceQuery;
+      last = m.end;
+    }
+    out += text.slice(last);
+    onTextEdit(out);
+    setNotice(
+      `Replaced ${findMatches.length} occurrence${
+        findMatches.length === 1 ? "" : "s"
+      }`,
+    );
+  };
+
+  // Global keyboard shortcuts inside the Editor tile
   const onKeyDown = (e: {
     key: string;
     metaKey: boolean;
     ctrlKey: boolean;
+    shiftKey: boolean;
     preventDefault(): void;
   }) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+    const mod = e.metaKey || e.ctrlKey;
+    const lower = e.key.toLowerCase();
+    if (e.key === "Escape") {
+      if (overlay) {
+        e.preventDefault();
+        setOverlay(null);
+      } else if (findOpen) {
+        e.preventDefault();
+        setFindOpen(false);
+      } else if (refsPanel) {
+        e.preventDefault();
+        setRefsPanel(null);
+      }
+      return;
+    }
+    if (mod && !e.shiftKey && lower === "s") {
       e.preventDefault();
       void saveFile();
-    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+    } else if (mod && e.shiftKey && lower === "f") {
+      e.preventDefault();
+      setExplorerOpen(true);
+      setSidebarTab("search");
+    } else if (mod && !e.shiftKey && lower === "f") {
       if (mode === "code") {
         e.preventDefault();
-        setFindOpen((v) => !v);
+        setFindOpen(true);
       }
+    } else if (mod && !e.shiftKey && lower === "p") {
+      e.preventDefault();
+      void openOverlay("quick-open");
+    } else if (mod && !e.shiftKey && lower === "g") {
+      e.preventDefault();
+      void openOverlay("go-to-line");
+    } else if (mod && e.shiftKey && lower === "o") {
+      e.preventDefault();
+      void openOverlay("symbols-file");
+    } else if (mod && !e.shiftKey && lower === "t") {
+      e.preventDefault();
+      void openOverlay("symbols-workspace");
+    } else if (e.key === "F12" && e.shiftKey) {
+      e.preventDefault();
+      void triggerFindReferences(undefined, false);
+    } else if (e.key === "F12" && !e.shiftKey) {
+      e.preventDefault();
+      void triggerFindReferences(undefined, true);
     }
   };
 
+  // Code textarea ergonomics (Tab/Shift+Tab, Cmd+/, Enter auto-indent, bracket auto-pair, Alt+Up/Down)
   const onCodeKeyDown = (e: {
     key: string;
+    metaKey: boolean;
+    ctrlKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
     currentTarget: HTMLTextAreaElement;
     preventDefault(): void;
   }) => {
+    const el = e.currentTarget;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const mod = e.metaKey || e.ctrlKey;
+
     if (e.key === "Tab") {
       e.preventDefault();
-      const el = e.currentTarget;
-      const start = el.selectionStart;
-      const end = el.selectionEnd;
-      const next = `${text.slice(0, start)}  ${text.slice(end)}`;
-      onTextEdit(next);
-      queueMicrotask(() => {
-        el.selectionStart = el.selectionEnd = start + 2;
-      });
-    }
-  };
-
-  const applyReplaceAll = () => {
-    if (!findQuery) return;
-    const count = text.split(findQuery).length - 1;
-    if (count <= 0) {
-      setNotice("No matches found");
+      applyEditResult(indentSelection(text, start, end, e.shiftKey));
       return;
     }
-    onTextEdit(text.replaceAll(findQuery, replaceQuery));
-    setNotice(`Replaced ${count} occurrence${count === 1 ? "" : "s"}`);
+    if (mod && e.key === "/") {
+      e.preventDefault();
+      applyEditResult(toggleLineComments(text, start, end, activePath));
+      return;
+    }
+    if (e.key === "Enter" && !mod && !e.altKey) {
+      e.preventDefault();
+      applyEditResult(autoIndentNewline(text, start, end));
+      return;
+    }
+    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      const moved = moveLines(
+        text,
+        start,
+        end,
+        e.key === "ArrowUp" ? -1 : 1,
+      );
+      if (moved) {
+        e.preventDefault();
+        applyEditResult(moved);
+      }
+      return;
+    }
+    if (!mod && !e.altKey && e.key.length === 1) {
+      const paired = autoPairDelimiter(text, start, end, e.key);
+      if (paired) {
+        e.preventDefault();
+        applyEditResult(paired);
+      }
+    }
   };
 
   const applyWysiwygCmd = (cmd: string, value?: string) => {
@@ -263,10 +829,40 @@ export function EditorTileBody(props: EditorTileProps) {
     } catch { /* unsupported command */ }
   };
 
-  const lineCount = useMemo(() => {
-    if (!text) return 1;
-    return text.split("\n").length;
-  }, [text]);
+  const lineCount = useMemo(() => (text ? text.split("\n").length : 1), [text]);
+
+  const highlightedHtml = useMemo(
+    () =>
+      mode === "code"
+        ? highlightCodeHtml(text, activePath, findMatches, clampedMatchIdx)
+        : "",
+    [mode, text, activePath, findMatches, clampedMatchIdx],
+  );
+
+  const fileSymbols = useMemo(
+    () => (activePath && !binary ? extractFileSymbols(text, activePath) : []),
+    [activePath, binary, text],
+  );
+
+  const filteredOverlayFiles = useMemo(() => {
+    if (overlay !== "quick-open") return [];
+    const q = overlayQuery.trim();
+    const list = quickFiles
+      .map((f) => ({ file: f, score: q ? fuzzyScore(q, f) : 0 }))
+      .filter((x) => x.score >= 0)
+      .sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+    return list.slice(0, 60).map((x) => x.file);
+  }, [overlay, overlayQuery, quickFiles]);
+
+  const filteredFileSymbols = useMemo(() => {
+    if (overlay !== "symbols-file") return [];
+    const q = overlayQuery.trim();
+    return fileSymbols
+      .map((sym) => ({ sym, score: q ? fuzzyScore(q, sym.name) : 0 }))
+      .filter((x) => x.score >= 0)
+      .sort((a, b) => b.score - a.score || a.sym.line - b.sym.line)
+      .map((x) => x.sym);
+  }, [overlay, overlayQuery, fileSymbols]);
 
   const previewHtml = useMemo(
     () => (mode === "markdown-preview" ? markdownToSafeHtml(text) : ""),
@@ -288,7 +884,7 @@ export function EditorTileBody(props: EditorTileProps) {
   const hexHitSet = useMemo(() => new Set(hexHits), [hexHits]);
 
   const commitByteEdit = () => {
-    if (selectedByte === null) return;
+    if (selectedByte === null || !activeTab) return;
     const parsed = parseHexByte(byteEdit);
     if (parsed === undefined) {
       setError("Enter a 2-digit hex byte (00–FF)");
@@ -296,9 +892,12 @@ export function EditorTileBody(props: EditorTileProps) {
     }
     setError(null);
     const nextBytes = setHexByte(bytes, selectedByte, parsed);
-    setBytes(nextBytes);
-    if (!binary) setText(dec.decode(nextBytes));
-    setDirty(true);
+    updateActiveTab((t) => ({
+      ...t,
+      bytes: nextBytes,
+      ...(t.binary ? {} : { text: dec.decode(nextBytes) }),
+      dirty: true,
+    }));
     setNotice(
       `Updated byte 0x${selectedByte.toString(16)} → 0x${
         parsed.toString(16).padStart(2, "0")
@@ -307,6 +906,10 @@ export function EditorTileBody(props: EditorTileProps) {
   };
 
   const lang = detectLanguage(activePath);
+  const onPathSubmit = (e: { preventDefault(): void }) => {
+    e.preventDefault();
+    void openFile(pathInput);
+  };
 
   return (
     <div
@@ -317,15 +920,38 @@ export function EditorTileBody(props: EditorTileProps) {
       <div class="editor-toolbar">
         <button
           type="button"
-          class={`editor-btn${explorerOpen ? " is-active" : ""}`}
+          class={`editor-btn${
+            explorerOpen && sidebarTab === "files" ? " is-active" : ""
+          }`}
           onClick={() => {
-            const next = !explorerOpen;
-            setExplorerOpen(next);
-            if (next && entries.length === 0) void loadDir(dirPath);
+            if (explorerOpen && sidebarTab === "files") setExplorerOpen(false);
+            else {
+              setExplorerOpen(true);
+              setSidebarTab("files");
+              if (entries.length === 0) void loadDir(dirPath);
+            }
           }}
           title="Toggle file explorer"
         >
           Files
+        </button>
+
+        <button
+          type="button"
+          class={`editor-btn${
+            explorerOpen && sidebarTab === "search" ? " is-active" : ""
+          }`}
+          onClick={() => {
+            if (explorerOpen && sidebarTab === "search") setExplorerOpen(false);
+            else {
+              setExplorerOpen(true);
+              setSidebarTab("search");
+            }
+          }}
+          title="Find in Files (Cmd/Ctrl+Shift+F)"
+          data-testid="editor-project-search-btn"
+        >
+          Search
         </button>
 
         <form class="editor-path-form" onSubmit={onPathSubmit}>
@@ -341,6 +967,48 @@ export function EditorTileBody(props: EditorTileProps) {
             Open
           </button>
         </form>
+
+        <button
+          type="button"
+          class="editor-btn"
+          onClick={() => void openOverlay("quick-open")}
+          title="Quick Open file (Cmd/Ctrl+P)"
+          data-testid="editor-quick-open-btn"
+        >
+          ⌘P
+        </button>
+
+        {mode === "code" && activePath && (
+          <>
+            <button
+              type="button"
+              class="editor-btn"
+              onClick={() => void triggerFindReferences(undefined, true)}
+              title="Go to Definition of symbol under cursor (F12)"
+              data-testid="editor-goto-def-btn"
+            >
+              Def
+            </button>
+            <button
+              type="button"
+              class={`editor-btn${refsPanel ? " is-active" : ""}`}
+              onClick={() => void triggerFindReferences(undefined, false)}
+              title="Find All References of symbol under cursor (Shift+F12)"
+              data-testid="editor-find-refs-btn"
+            >
+              Refs
+            </button>
+            <button
+              type="button"
+              class="editor-btn"
+              onClick={() => void openOverlay("symbols-file")}
+              title="Go to Symbol in file (Cmd/Ctrl+Shift+O)"
+              data-testid="editor-symbols-btn"
+            >
+              @Sym
+            </button>
+          </>
+        )}
 
         <div class="editor-modes" role="tablist" aria-label="Editor mode">
           <button
@@ -399,15 +1067,181 @@ export function EditorTileBody(props: EditorTileProps) {
         </button>
       </div>
 
+      {/* Multi-tab open files strip */}
+      {tabs.length > 0 && (
+        <div class="editor-tabs" role="tablist" aria-label="Open files">
+          {tabs.map((tab) => {
+            const active = tab.path === activePath;
+            return (
+              <div
+                key={tab.path}
+                class={`editor-tab${active ? " is-active" : ""}`}
+                role="tab"
+                aria-selected={active}
+                data-testid="editor-tab"
+              >
+                <button
+                  type="button"
+                  class="editor-tab-btn"
+                  title={tab.path}
+                  onClick={() => {
+                    setActivePath(tab.path);
+                    setPathInput(tab.path);
+                    onTileChange?.({ path: tab.path, mode: tab.mode });
+                  }}
+                >
+                  {tab.dirty && <span class="editor-tab-dot">●</span>}
+                  {baseName(tab.path)}
+                </button>
+                <button
+                  type="button"
+                  class="editor-tab-close"
+                  aria-label={`Close ${baseName(tab.path)}`}
+                  onClick={() => closeTab(tab.path)}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {closingDirty && (
+        <div class="editor-banner" data-testid="editor-dirty-confirm">
+          <span>
+            Unsaved changes in <strong>{baseName(closingDirty)}</strong>.
+          </span>
+          <button
+            type="button"
+            class="editor-btn"
+            onClick={async () => {
+              const target = closingDirty;
+              setClosingDirty(null);
+              if (target === activePath) {
+                await saveFile();
+              }
+              closeTab(target, true);
+            }}
+          >
+            Save &amp; Close
+          </button>
+          <button
+            type="button"
+            class="editor-btn"
+            onClick={() =>
+              closeTab(closingDirty, true)}
+          >
+            Discard
+          </button>
+          <button
+            type="button"
+            class="editor-btn"
+            onClick={() =>
+              setClosingDirty(null)}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {staleConflict && (
+        <div class="editor-banner is-error" data-testid="editor-stale-banner">
+          <span>
+            <strong>{baseName(staleConflict)}</strong>{" "}
+            changed on disk since you opened it.
+          </span>
+          <button
+            type="button"
+            class="editor-btn"
+            onClick={() =>
+              void openFile(staleConflict, { forceReload: true })}
+          >
+            Reload from disk
+          </button>
+          <button
+            type="button"
+            class="editor-btn"
+            onClick={() =>
+              void saveFile(true)}
+          >
+            Overwrite disk
+          </button>
+        </div>
+      )}
+
+      {/* Incremental Find & Replace bar */}
       {findOpen && mode === "code" && (
-        <div class="editor-findbar">
+        <div class="editor-findbar" data-testid="editor-findbar">
           <input
             type="text"
             class="editor-find-input"
             placeholder="Find…"
             value={findQuery}
-            onInput={(e) => setFindQuery(e.currentTarget.value)}
+            onInput={(e) => {
+              setFindQuery(e.currentTarget.value);
+              setActiveMatchIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                jumpToMatch(clampedMatchIdx + (e.shiftKey ? -1 : 1));
+              }
+            }}
           />
+          <button
+            type="button"
+            class={`editor-btn${findOpts.caseSensitive ? " is-active" : ""}`}
+            title="Match case"
+            onClick={() =>
+              setFindOpts((o) => ({ ...o, caseSensitive: !o.caseSensitive }))}
+          >
+            Aa
+          </button>
+          <button
+            type="button"
+            class={`editor-btn${findOpts.wholeWord ? " is-active" : ""}`}
+            title="Whole word"
+            onClick={() =>
+              setFindOpts((o) => ({ ...o, wholeWord: !o.wholeWord }))}
+          >
+            \b
+          </button>
+          <button
+            type="button"
+            class={`editor-btn${findOpts.regex ? " is-active" : ""}`}
+            title="Regular expression"
+            onClick={() =>
+              setFindOpts((o) => ({ ...o, regex: !o.regex }))}
+          >
+            .*
+          </button>
+          <span class="editor-find-count">
+            {findMatches.length > 0
+              ? `${clampedMatchIdx + 1}/${findMatches.length}`
+              : findQuery
+              ? "0/0"
+              : ""}
+          </span>
+          <button
+            type="button"
+            class="editor-btn"
+            disabled={findMatches.length === 0}
+            onClick={() =>
+              jumpToMatch(clampedMatchIdx - 1)}
+            title="Previous match (Shift+Enter)"
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            class="editor-btn"
+            disabled={findMatches.length === 0}
+            onClick={() => jumpToMatch(clampedMatchIdx + 1)}
+            title="Next match (Enter)"
+          >
+            ↓
+          </button>
           <input
             type="text"
             class="editor-find-input"
@@ -415,67 +1249,390 @@ export function EditorTileBody(props: EditorTileProps) {
             value={replaceQuery}
             onInput={(e) => setReplaceQuery(e.currentTarget.value)}
           />
+          <button
+            type="button"
+            class="editor-btn"
+            disabled={clampedMatchIdx < 0}
+            onClick={replaceCurrent}
+          >
+            Replace
+          </button>
           <button type="button" class="editor-btn" onClick={applyReplaceAll}>
-            Replace All
+            All
           </button>
           <button
             type="button"
             class="editor-btn"
             onClick={() => setFindOpen(false)}
           >
-            Close
+            ×
           </button>
         </div>
       )}
 
       {error && <div class="editor-banner is-error">{error}</div>}
 
-      <div class="editor-workspace">
-        {explorerOpen && (
-          <aside class="editor-sidebar" aria-label="File explorer">
-            <div class="editor-sidebar-head">
-              <span class="editor-sidebar-dir" title={dirPath}>
-                {dirPath}
-              </span>
-              <button
-                type="button"
-                class="editor-btn"
-                onClick={() => {
-                  const up = parentDir(dirPath);
-                  if (up && up !== dirPath) {
-                    void loadDir(up);
+      {/* Quick Open / Go to Line / Symbols Overlay */}
+      {overlay && (
+        <div
+          class="editor-overlay"
+          role="dialog"
+          aria-label="Code navigation"
+          data-testid="editor-overlay"
+        >
+          <div class="editor-overlay-head">
+            <input
+              type="text"
+              class="editor-find-input"
+              autoFocus
+              placeholder={overlay === "quick-open"
+                ? "Quick Open file by name…"
+                : overlay === "go-to-line"
+                ? "Go to line[:col] (e.g. 42 or 42:10)…"
+                : overlay === "symbols-file"
+                ? "Go to symbol in current file…"
+                : "Search symbols across workspace…"}
+              value={overlayQuery}
+              onInput={(e) => setOverlayQuery(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setOverlay(null);
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  if (overlay === "go-to-line") {
+                    const m = /^(\d+)(?::(\d+))?$/.exec(overlayQuery.trim());
+                    if (m) {
+                      jumpToOffset(Number(m[1]), m[2] ? Number(m[2]) : 1);
+                      setOverlay(null);
+                    }
+                  } else if (
+                    overlay === "quick-open" && filteredOverlayFiles[0]
+                  ) {
+                    const root = workspaceRoot || dirPath;
+                    void openFile(joinPath(root, filteredOverlayFiles[0]));
+                    setOverlay(null);
+                  } else if (
+                    overlay === "symbols-file" && filteredFileSymbols[0]
+                  ) {
+                    jumpToOffset(
+                      filteredFileSymbols[0].line,
+                      filteredFileSymbols[0].col,
+                    );
+                    setOverlay(null);
+                  } else if (
+                    overlay === "symbols-workspace" && workspaceSyms[0]
+                  ) {
+                    void openFile(workspaceSyms[0].path, {
+                      forcedMode: "code",
+                      line: workspaceSyms[0].line,
+                      col: workspaceSyms[0].col,
+                    });
+                    setOverlay(null);
                   }
-                }}
-                title="Parent directory"
-              >
-                ↑
-              </button>
-            </div>
-            {dirError && <div class="editor-sidebar-err">{dirError}</div>}
-            <ul class="editor-tree">
-              {entries.map((entry) => (
-                <li key={entry.path}>
+                }
+              }}
+            />
+            {(overlay === "symbols-file" || overlay === "symbols-workspace") &&
+              (
+                <button
+                  type="button"
+                  class="editor-btn"
+                  onClick={() =>
+                    void openOverlay(
+                      overlay === "symbols-file"
+                        ? "symbols-workspace"
+                        : "symbols-file",
+                    )}
+                >
+                  {overlay === "symbols-file" ? "Workspace (⌘T)" : "This file"}
+                </button>
+              )}
+            <button
+              type="button"
+              class="editor-btn"
+              onClick={() => setOverlay(null)}
+            >
+              ×
+            </button>
+          </div>
+          {overlay === "quick-open" && (
+            <ul class="editor-overlay-list">
+              {filteredOverlayFiles.map((rel) => (
+                <li key={rel}>
                   <button
                     type="button"
-                    class={`editor-tree-item${
-                      entry.path === activePath ? " is-current" : ""
-                    }`}
+                    class="editor-overlay-item"
                     onClick={() => {
-                      if (entry.isDir) {
-                        void loadDir(entry.path);
-                      } else {
-                        void openFile(entry.path);
-                      }
+                      const root = workspaceRoot || dirPath;
+                      void openFile(joinPath(root, rel));
+                      setOverlay(null);
                     }}
                   >
-                    <span class="editor-tree-icon">
-                      {entry.isDir ? "▸" : "·"}
-                    </span>
-                    <span class="editor-tree-name">{entry.name}</span>
+                    <span>{baseName(rel)}</span>
+                    <span class="editor-overlay-sub">{rel}</span>
                   </button>
                 </li>
               ))}
+              {filteredOverlayFiles.length === 0 && (
+                <li class="editor-overlay-empty">No matching files</li>
+              )}
             </ul>
+          )}
+          {(overlay === "symbols-file" || overlay === "symbols-workspace") && (
+            <ul class="editor-overlay-list">
+              {(overlay === "symbols-file"
+                ? filteredFileSymbols
+                : workspaceSyms).map((sym, idx) => (
+                  <li key={`${sym.path}:${sym.line}:${sym.name}:${idx}`}>
+                    <button
+                      type="button"
+                      class="editor-overlay-item"
+                      onClick={() => {
+                        if (sym.path === activePath) {
+                          jumpToOffset(sym.line, sym.col);
+                        } else {
+                          void openFile(sym.path, {
+                            forcedMode: "code",
+                            line: sym.line,
+                            col: sym.col,
+                          });
+                        }
+                        setOverlay(null);
+                      }}
+                    >
+                      <span>
+                        <span class="editor-sym-kind">{sym.kind}</span>{" "}
+                        {sym.name}
+                      </span>
+                      <span class="editor-overlay-sub">
+                        {relPath(sym.path, workspaceRoot)}:{sym.line}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              {(overlay === "symbols-file"
+                    ? filteredFileSymbols
+                    : workspaceSyms).length === 0 && (
+                <li class="editor-overlay-empty">No matching symbols</li>
+              )}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <div class="editor-workspace">
+        {explorerOpen && (
+          <aside class="editor-sidebar" aria-label="Editor sidebar">
+            {sidebarTab === "files"
+              ? (
+                <>
+                  <div class="editor-sidebar-head">
+                    <span class="editor-sidebar-dir" title={dirPath}>
+                      {baseName(dirPath) || dirPath}
+                    </span>
+                    <button
+                      type="button"
+                      class="editor-btn"
+                      onClick={() =>
+                        setCrudAction({ kind: "new-file", value: "" })}
+                      title="New file"
+                    >
+                      +F
+                    </button>
+                    <button
+                      type="button"
+                      class="editor-btn"
+                      onClick={() =>
+                        setCrudAction({ kind: "new-folder", value: "" })}
+                      title="New folder"
+                    >
+                      +D
+                    </button>
+                    <button
+                      type="button"
+                      class="editor-btn"
+                      onClick={() => {
+                        const up = parentDir(dirPath);
+                        if (up && up !== dirPath) void loadDir(up);
+                      }}
+                      title="Parent directory"
+                    >
+                      ↑
+                    </button>
+                  </div>
+                  {crudAction && (
+                    <form
+                      class="editor-crud-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitCrud();
+                      }}
+                    >
+                      <input
+                        type="text"
+                        class="editor-find-input"
+                        autoFocus
+                        placeholder={crudAction.kind === "new-file"
+                          ? "new-file.ts"
+                          : crudAction.kind === "new-folder"
+                          ? "new-folder"
+                          : "Rename to…"}
+                        value={crudAction.value}
+                        onInput={(e) =>
+                          setCrudAction({
+                            ...crudAction,
+                            value: e.currentTarget.value,
+                          })}
+                      />
+                      <button type="submit" class="editor-btn">OK</button>
+                      <button
+                        type="button"
+                        class="editor-btn"
+                        onClick={() => setCrudAction(null)}
+                      >
+                        ×
+                      </button>
+                    </form>
+                  )}
+                  {dirError && <div class="editor-sidebar-err">{dirError}</div>}
+                  <ul class="editor-tree">
+                    {entries.map((entry) => (
+                      <li key={entry.path} class="editor-tree-row">
+                        <button
+                          type="button"
+                          class={`editor-tree-item${
+                            entry.path === activePath ? " is-current" : ""
+                          }`}
+                          onClick={() => {
+                            if (entry.isDir) {
+                              void loadDir(entry.path);
+                            } else void openFile(entry.path);
+                          }}
+                        >
+                          <span class="editor-tree-icon">
+                            {entry.isDir ? "▸" : "·"}
+                          </span>
+                          <span class="editor-tree-name">{entry.name}</span>
+                        </button>
+                        <span class="editor-tree-ops">
+                          <button
+                            type="button"
+                            class="editor-tree-op"
+                            title="Rename"
+                            onClick={() =>
+                              setCrudAction({
+                                kind: "rename",
+                                from: entry.path,
+                                value: entry.name,
+                              })}
+                          >
+                            ✎
+                          </button>
+                          <button
+                            type="button"
+                            class="editor-tree-op"
+                            title="Delete"
+                            onClick={() =>
+                              void deleteEntry(entry)}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )
+              : (
+                <div class="editor-search-pane">
+                  <form
+                    class="editor-search-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void runProjectSearch();
+                    }}
+                  >
+                    <input
+                      type="text"
+                      class="editor-find-input"
+                      placeholder="Find in files…"
+                      value={projectQuery}
+                      onInput={(e) => setProjectQuery(e.currentTarget.value)}
+                    />
+                    <div class="editor-search-opts">
+                      <button
+                        type="button"
+                        class={`editor-btn${
+                          projectOpts.caseSensitive ? " is-active" : ""
+                        }`}
+                        onClick={() =>
+                          setProjectOpts((o) => ({
+                            ...o,
+                            caseSensitive: !o.caseSensitive,
+                          }))}
+                      >
+                        Aa
+                      </button>
+                      <button
+                        type="button"
+                        class={`editor-btn${
+                          projectOpts.wholeWord ? " is-active" : ""
+                        }`}
+                        onClick={() =>
+                          setProjectOpts((o) => ({
+                            ...o,
+                            wholeWord: !o.wholeWord,
+                          }))}
+                      >
+                        \b
+                      </button>
+                      <button
+                        type="button"
+                        class={`editor-btn${
+                          projectOpts.regex ? " is-active" : ""
+                        }`}
+                        onClick={() =>
+                          setProjectOpts((o) => ({ ...o, regex: !o.regex }))}
+                      >
+                        .*
+                      </button>
+                      <button
+                        type="submit"
+                        class="editor-btn"
+                        disabled={projectSearching}
+                      >
+                        {projectSearching ? "…" : "Go"}
+                      </button>
+                    </div>
+                  </form>
+                  <div class="editor-search-count">
+                    {projectHits.length}{" "}
+                    result{projectHits.length === 1 ? "" : "s"}
+                  </div>
+                  <ul class="editor-tree">
+                    {projectHits.map((hit, idx) => (
+                      <li key={`${hit.path}:${hit.line}:${hit.col}:${idx}`}>
+                        <button
+                          type="button"
+                          class="editor-search-hit"
+                          onClick={() =>
+                            void openFile(hit.path, {
+                              forcedMode: "code",
+                              line: hit.line,
+                              col: hit.col,
+                            })}
+                        >
+                          <span class="editor-search-loc">
+                            {relPath(hit.path, workspaceRoot)}:{hit.line}
+                          </span>
+                          <span class="editor-search-prev">{hit.preview}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
           </aside>
         )}
 
@@ -484,30 +1641,69 @@ export function EditorTileBody(props: EditorTileProps) {
             ? (
               <div class="editor-empty">
                 <p>
-                  Open a file from the Explorer sidebar, enter a path above, or
-                  click <strong>Edit</strong> on any file in Source Control.
+                  Open a file from the Explorer sidebar, press{" "}
+                  <strong>⌘P</strong> for Quick Open, or click{" "}
+                  <strong>Edit</strong> on any file in Source Control.
                 </p>
                 <p class="editor-empty-sub">
-                  Supports Code / Text editing, live split Markdown Preview,
-                  Markdown WYSIWYG rich-text editing, and Hex View / Byte
-                  Editor.
+                  Shortcuts: <strong>Shift+F12</strong> Find All References ·
+                  {" "}
+                  <strong>F12</strong> Go to Definition ·{" "}
+                  <strong>⌘⇧O / ⌘T</strong> Go to Symbol · <strong>⌘⇧F</strong>
+                  {" "}
+                  Find in Files · <strong>⌘G</strong> Go to Line.
                 </p>
               </div>
             )
             : mode === "code"
             ? (
-              <div class="editor-code-wrap">
-                <pre class="editor-gutter" aria-hidden="true">
-                  {Array.from({ length: lineCount }, (_, i) => i + 1).join("\n")}
+              <div
+                class={`editor-code-wrap${wordWrap ? " is-wrap" : ""}`}
+                data-testid="editor-code-wrap"
+              >
+                <pre
+                  ref={gutterRef}
+                  class="editor-gutter"
+                  aria-hidden="true"
+                >
+                  {Array.from({ length: lineCount }, (_, i) => {
+                    const n = i + 1;
+                    return (
+                      <span
+                        key={n}
+                        class={`editor-gutter-ln${
+                          n === cursorLine ? " is-active" : ""
+                        }`}
+                      >
+                        {n}
+                      </span>
+                    );
+                  })}
                 </pre>
-                <textarea
-                  class="editor-textarea"
-                  value={text}
-                  spellcheck={false}
-                  onInput={(e) => onTextEdit(e.currentTarget.value)}
-                  onKeyDown={onCodeKeyDown}
-                  aria-label="Code editor"
-                />
+                <div class="editor-stage">
+                  <pre
+                    ref={highlightRef}
+                    class="editor-highlight"
+                    aria-hidden="true"
+                    // highlightCodeHtml strictly escapes all raw source text.
+                    dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+                  />
+                  <textarea
+                    ref={textareaRef}
+                    class="editor-textarea is-highlighted"
+                    value={text}
+                    spellcheck={false}
+                    onInput={(e) => {
+                      onTextEdit(e.currentTarget.value);
+                      syncCursor(e.currentTarget);
+                    }}
+                    onScroll={(e) => syncScroll(e.currentTarget)}
+                    onClick={(e) => syncCursor(e.currentTarget)}
+                    onKeyUp={(e) => syncCursor(e.currentTarget)}
+                    onKeyDown={onCodeKeyDown}
+                    aria-label="Code editor"
+                  />
+                </div>
               </div>
             )
             : mode === "markdown-preview"
@@ -715,21 +1911,90 @@ export function EditorTileBody(props: EditorTileProps) {
                 </div>
               </div>
             )}
+
+          {/* Bottom Find All References / Definitions Panel */}
+          {refsPanel && (
+            <section
+              class="editor-refs-panel"
+              aria-label="References"
+              data-testid="editor-refs-panel"
+            >
+              <div class="editor-refs-head">
+                <span>
+                  References for <code>{refsPanel.symbol}</code>{" "}
+                  {refsPanel.loading
+                    ? "(searching…)"
+                    : `(${refsPanel.items.length})`}
+                </span>
+                <button
+                  type="button"
+                  class="editor-btn"
+                  onClick={() => setRefsPanel(null)}
+                >
+                  ×
+                </button>
+              </div>
+              <ul class="editor-refs-list">
+                {refsPanel.items.map((ref, idx) => (
+                  <li key={`${ref.path}:${ref.line}:${ref.col}:${idx}`}>
+                    <button
+                      type="button"
+                      class="editor-ref-item"
+                      onClick={() =>
+                        void openFile(ref.path, {
+                          forcedMode: "code",
+                          line: ref.line,
+                          col: ref.col,
+                        })}
+                    >
+                      <span class={`editor-ref-role is-${ref.role}`}>
+                        {ref.role === "definition"
+                          ? "def"
+                          : ref.role === "import"
+                          ? "imp"
+                          : "ref"}
+                      </span>
+                      <span class="editor-ref-loc">
+                        {relPath(ref.path, workspaceRoot)}:{ref.line}:{ref.col}
+                      </span>
+                      <span class="editor-ref-prev">{ref.preview}</span>
+                    </button>
+                  </li>
+                ))}
+                {!refsPanel.loading && refsPanel.items.length === 0 && (
+                  <li class="editor-overlay-empty">No references found</li>
+                )}
+              </ul>
+            </section>
+          )}
         </div>
       </div>
 
       <div class="editor-statusbar">
         <span>{activePath ? lang : "No file"}</span>
         <span>{formatSize(bytes.length)}</span>
-        <span>{binary ? "Binary" : `${lineCount} lines`}</span>
+        <span>
+          {binary
+            ? "Binary"
+            : `Ln ${cursorLine}, Col ${cursorCol} · ${lineCount} lines`}
+        </span>
         {mode === "code" && (
-          <button
-            type="button"
-            class="editor-status-btn"
-            onClick={() => setFindOpen((v) => !v)}
-          >
-            Find / Replace
-          </button>
+          <>
+            <button
+              type="button"
+              class="editor-status-btn"
+              onClick={() => setWordWrap((v) => !v)}
+            >
+              {wordWrap ? "Wrap: On" : "Wrap: Off"}
+            </button>
+            <button
+              type="button"
+              class="editor-status-btn"
+              onClick={() => setFindOpen((v) => !v)}
+            >
+              Find / Replace
+            </button>
+          </>
         )}
         {notice && <span class="editor-status-notice">{notice}</span>}
       </div>
