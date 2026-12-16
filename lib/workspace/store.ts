@@ -95,6 +95,11 @@ import {
   sanitizeEditorTile,
 } from "../editor/types.ts";
 import {
+  type DenextTile,
+  denextTitle,
+  sanitizeDenextTile,
+} from "../denext/project.ts";
+import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
   sanitizeWorktreeMark,
@@ -279,6 +284,8 @@ export interface TerminalEntry extends TileSignals {
   fleet?: FleetTile;
   /** Set for a built-in VS Code-style Editor tile (app/editor-tile.tsx), no PTY. */
   editor?: EditorTile;
+  /** Set for a built-in Denext IDE workbench tile (app/denext-tile.tsx), no PTY. */
+  denext?: DenextTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -459,6 +466,8 @@ export type WorkspaceAction =
     fleet?: FleetTile;
     /** A built-in VS Code-style Editor tile (no PTY). */
     editor?: EditorTile;
+    /** A built-in Denext IDE workbench tile (no PTY). */
+    denext?: DenextTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -473,6 +482,8 @@ export type WorkspaceAction =
   | { type: "remove"; id: string }
   /** Update an Editor tile's open file / mode & sync its tile header title. */
   | { type: "updateEditor"; id: string; patch: Partial<EditorTile> }
+  /** Update a Denext IDE tile's project directory / tab & sync its tile header title. */
+  | { type: "updateDenext"; id: string; patch: Partial<DenextTile> }
   /**
    * A tile moved here from another window (lib/workspace/tile-move.ts): its entry under its new
    * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`;
@@ -1305,6 +1316,9 @@ function reduceCore(
       const editor = web || chat || scm || rmd || vnc || rdp || fleet
         ? undefined
         : sanitizeEditorTile(action.editor);
+      const denext = web || chat || scm || rmd || vnc || rdp || fleet || editor
+        ? undefined
+        : sanitizeDenextTile(action.denext);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1324,6 +1338,8 @@ function reduceCore(
             ? fleetTitle(fleet)
             : editor
             ? editorTitle(editor)
+            : denext
+            ? denextTitle(denext)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1341,6 +1357,7 @@ function reduceCore(
         ...(rdp ? { rdp } : {}),
         ...(fleet ? { fleet } : {}),
         ...(editor ? { editor } : {}),
+        ...(denext ? { denext } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.
@@ -1416,6 +1433,23 @@ function reduceCore(
             ...t,
             editor: nextEditor,
             title: editorTitle(nextEditor),
+          };
+        }),
+      };
+    }
+    case "updateDenext": {
+      return {
+        ...state,
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id || !t.denext) return t;
+          const nextDenext = sanitizeDenextTile({
+            ...t.denext,
+            ...action.patch,
+          }) ?? t.denext;
+          return {
+            ...t,
+            denext: nextDenext,
+            title: denextTitle(nextDenext),
           };
         }),
       };

@@ -14991,3 +14991,438 @@ textarea.agent-input::placeholder {
   white-space: nowrap;
   max-width: 180px;
 }
+
+/* === Denext IDE Tile === */
+.tile-badge-denext {
+  background: color-mix(in srgb, #10b981 22%, transparent);
+  color: #34d399;
+  border-color: color-mix(in srgb, #10b981 48%, transparent);
+}
+.denext-tile-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--tile);
+  color: var(--text);
+  font-size: 12px;
+}
+.denext-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.025);
+}
+.denext-cwd-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+.denext-cwd-input,
+.denext-search-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--ink);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.denext-cwd-input:focus,
+.denext-search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.denext-spacer {
+  flex: 1;
+}
+.denext-quickbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.015);
+}
+.denext-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.denext-tab,
+.denext-btn,
+.denext-filter-chip {
+  appearance: none;
+  background: rgba(var(--hi-rgb), 0.05);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--text-2);
+  font-size: 11.5px;
+  padding: 3px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.denext-tab:hover,
+.denext-btn:hover:not(:disabled),
+.denext-filter-chip:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.denext-tab.is-active,
+.denext-filter-chip.is-active {
+  color: var(--text);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.denext-btn-primary {
+  background: color-mix(in srgb, #10b981 22%, transparent);
+  border-color: color-mix(in srgb, #10b981 55%, transparent);
+  color: #6ee7b7;
+  font-weight: 600;
+}
+.denext-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, #10b981 34%, transparent);
+  color: #d1fae5;
+}
+.denext-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.denext-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  background: rgba(var(--hi-rgb), 0.04);
+}
+.denext-pill-version {
+  color: #34d399;
+  border-color: color-mix(in srgb, #10b981 45%, transparent);
+  background: color-mix(in srgb, #10b981 14%, transparent);
+}
+.denext-pill.is-ok {
+  color: #3fb950;
+  border-color: color-mix(in srgb, #3fb950 45%, transparent);
+}
+.denext-pill.is-warn {
+  color: #d29922;
+  border-color: color-mix(in srgb, #d29922 45%, transparent);
+}
+.denext-pill.is-error {
+  color: #f85149;
+  border-color: color-mix(in srgb, #f85149 45%, transparent);
+}
+.denext-banner {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--line);
+}
+.denext-banner.is-error {
+  background: color-mix(in srgb, #f85149 14%, transparent);
+  color: #ffa198;
+}
+.denext-health-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.02);
+}
+.denext-health-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+}
+.denext-health-pill.is-warn {
+  color: #e3b341;
+  border-color: color-mix(in srgb, #d29922 45%, transparent);
+  background: color-mix(in srgb, #d29922 10%, transparent);
+}
+.denext-health-pill.is-error {
+  color: #ffa198;
+  border-color: color-mix(in srgb, #f85149 45%, transparent);
+  background: color-mix(in srgb, #f85149 10%, transparent);
+}
+.denext-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+}
+.denext-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.denext-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+  margin-top: 4px;
+}
+.denext-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.denext-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.denext-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.denext-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(var(--hi-rgb), 0.02);
+  color: var(--text);
+  cursor: pointer;
+}
+.denext-row:hover {
+  border-color: var(--accent);
+  background: rgba(var(--hi-rgb), 0.05);
+}
+.denext-kind-badge {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  min-width: 46px;
+  text-align: center;
+}
+.denext-kind-badge.is-page {
+  color: #34d399;
+  border-color: color-mix(in srgb, #10b981 45%, transparent);
+  background: color-mix(in srgb, #10b981 14%, transparent);
+}
+.denext-kind-badge.is-api {
+  color: #60a5fa;
+  border-color: color-mix(in srgb, #3b82f6 45%, transparent);
+  background: color-mix(in srgb, #3b82f6 14%, transparent);
+}
+.denext-kind-badge.is-layout {
+  color: #c084fc;
+  border-color: color-mix(in srgb, #a855f7 45%, transparent);
+  background: color-mix(in srgb, #a855f7 14%, transparent);
+}
+.denext-kind-badge.is-middleware {
+  color: #fbbf24;
+  border-color: color-mix(in srgb, #f59e0b 45%, transparent);
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+}
+.denext-kind-badge.is-error {
+  color: #f87171;
+  border-color: color-mix(in srgb, #ef4444 45%, transparent);
+  background: color-mix(in srgb, #ef4444 14%, transparent);
+}
+.denext-kind-badge.is-island {
+  color: #2dd4bf;
+  border-color: color-mix(in srgb, #14b8a6 45%, transparent);
+  background: color-mix(in srgb, #14b8a6 14%, transparent);
+}
+.denext-kind-badge.is-loading,
+.denext-kind-badge.is-component {
+  color: var(--text-2);
+}
+.denext-route-pattern {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.denext-method-group {
+  display: inline-flex;
+  gap: 3px;
+}
+.denext-method-pill,
+.denext-method-chip {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(var(--hi-rgb), 0.08);
+  color: var(--text-2);
+}
+.denext-row-path {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.denext-ext-grid,
+.denext-meta-grid,
+.denext-cap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+.denext-card,
+.denext-cap-card {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(var(--hi-rgb), 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.denext-cap-card.is-on {
+  border-color: color-mix(in srgb, #10b981 38%, transparent);
+}
+.denext-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.denext-card-sub {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.denext-meta-label {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.denext-link-btn {
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font-size: 12.5px;
+}
+.denext-link-btn:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.denext-method-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.denext-config-actions,
+.denext-pack-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.denext-task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(var(--hi-rgb), 0.02);
+}
+.denext-task-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.denext-task-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.denext-task-cmd {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.denext-task-actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.denext-output {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--ink);
+  overflow: hidden;
+}
+.denext-output-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.03);
+  font-size: 11.5px;
+}
+.denext-pre {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow: auto;
+  color: var(--text);
+}
+.denext-pre.is-stderr {
+  color: #ffa198;
+  border-top: 1px solid var(--line);
+}
+.denext-empty {
+  padding: 28px 18px;
+  text-align: center;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.denext-pad-hint {
+  padding: 6px 8px;
+}

@@ -28,7 +28,8 @@ export type QuttyTemplateTile =
   | { kind: "editor"; path?: string; mode?: EditorMode }
   | { kind: "web"; url: string; title?: string }
   | { kind: "scm"; cwd?: string }
-  | { kind: "fleet"; repo?: string };
+  | { kind: "fleet"; repo?: string }
+  | { kind: "denext"; cwd?: string };
 
 export interface QuttyProjectTemplate {
   version: 1;
@@ -166,6 +167,11 @@ export function parseProjectTemplate(
         tiles.push({ kind: "fleet", ...(repo ? { repo } : {}) });
         break;
       }
+      case "denext": {
+        const cwd = safeStr(t.cwd, 512);
+        tiles.push({ kind: "denext", ...(cwd ? { cwd } : {}) });
+        break;
+      }
     }
   }
 
@@ -213,6 +219,11 @@ export function buildProjectTemplate(
       tiles.push({ kind: "scm" });
     } else if (t.fleet) {
       tiles.push({ kind: "fleet" });
+    } else if (t.denext) {
+      tiles.push({
+        kind: "denext",
+        ...(t.denext.cwd ? { cwd: t.denext.cwd } : {}),
+      });
     } else if (!t.rmd && !t.vnc && !t.ssh) {
       tiles.push({ kind: "terminal", title: t.title });
     }
