@@ -1490,6 +1490,22 @@ export function createDesktopBackend(
       editorListFiles: (path) => editor.editorListFiles({ path }),
       editorSearch: (root, query, opts) =>
         editor.editorSearch({ root, query, ...(opts ?? {}) }),
+      editorReplacePreview: (root, query, replacement, opts) =>
+        editor.editorReplacePreview({
+          root,
+          query,
+          replacement,
+          ...(opts ?? {}),
+        }),
+      editorReplaceApply: (root, query, replacement, paths, opts) =>
+        editor.editorReplaceApply({
+          root,
+          query,
+          replacement,
+          paths,
+          ...(opts ?? {}),
+        }),
+      editorFormat: (path, text) => editor.editorFormat({ path, text }),
       editorFindReferences: (root, symbol) =>
         editor.editorFindReferences({ root, symbol }),
       editorWorkspaceSymbols: (root, query) =>

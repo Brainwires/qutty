@@ -49,6 +49,19 @@ import {
   type ProjectSearchHit,
   symbolAtOffset,
 } from "../lib/editor/symbols.ts";
+import type {
+  ProjectReplacePreview,
+  ProjectSearchOptions,
+} from "../lib/editor/replace.ts";
+import {
+  buildMinimapModel,
+  computeBreadcrumbs,
+  computeFoldRanges,
+  type FoldRange,
+  projectFoldedText,
+  reconcileFoldedEdit,
+} from "../lib/editor/folding.ts";
+import { formatFallback } from "../lib/editor/format.ts";
 import type { ScmClient } from "../lib/scm/types.ts";
 import {
   type BlameLine,
@@ -143,6 +156,24 @@ export function EditorTileBody(props: EditorTileProps) {
   const [staleConflict, setStaleConflict] = useState<string | null>(null);
   const [closingDirty, setClosingDirty] = useState<string | null>(null);
   const [wordWrap, setWordWrap] = useState(false);
+  const [minimapOn, setMinimapOn] = useState(true);
+  const [formatOnSave, setFormatOnSave] = useState(() => {
+    try {
+      return globalThis.localStorage?.getItem("qutty.editor.formatOnSave") ===
+        "1";
+    } catch {
+      return false;
+    }
+  });
+  const [formatting, setFormatting] = useState(false);
+  const [foldedByPath, setFoldedByPath] = useState<Record<string, number[]>>(
+    {},
+  );
+  const [splitPath, setSplitPath] = useState<string | null>(null);
+  const [minimapViewport, setMinimapViewport] = useState({
+    top: 0,
+    height: 25,
+  });
   const [gitGutter, setGitGutter] = useState<Record<number, GutterMark>>({});
   const [blameOn, setBlameOn] = useState(false);
   const [blameByLine, setBlameByLine] = useState<Record<number, BlameLine>>({});
@@ -165,11 +196,21 @@ export function EditorTileBody(props: EditorTileProps) {
     | null
   >(null);
 
-  // Project-wide Find-in-Files state
+  // Project-wide Find & Replace state
   const [projectQuery, setProjectQuery] = useState("");
+  const [projectReplace, setProjectReplace] = useState("");
+  const [projectInclude, setProjectInclude] = useState("");
+  const [projectExclude, setProjectExclude] = useState("");
   const [projectOpts, setProjectOpts] = useState<FindOptions>({});
   const [projectHits, setProjectHits] = useState<ProjectSearchHit[]>([]);
   const [projectSearching, setProjectSearching] = useState(false);
+  const [replacePreview, setReplacePreview] = useState<
+    ProjectReplacePreview | null
+  >(null);
+  const [replaceSelected, setReplaceSelected] = useState<
+    Record<string, boolean>
+  >({});
+  const [replaceApplying, setReplaceApplying] = useState(false);
 
   // In-file Find & Replace state
   const [findOpen, setFindOpen] = useState(false);
@@ -199,6 +240,9 @@ export function EditorTileBody(props: EditorTileProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLPreElement | null>(null);
+  const splitTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const splitHighlightRef = useRef<HTMLPreElement | null>(null);
+  const splitGutterRef = useRef<HTMLPreElement | null>(null);
   const wysiwygRef = useRef<HTMLDivElement | null>(null);
   const wysiwygSyncedPath = useRef<string>("");
   const pendingJumpRef = useRef<
@@ -386,6 +430,58 @@ export function EditorTileBody(props: EditorTileProps) {
     }
   }, [mode, activePath]);
 
+  const toggleFormatOnSave = useCallback(() => {
+    setFormatOnSave((prev) => {
+      const next = !prev;
+      try {
+        globalThis.localStorage?.setItem(
+          "qutty.editor.formatOnSave",
+          next ? "1" : "0",
+        );
+      } catch { /* ignore storage errors */ }
+      return next;
+    });
+  }, []);
+
+  const formatTextForPath = useCallback(
+    async (path: string, content: string) => {
+      if (backend.editorFormat) {
+        return await backend.editorFormat(path, content);
+      }
+      return formatFallback(content, path);
+    },
+    [backend],
+  );
+
+  const formatActiveFile = useCallback(async () => {
+    if (
+      !activeTab || activeTab.binary || activeTab.mode === "hex" || formatting
+    ) {
+      return;
+    }
+    setFormatting(true);
+    setError(null);
+    try {
+      const res = await formatTextForPath(activeTab.path, activeTab.text);
+      if (res.changed) {
+        setFoldedByPath((prev) => {
+          if (!prev[activeTab.path]?.length) return prev;
+          const copy = { ...prev };
+          delete copy[activeTab.path];
+          return copy;
+        });
+        updateActiveTab((t) => ({ ...t, text: res.formatted, dirty: true }));
+        setNotice(`Formatted (${res.formatter})`);
+      } else {
+        setNotice(`Already formatted (${res.formatter})`);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setFormatting(false);
+    }
+  }, [activeTab, formatTextForPath, formatting, updateActiveTab]);
+
   const saveFile = useCallback(
     async (forceOverwrite = false) => {
       if (!activeTab || saving) return;
@@ -404,9 +500,22 @@ export function EditorTileBody(props: EditorTileProps) {
             return;
           }
         }
+        let textToSave = activeTab.text;
+        let formattedBy: string | null = null;
+        if (
+          formatOnSave && activeTab.mode === "code" && !activeTab.binary
+        ) {
+          try {
+            const fmt = await formatTextForPath(activeTab.path, textToSave);
+            if (fmt.changed) {
+              textToSave = fmt.formatted;
+              formattedBy = fmt.formatter;
+            }
+          } catch { /* save unformatted if formatter errors */ }
+        }
         const payload = activeTab.mode === "hex" || activeTab.binary
           ? activeTab.bytes
-          : enc.encode(activeTab.text);
+          : enc.encode(textToSave);
         const res = await backend.editorWrite(
           activeTab.path,
           bytesToBase64(payload),
@@ -414,18 +523,30 @@ export function EditorTileBody(props: EditorTileProps) {
         setStaleConflict(null);
         updateActiveTab((t) => ({
           ...t,
+          ...(textToSave !== t.text ? { text: textToSave } : {}),
           bytes: payload,
           dirty: false,
           mtimeMs: res.mtimeMs ?? Date.now(),
         }));
-        setNotice(`Saved ${formatSize(res.size)}`);
+        setNotice(
+          formattedBy
+            ? `Formatted (${formattedBy}) & saved ${formatSize(res.size)}`
+            : `Saved ${formatSize(res.size)}`,
+        );
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setSaving(false);
       }
     },
-    [activeTab, backend, saving, updateActiveTab],
+    [
+      activeTab,
+      backend,
+      formatOnSave,
+      formatTextForPath,
+      saving,
+      updateActiveTab,
+    ],
   );
 
   const closeTab = useCallback(
@@ -439,6 +560,9 @@ export function EditorTileBody(props: EditorTileProps) {
       setClosingDirty(null);
       const nextTabs = tabs.filter((t) => t.path !== path);
       setTabs(nextTabs);
+      if (splitPath === path) {
+        setSplitPath(null);
+      }
       if (activePath === path) {
         const fallback = nextTabs.at(-1);
         setActivePath(fallback?.path ?? "");
@@ -509,6 +633,21 @@ export function EditorTileBody(props: EditorTileProps) {
     }
     if (gutterRef.current) {
       gutterRef.current.scrollTop = el.scrollTop;
+    }
+    if (el.scrollHeight > 0) {
+      const top = (el.scrollTop / el.scrollHeight) * 100;
+      const height = Math.max(8, (el.clientHeight / el.scrollHeight) * 100);
+      setMinimapViewport({ top: Math.min(100 - height, top), height });
+    }
+  };
+
+  const syncSplitScroll = (el: HTMLTextAreaElement) => {
+    if (splitHighlightRef.current) {
+      splitHighlightRef.current.scrollTop = el.scrollTop;
+      splitHighlightRef.current.scrollLeft = el.scrollLeft;
+    }
+    if (splitGutterRef.current) {
+      splitGutterRef.current.scrollTop = el.scrollTop;
     }
   };
 
@@ -598,24 +737,156 @@ export function EditorTileBody(props: EditorTileProps) {
     };
   }, [overlay, overlayQuery, activePath, backend, dirPath, workspaceRoot]);
 
+  const buildProjectSearchOpts = useCallback((): ProjectSearchOptions => ({
+    ...projectOpts,
+    ...(projectInclude.trim() ? { include: projectInclude.trim() } : {}),
+    ...(projectExclude.trim() ? { exclude: projectExclude.trim() } : {}),
+  }), [projectExclude, projectInclude, projectOpts]);
+
   // Project-wide search trigger
   const runProjectSearch = useCallback(async () => {
     if (!backend.editorSearch || !projectQuery.trim()) {
       setProjectHits([]);
+      setReplacePreview(null);
       return;
     }
     const root = workspaceRoot || dirPath ||
       (activePath ? parentDir(activePath) : "/");
     setProjectSearching(true);
+    setReplacePreview(null);
     try {
-      const hits = await backend.editorSearch(root, projectQuery, projectOpts);
+      const hits = await backend.editorSearch(
+        root,
+        projectQuery,
+        buildProjectSearchOpts(),
+      );
       setProjectHits(hits);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setProjectSearching(false);
     }
-  }, [activePath, backend, dirPath, projectOpts, projectQuery, workspaceRoot]);
+  }, [
+    activePath,
+    backend,
+    buildProjectSearchOpts,
+    dirPath,
+    projectQuery,
+    workspaceRoot,
+  ]);
+
+  // Project-wide Search & Replace preview
+  const runProjectReplacePreview = useCallback(async () => {
+    if (!backend.editorReplacePreview || !projectQuery.trim()) {
+      setReplacePreview(null);
+      return;
+    }
+    const root = workspaceRoot || dirPath ||
+      (activePath ? parentDir(activePath) : "/");
+    setProjectSearching(true);
+    setError(null);
+    try {
+      const preview = await backend.editorReplacePreview(
+        root,
+        projectQuery,
+        projectReplace,
+        buildProjectSearchOpts(),
+      );
+      setReplacePreview(preview);
+      const sel: Record<string, boolean> = {};
+      for (const f of preview.files) sel[f.path] = true;
+      setReplaceSelected(sel);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProjectSearching(false);
+    }
+  }, [
+    activePath,
+    backend,
+    buildProjectSearchOpts,
+    dirPath,
+    projectQuery,
+    projectReplace,
+    workspaceRoot,
+  ]);
+
+  // Project-wide bulk apply replace for selected files
+  const applyProjectReplace = useCallback(async () => {
+    if (!backend.editorReplaceApply || !replacePreview || replaceApplying) {
+      return;
+    }
+    const chosen = replacePreview.files
+      .filter((f) => replaceSelected[f.path])
+      .map((f) => f.path);
+    if (chosen.length === 0) {
+      setNotice("Select at least one file to replace");
+      return;
+    }
+    const root = workspaceRoot || dirPath ||
+      (activePath ? parentDir(activePath) : "/");
+    setReplaceApplying(true);
+    setError(null);
+    try {
+      const res = await backend.editorReplaceApply(
+        root,
+        projectQuery,
+        projectReplace,
+        chosen,
+        buildProjectSearchOpts(),
+      );
+      // Reload any open tabs that were rewritten on disk.
+      const updatedSet = new Set(res.updatedPaths);
+      for (const tab of tabs) {
+        if (!updatedSet.has(tab.path)) continue;
+        try {
+          const fresh = await backend.editorRead(tab.path);
+          const rawBytes = base64ToBytes(fresh.base64);
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.path === tab.path
+                ? {
+                  ...t,
+                  text: fresh.text ?? "",
+                  bytes: rawBytes,
+                  dirty: false,
+                  mtimeMs: fresh.mtimeMs,
+                }
+                : t
+            )
+          );
+        } catch { /* ignore reload failure */ }
+      }
+      setReplacePreview(null);
+      setProjectHits([]);
+      setNotice(
+        `Replaced ${res.totalReplacements} occurrence${
+          res.totalReplacements === 1 ? "" : "s"
+        } across ${res.filesUpdated} file${res.filesUpdated === 1 ? "" : "s"}`,
+      );
+      if (res.errors.length > 0) {
+        setError(
+          res.errors.map((e) => `${baseName(e.path)}: ${e.message}`).join("; "),
+        );
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReplaceApplying(false);
+    }
+  }, [
+    activePath,
+    backend,
+    buildProjectSearchOpts,
+    dirPath,
+    projectQuery,
+    projectReplace,
+    replaceApplying,
+    replacePreview,
+    replaceSelected,
+    tabs,
+    workspaceRoot,
+  ]);
 
   // File Tree CRUD submit
   const submitCrud = async () => {
@@ -723,12 +994,23 @@ export function EditorTileBody(props: EditorTileProps) {
     );
   };
 
+  const toggleSplitBuffer = useCallback(() => {
+    if (splitPath) {
+      setSplitPath(null);
+      return;
+    }
+    if (!activePath) return;
+    const other = tabs.find((t) => t.path !== activePath && !t.binary);
+    setSplitPath(other?.path ?? activePath);
+  }, [activePath, splitPath, tabs]);
+
   // Global keyboard shortcuts inside the Editor tile
   const onKeyDown = (e: {
     key: string;
     metaKey: boolean;
     ctrlKey: boolean;
     shiftKey: boolean;
+    altKey?: boolean;
     preventDefault(): void;
   }) => {
     const mod = e.metaKey || e.ctrlKey;
@@ -749,6 +1031,12 @@ export function EditorTileBody(props: EditorTileProps) {
     if (mod && !e.shiftKey && lower === "s") {
       e.preventDefault();
       void saveFile();
+    } else if (e.shiftKey && e.altKey && lower === "f") {
+      e.preventDefault();
+      void formatActiveFile();
+    } else if (mod && e.key === "\\") {
+      e.preventDefault();
+      toggleSplitBuffer();
     } else if (mod && e.shiftKey && lower === "f") {
       e.preventDefault();
       setExplorerOpen(true);
@@ -790,43 +1078,46 @@ export function EditorTileBody(props: EditorTileProps) {
     preventDefault(): void;
   }) => {
     const el = e.currentTarget;
+    const val = el.value;
     const start = el.selectionStart;
     const end = el.selectionEnd;
     const mod = e.metaKey || e.ctrlKey;
 
     if (e.key === "Tab") {
       e.preventDefault();
-      applyEditResult(indentSelection(text, start, end, e.shiftKey));
+      applyProjectedEditResult(indentSelection(val, start, end, e.shiftKey));
       return;
     }
     if (mod && e.key === "/") {
       e.preventDefault();
-      applyEditResult(toggleLineComments(text, start, end, activePath));
+      applyProjectedEditResult(
+        toggleLineComments(val, start, end, activePath),
+      );
       return;
     }
     if (e.key === "Enter" && !mod && !e.altKey) {
       e.preventDefault();
-      applyEditResult(autoIndentNewline(text, start, end));
+      applyProjectedEditResult(autoIndentNewline(val, start, end));
       return;
     }
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       const moved = moveLines(
-        text,
+        val,
         start,
         end,
         e.key === "ArrowUp" ? -1 : 1,
       );
       if (moved) {
         e.preventDefault();
-        applyEditResult(moved);
+        applyProjectedEditResult(moved);
       }
       return;
     }
     if (!mod && !e.altKey && e.key.length === 1) {
-      const paired = autoPairDelimiter(text, start, end, e.key);
+      const paired = autoPairDelimiter(val, start, end, e.key);
       if (paired) {
         e.preventDefault();
-        applyEditResult(paired);
+        applyProjectedEditResult(paired);
       }
     }
   };
@@ -843,17 +1134,155 @@ export function EditorTileBody(props: EditorTileProps) {
 
   const lineCount = useMemo(() => (text ? text.split("\n").length : 1), [text]);
 
+  const foldRanges = useMemo(
+    () => (mode === "code" && !binary
+      ? computeFoldRanges(text, activePath)
+      : []),
+    [mode, binary, text, activePath],
+  );
+  const foldRangeByStart = useMemo(() => {
+    const m = new Map<number, FoldRange>();
+    for (const r of foldRanges) m.set(r.startLine, r);
+    return m;
+  }, [foldRanges]);
+  const activeFoldedSet = useMemo(
+    () => new Set(foldedByPath[activePath] ?? []),
+    [foldedByPath, activePath],
+  );
+  const foldProjection = useMemo(
+    () => projectFoldedText(text, activeFoldedSet, foldRanges),
+    [text, activeFoldedSet, foldRanges],
+  );
+
+  const toggleFoldAt = useCallback((startLine: number) => {
+    if (!activePath) return;
+    setFoldedByPath((prev) => {
+      const cur = new Set(prev[activePath] ?? []);
+      if (cur.has(startLine)) cur.delete(startLine);
+      else cur.add(startLine);
+      return { ...prev, [activePath]: [...cur].sort((a, b) => a - b) };
+    });
+  }, [activePath]);
+
+  const foldAll = useCallback(() => {
+    if (!activePath || foldRanges.length === 0) return;
+    setFoldedByPath((prev) => ({
+      ...prev,
+      [activePath]: foldRanges.map((r) => r.startLine),
+    }));
+  }, [activePath, foldRanges]);
+
+  const unfoldAll = useCallback(() => {
+    if (!activePath) return;
+    setFoldedByPath((prev) => {
+      if (!prev[activePath]?.length) return prev;
+      const copy = { ...prev };
+      delete copy[activePath];
+      return copy;
+    });
+  }, [activePath]);
+
+  const onProjectedEdit = useCallback(
+    (editedProjected: string) => {
+      if (activeFoldedSet.size === 0) {
+        onTextEdit(editedProjected);
+        return;
+      }
+      const { text: nextFull, nextFolded } = reconcileFoldedEdit(
+        text,
+        editedProjected,
+        activeFoldedSet,
+      );
+      setFoldedByPath((prev) => ({
+        ...prev,
+        [activePath]: [...nextFolded].sort((a, b) => a - b),
+      }));
+      onTextEdit(nextFull);
+    },
+    [activeFoldedSet, activePath, onTextEdit, text],
+  );
+
+  const applyProjectedEditResult = useCallback(
+    (res: EditResult) => {
+      if (activeFoldedSet.size === 0) {
+        applyEditResult(res);
+        return;
+      }
+      onProjectedEdit(res.text);
+      const el = textareaRef.current;
+      if (el) {
+        queueMicrotask(() => {
+          el.selectionStart = res.selectionStart;
+          el.selectionEnd = res.selectionEnd;
+        });
+      }
+    },
+    [activeFoldedSet.size, applyEditResult, onProjectedEdit],
+  );
+
   const highlightedHtml = useMemo(
     () =>
       mode === "code"
-        ? highlightCodeHtml(text, activePath, findMatches, clampedMatchIdx)
+        ? highlightCodeHtml(
+          foldProjection.projectedText,
+          activePath,
+          activeFoldedSet.size === 0 ? findMatches : [],
+          activeFoldedSet.size === 0 ? clampedMatchIdx : -1,
+        )
         : "",
-    [mode, text, activePath, findMatches, clampedMatchIdx],
+    [
+      mode,
+      foldProjection.projectedText,
+      activePath,
+      activeFoldedSet.size,
+      findMatches,
+      clampedMatchIdx,
+    ],
   );
 
   const fileSymbols = useMemo(
     () => (activePath && !binary ? extractFileSymbols(text, activePath) : []),
     [activePath, binary, text],
+  );
+
+  const breadcrumbs = useMemo(
+    () =>
+      computeBreadcrumbs(activePath, workspaceRoot, fileSymbols, cursorLine),
+    [activePath, workspaceRoot, fileSymbols, cursorLine],
+  );
+
+  const matchLinesSet = useMemo(() => {
+    const s = new Set<number>();
+    for (const m of findMatches) s.add(m.line);
+    return s;
+  }, [findMatches]);
+
+  const minimapRows = useMemo(
+    () =>
+      mode === "code" && minimapOn && !binary
+        ? buildMinimapModel(text, {
+          maxRows: 120,
+          matchLines: matchLinesSet,
+          gitGutter,
+        })
+        : [],
+    [mode, minimapOn, binary, text, matchLinesSet, gitGutter],
+  );
+
+  const splitTab = useMemo(
+    () => (splitPath ? tabs.find((t) => t.path === splitPath) : undefined),
+    [splitPath, tabs],
+  );
+  const splitHighlightedHtml = useMemo(
+    () =>
+      splitTab && !splitTab.binary
+        ? highlightCodeHtml(splitTab.text, splitTab.path)
+        : "",
+    [splitTab],
+  );
+  const splitLineCount = useMemo(
+    () => (splitTab?.text ? splitTab.text.split("\n").length : 1),
+    [splitTab?.text],
   );
 
   const filteredOverlayFiles = useMemo(() => {
@@ -1063,6 +1492,40 @@ export function EditorTileBody(props: EditorTileProps) {
             >
               @Sym
             </button>
+            <button
+              type="button"
+              class="editor-btn"
+              disabled={formatting}
+              onClick={() => void formatActiveFile()}
+              title="Format document (Shift+Alt+F)"
+              data-testid="editor-format-btn"
+            >
+              {formatting ? "Fmt…" : "Fmt"}
+            </button>
+            <button
+              type="button"
+              class={`editor-btn${splitPath ? " is-active" : ""}`}
+              onClick={toggleSplitBuffer}
+              title="Toggle split editor buffer (Cmd/Ctrl+\)"
+              data-testid="editor-split-btn"
+            >
+              Split
+            </button>
+            {foldRanges.length > 0 && (
+              <button
+                type="button"
+                class={`editor-btn${
+                  activeFoldedSet.size > 0 ? " is-active" : ""
+                }`}
+                onClick={activeFoldedSet.size > 0 ? unfoldAll : foldAll}
+                title={activeFoldedSet.size > 0
+                  ? "Unfold all blocks"
+                  : "Fold all blocks"}
+                data-testid="editor-fold-toggle-btn"
+              >
+                {activeFoldedSet.size > 0 ? "Unfold" : "Fold"}
+              </button>
+            )}
           </>
         )}
 
@@ -1161,6 +1624,53 @@ export function EditorTileBody(props: EditorTileProps) {
             );
           })}
         </div>
+      )}
+
+      {/* Breadcrumbs bar: workspace-relative path + enclosing symbol */}
+      {activePath && breadcrumbs.segments.length > 0 && (
+        <nav
+          class="editor-breadcrumbs"
+          aria-label="File breadcrumbs"
+          data-testid="editor-breadcrumbs"
+        >
+          {breadcrumbs.segments.map((seg, i) => (
+            <span key={seg.path} class="editor-crumb-group">
+              {i > 0 && <span class="editor-crumb-sep">›</span>}
+              {seg.isDir
+                ? (
+                  <button
+                    type="button"
+                    class="editor-crumb-btn"
+                    onClick={() => {
+                      setExplorerOpen(true);
+                      setSidebarTab("files");
+                      void loadDir(seg.path);
+                    }}
+                    title={`Browse ${seg.path}`}
+                  >
+                    {seg.label}
+                  </button>
+                )
+                : <span class="editor-crumb-file">{seg.label}</span>}
+            </span>
+          ))}
+          {breadcrumbs.activeSymbol && (
+            <span class="editor-crumb-group">
+              <span class="editor-crumb-sep">›</span>
+              <button
+                type="button"
+                class="editor-crumb-sym"
+                onClick={() => void openOverlay("symbols-file")}
+                title={`Enclosing ${breadcrumbs.activeSymbol.kind} (line ${breadcrumbs.activeSymbol.line})`}
+              >
+                <span class="editor-crumb-sym-kind">
+                  {breadcrumbs.activeSymbol.kind.slice(0, 3)}
+                </span>{" "}
+                {breadcrumbs.activeSymbol.name}
+              </button>
+            </span>
+          )}
+        </nav>
       )}
 
       {closingDirty && (
@@ -1616,6 +2126,34 @@ export function EditorTileBody(props: EditorTileProps) {
                       value={projectQuery}
                       onInput={(e) => setProjectQuery(e.currentTarget.value)}
                     />
+                    <input
+                      type="text"
+                      class="editor-find-input"
+                      placeholder="Replace with… (supports $1)"
+                      value={projectReplace}
+                      onInput={(e) => setProjectReplace(e.currentTarget.value)}
+                      data-testid="editor-project-replace-input"
+                    />
+                    <div class="editor-search-globs">
+                      <input
+                        type="text"
+                        class="editor-find-input"
+                        placeholder="Include (*.ts, app/**)"
+                        value={projectInclude}
+                        onInput={(e) =>
+                          setProjectInclude(e.currentTarget.value)}
+                        data-testid="editor-project-include-input"
+                      />
+                      <input
+                        type="text"
+                        class="editor-find-input"
+                        placeholder="Exclude (dist/**)"
+                        value={projectExclude}
+                        onInput={(e) =>
+                          setProjectExclude(e.currentTarget.value)}
+                        data-testid="editor-project-exclude-input"
+                      />
+                    </div>
                     <div class="editor-search-opts">
                       <button
                         type="button"
@@ -1658,35 +2196,135 @@ export function EditorTileBody(props: EditorTileProps) {
                         class="editor-btn"
                         disabled={projectSearching}
                       >
-                        {projectSearching ? "…" : "Go"}
+                        {projectSearching ? "…" : "Find"}
                       </button>
-                    </div>
-                  </form>
-                  <div class="editor-search-count">
-                    {projectHits.length}{" "}
-                    result{projectHits.length === 1 ? "" : "s"}
-                  </div>
-                  <ul class="editor-tree">
-                    {projectHits.map((hit, idx) => (
-                      <li key={`${hit.path}:${hit.line}:${hit.col}:${idx}`}>
+                      {backend.editorReplacePreview && (
                         <button
                           type="button"
-                          class="editor-search-hit"
-                          onClick={() =>
-                            void openFile(hit.path, {
-                              forcedMode: "code",
-                              line: hit.line,
-                              col: hit.col,
-                            })}
+                          class="editor-btn"
+                          disabled={projectSearching || !projectQuery.trim()}
+                          onClick={() => void runProjectReplacePreview()}
+                          title="Preview search & replace diffs across project"
+                          data-testid="editor-project-preview-btn"
                         >
-                          <span class="editor-search-loc">
-                            {relPath(hit.path, workspaceRoot)}:{hit.line}
-                          </span>
-                          <span class="editor-search-prev">{hit.preview}</span>
+                          Preview
                         </button>
-                      </li>
-                    ))}
-                  </ul>
+                      )}
+                    </div>
+                  </form>
+
+                  {replacePreview
+                    ? (
+                      <div
+                        class="editor-replace-preview"
+                        data-testid="editor-replace-preview"
+                      >
+                        <div class="editor-replace-head">
+                          <span>
+                            {replacePreview.totalMatches} match
+                            {replacePreview.totalMatches === 1 ? "" : "es"} in
+                            {" "}
+                            {replacePreview.files.length} file
+                            {replacePreview.files.length === 1 ? "" : "s"}
+                            {replacePreview.truncated ? "+" : ""}
+                          </span>
+                          <button
+                            type="button"
+                            class="editor-btn editor-save-btn"
+                            disabled={replaceApplying ||
+                              replacePreview.files.length === 0}
+                            onClick={() => void applyProjectReplace()}
+                            data-testid="editor-project-apply-btn"
+                          >
+                            {replaceApplying ? "Applying…" : "Apply Selected"}
+                          </button>
+                        </div>
+                        <ul class="editor-tree">
+                          {replacePreview.files.map((f) => (
+                            <li key={f.path} class="editor-replace-file">
+                              <label class="editor-replace-file-head">
+                                <input
+                                  type="checkbox"
+                                  checked={!!replaceSelected[f.path]}
+                                  onChange={(e) =>
+                                    setReplaceSelected((prev) => ({
+                                      ...prev,
+                                      [f.path]: e.currentTarget.checked,
+                                    }))}
+                                />
+                                <span
+                                  class="editor-replace-path"
+                                  title={f.path}
+                                >
+                                  {f.relPath}
+                                </span>
+                                <span class="editor-replace-badge">
+                                  {f.matchCount}
+                                </span>
+                              </label>
+                              <div class="editor-replace-hunks">
+                                {f.hunks.map((h, idx) => (
+                                  <button
+                                    key={`${f.path}:${h.line}:${idx}`}
+                                    type="button"
+                                    class="editor-replace-hunk"
+                                    onClick={() =>
+                                      void openFile(f.path, {
+                                        forcedMode: "code",
+                                        line: h.line,
+                                        col: 1,
+                                      })}
+                                  >
+                                    <span class="editor-replace-ln">
+                                      L{h.line}
+                                    </span>
+                                    <span class="editor-replace-del">
+                                      - {h.before}
+                                    </span>
+                                    <span class="editor-replace-add">
+                                      + {h.after}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )
+                    : (
+                      <>
+                        <div class="editor-search-count">
+                          {projectHits.length}{" "}
+                          result{projectHits.length === 1 ? "" : "s"}
+                        </div>
+                        <ul class="editor-tree">
+                          {projectHits.map((hit, idx) => (
+                            <li
+                              key={`${hit.path}:${hit.line}:${hit.col}:${idx}`}
+                            >
+                              <button
+                                type="button"
+                                class="editor-search-hit"
+                                onClick={() =>
+                                  void openFile(hit.path, {
+                                    forcedMode: "code",
+                                    line: hit.line,
+                                    col: hit.col,
+                                  })}
+                              >
+                                <span class="editor-search-loc">
+                                  {relPath(hit.path, workspaceRoot)}:{hit.line}
+                                </span>
+                                <span class="editor-search-prev">
+                                  {hit.preview}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
                 </div>
               )}
           </aside>
@@ -1714,59 +2352,207 @@ export function EditorTileBody(props: EditorTileProps) {
             : mode === "code"
             ? (
               <div
-                class={`editor-code-wrap${wordWrap ? " is-wrap" : ""}`}
-                data-testid="editor-code-wrap"
+                class={`editor-panes${splitTab ? " is-split" : ""}`}
+                data-testid="editor-panes"
               >
-                <pre
-                  ref={gutterRef}
-                  class="editor-gutter"
-                  aria-hidden="true"
+                <div
+                  class={`editor-code-wrap${wordWrap ? " is-wrap" : ""}`}
+                  data-testid="editor-code-wrap"
                 >
-                  {Array.from({ length: lineCount }, (_, i) => {
-                    const n = i + 1;
-                    const gm = gitGutter[n];
-                    const bl = blameOn ? blameByLine[n] : undefined;
-                    return (
-                      <span
-                        key={n}
-                        class={`editor-gutter-ln${
-                          n === cursorLine ? " is-active" : ""
-                        }${gm ? ` is-git-${gm}` : ""}`}
-                        title={bl
-                          ? `${bl.oid.slice(0, 7)} · ${bl.author} (${
-                            formatBlameAge(bl.authorTime)
-                          }): ${bl.summary}`
-                          : undefined}
-                      >
-                        {n}
-                      </span>
-                    );
-                  })}
-                </pre>
-                <div class="editor-stage">
                   <pre
-                    ref={highlightRef}
-                    class="editor-highlight"
+                    ref={gutterRef}
+                    class="editor-gutter"
                     aria-hidden="true"
-                    // highlightCodeHtml strictly escapes all raw source text.
-                    dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-                  />
-                  <textarea
-                    ref={textareaRef}
-                    class="editor-textarea is-highlighted"
-                    value={text}
-                    spellcheck={false}
-                    onInput={(e) => {
-                      onTextEdit(e.currentTarget.value);
-                      syncCursor(e.currentTarget);
-                    }}
-                    onScroll={(e) => syncScroll(e.currentTarget)}
-                    onClick={(e) => syncCursor(e.currentTarget)}
-                    onKeyUp={(e) => syncCursor(e.currentTarget)}
-                    onKeyDown={onCodeKeyDown}
-                    aria-label="Code editor"
-                  />
+                  >
+                    {foldProjection.lines.map((pl) => {
+                      const n = pl.line;
+                      const gm = gitGutter[n];
+                      const bl = blameOn ? blameByLine[n] : undefined;
+                      const hasFold = foldRangeByStart.has(n);
+                      const isFolded = !!pl.folded;
+                      return (
+                        <span
+                          key={n}
+                          class={`editor-gutter-ln${
+                            n === cursorLine ? " is-active" : ""
+                          }${gm ? ` is-git-${gm}` : ""}${
+                            isFolded ? " is-folded" : ""
+                          }`}
+                          title={bl
+                            ? `${bl.oid.slice(0, 7)} · ${bl.author} (${
+                              formatBlameAge(bl.authorTime)
+                            }): ${bl.summary}`
+                            : isFolded
+                            ? `${pl.folded!.hiddenCount} lines folded — click ▸ to expand`
+                            : undefined}
+                        >
+                          {hasFold
+                            ? (
+                              <button
+                                type="button"
+                                class="editor-fold-btn"
+                                onClick={() => toggleFoldAt(n)}
+                                aria-label={isFolded
+                                  ? `Unfold line ${n}`
+                                  : `Fold line ${n}`}
+                              >
+                                {isFolded ? "▸" : "▾"}
+                              </button>
+                            )
+                            : <span class="editor-fold-spacer" />}
+                          <span>{n}</span>
+                        </span>
+                      );
+                    })}
+                  </pre>
+                  <div class="editor-stage">
+                    <pre
+                      ref={highlightRef}
+                      class="editor-highlight"
+                      aria-hidden="true"
+                      // highlightCodeHtml strictly escapes all raw source text.
+                      dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+                    />
+                    <textarea
+                      ref={textareaRef}
+                      class="editor-textarea is-highlighted"
+                      value={foldProjection.projectedText}
+                      spellcheck={false}
+                      onInput={(e) => {
+                        onProjectedEdit(e.currentTarget.value);
+                        syncCursor(e.currentTarget);
+                      }}
+                      onScroll={(e) => syncScroll(e.currentTarget)}
+                      onClick={(e) => syncCursor(e.currentTarget)}
+                      onKeyUp={(e) => syncCursor(e.currentTarget)}
+                      onKeyDown={onCodeKeyDown}
+                      aria-label="Code editor"
+                    />
+                  </div>
+                  {minimapOn && minimapRows.length > 0 && (
+                    <div
+                      class="editor-minimap"
+                      aria-label="Code minimap"
+                      data-testid="editor-minimap"
+                    >
+                      <div
+                        class="editor-minimap-viewport"
+                        style={{
+                          top: `${minimapViewport.top}%`,
+                          height: `${minimapViewport.height}%`,
+                        }}
+                      />
+                      {minimapRows.map((row) => (
+                        <button
+                          key={row.startLine}
+                          type="button"
+                          class={`editor-minimap-row${
+                            row.hasMatch ? " is-match" : ""
+                          }${row.gitMark ? ` is-git-${row.gitMark}` : ""}`}
+                          title={`Jump to line ${row.startLine}`}
+                          onClick={() => jumpToOffset(row.startLine, 1)}
+                        >
+                          <span
+                            class="editor-minimap-bar"
+                            style={{
+                              marginLeft: `${Math.round(row.indent * 100)}%`,
+                              width: `${
+                                Math.max(8, Math.round(row.density * 100))
+                              }%`,
+                            }}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
+
+                {splitTab && (
+                  <div
+                    class="editor-split-pane"
+                    data-testid="editor-split-pane"
+                  >
+                    <div class="editor-split-head">
+                      <select
+                        class="editor-split-select"
+                        aria-label="Split buffer file"
+                        value={splitTab.path}
+                        onChange={(e) => setSplitPath(e.currentTarget.value)}
+                      >
+                        {tabs.filter((t) => !t.binary).map((t) => (
+                          <option key={t.path} value={t.path}>
+                            {t.dirty ? "● " : ""}
+                            {baseName(t.path)}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        class="editor-btn"
+                        title="Swap primary and split buffers"
+                        onClick={() => {
+                          const prevActive = activePath;
+                          setActivePath(splitTab.path);
+                          setPathInput(splitTab.path);
+                          setSplitPath(prevActive || null);
+                        }}
+                      >
+                        ⇄
+                      </button>
+                      <button
+                        type="button"
+                        class="editor-btn"
+                        title="Close split buffer"
+                        onClick={() => setSplitPath(null)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div
+                      class={`editor-code-wrap${wordWrap ? " is-wrap" : ""}`}
+                    >
+                      <pre
+                        ref={splitGutterRef}
+                        class="editor-gutter"
+                        aria-hidden="true"
+                      >
+                        {Array.from({ length: splitLineCount }, (_, i) => (
+                          <span key={i + 1} class="editor-gutter-ln">
+                            {i + 1}
+                          </span>
+                        ))}
+                      </pre>
+                      <div class="editor-stage">
+                        <pre
+                          ref={splitHighlightRef}
+                          class="editor-highlight"
+                          aria-hidden="true"
+                          dangerouslySetInnerHTML={{
+                            __html: splitHighlightedHtml,
+                          }}
+                        />
+                        <textarea
+                          ref={splitTextareaRef}
+                          class="editor-textarea is-highlighted"
+                          value={splitTab.text}
+                          spellcheck={false}
+                          onInput={(e) => {
+                            const val = e.currentTarget.value;
+                            setTabs((prev) =>
+                              prev.map((t) =>
+                                t.path === splitTab.path
+                                  ? { ...t, text: val, dirty: true }
+                                  : t
+                              )
+                            );
+                          }}
+                          onScroll={(e) => syncSplitScroll(e.currentTarget)}
+                          aria-label="Split code editor"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )
             : mode === "markdown-preview"
@@ -2049,6 +2835,23 @@ export function EditorTileBody(props: EditorTileProps) {
               onClick={() => setWordWrap((v) => !v)}
             >
               {wordWrap ? "Wrap: On" : "Wrap: Off"}
+            </button>
+            <button
+              type="button"
+              class={`editor-status-btn${minimapOn ? " is-on" : ""}`}
+              onClick={() => setMinimapOn((v) => !v)}
+              data-testid="editor-minimap-toggle"
+            >
+              {minimapOn ? "Map: On" : "Map: Off"}
+            </button>
+            <button
+              type="button"
+              class={`editor-status-btn${formatOnSave ? " is-on" : ""}`}
+              onClick={toggleFormatOnSave}
+              title="Automatically format document when saving"
+              data-testid="editor-format-on-save-toggle"
+            >
+              {formatOnSave ? "Fmt on Save: On" : "Fmt on Save"}
             </button>
             <button
               type="button"

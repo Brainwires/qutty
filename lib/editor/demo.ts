@@ -5,7 +5,16 @@ import {
   type EditorFileData,
   isBinaryBytes,
 } from "./types.ts";
-import { findInText, type FindOptions } from "./syntax.ts";
+import { findInText } from "./syntax.ts";
+import {
+  applyReplaceInText,
+  matchesGlobList,
+  type ProjectReplaceApplyResult,
+  type ProjectReplaceFilePreview,
+  type ProjectReplacePreview,
+  type ProjectSearchOptions,
+} from "./replace.ts";
+import { type EditorFormatResult, formatFallback } from "./format.ts";
 import {
   type EditorReference,
   type EditorSymbol,
@@ -33,8 +42,22 @@ export interface EditorBackend {
   editorSearch?(
     root: string,
     query: string,
-    opts?: FindOptions,
+    opts?: ProjectSearchOptions,
   ): Promise<ProjectSearchHit[]>;
+  editorReplacePreview?(
+    root: string,
+    query: string,
+    replacement: string,
+    opts?: ProjectSearchOptions,
+  ): Promise<ProjectReplacePreview>;
+  editorReplaceApply?(
+    root: string,
+    query: string,
+    replacement: string,
+    paths: string[],
+    opts?: ProjectSearchOptions,
+  ): Promise<ProjectReplaceApplyResult>;
+  editorFormat?(path: string, text: string): Promise<EditorFormatResult>;
   editorFindReferences?(
     root: string,
     symbol: string,
@@ -202,6 +225,8 @@ export function createDemoEditor(): EditorBackend {
       const hits: ProjectSearchHit[] = [];
       for (const [p, bytes] of files.entries()) {
         if (!p.startsWith(`${prefix}/`) || isBinaryBytes(bytes, p)) continue;
+        const rel = p.slice(prefix.length + 1);
+        if (!matchesGlobList(rel, opts?.include, opts?.exclude)) continue;
         const text = dec.decode(bytes);
         const lines = text.split(/\r?\n/);
         for (const m of findInText(text, query, opts)) {
@@ -214,6 +239,60 @@ export function createDemoEditor(): EditorBackend {
         }
       }
       return Promise.resolve(hits);
+    },
+    editorReplacePreview(root, query, replacement, opts) {
+      const prefix = root.replace(/\/+$/, "") || "/workspace";
+      const out: ProjectReplaceFilePreview[] = [];
+      let totalMatches = 0;
+      for (const [p, bytes] of files.entries()) {
+        if (!p.startsWith(`${prefix}/`) || isBinaryBytes(bytes, p)) continue;
+        const rel = p.slice(prefix.length + 1);
+        if (!matchesGlobList(rel, opts?.include, opts?.exclude)) continue;
+        const res = applyReplaceInText(
+          dec.decode(bytes),
+          query,
+          replacement,
+          opts,
+          8,
+        );
+        if (res.count === 0) continue;
+        totalMatches += res.count;
+        out.push({
+          path: p,
+          relPath: rel,
+          matchCount: res.count,
+          hunks: res.hunks,
+        });
+      }
+      return Promise.resolve({ files: out, totalMatches, truncated: false });
+    },
+    editorReplaceApply(root, query, replacement, paths, opts) {
+      const prefix = root.replace(/\/+$/, "") || "/workspace";
+      let filesUpdated = 0;
+      let totalReplacements = 0;
+      const updatedPaths: string[] = [];
+      for (const p of paths) {
+        if (!p.startsWith(`${prefix}/`)) continue;
+        const bytes = files.get(p);
+        if (!bytes || isBinaryBytes(bytes, p)) continue;
+        const text = dec.decode(bytes);
+        const res = applyReplaceInText(text, query, replacement, opts, 0);
+        if (res.count === 0 || res.nextText === text) continue;
+        files.set(p, enc.encode(res.nextText));
+        mtimes.set(p, Date.now());
+        filesUpdated++;
+        totalReplacements += res.count;
+        updatedPaths.push(p);
+      }
+      return Promise.resolve({
+        filesUpdated,
+        totalReplacements,
+        updatedPaths,
+        errors: [],
+      });
+    },
+    editorFormat(path, text) {
+      return Promise.resolve(formatFallback(text, path));
     },
     editorFindReferences(root, symbol) {
       const prefix = root.replace(/\/+$/, "") || "/workspace";
