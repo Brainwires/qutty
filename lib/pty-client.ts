@@ -145,6 +145,11 @@ import { createDemoEditor, type EditorBackend } from "./editor/demo.ts";
 import type editorExtension from "../desktop/editor.ts";
 import { createDemoUpdates, type UpdatesBackend } from "./updates/demo.ts";
 import type updatesExtension from "../desktop/updates.ts";
+import {
+  type AgentToolsClient,
+  createDemoAgentTools,
+} from "./agent/tools-client.ts";
+import type agentToolsExtension from "../desktop/agent-tools.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -652,6 +657,7 @@ export interface PtyBackend {
   readonly editor: EditorBackend;
   /** Built-in Brainwires Install & Update Manager (desktop/updates.ts; demo: lib/updates/demo.ts). */
   readonly updates: UpdatesBackend;
+  readonly agentTools: AgentToolsClient;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -953,6 +959,7 @@ export function createDesktopBackend(
   const fleet = desktopExtension<typeof fleetExtension>("fleet");
   const editor = desktopExtension<typeof editorExtension>("editor");
   const updates = desktopExtension<typeof updatesExtension>("updates");
+  const agentTools = desktopExtension<typeof agentToolsExtension>("agentTools");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1491,6 +1498,10 @@ export function createDesktopBackend(
     updates: {
       updatesCheck: (force) =>
         updates.updatesCheck(force !== undefined ? { force } : {}),
+    },
+    agentTools: {
+      discover: (cwd) => agentTools.agentToolsDiscover({ cwd }),
+      runGate: (req) => agentTools.agentToolsRunGate(req),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2856,6 +2867,7 @@ export function createDemoBackend(): PtyBackend {
     fleet: createDemoFleet(),
     editor: createDemoEditor(),
     updates: createDemoUpdates(),
+    agentTools: createDemoAgentTools(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

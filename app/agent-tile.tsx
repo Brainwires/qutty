@@ -190,6 +190,22 @@ import {
   rewindTargetsAtTurn,
   type TurnCheckpoint,
 } from "../lib/agent/timeline.ts";
+import type {
+  AgentProjectTools,
+  AgentToolsClient,
+} from "../lib/agent/tools-client.ts";
+import {
+  catalogToAgentCommands,
+  type ProjectSkillsCatalog,
+} from "../lib/agent/skills-catalog.ts";
+import type {
+  VerifyGateResult,
+  VerifyGateSpec,
+} from "../lib/agent/verify-gates.ts";
+import {
+  SkillsCatalogPanel,
+  VerifyGatesPanel,
+} from "./agent-skills-drawer.tsx";
 import {
   type Capture,
   type Dictation,
@@ -239,6 +255,8 @@ export interface AgentTileHooks {
   readTerminalContext?: () => { title: string; text: string } | null;
   /** Fork a Coding tile from a specific turn checkpoint into a sibling Coding tile. */
   forkFrom?: (tileId: string, turn: TurnCheckpoint) => void;
+  /** Project verification gates & custom slash-command/skills/rules discovery. */
+  agentTools?: AgentToolsClient;
 }
 
 /** The selector of agent tile `id`'s prompt box. */
@@ -1079,7 +1097,96 @@ export function AgentBody(
   const elapsed = useElapsed(t?.running ? t.turnStartedAt : undefined);
   const reply = lastReply(t?.rows ?? []);
   const cwd = t?.cwd ?? entry.chat?.cwd;
-  const [tab, setTab] = useState<"log" | "changes" | "timeline">("log");
+  const [tab, setTab] = useState<
+    "log" | "changes" | "timeline" | "verify" | "skills"
+  >("log");
+  // Project verification gates & custom slash commands / skills / rules catalog.
+  const [projectTools, setProjectTools] = useState<AgentProjectTools | null>(
+    null,
+  );
+  const [gateEnabled, setGateEnabled] = useState<Record<string, boolean>>({});
+  const [gateResults, setGateResults] = useState<
+    Record<string, VerifyGateResult>
+  >({});
+  const [runningGateId, setRunningGateId] = useState<string | null>(null);
+  const [autoVerify, setAutoVerify] = useState(() => {
+    try {
+      return globalThis.localStorage?.getItem("qutty.agent.autoVerify") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const prevRunningRef = useRef<boolean>(false);
+
+  const refreshProjectTools = useCallback(() => {
+    if (!cwd || !hooks.agentTools) return;
+    void hooks.agentTools.discover(cwd).then((found) => {
+      setProjectTools(found);
+      setGateEnabled((prev) => {
+        const next = { ...prev };
+        for (const g of found.gates) {
+          if (next[g.id] === undefined) next[g.id] = g.enabledByDefault;
+        }
+        return next;
+      });
+    }, () => {});
+  }, [cwd, hooks.agentTools]);
+
+  useEffect(() => {
+    refreshProjectTools();
+  }, [refreshProjectTools]);
+
+  const toggleAutoVerify = useCallback(() => {
+    setAutoVerify((prev) => {
+      const next = !prev;
+      try {
+        globalThis.localStorage?.setItem(
+          "qutty.agent.autoVerify",
+          next ? "1" : "0",
+        );
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  const runSingleGate = useCallback(async (gate: VerifyGateSpec) => {
+    if (!cwd || !hooks.agentTools) return;
+    setRunningGateId(gate.id);
+    try {
+      const res = await hooks.agentTools.runGate({
+        cwd,
+        id: gate.id,
+        label: gate.label,
+        program: gate.program,
+        args: gate.args,
+      });
+      setGateResults((prev) => ({ ...prev, [gate.id]: res }));
+    } finally {
+      setRunningGateId(null);
+    }
+  }, [cwd, hooks.agentTools]);
+
+  const runEnabledGates = useCallback(async () => {
+    if (!cwd || !hooks.agentTools || !projectTools) return;
+    const toRun = projectTools.gates.filter((g) =>
+      gateEnabled[g.id] ?? g.enabledByDefault
+    );
+    for (const gate of toRun) {
+      setRunningGateId(gate.id);
+      try {
+        const res = await hooks.agentTools.runGate({
+          cwd,
+          id: gate.id,
+          label: gate.label,
+          program: gate.program,
+          args: gate.args,
+        });
+        setGateResults((prev) => ({ ...prev, [gate.id]: res }));
+      } catch { /* continue remaining gates */ }
+    }
+    setRunningGateId(null);
+  }, [cwd, gateEnabled, hooks.agentTools, projectTools]);
+
   // Every file the session changed, and those left to review (the Changes tab's).
   const changedAny = t ? sessionChanges(t.rows, cwd).length > 0 : false;
   const pending = t && changedAny
@@ -1089,9 +1196,39 @@ export function AgentBody(
     () => extractTurnCheckpoints(t?.rows ?? [], cwd, t?.running ?? false),
     [t?.rows, cwd, t?.running],
   );
+
+  // Auto-run verification gates when an agent turn completes with file changes.
+  useEffect(() => {
+    const nowRunning = t?.running ?? false;
+    const wasRunning = prevRunningRef.current;
+    prevRunningRef.current = nowRunning;
+    if (
+      wasRunning && !nowRunning && autoVerify && changedAny &&
+      runningGateId === null && (projectTools?.gates.length ?? 0) > 0
+    ) {
+      void runEnabledGates();
+    }
+  }, [
+    autoVerify,
+    changedAny,
+    projectTools?.gates.length,
+    runEnabledGates,
+    runningGateId,
+    t?.running,
+  ]);
+
   const showChanges = tab === "changes" && changedAny;
   const showTimeline = tab === "timeline" && turns.length > 0;
-  const showTabs = changedAny || turns.length > 0;
+  const showVerify = tab === "verify" && !!hooks.agentTools;
+  const showSkills = tab === "skills" && !!hooks.agentTools;
+  const showTabs = changedAny || turns.length > 0 || !!hooks.agentTools;
+  const failedGateCount = Object.values(gateResults).filter((r) => !r.ok)
+    .length;
+  const catalogCount = projectTools
+    ? projectTools.catalog.commands.length +
+      projectTools.catalog.skills.length +
+      projectTools.catalog.rules.length
+    : 0;
   const agent = agentOf(entry, state);
   const banner = t ? bannerText(t, Date.now()) : undefined;
 
@@ -1127,7 +1264,8 @@ export function AgentBody(
         }
       }}
     >
-      {find.open && !showChanges && !showTimeline && (
+      {find.open && !showChanges && !showTimeline && !showVerify &&
+        !showSkills && (
         <FindBar
           query={find.query}
           index={matchIndex}
@@ -1144,7 +1282,8 @@ export function AgentBody(
             type="button"
             role="tab"
             class="agent-tab"
-            aria-selected={!showChanges && !showTimeline}
+            aria-selected={!showChanges && !showTimeline && !showVerify &&
+              !showSkills}
             data-testid="agent-tab-log"
             onClick={() =>
               setTab("log")}
@@ -1180,6 +1319,37 @@ export function AgentBody(
               Timeline
               <span class="agent-tab-count">{turns.length}</span>
             </button>
+          )}
+          {hooks.agentTools && (
+            <>
+              <button
+                type="button"
+                role="tab"
+                class="agent-tab"
+                aria-selected={showVerify}
+                data-testid="agent-tab-verify"
+                onClick={() => setTab("verify")}
+              >
+                Verify
+                {failedGateCount > 0 && (
+                  <span class="agent-tab-count is-fail">{failedGateCount}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="agent-tab"
+                aria-selected={showSkills}
+                data-testid="agent-tab-skills"
+                onClick={() =>
+                  setTab("skills")}
+              >
+                Skills
+                {catalogCount > 0 && (
+                  <span class="agent-tab-count">{catalogCount}</span>
+                )}
+              </button>
+            </>
           )}
         </div>
       )}
@@ -1258,12 +1428,62 @@ export function AgentBody(
           />
         </div>
       )}
+      {showVerify && (
+        <div class="agent-scroll" data-testid="agent-verify-scroll">
+          <VerifyGatesPanel
+            gates={projectTools?.gates ?? []}
+            enabled={gateEnabled}
+            results={gateResults}
+            runningId={runningGateId}
+            autoVerify={autoVerify}
+            onToggleGate={(gateId) =>
+              setGateEnabled((prev) => ({
+                ...prev,
+                [gateId]: !(prev[gateId] ?? true),
+              }))}
+            onToggleAutoVerify={toggleAutoVerify}
+            onRunAll={() =>
+              void runEnabledGates()}
+            onRunOne={(gate) => void runSingleGate(gate)}
+            onRefresh={refreshProjectTools}
+            onSendToAgent={(prompt) => {
+              hooks.store.send(id, { text: prompt });
+              setTab("log");
+              jump();
+            }}
+          />
+        </div>
+      )}
+      {showSkills && (
+        <div class="agent-scroll" data-testid="agent-skills-scroll">
+          <SkillsCatalogPanel
+            catalog={projectTools?.catalog}
+            onRefresh={refreshProjectTools}
+            onInsertPrompt={(text) => {
+              hooks.store.insert(id, text);
+              setTab("log");
+              focusAgentTile(id);
+            }}
+            onRunPrompt={(text) => {
+              hooks.store.send(id, { text });
+              setTab("log");
+              jump();
+            }}
+            {...(hooks.openInEditor
+              ? {
+                onOpenInEditor: (path) =>
+                  hooks.openInEditor!(path, 1),
+              }
+              : {})}
+          />
+        </div>
+      )}
       <div
         class="agent-scroll"
         ref={scrollRef}
         data-testid="agent-scroll"
         onScroll={onScroll}
-        hidden={showChanges || showTimeline}
+        hidden={showChanges || showTimeline || showVerify || showSkills}
       >
         {t?.todos && t.todos.items.length > 0 && (
           <TodoPanel items={t.todos.items} />
@@ -1379,6 +1599,7 @@ export function AgentBody(
         transcript={t}
         agent={agent}
         cwd={cwd}
+        projectCatalog={projectTools?.catalog}
         disabled={!state?.snap}
         placeholder={promptPlaceholder(backend)}
         onSent={jump}
@@ -2174,6 +2395,8 @@ function Prompt(
     agent: AgentKind | undefined;
     /** The tile's folder (the `@` picker's files). */
     cwd: string | undefined;
+    /** Discovered project slash commands & skills to surface in the `/` menu. */
+    projectCatalog?: ProjectSkillsCatalog;
     onSent(): void;
   },
 ) {
@@ -2194,7 +2417,10 @@ function Prompt(
     if (slash !== undefined) {
       const word = /^\S*/.exec(text)![0];
       const list = filterCommands(
-        menuCommands(props.agent, t?.commands),
+        menuCommands(props.agent, [
+          ...(t?.commands ?? []),
+          ...catalogToAgentCommands(props.projectCatalog),
+        ]),
         slash,
       );
       return {

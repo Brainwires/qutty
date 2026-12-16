@@ -1555,7 +1555,9 @@ suite("agent tile", (test) => {
       3000,
       "accept edits",
     );
-    assert(!(await app.exists(`${tileSel(id)} [data-testid=agent-tabs]`)));
+    assert(
+      !(await app.exists(`${tileSel(id)} [data-testid=agent-tab-changes]`)),
+    );
     await prompt(app, id, "edit and write a summary");
     assertEquals(await waitForFooter(app, id), "done");
     assertEquals(
