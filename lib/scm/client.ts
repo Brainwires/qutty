@@ -68,6 +68,8 @@ export function createDesktopScm(
     blame: (request) => scm.blame(request),
     forgePrs: (root) => scm.forgePrs({ root }),
     forgeCreatePr: (request) => scm.forgeCreatePr(request),
+    forgePrDiff: (request) => scm.forgePrDiff(request),
+    forgePrReview: (request) => scm.forgePrReview(request),
     watch: async (root) => {
       listen();
       const id = await scm.watch({ root });

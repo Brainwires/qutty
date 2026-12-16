@@ -16229,3 +16229,81 @@ textarea.agent-input::placeholder {
   gap: 6px;
   margin-top: auto;
 }
+
+/* === Automated PR Review Drawer (Source Control -> Coding Tile) === */
+.scm-pr-review-box {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(var(--hi-rgb), 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.scm-pr-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+.scm-pr-review-stats {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.scm-pr-focus-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  text-transform: capitalize;
+}
+.scm-pr-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.scm-pr-finding {
+  font-size: 11.5px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(var(--hi-rgb), 0.03);
+}
+.scm-finding-sev {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.scm-finding-sev.is-critical {
+  background: rgba(248, 113, 113, 0.22);
+  color: #f87171;
+}
+.scm-finding-sev.is-warning {
+  background: rgba(251, 191, 36, 0.22);
+  color: #fbbf24;
+}
+.scm-finding-sev.is-suggestion {
+  background: rgba(96, 165, 250, 0.2);
+  color: #60a5fa;
+}
+.scm-finding-loc {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.scm-pr-select {
+  background: var(--ink);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+}

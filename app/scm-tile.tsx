@@ -34,6 +34,15 @@ import {
 } from "../lib/scm/tile.ts";
 import { hunkPatch, linePatch } from "../lib/scm/patch.ts";
 import type { ForgePr } from "../lib/scm/blame.ts";
+import {
+  buildPrAuditPrompt,
+  formatPrReviewBody,
+  parsePrDiffFiles,
+  parseReviewFindings,
+  type PrDiffFile,
+  type PrReviewEvent,
+  type ReviewFocus,
+} from "../lib/agent/pr-review.ts";
 import type {
   CommitFile,
   DiffFile,
@@ -82,6 +91,8 @@ export interface ScmTileHooks {
   openScm(root: string): void;
   /** Open a worktree as a workspace of its own (a new window with a terminal in it). */
   openWorktree(mark: WorktreeMark): void;
+  /** Launch or focus a Coding tile seeded with an automated PR review audit prompt. */
+  launchPrReview?: (root: string, prNumber: number, prompt: string) => void;
   /** Settings → Source Control → Worktree folder (empty: beside the repository). */
   worktreeFolder: string;
 }
@@ -309,6 +320,46 @@ function Panel(props: {
   const [prBody, setPrBody] = useState("");
   const [prDraft, setPrDraft] = useState(false);
   const [prNotice, setPrNotice] = useState<string | null>(null);
+  const [reviewingPr, setReviewingPr] = useState<
+    { pr: ForgePr; diff: string; files: PrDiffFile[] } | null
+  >(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewFocus, setReviewFocus] = useState<Record<ReviewFocus, boolean>>({
+    bugs: true,
+    security: true,
+    tests: true,
+    performance: false,
+  });
+  const [reviewDraft, setReviewDraft] = useState("");
+  const [reviewSelected, setReviewSelected] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [reviewEvent, setReviewEvent] = useState<PrReviewEvent>("comment");
+  const [reviewPublishing, setReviewPublishing] = useState(false);
+
+  const openPrReview = async (pr: ForgePr) => {
+    setReviewLoading(true);
+    setPrsError(null);
+    setPrNotice(null);
+    try {
+      const res = await client.forgePrDiff({ root, number: pr.number });
+      if (!res.ok) {
+        setPrsError(res.error ?? `Could not fetch diff for PR #${pr.number}`);
+        return;
+      }
+      setReviewingPr({
+        pr,
+        diff: res.diff,
+        files: parsePrDiffFiles(res.diff),
+      });
+      setReviewDraft("");
+      setReviewSelected({});
+    } finally {
+      setReviewLoading(false);
+    }
+  };
+
+  const parsedReviewFindings = parseReviewFindings(reviewDraft);
 
   const loadPrs = async () => {
     setPrsLoading(true);
@@ -1289,6 +1340,18 @@ function Panel(props: {
                       {pr.headRefName} → {pr.baseRefName}
                     </span>
                     {pr.author && <span>· @{pr.author}</span>}
+                    <button
+                      type="button"
+                      class="scm-link-btn"
+                      data-testid={`scm-pr-audit-${pr.number}`}
+                      disabled={reviewLoading}
+                      onClick={() => void openPrReview(pr)}
+                      title="Fetch PR diff and launch Automated Agent PR Review"
+                    >
+                      {reviewLoading && reviewingPr?.pr.number === pr.number
+                        ? "Loading…"
+                        : "Audit PR"}
+                    </button>
                     {pr.url && (
                       <a
                         class="scm-link-btn"
@@ -1302,6 +1365,210 @@ function Panel(props: {
                   </div>
                 </div>
               ))}
+              {reviewingPr && (
+                <div
+                  class="scm-pr-review-box"
+                  data-testid="scm-pr-review-box"
+                >
+                  <div class="scm-pr-review-head">
+                    <strong>
+                      Reviewing #{reviewingPr.pr.number}: {reviewingPr.pr.title}
+                    </strong>
+                    <button
+                      type="button"
+                      class="scm-link-btn"
+                      onClick={() => setReviewingPr(null)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <div class="scm-pr-review-stats">
+                    {reviewingPr.files.length} file
+                    {reviewingPr.files.length === 1 ? "" : "s"} · +
+                    {reviewingPr.files.reduce((s, f) => s + f.additions, 0)} / -
+                    {reviewingPr.files.reduce((s, f) => s + f.deletions, 0)}
+                  </div>
+                  <div class="scm-pr-focus-row">
+                    {(["bugs", "security", "tests", "performance"] as const)
+                      .map((f) => (
+                        <label key={f} class="scm-check">
+                          <input
+                            type="checkbox"
+                            checked={reviewFocus[f]}
+                            onChange={(e) =>
+                              setReviewFocus((prev) => ({
+                                ...prev,
+                                [f]: (e.currentTarget as HTMLInputElement)
+                                  .checked,
+                              }))}
+                          />
+                          {f}
+                        </label>
+                      ))}
+                  </div>
+                  <div class="scm-pr-actions">
+                    {hooks.launchPrReview && (
+                      <button
+                        type="button"
+                        class="btn-primary scm-btn"
+                        data-testid="scm-pr-launch-agent"
+                        onClick={() => {
+                          const focus = (
+                            Object.entries(reviewFocus) as [
+                              ReviewFocus,
+                              boolean,
+                            ][]
+                          )
+                            .filter(([, on]) => on)
+                            .map(([k]) => k);
+                          const prompt = buildPrAuditPrompt(
+                            reviewingPr.pr,
+                            reviewingPr.diff,
+                            { focus },
+                          );
+                          hooks.launchPrReview!(
+                            root,
+                            reviewingPr.pr.number,
+                            prompt,
+                          );
+                          setPrNotice(
+                            `Launched agent audit for PR #${reviewingPr.pr.number}`,
+                          );
+                        }}
+                      >
+                        Audit in Coding Tile
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      class="btn-quiet scm-btn"
+                      onClick={() => {
+                        const focus = (
+                          Object.entries(reviewFocus) as [
+                            ReviewFocus,
+                            boolean,
+                          ][]
+                        )
+                          .filter(([, on]) => on)
+                          .map(([k]) => k);
+                        const prompt = buildPrAuditPrompt(
+                          reviewingPr.pr,
+                          reviewingPr.diff,
+                          { focus },
+                        );
+                        void navigator.clipboard?.writeText(prompt);
+                        setPrNotice("Copied PR audit prompt to clipboard");
+                      }}
+                    >
+                      Copy Audit Prompt
+                    </button>
+                  </div>
+                  <textarea
+                    class="scm-pr-input"
+                    rows={4}
+                    placeholder="Paste agent review findings (e.g. - [WARNING] file.ts:12 — description) or write review comments…"
+                    value={reviewDraft}
+                    onInput={(e) => {
+                      const val = (e.currentTarget as HTMLTextAreaElement)
+                        .value;
+                      setReviewDraft(val);
+                      const nextSel: Record<string, boolean> = {};
+                      for (const item of parseReviewFindings(val)) {
+                        nextSel[item.id] = reviewSelected[item.id] ?? true;
+                      }
+                      setReviewSelected(nextSel);
+                    }}
+                    data-testid="scm-pr-review-draft"
+                  />
+                  {parsedReviewFindings.length > 0 && (
+                    <ul class="scm-pr-findings">
+                      {parsedReviewFindings.map((f) => (
+                        <li key={f.id} class="scm-pr-finding">
+                          <label class="scm-check">
+                            <input
+                              type="checkbox"
+                              checked={reviewSelected[f.id] ?? true}
+                              onChange={(e) =>
+                                setReviewSelected((prev) => ({
+                                  ...prev,
+                                  [f.id]: (e.currentTarget as HTMLInputElement)
+                                    .checked,
+                                }))}
+                            />
+                            <span class={`scm-finding-sev is-${f.severity}`}>
+                              {f.severity}
+                            </span>
+                            {f.file && (
+                              <code class="scm-finding-loc">
+                                {f.file}
+                                {f.line ? `:${f.line}` : ""}
+                              </code>
+                            )}
+                            <span>{f.body}</span>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div class="scm-pr-actions">
+                    <select
+                      class="scm-pr-select"
+                      value={reviewEvent}
+                      onChange={(e) =>
+                        setReviewEvent(
+                          (e.currentTarget as HTMLSelectElement)
+                            .value as PrReviewEvent,
+                        )}
+                      aria-label="Review verdict"
+                    >
+                      <option value="comment">Comment</option>
+                      <option value="approve">Approve</option>
+                      <option value="request-changes">Request Changes</option>
+                    </select>
+                    <span class="scm-spacer" />
+                    <button
+                      type="button"
+                      class="btn-primary scm-btn"
+                      data-testid="scm-pr-publish-review"
+                      disabled={reviewPublishing ||
+                        (reviewEvent !== "approve" && !reviewDraft.trim())}
+                      onClick={async () => {
+                        setReviewPublishing(true);
+                        setPrsError(null);
+                        setPrNotice(null);
+                        try {
+                          const chosen = parsedReviewFindings.filter((f) =>
+                            reviewSelected[f.id] ?? true
+                          );
+                          const body = chosen.length > 0
+                            ? formatPrReviewBody(chosen)
+                            : reviewDraft.trim();
+                          const res = await client.forgePrReview({
+                            root,
+                            number: reviewingPr.pr.number,
+                            event: reviewEvent,
+                            body,
+                          });
+                          if (!res.ok) {
+                            setPrsError(
+                              res.error ?? "Failed to publish PR review",
+                            );
+                          } else {
+                            setPrNotice(
+                              `Published ${reviewEvent} review on PR #${reviewingPr.pr.number}`,
+                            );
+                            setReviewingPr(null);
+                          }
+                        } finally {
+                          setReviewPublishing(false);
+                        }
+                      }}
+                    >
+                      {reviewPublishing ? "Publishing…" : "Publish Review"}
+                    </button>
+                  </div>
+                </div>
+              )}
               <form
                 class="scm-pr-form"
                 data-testid="scm-pr-form"

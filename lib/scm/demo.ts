@@ -769,6 +769,26 @@ export function createDemoScm(): ScmClient {
           }
           : fail("Pull request title is required."),
       ),
+    forgePrDiff: () =>
+      later({
+        ok: true,
+        diff: [
+          "diff --git a/app/scm-tile.tsx b/app/scm-tile.tsx",
+          "--- a/app/scm-tile.tsx",
+          "+++ b/app/scm-tile.tsx",
+          "@@ -10,3 +10,5 @@",
+          " export function ScmBody() {",
+          "+  const reviewed = true;",
+          "+  return reviewed;",
+          " }",
+        ].join("\n"),
+      }),
+    forgePrReview: (req) =>
+      later(
+        req.body.trim() || req.event === "approve"
+          ? { ok: true }
+          : fail("Review body is required."),
+      ),
     watch: () => later(() => {}),
     onChanged: (cb) => {
       changed.add(cb);

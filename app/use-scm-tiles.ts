@@ -190,6 +190,30 @@ export function useScmTiles(o: {
         void openTile({ kind: "shell", sandbox: false, cwd }),
       openScm: (root) => openScm(root),
       openWorktree,
+      launchPrReview: (root, prNumber, prompt) => {
+        const store = agents.current?.store;
+        if (!store) return;
+        const existing = terminals.find((t) =>
+          t.chat &&
+          (store.get(t.id)?.snap?.transcript.cwd ?? t.chat.cwd) === root
+        );
+        if (existing) {
+          dispatch({ type: "focus", id: existing.id, now: Date.now() });
+          store.insert(existing.id, prompt);
+          return;
+        }
+        const id = nextId();
+        run({
+          type: "add",
+          id,
+          now: Date.now(),
+          chat: { agent: "claude", cwd: root },
+          title: `Review PR #${prNumber}`,
+        });
+        setTimeout(() => {
+          store.insert(id, prompt);
+        }, 250);
+      },
       worktreeFolder: state.settings.scm.worktreeFolder,
     };
   }, [
@@ -198,6 +222,8 @@ export function useScmTiles(o: {
     manager,
     platform,
     dispatch,
+    run,
+    nextId,
     followRoot,
     tick,
     terminals,
