@@ -160,6 +160,7 @@ Deno.test("desktop: kind, extension name, and no bridge traffic at creation", ()
     "denext",
     "test-runner",
     "api-client",
+    "db",
     "session",
     "scm",
     "downloads",

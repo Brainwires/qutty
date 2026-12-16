@@ -113,7 +113,8 @@
         "./desktop/agent-tools.ts",
         "./desktop/denext.ts",
         "./desktop/test-runner.ts",
-        "./desktop/api-client.ts"
+        "./desktop/api-client.ts",
+        "./desktop/db.ts"
       ],
       "systemStats": true,
       "microphone": {

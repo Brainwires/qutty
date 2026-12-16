@@ -14,6 +14,7 @@
 import type { AgentKind } from "../agent/adapter.ts";
 import type { EditorMode } from "../editor/types.ts";
 import { isTestFramework, type TestFramework } from "../testing/discovery.ts";
+import { type DbEngine, isDbEngine } from "../db/format.ts";
 import type { LayoutPattern } from "../layout/mod.ts";
 import type { TerminalEntry } from "./store.ts";
 
@@ -32,7 +33,8 @@ export type QuttyTemplateTile =
   | { kind: "fleet"; repo?: string }
   | { kind: "denext"; cwd?: string }
   | { kind: "tests"; cwd?: string; framework?: TestFramework }
-  | { kind: "api"; url?: string };
+  | { kind: "api"; url?: string }
+  | { kind: "db"; engine?: DbEngine; label?: string };
 
 export interface QuttyProjectTemplate {
   version: 1;
@@ -192,6 +194,16 @@ export function parseProjectTemplate(
         tiles.push({ kind: "api", ...(url ? { url } : {}) });
         break;
       }
+      case "db": {
+        const engine = isDbEngine(t.engine) ? t.engine : undefined;
+        const label = safeStr(t.label, 128);
+        tiles.push({
+          kind: "db",
+          ...(engine ? { engine } : {}),
+          ...(label ? { label } : {}),
+        });
+        break;
+      }
     }
   }
 
@@ -254,6 +266,12 @@ export function buildProjectTemplate(
       tiles.push({
         kind: "api",
         ...(t.api.url ? { url: t.api.url } : {}),
+      });
+    } else if (t.db) {
+      tiles.push({
+        kind: "db",
+        ...(t.db.engine ? { engine: t.db.engine } : {}),
+        ...(t.db.label ? { label: t.db.label } : {}),
       });
     } else if (!t.rmd && !t.vnc && !t.ssh) {
       tiles.push({ kind: "terminal", title: t.title });

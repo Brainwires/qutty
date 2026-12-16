@@ -180,6 +180,7 @@ import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
 import type { DenextTile } from "../lib/denext/project.ts";
 import type { TestRunnerTile } from "../lib/testing/discovery.ts";
 import type { ApiClientTile } from "../lib/api-client/store.ts";
+import type { DbTile } from "../lib/db/format.ts";
 import {
   buildUpdateActionPlan,
   type UpdateActionKind,
@@ -488,7 +489,7 @@ function WorkspaceView() {
       !isRdpTile(after.terminals, id) &&
       !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id) &&
       !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id) &&
-      !isApiTile(after.terminals, id)
+      !isApiTile(after.terminals, id) && !isDbTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -510,7 +511,8 @@ function WorkspaceView() {
       isEditorTile(stateRef.current.terminals, id) ||
       isDenextTile(stateRef.current.terminals, id) ||
       isTestsTile(stateRef.current.terminals, id) ||
-      isApiTile(stateRef.current.terminals, id)
+      isApiTile(stateRef.current.terminals, id) ||
+      isDbTile(stateRef.current.terminals, id)
     ) {
       /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
@@ -612,6 +614,21 @@ function WorkspaceView() {
       };
       const id = `t${++seqRef.current}`;
       run({ type: "add", id, now: Date.now(), api });
+      return id;
+    },
+    [run],
+  );
+
+  /** Open a built-in Database Explorer tile (SQLite, PostgreSQL & MySQL). */
+  const openDbTile = useCallback(
+    (opts: DbTile = {}) => {
+      const db: DbTile = {
+        ...(opts.connectionId ? { connectionId: opts.connectionId } : {}),
+        ...(opts.engine ? { engine: opts.engine } : {}),
+        ...(opts.label ? { label: opts.label } : {}),
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), db });
       return id;
     },
     [run],
@@ -1490,7 +1507,7 @@ function WorkspaceView() {
       // Prefer any live terminal tile (newest first) that has output in its buffer.
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
         !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
-        !t.editor && !t.denext && !t.tests && !t.api
+        !t.editor && !t.denext && !t.tests && !t.api && !t.db
       );
       for (const term of terms) {
         const text = mgr.recentOutput(term.id, 150);
@@ -2014,7 +2031,7 @@ function WorkspaceView() {
         if (
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
           !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
-          !entry.tests && !entry.api
+          !entry.tests && !entry.api && !entry.db
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -2895,6 +2912,14 @@ function WorkspaceView() {
         run: () => openApiTile({ mode: "rest" }),
       },
       {
+        id: "db-open-explorer",
+        title: "New Database Explorer Tile (SQLite, PostgreSQL & MySQL)",
+        category: "Terminal",
+        keywords:
+          "database db sql sqlite postgres postgresql mysql tableplus dbeaver query schema",
+        run: () => openDbTile({ engine: "sqlite" }),
+      },
+      {
         id: "tmux-control-attach",
         title: "Attach tmux Control Mode (tmux -CC)",
         category: "Terminal",
@@ -2963,6 +2988,11 @@ function WorkspaceView() {
                 });
               } else if (tile.kind === "api") {
                 openApiTile({ ...(tile.url ? { url: tile.url } : {}) });
+              } else if (tile.kind === "db") {
+                openDbTile({
+                  ...(tile.engine ? { engine: tile.engine } : {}),
+                  ...(tile.label ? { label: tile.label } : {}),
+                });
               } else if (tile.kind === "agent") {
                 void agentTiles.openCoding({
                   folder: tile.cwd ?? cwd,
@@ -3225,6 +3255,7 @@ function WorkspaceView() {
           onDenext: () => openDenextTile({ tab: "routes" }),
           onTests: () => openTestsTile({ tab: "tests" }),
           onApi: () => openApiTile({ mode: "rest" }),
+          onDb: () => openDbTile({ engine: "sqlite" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
           acpProviders: state.settings.acpProviders,
@@ -3467,12 +3498,18 @@ function WorkspaceView() {
                 onChange: (id, patch) => run({ type: "updateApi", id, patch }),
               }
               : undefined}
+            db={manager
+              ? {
+                backend: manager.backend.db,
+                onChange: (id, patch) => run({ type: "updateDb", id, patch }),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
                   !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
                   !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.api && !entry.sandbox
+                  !entry.api && !entry.db && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -3510,7 +3547,7 @@ function WorkspaceView() {
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
                   !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.api && (
+                  !entry.api && !entry.db && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -3535,7 +3572,7 @@ function WorkspaceView() {
             renderOverlay={(entry, focused) => {
               const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
                 !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
-                !entry.denext && !entry.tests && !entry.api;
+                !entry.denext && !entry.tests && !entry.api && !entry.db;
               const sendPromptToAgent = (prompt: string) => {
                 const target = [...stateRef.current.terminals].reverse().find(
                   (t) => t.chat,
@@ -4219,6 +4256,14 @@ function isApiTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.api !== undefined);
+}
+
+/** Whether tile `id` is a built-in Database Explorer tile (no terminal). */
+function isDbTile(
+  terminals: readonly { id: string; db?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.db !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

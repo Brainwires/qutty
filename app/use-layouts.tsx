@@ -262,6 +262,15 @@ export function useLayouts(host: LayoutHost): LayoutsView {
             api: tile.api,
           });
           break;
+        case "db":
+          id = h.nextId();
+          h.run({
+            type: "add",
+            id,
+            now: Date.now(),
+            db: tile.db,
+          });
+          break;
         case "coding": {
           id = h.nextId();
           const cwd = tile.cwd ?? lastCodingFolder();

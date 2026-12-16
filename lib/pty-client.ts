@@ -163,6 +163,8 @@ import {
   createDemoApiClient,
 } from "./api-client/demo.ts";
 import type apiClientExtension from "../desktop/api-client.ts";
+import { createDemoDb, type DbBackend } from "./db/demo.ts";
+import type dbExtension from "../desktop/db.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -677,6 +679,8 @@ export interface PtyBackend {
   readonly testRunner: TestRunnerBackend;
   /** Built-in API Client backend (desktop/api-client.ts; demo: lib/api-client/demo.ts). */
   readonly apiClient: ApiClientBackend;
+  /** Built-in Database Explorer backend (desktop/db.ts; demo: lib/db/demo.ts). */
+  readonly db: DbBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -985,6 +989,7 @@ export function createDesktopBackend(
     "test-runner",
   );
   const apiClient = desktopExtension<typeof apiClientExtension>("api-client");
+  const db = desktopExtension<typeof dbExtension>("db");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1561,6 +1566,10 @@ export function createDesktopBackend(
     },
     apiClient: {
       apiSend: (req) => apiClient.apiSend(req),
+    },
+    db: {
+      dbListTables: (conn) => db.dbListTables(conn),
+      dbQuery: (req) => db.dbQuery(req),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2930,6 +2939,7 @@ export function createDemoBackend(): PtyBackend {
     denext: createDemoDenext(),
     testRunner: createDemoTestRunner(),
     apiClient: createDemoApiClient(),
+    db: createDemoDb(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

@@ -208,6 +208,8 @@ export default {
         "./desktop/test-runner.ts",
         // Built-in API Client tile (`desktop/api-client.ts`): REST, GraphQL & WebSocket runner.
         "./desktop/api-client.ts",
+        // Built-in Database Explorer tile (`desktop/db.ts`): SQLite, PostgreSQL & MySQL client.
+        "./desktop/db.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

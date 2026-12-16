@@ -60,6 +60,7 @@ import {
   apiClientTitle,
   sanitizeApiClientTile,
 } from "../api-client/store.ts";
+import { type DbTile, dbTitle, sanitizeDbTile } from "../db/format.ts";
 import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
 import { type Row, sanitizeRows, savedRows } from "../agent/transcript.ts";
 import { sanitizeOrder } from "./tile-order.ts";
@@ -146,6 +147,11 @@ export interface ApiTileSnapshot {
   api: ApiClientTile;
 }
 
+/** A Database Explorer tile: its connection, engine, and label (no PTY). */
+export interface DbTileSnapshot {
+  db: DbTile;
+}
+
 /** One tile as saved: every Qutty tile type is preserved across detach and full exit. */
 export type TileSnapshot =
   | TerminalTileSnapshot
@@ -159,7 +165,8 @@ export type TileSnapshot =
   | FleetTileSnapshot
   | DenextTileSnapshot
   | TestsTileSnapshot
-  | ApiTileSnapshot;
+  | ApiTileSnapshot
+  | DbTileSnapshot;
 
 /** What the page saves of its workspace. */
 export interface WorkspaceSnapshot {
@@ -280,6 +287,12 @@ export interface RestoredApiTile {
   api: ApiClientTile;
 }
 
+/** One Database Explorer tile to rebuild. */
+export interface RestoredDbTile {
+  id: string;
+  db: DbTile;
+}
+
 /** One tile to rebuild. */
 export type RestoredTile =
   | RestoredTerminalTile
@@ -293,7 +306,8 @@ export type RestoredTile =
   | RestoredFleetTile
   | RestoredDenextTile
   | RestoredTestsTile
-  | RestoredApiTile;
+  | RestoredApiTile
+  | RestoredDbTile;
 
 /** How to rebuild a workspace. */
 export interface RestorePlan {
@@ -354,6 +368,8 @@ export function snapshotOf(
       ? { tests: { ...t.tests } }
       : t.api
       ? { api: { ...t.api } }
+      : t.db
+      ? { db: { ...t.db } }
       : tile(t.id);
     if (s) tiles[t.id] = s;
   }
@@ -488,6 +504,8 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
   if (tests) return { tests };
   const api = t.api === undefined ? undefined : sanitizeApiClientTile(t.api);
   if (api) return { api };
+  const db = t.db === undefined ? undefined : sanitizeDbTile(t.db);
+  if (db) return { db };
   const profile = profileOf(t.profile);
   if (!profile) return undefined;
   return {
@@ -623,6 +641,7 @@ export function planRestore(
         denext: _dx,
         tests: _ts,
         api: _api,
+        db: _db,
         zoom: _z,
         ...rest
       } = entry;
@@ -652,6 +671,7 @@ export function planRestore(
         denext: _dx,
         tests: _ts,
         api: _api,
+        db: _db,
         ...rest
       } = entry;
       terminals.push({
@@ -680,6 +700,7 @@ export function planRestore(
         denext: _dx,
         tests: _ts,
         api: _api,
+        db: _db,
         ...rest
       } = entry;
       terminals.push({
@@ -708,6 +729,7 @@ export function planRestore(
         denext: _dx,
         tests: _ts,
         api: _api,
+        db: _db,
         ...rest
       } = entry;
       terminals.push({
@@ -736,6 +758,7 @@ export function planRestore(
         denext: _dx,
         tests: _ts,
         api: _api,
+        db: _db,
         ...rest
       } = entry;
       terminals.push({
@@ -764,6 +787,7 @@ export function planRestore(
         denext: _dx,
         tests: _ts,
         api: _api,
+        db: _db,
         ...rest
       } = entry;
       terminals.push({
@@ -792,6 +816,7 @@ export function planRestore(
         fleet: _fl,
         tests: _ts,
         api: _api,
+        db: _db,
         ...rest
       } = entry;
       terminals.push({
@@ -819,6 +844,8 @@ export function planRestore(
         rdp: _rdp,
         fleet: _fl,
         denext: _dx,
+        api: _api,
+        db: _db,
         ...rest
       } = entry;
       terminals.push({
@@ -847,6 +874,7 @@ export function planRestore(
         fleet: _fl,
         denext: _dx,
         tests: _ts,
+        db: _db,
         ...rest
       } = entry;
       terminals.push({
@@ -857,6 +885,35 @@ export function planRestore(
         exitCode: null,
       });
       tiles.push({ id: entry.id, api: tile.api });
+      continue;
+    }
+    if ("db" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        rdp: _rdp,
+        fleet: _fl,
+        denext: _dx,
+        tests: _ts,
+        api: _api,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        db: tile.db,
+        title: dbTitle(tile.db),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, db: tile.db });
       continue;
     }
     const pty = tile.ptyId !== null ? byId.get(tile.ptyId) : undefined;
@@ -875,6 +932,7 @@ export function planRestore(
       denext: _denext,
       tests: _tests,
       api: _api,
+      db: _db,
       ...term
     } = entry;
     if (tile.fresh && !pty) {
@@ -1020,7 +1078,7 @@ export function relaunchSnapshot(
     } else if (
       "web" in tile || "scm" in tile || "editor" in tile || "rmd" in tile ||
       "vnc" in tile || "rdp" in tile || "fleet" in tile || "denext" in tile ||
-      "tests" in tile || "api" in tile
+      "tests" in tile || "api" in tile || "db" in tile
     ) {
       tiles[id] = tile;
     } else {
@@ -1102,6 +1160,7 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
     denext: _dx,
     tests: _ts,
     api: _api,
+    db: _db,
     group: _g,
     ...rest
   } = entry;
@@ -1148,6 +1207,8 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       ? { ...rest, tests: tile.tests }
       : "api" in tile
       ? { ...rest, api: tile.api }
+      : "db" in tile
+      ? { ...rest, db: tile.db }
       : rest,
     tile,
     ...size,

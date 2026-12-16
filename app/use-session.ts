@@ -158,7 +158,7 @@ export function useSession(opts: {
           !("web" in t) && !("scm" in t) && !("editor" in t) &&
           !("rmd" in t) && !("vnc" in t) && !("rdp" in t) &&
           !("fleet" in t) && !("denext" in t) && !("tests" in t) &&
-          !("api" in t)
+          !("api" in t) && !("db" in t)
         ) {
           m.adopt(t.id, t.profile, t.pty, t.home);
         }

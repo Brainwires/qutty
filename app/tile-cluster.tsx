@@ -94,6 +94,9 @@ import {
 import { ApiClientBody } from "./api-client-tile.tsx";
 import type { ApiClientBackend } from "../lib/api-client/demo.ts";
 import type { ApiClientTile } from "../lib/api-client/store.ts";
+import { DbTileBody } from "./db-tile.tsx";
+import type { DbBackend } from "../lib/db/demo.ts";
+import type { DbTile } from "../lib/db/format.ts";
 import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import type { EditorTile } from "../lib/editor/types.ts";
@@ -139,6 +142,11 @@ interface TileExtras {
   api?: {
     backend: ApiClientBackend;
     onChange?(id: string, patch: Partial<ApiClientTile>): void;
+  };
+  /** What built-in Database Explorer tiles (an entry with `db`) are drawn with (app/db-tile.tsx). */
+  db?: {
+    backend: DbBackend;
+    onChange?(id: string, patch: Partial<DbTile>): void;
   };
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
@@ -304,6 +312,7 @@ export function TileCluster(props: TileClusterProps) {
           denext={props.denext}
           tests={props.tests}
           api={props.api}
+          db={props.db}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -541,10 +550,17 @@ function TerminalTile(props: TerminalTileProps) {
       onChange: props.api.onChange,
     }
     : undefined;
+  const db = entry.db && props.db
+    ? {
+      tile: entry.db,
+      backend: props.db.backend,
+      onChange: props.db.onChange,
+    }
+    : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
   const zoom = web || rmd || vnc || rdp || fleet || editor || denext || tests ||
-      api
+      api || db
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -556,7 +572,7 @@ function TerminalTile(props: TerminalTileProps) {
   };
   // A web, agent, scm, rmd, vnc, fleet, editor, denext, or tests tile's body is never scaled: it has no terminal to keep at one size.
   const full = web || agent || scm || rmd || vnc || fleet || editor || denext ||
-      tests || api
+      tests || api || db
     ? null
     : props.full;
   const classes = ["tile", `is-${phase}`];
@@ -569,6 +585,7 @@ function TerminalTile(props: TerminalTileProps) {
   if (denext) classes.push("is-denext");
   if (tests) classes.push("is-tests");
   if (api) classes.push("is-api");
+  if (db) classes.push("is-db");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -742,6 +759,14 @@ function TerminalTile(props: TerminalTileProps) {
               API
             </span>
           )}
+          {entry.db && (
+            <span
+              class="tile-badge tile-badge-db"
+              data-testid="tile-db-badge"
+            >
+              DB
+            </span>
+          )}
           {entry.sandbox && (
             <span
               class="tile-badge"
@@ -904,6 +929,14 @@ function TerminalTile(props: TerminalTileProps) {
               tile={api.tile}
               backend={api.backend}
               onTileChange={(patch) => api.onChange?.(id, patch)}
+            />
+          )
+          : db
+          ? (
+            <DbTileBody
+              tile={db.tile}
+              backend={db.backend}
+              onTileChange={(patch) => db.onChange?.(id, patch)}
             />
           )
           : (

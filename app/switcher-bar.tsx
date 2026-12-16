@@ -99,6 +99,7 @@ export interface SwitcherBarProps {
     | "onDenext"
     | "onTests"
     | "onApi"
+    | "onDb"
     | "installHost"
   >;
   /** The picker opened (the workspace refreshes its entries). */
@@ -836,6 +837,14 @@ export function SwitcherBar(props: SwitcherBarProps) {
               onApi: () => {
                 setMenu("none");
                 props.launch.onApi?.();
+              },
+            }
+            : {})}
+          {...(props.launch.onDb
+            ? {
+              onDb: () => {
+                setMenu("none");
+                props.launch.onDb?.();
               },
             }
             : {})}
