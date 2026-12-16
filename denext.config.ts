@@ -111,16 +111,19 @@ export default {
     // Denext never lets one load the app's own origin. The views do their own networking in the
     // engine (WKWebView / CEF), so they need no Deno `net` permission: `netConnect` below stays
     // as it is.
-    // Denext 4.29.0+ / 4.30.0 (runtime 3.0.0-denext.47) unlocks:
+    // Denext 4.29.0–4.31.0 (runtime 3.0.0-denext.48) unlocks:
     // - `allowFileUrls`: native scoped `file://` loading for local HTML documents
     // - `allowInspectable`: runtime per-view DevTools / Web Inspector in release builds
     // - `allowCertBypass`: user-confirmed bypass from the TLS certificate error interstitial
+    // - `allowCdp`: loopback token-gated Chrome DevTools Protocol server + CDP Inspector drawer
     // - `openWindow({ parent })`: OS-attached child windows for companion docks over web tiles
+    // - Picture-in-Picture / Now Playing / Mute controls & per-partition Browser Extensions
     webViews: {
       limit: 16,
       allowFileUrls: true,
       allowInspectable: true,
       allowCertBypass: true,
+      allowCdp: true,
     },
     capabilities: {
       // The PTY backend (the runtime's `Deno.openPty`) runs in the app's Deno process:
@@ -227,6 +230,13 @@ export default {
         usageDescription:
           "Qutty listens only while you hold the talk key or the mic button, to turn your speech into text for the companion or the focused tile.",
       },
+      // Native OS speech recognition (Denext 4.31.0: macOS SFSpeechRecognizer, Windows WinRT
+      // SpeechRecognizer): writes `NSSpeechRecognitionUsageDescription` on macOS and gates the
+      // `speechRecognition` capability in `.deno-desktop/app.json`.
+      speechRecognition: {
+        usageDescription:
+          "Qutty uses on-device speech recognition only while you hold the talk key or click the mic button to dictate into the active terminal, coding tile, editor, or companion.",
+      },
       // The OS credential store (macOS Keychain, Linux Secret Service) for the API keys of the
       // cloud voices (Deepgram, ElevenLabs), the companion's API key brain (Anthropic) and the
       // saved passwords (`org.qutty.Qutty/ext/passwords`, desktop/passwords.ts). Only
@@ -251,11 +261,9 @@ export default {
     },
     // The PTY daemon's starter (desktop/ptyd-sidecar.ts): at each launch, unless a daemon of this
     // protocol version answers, it starts `qutty-ptyd` (desktop/ptyd.ts) as a headless child of
-    // the app's own executable, detached, so the shells it holds outlive the app's quit when the
-    // user keeps them (desktop/kept-shells.ts). The worker itself has nothing else to do.
-    // Note: when Denext 4.31+ lands native update-resilient detached sidecars, `keepAcrossUpdates: true`
-    // goes on this `ptyd` sidecar entry (`detached: { keepAcrossUpdates: true }`); see
-    // `PTD_PERSISTENCE_CAPABILITY` in `lib/workspace/named-sessions.ts`.
+    // the app's own executable, detached (`ptyd-<v>.sock`), so the shells it holds outlive app
+    // quits and app updates without killing older protocol daemons (desktop/kept-shells.ts). The
+    // starter worker itself exits immediately after signaling ready.
     sidecars: [{
       name: "ptyd",
       run: { module: "./desktop/ptyd-sidecar.ts" },

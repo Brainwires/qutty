@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.10.0 — 2026-12-16
+
+Upgraded to **Denext 4.31.0** (`deno 3.0.0-denext.48`, Laufey API v71), lighting
+up every native desktop browser and OS speech recognition capability end-to-end:
+
+- **Browser Wave 2 — Picture-in-Picture, Now Playing & Mute Controls:**
+  - Native `setMuted`, `isMuted`, `togglePictureInPicture`, `mediaState`, and
+    live `"media-state"` events wired directly to `denext/desktop/window` on
+    embedded web tiles.
+- **Browser Wave 3 — Full Chrome DevTools & Loopback CDP Inspector:**
+  - Enabled `desktop.webViews.allowCdp: true` in `denext.config.ts` and
+    `.deno-desktop/config.json`, activating token-gated loopback CDP sessions
+    (`enableCdp` / `disableCdp`) and the dockable Network / Console / Storage
+    CDP Inspector Drawer across macOS, Windows, and Linux.
+- **Browser Wave 4 — Per-Partition Browser Extensions:**
+  - Direct typed wiring to Denext 4.31's `loadWebViewExtension`,
+    `listWebViewExtensions`, `setWebViewExtensionEnabled`,
+    `removeWebViewExtension`, `openWebViewExtensionPopup`,
+    `respondWebViewExtensionPermission`, and `"extension-event"` prompts.
+- **Native OS Speech Recognition Dictation:**
+  - Enabled `desktop.capabilities.speechRecognition`
+    (`NSSpeechRecognitionUsageDescription` on macOS `SFSpeechRecognizer` and
+    Windows WinRT `SpeechRecognizer`) and wired `lib/voice/native-speech.ts`
+    directly to Denext 4.31's `denext/desktop/window` speech recognition exports
+    with automatic Web Speech / Demo fallback on Linux and browser demo mode.
+
 ## 0.9.0 — 2026-12-16
 
 Major workbench milestone completing all 20 features of the Next-20 Roadmap

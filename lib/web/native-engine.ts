@@ -75,14 +75,19 @@
  * @module
  */
 
-import * as denextWindow from "denext/desktop/window";
 import {
   attachWebView,
   createWebView,
   type CreateWebViewOptions,
   focusWindow,
+  listWebViewExtensions,
+  loadWebViewExtension,
   onWindowBlur,
   onWindowFocus,
+  openWebViewExtensionPopup,
+  removeWebViewExtension,
+  respondWebViewExtensionPermission,
+  setWebViewExtensionEnabled,
   setWebViewPrivacyPolicy,
   type WebViewCapabilities,
   webViewCapabilities,
@@ -94,7 +99,6 @@ import {
 import type {
   WebCdpSession,
   WebEngine,
-  WebExtensionEvent,
   WebExtensionInfo,
   WebExtensionsApi,
   WebMediaState,
@@ -152,6 +156,7 @@ export type RawWebView =
     | "find"
     | "stopFind"
     | "print"
+    | "openDevTools"
     | "on"
     | "close"
     | "setPermissionRequestHandler"
@@ -167,17 +172,14 @@ export type RawWebView =
       | "setInspectable"
       | "isInspectable"
       | "printToPdf"
+      | "setMuted"
+      | "isMuted"
+      | "togglePictureInPicture"
+      | "mediaState"
+      | "enableCdp"
+      | "disableCdp"
     >
-  >
-  & {
-    openDevTools(opts?: { mode?: "native" | "cdp" }): Promise<void>;
-    setMuted?(muted: boolean): Promise<void>;
-    isMuted?(): Promise<boolean>;
-    togglePictureInPicture?(): Promise<boolean>;
-    mediaState?(): Promise<WebMediaState>;
-    enableCdp?(): Promise<WebCdpSession>;
-    disableCdp?(): Promise<void>;
-  };
+  >;
 
 /** What `attachWebView` drives: the engine's stand-in for the view. */
 export type AttachedView = Pick<RawWebView, "setBounds" | "setVisible" | "on">;
@@ -221,16 +223,14 @@ export type NativeCapabilities =
       | "gpcHeader"
       | "inspectable"
       | "printToPdf"
+      | "pictureInPicture"
+      | "mediaControls"
+      | "mediaSession"
+      | "cdp"
+      | "cdpNative"
+      | "extensions"
     >
-  >
-  & {
-    pictureInPicture?: boolean;
-    mediaControls?: boolean;
-    mediaSession?: boolean;
-    cdp?: boolean;
-    cdpNative?: boolean;
-    extensions?: boolean;
-  };
+  >;
 
 /** A page snapshot standing in for its view. */
 export interface Snapshot {
@@ -299,62 +299,22 @@ async function denextUserAgent(): Promise<string | undefined> {
   return version ? webTileUserAgent(engineUa, version) : undefined;
 }
 
-type Denext431Window = typeof denextWindow & {
-  listWebViewExtensions?: (partition?: string) => Promise<WebExtensionInfo[]>;
-  loadWebViewExtension?: (
-    partition: string,
-    path: string,
-  ) => Promise<WebExtensionInfo>;
-  setWebViewExtensionEnabled?: (
-    partition: string,
-    id: string,
-    enabled: boolean,
-  ) => Promise<void>;
-  removeWebViewExtension?: (partition: string, id: string) => Promise<void>;
-  openWebViewExtensionPopup?: (
-    partition: string,
-    id: string,
-    viewId: string,
-  ) => Promise<void>;
-  respondWebViewExtensionPermission?: (
-    requestId: number,
-    allow: boolean,
-  ) => Promise<void>;
-};
-
-const win431 = denextWindow as Denext431Window;
-
 /** Denext's web views. */
 export const denextWebViews: NativeWebViews = {
-  capabilities: () => webViewCapabilities() as Promise<NativeCapabilities>,
-  create: (options) => createWebView(options) as Promise<RawWebView>,
+  capabilities: () => webViewCapabilities(),
+  create: (options) => createWebView(options),
   userAgent: denextUserAgent,
   setPrivacyPolicy: (options) => setWebViewPrivacyPolicy(options),
   extensions: {
-    list: (partition) =>
-      win431.listWebViewExtensions
-        ? win431.listWebViewExtensions(partition)
-        : Promise.resolve([]),
-    load: (partition, path) =>
-      win431.loadWebViewExtension
-        ? win431.loadWebViewExtension(partition, path)
-        : Promise.reject(new Error("Extensions require Denext 4.31+")),
+    list: (partition) => listWebViewExtensions(partition),
+    load: (partition, path) => loadWebViewExtension(partition, path),
     setEnabled: (partition, id, enabled) =>
-      win431.setWebViewExtensionEnabled
-        ? win431.setWebViewExtensionEnabled(partition, id, enabled)
-        : Promise.resolve(),
-    remove: (partition, id) =>
-      win431.removeWebViewExtension
-        ? win431.removeWebViewExtension(partition, id)
-        : Promise.resolve(),
+      setWebViewExtensionEnabled(partition, id, enabled),
+    remove: (partition, id) => removeWebViewExtension(partition, id),
     openPopup: (partition, id, viewId) =>
-      win431.openWebViewExtensionPopup
-        ? win431.openWebViewExtensionPopup(partition, id, viewId)
-        : Promise.resolve(),
+      openWebViewExtensionPopup(partition, id, viewId),
     respondPermission: (requestId, allow) =>
-      win431.respondWebViewExtensionPermission
-        ? win431.respondWebViewExtensionPermission(requestId, allow)
-        : Promise.resolve(),
+      respondWebViewExtensionPermission(requestId, allow),
   },
   // `attachWebView` calls only `setBounds`, `setVisible` and `on("closed")` on its handle.
   attach: (view, element) =>
@@ -656,27 +616,23 @@ class NativeView implements WebViewHandle {
         ),
       );
     }
-    const rawAnyOn = raw.on as unknown as (
-      ev: string,
-      fn: (e: unknown) => void,
-    ) => () => void;
     if (
       shared.caps.mediaSession || shared.caps.mediaControls ||
       shared.caps.pictureInPicture
     ) {
       this.#offs.push(
-        rawAnyOn("media-state", (e) => {
+        raw.on("media-state", (e) => {
           if (e && typeof e === "object") {
-            this.#emit("media-state", e as WebMediaState);
+            this.#emit("media-state", e);
           }
         }),
       );
     }
     if (shared.caps.extensions) {
       this.#offs.push(
-        rawAnyOn("extension-event", (e) => {
+        raw.on("extension-event", (e) => {
           if (e && typeof e === "object") {
-            this.#emit("extension-event", e as WebExtensionEvent);
+            this.#emit("extension-event", e);
           }
         }),
       );

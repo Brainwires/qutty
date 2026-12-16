@@ -84,7 +84,8 @@
       "limit": 16,
       "allowFileUrls": true,
       "allowInspectable": true,
-      "allowCertBypass": true
+      "allowCertBypass": true,
+      "allowCdp": true
     },
     "capabilities": {
       "extensions": [
@@ -120,6 +121,9 @@
       "systemStats": true,
       "microphone": {
         "usageDescription": "Qutty listens only while you hold the talk key or the mic button, to turn your speech into text for the companion or the focused tile."
+      },
+      "speechRecognition": {
+        "usageDescription": "Qutty uses on-device speech recognition only while you hold the talk key or click the mic button to dictate into the active terminal, coding tile, editor, or companion."
       },
       "secureStore": true,
       "notifications": true,

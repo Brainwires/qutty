@@ -8,6 +8,14 @@
  * @module
  */
 
+import { desktopOs } from "denext/desktop/client";
+import {
+  onSpeechRecognitionEvent,
+  speechRecognitionCapabilities,
+  speechRecognitionLocales,
+  startSpeechRecognition,
+  stopSpeechRecognition,
+} from "denext/desktop/window";
 import type { SttEngine } from "./controller.ts";
 
 /** Local storage key for the user's preferred dictation locale (BCP-47 tag). */
@@ -69,6 +77,8 @@ export interface NativeSpeechBackend {
   onEvent(cb: (event: SpeechRecognitionEvent) => void): () => void;
   listLocales(): Promise<SpeechLocaleOption[]>;
   isSupported(): boolean;
+  /** Optional async capability verification against the OS/runtime bridge. */
+  checkSupported?(): Promise<boolean>;
 }
 
 /** Active dictation engine kind selected by {@linkcode createSpeechEngine}. */
@@ -460,12 +470,11 @@ export function insertIntoEditorElement(
   return false;
 }
 
-// Denext 4.31 native speech hook:
-// Narrow runtime contract for Denext 4.31's native OS speech recognition bridge
-// (macOS SFSpeechRecognizer, Windows WinRT SpeechRecognizer, Linux speech bridge).
-// When Denext 4.31 ships typed exports on `denext/desktop`, this bridge probe can be
-// swapped to direct imports (`startSpeechRecognition`, `stopSpeechRecognition`,
-// `onSpeechRecognitionEvent`, `speechRecognitionLocales`) in one line.
+// Denext 4.31 native speech recognition bridge:
+// Supports both injected test/custom bridges (`host.__DENEXT_DESKTOP__` / `host.Deno.desktop`)
+// and Denext 4.31's typed `denext/desktop/window` exports (`startSpeechRecognition`,
+// `stopSpeechRecognition`, `onSpeechRecognitionEvent`, `speechRecognitionLocales`,
+// `speechRecognitionCapabilities`) on macOS (`SFSpeechRecognizer`) and Windows (WinRT).
 interface DenextSpeechBridge {
   startSpeechRecognition(opts?: SpeechStartOptions): Promise<void> | void;
   stopSpeechRecognition(): Promise<void> | void;
@@ -473,8 +482,8 @@ interface DenextSpeechBridge {
     cb: (event: Record<string, unknown>) => void,
   ): (() => void) | void;
   speechRecognitionLocales?():
-    | Promise<readonly Record<string, unknown>[]>
-    | readonly Record<string, unknown>[];
+    | Promise<readonly (string | Record<string, unknown>)[]>
+    | readonly (string | Record<string, unknown>)[];
 }
 
 function isSpeechBridge(v: unknown): v is DenextSpeechBridge {
@@ -508,13 +517,40 @@ function extractBridge(host: unknown): DenextSpeechBridge | null {
   return null;
 }
 
+function hasDenextDesktopSpeech(host: unknown): boolean {
+  if (host !== globalThis || !host || typeof host !== "object") return false;
+  const denext = (host as { __denext?: { token?: unknown } }).__denext;
+  if (!denext || typeof denext.token !== "string" || !denext.token) {
+    return false;
+  }
+  const os = desktopOs();
+  return os === "darwin" || os === "windows";
+}
+
+function labelForLocaleCode(code: string): string {
+  const known = DEFAULT_SPEECH_LOCALES.find(
+    (l) => l.code.toLowerCase() === code.toLowerCase(),
+  );
+  if (known) return known.label;
+  try {
+    const dn = new Intl.DisplayNames(["en"], { type: "language" });
+    const display = dn.of(code);
+    if (display && display !== code) return display;
+  } catch {
+    // Intl.DisplayNames unavailable or unrecognized tag.
+  }
+  return code;
+}
+
 function normalizeBridgeEvent(
   raw: Record<string, unknown>,
   fallbackLocale: string,
 ): SpeechRecognitionEvent {
-  const rawKind = raw.kind;
-  const kind: SpeechRecognitionEventKind = rawKind === "partial" ||
-      rawKind === "final" || rawKind === "error" || rawKind === "ended"
+  const rawKind = raw.kind ?? raw.type;
+  const kind: SpeechRecognitionEventKind = rawKind === "end"
+    ? "ended"
+    : rawKind === "partial" || rawKind === "final" || rawKind === "error" ||
+        rawKind === "ended"
     ? rawKind
     : raw.isFinal === true
     ? "final"
@@ -547,11 +583,23 @@ function normalizeBridgeEvent(
 }
 
 function normalizeLocaleList(
-  raw: readonly Record<string, unknown>[],
+  raw: readonly (string | Record<string, unknown>)[],
 ): SpeechLocaleOption[] {
   const out: SpeechLocaleOption[] = [];
   const seen = new Set<string>();
   for (const item of raw) {
+    if (typeof item === "string") {
+      if (!isValidLocaleCode(item)) continue;
+      const normalized = normalizeLocaleTag(item);
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      out.push({
+        code: normalized,
+        label: labelForLocaleCode(normalized),
+        onDeviceSupported: true,
+      });
+      continue;
+    }
     const code = typeof item.code === "string"
       ? item.code
       : typeof item.locale === "string"
@@ -565,7 +613,7 @@ function normalizeLocaleList(
       code: normalized,
       label: typeof item.label === "string" && item.label.trim()
         ? item.label.trim()
-        : normalized,
+        : labelForLocaleCode(normalized),
       onDeviceSupported: item.onDeviceSupported === true ||
         item.onDevice === true,
     });
@@ -574,40 +622,84 @@ function normalizeLocaleList(
 }
 
 /**
- * Safely probe the Denext 4.31 native OS speech recognition bridge without breaking
- * typecheck on Denext 4.30. Returns `null` when unavailable.
+ * Probe Denext 4.31's native OS speech recognition bridge (`denext/desktop/window` on macOS
+ * `SFSpeechRecognizer` / Windows WinRT, or an injected test bridge on `host`). Returns `null`
+ * when unavailable.
  */
 export function probeDenextNativeSpeech(
   host: unknown = globalThis,
 ): NativeSpeechBackend | null {
   const bridge = extractBridge(host);
-  if (!bridge) return null;
+  if (bridge) {
+    let activeLocale = DEFAULT_SPEECH_LOCALE;
+    return {
+      isSupported: () => true,
+      async start(opts: SpeechStartOptions = {}) {
+        activeLocale = opts.locale ?? DEFAULT_SPEECH_LOCALE;
+        await bridge.startSpeechRecognition({
+          locale: activeLocale,
+          onDeviceOnly: opts.onDeviceOnly ?? true,
+          punctuation: opts.punctuation ?? true,
+        });
+      },
+      async stop() {
+        await bridge.stopSpeechRecognition();
+      },
+      onEvent(cb) {
+        const off = bridge.onSpeechRecognitionEvent((raw) => {
+          cb(normalizeBridgeEvent(raw, activeLocale));
+        });
+        return typeof off === "function" ? off : () => {};
+      },
+      async listLocales() {
+        if (typeof bridge.speechRecognitionLocales !== "function") {
+          return [...DEFAULT_SPEECH_LOCALES];
+        }
+        try {
+          const list = await bridge.speechRecognitionLocales();
+          const normalized = normalizeLocaleList(list);
+          return normalized.length > 0
+            ? normalized
+            : [...DEFAULT_SPEECH_LOCALES];
+        } catch {
+          return [...DEFAULT_SPEECH_LOCALES];
+        }
+      },
+    };
+  }
+  if (!hasDenextDesktopSpeech(host)) return null;
   let activeLocale = DEFAULT_SPEECH_LOCALE;
   return {
     isSupported: () => true,
+    async checkSupported() {
+      const caps = await speechRecognitionCapabilities();
+      return caps.supported === true;
+    },
     async start(opts: SpeechStartOptions = {}) {
       activeLocale = opts.locale ?? DEFAULT_SPEECH_LOCALE;
-      await bridge.startSpeechRecognition({
+      await startSpeechRecognition({
         locale: activeLocale,
-        onDeviceOnly: opts.onDeviceOnly ?? true,
-        punctuation: opts.punctuation ?? true,
+        onDevice: opts.onDeviceOnly ?? true,
+        interimResults: true,
+        continuous: true,
       });
     },
     async stop() {
-      await bridge.stopSpeechRecognition();
+      await stopSpeechRecognition();
     },
     onEvent(cb) {
-      const off = bridge.onSpeechRecognitionEvent((raw) => {
-        cb(normalizeBridgeEvent(raw, activeLocale));
+      return onSpeechRecognitionEvent((ev) => {
+        cb(
+          normalizeBridgeEvent(
+            ev as unknown as Record<string, unknown>,
+            activeLocale,
+          ),
+        );
       });
-      return typeof off === "function" ? off : () => {};
     },
     async listLocales() {
-      if (typeof bridge.speechRecognitionLocales !== "function") {
-        return [...DEFAULT_SPEECH_LOCALES];
-      }
       try {
-        const list = await bridge.speechRecognitionLocales();
+        const list = await speechRecognitionLocales();
         const normalized = normalizeLocaleList(list);
         return normalized.length > 0 ? normalized : [...DEFAULT_SPEECH_LOCALES];
       } catch {
@@ -1026,13 +1118,15 @@ export function createNativeSpeechSttEngine(
 ): SttEngine {
   return {
     id: "native",
-    probe: () =>
-      Promise.resolve(
-        engine.isSupported() ? { ok: true as const } : {
-          ok: false as const,
-          reason: "OS speech recognition is not available here",
-        },
-      ),
+    probe: async () => {
+      const supported = engine.backend.checkSupported
+        ? await engine.backend.checkSupported()
+        : engine.isSupported();
+      return supported ? { ok: true as const } : {
+        ok: false as const,
+        reason: "OS speech recognition is not available here",
+      };
+    },
     start: () => engine.start(options()),
     stop: () => engine.stop(),
     cancel: () => engine.cancel(),
