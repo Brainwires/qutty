@@ -589,3 +589,46 @@ Deno.test("native speech: VoiceController integration via createNativeSpeechSttE
   assertEquals(controller.state.phase, "idle");
   assertEquals(dictated, ["deno task check"]);
 });
+
+Deno.test("native speech: Denext 4.31 string[] locales and type-based event schema normalize cleanly", async () => {
+  const listeners = new Set<(ev: Record<string, unknown>) => void>();
+  const backend = probeDenextNativeSpeech({
+    __DENEXT_DESKTOP__: {
+      startSpeechRecognition() {},
+      stopSpeechRecognition() {},
+      onSpeechRecognitionEvent(cb: (ev: Record<string, unknown>) => void) {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      speechRecognitionLocales() {
+        return ["en_us", "fr-FR", "invalid locale", "en-US"];
+      },
+    },
+  });
+  assert(backend !== null);
+
+  const locales = await backend.listLocales();
+  assertEquals(locales.map((l) => l.code), ["en-US", "fr-FR"]);
+  assertEquals(locales[0].label, "English (US)");
+  assertEquals(locales[0].onDeviceSupported, true);
+
+  const events: SpeechRecognitionEvent[] = [];
+  const off = backend.onEvent((ev) => events.push(ev));
+  await backend.start({ locale: "en-US" });
+  for (const cb of listeners) {
+    cb({ type: "partial", text: "hello", isFinal: false, confidence: 0.6 });
+    cb({ type: "final", text: "hello world", isFinal: true, confidence: 0.95 });
+    cb({ type: "end" });
+    cb({ type: "error", code: "denied", error: "Permission denied" });
+  }
+  off();
+
+  assertEquals(events.map((e) => e.kind), [
+    "partial",
+    "final",
+    "ended",
+    "error",
+  ]);
+  assertEquals(events[1].text, "hello world");
+  assertEquals(events[3].errorCode, "not-allowed");
+});
