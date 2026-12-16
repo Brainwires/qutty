@@ -46,6 +46,8 @@ import {
   type WebDownload,
 } from "../lib/web/downloads.ts";
 import { permissionsLabel } from "../lib/web/site-permissions.ts";
+import { formatExtensionPermissions } from "../lib/web/extensions.ts";
+import { formatNowPlaying, hasActiveMedia } from "../lib/web/media.ts";
 import { BookmarkPopover } from "./bookmark-popover.tsx";
 import { BookmarksBar } from "./bookmarks-bar.tsx";
 import { SiteSettingsPopover } from "./site-settings-popover.tsx";
@@ -185,9 +187,37 @@ function browserMenuEntries(
       "download",
       () => openWebDialog({ kind: "downloads" }),
     ),
+    item(
+      "extensions",
+      "Extensions…",
+      "extension",
+      () => openWebDialog({ kind: "extensions" }),
+    ),
     ...(view.url && view.embeddable
       ? [
         { kind: "sep" as const },
+        ...(view.can.mediaControls && hasActiveMedia(view.mediaState)
+          ? [
+            item(
+              "media-mute",
+              view.mediaState?.muted ? "Unmute Tab" : "Mute Tab",
+              view.mediaState?.muted ? "volume" : "mute",
+              view.toggleMute,
+            ),
+          ]
+          : []),
+        ...(view.can.pictureInPicture && hasActiveMedia(view.mediaState)
+          ? [
+            item(
+              "media-pip",
+              view.mediaState?.pip
+                ? "Exit Picture-in-Picture"
+                : "Picture-in-Picture",
+              "pip",
+              view.togglePip,
+            ),
+          ]
+          : []),
         ...(view.editLocalFile
           ? [
             item(
@@ -218,6 +248,18 @@ function browserMenuEntries(
           : []),
         ...(view.can.print
           ? [item("print", "Print…", "page", view.print)]
+          : []),
+        ...(view.can.cdp
+          ? [
+            item(
+              "cdp-devtools",
+              view.cdpLoading
+                ? "Starting Chrome DevTools (CDP)…"
+                : "Chrome DevTools (CDP)",
+              "devtools",
+              view.openCdpDevTools,
+            ),
+          ]
           : []),
         ...(view.can.devTools
           ? [item("inspect", "Inspect Element", "search", view.devTools)]
@@ -355,6 +397,33 @@ export function WebToolbar(props: { view: WebTileView }) {
         disabled={!view.hasHome}
       />
       <AddressField view={view} />
+      {view.can.mediaControls && hasActiveMedia(view.mediaState) && (
+        <ToolButton
+          testid="web-mute"
+          label={view.mediaState?.muted ? "Unmute tab" : "Mute tab"}
+          icon={view.mediaState?.muted ? "mute" : "volume"}
+          run={view.toggleMute}
+        />
+      )}
+      {view.can.pictureInPicture &&
+        (view.mediaState?.playing || view.mediaState?.pip) && (
+        <ToolButton
+          testid="web-pip"
+          label={view.mediaState?.pip
+            ? "Exit Picture-in-Picture"
+            : "Picture-in-Picture"}
+          icon="pip"
+          run={view.togglePip}
+        />
+      )}
+      {view.can.extensions && (
+        <ToolButton
+          testid="web-extensions-button"
+          label="Extensions"
+          icon="extension"
+          run={() => openWebDialog({ kind: "extensions" })}
+        />
+      )}
       {!isDefaultBrowser && (
         <ToolButton
           testid="web-external"
@@ -788,6 +857,16 @@ export function WebChrome(props: { view: WebTileView }) {
       {view.showBar && <BookmarksBar open={view.openUrl} />}
       {view.login && <LoginBar login={view.login} />}
       {view.unresponsive && !view.crashed && <UnresponsiveBar view={view} />}
+      {view.mediaState && (view.mediaState.title || view.mediaState.pip) && (
+        <NowPlayingBar view={view} />
+      )}
+      {view.cdpSession && <CdpBar view={view} />}
+      {view.extensionPrompt && (
+        <ExtensionPermissionBar
+          key={view.extensionPrompt.requestId}
+          view={view}
+        />
+      )}
       {view.permissionPrompt && (
         <PermissionBar key={view.permissionPrompt.id} view={view} />
       )}
@@ -901,6 +980,128 @@ function LoginBar(props: { login: { label: string; system(): void } }) {
         onClick={props.login.system}
       >
         Open in system browser instead
+      </button>
+    </div>
+  );
+}
+
+function NowPlayingBar(props: { view: WebTileView }) {
+  const { view } = props;
+  const st = view.mediaState!;
+  return (
+    <div
+      class="web-permission web-media-bar"
+      role="status"
+      data-testid="web-media-bar"
+    >
+      <WebIcon name={st.muted ? "mute" : "volume"} size={12} />
+      <span class="web-permission-text">
+        <strong>{st.pip ? "Picture-in-Picture" : "Now Playing"}:</strong>{" "}
+        {formatNowPlaying(st, view.title)}
+      </span>
+      {view.can.mediaControls && (
+        <button
+          type="button"
+          class="web-bar-btn"
+          data-testid="web-media-mute"
+          onClick={view.toggleMute}
+        >
+          {st.muted ? "Unmute" : "Mute"}
+        </button>
+      )}
+      {view.can.pictureInPicture && (
+        <button
+          type="button"
+          class="web-bar-btn"
+          data-testid="web-media-pip"
+          onClick={view.togglePip}
+        >
+          {st.pip ? "Exit PiP" : "PiP"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function CdpBar(props: { view: WebTileView }) {
+  const { view } = props;
+  const sess = view.cdpSession!;
+  const [copied, setCopied] = useState(false);
+  return (
+    <div
+      class="web-permission web-cdp-bar"
+      role="status"
+      data-testid="web-cdp-bar"
+    >
+      <WebIcon name="devtools" size={12} />
+      <span class="web-permission-text">
+        <strong>
+          CDP {sess.native ? "Native" : "Bridge"}
+        </strong>{" "}
+        <code>{sess.httpUrl}</code>
+      </span>
+      <button
+        type="button"
+        class="web-bar-btn"
+        data-testid="web-cdp-copy"
+        onClick={() => {
+          view.copy(sess.wsUrl);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1800);
+        }}
+      >
+        {copied ? "Copied WS" : "Copy WS URL"}
+      </button>
+      <button
+        type="button"
+        class="web-bar-btn"
+        data-testid="web-cdp-inspector"
+        onClick={view.openCdpInspectorTile}
+      >
+        Open Inspector Tile
+      </button>
+      <button
+        type="button"
+        class="web-bar-btn"
+        data-testid="web-cdp-stop"
+        onClick={view.stopCdp}
+      >
+        Stop CDP
+      </button>
+    </div>
+  );
+}
+
+function ExtensionPermissionBar(props: { view: WebTileView }) {
+  const { view } = props;
+  const req = view.extensionPrompt!;
+  return (
+    <div
+      class="web-permission"
+      role="alertdialog"
+      aria-label="Extension permission request"
+      data-testid="web-ext-permission"
+    >
+      <WebIcon name="extension" size={12} />
+      <span class="web-permission-text">
+        Extension <strong>{req.extensionId}</strong> requests{" "}
+        {formatExtensionPermissions(req)}.
+      </span>
+      <button
+        type="button"
+        class="web-bar-btn"
+        data-testid="web-ext-permission-deny"
+        onClick={() => view.answerExtensionPermission(false)}
+      >
+        Deny
+      </button>
+      <button
+        type="button"
+        class="web-bar-btn is-primary"
+        data-testid="web-ext-permission-allow"
+        onClick={() => view.answerExtensionPermission(true)}
+      >
+        Allow
       </button>
     </div>
   );

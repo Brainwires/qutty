@@ -6330,6 +6330,12 @@ html:has(.floating-companion) body {
 .web-permission {
   background: rgba(var(--accent-rgb), 0.08);
 }
+.web-media-bar {
+  background: color-mix(in srgb, #38bdf8 10%, var(--bg-1));
+}
+.web-cdp-bar {
+  background: color-mix(in srgb, #3fb950 10%, var(--bg-1));
+}
 .web-permission-text {
   flex: 1;
   min-width: 0;

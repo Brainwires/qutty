@@ -29,6 +29,17 @@ const PATHS = {
   /** A site with no favicon known (a web tile's chip). */
   globe:
     "M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM2.5 8h11M8 2.5c-1.6 1.5-2.4 3.3-2.4 5.5s.8 4 2.4 5.5c1.6-1.5 2.4-3.3 2.4-5.5S9.6 4 8 2.5z",
+  /** Audio playing (mute toggle). */
+  volume:
+    "M3 6.5h2.5L9 3.5v9L5.5 9.5H3zM11 6a3 3 0 0 1 0 4M12.7 4.3a5.2 5.2 0 0 1 0 7.4",
+  /** Audio muted. */
+  mute: "M3 6.5h2.5L9 3.5v9L5.5 9.5H3zM11 6l3 4m0-4-3 4",
+  /** Picture-in-Picture video window. */
+  pip: "M2.5 4h11v8h-11zM8 8h4.5v3H8z",
+  /** Browser extensions (puzzle/plugin block). */
+  extension: "M4 5.5h2.5a1.5 1.5 0 1 1 3 0H12v2.5a1.5 1.5 0 1 1 0 3V13H4V5.5z",
+  /** Chrome DevTools / CDP inspector. */
+  devtools: "M5.5 5.5 3 8l2.5 2.5M10.5 5.5 13 8l-2.5 2.5M9 4l-2 8",
 } as const;
 
 export type WebIconName = keyof typeof PATHS;

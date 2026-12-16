@@ -49,14 +49,24 @@
 
 import { useCallback, useEffect, useRef, useState } from "denext";
 import type {
+  WebCdpSession,
   WebEngine,
   WebLoadState,
+  WebMediaState,
   WebPermissionRequest,
   WebProcessInfo,
   WebProcessTerminated,
   WebViewEventMap,
   WebViewHandle,
 } from "../lib/web/engine.ts";
+import {
+  applyExtensionEvent,
+  EMPTY_EXTENSION_OVERLAY,
+  type ExtensionOverlayState,
+  type ExtensionPermissionPrompt,
+  resolveExtensionPrompt,
+} from "../lib/web/extensions.ts";
+import { registerTabMedia, unregisterTabMedia } from "../lib/web/media.ts";
 import { isLocalHtmlFileUrl, localHtmlFilePath } from "../lib/web/file-url.ts";
 import { suggestedPdfFilename } from "../lib/web/pdf.ts";
 import {
@@ -317,7 +327,28 @@ export interface WebTileView {
     devTools: boolean;
     tlsInfo: boolean;
     processInfo: boolean;
+    pictureInPicture: boolean;
+    mediaControls: boolean;
+    mediaSession: boolean;
+    cdp: boolean;
+    cdpNative: boolean;
+    extensions: boolean;
   };
+  /** Live media playback, mute, PiP, and MediaSession metadata (Browser Wave 2). */
+  mediaState: WebMediaState | null;
+  toggleMute(): void;
+  togglePip(): void;
+  /** Active loopback CDP DevTools session (Browser Wave 3). */
+  cdpSession: WebCdpSession | null;
+  cdpLoading: boolean;
+  openCdpDevTools(): void;
+  openCdpInspectorTile(): void;
+  stopCdp(): void;
+  /** Pending browser extension permission prompt (Browser Wave 4). */
+  extensionPrompt: ExtensionPermissionPrompt | null;
+  answerExtensionPermission(allow: boolean): void;
+  /** Runtime native view id (used for extension action popups). */
+  nativeViewId?: string;
   print(): void;
   /** Render the current page to PDF bytes and open the OS save dialog. */
   savePdf(): void;
@@ -676,6 +707,12 @@ export function useWebTile(
   const [recoveredNotice, setRecoveredNotice] = useState<string | null>(null);
   const [unresponsive, setUnresponsive] = useState(false);
   const [processInfo, setProcessInfo] = useState<WebProcessInfo | null>(null);
+  const [mediaState, setMediaState] = useState<WebMediaState | null>(null);
+  const [cdpSession, setCdpSession] = useState<WebCdpSession | null>(null);
+  const [cdpLoading, setCdpLoading] = useState(false);
+  const [extOverlay, setExtOverlay] = useState<ExtensionOverlayState>(
+    EMPTY_EXTENSION_OVERLAY,
+  );
   const [pdfSaving, setPdfSaving] = useState(false);
   const crashGuardRef = useRef(new TabCrashGuard());
   const manualKillRef = useRef(false);
@@ -970,6 +1007,12 @@ export function useWebTile(
         v.on("responsive", (ev) => {
           if (live) setUnresponsive(!ev.responsive);
         }),
+        v.on("media-state", (st) => {
+          if (live) setMediaState(st);
+        }),
+        v.on("extension-event", (ev) => {
+          if (live) setExtOverlay((cur) => applyExtensionEvent(cur, ev));
+        }),
         v.on("title", (e) => {
           report({});
           if (e.title) {
@@ -1054,6 +1097,16 @@ export function useWebTile(
           () => {},
         );
       }
+      if (
+        (engine.capabilities.mediaSession ||
+          engine.capabilities.mediaControls ||
+          engine.capabilities.pictureInPicture) && v.mediaState
+      ) {
+        void v.mediaState().then(
+          (st) => live && setMediaState(st),
+          () => {},
+        );
+      }
       void v.setZOrder(zRef.current);
       if (coveredRef.current) void v.setOccluded(true);
       if (engine.capabilities.drawsAboveHtml) {
@@ -1092,6 +1145,9 @@ export function useWebTile(
       setCertError(null);
       setUnresponsive(false);
       setProcessInfo(null);
+      setMediaState(null);
+      setCdpSession(null);
+      setExtOverlay(EMPTY_EXTENSION_OVERLAY);
     };
     // `target` is read at mount only: later navigations go through the view.
     // `mountGen` bumps on crash recovery to cleanly remount a fresh isolated process.
@@ -1307,7 +1363,96 @@ export function useWebTile(
       !!engine?.capabilities.inspectable,
     tlsInfo: !!engine?.capabilities.tlsInfo,
     processInfo: !!engine?.capabilities.processInfo,
+    pictureInPicture: !!engine?.capabilities.pictureInPicture,
+    mediaControls: !!engine?.capabilities.mediaControls,
+    mediaSession: !!engine?.capabilities.mediaSession,
+    cdp: !!engine?.capabilities.cdp && hooks?.privateWindow !== true,
+    cdpNative: !!engine?.capabilities.cdpNative,
+    extensions: !!engine?.capabilities.extensions,
   };
+  const toggleMute = useCallback(() => {
+    const v = viewRef.current;
+    if (!v?.setMuted) return;
+    const nextMuted = !(mediaState?.muted === true);
+    setMediaState((cur) =>
+      cur
+        ? { ...cur, muted: nextMuted }
+        : { playing: false, audible: false, muted: nextMuted, pip: false }
+    );
+    void v.setMuted(nextMuted).catch(() => {});
+  }, [mediaState?.muted]);
+  const togglePip = useCallback(() => {
+    const v = viewRef.current;
+    if (!v?.togglePictureInPicture) return;
+    void v.togglePictureInPicture().then((pip) => {
+      setMediaState((cur) =>
+        cur
+          ? { ...cur, pip }
+          : { playing: true, audible: false, muted: false, pip }
+      );
+    }).catch(() => {});
+  }, []);
+  const openCdpDevTools = useCallback(() => {
+    const v = viewRef.current;
+    if (!v || hooks?.privateWindow) return;
+    if (v.enableCdp) {
+      setCdpLoading(true);
+      void v.enableCdp().then((sess) => {
+        setCdpSession(sess);
+        void v.openDevTools({ mode: "cdp" }).catch(() => {
+          if (sess.inspectorUrl) {
+            hooksRef.current?.openTile?.(sess.inspectorUrl, id);
+          }
+        });
+      }).catch((err) => console.warn("web tile: CDP enable failed", err))
+        .finally(() => setCdpLoading(false));
+      return;
+    }
+    void v.openDevTools({ mode: "cdp" }).catch(() => {});
+  }, [hooks?.privateWindow, id]);
+  const openCdpInspectorTile = useCallback(() => {
+    if (cdpSession?.inspectorUrl) {
+      hooksRef.current?.openTile?.(cdpSession.inspectorUrl, id);
+    }
+  }, [cdpSession?.inspectorUrl, id]);
+  const stopCdp = useCallback(() => {
+    setCdpSession(null);
+    void viewRef.current?.disableCdp?.().catch(() => {});
+  }, []);
+  const answerExtensionPermission = useCallback((allow: boolean) => {
+    const first = extOverlay.prompts[0];
+    if (!first) return;
+    setExtOverlay((cur) => resolveExtensionPrompt(cur, first.requestId));
+    void engine?.extensions?.respondPermission(first.requestId, allow).catch(
+      () => {},
+    );
+  }, [extOverlay.prompts, engine]);
+
+  useEffect(() => {
+    if (!isWeb) return;
+    if (!mediaState) {
+      unregisterTabMedia(id);
+      return;
+    }
+    registerTabMedia({
+      tileId: id,
+      title: page?.title || hostLabel(view.url || target) || "Web Tab",
+      url: view.url || target,
+      state: mediaState,
+      toggleMute,
+      togglePip,
+    });
+    return () => unregisterTabMedia(id);
+  }, [
+    isWeb,
+    id,
+    page?.title,
+    view.url,
+    target,
+    mediaState,
+    toggleMute,
+    togglePip,
+  ]);
   const savePdf = useCallback(() => {
     const v = viewRef.current;
     const saver = hooksRef.current?.savePdf;
@@ -1563,6 +1708,17 @@ export function useWebTile(
     zoomReset,
     reloadHard,
     can,
+    mediaState,
+    toggleMute,
+    togglePip,
+    cdpSession,
+    cdpLoading,
+    openCdpDevTools,
+    openCdpInspectorTile,
+    stopCdp,
+    extensionPrompt: extOverlay.prompts[0] ?? null,
+    answerExtensionPermission,
+    ...(mountedView?.nativeId ? { nativeViewId: mountedView.nativeId } : {}),
     print: () => runCommand({ kind: "print" }),
     savePdf,
     pdfSaving,

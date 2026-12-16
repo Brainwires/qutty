@@ -324,6 +324,7 @@ import { faviconFor } from "../lib/web/favicon.ts";
 import { BookmarkManager } from "./bookmark-manager.tsx";
 import { HistoryDialog } from "./history-dialog.tsx";
 import { DownloadsDialog } from "./downloads-dialog.tsx";
+import { ExtensionsDialog } from "./extensions-dialog.tsx";
 import { useDownloads } from "./use-downloads.ts";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import { focusAgentTile } from "./agent-tile.tsx";
@@ -2916,6 +2917,36 @@ function WorkspaceView() {
         run: () => setArenaOpen(true),
       },
       {
+        id: "browser-extensions",
+        title: "Browser: Manage Extensions…",
+        category: "Browser",
+        keywords: "extensions addons plugins webextension unpacked manifest",
+        run: () => openWebDialog({ kind: "extensions" }),
+      },
+      {
+        id: "browser-toggle-mute",
+        title: "Browser: Mute / Unmute Focused Web Tab",
+        category: "Browser",
+        keywords: "audio mute unmute sound volume media",
+        run: () => {
+          const fid = stateRef.current.focusedId;
+          const v = fid ? webViewsRef.current.get(fid) : undefined;
+          if (!v?.isMuted || !v?.setMuted) return;
+          void v.isMuted().then((m) => v.setMuted?.(!m)).catch(() => {});
+        },
+      },
+      {
+        id: "browser-toggle-pip",
+        title: "Browser: Toggle Picture-in-Picture",
+        category: "Browser",
+        keywords: "pip picture in picture video media floating",
+        run: () => {
+          const fid = stateRef.current.focusedId;
+          const v = fid ? webViewsRef.current.get(fid) : undefined;
+          void v?.togglePictureInPicture?.().catch(() => {});
+        },
+      },
+      {
         id: "fleet-open-dashboard",
         title: "Fleet: Open CI & Runner Pool Dashboard",
         category: "Terminal",
@@ -4142,6 +4173,18 @@ function WorkspaceView() {
           clear={webDialog.clear === true}
           partition={webPartition}
           native={webEngine?.capabilities.engine === "native"}
+          onClose={() => {
+            openWebDialog(null);
+            refocus();
+          }}
+        />
+      )}
+      {webDialog?.kind === "extensions" && (
+        <ExtensionsDialog
+          engine={webEngine}
+          focusedNativeViewId={focusedId
+            ? webViewsRef.current.get(focusedId)?.nativeId
+            : undefined}
           onClose={() => {
             openWebDialog(null);
             refocus();

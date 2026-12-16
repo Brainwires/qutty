@@ -75,6 +75,7 @@
  * @module
  */
 
+import * as denextWindow from "denext/desktop/window";
 import {
   attachWebView,
   createWebView,
@@ -91,7 +92,12 @@ import {
   type WebViewPrivacyPolicyOptions,
 } from "denext/desktop/window";
 import type {
+  WebCdpSession,
   WebEngine,
+  WebExtensionEvent,
+  WebExtensionInfo,
+  WebExtensionsApi,
+  WebMediaState,
   WebPdfOptions,
   WebPrivacyPolicy,
   WebProcessInfo,
@@ -146,7 +152,6 @@ export type RawWebView =
     | "find"
     | "stopFind"
     | "print"
-    | "openDevTools"
     | "on"
     | "close"
     | "setPermissionRequestHandler"
@@ -163,7 +168,16 @@ export type RawWebView =
       | "isInspectable"
       | "printToPdf"
     >
-  >;
+  >
+  & {
+    openDevTools(opts?: { mode?: "native" | "cdp" }): Promise<void>;
+    setMuted?(muted: boolean): Promise<void>;
+    isMuted?(): Promise<boolean>;
+    togglePictureInPicture?(): Promise<boolean>;
+    mediaState?(): Promise<WebMediaState>;
+    enableCdp?(): Promise<WebCdpSession>;
+    disableCdp?(): Promise<void>;
+  };
 
 /** What `attachWebView` drives: the engine's stand-in for the view. */
 export type AttachedView = Pick<RawWebView, "setBounds" | "setVisible" | "on">;
@@ -208,7 +222,15 @@ export type NativeCapabilities =
       | "inspectable"
       | "printToPdf"
     >
-  >;
+  >
+  & {
+    pictureInPicture?: boolean;
+    mediaControls?: boolean;
+    mediaSession?: boolean;
+    cdp?: boolean;
+    cdpNative?: boolean;
+    extensions?: boolean;
+  };
 
 /** A page snapshot standing in for its view. */
 export interface Snapshot {
@@ -249,6 +271,19 @@ export interface NativeWebViews {
   userAgent?(): Promise<string | undefined>;
   /** Configure per-partition privacy controls (Denext 4.29.0 `setWebViewPrivacyPolicy`). */
   setPrivacyPolicy?(opts: WebViewPrivacyPolicyOptions): Promise<void>;
+  /** Browser extension APIs bound to a storage partition (Denext 4.31.0). */
+  extensions?: {
+    list(partition: string): Promise<WebExtensionInfo[]>;
+    load(partition: string, path: string): Promise<WebExtensionInfo>;
+    setEnabled(
+      partition: string,
+      id: string,
+      enabled: boolean,
+    ): Promise<void>;
+    remove(partition: string, id: string): Promise<void>;
+    openPopup(partition: string, id: string, viewId: string): Promise<void>;
+    respondPermission(requestId: number, allow: boolean): Promise<void>;
+  };
 }
 
 /**
@@ -264,12 +299,63 @@ async function denextUserAgent(): Promise<string | undefined> {
   return version ? webTileUserAgent(engineUa, version) : undefined;
 }
 
+type Denext431Window = typeof denextWindow & {
+  listWebViewExtensions?: (partition?: string) => Promise<WebExtensionInfo[]>;
+  loadWebViewExtension?: (
+    partition: string,
+    path: string,
+  ) => Promise<WebExtensionInfo>;
+  setWebViewExtensionEnabled?: (
+    partition: string,
+    id: string,
+    enabled: boolean,
+  ) => Promise<void>;
+  removeWebViewExtension?: (partition: string, id: string) => Promise<void>;
+  openWebViewExtensionPopup?: (
+    partition: string,
+    id: string,
+    viewId: string,
+  ) => Promise<void>;
+  respondWebViewExtensionPermission?: (
+    requestId: number,
+    allow: boolean,
+  ) => Promise<void>;
+};
+
+const win431 = denextWindow as Denext431Window;
+
 /** Denext's web views. */
 export const denextWebViews: NativeWebViews = {
-  capabilities: () => webViewCapabilities(),
-  create: (options) => createWebView(options),
+  capabilities: () => webViewCapabilities() as Promise<NativeCapabilities>,
+  create: (options) => createWebView(options) as Promise<RawWebView>,
   userAgent: denextUserAgent,
   setPrivacyPolicy: (options) => setWebViewPrivacyPolicy(options),
+  extensions: {
+    list: (partition) =>
+      win431.listWebViewExtensions
+        ? win431.listWebViewExtensions(partition)
+        : Promise.resolve([]),
+    load: (partition, path) =>
+      win431.loadWebViewExtension
+        ? win431.loadWebViewExtension(partition, path)
+        : Promise.reject(new Error("Extensions require Denext 4.31+")),
+    setEnabled: (partition, id, enabled) =>
+      win431.setWebViewExtensionEnabled
+        ? win431.setWebViewExtensionEnabled(partition, id, enabled)
+        : Promise.resolve(),
+    remove: (partition, id) =>
+      win431.removeWebViewExtension
+        ? win431.removeWebViewExtension(partition, id)
+        : Promise.resolve(),
+    openPopup: (partition, id, viewId) =>
+      win431.openWebViewExtensionPopup
+        ? win431.openWebViewExtensionPopup(partition, id, viewId)
+        : Promise.resolve(),
+    respondPermission: (requestId, allow) =>
+      win431.respondWebViewExtensionPermission
+        ? win431.respondWebViewExtensionPermission(requestId, allow)
+        : Promise.resolve(),
+  },
   // `attachWebView` calls only `setBounds`, `setVisible` and `on("closed")` on its handle.
   attach: (view, element) =>
     attachWebView(view as unknown as DenextWebView, element, {
@@ -568,6 +654,31 @@ class NativeView implements WebViewHandle {
           (e) =>
             this.#emit("responsive", { responsive: e.responsive === true }),
         ),
+      );
+    }
+    const rawAnyOn = raw.on as unknown as (
+      ev: string,
+      fn: (e: unknown) => void,
+    ) => () => void;
+    if (
+      shared.caps.mediaSession || shared.caps.mediaControls ||
+      shared.caps.pictureInPicture
+    ) {
+      this.#offs.push(
+        rawAnyOn("media-state", (e) => {
+          if (e && typeof e === "object") {
+            this.#emit("media-state", e as WebMediaState);
+          }
+        }),
+      );
+    }
+    if (shared.caps.extensions) {
+      this.#offs.push(
+        rawAnyOn("extension-event", (e) => {
+          if (e && typeof e === "object") {
+            this.#emit("extension-event", e as WebExtensionEvent);
+          }
+        }),
       );
     }
     this.#attach();
@@ -902,12 +1013,68 @@ class NativeView implements WebViewHandle {
     return this.#closed ? Promise.resolve() : this.#raw.print();
   }
 
-  async openDevTools(): Promise<void> {
+  async openDevTools(opts?: { mode?: "native" | "cdp" }): Promise<void> {
     if (this.#closed) return;
     if (this.#shared.caps.inspectable && this.#raw.setInspectable) {
       await this.#raw.setInspectable(true).catch(() => {});
     }
-    await this.#raw.openDevTools();
+    if (opts !== undefined) await this.#raw.openDevTools(opts);
+    else await this.#raw.openDevTools();
+  }
+
+  setMuted(muted: boolean): Promise<void> {
+    if (
+      this.#closed || !this.#shared.caps.mediaControls || !this.#raw.setMuted
+    ) {
+      return Promise.resolve();
+    }
+    return this.#raw.setMuted(muted);
+  }
+
+  isMuted(): Promise<boolean> {
+    if (
+      this.#closed || !this.#shared.caps.mediaControls || !this.#raw.isMuted
+    ) {
+      return Promise.resolve(false);
+    }
+    return this.#raw.isMuted();
+  }
+
+  togglePictureInPicture(): Promise<boolean> {
+    if (
+      this.#closed || !this.#shared.caps.pictureInPicture ||
+      !this.#raw.togglePictureInPicture
+    ) {
+      return Promise.resolve(false);
+    }
+    return this.#raw.togglePictureInPicture();
+  }
+
+  mediaState(): Promise<WebMediaState> {
+    if (this.#closed || !this.#raw.mediaState) {
+      return Promise.resolve({
+        playing: false,
+        audible: false,
+        muted: false,
+        pip: false,
+      });
+    }
+    return this.#raw.mediaState();
+  }
+
+  enableCdp(): Promise<WebCdpSession> {
+    if (this.#closed) return Promise.reject(new Error("the view is closed"));
+    if (!this.#shared.caps.cdp || !this.#raw.enableCdp) {
+      return Promise.reject(
+        new Error("CDP DevTools requires Denext 4.31+ with allowCdp enabled"),
+      );
+    }
+    return this.#raw.enableCdp();
+  }
+
+  disableCdp(): Promise<void> {
+    if (this.#closed || !this.#raw.disableCdp) return Promise.resolve();
+    return this.#raw.disableCdp();
   }
 
   securityInfo(): Promise<WebSecurityInfo> {
@@ -1117,7 +1284,28 @@ export function createNativeEngine(
       gpcHeader: caps.gpcHeader === true,
       inspectable: caps.inspectable === true,
       printToPdf: caps.printToPdf === true,
+      pictureInPicture: caps.pictureInPicture === true,
+      mediaControls: caps.mediaControls === true,
+      mediaSession: caps.mediaSession === true,
+      cdp: caps.cdp === true,
+      cdpNative: caps.cdpNative === true,
+      extensions: caps.extensions === true,
     },
+    ...(views.extensions
+      ? {
+        extensions: {
+          list: () => views.extensions!.list(partition),
+          load: (path) => views.extensions!.load(partition, path),
+          setEnabled: (id, enabled) =>
+            views.extensions!.setEnabled(partition, id, enabled),
+          remove: (id) => views.extensions!.remove(partition, id),
+          openPopup: (id, viewId) =>
+            views.extensions!.openPopup(partition, id, viewId),
+          respondPermission: (requestId, allow) =>
+            views.extensions!.respondPermission(requestId, allow),
+        } satisfies WebExtensionsApi,
+      }
+      : {}),
     canEmbed: (url) => canEmbedNatively(url, appOrigin, caps.fileUrl === true),
     setForwardKeys(keys) {
       shared.forwardKeys = [...new Set(keys)].slice(0, MAX_FORWARD_KEYS);
