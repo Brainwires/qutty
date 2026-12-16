@@ -546,6 +546,23 @@ export function useAgentTiles(o: {
           store.insert(newId, `${handoff}\n\nContinue from here: `);
         }, 200);
       },
+      handoffFresh: (sourceTileId: string, prompt: string) => {
+        const src = state.terminals.find((e) => e.id === sourceTileId);
+        if (!src?.chat) return;
+        const newId = o.nextId();
+        const { session: _s, agentId: _a, ...restChat } = src.chat;
+        run({
+          type: "add",
+          id: newId,
+          now: Date.now(),
+          chat: restChat,
+          after: sourceTileId,
+          title: `${src.title} (handoff)`,
+        });
+        setTimeout(() => {
+          store.insert(newId, prompt);
+        }, 200);
+      },
       ...(o.openInEditor ? { openInEditor: o.openInEditor } : {}),
       ...(o.dictation ? { dictation: o.dictation } : {}),
       ...(o.speech ? { speech: o.speech } : {}),

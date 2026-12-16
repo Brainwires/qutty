@@ -206,6 +206,7 @@ import {
   SkillsCatalogPanel,
   VerifyGatesPanel,
 } from "./agent-skills-drawer.tsx";
+import { AgentUsageBar } from "./agent-usage-bar.tsx";
 import {
   type Capture,
   type Dictation,
@@ -255,6 +256,8 @@ export interface AgentTileHooks {
   readTerminalContext?: () => { title: string; text: string } | null;
   /** Fork a Coding tile from a specific turn checkpoint into a sibling Coding tile. */
   forkFrom?: (tileId: string, turn: TurnCheckpoint) => void;
+  /** Open a fresh sibling Coding tile seeded with a structured Session Handoff prompt. */
+  handoffFresh?: (tileId: string, prompt: string) => void;
   /** Project verification gates & custom slash-command/skills/rules discovery. */
   agentTools?: AgentToolsClient;
 }
@@ -1364,6 +1367,28 @@ export function AgentBody(
           {banner.text}
         </div>
       )}
+      <AgentUsageBar
+        transcript={t}
+        harnessId={backend.id}
+        harnessLabel={backend.label}
+        title={entry.title}
+        {...(cwd ? { cwd } : {})}
+        canCompact={agent !== "ollama" && agent !== "anthropic"}
+        onCompact={() => {
+          hooks.store.send(id, { text: "/compact" });
+          setTab("log");
+          jump();
+        }}
+        onHandoff={(prompt) => {
+          if (hooks.handoffFresh) {
+            hooks.handoffFresh(id, prompt);
+          } else {
+            hooks.store.insert(id, prompt);
+            setTab("log");
+            focusAgentTile(id);
+          }
+        }}
+      />
       {showChanges && (
         <div class="agent-scroll" data-testid="agent-changes-scroll">
           <ChangesView
