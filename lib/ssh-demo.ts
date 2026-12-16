@@ -23,6 +23,7 @@ import {
   targetLabel,
 } from "./ssh-config.ts";
 import type { RemoteMachineProbe } from "./remote-machines.ts";
+import type { SshKeyEntry, SshKeyType } from "./ssh/keys.ts";
 import {
   remoteBaseName,
   remoteOperandPath,
@@ -310,6 +311,39 @@ export function createDemoSsh(emit: (event: SshTransferEvent) => void) {
           : [],
         checkedAt: Date.now(),
         ...(up ? {} : { error: "not connected" }),
+      });
+    },
+    sshKeys(): Promise<SshKeyEntry[]> {
+      return Promise.resolve([
+        {
+          name: "id_ed25519",
+          privatePath: "/home/demo/.ssh/id_ed25519",
+          publicPath: "/home/demo/.ssh/id_ed25519.pub",
+          keyType: "ED25519",
+          bits: 256,
+          fingerprint: "SHA256:demoFingerprint1234",
+          comment: "demo@qutty",
+          publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoKey demo@qutty",
+          loadedInAgent: true,
+        },
+      ]);
+    },
+    sshKeyGen(req: {
+      name: string;
+      type?: SshKeyType;
+      comment?: string;
+    }): Promise<SshKeyEntry> {
+      const t = (req.type ?? "ed25519").toUpperCase();
+      return Promise.resolve({
+        name: req.name,
+        privatePath: `/home/demo/.ssh/${req.name}`,
+        publicPath: `/home/demo/.ssh/${req.name}.pub`,
+        keyType: t,
+        ...(req.comment ? { comment: req.comment } : {}),
+        publicKey: `ssh-${req.type ?? "ed25519"} AAAAC3DemoGenerated ${
+          req.comment ?? ""
+        }`.trim(),
+        loadedInAgent: false,
       });
     },
     /** Like ssh: no master, no forward; a privileged port is refused the way bind(2) would be. */

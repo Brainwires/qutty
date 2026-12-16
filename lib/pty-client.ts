@@ -176,6 +176,7 @@ import type { InstallLogEntry } from "./install.ts";
 import type { RecheckReason } from "./agent/login.ts";
 import { createDemoInstalls, type DemoInstallRun } from "./install-demo.ts";
 import { baseName } from "./ssh-ui.ts";
+import type { SshKeyEntry, SshKeyType } from "./ssh/keys.ts";
 import {
   type AgentRestartPatch,
   AgentSessions,
@@ -478,6 +479,14 @@ export interface PtyBackend {
   sshProbe(
     target: SshTarget,
   ): Promise<import("./remote-machines.ts").RemoteMachineProbe>;
+  /** List `~/.ssh/*.pub` keys and whether each is loaded in `ssh-agent`. */
+  sshKeys(): Promise<SshKeyEntry[]>;
+  /** Generate a new SSH keypair in `~/.ssh/` via `ssh-keygen`. */
+  sshKeyGen(req: {
+    name: string;
+    type?: SshKeyType;
+    comment?: string;
+  }): Promise<SshKeyEntry>;
   /** Progress and completion of every transfer. Subscribe before starting one. */
   onTransfer(cb: (event: SshTransferEvent) => void): () => void;
 
@@ -1270,6 +1279,12 @@ export function createDesktopBackend(
     },
     async sshProbe(target) {
       return await ssh.sshProbe({ target });
+    },
+    async sshKeys() {
+      return await ssh.sshKeys({});
+    },
+    async sshKeyGen(req) {
+      return await ssh.sshKeyGen(req);
     },
     async sshForwardAdd(args) {
       return await ssh.sshForwardAdd(args);
@@ -2882,6 +2897,8 @@ export function createDemoBackend(): PtyBackend {
     sshCancel: (transferId) => ssh.sshCancel(transferId),
     sshForwards: (target) => ssh.sshForwards(target),
     sshProbe: (target) => ssh.sshProbe(target),
+    sshKeys: () => ssh.sshKeys(),
+    sshKeyGen: (req) => ssh.sshKeyGen(req),
     sshForwardAdd: (args) => ssh.sshForwardAdd(args),
     sshForwardCancel: (args) => ssh.sshForwardCancel(args),
     sshSaveForwards: (args) => ssh.sshSaveForwards(args),
