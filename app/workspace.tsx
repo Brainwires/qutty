@@ -160,6 +160,13 @@ import { targetLabel } from "../lib/ssh-config.ts";
 import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { RmdDialog } from "./rmd-dialog.tsx";
 import { TaskManagerDialog } from "./task-manager-dialog.tsx";
+import { BackupDialog } from "./backup-dialog.tsx";
+import { ResourceHud } from "./resource-hud.tsx";
+import {
+  HUD_STORAGE_KEY,
+  loadHudEnabled,
+  saveHudEnabled,
+} from "../lib/workspace/telemetry.ts";
 import {
   type ActiveArenaContestant,
   type ActiveArenaSession,
@@ -427,6 +434,12 @@ function WorkspaceView() {
   const [arenaSession, setArenaSession] = useState<ActiveArenaSession | null>(
     null,
   );
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [hudEnabled, setHudEnabled] = useState(false);
+  const toggleHud = (next: boolean) => {
+    setHudEnabled(next);
+    saveHudEnabled(next, globalThis.localStorage);
+  };
   const [remoteDialogTab, setRemoteDialogTab] = useState<
     RemoteManagerTab | null
   >(null);
@@ -1625,7 +1638,7 @@ function WorkspaceView() {
     companionShown;
   const sys = useSysStats({
     backend: managerRef.current?.backend ?? null,
-    active: monitor.meter || hotWanted,
+    active: monitor.meter || hotWanted || hudEnabled,
     thresholds: thresholds(monitor),
   });
   const hotSaidAt = useRef<number | null>(null);
@@ -1703,8 +1716,13 @@ function WorkspaceView() {
 
     const saved = loadSettings();
     if (saved) dispatch({ type: "hydrateSettings", settings: saved });
+    setHudEnabled(loadHudEnabled(globalThis.localStorage));
     // Another window changed the settings: follow (each window keeps its own layout).
     const onStorage = (e: StorageEvent) => {
+      if (e.key === HUD_STORAGE_KEY) {
+        setHudEnabled(loadHudEnabled(globalThis.localStorage));
+        return;
+      }
       if (e.key !== SETTINGS_STORAGE_KEY) return;
       const next = loadSettings();
       if (!next) return;
@@ -3134,6 +3152,23 @@ function WorkspaceView() {
         keywords: "move swap tile slot previous prev order keyboard",
         run: () => run({ type: "moveFocusedSlot", dir: "prev" }),
       },
+      {
+        id: "workspace-encrypted-backup",
+        title: "Workspace: Encrypted Backup & Sync Bundle…",
+        category: "Settings",
+        keywords:
+          "backup sync export import restore encrypted aes bundle qutty-backup json",
+        run: () => setBackupOpen(true),
+      },
+      {
+        id: "view-toggle-resource-hud",
+        title: "View: Toggle Resource Telemetry HUD",
+        category: "View",
+        keywords:
+          "hud resource telemetry cpu memory gpu tiles performance overlay",
+        hint: hudEnabled ? "on" : "off",
+        run: () => toggleHud(!hudEnabled),
+      },
     );
     for (
       const [tabId, tabLabel] of [
@@ -3183,6 +3218,7 @@ function WorkspaceView() {
     state.view,
     state.settings.layout.pattern,
     state.settings.themeAuto,
+    hudEnabled,
   ]);
 
   return (
@@ -3870,6 +3906,15 @@ function WorkspaceView() {
           onOpenRmd={() => setRmdOpen(true)}
         />
       )}
+      {hudEnabled && (
+        <ResourceHud
+          stats={sys.stats}
+          terminals={state.terminals}
+          agentSummaries={agentTiles.summaries}
+          onOpenTaskManager={() => setTaskManagerOpen(true)}
+          onHide={() => toggleHud(false)}
+        />
+      )}
       {taskManagerOpen && (
         <TaskManagerDialog
           terminals={state.terminals}
@@ -3933,6 +3978,21 @@ function WorkspaceView() {
           }}
           onClearSession={() => setArenaSession(null)}
           onClose={() => setArenaOpen(false)}
+        />
+      )}
+      {backupOpen && (
+        <BackupDialog
+          sshHosts={sshHosts}
+          browserProfiles={profiles.profiles}
+          onRestored={() => {
+            const next = loadSettings();
+            if (next) dispatch({ type: "hydrateSettings", settings: next });
+            setHudEnabled(loadHudEnabled(globalThis.localStorage));
+          }}
+          onClose={() => {
+            setBackupOpen(false);
+            refocus();
+          }}
         />
       )}
       {settingsOpen && (
@@ -4008,6 +4068,12 @@ function WorkspaceView() {
             closeSettings();
             tour.start();
           }}
+          onOpenBackup={() => {
+            closeSettings();
+            setBackupOpen(true);
+          }}
+          hudEnabled={hudEnabled}
+          onToggleHud={toggleHud}
           onClose={closeSettings}
         />
       )}
