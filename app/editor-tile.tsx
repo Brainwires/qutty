@@ -62,6 +62,11 @@ import {
   reconcileFoldedEdit,
 } from "../lib/editor/folding.ts";
 import { formatFallback } from "../lib/editor/format.ts";
+import type {
+  LspCompletionItem,
+  LspDiagnostic,
+  LspHoverResult,
+} from "../lib/editor/lsp-protocol.ts";
 import type { ScmClient } from "../lib/scm/types.ts";
 import {
   type BlameLine,
@@ -228,6 +233,15 @@ export function EditorTileBody(props: EditorTileProps) {
   // Find All References / Definitions bottom panel
   const [refsPanel, setRefsPanel] = useState<
     { symbol: string; items: EditorReference[]; loading: boolean } | null
+  >(null);
+
+  // Language Server Protocol (LSP): live diagnostics, Problems panel, hover & completions
+  const [lspServer, setLspServer] = useState<string | null>(null);
+  const [lspDiagnostics, setLspDiagnostics] = useState<LspDiagnostic[]>([]);
+  const [problemsOpen, setProblemsOpen] = useState(false);
+  const [lspHover, setLspHover] = useState<LspHoverResult | null>(null);
+  const [lspCompletions, setLspCompletions] = useState<
+    LspCompletionItem[] | null
   >(null);
 
   // Hex state
@@ -651,9 +665,132 @@ export function EditorTileBody(props: EditorTileProps) {
     }
   };
 
+  // Live debounced LSP document sync for real diagnostics
+  useEffect(() => {
+    if (!backend.editorLspSync || !activePath || binary || mode !== "code") {
+      setLspDiagnostics([]);
+      setLspServer(null);
+      return;
+    }
+    const root = workspaceRoot || dirPath || parentDir(activePath) || "/";
+    let alive = true;
+    const timer = setTimeout(() => {
+      void backend.editorLspSync!(root, activePath, text).then((res) => {
+        if (!alive) return;
+        if (res.available) {
+          setLspServer(res.serverLabel ?? "LSP");
+          setLspDiagnostics(res.diagnostics);
+        } else {
+          setLspServer(null);
+          setLspDiagnostics([]);
+        }
+      }, () => {
+        if (!alive) return;
+        setLspServer(null);
+        setLspDiagnostics([]);
+      });
+    }, 450);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [activePath, backend, binary, dirPath, mode, text, workspaceRoot]);
+
+  const triggerLspHover = useCallback(async () => {
+    if (!backend.editorLspHover || !activePath || binary || mode !== "code") {
+      return;
+    }
+    const root = workspaceRoot || dirPath || parentDir(activePath) || "/";
+    setLspCompletions(null);
+    const res = await backend.editorLspHover(
+      root,
+      activePath,
+      text,
+      cursorLine,
+      cursorCol,
+    );
+    if (res) {
+      setLspHover(res);
+    } else {
+      setLspHover(null);
+      setNotice("No hover information at cursor");
+    }
+  }, [
+    activePath,
+    backend,
+    binary,
+    cursorCol,
+    cursorLine,
+    dirPath,
+    mode,
+    text,
+    workspaceRoot,
+  ]);
+
+  const triggerLspComplete = useCallback(async () => {
+    if (
+      !backend.editorLspComplete || !activePath || binary || mode !== "code"
+    ) {
+      return;
+    }
+    const root = workspaceRoot || dirPath || parentDir(activePath) || "/";
+    setLspHover(null);
+    const items = await backend.editorLspComplete(
+      root,
+      activePath,
+      text,
+      cursorLine,
+      cursorCol,
+    );
+    if (items.length > 0) {
+      setLspCompletions(items.slice(0, 20));
+    } else {
+      setLspCompletions(null);
+      setNotice("No completions available at cursor");
+    }
+  }, [
+    activePath,
+    backend,
+    binary,
+    cursorCol,
+    cursorLine,
+    dirPath,
+    mode,
+    text,
+    workspaceRoot,
+  ]);
+
   // Code Navigation: Find All References (Shift+F12) & Go to Definition (F12)
   const triggerFindReferences = useCallback(
     async (explicitSymbol?: string, jumpIfSingleDef = false) => {
+      const root = workspaceRoot || dirPath ||
+        (activePath ? parentDir(activePath) : "/");
+      // Prefer real LSP definition when jumping to definition (`F12`).
+      if (
+        jumpIfSingleDef && !explicitSymbol && backend.editorLspDefinition &&
+        activePath && !binary && mode === "code"
+      ) {
+        try {
+          const locs = await backend.editorLspDefinition(
+            root,
+            activePath,
+            text,
+            cursorLine,
+            cursorCol,
+          );
+          if (locs.length > 0) {
+            await openFile(locs[0].path, {
+              forcedMode: "code",
+              line: locs[0].line,
+              col: locs[0].col,
+            });
+            setNotice(
+              `LSP Definition: ${baseName(locs[0].path)}:${locs[0].line}`,
+            );
+            return;
+          }
+        } catch { /* fall back to symbol reference search */ }
+      }
       if (!backend.editorFindReferences) return;
       let sym = explicitSymbol?.trim();
       if (!sym && textareaRef.current) {
@@ -664,8 +801,6 @@ export function EditorTileBody(props: EditorTileProps) {
         setNotice("Place cursor on a symbol to find references");
         return;
       }
-      const root = workspaceRoot || dirPath ||
-        (activePath ? parentDir(activePath) : "/");
       setRefsPanel({ symbol: sym, items: [], loading: true });
       try {
         const items = await backend.editorFindReferences(root, sym);
@@ -692,7 +827,18 @@ export function EditorTileBody(props: EditorTileProps) {
         setError(e instanceof Error ? e.message : String(e));
       }
     },
-    [activePath, backend, dirPath, openFile, text, workspaceRoot],
+    [
+      activePath,
+      backend,
+      binary,
+      cursorCol,
+      cursorLine,
+      dirPath,
+      mode,
+      openFile,
+      text,
+      workspaceRoot,
+    ],
   );
 
   // Overlays: Quick Open (Cmd+P), Go to Line (Cmd+G), File/Workspace Symbols (Cmd+Shift+O / Cmd+T)
@@ -1016,7 +1162,13 @@ export function EditorTileBody(props: EditorTileProps) {
     const mod = e.metaKey || e.ctrlKey;
     const lower = e.key.toLowerCase();
     if (e.key === "Escape") {
-      if (overlay) {
+      if (lspCompletions) {
+        e.preventDefault();
+        setLspCompletions(null);
+      } else if (lspHover) {
+        e.preventDefault();
+        setLspHover(null);
+      } else if (overlay) {
         e.preventDefault();
         setOverlay(null);
       } else if (findOpen) {
@@ -1026,6 +1178,16 @@ export function EditorTileBody(props: EditorTileProps) {
         e.preventDefault();
         setRefsPanel(null);
       }
+      return;
+    }
+    if (e.ctrlKey && e.key === " ") {
+      e.preventDefault();
+      void triggerLspComplete();
+      return;
+    }
+    if (mod && !e.shiftKey && lower === "k") {
+      e.preventDefault();
+      void triggerLspHover();
       return;
     }
     if (mod && !e.shiftKey && lower === "s") {
@@ -1202,6 +1364,31 @@ export function EditorTileBody(props: EditorTileProps) {
     [activeFoldedSet, activePath, onTextEdit, text],
   );
 
+  const insertLspCompletion = useCallback(
+    (item: LspCompletionItem) => {
+      setLspCompletions(null);
+      const el = textareaRef.current;
+      if (!el) return;
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const val = el.value;
+      // Replace any partial identifier right before cursor.
+      let wordStart = start;
+      while (wordStart > 0 && /[A-Za-z0-9_$]/.test(val[wordStart - 1])) {
+        wordStart--;
+      }
+      const next = val.slice(0, wordStart) + item.insertText + val.slice(end);
+      const caret = wordStart + item.insertText.length;
+      onProjectedEdit(next);
+      queueMicrotask(() => {
+        el.focus();
+        el.setSelectionRange(caret, caret);
+        syncCursor(el);
+      });
+    },
+    [onProjectedEdit, syncCursor],
+  );
+
   const applyProjectedEditResult = useCallback(
     (res: EditResult) => {
       if (activeFoldedSet.size === 0) {
@@ -1238,6 +1425,27 @@ export function EditorTileBody(props: EditorTileProps) {
       findMatches,
       clampedMatchIdx,
     ],
+  );
+
+  const diagByLine = useMemo(() => {
+    const map: Record<number, LspDiagnostic> = {};
+    for (const d of lspDiagnostics) {
+      const existing = map[d.line];
+      if (
+        !existing || (d.severity === "error" && existing.severity !== "error")
+      ) {
+        map[d.line] = d;
+      }
+    }
+    return map;
+  }, [lspDiagnostics]);
+  const errorCount = useMemo(
+    () => lspDiagnostics.filter((d) => d.severity === "error").length,
+    [lspDiagnostics],
+  );
+  const warningCount = useMemo(
+    () => lspDiagnostics.filter((d) => d.severity === "warning").length,
+    [lspDiagnostics],
   );
 
   const fileSymbols = useMemo(
@@ -1491,6 +1699,24 @@ export function EditorTileBody(props: EditorTileProps) {
               data-testid="editor-symbols-btn"
             >
               @Sym
+            </button>
+            <button
+              type="button"
+              class={`editor-btn${lspHover ? " is-active" : ""}`}
+              onClick={() => void triggerLspHover()}
+              title="LSP Hover type & docs (Cmd/Ctrl+K)"
+              data-testid="editor-lsp-hover-btn"
+            >
+              Hover
+            </button>
+            <button
+              type="button"
+              class={`editor-btn${lspCompletions ? " is-active" : ""}`}
+              onClick={() => void triggerLspComplete()}
+              title="LSP Autocomplete (Ctrl+Space)"
+              data-testid="editor-lsp-complete-btn"
+            >
+              Cmp
             </button>
             <button
               type="button"
@@ -2368,6 +2594,7 @@ export function EditorTileBody(props: EditorTileProps) {
                       const n = pl.line;
                       const gm = gitGutter[n];
                       const bl = blameOn ? blameByLine[n] : undefined;
+                      const diag = diagByLine[n];
                       const hasFold = foldRangeByStart.has(n);
                       const isFolded = !!pl.folded;
                       return (
@@ -2376,9 +2603,11 @@ export function EditorTileBody(props: EditorTileProps) {
                           class={`editor-gutter-ln${
                             n === cursorLine ? " is-active" : ""
                           }${gm ? ` is-git-${gm}` : ""}${
-                            isFolded ? " is-folded" : ""
-                          }`}
-                          title={bl
+                            diag ? ` is-diag-${diag.severity}` : ""
+                          }${isFolded ? " is-folded" : ""}`}
+                          title={diag
+                            ? `[${diag.severity.toUpperCase()}] ${diag.message}`
+                            : bl
                             ? `${bl.oid.slice(0, 7)} · ${bl.author} (${
                               formatBlameAge(bl.authorTime)
                             }): ${bl.summary}`
@@ -2428,6 +2657,74 @@ export function EditorTileBody(props: EditorTileProps) {
                       onKeyDown={onCodeKeyDown}
                       aria-label="Code editor"
                     />
+                    {lspHover && (
+                      <div
+                        class="editor-lsp-hover"
+                        role="dialog"
+                        aria-label="LSP Hover"
+                        data-testid="editor-lsp-hover"
+                      >
+                        <div class="editor-lsp-hover-head">
+                          <span>
+                            Hover · Ln {lspHover.line}, Col {lspHover.col}
+                          </span>
+                          <button
+                            type="button"
+                            class="editor-btn"
+                            onClick={() => setLspHover(null)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                        <pre class="editor-lsp-hover-body">
+                          {lspHover.contents}
+                        </pre>
+                      </div>
+                    )}
+                    {lspCompletions && lspCompletions.length > 0 && (
+                      <div
+                        class="editor-lsp-complete"
+                        role="listbox"
+                        aria-label="LSP Completions"
+                        data-testid="editor-lsp-complete"
+                      >
+                        <div class="editor-lsp-hover-head">
+                          <span>Completions ({lspCompletions.length})</span>
+                          <button
+                            type="button"
+                            class="editor-btn"
+                            onClick={() => setLspCompletions(null)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                        <ul class="editor-lsp-complete-list">
+                          {lspCompletions.map((item) => (
+                            <li key={item.label}>
+                              <button
+                                type="button"
+                                class="editor-lsp-complete-item"
+                                onClick={() => insertLspCompletion(item)}
+                              >
+                                <span class="editor-lsp-cmp-label">
+                                  {item.label}
+                                </span>
+                                {item.kind && (
+                                  <span class="editor-lsp-cmp-kind">
+                                    {item.kind}
+                                  </span>
+                                )}
+                                {item.detail && (
+                                  <span class="editor-lsp-cmp-detail">
+                                    {item.detail}
+                                  </span>
+                                )}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                   {minimapOn && minimapRows.length > 0 && (
                     <div
@@ -2761,6 +3058,67 @@ export function EditorTileBody(props: EditorTileProps) {
               </div>
             )}
 
+          {/* Bottom LSP Problems Panel */}
+          {problemsOpen && (
+            <section
+              class="editor-refs-panel editor-problems-panel"
+              aria-label="Problems"
+              data-testid="editor-problems-panel"
+            >
+              <div class="editor-refs-head">
+                <span>
+                  Problems ({lspDiagnostics.length})
+                  {lspServer ? ` · ${lspServer}` : ""}
+                </span>
+                <button
+                  type="button"
+                  class="editor-btn"
+                  onClick={() => setProblemsOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+              <ul class="editor-refs-list">
+                {lspDiagnostics.map((d, idx) => (
+                  <li key={`${d.path}:${d.line}:${d.col}:${idx}`}>
+                    <button
+                      type="button"
+                      class="editor-ref-item"
+                      onClick={() =>
+                        jumpToOffset(d.line, d.col)}
+                    >
+                      <span class={`editor-diag-badge is-${d.severity}`}>
+                        {d.severity === "error"
+                          ? "ERR"
+                          : d.severity === "warning"
+                          ? "WARN"
+                          : d.severity === "info"
+                          ? "INFO"
+                          : "HINT"}
+                      </span>
+                      <span class="editor-ref-loc">
+                        L{d.line}:{d.col}
+                      </span>
+                      <span class="editor-ref-prev">
+                        {d.message}
+                        {d.source
+                          ? ` [${d.source}${d.code ? ` ${d.code}` : ""}]`
+                          : ""}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+                {lspDiagnostics.length === 0 && (
+                  <li class="editor-overlay-empty">
+                    {lspServer
+                      ? `No problems detected (${lspServer})`
+                      : "No language server detected for this file type"}
+                  </li>
+                )}
+              </ul>
+            </section>
+          )}
+
           {/* Bottom Find All References / Definitions Panel */}
           {refsPanel && (
             <section
@@ -2852,6 +3210,20 @@ export function EditorTileBody(props: EditorTileProps) {
               data-testid="editor-format-on-save-toggle"
             >
               {formatOnSave ? "Fmt on Save: On" : "Fmt on Save"}
+            </button>
+            <button
+              type="button"
+              class={`editor-status-btn${problemsOpen ? " is-on" : ""}${
+                errorCount > 0 ? " is-diag-err" : ""
+              }`}
+              onClick={() => setProblemsOpen((v) => !v)}
+              title={lspServer
+                ? `LSP diagnostics (${lspServer})`
+                : "Toggle Problems panel"}
+              data-testid="editor-problems-toggle"
+            >
+              {lspServer ? `${lspServer} · ` : ""}✕ {errorCount} ⚠{" "}
+              {warningCount}
             </button>
             <button
               type="button"

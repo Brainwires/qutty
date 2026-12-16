@@ -143,6 +143,7 @@ import { createDemoFleet, type FleetBackend } from "./fleet/demo.ts";
 import type fleetExtension from "../desktop/fleet.ts";
 import { createDemoEditor, type EditorBackend } from "./editor/demo.ts";
 import type editorExtension from "../desktop/editor.ts";
+import type lspExtension from "../desktop/lsp.ts";
 import { createDemoUpdates, type UpdatesBackend } from "./updates/demo.ts";
 import type updatesExtension from "../desktop/updates.ts";
 import {
@@ -958,6 +959,7 @@ export function createDesktopBackend(
   const remote = desktopExtension<typeof remoteExtension>("remote");
   const fleet = desktopExtension<typeof fleetExtension>("fleet");
   const editor = desktopExtension<typeof editorExtension>("editor");
+  const lsp = desktopExtension<typeof lspExtension>("lsp");
   const updates = desktopExtension<typeof updatesExtension>("updates");
   const agentTools = desktopExtension<typeof agentToolsExtension>("agentTools");
   const stats = deps.system ?? system;
@@ -1506,6 +1508,13 @@ export function createDesktopBackend(
           ...(opts ?? {}),
         }),
       editorFormat: (path, text) => editor.editorFormat({ path, text }),
+      editorLspSync: (root, path, text) => lsp.lspSync({ root, path, text }),
+      editorLspHover: (root, path, text, line, col) =>
+        lsp.lspHover({ root, path, text, line, col }),
+      editorLspComplete: (root, path, text, line, col) =>
+        lsp.lspComplete({ root, path, text, line, col }),
+      editorLspDefinition: (root, path, text, line, col) =>
+        lsp.lspDefinition({ root, path, text, line, col }),
       editorFindReferences: (root, symbol) =>
         editor.editorFindReferences({ root, symbol }),
       editorWorkspaceSymbols: (root, query) =>

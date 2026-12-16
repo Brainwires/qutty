@@ -108,6 +108,7 @@
         "./desktop/remote.ts",
         "./desktop/fleet.ts",
         "./desktop/editor.ts",
+        "./desktop/lsp.ts",
         "./desktop/updates.ts",
         "./desktop/agent-tools.ts"
       ],

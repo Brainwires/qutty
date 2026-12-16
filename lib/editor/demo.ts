@@ -15,6 +15,13 @@ import {
   type ProjectSearchOptions,
 } from "./replace.ts";
 import { type EditorFormatResult, formatFallback } from "./format.ts";
+import type {
+  LspCompletionItem,
+  LspDiagnostic,
+  LspHoverResult,
+  LspLocation,
+  LspSyncResult,
+} from "./lsp-protocol.ts";
 import {
   type EditorReference,
   type EditorSymbol,
@@ -58,6 +65,32 @@ export interface EditorBackend {
     opts?: ProjectSearchOptions,
   ): Promise<ProjectReplaceApplyResult>;
   editorFormat?(path: string, text: string): Promise<EditorFormatResult>;
+  editorLspSync?(
+    root: string,
+    path: string,
+    text: string,
+  ): Promise<LspSyncResult>;
+  editorLspHover?(
+    root: string,
+    path: string,
+    text: string,
+    line: number,
+    col: number,
+  ): Promise<LspHoverResult | null>;
+  editorLspComplete?(
+    root: string,
+    path: string,
+    text: string,
+    line: number,
+    col: number,
+  ): Promise<LspCompletionItem[]>;
+  editorLspDefinition?(
+    root: string,
+    path: string,
+    text: string,
+    line: number,
+    col: number,
+  ): Promise<LspLocation[]>;
   editorFindReferences?(
     root: string,
     symbol: string,
@@ -293,6 +326,77 @@ export function createDemoEditor(): EditorBackend {
     },
     editorFormat(path, text) {
       return Promise.resolve(formatFallback(text, path));
+    },
+    editorLspSync(_root, path, text) {
+      const diagnostics: LspDiagnostic[] = [];
+      const lines = text.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        const todo = /\/\/\s*TODO[:\s](.*)/.exec(lines[i]);
+        if (todo) {
+          diagnostics.push({
+            path,
+            line: i + 1,
+            col: todo.index + 1,
+            endLine: i + 1,
+            endCol: lines[i].length + 1,
+            severity: "info",
+            message: `TODO: ${todo[1].trim() || "unfinished item"}`,
+            source: "demo-lsp",
+          });
+        }
+      }
+      return Promise.resolve({
+        available: true,
+        serverLabel: "demo-lsp",
+        diagnostics,
+      });
+    },
+    editorLspHover(_root, path, text, line, col) {
+      const syms = extractFileSymbols(text, path);
+      const hit = syms.find((s) => s.line === line);
+      if (!hit) return Promise.resolve(null);
+      return Promise.resolve({
+        contents: `(${hit.kind}) ${hit.preview}`,
+        line,
+        col,
+      });
+    },
+    editorLspComplete(_root, path, text) {
+      const syms = extractFileSymbols(text, path);
+      return Promise.resolve(
+        syms.map((s) => ({
+          label: s.name,
+          kind: s.kind,
+          detail: s.preview,
+          insertText: s.name,
+        })),
+      );
+    },
+    editorLspDefinition(root, _path, text, line, col) {
+      const lines = text.split("\n");
+      const lineText = lines[line - 1] ?? "";
+      const m = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+      let sym = "";
+      for (const hit of lineText.matchAll(m)) {
+        const start = (hit.index ?? 0) + 1;
+        const end = start + hit[0].length;
+        if (col >= start && col <= end) {
+          sym = hit[0];
+          break;
+        }
+      }
+      if (!sym) return Promise.resolve([]);
+      const prefix = root.replace(/\/+$/, "") || "/workspace";
+      const out: LspLocation[] = [];
+      for (const [p, bytes] of files.entries()) {
+        if (!p.startsWith(`${prefix}/`) || isBinaryBytes(bytes, p)) continue;
+        for (const r of findReferencesInText(dec.decode(bytes), p, sym)) {
+          if (r.role === "definition") {
+            out.push({ path: r.path, line: r.line, col: r.col });
+          }
+        }
+      }
+      return Promise.resolve(out);
     },
     editorFindReferences(root, symbol) {
       const prefix = root.replace(/\/+$/, "") || "/workspace";
