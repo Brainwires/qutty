@@ -111,6 +111,11 @@ import {
 } from "../api-client/store.ts";
 import { type DbTile, dbTitle, sanitizeDbTile } from "../db/format.ts";
 import {
+  type ContainersTile,
+  containersTitle,
+  sanitizeContainersTile,
+} from "../containers/parse.ts";
+import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
   sanitizeWorktreeMark,
@@ -303,6 +308,8 @@ export interface TerminalEntry extends TileSignals {
   api?: ApiClientTile;
   /** Set for a built-in Database Explorer tile (app/db-tile.tsx), no PTY. */
   db?: DbTile;
+  /** Set for a built-in Containers & Ports tile (app/containers-tile.tsx), no PTY. */
+  containers?: ContainersTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -491,6 +498,8 @@ export type WorkspaceAction =
     api?: ApiClientTile;
     /** A built-in Database Explorer tile (no PTY). */
     db?: DbTile;
+    /** A built-in Containers & Ports tile (no PTY). */
+    containers?: ContainersTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -513,6 +522,8 @@ export type WorkspaceAction =
   | { type: "updateApi"; id: string; patch: Partial<ApiClientTile> }
   /** Update a Database Explorer tile's connection / engine / label & sync its tile header title. */
   | { type: "updateDb"; id: string; patch: Partial<DbTile> }
+  /** Update a Containers & Ports tile's active tab / filter & sync its tile header title. */
+  | { type: "updateContainers"; id: string; patch: Partial<ContainersTile> }
   /**
    * A tile moved here from another window (lib/workspace/tile-move.ts): its entry under its new
    * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`;
@@ -1360,6 +1371,10 @@ function reduceCore(
           editor || denext || tests || api
         ? undefined
         : sanitizeDbTile(action.db);
+      const containers = web || chat || scm || rmd || vnc || rdp || fleet ||
+          editor || denext || tests || api || db
+        ? undefined
+        : sanitizeContainersTile(action.containers);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1387,6 +1402,8 @@ function reduceCore(
             ? apiClientTitle(api)
             : db
             ? dbTitle(db)
+            : containers
+            ? containersTitle(containers)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1408,6 +1425,7 @@ function reduceCore(
         ...(tests ? { tests } : {}),
         ...(api ? { api } : {}),
         ...(db ? { db } : {}),
+        ...(containers ? { containers } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.
@@ -1551,6 +1569,23 @@ function reduceCore(
             ...t,
             db: nextDb,
             title: dbTitle(nextDb),
+          };
+        }),
+      };
+    }
+    case "updateContainers": {
+      return {
+        ...state,
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id || !t.containers) return t;
+          const next = sanitizeContainersTile({
+            ...t.containers,
+            ...action.patch,
+          }) ?? t.containers;
+          return {
+            ...t,
+            containers: next,
+            title: containersTitle(next),
           };
         }),
       };

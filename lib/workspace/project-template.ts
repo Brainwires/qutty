@@ -34,7 +34,8 @@ export type QuttyTemplateTile =
   | { kind: "denext"; cwd?: string }
   | { kind: "tests"; cwd?: string; framework?: TestFramework }
   | { kind: "api"; url?: string }
-  | { kind: "db"; engine?: DbEngine; label?: string };
+  | { kind: "db"; engine?: DbEngine; label?: string }
+  | { kind: "containers"; tab?: "containers" | "ports" };
 
 export interface QuttyProjectTemplate {
   version: 1;
@@ -204,6 +205,13 @@ export function parseProjectTemplate(
         });
         break;
       }
+      case "containers": {
+        const tab = t.tab === "ports" || t.tab === "containers"
+          ? t.tab
+          : undefined;
+        tiles.push({ kind: "containers", ...(tab ? { tab } : {}) });
+        break;
+      }
     }
   }
 
@@ -272,6 +280,11 @@ export function buildProjectTemplate(
         kind: "db",
         ...(t.db.engine ? { engine: t.db.engine } : {}),
         ...(t.db.label ? { label: t.db.label } : {}),
+      });
+    } else if (t.containers) {
+      tiles.push({
+        kind: "containers",
+        ...(t.containers.tab ? { tab: t.containers.tab } : {}),
       });
     } else if (!t.rmd && !t.vnc && !t.ssh) {
       tiles.push({ kind: "terminal", title: t.title });

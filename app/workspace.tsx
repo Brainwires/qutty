@@ -181,6 +181,7 @@ import type { DenextTile } from "../lib/denext/project.ts";
 import type { TestRunnerTile } from "../lib/testing/discovery.ts";
 import type { ApiClientTile } from "../lib/api-client/store.ts";
 import type { DbTile } from "../lib/db/format.ts";
+import type { ContainersTile } from "../lib/containers/parse.ts";
 import {
   buildUpdateActionPlan,
   type UpdateActionKind,
@@ -489,7 +490,8 @@ function WorkspaceView() {
       !isRdpTile(after.terminals, id) &&
       !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id) &&
       !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id) &&
-      !isApiTile(after.terminals, id) && !isDbTile(after.terminals, id)
+      !isApiTile(after.terminals, id) && !isDbTile(after.terminals, id) &&
+      !isContainersTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -512,7 +514,8 @@ function WorkspaceView() {
       isDenextTile(stateRef.current.terminals, id) ||
       isTestsTile(stateRef.current.terminals, id) ||
       isApiTile(stateRef.current.terminals, id) ||
-      isDbTile(stateRef.current.terminals, id)
+      isDbTile(stateRef.current.terminals, id) ||
+      isContainersTile(stateRef.current.terminals, id)
     ) {
       /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
@@ -629,6 +632,20 @@ function WorkspaceView() {
       };
       const id = `t${++seqRef.current}`;
       run({ type: "add", id, now: Date.now(), db });
+      return id;
+    },
+    [run],
+  );
+
+  /** Open a built-in Containers & Local Listening Ports tile. */
+  const openContainersTile = useCallback(
+    (opts: ContainersTile = {}) => {
+      const containers: ContainersTile = {
+        tab: opts.tab ?? "containers",
+        ...(opts.filter ? { filter: opts.filter } : {}),
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), containers });
       return id;
     },
     [run],
@@ -1507,7 +1524,7 @@ function WorkspaceView() {
       // Prefer any live terminal tile (newest first) that has output in its buffer.
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
         !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
-        !t.editor && !t.denext && !t.tests && !t.api && !t.db
+        !t.editor && !t.denext && !t.tests && !t.api && !t.db && !t.containers
       );
       for (const term of terms) {
         const text = mgr.recentOutput(term.id, 150);
@@ -2031,7 +2048,7 @@ function WorkspaceView() {
         if (
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
           !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
-          !entry.tests && !entry.api && !entry.db
+          !entry.tests && !entry.api && !entry.db && !entry.containers
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -2920,6 +2937,14 @@ function WorkspaceView() {
         run: () => openDbTile({ engine: "sqlite" }),
       },
       {
+        id: "containers-open-ports",
+        title: "New Containers & Local Listening Ports Tile",
+        category: "Terminal",
+        keywords:
+          "containers docker podman orbstack ports localhost lsof dev server kill pid",
+        run: () => openContainersTile({ tab: "containers" }),
+      },
+      {
         id: "tmux-control-attach",
         title: "Attach tmux Control Mode (tmux -CC)",
         category: "Terminal",
@@ -2993,6 +3018,8 @@ function WorkspaceView() {
                   ...(tile.engine ? { engine: tile.engine } : {}),
                   ...(tile.label ? { label: tile.label } : {}),
                 });
+              } else if (tile.kind === "containers") {
+                openContainersTile({ ...(tile.tab ? { tab: tile.tab } : {}) });
               } else if (tile.kind === "agent") {
                 void agentTiles.openCoding({
                   folder: tile.cwd ?? cwd,
@@ -3256,6 +3283,7 @@ function WorkspaceView() {
           onTests: () => openTestsTile({ tab: "tests" }),
           onApi: () => openApiTile({ mode: "rest" }),
           onDb: () => openDbTile({ engine: "sqlite" }),
+          onContainers: () => openContainersTile({ tab: "containers" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
           acpProviders: state.settings.acpProviders,
@@ -3504,12 +3532,29 @@ function WorkspaceView() {
                 onChange: (id, patch) => run({ type: "updateDb", id, patch }),
               }
               : undefined}
+            containers={manager
+              ? {
+                backend: manager.backend.containers,
+                onChange: (id, patch) =>
+                  run({ type: "updateContainers", id, patch }),
+                onOpenUrl: (url) => openWebTile(url),
+                onOpenTerminal: (program, args, title) =>
+                  void openTile({
+                    kind: "agent",
+                    program,
+                    name: program,
+                    label: title,
+                    args,
+                    sandbox: false,
+                  }),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
                   !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
                   !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.api && !entry.db && !entry.sandbox
+                  !entry.api && !entry.db && !entry.containers && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -3547,7 +3592,7 @@ function WorkspaceView() {
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
                   !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.api && !entry.db && (
+                  !entry.api && !entry.db && !entry.containers && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -3572,7 +3617,8 @@ function WorkspaceView() {
             renderOverlay={(entry, focused) => {
               const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
                 !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
-                !entry.denext && !entry.tests && !entry.api && !entry.db;
+                !entry.denext && !entry.tests && !entry.api && !entry.db &&
+                !entry.containers;
               const sendPromptToAgent = (prompt: string) => {
                 const target = [...stateRef.current.terminals].reverse().find(
                   (t) => t.chat,
@@ -4264,6 +4310,14 @@ function isDbTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.db !== undefined);
+}
+
+/** Whether tile `id` is a built-in Containers & Ports tile (no terminal). */
+function isContainersTile(
+  terminals: readonly { id: string; containers?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.containers !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

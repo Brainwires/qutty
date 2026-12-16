@@ -165,6 +165,11 @@ import {
 import type apiClientExtension from "../desktop/api-client.ts";
 import { createDemoDb, type DbBackend } from "./db/demo.ts";
 import type dbExtension from "../desktop/db.ts";
+import {
+  type ContainersBackend,
+  createDemoContainers,
+} from "./containers/demo.ts";
+import type containersExtension from "../desktop/containers.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -681,6 +686,8 @@ export interface PtyBackend {
   readonly apiClient: ApiClientBackend;
   /** Built-in Database Explorer backend (desktop/db.ts; demo: lib/db/demo.ts). */
   readonly db: DbBackend;
+  /** Built-in Containers & Local Listening Ports backend (desktop/containers.ts; demo: lib/containers/demo.ts). */
+  readonly containers: ContainersBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -990,6 +997,7 @@ export function createDesktopBackend(
   );
   const apiClient = desktopExtension<typeof apiClientExtension>("api-client");
   const db = desktopExtension<typeof dbExtension>("db");
+  const containers = desktopExtension<typeof containersExtension>("containers");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1570,6 +1578,12 @@ export function createDesktopBackend(
     db: {
       dbListTables: (conn) => db.dbListTables(conn),
       dbQuery: (req) => db.dbQuery(req),
+    },
+    containers: {
+      containersSnapshot: () => containers.containersSnapshot({}),
+      containersAction: (req) => containers.containersAction(req),
+      containersLogs: (req) => containers.containersLogs(req),
+      portsKill: (req) => containers.portsKill(req),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2940,6 +2954,7 @@ export function createDemoBackend(): PtyBackend {
     testRunner: createDemoTestRunner(),
     apiClient: createDemoApiClient(),
     db: createDemoDb(),
+    containers: createDemoContainers(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

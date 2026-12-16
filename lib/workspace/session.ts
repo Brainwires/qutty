@@ -61,6 +61,11 @@ import {
   sanitizeApiClientTile,
 } from "../api-client/store.ts";
 import { type DbTile, dbTitle, sanitizeDbTile } from "../db/format.ts";
+import {
+  type ContainersTile,
+  containersTitle,
+  sanitizeContainersTile,
+} from "../containers/parse.ts";
 import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
 import { type Row, sanitizeRows, savedRows } from "../agent/transcript.ts";
 import { sanitizeOrder } from "./tile-order.ts";
@@ -152,6 +157,11 @@ export interface DbTileSnapshot {
   db: DbTile;
 }
 
+/** A Containers & Local Listening Ports tile (no PTY). */
+export interface ContainersTileSnapshot {
+  containers: ContainersTile;
+}
+
 /** One tile as saved: every Qutty tile type is preserved across detach and full exit. */
 export type TileSnapshot =
   | TerminalTileSnapshot
@@ -166,7 +176,8 @@ export type TileSnapshot =
   | DenextTileSnapshot
   | TestsTileSnapshot
   | ApiTileSnapshot
-  | DbTileSnapshot;
+  | DbTileSnapshot
+  | ContainersTileSnapshot;
 
 /** What the page saves of its workspace. */
 export interface WorkspaceSnapshot {
@@ -293,6 +304,12 @@ export interface RestoredDbTile {
   db: DbTile;
 }
 
+/** One Containers & Ports tile to rebuild. */
+export interface RestoredContainersTile {
+  id: string;
+  containers: ContainersTile;
+}
+
 /** One tile to rebuild. */
 export type RestoredTile =
   | RestoredTerminalTile
@@ -307,7 +324,8 @@ export type RestoredTile =
   | RestoredDenextTile
   | RestoredTestsTile
   | RestoredApiTile
-  | RestoredDbTile;
+  | RestoredDbTile
+  | RestoredContainersTile;
 
 /** How to rebuild a workspace. */
 export interface RestorePlan {
@@ -370,6 +388,8 @@ export function snapshotOf(
       ? { api: { ...t.api } }
       : t.db
       ? { db: { ...t.db } }
+      : t.containers
+      ? { containers: { ...t.containers } }
       : tile(t.id);
     if (s) tiles[t.id] = s;
   }
@@ -506,6 +526,10 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
   if (api) return { api };
   const db = t.db === undefined ? undefined : sanitizeDbTile(t.db);
   if (db) return { db };
+  const containers = t.containers === undefined
+    ? undefined
+    : sanitizeContainersTile(t.containers);
+  if (containers) return { containers };
   const profile = profileOf(t.profile);
   if (!profile) return undefined;
   return {
@@ -642,6 +666,7 @@ export function planRestore(
         tests: _ts,
         api: _api,
         db: _db,
+        containers: _ct,
         zoom: _z,
         ...rest
       } = entry;
@@ -672,6 +697,7 @@ export function planRestore(
         tests: _ts,
         api: _api,
         db: _db,
+        containers: _ct,
         ...rest
       } = entry;
       terminals.push({
@@ -701,6 +727,7 @@ export function planRestore(
         tests: _ts,
         api: _api,
         db: _db,
+        containers: _ct,
         ...rest
       } = entry;
       terminals.push({
@@ -730,6 +757,7 @@ export function planRestore(
         tests: _ts,
         api: _api,
         db: _db,
+        containers: _ct,
         ...rest
       } = entry;
       terminals.push({
@@ -759,6 +787,7 @@ export function planRestore(
         tests: _ts,
         api: _api,
         db: _db,
+        containers: _ct,
         ...rest
       } = entry;
       terminals.push({
@@ -788,6 +817,7 @@ export function planRestore(
         tests: _ts,
         api: _api,
         db: _db,
+        containers: _ct,
         ...rest
       } = entry;
       terminals.push({
@@ -817,6 +847,7 @@ export function planRestore(
         tests: _ts,
         api: _api,
         db: _db,
+        containers: _ct,
         ...rest
       } = entry;
       terminals.push({
@@ -846,6 +877,7 @@ export function planRestore(
         denext: _dx,
         api: _api,
         db: _db,
+        containers: _ct,
         ...rest
       } = entry;
       terminals.push({
@@ -875,6 +907,7 @@ export function planRestore(
         denext: _dx,
         tests: _ts,
         db: _db,
+        containers: _ct,
         ...rest
       } = entry;
       terminals.push({
@@ -904,6 +937,7 @@ export function planRestore(
         denext: _dx,
         tests: _ts,
         api: _api,
+        containers: _ct,
         ...rest
       } = entry;
       terminals.push({
@@ -914,6 +948,36 @@ export function planRestore(
         exitCode: null,
       });
       tiles.push({ id: entry.id, db: tile.db });
+      continue;
+    }
+    if ("containers" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        rdp: _rdp,
+        fleet: _fl,
+        denext: _dx,
+        tests: _ts,
+        api: _api,
+        db: _db,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        containers: tile.containers,
+        title: containersTitle(tile.containers),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, containers: tile.containers });
       continue;
     }
     const pty = tile.ptyId !== null ? byId.get(tile.ptyId) : undefined;
@@ -933,6 +997,7 @@ export function planRestore(
       tests: _tests,
       api: _api,
       db: _db,
+      containers: _ct,
       ...term
     } = entry;
     if (tile.fresh && !pty) {
@@ -1078,7 +1143,7 @@ export function relaunchSnapshot(
     } else if (
       "web" in tile || "scm" in tile || "editor" in tile || "rmd" in tile ||
       "vnc" in tile || "rdp" in tile || "fleet" in tile || "denext" in tile ||
-      "tests" in tile || "api" in tile || "db" in tile
+      "tests" in tile || "api" in tile || "db" in tile || "containers" in tile
     ) {
       tiles[id] = tile;
     } else {
@@ -1161,6 +1226,7 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
     tests: _ts,
     api: _api,
     db: _db,
+    containers: _ct,
     group: _g,
     ...rest
   } = entry;
@@ -1209,6 +1275,8 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       ? { ...rest, api: tile.api }
       : "db" in tile
       ? { ...rest, db: tile.db }
+      : "containers" in tile
+      ? { ...rest, containers: tile.containers }
       : rest,
     tile,
     ...size,

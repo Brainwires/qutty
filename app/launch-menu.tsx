@@ -104,6 +104,8 @@ export interface LaunchMenuProps {
   onApi?(): void;
   /** Open built-in Database Explorer tile (SQLite, PostgreSQL & MySQL). */
   onDb?(): void;
+  /** Open built-in Containers & Local Listening Ports tile. */
+  onContainers?(): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -555,9 +557,8 @@ export function LaunchMenu(props: LaunchMenuProps) {
           )}
           {(props.sandbox || props.onSourceControl || props.onRmd ||
             props.onRemoteDesktop || props.onFleet || props.onEditor ||
-            props.onDenext || props.onTests || props.onApi || props.onDb) && (
-            <div class="launch-sep" role="separator" />
-          )}
+            props.onDenext || props.onTests || props.onApi || props.onDb ||
+            props.onContainers) && <div class="launch-sep" role="separator" />}
           {props.sandbox && (
             <button
               type="button"
@@ -718,6 +719,20 @@ export function LaunchMenu(props: LaunchMenuProps) {
             >
               <LaunchIcon kind="connections" />
               <span class="menu-label">Database Explorer (SQL)</span>
+            </button>
+          )}
+          {props.onContainers && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-containers"
+              title="Built-in Containers (Docker/Podman/OrbStack) & Local Listening Ports"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onContainers?.()}
+            >
+              <LaunchIcon kind="sandbox" />
+              <span class="menu-label">Containers &amp; Dev Ports</span>
             </button>
           )}
         </div>

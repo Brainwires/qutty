@@ -32,6 +32,9 @@ function kindLabel(t: TerminalEntry): { kind: string; isolation: string } {
   if (t.tests) return { kind: "Tests", isolation: "Test Runner & Coverage" };
   if (t.api) return { kind: "API", isolation: "Native HTTP / WS Client" };
   if (t.db) return { kind: "Database", isolation: "Native SQL Client" };
+  if (t.containers) {
+    return { kind: "Containers", isolation: "Docker/Podman & Ports" };
+  }
   return { kind: "Terminal", isolation: "Dedicated PTY Process" };
 }
 

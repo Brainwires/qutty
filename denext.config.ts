@@ -210,6 +210,8 @@ export default {
         "./desktop/api-client.ts",
         // Built-in Database Explorer tile (`desktop/db.ts`): SQLite, PostgreSQL & MySQL client.
         "./desktop/db.ts",
+        // Built-in Containers & Local Listening Ports tile (`desktop/containers.ts`).
+        "./desktop/containers.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It
