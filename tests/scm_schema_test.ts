@@ -27,6 +27,8 @@ Deno.test("scm schema: declared events and methods", () => {
       "discard",
       "discardUntracked",
       "forgeCreatePr",
+      "forgePrDiff",
+      "forgePrReview",
       "forgePrs",
       "lastMessage",
       "log",
