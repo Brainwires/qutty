@@ -218,6 +218,9 @@ function browserMenuEntries(
             ),
           ]
           : []),
+        view.sleeping
+          ? item("wake-tab", "Wake Tab", "reload", view.wakeTab)
+          : item("sleep-tab", "Sleep Tab (Save RAM)", "clock", view.sleepTab),
         ...(view.editLocalFile
           ? [
             item(

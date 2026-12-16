@@ -159,6 +159,17 @@ import {
   TabCrashGuard,
   unregisterWebTabProcess,
 } from "../lib/web/crash-guard.ts";
+import {
+  AUDIO_DETECT_SCRIPT,
+  formatRssMb,
+  loadTabSleepConfig,
+  onTabSleepConfig,
+  registerWebTabRuntime,
+  shouldSleepTab,
+  type SleepingTabSnapshot,
+  type TabSleepConfig,
+  unregisterWebTabRuntime,
+} from "../lib/web/tab-sleep.ts";
 import { WebIcon } from "./web-icons.tsx";
 import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { answerNewWindow } from "../lib/web/new-window.ts";
@@ -407,6 +418,14 @@ export interface WebTileView {
   processInfo: WebProcessInfo | null;
   /** Query fresh renderer process info (called when opening Site Settings). */
   refreshProcessInfo(): void;
+  /** Snapshot while this tab is hibernated by Memory Saver (`null` while awake). */
+  sleeping: SleepingTabSnapshot | null;
+  /** Whether unmuted media audio is currently playing in this tab. */
+  playingAudio: boolean;
+  /** Hibernate this tab, disposing its renderer view while preserving its URL and title. */
+  sleepTab(): void;
+  /** Wake this tab from hibernation and reload its saved URL. */
+  wakeTab(): void;
   /** When viewing a local HTML `file://` page, open it in Qutty's Built-in Editor. */
   editLocalFile?: () => void;
   /** The find bar: open, its text, and the matches the engine reported. */
@@ -649,6 +668,178 @@ interface ViewState {
 }
 
 /**
+ * Memory Saver lifecycle + live audio/RAM telemetry for a single web tile.
+ * Kept separate from `useWebTile` to preserve crisp separation of concerns.
+ */
+function useWebTabSleep(opts: {
+  id: string;
+  isWeb: boolean;
+  focused: boolean;
+  local: boolean;
+  url: string;
+  title: string;
+  engine: WebEngine | null;
+  mountedView: WebViewHandle | null;
+  processInfo: WebProcessInfo | null;
+  setProcessInfo(info: WebProcessInfo): void;
+  onBeforeSleep(savedUrl: string): void;
+  onWake(savedUrl: string): void;
+}): {
+  sleeping: SleepingTabSnapshot | null;
+  playingAudio: boolean;
+  sleepTab(): void;
+  wakeTab(): void;
+} {
+  const [sleeping, setSleeping] = useState<SleepingTabSnapshot | null>(null);
+  const [playingAudio, setPlayingAudio] = useState(false);
+  const [config, setConfig] = useState<TabSleepConfig>(() =>
+    loadTabSleepConfig()
+  );
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const sleepingRef = useRef(sleeping);
+  sleepingRef.current = sleeping;
+  const audioRef = useRef(playingAudio);
+  audioRef.current = playingAudio;
+  const lastActiveRef = useRef(Date.now());
+  const prevFocusedRef = useRef(opts.focused);
+
+  useEffect(() => onTabSleepConfig(setConfig), []);
+
+  const sleepTab = useCallback(() => {
+    const cur = optsRef.current;
+    if (!cur.isWeb || cur.local || !cur.url || sleepingRef.current) return;
+    const origin = faviconOrigin(cur.url);
+    const favicon = origin ? faviconStore.get()[origin] : undefined;
+    const rss = cur.processInfo?.memoryBytes;
+    const snap: SleepingTabSnapshot = {
+      tileId: cur.id,
+      url: cur.url,
+      title: cur.title || hostLabel(cur.url) || "Web Tab",
+      ...(favicon ? { favicon } : {}),
+      sleptAt: Date.now(),
+      ...(rss && rss > 0 ? { savedRssBytes: rss } : {}),
+    };
+    cur.onBeforeSleep(cur.url);
+    setPlayingAudio(false);
+    setSleeping(snap);
+  }, []);
+
+  const wakeTab = useCallback(() => {
+    const snap = sleepingRef.current;
+    if (!snap) return;
+    lastActiveRef.current = Date.now();
+    optsRef.current.onWake(snap.url);
+    setSleeping(null);
+  }, []);
+
+  // Track activity timestamps and auto-wake when a background sleeping tab becomes focused.
+  useEffect(() => {
+    const wasFocused = prevFocusedRef.current;
+    prevFocusedRef.current = opts.focused;
+    if (opts.focused) {
+      lastActiveRef.current = Date.now();
+      if (!wasFocused && sleepingRef.current) wakeTab();
+    } else if (wasFocused) {
+      lastActiveRef.current = Date.now();
+    }
+  }, [opts.focused, wakeTab]);
+
+  // Poll renderer RAM and active audio playback while awake.
+  useEffect(() => {
+    const v = opts.mountedView;
+    const eng = opts.engine;
+    if (!opts.isWeb || !v || sleeping !== null) {
+      setPlayingAudio(false);
+      return;
+    }
+    let live = true;
+    const poll = () => {
+      if (eng?.capabilities.processInfo && v.processInfo) {
+        void v.processInfo().then(
+          (info) => live && optsRef.current.setProcessInfo(info),
+          () => {},
+        );
+      }
+      if (eng?.capabilities.evaluate && v.evaluate) {
+        void v.evaluate(AUDIO_DETECT_SCRIPT).then(
+          (res) => live && setPlayingAudio(res === true),
+          () => {},
+        );
+      }
+    };
+    const initial = setTimeout(poll, 2_000);
+    const interval = setInterval(poll, 15_000);
+    return () => {
+      live = false;
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
+  }, [opts.isWeb, opts.mountedView, opts.engine, sleeping]);
+
+  // Periodically check Memory Saver auto-sleep eligibility for inactive background web tabs.
+  useEffect(() => {
+    if (!opts.isWeb || !config.enabled || sleeping !== null || opts.local) {
+      return;
+    }
+    const check = () => {
+      const cur = optsRef.current;
+      if (
+        shouldSleepTab(
+          {
+            tileId: cur.id,
+            isWeb: true,
+            focused: cur.focused,
+            lastActiveAt: lastActiveRef.current,
+            playingAudio: audioRef.current,
+            pinned: false,
+            sleeping: sleepingRef.current !== null,
+            url: cur.url,
+          },
+          config,
+          Date.now(),
+        )
+      ) {
+        sleepTab();
+      }
+    };
+    const timer = setInterval(check, 30_000);
+    return () => clearInterval(timer);
+  }, [opts.isWeb, opts.local, config, sleeping, sleepTab]);
+
+  // Keep the global web-tab runtime registry synced for SwitcherBar, chip menus, and Settings.
+  useEffect(() => {
+    if (!opts.isWeb) return;
+    registerWebTabRuntime({
+      tileId: opts.id,
+      url: opts.url,
+      title: opts.title,
+      sleeping,
+      ...(opts.processInfo?.memoryBytes
+        ? { rssBytes: opts.processInfo.memoryBytes }
+        : {}),
+      playingAudio,
+      lastActiveAt: lastActiveRef.current,
+      sleep: sleepTab,
+      wake: wakeTab,
+    });
+    return () => unregisterWebTabRuntime(opts.id);
+  }, [
+    opts.isWeb,
+    opts.id,
+    opts.url,
+    opts.title,
+    opts.processInfo?.memoryBytes,
+    sleeping,
+    playingAudio,
+    sleepTab,
+    wakeTab,
+  ]);
+
+  return { sleeping, playingAudio, sleepTab, wakeTab };
+}
+
+/**
  * The view of web tile `entry` (`null` for a terminal tile): mounts the engine's view in
  * `hostRef` while the page is one the engine can show, and follows its events.
  */
@@ -759,6 +950,26 @@ export function useWebTile(
   const local = isLocalPage(target);
   const embeddable = !!engine && !!target && !local && !failed &&
     engine.canEmbed(target);
+  const isWeb = page !== undefined;
+  const { sleeping, playingAudio, sleepTab, wakeTab } = useWebTabSleep({
+    id,
+    isWeb,
+    focused,
+    local,
+    url: view.url || target,
+    title: page?.title ?? "",
+    engine,
+    mountedView,
+    processInfo,
+    setProcessInfo,
+    onBeforeSleep: (savedUrl) => {
+      if (savedUrl) setTarget(savedUrl);
+    },
+    onWake: (savedUrl) => {
+      if (savedUrl) setTarget(savedUrl);
+    },
+  });
+  const activeEmbeddable = embeddable && sleeping === null;
 
   // What must show over a native view: the open overlays (anywhere), and the area overlays over
   // this tile's body. The iframe hears only of the tiles on top of it, which it ignores.
@@ -812,7 +1023,8 @@ export function useWebTile(
   const readerOpen = reader.status !== "off" || source.status !== "off";
   const covered = layout.occluded || readerOpen || httpsWarning !== null ||
     safeBrowsingWarning !== null || certError !== null || crashed !== null ||
-    restarting !== null || (native && (overlaysOpen || areaCovered));
+    restarting !== null || sleeping !== null ||
+    (native && (overlaysOpen || areaCovered));
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const zRef = useRef(layout.z);
@@ -820,7 +1032,7 @@ export function useWebTile(
   /** The page should have the keyboard (native): the tile is focused, shown, and no cycle runs. */
   const wantsPage = native && focused && shown && !readerOpen &&
     httpsWarning === null && certError === null && crashed === null &&
-    restarting === null && hooks?.cycling !== true;
+    restarting === null && sleeping === null && hooks?.cycling !== true;
   const wantsPageRef = useRef(wantsPage);
   wantsPageRef.current = wantsPage;
   const popupAt = useRef(0);
@@ -866,10 +1078,10 @@ export function useWebTile(
     );
   }, [engine]);
 
-  // Mount the view when the page is one the engine can show; a page it cannot show closes it.
+  // Mount the view when the page is one the engine can show; sleeping or non-embeddable pages close it.
   useEffect(() => {
     const host = hostRef.current;
-    if (!engine || !host || !embeddable || viewRef.current) return;
+    if (!engine || !host || !activeEmbeddable || viewRef.current) return;
     let live = true;
     const offs: (() => void)[] = [];
     void engine.mount(host, target).then((v) => {
@@ -1166,11 +1378,10 @@ export function useWebTile(
     };
     // `target` is read at mount only: later navigations go through the view.
     // `mountGen` bumps on crash recovery to cleanly remount a fresh isolated process.
-  }, [engine, embeddable, id, mountGen]);
+  }, [engine, activeEmbeddable, id, mountGen]);
 
   // Focused from the workspace (the bar, a shortcut, the cycle): the keyboard goes to the body,
   // and with the native engine on to the page. A tile that loses the focus gives the keyboard up.
-  const isWeb = page !== undefined;
   useEffect(() => {
     if (!isWeb || !focused || !shown) return;
     const root = hostRef.current?.closest("[data-testid=tile]");
@@ -1253,6 +1464,7 @@ export function useWebTile(
   };
 
   const navigate = useCallback((input: string): boolean => {
+    wakeTab();
     closeReader();
     setHttpsWarning(null);
     setCertError(null);
@@ -1583,7 +1795,7 @@ export function useWebTile(
     const snap = crashGuardRef.current.snapshot(Date.now(), {
       unresponsive,
       restarting: restarting !== null,
-      stopped: crashed !== null && crashLoop === null,
+      stopped: sleeping !== null || (crashed !== null && crashLoop === null),
     });
     registerWebTabProcess({
       tileId: id,
@@ -1611,6 +1823,7 @@ export function useWebTile(
     processInfo,
     unresponsive,
     restarting,
+    sleeping,
     crashed,
     crashLoop,
     reloadCrashed,
@@ -1707,9 +1920,9 @@ export function useWebTile(
   return {
     hostRef,
     url,
-    load: embeddable ? view.load : "complete",
-    canGoBack: embeddable && view.canGoBack,
-    canGoForward: embeddable && view.canGoForward,
+    load: activeEmbeddable ? view.load : "complete",
+    canGoBack: activeEmbeddable && view.canGoBack,
+    canGoForward: activeEmbeddable && view.canGoForward,
     embeddable,
     blank: local && !isStartPage(target),
     startPage: isStartPage(target),
@@ -1730,6 +1943,10 @@ export function useWebTile(
     back: () => goBy(-1),
     forward: () => goBy(1),
     reload: () => {
+      if (sleeping) {
+        wakeTab();
+        return;
+      }
       closeReader();
       void viewRef.current?.reload();
     },
@@ -1826,6 +2043,10 @@ export function useWebTile(
     },
     processInfo,
     refreshProcessInfo,
+    sleeping,
+    playingAudio,
+    sleepTab,
+    wakeTab,
     ...(isLocalHtmlFileUrl(url) && hooks?.openFileInEditor
       ? {
         editLocalFile: () => {
@@ -2008,7 +2229,9 @@ export function WebBody(props: { view: WebTileView }) {
         <div
           class="web-view"
           ref={view.hostRef}
-          data-native-web={view.native && view.embeddable ? "true" : undefined}
+          data-native-web={view.native && view.embeddable && !view.sleeping
+            ? "true"
+            : undefined}
           style={inset
             ? {
               top: `${inset.top}px`,
@@ -2160,8 +2383,11 @@ export function WebBody(props: { view: WebTileView }) {
           </div>
         )}
         {view.crashed && <CrashRecoveryCard view={view} />}
+        {view.sleeping && (
+          <SleepingTabCard snapshot={view.sleeping} onWake={view.wakeTab} />
+        )}
         {!view.embeddable && !view.blank && !view.startPage && !view.pending &&
-          (
+          !view.sleeping && (
             <div class="web-notice" data-testid="web-notice">
               {view.native
                 ? (
@@ -2275,6 +2501,62 @@ function CertErrorCard(props: { view: WebTileView }) {
             </button>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** Crisp Memory Saver placeholder shown while a web tab's renderer view is disposed. */
+function SleepingTabCard(props: {
+  snapshot: SleepingTabSnapshot;
+  onWake(): void;
+}) {
+  const { snapshot, onWake } = props;
+  const freed = formatRssMb(snapshot.savedRssBytes);
+  return (
+    <div
+      class="web-sleeping"
+      data-testid="web-sleeping"
+      role="button"
+      tabIndex={0}
+      aria-label="Tab sleeping to save RAM — Click to wake"
+      onClick={onWake}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onWake();
+        }
+      }}
+    >
+      <div class="web-sleeping-card">
+        <div class="web-sleeping-icon" aria-hidden="true">💤</div>
+        <h2 class="web-sleeping-title">
+          Tab sleeping to save RAM — Click to wake
+        </h2>
+        <p class="web-sleeping-meta">
+          <strong>{snapshot.title}</strong>
+          {snapshot.url && (
+            <span class="web-sleeping-host">· {hostLabel(snapshot.url)}</span>
+          )}
+        </p>
+        {freed && (
+          <div class="web-sleeping-ram" data-testid="web-sleeping-ram">
+            ~{freed} renderer memory freed
+          </div>
+        )}
+        <div class="web-sleeping-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            data-testid="web-sleeping-wake"
+            onClick={(e) => {
+              e.stopPropagation();
+              onWake();
+            }}
+          >
+            Wake Tab
+          </button>
+        </div>
       </div>
     </div>
   );
