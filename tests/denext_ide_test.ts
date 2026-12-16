@@ -504,8 +504,10 @@ Deno.test("DenextHostService inspects a fixture Denext project and runs safe tas
 
 Deno.test("DenextHostService dogfoods this Qutty workspace and discovers desktop/denext.ts", async () => {
   const svc = new DenextHostService();
-  const root = new URL("..", import.meta.url).pathname.replace(/\/+$/, "");
-  const summary = await svc.inspectProject(root);
+  const raw = decodeURIComponent(new URL("..", import.meta.url).pathname)
+    .replace(/^\/([A-Za-z]:\/)/, "$1")
+    .replace(/[\\/]+$/, "");
+  const summary = await svc.inspectProject(raw);
   assertEquals(summary.detected, true);
   assertEquals(summary.config.appName, "Qutty");
   assertEquals(summary.config.appIdentifier, "org.qutty.Qutty");
