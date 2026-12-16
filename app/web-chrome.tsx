@@ -239,6 +239,16 @@ function browserMenuEntries(
           "reader",
           view.toggleViewSource,
         ),
+        ...(view.annotateScreenshot
+          ? [
+            item(
+              "annotate-screenshot",
+              "Annotate Screenshot…",
+              "camera",
+              view.annotateScreenshot,
+            ),
+          ]
+          : []),
         ...(view.can.printToPdf
           ? [
             item(
@@ -457,6 +467,14 @@ export function WebToolbar(props: { view: WebTileView }) {
           label="Open in default browser"
           icon="external"
           run={view.openExternal}
+        />
+      )}
+      {view.annotateScreenshot && (
+        <ToolButton
+          testid="web-screenshot"
+          label="Annotate Screenshot"
+          icon="camera"
+          run={view.annotateScreenshot}
         />
       )}
       <DownloadsButton />
@@ -1369,6 +1387,13 @@ function PageContextMenu(props: { view: WebTileView }) {
   sep();
   item("bookmark", "Bookmark this page…", () => view.setStarOpen(true));
   if (view.can.find) item("find", "Find in Page…", view.openFind);
+  if (view.annotateScreenshot) {
+    item(
+      "annotate-screenshot",
+      "Annotate Screenshot…",
+      view.annotateScreenshot,
+    );
+  }
   if (view.can.printToPdf) {
     item("save-pdf", "Save Page as PDF…", view.savePdf);
   }

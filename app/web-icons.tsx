@@ -24,6 +24,9 @@ const PATHS = {
   page: "M4 2.5h5l3 3v8H4zM9 2.5v3h3",
   reader: "M3 4h10M3 7h10M3 10h10M3 13h6",
   download: "M8 2.5v7M5 7l3 3 3-3M3.5 12.5h9",
+  /** Screenshot capture & visual annotation. */
+  camera:
+    "M2.5 5.5h2.2l1-1.5h4.6l1 1.5h2.2v7h-11zM8 10.5a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z",
   /** Content blocking (the address bar's shield). */
   shield: "M8 2.5 12.5 4v4c0 2.8-2 4.6-4.5 5.5C5.5 12.6 3.5 10.8 3.5 8V4z",
   /** A site with no favicon known (a web tile's chip). */

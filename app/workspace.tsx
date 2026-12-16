@@ -254,7 +254,7 @@ import { LinkMenu } from "./link-menu.tsx";
 import { useLauncher } from "./use-launcher.ts";
 import { type InstallRequest, useInstaller } from "./use-installer.ts";
 import { InstallDialog } from "./install-dialog.tsx";
-import type { AgentKind } from "../lib/agent/adapter.ts";
+import type { AgentAttachment, AgentKind } from "../lib/agent/adapter.ts";
 import { useHub } from "./use-hub.ts";
 import {
   playNotifySound,
@@ -320,6 +320,11 @@ import { useProfiles } from "./use-profiles.ts";
 import { isDefaultProfile } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
+import {
+  dataUrlToBase64,
+  suggestedScreenshotFilename,
+} from "../lib/web/annotate.ts";
+import { ScreenshotAnnotatorModal } from "./screenshot-annotator.tsx";
 import { parseWebUrl } from "../lib/web/url.ts";
 import {
   classifyOpenedFile,
@@ -983,6 +988,85 @@ function WorkspaceView() {
       quickTerminalQuery(),
     ).catch((e) => console.warn("could not open quick terminal", e));
   }, []);
+  const [annotator, setAnnotator] = useState<
+    { imageUrl: string; pageTitle: string; pageUrl: string } | null
+  >(null);
+  const closeAnnotator = useCallback(() => {
+    setAnnotator((cur) => {
+      if (cur?.imageUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(cur.imageUrl);
+      }
+      return null;
+    });
+  }, []);
+  useEffect(() => {
+    return () => {
+      setAnnotator((cur) => {
+        if (cur?.imageUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(cur.imageUrl);
+        }
+        return null;
+      });
+    };
+  }, []);
+  const openScreenshotAnnotator = useCallback(async (tileId?: string) => {
+    if (!webEngine?.capabilities.capture) return;
+    const terminals = stateRef.current.terminals;
+    const preferredId = tileId ?? stateRef.current.focusedId ?? undefined;
+    const preferred = preferredId
+      ? terminals.find((t) =>
+        t.id === preferredId && t.web && webViewsRef.current.get(t.id)?.capture
+      )
+      : undefined;
+    const target = preferred ??
+      terminals.find((t) => t.web && webViewsRef.current.get(t.id)?.capture);
+    if (!target) return;
+    const view = webViewsRef.current.get(target.id);
+    if (!view?.capture) return;
+    try {
+      const shot = await view.capture({ format: "png", scale: 1 });
+      const imageUrl = URL.createObjectURL(shot);
+      setAnnotator((prev) => {
+        if (prev?.imageUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(prev.imageUrl);
+        }
+        return {
+          imageUrl,
+          pageTitle: target.title || "Screenshot",
+          pageUrl: target.web?.url ?? "",
+        };
+      });
+    } catch (err) {
+      console.warn("web tile: screenshot capture failed", err);
+    }
+  }, [webEngine]);
+  const sendAnnotatedScreenshotToCodingTile = useCallback(
+    (pngDataUrl: string, caption: string): boolean => {
+      const terminals = stateRef.current.terminals;
+      const focused = stateRef.current.focusedId;
+      const focusedCoding = focused
+        ? terminals.find((t) => t.id === focused && t.chat)
+        : undefined;
+      const target = focusedCoding ??
+        [...terminals].reverse().find((t) => t.chat);
+      if (!target || !agentsRef.current?.store) return false;
+      const attachment: AgentAttachment = {
+        name: suggestedScreenshotFilename(),
+        kind: "image",
+        mediaType: "image/png",
+        data: dataUrlToBase64(pngDataUrl),
+      };
+      run({ type: "focus", id: target.id, now: Date.now() });
+      const attached = agentsRef.current.store.attach(
+        target.id,
+        attachment,
+        caption || undefined,
+      );
+      if (attached) closeAnnotator();
+      return attached;
+    },
+    [closeAnnotator],
+  );
   const webHooks = useMemo<WebTileHooks>(() => ({
     engine: webEngine,
     onPage: (id, page) => dispatch({ type: "webPage", id, page }),
@@ -1033,6 +1117,9 @@ function WorkspaceView() {
       });
       return saved !== null;
     },
+    ...(webEngine?.capabilities.capture
+      ? { annotateScreenshot: (id: string) => void openScreenshotAnnotator(id) }
+      : {}),
     platform,
   }), [
     webEngine,
@@ -1040,6 +1127,7 @@ function WorkspaceView() {
     platform,
     openWebTile,
     openEditorTile,
+    openScreenshotAnnotator,
     state.settings.links.home,
     state.settings.links.bookmarksBar,
     state.settings.links.httpsOnly,
@@ -2886,6 +2974,19 @@ function WorkspaceView() {
         category: "Browser",
         run: () => openWebDialog({ kind: "downloads" }),
       },
+      ...(webEngine?.capabilities.capture &&
+          state.terminals.some((t) =>
+            t.web && webViewsRef.current.get(t.id)?.capture
+          )
+        ? [{
+          id: "browser-capture-annotate",
+          title: "Browser: Capture & Annotate Screenshot",
+          category: "Browser" as const,
+          keywords:
+            "screenshot annotate crop redact blur arrow capture coding tile",
+          run: () => void openScreenshotAnnotator(),
+        }]
+        : []),
       {
         id: "toggle-io-inspector",
         title: inspectorOpen
@@ -3274,6 +3375,8 @@ function WorkspaceView() {
     state.settings.layout.pattern,
     state.settings.themeAuto,
     hudEnabled,
+    webEngine,
+    openScreenshotAnnotator,
   ]);
 
   return (
@@ -3913,6 +4016,16 @@ function WorkspaceView() {
         <CommandPalette
           commands={paletteCommands}
           onClose={() => setPaletteOpen(false)}
+        />
+      )}
+      {annotator && (
+        <ScreenshotAnnotatorModal
+          imageUrl={annotator.imageUrl}
+          pageTitle={annotator.pageTitle}
+          pageUrl={annotator.pageUrl}
+          hasCodingTile={state.terminals.some((t) => t.chat !== undefined)}
+          onSendToCodingTile={sendAnnotatedScreenshotToCodingTile}
+          onClose={closeAnnotator}
         />
       )}
       {state.worktree && (

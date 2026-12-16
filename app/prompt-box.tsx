@@ -385,6 +385,10 @@ export interface PromptBoxProps {
   stop?: { label: string; title: string; testid: string; run(): void };
   /** Dictation and the companion type here: subscribe to what they insert. */
   onInsert?(cb: (s: string) => void): () => void;
+  /** External screenshot/file attachments pushed into the composer. */
+  onAttach?(
+    cb: (attachment: AgentAttachment, caption?: string) => void,
+  ): () => void;
   dictation?: Dictation;
   capture?: Capture;
   /** The closest ancestor (a selector) that takes dropped files for the box. */
@@ -629,6 +633,19 @@ export function PromptBox(props: PromptBoxProps) {
   // Dictation and the companion type here.
   const onInsert = props.onInsert;
   useEffect(() => onInsert?.((s) => insertRef.current(s)), [onInsert]);
+
+  // External image/file attachments (e.g. annotated browser screenshots).
+  const onAttach = props.onAttach;
+  useEffect(
+    () =>
+      onAttach?.((attachment, caption) => {
+        setFiles((cur) => [...cur, attachment].slice(0, 8));
+        setNote("");
+        if (caption) insertRef.current(caption);
+        else inputRef.current?.focus({ preventScroll: true });
+      }),
+    [onAttach],
+  );
 
   /** The history ↑ walks (and its menu lists): every tile's, this tile's on top. */
   const history = () =>

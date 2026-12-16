@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "denext";
 import {
+  type AgentAttachment,
   agentDefaultName,
   type AgentKind,
   type AgentMessage,
@@ -110,6 +111,11 @@ export class AgentStore {
   #focused: string | null = null;
   /** Text typed into a tile's prompt box from outside (dictation). */
   #inserters = new Map<string, (text: string) => void>();
+  /** Attachments pushed into a tile's prompt box from outside (screenshot annotator). */
+  #attachers = new Map<
+    string,
+    (attachment: AgentAttachment, caption?: string) => void
+  >();
   /** Updates for sessions this page has not mapped yet (an attach in flight). */
   #early: AgentUpdate[] = [];
   /** The folders' file lists for the `@` picker (asked of the backend, per folder). */
@@ -642,6 +648,29 @@ export class AgentStore {
     const fn = this.#inserters.get(tileId);
     if (!fn) return false;
     fn(text);
+    return true;
+  }
+
+  /** The prompt box of tile `tileId` takes attachments from outside (screenshot annotator). */
+  onAttach(
+    tileId: string,
+    fn: (attachment: AgentAttachment, caption?: string) => void,
+  ): () => void {
+    this.#attachers.set(tileId, fn);
+    return () => {
+      if (this.#attachers.get(tileId) === fn) this.#attachers.delete(tileId);
+    };
+  }
+
+  /** Attach `attachment` (and optional `caption`) into tile `tileId`'s prompt box. */
+  attach(
+    tileId: string,
+    attachment: AgentAttachment,
+    caption?: string,
+  ): boolean {
+    const fn = this.#attachers.get(tileId);
+    if (!fn) return false;
+    fn(attachment, caption);
     return true;
   }
 }

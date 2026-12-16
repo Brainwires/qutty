@@ -267,6 +267,8 @@ export interface WebTileHooks {
   openFileInEditor?(path: string): void;
   /** Save raw PDF bytes from `printToPdf()` via the OS save dialog. */
   savePdf?(bytes: Uint8Array, suggestedName: string): Promise<boolean>;
+  /** Capture a screenshot of web tile `id` and open the visual annotator modal. */
+  annotateScreenshot?(id: string): void;
 }
 
 /** Where a web tile is, as its frame knows it (app/tile-cluster.tsx). */
@@ -348,7 +350,10 @@ export interface WebTileView {
     cdp: boolean;
     cdpNative: boolean;
     extensions: boolean;
+    capture: boolean;
   };
+  /** Capture this web tile's page and open the visual screenshot annotator. */
+  annotateScreenshot?: () => void;
   /** Live media playback, mute, PiP, and MediaSession metadata (Browser Wave 2). */
   mediaState: WebMediaState | null;
   toggleMute(): void;
@@ -1598,6 +1603,7 @@ export function useWebTile(
     cdp: !!engine?.capabilities.cdp && hooks?.privateWindow !== true,
     cdpNative: !!engine?.capabilities.cdpNative,
     extensions: !!engine?.capabilities.extensions,
+    capture: !!engine?.capabilities.capture,
   };
   const toggleMute = useCallback(() => {
     const v = viewRef.current;
@@ -2053,6 +2059,11 @@ export function useWebTile(
           const p = localHtmlFilePath(url);
           if (p) hooksRef.current?.openFileInEditor?.(p);
         },
+      }
+      : {}),
+    ...(embeddable && can.capture && hooks?.annotateScreenshot
+      ? {
+        annotateScreenshot: () => hooksRef.current?.annotateScreenshot?.(id),
       }
       : {}),
     find: { ...find, open: find.open && can.find },
