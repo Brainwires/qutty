@@ -1063,6 +1063,84 @@ export class ScmService {
     }
   }
 
+  /** Fetch the unified diff for a GitHub PR via the official `gh` CLI. */
+  async forgePrDiff(req: {
+    root: string;
+    number: number;
+  }): Promise<{ ok: boolean; diff: string; error?: string }> {
+    try {
+      const out = await new Deno.Command("gh", {
+        args: ["pr", "diff", String(req.number)],
+        cwd: req.root,
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      const dec = new TextDecoder();
+      if (!out.success) {
+        return {
+          ok: false,
+          diff: "",
+          error: dec.decode(out.stderr).trim() || "gh pr diff failed",
+        };
+      }
+      const raw = dec.decode(out.stdout);
+      const bounded = raw.length > 180_000
+        ? `${raw.slice(0, 180_000)}\n… [truncated]`
+        : raw;
+      return { ok: true, diff: bounded };
+    } catch (e) {
+      return {
+        ok: false,
+        diff: "",
+        error: e instanceof Error
+          ? e.message
+          : "GitHub CLI (`gh`) not available",
+      };
+    }
+  }
+
+  /** Publish a pull request review (`comment`, `approve`, or `request-changes`) via `gh`. */
+  async forgePrReview(req: {
+    root: string;
+    number: number;
+    event: "comment" | "approve" | "request-changes";
+    body: string;
+  }): Promise<ScmResult> {
+    if (req.event !== "approve" && !req.body.trim()) {
+      return { ok: false, error: "Review body is required." };
+    }
+    const flag = req.event === "approve"
+      ? "--approve"
+      : req.event === "request-changes"
+      ? "--request-changes"
+      : "--comment";
+    const args = ["pr", "review", String(req.number), flag];
+    if (req.body.trim()) args.push("--body", req.body.trim());
+    try {
+      const out = await new Deno.Command("gh", {
+        args,
+        cwd: req.root,
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      const dec = new TextDecoder();
+      if (!out.success) {
+        return {
+          ok: false,
+          error: dec.decode(out.stderr).trim() || "gh pr review failed",
+        };
+      }
+      return { ok: true };
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error
+          ? e.message
+          : "GitHub CLI (`gh`) not available",
+      };
+    }
+  }
+
   /** Watch `root` and its git folder for `owner`; resolves to the watch's id. */
   async watch(root: string, owner: string): Promise<string> {
     const gitDir = (await this.git(root, ["rev-parse", "--absolute-git-dir"]))
@@ -1409,6 +1487,53 @@ const forgeCreatePrInput = objectSchema<{
   };
 });
 
+const forgePrDiffInput = objectSchema<{ root: string; number: number }>(
+  (v, issues) => {
+    const numVal = typeof v.number === "number" && Number.isInteger(v.number) &&
+        v.number >= 1 && v.number <= 10_000_000
+      ? v.number
+      : (issues.push({
+        message: "number must be a positive integer",
+        path: ["number"],
+      }),
+        1);
+    return {
+      root: rootOf(v, issues),
+      number: numVal,
+    };
+  },
+);
+
+const forgePrReviewInput = objectSchema<{
+  root: string;
+  number: number;
+  event: "comment" | "approve" | "request-changes";
+  body: string;
+}>((v, issues) => {
+  const numVal = typeof v.number === "number" && Number.isInteger(v.number) &&
+      v.number >= 1 && v.number <= 10_000_000
+    ? v.number
+    : (issues.push({
+      message: "number must be a positive integer",
+      path: ["number"],
+    }),
+      1);
+  const ev = v.event === "approve" || v.event === "request-changes" ||
+      v.event === "comment"
+    ? v.event
+    : (issues.push({
+      message: "event must be comment, approve, or request-changes",
+      path: ["event"],
+    }),
+      "comment");
+  return {
+    root: rootOf(v, issues),
+    number: numVal,
+    event: ev,
+    body: typeof v.body === "string" ? v.body.slice(0, MAX_TEXT) : "",
+  };
+});
+
 type Ctx = { emit: Emit; windowId?: string };
 
 /** A method: a thrown error (a failed read) reaches the page with git's message. */
@@ -1632,6 +1757,26 @@ export default defineDesktopExtension({
           draft?: boolean;
         },
       ) => s.forgeCreatePr(a)),
+    },
+    forgePrDiff: {
+      input: forgePrDiffInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: { root: string; number: number }) =>
+        s.forgePrDiff(a)
+      ),
+    },
+    forgePrReview: {
+      input: forgePrReviewInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((
+        s,
+        a: {
+          root: string;
+          number: number;
+          event: "comment" | "approve" | "request-changes";
+          body: string;
+        },
+      ) => s.forgePrReview(a)),
     },
     watch: {
       input: rootInput,

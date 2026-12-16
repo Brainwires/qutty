@@ -13,6 +13,7 @@
 
 import type { AgentKind } from "../agent/adapter.ts";
 import type { EditorMode } from "../editor/types.ts";
+import { isTestFramework, type TestFramework } from "../testing/discovery.ts";
 import type { LayoutPattern } from "../layout/mod.ts";
 import type { TerminalEntry } from "./store.ts";
 
@@ -28,7 +29,9 @@ export type QuttyTemplateTile =
   | { kind: "editor"; path?: string; mode?: EditorMode }
   | { kind: "web"; url: string; title?: string }
   | { kind: "scm"; cwd?: string }
-  | { kind: "fleet"; repo?: string };
+  | { kind: "fleet"; repo?: string }
+  | { kind: "denext"; cwd?: string }
+  | { kind: "tests"; cwd?: string; framework?: TestFramework };
 
 export interface QuttyProjectTemplate {
   version: 1;
@@ -166,6 +169,23 @@ export function parseProjectTemplate(
         tiles.push({ kind: "fleet", ...(repo ? { repo } : {}) });
         break;
       }
+      case "denext": {
+        const cwd = safeStr(t.cwd, 512);
+        tiles.push({ kind: "denext", ...(cwd ? { cwd } : {}) });
+        break;
+      }
+      case "tests": {
+        const cwd = safeStr(t.cwd, 512);
+        const framework = isTestFramework(t.framework)
+          ? t.framework
+          : undefined;
+        tiles.push({
+          kind: "tests",
+          ...(cwd ? { cwd } : {}),
+          ...(framework ? { framework } : {}),
+        });
+        break;
+      }
     }
   }
 
@@ -213,6 +233,17 @@ export function buildProjectTemplate(
       tiles.push({ kind: "scm" });
     } else if (t.fleet) {
       tiles.push({ kind: "fleet" });
+    } else if (t.denext) {
+      tiles.push({
+        kind: "denext",
+        ...(t.denext.cwd ? { cwd: t.denext.cwd } : {}),
+      });
+    } else if (t.tests) {
+      tiles.push({
+        kind: "tests",
+        ...(t.tests.cwd ? { cwd: t.tests.cwd } : {}),
+        ...(t.tests.framework ? { framework: t.tests.framework } : {}),
+      });
     } else if (!t.rmd && !t.vnc && !t.ssh) {
       tiles.push({ kind: "terminal", title: t.title });
     }

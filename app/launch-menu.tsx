@@ -96,6 +96,10 @@ export interface LaunchMenuProps {
   onFleet?(): void;
   /** Open built-in VS Code-style Editor tile. */
   onEditor?(): void;
+  /** Open built-in Denext IDE workbench tile. */
+  onDenext?(): void;
+  /** Open built-in Test Runner & Coverage tile. */
+  onTests?(): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -546,7 +550,8 @@ export function LaunchMenu(props: LaunchMenuProps) {
               : groupRow(group)
           )}
           {(props.sandbox || props.onSourceControl || props.onRmd ||
-            props.onRemoteDesktop || props.onFleet || props.onEditor) && (
+            props.onRemoteDesktop || props.onFleet || props.onEditor ||
+            props.onDenext || props.onTests) && (
             <div class="launch-sep" role="separator" />
           )}
           {props.sandbox && (
@@ -653,6 +658,34 @@ export function LaunchMenu(props: LaunchMenuProps) {
             >
               <LaunchIcon kind="scm" />
               <span class="menu-label">Editor (Code / Markdown / Hex)</span>
+            </button>
+          )}
+          {props.onDenext && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-denext"
+              title="Built-in Denext IDE Workbench (Routes, Desktop Extensions, Capabilities & Tasks)"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onDenext?.()}
+            >
+              <LaunchIcon kind="scm" />
+              <span class="menu-label">Denext IDE Workbench</span>
+            </button>
+          )}
+          {props.onTests && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-tests"
+              title="Built-in Integrated Test Runner & Visual Coverage (Deno, Vitest, Jest, Cargo, Pytest)"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onTests?.()}
+            >
+              <LaunchIcon kind="scm" />
+              <span class="menu-label">Test Runner &amp; Coverage</span>
             </button>
           )}
         </div>

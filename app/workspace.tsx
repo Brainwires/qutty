@@ -161,6 +161,11 @@ import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { RmdDialog } from "./rmd-dialog.tsx";
 import { TaskManagerDialog } from "./task-manager-dialog.tsx";
 import {
+  type ActiveArenaContestant,
+  type ActiveArenaSession,
+  AgentArenaDialog,
+} from "./agent-arena-dialog.tsx";
+import {
   RemoteConnectionsDialog,
   type RemoteManagerTab,
 } from "./remote-connections-dialog.tsx";
@@ -172,6 +177,8 @@ import {
 import type { RdpTile, VncTile } from "../lib/remote/store.ts";
 import type { FleetSnapshotView, FleetTile } from "../lib/fleet/types.ts";
 import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
+import type { DenextTile } from "../lib/denext/project.ts";
+import type { TestRunnerTile } from "../lib/testing/discovery.ts";
 import {
   buildUpdateActionPlan,
   type UpdateActionKind,
@@ -413,6 +420,10 @@ function WorkspaceView() {
   const [remoteScanning, setRemoteScanning] = useState(false);
   const [rmdOpen, setRmdOpen] = useState(false);
   const [taskManagerOpen, setTaskManagerOpen] = useState(false);
+  const [arenaOpen, setArenaOpen] = useState(false);
+  const [arenaSession, setArenaSession] = useState<ActiveArenaSession | null>(
+    null,
+  );
   const [remoteDialogTab, setRemoteDialogTab] = useState<
     RemoteManagerTab | null
   >(null);
@@ -474,7 +485,8 @@ function WorkspaceView() {
       !isAgentTile(after.terminals, id) && !isScmTile(after.terminals, id) &&
       !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id) &&
       !isRdpTile(after.terminals, id) &&
-      !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id)
+      !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id) &&
+      !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -493,7 +505,9 @@ function WorkspaceView() {
       isVncTile(stateRef.current.terminals, id) ||
       isRdpTile(stateRef.current.terminals, id) ||
       isFleetTile(stateRef.current.terminals, id) ||
-      isEditorTile(stateRef.current.terminals, id)
+      isEditorTile(stateRef.current.terminals, id) ||
+      isDenextTile(stateRef.current.terminals, id) ||
+      isTestsTile(stateRef.current.terminals, id)
     ) {
       /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
@@ -519,12 +533,16 @@ function WorkspaceView() {
 
   /** Open a built-in VS Code-style Editor tile (Code, Markdown Preview, Markdown WYSIWYG, Hex). */
   const openEditorTile = useCallback(
-    (opts: { path?: string; mode?: EditorMode; root?: string } = {}) => {
+    (
+      opts: { path?: string; mode?: EditorMode; root?: string; line?: number } =
+        {},
+    ) => {
       const focused = stateRef.current.focusedId;
       const focusedCwd = focused ? tileCwds[focused]?.cwd : undefined;
       const editor: EditorTile = {
         ...(opts.path ? { path: opts.path } : {}),
         ...(opts.mode ? { mode: opts.mode } : {}),
+        ...(opts.line ? { line: opts.line } : {}),
         ...(opts.root
           ? { root: opts.root }
           : focusedCwd
@@ -533,6 +551,49 @@ function WorkspaceView() {
       };
       const id = `t${++seqRef.current}`;
       run({ type: "add", id, now: Date.now(), editor });
+      return id;
+    },
+    [run, tileCwds],
+  );
+
+  /** Open a built-in Denext IDE workbench tile. */
+  const openDenextTile = useCallback(
+    (opts: DenextTile = {}) => {
+      const focused = stateRef.current.focusedId;
+      const focusedCwd = (focused ? tileCwds[focused]?.cwd : undefined) ??
+        stateRef.current.worktree?.path;
+      const denext: DenextTile = {
+        ...(opts.cwd
+          ? { cwd: opts.cwd }
+          : focusedCwd
+          ? { cwd: focusedCwd }
+          : {}),
+        tab: opts.tab ?? "routes",
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), denext });
+      return id;
+    },
+    [run, tileCwds],
+  );
+
+  /** Open a built-in Integrated Test Runner & Visual Coverage tile. */
+  const openTestsTile = useCallback(
+    (opts: TestRunnerTile = {}) => {
+      const focused = stateRef.current.focusedId;
+      const focusedCwd = (focused ? tileCwds[focused]?.cwd : undefined) ??
+        stateRef.current.worktree?.path;
+      const tests: TestRunnerTile = {
+        ...(opts.cwd
+          ? { cwd: opts.cwd }
+          : focusedCwd
+          ? { cwd: focusedCwd }
+          : {}),
+        ...(opts.framework ? { framework: opts.framework } : {}),
+        tab: opts.tab ?? "tests",
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), tests });
       return id;
     },
     [run, tileCwds],
@@ -1410,7 +1471,8 @@ function WorkspaceView() {
       if (!mgr) return null;
       // Prefer any live terminal tile (newest first) that has output in its buffer.
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
-        !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet && !t.editor
+        !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
+        !t.editor && !t.denext && !t.tests
       );
       for (const term of terms) {
         const text = mgr.recentOutput(term.id, 150);
@@ -1933,7 +1995,8 @@ function WorkspaceView() {
           : undefined;
         if (
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
-          !entry.vnc && !entry.fleet && !entry.editor
+          !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
+          !entry.tests
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -2775,11 +2838,35 @@ function WorkspaceView() {
         run: () => setTaskManagerOpen(true),
       },
       {
+        id: "agent-arena-open",
+        title: "Coding: Multi-Agent Arena (Best-of-N)…",
+        category: "Terminal",
+        keywords:
+          "arena multi agent race compare diff worktree claude codex gemini best of n",
+        run: () => setArenaOpen(true),
+      },
+      {
         id: "fleet-open-dashboard",
         title: "Fleet: Open CI & Runner Pool Dashboard",
         category: "Terminal",
         keywords: "fleet ci runners pools actions github dashboard tile",
         run: () => openFleetTile({ tab: "overview" }),
+      },
+      {
+        id: "denext-open-ide",
+        title: "New Denext IDE Tile",
+        category: "Terminal",
+        keywords:
+          "denext ide workbench routes desktop extensions capabilities tasks deno",
+        run: () => openDenextTile({ tab: "routes" }),
+      },
+      {
+        id: "tests-open-runner",
+        title: "New Test Runner & Coverage Tile",
+        category: "Terminal",
+        keywords:
+          "tests runner coverage lcov deno vitest jest cargo pytest unit",
+        run: () => openTestsTile({ tab: "tests" }),
       },
       {
         id: "tmux-control-attach",
@@ -2841,6 +2928,13 @@ function WorkspaceView() {
                 scmTiles.openForFocused();
               } else if (tile.kind === "fleet") {
                 openFleetTile();
+              } else if (tile.kind === "denext") {
+                openDenextTile({ cwd: tile.cwd ?? cwd });
+              } else if (tile.kind === "tests") {
+                openTestsTile({
+                  cwd: tile.cwd ?? cwd,
+                  ...(tile.framework ? { framework: tile.framework } : {}),
+                });
               } else if (tile.kind === "agent") {
                 void agentTiles.openCoding({
                   folder: tile.cwd ?? cwd,
@@ -3100,6 +3194,8 @@ function WorkspaceView() {
           onRemoteDesktop: (tab) => setRemoteDialogTab(tab ?? "vnc"),
           onFleet: () => openFleetTile({ tab: "overview" }),
           onEditor: () => openEditorTile({ mode: "code" }),
+          onDenext: () => openDenextTile({ tab: "routes" }),
+          onTests: () => openTestsTile({ tab: "tests" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
           acpProviders: state.settings.acpProviders,
@@ -3299,11 +3395,49 @@ function WorkspaceView() {
                   run({ type: "updateEditor", id, patch }),
               }
               : undefined}
+            denext={manager
+              ? {
+                backend: manager.backend.denext,
+                onChange: (id, patch) =>
+                  run({ type: "updateDenext", id, patch }),
+                onOpenFile: (path, root) =>
+                  openEditorTile({
+                    path,
+                    ...(root ? { root } : {}),
+                    mode: "code",
+                  }),
+                onOpenTerminal: (cwd, command) => {
+                  const tid = openTile({ kind: "shell", cwd });
+                  if (tid && command) {
+                    setTimeout(
+                      () => manager.writeText(tid, `${command}\n`),
+                      250,
+                    );
+                  }
+                },
+                onOpenUrl: (url) => openWebTile(url),
+              }
+              : undefined}
+            tests={manager
+              ? {
+                backend: manager.backend.testRunner,
+                onChange: (id, patch) =>
+                  run({ type: "updateTests", id, patch }),
+                onOpenFile: (path, root, line) =>
+                  openEditorTile({
+                    path,
+                    ...(root ? { root } : {}),
+                    ...(line ? { line } : {}),
+                    mode: "code",
+                  }),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
                   !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
                   !entry.fleet &&
-                  !entry.editor && !entry.sandbox
+                  !entry.editor && !entry.denext && !entry.tests &&
+                  !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -3340,7 +3474,7 @@ function WorkspaceView() {
               <>
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
                   !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
-                  !entry.editor && (
+                  !entry.editor && !entry.denext && !entry.tests && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -3364,7 +3498,8 @@ function WorkspaceView() {
             broadcastIds={broadcast.on ? broadcast.members : undefined}
             renderOverlay={(entry, focused) => {
               const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
-                !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor;
+                !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
+                !entry.denext && !entry.tests;
               const sendPromptToAgent = (prompt: string) => {
                 const target = [...stateRef.current.terminals].reverse().find(
                   (t) => t.chat,
@@ -3624,6 +3759,61 @@ function WorkspaceView() {
             focusKeyboard(id);
           }}
           onClose={() => setTaskManagerOpen(false)}
+        />
+      )}
+      {arenaOpen && (
+        <AgentArenaDialog
+          defaultRepo={state.terminals.find((t) => t.chat?.cwd)?.chat?.cwd ??
+            state.terminals.find((t) => t.scm?.root)?.scm?.root ?? ""}
+          activeSession={arenaSession}
+          scm={managerRef.current?.backend.scm}
+          agentStore={agentTiles.hooks?.store}
+          agentTools={managerRef.current?.backend.agentTools}
+          onLaunchArena={async (plan) => {
+            const contestants: ActiveArenaContestant[] = [];
+            const scm = managerRef.current?.backend.scm;
+            for (const c of plan.contestants) {
+              let cwd = plan.repoRoot;
+              if (plan.isolateWorktrees && scm) {
+                const wt = await scm.worktreeAdd({
+                  root: plan.repoRoot,
+                  path: c.worktreePath,
+                  branch: c.branch,
+                });
+                if (wt.ok) cwd = c.worktreePath;
+              }
+              const tileId = `t${++seqRef.current}`;
+              run({
+                type: "add",
+                id: tileId,
+                now: Date.now(),
+                chat: { agent: c.harness, cwd },
+                title: c.title,
+              });
+              contestants.push({
+                id: `${plan.runId}-${c.harness}`,
+                tileId,
+                harness: c.harness,
+                label: c.label,
+                branch: c.branch,
+                worktreePath: cwd,
+                startedAt: Date.now(),
+              });
+              const prompt = plan.prompt;
+              setTimeout(() => {
+                agentTiles.hooks?.store.send(tileId, { text: prompt });
+              }, 350);
+            }
+            const next: ActiveArenaSession = { plan, contestants };
+            setArenaSession(next);
+            return next;
+          }}
+          onFocusTile={(id) => {
+            run({ type: "focus", id, now: Date.now() });
+            focusKeyboard(id);
+          }}
+          onClearSession={() => setArenaSession(null)}
+          onClose={() => setArenaOpen(false)}
         />
       )}
       {settingsOpen && (
@@ -3969,6 +4159,22 @@ function isEditorTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.editor !== undefined);
+}
+
+/** Whether tile `id` is a built-in Denext IDE workbench tile (no terminal). */
+function isDenextTile(
+  terminals: readonly { id: string; denext?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.denext !== undefined);
+}
+
+/** Whether tile `id` is a built-in Test Runner & Coverage tile (no terminal). */
+function isTestsTile(
+  terminals: readonly { id: string; tests?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.tests !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

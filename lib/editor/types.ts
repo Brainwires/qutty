@@ -10,6 +10,8 @@ export interface EditorTile {
   path?: string;
   mode?: EditorMode;
   root?: string;
+  /** Optional 1-based target line to jump to when opening the file. */
+  line?: number;
 }
 
 export interface EditorFileData {
@@ -142,10 +144,15 @@ export function sanitizeEditorTile(raw: unknown): EditorTile | undefined {
       r.mode === "markdown-wysiwyg" || r.mode === "hex"
     ? r.mode
     : undefined;
+  const line = typeof r.line === "number" && Number.isInteger(r.line) &&
+      r.line >= 1
+    ? r.line
+    : undefined;
   return {
     ...(path ? { path } : {}),
     ...(root ? { root } : {}),
     ...(mode ? { mode } : {}),
+    ...(line ? { line } : {}),
   };
 }
 

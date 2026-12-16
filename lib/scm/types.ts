@@ -310,6 +310,16 @@ export interface ScmClient {
     base?: string;
     draft?: boolean;
   }): Promise<ScmResult & { url?: string }>;
+  forgePrDiff(request: {
+    root: string;
+    number: number;
+  }): Promise<{ ok: boolean; diff: string; error?: string }>;
+  forgePrReview(request: {
+    root: string;
+    number: number;
+    event: "comment" | "approve" | "request-changes";
+    body: string;
+  }): Promise<ScmResult>;
   /** Watch `root` (debounced): `onChanged` hears it. Resolves to the unwatch. */
   watch(root: string): Promise<() => void>;
   onChanged(cb: (e: ScmChanged) => void): () => void;

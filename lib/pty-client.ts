@@ -151,6 +151,13 @@ import {
   createDemoAgentTools,
 } from "./agent/tools-client.ts";
 import type agentToolsExtension from "../desktop/agent-tools.ts";
+import { createDemoDenext, type DenextBackend } from "./denext/demo.ts";
+import type denextExtension from "../desktop/denext.ts";
+import {
+  createDemoTestRunner,
+  type TestRunnerBackend,
+} from "./testing/demo.ts";
+import type testRunnerExtension from "../desktop/test-runner.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -659,6 +666,10 @@ export interface PtyBackend {
   /** Built-in Brainwires Install & Update Manager (desktop/updates.ts; demo: lib/updates/demo.ts). */
   readonly updates: UpdatesBackend;
   readonly agentTools: AgentToolsClient;
+  /** Built-in Denext IDE workbench backend (desktop/denext.ts; demo: lib/denext/demo.ts). */
+  readonly denext: DenextBackend;
+  /** Built-in Integrated Test Runner & Visual Coverage backend (desktop/test-runner.ts; demo: lib/testing/demo.ts). */
+  readonly testRunner: TestRunnerBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -962,6 +973,10 @@ export function createDesktopBackend(
   const lsp = desktopExtension<typeof lspExtension>("lsp");
   const updates = desktopExtension<typeof updatesExtension>("updates");
   const agentTools = desktopExtension<typeof agentToolsExtension>("agentTools");
+  const denext = desktopExtension<typeof denextExtension>("denext");
+  const testRunner = desktopExtension<typeof testRunnerExtension>(
+    "test-runner",
+  );
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1527,6 +1542,14 @@ export function createDesktopBackend(
     agentTools: {
       discover: (cwd) => agentTools.agentToolsDiscover({ cwd }),
       runGate: (req) => agentTools.agentToolsRunGate(req),
+    },
+    denext: {
+      denextInspectProject: (cwd) => denext.denextInspectProject({ cwd }),
+      denextRunTask: (args) => denext.denextRunTask(args),
+    },
+    testRunner: {
+      testRunnerDiscover: (cwd) => testRunner.testRunnerDiscover({ cwd }),
+      testRunnerRun: (req) => testRunner.testRunnerRun(req),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2893,6 +2916,8 @@ export function createDemoBackend(): PtyBackend {
     editor: createDemoEditor(),
     updates: createDemoUpdates(),
     agentTools: createDemoAgentTools(),
+    denext: createDemoDenext(),
+    testRunner: createDemoTestRunner(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

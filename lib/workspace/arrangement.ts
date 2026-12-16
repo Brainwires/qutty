@@ -39,6 +39,11 @@ import {
   type VncTile,
 } from "../remote/store.ts";
 import { type FleetTile, sanitizeFleetTile } from "../fleet/types.ts";
+import { type DenextTile, sanitizeDenextTile } from "../denext/project.ts";
+import {
+  sanitizeTestRunnerTile,
+  type TestRunnerTile,
+} from "../testing/discovery.ts";
 
 /** A rect as shares of the area: `x`, `y`, `w`, `h` in 0..1. */
 export interface FracRect {
@@ -77,7 +82,11 @@ export type TileSpec =
   /** A Windows Remote Desktop (RDP) tile. */
   | { kind: "rdp"; rdp: RdpTile }
   /** A Fleet CI Dashboard tile. */
-  | { kind: "fleet"; fleet: FleetTile };
+  | { kind: "fleet"; fleet: FleetTile }
+  /** A Denext IDE workbench tile. */
+  | { kind: "denext"; denext: DenextTile }
+  /** A Test Runner & Coverage tile. */
+  | { kind: "tests"; tests: TestRunnerTile };
 
 /**
  * One tile of a layout: what it starts and where, and the tile group it opens in (the `key` of
@@ -280,6 +289,14 @@ function specOf(v: Record<string, unknown>): TileSpec | undefined {
       const fleet = sanitizeFleetTile(v.fleet);
       return fleet ? { kind: "fleet", fleet } : undefined;
     }
+    case "denext": {
+      const denext = sanitizeDenextTile(v.denext);
+      return denext ? { kind: "denext", denext } : undefined;
+    }
+    case "tests": {
+      const tests = sanitizeTestRunnerTile(v.tests);
+      return tests ? { kind: "tests", tests } : undefined;
+    }
     default:
       return undefined;
   }
@@ -425,7 +442,16 @@ export function rectToFrac(r: Rect, bounds: Rect, gap: number): FracRect {
 export interface TileFacts {
   entry: Pick<
     TerminalEntry,
-    "web" | "chat" | "scm" | "editor" | "rmd" | "vnc" | "rdp" | "fleet"
+    | "web"
+    | "chat"
+    | "scm"
+    | "editor"
+    | "rmd"
+    | "vnc"
+    | "rdp"
+    | "fleet"
+    | "denext"
+    | "tests"
   >;
   /** A terminal's profile (none: not a terminal). */
   profile?: TerminalProfile;
@@ -477,6 +503,14 @@ export function tileSpecOf(t: TileFacts): TileSpec | undefined {
   if (entry.fleet) {
     const fleet = sanitizeFleetTile(entry.fleet);
     return fleet ? { kind: "fleet", fleet } : undefined;
+  }
+  if (entry.denext) {
+    const denext = sanitizeDenextTile(entry.denext);
+    return denext ? { kind: "denext", denext } : undefined;
+  }
+  if (entry.tests) {
+    const tests = sanitizeTestRunnerTile(entry.tests);
+    return tests ? { kind: "tests", tests } : undefined;
   }
   if (!profile || profile.kind === "ssh") return undefined;
   const cwd = pathOf(t.cwd ?? profile.cwd);

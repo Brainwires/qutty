@@ -420,14 +420,19 @@ export function EditorTileBody(props: EditorTileProps) {
     jumpToOffset(jump.line, jump.col, activeTab.text);
   }, [activePath, activeTab, jumpToOffset]);
 
-  // Initial load on mount or when tile.path changes externally (e.g. "Edit" from SCM).
+  // Initial load on mount or when tile.path / tile.line changes externally (e.g. "Edit" from SCM or Test Runner jump).
   useEffect(() => {
     if (tile.path && tile.path !== activePath) {
-      void openFile(tile.path, { forcedMode: tile.mode });
+      void openFile(tile.path, {
+        forcedMode: tile.mode,
+        ...(tile.line ? { line: tile.line } : {}),
+      });
+    } else if (tile.path && tile.path === activePath && tile.line) {
+      jumpToOffset(tile.line, 1);
     } else if (!tile.path && dirPath && entries.length === 0) {
       void loadDir(dirPath);
     }
-  }, [tile.path, tile.mode]);
+  }, [tile.path, tile.mode, tile.line]);
 
   // Populate WYSIWYG DOM when entering markdown-wysiwyg mode for a file.
   useEffect(() => {

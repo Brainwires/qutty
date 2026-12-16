@@ -156,7 +156,8 @@ export function useSession(opts: {
         else if ("fresh" in t && t.fresh) m.create(t.id, t.profile);
         else if (
           !("web" in t) && !("scm" in t) && !("editor" in t) &&
-          !("rmd" in t) && !("vnc" in t) && !("rdp" in t) && !("fleet" in t)
+          !("rmd" in t) && !("vnc" in t) && !("rdp" in t) &&
+          !("fleet" in t) && !("denext" in t) && !("tests" in t)
         ) {
           m.adopt(t.id, t.profile, t.pty, t.home);
         }
@@ -325,7 +326,7 @@ export function useSession(opts: {
       cwdAskedRef.current = now;
       const ids = optsRef.current.state.terminals.filter((t) =>
         !t.web && !t.chat && !t.scm && !t.ssh && !t.editor && !t.rmd &&
-        !t.vnc && !t.fleet
+        !t.vnc && !t.fleet && !t.denext
       ).map((t) => t.id);
       void Promise.all(ids.map((id) => manager.cwd(id).catch(() => undefined)))
         .finally(save);
