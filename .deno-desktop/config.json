@@ -108,7 +108,8 @@
         "./desktop/remote.ts",
         "./desktop/fleet.ts",
         "./desktop/editor.ts",
-        "./desktop/updates.ts"
+        "./desktop/updates.ts",
+        "./desktop/agent-tools.ts"
       ],
       "systemStats": true,
       "microphone": {
