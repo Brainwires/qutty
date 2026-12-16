@@ -96,6 +96,7 @@ export interface SwitcherBarProps {
     | "onRemoteDesktop"
     | "onFleet"
     | "onEditor"
+    | "onDenext"
     | "installHost"
   >;
   /** The picker opened (the workspace refreshes its entries). */
@@ -809,6 +810,14 @@ export function SwitcherBar(props: SwitcherBarProps) {
               onEditor: () => {
                 setMenu("none");
                 props.launch.onEditor?.();
+              },
+            }
+            : {})}
+          {...(props.launch.onDenext
+            ? {
+              onDenext: () => {
+                setMenu("none");
+                props.launch.onDenext?.();
               },
             }
             : {})}

@@ -45,6 +45,11 @@ import {
   fleetTitle,
   sanitizeFleetTile,
 } from "../fleet/types.ts";
+import {
+  type DenextTile,
+  denextTitle,
+  sanitizeDenextTile,
+} from "../denext/project.ts";
 import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
 import { type Row, sanitizeRows, savedRows } from "../agent/transcript.ts";
 import { sanitizeOrder } from "./tile-order.ts";
@@ -116,6 +121,11 @@ export interface FleetTileSnapshot {
   fleet: FleetTile;
 }
 
+/** A Denext IDE tile: its project directory and active workbench tab (no PTY). */
+export interface DenextTileSnapshot {
+  denext: DenextTile;
+}
+
 /** One tile as saved: every Qutty tile type is preserved across detach and full exit. */
 export type TileSnapshot =
   | TerminalTileSnapshot
@@ -126,7 +136,8 @@ export type TileSnapshot =
   | RmdTileSnapshot
   | VncTileSnapshot
   | RdpTileSnapshot
-  | FleetTileSnapshot;
+  | FleetTileSnapshot
+  | DenextTileSnapshot;
 
 /** What the page saves of its workspace. */
 export interface WorkspaceSnapshot {
@@ -229,6 +240,12 @@ export interface RestoredFleetTile {
   fleet: FleetTile;
 }
 
+/** One Denext IDE tile to rebuild (its project directory and tab are in its entry). */
+export interface RestoredDenextTile {
+  id: string;
+  denext: DenextTile;
+}
+
 /** One tile to rebuild. */
 export type RestoredTile =
   | RestoredTerminalTile
@@ -239,7 +256,8 @@ export type RestoredTile =
   | RestoredRmdTile
   | RestoredVncTile
   | RestoredRdpTile
-  | RestoredFleetTile;
+  | RestoredFleetTile
+  | RestoredDenextTile;
 
 /** How to rebuild a workspace. */
 export interface RestorePlan {
@@ -294,6 +312,8 @@ export function snapshotOf(
       ? { rdp: { ...t.rdp } }
       : t.fleet
       ? { fleet: { ...t.fleet } }
+      : t.denext
+      ? { denext: { ...t.denext } }
       : tile(t.id);
     if (s) tiles[t.id] = s;
   }
@@ -418,6 +438,10 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
   if (rdp) return { rdp };
   const fleet = t.fleet === undefined ? undefined : sanitizeFleetTile(t.fleet);
   if (fleet) return { fleet };
+  const denext = t.denext === undefined
+    ? undefined
+    : sanitizeDenextTile(t.denext);
+  if (denext) return { denext };
   const profile = profileOf(t.profile);
   if (!profile) return undefined;
   return {
@@ -550,6 +574,7 @@ export function planRestore(
         vnc: _vnc,
         rdp: _rdp,
         fleet: _fl,
+        denext: _dx,
         zoom: _z,
         ...rest
       } = entry;
@@ -576,6 +601,7 @@ export function planRestore(
         vnc: _vnc,
         rdp: _rdp,
         fleet: _fl,
+        denext: _dx,
         ...rest
       } = entry;
       terminals.push({
@@ -601,6 +627,7 @@ export function planRestore(
         vnc: _vnc,
         rdp: _rdp,
         fleet: _fl,
+        denext: _dx,
         ...rest
       } = entry;
       terminals.push({
@@ -626,6 +653,7 @@ export function planRestore(
         rmd: _rmd,
         rdp: _rdp,
         fleet: _fl,
+        denext: _dx,
         ...rest
       } = entry;
       terminals.push({
@@ -651,6 +679,7 @@ export function planRestore(
         rmd: _rmd,
         vnc: _vnc,
         fleet: _fl,
+        denext: _dx,
         ...rest
       } = entry;
       terminals.push({
@@ -676,6 +705,7 @@ export function planRestore(
         rmd: _rmd,
         vnc: _vnc,
         rdp: _rdp,
+        denext: _dx,
         ...rest
       } = entry;
       terminals.push({
@@ -686,6 +716,32 @@ export function planRestore(
         exitCode: null,
       });
       tiles.push({ id: entry.id, fleet: tile.fleet });
+      continue;
+    }
+    if ("denext" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        rdp: _rdp,
+        fleet: _fl,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        denext: tile.denext,
+        title: denextTitle(tile.denext),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, denext: tile.denext });
       continue;
     }
     const pty = tile.ptyId !== null ? byId.get(tile.ptyId) : undefined;
@@ -701,6 +757,7 @@ export function planRestore(
       vnc: _vnc,
       rdp: _rdp,
       fleet: _fleet,
+      denext: _denext,
       ...term
     } = entry;
     if (tile.fresh && !pty) {
@@ -845,7 +902,7 @@ export function relaunchSnapshot(
         : { chat, rows: [] };
     } else if (
       "web" in tile || "scm" in tile || "editor" in tile || "rmd" in tile ||
-      "vnc" in tile || "rdp" in tile || "fleet" in tile
+      "vnc" in tile || "rdp" in tile || "fleet" in tile || "denext" in tile
     ) {
       tiles[id] = tile;
     } else {
@@ -924,6 +981,7 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
     rmd: _rmd,
     vnc: _vnc,
     fleet: _fl,
+    denext: _dx,
     group: _g,
     ...rest
   } = entry;
@@ -964,6 +1022,8 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       ? { ...rest, rdp: tile.rdp }
       : "fleet" in tile
       ? { ...rest, fleet: tile.fleet }
+      : "denext" in tile
+      ? { ...rest, denext: tile.denext }
       : rest,
     tile,
     ...size,
