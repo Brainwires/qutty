@@ -45,6 +45,12 @@ Deno.test("macOS shortcuts use ⌘", () => {
   assertEquals(cmd("KeyO"), null, "⌘O alone is not ours");
   assertEquals(cmd("KeyI", { shiftKey: true }), { kind: "toggleBroadcast" });
   assertEquals(cmd("KeyI"), null, "⌘I alone is not ours");
+  assertEquals(cmd("KeyS", { shiftKey: true }), { kind: "openSessions" });
+  assertEquals(cmd("KeyS"), null, "⌘S alone is not ours");
+  assertEquals(
+    commandForKey(key("KeyS", { ctrlKey: true, shiftKey: true }), "other"),
+    { kind: "openSessions" },
+  );
   assertEquals(
     commandForKey(key("KeyI", { shiftKey: true }), "mac"),
     null,

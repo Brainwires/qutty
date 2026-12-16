@@ -71,6 +71,8 @@ export interface SwitcherBarProps {
    * colour on its edge and its name in a chip.
    */
   profile?: { id: string; name: string; color: string; icon?: string };
+  /** Active named session pill in the switcher bar (click opens the Session Switcher). */
+  activeSession?: { name: string; color?: string; onOpen(): void };
   /** Each tile's activity state (missing: none). */
   activity: ReadonlyMap<string, ActivityState>;
   visibleIds: Set<string>;
@@ -824,6 +826,26 @@ export function SwitcherBar(props: SwitcherBarProps) {
             {props.profile.icon ? `${props.profile.icon} ` : ""}
             {props.profile.name}
           </span>
+        )}
+        {props.activeSession && (
+          <button
+            type="button"
+            class="bar-session"
+            data-testid="bar-active-session"
+            title={`Named session: ${props.activeSession.name} (${
+              mod("Mod+Shift+S")
+            } to switch)`}
+            onClick={props.activeSession.onOpen}
+          >
+            <span
+              class="bar-session-dot"
+              style={{
+                background: props.activeSession.color ?? "var(--accent)",
+              }}
+              aria-hidden="true"
+            />
+            <span class="bar-session-name">{props.activeSession.name}</span>
+          </button>
         )}
         <LaunchMenu
           {...props.launch}

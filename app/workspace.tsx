@@ -109,6 +109,15 @@ import {
 } from "../lib/workspace/themes.ts";
 import type { PaletteCommand } from "../lib/workspace/palette.ts";
 import { CommandPalette } from "./command-palette.tsx";
+import { SessionSwitcherDialog } from "./session-switcher-dialog.tsx";
+import {
+  NAMED_SESSIONS_STORAGE_KEY,
+  NamedSessionStore,
+  PTD_PERSISTENCE_CAPABILITY,
+  summarizeSessionSnapshot,
+  type WindowSnapshot,
+} from "../lib/workspace/named-sessions.ts";
+import { planRestore, relaunchSnapshot } from "../lib/workspace/session.ts";
 import { tmuxControlCommand } from "../lib/tmux-control.ts";
 import {
   buildProjectTemplate,
@@ -214,7 +223,11 @@ import {
   headDoubleClickControl,
   type TileControl,
 } from "../lib/workspace/tile-controls.ts";
-import { useSession } from "./use-session.ts";
+import {
+  applyRestorePlan,
+  buildWorkspaceSnapshot,
+  useSession,
+} from "./use-session.ts";
 import { useLayouts } from "./use-layouts.tsx";
 import type { Arrangement } from "../lib/workspace/arrangement.ts";
 import { useTileMove } from "./use-tile-move.ts";
@@ -403,6 +416,16 @@ function WorkspaceView() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [sessionSwitcherMode, setSessionSwitcherMode] = useState<
+    false | "switch" | "create"
+  >(false);
+  const namedSessionsStore = useMemo(() => new NamedSessionStore(), []);
+  const [namedSessions, setNamedSessions] = useState(() =>
+    namedSessionsStore.list()
+  );
+  const [activeNamedSessionId, setActiveNamedSessionId] = useState<
+    string | null
+  >(() => namedSessionsStore.activeId());
   const [splitTree, setSplitTree] = useState<SplitNode | null>(null);
   const [termFindOpen, setTermFindOpen] = useState<Record<string, boolean>>({});
   const [termBlocksOpen, setTermBlocksOpen] = useState<Record<string, boolean>>(
@@ -1453,7 +1476,7 @@ function WorkspaceView() {
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
     webDialog !== null || installer.dialog !== null || savingLayout ||
-    groupDialog !== null || helpOpen;
+    groupDialog !== null || helpOpen || sessionSwitcherMode !== false;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
     if (windowClose.asking) setSettingsOpen(false);
@@ -1814,6 +1837,11 @@ function WorkspaceView() {
         return sshRef.current.toggleDialog();
       case "toggleBroadcast":
         return broadcastRef.current.toggle();
+      case "openSessions":
+        setSettingsOpen(false);
+        setPaletteOpen(false);
+        setSessionSwitcherMode((v) => v ? false : "switch");
+        return;
     }
   }, [newTerminal, closeTerminal, run, tileZoom.runZoom]);
 
@@ -2203,7 +2231,10 @@ function WorkspaceView() {
       }
       const cmd = routed.cmd;
       // A modal dialog has the keyboard: only its own shortcut (which closes it) still works.
-      if (modalOpen && cmd.kind !== "openConnections") return;
+      if (
+        modalOpen && cmd.kind !== "openConnections" &&
+        cmd.kind !== "openSessions"
+      ) return;
       runCommand(cmd);
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -2471,6 +2502,122 @@ function WorkspaceView() {
     setSaving: setSavingLayout,
   });
   layoutRef.current = layouts.apply;
+
+  // Persistent Named Sessions (lib/workspace/named-sessions.ts): subscribe across tabs/windows,
+  // auto-checkpoint the attached session on tile changes, and switch cleanly between snapshots.
+  useEffect(() => {
+    const unsub = namedSessionsStore.subscribe((list, activeId) => {
+      setNamedSessions([...list]);
+      setActiveNamedSessionId(activeId);
+    });
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== NAMED_SESSIONS_STORAGE_KEY) return;
+      namedSessionsStore.reload();
+      setNamedSessions(namedSessionsStore.list());
+      setActiveNamedSessionId(namedSessionsStore.activeId());
+    };
+    globalThis.addEventListener("storage", onStorage);
+    return () => {
+      unsub();
+      globalThis.removeEventListener("storage", onStorage);
+    };
+  }, [namedSessionsStore]);
+
+  const captureWorkspaceSnapshot = useCallback((): WindowSnapshot => {
+    return buildWorkspaceSnapshot({
+      state: stateRef.current,
+      seq: seqRef.current,
+      manager: managerRef.current,
+      chatRows: (id) => agentsRef.current?.store?.rows(id) ?? [],
+    });
+  }, []);
+
+  // Auto-checkpoint the active named session whenever tiles or layout settle.
+  useEffect(() => {
+    if (
+      !activeNamedSessionId || !ready || !session.booted ||
+      recording.session === false || state.terminals.length === 0
+    ) return;
+    const checkpoint = () => {
+      namedSessionsStore.update(
+        activeNamedSessionId,
+        captureWorkspaceSnapshot(),
+      );
+    };
+    const timer = setTimeout(checkpoint, 600);
+    globalThis.addEventListener("pagehide", checkpoint);
+    globalThis.addEventListener("beforeunload", checkpoint);
+    return () => {
+      clearTimeout(timer);
+      globalThis.removeEventListener("pagehide", checkpoint);
+      globalThis.removeEventListener("beforeunload", checkpoint);
+    };
+  }, [
+    activeNamedSessionId,
+    ready,
+    session.booted,
+    namedSessionsStore,
+    captureWorkspaceSnapshot,
+    state.terminals,
+    state.mru,
+    state.order,
+    state.settings.layout,
+    state.previousPattern,
+    state.view,
+    state.freeform,
+    state.groups,
+  ]);
+
+  const switchToNamedSession = useCallback((id: string) => {
+    const target = namedSessionsStore.switchTo(id, captureWorkspaceSnapshot());
+    if (!target) return;
+    const m = managerRef.current;
+    for (const t of stateRef.current.terminals) {
+      if (isAgentTile(stateRef.current.terminals, t.id)) {
+        agentsRef.current?.store?.close(t.id);
+      }
+      agentsRef.current?.loginExited(t.id, { exitCode: -1, signal: "closed" });
+      m?.dispose(t.id);
+      sshRef.current.forget(t.id);
+      passwordTrackerRef.current?.remove(t.id);
+    }
+    setSplitTree(null);
+    setSecureTiles(new Set());
+    setTileCwds({});
+    const relaunchSnap = relaunchSnapshot(target.snapshot, {
+      resumeAgents: true,
+      restartPrograms: layouts.store?.startup.restartPrograms ?? false,
+    });
+    const plan = planRestore(relaunchSnap, []);
+    if (plan) {
+      applyRestorePlan(plan, {
+        manager: m,
+        seqRef,
+        dispatch,
+        focus: focusKeyboard,
+        restoredChat: (tid, rows) =>
+          agentsRef.current?.store?.restored(tid, rows),
+      });
+    } else {
+      dispatch({
+        type: "restore",
+        terminals: [],
+        mru: [],
+        previousPattern: null,
+      });
+    }
+    setSessionSwitcherMode(false);
+  }, [
+    namedSessionsStore,
+    captureWorkspaceSnapshot,
+    layouts.store,
+    focusKeyboard,
+  ]);
+
+  const activeNamedSession = useMemo(
+    () => namedSessions.find((s) => s.id === activeNamedSessionId) ?? null,
+    [namedSessions, activeNamedSessionId],
+  );
   // Tile groups: the chips' and labels' menus, their dialogs, drags in the bar.
   const sessionMoves = tileMove.enabled
     ? managerRef.current?.backend.session.moves
@@ -2718,6 +2865,29 @@ function WorkspaceView() {
       });
     }
     cmds.push(
+      {
+        id: "switch-named-sessions",
+        title: "Switch / Manage Named Sessions",
+        category: "View",
+        keywords: "session workspace switch tmux cmux named",
+        hint: shortcutLabel("Mod+Shift+S", platform),
+        run: () => setSessionSwitcherMode("switch"),
+      },
+      {
+        id: "save-named-session",
+        title: "Save Current Workspace as Named Session",
+        category: "View",
+        keywords: "session save snapshot bookmark named",
+        run: () => setSessionSwitcherMode("create"),
+      },
+      ...namedSessions.map((s): PaletteCommand => ({
+        id: `session:${s.id}`,
+        title: `Switch Session: ${s.name}`,
+        category: "View",
+        keywords: `session switch ${s.tags?.join(" ") ?? ""}`,
+        hint: s.summary,
+        run: () => switchToNamedSession(s.id),
+      })),
       {
         id: "new-terminal",
         title: "New Terminal",
@@ -3377,6 +3547,9 @@ function WorkspaceView() {
     hudEnabled,
     webEngine,
     openScreenshotAnnotator,
+    platform,
+    namedSessions,
+    switchToNamedSession,
   ]);
 
   return (
@@ -3422,6 +3595,17 @@ function WorkspaceView() {
         state={state}
         privateWindow={privateWindow !== undefined}
         {...(barProfile ? { profile: barProfile } : {})}
+        {...(activeNamedSession
+          ? {
+            activeSession: {
+              name: activeNamedSession.name,
+              ...(activeNamedSession.color
+                ? { color: activeNamedSession.color }
+                : {}),
+              onOpen: () => setSessionSwitcherMode("switch"),
+            },
+          }
+          : {})}
         activity={activity}
         visibleIds={visibleIds}
         position={barPosition}
@@ -4026,6 +4210,42 @@ function WorkspaceView() {
           hasCodingTile={state.terminals.some((t) => t.chat !== undefined)}
           onSendToCodingTile={sendAnnotatedScreenshotToCodingTile}
           onClose={closeAnnotator}
+        />
+      )}
+      {sessionSwitcherMode !== false && (
+        <SessionSwitcherDialog
+          sessions={namedSessions}
+          activeId={activeNamedSessionId}
+          currentSummary={summarizeSessionSnapshot(captureWorkspaceSnapshot())}
+          now={now}
+          platform={platform}
+          persistence={PTD_PERSISTENCE_CAPABILITY.detect({ desktop })}
+          initialCreateMode={sessionSwitcherMode === "create"}
+          onClose={() => {
+            setSessionSwitcherMode(false);
+            refocus();
+          }}
+          onSwitch={switchToNamedSession}
+          onCreate={(name, opts) => {
+            namedSessionsStore.create(name, captureWorkspaceSnapshot(), opts);
+          }}
+          onRename={(id, newName) => {
+            namedSessionsStore.rename(id, newName);
+          }}
+          onDuplicate={(id) => {
+            namedSessionsStore.duplicate(id);
+          }}
+          onTogglePin={(id) => {
+            namedSessionsStore.togglePin(id);
+          }}
+          onDelete={(id) => {
+            namedSessionsStore.delete(id);
+          }}
+          onExport={() => namedSessionsStore.exportJson()}
+          onImport={(json) => {
+            const res = namedSessionsStore.importJson(json);
+            return { imported: res.imported.length, skipped: res.skipped };
+          }}
         />
       )}
       {state.worktree && (
