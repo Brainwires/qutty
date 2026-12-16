@@ -161,6 +161,11 @@ import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { RmdDialog } from "./rmd-dialog.tsx";
 import { TaskManagerDialog } from "./task-manager-dialog.tsx";
 import {
+  type ActiveArenaContestant,
+  type ActiveArenaSession,
+  AgentArenaDialog,
+} from "./agent-arena-dialog.tsx";
+import {
   RemoteConnectionsDialog,
   type RemoteManagerTab,
 } from "./remote-connections-dialog.tsx";
@@ -413,6 +418,10 @@ function WorkspaceView() {
   const [remoteScanning, setRemoteScanning] = useState(false);
   const [rmdOpen, setRmdOpen] = useState(false);
   const [taskManagerOpen, setTaskManagerOpen] = useState(false);
+  const [arenaOpen, setArenaOpen] = useState(false);
+  const [arenaSession, setArenaSession] = useState<ActiveArenaSession | null>(
+    null,
+  );
   const [remoteDialogTab, setRemoteDialogTab] = useState<
     RemoteManagerTab | null
   >(null);
@@ -2775,6 +2784,14 @@ function WorkspaceView() {
         run: () => setTaskManagerOpen(true),
       },
       {
+        id: "agent-arena-open",
+        title: "Coding: Multi-Agent Arena (Best-of-N)…",
+        category: "Terminal",
+        keywords:
+          "arena multi agent race compare diff worktree claude codex gemini best of n",
+        run: () => setArenaOpen(true),
+      },
+      {
         id: "fleet-open-dashboard",
         title: "Fleet: Open CI & Runner Pool Dashboard",
         category: "Terminal",
@@ -3624,6 +3641,61 @@ function WorkspaceView() {
             focusKeyboard(id);
           }}
           onClose={() => setTaskManagerOpen(false)}
+        />
+      )}
+      {arenaOpen && (
+        <AgentArenaDialog
+          defaultRepo={state.terminals.find((t) => t.chat?.cwd)?.chat?.cwd ??
+            state.terminals.find((t) => t.scm?.root)?.scm?.root ?? ""}
+          activeSession={arenaSession}
+          scm={managerRef.current?.backend.scm}
+          agentStore={agentTiles.hooks?.store}
+          agentTools={managerRef.current?.backend.agentTools}
+          onLaunchArena={async (plan) => {
+            const contestants: ActiveArenaContestant[] = [];
+            const scm = managerRef.current?.backend.scm;
+            for (const c of plan.contestants) {
+              let cwd = plan.repoRoot;
+              if (plan.isolateWorktrees && scm) {
+                const wt = await scm.worktreeAdd({
+                  root: plan.repoRoot,
+                  path: c.worktreePath,
+                  branch: c.branch,
+                });
+                if (wt.ok) cwd = c.worktreePath;
+              }
+              const tileId = `t${++seqRef.current}`;
+              run({
+                type: "add",
+                id: tileId,
+                now: Date.now(),
+                chat: { agent: c.harness, cwd },
+                title: c.title,
+              });
+              contestants.push({
+                id: `${plan.runId}-${c.harness}`,
+                tileId,
+                harness: c.harness,
+                label: c.label,
+                branch: c.branch,
+                worktreePath: cwd,
+                startedAt: Date.now(),
+              });
+              const prompt = plan.prompt;
+              setTimeout(() => {
+                agentTiles.hooks?.store.send(tileId, { text: prompt });
+              }, 350);
+            }
+            const next: ActiveArenaSession = { plan, contestants };
+            setArenaSession(next);
+            return next;
+          }}
+          onFocusTile={(id) => {
+            run({ type: "focus", id, now: Date.now() });
+            focusKeyboard(id);
+          }}
+          onClearSession={() => setArenaSession(null)}
+          onClose={() => setArenaOpen(false)}
         />
       )}
       {settingsOpen && (
