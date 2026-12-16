@@ -160,6 +160,13 @@ import { targetLabel } from "../lib/ssh-config.ts";
 import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { RmdDialog } from "./rmd-dialog.tsx";
 import { TaskManagerDialog } from "./task-manager-dialog.tsx";
+import { BackupDialog } from "./backup-dialog.tsx";
+import { ResourceHud } from "./resource-hud.tsx";
+import {
+  HUD_STORAGE_KEY,
+  loadHudEnabled,
+  saveHudEnabled,
+} from "../lib/workspace/telemetry.ts";
 import {
   type ActiveArenaContestant,
   type ActiveArenaSession,
@@ -179,6 +186,9 @@ import type { FleetSnapshotView, FleetTile } from "../lib/fleet/types.ts";
 import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
 import type { DenextTile } from "../lib/denext/project.ts";
 import type { TestRunnerTile } from "../lib/testing/discovery.ts";
+import type { ApiClientTile } from "../lib/api-client/store.ts";
+import type { DbTile } from "../lib/db/format.ts";
+import type { ContainersTile } from "../lib/containers/parse.ts";
 import {
   buildUpdateActionPlan,
   type UpdateActionKind,
@@ -424,6 +434,12 @@ function WorkspaceView() {
   const [arenaSession, setArenaSession] = useState<ActiveArenaSession | null>(
     null,
   );
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [hudEnabled, setHudEnabled] = useState(false);
+  const toggleHud = (next: boolean) => {
+    setHudEnabled(next);
+    saveHudEnabled(next, globalThis.localStorage);
+  };
   const [remoteDialogTab, setRemoteDialogTab] = useState<
     RemoteManagerTab | null
   >(null);
@@ -486,7 +502,9 @@ function WorkspaceView() {
       !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id) &&
       !isRdpTile(after.terminals, id) &&
       !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id) &&
-      !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id)
+      !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id) &&
+      !isApiTile(after.terminals, id) && !isDbTile(after.terminals, id) &&
+      !isContainersTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -507,7 +525,10 @@ function WorkspaceView() {
       isFleetTile(stateRef.current.terminals, id) ||
       isEditorTile(stateRef.current.terminals, id) ||
       isDenextTile(stateRef.current.terminals, id) ||
-      isTestsTile(stateRef.current.terminals, id)
+      isTestsTile(stateRef.current.terminals, id) ||
+      isApiTile(stateRef.current.terminals, id) ||
+      isDbTile(stateRef.current.terminals, id) ||
+      isContainersTile(stateRef.current.terminals, id)
     ) {
       /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
@@ -597,6 +618,50 @@ function WorkspaceView() {
       return id;
     },
     [run, tileCwds],
+  );
+
+  /** Open a built-in API Client tile (REST, GraphQL & WebSocket). */
+  const openApiTile = useCallback(
+    (opts: ApiClientTile = {}) => {
+      const api: ApiClientTile = {
+        ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(opts.url ? { url: opts.url } : {}),
+        mode: opts.mode ?? "rest",
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), api });
+      return id;
+    },
+    [run],
+  );
+
+  /** Open a built-in Database Explorer tile (SQLite, PostgreSQL & MySQL). */
+  const openDbTile = useCallback(
+    (opts: DbTile = {}) => {
+      const db: DbTile = {
+        ...(opts.connectionId ? { connectionId: opts.connectionId } : {}),
+        ...(opts.engine ? { engine: opts.engine } : {}),
+        ...(opts.label ? { label: opts.label } : {}),
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), db });
+      return id;
+    },
+    [run],
+  );
+
+  /** Open a built-in Containers & Local Listening Ports tile. */
+  const openContainersTile = useCallback(
+    (opts: ContainersTile = {}) => {
+      const containers: ContainersTile = {
+        tab: opts.tab ?? "containers",
+        ...(opts.filter ? { filter: opts.filter } : {}),
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), containers });
+      return id;
+    },
+    [run],
   );
 
   // Fleet awareness: lightweight background snapshot poll for the live bar pill.
@@ -1472,7 +1537,7 @@ function WorkspaceView() {
       // Prefer any live terminal tile (newest first) that has output in its buffer.
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
         !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
-        !t.editor && !t.denext && !t.tests
+        !t.editor && !t.denext && !t.tests && !t.api && !t.db && !t.containers
       );
       for (const term of terms) {
         const text = mgr.recentOutput(term.id, 150);
@@ -1573,7 +1638,7 @@ function WorkspaceView() {
     companionShown;
   const sys = useSysStats({
     backend: managerRef.current?.backend ?? null,
-    active: monitor.meter || hotWanted,
+    active: monitor.meter || hotWanted || hudEnabled,
     thresholds: thresholds(monitor),
   });
   const hotSaidAt = useRef<number | null>(null);
@@ -1651,8 +1716,13 @@ function WorkspaceView() {
 
     const saved = loadSettings();
     if (saved) dispatch({ type: "hydrateSettings", settings: saved });
+    setHudEnabled(loadHudEnabled(globalThis.localStorage));
     // Another window changed the settings: follow (each window keeps its own layout).
     const onStorage = (e: StorageEvent) => {
+      if (e.key === HUD_STORAGE_KEY) {
+        setHudEnabled(loadHudEnabled(globalThis.localStorage));
+        return;
+      }
       if (e.key !== SETTINGS_STORAGE_KEY) return;
       const next = loadSettings();
       if (!next) return;
@@ -1996,7 +2066,7 @@ function WorkspaceView() {
         if (
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
           !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
-          !entry.tests
+          !entry.tests && !entry.api && !entry.db && !entry.containers
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -2869,6 +2939,30 @@ function WorkspaceView() {
         run: () => openTestsTile({ tab: "tests" }),
       },
       {
+        id: "api-open-client",
+        title: "New API Client Tile (REST, GraphQL & WebSocket)",
+        category: "Terminal",
+        keywords:
+          "api client rest graphql websocket postman bruno http request curl",
+        run: () => openApiTile({ mode: "rest" }),
+      },
+      {
+        id: "db-open-explorer",
+        title: "New Database Explorer Tile (SQLite, PostgreSQL & MySQL)",
+        category: "Terminal",
+        keywords:
+          "database db sql sqlite postgres postgresql mysql tableplus dbeaver query schema",
+        run: () => openDbTile({ engine: "sqlite" }),
+      },
+      {
+        id: "containers-open-ports",
+        title: "New Containers & Local Listening Ports Tile",
+        category: "Terminal",
+        keywords:
+          "containers docker podman orbstack ports localhost lsof dev server kill pid",
+        run: () => openContainersTile({ tab: "containers" }),
+      },
+      {
         id: "tmux-control-attach",
         title: "Attach tmux Control Mode (tmux -CC)",
         category: "Terminal",
@@ -2935,6 +3029,15 @@ function WorkspaceView() {
                   cwd: tile.cwd ?? cwd,
                   ...(tile.framework ? { framework: tile.framework } : {}),
                 });
+              } else if (tile.kind === "api") {
+                openApiTile({ ...(tile.url ? { url: tile.url } : {}) });
+              } else if (tile.kind === "db") {
+                openDbTile({
+                  ...(tile.engine ? { engine: tile.engine } : {}),
+                  ...(tile.label ? { label: tile.label } : {}),
+                });
+              } else if (tile.kind === "containers") {
+                openContainersTile({ ...(tile.tab ? { tab: tile.tab } : {}) });
               } else if (tile.kind === "agent") {
                 void agentTiles.openCoding({
                   folder: tile.cwd ?? cwd,
@@ -3049,6 +3152,23 @@ function WorkspaceView() {
         keywords: "move swap tile slot previous prev order keyboard",
         run: () => run({ type: "moveFocusedSlot", dir: "prev" }),
       },
+      {
+        id: "workspace-encrypted-backup",
+        title: "Workspace: Encrypted Backup & Sync Bundle…",
+        category: "Settings",
+        keywords:
+          "backup sync export import restore encrypted aes bundle qutty-backup json",
+        run: () => setBackupOpen(true),
+      },
+      {
+        id: "view-toggle-resource-hud",
+        title: "View: Toggle Resource Telemetry HUD",
+        category: "View",
+        keywords:
+          "hud resource telemetry cpu memory gpu tiles performance overlay",
+        hint: hudEnabled ? "on" : "off",
+        run: () => toggleHud(!hudEnabled),
+      },
     );
     for (
       const [tabId, tabLabel] of [
@@ -3098,6 +3218,7 @@ function WorkspaceView() {
     state.view,
     state.settings.layout.pattern,
     state.settings.themeAuto,
+    hudEnabled,
   ]);
 
   return (
@@ -3196,6 +3317,9 @@ function WorkspaceView() {
           onEditor: () => openEditorTile({ mode: "code" }),
           onDenext: () => openDenextTile({ tab: "routes" }),
           onTests: () => openTestsTile({ tab: "tests" }),
+          onApi: () => openApiTile({ mode: "rest" }),
+          onDb: () => openDbTile({ engine: "sqlite" }),
+          onContainers: () => openContainersTile({ tab: "containers" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
           acpProviders: state.settings.acpProviders,
@@ -3432,12 +3556,41 @@ function WorkspaceView() {
                   }),
               }
               : undefined}
+            api={manager
+              ? {
+                backend: manager.backend.apiClient,
+                onChange: (id, patch) => run({ type: "updateApi", id, patch }),
+              }
+              : undefined}
+            db={manager
+              ? {
+                backend: manager.backend.db,
+                onChange: (id, patch) => run({ type: "updateDb", id, patch }),
+              }
+              : undefined}
+            containers={manager
+              ? {
+                backend: manager.backend.containers,
+                onChange: (id, patch) =>
+                  run({ type: "updateContainers", id, patch }),
+                onOpenUrl: (url) => openWebTile(url),
+                onOpenTerminal: (program, args, title) =>
+                  void openTile({
+                    kind: "agent",
+                    program,
+                    name: program,
+                    label: title,
+                    args,
+                    sandbox: false,
+                  }),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
                   !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
                   !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.sandbox
+                  !entry.api && !entry.db && !entry.containers && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -3474,7 +3627,8 @@ function WorkspaceView() {
               <>
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
                   !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
-                  !entry.editor && !entry.denext && !entry.tests && (
+                  !entry.editor && !entry.denext && !entry.tests &&
+                  !entry.api && !entry.db && !entry.containers && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -3499,7 +3653,8 @@ function WorkspaceView() {
             renderOverlay={(entry, focused) => {
               const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
                 !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
-                !entry.denext && !entry.tests;
+                !entry.denext && !entry.tests && !entry.api && !entry.db &&
+                !entry.containers;
               const sendPromptToAgent = (prompt: string) => {
                 const target = [...stateRef.current.terminals].reverse().find(
                   (t) => t.chat,
@@ -3751,6 +3906,15 @@ function WorkspaceView() {
           onOpenRmd={() => setRmdOpen(true)}
         />
       )}
+      {hudEnabled && (
+        <ResourceHud
+          stats={sys.stats}
+          terminals={state.terminals}
+          agentSummaries={agentTiles.summaries}
+          onOpenTaskManager={() => setTaskManagerOpen(true)}
+          onHide={() => toggleHud(false)}
+        />
+      )}
       {taskManagerOpen && (
         <TaskManagerDialog
           terminals={state.terminals}
@@ -3814,6 +3978,21 @@ function WorkspaceView() {
           }}
           onClearSession={() => setArenaSession(null)}
           onClose={() => setArenaOpen(false)}
+        />
+      )}
+      {backupOpen && (
+        <BackupDialog
+          sshHosts={sshHosts}
+          browserProfiles={profiles.profiles}
+          onRestored={() => {
+            const next = loadSettings();
+            if (next) dispatch({ type: "hydrateSettings", settings: next });
+            setHudEnabled(loadHudEnabled(globalThis.localStorage));
+          }}
+          onClose={() => {
+            setBackupOpen(false);
+            refocus();
+          }}
         />
       )}
       {settingsOpen && (
@@ -3889,6 +4068,12 @@ function WorkspaceView() {
             closeSettings();
             tour.start();
           }}
+          onOpenBackup={() => {
+            closeSettings();
+            setBackupOpen(true);
+          }}
+          hudEnabled={hudEnabled}
+          onToggleHud={toggleHud}
           onClose={closeSettings}
         />
       )}
@@ -4175,6 +4360,30 @@ function isTestsTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.tests !== undefined);
+}
+
+/** Whether tile `id` is a built-in API Client tile (no terminal). */
+function isApiTile(
+  terminals: readonly { id: string; api?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.api !== undefined);
+}
+
+/** Whether tile `id` is a built-in Database Explorer tile (no terminal). */
+function isDbTile(
+  terminals: readonly { id: string; db?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.db !== undefined);
+}
+
+/** Whether tile `id` is a built-in Containers & Ports tile (no terminal). */
+function isContainersTile(
+  terminals: readonly { id: string; containers?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.containers !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

@@ -99,6 +99,13 @@ import {
   terminfoInstallArgv,
   uniqueName,
 } from "../lib/ssh-command.ts";
+import {
+  parsePublicKeyLine,
+  parseSshAddList,
+  type SshKeyEntry,
+  type SshKeyType,
+  validateKeyGenName,
+} from "../lib/ssh/keys.ts";
 import { homeDir, type HostOs, hostOs } from "./os/env.ts";
 import {
   findProgram,
@@ -1194,6 +1201,110 @@ export class SshService {
     return saved;
   }
 
+  /** List SSH public keys in `~/.ssh/` and cross-check which ones are loaded in `ssh-agent`. */
+  async keys(): Promise<SshKeyEntry[]> {
+    const sshDir = `${this.#home.replace(/[\\/]+$/, "")}/.ssh`;
+    const loaded = await this.#listAgentKeys();
+    const loadedComments = new Set(loaded.map((k) => k.comment.toLowerCase()));
+    const entries: SshKeyEntry[] = [];
+    try {
+      for await (const e of Deno.readDir(sshDir)) {
+        if (!e.isFile || !e.name.endsWith(".pub")) continue;
+        const name = e.name.slice(0, -4);
+        const publicPath = `${sshDir}/${e.name}`;
+        const privatePath = `${sshDir}/${name}`;
+        const raw = await readTextOrUndefined(publicPath);
+        const parsed = raw ? parsePublicKeyLine(raw) : null;
+        if (!parsed) continue;
+        const matched = loaded.find((k) =>
+          (parsed.comment && k.comment === parsed.comment) ||
+          k.comment.endsWith(`/${name}`) ||
+          k.comment.endsWith(`\\${name}`)
+        );
+        entries.push({
+          name,
+          privatePath,
+          publicPath,
+          keyType: matched?.keyType ?? parsed.keyType,
+          ...(matched?.bits ? { bits: matched.bits } : {}),
+          ...(matched?.fingerprint ? { fingerprint: matched.fingerprint } : {}),
+          ...(parsed.comment ? { comment: parsed.comment } : {}),
+          publicKey: parsed.publicKey,
+          loadedInAgent: !!matched ||
+            (!!parsed.comment &&
+              loadedComments.has(parsed.comment.toLowerCase())),
+        });
+      }
+    } catch { /* ~/.ssh may not exist yet */ }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    return entries;
+  }
+
+  /** Generate a new SSH keypair in `~/.ssh/<name>` via `ssh-keygen` (never overwrites). */
+  async keyGen(req: {
+    name: string;
+    type?: SshKeyType;
+    comment?: string;
+  }): Promise<SshKeyEntry> {
+    const nameErr = validateKeyGenName(req.name);
+    if (nameErr) throw new DesktopCapError("invalid_args", nameErr);
+    const keyType: SshKeyType = req.type === "rsa" || req.type === "ecdsa"
+      ? req.type
+      : "ed25519";
+    const sshDir = `${this.#home.replace(/[\\/]+$/, "")}/.ssh`;
+    await Deno.mkdir(sshDir, { recursive: true }).catch(() => {});
+    const privatePath = `${sshDir}/${req.name.trim()}`;
+    const publicPath = `${privatePath}.pub`;
+    const exists = await Deno.stat(privatePath).then(() => true, () => false);
+    if (exists) {
+      throw new DesktopCapError(
+        "ssh_failed",
+        `Key already exists at ${privatePath}`,
+      );
+    }
+    const args = ["-t", keyType, "-N", "", "-f", privatePath];
+    if (keyType === "rsa") args.push("-b", "4096");
+    if (req.comment?.trim()) args.push("-C", req.comment.trim());
+    const out = await new Deno.Command("ssh-keygen", {
+      args,
+      stdin: "null",
+      stdout: "piped",
+      stderr: "piped",
+      signal: AbortSignal.timeout(15_000),
+    }).output();
+    if (!out.success) {
+      const msg = new TextDecoder().decode(out.stderr).trim();
+      throw new DesktopCapError("ssh_failed", msg || "ssh-keygen failed");
+    }
+    const raw = await readTextOrUndefined(publicPath);
+    const parsed = raw ? parsePublicKeyLine(raw) : null;
+    return {
+      name: req.name.trim(),
+      privatePath,
+      publicPath,
+      keyType: parsed?.keyType ?? keyType.toUpperCase(),
+      ...(parsed?.comment ? { comment: parsed.comment } : {}),
+      ...(parsed?.publicKey ? { publicKey: parsed.publicKey } : {}),
+      loadedInAgent: false,
+    };
+  }
+
+  async #listAgentKeys() {
+    try {
+      const out = await new Deno.Command("ssh-add", {
+        args: ["-l"],
+        stdin: "null",
+        stdout: "piped",
+        stderr: "null",
+        signal: AbortSignal.timeout(3_000),
+      }).output();
+      if (!out.success) return [];
+      return parseSshAddList(new TextDecoder().decode(out.stdout));
+    } catch {
+      return [];
+    }
+  }
+
   async #spawn(program: string, args: string[], owner: string) {
     try {
       return await this.#pty.spawn(
@@ -1379,6 +1490,36 @@ function getService(ctx: { emit: SshEmit; appSupportDir: string }): SshService {
   return service;
 }
 
+const keyGenInput = objectSchema<{
+  name: string;
+  type?: SshKeyType;
+  comment?: string;
+}>((v, issues) => {
+  const name = str(v, "name", issues, 64);
+  const nameErr = name ? validateKeyGenName(name) : null;
+  if (nameErr) issues.push({ message: nameErr, path: ["name"] });
+  const rawType = v.type;
+  let type: SshKeyType | undefined;
+  if (rawType !== undefined) {
+    if (rawType === "ed25519" || rawType === "rsa" || rawType === "ecdsa") {
+      type = rawType;
+    } else {
+      issues.push({
+        message: "type must be ed25519, rsa, or ecdsa",
+        path: ["type"],
+      });
+    }
+  }
+  const comment = typeof v.comment === "string" && v.comment.trim()
+    ? v.comment.trim().slice(0, 128)
+    : undefined;
+  return {
+    name,
+    ...(type ? { type } : {}),
+    ...(comment ? { comment } : {}),
+  };
+});
+
 export default defineDesktopExtension({
   name: "ssh",
   events: ["transfer"],
@@ -1477,6 +1618,19 @@ export default defineDesktopExtension({
         getService(ctx).probe(
           (args as { target: SshTarget }).target,
           ctx.windowId ?? "main",
+        ),
+    },
+    sshKeys: {
+      input: emptyInput,
+      handler: (_args: unknown, ctx): Promise<SshKeyEntry[]> =>
+        getService(ctx).keys(),
+    },
+    sshKeyGen: {
+      input: keyGenInput,
+      timeoutMs: 20_000,
+      handler: (args: unknown, ctx): Promise<SshKeyEntry> =>
+        getService(ctx).keyGen(
+          args as { name: string; type?: SshKeyType; comment?: string },
         ),
     },
   },

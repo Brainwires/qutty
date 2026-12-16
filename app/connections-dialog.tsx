@@ -39,6 +39,19 @@ import { type KeyPlatform, shortcutLabel } from "../lib/workspace/keys.ts";
 import { isTintId, TINT_IDS } from "../lib/workspace/themes.ts";
 import { Modal } from "./modal.tsx";
 import { ForwardsPanel } from "./forwards-panel.tsx";
+import {
+  buildCopyIdCommand,
+  type SshKeyEntry,
+  type SshKeyType,
+  validateKeyGenName,
+} from "../lib/ssh/keys.ts";
+import {
+  buildPortForwardMap,
+  clusterGroupsFromHosts,
+  formatJumpChain,
+  parseJumpChain,
+  resolveHostJumpPath,
+} from "../lib/ssh/jump-chain.ts";
 
 /** What to connect to, as the workspace opens it. */
 export interface ConnectRequest {
@@ -63,7 +76,8 @@ type Pane =
   | { mode: "view" }
   | { mode: "form"; form: HostForm; previousAlias?: string; errors: FormErrors }
   | { mode: "confirmDelete"; host: SshHost }
-  | { mode: "forwards"; item: ConnectionItem };
+  | { mode: "forwards"; item: ConnectionItem }
+  | { mode: "keys" };
 
 const errorText = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
@@ -119,6 +133,7 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
     () => connectionGroups(hosts, recents, query),
     [hosts, recents, query],
   );
+  const clusters = useMemo(() => clusterGroupsFromHosts(hosts), [hosts]);
   const items = useMemo(() => flattenGroups(groups), [groups]);
   const quick = quickConnectTarget(query, groups);
   const selected = keepSelection(items, wanted);
@@ -202,6 +217,15 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
         <h2>Connections</h2>
         <button
           type="button"
+          class={`btn-quiet${pane.mode === "keys" ? " is-active" : ""}`}
+          data-testid="conn-keys"
+          onClick={() =>
+            setPane(pane.mode === "keys" ? { mode: "view" } : { mode: "keys" })}
+        >
+          SSH Keys
+        </button>
+        <button
+          type="button"
           class="btn-quiet"
           data-testid="conn-new"
           onClick={() => startEdit({ ...EMPTY_FORM })}
@@ -243,6 +267,36 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
           data-testid="conn-list"
           ref={listRef}
         >
+          {clusters.length > 0 && (
+            <div class="conn-cluster-bar" data-testid="conn-cluster-bar">
+              <span class="theme-group-label">Cluster broadcast groups</span>
+              <div class="conn-cluster-chips">
+                {clusters.map((cluster) => (
+                  <button
+                    key={cluster.tag}
+                    type="button"
+                    class="conn-cluster-btn"
+                    data-testid={`conn-cluster-${cluster.tag}`}
+                    title={`Open all ${cluster.hosts.length} hosts tagged "${cluster.tag}" side-by-side`}
+                    onClick={() => {
+                      for (const h of cluster.hosts) {
+                        connect({
+                          target: { alias: h.alias },
+                          label: h.alias,
+                          ...(isTintId(h.tint) ? { tint: h.tint } : {}),
+                        });
+                      }
+                    }}
+                  >
+                    <span>#{cluster.tag}</span>
+                    <span class="conn-cluster-count">
+                      {cluster.hosts.length}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {groups.map((g) => (
             <div class="conn-group" key={g.id} data-group={g.id}>
               <span class="theme-group-label">{g.label}</span>
@@ -287,12 +341,20 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
           {pane.mode === "form" && (
             <HostFormPane
               form={pane.form}
+              hosts={hosts}
               errors={pane.errors}
               editing={pane.previousAlias !== undefined}
               busy={busy}
               onChange={(form) => setPane({ ...pane, form })}
               onSave={() => void save(pane.form, pane.previousAlias)}
               onCancel={backToView}
+            />
+          )}
+          {pane.mode === "keys" && (
+            <SshKeyManagerPane
+              backend={backend}
+              selectedHost={current?.host}
+              onBack={backToView}
             />
           )}
           {pane.mode === "confirmDelete" && (
@@ -333,6 +395,7 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
           {pane.mode === "view" && current && (
             <HostDetail
               item={current}
+              allHosts={hosts}
               onForwards={() => setPane({ mode: "forwards", item: current })}
               onConnect={() => connect(requestFor(current))}
               onEdit={(h) => startEdit(formFromHost(h), h.alias)}
@@ -415,6 +478,7 @@ function Fact(
 
 interface HostDetailProps {
   item: ConnectionItem;
+  allHosts: readonly SshHost[];
   onConnect(): void;
   onForwards(): void;
   onEdit(host: SshHost): void;
@@ -428,6 +492,8 @@ function HostDetail(props: HostDetailProps) {
   const h = item.host;
   const quick = "alias" in item.target ? undefined : item.target;
   const tint = isTintId(h?.tint) ? h!.tint : undefined;
+  const jumpChain = h?.proxyJump ? resolveHostJumpPath(h, props.allHosts) : [];
+  const tunnelEdges = h ? buildPortForwardMap(h) : [];
   return (
     <div class="host-detail" data-testid="host-detail" data-key={item.key}>
       <div class="host-detail-head">
@@ -453,6 +519,43 @@ function HostDetail(props: HostDetailProps) {
         <Fact label="Command" value={h?.remoteCommand} />
         <Fact label="From" value={h?.source} />
       </dl>
+      {jumpChain.length > 1 && (
+        <div class="ssh-topology-box" data-testid="host-jump-chain">
+          <span class="theme-group-label">Bastion / ProxyJump route</span>
+          <div class="ssh-hop-chain">
+            <span class="ssh-hop-node is-local">Local</span>
+            {jumpChain.map((hop, idx) => (
+              <span key={`${hop}:${idx}`} class="ssh-hop-step">
+                <span class="ssh-hop-arrow">→</span>
+                <span
+                  class={`ssh-hop-node${
+                    idx === jumpChain.length - 1 ? " is-dest" : ""
+                  }`}
+                >
+                  {hop}
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+      {tunnelEdges.length > 0 && (
+        <div class="ssh-topology-box" data-testid="host-tunnel-map">
+          <span class="theme-group-label">Port-Forward Topology Map</span>
+          <ul class="ssh-tunnel-list">
+            {tunnelEdges.map((edge) => (
+              <li key={edge.spec} class="ssh-tunnel-row">
+                <span class={`ssh-tunnel-kind is-${edge.kind}`}>
+                  -{edge.kind}
+                </span>
+                <code>{edge.leftEnd}</code>
+                <span class="ssh-hop-arrow">{edge.direction}</span>
+                <code>{edge.rightEnd}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {h && h.directives.length > 0 && (
         <div class="directives" data-testid="host-directives">
           <span class="theme-group-label">Other settings</span>
@@ -580,6 +683,7 @@ function ConfirmDelete(props: {
 
 interface HostFormPaneProps {
   form: HostForm;
+  hosts: readonly SshHost[];
   errors: FormErrors;
   editing: boolean;
   busy: boolean;
@@ -653,6 +757,50 @@ function HostFormPane(props: HostFormPaneProps) {
         {text("tags", "Tags", "prod, eu")}
         {text("remoteCommand", "Remote command", "")}
       </div>
+      {props.hosts.length > 0 && (
+        <div class="ssh-jump-builder" data-testid="form-jump-builder">
+          <span class="form-label">Bastion chain builder</span>
+          <div class="ssh-jump-builder-row">
+            <select
+              class="text-input"
+              aria-label="Append bastion host to ProxyJump"
+              value=""
+              onChange={(e) => {
+                const picked = e.currentTarget.value;
+                if (!picked) {
+                  return;
+                }
+                const existing = parseJumpChain(form.proxyJump).map((h) =>
+                  h.raw
+                );
+                if (!existing.includes(picked)) {
+                  const next = formatJumpChain([...existing, picked]);
+                  if (next) props.onChange({ ...form, proxyJump: next });
+                }
+              }}
+            >
+              <option value="">+ Add bastion hop…</option>
+              {props.hosts
+                .filter((h) => h.alias !== form.alias)
+                .map((h) => (
+                  <option key={h.alias} value={h.alias}>
+                    {h.alias}
+                    {h.hostName ? ` (${h.hostName})` : ""}
+                  </option>
+                ))}
+            </select>
+            {form.proxyJump.trim() && (
+              <button
+                type="button"
+                class="btn-quiet"
+                onClick={() => props.onChange({ ...form, proxyJump: "" })}
+              >
+                Clear hops
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div class="form-field">
         <span class="form-label">Tint</span>
         <TintPicker
@@ -710,6 +858,171 @@ function TintPicker(props: { value: string; onChange(tint: string): void }) {
           onClick={() => props.onChange(t)}
         />
       ))}
+    </div>
+  );
+}
+
+function SshKeyManagerPane(props: {
+  backend: PtyBackend;
+  selectedHost?: SshHost;
+  onBack(): void;
+}) {
+  const [keys, setKeys] = useState<SshKeyEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [newName, setNewName] = useState("id_ed25519_qutty");
+  const [newType, setNewType] = useState<SshKeyType>("ed25519");
+  const [newComment, setNewComment] = useState("");
+  const [creating, setCreating] = useState(false);
+
+  const loadKeys = async () => {
+    setLoading(true);
+    setErr(null);
+    try {
+      setKeys(await props.backend.sshKeys());
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadKeys();
+  }, []);
+
+  const generate = async (e: { preventDefault(): void }) => {
+    e.preventDefault();
+    const invalid = validateKeyGenName(newName);
+    if (invalid) {
+      setErr(invalid);
+      return;
+    }
+    setCreating(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      const created = await props.backend.sshKeyGen({
+        name: newName.trim(),
+        type: newType,
+        ...(newComment.trim() ? { comment: newComment.trim() } : {}),
+      });
+      setNotice(`Generated ${created.keyType} key ${created.privatePath}`);
+      await loadKeys();
+    } catch (e2) {
+      setErr(errorText(e2));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div class="ssh-keys-pane" data-testid="ssh-keys-pane">
+      <div class="host-detail-head">
+        <button type="button" class="btn-quiet" onClick={props.onBack}>
+          ← Back
+        </button>
+        <h3>SSH Key Manager (~/.ssh)</h3>
+      </div>
+      {err && <p class="form-error">{err}</p>}
+      {notice && <p class="ssh-keys-notice">{notice}</p>}
+
+      <form class="ssh-keygen-form" onSubmit={(e) => void generate(e)}>
+        <input
+          type="text"
+          class="text-input"
+          placeholder="Key filename (e.g. id_ed25519_prod)"
+          value={newName}
+          onInput={(e) => setNewName(e.currentTarget.value)}
+          data-testid="ssh-keygen-name"
+        />
+        <select
+          class="text-input"
+          value={newType}
+          onChange={(e) => setNewType(e.currentTarget.value as SshKeyType)}
+          aria-label="Key type"
+        >
+          <option value="ed25519">Ed25519</option>
+          <option value="rsa">RSA 4096</option>
+          <option value="ecdsa">ECDSA</option>
+        </select>
+        <input
+          type="text"
+          class="text-input"
+          placeholder="Comment (optional)"
+          value={newComment}
+          onInput={(e) => setNewComment(e.currentTarget.value)}
+        />
+        <button
+          type="submit"
+          class="btn-primary"
+          disabled={creating}
+          data-testid="ssh-keygen-submit"
+        >
+          {creating ? "Generating…" : "Generate Key"}
+        </button>
+      </form>
+
+      {loading
+        ? <p class="field-hint">Scanning ~/.ssh keys…</p>
+        : keys.length === 0
+        ? (
+          <p class="field-hint">
+            No public keys found in ~/.ssh. Generate an Ed25519 key above.
+          </p>
+        )
+        : (
+          <ul class="ssh-key-list">
+            {keys.map((k) => (
+              <li
+                key={k.publicPath}
+                class="ssh-key-card"
+                data-testid="ssh-key-row"
+              >
+                <div class="ssh-key-head">
+                  <strong>{k.name}</strong>
+                  <span class="tag">{k.keyType}</span>
+                  {k.loadedInAgent && (
+                    <span class="ssh-key-agent-badge">in ssh-agent</span>
+                  )}
+                </div>
+                <div class="ssh-key-meta">
+                  <code>{k.publicPath}</code>
+                  {k.fingerprint && <code>{k.fingerprint}</code>}
+                </div>
+                <div class="pane-actions">
+                  {k.publicKey && (
+                    <button
+                      type="button"
+                      class="btn-quiet"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(k.publicKey!);
+                        setNotice(`Copied public key ${k.name}.pub`);
+                      }}
+                    >
+                      Copy Public Key
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    class="btn-quiet"
+                    onClick={() => {
+                      const cmd = buildCopyIdCommand(
+                        k.publicPath,
+                        props.selectedHost,
+                      );
+                      void navigator.clipboard?.writeText(cmd);
+                      setNotice(`Copied: ${cmd}`);
+                    }}
+                  >
+                    Copy ssh-copy-id
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
     </div>
   );
 }

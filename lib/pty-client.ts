@@ -158,12 +158,25 @@ import {
   type TestRunnerBackend,
 } from "./testing/demo.ts";
 import type testRunnerExtension from "../desktop/test-runner.ts";
+import {
+  type ApiClientBackend,
+  createDemoApiClient,
+} from "./api-client/demo.ts";
+import type apiClientExtension from "../desktop/api-client.ts";
+import { createDemoDb, type DbBackend } from "./db/demo.ts";
+import type dbExtension from "../desktop/db.ts";
+import {
+  type ContainersBackend,
+  createDemoContainers,
+} from "./containers/demo.ts";
+import type containersExtension from "../desktop/containers.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
 import type { RecheckReason } from "./agent/login.ts";
 import { createDemoInstalls, type DemoInstallRun } from "./install-demo.ts";
 import { baseName } from "./ssh-ui.ts";
+import type { SshKeyEntry, SshKeyType } from "./ssh/keys.ts";
 import {
   type AgentRestartPatch,
   AgentSessions,
@@ -466,6 +479,14 @@ export interface PtyBackend {
   sshProbe(
     target: SshTarget,
   ): Promise<import("./remote-machines.ts").RemoteMachineProbe>;
+  /** List `~/.ssh/*.pub` keys and whether each is loaded in `ssh-agent`. */
+  sshKeys(): Promise<SshKeyEntry[]>;
+  /** Generate a new SSH keypair in `~/.ssh/` via `ssh-keygen`. */
+  sshKeyGen(req: {
+    name: string;
+    type?: SshKeyType;
+    comment?: string;
+  }): Promise<SshKeyEntry>;
   /** Progress and completion of every transfer. Subscribe before starting one. */
   onTransfer(cb: (event: SshTransferEvent) => void): () => void;
 
@@ -670,6 +691,12 @@ export interface PtyBackend {
   readonly denext: DenextBackend;
   /** Built-in Integrated Test Runner & Visual Coverage backend (desktop/test-runner.ts; demo: lib/testing/demo.ts). */
   readonly testRunner: TestRunnerBackend;
+  /** Built-in API Client backend (desktop/api-client.ts; demo: lib/api-client/demo.ts). */
+  readonly apiClient: ApiClientBackend;
+  /** Built-in Database Explorer backend (desktop/db.ts; demo: lib/db/demo.ts). */
+  readonly db: DbBackend;
+  /** Built-in Containers & Local Listening Ports backend (desktop/containers.ts; demo: lib/containers/demo.ts). */
+  readonly containers: ContainersBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -977,6 +1004,9 @@ export function createDesktopBackend(
   const testRunner = desktopExtension<typeof testRunnerExtension>(
     "test-runner",
   );
+  const apiClient = desktopExtension<typeof apiClientExtension>("api-client");
+  const db = desktopExtension<typeof dbExtension>("db");
+  const containers = desktopExtension<typeof containersExtension>("containers");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1249,6 +1279,12 @@ export function createDesktopBackend(
     },
     async sshProbe(target) {
       return await ssh.sshProbe({ target });
+    },
+    async sshKeys() {
+      return await ssh.sshKeys({});
+    },
+    async sshKeyGen(req) {
+      return await ssh.sshKeyGen(req);
     },
     async sshForwardAdd(args) {
       return await ssh.sshForwardAdd(args);
@@ -1550,6 +1586,19 @@ export function createDesktopBackend(
     testRunner: {
       testRunnerDiscover: (cwd) => testRunner.testRunnerDiscover({ cwd }),
       testRunnerRun: (req) => testRunner.testRunnerRun(req),
+    },
+    apiClient: {
+      apiSend: (req) => apiClient.apiSend(req),
+    },
+    db: {
+      dbListTables: (conn) => db.dbListTables(conn),
+      dbQuery: (req) => db.dbQuery(req),
+    },
+    containers: {
+      containersSnapshot: () => containers.containersSnapshot({}),
+      containersAction: (req) => containers.containersAction(req),
+      containersLogs: (req) => containers.containersLogs(req),
+      portsKill: (req) => containers.portsKill(req),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2848,6 +2897,8 @@ export function createDemoBackend(): PtyBackend {
     sshCancel: (transferId) => ssh.sshCancel(transferId),
     sshForwards: (target) => ssh.sshForwards(target),
     sshProbe: (target) => ssh.sshProbe(target),
+    sshKeys: () => ssh.sshKeys(),
+    sshKeyGen: (req) => ssh.sshKeyGen(req),
     sshForwardAdd: (args) => ssh.sshForwardAdd(args),
     sshForwardCancel: (args) => ssh.sshForwardCancel(args),
     sshSaveForwards: (args) => ssh.sshSaveForwards(args),
@@ -2918,6 +2969,9 @@ export function createDemoBackend(): PtyBackend {
     agentTools: createDemoAgentTools(),
     denext: createDemoDenext(),
     testRunner: createDemoTestRunner(),
+    apiClient: createDemoApiClient(),
+    db: createDemoDb(),
+    containers: createDemoContainers(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

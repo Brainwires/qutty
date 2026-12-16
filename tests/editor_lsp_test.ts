@@ -181,6 +181,15 @@ Deno.test("LspService: initializes real deno lsp, serves hover, and shuts down c
     }
   } finally {
     await svc.shutdownAll();
-    await Deno.remove(dir, { recursive: true });
+    // On Windows, child process handles can linger briefly after exit (os error 32).
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await Deno.remove(dir, { recursive: true });
+        break;
+      } catch {
+        if (attempt === 4) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
   }
 });

@@ -100,6 +100,12 @@ export interface LaunchMenuProps {
   onDenext?(): void;
   /** Open built-in Test Runner & Coverage tile. */
   onTests?(): void;
+  /** Open built-in API Client tile (REST, GraphQL & WebSocket). */
+  onApi?(): void;
+  /** Open built-in Database Explorer tile (SQLite, PostgreSQL & MySQL). */
+  onDb?(): void;
+  /** Open built-in Containers & Local Listening Ports tile. */
+  onContainers?(): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -551,9 +557,8 @@ export function LaunchMenu(props: LaunchMenuProps) {
           )}
           {(props.sandbox || props.onSourceControl || props.onRmd ||
             props.onRemoteDesktop || props.onFleet || props.onEditor ||
-            props.onDenext || props.onTests) && (
-            <div class="launch-sep" role="separator" />
-          )}
+            props.onDenext || props.onTests || props.onApi || props.onDb ||
+            props.onContainers) && <div class="launch-sep" role="separator" />}
           {props.sandbox && (
             <button
               type="button"
@@ -686,6 +691,48 @@ export function LaunchMenu(props: LaunchMenuProps) {
             >
               <LaunchIcon kind="scm" />
               <span class="menu-label">Test Runner &amp; Coverage</span>
+            </button>
+          )}
+          {props.onApi && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-api"
+              title="Built-in API Client (REST, GraphQL & WebSocket)"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onApi?.()}
+            >
+              <LaunchIcon kind="web" />
+              <span class="menu-label">API Client (REST / GQL / WS)</span>
+            </button>
+          )}
+          {props.onDb && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-db"
+              title="Built-in Database Explorer (SQLite, PostgreSQL & MySQL)"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onDb?.()}
+            >
+              <LaunchIcon kind="connections" />
+              <span class="menu-label">Database Explorer (SQL)</span>
+            </button>
+          )}
+          {props.onContainers && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-containers"
+              title="Built-in Containers (Docker/Podman/OrbStack) & Local Listening Ports"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onContainers?.()}
+            >
+              <LaunchIcon kind="sandbox" />
+              <span class="menu-label">Containers &amp; Dev Ports</span>
             </button>
           )}
         </div>

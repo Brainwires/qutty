@@ -1,0 +1,443 @@
+/**
+ * Built-in API Client Tile (REST, GraphQL & WebSocket — Postman/Bruno replacement).
+ *
+ * Pure helpers for:
+ * - Tile state sanitization & titles (`ApiClientTile`, `sanitizeApiClientTile`, `apiClientTitle`)
+ * - `{{var}}` environment interpolation, query parameter assembly & Auth header synthesis
+ * - `.http` / `.rest` collection parser & serializer (`parseDotHttp`, `serializeDotHttp`)
+ * - `curl` & `fetch()` snippet generators
+ * - HTTP response pretty-formatting and raw `curl -i` response parser
+ *
+ * Client-safe and pure.
+ *
+ * @module
+ */
+
+export type HttpMethod =
+  | "GET"
+  | "POST"
+  | "PUT"
+  | "PATCH"
+  | "DELETE"
+  | "HEAD"
+  | "OPTIONS";
+
+export type ApiRequestMode = "rest" | "graphql" | "websocket";
+
+export interface ApiKeyValue {
+  key: string;
+  value: string;
+  enabled: boolean;
+}
+
+export interface ApiAuthConfig {
+  kind: "none" | "bearer" | "basic" | "apikey";
+  token?: string;
+  username?: string;
+  password?: string;
+  headerName?: string;
+}
+
+export interface ApiRequestSpec {
+  id: string;
+  name: string;
+  mode: ApiRequestMode;
+  method: HttpMethod;
+  url: string;
+  headers: ApiKeyValue[];
+  params: ApiKeyValue[];
+  body: string;
+  graphqlVariables?: string;
+  auth?: ApiAuthConfig;
+}
+
+export interface ApiEnv {
+  id: string;
+  name: string;
+  vars: ApiKeyValue[];
+}
+
+export interface ApiResponseData {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  durationMs: number;
+  sizeBytes: number;
+  headers: Record<string, string>;
+  body: string;
+  contentType?: string;
+  error?: string;
+}
+
+export interface ApiClientTile {
+  cwd?: string;
+  url?: string;
+  mode?: ApiRequestMode;
+}
+
+export const HTTP_METHODS: readonly HttpMethod[] = [
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS",
+];
+
+export const API_COLLECTION_STORAGE_KEY = "qutty.apiClient.collection.v1";
+export const API_ENVS_STORAGE_KEY = "qutty.apiClient.envs.v1";
+
+export function sanitizeApiClientTile(raw: unknown): ApiClientTile | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const cwd = typeof r.cwd === "string" && r.cwd.trim()
+    ? r.cwd.trim().slice(0, 4096)
+    : undefined;
+  const url = typeof r.url === "string" && r.url.trim()
+    ? r.url.trim().slice(0, 2048)
+    : undefined;
+  const mode = r.mode === "rest" || r.mode === "graphql" ||
+      r.mode === "websocket"
+    ? r.mode
+    : undefined;
+  return {
+    ...(cwd ? { cwd } : {}),
+    ...(url ? { url } : {}),
+    ...(mode ? { mode } : {}),
+  };
+}
+
+export function apiClientTitle(tile: ApiClientTile): string {
+  if (tile.url) {
+    try {
+      const u = new URL(tile.url);
+      return `API · ${u.host}`;
+    } catch {
+      return `API · ${tile.url.slice(0, 28)}`;
+    }
+  }
+  return "API Client";
+}
+
+/** Substitute `{{VAR}}` placeholders using enabled environment variables. */
+export function interpolateEnv(
+  input: string,
+  vars: readonly ApiKeyValue[],
+): string {
+  if (!input.includes("{{")) return input;
+  const map = new Map<string, string>();
+  for (const v of vars) {
+    if (v.enabled && v.key.trim()) map.set(v.key.trim(), v.value);
+  }
+  return input.replace(
+    /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g,
+    (match, name) => map.has(name) ? map.get(name)! : match,
+  );
+}
+
+/** Build the resolved URL with enabled query parameters appended. */
+export function buildFinalUrl(
+  rawUrl: string,
+  params: readonly ApiKeyValue[],
+  envVars: readonly ApiKeyValue[],
+): string {
+  const base = interpolateEnv(rawUrl.trim(), envVars);
+  const enabled = params.filter((p) => p.enabled && p.key.trim().length > 0);
+  if (enabled.length === 0) return base;
+  const pairs = enabled.map((p) =>
+    `${encodeURIComponent(interpolateEnv(p.key.trim(), envVars))}=${
+      encodeURIComponent(interpolateEnv(p.value, envVars))
+    }`
+  );
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}${pairs.join("&")}`;
+}
+
+/** Build resolved request headers including Auth configuration and GraphQL JSON content-type. */
+export function buildRequestHeaders(
+  req: Pick<ApiRequestSpec, "mode" | "headers" | "auth">,
+  envVars: readonly ApiKeyValue[],
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const h of req.headers) {
+    if (!h.enabled || !h.key.trim()) continue;
+    out[h.key.trim()] = interpolateEnv(h.value, envVars);
+  }
+  if (req.mode === "graphql") {
+    const hasCt = Object.keys(out).some((k) =>
+      k.toLowerCase() === "content-type"
+    );
+    if (!hasCt) out["Content-Type"] = "application/json";
+  }
+  const auth = req.auth;
+  if (auth && auth.kind !== "none") {
+    if (auth.kind === "bearer" && auth.token) {
+      out["Authorization"] = `Bearer ${interpolateEnv(auth.token, envVars)}`;
+    } else if (auth.kind === "basic" && (auth.username || auth.password)) {
+      const user = interpolateEnv(auth.username ?? "", envVars);
+      const pass = interpolateEnv(auth.password ?? "", envVars);
+      out["Authorization"] = `Basic ${btoa(`${user}:${pass}`)}`;
+    } else if (auth.kind === "apikey" && auth.token) {
+      const header = auth.headerName?.trim() || "X-API-Key";
+      out[header] = interpolateEnv(auth.token, envVars);
+    }
+  }
+  return out;
+}
+
+/** Build the resolved request body (wrapping GraphQL query + JSON variables when in graphql mode). */
+export function buildRequestBody(
+  req: Pick<ApiRequestSpec, "mode" | "method" | "body" | "graphqlVariables">,
+  envVars: readonly ApiKeyValue[],
+): string {
+  if (req.mode === "graphql") {
+    const query = interpolateEnv(req.body, envVars);
+    let variables: unknown = undefined;
+    if (req.graphqlVariables?.trim()) {
+      try {
+        variables = JSON.parse(interpolateEnv(req.graphqlVariables, envVars));
+      } catch {
+        variables = undefined;
+      }
+    }
+    return JSON.stringify(
+      variables !== undefined ? { query, variables } : { query },
+    );
+  }
+  if (req.method === "GET" || req.method === "HEAD") return "";
+  return interpolateEnv(req.body, envVars);
+}
+
+/** Parse a `.http` / `.rest` collection file (separated by `###` headings) into requests. */
+export function parseDotHttp(text: string): ApiRequestSpec[] {
+  const blocks = text.split(/^###\s*/m);
+  const out: ApiRequestSpec[] = [];
+  let idx = 0;
+
+  for (const rawBlock of blocks) {
+    const lines = rawBlock.replace(/\r\n/g, "\n").split("\n");
+    if (lines.length === 0) continue;
+    let name = "";
+    let lineIdx = 0;
+
+    // Optional heading line right after `###`
+    if (
+      lines[0] &&
+      !/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/i.test(lines[0].trim())
+    ) {
+      const first = lines[0].trim();
+      if (first && !first.startsWith("#") && !first.startsWith("//")) {
+        name = first;
+      }
+      lineIdx = 1;
+    }
+
+    while (
+      lineIdx < lines.length &&
+      (!lines[lineIdx].trim() || lines[lineIdx].trim().startsWith("#") ||
+        lines[lineIdx].trim().startsWith("//"))
+    ) {
+      lineIdx++;
+    }
+    if (lineIdx >= lines.length) continue;
+
+    const reqLine = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)/i.exec(
+      lines[lineIdx].trim(),
+    );
+    if (!reqLine) continue;
+    const method = reqLine[1].toUpperCase() as HttpMethod;
+    const url = reqLine[2];
+    lineIdx++;
+
+    const headers: ApiKeyValue[] = [];
+    while (lineIdx < lines.length && lines[lineIdx].trim() !== "") {
+      const hm = /^([^:]+):\s*(.*)$/.exec(lines[lineIdx]);
+      if (hm) {
+        headers.push({ key: hm[1].trim(), value: hm[2].trim(), enabled: true });
+      }
+      lineIdx++;
+    }
+    while (lineIdx < lines.length && lines[lineIdx].trim() === "") lineIdx++;
+    const body = lines.slice(lineIdx).join("\n").trimEnd();
+
+    out.push({
+      id: `req-${idx++}`,
+      name: name || `${method} ${url.slice(0, 36)}`,
+      mode: "rest",
+      method,
+      url,
+      headers,
+      params: [],
+      body,
+    });
+  }
+  return out;
+}
+
+/** Serialize requests into a portable `.http` file compatible with VS Code REST Client. */
+export function serializeDotHttp(requests: readonly ApiRequestSpec[]): string {
+  return requests
+    .map((r) => {
+      const lines = [`### ${r.name}`, `${r.method} ${r.url}`];
+      for (const h of r.headers) {
+        if (h.enabled && h.key.trim()) {
+          lines.push(`${h.key.trim()}: ${h.value}`);
+        }
+      }
+      if (r.body.trim()) {
+        lines.push("", r.body);
+      }
+      return lines.join("\n");
+    })
+    .join("\n\n") + "\n";
+}
+
+function shellQuote(s: string): string {
+  return `'${s.replaceAll("'", "'\\''")}'`;
+}
+
+/** Export a request as a copyable `curl` CLI command. */
+export function generateCurlSnippet(
+  req: ApiRequestSpec,
+  envVars: readonly ApiKeyValue[],
+): string {
+  const url = buildFinalUrl(req.url, req.params, envVars);
+  const method = req.mode === "graphql" ? "POST" : req.method;
+  const headers = buildRequestHeaders(req, envVars);
+  const body = buildRequestBody(req, envVars);
+  const parts = [`curl -X ${method} ${shellQuote(url)}`];
+  for (const [k, v] of Object.entries(headers)) {
+    parts.push(`-H ${shellQuote(`${k}: ${v}`)}`);
+  }
+  if (body) parts.push(`-d ${shellQuote(body)}`);
+  return parts.join(" \\\n  ");
+}
+
+/** Export a request as a copyable JavaScript/TypeScript `fetch()` snippet. */
+export function generateFetchSnippet(
+  req: ApiRequestSpec,
+  envVars: readonly ApiKeyValue[],
+): string {
+  const url = buildFinalUrl(req.url, req.params, envVars);
+  const method = req.mode === "graphql" ? "POST" : req.method;
+  const headers = buildRequestHeaders(req, envVars);
+  const body = buildRequestBody(req, envVars);
+  const init: Record<string, unknown> = { method };
+  if (Object.keys(headers).length > 0) init.headers = headers;
+  if (body) init.body = body;
+  return `const res = await fetch(${JSON.stringify(url)}, ${
+    JSON.stringify(init, null, 2)
+  });\nconst data = await res.text();`;
+}
+
+/** Pretty-print JSON bodies when possible; otherwise return raw text. */
+export function formatResponseBody(body: string, contentType?: string): string {
+  const trimmed = body.trim();
+  if (!trimmed) return "";
+  const looksJson = (contentType && /json/i.test(contentType)) ||
+    trimmed.startsWith("{") || trimmed.startsWith("[");
+  if (!looksJson) return body;
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return body;
+  }
+}
+
+/**
+ * Parse raw HTTP wire output from `curl -i` (handling 1xx / redirect header blocks)
+ * into status code, status text, headers map, and response body.
+ */
+export function parseCurlHttpOutput(raw: string): {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  body: string;
+  contentType?: string;
+} {
+  let rest = raw;
+  let status = 0;
+  let statusText = "";
+  let headers: Record<string, string> = {};
+
+  while (rest.startsWith("HTTP/")) {
+    const splitCrlf = rest.indexOf("\r\n\r\n");
+    const splitLf = rest.indexOf("\n\n");
+    let sepIdx = -1;
+    let sepLen = 4;
+    if (splitCrlf >= 0 && (splitLf < 0 || splitCrlf < splitLf)) {
+      sepIdx = splitCrlf;
+      sepLen = 4;
+    } else if (splitLf >= 0) {
+      sepIdx = splitLf;
+      sepLen = 2;
+    }
+    const headBlock = sepIdx >= 0 ? rest.slice(0, sepIdx) : rest;
+    rest = sepIdx >= 0 ? rest.slice(sepIdx + sepLen) : "";
+    const lines = headBlock.split(/\r?\n/);
+    const statusMatch = /^HTTP\/[\d.]+\s+(\d{3})\s*(.*)$/.exec(lines[0] ?? "");
+    if (statusMatch) {
+      status = Number(statusMatch[1]);
+      statusText = statusMatch[2].trim();
+    }
+    headers = {};
+    for (let i = 1; i < lines.length; i++) {
+      const idx = lines[i].indexOf(":");
+      if (idx > 0) {
+        headers[lines[i].slice(0, idx).trim()] = lines[i].slice(idx + 1).trim();
+      }
+    }
+    // Continue if another HTTP header block follows (e.g. 100 Continue or 3xx redirect)
+    if (!rest.startsWith("HTTP/")) break;
+  }
+
+  const ctEntry = Object.entries(headers).find(([k]) =>
+    k.toLowerCase() === "content-type"
+  );
+  return {
+    status,
+    statusText,
+    headers,
+    body: rest,
+    ...(ctEntry ? { contentType: ctEntry[1] } : {}),
+  };
+}
+
+export function defaultApiRequests(): ApiRequestSpec[] {
+  return [
+    {
+      id: "req-health",
+      name: "GET Local Dev Health",
+      mode: "rest",
+      method: "GET",
+      url: "{{BASE_URL}}/api/health",
+      headers: [{ key: "Accept", value: "application/json", enabled: true }],
+      params: [],
+      body: "",
+    },
+    {
+      id: "req-gql",
+      name: "GraphQL Query Example",
+      mode: "graphql",
+      method: "POST",
+      url: "{{BASE_URL}}/graphql",
+      headers: [],
+      params: [],
+      body: "query Health {\n  __typename\n}",
+      graphqlVariables: '{\n  "limit": 10\n}',
+    },
+  ];
+}
+
+export function defaultApiEnvs(): ApiEnv[] {
+  return [
+    {
+      id: "env-local",
+      name: "Local",
+      vars: [
+        { key: "BASE_URL", value: "http://127.0.0.1:3000", enabled: true },
+      ],
+    },
+  ];
+}

@@ -91,6 +91,16 @@ import {
   TestRunnerBody,
   type TestRunnerTileHooks,
 } from "./test-runner-tile.tsx";
+import { ApiClientBody } from "./api-client-tile.tsx";
+import type { ApiClientBackend } from "../lib/api-client/demo.ts";
+import type { ApiClientTile } from "../lib/api-client/store.ts";
+import { DbTileBody } from "./db-tile.tsx";
+import type { DbBackend } from "../lib/db/demo.ts";
+import type { DbTile } from "../lib/db/format.ts";
+import {
+  ContainersBody,
+  type ContainersTileHooks,
+} from "./containers-tile.tsx";
 import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import type { EditorTile } from "../lib/editor/types.ts";
@@ -132,6 +142,18 @@ interface TileExtras {
   denext?: DenextTileHooks;
   /** What built-in Test Runner tiles (an entry with `tests`) are drawn with (app/test-runner-tile.tsx). */
   tests?: TestRunnerTileHooks;
+  /** What built-in API Client tiles (an entry with `api`) are drawn with (app/api-client-tile.tsx). */
+  api?: {
+    backend: ApiClientBackend;
+    onChange?(id: string, patch: Partial<ApiClientTile>): void;
+  };
+  /** What built-in Database Explorer tiles (an entry with `db`) are drawn with (app/db-tile.tsx). */
+  db?: {
+    backend: DbBackend;
+    onChange?(id: string, patch: Partial<DbTile>): void;
+  };
+  /** What built-in Containers & Ports tiles (an entry with `containers`) are drawn with (app/containers-tile.tsx). */
+  containers?: ContainersTileHooks;
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
   /** A header dragged out of the window may move its tile to another window. */
@@ -295,6 +317,9 @@ export function TileCluster(props: TileClusterProps) {
           editor={props.editor}
           denext={props.denext}
           tests={props.tests}
+          api={props.api}
+          db={props.db}
+          containers={props.containers}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -525,9 +550,27 @@ function TerminalTile(props: TerminalTileProps) {
   const tests = entry.tests && props.tests
     ? { tile: entry.tests, hooks: props.tests }
     : undefined;
+  const api = entry.api && props.api
+    ? {
+      tile: entry.api,
+      backend: props.api.backend,
+      onChange: props.api.onChange,
+    }
+    : undefined;
+  const db = entry.db && props.db
+    ? {
+      tile: entry.db,
+      backend: props.db.backend,
+      onChange: props.db.onChange,
+    }
+    : undefined;
+  const containers = entry.containers && props.containers
+    ? { tile: entry.containers, hooks: props.containers }
+    : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
-  const zoom = web || rmd || vnc || rdp || fleet || editor || denext || tests
+  const zoom = web || rmd || vnc || rdp || fleet || editor || denext || tests ||
+      api || db || containers
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -537,9 +580,9 @@ function TerminalTile(props: TerminalTileProps) {
     ...(agent ? { "--harness": HARNESS_COLORS[agentHarness(entry.chat)] } : {}),
     ...(zoomed ? { "--tile-zoom": String(zoom) } : {}),
   };
-  // A web, agent, scm, rmd, vnc, fleet, editor, denext, or tests tile's body is never scaled: it has no terminal to keep at one size.
+  // A web, agent, scm, rmd, vnc, fleet, editor, denext, tests, api, or containers tile's body is never scaled: it has no terminal to keep at one size.
   const full = web || agent || scm || rmd || vnc || fleet || editor || denext ||
-      tests
+      tests || api || db || containers
     ? null
     : props.full;
   const classes = ["tile", `is-${phase}`];
@@ -551,6 +594,9 @@ function TerminalTile(props: TerminalTileProps) {
   if (editor) classes.push("is-editor");
   if (denext) classes.push("is-denext");
   if (tests) classes.push("is-tests");
+  if (api) classes.push("is-api");
+  if (db) classes.push("is-db");
+  if (containers) classes.push("is-containers");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -716,6 +762,30 @@ function TerminalTile(props: TerminalTileProps) {
               TESTS
             </span>
           )}
+          {entry.api && (
+            <span
+              class="tile-badge tile-badge-api"
+              data-testid="tile-api-badge"
+            >
+              API
+            </span>
+          )}
+          {entry.db && (
+            <span
+              class="tile-badge tile-badge-db"
+              data-testid="tile-db-badge"
+            >
+              DB
+            </span>
+          )}
+          {entry.containers && (
+            <span
+              class="tile-badge tile-badge-containers"
+              data-testid="tile-containers-badge"
+            >
+              PORTS
+            </span>
+          )}
           {entry.sandbox && (
             <span
               class="tile-badge"
@@ -870,6 +940,30 @@ function TerminalTile(props: TerminalTileProps) {
               id={id}
               tile={tests.tile}
               hooks={tests.hooks}
+            />
+          )
+          : api
+          ? (
+            <ApiClientBody
+              tile={api.tile}
+              backend={api.backend}
+              onTileChange={(patch) => api.onChange?.(id, patch)}
+            />
+          )
+          : db
+          ? (
+            <DbTileBody
+              tile={db.tile}
+              backend={db.backend}
+              onTileChange={(patch) => db.onChange?.(id, patch)}
+            />
+          )
+          : containers
+          ? (
+            <ContainersBody
+              id={id}
+              tile={containers.tile}
+              hooks={containers.hooks}
             />
           )
           : (

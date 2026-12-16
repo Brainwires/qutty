@@ -14,6 +14,7 @@
 import type { AgentKind } from "../agent/adapter.ts";
 import type { EditorMode } from "../editor/types.ts";
 import { isTestFramework, type TestFramework } from "../testing/discovery.ts";
+import { type DbEngine, isDbEngine } from "../db/format.ts";
 import type { LayoutPattern } from "../layout/mod.ts";
 import type { TerminalEntry } from "./store.ts";
 
@@ -31,7 +32,10 @@ export type QuttyTemplateTile =
   | { kind: "scm"; cwd?: string }
   | { kind: "fleet"; repo?: string }
   | { kind: "denext"; cwd?: string }
-  | { kind: "tests"; cwd?: string; framework?: TestFramework };
+  | { kind: "tests"; cwd?: string; framework?: TestFramework }
+  | { kind: "api"; url?: string }
+  | { kind: "db"; engine?: DbEngine; label?: string }
+  | { kind: "containers"; tab?: "containers" | "ports" };
 
 export interface QuttyProjectTemplate {
   version: 1;
@@ -186,6 +190,28 @@ export function parseProjectTemplate(
         });
         break;
       }
+      case "api": {
+        const url = safeStr(t.url, 1024);
+        tiles.push({ kind: "api", ...(url ? { url } : {}) });
+        break;
+      }
+      case "db": {
+        const engine = isDbEngine(t.engine) ? t.engine : undefined;
+        const label = safeStr(t.label, 128);
+        tiles.push({
+          kind: "db",
+          ...(engine ? { engine } : {}),
+          ...(label ? { label } : {}),
+        });
+        break;
+      }
+      case "containers": {
+        const tab = t.tab === "ports" || t.tab === "containers"
+          ? t.tab
+          : undefined;
+        tiles.push({ kind: "containers", ...(tab ? { tab } : {}) });
+        break;
+      }
     }
   }
 
@@ -243,6 +269,22 @@ export function buildProjectTemplate(
         kind: "tests",
         ...(t.tests.cwd ? { cwd: t.tests.cwd } : {}),
         ...(t.tests.framework ? { framework: t.tests.framework } : {}),
+      });
+    } else if (t.api) {
+      tiles.push({
+        kind: "api",
+        ...(t.api.url ? { url: t.api.url } : {}),
+      });
+    } else if (t.db) {
+      tiles.push({
+        kind: "db",
+        ...(t.db.engine ? { engine: t.db.engine } : {}),
+        ...(t.db.label ? { label: t.db.label } : {}),
+      });
+    } else if (t.containers) {
+      tiles.push({
+        kind: "containers",
+        ...(t.containers.tab ? { tab: t.containers.tab } : {}),
       });
     } else if (!t.rmd && !t.vnc && !t.ssh) {
       tiles.push({ kind: "terminal", title: t.title });

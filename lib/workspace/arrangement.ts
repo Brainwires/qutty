@@ -44,6 +44,15 @@ import {
   sanitizeTestRunnerTile,
   type TestRunnerTile,
 } from "../testing/discovery.ts";
+import {
+  type ApiClientTile,
+  sanitizeApiClientTile,
+} from "../api-client/store.ts";
+import { type DbTile, sanitizeDbTile } from "../db/format.ts";
+import {
+  type ContainersTile,
+  sanitizeContainersTile,
+} from "../containers/parse.ts";
 
 /** A rect as shares of the area: `x`, `y`, `w`, `h` in 0..1. */
 export interface FracRect {
@@ -86,7 +95,13 @@ export type TileSpec =
   /** A Denext IDE workbench tile. */
   | { kind: "denext"; denext: DenextTile }
   /** A Test Runner & Coverage tile. */
-  | { kind: "tests"; tests: TestRunnerTile };
+  | { kind: "tests"; tests: TestRunnerTile }
+  /** An API Client tile (REST, GraphQL & WebSocket). */
+  | { kind: "api"; api: ApiClientTile }
+  /** A Database Explorer tile (SQLite, PostgreSQL & MySQL). */
+  | { kind: "db"; db: DbTile }
+  /** A Containers & Local Listening Ports tile. */
+  | { kind: "containers"; containers: ContainersTile };
 
 /**
  * One tile of a layout: what it starts and where, and the tile group it opens in (the `key` of
@@ -297,6 +312,18 @@ function specOf(v: Record<string, unknown>): TileSpec | undefined {
       const tests = sanitizeTestRunnerTile(v.tests);
       return tests ? { kind: "tests", tests } : undefined;
     }
+    case "api": {
+      const api = sanitizeApiClientTile(v.api);
+      return api ? { kind: "api", api } : undefined;
+    }
+    case "db": {
+      const db = sanitizeDbTile(v.db);
+      return db ? { kind: "db", db } : undefined;
+    }
+    case "containers": {
+      const containers = sanitizeContainersTile(v.containers);
+      return containers ? { kind: "containers", containers } : undefined;
+    }
     default:
       return undefined;
   }
@@ -452,6 +479,9 @@ export interface TileFacts {
     | "fleet"
     | "denext"
     | "tests"
+    | "api"
+    | "db"
+    | "containers"
   >;
   /** A terminal's profile (none: not a terminal). */
   profile?: TerminalProfile;
@@ -511,6 +541,18 @@ export function tileSpecOf(t: TileFacts): TileSpec | undefined {
   if (entry.tests) {
     const tests = sanitizeTestRunnerTile(entry.tests);
     return tests ? { kind: "tests", tests } : undefined;
+  }
+  if (entry.api) {
+    const api = sanitizeApiClientTile(entry.api);
+    return api ? { kind: "api", api } : undefined;
+  }
+  if (entry.db) {
+    const db = sanitizeDbTile(entry.db);
+    return db ? { kind: "db", db } : undefined;
+  }
+  if (entry.containers) {
+    const containers = sanitizeContainersTile(entry.containers);
+    return containers ? { kind: "containers", containers } : undefined;
   }
   if (!profile || profile.kind === "ssh") return undefined;
   const cwd = pathOf(t.cwd ?? profile.cwd);

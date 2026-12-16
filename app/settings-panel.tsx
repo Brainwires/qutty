@@ -200,6 +200,11 @@ export interface SettingsPanelProps {
   backend: PtyBackend | null;
   /** Settings → General → Take the tour (app/tour.tsx). */
   onTour?: () => void;
+  /** Settings → General → Encrypted Workspace Backup & Sync modal. */
+  onOpenBackup?: () => void;
+  /** Settings → System monitor → Floating Resource Telemetry HUD. */
+  hudEnabled?: boolean;
+  onToggleHud?: (enabled: boolean) => void;
   onClose(): void;
 }
 
@@ -578,6 +583,28 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <SettingsGroup title="Plugins" testid="plugins-section">
           <PluginSettings />
         </SettingsGroup>
+        {props.onOpenBackup && (
+          <SettingsGroup
+            title="Workspace backup & sync"
+            testid="workspace-backup-section"
+          >
+            <div class="field">
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="settings-open-backup"
+                onClick={props.onOpenBackup}
+              >
+                Encrypted Backup &amp; Sync Bundle…
+              </button>
+              <span class="field-hint">
+                Export or restore settings, layouts, bookmarks, SSH hosts, saved
+                prompts, keybinds, themes, and profiles as an AES-256-GCM
+                encrypted .qutty-backup.json bundle.
+              </span>
+            </div>
+          </SettingsGroup>
+        )}
         <SettingsGroup
           title="Diagnostics & crash reports"
           testid="diagnostics-section"
@@ -1045,6 +1072,21 @@ export function SettingsPanel(props: SettingsPanelProps) {
           name={settings.companion.name}
           onChange={props.onMonitor}
         />
+        {props.onToggleHud && (
+          <label class="field field-check">
+            <input
+              type="checkbox"
+              data-testid="setting-monitor-hud"
+              checked={!!props.hudEnabled}
+              onChange={(e) =>
+                props.onToggleHud?.((e.target as HTMLInputElement).checked)}
+            />
+            <span class="field-label">
+              Floating Resource Telemetry HUD (CPU / MEM / GPU &amp; live tile
+              counts)
+            </span>
+          </label>
+        )}
       </SettingsGroup>
     ),
     scm: <ScmSettingsSection settings={settings.scm} onChange={props.onScm} />,

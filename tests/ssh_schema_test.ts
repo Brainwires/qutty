@@ -24,6 +24,8 @@ Deno.test("ssh schema: declared events and methods", () => {
       "sshForwardCancel",
       "sshForwards",
       "sshHosts",
+      "sshKeyGen",
+      "sshKeys",
       "sshList",
       "sshProbe",
       "sshSaveForwards",
