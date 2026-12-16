@@ -249,6 +249,12 @@ function browserMenuEntries(
         ...(view.can.print
           ? [item("print", "Print…", "page", view.print)]
           : []),
+        item(
+          "cdp-inspector-drawer",
+          view.inspectorOpen ? "Close CDP Inspector" : "CDP Inspector Drawer",
+          "devtools",
+          view.toggleInspector,
+        ),
         ...(view.can.cdp
           ? [
             item(
@@ -424,6 +430,24 @@ export function WebToolbar(props: { view: WebTileView }) {
           run={() => openWebDialog({ kind: "extensions" })}
         />
       )}
+      <button
+        type="button"
+        class={`web-btn${view.inspectorOpen ? " is-active" : ""}`}
+        data-testid="web-inspector-btn"
+        aria-label={view.inspectorOpen
+          ? "Close CDP Inspector"
+          : "Open CDP Inspector"}
+        aria-pressed={view.inspectorOpen}
+        title={view.inspectorOpen
+          ? "Close CDP Inspector (⌘⌥I)"
+          : "Open CDP Inspector (⌘⌥I)"}
+        onClick={(e) => {
+          e.stopPropagation();
+          view.toggleInspector();
+        }}
+      >
+        <WebIcon name="devtools" />
+      </button>
       {!isDefaultBrowser && (
         <ToolButton
           testid="web-external"
@@ -1051,6 +1075,14 @@ function CdpBar(props: { view: WebTileView }) {
         }}
       >
         {copied ? "Copied WS" : "Copy WS URL"}
+      </button>
+      <button
+        type="button"
+        class="web-bar-btn"
+        data-testid="web-cdp-drawer-toggle"
+        onClick={view.toggleInspector}
+      >
+        {view.inspectorOpen ? "Hide Drawer" : "Inspector Drawer"}
       </button>
       <button
         type="button"

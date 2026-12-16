@@ -115,6 +115,10 @@ import type { SearchOffer } from "../lib/web/visits.ts";
 import { StartPage } from "./start-page.tsx";
 import { ReaderView } from "./reader-view.tsx";
 import { SourceView } from "./source-view.tsx";
+import {
+  CdpInspectorDrawer,
+  type InspectorDock,
+} from "./cdp-inspector-drawer.tsx";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import {
   buildReaderArticle,
@@ -344,6 +348,12 @@ export interface WebTileView {
   openCdpDevTools(): void;
   openCdpInspectorTile(): void;
   stopCdp(): void;
+  /** Built-in docked CDP Network, Console & Storage Inspector Drawer. */
+  inspectorOpen: boolean;
+  toggleInspector(): void;
+  closeInspector(): void;
+  blurPage(): void;
+  relayoutView(): void;
   /** Pending browser extension permission prompt (Browser Wave 4). */
   extensionPrompt: ExtensionPermissionPrompt | null;
   answerExtensionPermission(allow: boolean): void;
@@ -709,7 +719,12 @@ export function useWebTile(
   const [processInfo, setProcessInfo] = useState<WebProcessInfo | null>(null);
   const [mediaState, setMediaState] = useState<WebMediaState | null>(null);
   const [cdpSession, setCdpSession] = useState<WebCdpSession | null>(null);
+  const cdpSessionRef = useRef<WebCdpSession | null>(null);
+  cdpSessionRef.current = cdpSession;
   const [cdpLoading, setCdpLoading] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspectorOpenRef = useRef(false);
+  inspectorOpenRef.current = inspectorOpen;
   const [extOverlay, setExtOverlay] = useState<ExtensionOverlayState>(
     EMPTY_EXTENSION_OVERLAY,
   );
@@ -1161,7 +1176,9 @@ export function useWebTile(
     const root = hostRef.current?.closest("[data-testid=tile]");
     if (root && !root.contains(document.activeElement)) focusWebTile(id);
     else if (
-      wantsPage && document.activeElement === hostRef.current?.parentElement
+      wantsPage &&
+      document.activeElement ===
+        hostRef.current?.closest("[data-testid=web-body]")
     ) {
       void viewRef.current?.focus();
     }
@@ -1419,6 +1436,37 @@ export function useWebTile(
     setCdpSession(null);
     void viewRef.current?.disableCdp?.().catch(() => {});
   }, []);
+  const relayoutView = useCallback(() => {
+    viewRef.current?.relayout();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => viewRef.current?.relayout());
+    }
+  }, []);
+  const blurPage = useCallback(() => {
+    void viewRef.current?.blur();
+  }, []);
+  const toggleInspector = useCallback(() => {
+    const next = !inspectorOpenRef.current;
+    setInspectorOpen(next);
+    if (next) {
+      const v = viewRef.current;
+      if (
+        v?.enableCdp && !cdpSessionRef.current && engine?.capabilities.cdp &&
+        hooksRef.current?.privateWindow !== true
+      ) {
+        setCdpLoading(true);
+        void v.enableCdp()
+          .then((sess) => setCdpSession(sess))
+          .catch(() => {})
+          .finally(() => setCdpLoading(false));
+      }
+    }
+    relayoutView();
+  }, [engine, relayoutView]);
+  const closeInspector = useCallback(() => {
+    setInspectorOpen(false);
+    relayoutView();
+  }, [relayoutView]);
   const answerExtensionPermission = useCallback((allow: boolean) => {
     const first = extOverlay.prompts[0];
     if (!first) return;
@@ -1611,11 +1659,8 @@ export function useWebTile(
         }
         return;
       case "devTools":
-        if (can.devTools) {
-          void v?.openDevTools().catch((e) =>
-            console.warn("web tile: DevTools", e)
-          );
-        }
+        toChrome();
+        toggleInspector();
         return;
     }
   };
@@ -1716,13 +1761,24 @@ export function useWebTile(
     openCdpDevTools,
     openCdpInspectorTile,
     stopCdp,
+    inspectorOpen,
+    toggleInspector,
+    closeInspector,
+    blurPage,
+    relayoutView,
     extensionPrompt: extOverlay.prompts[0] ?? null,
     answerExtensionPermission,
     ...(mountedView?.nativeId ? { nativeViewId: mountedView.nativeId } : {}),
     print: () => runCommand({ kind: "print" }),
     savePdf,
     pdfSaving,
-    devTools: () => runCommand({ kind: "devTools" }),
+    devTools: () => {
+      if (can.devTools) {
+        void viewRef.current?.openDevTools().catch((e) =>
+          console.warn("web tile: DevTools", e)
+        );
+      }
+    },
     securityInfo,
     certError,
     certErrorBack: () => {
@@ -1930,195 +1986,218 @@ export function useWebTile(
 export function WebBody(props: { view: WebTileView }) {
   const { view } = props;
   const isDefaultBrowser = useIsDefaultBrowser();
+  const [inspectorDock, setInspectorDock] = useState<InspectorDock>("bottom");
   const inset = view.inset;
+  useEffect(() => {
+    view.relayoutView();
+  }, [view.inspectorOpen, inspectorDock, view.relayoutView]);
   return (
     <div
-      class="tile-body web-body"
+      class={`tile-body web-body${
+        view.inspectorOpen
+          ? ` is-inspector-open is-inspector-${inspectorDock}`
+          : ""
+      }`}
       data-testid="web-body"
       data-embeddable={view.embeddable ? "true" : "false"}
       data-load={view.load}
       tabIndex={-1}
     >
-      {/* The engine's own element: nothing else renders into it. */}
-      <div
-        class="web-view"
-        ref={view.hostRef}
-        data-native-web={view.native && view.embeddable ? "true" : undefined}
-        style={inset
-          ? {
-            top: `${inset.top}px`,
-            right: `${inset.right}px`,
-            bottom: `${inset.bottom}px`,
-            left: `${inset.left}px`,
-          }
-          : undefined}
-      />
-      {view.blank && (
+      <div class="web-stage">
+        {/* The engine's own element: nothing else renders into it. */}
         <div
-          class="web-blank"
-          data-testid="web-blank"
-          aria-label="Blank page"
+          class="web-view"
+          ref={view.hostRef}
+          data-native-web={view.native && view.embeddable ? "true" : undefined}
+          style={inset
+            ? {
+              top: `${inset.top}px`,
+              right: `${inset.right}px`,
+              bottom: `${inset.bottom}px`,
+              left: `${inset.left}px`,
+            }
+            : undefined}
         />
-      )}
-      {view.startPage && <StartPage view={view} />}
-      {view.reader.status !== "off" && <ReaderView view={view} />}
-      {view.source.status !== "off" && <SourceView view={view} />}
-      {view.safeBrowsingWarning && (() => {
-        const copy = safeBrowsingCopy(view.safeBrowsingWarning.kind);
-        return (
+        {view.blank && (
           <div
-            class="web-https-warning web-safe-browsing-warning"
-            data-testid="safe-browsing-warning"
+            class="web-blank"
+            data-testid="web-blank"
+            aria-label="Blank page"
+          />
+        )}
+        {view.startPage && <StartPage view={view} />}
+        {view.reader.status !== "off" && <ReaderView view={view} />}
+        {view.source.status !== "off" && <SourceView view={view} />}
+        {view.safeBrowsingWarning && (() => {
+          const copy = safeBrowsingCopy(view.safeBrowsingWarning.kind);
+          return (
+            <div
+              class="web-https-warning web-safe-browsing-warning"
+              data-testid="safe-browsing-warning"
+              role="alertdialog"
+              aria-label={copy.title}
+            >
+              <div class="web-https-warning-card">
+                <div class="web-https-warning-head">
+                  <WebIcon name="warn" size={18} />
+                  <h2>{copy.title}</h2>
+                </div>
+                <p>
+                  <strong>{view.safeBrowsingWarning.host}</strong> —{" "}
+                  {copy.detail}
+                </p>
+                <div class="web-https-warning-actions">
+                  <button
+                    type="button"
+                    class="btn-primary"
+                    data-testid="safe-browsing-back"
+                    onClick={view.safeBrowsingBack}
+                  >
+                    Back to safety
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-quiet"
+                    data-testid="safe-browsing-proceed"
+                    onClick={view.safeBrowsingProceed}
+                  >
+                    Proceed anyway (unsafe)
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+        {view.httpsWarning && (
+          <div
+            class="web-https-warning"
+            data-testid="web-https-warning"
             role="alertdialog"
-            aria-label={copy.title}
+            aria-label="HTTPS-Only Mode warning"
           >
             <div class="web-https-warning-card">
               <div class="web-https-warning-head">
                 <WebIcon name="warn" size={18} />
-                <h2>{copy.title}</h2>
+                <h2>HTTPS-Only Mode: Secure connection unavailable</h2>
               </div>
               <p>
-                <strong>{view.safeBrowsingWarning.host}</strong> — {copy.detail}
+                <strong>{view.httpsWarning.host}</strong>{" "}
+                does not support a secure HTTPS connection. Information you
+                enter or view on an unencrypted HTTP page can be seen by others
+                on the network.
               </p>
+              {view.httpsWarning.error && (
+                <p class="web-https-warning-err">{view.httpsWarning.error}</p>
+              )}
               <div class="web-https-warning-actions">
                 <button
                   type="button"
                   class="btn-primary"
-                  data-testid="safe-browsing-back"
-                  onClick={view.safeBrowsingBack}
+                  data-testid="https-warning-back"
+                  onClick={view.httpsWarningBack}
                 >
-                  Back to safety
+                  Go Back
                 </button>
                 <button
                   type="button"
                   class="btn-quiet"
-                  data-testid="safe-browsing-proceed"
-                  onClick={view.safeBrowsingProceed}
+                  data-testid="https-warning-continue"
+                  onClick={view.httpsWarningContinue}
                 >
-                  Proceed anyway (unsafe)
+                  Continue to HTTP Site
                 </button>
               </div>
             </div>
           </div>
-        );
-      })()}
-      {view.httpsWarning && (
-        <div
-          class="web-https-warning"
-          data-testid="web-https-warning"
-          role="alertdialog"
-          aria-label="HTTPS-Only Mode warning"
-        >
-          <div class="web-https-warning-card">
-            <div class="web-https-warning-head">
-              <WebIcon name="warn" size={18} />
-              <h2>HTTPS-Only Mode: Secure connection unavailable</h2>
-            </div>
-            <p>
-              <strong>{view.httpsWarning.host}</strong>{" "}
-              does not support a secure HTTPS connection. Information you enter
-              or view on an unencrypted HTTP page can be seen by others on the
-              network.
-            </p>
-            {view.httpsWarning.error && (
-              <p class="web-https-warning-err">{view.httpsWarning.error}</p>
-            )}
-            <div class="web-https-warning-actions">
-              <button
-                type="button"
-                class="btn-primary"
-                data-testid="https-warning-back"
-                onClick={view.httpsWarningBack}
-              >
-                Go Back
-              </button>
-              <button
-                type="button"
-                class="btn-quiet"
-                data-testid="https-warning-continue"
-                onClick={view.httpsWarningContinue}
-              >
-                Continue to HTTP Site
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {view.recoveredNotice && (
-        <div
-          class="web-recovered-banner"
-          data-testid="web-recovered-banner"
-          role="status"
-        >
-          <span>{view.recoveredNotice}</span>
-          <button
-            type="button"
-            class="btn-quiet"
-            onClick={view.dismissRecoveredNotice}
+        )}
+        {view.recoveredNotice && (
+          <div
+            class="web-recovered-banner"
+            data-testid="web-recovered-banner"
+            role="status"
           >
-            Dismiss
-          </button>
-        </div>
-      )}
-      {view.certError && <CertErrorCard view={view} />}
-      {view.restarting && (
-        <div
-          class="web-https-warning web-crashed"
-          data-testid="web-restarting"
-          role="status"
-        >
-          <div class="web-https-warning-card">
-            <div class="web-https-warning-head">
-              <WebIcon name="warn" size={18} />
-              <h2>Restarting isolated tab process…</h2>
-            </div>
-            <p>
-              This tab's renderer process exited (
-              <code>{view.restarting.reason}</code>). Spawning a fresh isolated
-              process automatically (attempt {view.restarting.attempt} of{" "}
-              {view.restarting.maxAttempts}). Your other tabs were not affected.
-            </p>
-            <div class="web-https-warning-actions">
-              <button
-                type="button"
-                class="btn-quiet"
-                data-testid="web-restarting-cancel"
-                onClick={view.cancelAutoRestart}
-              >
-                Stop Auto-Restart
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {view.crashed && <CrashRecoveryCard view={view} />}
-      {!view.embeddable && !view.blank && !view.startPage && !view.pending && (
-        <div class="web-notice" data-testid="web-notice">
-          {view.native
-            ? (
-              <p>
-                <strong>{hostLabel(view.url)}</strong>{" "}
-                can't be shown in a tile.{view.failed ? ` ${view.failed}` : ""}
-              </p>
-            )
-            : (
-              <p>
-                <strong>{hostLabel(view.url)}</strong>{" "}
-                can't be shown in a tile yet: Qutty tiles show local development
-                pages (localhost, *.localhost, *.test) for now.
-              </p>
-            )}
-          {!isDefaultBrowser && (
+            <span>{view.recoveredNotice}</span>
             <button
               type="button"
-              class="btn-primary"
-              data-testid="web-notice-open"
-              onClick={view.openExternal}
+              class="btn-quiet"
+              onClick={view.dismissRecoveredNotice}
             >
-              Open in default browser
+              Dismiss
             </button>
+          </div>
+        )}
+        {view.certError && <CertErrorCard view={view} />}
+        {view.restarting && (
+          <div
+            class="web-https-warning web-crashed"
+            data-testid="web-restarting"
+            role="status"
+          >
+            <div class="web-https-warning-card">
+              <div class="web-https-warning-head">
+                <WebIcon name="warn" size={18} />
+                <h2>Restarting isolated tab process…</h2>
+              </div>
+              <p>
+                This tab's renderer process exited (
+                <code>{view.restarting.reason}</code>). Spawning a fresh
+                isolated process automatically (attempt{" "}
+                {view.restarting.attempt} of{" "}
+                {view.restarting.maxAttempts}). Your other tabs were not
+                affected.
+              </p>
+              <div class="web-https-warning-actions">
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  data-testid="web-restarting-cancel"
+                  onClick={view.cancelAutoRestart}
+                >
+                  Stop Auto-Restart
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        {view.crashed && <CrashRecoveryCard view={view} />}
+        {!view.embeddable && !view.blank && !view.startPage && !view.pending &&
+          (
+            <div class="web-notice" data-testid="web-notice">
+              {view.native
+                ? (
+                  <p>
+                    <strong>{hostLabel(view.url)}</strong>{" "}
+                    can't be shown in a tile.{view.failed
+                      ? ` ${view.failed}`
+                      : ""}
+                  </p>
+                )
+                : (
+                  <p>
+                    <strong>{hostLabel(view.url)}</strong>{" "}
+                    can't be shown in a tile yet: Qutty tiles show local
+                    development pages (localhost, *.localhost, *.test) for now.
+                  </p>
+                )}
+              {!isDefaultBrowser && (
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-testid="web-notice-open"
+                  onClick={view.openExternal}
+                >
+                  Open in default browser
+                </button>
+              )}
+            </div>
           )}
-        </div>
+      </div>
+      {view.inspectorOpen && (
+        <CdpInspectorDrawer
+          view={view}
+          dock={inspectorDock}
+          onDockChange={setInspectorDock}
+        />
       )}
     </div>
   );
