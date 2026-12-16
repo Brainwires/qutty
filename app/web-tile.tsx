@@ -2399,35 +2399,35 @@ export function WebBody(props: { view: WebTileView }) {
         )}
         {!view.embeddable && !view.blank && !view.startPage && !view.pending &&
           !view.sleeping && (
-            <div class="web-notice" data-testid="web-notice">
-              {view.native
-                ? (
-                  <p>
-                    <strong>{hostLabel(view.url)}</strong>{" "}
-                    can't be shown in a tile.{view.failed
-                      ? ` ${view.failed}`
-                      : ""}
-                  </p>
-                )
-                : (
-                  <p>
-                    <strong>{hostLabel(view.url)}</strong>{" "}
-                    can't be shown in a tile yet: Qutty tiles show local
-                    development pages (localhost, *.localhost, *.test) for now.
-                  </p>
-                )}
-              {!isDefaultBrowser && (
-                <button
-                  type="button"
-                  class="btn-primary"
-                  data-testid="web-notice-open"
-                  onClick={view.openExternal}
-                >
-                  Open in default browser
-                </button>
+          <div class="web-notice" data-testid="web-notice">
+            {view.native
+              ? (
+                <p>
+                  <strong>{hostLabel(view.url)}</strong>{" "}
+                  can't be shown in a tile.{view.failed
+                    ? ` ${view.failed}`
+                    : ""}
+                </p>
+              )
+              : (
+                <p>
+                  <strong>{hostLabel(view.url)}</strong>{" "}
+                  can't be shown in a tile yet: Qutty tiles show local
+                  development pages (localhost, *.localhost, *.test) for now.
+                </p>
               )}
-            </div>
-          )}
+            {!isDefaultBrowser && (
+              <button
+                type="button"
+                class="btn-primary"
+                data-testid="web-notice-open"
+                onClick={view.openExternal}
+              >
+                Open in default browser
+              </button>
+            )}
+          </div>
+        )}
       </div>
       {view.inspectorOpen && (
         <CdpInspectorDrawer
