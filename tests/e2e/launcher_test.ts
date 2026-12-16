@@ -253,12 +253,20 @@ suite("launcher", (test) => {
       2000,
       "first row focused",
     );
+    const lastRow = await app.eval((sel: string) => {
+      const items = document.querySelectorAll<HTMLElement>(
+        `${sel} [role=menuitem]`,
+      );
+      const last = items[items.length - 1];
+      return last?.dataset.testid ?? "";
+    }, MENU);
+    assert(lastRow && lastRow !== "sub:web", "menu has a distinct last row");
     await app.press("ArrowUp");
-    assertEquals(await focusedItem(app), "launch-editor", "↑ wraps");
+    assertEquals(await focusedItem(app), lastRow, "↑ wraps");
     await app.press("ArrowDown");
     assertEquals(await focusedItem(app), "sub:web", "↓ wraps back");
     await app.press("End");
-    assertEquals(await focusedItem(app), "launch-editor");
+    assertEquals(await focusedItem(app), lastRow);
     await app.press("Home");
     await app.press("ArrowDown");
     assertEquals(await focusedItem(app), "sub:shell");
