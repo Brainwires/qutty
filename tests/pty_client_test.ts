@@ -158,6 +158,7 @@ Deno.test("desktop: kind, extension name, and no bridge traffic at creation", ()
     "updates",
     "agentTools",
     "denext",
+    "test-runner",
     "session",
     "scm",
     "downloads",

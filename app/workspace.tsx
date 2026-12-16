@@ -173,6 +173,7 @@ import type { RdpTile, VncTile } from "../lib/remote/store.ts";
 import type { FleetSnapshotView, FleetTile } from "../lib/fleet/types.ts";
 import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
 import type { DenextTile } from "../lib/denext/project.ts";
+import type { TestRunnerTile } from "../lib/testing/discovery.ts";
 import {
   buildUpdateActionPlan,
   type UpdateActionKind,
@@ -476,7 +477,7 @@ function WorkspaceView() {
       !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id) &&
       !isRdpTile(after.terminals, id) &&
       !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id) &&
-      !isDenextTile(after.terminals, id)
+      !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -496,7 +497,8 @@ function WorkspaceView() {
       isRdpTile(stateRef.current.terminals, id) ||
       isFleetTile(stateRef.current.terminals, id) ||
       isEditorTile(stateRef.current.terminals, id) ||
-      isDenextTile(stateRef.current.terminals, id)
+      isDenextTile(stateRef.current.terminals, id) ||
+      isTestsTile(stateRef.current.terminals, id)
     ) {
       /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
@@ -522,12 +524,16 @@ function WorkspaceView() {
 
   /** Open a built-in VS Code-style Editor tile (Code, Markdown Preview, Markdown WYSIWYG, Hex). */
   const openEditorTile = useCallback(
-    (opts: { path?: string; mode?: EditorMode; root?: string } = {}) => {
+    (
+      opts: { path?: string; mode?: EditorMode; root?: string; line?: number } =
+        {},
+    ) => {
       const focused = stateRef.current.focusedId;
       const focusedCwd = focused ? tileCwds[focused]?.cwd : undefined;
       const editor: EditorTile = {
         ...(opts.path ? { path: opts.path } : {}),
         ...(opts.mode ? { mode: opts.mode } : {}),
+        ...(opts.line ? { line: opts.line } : {}),
         ...(opts.root
           ? { root: opts.root }
           : focusedCwd
@@ -557,6 +563,28 @@ function WorkspaceView() {
       };
       const id = `t${++seqRef.current}`;
       run({ type: "add", id, now: Date.now(), denext });
+      return id;
+    },
+    [run, tileCwds],
+  );
+
+  /** Open a built-in Integrated Test Runner & Visual Coverage tile. */
+  const openTestsTile = useCallback(
+    (opts: TestRunnerTile = {}) => {
+      const focused = stateRef.current.focusedId;
+      const focusedCwd = (focused ? tileCwds[focused]?.cwd : undefined) ??
+        stateRef.current.worktree?.path;
+      const tests: TestRunnerTile = {
+        ...(opts.cwd
+          ? { cwd: opts.cwd }
+          : focusedCwd
+          ? { cwd: focusedCwd }
+          : {}),
+        ...(opts.framework ? { framework: opts.framework } : {}),
+        tab: opts.tab ?? "tests",
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), tests });
       return id;
     },
     [run, tileCwds],
@@ -1435,7 +1463,7 @@ function WorkspaceView() {
       // Prefer any live terminal tile (newest first) that has output in its buffer.
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
         !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
-        !t.editor && !t.denext
+        !t.editor && !t.denext && !t.tests
       );
       for (const term of terms) {
         const text = mgr.recentOutput(term.id, 150);
@@ -1958,7 +1986,8 @@ function WorkspaceView() {
           : undefined;
         if (
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
-          !entry.vnc && !entry.fleet && !entry.editor && !entry.denext
+          !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
+          !entry.tests
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -2815,6 +2844,14 @@ function WorkspaceView() {
         run: () => openDenextTile({ tab: "routes" }),
       },
       {
+        id: "tests-open-runner",
+        title: "New Test Runner & Coverage Tile",
+        category: "Terminal",
+        keywords:
+          "tests runner coverage lcov deno vitest jest cargo pytest unit",
+        run: () => openTestsTile({ tab: "tests" }),
+      },
+      {
         id: "tmux-control-attach",
         title: "Attach tmux Control Mode (tmux -CC)",
         category: "Terminal",
@@ -2876,6 +2913,11 @@ function WorkspaceView() {
                 openFleetTile();
               } else if (tile.kind === "denext") {
                 openDenextTile({ cwd: tile.cwd ?? cwd });
+              } else if (tile.kind === "tests") {
+                openTestsTile({
+                  cwd: tile.cwd ?? cwd,
+                  ...(tile.framework ? { framework: tile.framework } : {}),
+                });
               } else if (tile.kind === "agent") {
                 void agentTiles.openCoding({
                   folder: tile.cwd ?? cwd,
@@ -3136,6 +3178,7 @@ function WorkspaceView() {
           onFleet: () => openFleetTile({ tab: "overview" }),
           onEditor: () => openEditorTile({ mode: "code" }),
           onDenext: () => openDenextTile({ tab: "routes" }),
+          onTests: () => openTestsTile({ tab: "tests" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
           acpProviders: state.settings.acpProviders,
@@ -3358,11 +3401,26 @@ function WorkspaceView() {
                 onOpenUrl: (url) => openWebTile(url),
               }
               : undefined}
+            tests={manager
+              ? {
+                backend: manager.backend.testRunner,
+                onChange: (id, patch) =>
+                  run({ type: "updateTests", id, patch }),
+                onOpenFile: (path, root, line) =>
+                  openEditorTile({
+                    path,
+                    ...(root ? { root } : {}),
+                    ...(line ? { line } : {}),
+                    mode: "code",
+                  }),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
                   !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
                   !entry.fleet &&
-                  !entry.editor && !entry.denext && !entry.sandbox
+                  !entry.editor && !entry.denext && !entry.tests &&
+                  !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -3399,7 +3457,7 @@ function WorkspaceView() {
               <>
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
                   !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
-                  !entry.editor && !entry.denext && (
+                  !entry.editor && !entry.denext && !entry.tests && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -3424,7 +3482,7 @@ function WorkspaceView() {
             renderOverlay={(entry, focused) => {
               const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
                 !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
-                !entry.denext;
+                !entry.denext && !entry.tests;
               const sendPromptToAgent = (prompt: string) => {
                 const target = [...stateRef.current.terminals].reverse().find(
                   (t) => t.chat,
@@ -4037,6 +4095,14 @@ function isDenextTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.denext !== undefined);
+}
+
+/** Whether tile `id` is a built-in Test Runner & Coverage tile (no terminal). */
+function isTestsTile(
+  terminals: readonly { id: string; tests?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.tests !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

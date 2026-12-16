@@ -87,6 +87,10 @@ import { VncBody, type VncTileHooks } from "./vnc-tile.tsx";
 import { RdpBody, type RdpTileHooks } from "./rdp-tile.tsx";
 import { FleetBody, type FleetTileHooks } from "./fleet-tile.tsx";
 import { DenextBody, type DenextTileHooks } from "./denext-tile.tsx";
+import {
+  TestRunnerBody,
+  type TestRunnerTileHooks,
+} from "./test-runner-tile.tsx";
 import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import type { EditorTile } from "../lib/editor/types.ts";
@@ -126,6 +130,8 @@ interface TileExtras {
   };
   /** What built-in Denext IDE tiles (an entry with `denext`) are drawn with (app/denext-tile.tsx). */
   denext?: DenextTileHooks;
+  /** What built-in Test Runner tiles (an entry with `tests`) are drawn with (app/test-runner-tile.tsx). */
+  tests?: TestRunnerTileHooks;
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
   /** A header dragged out of the window may move its tile to another window. */
@@ -288,6 +294,7 @@ export function TileCluster(props: TileClusterProps) {
           fleet={props.fleet}
           editor={props.editor}
           denext={props.denext}
+          tests={props.tests}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -514,9 +521,13 @@ function TerminalTile(props: TerminalTileProps) {
   const denext = entry.denext && props.denext
     ? { tile: entry.denext, hooks: props.denext }
     : undefined;
+  // A built-in Test Runner & Coverage tile (no terminal either).
+  const tests = entry.tests && props.tests
+    ? { tile: entry.tests, hooks: props.tests }
+    : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
-  const zoom = web || rmd || vnc || rdp || fleet || editor || denext
+  const zoom = web || rmd || vnc || rdp || fleet || editor || denext || tests
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -526,8 +537,9 @@ function TerminalTile(props: TerminalTileProps) {
     ...(agent ? { "--harness": HARNESS_COLORS[agentHarness(entry.chat)] } : {}),
     ...(zoomed ? { "--tile-zoom": String(zoom) } : {}),
   };
-  // A web, agent, scm, rmd, vnc, fleet, editor, or denext tile's body is never scaled: it has no terminal to keep at one size.
-  const full = web || agent || scm || rmd || vnc || fleet || editor || denext
+  // A web, agent, scm, rmd, vnc, fleet, editor, denext, or tests tile's body is never scaled: it has no terminal to keep at one size.
+  const full = web || agent || scm || rmd || vnc || fleet || editor || denext ||
+      tests
     ? null
     : props.full;
   const classes = ["tile", `is-${phase}`];
@@ -538,6 +550,7 @@ function TerminalTile(props: TerminalTileProps) {
   if (fleet) classes.push("is-fleet");
   if (editor) classes.push("is-editor");
   if (denext) classes.push("is-denext");
+  if (tests) classes.push("is-tests");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -695,6 +708,14 @@ function TerminalTile(props: TerminalTileProps) {
               DENEXT
             </span>
           )}
+          {entry.tests && (
+            <span
+              class="tile-badge tile-badge-tests"
+              data-testid="tile-tests-badge"
+            >
+              TESTS
+            </span>
+          )}
           {entry.sandbox && (
             <span
               class="tile-badge"
@@ -841,6 +862,14 @@ function TerminalTile(props: TerminalTileProps) {
               id={id}
               tile={denext.tile}
               hooks={denext.hooks}
+            />
+          )
+          : tests
+          ? (
+            <TestRunnerBody
+              id={id}
+              tile={tests.tile}
+              hooks={tests.hooks}
             />
           )
           : (

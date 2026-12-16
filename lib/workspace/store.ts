@@ -100,6 +100,11 @@ import {
   sanitizeDenextTile,
 } from "../denext/project.ts";
 import {
+  sanitizeTestRunnerTile,
+  type TestRunnerTile,
+  testRunnerTitle,
+} from "../testing/discovery.ts";
+import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
   sanitizeWorktreeMark,
@@ -286,6 +291,8 @@ export interface TerminalEntry extends TileSignals {
   editor?: EditorTile;
   /** Set for a built-in Denext IDE workbench tile (app/denext-tile.tsx), no PTY. */
   denext?: DenextTile;
+  /** Set for a built-in Test Runner & Coverage tile (app/test-runner-tile.tsx), no PTY. */
+  tests?: TestRunnerTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -468,6 +475,8 @@ export type WorkspaceAction =
     editor?: EditorTile;
     /** A built-in Denext IDE workbench tile (no PTY). */
     denext?: DenextTile;
+    /** A built-in Test Runner & Coverage tile (no PTY). */
+    tests?: TestRunnerTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -484,6 +493,8 @@ export type WorkspaceAction =
   | { type: "updateEditor"; id: string; patch: Partial<EditorTile> }
   /** Update a Denext IDE tile's project directory / tab & sync its tile header title. */
   | { type: "updateDenext"; id: string; patch: Partial<DenextTile> }
+  /** Update a Test Runner tile's project directory / framework / tab & sync its tile header title. */
+  | { type: "updateTests"; id: string; patch: Partial<TestRunnerTile> }
   /**
    * A tile moved here from another window (lib/workspace/tile-move.ts): its entry under its new
    * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`;
@@ -1319,6 +1330,10 @@ function reduceCore(
       const denext = web || chat || scm || rmd || vnc || rdp || fleet || editor
         ? undefined
         : sanitizeDenextTile(action.denext);
+      const tests = web || chat || scm || rmd || vnc || rdp || fleet ||
+          editor || denext
+        ? undefined
+        : sanitizeTestRunnerTile(action.tests);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1340,6 +1355,8 @@ function reduceCore(
             ? editorTitle(editor)
             : denext
             ? denextTitle(denext)
+            : tests
+            ? testRunnerTitle(tests)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1358,6 +1375,7 @@ function reduceCore(
         ...(fleet ? { fleet } : {}),
         ...(editor ? { editor } : {}),
         ...(denext ? { denext } : {}),
+        ...(tests ? { tests } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.
@@ -1450,6 +1468,23 @@ function reduceCore(
             ...t,
             denext: nextDenext,
             title: denextTitle(nextDenext),
+          };
+        }),
+      };
+    }
+    case "updateTests": {
+      return {
+        ...state,
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id || !t.tests) return t;
+          const nextTests = sanitizeTestRunnerTile({
+            ...t.tests,
+            ...action.patch,
+          }) ?? t.tests;
+          return {
+            ...t,
+            tests: nextTests,
+            title: testRunnerTitle(nextTests),
           };
         }),
       };

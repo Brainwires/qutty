@@ -204,6 +204,8 @@ export default {
         "./desktop/agent-tools.ts",
         // Built-in Denext IDE workbench tile (`desktop/denext.ts`): project inspection, route/extension explorer, and safe task runner.
         "./desktop/denext.ts",
+        // Built-in Integrated Test Runner & Visual Coverage tile (`desktop/test-runner.ts`).
+        "./desktop/test-runner.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It
