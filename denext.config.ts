@@ -196,6 +196,8 @@ export default {
         "./desktop/fleet.ts",
         // Built-in VS Code-style Code / Markdown Preview / Markdown WYSIWYG / Hex Editor (`desktop/editor.ts`).
         "./desktop/editor.ts",
+        // Built-in Editor Language Server Protocol (LSP) stdio client (`desktop/lsp.ts`).
+        "./desktop/lsp.ts",
         // Built-in Brainwires Install & Update Manager for Qutty, Denext (CLI + Runtime), and Fleet (`desktop/updates.ts`).
         "./desktop/updates.ts",
         // Coding tile verification gates & project slash-commands / skills / rules discovery (`desktop/agent-tools.ts`).

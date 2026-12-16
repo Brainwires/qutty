@@ -15,7 +15,21 @@ import {
   type EditorFileData,
   isBinaryBytes,
 } from "../lib/editor/types.ts";
-import { findInText, type FindOptions } from "../lib/editor/syntax.ts";
+import { findInText } from "../lib/editor/syntax.ts";
+import {
+  applyReplaceInText,
+  matchesGlobList,
+  type ProjectReplaceApplyResult,
+  type ProjectReplaceFilePreview,
+  type ProjectReplacePreview,
+  type ProjectSearchOptions,
+  splitGlobs,
+} from "../lib/editor/replace.ts";
+import {
+  detectFormatterCommand,
+  type EditorFormatResult,
+  formatFallback,
+} from "../lib/editor/format.ts";
 import {
   classifyReferenceLine,
   type EditorReference,
@@ -42,6 +56,7 @@ const SKIP_DIRS = new Set([
   ".deno",
 ]);
 const dec = new TextDecoder();
+const enc = new TextEncoder();
 
 function bytesToBase64(bytes: Uint8Array): string {
   let bin = "";
@@ -234,13 +249,21 @@ export class EditorService {
   async search(
     root: string,
     query: string,
-    opts: FindOptions = {},
+    opts: ProjectSearchOptions = {},
   ): Promise<ProjectSearchHit[]> {
     if (!isAbsolutePath(root)) throw new Error("Root must be absolute");
     if (!query.trim()) return [];
     const rg = await resolveProgram("rg");
     if (rg) {
       try {
+        const globArgs: string[] = [];
+        for (const g of splitGlobs(opts.include)) {
+          globArgs.push("-g", g);
+        }
+        for (const g of splitGlobs(opts.exclude)) {
+          const clean = g.startsWith("!") ? g : `!${g}`;
+          globArgs.push("-g", clean);
+        }
         const args = [
           "--json",
           "--no-heading",
@@ -251,6 +274,7 @@ export class EditorService {
           ...(opts.caseSensitive ? ["-s"] : ["-i"]),
           ...(opts.wholeWord ? ["-w"] : []),
           ...(opts.regex ? [] : ["-F"]),
+          ...globArgs,
           "--",
           query,
           ".",
@@ -274,6 +298,7 @@ export class EditorService {
                 /^\.\//,
                 "",
               );
+              if (!matchesGlobList(rel, opts.include, opts.exclude)) continue;
               const lineNum = Number(ev.data?.line_number ?? 1);
               const sub = ev.data?.submatches?.[0];
               const col = typeof sub?.start === "number" ? sub.start + 1 : 1;
@@ -300,6 +325,7 @@ export class EditorService {
     const hits: ProjectSearchHit[] = [];
     for (const rel of rels) {
       if (hits.length >= MAX_SEARCH_HITS) break;
+      if (!matchesGlobList(rel, opts.include, opts.exclude)) continue;
       const full = joinLike(root, rel);
       try {
         const st = await Deno.stat(full);
@@ -322,6 +348,143 @@ export class EditorService {
       } catch { /* skip unreadable */ }
     }
     return hits;
+  }
+
+  /**
+   * Compute a dry-run project-wide Search & Replace preview (with glob filters and
+   * line-level before/after diff hunks) without modifying any files on disk.
+   */
+  async replacePreview(
+    root: string,
+    query: string,
+    replacement: string,
+    opts: ProjectSearchOptions = {},
+  ): Promise<ProjectReplacePreview> {
+    if (!isAbsolutePath(root)) throw new Error("Root must be absolute");
+    if (!query) return { files: [], totalMatches: 0, truncated: false };
+    const rels = await this.listFiles(root);
+    const files: ProjectReplaceFilePreview[] = [];
+    let totalMatches = 0;
+    let truncated = false;
+    const maxFiles = 120;
+
+    for (const rel of rels) {
+      if (!matchesGlobList(rel, opts.include, opts.exclude)) continue;
+      const full = joinLike(root, rel);
+      try {
+        const st = await Deno.stat(full);
+        if (!st.isFile || st.size > MAX_SEARCH_FILE_BYTES) continue;
+        const bytes = await Deno.readFile(full);
+        if (isBinaryBytes(bytes, full)) continue;
+        const text = dec.decode(bytes);
+        const res = applyReplaceInText(text, query, replacement, opts, 8);
+        if (res.count === 0) continue;
+        if (files.length >= maxFiles) {
+          truncated = true;
+          break;
+        }
+        totalMatches += res.count;
+        files.push({
+          path: full,
+          relPath: rel,
+          matchCount: res.count,
+          hunks: res.hunks,
+        });
+      } catch { /* skip unreadable */ }
+    }
+    return { files, totalMatches, truncated };
+  }
+
+  /**
+   * Atomically apply project-wide Search & Replace to the user-selected file paths.
+   */
+  async replaceApply(
+    root: string,
+    query: string,
+    replacement: string,
+    paths: string[],
+    opts: ProjectSearchOptions = {},
+  ): Promise<ProjectReplaceApplyResult> {
+    if (!isAbsolutePath(root)) throw new Error("Root must be absolute");
+    if (!query || paths.length === 0) {
+      return {
+        filesUpdated: 0,
+        totalReplacements: 0,
+        updatedPaths: [],
+        errors: [],
+      };
+    }
+    const cleanRoot = root.replace(/[\\/]+$/, "");
+    let filesUpdated = 0;
+    let totalReplacements = 0;
+    const updatedPaths: string[] = [];
+    const errors: { path: string; message: string }[] = [];
+
+    for (const filePath of paths.slice(0, 200)) {
+      if (
+        !isAbsolutePath(filePath) ||
+        !(filePath === cleanRoot || filePath.startsWith(`${cleanRoot}/`) ||
+          filePath.startsWith(`${cleanRoot}\\`))
+      ) {
+        errors.push({ path: filePath, message: "Path is outside workspace" });
+        continue;
+      }
+      try {
+        const st = await Deno.stat(filePath);
+        if (!st.isFile || st.size > MAX_FILE_BYTES) continue;
+        const bytes = await Deno.readFile(filePath);
+        if (isBinaryBytes(bytes, filePath)) continue;
+        const text = dec.decode(bytes);
+        const res = applyReplaceInText(text, query, replacement, opts, 0);
+        if (res.count === 0 || res.nextText === text) continue;
+        const mode = st.mode !== null ? st.mode & 0o777 : 0o644;
+        writeFileAtomic(filePath, enc.encode(res.nextText), mode);
+        filesUpdated++;
+        totalReplacements += res.count;
+        updatedPaths.push(filePath);
+      } catch (e) {
+        errors.push({
+          path: filePath,
+          message: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+    return { filesUpdated, totalReplacements, updatedPaths, errors };
+  }
+
+  /**
+   * Format an in-memory buffer using the detected language CLI formatter (`deno fmt`,
+   * `rustfmt`, `gofmt`, `ruff format`) with a deterministic built-in fallback.
+   */
+  async format(path: string, text: string): Promise<EditorFormatResult> {
+    const cmd = detectFormatterCommand(path);
+    if (cmd) {
+      const bin = await resolveProgram(cmd.program);
+      if (bin) {
+        try {
+          const child = new Deno.Command(bin, {
+            args: cmd.args,
+            stdin: "piped",
+            stdout: "piped",
+            stderr: "piped",
+            signal: AbortSignal.timeout(8_000),
+          }).spawn();
+          const writer = child.stdin.getWriter();
+          await writer.write(enc.encode(text));
+          await writer.close();
+          const out = await child.output();
+          if (out.success) {
+            const formatted = dec.decode(out.stdout);
+            return {
+              formatted,
+              changed: formatted !== text,
+              formatter: cmd.label,
+            };
+          }
+        } catch { /* fall back to built-in formatter */ }
+      }
+    }
+    return formatFallback(text, path);
   }
 
   /**
@@ -485,13 +648,83 @@ const searchInput = objectSchema<{
   caseSensitive?: boolean;
   wholeWord?: boolean;
   regex?: boolean;
+  include?: string;
+  exclude?: string;
 }>((v, issues) => ({
   root: str(v, "root", issues, 4096),
   query: str(v, "query", issues, 512),
   ...(v.caseSensitive === true ? { caseSensitive: true } : {}),
   ...(v.wholeWord === true ? { wholeWord: true } : {}),
   ...(v.regex === true ? { regex: true } : {}),
+  ...(typeof v.include === "string" && v.include.trim()
+    ? { include: v.include.slice(0, 512) }
+    : {}),
+  ...(typeof v.exclude === "string" && v.exclude.trim()
+    ? { exclude: v.exclude.slice(0, 512) }
+    : {}),
 }));
+
+const replacePreviewInput = objectSchema<{
+  root: string;
+  query: string;
+  replacement: string;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  regex?: boolean;
+  include?: string;
+  exclude?: string;
+}>((v, issues) => ({
+  root: str(v, "root", issues, 4096),
+  query: str(v, "query", issues, 512),
+  replacement: typeof v.replacement === "string"
+    ? v.replacement.slice(0, 1024)
+    : "",
+  ...(v.caseSensitive === true ? { caseSensitive: true } : {}),
+  ...(v.wholeWord === true ? { wholeWord: true } : {}),
+  ...(v.regex === true ? { regex: true } : {}),
+  ...(typeof v.include === "string" && v.include.trim()
+    ? { include: v.include.slice(0, 512) }
+    : {}),
+  ...(typeof v.exclude === "string" && v.exclude.trim()
+    ? { exclude: v.exclude.slice(0, 512) }
+    : {}),
+}));
+
+const replaceApplyInput = objectSchema<{
+  root: string;
+  query: string;
+  replacement: string;
+  paths: string[];
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  regex?: boolean;
+}>((v, issues) => {
+  const rawPaths = Array.isArray(v.paths) ? v.paths : [];
+  const paths: string[] = [];
+  for (const p of rawPaths) {
+    if (typeof p === "string" && p.length > 0 && p.length <= 4096) {
+      paths.push(p);
+    }
+  }
+  return {
+    root: str(v, "root", issues, 4096),
+    query: str(v, "query", issues, 512),
+    replacement: typeof v.replacement === "string"
+      ? v.replacement.slice(0, 1024)
+      : "",
+    paths,
+    ...(v.caseSensitive === true ? { caseSensitive: true } : {}),
+    ...(v.wholeWord === true ? { wholeWord: true } : {}),
+    ...(v.regex === true ? { regex: true } : {}),
+  };
+});
+
+const formatInput = objectSchema<{ path: string; text: string }>(
+  (v, issues) => ({
+    path: str(v, "path", issues, 4096),
+    text: typeof v.text === "string" ? v.text.slice(0, MAX_FILE_BYTES) : "",
+  }),
+);
 
 const refsInput = objectSchema<{ root: string; symbol: string }>(
   (v, issues) => ({
@@ -567,12 +800,64 @@ export default defineDesktopExtension({
           caseSensitive?: boolean;
           wholeWord?: boolean;
           regex?: boolean;
+          include?: string;
+          exclude?: string;
         };
         return service.search(a.root, a.query, {
           caseSensitive: a.caseSensitive,
           wholeWord: a.wholeWord,
           regex: a.regex,
+          include: a.include,
+          exclude: a.exclude,
         });
+      },
+    },
+    editorReplacePreview: {
+      input: replacePreviewInput,
+      handler: (args: unknown): Promise<ProjectReplacePreview> => {
+        const a = args as {
+          root: string;
+          query: string;
+          replacement: string;
+          caseSensitive?: boolean;
+          wholeWord?: boolean;
+          regex?: boolean;
+          include?: string;
+          exclude?: string;
+        };
+        return service.replacePreview(a.root, a.query, a.replacement, {
+          caseSensitive: a.caseSensitive,
+          wholeWord: a.wholeWord,
+          regex: a.regex,
+          include: a.include,
+          exclude: a.exclude,
+        });
+      },
+    },
+    editorReplaceApply: {
+      input: replaceApplyInput,
+      handler: (args: unknown): Promise<ProjectReplaceApplyResult> => {
+        const a = args as {
+          root: string;
+          query: string;
+          replacement: string;
+          paths: string[];
+          caseSensitive?: boolean;
+          wholeWord?: boolean;
+          regex?: boolean;
+        };
+        return service.replaceApply(a.root, a.query, a.replacement, a.paths, {
+          caseSensitive: a.caseSensitive,
+          wholeWord: a.wholeWord,
+          regex: a.regex,
+        });
+      },
+    },
+    editorFormat: {
+      input: formatInput,
+      handler: (args: unknown): Promise<EditorFormatResult> => {
+        const a = args as { path: string; text: string };
+        return service.format(a.path, a.text);
       },
     },
     editorFindReferences: {
