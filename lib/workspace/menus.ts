@@ -258,6 +258,8 @@ function keyAcceleratorBase(cmd: KeyCommand): string | null {
       return ACCELERATORS[ITEM.connections];
     case "toggleBroadcast":
       return ACCELERATORS[ITEM.broadcast];
+    case "openSessions":
+      return "CmdOrCtrl+Shift+S";
   }
 }
 
@@ -1100,7 +1102,9 @@ export function menuActionAllowed(
   modalOpen: boolean,
 ): boolean {
   return !modalOpen || action.kind === "alwaysOnTop" ||
-    (action.kind === "key" && action.command.kind === "openConnections");
+    (action.kind === "key" &&
+      (action.command.kind === "openConnections" ||
+        action.command.kind === "openSessions"));
 }
 
 /** The accelerator of item `id` (a window's tile item: its ⌘N from `items`), if it has one. */

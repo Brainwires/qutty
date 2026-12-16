@@ -87,6 +87,67 @@ export interface WebProcessInfo {
   memoryBytes?: number;
 }
 
+/** Media playback, mute, Picture-in-Picture, and MediaSession metadata (Denext 4.31.0). */
+export interface WebMediaState {
+  playing: boolean;
+  audible: boolean;
+  muted: boolean;
+  pip: boolean;
+  title?: string;
+  artist?: string;
+  artwork?: string;
+}
+
+/** Local loopback token-gated CDP server session (Denext 4.31.0). */
+export interface WebCdpSession {
+  wsUrl: string;
+  httpUrl: string;
+  inspectorUrl: string;
+  token: string;
+  native: boolean;
+  unsupportedDomains: string[];
+}
+
+/** Metadata for a loaded browser extension in a web view storage partition (Denext 4.31.0). */
+export interface WebExtensionInfo {
+  id: string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  partition: string;
+  path?: string;
+  hasPopup: boolean;
+}
+
+/** Extension action badge update or permission prompt event (Denext 4.31.0). */
+export type WebExtensionEvent =
+  | {
+    kind: "action-updated";
+    partition: string;
+    extensionId: string;
+    enabled: boolean;
+    badgeText?: string;
+    title?: string;
+  }
+  | {
+    kind: "permission-request";
+    requestId: number;
+    partition: string;
+    extensionId: string;
+    permissions: string[];
+    origins: string[];
+  };
+
+/** Per-partition browser extension management API (Denext 4.31.0). */
+export interface WebExtensionsApi {
+  list(): Promise<WebExtensionInfo[]>;
+  load(path: string): Promise<WebExtensionInfo>;
+  setEnabled(id: string, enabled: boolean): Promise<void>;
+  remove(id: string): Promise<void>;
+  openPopup(id: string, viewId: string): Promise<void>;
+  respondPermission(requestId: number, allow: boolean): Promise<void>;
+}
+
 /** Per-partition privacy policy toggles (third-party cookie blocking + Global Privacy Control). */
 export interface WebPrivacyPolicy {
   blockThirdPartyCookies: boolean;
@@ -203,6 +264,10 @@ export interface WebViewEventMap {
   "process-terminated": WebProcessTerminated;
   /** The view's web content process became unresponsive (`false`) or responsive again (`true`). */
   responsive: { responsive: boolean };
+  /** Media playback, mute, PiP, or MediaSession metadata changed (Denext 4.31.0). */
+  "media-state": WebMediaState;
+  /** Browser extension badge update or permission prompt (Denext 4.31.0). */
+  "extension-event": WebExtensionEvent;
   closed: Record<string, never>;
 }
 
@@ -281,6 +346,18 @@ export interface WebEngineCapabilities {
   inspectable: boolean;
   /** Save page as raw PDF bytes (`printToPdf`). */
   printToPdf: boolean;
+  /** Picture-in-Picture video toggle (`togglePictureInPicture`). */
+  pictureInPicture: boolean;
+  /** Per-tab audio mute/unmute (`setMuted` / `isMuted`). */
+  mediaControls: boolean;
+  /** MediaSession / Now Playing metadata events (`media-state`). */
+  mediaSession: boolean;
+  /** Loopback token-gated Chrome DevTools Protocol server (`enableCdp` / `openDevTools({ mode: "cdp" })`). */
+  cdp: boolean;
+  /** Native Chromium/WebView2 CDP (`true`) vs WebKit CDP bridge (`false`). */
+  cdpNative: boolean;
+  /** Unpacked browser extensions (`WKWebExtension` / WebView2). */
+  extensions: boolean;
 }
 
 /** One page view (Denext's `WebViewHandle`, minus `capture`, `evaluate` and `setBounds`). */
@@ -340,8 +417,20 @@ export interface WebViewHandle {
   stopFind(): Promise<void>;
   /** The OS print dialog for the page. */
   print(): Promise<void>;
-  /** The engine's developer tools for the page. */
-  openDevTools(): Promise<void>;
+  /** The engine's developer tools for the page (`mode: "cdp"` opens the CDP DevTools UI). */
+  openDevTools(opts?: { mode?: "native" | "cdp" }): Promise<void>;
+  /** Mute or unmute audio output for this view (Denext 4.31.0). */
+  setMuted?(muted: boolean): Promise<void>;
+  /** Query whether audio output for this view is muted. */
+  isMuted?(): Promise<boolean>;
+  /** Toggle Picture-in-Picture for the active video in this view; resolves with the new PiP state. */
+  togglePictureInPicture?(): Promise<boolean>;
+  /** Query current media playback, mute, PiP, and MediaSession metadata. */
+  mediaState?(): Promise<WebMediaState>;
+  /** Start a loopback token-gated CDP server for this view (non-private partitions only). */
+  enableCdp?(): Promise<WebCdpSession>;
+  /** Stop the active loopback CDP server for this view. */
+  disableCdp?(): Promise<void>;
   /** Query live TLS / certificate info for the current document (Denext 4.29.0). */
   securityInfo?(): Promise<WebSecurityInfo>;
   /** Answer a pending `certificate-error` event (Denext 4.29.0). */
@@ -390,6 +479,8 @@ export interface WebEngine {
    * to this engine's storage partition and future views.
    */
   setPrivacyPolicy?(policy: WebPrivacyPolicy): Promise<void>;
+  /** Browser extension manager bound to this engine's storage partition (Denext 4.31.0). */
+  extensions?: WebExtensionsApi;
   /** Whether this engine can show `url` (else it goes to the default browser). */
   canEmbed(url: string): boolean;
   /** Open `url` in a view that follows `host` (its bounds and visibility). */
@@ -774,6 +865,12 @@ export const IframeEngine: WebEngine = {
     gpcHeader: false,
     inspectable: false,
     printToPdf: false,
+    pictureInPicture: false,
+    mediaControls: false,
+    mediaSession: false,
+    cdp: false,
+    cdpNative: false,
+    extensions: false,
   },
   canEmbed: (url) => canEmbedInFrame(url, appOrigin()),
   mount: (host, url) => Promise.resolve(new IframeView(host, url)),

@@ -28,13 +28,20 @@ export const TTS_ENGINES: readonly TtsEngineId[] = [
 ];
 
 /**
- * Who turns speech into text: on-device Whisper (rullama-hardware through FFI), Deepgram or
- * ElevenLabs (cloud, your key), or the webview's own Web Speech recognition where it has one.
+ * Who turns speech into text: on-device Whisper (rullama-hardware through FFI), OS Speech
+ * Recognition (Denext 4.31 native OS with Web Speech fallback), Deepgram or ElevenLabs (cloud,
+ * your key), or the webview's own Web Speech recognition where it has one.
  */
-export type SttEngineId = "local" | "deepgram" | "elevenlabs" | "web";
+export type SttEngineId =
+  | "local"
+  | "native"
+  | "deepgram"
+  | "elevenlabs"
+  | "web";
 /** Every STT engine, as Settings lists them. */
 export const STT_ENGINES: readonly SttEngineId[] = [
   "local",
+  "native",
   "deepgram",
   "elevenlabs",
   "web",

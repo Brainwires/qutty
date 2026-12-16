@@ -253,6 +253,9 @@ export default {
     // protocol version answers, it starts `qutty-ptyd` (desktop/ptyd.ts) as a headless child of
     // the app's own executable, detached, so the shells it holds outlive the app's quit when the
     // user keeps them (desktop/kept-shells.ts). The worker itself has nothing else to do.
+    // Note: when Denext 4.31+ lands native update-resilient detached sidecars, `keepAcrossUpdates: true`
+    // goes on this `ptyd` sidecar entry (`detached: { keepAcrossUpdates: true }`); see
+    // `PTD_PERSISTENCE_CAPABILITY` in `lib/workspace/named-sessions.ts`.
     sidecars: [{
       name: "ptyd",
       run: { module: "./desktop/ptyd-sidecar.ts" },

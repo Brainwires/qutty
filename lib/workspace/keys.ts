@@ -28,7 +28,8 @@ export type KeyCommand =
   /** The focused tile back to 100%. */
   | { kind: "zoomReset" }
   | { kind: "openConnections" }
-  | { kind: "toggleBroadcast" };
+  | { kind: "toggleBroadcast" }
+  | { kind: "openSessions" };
 
 /** The subset of `KeyboardEvent` the mapping reads. */
 export interface KeyLike {
@@ -144,6 +145,8 @@ function windowsCommandForKey(e: KeyLike): KeyCommand | null {
       return { kind: "openConnections" };
     case "KeyI":
       return { kind: "toggleBroadcast" };
+    case "KeyS":
+      return { kind: "openSessions" };
   }
   return null;
 }
@@ -185,6 +188,7 @@ export function commandForKey(
     if (code === "KeyB") return { kind: "cycleBarPosition" };
     if (code === "KeyO") return { kind: "openConnections" };
     if (code === "KeyI") return { kind: "toggleBroadcast" };
+    if (code === "KeyS") return { kind: "openSessions" };
     return null;
   }
   switch (code) {
@@ -390,6 +394,7 @@ const WORKSPACE_SHORTCUTS: readonly (readonly [string, string])[] = [
   ["Mod+Shift+B", "Move the bar"],
   ["Mod+Shift+O", "SSH connections"],
   ["Mod+Shift+I", "Broadcast input on / off"],
+  ["Mod+Shift+S", "Switch named sessions"],
   ["Mod+=", "Zoom the focused tile in"],
   ["Mod+-", "Zoom the focused tile out"],
   ["Mod+0", "Focused tile at actual size"],

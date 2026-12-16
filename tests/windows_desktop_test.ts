@@ -89,6 +89,7 @@ Deno.test("windows keys: Windows Terminal's Ctrl+Shift set runs the workspace", 
   assertEquals(win(ctrl("KeyB", shift)), { kind: "cycleBarPosition" });
   assertEquals(win(ctrl("KeyO", shift)), { kind: "openConnections" });
   assertEquals(win(ctrl("KeyI", shift)), { kind: "toggleBroadcast" });
+  assertEquals(win(ctrl("KeyS", shift)), { kind: "openSessions" });
   assertEquals(win(ctrl("Tab")), { kind: "cycle", dir: 1 });
   assertEquals(win(ctrl("Tab", shift)), { kind: "cycle", dir: -1 });
   for (let n = 1; n <= 9; n++) {
@@ -286,8 +287,8 @@ Deno.test("windows keys: labels and Settings → Keys per OS", () => {
   const mac = shortcutDocs("mac");
   const linux = shortcutDocs("other");
   const windows = shortcutDocs("win");
-  assertEquals(mac.length, 14);
-  assertEquals(linux.length, 16);
+  assertEquals(mac.length, 15);
+  assertEquals(linux.length, 17);
   assertEquals(mac[0], ["⌘T", "New terminal"]);
   assertEquals(mac[5], ["⌘`", "Jump to last used"]);
   assertEquals(linux[0], ["Ctrl+T", "New terminal"]);
@@ -307,6 +308,7 @@ Deno.test("windows keys: labels and Settings → Keys per OS", () => {
     ["Ctrl+Shift+B", "Move the bar"],
     ["Ctrl+Shift+O", "SSH connections"],
     ["Ctrl+Shift+I", "Broadcast input on / off"],
+    ["Ctrl+Shift+S", "Switch named sessions"],
     ["Ctrl+=", "Zoom the focused tile in"],
     ["Ctrl+-", "Zoom the focused tile out"],
     ["Ctrl+0", "Focused tile at actual size"],

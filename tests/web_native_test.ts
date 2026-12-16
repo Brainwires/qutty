@@ -253,6 +253,12 @@ Deno.test("native: the engine is picked when the runtime hosts web views, else t
     gpcHeader: false,
     inspectable: false,
     printToPdf: false,
+    pictureInPicture: false,
+    mediaControls: false,
+    mediaSession: false,
+    cdp: false,
+    cdpNative: false,
+    extensions: false,
   });
   assertEquals(webEngine(), engine);
   assertEquals(await detectWebEngine(off.views), engine, "asked once");

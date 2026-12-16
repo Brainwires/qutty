@@ -19,9 +19,11 @@ import type {
 import {
   loadWorkspaceLayout,
   planRestore,
+  type RestorePlan,
   saveWorkspaceLayout,
   snapshotBrowserProfile,
   snapshotOf,
+  type WorkspaceSnapshot,
 } from "../lib/workspace/session.ts";
 import { getWindowProfile, setWindowProfile } from "./web-stores.ts";
 import { withProfileQuery } from "../lib/web/profiles.ts";
@@ -75,6 +77,75 @@ function storage(): SettingsStorage | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Build a serializable {@linkcode WorkspaceSnapshot} from the live workspace state and manager. */
+export function buildWorkspaceSnapshot(opts: {
+  state: WorkspaceState;
+  seq: number;
+  manager: TerminalManager | null;
+  chatRows?: (id: string) => readonly Row[];
+  maximized?: boolean;
+}): WorkspaceSnapshot {
+  const { manager } = opts;
+  return snapshotOf(
+    opts.state,
+    opts.seq,
+    (id) => {
+      const home = manager?.home(id);
+      const cwd = manager?.lastCwd(id);
+      return {
+        ptyId: manager?.ptyId(id) ?? null,
+        profile: manager?.profile(id) ?? SHELL_PROFILE,
+        ...(home !== undefined ? { home } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+      };
+    },
+    (id) => opts.chatRows?.(id) ?? [],
+    opts.maximized === undefined ? undefined : { maximized: opts.maximized },
+    getWindowProfile(),
+  );
+}
+
+/** Apply a validated {@linkcode RestorePlan} to the live workspace manager and reducer. */
+export function applyRestorePlan(
+  plan: RestorePlan,
+  opts: {
+    manager: TerminalManager | null;
+    seqRef: { current: number };
+    dispatch(action: WorkspaceAction): void;
+    focus(id: string): void;
+    restoredChat?: (id: string, rows: Row[]) => void;
+  },
+): void {
+  const m = opts.manager;
+  for (const t of plan.tiles) {
+    if ("chat" in t) opts.restoredChat?.(t.id, t.rows);
+    else if ("fresh" in t && t.fresh) m?.create(t.id, t.profile);
+    else if (
+      !("web" in t) && !("scm" in t) && !("editor" in t) &&
+      !("rmd" in t) && !("vnc" in t) && !("rdp" in t) &&
+      !("fleet" in t) && !("denext" in t) && !("tests" in t) &&
+      !("api" in t) && !("db" in t) && !("containers" in t)
+    ) {
+      m?.adopt(t.id, t.profile, t.pty, t.home);
+    }
+  }
+  opts.seqRef.current = Math.max(opts.seqRef.current, plan.seq);
+  opts.dispatch({
+    type: "restore",
+    terminals: plan.terminals,
+    mru: plan.mru,
+    order: plan.order,
+    ...(plan.layout ? { layout: plan.layout } : {}),
+    previousPattern: plan.previousPattern,
+    view: plan.view,
+    freeform: plan.freeform,
+    ...(plan.worktree ? { worktree: plan.worktree } : {}),
+    ...(plan.groups ? { groups: plan.groups } : {}),
+  });
+  const focused = shownFocus(plan.terminals, plan.mru);
+  if (focused) opts.focus(focused);
 }
 
 export function useSession(opts: {
@@ -151,37 +222,17 @@ export function useSession(opts: {
       // A web tile has no terminal: its page is in its entry (app/web-tile.tsx opens it). An
       // agent tile gets its saved transcript back (app/use-agents.ts opens its session). A
       // relaunched terminal starts afresh in its tile.
-      for (const t of plan.tiles) {
-        if ("chat" in t) o.chat?.restored(t.id, t.rows);
-        else if ("fresh" in t && t.fresh) m.create(t.id, t.profile);
-        else if (
-          !("web" in t) && !("scm" in t) && !("editor" in t) &&
-          !("rmd" in t) && !("vnc" in t) && !("rdp" in t) &&
-          !("fleet" in t) && !("denext" in t) && !("tests" in t) &&
-          !("api" in t) && !("db" in t) && !("containers" in t)
-        ) {
-          m.adopt(t.id, t.profile, t.pty, t.home);
-        }
-      }
       // An earlier launch's window was maximized: it is again.
       if (plan.relaunch && plan.maximized) {
         void session.maximize().catch(() => {});
       }
-      o.seqRef.current = Math.max(o.seqRef.current, plan.seq);
-      o.dispatch({
-        type: "restore",
-        terminals: plan.terminals,
-        mru: plan.mru,
-        order: plan.order,
-        ...(plan.layout ? { layout: plan.layout } : {}),
-        previousPattern: plan.previousPattern,
-        view: plan.view,
-        freeform: plan.freeform,
-        ...(plan.worktree ? { worktree: plan.worktree } : {}),
-        ...(plan.groups ? { groups: plan.groups } : {}),
+      applyRestorePlan(plan, {
+        manager: m,
+        seqRef: o.seqRef,
+        dispatch: o.dispatch,
+        focus: o.focus,
+        restoredChat: (id, rows) => o.chat?.restored(id, rows),
       });
-      const focused = shownFocus(plan.terminals, plan.mru);
-      if (focused) o.focus(focused);
       return;
     }
     if (layout && o.layout) {
@@ -288,23 +339,13 @@ export function useSession(opts: {
       // A private window saves nothing: it is never restored (lib/web/private.ts).
       if (o.record === false) return;
       const maximized = maximizedRef.current;
-      const snap = snapshotOf(
-        o.state,
-        o.seqRef.current,
-        (id) => {
-          const home = manager.home(id);
-          const cwd = manager.lastCwd(id);
-          return {
-            ptyId: manager.ptyId(id),
-            profile: manager.profile(id) ?? SHELL_PROFILE,
-            ...(home !== undefined ? { home } : {}),
-            ...(cwd !== undefined ? { cwd } : {}),
-          };
-        },
-        (id) => o.chat?.rows(id) ?? [],
-        maximized === undefined ? undefined : { maximized },
-        getWindowProfile(),
-      );
+      const snap = buildWorkspaceSnapshot({
+        state: o.state,
+        seq: o.seqRef.current,
+        manager,
+        chatRows: (id) => o.chat?.rows(id) ?? [],
+        ...(maximized === undefined ? {} : { maximized }),
+      });
       // The moved-in tiles this snapshot shows: the app process stops keeping them.
       const arrived = [...unsavedMovesRef.current].filter(([, id]) =>
         id in snap.tiles
@@ -327,7 +368,8 @@ export function useSession(opts: {
       cwdAskedRef.current = now;
       const ids = optsRef.current.state.terminals.filter((t) =>
         !t.web && !t.chat && !t.scm && !t.ssh && !t.editor && !t.rmd &&
-        !t.vnc && !t.fleet && !t.denext
+        !t.vnc && !t.rdp && !t.fleet && !t.denext && !t.tests &&
+        !t.api && !t.db && !t.containers
       ).map((t) => t.id);
       void Promise.all(ids.map((id) => manager.cwd(id).catch(() => undefined)))
         .finally(save);

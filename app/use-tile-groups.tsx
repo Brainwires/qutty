@@ -38,6 +38,8 @@ import type {
 } from "../lib/workspace/store.ts";
 import { LinkMenu, type LinkMenuItem } from "./link-menu.tsx";
 import { Modal } from "./modal.tsx";
+import { getWebTabRuntime } from "../lib/web/tab-sleep.ts";
+import { isLocalPage } from "../lib/web/url.ts";
 
 /** Which group dialog is open. */
 export type GroupDialog =
@@ -123,6 +125,22 @@ export function useTileGroups(host: TileGroupsHost): TileGroupsApi {
         label: "Remove from Group",
         run: () => hostRef.current.run({ type: "groupRemove", ids: [id] }),
       });
+    }
+    if (entry.web) {
+      const rt = getWebTabRuntime(id);
+      if (rt?.sleeping) {
+        items.push({
+          action: "web-wake",
+          label: "Wake Tab",
+          run: () => rt.wake(),
+        });
+      } else if (rt && rt.url && !isLocalPage(rt.url)) {
+        items.push({
+          action: "web-sleep",
+          label: "Sleep Tab (Save RAM)",
+          run: () => rt.sleep(),
+        });
+      }
     }
     return items;
   }, []);

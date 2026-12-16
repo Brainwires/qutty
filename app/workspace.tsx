@@ -109,6 +109,15 @@ import {
 } from "../lib/workspace/themes.ts";
 import type { PaletteCommand } from "../lib/workspace/palette.ts";
 import { CommandPalette } from "./command-palette.tsx";
+import { SessionSwitcherDialog } from "./session-switcher-dialog.tsx";
+import {
+  NAMED_SESSIONS_STORAGE_KEY,
+  NamedSessionStore,
+  PTD_PERSISTENCE_CAPABILITY,
+  summarizeSessionSnapshot,
+  type WindowSnapshot,
+} from "../lib/workspace/named-sessions.ts";
+import { planRestore, relaunchSnapshot } from "../lib/workspace/session.ts";
 import { tmuxControlCommand } from "../lib/tmux-control.ts";
 import {
   buildProjectTemplate,
@@ -214,7 +223,11 @@ import {
   headDoubleClickControl,
   type TileControl,
 } from "../lib/workspace/tile-controls.ts";
-import { useSession } from "./use-session.ts";
+import {
+  applyRestorePlan,
+  buildWorkspaceSnapshot,
+  useSession,
+} from "./use-session.ts";
 import { useLayouts } from "./use-layouts.tsx";
 import type { Arrangement } from "../lib/workspace/arrangement.ts";
 import { useTileMove } from "./use-tile-move.ts";
@@ -254,7 +267,7 @@ import { LinkMenu } from "./link-menu.tsx";
 import { useLauncher } from "./use-launcher.ts";
 import { type InstallRequest, useInstaller } from "./use-installer.ts";
 import { InstallDialog } from "./install-dialog.tsx";
-import type { AgentKind } from "../lib/agent/adapter.ts";
+import type { AgentAttachment, AgentKind } from "../lib/agent/adapter.ts";
 import { useHub } from "./use-hub.ts";
 import {
   playNotifySound,
@@ -272,8 +285,18 @@ import { builtinLook } from "../lib/companion/looks.ts";
 import { useCompanion } from "./use-companion.ts";
 import { useWebControl } from "./use-web-control.ts";
 import { useVoice } from "./use-voice.ts";
-import { dictating, DictatingBadge, DictationNote } from "./dictation.tsx";
+import {
+  dictating,
+  DictatingBadge,
+  DictationHud,
+  DictationNote,
+} from "./dictation.tsx";
 import type { DictateOutcome } from "../lib/voice/controller.ts";
+import {
+  detectFocusedSurface,
+  formatTranscriptForSurface,
+  insertIntoEditorElement,
+} from "../lib/voice/native-speech.ts";
 import { useSysStats } from "./use-sysstats.ts";
 import { useReactions } from "./use-reactions.ts";
 import { HOT_LINE, maySayHot, thresholds } from "../lib/sysstats.ts";
@@ -310,6 +333,11 @@ import { useProfiles } from "./use-profiles.ts";
 import { isDefaultProfile } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
+import {
+  dataUrlToBase64,
+  suggestedScreenshotFilename,
+} from "../lib/web/annotate.ts";
+import { ScreenshotAnnotatorModal } from "./screenshot-annotator.tsx";
 import { parseWebUrl } from "../lib/web/url.ts";
 import {
   classifyOpenedFile,
@@ -324,6 +352,7 @@ import { faviconFor } from "../lib/web/favicon.ts";
 import { BookmarkManager } from "./bookmark-manager.tsx";
 import { HistoryDialog } from "./history-dialog.tsx";
 import { DownloadsDialog } from "./downloads-dialog.tsx";
+import { ExtensionsDialog } from "./extensions-dialog.tsx";
 import { useDownloads } from "./use-downloads.ts";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import { focusAgentTile } from "./agent-tile.tsx";
@@ -387,6 +416,16 @@ function WorkspaceView() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [sessionSwitcherMode, setSessionSwitcherMode] = useState<
+    false | "switch" | "create"
+  >(false);
+  const namedSessionsStore = useMemo(() => new NamedSessionStore(), []);
+  const [namedSessions, setNamedSessions] = useState(() =>
+    namedSessionsStore.list()
+  );
+  const [activeNamedSessionId, setActiveNamedSessionId] = useState<
+    string | null
+  >(() => namedSessionsStore.activeId());
   const [splitTree, setSplitTree] = useState<SplitNode | null>(null);
   const [termFindOpen, setTermFindOpen] = useState<Record<string, boolean>>({});
   const [termBlocksOpen, setTermBlocksOpen] = useState<Record<string, boolean>>(
@@ -972,6 +1011,85 @@ function WorkspaceView() {
       quickTerminalQuery(),
     ).catch((e) => console.warn("could not open quick terminal", e));
   }, []);
+  const [annotator, setAnnotator] = useState<
+    { imageUrl: string; pageTitle: string; pageUrl: string } | null
+  >(null);
+  const closeAnnotator = useCallback(() => {
+    setAnnotator((cur) => {
+      if (cur?.imageUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(cur.imageUrl);
+      }
+      return null;
+    });
+  }, []);
+  useEffect(() => {
+    return () => {
+      setAnnotator((cur) => {
+        if (cur?.imageUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(cur.imageUrl);
+        }
+        return null;
+      });
+    };
+  }, []);
+  const openScreenshotAnnotator = useCallback(async (tileId?: string) => {
+    if (!webEngine?.capabilities.capture) return;
+    const terminals = stateRef.current.terminals;
+    const preferredId = tileId ?? stateRef.current.focusedId ?? undefined;
+    const preferred = preferredId
+      ? terminals.find((t) =>
+        t.id === preferredId && t.web && webViewsRef.current.get(t.id)?.capture
+      )
+      : undefined;
+    const target = preferred ??
+      terminals.find((t) => t.web && webViewsRef.current.get(t.id)?.capture);
+    if (!target) return;
+    const view = webViewsRef.current.get(target.id);
+    if (!view?.capture) return;
+    try {
+      const shot = await view.capture({ format: "png", scale: 1 });
+      const imageUrl = URL.createObjectURL(shot);
+      setAnnotator((prev) => {
+        if (prev?.imageUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(prev.imageUrl);
+        }
+        return {
+          imageUrl,
+          pageTitle: target.title || "Screenshot",
+          pageUrl: target.web?.url ?? "",
+        };
+      });
+    } catch (err) {
+      console.warn("web tile: screenshot capture failed", err);
+    }
+  }, [webEngine]);
+  const sendAnnotatedScreenshotToCodingTile = useCallback(
+    (pngDataUrl: string, caption: string): boolean => {
+      const terminals = stateRef.current.terminals;
+      const focused = stateRef.current.focusedId;
+      const focusedCoding = focused
+        ? terminals.find((t) => t.id === focused && t.chat)
+        : undefined;
+      const target = focusedCoding ??
+        [...terminals].reverse().find((t) => t.chat);
+      if (!target || !agentsRef.current?.store) return false;
+      const attachment: AgentAttachment = {
+        name: suggestedScreenshotFilename(),
+        kind: "image",
+        mediaType: "image/png",
+        data: dataUrlToBase64(pngDataUrl),
+      };
+      run({ type: "focus", id: target.id, now: Date.now() });
+      const attached = agentsRef.current.store.attach(
+        target.id,
+        attachment,
+        caption || undefined,
+      );
+      if (attached) closeAnnotator();
+      return attached;
+    },
+    [closeAnnotator],
+  );
   const webHooks = useMemo<WebTileHooks>(() => ({
     engine: webEngine,
     onPage: (id, page) => dispatch({ type: "webPage", id, page }),
@@ -1022,6 +1140,9 @@ function WorkspaceView() {
       });
       return saved !== null;
     },
+    ...(webEngine?.capabilities.capture
+      ? { annotateScreenshot: (id: string) => void openScreenshotAnnotator(id) }
+      : {}),
     platform,
   }), [
     webEngine,
@@ -1029,6 +1150,7 @@ function WorkspaceView() {
     platform,
     openWebTile,
     openEditorTile,
+    openScreenshotAnnotator,
     state.settings.links.home,
     state.settings.links.bookmarksBar,
     state.settings.links.httpsOnly,
@@ -1354,7 +1476,7 @@ function WorkspaceView() {
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
     webDialog !== null || installer.dialog !== null || savingLayout ||
-    groupDialog !== null || helpOpen;
+    groupDialog !== null || helpOpen || sessionSwitcherMode !== false;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
     if (windowClose.asking) setSettingsOpen(false);
@@ -1412,15 +1534,28 @@ function WorkspaceView() {
     review: companionShown && !docked,
     answers: !elsewhere && speaker,
     companionName: state.settings.companion.name,
-    // A dictation goes to the focused tile: its terminal, or a web tile's page (which answers
-    // once the page took the text, or did not).
+    // A dictation goes to the focused tile: its terminal, agent prompt, editor buffer, or a web
+    // tile's page (which answers once the page took the text, or did not).
     deliverToFocused: (text): DictateOutcome | Promise<DictateOutcome> => {
       const manager = managerRef.current;
       const id = stateRef.current.focusedId;
       if (!manager || !id) return "no-tile";
+      const tile = stateRef.current.terminals.find((t) => t.id === id);
+      const surface = detectFocusedSurface(tile);
       // An agent tile: into its prompt box.
       if (isAgentTile(stateRef.current.terminals, id)) {
-        return agentsRef.current?.store?.insert(id, text)
+        const formatted = formatTranscriptForSurface(text, "agent");
+        return agentsRef.current?.store?.insert(id, formatted)
+          ? "typed"
+          : "not-editable";
+      }
+      // An editor tile: into its active code/markdown textarea or rich-text surface.
+      if (isEditorTile(stateRef.current.terminals, id)) {
+        const formatted = formatTranscriptForSurface(text, "editor");
+        const tileEl = typeof document !== "undefined"
+          ? document.querySelector(`[data-testid="tile"][data-id="${id}"]`)
+          : null;
+        return insertIntoEditorElement(tileEl, formatted)
           ? "typed"
           : "not-editable";
       }
@@ -1434,7 +1569,8 @@ function WorkspaceView() {
       }
       const pty = manager.ptyId(id);
       if (!pty) return "no-tile";
-      void manager.backend.write(pty, text).catch(() => {});
+      const formatted = formatTranscriptForSurface(text, surface);
+      void manager.backend.write(pty, formatted).catch(() => {});
       manager.focus(id);
       return "typed";
     },
@@ -1701,6 +1837,11 @@ function WorkspaceView() {
         return sshRef.current.toggleDialog();
       case "toggleBroadcast":
         return broadcastRef.current.toggle();
+      case "openSessions":
+        setSettingsOpen(false);
+        setPaletteOpen(false);
+        setSessionSwitcherMode((v) => v ? false : "switch");
+        return;
     }
   }, [newTerminal, closeTerminal, run, tileZoom.runZoom]);
 
@@ -2090,7 +2231,10 @@ function WorkspaceView() {
       }
       const cmd = routed.cmd;
       // A modal dialog has the keyboard: only its own shortcut (which closes it) still works.
-      if (modalOpen && cmd.kind !== "openConnections") return;
+      if (
+        modalOpen && cmd.kind !== "openConnections" &&
+        cmd.kind !== "openSessions"
+      ) return;
       runCommand(cmd);
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -2358,6 +2502,122 @@ function WorkspaceView() {
     setSaving: setSavingLayout,
   });
   layoutRef.current = layouts.apply;
+
+  // Persistent Named Sessions (lib/workspace/named-sessions.ts): subscribe across tabs/windows,
+  // auto-checkpoint the attached session on tile changes, and switch cleanly between snapshots.
+  useEffect(() => {
+    const unsub = namedSessionsStore.subscribe((list, activeId) => {
+      setNamedSessions([...list]);
+      setActiveNamedSessionId(activeId);
+    });
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== NAMED_SESSIONS_STORAGE_KEY) return;
+      namedSessionsStore.reload();
+      setNamedSessions(namedSessionsStore.list());
+      setActiveNamedSessionId(namedSessionsStore.activeId());
+    };
+    globalThis.addEventListener("storage", onStorage);
+    return () => {
+      unsub();
+      globalThis.removeEventListener("storage", onStorage);
+    };
+  }, [namedSessionsStore]);
+
+  const captureWorkspaceSnapshot = useCallback((): WindowSnapshot => {
+    return buildWorkspaceSnapshot({
+      state: stateRef.current,
+      seq: seqRef.current,
+      manager: managerRef.current,
+      chatRows: (id) => agentsRef.current?.store?.rows(id) ?? [],
+    });
+  }, []);
+
+  // Auto-checkpoint the active named session whenever tiles or layout settle.
+  useEffect(() => {
+    if (
+      !activeNamedSessionId || !ready || !session.booted ||
+      recording.session === false || state.terminals.length === 0
+    ) return;
+    const checkpoint = () => {
+      namedSessionsStore.update(
+        activeNamedSessionId,
+        captureWorkspaceSnapshot(),
+      );
+    };
+    const timer = setTimeout(checkpoint, 600);
+    globalThis.addEventListener("pagehide", checkpoint);
+    globalThis.addEventListener("beforeunload", checkpoint);
+    return () => {
+      clearTimeout(timer);
+      globalThis.removeEventListener("pagehide", checkpoint);
+      globalThis.removeEventListener("beforeunload", checkpoint);
+    };
+  }, [
+    activeNamedSessionId,
+    ready,
+    session.booted,
+    namedSessionsStore,
+    captureWorkspaceSnapshot,
+    state.terminals,
+    state.mru,
+    state.order,
+    state.settings.layout,
+    state.previousPattern,
+    state.view,
+    state.freeform,
+    state.groups,
+  ]);
+
+  const switchToNamedSession = useCallback((id: string) => {
+    const target = namedSessionsStore.switchTo(id, captureWorkspaceSnapshot());
+    if (!target) return;
+    const m = managerRef.current;
+    for (const t of stateRef.current.terminals) {
+      if (isAgentTile(stateRef.current.terminals, t.id)) {
+        agentsRef.current?.store?.close(t.id);
+      }
+      agentsRef.current?.loginExited(t.id, { exitCode: -1, signal: "closed" });
+      m?.dispose(t.id);
+      sshRef.current.forget(t.id);
+      passwordTrackerRef.current?.remove(t.id);
+    }
+    setSplitTree(null);
+    setSecureTiles(new Set());
+    setTileCwds({});
+    const relaunchSnap = relaunchSnapshot(target.snapshot, {
+      resumeAgents: true,
+      restartPrograms: layouts.store?.startup.restartPrograms ?? false,
+    });
+    const plan = planRestore(relaunchSnap, []);
+    if (plan) {
+      applyRestorePlan(plan, {
+        manager: m,
+        seqRef,
+        dispatch,
+        focus: focusKeyboard,
+        restoredChat: (tid, rows) =>
+          agentsRef.current?.store?.restored(tid, rows),
+      });
+    } else {
+      dispatch({
+        type: "restore",
+        terminals: [],
+        mru: [],
+        previousPattern: null,
+      });
+    }
+    setSessionSwitcherMode(false);
+  }, [
+    namedSessionsStore,
+    captureWorkspaceSnapshot,
+    layouts.store,
+    focusKeyboard,
+  ]);
+
+  const activeNamedSession = useMemo(
+    () => namedSessions.find((s) => s.id === activeNamedSessionId) ?? null,
+    [namedSessions, activeNamedSessionId],
+  );
   // Tile groups: the chips' and labels' menus, their dialogs, drags in the bar.
   const sessionMoves = tileMove.enabled
     ? managerRef.current?.backend.session.moves
@@ -2605,6 +2865,29 @@ function WorkspaceView() {
       });
     }
     cmds.push(
+      {
+        id: "switch-named-sessions",
+        title: "Switch / Manage Named Sessions",
+        category: "View",
+        keywords: "session workspace switch tmux cmux named",
+        hint: shortcutLabel("Mod+Shift+S", platform),
+        run: () => setSessionSwitcherMode("switch"),
+      },
+      {
+        id: "save-named-session",
+        title: "Save Current Workspace as Named Session",
+        category: "View",
+        keywords: "session save snapshot bookmark named",
+        run: () => setSessionSwitcherMode("create"),
+      },
+      ...namedSessions.map((s): PaletteCommand => ({
+        id: `session:${s.id}`,
+        title: `Switch Session: ${s.name}`,
+        category: "View",
+        keywords: `session switch ${s.tags?.join(" ") ?? ""}`,
+        hint: s.summary,
+        run: () => switchToNamedSession(s.id),
+      })),
       {
         id: "new-terminal",
         title: "New Terminal",
@@ -2861,6 +3144,19 @@ function WorkspaceView() {
         category: "Browser",
         run: () => openWebDialog({ kind: "downloads" }),
       },
+      ...(webEngine?.capabilities.capture &&
+          state.terminals.some((t) =>
+            t.web && webViewsRef.current.get(t.id)?.capture
+          )
+        ? [{
+          id: "browser-capture-annotate",
+          title: "Browser: Capture & Annotate Screenshot",
+          category: "Browser" as const,
+          keywords:
+            "screenshot annotate crop redact blur arrow capture coding tile",
+          run: () => void openScreenshotAnnotator(),
+        }]
+        : []),
       {
         id: "toggle-io-inspector",
         title: inspectorOpen
@@ -2914,6 +3210,36 @@ function WorkspaceView() {
         keywords:
           "arena multi agent race compare diff worktree claude codex gemini best of n",
         run: () => setArenaOpen(true),
+      },
+      {
+        id: "browser-extensions",
+        title: "Browser: Manage Extensions…",
+        category: "Browser",
+        keywords: "extensions addons plugins webextension unpacked manifest",
+        run: () => openWebDialog({ kind: "extensions" }),
+      },
+      {
+        id: "browser-toggle-mute",
+        title: "Browser: Mute / Unmute Focused Web Tab",
+        category: "Browser",
+        keywords: "audio mute unmute sound volume media",
+        run: () => {
+          const fid = stateRef.current.focusedId;
+          const v = fid ? webViewsRef.current.get(fid) : undefined;
+          if (!v?.isMuted || !v?.setMuted) return;
+          void v.isMuted().then((m) => v.setMuted?.(!m)).catch(() => {});
+        },
+      },
+      {
+        id: "browser-toggle-pip",
+        title: "Browser: Toggle Picture-in-Picture",
+        category: "Browser",
+        keywords: "pip picture in picture video media floating",
+        run: () => {
+          const fid = stateRef.current.focusedId;
+          const v = fid ? webViewsRef.current.get(fid) : undefined;
+          void v?.togglePictureInPicture?.().catch(() => {});
+        },
       },
       {
         id: "fleet-open-dashboard",
@@ -3219,6 +3545,11 @@ function WorkspaceView() {
     state.settings.layout.pattern,
     state.settings.themeAuto,
     hudEnabled,
+    webEngine,
+    openScreenshotAnnotator,
+    platform,
+    namedSessions,
+    switchToNamedSession,
   ]);
 
   return (
@@ -3264,6 +3595,17 @@ function WorkspaceView() {
         state={state}
         privateWindow={privateWindow !== undefined}
         {...(barProfile ? { profile: barProfile } : {})}
+        {...(activeNamedSession
+          ? {
+            activeSession: {
+              name: activeNamedSession.name,
+              ...(activeNamedSession.color
+                ? { color: activeNamedSession.color }
+                : {}),
+              onOpen: () => setSessionSwitcherMode("switch"),
+            },
+          }
+          : {})}
         activity={activity}
         visibleIds={visibleIds}
         position={barPosition}
@@ -3645,7 +3987,12 @@ function WorkspaceView() {
                   </span>
                 )}
                 {entry.id === focusedId && dictating(voice.state) && (
-                  <DictatingBadge state={voice.state} level={voice.level} />
+                  <DictatingBadge
+                    state={voice.state}
+                    level={voice.level}
+                    engineKind={voice.speechEngineKind}
+                    locale={voice.speechLocale}
+                  />
                 )}
               </>
             )}
@@ -3712,6 +4059,17 @@ function WorkspaceView() {
             tiles={view.tiles}
             bounds={bounds}
             cluster={clusterRef.current}
+          />
+        )}
+        {manager && (
+          <DictationHud
+            state={voice.state}
+            engineKind={voice.speechEngineKind}
+            locale={voice.speechLocale}
+            locales={voice.speechLocales}
+            onDeviceOnly={voice.onDeviceOnly}
+            transcript={voice.liveTranscript}
+            onLocaleChange={voice.setSpeechLocale}
           />
         )}
         {manager && (!companionShown || docked) && (
@@ -3842,6 +4200,52 @@ function WorkspaceView() {
         <CommandPalette
           commands={paletteCommands}
           onClose={() => setPaletteOpen(false)}
+        />
+      )}
+      {annotator && (
+        <ScreenshotAnnotatorModal
+          imageUrl={annotator.imageUrl}
+          pageTitle={annotator.pageTitle}
+          pageUrl={annotator.pageUrl}
+          hasCodingTile={state.terminals.some((t) => t.chat !== undefined)}
+          onSendToCodingTile={sendAnnotatedScreenshotToCodingTile}
+          onClose={closeAnnotator}
+        />
+      )}
+      {sessionSwitcherMode !== false && (
+        <SessionSwitcherDialog
+          sessions={namedSessions}
+          activeId={activeNamedSessionId}
+          currentSummary={summarizeSessionSnapshot(captureWorkspaceSnapshot())}
+          now={now}
+          platform={platform}
+          persistence={PTD_PERSISTENCE_CAPABILITY.detect({ desktop })}
+          initialCreateMode={sessionSwitcherMode === "create"}
+          onClose={() => {
+            setSessionSwitcherMode(false);
+            refocus();
+          }}
+          onSwitch={switchToNamedSession}
+          onCreate={(name, opts) => {
+            namedSessionsStore.create(name, captureWorkspaceSnapshot(), opts);
+          }}
+          onRename={(id, newName) => {
+            namedSessionsStore.rename(id, newName);
+          }}
+          onDuplicate={(id) => {
+            namedSessionsStore.duplicate(id);
+          }}
+          onTogglePin={(id) => {
+            namedSessionsStore.togglePin(id);
+          }}
+          onDelete={(id) => {
+            namedSessionsStore.delete(id);
+          }}
+          onExport={() => namedSessionsStore.exportJson()}
+          onImport={(json) => {
+            const res = namedSessionsStore.importJson(json);
+            return { imported: res.imported.length, skipped: res.skipped };
+          }}
         />
       )}
       {state.worktree && (
@@ -4142,6 +4546,18 @@ function WorkspaceView() {
           clear={webDialog.clear === true}
           partition={webPartition}
           native={webEngine?.capabilities.engine === "native"}
+          onClose={() => {
+            openWebDialog(null);
+            refocus();
+          }}
+        />
+      )}
+      {webDialog?.kind === "extensions" && (
+        <ExtensionsDialog
+          engine={webEngine}
+          focusedNativeViewId={focusedId
+            ? webViewsRef.current.get(focusedId)?.nativeId
+            : undefined}
           onClose={() => {
             openWebDialog(null);
             refocus();

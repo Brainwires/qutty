@@ -53,6 +53,15 @@ import {
   pttAvailable,
   shortcutLabel,
 } from "../../lib/workspace/keys.ts";
+import {
+  DEFAULT_SPEECH_LOCALES,
+  readOnDeviceOnly,
+  readSpeechLocale,
+  resolveLocale,
+  speechEngineLabel,
+  writeOnDeviceOnly,
+  writeSpeechLocale,
+} from "../../lib/voice/native-speech.ts";
 
 export interface VoiceSettingsProps {
   settings: VoiceSettings;
@@ -71,6 +80,7 @@ const TTS_LABEL: Record<TtsEngineId, string> = {
 
 const STT_LABEL: Record<SttEngineId, string> = {
   local: "On this computer (Whisper)",
+  native: "OS Speech Recognition (Native OS)",
   deepgram: "Deepgram (cloud, your key)",
   elevenlabs: "ElevenLabs (cloud, your key)",
   web: "The window's Web Speech",
@@ -527,6 +537,31 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
   const { settings, onChange, voice, platform } = props;
   const voices = useSystemVoices();
   const hasWebSpeech = webRecognition() !== undefined;
+  const [fallbackLocale, setFallbackLocale] = useState<string>(() =>
+    readSpeechLocale()
+  );
+  const [fallbackOnDevice, setFallbackOnDevice] = useState<boolean>(() =>
+    readOnDeviceOnly()
+  );
+  const speechLocales = voice?.speechLocales && voice.speechLocales.length > 0
+    ? voice.speechLocales
+    : DEFAULT_SPEECH_LOCALES;
+  const activeLocale = resolveLocale(
+    voice?.speechLocale ?? fallbackLocale,
+    speechLocales,
+  );
+  const activeOnDevice = voice?.onDeviceOnly ?? fallbackOnDevice;
+  const speechEngineKind = voice?.speechEngineKind ??
+    (hasWebSpeech ? "web-speech" : "demo");
+  const nativeAvailable = voice?.nativeSpeechAvailable ?? false;
+  const onLocaleChange = (next: string) => {
+    if (voice) voice.setSpeechLocale(next);
+    else setFallbackLocale(writeSpeechLocale(next));
+  };
+  const onDeviceChange = (on: boolean) => {
+    if (voice) voice.setOnDeviceOnly(on);
+    else setFallbackOnDevice(writeOnDeviceOnly(on));
+  };
   const cloudTts = isCloudEngine(settings.ttsEngine);
   // Kokoro's state, asked for only while it is the engine. One voice list shows, the one that
   // speaks: Kokoro's once its model is there, else the OS's (which speaks until then).
@@ -700,11 +735,56 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
           <span class="field-hint">
             {isCloudEngine(settings.sttEngine)
               ? "What you say is recorded here and sent to the service you picked."
+              : settings.sttEngine === "native"
+              ? "Uses the operating system's speech recognizer (on-device when supported), falling back to Web Speech."
               : settings.sttEngine === "web"
               ? "The window's own engine (it may use its vendor's servers)."
               : "Nothing leaves this computer."}
           </span>
         </label>
+        <div
+          class="field voice-speech-status"
+          data-testid="voice-native-speech-status"
+          data-engine={speechEngineKind}
+        >
+          <span class="field-label">Speech engine</span>
+          <span class="field-hint">
+            <strong>{speechEngineLabel(speechEngineKind)}</strong> —{" "}
+            {nativeAvailable
+              ? "Native OS on-device speech recognition is active."
+              : speechEngineKind === "web-speech"
+              ? "Native OS bridge unavailable; using Web Speech fallback."
+              : "Running in demo mode (Native OS speech activates on desktop runtime)."}
+          </span>
+        </div>
+        <label class="field">
+          <span class="field-label">Dictation locale</span>
+          <select
+            class="field-select"
+            data-testid="setting-voice-locale"
+            value={activeLocale.code}
+            onChange={(e) =>
+              onLocaleChange((e.target as HTMLSelectElement).value)}
+          >
+            {speechLocales.map((loc) => (
+              <option value={loc.code} key={loc.code}>
+                {loc.label} ({loc.code})
+                {loc.onDeviceSupported ? " · on-device" : ""}
+              </option>
+            ))}
+          </select>
+          <span class="field-hint">
+            {activeLocale.onDeviceSupported
+              ? `${activeLocale.label} supports on-device recognition.`
+              : `${activeLocale.label} may fall back to online recognition when on-device packs are unavailable.`}
+          </span>
+        </label>
+        <Check
+          label="Prefer on-device recognition (keep audio on this computer)"
+          testid="setting-voice-on-device"
+          checked={activeOnDevice}
+          onChange={onDeviceChange}
+        />
         {voice && settings.sttEngine === "local" && (
           <LocalEngineStatus voice={voice} />
         )}

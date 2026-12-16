@@ -2432,6 +2432,11 @@ function Prompt(
     (cb: (s: string) => void) => store.onInsert(id, cb),
     [store, id],
   );
+  const onAttach = useCallback(
+    (cb: (a: AgentAttachment, caption?: string) => void) =>
+      store.onAttach(id, cb),
+    [store, id],
+  );
   /** `/clear` on a long transcript: asking first. */
   const [confirmClear, setConfirmClear] = useState(false);
   /** Bumped when a folder's file list arrives (the `@` picker draws again). */
@@ -2649,6 +2654,7 @@ function Prompt(
           }
           : {})}
         onInsert={onInsert}
+        onAttach={onAttach}
         {...(hooks.dictation ? { dictation: hooks.dictation } : {})}
         {...(hooks.capture ? { capture: hooks.capture } : {})}
         dropZone=".agent-body"

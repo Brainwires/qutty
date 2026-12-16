@@ -1,13 +1,24 @@
 // Dictation feedback that does not need the companion (the hold-to-dictate key works with the
 // companion off): a mic badge in the focused tile's header while a dictation listens or
-// transcribes, its bar following the microphone's level, and a short note at the bottom of the tile
-// area when what was said could not be typed (no focused tile, a page that can't take text, nothing
-// heard, an engine that cannot run). The note fades out on its own: its CSS animation's end removes
-// it (no timer).
+// transcribes, its bar following the microphone's level, a floating live HUD showing the active
+// speech engine badge (Native OS / Web Speech / Demo), live partial vs finalized transcript
+// preview, current locale pill, and quick locale selector, and a short note at the bottom of the
+// tile area when what was said could not be typed (no focused tile, a page that can't take text,
+// nothing heard, an engine that cannot run). The note fades out on its own: its CSS animation's
+// end removes it (no timer).
 
 import { useEffect, useRef, useState } from "denext";
 import { boxOf, useAreaOverlays } from "./use-html-overlay.ts";
 import type { VoiceState } from "../lib/voice/controller.ts";
+import {
+  DEFAULT_SPEECH_LOCALE,
+  DEFAULT_SPEECH_LOCALES,
+  resolveLocale,
+  type SpeechEngineKind,
+  speechEngineLabel,
+  type SpeechLocaleOption,
+  type SpeechTranscriptState,
+} from "../lib/voice/native-speech.ts";
 
 /** Whether `state` is a dictation that is listening or transcribing (the badge shows). */
 export function dictating(state: VoiceState): boolean {
@@ -17,17 +28,25 @@ export function dictating(state: VoiceState): boolean {
 }
 
 /** The mic badge in the focused tile's header while a dictation listens. */
-export function DictatingBadge(props: { state: VoiceState; level: number }) {
-  const { state, level } = props;
+export function DictatingBadge(props: {
+  state: VoiceState;
+  level: number;
+  engineKind?: SpeechEngineKind;
+  locale?: string;
+}) {
+  const { state, level, engineKind = "demo", locale = DEFAULT_SPEECH_LOCALE } =
+    props;
   const transcribing = state.phase === "transcribing";
+  const engineLabel = speechEngineLabel(engineKind);
   return (
     <span
       class="tile-dictating"
       data-testid="tile-dictating"
       data-phase={state.phase}
+      data-engine={engineKind}
       title={transcribing
-        ? "Transcribing what you said"
-        : "Dictating: let go of the key to type what you said here"}
+        ? `Transcribing what you said (${engineLabel} · ${locale})`
+        : `Dictating (${engineLabel} · ${locale}): let go of the key to type what you said here`}
       style={{ "--dictate-level": Math.min(1, Math.max(0, level)) }}
     >
       <svg
@@ -44,7 +63,130 @@ export function DictatingBadge(props: { state: VoiceState; level: number }) {
       <span class="tile-dictating-label">
         {transcribing ? "transcribing" : "dictating"}
       </span>
+      <span
+        class="tile-dictating-engine"
+        data-testid="dictation-engine-badge"
+        data-engine={engineKind}
+      >
+        {engineLabel}
+      </span>
+      <span
+        class="tile-dictating-locale"
+        data-testid="dictation-locale-pill"
+      >
+        {locale}
+      </span>
     </span>
+  );
+}
+
+/**
+ * Floating dictation HUD shown at the bottom of the tile area while dictating: active speech
+ * engine badge (`Native OS` / `Web Speech` / `Demo`), live finalized vs partial transcript
+ * preview, current locale pill, and quick locale selector.
+ */
+export function DictationHud(props: {
+  state: VoiceState;
+  engineKind: SpeechEngineKind;
+  locale: string;
+  locales?: readonly SpeechLocaleOption[];
+  onDeviceOnly?: boolean;
+  transcript?: SpeechTranscriptState;
+  onLocaleChange?(locale: string): void;
+}) {
+  const shown = dictating(props.state);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useAreaOverlays(
+    rootRef,
+    (el) => [{ kind: "cover", box: boxOf(el, 4) }],
+    [shown],
+  );
+  if (!shown) return null;
+
+  const list = props.locales && props.locales.length > 0
+    ? props.locales
+    : DEFAULT_SPEECH_LOCALES;
+  const activeLocale = resolveLocale(props.locale, list);
+  const finalized = props.transcript?.finalized ?? "";
+  const partial = props.transcript?.partial ?? "";
+  const hasPreview = Boolean(finalized || partial);
+  const transcribing = props.state.phase === "transcribing";
+  const engineLabel = speechEngineLabel(props.engineKind);
+
+  return (
+    <div
+      ref={rootRef}
+      class="dictation-hud"
+      data-testid="dictation-hud"
+      data-phase={props.state.phase}
+      data-engine={props.engineKind}
+      role="status"
+      aria-live="polite"
+    >
+      <span
+        class="dictation-hud-engine"
+        data-testid="dictation-hud-engine"
+        data-engine={props.engineKind}
+      >
+        {engineLabel}
+        {props.engineKind === "native-os" && props.onDeviceOnly
+          ? " · On-Device"
+          : ""}
+      </span>
+      <span
+        class="dictation-hud-transcript"
+        data-testid="dictation-live-preview"
+      >
+        {hasPreview
+          ? (
+            <>
+              {finalized && (
+                <span
+                  class="dictation-hud-final"
+                  data-testid="dictation-final-text"
+                >
+                  {finalized}
+                </span>
+              )}
+              {finalized && partial ? " " : null}
+              {partial && (
+                <span
+                  class="dictation-hud-partial"
+                  data-testid="dictation-partial-text"
+                >
+                  {partial}
+                </span>
+              )}
+            </>
+          )
+          : (
+            <span class="dictation-hud-placeholder">
+              {transcribing ? "Finalizing transcript…" : "Listening…"}
+            </span>
+          )}
+      </span>
+      <span class="dictation-hud-locale-wrap">
+        <span class="dictation-hud-locale-pill" title={activeLocale.label}>
+          {activeLocale.code}
+        </span>
+        {props.onLocaleChange && (
+          <select
+            class="dictation-hud-locale-select"
+            data-testid="dictation-locale-select"
+            aria-label="Dictation locale"
+            value={activeLocale.code}
+            onChange={(e) =>
+              props.onLocaleChange?.((e.target as HTMLSelectElement).value)}
+          >
+            {list.map((loc) => (
+              <option value={loc.code} key={loc.code}>
+                {loc.label} ({loc.code})
+              </option>
+            ))}
+          </select>
+        )}
+      </span>
+    </div>
   );
 }
 

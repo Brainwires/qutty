@@ -30,7 +30,15 @@ import {
   barChips,
   chipScrollTarget,
 } from "../lib/workspace/bar.ts";
-import { barItems } from "../lib/workspace/groups.ts";
+import {
+  formatRssMb,
+  groupTabsForBar,
+  listWebTabRuntimes,
+  onWebTabRuntimes,
+  type TabGroupMeta,
+  toTabGroupColor,
+  type WebTabRuntimeState,
+} from "../lib/web/tab-sleep.ts";
 import { WebIcon } from "./web-icons.tsx";
 import {
   type BarPosition,
@@ -63,6 +71,8 @@ export interface SwitcherBarProps {
    * colour on its edge and its name in a chip.
    */
   profile?: { id: string; name: string; color: string; icon?: string };
+  /** Active named session pill in the switcher bar (click opens the Session Switcher). */
+  activeSession?: { name: string; color?: string; onOpen(): void };
   /** Each tile's activity state (missing: none). */
   activity: ReadonlyMap<string, ActivityState>;
   visibleIds: Set<string>;
@@ -231,6 +241,47 @@ const STALL_TRIES = 4;
 const scrollPos = (list: HTMLElement, vertical: boolean) =>
   vertical ? list.scrollTop : list.scrollLeft;
 
+/** Build a chip's tooltip including minimized/tiled state, sleeping RAM saved, audio, and live RAM. */
+function chipTooltip(
+  title: string,
+  minimized: boolean,
+  tiled: boolean,
+  rank: number,
+  rt: WebTabRuntimeState | undefined,
+): string {
+  const state = minimized
+    ? " (minimized: click to restore)"
+    : tiled
+    ? ""
+    : " (not tiled)";
+  const extras: string[] = [];
+  if (rt?.sleeping) {
+    const saved = formatRssMb(rt.sleeping.savedRssBytes);
+    extras.push(
+      saved ? `💤 Sleeping (${saved} RAM saved)` : "💤 Sleeping",
+    );
+  } else {
+    if (rt?.playingAudio) extras.push("🔊 Playing audio");
+    const ram = formatRssMb(rt?.rssBytes);
+    if (ram) extras.push(`RAM: ${ram}`);
+  }
+  const suffix = extras.length > 0 ? ` — ${extras.join(" · ")}` : "";
+  return `${title}${state} — rank ${rank}${suffix}`;
+}
+
+/** Follow live web-tab sleep, audio, and renderer RAM telemetry for bar badges. */
+function useWebTabRuntimes(): ReadonlyMap<string, WebTabRuntimeState> {
+  const [runtimes, setRuntimes] = useState<WebTabRuntimeState[]>(() =>
+    listWebTabRuntimes()
+  );
+  useEffect(() => {
+    const sync = () => setRuntimes(listWebTabRuntimes());
+    sync();
+    return onWebTabRuntimes(sync);
+  }, []);
+  return new Map(runtimes.map((r) => [r.tileId, r]));
+}
+
 export function SwitcherBar(props: SwitcherBarProps) {
   const barRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -253,9 +304,31 @@ export function SwitcherBar(props: SwitcherBarProps) {
   const activityOf = (id: string) => props.activity.get(id) ?? "none";
   const titleOf = (t: TerminalEntry) =>
     displayTitle(t, props.state.settings.tileTitle);
-  // The chips grouped: each group's label, then its members (a collapsed group's are hidden).
-  const items = barItems(ids, props.state.terminals, props.state.groups);
-  const chipOf = new Map(chips.map((c) => [c.id, c]));
+  const webRuntimes = useWebTabRuntimes();
+  // Organize chips into collapsible tab-group buckets with sleeping & live RAM summaries.
+  const rawGroupColorById = new Map(
+    props.state.groups.map((g) => [g.id, g.color]),
+  );
+  const groupMetas: TabGroupMeta[] = props.state.groups.map((g) => ({
+    id: g.id,
+    name: g.name,
+    color: toTabGroupColor(g.color),
+    collapsed: g.collapsed === true,
+  }));
+  const barTabs = chips.map((c) => {
+    const rt = webRuntimes.get(c.id);
+    return {
+      id: c.id,
+      chip: c,
+      ...(c.entry.group ? { groupId: c.entry.group } : {}),
+      sleeping: rt?.sleeping !== null && rt?.sleeping !== undefined,
+      ...(rt?.rssBytes !== undefined ? { rssBytes: rt.rssBytes } : {}),
+      ...(rt?.sleeping?.savedRssBytes !== undefined
+        ? { savedRssBytes: rt.sleeping.savedRssBytes }
+        : {}),
+    };
+  });
+  const buckets = groupTabsForBar(barTabs, groupMetas);
 
   // A chip dragged onto a group joins it; dropped elsewhere in the bar, it leaves its group.
   const [drag, setDrag] = useState<
@@ -579,6 +652,13 @@ export function SwitcherBar(props: SwitcherBarProps) {
   /** One tile's chip (`grouped`: a group's member, underlined in its colour). */
   const renderChip = (c: BarChip, grouped = false) => {
     const { id, entry: t, ordinal, rank, tiled, minimized, focused } = c;
+    const rt = t.web ? webRuntimes.get(id) : undefined;
+    const isSleeping = Boolean(rt?.sleeping);
+    const isAudible = Boolean(rt?.playingAudio && !isSleeping);
+    const ramLabel = !isSleeping ? formatRssMb(rt?.rssBytes) : null;
+    const savedRamLabel = isSleeping
+      ? formatRssMb(rt?.sleeping?.savedRssBytes)
+      : null;
     const cls = [
       "chip",
       minimized ? "is-minimized" : tiled ? "is-tiled" : "is-overflow",
@@ -586,6 +666,8 @@ export function SwitcherBar(props: SwitcherBarProps) {
     if (focused) cls.push("is-focused");
     if (t.exited) cls.push("is-exited");
     if (grouped) cls.push("is-grouped");
+    if (isSleeping) cls.push("is-sleeping");
+    if (isAudible) cls.push("is-audible");
     if (drag?.id === id) cls.push("is-dragging");
     const title = titleOf(t);
     const icon = t.web ? props.faviconOf?.(t) : undefined;
@@ -606,19 +688,15 @@ export function SwitcherBar(props: SwitcherBarProps) {
         data-minimized={minimized ? "true" : undefined}
         data-focused={focused ? "true" : "false"}
         data-exited={t.exited ? "true" : "false"}
+        data-sleeping={isSleeping ? "true" : undefined}
+        data-audio={isAudible ? "true" : undefined}
         data-activity={activityOf(id)}
         data-tint={isTintId(t.ssh?.tint) ? t.ssh.tint : undefined}
         data-group={t.group}
         role="button"
         tabIndex={0}
         data-no-window-drag
-        title={`${title}${
-          minimized
-            ? " (minimized: click to restore)"
-            : tiled
-            ? ""
-            : " (not tiled)"
-        } — rank ${rank}`}
+        title={chipTooltip(title, minimized, tiled, rank, rt)}
         // Focus on the press, as a browser tab does: the strip can move between press and
         // release (it scrolls to keep the focused chip in view), and a release over
         // something else fires no click. The close button acts on its own click instead.
@@ -657,6 +735,36 @@ export function SwitcherBar(props: SwitcherBarProps) {
           </span>
         )}
         <span class="chip-title">{title}</span>
+        {isSleeping && (
+          <span
+            class="chip-badge chip-badge-sleep"
+            data-testid="chip-sleeping"
+            title={savedRamLabel
+              ? `Tab sleeping (~${savedRamLabel} RAM saved) — click to wake`
+              : "Tab sleeping — click to wake"}
+          >
+            💤
+          </span>
+        )}
+        {isAudible && (
+          <span
+            class="chip-badge chip-badge-audio"
+            data-testid="chip-audio"
+            title="Playing audio"
+            aria-label="Playing audio"
+          >
+            🔊
+          </span>
+        )}
+        {ramLabel && (
+          <span
+            class="chip-badge chip-badge-ram"
+            data-testid="chip-ram"
+            title={`Renderer memory: ${ramLabel}`}
+          >
+            {ramLabel}
+          </span>
+        )}
         {props.broadcast.on && props.broadcast.members?.has(id) && (
           <span
             class="chip-bcast"
@@ -718,6 +826,26 @@ export function SwitcherBar(props: SwitcherBarProps) {
             {props.profile.icon ? `${props.profile.icon} ` : ""}
             {props.profile.name}
           </span>
+        )}
+        {props.activeSession && (
+          <button
+            type="button"
+            class="bar-session"
+            data-testid="bar-active-session"
+            title={`Named session: ${props.activeSession.name} (${
+              mod("Mod+Shift+S")
+            } to switch)`}
+            onClick={props.activeSession.onOpen}
+          >
+            <span
+              class="bar-session-dot"
+              style={{
+                background: props.activeSession.color ?? "var(--accent)",
+              }}
+              aria-hidden="true"
+            />
+            <span class="bar-session-name">{props.activeSession.name}</span>
+          </button>
         )}
         <LaunchMenu
           {...props.launch}
@@ -951,14 +1079,22 @@ export function SwitcherBar(props: SwitcherBarProps) {
           }
         }}
       >
-        {items.map((item) => {
-          if (item.kind === "tile") {
-            const chip = chipOf.get(item.id);
-            return chip ? renderChip(chip) : null;
+        {buckets.map((bucket) => {
+          if (bucket.kind === "tab") {
+            return renderChip(bucket.tab.chip);
           }
-          const g = item.group;
-          const collapsed = g.collapsed === true;
-          const count = item.members.length;
+          const g = bucket.group;
+          const rawColor = rawGroupColorById.get(g.id) ?? "blue";
+          const collapsed = g.collapsed;
+          const count = bucket.tabs.length;
+          const groupRam = formatRssMb(bucket.activeRssBytes);
+          const groupMetaParts = [
+            `${count} tile${count === 1 ? "" : "s"}`,
+            ...(bucket.sleepingCount > 0
+              ? [`${bucket.sleepingCount} sleeping`]
+              : []),
+            ...(groupRam ? [`RAM: ${groupRam}`] : []),
+          ];
           return (
             <div
               key={`group:${g.id}`}
@@ -968,7 +1104,8 @@ export function SwitcherBar(props: SwitcherBarProps) {
               data-part="chip-group"
               data-testid="chip-group"
               data-group-id={g.id}
-              data-group-color={g.color}
+              data-group-color={rawColor}
+              data-tab-group-color={g.color}
               data-collapsed={collapsed ? "true" : "false"}
               role="group"
               aria-label={`Group ${g.name}`}
@@ -981,7 +1118,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
                 tabIndex={0}
                 aria-expanded={!collapsed}
                 data-no-window-drag
-                title={`${g.name}: ${count} tile${count === 1 ? "" : "s"} (${
+                title={`${g.name}: ${groupMetaParts.join(" · ")} (${
                   collapsed ? "click to expand" : "click to collapse"
                 }; right-click for the group's menu)`}
                 onMouseDown={(e) => e.preventDefault()}
@@ -999,7 +1136,19 @@ export function SwitcherBar(props: SwitcherBarProps) {
                   props.groups.onLabelMenu(g.id, me.clientX, me.clientY);
                 }}
               >
+                <span class="chip-group-dot" aria-hidden="true" />
                 <span class="chip-group-name">{g.name}</span>
+                {bucket.sleepingCount > 0 && (
+                  <span
+                    class="chip-group-sleep-pill"
+                    data-testid="chip-group-sleeping"
+                    title={`${bucket.sleepingCount} sleeping tab${
+                      bucket.sleepingCount === 1 ? "" : "s"
+                    } in group`}
+                  >
+                    💤{bucket.sleepingCount}
+                  </span>
+                )}
                 {collapsed && (
                   <span
                     class="chip-group-count"
@@ -1009,10 +1158,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
                   </span>
                 )}
               </div>
-              {!collapsed && item.members.map((id) => {
-                const chip = chipOf.get(id);
-                return chip ? renderChip(chip, true) : null;
-              })}
+              {bucket.visibleTabs.map((item) => renderChip(item.chip, true))}
             </div>
           );
         })}

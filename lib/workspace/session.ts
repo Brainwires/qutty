@@ -544,7 +544,7 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
 }
 
 /** The snapshot's parts, validated (`undefined` for anything that is not a v1 snapshot). */
-function parseSnapshot(raw: unknown): WorkspaceSnapshot | undefined {
+export function parseSnapshot(raw: unknown): WorkspaceSnapshot | undefined {
   if (!isObject(raw) || raw.v !== 1 || !Array.isArray(raw.terminals)) {
     return undefined;
   }

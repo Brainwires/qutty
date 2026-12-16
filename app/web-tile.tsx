@@ -49,14 +49,24 @@
 
 import { useCallback, useEffect, useRef, useState } from "denext";
 import type {
+  WebCdpSession,
   WebEngine,
   WebLoadState,
+  WebMediaState,
   WebPermissionRequest,
   WebProcessInfo,
   WebProcessTerminated,
   WebViewEventMap,
   WebViewHandle,
 } from "../lib/web/engine.ts";
+import {
+  applyExtensionEvent,
+  EMPTY_EXTENSION_OVERLAY,
+  type ExtensionOverlayState,
+  type ExtensionPermissionPrompt,
+  resolveExtensionPrompt,
+} from "../lib/web/extensions.ts";
+import { registerTabMedia, unregisterTabMedia } from "../lib/web/media.ts";
 import { isLocalHtmlFileUrl, localHtmlFilePath } from "../lib/web/file-url.ts";
 import { suggestedPdfFilename } from "../lib/web/pdf.ts";
 import {
@@ -105,6 +115,10 @@ import type { SearchOffer } from "../lib/web/visits.ts";
 import { StartPage } from "./start-page.tsx";
 import { ReaderView } from "./reader-view.tsx";
 import { SourceView } from "./source-view.tsx";
+import {
+  CdpInspectorDrawer,
+  type InspectorDock,
+} from "./cdp-inspector-drawer.tsx";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import {
   buildReaderArticle,
@@ -145,6 +159,17 @@ import {
   TabCrashGuard,
   unregisterWebTabProcess,
 } from "../lib/web/crash-guard.ts";
+import {
+  AUDIO_DETECT_SCRIPT,
+  formatRssMb,
+  loadTabSleepConfig,
+  onTabSleepConfig,
+  registerWebTabRuntime,
+  shouldSleepTab,
+  type SleepingTabSnapshot,
+  type TabSleepConfig,
+  unregisterWebTabRuntime,
+} from "../lib/web/tab-sleep.ts";
 import { WebIcon } from "./web-icons.tsx";
 import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { answerNewWindow } from "../lib/web/new-window.ts";
@@ -242,6 +267,8 @@ export interface WebTileHooks {
   openFileInEditor?(path: string): void;
   /** Save raw PDF bytes from `printToPdf()` via the OS save dialog. */
   savePdf?(bytes: Uint8Array, suggestedName: string): Promise<boolean>;
+  /** Capture a screenshot of web tile `id` and open the visual annotator modal. */
+  annotateScreenshot?(id: string): void;
 }
 
 /** Where a web tile is, as its frame knows it (app/tile-cluster.tsx). */
@@ -317,7 +344,37 @@ export interface WebTileView {
     devTools: boolean;
     tlsInfo: boolean;
     processInfo: boolean;
+    pictureInPicture: boolean;
+    mediaControls: boolean;
+    mediaSession: boolean;
+    cdp: boolean;
+    cdpNative: boolean;
+    extensions: boolean;
+    capture: boolean;
   };
+  /** Capture this web tile's page and open the visual screenshot annotator. */
+  annotateScreenshot?: () => void;
+  /** Live media playback, mute, PiP, and MediaSession metadata (Browser Wave 2). */
+  mediaState: WebMediaState | null;
+  toggleMute(): void;
+  togglePip(): void;
+  /** Active loopback CDP DevTools session (Browser Wave 3). */
+  cdpSession: WebCdpSession | null;
+  cdpLoading: boolean;
+  openCdpDevTools(): void;
+  openCdpInspectorTile(): void;
+  stopCdp(): void;
+  /** Built-in docked CDP Network, Console & Storage Inspector Drawer. */
+  inspectorOpen: boolean;
+  toggleInspector(): void;
+  closeInspector(): void;
+  blurPage(): void;
+  relayoutView(): void;
+  /** Pending browser extension permission prompt (Browser Wave 4). */
+  extensionPrompt: ExtensionPermissionPrompt | null;
+  answerExtensionPermission(allow: boolean): void;
+  /** Runtime native view id (used for extension action popups). */
+  nativeViewId?: string;
   print(): void;
   /** Render the current page to PDF bytes and open the OS save dialog. */
   savePdf(): void;
@@ -366,6 +423,14 @@ export interface WebTileView {
   processInfo: WebProcessInfo | null;
   /** Query fresh renderer process info (called when opening Site Settings). */
   refreshProcessInfo(): void;
+  /** Snapshot while this tab is hibernated by Memory Saver (`null` while awake). */
+  sleeping: SleepingTabSnapshot | null;
+  /** Whether unmuted media audio is currently playing in this tab. */
+  playingAudio: boolean;
+  /** Hibernate this tab, disposing its renderer view while preserving its URL and title. */
+  sleepTab(): void;
+  /** Wake this tab from hibernation and reload its saved URL. */
+  wakeTab(): void;
   /** When viewing a local HTML `file://` page, open it in Qutty's Built-in Editor. */
   editLocalFile?: () => void;
   /** The find bar: open, its text, and the matches the engine reported. */
@@ -608,6 +673,178 @@ interface ViewState {
 }
 
 /**
+ * Memory Saver lifecycle + live audio/RAM telemetry for a single web tile.
+ * Kept separate from `useWebTile` to preserve crisp separation of concerns.
+ */
+function useWebTabSleep(opts: {
+  id: string;
+  isWeb: boolean;
+  focused: boolean;
+  local: boolean;
+  url: string;
+  title: string;
+  engine: WebEngine | null;
+  mountedView: WebViewHandle | null;
+  processInfo: WebProcessInfo | null;
+  setProcessInfo(info: WebProcessInfo): void;
+  onBeforeSleep(savedUrl: string): void;
+  onWake(savedUrl: string): void;
+}): {
+  sleeping: SleepingTabSnapshot | null;
+  playingAudio: boolean;
+  sleepTab(): void;
+  wakeTab(): void;
+} {
+  const [sleeping, setSleeping] = useState<SleepingTabSnapshot | null>(null);
+  const [playingAudio, setPlayingAudio] = useState(false);
+  const [config, setConfig] = useState<TabSleepConfig>(() =>
+    loadTabSleepConfig()
+  );
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const sleepingRef = useRef(sleeping);
+  sleepingRef.current = sleeping;
+  const audioRef = useRef(playingAudio);
+  audioRef.current = playingAudio;
+  const lastActiveRef = useRef(Date.now());
+  const prevFocusedRef = useRef(opts.focused);
+
+  useEffect(() => onTabSleepConfig(setConfig), []);
+
+  const sleepTab = useCallback(() => {
+    const cur = optsRef.current;
+    if (!cur.isWeb || cur.local || !cur.url || sleepingRef.current) return;
+    const origin = faviconOrigin(cur.url);
+    const favicon = origin ? faviconStore.get()[origin] : undefined;
+    const rss = cur.processInfo?.memoryBytes;
+    const snap: SleepingTabSnapshot = {
+      tileId: cur.id,
+      url: cur.url,
+      title: cur.title || hostLabel(cur.url) || "Web Tab",
+      ...(favicon ? { favicon } : {}),
+      sleptAt: Date.now(),
+      ...(rss && rss > 0 ? { savedRssBytes: rss } : {}),
+    };
+    cur.onBeforeSleep(cur.url);
+    setPlayingAudio(false);
+    setSleeping(snap);
+  }, []);
+
+  const wakeTab = useCallback(() => {
+    const snap = sleepingRef.current;
+    if (!snap) return;
+    lastActiveRef.current = Date.now();
+    optsRef.current.onWake(snap.url);
+    setSleeping(null);
+  }, []);
+
+  // Track activity timestamps and auto-wake when a background sleeping tab becomes focused.
+  useEffect(() => {
+    const wasFocused = prevFocusedRef.current;
+    prevFocusedRef.current = opts.focused;
+    if (opts.focused) {
+      lastActiveRef.current = Date.now();
+      if (!wasFocused && sleepingRef.current) wakeTab();
+    } else if (wasFocused) {
+      lastActiveRef.current = Date.now();
+    }
+  }, [opts.focused, wakeTab]);
+
+  // Poll renderer RAM and active audio playback while awake.
+  useEffect(() => {
+    const v = opts.mountedView;
+    const eng = opts.engine;
+    if (!opts.isWeb || !v || sleeping !== null) {
+      setPlayingAudio(false);
+      return;
+    }
+    let live = true;
+    const poll = () => {
+      if (eng?.capabilities.processInfo && v.processInfo) {
+        void v.processInfo().then(
+          (info) => live && optsRef.current.setProcessInfo(info),
+          () => {},
+        );
+      }
+      if (eng?.capabilities.evaluate && v.evaluate) {
+        void v.evaluate(AUDIO_DETECT_SCRIPT).then(
+          (res) => live && setPlayingAudio(res === true),
+          () => {},
+        );
+      }
+    };
+    const initial = setTimeout(poll, 2_000);
+    const interval = setInterval(poll, 15_000);
+    return () => {
+      live = false;
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
+  }, [opts.isWeb, opts.mountedView, opts.engine, sleeping]);
+
+  // Periodically check Memory Saver auto-sleep eligibility for inactive background web tabs.
+  useEffect(() => {
+    if (!opts.isWeb || !config.enabled || sleeping !== null || opts.local) {
+      return;
+    }
+    const check = () => {
+      const cur = optsRef.current;
+      if (
+        shouldSleepTab(
+          {
+            tileId: cur.id,
+            isWeb: true,
+            focused: cur.focused,
+            lastActiveAt: lastActiveRef.current,
+            playingAudio: audioRef.current,
+            pinned: false,
+            sleeping: sleepingRef.current !== null,
+            url: cur.url,
+          },
+          config,
+          Date.now(),
+        )
+      ) {
+        sleepTab();
+      }
+    };
+    const timer = setInterval(check, 30_000);
+    return () => clearInterval(timer);
+  }, [opts.isWeb, opts.local, config, sleeping, sleepTab]);
+
+  // Keep the global web-tab runtime registry synced for SwitcherBar, chip menus, and Settings.
+  useEffect(() => {
+    if (!opts.isWeb) return;
+    registerWebTabRuntime({
+      tileId: opts.id,
+      url: opts.url,
+      title: opts.title,
+      sleeping,
+      ...(opts.processInfo?.memoryBytes
+        ? { rssBytes: opts.processInfo.memoryBytes }
+        : {}),
+      playingAudio,
+      lastActiveAt: lastActiveRef.current,
+      sleep: sleepTab,
+      wake: wakeTab,
+    });
+    return () => unregisterWebTabRuntime(opts.id);
+  }, [
+    opts.isWeb,
+    opts.id,
+    opts.url,
+    opts.title,
+    opts.processInfo?.memoryBytes,
+    sleeping,
+    playingAudio,
+    sleepTab,
+    wakeTab,
+  ]);
+
+  return { sleeping, playingAudio, sleepTab, wakeTab };
+}
+
+/**
  * The view of web tile `entry` (`null` for a terminal tile): mounts the engine's view in
  * `hostRef` while the page is one the engine can show, and follows its events.
  */
@@ -676,6 +913,17 @@ export function useWebTile(
   const [recoveredNotice, setRecoveredNotice] = useState<string | null>(null);
   const [unresponsive, setUnresponsive] = useState(false);
   const [processInfo, setProcessInfo] = useState<WebProcessInfo | null>(null);
+  const [mediaState, setMediaState] = useState<WebMediaState | null>(null);
+  const [cdpSession, setCdpSession] = useState<WebCdpSession | null>(null);
+  const cdpSessionRef = useRef<WebCdpSession | null>(null);
+  cdpSessionRef.current = cdpSession;
+  const [cdpLoading, setCdpLoading] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspectorOpenRef = useRef(false);
+  inspectorOpenRef.current = inspectorOpen;
+  const [extOverlay, setExtOverlay] = useState<ExtensionOverlayState>(
+    EMPTY_EXTENSION_OVERLAY,
+  );
   const [pdfSaving, setPdfSaving] = useState(false);
   const crashGuardRef = useRef(new TabCrashGuard());
   const manualKillRef = useRef(false);
@@ -707,6 +955,26 @@ export function useWebTile(
   const local = isLocalPage(target);
   const embeddable = !!engine && !!target && !local && !failed &&
     engine.canEmbed(target);
+  const isWeb = page !== undefined;
+  const { sleeping, playingAudio, sleepTab, wakeTab } = useWebTabSleep({
+    id,
+    isWeb,
+    focused,
+    local,
+    url: view.url || target,
+    title: page?.title ?? "",
+    engine,
+    mountedView,
+    processInfo,
+    setProcessInfo,
+    onBeforeSleep: (savedUrl) => {
+      if (savedUrl) setTarget(savedUrl);
+    },
+    onWake: (savedUrl) => {
+      if (savedUrl) setTarget(savedUrl);
+    },
+  });
+  const activeEmbeddable = embeddable && sleeping === null;
 
   // What must show over a native view: the open overlays (anywhere), and the area overlays over
   // this tile's body. The iframe hears only of the tiles on top of it, which it ignores.
@@ -760,7 +1028,8 @@ export function useWebTile(
   const readerOpen = reader.status !== "off" || source.status !== "off";
   const covered = layout.occluded || readerOpen || httpsWarning !== null ||
     safeBrowsingWarning !== null || certError !== null || crashed !== null ||
-    restarting !== null || (native && (overlaysOpen || areaCovered));
+    restarting !== null || sleeping !== null ||
+    (native && (overlaysOpen || areaCovered));
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const zRef = useRef(layout.z);
@@ -768,7 +1037,7 @@ export function useWebTile(
   /** The page should have the keyboard (native): the tile is focused, shown, and no cycle runs. */
   const wantsPage = native && focused && shown && !readerOpen &&
     httpsWarning === null && certError === null && crashed === null &&
-    restarting === null && hooks?.cycling !== true;
+    restarting === null && sleeping === null && hooks?.cycling !== true;
   const wantsPageRef = useRef(wantsPage);
   wantsPageRef.current = wantsPage;
   const popupAt = useRef(0);
@@ -814,10 +1083,10 @@ export function useWebTile(
     );
   }, [engine]);
 
-  // Mount the view when the page is one the engine can show; a page it cannot show closes it.
+  // Mount the view when the page is one the engine can show; sleeping or non-embeddable pages close it.
   useEffect(() => {
     const host = hostRef.current;
-    if (!engine || !host || !embeddable || viewRef.current) return;
+    if (!engine || !host || !activeEmbeddable || viewRef.current) return;
     let live = true;
     const offs: (() => void)[] = [];
     void engine.mount(host, target).then((v) => {
@@ -970,6 +1239,12 @@ export function useWebTile(
         v.on("responsive", (ev) => {
           if (live) setUnresponsive(!ev.responsive);
         }),
+        v.on("media-state", (st) => {
+          if (live) setMediaState(st);
+        }),
+        v.on("extension-event", (ev) => {
+          if (live) setExtOverlay((cur) => applyExtensionEvent(cur, ev));
+        }),
         v.on("title", (e) => {
           report({});
           if (e.title) {
@@ -1054,6 +1329,16 @@ export function useWebTile(
           () => {},
         );
       }
+      if (
+        (engine.capabilities.mediaSession ||
+          engine.capabilities.mediaControls ||
+          engine.capabilities.pictureInPicture) && v.mediaState
+      ) {
+        void v.mediaState().then(
+          (st) => live && setMediaState(st),
+          () => {},
+        );
+      }
       void v.setZOrder(zRef.current);
       if (coveredRef.current) void v.setOccluded(true);
       if (engine.capabilities.drawsAboveHtml) {
@@ -1092,20 +1377,24 @@ export function useWebTile(
       setCertError(null);
       setUnresponsive(false);
       setProcessInfo(null);
+      setMediaState(null);
+      setCdpSession(null);
+      setExtOverlay(EMPTY_EXTENSION_OVERLAY);
     };
     // `target` is read at mount only: later navigations go through the view.
     // `mountGen` bumps on crash recovery to cleanly remount a fresh isolated process.
-  }, [engine, embeddable, id, mountGen]);
+  }, [engine, activeEmbeddable, id, mountGen]);
 
   // Focused from the workspace (the bar, a shortcut, the cycle): the keyboard goes to the body,
   // and with the native engine on to the page. A tile that loses the focus gives the keyboard up.
-  const isWeb = page !== undefined;
   useEffect(() => {
     if (!isWeb || !focused || !shown) return;
     const root = hostRef.current?.closest("[data-testid=tile]");
     if (root && !root.contains(document.activeElement)) focusWebTile(id);
     else if (
-      wantsPage && document.activeElement === hostRef.current?.parentElement
+      wantsPage &&
+      document.activeElement ===
+        hostRef.current?.closest("[data-testid=web-body]")
     ) {
       void viewRef.current?.focus();
     }
@@ -1180,6 +1469,7 @@ export function useWebTile(
   };
 
   const navigate = useCallback((input: string): boolean => {
+    wakeTab();
     closeReader();
     setHttpsWarning(null);
     setCertError(null);
@@ -1307,7 +1597,128 @@ export function useWebTile(
       !!engine?.capabilities.inspectable,
     tlsInfo: !!engine?.capabilities.tlsInfo,
     processInfo: !!engine?.capabilities.processInfo,
+    pictureInPicture: !!engine?.capabilities.pictureInPicture,
+    mediaControls: !!engine?.capabilities.mediaControls,
+    mediaSession: !!engine?.capabilities.mediaSession,
+    cdp: !!engine?.capabilities.cdp && hooks?.privateWindow !== true,
+    cdpNative: !!engine?.capabilities.cdpNative,
+    extensions: !!engine?.capabilities.extensions,
+    capture: !!engine?.capabilities.capture,
   };
+  const toggleMute = useCallback(() => {
+    const v = viewRef.current;
+    if (!v?.setMuted) return;
+    const nextMuted = !(mediaState?.muted === true);
+    setMediaState((cur) =>
+      cur
+        ? { ...cur, muted: nextMuted }
+        : { playing: false, audible: false, muted: nextMuted, pip: false }
+    );
+    void v.setMuted(nextMuted).catch(() => {});
+  }, [mediaState?.muted]);
+  const togglePip = useCallback(() => {
+    const v = viewRef.current;
+    if (!v?.togglePictureInPicture) return;
+    void v.togglePictureInPicture().then((pip) => {
+      setMediaState((cur) =>
+        cur
+          ? { ...cur, pip }
+          : { playing: true, audible: false, muted: false, pip }
+      );
+    }).catch(() => {});
+  }, []);
+  const openCdpDevTools = useCallback(() => {
+    const v = viewRef.current;
+    if (!v || hooks?.privateWindow) return;
+    if (v.enableCdp) {
+      setCdpLoading(true);
+      void v.enableCdp().then((sess) => {
+        setCdpSession(sess);
+        void v.openDevTools({ mode: "cdp" }).catch(() => {
+          if (sess.inspectorUrl) {
+            hooksRef.current?.openTile?.(sess.inspectorUrl, id);
+          }
+        });
+      }).catch((err) => console.warn("web tile: CDP enable failed", err))
+        .finally(() => setCdpLoading(false));
+      return;
+    }
+    void v.openDevTools({ mode: "cdp" }).catch(() => {});
+  }, [hooks?.privateWindow, id]);
+  const openCdpInspectorTile = useCallback(() => {
+    if (cdpSession?.inspectorUrl) {
+      hooksRef.current?.openTile?.(cdpSession.inspectorUrl, id);
+    }
+  }, [cdpSession?.inspectorUrl, id]);
+  const stopCdp = useCallback(() => {
+    setCdpSession(null);
+    void viewRef.current?.disableCdp?.().catch(() => {});
+  }, []);
+  const relayoutView = useCallback(() => {
+    viewRef.current?.relayout();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => viewRef.current?.relayout());
+    }
+  }, []);
+  const blurPage = useCallback(() => {
+    void viewRef.current?.blur();
+  }, []);
+  const toggleInspector = useCallback(() => {
+    const next = !inspectorOpenRef.current;
+    setInspectorOpen(next);
+    if (next) {
+      const v = viewRef.current;
+      if (
+        v?.enableCdp && !cdpSessionRef.current && engine?.capabilities.cdp &&
+        hooksRef.current?.privateWindow !== true
+      ) {
+        setCdpLoading(true);
+        void v.enableCdp()
+          .then((sess) => setCdpSession(sess))
+          .catch(() => {})
+          .finally(() => setCdpLoading(false));
+      }
+    }
+    relayoutView();
+  }, [engine, relayoutView]);
+  const closeInspector = useCallback(() => {
+    setInspectorOpen(false);
+    relayoutView();
+  }, [relayoutView]);
+  const answerExtensionPermission = useCallback((allow: boolean) => {
+    const first = extOverlay.prompts[0];
+    if (!first) return;
+    setExtOverlay((cur) => resolveExtensionPrompt(cur, first.requestId));
+    void engine?.extensions?.respondPermission(first.requestId, allow).catch(
+      () => {},
+    );
+  }, [extOverlay.prompts, engine]);
+
+  useEffect(() => {
+    if (!isWeb) return;
+    if (!mediaState) {
+      unregisterTabMedia(id);
+      return;
+    }
+    registerTabMedia({
+      tileId: id,
+      title: page?.title || hostLabel(view.url || target) || "Web Tab",
+      url: view.url || target,
+      state: mediaState,
+      toggleMute,
+      togglePip,
+    });
+    return () => unregisterTabMedia(id);
+  }, [
+    isWeb,
+    id,
+    page?.title,
+    view.url,
+    target,
+    mediaState,
+    toggleMute,
+    togglePip,
+  ]);
   const savePdf = useCallback(() => {
     const v = viewRef.current;
     const saver = hooksRef.current?.savePdf;
@@ -1390,7 +1801,7 @@ export function useWebTile(
     const snap = crashGuardRef.current.snapshot(Date.now(), {
       unresponsive,
       restarting: restarting !== null,
-      stopped: crashed !== null && crashLoop === null,
+      stopped: sleeping !== null || (crashed !== null && crashLoop === null),
     });
     registerWebTabProcess({
       tileId: id,
@@ -1418,6 +1829,7 @@ export function useWebTile(
     processInfo,
     unresponsive,
     restarting,
+    sleeping,
     crashed,
     crashLoop,
     reloadCrashed,
@@ -1466,11 +1878,8 @@ export function useWebTile(
         }
         return;
       case "devTools":
-        if (can.devTools) {
-          void v?.openDevTools().catch((e) =>
-            console.warn("web tile: DevTools", e)
-          );
-        }
+        toChrome();
+        toggleInspector();
         return;
     }
   };
@@ -1517,9 +1926,9 @@ export function useWebTile(
   return {
     hostRef,
     url,
-    load: embeddable ? view.load : "complete",
-    canGoBack: embeddable && view.canGoBack,
-    canGoForward: embeddable && view.canGoForward,
+    load: activeEmbeddable ? view.load : "complete",
+    canGoBack: activeEmbeddable && view.canGoBack,
+    canGoForward: activeEmbeddable && view.canGoForward,
     embeddable,
     blank: local && !isStartPage(target),
     startPage: isStartPage(target),
@@ -1540,6 +1949,10 @@ export function useWebTile(
     back: () => goBy(-1),
     forward: () => goBy(1),
     reload: () => {
+      if (sleeping) {
+        wakeTab();
+        return;
+      }
       closeReader();
       void viewRef.current?.reload();
     },
@@ -1563,10 +1976,32 @@ export function useWebTile(
     zoomReset,
     reloadHard,
     can,
+    mediaState,
+    toggleMute,
+    togglePip,
+    cdpSession,
+    cdpLoading,
+    openCdpDevTools,
+    openCdpInspectorTile,
+    stopCdp,
+    inspectorOpen,
+    toggleInspector,
+    closeInspector,
+    blurPage,
+    relayoutView,
+    extensionPrompt: extOverlay.prompts[0] ?? null,
+    answerExtensionPermission,
+    ...(mountedView?.nativeId ? { nativeViewId: mountedView.nativeId } : {}),
     print: () => runCommand({ kind: "print" }),
     savePdf,
     pdfSaving,
-    devTools: () => runCommand({ kind: "devTools" }),
+    devTools: () => {
+      if (can.devTools) {
+        void viewRef.current?.openDevTools().catch((e) =>
+          console.warn("web tile: DevTools", e)
+        );
+      }
+    },
     securityInfo,
     certError,
     certErrorBack: () => {
@@ -1614,12 +2049,21 @@ export function useWebTile(
     },
     processInfo,
     refreshProcessInfo,
+    sleeping,
+    playingAudio,
+    sleepTab,
+    wakeTab,
     ...(isLocalHtmlFileUrl(url) && hooks?.openFileInEditor
       ? {
         editLocalFile: () => {
           const p = localHtmlFilePath(url);
           if (p) hooksRef.current?.openFileInEditor?.(p);
         },
+      }
+      : {}),
+    ...(embeddable && can.capture && hooks?.annotateScreenshot
+      ? {
+        annotateScreenshot: () => hooksRef.current?.annotateScreenshot?.(id),
       }
       : {}),
     find: { ...find, open: find.open && can.find },
@@ -1774,195 +2218,223 @@ export function useWebTile(
 export function WebBody(props: { view: WebTileView }) {
   const { view } = props;
   const isDefaultBrowser = useIsDefaultBrowser();
+  const [inspectorDock, setInspectorDock] = useState<InspectorDock>("bottom");
   const inset = view.inset;
+  useEffect(() => {
+    view.relayoutView();
+  }, [view.inspectorOpen, inspectorDock, view.relayoutView]);
   return (
     <div
-      class="tile-body web-body"
+      class={`tile-body web-body${
+        view.inspectorOpen
+          ? ` is-inspector-open is-inspector-${inspectorDock}`
+          : ""
+      }`}
       data-testid="web-body"
       data-embeddable={view.embeddable ? "true" : "false"}
       data-load={view.load}
       tabIndex={-1}
     >
-      {/* The engine's own element: nothing else renders into it. */}
-      <div
-        class="web-view"
-        ref={view.hostRef}
-        data-native-web={view.native && view.embeddable ? "true" : undefined}
-        style={inset
-          ? {
-            top: `${inset.top}px`,
-            right: `${inset.right}px`,
-            bottom: `${inset.bottom}px`,
-            left: `${inset.left}px`,
-          }
-          : undefined}
-      />
-      {view.blank && (
+      <div class="web-stage">
+        {/* The engine's own element: nothing else renders into it. */}
         <div
-          class="web-blank"
-          data-testid="web-blank"
-          aria-label="Blank page"
+          class="web-view"
+          ref={view.hostRef}
+          data-native-web={view.native && view.embeddable && !view.sleeping
+            ? "true"
+            : undefined}
+          style={inset
+            ? {
+              top: `${inset.top}px`,
+              right: `${inset.right}px`,
+              bottom: `${inset.bottom}px`,
+              left: `${inset.left}px`,
+            }
+            : undefined}
         />
-      )}
-      {view.startPage && <StartPage view={view} />}
-      {view.reader.status !== "off" && <ReaderView view={view} />}
-      {view.source.status !== "off" && <SourceView view={view} />}
-      {view.safeBrowsingWarning && (() => {
-        const copy = safeBrowsingCopy(view.safeBrowsingWarning.kind);
-        return (
+        {view.blank && (
           <div
-            class="web-https-warning web-safe-browsing-warning"
-            data-testid="safe-browsing-warning"
+            class="web-blank"
+            data-testid="web-blank"
+            aria-label="Blank page"
+          />
+        )}
+        {view.startPage && <StartPage view={view} />}
+        {view.reader.status !== "off" && <ReaderView view={view} />}
+        {view.source.status !== "off" && <SourceView view={view} />}
+        {view.safeBrowsingWarning && (() => {
+          const copy = safeBrowsingCopy(view.safeBrowsingWarning.kind);
+          return (
+            <div
+              class="web-https-warning web-safe-browsing-warning"
+              data-testid="safe-browsing-warning"
+              role="alertdialog"
+              aria-label={copy.title}
+            >
+              <div class="web-https-warning-card">
+                <div class="web-https-warning-head">
+                  <WebIcon name="warn" size={18} />
+                  <h2>{copy.title}</h2>
+                </div>
+                <p>
+                  <strong>{view.safeBrowsingWarning.host}</strong> —{" "}
+                  {copy.detail}
+                </p>
+                <div class="web-https-warning-actions">
+                  <button
+                    type="button"
+                    class="btn-primary"
+                    data-testid="safe-browsing-back"
+                    onClick={view.safeBrowsingBack}
+                  >
+                    Back to safety
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-quiet"
+                    data-testid="safe-browsing-proceed"
+                    onClick={view.safeBrowsingProceed}
+                  >
+                    Proceed anyway (unsafe)
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+        {view.httpsWarning && (
+          <div
+            class="web-https-warning"
+            data-testid="web-https-warning"
             role="alertdialog"
-            aria-label={copy.title}
+            aria-label="HTTPS-Only Mode warning"
           >
             <div class="web-https-warning-card">
               <div class="web-https-warning-head">
                 <WebIcon name="warn" size={18} />
-                <h2>{copy.title}</h2>
+                <h2>HTTPS-Only Mode: Secure connection unavailable</h2>
               </div>
               <p>
-                <strong>{view.safeBrowsingWarning.host}</strong> — {copy.detail}
+                <strong>{view.httpsWarning.host}</strong>{" "}
+                does not support a secure HTTPS connection. Information you
+                enter or view on an unencrypted HTTP page can be seen by others
+                on the network.
               </p>
+              {view.httpsWarning.error && (
+                <p class="web-https-warning-err">{view.httpsWarning.error}</p>
+              )}
               <div class="web-https-warning-actions">
                 <button
                   type="button"
                   class="btn-primary"
-                  data-testid="safe-browsing-back"
-                  onClick={view.safeBrowsingBack}
+                  data-testid="https-warning-back"
+                  onClick={view.httpsWarningBack}
                 >
-                  Back to safety
+                  Go Back
                 </button>
                 <button
                   type="button"
                   class="btn-quiet"
-                  data-testid="safe-browsing-proceed"
-                  onClick={view.safeBrowsingProceed}
+                  data-testid="https-warning-continue"
+                  onClick={view.httpsWarningContinue}
                 >
-                  Proceed anyway (unsafe)
+                  Continue to HTTP Site
                 </button>
               </div>
             </div>
           </div>
-        );
-      })()}
-      {view.httpsWarning && (
-        <div
-          class="web-https-warning"
-          data-testid="web-https-warning"
-          role="alertdialog"
-          aria-label="HTTPS-Only Mode warning"
-        >
-          <div class="web-https-warning-card">
-            <div class="web-https-warning-head">
-              <WebIcon name="warn" size={18} />
-              <h2>HTTPS-Only Mode: Secure connection unavailable</h2>
+        )}
+        {view.recoveredNotice && (
+          <div
+            class="web-recovered-banner"
+            data-testid="web-recovered-banner"
+            role="status"
+          >
+            <span>{view.recoveredNotice}</span>
+            <button
+              type="button"
+              class="btn-quiet"
+              onClick={view.dismissRecoveredNotice}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+        {view.certError && <CertErrorCard view={view} />}
+        {view.restarting && (
+          <div
+            class="web-https-warning web-crashed"
+            data-testid="web-restarting"
+            role="status"
+          >
+            <div class="web-https-warning-card">
+              <div class="web-https-warning-head">
+                <WebIcon name="warn" size={18} />
+                <h2>Restarting isolated tab process…</h2>
+              </div>
+              <p>
+                This tab's renderer process exited (
+                <code>{view.restarting.reason}</code>). Spawning a fresh
+                isolated process automatically (attempt{" "}
+                {view.restarting.attempt} of{" "}
+                {view.restarting.maxAttempts}). Your other tabs were not
+                affected.
+              </p>
+              <div class="web-https-warning-actions">
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  data-testid="web-restarting-cancel"
+                  onClick={view.cancelAutoRestart}
+                >
+                  Stop Auto-Restart
+                </button>
+              </div>
             </div>
-            <p>
-              <strong>{view.httpsWarning.host}</strong>{" "}
-              does not support a secure HTTPS connection. Information you enter
-              or view on an unencrypted HTTP page can be seen by others on the
-              network.
-            </p>
-            {view.httpsWarning.error && (
-              <p class="web-https-warning-err">{view.httpsWarning.error}</p>
-            )}
-            <div class="web-https-warning-actions">
+          </div>
+        )}
+        {view.crashed && <CrashRecoveryCard view={view} />}
+        {view.sleeping && (
+          <SleepingTabCard snapshot={view.sleeping} onWake={view.wakeTab} />
+        )}
+        {!view.embeddable && !view.blank && !view.startPage && !view.pending &&
+          !view.sleeping && (
+          <div class="web-notice" data-testid="web-notice">
+            {view.native
+              ? (
+                <p>
+                  <strong>{hostLabel(view.url)}</strong>{" "}
+                  can't be shown in a tile.{view.failed
+                    ? ` ${view.failed}`
+                    : ""}
+                </p>
+              )
+              : (
+                <p>
+                  <strong>{hostLabel(view.url)}</strong>{" "}
+                  can't be shown in a tile yet: Qutty tiles show local
+                  development pages (localhost, *.localhost, *.test) for now.
+                </p>
+              )}
+            {!isDefaultBrowser && (
               <button
                 type="button"
                 class="btn-primary"
-                data-testid="https-warning-back"
-                onClick={view.httpsWarningBack}
+                data-testid="web-notice-open"
+                onClick={view.openExternal}
               >
-                Go Back
+                Open in default browser
               </button>
-              <button
-                type="button"
-                class="btn-quiet"
-                data-testid="https-warning-continue"
-                onClick={view.httpsWarningContinue}
-              >
-                Continue to HTTP Site
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {view.recoveredNotice && (
-        <div
-          class="web-recovered-banner"
-          data-testid="web-recovered-banner"
-          role="status"
-        >
-          <span>{view.recoveredNotice}</span>
-          <button
-            type="button"
-            class="btn-quiet"
-            onClick={view.dismissRecoveredNotice}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-      {view.certError && <CertErrorCard view={view} />}
-      {view.restarting && (
-        <div
-          class="web-https-warning web-crashed"
-          data-testid="web-restarting"
-          role="status"
-        >
-          <div class="web-https-warning-card">
-            <div class="web-https-warning-head">
-              <WebIcon name="warn" size={18} />
-              <h2>Restarting isolated tab process…</h2>
-            </div>
-            <p>
-              This tab's renderer process exited (
-              <code>{view.restarting.reason}</code>). Spawning a fresh isolated
-              process automatically (attempt {view.restarting.attempt} of{" "}
-              {view.restarting.maxAttempts}). Your other tabs were not affected.
-            </p>
-            <div class="web-https-warning-actions">
-              <button
-                type="button"
-                class="btn-quiet"
-                data-testid="web-restarting-cancel"
-                onClick={view.cancelAutoRestart}
-              >
-                Stop Auto-Restart
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {view.crashed && <CrashRecoveryCard view={view} />}
-      {!view.embeddable && !view.blank && !view.startPage && !view.pending && (
-        <div class="web-notice" data-testid="web-notice">
-          {view.native
-            ? (
-              <p>
-                <strong>{hostLabel(view.url)}</strong>{" "}
-                can't be shown in a tile.{view.failed ? ` ${view.failed}` : ""}
-              </p>
-            )
-            : (
-              <p>
-                <strong>{hostLabel(view.url)}</strong>{" "}
-                can't be shown in a tile yet: Qutty tiles show local development
-                pages (localhost, *.localhost, *.test) for now.
-              </p>
             )}
-          {!isDefaultBrowser && (
-            <button
-              type="button"
-              class="btn-primary"
-              data-testid="web-notice-open"
-              onClick={view.openExternal}
-            >
-              Open in default browser
-            </button>
-          )}
-        </div>
+          </div>
+        )}
+      </div>
+      {view.inspectorOpen && (
+        <CdpInspectorDrawer
+          view={view}
+          dock={inspectorDock}
+          onDockChange={setInspectorDock}
+        />
       )}
     </div>
   );
@@ -2040,6 +2512,62 @@ function CertErrorCard(props: { view: WebTileView }) {
             </button>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** Crisp Memory Saver placeholder shown while a web tab's renderer view is disposed. */
+function SleepingTabCard(props: {
+  snapshot: SleepingTabSnapshot;
+  onWake(): void;
+}) {
+  const { snapshot, onWake } = props;
+  const freed = formatRssMb(snapshot.savedRssBytes);
+  return (
+    <div
+      class="web-sleeping"
+      data-testid="web-sleeping"
+      role="button"
+      tabIndex={0}
+      aria-label="Tab sleeping to save RAM — Click to wake"
+      onClick={onWake}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onWake();
+        }
+      }}
+    >
+      <div class="web-sleeping-card">
+        <div class="web-sleeping-icon" aria-hidden="true">💤</div>
+        <h2 class="web-sleeping-title">
+          Tab sleeping to save RAM — Click to wake
+        </h2>
+        <p class="web-sleeping-meta">
+          <strong>{snapshot.title}</strong>
+          {snapshot.url && (
+            <span class="web-sleeping-host">· {hostLabel(snapshot.url)}</span>
+          )}
+        </p>
+        {freed && (
+          <div class="web-sleeping-ram" data-testid="web-sleeping-ram">
+            ~{freed} renderer memory freed
+          </div>
+        )}
+        <div class="web-sleeping-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            data-testid="web-sleeping-wake"
+            onClick={(e) => {
+              e.stopPropagation();
+              onWake();
+            }}
+          >
+            Wake Tab
+          </button>
+        </div>
       </div>
     </div>
   );

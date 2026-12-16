@@ -216,7 +216,8 @@ export function useAddresses(): SavedAddresses {
 export type WebDialog =
   | { kind: "bookmarks"; folderId?: string; selectId?: string }
   | { kind: "history"; clear?: boolean }
-  | { kind: "downloads" };
+  | { kind: "downloads" }
+  | { kind: "extensions" };
 
 let dialog: WebDialog | null = null;
 const dialogListeners = new Set<(d: WebDialog | null) => void>();

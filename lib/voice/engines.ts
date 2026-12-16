@@ -32,6 +32,12 @@ import type { SttEngine, SttUnavailable } from "./controller.ts";
 import type { SpeakOptions, TtsEngine } from "./tts.ts";
 import type { SttEngineId } from "./settings.ts";
 import { kokoroReady } from "./kokoro.ts";
+import {
+  createNativeSpeechSttEngine,
+  createSpeechEngine,
+  type SpeechEngine,
+  type SpeechStartOptions,
+} from "./native-speech.ts";
 
 /**
  * The cloud keys as the page sees them: set, clear, and whether one is set. The key itself stays
@@ -301,6 +307,15 @@ export function sttEngine(
   id: SttEngineId,
   voice: VoiceBackend,
   keys: KeyStore,
+  speech?: {
+    engine: SpeechEngine;
+    options?: () => SpeechStartOptions;
+  },
 ): SttEngine {
+  if (id === "native") {
+    const engine = speech?.engine ??
+      createSpeechEngine({ demoMode: voice.kind === "demo" });
+    return createNativeSpeechSttEngine(engine, speech?.options);
+  }
   return id === "web" ? webSpeechStt() : nativeStt(voice, id, keys);
 }

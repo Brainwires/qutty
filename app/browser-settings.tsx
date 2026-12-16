@@ -35,6 +35,17 @@ import {
   useBlockingProblems,
   useContentBlockingSupport,
 } from "./content-blocking.ts";
+import {
+  formatRssMb,
+  listWebTabRuntimes,
+  loadTabSleepConfig,
+  onTabSleepConfig,
+  onWebTabRuntimes,
+  saveTabSleepConfig,
+  summarizeTabMemory,
+  TAB_SLEEP_IDLE_OPTIONS,
+  type TabSleepConfig,
+} from "../lib/web/tab-sleep.ts";
 
 export interface BrowserSettingsProps {
   settings: LinkSettings;
@@ -285,6 +296,7 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
           </span>
         ))}
       </label>
+      <MemorySaverField />
       <div class="field" data-testid="browser-private-hint">
         <span class="field-label">Private windows</span>
         <span class="field-hint">
@@ -295,6 +307,120 @@ export function BrowserSettingsSection(props: BrowserSettingsProps) {
           work as usual: privacy applies to web pages only.
         </span>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Memory Saver (Sleeping Tabs): automatically hibernate inactive background web tabs to free
+ * their OS renderer processes while preserving URL, title, and instant click-to-wake.
+ */
+function MemorySaverField() {
+  const [config, setConfig] = useState<TabSleepConfig>(() =>
+    loadTabSleepConfig()
+  );
+  const [runtimes, setRuntimes] = useState(() => listWebTabRuntimes());
+
+  useEffect(() => onTabSleepConfig(setConfig), []);
+  useEffect(() => {
+    const sync = () => setRuntimes(listWebTabRuntimes());
+    sync();
+    return onWebTabRuntimes(sync);
+  }, []);
+
+  const update = (patch: Partial<TabSleepConfig>) => {
+    const next = saveTabSleepConfig({ ...config, ...patch });
+    setConfig(next);
+  };
+
+  const summary = summarizeTabMemory(
+    runtimes.map((r) => ({
+      sleeping: r.sleeping !== null,
+      ...(r.rssBytes !== undefined ? { rssBytes: r.rssBytes } : {}),
+      ...(r.sleeping?.savedRssBytes !== undefined
+        ? { savedRssBytes: r.sleeping.savedRssBytes }
+        : {}),
+    })),
+  );
+  const activeRam = formatRssMb(summary.activeRssBytes);
+  const savedRam = formatRssMb(summary.reclaimedRssBytes);
+
+  return (
+    <div
+      class="memory-saver-section"
+      data-testid="memory-saver-settings"
+    >
+      <div class="memory-saver-head">
+        <span class="field-label">Memory Saver (Sleeping Tabs)</span>
+        {(summary.activeCount > 0 || summary.sleepingCount > 0) && (
+          <span class="memory-saver-stats" data-testid="memory-saver-stats">
+            {summary.activeCount} active{activeRam ? ` (${activeRam})` : ""}
+            {summary.sleepingCount > 0
+              ? ` · 💤 ${summary.sleepingCount} sleeping${
+                savedRam ? ` (~${savedRam} saved)` : ""
+              }`
+              : ""}
+          </span>
+        )}
+      </div>
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-memory-saver-enabled"
+          checked={config.enabled}
+          onChange={(e) =>
+            update({ enabled: (e.target as HTMLInputElement).checked })}
+        />
+        <span class="field-label">
+          Sleep inactive web tabs automatically
+        </span>
+      </label>
+      <span class="field-hint">
+        Frees background web tabs' renderer processes after they sit idle and
+        wakes them instantly when you click back. You can also sleep any tab
+        manually from its right-click menu.
+      </span>
+      <label class="field">
+        <span class="field-label">Sleep tabs after</span>
+        <select
+          class="field-select"
+          data-testid="setting-memory-saver-idle"
+          value={String(config.idleMinutes)}
+          disabled={!config.enabled}
+          onChange={(e) =>
+            update({
+              idleMinutes: Number((e.target as HTMLSelectElement).value),
+            })}
+        >
+          {TAB_SLEEP_IDLE_OPTIONS.map((mins) => (
+            <option value={String(mins)} key={mins}>
+              {mins} minutes of inactivity
+            </option>
+          ))}
+        </select>
+      </label>
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-memory-saver-audio"
+          checked={config.excludeAudio}
+          disabled={!config.enabled}
+          onChange={(e) =>
+            update({ excludeAudio: (e.target as HTMLInputElement).checked })}
+        />
+        <span class="field-label">Never sleep tabs playing audio</span>
+      </label>
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-memory-saver-pinned"
+          checked={config.excludePinned}
+          disabled={!config.enabled}
+          onChange={(e) =>
+            update({ excludePinned: (e.target as HTMLInputElement).checked })}
+        />
+        <span class="field-label">Never sleep pinned tabs</span>
+      </label>
     </div>
   );
 }
