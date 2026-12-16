@@ -272,8 +272,18 @@ import { builtinLook } from "../lib/companion/looks.ts";
 import { useCompanion } from "./use-companion.ts";
 import { useWebControl } from "./use-web-control.ts";
 import { useVoice } from "./use-voice.ts";
-import { dictating, DictatingBadge, DictationNote } from "./dictation.tsx";
+import {
+  dictating,
+  DictatingBadge,
+  DictationHud,
+  DictationNote,
+} from "./dictation.tsx";
 import type { DictateOutcome } from "../lib/voice/controller.ts";
+import {
+  detectFocusedSurface,
+  formatTranscriptForSurface,
+  insertIntoEditorElement,
+} from "../lib/voice/native-speech.ts";
 import { useSysStats } from "./use-sysstats.ts";
 import { useReactions } from "./use-reactions.ts";
 import { HOT_LINE, maySayHot, thresholds } from "../lib/sysstats.ts";
@@ -1413,15 +1423,28 @@ function WorkspaceView() {
     review: companionShown && !docked,
     answers: !elsewhere && speaker,
     companionName: state.settings.companion.name,
-    // A dictation goes to the focused tile: its terminal, or a web tile's page (which answers
-    // once the page took the text, or did not).
+    // A dictation goes to the focused tile: its terminal, agent prompt, editor buffer, or a web
+    // tile's page (which answers once the page took the text, or did not).
     deliverToFocused: (text): DictateOutcome | Promise<DictateOutcome> => {
       const manager = managerRef.current;
       const id = stateRef.current.focusedId;
       if (!manager || !id) return "no-tile";
+      const tile = stateRef.current.terminals.find((t) => t.id === id);
+      const surface = detectFocusedSurface(tile);
       // An agent tile: into its prompt box.
       if (isAgentTile(stateRef.current.terminals, id)) {
-        return agentsRef.current?.store?.insert(id, text)
+        const formatted = formatTranscriptForSurface(text, "agent");
+        return agentsRef.current?.store?.insert(id, formatted)
+          ? "typed"
+          : "not-editable";
+      }
+      // An editor tile: into its active code/markdown textarea or rich-text surface.
+      if (isEditorTile(stateRef.current.terminals, id)) {
+        const formatted = formatTranscriptForSurface(text, "editor");
+        const tileEl = typeof document !== "undefined"
+          ? document.querySelector(`[data-testid="tile"][data-id="${id}"]`)
+          : null;
+        return insertIntoEditorElement(tileEl, formatted)
           ? "typed"
           : "not-editable";
       }
@@ -1435,7 +1458,8 @@ function WorkspaceView() {
       }
       const pty = manager.ptyId(id);
       if (!pty) return "no-tile";
-      void manager.backend.write(pty, text).catch(() => {});
+      const formatted = formatTranscriptForSurface(text, surface);
+      void manager.backend.write(pty, formatted).catch(() => {});
       manager.focus(id);
       return "typed";
     },
@@ -3676,7 +3700,12 @@ function WorkspaceView() {
                   </span>
                 )}
                 {entry.id === focusedId && dictating(voice.state) && (
-                  <DictatingBadge state={voice.state} level={voice.level} />
+                  <DictatingBadge
+                    state={voice.state}
+                    level={voice.level}
+                    engineKind={voice.speechEngineKind}
+                    locale={voice.speechLocale}
+                  />
                 )}
               </>
             )}
@@ -3743,6 +3772,17 @@ function WorkspaceView() {
             tiles={view.tiles}
             bounds={bounds}
             cluster={clusterRef.current}
+          />
+        )}
+        {manager && (
+          <DictationHud
+            state={voice.state}
+            engineKind={voice.speechEngineKind}
+            locale={voice.speechLocale}
+            locales={voice.speechLocales}
+            onDeviceOnly={voice.onDeviceOnly}
+            transcript={voice.liveTranscript}
+            onLocaleChange={voice.setSpeechLocale}
           />
         )}
         {manager && (!companionShown || docked) && (

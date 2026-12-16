@@ -3149,6 +3149,87 @@ kbd {
 .tile-dictating[data-phase="transcribing"] .tile-dictating-level {
   background: rgba(var(--accent-rgb), 0.22);
 }
+.tile-dictating-engine,
+.tile-dictating-locale {
+  font-size: calc(9.5px * var(--ui-scale));
+  padding: 0 calc(4px * var(--ui-scale));
+  border-radius: calc(3px * var(--ui-scale));
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+}
+.tile-dictating-locale {
+  opacity: 0.85;
+}
+.dictation-hud {
+  position: absolute;
+  left: 50%;
+  bottom: calc(14px * var(--ui-scale));
+  transform: translateX(-50%);
+  z-index: 610;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  max-width: min(calc(640px * var(--ui-scale)), calc(100% - calc(24px *
+    var(--ui-scale))));
+  padding: calc(6px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  border: 1px solid rgba(var(--accent-rgb), 0.45);
+  background: rgba(var(--panel-rgb), 0.97);
+  box-shadow: 0 14px 36px rgba(var(--shadow-rgb), calc(0.5 * var(--shadow-a)));
+  color: var(--text);
+  font-size: calc(12px * var(--ui-scale));
+}
+.dictation-hud-engine {
+  flex: none;
+  padding: calc(2px * var(--ui-scale)) calc(6px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  border: 1px solid rgba(var(--accent-rgb), 0.4);
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent);
+  font: calc(10.5px * var(--ui-scale))/1.2 var(--mono);
+  white-space: nowrap;
+}
+.dictation-hud-transcript {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dictation-hud-final {
+  color: var(--text);
+}
+.dictation-hud-partial {
+  color: var(--text-2);
+  font-style: italic;
+}
+.dictation-hud-placeholder {
+  color: var(--text-2);
+}
+.dictation-hud-locale-wrap {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--ui-scale));
+}
+.dictation-hud-locale-pill {
+  padding: calc(1px * var(--ui-scale)) calc(5px * var(--ui-scale));
+  border-radius: calc(4px * var(--ui-scale));
+  border: 1px solid var(--line-2);
+  color: var(--text-2);
+  font: calc(10px * var(--ui-scale))/1.3 var(--mono);
+}
+.dictation-hud-locale-select {
+  max-width: calc(120px * var(--ui-scale));
+  padding: calc(1px * var(--ui-scale)) calc(4px * var(--ui-scale));
+  border-radius: calc(4px * var(--ui-scale));
+  border: 1px solid var(--line-2);
+  background: transparent;
+  color: var(--text-2);
+  font: calc(10.5px * var(--ui-scale))/1.3 var(--mono);
+}
+.voice-speech-status {
+  gap: calc(3px * var(--ui-scale));
+}
 .dictation-note {
   position: absolute;
   left: 50%;

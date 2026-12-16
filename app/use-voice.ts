@@ -48,6 +48,18 @@ import { SUMMARIZE_PROMPT } from "../lib/voice/routing.ts";
 import type { PttKey, VoiceSettings } from "../lib/voice/settings.ts";
 import { answerToSpeak, SpeechQueue } from "../lib/voice/tts.ts";
 import {
+  createSpeechEngine,
+  DEFAULT_SPEECH_LOCALES,
+  emptyTranscriptState,
+  readOnDeviceOnly,
+  readSpeechLocale,
+  type SpeechEngineKind,
+  type SpeechLocaleOption,
+  type SpeechTranscriptState,
+  writeOnDeviceOnly,
+  writeSpeechLocale,
+} from "../lib/voice/native-speech.ts";
+import {
   dictateKeyAvailable,
   isPushToTalk,
   isPushToTalkRelease,
@@ -111,6 +123,24 @@ export interface VoiceApi {
   speak(text: string, replace?: boolean): void;
   /** Bumped whenever the user cuts speech off (barge-in, the stop button): a stream stops there. */
   speechCut(): number;
+  /** Active speech recognition backend kind (`native-os`, `web-speech`, or `demo`). */
+  speechEngineKind: SpeechEngineKind;
+  /** Whether Denext 4.31 native OS speech recognition is available on this runtime. */
+  nativeSpeechAvailable: boolean;
+  /** Whether browser Web Speech recognition is available as a fallback. */
+  webSpeechAvailable: boolean;
+  /** Active BCP-47 dictation locale (`qutty.voice.locale`). */
+  speechLocale: string;
+  /** Whether to require/prefer on-device speech recognition (`qutty.voice.onDeviceOnly`). */
+  onDeviceOnly: boolean;
+  /** Locales offered by the active speech recognition backend. */
+  speechLocales: readonly SpeechLocaleOption[];
+  /** Live partial vs finalized transcript state while listening. */
+  liveTranscript: SpeechTranscriptState;
+  /** Persist and switch the active dictation locale. */
+  setSpeechLocale(locale: string): void;
+  /** Persist and toggle the prefer-on-device privacy setting. */
+  setOnDeviceOnly(on: boolean): void;
 }
 
 export function useVoice(opts: UseVoiceOptions): VoiceApi {
@@ -120,6 +150,42 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
   const [state, setState] = useState<VoiceState>(IDLE_VOICE);
   const [speaking, setSpeaking] = useState(false);
   const [level, setLevel] = useState(0);
+  const [speechLocale, setSpeechLocaleState] = useState<string>(() =>
+    readSpeechLocale()
+  );
+  const [onDeviceOnly, setOnDeviceOnlyState] = useState<boolean>(() =>
+    readOnDeviceOnly()
+  );
+  const [speechLocales, setSpeechLocales] = useState<
+    readonly SpeechLocaleOption[]
+  >(() => [...DEFAULT_SPEECH_LOCALES]);
+  const [liveTranscript, setLiveTranscript] = useState<SpeechTranscriptState>(
+    () => emptyTranscriptState(readSpeechLocale()),
+  );
+  const speechPrefsRef = useRef({ locale: speechLocale, onDeviceOnly });
+  speechPrefsRef.current = { locale: speechLocale, onDeviceOnly };
+
+  const speechEngine = useMemo(
+    () => createSpeechEngine({ demoMode: backend?.kind === "demo" }),
+    [backend],
+  );
+
+  useEffect(() => {
+    let live = true;
+    speechEngine.listLocales().then(
+      (list) => {
+        if (live && list.length > 0) setSpeechLocales(list);
+      },
+      () => {},
+    );
+    const off = speechEngine.onTranscript((next) => {
+      if (live) setLiveTranscript(next);
+    });
+    return () => {
+      live = false;
+      off();
+    };
+  }, [speechEngine]);
 
   // The voice backend and the demo script (published for the e2e suite in test mode).
   const { voice, script } = useMemo(() => {
@@ -174,7 +240,15 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
   const controller = useMemo(() => {
     if (!voice || !backend || !keys) return undefined;
     return new VoiceController({
-      engine: () => sttEngine(optsRef.current.settings.sttEngine, voice, keys),
+      engine: () =>
+        sttEngine(optsRef.current.settings.sttEngine, voice, keys, {
+          engine: speechEngine,
+          options: () => ({
+            locale: speechPrefsRef.current.locale,
+            onDeviceOnly: speechPrefsRef.current.onDeviceOnly,
+            punctuation: true,
+          }),
+        }),
       // Review only where the review box can be shown (on the companion).
       settings: () => {
         const { settings, enabled, companionName, review } = optsRef.current;
@@ -195,7 +269,7 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
       dictate: (text) => optsRef.current.deliverToFocused(text),
       onState: setState,
     });
-  }, [voice, backend, queue, keys]);
+  }, [voice, backend, queue, keys, speechEngine]);
 
   // The microphone's level while listening (the pulse); back to 0 once it stops.
   const listening = state.phase === "starting" || state.phase === "listening";
@@ -290,6 +364,21 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
       chainRef.current = ready.then(() => queue.say(text, "answer"));
     },
     speechCut: () => cutRef.current,
+    speechEngineKind: speechEngine.kind,
+    nativeSpeechAvailable: speechEngine.nativeAvailable,
+    webSpeechAvailable: speechEngine.webSpeechAvailable,
+    speechLocale,
+    onDeviceOnly,
+    speechLocales,
+    liveTranscript,
+    setSpeechLocale: (locale) => {
+      const saved = writeSpeechLocale(locale);
+      setSpeechLocaleState(saved);
+    },
+    setOnDeviceOnly: (on) => {
+      const saved = writeOnDeviceOnly(on);
+      setOnDeviceOnlyState(saved);
+    },
   };
 }
 
