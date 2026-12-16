@@ -206,6 +206,8 @@ export default {
         "./desktop/denext.ts",
         // Built-in Integrated Test Runner & Visual Coverage tile (`desktop/test-runner.ts`).
         "./desktop/test-runner.ts",
+        // Built-in API Client tile (`desktop/api-client.ts`): REST, GraphQL & WebSocket runner.
+        "./desktop/api-client.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

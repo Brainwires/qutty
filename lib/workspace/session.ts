@@ -55,6 +55,11 @@ import {
   type TestRunnerTile,
   testRunnerTitle,
 } from "../testing/discovery.ts";
+import {
+  type ApiClientTile,
+  apiClientTitle,
+  sanitizeApiClientTile,
+} from "../api-client/store.ts";
 import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
 import { type Row, sanitizeRows, savedRows } from "../agent/transcript.ts";
 import { sanitizeOrder } from "./tile-order.ts";
@@ -136,6 +141,11 @@ export interface TestsTileSnapshot {
   tests: TestRunnerTile;
 }
 
+/** An API Client tile: its URL and protocol mode (no PTY). */
+export interface ApiTileSnapshot {
+  api: ApiClientTile;
+}
+
 /** One tile as saved: every Qutty tile type is preserved across detach and full exit. */
 export type TileSnapshot =
   | TerminalTileSnapshot
@@ -148,7 +158,8 @@ export type TileSnapshot =
   | RdpTileSnapshot
   | FleetTileSnapshot
   | DenextTileSnapshot
-  | TestsTileSnapshot;
+  | TestsTileSnapshot
+  | ApiTileSnapshot;
 
 /** What the page saves of its workspace. */
 export interface WorkspaceSnapshot {
@@ -263,6 +274,12 @@ export interface RestoredTestsTile {
   tests: TestRunnerTile;
 }
 
+/** One API Client tile to rebuild. */
+export interface RestoredApiTile {
+  id: string;
+  api: ApiClientTile;
+}
+
 /** One tile to rebuild. */
 export type RestoredTile =
   | RestoredTerminalTile
@@ -275,7 +292,8 @@ export type RestoredTile =
   | RestoredRdpTile
   | RestoredFleetTile
   | RestoredDenextTile
-  | RestoredTestsTile;
+  | RestoredTestsTile
+  | RestoredApiTile;
 
 /** How to rebuild a workspace. */
 export interface RestorePlan {
@@ -334,6 +352,8 @@ export function snapshotOf(
       ? { denext: { ...t.denext } }
       : t.tests
       ? { tests: { ...t.tests } }
+      : t.api
+      ? { api: { ...t.api } }
       : tile(t.id);
     if (s) tiles[t.id] = s;
   }
@@ -466,6 +486,8 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
     ? undefined
     : sanitizeTestRunnerTile(t.tests);
   if (tests) return { tests };
+  const api = t.api === undefined ? undefined : sanitizeApiClientTile(t.api);
+  if (api) return { api };
   const profile = profileOf(t.profile);
   if (!profile) return undefined;
   return {
@@ -600,6 +622,7 @@ export function planRestore(
         fleet: _fl,
         denext: _dx,
         tests: _ts,
+        api: _api,
         zoom: _z,
         ...rest
       } = entry;
@@ -628,6 +651,7 @@ export function planRestore(
         fleet: _fl,
         denext: _dx,
         tests: _ts,
+        api: _api,
         ...rest
       } = entry;
       terminals.push({
@@ -655,6 +679,7 @@ export function planRestore(
         fleet: _fl,
         denext: _dx,
         tests: _ts,
+        api: _api,
         ...rest
       } = entry;
       terminals.push({
@@ -682,6 +707,7 @@ export function planRestore(
         fleet: _fl,
         denext: _dx,
         tests: _ts,
+        api: _api,
         ...rest
       } = entry;
       terminals.push({
@@ -709,6 +735,7 @@ export function planRestore(
         fleet: _fl,
         denext: _dx,
         tests: _ts,
+        api: _api,
         ...rest
       } = entry;
       terminals.push({
@@ -736,6 +763,7 @@ export function planRestore(
         rdp: _rdp,
         denext: _dx,
         tests: _ts,
+        api: _api,
         ...rest
       } = entry;
       terminals.push({
@@ -763,6 +791,7 @@ export function planRestore(
         rdp: _rdp,
         fleet: _fl,
         tests: _ts,
+        api: _api,
         ...rest
       } = entry;
       terminals.push({
@@ -802,6 +831,34 @@ export function planRestore(
       tiles.push({ id: entry.id, tests: tile.tests });
       continue;
     }
+    if ("api" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        rdp: _rdp,
+        fleet: _fl,
+        denext: _dx,
+        tests: _ts,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        api: tile.api,
+        title: apiClientTitle(tile.api),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, api: tile.api });
+      continue;
+    }
     const pty = tile.ptyId !== null ? byId.get(tile.ptyId) : undefined;
     if (pty) claimed.add(pty.id);
     const exit = pty ? pty.exit : undefined;
@@ -817,6 +874,7 @@ export function planRestore(
       fleet: _fleet,
       denext: _denext,
       tests: _tests,
+      api: _api,
       ...term
     } = entry;
     if (tile.fresh && !pty) {
@@ -962,7 +1020,7 @@ export function relaunchSnapshot(
     } else if (
       "web" in tile || "scm" in tile || "editor" in tile || "rmd" in tile ||
       "vnc" in tile || "rdp" in tile || "fleet" in tile || "denext" in tile ||
-      "tests" in tile
+      "tests" in tile || "api" in tile
     ) {
       tiles[id] = tile;
     } else {
@@ -1043,6 +1101,7 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
     fleet: _fl,
     denext: _dx,
     tests: _ts,
+    api: _api,
     group: _g,
     ...rest
   } = entry;
@@ -1087,6 +1146,8 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       ? { ...rest, denext: tile.denext }
       : "tests" in tile
       ? { ...rest, tests: tile.tests }
+      : "api" in tile
+      ? { ...rest, api: tile.api }
       : rest,
     tile,
     ...size,

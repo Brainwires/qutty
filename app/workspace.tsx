@@ -179,6 +179,7 @@ import type { FleetSnapshotView, FleetTile } from "../lib/fleet/types.ts";
 import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
 import type { DenextTile } from "../lib/denext/project.ts";
 import type { TestRunnerTile } from "../lib/testing/discovery.ts";
+import type { ApiClientTile } from "../lib/api-client/store.ts";
 import {
   buildUpdateActionPlan,
   type UpdateActionKind,
@@ -486,7 +487,8 @@ function WorkspaceView() {
       !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id) &&
       !isRdpTile(after.terminals, id) &&
       !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id) &&
-      !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id)
+      !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id) &&
+      !isApiTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -507,7 +509,8 @@ function WorkspaceView() {
       isFleetTile(stateRef.current.terminals, id) ||
       isEditorTile(stateRef.current.terminals, id) ||
       isDenextTile(stateRef.current.terminals, id) ||
-      isTestsTile(stateRef.current.terminals, id)
+      isTestsTile(stateRef.current.terminals, id) ||
+      isApiTile(stateRef.current.terminals, id)
     ) {
       /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
@@ -597,6 +600,21 @@ function WorkspaceView() {
       return id;
     },
     [run, tileCwds],
+  );
+
+  /** Open a built-in API Client tile (REST, GraphQL & WebSocket). */
+  const openApiTile = useCallback(
+    (opts: ApiClientTile = {}) => {
+      const api: ApiClientTile = {
+        ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(opts.url ? { url: opts.url } : {}),
+        mode: opts.mode ?? "rest",
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), api });
+      return id;
+    },
+    [run],
   );
 
   // Fleet awareness: lightweight background snapshot poll for the live bar pill.
@@ -1472,7 +1490,7 @@ function WorkspaceView() {
       // Prefer any live terminal tile (newest first) that has output in its buffer.
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
         !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
-        !t.editor && !t.denext && !t.tests
+        !t.editor && !t.denext && !t.tests && !t.api
       );
       for (const term of terms) {
         const text = mgr.recentOutput(term.id, 150);
@@ -1996,7 +2014,7 @@ function WorkspaceView() {
         if (
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
           !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
-          !entry.tests
+          !entry.tests && !entry.api
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -2869,6 +2887,14 @@ function WorkspaceView() {
         run: () => openTestsTile({ tab: "tests" }),
       },
       {
+        id: "api-open-client",
+        title: "New API Client Tile (REST, GraphQL & WebSocket)",
+        category: "Terminal",
+        keywords:
+          "api client rest graphql websocket postman bruno http request curl",
+        run: () => openApiTile({ mode: "rest" }),
+      },
+      {
         id: "tmux-control-attach",
         title: "Attach tmux Control Mode (tmux -CC)",
         category: "Terminal",
@@ -2935,6 +2961,8 @@ function WorkspaceView() {
                   cwd: tile.cwd ?? cwd,
                   ...(tile.framework ? { framework: tile.framework } : {}),
                 });
+              } else if (tile.kind === "api") {
+                openApiTile({ ...(tile.url ? { url: tile.url } : {}) });
               } else if (tile.kind === "agent") {
                 void agentTiles.openCoding({
                   folder: tile.cwd ?? cwd,
@@ -3196,6 +3224,7 @@ function WorkspaceView() {
           onEditor: () => openEditorTile({ mode: "code" }),
           onDenext: () => openDenextTile({ tab: "routes" }),
           onTests: () => openTestsTile({ tab: "tests" }),
+          onApi: () => openApiTile({ mode: "rest" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
           acpProviders: state.settings.acpProviders,
@@ -3432,12 +3461,18 @@ function WorkspaceView() {
                   }),
               }
               : undefined}
+            api={manager
+              ? {
+                backend: manager.backend.apiClient,
+                onChange: (id, patch) => run({ type: "updateApi", id, patch }),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
                   !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
                   !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.sandbox
+                  !entry.api && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -3474,7 +3509,8 @@ function WorkspaceView() {
               <>
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
                   !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
-                  !entry.editor && !entry.denext && !entry.tests && (
+                  !entry.editor && !entry.denext && !entry.tests &&
+                  !entry.api && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -3499,7 +3535,7 @@ function WorkspaceView() {
             renderOverlay={(entry, focused) => {
               const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
                 !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
-                !entry.denext && !entry.tests;
+                !entry.denext && !entry.tests && !entry.api;
               const sendPromptToAgent = (prompt: string) => {
                 const target = [...stateRef.current.terminals].reverse().find(
                   (t) => t.chat,
@@ -4175,6 +4211,14 @@ function isTestsTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.tests !== undefined);
+}
+
+/** Whether tile `id` is a built-in API Client tile (no terminal). */
+function isApiTile(
+  terminals: readonly { id: string; api?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.api !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

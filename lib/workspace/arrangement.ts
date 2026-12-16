@@ -44,6 +44,10 @@ import {
   sanitizeTestRunnerTile,
   type TestRunnerTile,
 } from "../testing/discovery.ts";
+import {
+  type ApiClientTile,
+  sanitizeApiClientTile,
+} from "../api-client/store.ts";
 
 /** A rect as shares of the area: `x`, `y`, `w`, `h` in 0..1. */
 export interface FracRect {
@@ -86,7 +90,9 @@ export type TileSpec =
   /** A Denext IDE workbench tile. */
   | { kind: "denext"; denext: DenextTile }
   /** A Test Runner & Coverage tile. */
-  | { kind: "tests"; tests: TestRunnerTile };
+  | { kind: "tests"; tests: TestRunnerTile }
+  /** An API Client tile (REST, GraphQL & WebSocket). */
+  | { kind: "api"; api: ApiClientTile };
 
 /**
  * One tile of a layout: what it starts and where, and the tile group it opens in (the `key` of
@@ -297,6 +303,10 @@ function specOf(v: Record<string, unknown>): TileSpec | undefined {
       const tests = sanitizeTestRunnerTile(v.tests);
       return tests ? { kind: "tests", tests } : undefined;
     }
+    case "api": {
+      const api = sanitizeApiClientTile(v.api);
+      return api ? { kind: "api", api } : undefined;
+    }
     default:
       return undefined;
   }
@@ -452,6 +462,7 @@ export interface TileFacts {
     | "fleet"
     | "denext"
     | "tests"
+    | "api"
   >;
   /** A terminal's profile (none: not a terminal). */
   profile?: TerminalProfile;
@@ -511,6 +522,10 @@ export function tileSpecOf(t: TileFacts): TileSpec | undefined {
   if (entry.tests) {
     const tests = sanitizeTestRunnerTile(entry.tests);
     return tests ? { kind: "tests", tests } : undefined;
+  }
+  if (entry.api) {
+    const api = sanitizeApiClientTile(entry.api);
+    return api ? { kind: "api", api } : undefined;
   }
   if (!profile || profile.kind === "ssh") return undefined;
   const cwd = pathOf(t.cwd ?? profile.cwd);

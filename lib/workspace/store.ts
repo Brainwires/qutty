@@ -105,6 +105,11 @@ import {
   testRunnerTitle,
 } from "../testing/discovery.ts";
 import {
+  type ApiClientTile,
+  apiClientTitle,
+  sanitizeApiClientTile,
+} from "../api-client/store.ts";
+import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
   sanitizeWorktreeMark,
@@ -293,6 +298,8 @@ export interface TerminalEntry extends TileSignals {
   denext?: DenextTile;
   /** Set for a built-in Test Runner & Coverage tile (app/test-runner-tile.tsx), no PTY. */
   tests?: TestRunnerTile;
+  /** Set for a built-in API Client tile (app/api-client-tile.tsx), no PTY. */
+  api?: ApiClientTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -477,6 +484,8 @@ export type WorkspaceAction =
     denext?: DenextTile;
     /** A built-in Test Runner & Coverage tile (no PTY). */
     tests?: TestRunnerTile;
+    /** A built-in API Client tile (no PTY). */
+    api?: ApiClientTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -495,6 +504,8 @@ export type WorkspaceAction =
   | { type: "updateDenext"; id: string; patch: Partial<DenextTile> }
   /** Update a Test Runner tile's project directory / framework / tab & sync its tile header title. */
   | { type: "updateTests"; id: string; patch: Partial<TestRunnerTile> }
+  /** Update an API Client tile's URL / mode & sync its tile header title. */
+  | { type: "updateApi"; id: string; patch: Partial<ApiClientTile> }
   /**
    * A tile moved here from another window (lib/workspace/tile-move.ts): its entry under its new
    * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`;
@@ -1334,6 +1345,10 @@ function reduceCore(
           editor || denext
         ? undefined
         : sanitizeTestRunnerTile(action.tests);
+      const api = web || chat || scm || rmd || vnc || rdp || fleet ||
+          editor || denext || tests
+        ? undefined
+        : sanitizeApiClientTile(action.api);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1357,6 +1372,8 @@ function reduceCore(
             ? denextTitle(denext)
             : tests
             ? testRunnerTitle(tests)
+            : api
+            ? apiClientTitle(api)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1376,6 +1393,7 @@ function reduceCore(
         ...(editor ? { editor } : {}),
         ...(denext ? { denext } : {}),
         ...(tests ? { tests } : {}),
+        ...(api ? { api } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.
@@ -1485,6 +1503,23 @@ function reduceCore(
             ...t,
             tests: nextTests,
             title: testRunnerTitle(nextTests),
+          };
+        }),
+      };
+    }
+    case "updateApi": {
+      return {
+        ...state,
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id || !t.api) return t;
+          const nextApi = sanitizeApiClientTile({
+            ...t.api,
+            ...action.patch,
+          }) ?? t.api;
+          return {
+            ...t,
+            api: nextApi,
+            title: apiClientTitle(nextApi),
           };
         }),
       };

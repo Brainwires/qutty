@@ -91,6 +91,9 @@ import {
   TestRunnerBody,
   type TestRunnerTileHooks,
 } from "./test-runner-tile.tsx";
+import { ApiClientBody } from "./api-client-tile.tsx";
+import type { ApiClientBackend } from "../lib/api-client/demo.ts";
+import type { ApiClientTile } from "../lib/api-client/store.ts";
 import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import type { EditorTile } from "../lib/editor/types.ts";
@@ -132,6 +135,11 @@ interface TileExtras {
   denext?: DenextTileHooks;
   /** What built-in Test Runner tiles (an entry with `tests`) are drawn with (app/test-runner-tile.tsx). */
   tests?: TestRunnerTileHooks;
+  /** What built-in API Client tiles (an entry with `api`) are drawn with (app/api-client-tile.tsx). */
+  api?: {
+    backend: ApiClientBackend;
+    onChange?(id: string, patch: Partial<ApiClientTile>): void;
+  };
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
   /** A header dragged out of the window may move its tile to another window. */
@@ -295,6 +303,7 @@ export function TileCluster(props: TileClusterProps) {
           editor={props.editor}
           denext={props.denext}
           tests={props.tests}
+          api={props.api}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -525,9 +534,17 @@ function TerminalTile(props: TerminalTileProps) {
   const tests = entry.tests && props.tests
     ? { tile: entry.tests, hooks: props.tests }
     : undefined;
+  const api = entry.api && props.api
+    ? {
+      tile: entry.api,
+      backend: props.api.backend,
+      onChange: props.api.onChange,
+    }
+    : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
-  const zoom = web || rmd || vnc || rdp || fleet || editor || denext || tests
+  const zoom = web || rmd || vnc || rdp || fleet || editor || denext || tests ||
+      api
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -539,7 +556,7 @@ function TerminalTile(props: TerminalTileProps) {
   };
   // A web, agent, scm, rmd, vnc, fleet, editor, denext, or tests tile's body is never scaled: it has no terminal to keep at one size.
   const full = web || agent || scm || rmd || vnc || fleet || editor || denext ||
-      tests
+      tests || api
     ? null
     : props.full;
   const classes = ["tile", `is-${phase}`];
@@ -551,6 +568,7 @@ function TerminalTile(props: TerminalTileProps) {
   if (editor) classes.push("is-editor");
   if (denext) classes.push("is-denext");
   if (tests) classes.push("is-tests");
+  if (api) classes.push("is-api");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -716,6 +734,14 @@ function TerminalTile(props: TerminalTileProps) {
               TESTS
             </span>
           )}
+          {entry.api && (
+            <span
+              class="tile-badge tile-badge-api"
+              data-testid="tile-api-badge"
+            >
+              API
+            </span>
+          )}
           {entry.sandbox && (
             <span
               class="tile-badge"
@@ -870,6 +896,14 @@ function TerminalTile(props: TerminalTileProps) {
               id={id}
               tile={tests.tile}
               hooks={tests.hooks}
+            />
+          )
+          : api
+          ? (
+            <ApiClientBody
+              tile={api.tile}
+              backend={api.backend}
+              onTileChange={(patch) => api.onChange?.(id, patch)}
             />
           )
           : (

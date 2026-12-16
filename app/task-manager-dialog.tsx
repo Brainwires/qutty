@@ -30,6 +30,7 @@ function kindLabel(t: TerminalEntry): { kind: string; isolation: string } {
   if (t.fleet) return { kind: "Fleet", isolation: "Fleet Daemon Feed" };
   if (t.denext) return { kind: "Denext", isolation: "Project Workbench" };
   if (t.tests) return { kind: "Tests", isolation: "Test Runner & Coverage" };
+  if (t.api) return { kind: "API", isolation: "Native HTTP / WS Client" };
   return { kind: "Terminal", isolation: "Dedicated PTY Process" };
 }
 

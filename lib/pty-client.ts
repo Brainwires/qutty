@@ -158,6 +158,11 @@ import {
   type TestRunnerBackend,
 } from "./testing/demo.ts";
 import type testRunnerExtension from "../desktop/test-runner.ts";
+import {
+  type ApiClientBackend,
+  createDemoApiClient,
+} from "./api-client/demo.ts";
+import type apiClientExtension from "../desktop/api-client.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -670,6 +675,8 @@ export interface PtyBackend {
   readonly denext: DenextBackend;
   /** Built-in Integrated Test Runner & Visual Coverage backend (desktop/test-runner.ts; demo: lib/testing/demo.ts). */
   readonly testRunner: TestRunnerBackend;
+  /** Built-in API Client backend (desktop/api-client.ts; demo: lib/api-client/demo.ts). */
+  readonly apiClient: ApiClientBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -977,6 +984,7 @@ export function createDesktopBackend(
   const testRunner = desktopExtension<typeof testRunnerExtension>(
     "test-runner",
   );
+  const apiClient = desktopExtension<typeof apiClientExtension>("api-client");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1550,6 +1558,9 @@ export function createDesktopBackend(
     testRunner: {
       testRunnerDiscover: (cwd) => testRunner.testRunnerDiscover({ cwd }),
       testRunnerRun: (req) => testRunner.testRunnerRun(req),
+    },
+    apiClient: {
+      apiSend: (req) => apiClient.apiSend(req),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -2918,6 +2929,7 @@ export function createDemoBackend(): PtyBackend {
     agentTools: createDemoAgentTools(),
     denext: createDemoDenext(),
     testRunner: createDemoTestRunner(),
+    apiClient: createDemoApiClient(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

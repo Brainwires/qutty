@@ -315,6 +315,7 @@ export function withBackendSpy(
     agentTools: backend.agentTools,
     denext: backend.denext,
     testRunner: backend.testRunner,
+    apiClient: backend.apiClient,
     agentStart: (req) => backend.agentStart(req),
     agentSend: (id, message) => backend.agentSend(id, message),
     agentInterrupt: (id) => backend.agentInterrupt(id),

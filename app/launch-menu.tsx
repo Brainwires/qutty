@@ -100,6 +100,8 @@ export interface LaunchMenuProps {
   onDenext?(): void;
   /** Open built-in Test Runner & Coverage tile. */
   onTests?(): void;
+  /** Open built-in API Client tile (REST, GraphQL & WebSocket). */
+  onApi?(): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -551,7 +553,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
           )}
           {(props.sandbox || props.onSourceControl || props.onRmd ||
             props.onRemoteDesktop || props.onFleet || props.onEditor ||
-            props.onDenext || props.onTests) && (
+            props.onDenext || props.onTests || props.onApi) && (
             <div class="launch-sep" role="separator" />
           )}
           {props.sandbox && (
@@ -686,6 +688,20 @@ export function LaunchMenu(props: LaunchMenuProps) {
             >
               <LaunchIcon kind="scm" />
               <span class="menu-label">Test Runner &amp; Coverage</span>
+            </button>
+          )}
+          {props.onApi && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-api"
+              title="Built-in API Client (REST, GraphQL & WebSocket)"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onApi?.()}
+            >
+              <LaunchIcon kind="web" />
+              <span class="menu-label">API Client (REST / GQL / WS)</span>
             </button>
           )}
         </div>

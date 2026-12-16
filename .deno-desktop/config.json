@@ -112,7 +112,8 @@
         "./desktop/updates.ts",
         "./desktop/agent-tools.ts",
         "./desktop/denext.ts",
-        "./desktop/test-runner.ts"
+        "./desktop/test-runner.ts",
+        "./desktop/api-client.ts"
       ],
       "systemStats": true,
       "microphone": {
