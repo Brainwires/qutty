@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.9.0 — 2026-12-16
+
+Major workbench milestone completing all 20 features of the Next-20 Roadmap
+across IDE, Coding Tiles, Browser, Voice, DevOps, and Workspace Persistence:
+
+- **IDE & Editor Workbench:**
+  - Real Language Server Protocol (LSP) stdio client (`desktop/lsp.ts`,
+    `lib/editor/lsp-protocol.ts`) with live diagnostics gutter, Problems panel,
+    hover tooltips, completions, and LSP-first F12 go-to-definition.
+  - Project-wide Search & Replace (`lib/editor/replace.ts`) with glob filters,
+    regex capture groups (`$1`/`$&`), inline diff preview, and bulk apply.
+  - Split buffers (`Cmd+\`), lossless code folding, code minimap, format /
+    format-on-save, and symbol breadcrumbs.
+  - Native **Denext IDE Workbench** tile (`app/denext-tile.tsx`,
+    `desktop/denext.ts`) for live route exploration, desktop extensions &
+    capability inspection, and safe task runs.
+  - Native **Test Runner & Visual Coverage** tile (`app/test-runner-tile.tsx`,
+    `desktop/test-runner.ts`) supporting Deno, Node, Rust, and Python suites
+    with pass/fail trees, coverage summary, and Editor jump-to-line.
+- **Coding Tiles & Multi-Agent Workflows:**
+  - Automated Post-Turn Verification Gates (fmt, lint, typecheck, test) with
+    one-click _Send Failures to Agent_ (`desktop/agent-tools.ts`,
+    `app/agent-skills-drawer.tsx`).
+  - Project Slash Commands, Skills & Rules Browser (`AGENTS.md`, `CLAUDE.md`,
+    `.claude/skills`, `.agents/skills`, `.claude/commands`) usable across any
+    official CLI harness.
+  - Token Usage, Context Window Fill Gauge, 7-day per-harness telemetry &
+    one-click structured **Session Handoff** (`lib/agent/usage.ts`,
+    `app/agent-usage-bar.tsx`).
+  - **Multi-Agent Side-by-Side Arena** & Best-of-N comparator in isolated git
+    worktrees across official CLI harnesses (`lib/agent/arena.ts`,
+    `app/agent-arena-dialog.tsx`).
+  - **Automated PR Review Mode** with inline diff audit drawer and GitHub review
+    publishing in Source Control (`lib/agent/pr-review.ts`, `app/scm-tile.tsx`).
+- **Browser, Voice & Session Multiplexer:**
+  - Browser Tab Groups badges, automatic Memory Saver sleeping tabs
+    (`SleepingTabCard`), and live audio/RAM badges (`lib/web/tab-sleep.ts`).
+  - Native OS Speech Recognition dictation bridge (Denext 4.31 ready with
+    seamless Web Speech / Demo fallback), locale picker, on-device-only toggle,
+    floating dictation HUD, and multi-surface routing
+    (`lib/voice/native-speech.ts`, `app/dictation.tsx`).
+  - Browser Screenshot Capture, Visual Annotator (crop, arrow, rect, text,
+    pixelate-redact), and 1-click **Send to Coding Tile**
+    (`lib/web/annotate.ts`, `app/screenshot-annotator.tsx`).
+  - Built-in dockable **CDP Network, Console & Storage Inspector Drawer** with
+    Copy as cURL, HAR 1.2 export, live JS Console Eval, and
+    LocalStorage/SessionStorage/Cookies editor (`lib/web/cdp-client.ts`,
+    `app/cdp-inspector-drawer.tsx`).
+  - **Browser Waves 2–4** core support (Picture-in-Picture / Now Playing / Mute,
+    Chrome DevTools CDP bridge, and Extensions manager; lights up natively on
+    Denext 4.31).
+  - **Persistent Named Sessions** & instant fuzzy Session Switcher
+    (`Cmd+Shift+S` / `Ctrl+Shift+S`) with auto-checkpointing,
+    pin/fork/rename/export/import, and Denext 4.31 `keepAcrossUpdates` readiness
+    (`lib/workspace/named-sessions.ts`, `app/session-switcher-dialog.tsx`).
+- **Built-in DevTools Tiles, SSH Ops & Encrypted Sync:**
+  - Native **API Client** tile (REST, GraphQL, WebSocket, `.http` import/export,
+    environments, `curl`/`fetch` export, zero-CORS runner).
+  - Native **Database Explorer** tile (SQLite, PostgreSQL, MySQL schema tree,
+    SQL editor, query history, mutating-SQL guard, sortable grid, CSV/JSON
+    export, env-only credentials).
+  - Native **Containers & Local Listening Ports** tile (Docker/Podman/OrbStack
+    containers + listening TCP ports with start/stop/restart/logs, shell attach,
+    localhost web-tile open, and PID terminate).
+  - **SSH Ops Suite**: SSH Key Manager, Bastion/ProxyJump chain builder & visual
+    hop map, Port-Forward Topology Map, and Multi-Host Cluster Broadcast groups.
+  - **Encrypted Workspace Backup/Sync** (WebCrypto AES-256-GCM + PBKDF2) and
+    floating **Live Resource Telemetry HUD**.
+
 ## 0.8.49 — 2026-12-14
 
 - Consistent glass card and easier dragging for the companion:
