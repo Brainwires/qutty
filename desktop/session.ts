@@ -718,7 +718,11 @@ export default defineDesktopExtension({
           TileMover.pendingTiles(pending),
         );
         if (pending.length > 0) workspaces.save(joined.id, snapshot);
-        const startup = keeper.takeStartup();
+        // Desktop self-tests (`menus`, `detach`, `move`) run under a blank temp HOME and expect
+        // the window to open with a shell tile rather than stopping on the Start Hub.
+        const startup = Deno.env.get("QUTTY_PTY_SELFTEST")
+          ? undefined
+          : keeper.takeStartup();
         return {
           workspace: { id: joined.id, name: joined.name },
           snapshot,
