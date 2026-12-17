@@ -79,7 +79,9 @@ import {
   attachWebView,
   createWebView,
   type CreateWebViewOptions,
+  deleteWebViewCookie,
   focusWindow,
+  listWebViewCookies,
   listWebViewExtensions,
   loadWebViewExtension,
   onWindowBlur,
@@ -97,11 +99,17 @@ import {
   type WebViewPrivacyPolicyOptions,
 } from "denext/desktop/window";
 import type {
+  WebCaptureOptions,
   WebCdpSession,
+  WebCookie,
+  WebCookieDescriptor,
+  WebCookiesApi,
   WebEngine,
   WebExtensionInfo,
   WebExtensionsApi,
+  WebMediaCommand,
   WebMediaState,
+  WebNowPlaying,
   WebPdfOptions,
   WebPrivacyPolicy,
   WebProcessInfo,
@@ -178,6 +186,9 @@ export type RawWebView =
       | "mediaState"
       | "enableCdp"
       | "disableCdp"
+      | "setSuspended"
+      | "isSuspended"
+      | "setNowPlaying"
     >
   >;
 
@@ -229,6 +240,11 @@ export type NativeCapabilities =
       | "cdp"
       | "cdpNative"
       | "extensions"
+      | "suspend"
+      | "captureFullPage"
+      | "captureClip"
+      | "cookies"
+      | "isolatedProcess"
     >
   >;
 
@@ -284,6 +300,11 @@ export interface NativeWebViews {
     openPopup(partition: string, id: string, viewId: string): Promise<void>;
     respondPermission(requestId: number, allow: boolean): Promise<void>;
   };
+  /** Per-partition cookie inspection and deletion (Denext 4.32.0). */
+  cookies?: {
+    list(partition: string, domain?: string): Promise<WebCookie[]>;
+    delete(partition: string, cookie: WebCookieDescriptor): Promise<number>;
+  };
 }
 
 /**
@@ -315,6 +336,10 @@ export const denextWebViews: NativeWebViews = {
       openWebViewExtensionPopup(partition, id, viewId),
     respondPermission: (requestId, allow) =>
       respondWebViewExtensionPermission(requestId, allow),
+  },
+  cookies: {
+    list: (partition, domain) => listWebViewCookies(partition, domain),
+    delete: (partition, cookie) => deleteWebViewCookie(partition, cookie),
   },
   // `attachWebView` calls only `setBounds`, `setVisible` and `on("closed")` on its handle.
   attach: (view, element) =>
@@ -423,6 +448,37 @@ export function insertTextScript(text: string): string {
       : new Event("input", { bubbles: true }),
   );
   return true;
+})()`;
+}
+
+/**
+ * Isolated-world script translating an OS hardware media key / Now Playing remote command
+ * (`"media-command"`, Denext 4.32.0) into playback actions on the page's active `<video>`/`<audio>`.
+ */
+export function mediaCommandScript(cmd: WebMediaCommand): string {
+  return `(() => {
+  const cmd = ${JSON.stringify(cmd.command)};
+  const pos = ${
+    typeof cmd.positionSec === "number" && Number.isFinite(cmd.positionSec)
+      ? cmd.positionSec
+      : "null"
+  };
+  const els = Array.from(document.querySelectorAll("video, audio"));
+  const target = els.find((el) => !el.paused && !el.ended) || els[0];
+  if (!target) return false;
+  if (cmd === "play") { void target.play().catch(() => {}); return true; }
+  if (cmd === "pause") { target.pause(); return true; }
+  if (cmd === "toggle") {
+    if (target.paused || target.ended) void target.play().catch(() => {});
+    else target.pause();
+    return true;
+  }
+  if (cmd === "stop") { target.pause(); try { target.currentTime = 0; } catch (_) {} return true; }
+  if (cmd === "seek" && typeof pos === "number") {
+    try { target.currentTime = Math.max(0, pos); } catch (_) {}
+    return true;
+  }
+  return false;
 })()`;
 }
 
@@ -624,6 +680,11 @@ class NativeView implements WebViewHandle {
         raw.on("media-state", (e) => {
           if (e && typeof e === "object") {
             this.#emit("media-state", e);
+          }
+        }),
+        raw.on("media-command", (e) => {
+          if (e && typeof e === "object") {
+            this.#emit("media-command", e);
           }
         }),
       );
@@ -926,9 +987,7 @@ class NativeView implements WebViewHandle {
     return this.#raw.evaluate<unknown>(script);
   }
 
-  capture(
-    opts: { format: "jpeg" | "png"; quality?: number; scale?: number },
-  ): Promise<Blob> {
+  capture(opts: WebCaptureOptions): Promise<Blob> {
     if (this.#closed) return Promise.reject(new Error("the view is closed"));
     if (!this.#shared.caps.capture) {
       return Promise.reject(new Error("this runtime cannot capture"));
@@ -1031,6 +1090,35 @@ class NativeView implements WebViewHandle {
   disableCdp(): Promise<void> {
     if (this.#closed || !this.#raw.disableCdp) return Promise.resolve();
     return this.#raw.disableCdp();
+  }
+
+  setSuspended(suspended: boolean): Promise<void> {
+    if (
+      this.#closed || !this.#shared.caps.suspend || !this.#raw.setSuspended
+    ) {
+      return Promise.resolve();
+    }
+    return this.#raw.setSuspended(suspended);
+  }
+
+  isSuspended(): Promise<boolean> {
+    if (
+      this.#closed || !this.#shared.caps.suspend || !this.#raw.isSuspended
+    ) {
+      return Promise.resolve(false);
+    }
+    return this.#raw.isSuspended();
+  }
+
+  setNowPlaying(metadata: WebNowPlaying | null): Promise<void> {
+    if (
+      this.#closed ||
+      (!this.#shared.caps.mediaSession && !this.#shared.caps.mediaControls) ||
+      !this.#raw.setNowPlaying
+    ) {
+      return Promise.resolve();
+    }
+    return this.#raw.setNowPlaying(metadata);
   }
 
   securityInfo(): Promise<WebSecurityInfo> {
@@ -1246,6 +1334,11 @@ export function createNativeEngine(
       cdp: caps.cdp === true,
       cdpNative: caps.cdpNative === true,
       extensions: caps.extensions === true,
+      suspend: caps.suspend === true,
+      captureFullPage: caps.captureFullPage === true,
+      captureClip: caps.captureClip === true,
+      cookies: caps.cookies === true,
+      isolatedProcess: caps.isolatedProcess === true,
     },
     ...(views.extensions
       ? {
@@ -1260,6 +1353,14 @@ export function createNativeEngine(
           respondPermission: (requestId, allow) =>
             views.extensions!.respondPermission(requestId, allow),
         } satisfies WebExtensionsApi,
+      }
+      : {}),
+    ...(views.cookies
+      ? {
+        cookies: {
+          list: (domain) => views.cookies!.list(partition, domain),
+          delete: (cookie) => views.cookies!.delete(partition, cookie),
+        } satisfies WebCookiesApi,
       }
       : {}),
     canEmbed: (url) => canEmbedNatively(url, appOrigin, caps.fileUrl === true),
@@ -1322,6 +1423,8 @@ export function createNativeEngine(
         ...(policy && (caps.gpcJs || caps.gpcHeader)
           ? { globalPrivacyControl: policy.globalPrivacyControl }
           : {}),
+        // Strict per-tab OS process isolation (Denext 4.32.0: unrelated tabs never coalesce).
+        ...(caps.isolatedProcess ? { isolatedProcess: true } : {}),
       });
       const view = new NativeView(raw, host, shared);
       live.add(view);

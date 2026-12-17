@@ -268,3 +268,14 @@ export function formatProcessMemory(bytes?: number): string | null {
   }
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
+
+/** Format per-tab renderer CPU utilization percentage (Denext 4.32.0+, e.g. `4.2%`). */
+export function formatProcessCpu(cpuPercent?: number): string | null {
+  if (
+    typeof cpuPercent !== "number" || !Number.isFinite(cpuPercent) ||
+    cpuPercent < 0
+  ) {
+    return null;
+  }
+  return `${cpuPercent.toFixed(1)}%`;
+}

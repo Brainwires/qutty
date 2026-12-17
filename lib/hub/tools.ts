@@ -58,6 +58,13 @@ import {
 } from "../companion/tool-policy.ts";
 import { AGENT_KINDS } from "../agent/adapter.ts";
 import { isModelName } from "../agent/claude-stream.ts";
+import {
+  CONTEXT_ENTRY_KINDS,
+  type ContextEntryKind,
+  exportContextBundle,
+  MAX_CONTEXT_CONTENT_CHARS,
+  MAX_CONTEXT_TITLE_CHARS,
+} from "../agent/interoperable-context.ts";
 
 /** The server name agents see (`mcp__qutty__…` in Claude Code). */
 const SERVER_NAME = "qutty";
@@ -168,6 +175,11 @@ export const TOOL_HINTS: Readonly<Record<string, ToolHints>> = {
   interrupt_agent: TYPES,
   answer_permission: TYPES,
   set_agent: TYPES,
+  context_list: READS,
+  context_read: READS,
+  context_write: LOCAL,
+  context_delete: LOCAL,
+  context_export: READS,
 };
 
 /** What the companion's newer tools act through (absent: they answer that they are unavailable). */
@@ -469,6 +481,149 @@ export function buildToolRegistry(
         limit,
         timeoutMs,
         signal: ctx.signal,
+      });
+    },
+  );
+  add(
+    "context_list",
+    "List shared workspace context entries (specs, ADRs, notes, artifacts, snippets) shared across all Coding tiles in this Qutty workspace via the Interoperable Context bridge.",
+    obj({
+      kind: { type: "string", enum: [...CONTEXT_ENTRY_KINDS] },
+      tag: { type: "string", description: "Filter by lowercase tag" },
+      query: {
+        type: "string",
+        description: "Substring search in title, tags, or content",
+      },
+      pinnedOnly: {
+        type: "boolean",
+        description: "Only return pinned entries",
+      },
+    }),
+    (a) => {
+      const kind = optStr(a, "kind", 32) as ContextEntryKind | undefined;
+      const tag = optStr(a, "tag", 64);
+      const query = optStr(a, "query", 256);
+      const pinnedOnly = optBool(a, "pinnedOnly") ?? false;
+      const items = core.context.list({
+        ...(kind ? { kind } : {}),
+        ...(tag ? { tag } : {}),
+        ...(query ? { query } : {}),
+        ...(pinnedOnly ? { pinnedOnly: true } : {}),
+      });
+      return {
+        count: items.length,
+        entries: items.map((e) => ({
+          id: e.id,
+          title: e.title,
+          kind: e.kind,
+          tags: e.tags,
+          pinned: e.pinned,
+          ...(e.author ? { author: e.author } : {}),
+          updatedAt: e.updatedAt,
+          version: e.version,
+          preview: e.content.slice(0, 200),
+        })),
+      };
+    },
+  );
+  add(
+    "context_read",
+    "Read the full markdown content and metadata of a shared workspace context entry by id.",
+    obj({
+      id: { type: "string", description: "Entry id from context_list" },
+    }, ["id"]),
+    (a) => {
+      const id = str(a, "id", 128);
+      const entry = core.context.get(id);
+      if (!entry) throw new HubError(`no shared context entry: ${id}`);
+      return entry;
+    },
+  );
+  add(
+    "context_write",
+    "Create or update a shared workspace context entry (spec, adr, note, artifact, or snippet) so peer Coding tiles (Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Goose, Aider) can read it live.",
+    obj({
+      id: {
+        type: "string",
+        description: "Optional slug id; defaults to slugified title",
+      },
+      title: {
+        type: "string",
+        description: "Short entry title (max 140 chars)",
+      },
+      kind: { type: "string", enum: [...CONTEXT_ENTRY_KINDS] },
+      content: {
+        type: "string",
+        description: "Markdown or plain text content (max 64 KiB)",
+      },
+      tags: { type: "array", items: { type: "string" } },
+      pinned: { type: "boolean" },
+    }, ["title", "content"]),
+    (a, who) => {
+      const id = optStr(a, "id", 128);
+      const title = str(a, "title", MAX_CONTEXT_TITLE_CHARS);
+      const content = str(a, "content", MAX_CONTEXT_CONTENT_CHARS);
+      const kind = optStr(a, "kind", 32) as ContextEntryKind | undefined;
+      const pinned = optBool(a, "pinned");
+      const rawTags = Array.isArray(a.tags)
+        ? a.tags.filter((t): t is string => typeof t === "string")
+        : undefined;
+      let author = "companion";
+      let workspace: string | undefined;
+      if (who.role === "tile") {
+        const self = core.registry.get(who.tileId);
+        author = self?.harness || self?.name || who.tileId;
+        workspace = self?.cwd;
+      }
+      try {
+        return core.context.upsert({
+          ...(id ? { id } : {}),
+          title,
+          content,
+          ...(kind ? { kind } : {}),
+          ...(rawTags !== undefined ? { tags: rawTags } : {}),
+          ...(pinned !== undefined ? { pinned } : {}),
+          author,
+          ...(workspace ? { workspace } : {}),
+        });
+      } catch (e) {
+        throw new HubError(e instanceof Error ? e.message : String(e));
+      }
+    },
+  );
+  add(
+    "context_delete",
+    "Delete a shared workspace context entry by id.",
+    obj({
+      id: { type: "string", description: "Entry id to remove" },
+    }, ["id"]),
+    (a) => {
+      const id = str(a, "id", 128);
+      const removed = core.context.remove(id);
+      if (!removed) throw new HubError(`no shared context entry: ${id}`);
+      return { removed: true, id };
+    },
+  );
+  add(
+    "context_export",
+    "Export the workspace's shared context as a portable interoperable-context.org v1 bundle (excluding private chat histories and credentials).",
+    obj({
+      pinnedOnly: {
+        type: "boolean",
+        description: "Only export pinned entries",
+      },
+    }),
+    (a, who) => {
+      const pinnedOnly = optBool(a, "pinnedOnly") ?? false;
+      const entries = core.context.list(
+        pinnedOnly ? { pinnedOnly: true } : {},
+      );
+      const workspace = who.role === "tile"
+        ? core.registry.get(who.tileId)?.cwd
+        : undefined;
+      return exportContextBundle({
+        entries,
+        ...(workspace ? { workspace } : {}),
       });
     },
   );

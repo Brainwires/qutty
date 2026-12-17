@@ -1,10 +1,12 @@
 import { assert, assertEquals } from "@std/assert";
 import {
   createNativeEngine,
+  mediaCommandScript,
   type NativeCapabilities,
   type NativeWebViews,
   type RawWebView,
 } from "../lib/web/native-engine.ts";
+import { formatProcessCpu } from "../lib/web/security.ts";
 import {
   formatNowPlaying,
   hasActiveMedia,
@@ -22,9 +24,13 @@ import {
   sortExtensions,
 } from "../lib/web/extensions.ts";
 import type {
+  WebCaptureOptions,
   WebCdpSession,
+  WebCookie,
   WebExtensionInfo,
+  WebMediaCommand,
   WebMediaState,
+  WebNowPlaying,
 } from "../lib/web/engine.ts";
 
 Deno.test("Browser Wave 2: media helpers and live Now Playing registry", () => {
@@ -344,6 +350,196 @@ Deno.test("NativeEngine Waves 2-4: wires media/PiP, CDP server, and Extensions A
   assertEquals(answeredPerms, [[7, true]]);
   await engine.extensions!.remove("ext-1");
   assertEquals((await engine.extensions!.list()).length, 0);
+
+  await view.close();
+});
+
+Deno.test("Denext 4.32.1 (API 72): isolatedProcess, suspend/resume, CPU%, fullPage/clip capture, per-cookie API & Now Playing", async () => {
+  const listeners = new Map<string, Set<(e: unknown) => void>>();
+  let suspended = false;
+  let lastNowPlaying: WebNowPlaying | null = null;
+  let lastCaptureOpts: WebCaptureOptions | undefined;
+  let createdIsolated: boolean | undefined;
+  let cookies: WebCookie[] = [
+    {
+      name: "sid",
+      value: "abc123",
+      domain: "example.com",
+      path: "/",
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+      session: true,
+    },
+  ];
+
+  const emit = (ev: string, payload: unknown) => {
+    for (const fn of listeners.get(ev) ?? []) fn(payload);
+  };
+
+  const fakeRaw: RawWebView = {
+    setBounds: () => Promise.resolve(),
+    setVisible: () => Promise.resolve(),
+    navigate: () => Promise.resolve(),
+    back: () => Promise.resolve(),
+    forward: () => Promise.resolve(),
+    reload: () => Promise.resolve(),
+    stop: () => Promise.resolve(),
+    focus: () => Promise.resolve(),
+    blur: () => Promise.resolve(),
+    state: () =>
+      Promise.resolve({
+        url: "https://example.com/",
+        title: "Example",
+        load: "complete",
+        canGoBack: false,
+        canGoForward: false,
+        zOrder: 0,
+      }),
+    capture: (opts) => {
+      lastCaptureOpts = opts;
+      return Promise.resolve(new Blob(["png"]));
+    },
+    evaluate: <T = unknown>() => Promise.resolve(true as T),
+    setZOrder: () => Promise.resolve(),
+    setForwardKeys: () => Promise.resolve(),
+    setZoom: () => Promise.resolve(),
+    getZoom: () => Promise.resolve(1),
+    find: () => Promise.resolve(),
+    stopFind: () => Promise.resolve(),
+    print: () => Promise.resolve(),
+    openDevTools: () => Promise.resolve(),
+    setPermissionRequestHandler: () => {},
+    processInfo: () =>
+      Promise.resolve({
+        pid: 4242,
+        memoryBytes: 64 * 1024 * 1024,
+        cpuPercent: 3.75,
+      }),
+    setSuspended: (s) => {
+      suspended = s;
+      return Promise.resolve();
+    },
+    isSuspended: () => Promise.resolve(suspended),
+    setNowPlaying: (meta) => {
+      lastNowPlaying = meta;
+      return Promise.resolve();
+    },
+    on: ((ev: string, fn: (e: unknown) => void) => {
+      const set = listeners.get(ev) ?? new Set();
+      set.add(fn);
+      listeners.set(ev, set);
+      return () => set.delete(fn);
+    }) as RawWebView["on"],
+    close: () => Promise.resolve(),
+  };
+
+  const caps: NativeCapabilities = {
+    supported: true,
+    capture: true,
+    evaluate: true,
+    zOrder: true,
+    forwardKeys: true,
+    processInfo: true,
+    mediaSession: true,
+    mediaControls: true,
+    suspend: true,
+    captureFullPage: true,
+    captureClip: true,
+    cookies: true,
+    isolatedProcess: true,
+  };
+
+  const views: NativeWebViews = {
+    capabilities: () => Promise.resolve(caps),
+    create: (opts) => {
+      createdIsolated = opts.isolatedProcess;
+      return Promise.resolve(fakeRaw);
+    },
+    attach: () => ({ detach() {}, relayout() {} }),
+    focusPage: () => Promise.resolve(),
+    onWindowActive: () => () => {},
+    frame: () => Promise.resolve(),
+    scale: () => 2,
+    snapshot: () => ({
+      element: {} as Node,
+      ready: Promise.resolve(),
+      dispose() {},
+    }),
+    cookies: {
+      list: (_partition, domain) =>
+        Promise.resolve(
+          domain ? cookies.filter((c) => c.domain.endsWith(domain)) : cookies,
+        ),
+      delete: (_partition, desc) => {
+        const before = cookies.length;
+        cookies = cookies.filter(
+          (c) => !(c.name === desc.name && c.domain === desc.domain),
+        );
+        return Promise.resolve(before - cookies.length);
+      },
+    },
+  };
+
+  const engine = createNativeEngine(views, caps, "http://app.local");
+  assertEquals(engine.capabilities.suspend, true);
+  assertEquals(engine.capabilities.captureFullPage, true);
+  assertEquals(engine.capabilities.captureClip, true);
+  assertEquals(engine.capabilities.cookies, true);
+  assertEquals(engine.capabilities.isolatedProcess, true);
+
+  const view = await engine.mount({} as HTMLElement, "https://example.com/");
+  assertEquals(createdIsolated, true);
+
+  // Suspend & resume
+  await view.setSuspended!(true);
+  assertEquals(await view.isSuspended!(), true);
+  await view.setSuspended!(false);
+  assertEquals(await view.isSuspended!(), false);
+
+  // Per-tab CPU%
+  const pInfo = await view.processInfo!();
+  assertEquals(pInfo.cpuPercent, 3.75);
+  assertEquals(formatProcessCpu(pInfo.cpuPercent), "3.8%");
+  assertEquals(formatProcessCpu(undefined), null);
+  assertEquals(formatProcessCpu(-1), null);
+
+  // Full-page & clipped capture
+  await view.capture!({
+    format: "png",
+    fullPage: true,
+    clip: { x: 10, y: 20, width: 300, height: 200 },
+  });
+  assertEquals(lastCaptureOpts?.fullPage, true);
+  assertEquals(lastCaptureOpts?.clip?.width, 300);
+
+  // Per-cookie inspection & deletion (including HttpOnly)
+  const listed = await engine.cookies!.list("example.com");
+  assertEquals(listed.length, 1);
+  assertEquals(listed[0].httpOnly, true);
+  const removed = await engine.cookies!.delete({
+    name: "sid",
+    domain: "example.com",
+    path: "/",
+  });
+  assertEquals(removed, 1);
+  assertEquals((await engine.cookies!.list("example.com")).length, 0);
+
+  // OS Now Playing & hardware media keys
+  await view.setNowPlaying!({ title: "Track 1", playing: true, active: true });
+  assertEquals((lastNowPlaying as WebNowPlaying | null)?.title, "Track 1");
+  const cmds: WebMediaCommand[] = [];
+  view.on("media-command", (c) => cmds.push(c));
+  emit("media-command", { command: "toggle" });
+  emit("media-command", { command: "seek", positionSec: 42 });
+  assertEquals(cmds, [{ command: "toggle" }, {
+    command: "seek",
+    positionSec: 42,
+  }]);
+  assert(mediaCommandScript({ command: "toggle" }).includes("target.pause()"));
+  assert(
+    mediaCommandScript({ command: "seek", positionSec: 42 }).includes("42"),
+  );
 
   await view.close();
 });

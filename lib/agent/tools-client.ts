@@ -14,6 +14,16 @@ import {
   buildCatalogItem,
   type ProjectSkillsCatalog,
 } from "./skills-catalog.ts";
+import {
+  createDemoSharedContextEntries,
+  type ImportContextResult,
+  parseContextBundle,
+  readStoredSharedContext,
+  type SharedContextEntry,
+  SharedContextStore,
+  type UpsertContextEntryInput,
+  writeStoredSharedContext,
+} from "./interoperable-context.ts";
 
 export interface AgentProjectTools {
   cwd: string;
@@ -30,6 +40,51 @@ export interface AgentToolsClient {
     program: string;
     args: string[];
   }): Promise<VerifyGateResult>;
+}
+
+/** Page-side client for the workspace Shared Context Bridge (`interoperable-context.org` + Hub MCP). */
+export interface SharedContextClient {
+  list(): Promise<SharedContextEntry[]>;
+  upsert(input: UpsertContextEntryInput): Promise<SharedContextEntry>;
+  remove(id: string): Promise<boolean>;
+  importBundle(
+    rawJson: string,
+    mode?: "merge" | "replace",
+  ): Promise<ImportContextResult>;
+  onChange(cb: (entries: SharedContextEntry[]) => void): () => void;
+}
+
+/** Browser-demo Shared Context client backed by `SharedContextStore` + `localStorage`. */
+export function createDemoSharedContext(): SharedContextClient {
+  const storage = (() => {
+    try {
+      return (globalThis as { localStorage?: Storage }).localStorage ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  const initial = readStoredSharedContext(storage);
+  const listeners = new Set<(entries: SharedContextEntry[]) => void>();
+  const store = new SharedContextStore(
+    initial.length > 0 ? initial : createDemoSharedContextEntries(),
+    (entries) => {
+      writeStoredSharedContext(storage, entries);
+      for (const cb of [...listeners]) cb(entries);
+    },
+  );
+  return {
+    list: () => Promise.resolve(store.snapshot()),
+    upsert: (input) => Promise.resolve(store.upsert(input)),
+    remove: (id) => Promise.resolve(store.remove(id)),
+    importBundle: (rawJson, mode = "merge") => {
+      const bundle = parseContextBundle(rawJson);
+      return Promise.resolve(store.importBundle(bundle, mode));
+    },
+    onChange(cb) {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+  };
 }
 
 export function createDemoAgentTools(): AgentToolsClient {

@@ -2,7 +2,7 @@
 // Connects to Denext 4.31's loopback WebSocket (`view.cdpSession.wsUrl`) when live CDP is active,
 // and falls back seamlessly to `createDemoCdpClient(view.url)` for Demo mode / iframe tiles.
 
-import { useEffect, useMemo, useRef, useState } from "denext";
+import { useCallback, useEffect, useMemo, useRef, useState } from "denext";
 import {
   type CdpConsoleEntry,
   type CdpConsoleLevel,
@@ -96,6 +96,7 @@ export function CdpInspectorDrawer(props: {
   const prevUrlRef = useRef(view.url);
 
   const clientRef = useRef<CdpInspectorClient | null>(null);
+  const [nativeCookies, setNativeCookies] = useState<CdpCookie[] | null>(null);
   const [snap, setSnap] = useState<CdpInspectorSnapshot>({
     mode: "demo",
     state: "connecting",
@@ -103,6 +104,40 @@ export function CdpInspectorDrawer(props: {
     console: [],
     storage: { localStorage: [], sessionStorage: [], cookies: [] },
   });
+
+  const refreshNativeCookies = useCallback(() => {
+    if (!view.listCookies) {
+      setNativeCookies(null);
+      return;
+    }
+    let domain: string | undefined;
+    try {
+      domain = view.url ? new URL(view.url).hostname : undefined;
+    } catch {
+      domain = undefined;
+    }
+    void view.listCookies(domain).then(
+      (list) => {
+        setNativeCookies(
+          list.map((c) => ({
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path,
+            httpOnly: c.httpOnly,
+            secure: c.secure,
+            ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+            ...(c.expires !== undefined ? { expires: c.expires } : {}),
+          })),
+        );
+      },
+      () => {},
+    );
+  }, [view.listCookies, view.url]);
+
+  useEffect(() => {
+    refreshNativeCookies();
+  }, [refreshNativeCookies]);
 
   const wsUrl = view.cdpSession?.wsUrl ?? "";
 
@@ -303,14 +338,29 @@ export function CdpInspectorDrawer(props: {
       )}
       {tab === "storage" && (
         <StoragePanel
-          storage={snap.storage}
-          onRefresh={() => void clientRef.current?.refreshStorage()}
+          storage={{
+            ...snap.storage,
+            cookies: nativeCookies ?? snap.storage.cookies,
+          }}
+          onRefresh={() => {
+            void clientRef.current?.refreshStorage();
+            refreshNativeCookies();
+          }}
           onSetItem={(kind, key, value) =>
             void clientRef.current?.setStorageItem(kind, key, value)}
           onRemoveItem={(kind, key) =>
             void clientRef.current?.removeStorageItem(kind, key)}
-          onDeleteCookie={(c) =>
-            void clientRef.current?.deleteCookie(c.name, c.domain, c.path)}
+          onDeleteCookie={(c) => {
+            if (view.deleteCookie) {
+              void view.deleteCookie({
+                name: c.name,
+                domain: c.domain,
+                path: c.path,
+              }).then(() => refreshNativeCookies(), () => {});
+            } else {
+              void clientRef.current?.deleteCookie(c.name, c.domain, c.path);
+            }
+          }}
           onClear={(kind) => void clientRef.current?.clearStorage(kind)}
         />
       )}

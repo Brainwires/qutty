@@ -1012,7 +1012,13 @@ function WorkspaceView() {
     ).catch((e) => console.warn("could not open quick terminal", e));
   }, []);
   const [annotator, setAnnotator] = useState<
-    { imageUrl: string; pageTitle: string; pageUrl: string } | null
+    {
+      tileId: string;
+      imageUrl: string;
+      pageTitle: string;
+      pageUrl: string;
+      fullPage: boolean;
+    } | null
   >(null);
   const closeAnnotator = useCallback(() => {
     setAnnotator((cur) => {
@@ -1032,37 +1038,49 @@ function WorkspaceView() {
       });
     };
   }, []);
-  const openScreenshotAnnotator = useCallback(async (tileId?: string) => {
-    if (!webEngine?.capabilities.capture) return;
-    const terminals = stateRef.current.terminals;
-    const preferredId = tileId ?? stateRef.current.focusedId ?? undefined;
-    const preferred = preferredId
-      ? terminals.find((t) =>
-        t.id === preferredId && t.web && webViewsRef.current.get(t.id)?.capture
-      )
-      : undefined;
-    const target = preferred ??
-      terminals.find((t) => t.web && webViewsRef.current.get(t.id)?.capture);
-    if (!target) return;
-    const view = webViewsRef.current.get(target.id);
-    if (!view?.capture) return;
-    try {
-      const shot = await view.capture({ format: "png", scale: 1 });
-      const imageUrl = URL.createObjectURL(shot);
-      setAnnotator((prev) => {
-        if (prev?.imageUrl.startsWith("blob:")) {
-          URL.revokeObjectURL(prev.imageUrl);
-        }
-        return {
-          imageUrl,
-          pageTitle: target.title || "Screenshot",
-          pageUrl: target.web?.url ?? "",
-        };
-      });
-    } catch (err) {
-      console.warn("web tile: screenshot capture failed", err);
-    }
-  }, [webEngine]);
+  const openScreenshotAnnotator = useCallback(
+    async (tileId?: string, fullPage = false) => {
+      if (!webEngine?.capabilities.capture) return;
+      const terminals = stateRef.current.terminals;
+      const preferredId = tileId ?? stateRef.current.focusedId ?? undefined;
+      const preferred = preferredId
+        ? terminals.find((t) =>
+          t.id === preferredId && t.web &&
+          webViewsRef.current.get(t.id)?.capture
+        )
+        : undefined;
+      const target = preferred ??
+        terminals.find((t) => t.web && webViewsRef.current.get(t.id)?.capture);
+      if (!target) return;
+      const view = webViewsRef.current.get(target.id);
+      if (!view?.capture) return;
+      try {
+        const useFullPage = fullPage &&
+          webEngine.capabilities.captureFullPage === true;
+        const shot = await view.capture({
+          format: "png",
+          scale: 1,
+          ...(useFullPage ? { fullPage: true } : {}),
+        });
+        const imageUrl = URL.createObjectURL(shot);
+        setAnnotator((prev) => {
+          if (prev?.imageUrl.startsWith("blob:")) {
+            URL.revokeObjectURL(prev.imageUrl);
+          }
+          return {
+            tileId: target.id,
+            imageUrl,
+            pageTitle: target.title || "Screenshot",
+            pageUrl: target.web?.url ?? "",
+            fullPage: useFullPage,
+          };
+        });
+      } catch (err) {
+        console.warn("web tile: screenshot capture failed", err);
+      }
+    },
+    [webEngine],
+  );
   const sendAnnotatedScreenshotToCodingTile = useCallback(
     (pngDataUrl: string, caption: string): boolean => {
       const terminals = stateRef.current.terminals;
@@ -4208,6 +4226,10 @@ function WorkspaceView() {
           pageTitle={annotator.pageTitle}
           pageUrl={annotator.pageUrl}
           hasCodingTile={state.terminals.some((t) => t.chat !== undefined)}
+          canCaptureFullPage={webEngine?.capabilities.captureFullPage === true}
+          isFullPage={annotator.fullPage}
+          onToggleFullPage={(fp) =>
+            void openScreenshotAnnotator(annotator.tileId, fp)}
           onSendToCodingTile={sendAnnotatedScreenshotToCodingTile}
           onClose={closeAnnotator}
         />

@@ -193,7 +193,10 @@ import {
 import type {
   AgentProjectTools,
   AgentToolsClient,
+  SharedContextClient,
 } from "../lib/agent/tools-client.ts";
+import type { SharedContextEntry } from "../lib/agent/interoperable-context.ts";
+import { ContextBridgePanel } from "./agent-context-panel.tsx";
 import {
   catalogToAgentCommands,
   type ProjectSkillsCatalog,
@@ -260,6 +263,8 @@ export interface AgentTileHooks {
   handoffFresh?: (tileId: string, prompt: string) => void;
   /** Project verification gates & custom slash-command/skills/rules discovery. */
   agentTools?: AgentToolsClient;
+  /** Workspace Shared Context Bridge (Hub MCP + interoperable-context.org). */
+  sharedContext?: SharedContextClient;
 }
 
 /** The selector of agent tile `id`'s prompt box. */
@@ -1101,8 +1106,21 @@ export function AgentBody(
   const reply = lastReply(t?.rows ?? []);
   const cwd = t?.cwd ?? entry.chat?.cwd;
   const [tab, setTab] = useState<
-    "log" | "changes" | "timeline" | "verify" | "skills"
+    "log" | "changes" | "timeline" | "verify" | "skills" | "context"
   >("log");
+  // Workspace Shared Context Bridge entries (synced live from Hub MCP).
+  const [sharedContextEntries, setSharedContextEntries] = useState<
+    SharedContextEntry[]
+  >([]);
+  const refreshSharedContext = useCallback(() => {
+    if (!hooks.sharedContext) return;
+    void hooks.sharedContext.list().then(setSharedContextEntries, () => {});
+  }, [hooks.sharedContext]);
+  useEffect(() => {
+    if (!hooks.sharedContext) return;
+    refreshSharedContext();
+    return hooks.sharedContext.onChange(setSharedContextEntries);
+  }, [hooks.sharedContext, refreshSharedContext]);
   // Project verification gates & custom slash commands / skills / rules catalog.
   const [projectTools, setProjectTools] = useState<AgentProjectTools | null>(
     null,
@@ -1224,7 +1242,9 @@ export function AgentBody(
   const showTimeline = tab === "timeline" && turns.length > 0;
   const showVerify = tab === "verify" && !!hooks.agentTools;
   const showSkills = tab === "skills" && !!hooks.agentTools;
-  const showTabs = changedAny || turns.length > 0 || !!hooks.agentTools;
+  const showContext = tab === "context" && !!hooks.sharedContext;
+  const showTabs = changedAny || turns.length > 0 || !!hooks.agentTools ||
+    !!hooks.sharedContext;
   const failedGateCount = Object.values(gateResults).filter((r) => !r.ok)
     .length;
   const catalogCount = projectTools
@@ -1353,6 +1373,23 @@ export function AgentBody(
                 )}
               </button>
             </>
+          )}
+          {hooks.sharedContext && (
+            <button
+              type="button"
+              role="tab"
+              class="agent-tab"
+              aria-selected={showContext}
+              data-testid="agent-tab-context"
+              onClick={() => setTab("context")}
+            >
+              Context
+              {sharedContextEntries.length > 0 && (
+                <span class="agent-tab-count">
+                  {sharedContextEntries.length}
+                </span>
+              )}
+            </button>
           )}
         </div>
       )}
@@ -1503,12 +1540,45 @@ export function AgentBody(
           />
         </div>
       )}
+      {showContext && hooks.sharedContext && (
+        <div class="agent-scroll" data-testid="agent-context-scroll">
+          <ContextBridgePanel
+            entries={sharedContextEntries}
+            catalog={projectTools?.catalog}
+            {...(cwd ? { cwd } : {})}
+            author={backend.id}
+            onUpsert={async (input) => {
+              await hooks.sharedContext!.upsert(input);
+              refreshSharedContext();
+            }}
+            onDelete={async (entryId) => {
+              await hooks.sharedContext!.remove(entryId);
+              refreshSharedContext();
+            }}
+            onImportBundle={async (rawJson, mode) => {
+              const res = await hooks.sharedContext!.importBundle(
+                rawJson,
+                mode,
+              );
+              refreshSharedContext();
+              return res;
+            }}
+            onInsertPrompt={(text) => {
+              hooks.store.insert(id, text);
+              setTab("log");
+              focusAgentTile(id);
+            }}
+            onRefresh={refreshSharedContext}
+          />
+        </div>
+      )}
       <div
         class="agent-scroll"
         ref={scrollRef}
         data-testid="agent-scroll"
         onScroll={onScroll}
-        hidden={showChanges || showTimeline || showVerify || showSkills}
+        hidden={showChanges || showTimeline || showVerify || showSkills ||
+          showContext}
       >
         {t?.todos && t.todos.items.length > 0 && (
           <TodoPanel items={t.todos.items} />

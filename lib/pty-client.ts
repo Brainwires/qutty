@@ -149,7 +149,10 @@ import type updatesExtension from "../desktop/updates.ts";
 import {
   type AgentToolsClient,
   createDemoAgentTools,
+  createDemoSharedContext,
+  type SharedContextClient,
 } from "./agent/tools-client.ts";
+import type { SharedContextEntry } from "./agent/interoperable-context.ts";
 import type agentToolsExtension from "../desktop/agent-tools.ts";
 import { createDemoDenext, type DenextBackend } from "./denext/demo.ts";
 import type denextExtension from "../desktop/denext.ts";
@@ -687,6 +690,8 @@ export interface PtyBackend {
   /** Built-in Brainwires Install & Update Manager (desktop/updates.ts; demo: lib/updates/demo.ts). */
   readonly updates: UpdatesBackend;
   readonly agentTools: AgentToolsClient;
+  /** Workspace Shared Context Bridge (Hub MCP + interoperable-context.org bundles). */
+  readonly sharedContext: SharedContextClient;
   /** Built-in Denext IDE workbench backend (desktop/denext.ts; demo: lib/denext/demo.ts). */
   readonly denext: DenextBackend;
   /** Built-in Integrated Test Runner & Visual Coverage backend (desktop/test-runner.ts; demo: lib/testing/demo.ts). */
@@ -1578,6 +1583,21 @@ export function createDesktopBackend(
     agentTools: {
       discover: (cwd) => agentTools.agentToolsDiscover({ cwd }),
       runGate: (req) => agentTools.agentToolsRunGate(req),
+    },
+    sharedContext: {
+      list: () => hub.contextList({}),
+      upsert: (input) => hub.contextUpsert(input),
+      remove: (id) => hub.contextDelete({ id }),
+      importBundle: (rawJson, mode = "merge") =>
+        hub.contextImport({ rawJson, mode }),
+      onChange: (cb) =>
+        onDesktopEvent<{ entries: SharedContextEntry[] }>(
+          "hub",
+          "context",
+          (ev) => {
+            if (Array.isArray(ev?.entries)) cb(ev.entries);
+          },
+        ),
     },
     denext: {
       denextInspectProject: (cwd) => denext.denextInspectProject({ cwd }),
@@ -2967,6 +2987,7 @@ export function createDemoBackend(): PtyBackend {
     editor: createDemoEditor(),
     updates: createDemoUpdates(),
     agentTools: createDemoAgentTools(),
+    sharedContext: createDemoSharedContext(),
     denext: createDemoDenext(),
     testRunner: createDemoTestRunner(),
     apiClient: createDemoApiClient(),

@@ -291,7 +291,8 @@ function classifyStorageKey(key: string): BackupCategory | null {
   }
   if (
     base.startsWith("qutty.agentPrompts.") ||
-    base.startsWith("qutty.prompts.")
+    base.startsWith("qutty.prompts.") ||
+    base === "qutty.agent.sharedContext.v1"
   ) {
     return "prompts";
   }

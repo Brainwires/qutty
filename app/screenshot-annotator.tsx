@@ -30,6 +30,12 @@ export interface ScreenshotAnnotatorProps {
   pageUrl?: string;
   /** Whether a Coding tile is currently open to receive attachments. */
   hasCodingTile?: boolean;
+  /** Whether the active web engine supports native full-document capture (Denext 4.32.0). */
+  canCaptureFullPage?: boolean;
+  /** Whether the current image is a full-page capture. */
+  isFullPage?: boolean;
+  /** Re-capture the source web tile toggling between viewport and full-page screenshot. */
+  onToggleFullPage?: (fullPage: boolean) => void;
   /** Attach the exported PNG data URL (and optional caption) to a Coding tile. */
   onSendToCodingTile(pngDataUrl: string, caption: string): boolean;
   onClose(): void;
@@ -452,6 +458,17 @@ export function ScreenshotAnnotatorModal(props: ScreenshotAnnotatorProps) {
               <span class="annotator-dims" data-testid="annotator-dims">
                 {activeDimensions} px
               </span>
+            )}
+            {props.canCaptureFullPage && props.onToggleFullPage && (
+              <button
+                type="button"
+                class={`btn-quiet${props.isFullPage ? " is-active" : ""}`}
+                data-testid="annotator-fullpage-toggle"
+                onClick={() => props.onToggleFullPage!(!props.isFullPage)}
+                title="Switch between viewport and full scrollable page screenshot"
+              >
+                {props.isFullPage ? "Viewport" : "Full Page"}
+              </button>
             )}
           </div>
           <button

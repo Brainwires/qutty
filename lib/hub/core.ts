@@ -36,6 +36,10 @@ import type { TileWorktree } from "../scm/worktree-info.ts";
 import type { AgentKind } from "../agent/adapter.ts";
 import { type WebTileReport, WebTiles } from "./web-tiles.ts";
 import type { PageRequest } from "../web/page-script.ts";
+import {
+  type SharedContextEntry,
+  SharedContextStore,
+} from "../agent/interoperable-context.ts";
 
 /** The longest message text. */
 const MAX_TEXT = 32 * 1024;
@@ -75,6 +79,8 @@ export interface HubEnv {
    * `ask_user` question): told just before its status changes, for the system notifications.
    */
   waitDetail?(tileId: string, detail: WaitDetail): void;
+  /** Shared workspace context changed (Interoperable Context bridge). */
+  contextChanged?(entries: SharedContextEntry[]): void;
 }
 
 /**
@@ -172,6 +178,8 @@ export class HubCore {
   readonly mailboxes: Mailboxes;
   /** The windows' web tiles, in the registry as `web-<n>`. */
   readonly webTiles: WebTiles;
+  /** Workspace-scoped shared context bridge readable/writable by every Coding tile. */
+  readonly context: SharedContextStore;
   /** Sequenced hub event stream (`tile-open`, `tile-close`, `status`, `output`, `message`). */
   readonly events = new HubEventStream();
   #env: HubEnv;
@@ -193,6 +201,9 @@ export class HubCore {
       }
     });
     this.webTiles = new WebTiles(this.registry, (id) => this.removeTile(id));
+    this.context = new SharedContextStore([], (entries) => {
+      this.#env.contextChanged?.(entries);
+    });
   }
 
   #onRegistryChange(): void {

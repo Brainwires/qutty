@@ -246,6 +246,36 @@ export const COMPANION_TOOL_CATALOG: readonly ToolEntry[] = [
     shared: true,
     allows: "Ask you a question with buttons in its bubble.",
   },
+  {
+    name: "context_list",
+    group: "hub",
+    shared: true,
+    allows: "List shared workspace context notes, specs, ADRs, and artifacts.",
+  },
+  {
+    name: "context_read",
+    group: "hub",
+    shared: true,
+    allows: "Read a shared workspace context entry by id.",
+  },
+  {
+    name: "context_write",
+    group: "hub",
+    shared: true,
+    allows: "Create or update shared workspace context notes, specs, or ADRs.",
+  },
+  {
+    name: "context_delete",
+    group: "hub",
+    shared: true,
+    allows: "Remove a shared workspace context entry by id.",
+  },
+  {
+    name: "context_export",
+    group: "hub",
+    shared: true,
+    allows: "Export shared workspace context as a portable bundle.",
+  },
 ];
 
 /** The names of every tool in the catalog. */

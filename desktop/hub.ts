@@ -71,8 +71,20 @@ import {
   emptyInput,
   type Issue,
   objectSchema,
+  optBool,
+  optStr,
   str,
 } from "./schema.ts";
+import {
+  type ContextEntryKind,
+  type ImportContextResult,
+  MAX_CONTEXT_CONTENT_CHARS,
+  MAX_CONTEXT_TITLE_CHARS,
+  normalizeContextKind,
+  parseContextBundle,
+  type SharedContextEntry,
+  type UpsertContextEntryInput,
+} from "../lib/agent/interoperable-context.ts";
 import { resolveProgram, setPtyTaps, writeTerminal } from "./pty.ts";
 import { denoWorktreeFs, worktreeOf } from "../lib/scm/worktree-info.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
@@ -510,7 +522,8 @@ export type HubEvent =
   | "say"
   | "agent"
   | "companionWindow"
-  | "open";
+  | "open"
+  | "context";
 
 /**
  * The `open` event: `qutty-hook open <url>` from terminal `tileId` (a login tile's `$BROWSER`,
@@ -686,6 +699,10 @@ export class HubService {
       changed: () => this.#queueTiles(),
       companionMail: () => this.companion.runtime.mailArrived(),
       waitDetail: (id, detail) => this.#waitDetails.set(id, detail),
+      contextChanged: (entries) => {
+        this.#saveSharedContext(entries);
+        this.#emit("context", { entries });
+      },
     });
     this.agents = agentSessions({
       emit: (update: AgentUpdate) => this.#emit("agent", update),
@@ -745,6 +762,7 @@ export class HubService {
     });
     this.#server = new McpServer(handler);
     this.#appSupportDir = opts.appSupportDir;
+    this.#loadSharedContext();
     this.#foreground = opts.foreground ??
       ((id) => terminalSessions().host.foreground(id));
     const later = opts.later ?? ((fn: () => void, ms: number) => {
@@ -764,6 +782,39 @@ export class HubService {
     }, (id) => this.#manifests.sources.get(id));
     void this.refreshIntegration();
     void this.reloadDetection();
+  }
+
+  #sharedContextPath(): string | undefined {
+    return this.#appSupportDir
+      ? joinLike(this.#appSupportDir, "shared-context.json")
+      : undefined;
+  }
+
+  #loadSharedContext(): void {
+    const path = this.#sharedContextPath();
+    if (!path) return;
+    try {
+      const raw = Deno.readTextFileSync(path);
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) this.core.context.load(parsed);
+    } catch {
+      // Absent or unreadable on first launch.
+    }
+  }
+
+  #saveSharedContext(entries: readonly SharedContextEntry[]): void {
+    const path = this.#sharedContextPath();
+    if (!path || !this.#appSupportDir) return;
+    try {
+      ensureDir(this.#appSupportDir, 0o700);
+      writeFileAtomic(
+        path,
+        new TextEncoder().encode(JSON.stringify(entries, null, 2) + "\n"),
+        0o600,
+      );
+    } catch {
+      // Best-effort persistence (never throws into MCP tool handlers).
+    }
   }
 
   /**
@@ -2675,6 +2726,75 @@ export default defineDesktopExtension({
       input: idInput,
       handler: (args: unknown): void =>
         requireService().agents.stop((args as { id: string }).id),
+    },
+    /** List all shared workspace context entries (Interoperable Context bridge). */
+    contextList: {
+      input: emptyInput,
+      handler: (): SharedContextEntry[] =>
+        requireService().core.context.snapshot(),
+    },
+    /** Create or update a shared workspace context entry from the UI. */
+    contextUpsert: {
+      input: objectSchema<UpsertContextEntryInput>((v, issues) => {
+        const rawTags = Array.isArray(v.tags)
+          ? v.tags.filter((t): t is string => typeof t === "string")
+          : undefined;
+        const rawKind = optStr(v, "kind", issues, 32);
+        const id = optStr(v, "id", issues, 128);
+        const author = optStr(v, "author", issues, 64);
+        const workspace = optStr(v, "workspace", issues, 512);
+        const pinned = optBool(v, "pinned", issues);
+        return {
+          ...(id ? { id } : {}),
+          title: str(v, "title", issues, MAX_CONTEXT_TITLE_CHARS),
+          content: str(v, "content", issues, MAX_CONTEXT_CONTENT_CHARS),
+          ...(rawKind
+            ? { kind: normalizeContextKind(rawKind) as ContextEntryKind }
+            : {}),
+          ...(rawTags !== undefined ? { tags: rawTags } : {}),
+          ...(pinned !== undefined ? { pinned } : {}),
+          ...(author ? { author } : {}),
+          ...(workspace ? { workspace } : {}),
+        };
+      }),
+      handler: (args: unknown): Promise<SharedContextEntry> =>
+        asValidation(() =>
+          Promise.resolve(
+            requireService().core.context.upsert(
+              args as UpsertContextEntryInput,
+            ),
+          )
+        ),
+    },
+    /** Remove a shared workspace context entry by id. */
+    contextDelete: {
+      input: idInput,
+      handler: (args: unknown): boolean =>
+        requireService().core.context.remove((args as { id: string }).id),
+    },
+    /** Import a portable `interoperable-context.org` v1 JSON bundle into the workspace store. */
+    contextImport: {
+      input: objectSchema<{ rawJson: string; mode?: "merge" | "replace" }>(
+        (v, issues) => {
+          const modeRaw = optStr(v, "mode", issues, 16);
+          const mode = modeRaw === "replace" ? "replace" : "merge";
+          return {
+            rawJson: str(v, "rawJson", issues, 2 * 1024 * 1024),
+            mode,
+          };
+        },
+      ),
+      handler: (args: unknown): Promise<ImportContextResult> =>
+        asValidation(() => {
+          const { rawJson, mode } = args as {
+            rawJson: string;
+            mode?: "merge" | "replace";
+          };
+          const bundle = parseContextBundle(rawJson);
+          return Promise.resolve(
+            requireService().core.context.importBundle(bundle, mode ?? "merge"),
+          );
+        }),
     },
   },
 });

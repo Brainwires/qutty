@@ -570,7 +570,12 @@ export function useAgentTiles(o: {
       ...(o.readTerminalContext
         ? { readTerminalContext: o.readTerminalContext }
         : {}),
-      ...(o.backend ? { agentTools: o.backend.agentTools } : {}),
+      ...(o.backend
+        ? {
+          agentTools: o.backend.agentTools,
+          sharedContext: o.backend.sharedContext,
+        }
+        : {}),
     };
   }, [
     store,
