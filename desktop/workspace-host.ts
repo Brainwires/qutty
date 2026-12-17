@@ -764,7 +764,8 @@ type HubEventName =
   | "say"
   | "agent"
   | "companionWindow"
-  | "open";
+  | "open"
+  | "context";
 
 /**
  * Where one of the hub's events goes with several windows: `{}` is every window, `{ window }`
@@ -797,7 +798,7 @@ export function hubEventTarget(
 ): { window?: string } | null {
   if (
     event === "tiles" || event === "askClosed" || event === "agent" ||
-    event === "companionWindow"
+    event === "companionWindow" || event === "context"
   ) {
     return {};
   }

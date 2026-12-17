@@ -11,7 +11,7 @@ import {
   onWebTabProcesses,
   type WebTabProcessEntry,
 } from "../lib/web/crash-guard.ts";
-import { formatProcessMemory } from "../lib/web/security.ts";
+import { formatProcessCpu, formatProcessMemory } from "../lib/web/security.ts";
 
 export interface TaskManagerDialogProps {
   terminals: readonly TerminalEntry[];
@@ -62,6 +62,17 @@ export function TaskManagerDialog(props: TaskManagerDialogProps) {
     (sum, p) => sum + (p.processInfo?.memoryBytes ?? 0),
     0,
   );
+  const totalWebCpu = webProcs.reduce(
+    (sum, p) =>
+      sum +
+      (typeof p.processInfo?.cpuPercent === "number"
+        ? p.processInfo.cpuPercent
+        : 0),
+    0,
+  );
+  const hasWebCpu = webProcs.some((p) =>
+    typeof p.processInfo?.cpuPercent === "number"
+  );
   const isolatedCount = webProcs.filter((p) => p.isolated).length;
 
   return (
@@ -96,6 +107,11 @@ export function TaskManagerDialog(props: TaskManagerDialogProps) {
               Web RAM: <strong>{formatProcessMemory(totalWebMem)}</strong>
             </span>
           )}
+          {hasWebCpu && (
+            <span>
+              Web CPU: <strong>{formatProcessCpu(totalWebCpu)}</strong>
+            </span>
+          )}
           <span class="field-hint">
             Crash-loop guard: auto-restart up to{" "}
             {DEFAULT_CRASH_GUARD_CONFIG.maxAutoRestarts}× /{" "}
@@ -120,6 +136,7 @@ export function TaskManagerDialog(props: TaskManagerDialogProps) {
             const mem = wp?.processInfo?.memoryBytes
               ? formatProcessMemory(wp.processInfo.memoryBytes)
               : null;
+            const cpu = formatProcessCpu(wp?.processInfo?.cpuPercent);
             return (
               <div
                 class="rmd-device-row"
@@ -162,6 +179,7 @@ export function TaskManagerDialog(props: TaskManagerDialogProps) {
                       </>
                     )}
                     {mem && <>· {mem}</>}
+                    {cpu && <>· CPU {cpu}</>}
                     {wp?.url && (
                       <>
                         {" · "}

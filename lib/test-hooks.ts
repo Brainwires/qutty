@@ -315,6 +315,7 @@ export function withBackendSpy(
     editor: backend.editor,
     updates: backend.updates,
     agentTools: backend.agentTools,
+    sharedContext: backend.sharedContext,
     denext: backend.denext,
     testRunner: backend.testRunner,
     apiClient: backend.apiClient,

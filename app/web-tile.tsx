@@ -50,6 +50,8 @@
 import { useCallback, useEffect, useRef, useState } from "denext";
 import type {
   WebCdpSession,
+  WebCookie,
+  WebCookieDescriptor,
   WebEngine,
   WebLoadState,
   WebMediaState,
@@ -59,6 +61,7 @@ import type {
   WebViewEventMap,
   WebViewHandle,
 } from "../lib/web/engine.ts";
+import { mediaCommandScript } from "../lib/web/native-engine.ts";
 import {
   applyExtensionEvent,
   EMPTY_EXTENSION_OVERLAY,
@@ -351,7 +354,14 @@ export interface WebTileView {
     cdpNative: boolean;
     extensions: boolean;
     capture: boolean;
+    captureFullPage: boolean;
+    cookies: boolean;
+    suspend: boolean;
   };
+  /** List partition cookies (including `HttpOnly`, Denext 4.32.0). */
+  listCookies?: (domain?: string) => Promise<WebCookie[]>;
+  /** Delete one cookie from this tile's partition (Denext 4.32.0). */
+  deleteCookie?: (cookie: WebCookieDescriptor) => Promise<number>;
   /** Capture this web tile's page and open the visual screenshot annotator. */
   annotateScreenshot?: () => void;
   /** Live media playback, mute, PiP, and MediaSession metadata (Browser Wave 2). */
@@ -969,12 +979,19 @@ export function useWebTile(
     setProcessInfo,
     onBeforeSleep: (savedUrl) => {
       if (savedUrl) setTarget(savedUrl);
+      if (engine?.capabilities.suspend && viewRef.current?.setSuspended) {
+        void viewRef.current.setSuspended(true).catch(() => {});
+      }
     },
     onWake: (savedUrl) => {
       if (savedUrl) setTarget(savedUrl);
+      if (engine?.capabilities.suspend && viewRef.current?.setSuspended) {
+        void viewRef.current.setSuspended(false).catch(() => {});
+      }
     },
   });
-  const activeEmbeddable = embeddable && sleeping === null;
+  const nativeSuspend = engine?.capabilities.suspend === true;
+  const activeEmbeddable = embeddable && (sleeping === null || nativeSuspend);
 
   // What must show over a native view: the open overlays (anywhere), and the area overlays over
   // this tile's body. The iframe hears only of the tiles on top of it, which it ignores.
@@ -1339,6 +1356,17 @@ export function useWebTile(
           () => {},
         );
       }
+      if (
+        (engine.capabilities.mediaSession ||
+          engine.capabilities.mediaControls) &&
+        engine.capabilities.evaluate && v.evaluate
+      ) {
+        offs.push(
+          v.on("media-command", (cmd) => {
+            void v.evaluate?.(mediaCommandScript(cmd)).catch(() => {});
+          }),
+        );
+      }
       void v.setZOrder(zRef.current);
       if (coveredRef.current) void v.setOccluded(true);
       if (engine.capabilities.drawsAboveHtml) {
@@ -1604,6 +1632,9 @@ export function useWebTile(
     cdpNative: !!engine?.capabilities.cdpNative,
     extensions: !!engine?.capabilities.extensions,
     capture: !!engine?.capabilities.capture,
+    captureFullPage: !!engine?.capabilities.captureFullPage,
+    cookies: !!engine?.capabilities.cookies && !!engine?.cookies,
+    suspend: !!engine?.capabilities.suspend,
   };
   const toggleMute = useCallback(() => {
     const v = viewRef.current;
@@ -1696,19 +1727,41 @@ export function useWebTile(
 
   useEffect(() => {
     if (!isWeb) return;
+    const v = viewRef.current;
     if (!mediaState) {
       unregisterTabMedia(id);
+      if (v?.setNowPlaying) void v.setNowPlaying(null).catch(() => {});
       return;
     }
+    const label = page?.title || hostLabel(view.url || target) || "Web Tab";
     registerTabMedia({
       tileId: id,
-      title: page?.title || hostLabel(view.url || target) || "Web Tab",
+      title: label,
       url: view.url || target,
       state: mediaState,
       toggleMute,
       togglePip,
     });
-    return () => unregisterTabMedia(id);
+    if (v?.setNowPlaying) {
+      const active = mediaState.playing || mediaState.audible;
+      void v.setNowPlaying(
+        active
+          ? {
+            title: mediaState.title || label,
+            ...(mediaState.artist ? { artist: mediaState.artist } : {}),
+            ...(mediaState.artwork ? { artwork: mediaState.artwork } : {}),
+            playing: mediaState.playing,
+            active: true,
+          }
+          : null,
+      ).catch(() => {});
+    }
+    return () => {
+      unregisterTabMedia(id);
+      if (viewRef.current?.setNowPlaying) {
+        void viewRef.current.setNowPlaying(null).catch(() => {});
+      }
+    };
   }, [
     isWeb,
     id,
@@ -1976,6 +2029,13 @@ export function useWebTile(
     zoomReset,
     reloadHard,
     can,
+    ...(engine?.cookies && engine.capabilities.cookies
+      ? {
+        listCookies: (domain?: string) => engine.cookies!.list(domain),
+        deleteCookie: (cookie: WebCookieDescriptor) =>
+          engine.cookies!.delete(cookie),
+      }
+      : {}),
     mediaState,
     toggleMute,
     togglePip,

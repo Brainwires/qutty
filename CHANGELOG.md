@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.11.0 — 2026-12-17
+
+- **Coding Tiles — Interoperable Context (`interoperable-context.org` + Hub
+  MCP):**
+  - Added workspace-level **Shared Context Bridge**
+    (`lib/agent/interoperable-context.ts`, `desktop/hub.ts`, `lib/hub/tools.ts`,
+    `app/agent-context-panel.tsx`) exposing `context_list`, `context_read`,
+    `context_write`, `context_delete`, and `context_export` through Qutty's
+    built-in Hub MCP server so every official CLI harness in a workspace (Claude
+    Code, Codex, Antigravity, Gemini CLI, OpenCode, Goose, Aider) shares live
+    notes, specs, ADRs, artifacts, and snippets without vendor lock-in.
+  - Added a **Context** tab inside every Coding tile with live updates,
+    pin/search/filter, one-click _Insert into Prompt_, _Copy AGENTS.md_, and
+    portable `.interoperable-context.json` v1 bundle export/import (bundling
+    `AGENTS.md`, rules, Agent Skills, commands, and shared entries while
+    explicitly excluding proprietary chat histories and credentials), plus
+    automatic Encrypted Workspace Backup support.
+- **Denext 4.32.1 (`deno 3.0.0-denext.49`, Laufey v0.19.0 / API 72):**
+  - **Strict Per-Tab Process Isolation:** passes `isolatedProcess: true` when
+    supported so unrelated web tabs never coalesce onto a shared OS renderer
+    process.
+  - **Native WebView Tab Suspension:** Browser Memory Saver now uses native OS
+    tab suspension (`setSuspended` / `isSuspended`) where supported, reclaiming
+    RAM while preserving scroll position and form state for instant wake.
+  - **Per-Tab CPU% Telemetry:** displays live per-tab and total Web CPU%
+    alongside PID and resident RAM in the Task Manager modal.
+  - **Full-Page & Clipped Screenshot Capture:** Screenshot Annotator now offers
+    a one-click _Full Page / Viewport_ toggle backed by native
+    `capture({ fullPage: true })`.
+  - **Per-Cookie Inspection & Deletion:** Storage → Cookies in the Inspector
+    Drawer now reads and deletes partition cookies natively (including
+    `HttpOnly` cookies) via `listWebViewCookies` / `deleteWebViewCookie`.
+  - **Native OS Now Playing & Hardware Media Keys:** syncs active tab playback
+    metadata with macOS Control Center / Windows SMTC / Linux MPRIS
+    (`setNowPlaying`) and handles `"media-command"` hardware media keys.
+
 ## 0.10.0 — 2026-12-16
 
 Upgraded to **Denext 4.31.0** (`deno 3.0.0-denext.48`, Laufey API v71), lighting

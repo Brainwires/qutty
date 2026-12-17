@@ -173,6 +173,11 @@ export const TILE_TOOLS = [
   "wait_for_events",
   "read_page",
   "ask_user",
+  "context_list",
+  "context_read",
+  "context_write",
+  "context_delete",
+  "context_export",
 ] as const;
 
 /** The tools only the companion may call: they act on other tiles (and drive web tiles). */

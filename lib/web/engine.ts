@@ -81,10 +81,74 @@ export interface WebProcessTerminated {
   exitCode?: number;
 }
 
-/** Per-view renderer process info (PID and resident memory, where exposed). */
+/** Per-view renderer process info (PID, resident memory, and CPU%, where exposed). */
 export interface WebProcessInfo {
   pid?: number;
   memoryBytes?: number;
+  cpuPercent?: number;
+}
+
+/** Clip rectangle in CSS pixels for {@linkcode WebViewHandle.capture} (Denext 4.32.0). */
+export interface WebCaptureClip {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Capture options for {@linkcode WebViewHandle.capture} (supports full-page & clipped capture in Denext 4.32.0). */
+export interface WebCaptureOptions {
+  format?: "jpeg" | "png";
+  quality?: number;
+  scale?: number;
+  fullPage?: boolean;
+  clip?: WebCaptureClip;
+}
+
+/** A cookie stored in a web view partition (including `HttpOnly`, Denext 4.32.0). */
+export interface WebCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expires?: number;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite?: "none" | "lax" | "strict";
+  session: boolean;
+}
+
+/** Cookie selector for per-cookie deletion (Denext 4.32.0). */
+export interface WebCookieDescriptor {
+  name: string;
+  domain: string;
+  path?: string;
+}
+
+/** Per-partition cookie inspection and deletion API (Denext 4.32.0). */
+export interface WebCookiesApi {
+  list(domain?: string): Promise<WebCookie[]>;
+  delete(cookie: WebCookieDescriptor): Promise<number>;
+}
+
+/** OS Now Playing metadata & transport state (macOS Control Center, Windows SMTC, Linux MPRIS). */
+export interface WebNowPlaying {
+  title?: string;
+  artist?: string;
+  album?: string;
+  artwork?: string;
+  playing?: boolean;
+  durationSec?: number;
+  positionSec?: number;
+  canNext?: boolean;
+  canPrevious?: boolean;
+  active?: boolean;
+}
+
+/** Hardware media key or OS Now Playing remote command (`"media-command"` event, Denext 4.32.0). */
+export interface WebMediaCommand {
+  command: "play" | "pause" | "toggle" | "next" | "previous" | "stop" | "seek";
+  positionSec?: number;
 }
 
 /** Media playback, mute, Picture-in-Picture, and MediaSession metadata (Denext 4.31.0). */
@@ -268,6 +332,8 @@ export interface WebViewEventMap {
   "media-state": WebMediaState;
   /** Browser extension badge update or permission prompt (Denext 4.31.0). */
   "extension-event": WebExtensionEvent;
+  /** OS hardware media key or Now Playing remote command (Denext 4.32.0). */
+  "media-command": WebMediaCommand;
   closed: Record<string, never>;
 }
 
@@ -358,6 +424,16 @@ export interface WebEngineCapabilities {
   cdpNative: boolean;
   /** Unpacked browser extensions (`WKWebExtension` / WebView2). */
   extensions: boolean;
+  /** Native OS tab suspension preserving scroll & form state (`setSuspended` / `isSuspended`, Denext 4.32.0). */
+  suspend: boolean;
+  /** Full-document scrollable screenshot capture (`capture({ fullPage: true })`, Denext 4.32.0). */
+  captureFullPage: boolean;
+  /** Clipped sub-rectangle screenshot capture (`capture({ clip })`, Denext 4.32.0). */
+  captureClip: boolean;
+  /** Per-partition cookie inspection and deletion including `HttpOnly` cookies (Denext 4.32.0). */
+  cookies: boolean;
+  /** Strict per-tab OS process isolation (`isolatedProcess: true`, Denext 4.32.0). */
+  isolatedProcess: boolean;
 }
 
 /** One page view (Denext's `WebViewHandle`, minus `capture`, `evaluate` and `setBounds`). */
@@ -403,10 +479,8 @@ export interface WebViewHandle {
    * cannot (the iframe).
    */
   evaluate?(script: string): Promise<unknown>;
-  /** A picture of the page (`web_screenshot`). Absent where the engine cannot (the iframe). */
-  capture?(
-    opts: { format: "jpeg" | "png"; quality?: number; scale?: number },
-  ): Promise<Blob>;
+  /** A picture of the page (`web_screenshot`, full-page, or clipped). Absent where the engine cannot. */
+  capture?(opts: WebCaptureOptions): Promise<Blob>;
   state(): Promise<WebViewState>;
   /** Zoom the page (0.25 to 5; 1 is 100%). */
   setZoom(factor: number): Promise<void>;
@@ -431,6 +505,12 @@ export interface WebViewHandle {
   enableCdp?(): Promise<WebCdpSession>;
   /** Stop the active loopback CDP server for this view. */
   disableCdp?(): Promise<void>;
+  /** Suspend (`true`) or resume (`false`) this view natively to reclaim RAM while preserving state (Denext 4.32.0). */
+  setSuspended?(suspended: boolean): Promise<void>;
+  /** Query whether this view is natively suspended (Denext 4.32.0). */
+  isSuspended?(): Promise<boolean>;
+  /** Sync or clear OS Now Playing metadata & hardware media-key routing (Denext 4.32.0). */
+  setNowPlaying?(metadata: WebNowPlaying | null): Promise<void>;
   /** Query live TLS / certificate info for the current document (Denext 4.29.0). */
   securityInfo?(): Promise<WebSecurityInfo>;
   /** Answer a pending `certificate-error` event (Denext 4.29.0). */
@@ -481,6 +561,8 @@ export interface WebEngine {
   setPrivacyPolicy?(policy: WebPrivacyPolicy): Promise<void>;
   /** Browser extension manager bound to this engine's storage partition (Denext 4.31.0). */
   extensions?: WebExtensionsApi;
+  /** Per-partition cookie inspection & deletion bound to this engine's partition (Denext 4.32.0). */
+  cookies?: WebCookiesApi;
   /** Whether this engine can show `url` (else it goes to the default browser). */
   canEmbed(url: string): boolean;
   /** Open `url` in a view that follows `host` (its bounds and visibility). */
@@ -871,6 +953,11 @@ export const IframeEngine: WebEngine = {
     cdp: false,
     cdpNative: false,
     extensions: false,
+    suspend: false,
+    captureFullPage: false,
+    captureClip: false,
+    cookies: false,
+    isolatedProcess: false,
   },
   canEmbed: (url) => canEmbedInFrame(url, appOrigin()),
   mount: (host, url) => Promise.resolve(new IframeView(host, url)),
