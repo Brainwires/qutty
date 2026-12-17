@@ -293,11 +293,15 @@ Deno.test("interoperable context: Hub MCP tools share live context across peer C
 
 Deno.test("interoperable context: localStorage persistence and encrypted workspace backup round-trip", async () => {
   const storage = memoryStorage();
-  const entries = createDemoSharedContextEntries(9000);
+  const entries = createDemoSharedContextEntries(10_000_000);
   writeStoredSharedContext(storage, entries);
   const loaded = readStoredSharedContext(storage);
   assertEquals(loaded.length, entries.length);
-  assertEquals(loaded[0].id, entries[0].id);
+  // Newest pinned entry sorts first.
+  assertEquals(loaded.map((e) => e.id), [
+    "spec-verification-gate",
+    "adr-interoperable-context",
+  ]);
 
   // Encrypted Workspace Backup picks up SHARED_CONTEXT_STORAGE_KEY under "prompts"
   const payload = collectWorkspaceBackupPayload(storage, {

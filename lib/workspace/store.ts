@@ -1013,6 +1013,27 @@ export function freeformMin(state: WorkspaceState): MinSize {
 }
 
 /**
+ * Whether `t` is a terminal/shell tile backed by a PTY (local shell, SSH, or CLI agent — not a
+ * web browser, Coding chat, editor, remote desktop, or DevOps workbench tile).
+ */
+export function isShellTile(t: TerminalEntry): boolean {
+  return !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.rdp &&
+    !t.fleet && !t.editor && !t.denext && !t.tests && !t.api && !t.db &&
+    !t.containers;
+}
+
+/** Number of currently running (non-exited) shell tiles in the window. */
+export function runningShellCount(
+  terminals: readonly TerminalEntry[],
+): number {
+  let count = 0;
+  for (const t of terminals) {
+    if (isShellTile(t) && !t.exited) count++;
+  }
+  return count;
+}
+
+/**
  * Terminal ids in the order the switcher bar shows them: MRU or creation order, each tile group's
  * members together where its first member is (a collapsed group's too: lib/workspace/groups.ts).
  */

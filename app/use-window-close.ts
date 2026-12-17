@@ -29,6 +29,8 @@ export interface WindowCloseApi {
 export function useWindowClose(opts: {
   session: SessionBackend | undefined;
   setting: WindowClose;
+  /** Whether any shell tile is currently running in this window (defaults to `true`). */
+  hasRunningShells?: boolean;
   /** Save a remembered choice. */
   onRemember(choice: WindowClose): void;
   /** The question was cancelled: give the keyboard back to the terminal. */
@@ -39,12 +41,15 @@ export function useWindowClose(opts: {
   const [asking, setAsking] = useState(false);
   const settingRef = useRef(opts.setting);
   settingRef.current = opts.setting;
+  const runningShellsRef = useRef(opts.hasRunningShells ?? true);
+  runningShellsRef.current = opts.hasRunningShells ?? true;
   const guardRef = useRef<ReturnType<typeof createCloseGuard> | null>(null);
 
   useEffect(() => {
     if (!session) return;
     const guard = createCloseGuard({
       setting: () => settingRef.current,
+      hasRunningShells: () => runningShellsRef.current,
       ask: () => setAsking(true),
       end: () => session.endWindow({ confirm: true }),
     });

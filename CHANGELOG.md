@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.1 — 2026-12-17
+
+- **No Close Prompt When No Shells Are Running:**
+  - Closing a window on the **Start Hub** (0 tabs open), with only exited
+    shells, or with only non-shell tiles (Web Browser, Document, Source Control,
+    VNC/RDP/RTCI Access, or DevOps workbenches) now closes immediately without
+    showing the `"Close this window?"` Keep Running / End Shells confirmation
+    prompt (`lib/workspace/store.ts`, `lib/workspace/windows.ts`,
+    `app/use-window-close.ts`, `app/workspace.tsx`).
+  - Fixed `<CloseWindowDialog />`'s open terminal count to count only currently
+    running PTY shells.
+- **Test Stability:**
+  - Fixed `tests/interoperable_context_test.ts` to pass a positive base
+    timestamp to `createDemoSharedContextEntries()`, eliminating a rare Windows
+    clock-tick sort tie.
+
 ## 0.12.0 — 2026-12-17
 
 - **New Start Hub Launcher & Default Empty Startup:**
