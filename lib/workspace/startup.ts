@@ -14,10 +14,11 @@ import {
 } from "./arrangement.ts";
 
 /** What Qutty opens when it starts. */
-export type StartupMode = "restore" | "layout" | "empty";
+export type StartupMode = "hub" | "restore" | "layout" | "empty";
 
 /** Every {@linkcode StartupMode}, in the order Settings lists them. */
 export const STARTUP_MODES: readonly StartupMode[] = [
+  "hub",
   "restore",
   "layout",
   "empty",
@@ -40,9 +41,9 @@ export interface StartupPrefs {
   restartPrograms: boolean;
 }
 
-/** The defaults: save tabs on exit, restore the last session, programs come back as shells. */
+/** The defaults: open the Start Hub (no tabs), save tabs on exit, programs come back as shells. */
 export const DEFAULT_STARTUP: StartupPrefs = {
-  mode: "restore",
+  mode: "hub",
   layout: null,
   saveTabsOnExit: true,
   restartPrograms: false,
@@ -93,6 +94,8 @@ export function sanitizeLayoutStore(v: unknown): LayoutStore {
 
 /** What a launch opens. */
 export type StartupAction =
+  /** One window showing the Start Hub launcher with no open tabs. */
+  | { kind: "hub" }
   /** The windows open at the last quit, each with its tiles. */
   | { kind: "restore" }
   /** One window with this layout. */
@@ -100,15 +103,17 @@ export type StartupAction =
   /** One window with a new workspace (its first shell). */
   | { kind: "empty" };
 
-/** What a launch opens for `prefs` (a layout that is gone: one empty window). */
+/** What a launch opens for `prefs` (a layout that is gone falls back to the Start Hub). */
 export function startupAction(
   prefs: StartupPrefs,
   layouts: readonly Arrangement[],
 ): StartupAction {
+  if (prefs.mode === "hub") return { kind: "hub" };
   if (prefs.mode === "restore") return { kind: "restore" };
   if (prefs.mode === "layout") {
     const layout = findLayout(layouts, prefs.layout);
     if (layout) return { kind: "layout", layout };
+    return { kind: "hub" };
   }
   return { kind: "empty" };
 }

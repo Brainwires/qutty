@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.12.0 — 2026-12-17
+
+- **New Start Hub Launcher & Default Empty Startup:**
+  - Replaced the single-button empty workspace view with a grouped **Start Hub**
+    launcher (`app/start-hub.tsx`) offering one-click launch for every tile and
+    connection manager:
+    - **Workspace:** Terminal (`⌘T` / `Ctrl+Shift+T`), Coding Agent, Web
+      Browser, Document (Code / Markdown / WYSIWYG / Hex), and Source Control.
+    - **Connection Managers:** SSH (`⌘⇧O` / `Ctrl+Shift+O`), VNC, Remote Desktop
+      (Windows RDP), and **RTCI Access**.
+    - **Workbenches & DevOps:** Fleet CI, Denext IDE, Test Runner, API Client,
+      Database Explorer, and Containers & Ports.
+    - Footer shortcuts for saved layouts, Named Sessions (`⌘⇧S`), and Startup
+      preferences.
+  - Added **Start Hub (no tabs open)** (`mode: "hub"`) as the default startup
+    behavior in **Settings → General → Startup**, alongside **Restore all tabs &
+    windows from last exit** (reopening every tab kind — Terminals, Web
+    Browsers, Documents, Source Control, Coding tiles, SSH, VNC/RDP, RTCI
+    Access, Fleet, and DevOps workbenches), **Open custom startup layout**, and
+    **One window with a new terminal**.
+- **Renamed ReachMyDevice → RTCI Access:**
+  - Updated user-facing labels, menus, dialogs, Command Palette actions, tours,
+    Task Manager, and documentation from **ReachMyDevice** to **RTCI Access**
+    while preserving full backwards compatibility for saved settings, search
+    keywords, `rmdd`, and `reachmy.dev`.
+
 ## 0.11.0 — 2026-12-17
 
 - **Coding Tiles — Interoperable Context (`interoperable-context.org` + Hub

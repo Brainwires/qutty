@@ -56,7 +56,7 @@ const MINE: Arrangement = {
 Deno.test("startup: the settings are sanitized; anything unknown is the default", () => {
   assertEquals(sanitizeStartup(null), DEFAULT_STARTUP);
   assertEquals(DEFAULT_STARTUP, {
-    mode: "restore",
+    mode: "hub",
     layout: null,
     saveTabsOnExit: true,
     restartPrograms: false,
@@ -103,7 +103,8 @@ Deno.test("startup: the settings are sanitized; anything unknown is the default"
 });
 
 Deno.test("startup: what a launch opens", () => {
-  const restore = { ...DEFAULT_STARTUP };
+  assertEquals(startupAction(DEFAULT_STARTUP, [MINE]), { kind: "hub" });
+  const restore = { ...DEFAULT_STARTUP, mode: "restore" as const };
   assertEquals(startupAction(restore, [MINE]), { kind: "restore" });
   assertEquals(
     startupAction({ ...restore, mode: "layout", layout: "user:a1" }, [MINE]),
@@ -117,13 +118,13 @@ Deno.test("startup: what a launch opens", () => {
     }, []),
     { kind: "layout", layout: CODE_BROWSE_TERMINAL },
   );
-  // A layout that is gone (or none picked): one empty window.
+  // A layout that is gone (or none picked): Start Hub (no tabs).
   assertEquals(
     startupAction({ ...restore, mode: "layout", layout: "user:gone" }, [MINE]),
-    { kind: "empty" },
+    { kind: "hub" },
   );
   assertEquals(startupAction({ ...restore, mode: "layout" }, [MINE]), {
-    kind: "empty",
+    kind: "hub",
   });
   assertEquals(startupAction({ ...restore, mode: "empty" }, [MINE]), {
     kind: "empty",
@@ -379,6 +380,10 @@ const ws = (id: string, snapshot: unknown = { v: 1, terminals: [] }) => ({
 
 Deno.test("keeper: restore reopens the last session's windows with their snapshots", async () => {
   const f = fakeIo({
+    [LAYOUTS_FILE]: JSON.stringify({
+      startup: { mode: "restore" },
+      layouts: [],
+    }),
     [SESSION_FILE]: JSON.stringify({
       v: 1,
       workspaces: [ws("main"), ws("ws-a"), ws("ws-gone")],
@@ -431,7 +436,7 @@ Deno.test("keeper: a startup layout goes to the first window; nothing is restore
   const action = await k.decide(["main"]);
   assertEquals(action, { kind: "layout", layout: CODE_BROWSE_TERMINAL });
   assertEquals(k.takeRelaunch("main"), undefined);
-  assertEquals(k.takeStartup(), CODE_BROWSE_TERMINAL);
+  assertEquals(k.takeStartup(), { layout: CODE_BROWSE_TERMINAL });
   assertEquals(k.takeStartup(), undefined);
   assertEquals(k.store().layouts, [MINE]);
   // Settings writes the file, sanitized.
@@ -456,7 +461,9 @@ Deno.test("keeper: no app-support folder means nothing to wait for", async () =>
   await k.start(undefined);
   await k.decided;
   assertEquals(k.store(), emptyLayoutStore());
-  assertEquals(await k.decide(["main"]), { kind: "restore" });
+  assertEquals(await k.decide(["main"]), { kind: "hub" });
+  assertEquals(k.takeStartup(), { startEmpty: true });
+  assertEquals(k.takeStartup(), undefined);
   k.saved();
   k.quitting();
 });
@@ -606,6 +613,10 @@ Deno.test("keeper: saveTabsOnExit=false clears session on exit; empty lastSessio
   // 2. Even when Denext's lastSession() is empty (e.g. close-last-window auto-quit or crash),
   //    open workspaces in session.json are still restored and reported in reopenTargets().
   const f2 = fakeIo({
+    [LAYOUTS_FILE]: JSON.stringify({
+      startup: { mode: "restore" },
+      layouts: [],
+    }),
     [SESSION_FILE]: JSON.stringify({
       v: 1,
       workspaces: [

@@ -94,8 +94,8 @@ export interface SessionJoined {
   workspace: { id: string; name: string };
   snapshot: unknown;
   ptys: JoinedPty[];
-  /** Settings → Startup's layout: this is the launch's first window and it opens one. */
-  startup?: { layout: Arrangement };
+  /** Settings → Startup's launch instruction (a layout, or Start Hub with no tabs open). */
+  startup?: { layout?: Arrangement; startEmpty?: boolean };
 }
 
 /** A window's frame: maximized (zoomed on macOS, not full screen) or not, and its normal size. */
@@ -557,6 +557,9 @@ export function createDemoSession(moves?: DemoTileMoves): SessionBackend & {
     const action = startupAction(layouts.startup, layouts.layouts);
     if (action.kind === "layout") return { startup: { layout: action.layout } };
     const last = readDemo(DEMO_SESSION_KEY);
+    if (action.kind === "hub") {
+      return last !== null ? { startup: { startEmpty: true } } : {};
+    }
     if (action.kind !== "restore" || last === null) return {};
     snapshot = relaunchSnapshot(last, {
       resumeAgents,

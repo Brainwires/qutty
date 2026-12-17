@@ -1,8 +1,8 @@
 # VNC & Windows Remote Desktop (RDP)
 
 Qutty includes built-in **VNC** and **Windows Remote Desktop (RDP)** connection
-managers alongside its built-in [ReachMyDevice](reachmydevice.md) client and SSH
-manager.
+managers alongside its built-in [RTCI Access](reachmydevice.md) (formerly
+ReachMyDevice) client and SSH manager.
 
 ---
 
@@ -64,7 +64,7 @@ full `.rdp` interoperability:
 
 ## Want End-to-End Encrypted NAT Traversal Without Opening Ports?
 
-See [ReachMyDevice (Built-in Remote Desktop)](reachmydevice.md) — Qutty's
-built-in ReachMyDevice client works over WebRTC with `reachmy.dev` or a
-self-hosted rendezvous + TURN server
+See [RTCI Access (Built-in Remote Desktop)](reachmydevice.md) — Qutty's built-in
+RTCI Access (formerly ReachMyDevice) client works over WebRTC with `reachmy.dev`
+or a self-hosted rendezvous + TURN server
 ([github.com/Brainwires/reachmydevice](https://github.com/Brainwires/reachmydevice)).

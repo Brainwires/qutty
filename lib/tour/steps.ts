@@ -178,11 +178,13 @@ export const TOUR_CATALOG: readonly TourCatalogEntry[] = [
   },
   {
     id: "remote",
-    title: "Remote Desktop (ReachMyDevice, VNC & RDP)",
+    title: "Remote Desktop (RTCI Access, VNC & RDP)",
     summary:
-      "Connect to remote machines via built-in ReachMyDevice, VNC, and Windows Remote Desktop.",
+      "Connect to remote machines via built-in RTCI Access, VNC, and Windows Remote Desktop.",
     category: "Remote & Network",
     keywords: [
+      "rtci",
+      "rtci access",
       "rmd",
       "reachmydevice",
       "vnc",
@@ -516,14 +518,14 @@ const SCM_TOUR: readonly TourStep[] = [
 const REMOTE_TOUR: readonly TourStep[] = [
   {
     id: "remote-intro",
-    title: "Built-in ReachMyDevice, VNC & RDP",
+    title: "Built-in RTCI Access, VNC & RDP",
     body:
       "Access your macOS, Linux, and Windows machines directly inside Qutty tiles — no separate remote desktop app required.",
   },
   {
     id: "remote-rmd",
     target: "[data-testid=rmd-tile-body], [data-testid=bar-new-menu]",
-    title: "ReachMyDevice v1.9 Built In",
+    title: "RTCI Access v1.9 Built In",
     body:
       "Sign in to reachmy.dev (or your self-hosted rendezvous server) with OS Keychain persistence, E2E file transfer, Opus audio, digital zoom, and crisp viewport tiles.",
     before: focusRmd,

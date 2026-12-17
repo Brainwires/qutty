@@ -240,6 +240,11 @@ export function useSession(opts: {
       o.layout(layout);
       return;
     }
+    // Start Hub startup mode: open the window cleanly with zero tabs so the user picks what to open.
+    if (joined.startup?.startEmpty) {
+      startView();
+      return;
+    }
     // A workspace window an earlier launch had open gets its layout back (with a fresh shell).
     // Only with several windows: with one, the settings' own layout is the window's.
     const stored = m.backend.session.multiWindow

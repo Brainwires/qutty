@@ -112,8 +112,8 @@ export interface SessionJoin {
   snapshot: unknown;
   /** Its terminals, attached to the calling window, with their replay. */
   ptys: PtyReplay[];
-  /** Settings → Startup's layout, for the first window of a launch that opens one. */
-  startup?: { layout: Arrangement };
+  /** Settings → Startup's launch instruction (a layout, or Start Hub with no tabs open). */
+  startup?: { layout?: Arrangement; startEmpty?: boolean };
 }
 
 /** What `endWindow` answers: whether the page should close its window now. */
@@ -718,12 +718,12 @@ export default defineDesktopExtension({
           TileMover.pendingTiles(pending),
         );
         if (pending.length > 0) workspaces.save(joined.id, snapshot);
-        const layout = keeper.takeStartup();
+        const startup = keeper.takeStartup();
         return {
           workspace: { id: joined.id, name: joined.name },
           snapshot,
           ptys: sessions.attachWorkspace(joined.id, window),
-          ...(layout ? { startup: { layout } } : {}),
+          ...(startup ? { startup } : {}),
         };
       },
     },

@@ -242,11 +242,13 @@ export class StartupKeeper {
     return w;
   }
 
-  /** The layout this launch opens, for the first page that joins (once). */
-  takeStartup(): Arrangement | undefined {
+  /** What this launch opens for the first page that joins (once): a layout, or Start Hub (no tabs). */
+  takeStartup(): { layout?: Arrangement; startEmpty?: boolean } | undefined {
     if (this.#startupTaken) return undefined;
     this.#startupTaken = true;
-    return this.#action.kind === "layout" ? this.#action.layout : undefined;
+    if (this.#action.kind === "layout") return { layout: this.#action.layout };
+    if (this.#action.kind === "hub") return { startEmpty: true };
+    return undefined;
   }
 
   /** A page saved its snapshot: the session record follows (debounced). */
