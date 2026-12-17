@@ -716,6 +716,18 @@ suite("web browser", (test) => {
   test("profiles: a relaunch keeps the window's profile", async (app) => {
     await withPages(async (pages) => {
       const id = await addProfile(app, "Kept");
+      await app.openSettings("general");
+      await app.choose("[data-testid=setting-startup-mode]", "restore");
+      await waitFor(
+        () =>
+          app.eval(() =>
+            JSON.parse(
+              localStorage.getItem("qutty.demo.layouts.v1") ?? "null",
+            )?.startup?.mode === "restore"
+          ),
+        3000,
+        "the restore startup setting saved",
+      );
       await app.closeSettings();
       const peer = await app.openPeer(`relaunch=1&profile=${id}`);
       try {

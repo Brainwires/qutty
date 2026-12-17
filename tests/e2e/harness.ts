@@ -546,8 +546,8 @@ export class App {
     return peer;
   }
 
-  /** Wait for the app to be interactive with its first terminal at a prompt. */
-  async waitReady(): Promise<void> {
+  /** Wait for the app to be interactive (and, unless `expectEmpty`, its first terminal at a prompt). */
+  async waitReady(opts?: { expectEmpty?: boolean }): Promise<void> {
     await waitFor(
       () => this.eval(() => !!(globalThis as { __e2e?: unknown }).__e2e),
       10_000,
@@ -558,6 +558,7 @@ export class App {
         "data-platform",
       )
     ) as "mac" | "other" | "win";
+    if (opts?.expectEmpty) return;
     const id = await waitFor(
       () => this.focusedId(),
       5000,
@@ -566,13 +567,13 @@ export class App {
     await this.waitForPrompt(id);
   }
 
-  async reload(): Promise<void> {
+  async reload(opts?: { expectEmpty?: boolean }): Promise<void> {
     await bounded(
       this.page.reload({ waitUntil: "load" }),
       CALL_MS,
       "reloading the app",
     );
-    await this.waitReady();
+    await this.waitReady(opts);
   }
 
   // deno-lint-ignore no-explicit-any

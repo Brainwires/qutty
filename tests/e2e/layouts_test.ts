@@ -305,7 +305,7 @@ suite("layouts", (test) => {
         await app.focusChip(term);
         await new Promise((r) => setTimeout(r, 800));
 
-        await app.reload();
+        await app.reload({ expectEmpty: true });
         await waitFor(
           () => app.exists("[data-testid=start-hub]"),
           5000,
