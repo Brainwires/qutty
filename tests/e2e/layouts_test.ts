@@ -219,7 +219,19 @@ suite("layouts", (test) => {
               "[data-testid=setting-startup-mode]",
             )!.value
           ),
-          "restore",
+          "hub",
+        );
+        await app.choose("[data-testid=setting-startup-mode]", "restore");
+        await waitFor(
+          () =>
+            app.eval(() =>
+              JSON.parse(
+                localStorage.getItem("qutty.demo.layouts.v1") ?? "null",
+              )
+                ?.startup?.mode === "restore"
+            ),
+          3000,
+          "the restore startup setting saved",
         );
         await app.closeSettings();
         await app.focusChip(term);
@@ -280,6 +292,44 @@ suite("layouts", (test) => {
           "1 tile after the relaunch",
         );
         assertEquals((await tileKinds(app)).web, []);
+      });
+    },
+    { query: "relaunch=1" },
+  );
+
+  test(
+    "startup: default Start Hub mode opens with zero tabs and quick-launch cards for everything",
+    async (app) => {
+      await withPages(async (pages) => {
+        const { term } = await openPageA(app, pages);
+        await app.focusChip(term);
+        await new Promise((r) => setTimeout(r, 800));
+
+        await app.reload({ expectEmpty: true });
+        await waitFor(
+          () => app.exists("[data-testid=start-hub]"),
+          5000,
+          "Start Hub after relaunch",
+        );
+        assertEquals(await app.count("[data-testid=chip]"), 0);
+        for (
+          const tid of [
+            "empty-new",
+            "empty-new-coding",
+            "empty-new-web",
+            "empty-new-editor",
+            "empty-new-scm",
+            "empty-new-ssh",
+            "empty-new-vnc",
+            "empty-new-rdp",
+            "empty-new-rtci",
+          ]
+        ) {
+          assert(
+            await app.exists(`[data-testid=${tid}]`),
+            `expected Start Hub button ${tid}`,
+          );
+        }
       });
     },
     { query: "relaunch=1" },

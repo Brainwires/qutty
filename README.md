@@ -104,12 +104,13 @@ companion look._
   Find & Replace, file explorer sidebar), split live **Markdown Preview**,
   **Markdown WYSIWYG** visual rich-text editor, and **Hex View / Editor** with
   inline byte editing and hex/ASCII search ([docs/editor.md](docs/editor.md)).
-- **Built-in ReachMyDevice remote desktop client** (no install needed): sign in
-  at `reachmy.dev` or open the `reachmy.dev` console internally in a Qutty web
-  tile, and connect directly to end-to-end-encrypted remote desktops inside your
-  tiling workspace ([docs/reachmydevice.md](docs/reachmydevice.md)). Install
-  `rmdd` on machines you want to reach — and optionally self-host your own
-  rendezvous + TURN server — from
+- **Built-in RTCI Access (formerly ReachMyDevice) remote desktop client** (no
+  install needed): sign in at `reachmy.dev` or open the `reachmy.dev` console
+  internally in a Qutty web tile, and connect directly to end-to-end-encrypted
+  remote desktops inside your tiling workspace
+  ([docs/reachmydevice.md](docs/reachmydevice.md)). Install `rmdd` on machines
+  you want to reach — and optionally self-host your own rendezvous + TURN server
+  — from
   [github.com/Brainwires/reachmydevice](https://github.com/Brainwires/reachmydevice).
 - **VNC & Windows Remote Desktop (RDP) connection managers**: built-in RFB 3.8
   VNC viewer tiles (TigerVNC, TightVNC, RealVNC, Apple Screen Sharing, `x11vnc`,

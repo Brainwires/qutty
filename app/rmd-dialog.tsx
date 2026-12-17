@@ -164,13 +164,13 @@ export function RmdDialog(props: RmdDialogProps) {
 
   return (
     <Modal
-      label="ReachMyDevice"
+      label="RTCI Access"
       onClose={props.onClose}
       testid="rmd-dialog"
       class="rmd-dialog"
     >
       <div class="dialog-head">
-        <span class="dialog-title">ReachMyDevice</span>
+        <span class="dialog-title">RTCI Access</span>
         <button
           type="button"
           class="dialog-close"
@@ -428,9 +428,10 @@ export function RmdDialog(props: RmdDialogProps) {
           )}
 
         <p class="field-hint rmd-footer-note">
-          Built into Qutty — no viewer install needed. End-to-end encrypted via
-          WebRTC DTLS-SRTP with Ed25519 host verification. To reach a remote
-          machine, install <code>rmdd</code>{" "}
+          RTCI Access (formerly ReachMyDevice) is built into Qutty — no viewer
+          install needed. End-to-end encrypted via WebRTC DTLS-SRTP with Ed25519
+          host verification. To reach a remote machine, install{" "}
+          <code>rmdd</code>{" "}
           (and optionally self-host your own rendezvous/TURN server) from{" "}
           <strong>github.com/Brainwires/reachmydevice</strong>.
         </p>

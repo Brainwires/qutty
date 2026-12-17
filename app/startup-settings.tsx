@@ -22,17 +22,20 @@ import {
 import { LAYOUTS_CHANGED } from "./use-layouts.tsx";
 
 const MODE_LABELS: Record<StartupMode, string> = {
-  restore: "Restore tabs & windows from last exit",
-  layout: "Open a saved layout",
-  empty: "One empty window",
+  hub: "Start Hub (no tabs open)",
+  restore: "Restore all tabs & windows from last exit",
+  layout: "Open custom startup layout",
+  empty: "One window with a new terminal",
 };
 
 const MODE_HINTS: Record<StartupMode, string> = {
+  hub:
+    "Opens Qutty to the Start Hub launcher with no tabs open, ready to launch a Terminal, Coding Agent, Web Browser, Document, Connection Manager (SSH, VNC, Remote Desktop, RTCI Access), or DevOps workbench.",
   restore:
-    "After a full exit, every open window and tab reopens automatically: web browser tabs, terminals in their folders (kept shells reattach), Built-in Editors, Source Control, Coding tiles, ReachMyDevice, VNC/RDP, and Fleet, along with tile groups, layout, and window state.",
+    "After a full exit, every open window and tab reopens automatically: web browser tabs, terminals in their folders (kept shells reattach), Documents/Editors, Source Control, Coding tiles, SSH, VNC/RDP, RTCI Access, Fleet, Denext IDE, Test Runner, API Client, Database Explorer, and Containers, along with tile groups, layout, and window state.",
   layout:
-    "One window opens with the layout. Save one with Window → Save Layout…; kept shells still come back in their own windows.",
-  empty: "One window with a new shell.",
+    "Opens Qutty with the exact tabs and windows you saved. Save any window with Window → Save Layout… (or pick a saved layout below); kept shells still come back in their own windows.",
+  empty: "Opens one window with a new shell right away.",
 };
 
 export function StartupSettingsSection() {
@@ -120,7 +123,7 @@ export function StartupSettingsSection() {
         <span class="field-label">Save open tabs &amp; windows on exit</span>
         <span class="field-hint">
           {startup.saveTabsOnExit
-            ? "Saves every open tab (shells, web pages, editors, Source Control, agents, VNC/RDP, ReachMyDevice, and Fleet) when you quit Qutty so they reopen on startup."
+            ? "Saves every open tab (shells, web pages, documents/editors, Source Control, agents, SSH, VNC/RDP, RTCI Access, Fleet, and workbenches) when you quit Qutty so they reopen on startup."
             : "Does not save open tabs when you quit Qutty; existing saved session tabs are cleared on exit."}
         </span>
       </label>

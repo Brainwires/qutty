@@ -284,7 +284,7 @@ export function RemoteConnectionsDialog(props: RemoteConnectionsDialogProps) {
               props.onOpenRmd();
             }}
           >
-            ReachMyDevice…
+            RTCI Access…
           </button>
         </div>
 

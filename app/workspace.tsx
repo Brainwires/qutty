@@ -338,6 +338,7 @@ import {
   suggestedScreenshotFilename,
 } from "../lib/web/annotate.ts";
 import { ScreenshotAnnotatorModal } from "./screenshot-annotator.tsx";
+import { StartHub } from "./start-hub.tsx";
 import { parseWebUrl } from "../lib/web/url.ts";
 import {
   classifyOpenedFile,
@@ -3186,16 +3187,18 @@ function WorkspaceView() {
       },
       {
         id: "rmd-open-dialog",
-        title: "ReachMyDevice: Sign in & Connect to Device…",
+        title: "RTCI Access: Sign in & Connect to Device…",
         category: "Terminal",
-        keywords: "reachmydevice rmd remote desktop kvm reachmy.dev rmdd",
+        keywords:
+          "rtci access reachmydevice rmd remote desktop kvm reachmy.dev rmdd",
         run: () => setRmdOpen(true),
       },
       {
         id: "rmd-open-console",
-        title: "ReachMyDevice: Open reachmy.dev Console",
+        title: "RTCI Access: Open reachmy.dev Console",
         category: "Browser",
-        keywords: "reachmydevice rmd console reachmy.dev rendezvous turn",
+        keywords:
+          "rtci access reachmydevice rmd console reachmy.dev rendezvous turn",
         run: () => openWebTile(consoleUrlFor(rmdSettingsStore.get().serverUrl)),
       },
       {
@@ -4172,17 +4175,33 @@ function WorkspaceView() {
             </div>
           )}
         {ready && session.booted && state.terminals.length === 0 && (
-          <div class="empty" data-testid="empty">
-            <p>No terminals open.</p>
-            <button
-              type="button"
-              class="btn-primary"
-              data-testid="empty-new"
-              onClick={newTerminal}
-            >
-              New terminal <kbd>{shortcutLabel("Mod+T", platform)}</kbd>
-            </button>
-          </div>
+          <StartHub
+            platform={platform}
+            canWeb={webEngine !== null}
+            layouts={layouts.menu}
+            onNewTerminal={newTerminal}
+            onNewCoding={() => openChat()}
+            onNewWeb={() =>
+              void openWebTile(
+                newWebTileUrl(stateRef.current.settings.links),
+              )}
+            onNewEditor={() => openEditorTile({ mode: "code" })}
+            onNewScm={() => scmTiles.openForFocused()}
+            onOpenSsh={() => runCommand({ kind: "openConnections" })}
+            onOpenVnc={() => setRemoteDialogTab("vnc")}
+            onOpenRdp={() => setRemoteDialogTab("rdp")}
+            onOpenRtci={() => setRmdOpen(true)}
+            onNewFleet={() => openFleetTile({ tab: "overview" })}
+            onNewDenext={() => openDenextTile({ tab: "routes" })}
+            onNewTests={() => openTestsTile({ tab: "tests" })}
+            onNewApi={() => openApiTile({ mode: "rest" })}
+            onNewDb={() => openDbTile({ engine: "sqlite" })}
+            onNewContainers={() => openContainersTile({ tab: "containers" })}
+            onOpenLayout={(id) => layouts.open(id)}
+            onOpenSessions={() => setSessionSwitcherMode("switch")}
+            onOpenStartupSettings={() =>
+              openSettings("general", "setting-startup-mode")}
+          />
         )}
       </div>
       {agentToast && (

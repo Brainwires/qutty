@@ -93,7 +93,7 @@ export function HelpDrawer(props: {
         type="search"
         class="font-custom help-drawer-search"
         data-testid="help-drawer-search"
-        placeholder="Search tours & shortcuts (e.g. ACP, references, ReachMyDevice, SSH)…"
+        placeholder="Search tours & shortcuts (e.g. ACP, references, RTCI Access, SSH)…"
         autoFocus
         value={query}
         onInput={(e) => setQuery((e.target as HTMLInputElement).value)}

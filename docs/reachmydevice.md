@@ -1,20 +1,22 @@
-# ReachMyDevice (Built-in Remote Desktop)
+# RTCI Access (Built-in Remote Desktop)
 
-Qutty includes a **built-in ReachMyDevice client** — no separate viewer install
-is required. You can sign in to **`reachmy.dev`** (or your own self-hosted
-rendezvous server), open the **`reachmy.dev` web console internally inside a
-Qutty web tile**, and connect to remote desktops directly inside Qutty's tiling
-workspace alongside your terminals, SSH sessions, and coding agents.
+Qutty includes a **built-in RTCI Access** (formerly ReachMyDevice) client — no
+separate viewer install is required. You can sign in to **`reachmy.dev`** (or
+your own self-hosted rendezvous server), open the **`reachmy.dev` web console
+internally inside a Qutty web tile**, and connect to remote desktops directly
+inside Qutty's tiling workspace alongside your terminals, SSH sessions, and
+coding agents.
 
 ---
 
-## Opening ReachMyDevice in Qutty
+## Opening RTCI Access in Qutty
 
-- **Launch menu (`+ ▾`):** choose **ReachMyDevice…**
+- **Start Hub:** click **RTCI Access** under **Connection Managers**
+- **Launch menu (`+ ▾`):** choose **RTCI Access…**
 - **Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`):**
-  - **ReachMyDevice: Sign in & Connect to Device…** — sign in, browse registered
+  - **RTCI Access: Sign in & Connect to Device…** — sign in, browse registered
     `rmdd` hosts, rename/remove entries, and launch a built-in viewer tile.
-  - **ReachMyDevice: Open reachmy.dev Console** — opens
+  - **RTCI Access: Open reachmy.dev Console** — opens
     `https://app.reachmy.dev/app/` (or your configured self-hosted rendezvous
     server) internally in a Qutty web tile.
 

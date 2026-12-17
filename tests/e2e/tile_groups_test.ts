@@ -150,6 +150,20 @@ suite("tile groups", (test) => {
         3000,
         "the group collapsed",
       );
+      await app.openSettings("general");
+      await app.choose("[data-testid=setting-startup-mode]", "restore");
+      await waitFor(
+        () =>
+          app.eval(() =>
+            JSON.parse(
+              localStorage.getItem("qutty.demo.layouts.v1") ?? "null",
+            )?.startup?.mode === "restore"
+          ),
+        3000,
+        "the restore startup setting saved",
+      );
+      await app.closeSettings();
+      await app.focusChip(ids[2]);
       // Let the snapshot save (it is debounced).
       await new Promise((r) => setTimeout(r, 800));
 

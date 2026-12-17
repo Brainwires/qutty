@@ -615,12 +615,12 @@ export function LaunchMenu(props: LaunchMenuProps) {
               role="menuitem"
               class="menu-item launch-item"
               data-testid="launch-rmd"
-              title="Built-in ReachMyDevice remote desktop client & reachmy.dev console"
+              title="Built-in RTCI Access (formerly ReachMyDevice) remote desktop client & reachmy.dev console"
               onPointerEnter={() => hoverRow(null)}
               onClick={() => props.onRmd?.()}
             >
               <LaunchIcon kind="ssh" />
-              <span class="menu-label">ReachMyDevice…</span>
+              <span class="menu-label">RTCI Access…</span>
             </button>
           )}
           {props.onRemoteDesktop && (

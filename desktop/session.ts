@@ -112,8 +112,8 @@ export interface SessionJoin {
   snapshot: unknown;
   /** Its terminals, attached to the calling window, with their replay. */
   ptys: PtyReplay[];
-  /** Settings → Startup's layout, for the first window of a launch that opens one. */
-  startup?: { layout: Arrangement };
+  /** Settings → Startup's launch instruction (a layout, or Start Hub with no tabs open). */
+  startup?: { layout?: Arrangement; startEmpty?: boolean };
 }
 
 /** What `endWindow` answers: whether the page should close its window now. */
@@ -718,12 +718,16 @@ export default defineDesktopExtension({
           TileMover.pendingTiles(pending),
         );
         if (pending.length > 0) workspaces.save(joined.id, snapshot);
-        const layout = keeper.takeStartup();
+        // Desktop self-tests (`menus`, `detach`, `move`) run under a blank temp HOME and expect
+        // the window to open with a shell tile rather than stopping on the Start Hub.
+        const startup = Deno.env.get("QUTTY_PTY_SELFTEST")
+          ? undefined
+          : keeper.takeStartup();
         return {
           workspace: { id: joined.id, name: joined.name },
           snapshot,
           ptys: sessions.attachWorkspace(joined.id, window),
-          ...(layout ? { startup: { layout } } : {}),
+          ...(startup ? { startup } : {}),
         };
       },
     },
