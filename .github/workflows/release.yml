@@ -67,7 +67,7 @@ jobs:
       plan: ${{ steps.pick.outputs.plan }}
     steps:
       - id: pick
-        uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e # pick-runners (ETA overflow)
+        uses: Brainwires/.github/actions/pick-runners@2bc668f94c631a1b9992c14a5d00c28f96aa3513 # pick-runners (ETA overflow)
         with:
           # Only the jobs this run has: the macOS builds and the release on a tag; the signing
           # check alone when it is asked for.
@@ -125,7 +125,7 @@ jobs:
           git init -q "$RULLAMA_DIR"
           git -C "$RULLAMA_DIR" fetch -q --depth 1 "$RULLAMA_REPO" "$RULLAMA_REF"
           git -C "$RULLAMA_DIR" checkout -q FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@1.91
+      - uses: dtolnay/rust-toolchain@1.120
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ env.RULLAMA_DIR }} -> target
@@ -268,7 +268,7 @@ jobs:
           git init -q "$RULLAMA_DIR"
           git -C "$RULLAMA_DIR" fetch -q --depth 1 "$RULLAMA_REPO" "$RULLAMA_REF"
           git -C "$RULLAMA_DIR" checkout -q FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@1.91
+      - uses: dtolnay/rust-toolchain@1.120
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ env.RULLAMA_DIR }} -> target
@@ -372,7 +372,7 @@ jobs:
           git init -q "$RULLAMA_DIR"
           git -C "$RULLAMA_DIR" fetch -q --depth 1 "$RULLAMA_REPO" "$RULLAMA_REF"
           git -C "$RULLAMA_DIR" checkout -q FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@1.91
+      - uses: dtolnay/rust-toolchain@1.120
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ env.RULLAMA_DIR }} -> target
