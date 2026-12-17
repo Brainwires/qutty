@@ -213,6 +213,7 @@ import {
   loadSettings,
   maximizedId,
   reduce,
+  runningShellCount,
   saveSettings,
   SETTINGS_STORAGE_KEY,
   type SettingsTab,
@@ -1387,10 +1388,12 @@ function WorkspaceView() {
     saveSettings(reduce(stateRef.current, action).settings);
     dispatch(action);
   }, []);
+  const runningShells = runningShellCount(state.terminals);
   const windowClose = useWindowClose({
     session: ready ? managerRef.current?.backend.session : undefined,
     // A private window is never kept for reopening: closing it ends its workspace.
     setting: privateWindow ? "end" : state.settings.windowClose,
+    hasRunningShells: runningShells > 0,
     onRemember: rememberClose,
     onCancel: refocus,
   });
@@ -4621,7 +4624,7 @@ function WorkspaceView() {
       )}
       {windowClose.asking && (
         <CloseWindowDialog
-          terminals={state.terminals.filter((t) => !t.web && !t.scm).length}
+          terminals={runningShells}
           onAnswer={windowClose.answer}
         />
       )}

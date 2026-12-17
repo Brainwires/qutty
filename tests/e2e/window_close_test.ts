@@ -237,4 +237,34 @@ suite("window close", (test) => {
     );
     await app.closeSettings();
   });
+
+  test("ask: closing a window with no running shells closes immediately without prompting", async (app) => {
+    // Close the single initial terminal so the Start Hub is shown with 0 shells.
+    await app.shortcut("KeyW");
+    await waitFor(
+      () => app.exists("[data-testid=start-hub]"),
+      3000,
+      "Start Hub with no shells",
+    );
+    assertEquals(await requestClose(app), true, "closes without prompting");
+    assert(!(await dialogOpen(app)), "close dialog did not open");
+    assertEquals(await windowCalls(app), []);
+
+    // Open a shell and exit it: an exited shell does not prompt either.
+    await app.click("[data-testid=empty-new]");
+    const id = await waitFor(() => app.focusedId(), 3000, "new terminal");
+    await app.waitForPrompt(id);
+    await app.typeInTerminal(id, "exit\n");
+    await waitFor(
+      async () => (await app.terminal(id))?.exited === true,
+      3000,
+      "shell exited",
+    );
+    assertEquals(
+      await requestClose(app),
+      true,
+      "exited shell closes without prompting",
+    );
+    assert(!(await dialogOpen(app)), "close dialog did not open");
+  });
 });

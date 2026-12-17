@@ -3,6 +3,11 @@
 
 import { assertEquals } from "@std/assert";
 import {
+  isShellTile,
+  runningShellCount,
+  type TerminalEntry,
+} from "../lib/workspace/store.ts";
+import {
   closeDecision,
   createCloseGuard,
   DEFAULT_WINDOW_CLOSE,
@@ -120,4 +125,65 @@ Deno.test("window close guard: a failed end does not leave the guard busy", asyn
   } finally {
     console.warn = warn;
   }
+});
+
+Deno.test("window close: ask allows closing immediately when no shells are running", () => {
+  assertEquals(closeDecision("ask", "close", false, false), "allow");
+  assertEquals(closeDecision("ask", "close", false, true), "ask");
+  assertEquals(closeDecision("end", "close", false, false), "end");
+  assertEquals(closeDecision("keep", "close", false, false), "allow");
+  assertEquals(closeDecision("ask", "quit", false, false), "allow");
+
+  const log: string[] = [];
+  let hasShells = false;
+  const guard = createCloseGuard({
+    setting: () => "ask",
+    hasRunningShells: () => hasShells,
+    ask: () => log.push("ask"),
+    end: () => Promise.resolve(),
+  });
+  // Empty Start Hub or non-shell tiles: closes without prompting.
+  assertEquals(guard.request("close"), true);
+  assertEquals(log, []);
+  // Once a shell is running: asks as normal.
+  hasShells = true;
+  assertEquals(guard.request("close"), false);
+  assertEquals(log, ["ask"]);
+});
+
+Deno.test("runningShellCount counts only live PTY shell tiles", () => {
+  const base = (
+    id: string,
+    extra: Partial<TerminalEntry> = {},
+  ): TerminalEntry => ({
+    id,
+    title: id,
+    createdAt: 1,
+    lastUsedAt: 1,
+    activity: false,
+    exited: false,
+    exitCode: null,
+    ...extra,
+  });
+  const liveShell = base("t1");
+  const exitedShell = base("t2", { exited: true, exitCode: 0 });
+  const webTile = base("t3", { web: { url: "https://qutty.org" } });
+  const editorTile = base("t4", {
+    editor: { path: "/tmp/a.ts", mode: "code" },
+  });
+  const scmTile = base("t5", { scm: { root: "/tmp/repo" } });
+  assertEquals(isShellTile(liveShell), true);
+  assertEquals(isShellTile(exitedShell), true);
+  assertEquals(isShellTile(webTile), false);
+  assertEquals(isShellTile(editorTile), false);
+  assertEquals(isShellTile(scmTile), false);
+  assertEquals(runningShellCount([]), 0);
+  assertEquals(
+    runningShellCount([exitedShell, webTile, editorTile, scmTile]),
+    0,
+  );
+  assertEquals(
+    runningShellCount([liveShell, exitedShell, webTile, editorTile, scmTile]),
+    1,
+  );
 });

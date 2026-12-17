@@ -93,14 +93,17 @@ export type CloseDecision = "allow" | "end" | "ask";
  *
  * A quit is always allowed (the app's quit guard asks about busy agents). While the page is
  * already asking or ending (`busy`), another close is allowed: a second click on the close
- * button closes the window as before, detaching it.
+ * button closes the window as before, detaching it. When `setting` is `"ask"` and no shells are
+ * running (`hasRunningShells === false`), the window closes immediately without prompting.
  */
 export function closeDecision(
   setting: WindowClose,
   reason: "close" | "quit",
   busy = false,
+  hasRunningShells = true,
 ): CloseDecision {
   if (reason === "quit" || busy || setting === "keep") return "allow";
+  if (setting === "ask" && !hasRunningShells) return "allow";
   return setting;
 }
 
@@ -108,6 +111,8 @@ export function closeDecision(
 export interface CloseGuardDeps {
   /** The current "When a window closes" setting. */
   setting(): WindowClose;
+  /** Whether the window currently has any running shells (defaults to `true`). */
+  hasRunningShells?(): boolean;
   /** Show the page's close question (answered through `settle`). */
   ask(): void;
   /** End the window's shells as the Shell menu does (it resolves once that is done or declined). */
@@ -127,7 +132,12 @@ export function createCloseGuard(deps: CloseGuardDeps): {
   let busy = false;
   return {
     request(reason) {
-      const decision = closeDecision(deps.setting(), reason, busy);
+      const decision = closeDecision(
+        deps.setting(),
+        reason,
+        busy,
+        deps.hasRunningShells ? deps.hasRunningShells() : true,
+      );
       if (decision === "allow") return true;
       busy = true;
       if (decision === "ask") deps.ask();
