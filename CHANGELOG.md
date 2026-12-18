@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.2 — 2026-12-18
+
+- **Companion Glass Card Parity Over Web Tiles:**
+  - Trimmed unused left overlay space (`dx`) and matched outward vertical card
+    bleed (`bleed`) in the web-tile companion dock (`lib/companion/dock.ts`,
+    `app/companion/use-dock-glass.ts`, `public/styles.css`) so the frosted glass
+    card over Web Browser tiles has the exact same width, height, symmetric
+    padding, and screen position as on Start Hub and Terminal tiles.
+  - Stopped `dockRect` from double-insetting outer edges of web tiles that are
+    already inset from the viewport by the layout gap, eliminating the
+    horizontal and vertical jump when switching between web and non-web tabs.
+
 ## 0.13.1 — 2026-12-18
 
 - **Companion Glass Card Stability:**
