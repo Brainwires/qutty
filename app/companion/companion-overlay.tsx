@@ -966,6 +966,7 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
         {status && (
           <span
             class="companion-status"
+            data-companion-hit=""
             data-testid="companion-status"
             data-state={status.enabled ? status.state : "off"}
             title={statusLabel}

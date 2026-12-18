@@ -284,6 +284,24 @@ export function tomlInline(
 }
 
 /**
+ * The `-c` overrides that attach a Codex companion brain to Qutty's companion MCP server (without
+ * tile hooks, since the companion is not a terminal tile).
+ */
+export function codexCompanionMcpArgs(
+  mcpPath: string,
+  windows: boolean,
+): string[] {
+  const entry = codexMcpEntry(mcpPath);
+  const str = windows ? tomlQuoteFree : tomlString;
+  return [
+    "-c",
+    `mcp_servers.qutty.command=${str(entry.command)}`,
+    "-c",
+    `mcp_servers.qutty.env_vars=${tomlInline(entry.env_vars, str)}`,
+  ];
+}
+
+/**
  * The `-c` overrides that join a Codex session to the hub: the server, the hooks, their trust.
  * On Windows their strings have no `"` ({@linkcode tomlQuoteFree}).
  */

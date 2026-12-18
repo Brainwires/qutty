@@ -119,6 +119,8 @@ export interface CodexAgentConfig {
   codex: string;
   /** The tile's hub variables (`QUTTY_SOCK`, `QUTTY_TILE_ID`). */
   env: Readonly<Record<string, string>>;
+  /** Extra CLI flags passed to `codex app-server` (e.g. `-c mcp_servers.qutty.…`). */
+  extraArgs?: readonly string[];
 }
 
 /**
@@ -141,6 +143,7 @@ export function codexAgentArgv(
       script,
       cfg.codex,
       "app-server",
+      ...(cfg.extraArgs ?? []),
     ],
   };
 }

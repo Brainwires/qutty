@@ -148,6 +148,8 @@ export interface AcpAgentOptions {
   program?: string;
   /** Qutty's version (the client info the agent logs). */
   version?: string;
+  /** Disable `fs/read_text_file` & `fs/write_text_file` capabilities (used by the companion brain). */
+  noFs?: boolean;
 }
 
 /** An ACP agent as an {@linkcode AgentAdapter}. */
@@ -255,7 +257,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       },
       hooks,
       label: profile.label,
-      fs: acpFs,
+      ...(this.#opts.noFs ? {} : { fs: acpFs }),
       mcpServers: this.#opts.hubMcp
         ? [acpHubServer(this.#opts.hubMcp, this.#opts.env)]
         : [],

@@ -185,4 +185,57 @@ suite("companion brain", (test) => {
     );
     assert(!await app.exists(part("remove")));
   });
+
+  test("brain: CLI harnesses (Antigravity, Gemini CLI, Codex, OpenCode, Goose) and model override reach the hub", async (app) => {
+    await app.openSettings("companion");
+    await waitFor(
+      () => app.exists("[data-testid=companion-settings]"),
+      2000,
+      "the section",
+    );
+
+    // Pick Antigravity (e.g. Gemini Neon): default model first, then an explicit override.
+    await app.click(engine("antigravity"));
+    await waitFor(
+      async () => (await statusText(app)).includes("Demo brain (Antigravity):"),
+      3000,
+      "the hub configured with Antigravity",
+    );
+    assert(await app.exists("[data-testid=setting-companion-harness-model]"));
+    await app.click("[data-testid=setting-companion-harness-model]");
+    await app.page.keyboard.type("gemini-neon");
+    await app.press("Enter");
+    await waitFor(
+      async () =>
+        (await statusText(app)).includes(
+          "Demo brain (Antigravity gemini-neon)",
+        ),
+      3000,
+      "the hub configured with Antigravity + custom model",
+    );
+    const saved = (await app.settings()).companion;
+    assertEquals(saved.engine, "antigravity");
+    assertEquals(saved.harnessModel, "gemini-neon");
+
+    // Switch across Gemini CLI, Codex, OpenCode, and Goose cleanly.
+    for (
+      const [id, label] of [
+        ["gemini", "Gemini CLI"],
+        ["codex", "Codex"],
+        ["opencode", "OpenCode"],
+        ["goose", "Goose"],
+      ] as const
+    ) {
+      await app.click(engine(id));
+      await waitFor(
+        async () =>
+          (await statusText(app)).includes(
+            `Demo brain (${label} gemini-neon)`,
+          ),
+        3000,
+        `the hub configured with ${label}`,
+      );
+      assertEquals((await app.settings()).companion.engine, id);
+    }
+  });
 });

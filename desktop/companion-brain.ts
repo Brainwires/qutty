@@ -37,7 +37,18 @@ import {
 import {
   type BrainModel,
   COMPANION_MODELS,
+  type HarnessBrainEngine,
 } from "../lib/companion/settings.ts";
+import { AgentBrainAdapter } from "../lib/companion/agent-brain.ts";
+import {
+  AcpAgentAdapter,
+  antigravityProfile,
+  geminiProfile,
+  gooseProfile,
+  opencodeProfile,
+} from "./agent-acp.ts";
+import { CodexAgentAdapter } from "./agent-codex.ts";
+import { codexCompanionMcpArgs } from "../lib/hub/launch.ts";
 import { PtyHost, resolveProgram } from "./pty.ts";
 import { killTree } from "./agent-process.ts";
 import { needsPromptFile } from "../lib/agent/spawn.ts";
@@ -355,5 +366,63 @@ export function ollamaCompanionBrain(
         );
       }
     },
+  });
+}
+
+const COMPANION_ACP_PROFILES = {
+  antigravity: antigravityProfile,
+  gemini: geminiProfile,
+  opencode: opencodeProfile,
+  goose: gooseProfile,
+} as const;
+
+export interface HarnessCompanionBrainOptions {
+  /** Which CLI harness drives the companion (`antigravity`, `gemini`, `codex`, `opencode`, `goose`). */
+  engine: HarnessBrainEngine;
+  /** The companion's working folder (`~/.qutty/companion`). */
+  cwd: string;
+  /** The `qutty-mcp` shim path. */
+  mcpShim: string;
+  /** Companion hub environment (`QUTTY_SOCK` on Unix; `QUTTY_HUB` + `QUTTY_TILE_TOKEN` on Windows). */
+  env: Record<string, string>;
+  /** Optional model override; empty/absent uses the CLI harness's own default model. */
+  model?: string;
+  /** The companion's name for its system prompt. */
+  name?: string;
+}
+
+/**
+ * The companion on an ACP or Codex CLI harness (Antigravity / Gemini Neon, Gemini CLI, Codex,
+ * OpenCode, or Goose) using the user's own installed CLI login and Qutty's privileged companion
+ * MCP server.
+ */
+export function harnessCompanionBrain(
+  opts: HarnessCompanionBrainOptions,
+): BrainAdapter {
+  const { engine, cwd, mcpShim, env, model, name } = opts;
+  if (engine === "codex") {
+    const adapter = new CodexAgentAdapter({
+      env,
+      extraArgs: codexCompanionMcpArgs(mcpShim, Deno.build.os === "windows"),
+    });
+    return new AgentBrainAdapter({
+      adapter,
+      label: model ? `Codex (${model})` : "Codex",
+      spec: { agent: "codex", cwd, ...(model ? { model } : {}) },
+      ...(name ? { name } : {}),
+    });
+  }
+  const profile = COMPANION_ACP_PROFILES[engine];
+  const adapter = new AcpAgentAdapter({
+    profile,
+    env,
+    hubMcp: mcpShim,
+    noFs: true,
+  });
+  return new AgentBrainAdapter({
+    adapter,
+    label: model ? `${profile.label} (${model})` : profile.label,
+    spec: { agent: engine, cwd, ...(model ? { model } : {}) },
+    ...(name ? { name } : {}),
   });
 }

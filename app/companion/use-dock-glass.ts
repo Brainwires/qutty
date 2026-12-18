@@ -68,13 +68,6 @@ const PLACED = "data-placed";
 /** The card's element under the page's root. */
 const CARD = '[data-part="companion-glass"]';
 
-const boxOf = (r: DOMRect): DockBox => ({
-  left: r.left,
-  top: r.top,
-  right: r.right,
-  bottom: r.bottom,
-});
-
 /** The overlay's parts that draw: its children (not the card itself), the stage's own. */
 function drawnParts(overlay: Element): Element[] {
   return [...overlay.children].flatMap((e) =>
@@ -88,7 +81,35 @@ function drawnParts(overlay: Element): Element[] {
 
 /** Whether `e` shows anything (an empty bubble slot keeps a few pixels of padding, but no card). */
 function showsSomething(e: Element): boolean {
-  return e.childElementCount > 0 || (e.textContent ?? "").trim() !== "";
+  return e.childElementCount > 0 ||
+    (e.textContent ?? "").trim() !== "" ||
+    e.classList.contains("companion-status");
+}
+
+/**
+ * Boxes of the overlay's drawn parts, optionally shifted by `origin` (for in-window overlay-local
+ * placement). Also includes the SVG `.companion-bead` inside `.squash` so looks with wide ears,
+ * horns, or whiskers extending past the SVG viewBox (Puppy, Mooey, Kitten) stay inside the card.
+ */
+function partBoxes(
+  overlay: Element,
+  origin: { left: number; top: number } = { left: 0, top: 0 },
+): DockBox[] {
+  const toBox = (r: DOMRect): DockBox => ({
+    left: r.left - origin.left,
+    top: r.top - origin.top,
+    right: r.right - origin.left,
+    bottom: r.bottom - origin.top,
+  });
+  const boxes: DockBox[] = [];
+  for (const e of drawnParts(overlay).filter(showsSomething)) {
+    boxes.push(toBox(e.getBoundingClientRect()));
+    if (e.classList.contains("squash")) {
+      const bead = e.querySelector(".companion-bead");
+      if (bead) boxes.push(toBox(bead.getBoundingClientRect()));
+    }
+  }
+  return boxes;
 }
 
 /** What the page under `root` draws now, and the window's page box. */
@@ -100,9 +121,7 @@ function measure(
   const doc = root.ownerDocument.documentElement;
   return {
     view: { left: 0, top: 0, right: doc.clientWidth, bottom: doc.clientHeight },
-    parts: drawnParts(overlay).filter(showsSomething).map((e) =>
-      boxOf(e.getBoundingClientRect())
-    ),
+    parts: partBoxes(overlay),
   };
 }
 
@@ -354,16 +373,7 @@ export function useInlineGlass(
     if (!enabled || !overlay || !card) return;
     const place = () => {
       const o = overlay.getBoundingClientRect();
-      const parts = drawnParts(overlay).filter(showsSomething).map((e) => {
-        const r = e.getBoundingClientRect();
-        return {
-          left: r.left - o.left,
-          top: r.top - o.top,
-          right: r.right - o.left,
-          bottom: r.bottom - o.top,
-        };
-      });
-      const box = dockCardBox(parts);
+      const box = dockCardBox(partBoxes(overlay, o));
       const s = card.style;
       if (!box) {
         for (const p of ["left", "top", "width", "height"]) {

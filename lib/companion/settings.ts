@@ -50,23 +50,61 @@ export const COMPANION_MODELS: readonly BrainModel[] = [
 ];
 
 /**
- * Which brain: headless Claude Code (the user's own login), a local Ollama model through
- * `@rullama/inference` (lib/companion/inference-brain.ts), or Anthropic's Messages API with the
- * user's API key (lib/companion/anthropic-provider.ts), which the hub extension keeps in the OS
- * keychain (Denext 4.15's extension secure store; the page never reads it back). Claude Code and
- * the API key brain share {@linkcode CompanionSettings.model}.
+ * Which brain: headless Claude Code, Antigravity (`agy acp`, e.g. Gemini Neon), Gemini CLI,
+ * Codex (`codex app-server`), OpenCode, Goose (each using the user's own installed CLI login),
+ * a local Ollama model through `@rullama/inference` (lib/companion/inference-brain.ts), or
+ * Anthropic's Messages API with the user's API key (lib/companion/anthropic-provider.ts), which
+ * the hub extension keeps in the OS keychain (Denext 4.15's extension secure store; the page
+ * never reads it back). Claude Code and the API key brain share {@linkcode CompanionSettings.model}.
  */
-export type BrainEngine = "claude" | "ollama" | "anthropic";
+export type BrainEngine =
+  | "claude"
+  | "antigravity"
+  | "gemini"
+  | "codex"
+  | "opencode"
+  | "goose"
+  | "ollama"
+  | "anthropic";
 /** Every brain, as Settings lists them. */
 export const BRAIN_ENGINES: readonly BrainEngine[] = [
   "claude",
+  "antigravity",
+  "gemini",
+  "codex",
+  "opencode",
+  "goose",
   "ollama",
   "anthropic",
 ];
 
+/** CLI coding harnesses (other than Claude Code) that can drive the companion brain. */
+export type HarnessBrainEngine =
+  | "antigravity"
+  | "gemini"
+  | "codex"
+  | "opencode"
+  | "goose";
+
+/** Whether `engine` is one of the ACP / Codex CLI harnesses (uses `harnessModel`). */
+export function isHarnessBrainEngine(
+  engine: BrainEngine,
+): engine is HarnessBrainEngine {
+  return engine === "antigravity" || engine === "gemini" ||
+    engine === "codex" || engine === "opencode" || engine === "goose";
+}
+
 /** An Ollama model name (`qwen3.8:27b-mlx`, `user/model:tag`), or "" for none chosen. */
-export function isOllamaModelName(name: string): boolean {
+function isOllamaModelName(name: string): boolean {
   return /^(?:[A-Za-z0-9][A-Za-z0-9._:/-]{0,127})?$/.test(name);
+}
+
+/**
+ * A CLI harness model override (`gemini-2.5-pro`, `gpt-5.4`, `anthropic/claude-sonnet-4-5`,
+ * `sonnet[1m]`), or "" to use the harness's own default model.
+ */
+export function isHarnessModelName(name: string): boolean {
+  return /^(?:[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,127})?$/.test(name);
 }
 
 /** The companion's name when the user has not given it one. */
@@ -125,6 +163,8 @@ export interface CompanionSettings {
   engine: BrainEngine;
   /** Claude Code's model, and the API key brain's. */
   model: BrainModel;
+  /** Optional model override for CLI harness engines (Antigravity, Gemini CLI, Codex, OpenCode, Goose); "" uses the CLI's default. */
+  harnessModel: string;
   /** The Ollama model (one that can call tools), when `engine` is `ollama`. */
   ollamaModel: string;
   /** Idle micro-expressions, eyes that follow the pointer, and excitement when it comes near. */
@@ -187,6 +227,7 @@ export const DEFAULT_COMPANION: CompanionSettings = {
   brain: true,
   engine: "claude",
   model: "",
+  harnessModel: "",
   ollamaModel: "",
   lively: true,
   nightSleepy: true,
@@ -262,6 +303,11 @@ export function sanitizeCompanion(
   if (BRAIN_ENGINES.includes(r.engine as BrainEngine)) {
     out.engine = r.engine as BrainEngine;
   }
+  if (
+    typeof r.harnessModel === "string" && isHarnessModelName(r.harnessModel)
+  ) {
+    out.harnessModel = r.harnessModel;
+  }
   if (typeof r.ollamaModel === "string" && isOllamaModelName(r.ollamaModel)) {
     out.ollamaModel = r.ollamaModel;
   }
@@ -284,9 +330,11 @@ export function migrateStoredCompanion(raw: unknown): unknown {
 export function brainChoice(
   s: CompanionSettings,
 ): { engine: BrainEngine; model: string } {
-  return s.engine === "ollama"
-    ? { engine: "ollama", model: s.ollamaModel }
-    : { engine: s.engine, model: s.model };
+  if (s.engine === "ollama") return { engine: "ollama", model: s.ollamaModel };
+  if (isHarnessBrainEngine(s.engine)) {
+    return { engine: s.engine, model: s.harnessModel };
+  }
+  return { engine: s.engine, model: s.model };
 }
 
 /** Whether the companion is on at all (in the window or floating): its brain may run. */

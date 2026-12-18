@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.13.0 — 2026-12-18
+
+- **Multi-Harness Companion Brain (Antigravity / Gemini Neon, Gemini CLI, Codex,
+  OpenCode & Goose):**
+  - Expanded **Settings → Companion → Brain runs on** to support all built-in
+    CLI harnesses alongside Claude Code, Ollama, and Anthropic API key:
+    **Antigravity** (`agy acp`, e.g. Gemini Neon), **Gemini CLI**
+    (`gemini --acp`), **Codex** (`codex app-server`), **OpenCode**
+    (`opencode acp`), and **Goose** (`goose acp`), each running with your own
+    installed CLI login/subscription and Qutty's privileged Hub MCP tools.
+  - Added `AgentBrainAdapter` (`lib/companion/agent-brain.ts`) to bridge any ACP
+    or Codex `AgentAdapter` to the Companion brain with automatic
+    companion-persona system prompt injection, streaming replies, and strict
+    sandbox enforcement (auto-allowing audited `qutty` Hub MCP tools while
+    denying direct local filesystem/shell tools).
+  - Added an optional **Model** override field (`harnessModel`) for CLI harness
+    companion brains (leave blank to use the harness's configured default model
+    such as Gemini Neon).
+  - Improved companion bubble error messages (`friendlyBrainError` in
+    `lib/companion/runtime.ts`) when the selected harness has disabled org /
+    subscription access, isn't signed in, isn't installed, hits a usage limit,
+    or can't reach Ollama — pointing users directly to **Settings → Companion →
+    Brain** to switch harnesses.
+  - Fixed the companion glass card (`app/companion/use-dock-glass.ts`) to
+    measure wide SVG body bounds (`.companion-bead`, e.g. Puppy/Mooey floppy
+    ears and Kitten whiskers) and the `.companion-status` dot so nothing
+    overflows past the edges of the card when collapsed.
+
 ## 0.12.1 — 2026-12-17
 
 - **No Close Prompt When No Shells Are Running:**

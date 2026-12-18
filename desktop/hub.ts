@@ -156,7 +156,7 @@ import {
   BRAIN_ENGINES,
   type BrainEngine,
   companionName,
-  isOllamaModelName,
+  isHarnessModelName,
 } from "../lib/companion/settings.ts";
 import {
   companionKeys,
@@ -2086,7 +2086,7 @@ const configureInput = objectSchema<
       issues.push({ message: "enabled must be a boolean", path: ["enabled"] });
     }
     const model = typeof v.model === "string" ? v.model : "";
-    if (!isOllamaModelName(model)) {
+    if (!isHarnessModelName(model)) {
       issues.push({ message: "model must be a model name", path: ["model"] });
     }
     const engine = BRAIN_ENGINES.find((e) => e === (v.engine ?? "claude"));
