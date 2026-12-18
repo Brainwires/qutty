@@ -348,14 +348,20 @@ suite("companion drag", (test) => {
           const gr = g.getBoundingClientRect();
           const br = bead.getBoundingClientRect();
           const sr = status.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            sr.left + sr.width / 2,
+            sr.top + sr.height / 2,
+          );
           return gr.left <= br.left - 4 &&
             gr.right >= br.right + 4 &&
             gr.right >= sr.right + 4 &&
             gr.top <= br.top - 4 &&
-            gr.bottom >= br.bottom + 4;
+            gr.bottom >= br.bottom + 4 &&
+            hit === status &&
+            getComputedStyle(status).cursor === "default";
         }, OVERLAY),
       3000,
-      "glass card encloses Puppy ears and status dot without overflow",
+      "glass card encloses Puppy ears and status dot (hoverable without grab cursor)",
     );
   });
 

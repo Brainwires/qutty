@@ -5361,7 +5361,8 @@ html:has(.floating-companion) body {
 }
 .companion-overlay .bubble,
 .companion-overlay .poke,
-.companion-overlay .companion-chat {
+.companion-overlay .companion-chat,
+.companion-overlay .companion-status {
   pointer-events: auto;
 }
 /* Dragged to another corner (app/companion/use-companion-drag.ts): it follows the pointer, then
@@ -5468,10 +5469,11 @@ html:has(.floating-companion) body {
   align-self: flex-end;
   width: 8px;
   height: 8px;
-  margin: 0 0 14px 2px;
+  margin: 0 0 14px 5px;
   border-radius: 50%;
   background: var(--text-3);
   box-shadow: 0 0 0 2px var(--companion-bubble);
+  cursor: default;
 }
 .companion-overlay .companion-status[data-state="ready"] {
   background: var(--companion-wire);
