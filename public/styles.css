@@ -5309,15 +5309,13 @@ html:has(.floating-companion) body {
    window lets them through everywhere else. Under a native backdrop (`data-dock-native`) the card
    fills the window, which is the backdrop's size. */
 .floating-companion[data-dock-fit] .companion-overlay {
-  left: calc(var(--dock-pad, 0px) + var(--dock-card-pad, 0px));
+  left: calc(var(--dock-pad, 0px) - var(--dock-dx, 0px));
   right: auto;
-  bottom: calc(var(--dock-pad, 0px) + var(--dock-card-pad, 0px));
-  width: calc(
-    var(--dock-frame-width, 100%) - 2 * var(--dock-card-pad, 0px)
-  );
+  bottom: calc(var(--dock-pad, 0px) + var(--dock-bleed, 0px));
+  width: var(--dock-frame-width, 100%);
 }
 .floating-companion[data-dock-fit] .companion-overlay[data-corner^="top"] {
-  top: calc(var(--dock-pad, 0px) + var(--dock-card-pad, 0px));
+  top: calc(var(--dock-pad, 0px) + var(--dock-bleed, 0px));
   bottom: auto;
 }
 .companion-glass {

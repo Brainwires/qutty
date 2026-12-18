@@ -179,6 +179,22 @@ Deno.test("dock: kept at least DOCK_INSET inside the web tile, in all four corne
   );
   // The shadow's room fits in the inset, so the fitted window stays inside the tile.
   assert(DOCK_SHADOW_PAD <= DOCK_INSET);
+  // Monocle outer web tile (already inset by layout gap + 1px border from the viewport):
+  // outer edges are not double-inset past DOCK_INSET from the viewport, so bottom-right and
+  // bottom-left match the inline companion's exact x/y; interior top toolbar edge keeps DOCK_INSET.
+  const monocle = box(7, 108, 1273, 793);
+  assertEquals(
+    dockRect(box(1004, 667, 1264, 778), "bottom-right", viewport, monocle),
+    { x: 1004, y: 778 - DOCK_HEIGHT, width: 260, height: DOCK_HEIGHT },
+  );
+  assertEquals(
+    dockRect(box(16, 667, 276, 778), "bottom-left", viewport, monocle),
+    { x: 16, y: 778 - DOCK_HEIGHT, width: 260, height: DOCK_HEIGHT },
+  );
+  assertEquals(
+    dockRect(box(1004, 60, 1264, 171), "top-right", viewport, monocle),
+    { x: 1004, y: 108 + inset, width: 260, height: DOCK_HEIGHT },
+  );
 });
 
 Deno.test("dock: on screen, from the top-left of the window's page", () => {
@@ -284,57 +300,67 @@ Deno.test("dock fit: the glass card round what the page draws", () => {
   assertEquals(dockCardRadius(20, 20), 8);
 });
 
-Deno.test("dock fit: how much of the dock the card takes, from the companion's corner", () => {
+Deno.test("dock fit: how much of the dock the card takes, in overlay-local coordinates", () => {
   const frame = { width: 260, height: 440 };
-  const pad = DOCK_SHADOW_PAD;
-  // A bottom corner, no bubble, in a window with room for the shadow: the dock's rectangle starts
-  // 12px in from the page's left and bottom; the companion (51–144) and its buttons (163–189) are
-  // laid out 10px further in, the card 10px round them.
-  const view = box(0, 0, 260 + 2 * pad, 440 + 2 * pad);
-  const idle = [box(51, 331, 144, 442), box(163, 356, 189, 430)];
-  assertEquals(dockFitExtent(view, idle, "bottom-right", frame, pad), {
-    width: 199 - pad,
-    height: 452 - 321,
+  // Cutie idle in a bottom corner (overlay 260 x 111): avatar at 29..122, buttons at 141..167.
+  // Card spans [19, -10, 177, 121] -> trims the 19px dead space on the left (dx: 19) and bleeds
+  // 10px below the overlay's bottom (bleed: 10) to match the inline glass card.
+  const cutieIdle = [box(29, 0, 122, 111), box(141, 25, 167, 99)];
+  assertEquals(dockFitExtent(111, cutieIdle, "bottom-right", frame), {
+    width: 158,
+    height: 131,
+    dx: 19,
+    bleed: DOCK_FIT_PAD,
   });
-  // The same with no shadow room (under a native backdrop): the same extent.
+  // Puppy idle: floppy ears extend left to 15.2 -> card left = 5.2 (dx: 5), width = 172 (exact
+  // same width as the inline glass card, never baking 15px of dead space on the left).
+  const puppyIdle = [
+    box(29, 0, 122, 111),
+    box(15.2, 8, 135.8, 110),
+    box(141, 25, 167, 99),
+  ];
+  assertEquals(dockFitExtent(111, puppyIdle, "bottom-right", frame), {
+    width: 172,
+    height: 131,
+    dx: 5,
+    bleed: DOCK_FIT_PAD,
+  });
+  // Full-width bubble above the companion (overlay 260 x 250): bleeds 10px left (dx: -10) and
+  // 10px right -> width 280, matching the inline card with full 260px bubble width.
+  const withBubble = [
+    box(0, 0, 260, 130),
+    box(29, 139, 122, 250),
+    box(141, 164, 167, 238),
+  ];
+  assertEquals(dockFitExtent(250, withBubble, "bottom-left", frame), {
+    width: 280,
+    height: 270,
+    dx: -DOCK_FIT_PAD,
+    bleed: DOCK_FIT_PAD,
+  });
+  // A top corner bleeds upward from y = 0; fractions round outward.
   assertEquals(
-    dockFitExtent(
-      box(0, 0, 260, 440),
-      [box(39, 319, 132, 430), box(151, 344, 177, 418)],
-      "bottom-right",
-      frame,
-    ),
-    { width: 187, height: 131 },
+    dockFitExtent(111, [box(29, 0, 122, 110.2)], "top-left", frame),
+    { width: 113, height: 131, dx: 19, bleed: DOCK_FIT_PAD },
   );
-  // A bubble above it: wider and taller, still within the dock.
+  // Never past the dock + card pad, never smaller than a companion.
   assertEquals(
-    dockFitExtent(
-      view,
-      [box(26, 180, 266, 300), ...idle],
-      "bottom-left",
-      frame,
-      pad,
-    ),
-    { width: 260, height: 282 },
-  );
-  // A top corner measures down from the top; fractions round up.
-  assertEquals(
-    dockFitExtent(view, [box(51, 24, 144, 134.2)], "top-left", frame, pad),
-    { width: 142, height: 133 },
-  );
-  // Never past the dock, never smaller than a companion.
-  assertEquals(
-    dockFitExtent(view, [box(0, 0, 400, 600)], "bottom-right", frame, pad),
-    frame,
+    dockFitExtent(440, [box(0, 0, 400, 600)], "bottom-right", frame),
+    {
+      width: frame.width + 2 * DOCK_FIT_PAD,
+      height: frame.height + 2 * DOCK_FIT_PAD,
+      dx: -DOCK_FIT_PAD,
+      bleed: DOCK_FIT_PAD,
+    },
   );
   assertEquals(
-    dockFitExtent(view, [box(12, 12, 13, 13)], "top-right", frame, pad),
-    { width: 24, height: 24 },
+    dockFitExtent(20, [box(10, 0, 11, 1)], "top-right", frame),
+    { width: 24, height: 24, dx: 0, bleed: DOCK_FIT_PAD },
   );
   // Nothing drawn (empty boxes are left out).
-  assertEquals(dockFitExtent(view, [], "bottom-right", frame, pad), null);
+  assertEquals(dockFitExtent(111, [], "bottom-right", frame), null);
   assertEquals(
-    dockFitExtent(view, [box(10, 10, 10, 50)], "bottom-right", frame, pad),
+    dockFitExtent(111, [box(10, 10, 10, 50)], "bottom-right", frame),
     null,
   );
 });
@@ -349,6 +375,52 @@ Deno.test("dock fit: the window's rectangle, anchored at the companion's corner"
     width: 177,
     height: 129,
   });
+  // With dx + bleed (native backdrop, pad = 0): trims dead space on the left and bleeds 10px
+  // below rect.bottom so the glass card lands at the exact inline screen coordinates.
+  assertEquals(
+    dockFitRect(rect, "bottom-right", {
+      width: 172,
+      height: 131,
+      dx: 5,
+      bleed: 10,
+    }),
+    {
+      x: 1006 + 5,
+      y: 354 + 440 + 10 - 131,
+      width: 172,
+      height: 131,
+    },
+  );
+  // Top corner with dx + bleed: bleeds 10px above rect.y.
+  assertEquals(
+    dockFitRect(rect, "top-left", {
+      width: 172,
+      height: 131,
+      dx: 5,
+      bleed: 10,
+    }),
+    {
+      x: 1006 + 5,
+      y: 354 - 10,
+      width: 172,
+      height: 131,
+    },
+  );
+  // Full-width bubble (dx = -10, width = 280): extends 10px past both sides of rect.
+  assertEquals(
+    dockFitRect(rect, "bottom-right", {
+      width: 280,
+      height: 270,
+      dx: -10,
+      bleed: 10,
+    }),
+    {
+      x: 1006 - 10,
+      y: 354 + 440 + 10 - 270,
+      width: 280,
+      height: 270,
+    },
+  );
   // A top corner: from the top-left.
   assertEquals(dockFitRect(rect, "top-left", extent), {
     x: 1006,
@@ -393,6 +465,47 @@ Deno.test("dock fit: the window's rectangle, anchored at the companion's corner"
 Deno.test("dock fit: a page's ask is checked", () => {
   const extent = { width: 177, height: 129 };
   assertEquals(dockFitFrom({ fit: true, extent }), { fit: true, extent });
+  assertEquals(
+    dockFitFrom({
+      fit: true,
+      extent: { width: 172, height: 131, dx: 5, bleed: 10 },
+    }),
+    {
+      fit: true,
+      extent: { width: 172, height: 131, dx: 5, bleed: 10 },
+    },
+  );
+  assertEquals(
+    dockFitFrom({
+      fit: true,
+      extent: { width: 280, height: 270, dx: -10, bleed: 10 },
+    }),
+    {
+      fit: true,
+      extent: { width: 280, height: 270, dx: -10, bleed: 10 },
+    },
+  );
+  assertEquals(
+    typeof dockFitFrom({
+      fit: true,
+      extent: { width: 172, height: 131, dx: -11 },
+    }),
+    "string",
+  );
+  assertEquals(
+    typeof dockFitFrom({
+      fit: true,
+      extent: { width: 172, height: 131, bleed: 11 },
+    }),
+    "string",
+  );
+  assertEquals(
+    typeof dockFitFrom({
+      fit: true,
+      extent: { width: 172, height: 131, bleed: -1 },
+    }),
+    "string",
+  );
   assertEquals(dockFitFrom({ fit: true }), { fit: true });
   assertEquals(dockFitFrom({ fit: true, extent: null }), { fit: true });
   // Off: the extent does not matter.

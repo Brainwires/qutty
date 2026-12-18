@@ -126,14 +126,27 @@ export function dockRect(
   viewport: { readonly width: number; readonly height: number },
   tile: DockBox | null = null,
 ): DockRect | null {
-  const inset = tile ? DOCK_INSET : 0;
-  const bound = {
-    left: Math.max(0, tile?.left ?? 0) + inset,
-    top: Math.max(0, tile?.top ?? 0) + inset,
-    right: Math.min(viewport.width, tile?.right ?? viewport.width) - inset,
-    bottom: Math.min(viewport.height, tile?.bottom ?? viewport.height) -
-      inset,
-  };
+  let bound: DockBox;
+  if (tile) {
+    // Keep DOCK_INSET inside interior tile borders (splits, web toolbars), without double-insetting
+    // outer edges of a tile that is already inset from the viewport by its layout gap.
+    const tLeft = Math.max(0, tile.left);
+    const tTop = Math.max(0, tile.top);
+    const tRight = Math.min(viewport.width, tile.right);
+    const tBottom = Math.min(viewport.height, tile.bottom);
+    const edgeIn = (t: number, vp: number) =>
+      t - vp > DOCK_INSET ? t + DOCK_INSET : Math.max(t, vp + DOCK_INSET);
+    const edgeOut = (t: number, vp: number) =>
+      vp - t > DOCK_INSET ? t - DOCK_INSET : Math.min(t, vp - DOCK_INSET);
+    bound = {
+      left: edgeIn(tLeft, 0),
+      top: edgeIn(tTop, 0),
+      right: edgeOut(tRight, viewport.width),
+      bottom: edgeOut(tBottom, viewport.height),
+    };
+  } else {
+    bound = { left: 0, top: 0, right: viewport.width, bottom: viewport.height };
+  }
   const width = Math.ceil(overlay.right) - Math.floor(overlay.left);
   let left: number;
   let right: number;
@@ -350,53 +363,88 @@ export function dockCardRadius(width: number, height: number): number {
 }
 
 /**
- * How much of the dock's rectangle (`frame`) the glass card round `parts` takes, from the
- * companion's corner: as wide as the card's right edge and as tall as its edge farthest from the
- * corner's (its top in a bottom corner), in whole pixels, within `frame`.
- *
- * `view` is the dock window's page (its client box) and `pad` the room the window has round the
- * dock's rectangle ({@linkcode DOCK_SHADOW_PAD}, or none): the rectangle starts `pad` in from the
- * page's left edge and from the edge of its corner (the bottom, or the top in a top corner), which
- * the window is cut from. `null`: nothing is drawn.
+ * How much of the dock's rectangle the glass card takes, and where it sits relative to the
+ * overlay's corner:
+ * - `dx`: horizontal offset of the card's left edge from `rect.x` (CSS px; positive trims empty
+ *   left space when idle, negative down to `-DOCK_FIT_PAD` lets a full-width bubble bleed left of
+ *   the overlay). Default `0`.
+ * - `bleed`: outward vertical bleed of the card past the overlay's corner edge (CSS px, up to
+ *   `DOCK_FIT_PAD`, so the companion sits at the exact same screen Y as the inline glass card).
+ *   Default `0`.
+ */
+export interface DockFitExtent extends DockSize {
+  readonly dx?: number;
+  readonly bleed?: number;
+}
+
+/**
+ * How much of the dock's rectangle (`frame`) the glass card round `parts` (measured in
+ * overlay-local CSS px relative to the overlay's top-left) takes, plus its horizontal offset
+ * (`dx`) and outward vertical `bleed` from the overlay's corner edge, in whole pixels. Matches
+ * the in-window inline glass card (`useInlineGlass`) so switching between web and non-web tiles
+ * keeps identical card size and screen position. `null`: nothing is drawn.
  */
 export function dockFitExtent(
-  view: DockBox,
+  overlayHeight: number,
   parts: readonly DockBox[],
   corner: CompanionCorner,
   frame: DockSize,
-  pad = 0,
-): DockSize | null {
+): DockFitExtent | null {
   const card = dockCardBox(parts);
   if (!card) return null;
-  const far = corner.startsWith("top")
-    ? card.bottom - (view.top + pad)
-    : view.bottom - pad - card.top;
+  const maxDx = Math.max(0, Math.floor(frame.width) - 1);
+  const dx = Math.max(-DOCK_FIT_PAD, Math.min(maxDx, Math.floor(card.left)));
+  const maxRight = Math.floor(frame.width) + DOCK_FIT_PAD;
+  const right = Math.min(maxRight, Math.ceil(card.right));
+  const bleed = corner.startsWith("top")
+    ? Math.max(0, Math.min(DOCK_FIT_PAD, Math.ceil(-card.top)))
+    : Math.max(
+      0,
+      Math.min(DOCK_FIT_PAD, Math.ceil(card.bottom - overlayHeight)),
+    );
+  const rawH = corner.startsWith("top")
+    ? Math.ceil(card.bottom) + bleed
+    : Math.ceil(overlayHeight - card.top) + bleed;
   const fit = (n: number, max: number) =>
     Math.min(Math.max(MIN_FIT, Math.ceil(n)), Math.floor(max));
   return {
-    width: fit(card.right - (view.left + pad), frame.width),
-    height: fit(far, frame.height),
+    width: fit(right - dx, maxRight - dx),
+    height: fit(rawH, frame.height + bleed + DOCK_FIT_PAD),
+    dx,
+    bleed,
   };
 }
 
 /**
- * The dock window's rectangle in the workspace window's page when fitted: `extent` of `rect`, from
- * its left edge and the edge of `corner` (the bottom in a bottom corner), within `rect`, and `pad`
- * more on every side (the card's shadow). With no `extent` (the dock is hidden, or its page has
- * not measured yet) a 1 x 1 window in that corner, so nothing shows.
+ * The dock window's rectangle in the workspace window's page when fitted: `extent` of `rect`,
+ * shifted horizontally by `extent.dx` and bleeding outward from the corner edge by `extent.bleed`,
+ * plus `pad` more on every side (the card's shadow). With no `extent` (the dock is hidden, or its
+ * page has not measured yet) a 1 x 1 window in that corner, so nothing shows.
  */
 export function dockFitRect(
   rect: DockRect,
   corner: CompanionCorner,
-  extent: DockSize | null,
+  extent: DockFitExtent | null,
   pad = 0,
 ): DockRect {
-  const width = Math.min(rect.width, Math.max(1, extent?.width ?? 1));
-  const height = Math.min(rect.height, Math.max(1, extent?.height ?? 1));
-  const y = corner.startsWith("top") ? rect.y : rect.y + rect.height - height;
+  const hasOffsets = extent !== null &&
+    (extent.dx !== undefined || extent.bleed !== undefined);
+  const dx = extent?.dx === undefined
+    ? 0
+    : Math.max(-DOCK_FIT_PAD, Math.min(Math.max(0, rect.width - 1), extent.dx));
+  const bleed = extent?.bleed === undefined
+    ? 0
+    : Math.max(0, Math.min(DOCK_FIT_PAD, extent.bleed));
+  const maxW = hasOffsets ? rect.width + DOCK_FIT_PAD - dx : rect.width;
+  const maxH = hasOffsets ? rect.height + bleed + DOCK_FIT_PAD : rect.height;
+  const width = Math.min(maxW, Math.max(1, extent?.width ?? 1));
+  const height = Math.min(maxH, Math.max(1, extent?.height ?? 1));
+  const y = corner.startsWith("top")
+    ? rect.y - bleed
+    : rect.y + rect.height + bleed - height;
   const p = extent ? pad : 0;
   return {
-    x: rect.x - p,
+    x: rect.x + dx - p,
     y: y - p,
     width: width + 2 * p,
     height: height + 2 * p,
@@ -411,7 +459,7 @@ export interface CompanionDockFit {
    */
   readonly fit: boolean;
   /** What the page shows now ({@linkcode dockFitExtent}); none while it shows nothing. */
-  readonly extent?: DockSize;
+  readonly extent?: DockFitExtent;
   /**
    * The room round it for the card's shadow ({@linkcode DOCK_SHADOW_PAD}; CSS px, at most
    * {@linkcode DOCK_INSET}): the page lays the dock's rectangle out that far in from the window's
@@ -446,9 +494,34 @@ export function dockFitFrom(
   if (typeof e !== "object" || !size(e.width) || !size(e.height)) {
     return "extent must be { width, height }";
   }
+  let dx: number | undefined;
+  if (e.dx !== undefined && e.dx !== null) {
+    if (
+      typeof e.dx !== "number" || !Number.isFinite(e.dx) ||
+      e.dx < -DOCK_FIT_PAD || e.dx > COORD_LIMIT
+    ) {
+      return `extent.dx must be a number from ${-DOCK_FIT_PAD} to ${COORD_LIMIT}`;
+    }
+    dx = e.dx;
+  }
+  let bleed: number | undefined;
+  if (e.bleed !== undefined && e.bleed !== null) {
+    if (
+      typeof e.bleed !== "number" || !Number.isFinite(e.bleed) ||
+      e.bleed < 0 || e.bleed > DOCK_FIT_PAD
+    ) {
+      return `extent.bleed must be a number from 0 to ${DOCK_FIT_PAD}`;
+    }
+    bleed = e.bleed;
+  }
   return {
     fit: true,
-    extent: { width: e.width, height: e.height },
+    extent: {
+      width: e.width,
+      height: e.height,
+      ...(dx === undefined ? {} : { dx }),
+      ...(bleed === undefined ? {} : { bleed }),
+    },
     ...withPad,
   };
 }

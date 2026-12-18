@@ -39,6 +39,7 @@ import {
   type DockBox,
   dockCardBox,
   dockCardRadius,
+  type DockFitExtent,
   dockFitExtent,
   type DockSize,
 } from "../../lib/companion/dock.ts";
@@ -55,10 +56,12 @@ import { DRAGGING, followLayout } from "./use-floating-window.ts";
 
 /** The custom property the dock's overlay takes its width from while its window is fitted. */
 const FRAME_WIDTH = "--dock-frame-width";
-/** The room the fitted window has round the dock's rectangle (the card's shadow). */
+/** The room the fitted window has round the card (its drop shadow). */
 const PAD = "--dock-pad";
-/** The room inside the card round what it holds. */
-const CARD_PAD = "--dock-card-pad";
+/** Horizontal offset of the card's left edge from the overlay's left edge (trimmed by the fitted window). */
+const DX = "--dock-dx";
+/** Outward vertical bleed of the card past the overlay's corner edge (matches inline glass card). */
+const BLEED = "--dock-bleed";
 /** The most the card's corners may be rounded for its size (lib/companion/dock.ts). */
 const RADIUS_CAP = "--dock-card-radius-cap";
 
@@ -172,16 +175,22 @@ function partBoxes(
   return boxes;
 }
 
-/** What the page under `root` draws now, and the window's page box. */
+/** What the page under `root` draws now, in overlay-local CSS px (same origin as `useInlineGlass`). */
 function measure(
   root: Element,
-): { view: DockBox; parts: DockBox[] } | null {
+): {
+  view: DockBox;
+  overlay: DOMRect;
+  parts: DockBox[];
+} | null {
   const overlay = root.querySelector(".companion-overlay");
   if (!overlay) return null;
   const doc = root.ownerDocument.documentElement;
+  const o = overlay.getBoundingClientRect();
   return {
     view: { left: 0, top: 0, right: doc.clientWidth, bottom: doc.clientHeight },
-    parts: partBoxes(overlay),
+    overlay: o,
+    parts: partBoxes(overlay, o),
   };
 }
 
@@ -190,10 +199,15 @@ function drawnExtent(
   root: Element,
   corner: CompanionCorner,
   frame: DockSize,
-  pad: number,
-): DockSize | null {
+): DockFitExtent | null {
   const m = measure(root);
-  return m ? dockFitExtent(m.view, m.parts, corner, frame, pad) : null;
+  return m ? dockFitExtent(m.overlay.height, m.parts, corner, frame) : null;
+}
+
+/** Apply `extent`'s overlay positioning offsets on `root` so the card aligns flush with the fitted window. */
+function applyExtentVars(root: HTMLElement, extent: DockFitExtent): void {
+  root.style.setProperty(DX, `${extent.dx ?? 0}px`);
+  root.style.setProperty(BLEED, `${extent.bleed ?? DOCK_FIT_PAD}px`);
 }
 
 /**
@@ -218,16 +232,19 @@ function placeCard(
     card.removeAttribute(PLACED);
     return;
   }
+  const left = m.overlay.left + box.left;
+  const top = m.overlay.top + box.top;
+  const bottom = m.overlay.top + box.bottom;
   const width = box.right - box.left;
   const height = box.bottom - box.top;
-  s.left = `${box.left}px`;
+  s.left = `${left}px`;
   s.width = `${width}px`;
   s.height = `${height}px`;
   if (corner.startsWith("top")) {
-    s.top = `${box.top - m.view.top}px`;
+    s.top = `${top - m.view.top}px`;
     s.removeProperty("bottom");
   } else {
-    s.bottom = `${m.view.bottom - box.bottom}px`;
+    s.bottom = `${m.view.bottom - bottom}px`;
     s.removeProperty("top");
   }
   s.setProperty(RADIUS_CAP, `${dockCardRadius(width, height)}px`);
@@ -310,19 +327,21 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
   const shownRef = useRef(shown);
   shownRef.current = shown;
 
-  // The overlay keeps the dock's whole width while the window is cut to less of it, inset by the
-  // shadow's room and the card's.
+  // The overlay keeps the dock's whole width while the window is cut to the card's exact bounds.
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
     if (card && frame) {
       el.style.setProperty(FRAME_WIDTH, `${frame.width}px`);
       el.style.setProperty(PAD, `${pad}px`);
-      el.style.setProperty(CARD_PAD, `${DOCK_FIT_PAD}px`);
+      if (!el.style.getPropertyValue(BLEED)) {
+        el.style.setProperty(BLEED, `${DOCK_FIT_PAD}px`);
+      }
     } else {
       el.style.removeProperty(FRAME_WIDTH);
       el.style.removeProperty(PAD);
-      el.style.removeProperty(CARD_PAD);
+      el.style.removeProperty(DX);
+      el.style.removeProperty(BLEED);
     }
   }, [card, frame?.width, pad]);
 
@@ -336,8 +355,9 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
       const { corner, frame: f, pad: p, plan: b } = latest.current;
       const el = root.current;
       const extent = shownRef.current && el && corner && f
-        ? drawnExtent(el, corner, f, p)
+        ? drawnExtent(el, corner, f)
         : null;
+      if (el && extent) applyExtentVars(el, extent);
       await backend.companionDockFit(
         extent ? { fit: true, extent, pad: p } : { fit: true, pad: p },
       );
@@ -388,12 +408,20 @@ export function useDockGlass(opts: UseDockGlassOptions): DockGlass {
         return overlay ? [overlay, ...drawnParts(overlay)] : [];
       },
       () => {
+        // The window follows the pointer while its companion is dragged: a fit or offset change
+        // would shift the companion under the pointer. The drag's end looks again.
+        if (el.querySelector(`.companion-overlay[${DRAGGING}]`)) {
+          placeCard(el, corner, native);
+          return;
+        }
+        const extent = drawnExtent(el, corner, frame);
+        if (extent) applyExtentVars(el, extent);
         placeCard(el, corner, native);
-        // The window follows the pointer while its companion is dragged: a fit would put it
-        // back in its place. The drag's end looks again.
-        if (el.querySelector(`.companion-overlay[${DRAGGING}]`)) return;
-        const extent = drawnExtent(el, corner, frame, pad);
-        const key = extent ? `${extent.width}x${extent.height}+${pad}` : "";
+        const key = extent
+          ? `${extent.dx ?? 0},${
+            extent.bleed ?? 0
+          },${extent.width}x${extent.height}+${pad}`
+          : "";
         const shrunk = globalThis.innerWidth <= 2 ||
           globalThis.innerHeight <= 2;
         if (key === last && !shrunk) return;

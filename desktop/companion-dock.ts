@@ -40,6 +40,7 @@ import {
   type CompanionDockRequest,
   type CompanionDockState,
   dockDropPoint,
+  type DockFitExtent,
   dockFitRect,
   type DockPoint,
   type DockRect,
@@ -173,7 +174,7 @@ interface Dock {
   /** Its page draws its glass card: the window is fitted to what it shows. */
   fit: boolean;
   /** What the page shows while shown (`null`: hidden, or not measured since it showed). */
-  extent: DockSize | null;
+  extent: DockFitExtent | null;
   /** The room the fitted window has round the card (its shadow). */
   pad: number;
   /** Stop following the workspace window and the dock's window. */
