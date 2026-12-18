@@ -23,6 +23,10 @@
     subscription access, isn't signed in, isn't installed, hits a usage limit,
     or can't reach Ollama — pointing users directly to **Settings → Companion →
     Brain** to switch harnesses.
+  - Fixed the companion glass card (`app/companion/use-dock-glass.ts`) to
+    measure wide SVG body bounds (`.companion-bead`, e.g. Puppy/Mooey floppy
+    ears and Kitten whiskers) and the `.companion-status` dot so nothing
+    overflows past the edges of the card when collapsed.
 
 ## 0.12.1 — 2026-12-17
 

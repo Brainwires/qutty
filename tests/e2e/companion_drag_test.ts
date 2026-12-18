@@ -13,6 +13,7 @@
 
 import { assert, assertEquals } from "@std/assert";
 import { type App, suite, waitFor } from "./harness.ts";
+import { pickLook } from "./look_helpers.ts";
 import { press } from "./pointer_helpers.ts";
 import type { CompanionCorner } from "../../lib/companion/protocol.ts";
 
@@ -328,6 +329,34 @@ suite("companion drag", (test) => {
     );
     assertEquals((await app.settings()).companion.corner, "bottom-left");
     assertEquals(await app.exists(INPUT), false, "card drag did not open chat");
+
+    // Wide looks (Puppy's floppy ears) and the status dot stay cleanly inside the glass card.
+    await pickLook(app, "puppy");
+    await waitFor(
+      () =>
+        app.eval((o: string) => {
+          const g = document.querySelector<HTMLElement>(
+            `${o} [data-testid=companion-glass][data-placed]`,
+          );
+          const bead = document.querySelector<SVGGElement>(
+            `${o} .companion-puppy`,
+          );
+          const status = document.querySelector<HTMLElement>(
+            `${o} [data-testid=companion-status]`,
+          );
+          if (!g || !bead || !status) return false;
+          const gr = g.getBoundingClientRect();
+          const br = bead.getBoundingClientRect();
+          const sr = status.getBoundingClientRect();
+          return gr.left <= br.left - 4 &&
+            gr.right >= br.right + 4 &&
+            gr.right >= sr.right + 4 &&
+            gr.top <= br.top - 4 &&
+            gr.bottom >= br.bottom + 4;
+        }, OVERLAY),
+      3000,
+      "glass card encloses Puppy ears and status dot without overflow",
+    );
   });
 
   test("in its dock over a web tile: the eyes follow the OS pointer across the web page and ignore other apps", async (app) => {
