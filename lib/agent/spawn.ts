@@ -150,7 +150,7 @@ export function codexAgentLaunch(
     os,
     () => codexAgentArgv(cfg),
     cfg.codex,
-    ["app-server"],
+    ["app-server", ...(cfg.extraArgs ?? [])],
     cfg.env,
     get,
   );

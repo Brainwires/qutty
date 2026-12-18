@@ -29,6 +29,9 @@ import {
   companionName,
   type CompanionSettings,
   DEFAULT_COMPANION_NAME,
+  type HarnessBrainEngine,
+  isHarnessBrainEngine,
+  isHarnessModelName,
 } from "../../lib/companion/settings.ts";
 import { ANTHROPIC_MODELS } from "../../lib/companion/anthropic-provider.ts";
 import { hasTools, type OllamaStatus } from "../../lib/ollama/cli.ts";
@@ -75,8 +78,21 @@ function modeHint(
 
 const ENGINE_LABEL: Record<BrainEngine, string> = {
   claude: "Claude Code",
+  antigravity: "Antigravity",
+  gemini: "Gemini CLI",
+  codex: "Codex",
+  opencode: "OpenCode",
+  goose: "Goose",
   ollama: "Ollama",
   anthropic: "API key",
+};
+
+const HARNESS_MODEL_PLACEHOLDER: Record<HarnessBrainEngine, string> = {
+  antigravity: "Antigravity default (e.g. Gemini Neon)",
+  gemini: "Gemini CLI default (e.g. gemini-2.5-pro)",
+  codex: "Codex default (e.g. gpt-5.4)",
+  opencode: "OpenCode default (e.g. provider/model)",
+  goose: "Goose default",
 };
 
 /** What each brain is, for the companion called `name`. */
@@ -84,6 +100,16 @@ function engineHint(engine: BrainEngine, name: string): string {
   switch (engine) {
     case "claude":
       return "Headless Claude Code with your own login.";
+    case "antigravity":
+      return "Headless Antigravity (`agy acp`, e.g. Gemini Neon) with your own login and Qutty's Hub MCP tools.";
+    case "gemini":
+      return "Headless Gemini CLI (`gemini --acp`) with your own login and Qutty's Hub MCP tools.";
+    case "codex":
+      return "Headless Codex (`codex app-server`) with your own login and Qutty's Hub MCP tools.";
+    case "opencode":
+      return "Headless OpenCode (`opencode acp`) with your own login and Qutty's Hub MCP tools.";
+    case "goose":
+      return "Headless Goose (`goose acp`) with your own login and Qutty's Hub MCP tools.";
     case "ollama":
       return "A local Ollama model on this computer; it calls the hub's tools itself.";
     case "anthropic":
@@ -425,7 +451,11 @@ function BrainChoice(props: {
     <>
       <div class="field">
         <span class="field-label">Brain runs on</span>
-        <div class="segmented" role="radiogroup" aria-label="Brain runs on">
+        <div
+          class="segmented segmented-wrap"
+          role="radiogroup"
+          aria-label="Brain runs on"
+        >
           {BRAIN_ENGINES.map((e) => (
             <button
               type="button"
@@ -454,7 +484,16 @@ function BrainChoice(props: {
       {settings.engine === "anthropic" && props.backend && (
         <AnthropicKey backend={props.backend} />
       )}
-      {settings.engine !== "ollama"
+      {isHarnessBrainEngine(settings.engine)
+        ? (
+          <HarnessModelField
+            engine={settings.engine}
+            model={settings.harnessModel}
+            disabled={disabled}
+            onChange={(harnessModel) => onChange({ harnessModel })}
+          />
+        )
+        : settings.engine !== "ollama"
         ? (
           <label class="field">
             <span class="field-label">Model</span>
@@ -519,5 +558,50 @@ function BrainChoice(props: {
           </label>
         )}
     </>
+  );
+}
+
+/** Optional model override for CLI harness companion brains (empty = CLI's own default model). */
+function HarnessModelField(props: {
+  engine: HarnessBrainEngine;
+  model: string;
+  disabled: boolean;
+  onChange(model: string): void;
+}) {
+  const [draft, setDraft] = useState(props.model);
+  useEffect(() => setDraft(props.model), [props.model]);
+  const save = () => {
+    const trimmed = draft.trim();
+    if (!isHarnessModelName(trimmed)) {
+      setDraft(props.model);
+      return;
+    }
+    setDraft(trimmed);
+    if (trimmed !== props.model) props.onChange(trimmed);
+  };
+  return (
+    <label class="field">
+      <span class="field-label">Model (optional)</span>
+      <input
+        type="text"
+        class="font-custom"
+        data-testid="setting-companion-harness-model"
+        placeholder={HARNESS_MODEL_PLACEHOLDER[props.engine]}
+        value={draft}
+        disabled={props.disabled}
+        spellcheck={false}
+        autocomplete="off"
+        onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") save();
+        }}
+      />
+      <span class="field-hint">
+        Leave blank to use{" "}
+        {ENGINE_LABEL[props.engine]}'s configured default model, or enter a
+        model ID to override it.
+      </span>
+    </label>
   );
 }

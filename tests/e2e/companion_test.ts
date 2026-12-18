@@ -648,6 +648,7 @@ suite("companion", (test) => {
       brain: false,
       engine: "claude",
       model: "",
+      harnessModel: "",
       ollamaModel: "",
       lively: true,
       nightSleepy: true,

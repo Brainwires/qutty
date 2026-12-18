@@ -37,6 +37,8 @@ export interface CodexAgentOptions {
   codex?: string;
   /** Qutty's version (the client info Codex logs). */
   version?: string;
+  /** Extra CLI flags passed to `codex app-server` (e.g. `-c mcp_servers.qutty.…`). */
+  extraArgs?: readonly string[];
 }
 
 /** Codex as an {@linkcode AgentAdapter}. */
@@ -128,7 +130,11 @@ export class CodexAgentAdapter implements AgentAdapter {
     this.#client = client;
     this.#proc = await startAgentProcess(
       codexAgentLaunch(
-        { codex, env: this.#opts.env },
+        {
+          codex,
+          env: this.#opts.env,
+          ...(this.#opts.extraArgs ? { extraArgs: this.#opts.extraArgs } : {}),
+        },
         Deno.build.os,
         envGet,
       ),

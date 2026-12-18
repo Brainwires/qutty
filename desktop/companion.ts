@@ -23,6 +23,7 @@ import { joinLike } from "../lib/os-path.ts";
 import {
   anthropicCompanionBrain,
   ClaudeCodeBrain,
+  harnessCompanionBrain,
   ollamaCompanionBrain,
 } from "./companion-brain.ts";
 import { ANTHROPIC_MODELS } from "../lib/companion/anthropic-provider.ts";
@@ -46,6 +47,7 @@ import {
   type BrainEngine,
   companionName,
   DEFAULT_COMPANION_NAME,
+  isHarnessBrainEngine,
 } from "../lib/companion/settings.ts";
 import type {
   CompanionStatus,
@@ -172,12 +174,27 @@ export interface BrainConfig {
 
 /** The label Settings shows for a brain choice. */
 function adapterLabel(engine: BrainEngine, model: string | undefined): string {
-  if (engine === "ollama") return `Ollama (${model ?? "no model"})`;
-  if (engine === "anthropic") {
-    const id = ANTHROPIC_MODELS[(model ?? "") as keyof typeof ANTHROPIC_MODELS];
-    return `Anthropic API (${id ?? ANTHROPIC_MODELS[""]})`;
+  switch (engine) {
+    case "ollama":
+      return `Ollama (${model ?? "no model"})`;
+    case "anthropic": {
+      const id =
+        ANTHROPIC_MODELS[(model ?? "") as keyof typeof ANTHROPIC_MODELS];
+      return `Anthropic API (${id ?? ANTHROPIC_MODELS[""]})`;
+    }
+    case "antigravity":
+      return model ? `Antigravity (${model})` : "Antigravity";
+    case "gemini":
+      return model ? `Gemini CLI (${model})` : "Gemini CLI";
+    case "codex":
+      return model ? `Codex (${model})` : "Codex";
+    case "opencode":
+      return model ? `OpenCode (${model})` : "OpenCode";
+    case "goose":
+      return model ? `Goose (${model})` : "Goose";
+    default:
+      return "Claude Code";
   }
-  return "Claude Code";
 }
 
 /** The companion's runtime, identity, audit log and page round trips. */
@@ -194,6 +211,8 @@ export class CompanionHost {
   #model: string | undefined;
   #engine: BrainEngine = "claude";
   #name: string = DEFAULT_COMPANION_NAME;
+  /** Companion hub environment (`QUTTY_SOCK` on Unix; TCP + token on Windows), populated on `start()`. */
+  #mcpEnv: Record<string, string> = {};
   /**
    * Settings → Companion → Tools, as the page last sent them (the hub's handler enforces them).
    * Until a page has, the shipped defaults: the stricter side.
@@ -239,6 +258,16 @@ export class CompanionHost {
             cfg.name,
           );
         }
+        if (cfg.engine && isHarnessBrainEngine(cfg.engine)) {
+          return harnessCompanionBrain({
+            engine: cfg.engine,
+            cwd: joinLike(opts.quttyDir, "companion"),
+            mcpShim: opts.mcpShim,
+            env: this.#mcpEnv,
+            ...(cfg.model ? { model: cfg.model } : {}),
+            ...(cfg.name ? { name: cfg.name } : {}),
+          });
+        }
         return new ClaudeCodeBrain({
           mcpConfig: cfg.mcpConfig,
           cwd: joinLike(opts.quttyDir, "companion"),
@@ -276,6 +305,7 @@ export class CompanionHost {
     ensureDir(dir, 0o700);
     chmodPath(dir, 0o700);
     const env = this.#opts.listen(this.socket);
+    this.#mcpEnv = env ?? { QUTTY_SOCK: this.socket };
     chmodPath(dir, 0o300); // traversable, not listable
     writeFileAtomic(
       this.mcpConfig,

@@ -479,6 +479,16 @@ export function createDemoHub(
             ? `Demo brain (Ollama ${model || "?"})`
             : engine === "anthropic"
             ? `Demo brain (Anthropic API ${model || "default"})`
+            : engine === "antigravity"
+            ? `Demo brain (Antigravity${model ? ` ${model}` : ""})`
+            : engine === "gemini"
+            ? `Demo brain (Gemini CLI${model ? ` ${model}` : ""})`
+            : engine === "codex"
+            ? `Demo brain (Codex${model ? ` ${model}` : ""})`
+            : engine === "opencode"
+            ? `Demo brain (OpenCode${model ? ` ${model}` : ""})`
+            : engine === "goose"
+            ? `Demo brain (Goose${model ? ` ${model}` : ""})`
             : "Demo brain",
         );
         runtime.setEnabled(enabled);

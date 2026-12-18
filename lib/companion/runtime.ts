@@ -229,14 +229,19 @@ export class CompanionRuntime {
     return false;
   }
 
-  /** The brain could not start: the waiting user lines get the reason; messages wait. */
+  /** The brain could not start: the waiting user lines get a friendly reason; messages wait. */
   #failed(reason: string): void {
     this.#failedAt = this.#opts.now?.() ?? Date.now();
     this.#setState("error", reason);
+    const bubble = friendlyBrainError(
+      this.#adapter,
+      reason,
+      `I couldn't start: ${reason}`,
+    );
     for (const input of this.#inputs.splice(0)) {
       this.#end(
         { id: input.turn, source: "user", text: "", mail: [] },
-        `I couldn't start: ${reason}`,
+        bubble,
         true,
       );
     }
@@ -291,13 +296,16 @@ export class CompanionRuntime {
           });
         }
         return;
-      case "turnEnd":
+      case "turnEnd": {
         if (!turn) return;
         this.#turn = undefined;
-        this.#end(turn, e.text || turn.text, e.isError);
+        const raw = e.text || turn.text;
+        const out = e.isError ? friendlyBrainError(this.#adapter, raw) : raw;
+        this.#end(turn, out, e.isError);
         this.#setState("ready");
         this.#pump();
         return;
+      }
       case "log":
         this.#opts.log?.(e.message);
         return;
@@ -382,3 +390,49 @@ export class CompanionRuntime {
 }
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
+
+/**
+ * Turn raw CLI / API access, auth, install, or quota errors into a concise, friendly companion
+ * bubble message pointing the user to **Settings → Companion → Brain** so they can switch
+ * harnesses immediately. Unrecognized errors fall back to `fallback ?? raw`.
+ */
+export function friendlyBrainError(
+  adapter: string,
+  raw: string,
+  fallback?: string,
+): string {
+  const who = adapter || "the selected harness";
+  const text = raw.trim();
+  const lower = text.toLowerCase();
+  if (
+    /organization has disabled|subscription access|disabled .*access|does not have access|access denied|permission denied|forbidden|\b403\b/
+      .test(lower)
+  ) {
+    return `I don't have access to ${who} right now. Switch to another harness in Settings → Companion → Brain, or check your ${who} account.`;
+  }
+  if (
+    /not logged in|authentication required|unauthenticated|unauthorized|invalid api key|no anthropic api key|please log ?in|sign in|missing .*api key|invalid_api_key|\b401\b/
+      .test(lower)
+  ) {
+    return `${who} isn't signed in yet. Sign in to ${who}, or switch to another harness in Settings → Companion → Brain.`;
+  }
+  if (
+    /is not installed|not found on path|enoent|no `[^`]+` on path/.test(lower)
+  ) {
+    return `${who} is not installed on this computer yet. Install it, or pick another harness in Settings → Companion → Brain.`;
+  }
+  if (
+    /rate limit|usage limit|quota|credit balance|insufficient_quota|billing|\b429\b/
+      .test(lower)
+  ) {
+    return `${who} hit its usage limit right now. Try again shortly, or switch harnesses in Settings → Companion → Brain.`;
+  }
+  if (
+    /no ollama answers|no ollama model is chosen|ollama has no model/.test(
+      lower,
+    )
+  ) {
+    return `I can't reach ${who} right now. Start Ollama and pick a tool-capable model, or switch harnesses in Settings → Companion → Brain.`;
+  }
+  return fallback ?? text;
+}
