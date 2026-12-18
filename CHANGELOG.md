@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.1 — 2026-12-18
+
+- **Companion Glass Card Stability:**
+  - Fixed brief width flicker on the companion's glass card during lively head
+    tilts (`data-expr="tilt"`) and Puppy/Kitten ear animations by computing
+    resting SVG bounds from leaf `getBBox()` mapped through `viewBox`
+    (`app/companion/use-dock-glass.ts`) and ignoring `animationend` /
+    `transitionend` events originating inside `.companion-avatar` or
+    `.companion-status` (`app/companion/use-floating-window.ts`).
+
 ## 0.13.0 — 2026-12-18
 
 - **Multi-Harness Companion Brain (Antigravity / Gemini Neon, Gemini CLI, Codex,

@@ -87,9 +87,69 @@ function showsSomething(e: Element): boolean {
 }
 
 /**
+ * Resting bounds of `.companion-bead` inside `squash`, computed from each leaf SVG shape's local
+ * `getBBox()` mapped through the SVG's `viewBox`. Immune to CSS transforms/animations on the head
+ * or ears (head tilt `rotate: 8deg`, Puppy/Kitten ear wiggles, hop, stretch, listening scale), so
+ * the glass card never flickers in width while the companion animates.
+ */
+function restingBeadBox(
+  squash: Element,
+  origin: { left: number; top: number },
+): DockBox | null {
+  const svg = squash.querySelector<SVGSVGElement>("svg.companion-avatar");
+  const bead = squash.querySelector<SVGGraphicsElement>(".companion-bead");
+  if (!svg || !bead) return null;
+  const sr = svg.getBoundingClientRect();
+  const vb = svg.viewBox?.baseVal;
+  if (
+    !vb || vb.width <= 0 || vb.height <= 0 || sr.width <= 0 || sr.height <= 0
+  ) {
+    const r = bead.getBoundingClientRect();
+    return {
+      left: r.left - origin.left,
+      top: r.top - origin.top,
+      right: r.right - origin.left,
+      bottom: r.bottom - origin.top,
+    };
+  }
+  const leaves = bead.matches("path, circle, ellipse, rect, polygon, polyline")
+    ? [bead]
+    : [
+      ...bead.querySelectorAll<SVGGraphicsElement>(
+        "path, circle, ellipse, rect, polygon, polyline",
+      ),
+    ];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const leaf of leaves) {
+    if (leaf.closest("defs, clipPath")) continue;
+    try {
+      const b = leaf.getBBox();
+      if (b.width <= 0 && b.height <= 0) continue;
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.width);
+      maxY = Math.max(maxY, b.y + b.height);
+    } catch { /* unrendered shape */ }
+  }
+  if (!Number.isFinite(minX)) return null;
+  const sx = sr.width / vb.width;
+  const sy = sr.height / vb.height;
+  return {
+    left: sr.left + (minX - vb.x) * sx - origin.left,
+    top: sr.top + (minY - vb.y) * sy - origin.top,
+    right: sr.left + (maxX - vb.x) * sx - origin.left,
+    bottom: sr.top + (maxY - vb.y) * sy - origin.top,
+  };
+}
+
+/**
  * Boxes of the overlay's drawn parts, optionally shifted by `origin` (for in-window overlay-local
- * placement). Also includes the SVG `.companion-bead` inside `.squash` so looks with wide ears,
- * horns, or whiskers extending past the SVG viewBox (Puppy, Mooey, Kitten) stay inside the card.
+ * placement). Also includes the resting SVG `.companion-bead` bounds inside `.squash` so looks
+ * with wide ears, horns, or whiskers extending past the SVG viewBox (Puppy, Mooey, Kitten) stay
+ * inside the card without flickering during head/ear animations.
  */
 function partBoxes(
   overlay: Element,
@@ -105,8 +165,8 @@ function partBoxes(
   for (const e of drawnParts(overlay).filter(showsSomething)) {
     boxes.push(toBox(e.getBoundingClientRect()));
     if (e.classList.contains("squash")) {
-      const bead = e.querySelector(".companion-bead");
-      if (bead) boxes.push(toBox(bead.getBoundingClientRect()));
+      const beadBox = restingBeadBox(e, origin);
+      if (beadBox) boxes.push(beadBox);
     }
   }
   return boxes;

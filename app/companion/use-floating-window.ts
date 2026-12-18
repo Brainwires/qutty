@@ -96,14 +96,19 @@ export function followLayout(
     attributes: true,
     attributeFilter: [DOCK_HIDDEN, DRAGGING],
   });
-  root.addEventListener("animationend", send);
-  root.addEventListener("transitionend", send);
+  const onMotionEnd = (ev: Event) => {
+    const target = ev.target as Element | null;
+    if (target?.closest(".companion-avatar, .companion-status")) return;
+    send();
+  };
+  root.addEventListener("animationend", onMotionEnd);
+  root.addEventListener("transitionend", onMotionEnd);
   globalThis.addEventListener("resize", send);
   return () => {
     resized?.disconnect();
     changed?.disconnect();
-    root.removeEventListener("animationend", send);
-    root.removeEventListener("transitionend", send);
+    root.removeEventListener("animationend", onMotionEnd);
+    root.removeEventListener("transitionend", onMotionEnd);
     globalThis.removeEventListener("resize", send);
   };
 }
