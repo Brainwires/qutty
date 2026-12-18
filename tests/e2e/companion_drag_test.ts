@@ -363,6 +363,40 @@ suite("companion drag", (test) => {
       3000,
       "glass card encloses Puppy ears and status dot (hoverable without grab cursor)",
     );
+
+    // Head tilt / ear animations must never cause the glass card to flicker narrower.
+    const stable = await app.eval((o: string) => {
+      const g = document.querySelector<HTMLElement>(
+        `${o} [data-testid=companion-glass]`,
+      )!;
+      const before = g.getBoundingClientRect();
+      const head = document.querySelector<SVGGElement>(
+        `${o} .companion-head`,
+      )!;
+      const ear = document.querySelector<SVGPathElement>(
+        `${o} .companion-puppy-ear.is-left`,
+      )!;
+      head.style.rotate = "8deg";
+      ear.style.transform = "rotate(7deg)";
+      // Force a full re-layout pass of the glass card while tilted/wiggling.
+      const probe = document.createElement("span");
+      document.querySelector(o)!.appendChild(probe);
+      probe.remove();
+      head.dispatchEvent(new Event("transitionend", { bubbles: true }));
+      ear.dispatchEvent(new Event("animationend", { bubbles: true }));
+      return {
+        before: { left: before.left, width: before.width },
+        after: {
+          left: g.getBoundingClientRect().left,
+          width: g.getBoundingClientRect().width,
+        },
+      };
+    }, OVERLAY);
+    assert(
+      Math.abs(stable.after.width - stable.before.width) < 0.5 &&
+        Math.abs(stable.after.left - stable.before.left) < 0.5,
+      `glass card flickered during tilt/ear wiggle: ${JSON.stringify(stable)}`,
+    );
   });
 
   test("in its dock over a web tile: the eyes follow the OS pointer across the web page and ignore other apps", async (app) => {
