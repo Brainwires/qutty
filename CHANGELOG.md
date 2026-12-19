@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.15.0 — 2026-12-19
+
+- **Real Jupyter Ecosystem Integration (`desktop/jupyter.ts`,
+  `app/jupyter-tile.tsx`, `lib/jupyter/`):**
+  - **Native `.ipynb` Notebook Tile:** Full `nbformat` v4 editor & runner with
+    Markdown/Code cells, `Shift+Enter` cell execution against real local
+    runtimes (`python3`, `deno`, `Rscript`, `bash`), `jupyter kernelspec list`
+    discovery, rich outputs (streams, tracebacks, PNG/SVG plots), **Strip
+    Outputs** for clean Git commits, **Export `.py`/`.ts`**, native file
+    browser, and OS `.ipynb` (`application/x-ipynb+json`) file association.
+  - **Managed JupyterLab & University JupyterHub:** Auto-discovers running local
+    Jupyter servers (`jupyter server list`), launches managed
+    `jupyter lab --no-browser` (or `uv tool run jupyterlab`) directly in a Qutty
+    Web Tile beside your terminal, and connects straight to department
+    JupyterHub instances.
+  - **One-Click Remote GPU Cluster (SSH Tunnel):** Builds and launches safe
+    `ssh -t -L` port-forwarded remote `jupyter lab` sessions for university
+    Slurm/GPU nodes.
+  - **Clean `.ipynb` Cell Diffs in Source Control (`app/scm-diff.tsx`):**
+    Automatic **Notebook Cells / Raw JSON** toggle filtering noisy
+    `execution_count` and base64 image churn during Git and PR review.
+- **University & CS Education Course Starter Packs
+  (`lib/workspace/course-packs.ts`, `app/start-hub.tsx`, `docs/education.md`):**
+  - Added 4 zero-account, 100% local-first multi-tile Course Starter Packs in
+    Start Hub and Command Palette (**CS 101 / Systems & OS**, **Databases & Web
+    Dev**, **Data Science & ML (Jupyter)**, **Distributed / Remote GPU Lab**)
+    with 1-click **Copy `.qutty.json`** for syllabi and GitHub Classroom repos.
+
 ## 0.14.0 — 2026-12-18
 
 - **Ghostty Parity — Complete Waves 1 & 2:**
