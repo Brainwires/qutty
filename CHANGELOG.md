@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.15.1 — 2026-12-19
+
+- **Jupyter Notebook Polish, Node.js & Separate Denext / Deno Kernels (#186):**
+  - **Fixed unintended background re-scans & layout shift:** Stabilized
+    `JupyterTileBody` discovery/load callbacks with refs so parent workspace
+    ticks never re-trigger kernel discovery or overwrite unsaved `.ipynb` edits,
+    and replaced the width-changing `"Refresh"` / `"Scanning…"` text button with
+    a fixed-width (`30px`) spinning `↻` icon button so the kernel dropdown never
+    shifts.
+  - **First-class Node.js (`node`) kernel support:** Auto-discovers `node`,
+    executes JavaScript cells directly via `node -e`, adds `.js` script export,
+    and adds a 1-click **+ Install Node.js Kernel (`tslab`)** helper in the
+    **JupyterLab & Hub** tab.
+  - **Separate Denext & stock Deno detection and execution:** Adds
+    `~/.denext/bin` to Finder-launched search paths, detects `denext` and stock
+    `deno` independently (never misreporting Denext's `3.0.0-denext.*` runtime
+    as stock Deno), executes Denext cells via `denext deno eval --no-lock`, and
+    provides separate 1-click JupyterLab kernel install buttons for Denext and
+    stock Deno.
+
 ## 0.15.0 — 2026-12-19
 
 - **Real Jupyter Ecosystem Integration (`desktop/jupyter.ts`,
