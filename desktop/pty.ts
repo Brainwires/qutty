@@ -389,8 +389,18 @@ function ensureAutoInjectDir(): string | null {
 const FALLBACK_BIN = [
   "/usr/local/bin",
   "/opt/homebrew/bin",
+  "/opt/homebrew/sbin",
+  "/usr/local/sbin",
+  "/Applications/Docker.app/Contents/Resources/bin",
+  "/opt/podman/bin",
+  "/Applications/Postgres.app/Contents/Versions/latest/bin",
+  "/opt/homebrew/opt/libpq/bin",
+  "/opt/homebrew/opt/mysql-client/bin",
+  "/opt/homebrew/opt/sqlite/bin",
   "/usr/bin",
+  "/usr/sbin",
   "/bin",
+  "/sbin",
 ];
 
 /**

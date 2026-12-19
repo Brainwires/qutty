@@ -11,6 +11,21 @@ import {
   sanitizeDbTile,
 } from "../lib/db/format.ts";
 import { createDemoDb } from "../lib/db/demo.ts";
+import {
+  buildDeleteRowSql,
+  buildExplainSql,
+  buildInsertRowSql,
+  buildTableBrowseSql,
+  buildTableCountSql,
+  buildTableDdlSql,
+  buildUpdateRowSql,
+  exportRowsAsMarkdown,
+  exportRowsAsSqlInserts,
+  formatSql,
+  parseCellInputValue,
+  parseDbConnectionUrl,
+  synthesizeTableDdl,
+} from "../lib/db/pro.ts";
 import { DbService } from "../desktop/db.ts";
 import { resolveProgram } from "../desktop/pty.ts";
 import { initialState, reduce } from "../lib/workspace/store.ts";
@@ -351,4 +366,139 @@ Deno.test("db: DbService validates SQLite connection and queries a real temp SQL
   } finally {
     await Deno.remove(tmpDir, { recursive: true }).catch(() => {});
   }
+});
+
+Deno.test("db pro: connection URL parser, SQL formatter, pagination, EXPLAIN, mutations & exporters", () => {
+  const pg = parseDbConnectionUrl(
+    "postgres://admin:s3cr3t@db.example.com:5433/prod_db?sslmode=require",
+  );
+  assertEquals(pg, {
+    engine: "postgres",
+    name: "prod_db (db.example.com)",
+    host: "db.example.com",
+    port: 5433,
+    database: "prod_db",
+    username: "admin",
+    password: "s3cr3t",
+    ssl: true,
+  });
+
+  const sq = parseDbConnectionUrl("sqlite:///tmp/local.db");
+  assertEquals(sq, {
+    engine: "sqlite",
+    name: "local.db",
+    filePath: "/tmp/local.db",
+  });
+
+  // sanitizeDbConnection keeps envTag + readOnly while still stripping passwords
+  const clean = sanitizeDbConnection({
+    id: "c-prod",
+    name: "Prod PG",
+    engine: "postgres",
+    host: "db.example.com",
+    password: "never-saved",
+    envTag: "prod",
+    readOnly: true,
+  });
+  assertEquals(clean?.envTag, "prod");
+  assertEquals(clean?.readOnly, true);
+  assertEquals("password" in (clean ?? {}), false);
+
+  const browse = buildTableBrowseSql({
+    table: "users",
+    engine: "postgres",
+    schema: "public",
+    limit: 50,
+    offset: 100,
+    filter: { column: "email", op: "contains", value: "ada" },
+    orderBy: { column: "id", dir: "desc" },
+  });
+  assertEquals(
+    browse,
+    `SELECT * FROM "public"."users" WHERE CAST("email" AS TEXT) ILIKE '%ada%' ORDER BY "id" DESC LIMIT 50 OFFSET 100;`,
+  );
+  assertEquals(
+    buildTableCountSql("users", "sqlite"),
+    'SELECT COUNT(*) AS total_rows FROM "users";',
+  );
+  assertMatch(buildTableDdlSql("users", "sqlite"), /sqlite_master/);
+  assertEquals(
+    buildExplainSql("SELECT * FROM users;", "sqlite"),
+    "EXPLAIN QUERY PLAN SELECT * FROM users;",
+  );
+  assertEquals(
+    buildExplainSql("SELECT * FROM users;", "postgres"),
+    "EXPLAIN (FORMAT TEXT) SELECT * FROM users;",
+  );
+
+  assertEquals(
+    buildUpdateRowSql({
+      table: "users",
+      engine: "postgres",
+      schema: "public",
+      pkColumns: ["id"],
+      pkValues: [1],
+      changes: [{ column: "name", value: "Ada O'Connor" }],
+    }),
+    `UPDATE "public"."users" SET "name" = 'Ada O''Connor' WHERE "id" = 1;`,
+  );
+  assertEquals(
+    buildInsertRowSql({
+      table: "users",
+      engine: "sqlite",
+      values: [
+        { column: "email", value: "a@b.dev" },
+        { column: "active", value: true },
+      ],
+    }),
+    `INSERT INTO "users" ("email", "active") VALUES ('a@b.dev', TRUE);`,
+  );
+  assertEquals(
+    buildDeleteRowSql({
+      table: "users",
+      engine: "mysql",
+      pkColumns: ["id"],
+      pkValues: [7],
+    }),
+    "DELETE FROM `users` WHERE `id` = 7;",
+  );
+
+  const pretty = formatSql(
+    "select id, 'from where' from users where active = true order by id limit 10",
+  );
+  assertMatch(
+    pretty,
+    /^SELECT id, 'from where'\nFROM users\nWHERE active = true\nORDER BY id\nLIMIT 10$/,
+  );
+
+  const sqlOut = exportRowsAsSqlInserts(
+    "users",
+    "sqlite",
+    ["id", "name"],
+    [[1, "Ada"], [2, null]],
+  );
+  assertMatch(
+    sqlOut,
+    /INSERT INTO "users" \("id", "name"\) VALUES \(1, 'Ada'\);/,
+  );
+  assertMatch(sqlOut, /VALUES \(2, NULL\);/);
+
+  const md = exportRowsAsMarkdown(["id", "name"], [[1, "Ada"], [2, null]]);
+  assertMatch(md, /\| id \| name \|/);
+  assertMatch(md, /\| 2 \| \*NULL\* \|/);
+
+  assertMatch(
+    synthesizeTableDdl(
+      {
+        name: "users",
+        type: "table",
+        columns: [{ name: "id", type: "INTEGER", nullable: false, pk: true }],
+      },
+      "sqlite",
+    ),
+    /CREATE TABLE "users"/,
+  );
+  assertEquals(parseCellInputValue("NULL", "abc"), null);
+  assertEquals(parseCellInputValue("42", 10), 42);
+  assertEquals(parseCellInputValue("false", true), false);
 });

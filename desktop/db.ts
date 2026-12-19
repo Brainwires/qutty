@@ -13,7 +13,7 @@ import {
   optStr,
   str,
 } from "./schema.ts";
-import { resolveProgram } from "./pty.ts";
+import { programPath, resolveProgram } from "./pty.ts";
 import {
   type DbColumnInfo,
   type DbEngine,
@@ -100,7 +100,10 @@ async function runCliCommand(
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const child = new Deno.Command(program, {
     args,
-    ...(opts.env ? { env: opts.env } : {}),
+    env: {
+      PATH: programPath(program),
+      ...(opts.env ?? {}),
+    },
     stdin: "piped",
     stdout: "piped",
     stderr: "piped",
@@ -225,7 +228,19 @@ SELECT t.table_schema,
        t.table_type,
        c.column_name,
        c.data_type,
-       c.is_nullable
+       c.is_nullable,
+       CASE WHEN EXISTS (
+         SELECT 1
+         FROM information_schema.table_constraints tc
+         JOIN information_schema.key_column_usage kcu
+           ON tc.constraint_name = kcu.constraint_name
+          AND tc.table_schema = kcu.table_schema
+          AND tc.table_name = kcu.table_name
+         WHERE tc.constraint_type = 'PRIMARY KEY'
+           AND tc.table_schema = c.table_schema
+           AND tc.table_name = c.table_name
+           AND kcu.column_name = c.column_name
+       ) THEN 'PRI' ELSE '' END AS col_key
 FROM information_schema.tables t
 LEFT JOIN information_schema.columns c
   ON c.table_schema = t.table_schema AND c.table_name = t.table_name
@@ -318,7 +333,7 @@ function parseSchemaTables(
     const colName = r[3] ? String(r[3]) : "";
     const colType = r[4] ? String(r[4]) : "";
     const isNullable = String(r[5] ?? "YES").toUpperCase() === "YES";
-    const colKey = engine === "mysql" ? String(r[6] ?? "").toUpperCase() : "";
+    const colKey = String(r[6] ?? "").toUpperCase();
     return {
       schema,
       name,

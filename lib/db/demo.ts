@@ -33,6 +33,15 @@ export interface DbQueryRequest extends DbConnectionInput {
 export interface DbBackend {
   dbListTables(conn: DbConnectionInput): Promise<DbListTablesResult>;
   dbQuery(req: DbQueryRequest): Promise<DbQueryResult>;
+  pickFile?(opts?: {
+    types?: string[];
+    readText?: boolean;
+  }): Promise<{ name: string; path?: string; text?: string } | null>;
+  saveText?(
+    text: string,
+    suggestedName: string,
+    type: string,
+  ): Promise<{ name: string; path?: string } | null>;
 }
 
 interface DemoDataset {
@@ -194,6 +203,40 @@ export function createDemoDb(): DbBackend {
       }
 
       const dataset = pickDemoTable(sql);
+      if (/^explain\b/i.test(sql)) {
+        return Promise.resolve({
+          ok: true,
+          columns: ["QUERY PLAN"],
+          rows: [
+            [`SCAN ${dataset.info.name} (~${dataset.rows.length} rows)`],
+            ["USE TEMP B-TREE FOR ORDER BY"],
+          ],
+          rowCount: 2,
+          durationMs: 2,
+          truncated: false,
+        });
+      }
+      if (/sqlite_master|pg_indexes|show create table/i.test(sql)) {
+        const cols = (dataset.info.columns ?? [])
+          .map((c) =>
+            `  "${c.name}" ${c.type}${c.nullable ? "" : " NOT NULL"}${
+              c.pk ? " PRIMARY KEY" : ""
+            }`
+          )
+          .join(",\n");
+        return Promise.resolve({
+          ok: true,
+          columns: ["type", "name", "sql"],
+          rows: [[
+            "table",
+            dataset.info.name,
+            `CREATE TABLE "${dataset.info.name}" (\n${cols}\n);`,
+          ]],
+          rowCount: 1,
+          durationMs: 2,
+          truncated: false,
+        });
+      }
       if (/\bcount\s*\(/i.test(sql)) {
         return Promise.resolve({
           ok: true,

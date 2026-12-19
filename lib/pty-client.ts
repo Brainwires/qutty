@@ -250,6 +250,7 @@ import { appCapabilities, setBadge } from "denext/desktop/app";
 import {
   checkPermission,
   pickDocument,
+  pickFolder,
   requestPermission,
   saveFile,
 } from "denext/mobile";
@@ -781,6 +782,20 @@ export interface PtyBackend {
     suggestedName: string,
     type: string,
   ): Promise<{ name: string; path?: string } | null>;
+  /**
+   * Open the native OS folder chooser (`dialogs` capability): returns the selected absolute folder
+   * path, or `null` when cancelled or unavailable.
+   */
+  pickFolder(): Promise<string | null>;
+  /**
+   * Open the native OS file chooser (`dialogs` capability): returns the chosen file's name,
+   * optional absolute `path` (desktop), and optional UTF-8 `text` when `readText` is true, or
+   * `null` when cancelled or unavailable.
+   */
+  pickFile(opts?: {
+    types?: string[];
+    readText?: boolean;
+  }): Promise<{ name: string; path?: string; text?: string } | null>;
   /** Every agent session's updates (each page follows its own tiles' ids). */
   onAgent(cb: (update: AgentUpdate) => void): () => void;
 }
@@ -1149,6 +1164,48 @@ export function createDesktopBackend(
         signal: e.data.signal,
       });
     });
+  };
+
+  const saveTextImpl = async (
+    text: string,
+    suggestedName: string,
+    type: string,
+  ): Promise<{ name: string; path?: string } | null> => {
+    const saved = await saveFile(text, { suggestedName, types: [type] });
+    return saved
+      ? { name: saved.name, ...(saved.path ? { path: saved.path } : {}) }
+      : null;
+  };
+
+  const pickFileImpl = async (opts?: {
+    types?: string[];
+    readText?: boolean;
+  }): Promise<{ name: string; path?: string; text?: string } | null> => {
+    try {
+      const picked = await pickDocument({
+        ...(opts?.types && opts.types.length > 0 ? { types: opts.types } : {}),
+        ...(opts?.readText ? { readData: true } : {}),
+      });
+      if (!picked) return null;
+      let text: string | undefined;
+      if (opts?.readText && typeof picked.data === "string") {
+        try {
+          const bin = atob(picked.data);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          text = new TextDecoder().decode(bytes);
+        } catch {
+          text = picked.data;
+        }
+      }
+      return {
+        name: picked.name,
+        ...(picked.path ? { path: picked.path } : {}),
+        ...(text !== undefined ? { text } : {}),
+      };
+    } catch {
+      return null;
+    }
   };
 
   return {
@@ -1629,10 +1686,14 @@ export function createDesktopBackend(
     },
     apiClient: {
       apiSend: (req) => apiClient.apiSend(req),
+      pickFile: pickFileImpl,
+      saveText: saveTextImpl,
     },
     db: {
       dbListTables: (conn) => db.dbListTables(conn),
       dbQuery: (req) => db.dbQuery(req),
+      pickFile: pickFileImpl,
+      saveText: saveTextImpl,
     },
     containers: {
       containersSnapshot: () => containers.containersSnapshot({}),
@@ -1687,13 +1748,16 @@ export function createDesktopBackend(
     async agentFiles(cwd) {
       return sanitizeFileList(await hub.agentFiles({ cwd }));
     },
-    async saveText(text, suggestedName, type) {
-      // Denext's save panel (the `dialogs` capability): the runtime writes the file.
-      const saved = await saveFile(text, { suggestedName, types: [type] });
-      return saved
-        ? { name: saved.name, ...(saved.path ? { path: saved.path } : {}) }
-        : null;
+    saveText: saveTextImpl,
+    async pickFolder() {
+      try {
+        const picked = await pickFolder();
+        return picked?.path ?? null;
+      } catch {
+        return null;
+      }
     },
+    pickFile: pickFileImpl,
     onAgent: (cb) => {
       listenAgents();
       return agentUpdates.on(cb);
@@ -3097,6 +3161,16 @@ export function createDemoBackend(): PtyBackend {
       const g = globalThis as { __e2eSaved?: { name: string; text: string }[] };
       (g.__e2eSaved ??= []).push({ name: suggestedName, text });
       return Promise.resolve({ name: suggestedName });
+    },
+    pickFolder: () => {
+      const g = globalThis as { __e2ePickedFolder?: string | null };
+      return Promise.resolve(g.__e2ePickedFolder ?? null);
+    },
+    pickFile: () => {
+      const g = globalThis as {
+        __e2ePickedFile?: { name: string; path?: string; text?: string } | null;
+      };
+      return Promise.resolve(g.__e2ePickedFile ?? null);
     },
     onAgent: (cb) => agentUpdates.on(cb),
   };
