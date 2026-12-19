@@ -19953,7 +19953,6 @@ textarea.agent-input::placeholder {
 }
 .tile:not(.is-focused) .tile-body {
   opacity: var(--unfocused-tile-opacity, 1);
-  transition: opacity 160ms var(--ease);
 }
 .app[data-vibrancy="on"],
 .app[data-vibrancy="on"] .cluster {
