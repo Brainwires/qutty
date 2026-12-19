@@ -215,6 +215,8 @@ export default {
         "./desktop/db.ts",
         // Built-in Containers & Local Listening Ports tile (`desktop/containers.ts`).
         "./desktop/containers.ts",
+        // Built-in Jupyter Notebook / Lab / Remote SSH GPU workbench (`desktop/jupyter.ts`).
+        "./desktop/jupyter.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

@@ -13,6 +13,7 @@ import {
 } from "../lib/scm/rows.ts";
 import type { DiffFile, DiffHunk } from "../lib/scm/types.ts";
 import { languageFamily, tokenizeCode } from "../lib/editor/syntax.ts";
+import { summarizeNotebookDiff } from "../lib/jupyter/nbformat.ts";
 
 type LangFamily = ReturnType<typeof languageFamily>;
 
@@ -161,6 +162,8 @@ export function DiffView(props: {
 }) {
   const { file, target } = props;
   const [syntax, setSyntax] = useState(true);
+  const isNotebook = target.path.toLowerCase().endsWith(".ipynb");
+  const [nbCleanMode, setNbCleanMode] = useState(true);
   const [selectedByHunk, setSelectedByHunk] = useState<
     Record<number, number[]>
   >({});
@@ -204,6 +207,18 @@ export function DiffView(props: {
         </span>
         <span class="scm-spacer" />
         {props.actions}
+        {isNotebook && (
+          <button
+            type="button"
+            class={`scm-seg-btn${nbCleanMode ? " is-on" : ""}`}
+            aria-pressed={nbCleanMode}
+            data-testid="scm-diff-ipynb-clean"
+            title="Toggle clean Jupyter notebook cell diff (filters execution counts & base64 image noise)"
+            onClick={() => setNbCleanMode((v) => !v)}
+          >
+            {nbCleanMode ? "Notebook Cells" : "Raw JSON"}
+          </button>
+        )}
         <button
           type="button"
           class={`scm-seg-btn scm-syntax-btn${syntax ? " is-on" : ""}`}
@@ -257,7 +272,41 @@ export function DiffView(props: {
             No changes to show (a mode or rename change only).
           </div>
         )}
-        {file?.hunks.map((h, i) => {
+        {file && !file.binary && isNotebook && nbCleanMode &&
+          file.hunks.length > 0 && (() => {
+            const summary = summarizeNotebookDiff(file);
+            return (
+              <div class="scm-nb-diff" data-testid="scm-nb-diff">
+                {summary.skippedNoise > 0 && (
+                  <div class="scm-nb-noise-note">
+                    Filtered {summary.skippedNoise}{" "}
+                    noisy notebook metadata / output lines. Switch to{" "}
+                    <strong>Raw JSON</strong> to stage individual hunks.
+                  </div>
+                )}
+                {summary.blocks.map((b) => (
+                  <div class="scm-hunk" key={b.index}>
+                    <div class="scm-hunk-head">
+                      <span class="scm-hunk-range">
+                        Cell change #{b.index} ({b.cellType})
+                      </span>
+                    </div>
+                    {b.lines.map((l, li) => (
+                      <div class={cls(l.kind)} key={li}>
+                        <span class="diff-sign">{SIGN[l.kind]}</span>
+                        <SyntaxText
+                          text={l.text}
+                          lang={b.cellType === "code" ? "python" : "plain"}
+                          enabled={syntax}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+        {!(isNotebook && nbCleanMode) && file?.hunks.map((h, i) => {
           const picked = new Set(selectedByHunk[i] ?? []);
           const pickedCount = picked.size;
           return (

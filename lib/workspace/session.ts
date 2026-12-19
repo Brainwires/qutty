@@ -66,6 +66,11 @@ import {
   containersTitle,
   sanitizeContainersTile,
 } from "../containers/parse.ts";
+import {
+  type JupyterTile,
+  jupyterTitle,
+  sanitizeJupyterTile,
+} from "../jupyter/nbformat.ts";
 import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
 import { type Row, sanitizeRows, savedRows } from "../agent/transcript.ts";
 import { sanitizeOrder } from "./tile-order.ts";
@@ -162,6 +167,11 @@ export interface ContainersTileSnapshot {
   containers: ContainersTile;
 }
 
+/** A Jupyter Notebook / Lab / Remote SSH tile (no PTY). */
+export interface JupyterTileSnapshot {
+  jupyter: JupyterTile;
+}
+
 /** One tile as saved: every Qutty tile type is preserved across detach and full exit. */
 export type TileSnapshot =
   | TerminalTileSnapshot
@@ -177,7 +187,8 @@ export type TileSnapshot =
   | TestsTileSnapshot
   | ApiTileSnapshot
   | DbTileSnapshot
-  | ContainersTileSnapshot;
+  | ContainersTileSnapshot
+  | JupyterTileSnapshot;
 
 /** What the page saves of its workspace. */
 export interface WorkspaceSnapshot {
@@ -310,6 +321,12 @@ export interface RestoredContainersTile {
   containers: ContainersTile;
 }
 
+/** One Jupyter tile to rebuild. */
+export interface RestoredJupyterTile {
+  id: string;
+  jupyter: JupyterTile;
+}
+
 /** One tile to rebuild. */
 export type RestoredTile =
   | RestoredTerminalTile
@@ -325,7 +342,8 @@ export type RestoredTile =
   | RestoredTestsTile
   | RestoredApiTile
   | RestoredDbTile
-  | RestoredContainersTile;
+  | RestoredContainersTile
+  | RestoredJupyterTile;
 
 /** How to rebuild a workspace. */
 export interface RestorePlan {
@@ -390,6 +408,8 @@ export function snapshotOf(
       ? { db: { ...t.db } }
       : t.containers
       ? { containers: { ...t.containers } }
+      : t.jupyter
+      ? { jupyter: { ...t.jupyter } }
       : tile(t.id);
     if (s) tiles[t.id] = s;
   }
@@ -530,6 +550,10 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
     ? undefined
     : sanitizeContainersTile(t.containers);
   if (containers) return { containers };
+  const jupyter = t.jupyter === undefined
+    ? undefined
+    : sanitizeJupyterTile(t.jupyter);
+  if (jupyter) return { jupyter };
   const profile = profileOf(t.profile);
   if (!profile) return undefined;
   return {
@@ -980,6 +1004,37 @@ export function planRestore(
       tiles.push({ id: entry.id, containers: tile.containers });
       continue;
     }
+    if ("jupyter" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        rdp: _rdp,
+        fleet: _fl,
+        denext: _dx,
+        tests: _ts,
+        api: _api,
+        db: _db,
+        containers: _ct,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        jupyter: tile.jupyter,
+        title: jupyterTitle(tile.jupyter),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, jupyter: tile.jupyter });
+      continue;
+    }
     const pty = tile.ptyId !== null ? byId.get(tile.ptyId) : undefined;
     if (pty) claimed.add(pty.id);
     const exit = pty ? pty.exit : undefined;
@@ -1143,7 +1198,8 @@ export function relaunchSnapshot(
     } else if (
       "web" in tile || "scm" in tile || "editor" in tile || "rmd" in tile ||
       "vnc" in tile || "rdp" in tile || "fleet" in tile || "denext" in tile ||
-      "tests" in tile || "api" in tile || "db" in tile || "containers" in tile
+      "tests" in tile || "api" in tile || "db" in tile ||
+      "containers" in tile || "jupyter" in tile
     ) {
       tiles[id] = tile;
     } else {
@@ -1277,6 +1333,8 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       ? { ...rest, db: tile.db }
       : "containers" in tile
       ? { ...rest, containers: tile.containers }
+      : "jupyter" in tile
+      ? { ...rest, jupyter: tile.jupyter }
       : rest,
     tile,
     ...size,

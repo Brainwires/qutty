@@ -20104,3 +20104,351 @@ textarea.agent-input::placeholder {
   color: var(--text-3);
   font-size: calc(11px * var(--ui-scale));
 }
+
+/* Jupyter Notebook / Lab / Remote SSH GPU tile & Course Starter Packs */
+.tile-badge-jupyter {
+  background: rgba(243, 118, 38, 0.2);
+  color: #f59e56;
+  border-color: rgba(243, 118, 38, 0.4);
+}
+.jup-tile {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--tile);
+  color: var(--text);
+  font-size: calc(12.5px * var(--ui-scale));
+}
+.jup-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--head);
+  flex-wrap: wrap;
+}
+.jup-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.jup-tab {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+.jup-tab.is-active {
+  background: rgba(var(--accent-rgb), 0.16);
+  border-color: rgba(var(--accent-rgb), 0.35);
+  color: var(--text);
+}
+.jup-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.jup-select,
+.jup-input {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-2);
+  background: var(--ink);
+  color: var(--text);
+  font: inherit;
+}
+.jup-input {
+  flex: 1;
+  min-width: 140px;
+}
+.jup-port-input {
+  width: 82px;
+  flex: none;
+  min-width: 0;
+}
+.jup-file-select {
+  max-width: 240px;
+}
+.jup-banner {
+  padding: 5px 12px;
+  font-size: calc(11.5px * var(--ui-scale));
+  color: var(--text-2);
+  background: rgba(var(--accent-rgb), 0.1);
+  border-bottom: 1px solid var(--line);
+}
+.jup-banner.is-error {
+  color: var(--red);
+  background: rgba(var(--red-rgb), 0.12);
+}
+.jup-nb-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.jup-nb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.jup-btn-accent {
+  border-color: rgba(var(--accent-rgb), 0.45) !important;
+  color: var(--accent) !important;
+}
+.jup-cells {
+  flex: 1;
+  overflow: auto;
+  padding: 10px 12px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.jup-cell {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(var(--hi-rgb), 0.02);
+  overflow: hidden;
+}
+.jup-cell.is-running {
+  border-color: var(--accent);
+}
+.jup-cell-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  background: rgba(var(--hi-rgb), 0.03);
+  border-bottom: 1px solid var(--line);
+}
+.jup-cell-tag {
+  font: 500 calc(11px * var(--ui-scale))/1 var(--mono);
+  color: var(--text-3);
+}
+.jup-cell-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.jup-act-btn {
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
+  font-size: calc(11px * var(--ui-scale));
+  cursor: pointer;
+}
+.jup-act-btn.is-run {
+  color: var(--accent);
+  border-color: rgba(var(--accent-rgb), 0.4);
+}
+.jup-act-btn.is-danger:hover {
+  color: var(--red);
+}
+.jup-cell-editor {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: calc(12.5px * var(--ui-scale))/1.45 var(--mono);
+  resize: vertical;
+  outline: none;
+}
+.jup-md-preview {
+  padding: 8px 12px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.jup-md-preview h2,
+.jup-md-preview h3,
+.jup-md-preview h4 {
+  margin: 0 0 6px;
+}
+.jup-md-preview p {
+  margin: 0 0 4px;
+}
+.jup-outputs {
+  border-top: 1px solid var(--line);
+  padding: 8px 10px;
+  background: rgba(var(--shadow-rgb), 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.jup-out-stream,
+.jup-out-result,
+.jup-out-error {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: calc(12px * var(--ui-scale))/1.4 var(--mono);
+}
+.jup-out-stream.is-stderr,
+.jup-out-error {
+  color: var(--red);
+}
+.jup-out-img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  background: #fff;
+}
+.jup-panel {
+  flex: 1;
+  overflow: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.jup-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.jup-card h3 {
+  margin: 0;
+  font-size: calc(13.5px * var(--ui-scale));
+}
+.jup-hint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.45;
+}
+.jup-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.jup-inline-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+.jup-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: calc(11.5px * var(--ui-scale));
+  color: var(--text-3);
+}
+.jup-server-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.jup-server-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--ink);
+}
+.jup-server-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.jup-server-dir {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jup-ssh-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+.jup-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: calc(11.5px * var(--ui-scale));
+}
+.jup-cmd-preview {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--ink);
+  border: 1px solid var(--line);
+  font: calc(11.5px * var(--ui-scale))/1.4 var(--mono);
+  overflow-x: auto;
+}
+.scm-nb-noise-note {
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: rgba(var(--accent-rgb), 0.1);
+  color: var(--text-2);
+  font-size: calc(11.5px * var(--ui-scale));
+}
+.start-hub-pill.is-jupyter {
+  border-color: rgba(243, 118, 38, 0.45);
+}
+.start-hub-packs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+}
+.start-hub-pack {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(var(--hi-rgb), 0.025);
+  overflow: hidden;
+}
+.start-hub-pack-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.start-hub-pack-main:hover {
+  background: rgba(var(--accent-rgb), 0.08);
+}
+.start-hub-pack-tag {
+  font: 600 calc(10.5px * var(--ui-scale))/1 var(--mono);
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+}
+.start-hub-pack-copy {
+  align-self: flex-end;
+  margin: 0 8px 8px;
+  font-size: calc(11px * var(--ui-scale));
+}

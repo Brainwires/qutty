@@ -323,6 +323,8 @@ suite("layouts", (test) => {
             "empty-new-vnc",
             "empty-new-rdp",
             "empty-new-rtci",
+            "empty-new-jupyter",
+            "start-hub-course-packs",
           ]
         ) {
           assert(

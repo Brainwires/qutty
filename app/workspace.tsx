@@ -211,6 +211,12 @@ import type { TestRunnerTile } from "../lib/testing/discovery.ts";
 import type { ApiClientTile } from "../lib/api-client/store.ts";
 import type { DbTile } from "../lib/db/format.ts";
 import type { ContainersTile } from "../lib/containers/parse.ts";
+import type { JupyterTile } from "../lib/jupyter/nbformat.ts";
+import {
+  COURSE_STARTER_PACKS,
+  type CourseStarterPack,
+} from "../lib/workspace/course-packs.ts";
+import type { QuttyProjectTemplate } from "../lib/workspace/project-template.ts";
 import {
   buildUpdateActionPlan,
   type UpdateActionKind,
@@ -631,7 +637,8 @@ function WorkspaceView() {
       !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id) &&
       !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id) &&
       !isApiTile(after.terminals, id) && !isDbTile(after.terminals, id) &&
-      !isContainersTile(after.terminals, id)
+      !isContainersTile(after.terminals, id) &&
+      !isJupyterTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -655,7 +662,8 @@ function WorkspaceView() {
       isTestsTile(stateRef.current.terminals, id) ||
       isApiTile(stateRef.current.terminals, id) ||
       isDbTile(stateRef.current.terminals, id) ||
-      isContainersTile(stateRef.current.terminals, id)
+      isContainersTile(stateRef.current.terminals, id) ||
+      isJupyterTile(stateRef.current.terminals, id)
     ) {
       /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
@@ -789,6 +797,27 @@ function WorkspaceView() {
       return id;
     },
     [run],
+  );
+
+  /** Open a built-in Jupyter Notebook / Lab / Remote SSH GPU tile. */
+  const openJupyterTile = useCallback(
+    (opts: JupyterTile = {}) => {
+      const focused = stateRef.current.focusedId;
+      const focusedCwd = focused ? tileCwds[focused]?.cwd : undefined;
+      const jupyter: JupyterTile = {
+        tab: opts.tab ?? "notebook",
+        ...(opts.notebookPath ? { notebookPath: opts.notebookPath } : {}),
+        ...(opts.cwd ?? focusedCwd ? { cwd: opts.cwd ?? focusedCwd } : {}),
+        ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
+        ...(opts.sshHost ? { sshHost: opts.sshHost } : {}),
+        ...(opts.remotePort ? { remotePort: opts.remotePort } : {}),
+        ...(opts.localPort ? { localPort: opts.localPort } : {}),
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), jupyter });
+      return id;
+    },
+    [run, tileCwds],
   );
 
   // Fleet awareness: lightweight background snapshot poll for the live bar pill.
@@ -1073,6 +1102,8 @@ function WorkspaceView() {
       openDbTile(e.db);
     } else if (e.containers) {
       openContainersTile(e.containers);
+    } else if (e.jupyter) {
+      openJupyterTile(e.jupyter);
     } else if (e.fleet) {
       openFleetTile(e.fleet);
     } else if (e.ssh) {
@@ -1093,6 +1124,7 @@ function WorkspaceView() {
     openApiTile,
     openDbTile,
     openContainersTile,
+    openJupyterTile,
     openFleetTile,
     openTile,
   ]);
@@ -1938,7 +1970,8 @@ function WorkspaceView() {
       // Prefer any live terminal tile (newest first) that has output in its buffer.
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
         !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
-        !t.editor && !t.denext && !t.tests && !t.api && !t.db && !t.containers
+        !t.editor && !t.denext && !t.tests && !t.api && !t.db &&
+        !t.containers && !t.jupyter
       );
       for (const term of terms) {
         const text = mgr.recentOutput(term.id, 150);
@@ -2571,7 +2604,8 @@ function WorkspaceView() {
         if (
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
           !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
-          !entry.tests && !entry.api && !entry.db && !entry.containers
+          !entry.tests && !entry.api && !entry.db && !entry.containers &&
+          !entry.jupyter
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -3093,12 +3127,100 @@ function WorkspaceView() {
       }
     }
     const root = parentDirectoryOf(trimmed);
+    if (trimmed.toLowerCase().endsWith(".ipynb")) {
+      openJupyterTile({
+        tab: "notebook",
+        notebookPath: trimmed,
+        ...(root ? { cwd: root } : {}),
+      });
+      return;
+    }
     openEditorTile({
       path: trimmed,
       mode: classified.editorMode,
       ...(root ? { root } : {}),
     });
-  }, [openEditorTile, openWebTile, webEngine]);
+  }, [openEditorTile, openJupyterTile, openWebTile, webEngine]);
+
+  const launchProjectTemplate = useCallback(
+    (tpl: QuttyProjectTemplate, cwd?: string) => {
+      const mgr = managerRef.current;
+      if (tpl.layout) {
+        run({ type: "setLayout", patch: { pattern: tpl.layout } });
+      }
+      for (const tile of tpl.tiles) {
+        if (tile.kind === "terminal") {
+          const tid = openTile(cwd ? { kind: "shell", cwd } : undefined);
+          if (tid && tile.command && mgr) {
+            setTimeout(() => mgr.writeText(tid, `${tile.command}\n`), 250);
+          }
+        } else if (tile.kind === "web") {
+          void openWebTile(tile.url);
+        } else if (tile.kind === "editor") {
+          openEditorTile({
+            ...(tile.path
+              ? {
+                path: tile.path.startsWith("/") || !cwd
+                  ? tile.path
+                  : `${cwd}/${tile.path}`,
+              }
+              : {}),
+            ...(tile.mode ? { mode: tile.mode } : {}),
+            ...(cwd ? { root: cwd } : {}),
+          });
+        } else if (tile.kind === "scm") {
+          scmTiles.openForFocused();
+        } else if (tile.kind === "fleet") {
+          openFleetTile();
+        } else if (tile.kind === "denext") {
+          openDenextTile({
+            ...(tile.cwd ?? cwd ? { cwd: tile.cwd ?? cwd } : {}),
+          });
+        } else if (tile.kind === "tests") {
+          openTestsTile({
+            ...(tile.cwd ?? cwd ? { cwd: tile.cwd ?? cwd } : {}),
+            ...(tile.framework ? { framework: tile.framework } : {}),
+          });
+        } else if (tile.kind === "api") {
+          openApiTile({ ...(tile.url ? { url: tile.url } : {}) });
+        } else if (tile.kind === "db") {
+          openDbTile({
+            ...(tile.engine ? { engine: tile.engine } : {}),
+            ...(tile.label ? { label: tile.label } : {}),
+          });
+        } else if (tile.kind === "containers") {
+          openContainersTile({ ...(tile.tab ? { tab: tile.tab } : {}) });
+        } else if (tile.kind === "jupyter") {
+          openJupyterTile({
+            ...(tile.tab ? { tab: tile.tab } : {}),
+            ...(tile.notebookPath ? { notebookPath: tile.notebookPath } : {}),
+            ...(tile.cwd ?? cwd ? { cwd: tile.cwd ?? cwd } : {}),
+          });
+        } else if (tile.kind === "agent") {
+          void agentTiles.openCoding({
+            folder: tile.cwd ?? cwd ?? ".",
+            ...(tile.agent ? { agent: tile.agent } : {}),
+            ...(tile.model ? { model: tile.model } : {}),
+          });
+        }
+      }
+    },
+    [
+      run,
+      openTile,
+      openWebTile,
+      openEditorTile,
+      scmTiles,
+      openFleetTile,
+      openDenextTile,
+      openTestsTile,
+      openApiTile,
+      openDbTile,
+      openContainersTile,
+      openJupyterTile,
+      agentTiles,
+    ],
+  );
 
   // Files handed to Qutty directly by the OS (macOS Finder "Open With → Qutty", double-click on
   // an associated document, or drag onto the Dock icon) arrive via Denext's `onOpenFile`.
@@ -3699,6 +3821,23 @@ function WorkspaceView() {
         run: () => openContainersTile({ tab: "containers" }),
       },
       {
+        id: "jupyter-open-notebook",
+        title: "New Jupyter Notebook / Lab Tile",
+        category: "Terminal",
+        keywords:
+          "jupyter notebook ipynb lab jupyterhub python data science ml gpu ssh",
+        run: () => openJupyterTile({ tab: "notebook" }),
+      },
+      ...COURSE_STARTER_PACKS.map((pack): PaletteCommand => ({
+        id: `course-pack:${pack.id}`,
+        title: `Course Starter Pack: ${pack.name}`,
+        category: "Tiles",
+        keywords:
+          `course university edu starter pack template ${pack.courseTag} ${pack.replaces}`,
+        hint: pack.courseTag,
+        run: () => launchProjectTemplate(pack.template),
+      })),
+      {
         id: "tmux-control-attach",
         title: "Attach tmux Control Mode (tmux -CC)",
         category: "Terminal",
@@ -3727,61 +3866,7 @@ function WorkspaceView() {
             if (!res.text) return;
             const parsed = parseProjectTemplate(res.text);
             if (!parsed.ok) return;
-            const tpl = parsed.template;
-            if (tpl.layout) {
-              run({ type: "setLayout", patch: { pattern: tpl.layout } });
-            }
-            for (const tile of tpl.tiles) {
-              if (tile.kind === "terminal") {
-                const tid = openTile();
-                if (tid && tile.command) {
-                  setTimeout(
-                    () => mgr.writeText(tid, `${tile.command}\n`),
-                    250,
-                  );
-                }
-              } else if (tile.kind === "web") {
-                openWebTile(tile.url);
-              } else if (tile.kind === "editor") {
-                openEditorTile({
-                  ...(tile.path
-                    ? {
-                      path: tile.path.startsWith("/")
-                        ? tile.path
-                        : `${cwd}/${tile.path}`,
-                    }
-                    : {}),
-                  ...(tile.mode ? { mode: tile.mode } : {}),
-                  root: cwd,
-                });
-              } else if (tile.kind === "scm") {
-                scmTiles.openForFocused();
-              } else if (tile.kind === "fleet") {
-                openFleetTile();
-              } else if (tile.kind === "denext") {
-                openDenextTile({ cwd: tile.cwd ?? cwd });
-              } else if (tile.kind === "tests") {
-                openTestsTile({
-                  cwd: tile.cwd ?? cwd,
-                  ...(tile.framework ? { framework: tile.framework } : {}),
-                });
-              } else if (tile.kind === "api") {
-                openApiTile({ ...(tile.url ? { url: tile.url } : {}) });
-              } else if (tile.kind === "db") {
-                openDbTile({
-                  ...(tile.engine ? { engine: tile.engine } : {}),
-                  ...(tile.label ? { label: tile.label } : {}),
-                });
-              } else if (tile.kind === "containers") {
-                openContainersTile({ ...(tile.tab ? { tab: tile.tab } : {}) });
-              } else if (tile.kind === "agent") {
-                void agentTiles.openCoding({
-                  folder: tile.cwd ?? cwd,
-                  ...(tile.agent ? { agent: tile.agent } : {}),
-                  ...(tile.model ? { model: tile.model } : {}),
-                });
-              }
-            }
+            launchProjectTemplate(parsed.template, cwd);
           }).catch(() => {});
         },
       },
@@ -4081,6 +4166,7 @@ function WorkspaceView() {
           onApi: () => openApiTile({ mode: "rest" }),
           onDb: () => openDbTile({ engine: "sqlite" }),
           onContainers: () => openContainersTile({ tab: "containers" }),
+          onJupyter: () => openJupyterTile({ tab: "notebook" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
           acpProviders: state.settings.acpProviders,
@@ -4357,12 +4443,44 @@ function WorkspaceView() {
                   }),
               }
               : undefined}
+            jupyter={manager
+              ? {
+                backend: manager.backend.jupyter,
+                pickFile: () =>
+                  manager.backend.pickFile?.({ types: ["ipynb"] }).then(
+                    (f) => f?.path ?? null,
+                  ) ?? Promise.resolve(null),
+                saveText: (name, content) =>
+                  manager.backend.saveText?.(
+                    name,
+                    content,
+                    "application/json",
+                  ).then((ok) => (ok ? name : null)) ??
+                    Promise.resolve(null),
+                onOpenWebUrl: (url) => void openWebTile(url),
+                onOpenTerminal: (cwd, command) => {
+                  const tid = openTile({
+                    kind: "shell",
+                    ...(cwd ? { cwd } : {}),
+                  });
+                  if (tid && command) {
+                    setTimeout(
+                      () => manager.writeText(tid, `${command}\r`),
+                      350,
+                    );
+                  }
+                },
+                onChange: (id, patch) =>
+                  run({ type: "updateJupyter", id, patch }),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
                   !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
                   !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.api && !entry.db && !entry.containers && !entry.sandbox
+                  !entry.api && !entry.db && !entry.containers &&
+                  !entry.jupyter && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -4400,7 +4518,8 @@ function WorkspaceView() {
                 {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
                   !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.api && !entry.db && !entry.containers && (
+                  !entry.api && !entry.db && !entry.containers &&
+                  !entry.jupyter && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -4431,7 +4550,7 @@ function WorkspaceView() {
               const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
                 !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
                 !entry.denext && !entry.tests && !entry.api && !entry.db &&
-                !entry.containers;
+                !entry.containers && !entry.jupyter;
               const sendPromptToAgent = (prompt: string) => {
                 const target = [...stateRef.current.terminals].reverse().find(
                   (t) => t.chat,
@@ -4606,6 +4725,9 @@ function WorkspaceView() {
             onNewApi={() => openApiTile({ mode: "rest" })}
             onNewDb={() => openDbTile({ engine: "sqlite" })}
             onNewContainers={() => openContainersTile({ tab: "containers" })}
+            onNewJupyter={() => openJupyterTile({ tab: "notebook" })}
+            onLaunchCoursePack={(pack: CourseStarterPack) =>
+              launchProjectTemplate(pack.template)}
             onOpenLayout={(id) => layouts.open(id)}
             onOpenSessions={() => setSessionSwitcherMode("switch")}
             onOpenStartupSettings={() =>
@@ -5298,6 +5420,14 @@ function isContainersTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.containers !== undefined);
+}
+
+/** Whether tile `id` is a built-in Jupyter tile (no terminal). */
+function isJupyterTile(
+  terminals: readonly { id: string; jupyter?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.jupyter !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

@@ -173,6 +173,11 @@ import {
   createDemoContainers,
 } from "./containers/demo.ts";
 import type containersExtension from "../desktop/containers.ts";
+import {
+  createDemoJupyterBackend,
+  type JupyterBackend,
+} from "./jupyter/demo.ts";
+import type jupyterExtension from "../desktop/jupyter.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -712,6 +717,8 @@ export interface PtyBackend {
   readonly db: DbBackend;
   /** Built-in Containers & Local Listening Ports backend (desktop/containers.ts; demo: lib/containers/demo.ts). */
   readonly containers: ContainersBackend;
+  /** Built-in Jupyter Notebook / Lab / Kernel backend (desktop/jupyter.ts; demo: lib/jupyter/demo.ts). */
+  readonly jupyter: JupyterBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -1036,6 +1043,7 @@ export function createDesktopBackend(
   const apiClient = desktopExtension<typeof apiClientExtension>("api-client");
   const db = desktopExtension<typeof dbExtension>("db");
   const containers = desktopExtension<typeof containersExtension>("containers");
+  const jupyter = desktopExtension<typeof jupyterExtension>("jupyter");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1700,6 +1708,14 @@ export function createDesktopBackend(
       containersAction: (req) => containers.containersAction(req),
       containersLogs: (req) => containers.containersLogs(req),
       portsKill: (req) => containers.portsKill(req),
+    },
+    jupyter: {
+      discover: (cwd) => jupyter.discover(cwd ? { cwd } : {}),
+      openNotebook: (path) => jupyter.openNotebook({ path }),
+      saveNotebook: (path, content) => jupyter.saveNotebook({ path, content }),
+      startServer: (opts) => jupyter.startServer(opts),
+      stopServer: (id) => jupyter.stopServer({ id }),
+      executeCell: (opts) => jupyter.executeCell(opts),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -3096,6 +3112,7 @@ export function createDemoBackend(): PtyBackend {
     apiClient: createDemoApiClient(),
     db: createDemoDb(),
     containers: createDemoContainers(),
+    jupyter: createDemoJupyterBackend(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

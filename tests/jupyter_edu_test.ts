@@ -1,0 +1,272 @@
+import { assert, assertEquals, assertMatch } from "@std/assert";
+import {
+  buildSshJupyterTunnelCommand,
+  createEmptyNotebook,
+  extractJupyterLaunchUrl,
+  jupyterTitle,
+  notebookToScript,
+  parseJupyterServerList,
+  parseKernelspecList,
+  parseNotebook,
+  sanitizeJupyterTile,
+  serializeNotebook,
+  stripNotebookOutputs,
+  summarizeNotebookDiff,
+} from "../lib/jupyter/nbformat.ts";
+import { createDemoJupyterBackend } from "../lib/jupyter/demo.ts";
+import {
+  COURSE_STARTER_PACKS,
+  coursePackById,
+  coursePackToJson,
+} from "../lib/workspace/course-packs.ts";
+import {
+  buildProjectTemplate,
+  parseProjectTemplate,
+} from "../lib/workspace/project-template.ts";
+import {
+  DEFAULT_SETTINGS,
+  initialState,
+  reduce,
+} from "../lib/workspace/store.ts";
+import {
+  parseSnapshot,
+  planRestore,
+  snapshotOf,
+} from "../lib/workspace/session.ts";
+import type { DiffFile } from "../lib/scm/types.ts";
+
+Deno.test("nbformat: parseNotebook, serializeNotebook, stripNotebookOutputs, and notebookToScript", () => {
+  const raw = JSON.stringify({
+    nbformat: 4,
+    nbformat_minor: 5,
+    metadata: {
+      kernelspec: {
+        name: "python3",
+        display_name: "Python 3 (ipykernel)",
+        language: "python",
+      },
+    },
+    cells: [
+      {
+        cell_type: "markdown",
+        id: "md-1",
+        metadata: {},
+        source: ["# Lab 1\n", "Hello world"],
+      },
+      {
+        cell_type: "code",
+        id: "code-1",
+        execution_count: 3,
+        metadata: {},
+        source: ["x = 6 * 7\n", "print(x)"],
+        outputs: [
+          { output_type: "stream", name: "stdout", text: ["42\n"] },
+          {
+            output_type: "display_data",
+            data: { "image/png": "iVBORw0KGgo=" },
+            metadata: {},
+          },
+        ],
+      },
+    ],
+  });
+
+  const parsed = parseNotebook(raw);
+  assert(parsed.ok);
+  assertEquals(parsed.doc.kernelName, "python3");
+  assertEquals(parsed.doc.cells.length, 2);
+  assertEquals(parsed.doc.cells[1].execution_count, 3);
+  assertEquals(parsed.doc.cells[1].outputs.length, 2);
+
+  // Round-trip serialization preserves cells and outputs.
+  const rt = parseNotebook(serializeNotebook(parsed.doc));
+  assert(rt.ok);
+  assertEquals(rt.doc.cells[1].source, "x = 6 * 7\nprint(x)");
+  assertEquals(rt.doc.cells[1].outputs[0].text, "42\n");
+
+  // Strip outputs clears outputs & execution counts cleanly for Git.
+  const stripped = stripNotebookOutputs(parsed.doc);
+  assertEquals(stripped.cells[1].execution_count, null);
+  assertEquals(stripped.cells[1].outputs.length, 0);
+
+  // Script export produces valid percent-cell Python script.
+  const py = notebookToScript(parsed.doc);
+  assertMatch(py, /# %% \[markdown\]/);
+  assertMatch(py, /print\(x\)/);
+});
+
+Deno.test("Jupyter discovery parsers: kernelspecs, server list (JSON & text), and launch URL", () => {
+  const kernels = parseKernelspecList(JSON.stringify({
+    kernelspecs: {
+      python3: {
+        resource_dir: "/opt/venv/share/jupyter/kernels/python3",
+        spec: { display_name: "Python 3 (venv)", language: "python" },
+      },
+      deno: {
+        spec: { display_name: "Deno", language: "typescript" },
+      },
+    },
+  }));
+  assertEquals(kernels.length, 2);
+  assertEquals(kernels[0].displayName, "Python 3 (venv)");
+  assertEquals(kernels[1].language, "typescript");
+
+  const servers = parseJupyterServerList(
+    `${
+      JSON.stringify({
+        url: "http://localhost:8888/",
+        token: "abc123",
+        port: 8888,
+        root_dir: "/proj",
+        pid: 42,
+      })
+    }\n` +
+      `http://127.0.0.1:8889/?token=xyz :: /other/dir\n`,
+  );
+  assertEquals(servers.length, 2);
+  assertEquals(servers[0].url, "http://localhost:8888/lab?token=abc123");
+  assertEquals(servers[1].port, 8889);
+  assertEquals(servers[1].rootDir, "/other/dir");
+
+  const launchUrl = extractJupyterLaunchUrl(
+    "[I 2026] Or copy and paste one of these URLs:\n    http://127.0.0.1:8890/lab?token=deadbeef01\n",
+  );
+  assertEquals(launchUrl, "http://127.0.0.1:8890/lab?token=deadbeef01");
+});
+
+Deno.test("SSH JupyterLab tunnel builder validates host and rejects shell injection", () => {
+  const cmd = buildSshJupyterTunnelCommand({
+    host: "alice@gpu01.cs.edu",
+    localPort: 8899,
+    remotePort: 8888,
+    remoteDir: "~/cs229/lab2",
+  });
+  assertEquals(
+    cmd,
+    `ssh -t -L 8899:127.0.0.1:8888 alice@gpu01.cs.edu "cd '~/cs229/lab2' && jupyter lab --no-browser --ip=127.0.0.1 --port=8888"`,
+  );
+  assertEquals(
+    buildSshJupyterTunnelCommand({ host: "-oProxyCommand=id" }),
+    null,
+  );
+  assertEquals(buildSshJupyterTunnelCommand({ host: "host; rm -rf /" }), null);
+  assertEquals(buildSshJupyterTunnelCommand({ host: "" }), null);
+});
+
+Deno.test("summarizeNotebookDiff filters noisy execution counts and base64 blobs", () => {
+  const file: DiffFile = {
+    oldPath: "lab1.ipynb",
+    newPath: "lab1.ipynb",
+    header: [],
+    binary: false,
+    hunks: [
+      {
+        header: "@@ -10,6 +10,6 @@",
+        oldStart: 10,
+        oldLines: 6,
+        newStart: 10,
+        newLines: 6,
+        lines: [
+          '    "cell_type": "code",',
+          '-   "execution_count": 1,',
+          '+   "execution_count": 2,',
+          '    "source": [',
+          '-    "lr = 0.01\\n"',
+          '+    "lr = 0.001\\n"',
+          "    ],",
+          `+    "image/png": "${"A".repeat(500)}"`,
+        ],
+      },
+    ],
+  };
+  const summary = summarizeNotebookDiff(file);
+  assertEquals(summary.skippedNoise, 3);
+  assertEquals(summary.blocks.length, 1);
+  assertEquals(
+    summary.blocks[0].lines.some((l) =>
+      l.kind === "del" && l.text === "lr = 0.01"
+    ),
+    true,
+  );
+  assertEquals(
+    summary.blocks[0].lines.some((l) =>
+      l.kind === "add" && l.text === "lr = 0.001"
+    ),
+    true,
+  );
+});
+
+Deno.test("Demo JupyterBackend discovers notebooks/kernels, runs cells, and manages local servers", async () => {
+  const demo = createDemoJupyterBackend();
+  const d = await demo.discover();
+  assert(d.kernels.length >= 2);
+  assert(d.notebooks.length >= 1);
+
+  const opened = await demo.openNotebook(d.notebooks[0]);
+  assert(opened.ok);
+  const parsed = parseNotebook(opened.content);
+  assert(parsed.ok);
+
+  const exec = await demo.executeCell({
+    code: 'print("42")',
+    language: "python",
+    executionCount: 1,
+  });
+  assertEquals(exec.ok, true);
+  assertEquals(exec.outputs[0].text, "42\n");
+
+  const started = await demo.startServer({ port: 8891 });
+  assert(started.ok);
+  assertEquals(started.server.port, 8891);
+  const stopped = await demo.stopServer(started.server.id!);
+  assertEquals(stopped.ok, true);
+
+  const empty = createEmptyNotebook();
+  const saved = await demo.saveNotebook(
+    "/workspace/labs/new.ipynb",
+    serializeNotebook(empty),
+  );
+  assert(saved.ok);
+});
+
+Deno.test("Course Starter Packs validate and round-trip cleanly as .qutty.json templates", () => {
+  assertEquals(COURSE_STARTER_PACKS.length, 4);
+  for (const pack of COURSE_STARTER_PACKS) {
+    assertEquals(coursePackById(pack.id)?.id, pack.id);
+    const json = coursePackToJson(pack);
+    const parsed = parseProjectTemplate(json);
+    assert(parsed.ok, `Pack ${pack.id} failed template parse`);
+    assertEquals(parsed.template.tiles.length, pack.template.tiles.length);
+  }
+});
+
+Deno.test("JupyterTile store, snapshot restore, and project-template round-trip", () => {
+  const tile = sanitizeJupyterTile({
+    tab: "notebook",
+    notebookPath: "/labs/hw1.ipynb",
+    hubUrl: "https://jupyterhub.cs.edu",
+    remotePort: 8888,
+  })!;
+  assertEquals(jupyterTitle(tile), "Jupyter — hw1.ipynb");
+
+  let s = initialState(DEFAULT_SETTINGS);
+  s = reduce(s, { type: "add", id: "t1", now: 1001, jupyter: tile });
+  assertEquals(s.terminals.length, 1);
+  assertEquals(s.terminals[0].title, "Jupyter — hw1.ipynb");
+
+  s = reduce(s, {
+    type: "updateJupyter",
+    id: "t1",
+    patch: { tab: "ssh", notebookPath: undefined, sshHost: "gpu.cs.edu" },
+  });
+  assertEquals(s.terminals[0].title, "Jupyter SSH — gpu.cs.edu");
+
+  const snap = snapshotOf(s, 2, () => undefined);
+  const parsedSnap = parseSnapshot(JSON.parse(JSON.stringify(snap)))!;
+  const restored = planRestore(parsedSnap, [])!;
+  assertEquals(restored.terminals.length, 1);
+  assertEquals(restored.terminals[0].jupyter?.sshHost, "gpu.cs.edu");
+
+  const tpl = buildProjectTemplate(s.terminals, "master-stack", "ML Lab");
+  assertEquals(tpl.tiles[0].kind, "jupyter");
+});
