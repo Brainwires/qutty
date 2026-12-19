@@ -32,9 +32,11 @@ const BAD_IDS = ["", 1, null, true, {}, [], "x".repeat(65)];
 Deno.test("schema: declared events and methods", () => {
   assertExtensionShape(ext, {
     name: "pty",
-    events: ["data", "exit"],
+    events: ["configChanged", "data", "exit"],
     perWindow: false,
     methods: [
+      "configEnsure",
+      "configRead",
       "info",
       "installLog",
       "keyBindings",
@@ -227,10 +229,14 @@ Deno.test("schema: issue messages name the limits", () => {
   }]);
 });
 
-Deno.test("schema: launchables and keyBindings take nothing", () => {
-  for (const name of ["launchables", "keyBindings"] as const) {
+Deno.test("schema: launchables, keyBindings, and configRead take nothing", () => {
+  for (const name of ["launchables", "keyBindings", "configRead"] as const) {
     assertEquals(ok(name, {}), {});
     // Extra keys are dropped (nothing reaches the handler).
     assertEquals(ok(name, { path: "/etc/shells" }), {});
   }
+  assertEquals(ok("configEnsure", { starter: "# qutty\n" }), {
+    starter: "# qutty\n",
+  });
+  bad("configEnsure", { starter: "" }, ["starter"]);
 });
