@@ -1,4 +1,4 @@
-import { assertEquals, assertMatch } from "@std/assert";
+import { assert, assertEquals, assertMatch } from "@std/assert";
 import {
   apiClientTitle,
   buildFinalUrl,
@@ -14,6 +14,24 @@ import {
   serializeDotHttp,
 } from "../lib/api-client/store.ts";
 import { createDemoApiClient } from "../lib/api-client/demo.ts";
+import {
+  buildFormUrlEncodedBody,
+  computeLineDiff,
+  CURL_TIMING_MARKER,
+  evalJsonPath,
+  extractResponseVars,
+  generateGoSnippet,
+  generateHttpieSnippet,
+  generatePythonSnippet,
+  importApiSpec,
+  parseCurlCommand,
+  parseCurlTimingMarker,
+  parseOpenApiSpec,
+  parsePostmanCollection,
+  parseSetCookieHeaders,
+  runApiAssertions,
+  validateJsonBody,
+} from "../lib/api-client/pro.ts";
 import { ApiClientService } from "../desktop/api-client.ts";
 
 Deno.test("api-client: sanitizeApiClientTile and apiClientTitle normalize inputs", () => {
@@ -139,4 +157,216 @@ Deno.test("api-client: ApiClientService rejects non-http protocols and demo clie
   assertEquals(res.ok, true);
   assertEquals(res.status, 200);
   assertMatch(res.body, /"demo": true/);
+});
+
+Deno.test("api-client pro: parseCurlCommand, Postman v2.1, OpenAPI 3.x, and auto-detect importApiSpec", () => {
+  const curlReq = parseCurlCommand(
+    `curl -X POST 'https://api.example.com/v1/users?active=1' \\\n  -H 'Authorization: Bearer tok123' -H 'Content-Type: application/json' -d '{"name":"Ada"}'`,
+  );
+  assert(curlReq !== null);
+  assertEquals(curlReq.method, "POST");
+  assertEquals(curlReq.url, "https://api.example.com/v1/users");
+  assertEquals(curlReq.params, [{ key: "active", value: "1", enabled: true }]);
+  assertEquals(curlReq.auth, { kind: "bearer", token: "tok123" });
+  assertEquals(curlReq.bodyMode, "json");
+  assertEquals(curlReq.body, '{"name":"Ada"}');
+
+  const pmJson = JSON.stringify({
+    info: { name: "Demo" },
+    item: [
+      {
+        name: "Auth",
+        item: [
+          {
+            name: "Login",
+            request: {
+              method: "POST",
+              url: { raw: "{{BASE_URL}}/login" },
+              body: { mode: "raw", raw: '{"u":"a"}' },
+              auth: {
+                type: "apikey",
+                apikey: [
+                  { key: "key", value: "X-Key" },
+                  { key: "value", value: "secret" },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const pmReqs = parsePostmanCollection(pmJson);
+  assertEquals(pmReqs.length, 1);
+  assertEquals(pmReqs[0].folder, "Auth");
+  assertEquals(pmReqs[0].auth, {
+    kind: "apikey",
+    headerName: "X-Key",
+    token: "secret",
+  });
+
+  const oasJson = JSON.stringify({
+    openapi: "3.0.3",
+    servers: [{ url: "https://pet.example.com/v2/" }],
+    paths: {
+      "/pets": {
+        post: {
+          tags: ["Pets"],
+          summary: "Create pet",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: { name: { type: "string", example: "Peachy" } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  const oas = parseOpenApiSpec(oasJson);
+  assertEquals(oas.baseUrl, "https://pet.example.com/v2");
+  assertEquals(oas.requests.length, 1);
+  assertEquals(oas.requests[0].folder, "Pets");
+  assertMatch(oas.requests[0].body, /"Peachy"/);
+
+  assertEquals(importApiSpec(`curl https://a.test/hi`).format, "curl");
+  assertEquals(importApiSpec(pmJson).format, "postman");
+  assertEquals(importApiSpec(oasJson).format, "openapi");
+});
+
+Deno.test("api-client pro: JSONPath, assertions, variable chaining, cookies, timing, codegen & diff", () => {
+  const sample = {
+    user: { id: 42, "display-name": "Ada" },
+    items: [{ sku: "A1" }, { sku: "B2" }],
+  };
+  assertEquals(evalJsonPath(sample, "$.user.id"), 42);
+  assertEquals(evalJsonPath(sample, "$.user['display-name']"), "Ada");
+  assertEquals(evalJsonPath(sample, "$.items[1].sku"), "B2");
+  assertEquals(evalJsonPath(sample, "$.items.length"), 2);
+
+  const response = {
+    ok: true,
+    status: 201,
+    statusText: "Created",
+    durationMs: 85,
+    sizeBytes: 64,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Csrf": "abc-99",
+    },
+    setCookies: ["sid=xyz; Path=/; HttpOnly; Secure; SameSite=Strict"],
+    body: JSON.stringify({ token: "jwt-123", data: { id: 42 } }),
+  };
+
+  const assertRes = runApiAssertions(
+    [
+      {
+        id: "1",
+        kind: "status",
+        target: "",
+        op: "in-2xx",
+        expected: "",
+        enabled: true,
+      },
+      {
+        id: "2",
+        kind: "duration",
+        target: "",
+        op: "lt",
+        expected: "200",
+        enabled: true,
+      },
+      {
+        id: "3",
+        kind: "jsonpath",
+        target: "$.data.id",
+        op: "eq",
+        expected: "42",
+        enabled: true,
+      },
+      {
+        id: "4",
+        kind: "header",
+        target: "content-type",
+        op: "contains",
+        expected: "json",
+        enabled: true,
+      },
+    ],
+    response,
+  );
+  assertEquals(assertRes.passed, 4);
+  assertEquals(assertRes.total, 4);
+
+  const extracted = extractResponseVars(
+    [
+      {
+        id: "e1",
+        from: "jsonpath",
+        path: "$.token",
+        varName: "TOKEN",
+        enabled: true,
+      },
+      {
+        id: "e2",
+        from: "header",
+        path: "x-csrf",
+        varName: "CSRF",
+        enabled: true,
+      },
+    ],
+    response,
+  );
+  assertEquals(extracted, { TOKEN: "jwt-123", CSRF: "abc-99" });
+
+  const cookies = parseSetCookieHeaders(response.headers, response.setCookies);
+  assertEquals(cookies.length, 1);
+  assertEquals(cookies[0].name, "sid");
+  assertEquals(cookies[0].httpOnly, true);
+  assertEquals(cookies[0].secure, true);
+  assertEquals(cookies[0].sameSite, "Strict");
+
+  const timed = parseCurlTimingMarker(
+    `HTTP/1.1 200 OK\r\n\r\nhi${CURL_TIMING_MARKER}{"dns":0.01,"connect":0.03,"tls":0.07,"ttfb":0.12,"total":0.15}`,
+  );
+  assertEquals(timed.rawHttp, "HTTP/1.1 200 OK\r\n\r\nhi");
+  assertEquals(timed.timing, {
+    dnsMs: 10,
+    connectMs: 20,
+    tlsMs: 40,
+    ttfbMs: 50,
+    totalMs: 150,
+  });
+
+  const reqSpec = {
+    id: "r1",
+    name: "Test",
+    mode: "rest" as const,
+    method: "POST" as const,
+    url: "https://api.example.com/items",
+    headers: [{ key: "Accept", value: "application/json", enabled: true }],
+    params: [],
+    body: '{"a":1}',
+    bodyMode: "json" as const,
+  };
+  assertMatch(generatePythonSnippet(reqSpec, []), /requests\.request\("POST"/);
+  assertMatch(generateGoSnippet(reqSpec, []), /http\.NewRequest\("POST"/);
+  assertMatch(generateHttpieSnippet(reqSpec, []), /http POST/);
+
+  assertEquals(validateJsonBody('{"a":1}').ok, true);
+  assertEquals(validateJsonBody("{bad").ok, false);
+  assertEquals(
+    buildFormUrlEncodedBody([{ key: "a b", value: "1&2", enabled: true }], []),
+    "a%20b=1%262",
+  );
+
+  const diff = computeLineDiff("a\nb\nc", "a\nx\nc");
+  assertEquals(
+    diff.map((d) => `${d.kind}:${d.text}`),
+    ["same:a", "del:b", "add:x", "same:c"],
+  );
 });

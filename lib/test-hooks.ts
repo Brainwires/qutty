@@ -337,6 +337,8 @@ export function withBackendSpy(
     agentPastSessions: (agent, cwd) => backend.agentPastSessions(agent, cwd),
     agentFiles: (cwd) => backend.agentFiles(cwd),
     saveText: (text, name, type) => backend.saveText(text, name, type),
+    pickFolder: () => backend.pickFolder(),
+    pickFile: (opts) => backend.pickFile(opts),
     onAgent: (cb) => backend.onAgent(cb),
   };
 }

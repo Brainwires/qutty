@@ -13,6 +13,14 @@
  * @module
  */
 
+import type {
+  ApiAssertion,
+  ApiBodyMode,
+  ApiExtractRule,
+  ApiFormField,
+  ApiTiming,
+} from "./pro.ts";
+
 export type HttpMethod =
   | "GET"
   | "POST"
@@ -41,14 +49,23 @@ export interface ApiAuthConfig {
 export interface ApiRequestSpec {
   id: string;
   name: string;
+  folder?: string;
   mode: ApiRequestMode;
   method: HttpMethod;
   url: string;
   headers: ApiKeyValue[];
   params: ApiKeyValue[];
   body: string;
+  bodyMode?: ApiBodyMode;
+  formUrlEncoded?: ApiKeyValue[];
+  multipartFields?: ApiFormField[];
   graphqlVariables?: string;
   auth?: ApiAuthConfig;
+  assertions?: ApiAssertion[];
+  extractors?: ApiExtractRule[];
+  followRedirects?: boolean;
+  insecureTls?: boolean;
+  timeoutMs?: number;
 }
 
 export interface ApiEnv {
@@ -64,8 +81,10 @@ export interface ApiResponseData {
   durationMs: number;
   sizeBytes: number;
   headers: Record<string, string>;
+  setCookies?: string[];
   body: string;
   contentType?: string;
+  timing?: ApiTiming;
   error?: string;
 }
 
@@ -87,6 +106,7 @@ export const HTTP_METHODS: readonly HttpMethod[] = [
 
 export const API_COLLECTION_STORAGE_KEY = "qutty.apiClient.collection.v1";
 export const API_ENVS_STORAGE_KEY = "qutty.apiClient.envs.v1";
+export const API_HISTORY_STORAGE_KEY = "qutty.apiClient.history.v1";
 
 export function sanitizeApiClientTile(raw: unknown): ApiClientTile | undefined {
   if (!raw || typeof raw !== "object") return undefined;
@@ -154,9 +174,9 @@ export function buildFinalUrl(
   return `${base}${sep}${pairs.join("&")}`;
 }
 
-/** Build resolved request headers including Auth configuration and GraphQL JSON content-type. */
+/** Build resolved request headers including Auth configuration and GraphQL/JSON/form content-type. */
 export function buildRequestHeaders(
-  req: Pick<ApiRequestSpec, "mode" | "headers" | "auth">,
+  req: Pick<ApiRequestSpec, "mode" | "headers" | "auth" | "bodyMode">,
   envVars: readonly ApiKeyValue[],
 ): Record<string, string> {
   const out: Record<string, string> = {};
@@ -164,11 +184,15 @@ export function buildRequestHeaders(
     if (!h.enabled || !h.key.trim()) continue;
     out[h.key.trim()] = interpolateEnv(h.value, envVars);
   }
-  if (req.mode === "graphql") {
-    const hasCt = Object.keys(out).some((k) =>
-      k.toLowerCase() === "content-type"
-    );
-    if (!hasCt) out["Content-Type"] = "application/json";
+  const hasCt = Object.keys(out).some((k) =>
+    k.toLowerCase() === "content-type"
+  );
+  if (!hasCt) {
+    if (req.mode === "graphql" || req.bodyMode === "json") {
+      out["Content-Type"] = "application/json";
+    } else if (req.bodyMode === "form-urlencoded") {
+      out["Content-Type"] = "application/x-www-form-urlencoded";
+    }
   }
   const auth = req.auth;
   if (auth && auth.kind !== "none") {
@@ -186,9 +210,17 @@ export function buildRequestHeaders(
   return out;
 }
 
-/** Build the resolved request body (wrapping GraphQL query + JSON variables when in graphql mode). */
+/** Build the resolved request body (wrapping GraphQL query + JSON variables or form-urlencoded). */
 export function buildRequestBody(
-  req: Pick<ApiRequestSpec, "mode" | "method" | "body" | "graphqlVariables">,
+  req: Pick<
+    ApiRequestSpec,
+    | "mode"
+    | "method"
+    | "body"
+    | "bodyMode"
+    | "formUrlEncoded"
+    | "graphqlVariables"
+  >,
   envVars: readonly ApiKeyValue[],
 ): string {
   if (req.mode === "graphql") {
@@ -206,6 +238,17 @@ export function buildRequestBody(
     );
   }
   if (req.method === "GET" || req.method === "HEAD") return "";
+  if (req.bodyMode === "none" || req.bodyMode === "multipart") return "";
+  if (req.bodyMode === "form-urlencoded" && req.formUrlEncoded) {
+    return req.formUrlEncoded
+      .filter((f) => f.enabled && f.key.trim().length > 0)
+      .map((f) =>
+        `${encodeURIComponent(interpolateEnv(f.key.trim(), envVars))}=${
+          encodeURIComponent(interpolateEnv(f.value, envVars))
+        }`
+      )
+      .join("&");
+  }
   return interpolateEnv(req.body, envVars);
 }
 
@@ -353,6 +396,7 @@ export function parseCurlHttpOutput(raw: string): {
   status: number;
   statusText: string;
   headers: Record<string, string>;
+  setCookies: string[];
   body: string;
   contentType?: string;
 } {
@@ -360,6 +404,7 @@ export function parseCurlHttpOutput(raw: string): {
   let status = 0;
   let statusText = "";
   let headers: Record<string, string> = {};
+  let setCookies: string[] = [];
 
   while (rest.startsWith("HTTP/")) {
     const splitCrlf = rest.indexOf("\r\n\r\n");
@@ -382,10 +427,14 @@ export function parseCurlHttpOutput(raw: string): {
       statusText = statusMatch[2].trim();
     }
     headers = {};
+    setCookies = [];
     for (let i = 1; i < lines.length; i++) {
       const idx = lines[i].indexOf(":");
       if (idx > 0) {
-        headers[lines[i].slice(0, idx).trim()] = lines[i].slice(idx + 1).trim();
+        const k = lines[i].slice(0, idx).trim();
+        const v = lines[i].slice(idx + 1).trim();
+        if (k.toLowerCase() === "set-cookie") setCookies.push(v);
+        headers[k] = v;
       }
     }
     // Continue if another HTTP header block follows (e.g. 100 Continue or 3xx redirect)
@@ -399,6 +448,7 @@ export function parseCurlHttpOutput(raw: string): {
     status,
     statusText,
     headers,
+    setCookies,
     body: rest,
     ...(ctEntry ? { contentType: ctEntry[1] } : {}),
   };

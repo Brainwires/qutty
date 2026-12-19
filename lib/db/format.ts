@@ -26,6 +26,8 @@ export interface DbConnectionSpec {
   database?: string;
   username?: string;
   ssl?: boolean;
+  envTag?: "local" | "dev" | "staging" | "prod";
+  readOnly?: boolean;
 }
 
 export interface DbTile {
@@ -115,6 +117,11 @@ export function sanitizeDbConnection(
     ? r.username.trim().slice(0, 256)
     : undefined;
   const ssl = typeof r.ssl === "boolean" ? r.ssl : undefined;
+  const envTag = r.envTag === "local" || r.envTag === "dev" ||
+      r.envTag === "staging" || r.envTag === "prod"
+    ? r.envTag
+    : undefined;
+  const readOnly = typeof r.readOnly === "boolean" ? r.readOnly : undefined;
 
   // Explicitly construct without any password field so secrets can never be saved.
   return {
@@ -127,6 +134,8 @@ export function sanitizeDbConnection(
     ...(database ? { database } : {}),
     ...(username ? { username } : {}),
     ...(ssl !== undefined ? { ssl } : {}),
+    ...(envTag ? { envTag } : {}),
+    ...(readOnly !== undefined ? { readOnly } : {}),
   };
 }
 
