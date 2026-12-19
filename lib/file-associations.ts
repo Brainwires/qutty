@@ -195,14 +195,19 @@ export const FILE_ASSOCIATION_GROUPS: readonly FileAssociationGroupDef[] = [
   },
   {
     id: "data",
-    label: "CSV, data & binary / hex",
-    summary: ".csv, .tsv, .bin, .wasm, .dat",
-    extensions: ["csv", "tsv", "bin", "wasm", "dat"],
+    label: "CSV, notebooks, data & binary / hex",
+    summary: ".csv, .tsv, .ipynb, .bin, .wasm, .dat",
+    extensions: ["csv", "tsv", "ipynb", "bin", "wasm", "dat"],
     utis: [
       "public.comma-separated-values-text",
       "public.tab-separated-values-text",
     ],
-    mimeTypes: ["text/csv", "text/tab-separated-values", "application/wasm"],
+    mimeTypes: [
+      "text/csv",
+      "text/tab-separated-values",
+      "application/x-ipynb+json",
+      "application/wasm",
+    ],
     plistTypeName: "Qutty Data & Hex Document",
   },
 ] as const;

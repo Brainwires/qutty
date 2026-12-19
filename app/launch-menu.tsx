@@ -106,6 +106,8 @@ export interface LaunchMenuProps {
   onDb?(): void;
   /** Open built-in Containers & Local Listening Ports tile. */
   onContainers?(): void;
+  /** Open built-in Jupyter Notebook / Lab / Remote SSH GPU tile. */
+  onJupyter?(): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -558,7 +560,9 @@ export function LaunchMenu(props: LaunchMenuProps) {
           {(props.sandbox || props.onSourceControl || props.onRmd ||
             props.onRemoteDesktop || props.onFleet || props.onEditor ||
             props.onDenext || props.onTests || props.onApi || props.onDb ||
-            props.onContainers) && <div class="launch-sep" role="separator" />}
+            props.onContainers || props.onJupyter) && (
+            <div class="launch-sep" role="separator" />
+          )}
           {props.sandbox && (
             <button
               type="button"
@@ -733,6 +737,20 @@ export function LaunchMenu(props: LaunchMenuProps) {
             >
               <LaunchIcon kind="sandbox" />
               <span class="menu-label">Containers &amp; Dev Ports</span>
+            </button>
+          )}
+          {props.onJupyter && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-jupyter"
+              title="Built-in Jupyter Notebook (.ipynb), Managed JupyterLab, University JupyterHub & Remote SSH GPU"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onJupyter?.()}
+            >
+              <LaunchIcon kind="web" />
+              <span class="menu-label">Jupyter Notebook / Lab</span>
             </button>
           )}
         </div>

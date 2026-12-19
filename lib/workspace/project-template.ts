@@ -35,7 +35,13 @@ export type QuttyTemplateTile =
   | { kind: "tests"; cwd?: string; framework?: TestFramework }
   | { kind: "api"; url?: string }
   | { kind: "db"; engine?: DbEngine; label?: string }
-  | { kind: "containers"; tab?: "containers" | "ports" };
+  | { kind: "containers"; tab?: "containers" | "ports" }
+  | {
+    kind: "jupyter";
+    tab?: "notebook" | "servers" | "ssh";
+    notebookPath?: string;
+    cwd?: string;
+  };
 
 export interface QuttyProjectTemplate {
   version: 1;
@@ -212,6 +218,21 @@ export function parseProjectTemplate(
         tiles.push({ kind: "containers", ...(tab ? { tab } : {}) });
         break;
       }
+      case "jupyter": {
+        const tab = t.tab === "notebook" || t.tab === "servers" ||
+            t.tab === "ssh"
+          ? t.tab
+          : undefined;
+        const notebookPath = safeStr(t.notebookPath, 512);
+        const cwd = safeStr(t.cwd, 512);
+        tiles.push({
+          kind: "jupyter",
+          ...(tab ? { tab } : {}),
+          ...(notebookPath ? { notebookPath } : {}),
+          ...(cwd ? { cwd } : {}),
+        });
+        break;
+      }
     }
   }
 
@@ -285,6 +306,15 @@ export function buildProjectTemplate(
       tiles.push({
         kind: "containers",
         ...(t.containers.tab ? { tab: t.containers.tab } : {}),
+      });
+    } else if (t.jupyter) {
+      tiles.push({
+        kind: "jupyter",
+        ...(t.jupyter.tab ? { tab: t.jupyter.tab } : {}),
+        ...(t.jupyter.notebookPath
+          ? { notebookPath: t.jupyter.notebookPath }
+          : {}),
+        ...(t.jupyter.cwd ? { cwd: t.jupyter.cwd } : {}),
       });
     } else if (!t.rmd && !t.vnc && !t.ssh) {
       tiles.push({ kind: "terminal", title: t.title });

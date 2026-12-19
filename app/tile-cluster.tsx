@@ -107,6 +107,7 @@ import {
   ContainersBody,
   type ContainersTileHooks,
 } from "./containers-tile.tsx";
+import { JupyterTileBody, type JupyterTileHooks } from "./jupyter-tile.tsx";
 import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import type { EditorTile } from "../lib/editor/types.ts";
@@ -160,6 +161,8 @@ interface TileExtras {
   };
   /** What built-in Containers & Ports tiles (an entry with `containers`) are drawn with (app/containers-tile.tsx). */
   containers?: ContainersTileHooks;
+  /** What built-in Jupyter tiles (an entry with `jupyter`) are drawn with (app/jupyter-tile.tsx). */
+  jupyter?: JupyterTileHooks;
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
   /** A header dragged out of the window may move its tile to another window. */
@@ -341,6 +344,7 @@ export function TileCluster(props: TileClusterProps) {
           api={props.api}
           db={props.db}
           containers={props.containers}
+          jupyter={props.jupyter}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -593,10 +597,13 @@ function TerminalTile(props: TerminalTileProps) {
   const containers = entry.containers && props.containers
     ? { tile: entry.containers, hooks: props.containers }
     : undefined;
+  const jupyter = entry.jupyter && props.jupyter
+    ? { tile: entry.jupyter, hooks: props.jupyter }
+    : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
   const zoom = web || rmd || vnc || rdp || fleet || editor || denext || tests ||
-      api || db || containers
+      api || db || containers || jupyter
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -606,9 +613,9 @@ function TerminalTile(props: TerminalTileProps) {
     ...(agent ? { "--harness": HARNESS_COLORS[agentHarness(entry.chat)] } : {}),
     ...(zoomed ? { "--tile-zoom": String(zoom) } : {}),
   };
-  // A web, agent, scm, rmd, vnc, fleet, editor, denext, tests, api, or containers tile's body is never scaled: it has no terminal to keep at one size.
+  // A web, agent, scm, rmd, vnc, fleet, editor, denext, tests, api, containers, or jupyter tile's body is never scaled: it has no terminal to keep at one size.
   const full = web || agent || scm || rmd || vnc || fleet || editor || denext ||
-      tests || api || db || containers
+      tests || api || db || containers || jupyter
     ? null
     : props.full;
   const classes = ["tile", `is-${phase}`];
@@ -623,6 +630,7 @@ function TerminalTile(props: TerminalTileProps) {
   if (api) classes.push("is-api");
   if (db) classes.push("is-db");
   if (containers) classes.push("is-containers");
+  if (jupyter) classes.push("is-jupyter");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -810,6 +818,14 @@ function TerminalTile(props: TerminalTileProps) {
               data-testid="tile-containers-badge"
             >
               PORTS
+            </span>
+          )}
+          {entry.jupyter && (
+            <span
+              class="tile-badge tile-badge-jupyter"
+              data-testid="tile-jupyter-badge"
+            >
+              JUPYTER
             </span>
           )}
           {entry.sandbox && (
@@ -1010,6 +1026,14 @@ function TerminalTile(props: TerminalTileProps) {
               id={id}
               tile={containers.tile}
               hooks={containers.hooks}
+            />
+          )
+          : jupyter
+          ? (
+            <JupyterTileBody
+              id={id}
+              tile={jupyter.tile}
+              hooks={jupyter.hooks}
             />
           )
           : (

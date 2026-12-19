@@ -116,6 +116,11 @@ import {
   sanitizeContainersTile,
 } from "../containers/parse.ts";
 import {
+  type JupyterTile,
+  jupyterTitle,
+  sanitizeJupyterTile,
+} from "../jupyter/nbformat.ts";
+import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
   sanitizeWorktreeMark,
@@ -310,6 +315,8 @@ export interface TerminalEntry extends TileSignals {
   db?: DbTile;
   /** Set for a built-in Containers & Ports tile (app/containers-tile.tsx), no PTY. */
   containers?: ContainersTile;
+  /** Set for a built-in Jupyter Notebook / Lab tile (app/jupyter-tile.tsx), no PTY. */
+  jupyter?: JupyterTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -500,6 +507,8 @@ export type WorkspaceAction =
     db?: DbTile;
     /** A built-in Containers & Ports tile (no PTY). */
     containers?: ContainersTile;
+    /** A built-in Jupyter Notebook / Lab tile (no PTY). */
+    jupyter?: JupyterTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -524,6 +533,8 @@ export type WorkspaceAction =
   | { type: "updateDb"; id: string; patch: Partial<DbTile> }
   /** Update a Containers & Ports tile's active tab / filter & sync its tile header title. */
   | { type: "updateContainers"; id: string; patch: Partial<ContainersTile> }
+  /** Update a Jupyter tile's active tab / notebook path / hub / SSH config & sync title. */
+  | { type: "updateJupyter"; id: string; patch: Partial<JupyterTile> }
   /**
    * A tile moved here from another window (lib/workspace/tile-move.ts): its entry under its new
    * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`;
@@ -1019,7 +1030,8 @@ export function freeformMin(state: WorkspaceState): MinSize {
 export function isShellTile(t: TerminalEntry): boolean {
   return !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.rdp &&
     !t.fleet && !t.editor && !t.denext && !t.tests && !t.api && !t.db &&
-    !t.containers;
+    !t.containers &&
+    !t.jupyter;
 }
 
 /** Number of currently running (non-exited) shell tiles in the window. */
@@ -1396,6 +1408,10 @@ function reduceCore(
           editor || denext || tests || api || db
         ? undefined
         : sanitizeContainersTile(action.containers);
+      const jupyter = web || chat || scm || rmd || vnc || rdp || fleet ||
+          editor || denext || tests || api || db || containers
+        ? undefined
+        : sanitizeJupyterTile(action.jupyter);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1425,6 +1441,8 @@ function reduceCore(
             ? dbTitle(db)
             : containers
             ? containersTitle(containers)
+            : jupyter
+            ? jupyterTitle(jupyter)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1447,6 +1465,7 @@ function reduceCore(
         ...(api ? { api } : {}),
         ...(db ? { db } : {}),
         ...(containers ? { containers } : {}),
+        ...(jupyter ? { jupyter } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.
@@ -1607,6 +1626,23 @@ function reduceCore(
             ...t,
             containers: next,
             title: containersTitle(next),
+          };
+        }),
+      };
+    }
+    case "updateJupyter": {
+      return {
+        ...state,
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id || !t.jupyter) return t;
+          const next = sanitizeJupyterTile({
+            ...t.jupyter,
+            ...action.patch,
+          }) ?? t.jupyter;
+          return {
+            ...t,
+            jupyter: next,
+            title: jupyterTitle(next),
           };
         }),
       };

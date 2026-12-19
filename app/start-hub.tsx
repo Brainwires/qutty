@@ -3,7 +3,13 @@
 // grouped Connection Managers (SSH, VNC, Remote Desktop, RTCI Access), DevOps workbenches,
 // saved layouts, named sessions, and Startup preferences.
 
+import { useState } from "denext";
 import { type KeyPlatform, shortcutLabel } from "../lib/workspace/keys.ts";
+import {
+  COURSE_STARTER_PACKS,
+  coursePackToJson,
+  type CourseStarterPack,
+} from "../lib/workspace/course-packs.ts";
 
 export interface StartHubProps {
   platform: KeyPlatform;
@@ -26,6 +32,8 @@ export interface StartHubProps {
   onNewApi(): void;
   onNewDb(): void;
   onNewContainers(): void;
+  onNewJupyter(): void;
+  onLaunchCoursePack?(pack: CourseStarterPack): void;
   onOpenLayout(id: string): void;
   onOpenSessions(): void;
   onOpenStartupSettings(): void;
@@ -34,6 +42,15 @@ export interface StartHubProps {
 export function StartHub(props: StartHubProps) {
   const { platform } = props;
   const quickLayouts = props.layouts.slice(0, 4);
+  const [copiedPackId, setCopiedPackId] = useState<string | null>(null);
+
+  const copyPackTemplate = (pack: CourseStarterPack) => {
+    const json = coursePackToJson(pack);
+    void globalThis.navigator?.clipboard?.writeText(json).then(() => {
+      setCopiedPackId(pack.id);
+      setTimeout(() => setCopiedPackId(null), 1800);
+    }, () => {});
+  };
 
   return (
     <div class="empty start-hub" data-testid="empty">
@@ -235,8 +252,59 @@ export function StartHub(props: StartHubProps) {
             >
               Containers &amp; Ports
             </button>
+            <button
+              type="button"
+              class="start-hub-pill is-jupyter"
+              data-testid="empty-new-jupyter"
+              onClick={props.onNewJupyter}
+            >
+              Jupyter Notebook / Lab
+            </button>
           </div>
         </section>
+
+        {props.onLaunchCoursePack && (
+          <section
+            class="start-hub-section"
+            aria-label="Course and Lab Starter Packs"
+          >
+            <div class="start-hub-label">
+              Course &amp; Lab Starter Packs (Local-First · Zero Account)
+            </div>
+            <div class="start-hub-packs" data-testid="start-hub-course-packs">
+              {COURSE_STARTER_PACKS.map((pack) => (
+                <div
+                  key={pack.id}
+                  class="start-hub-pack"
+                  data-testid={`course-pack-${pack.id}`}
+                >
+                  <button
+                    type="button"
+                    class="start-hub-pack-main"
+                    onClick={() => props.onLaunchCoursePack?.(pack)}
+                  >
+                    <span class="start-hub-card-head">
+                      <span class="start-hub-card-name">{pack.name}</span>
+                      <span class="start-hub-pack-tag">{pack.courseTag}</span>
+                    </span>
+                    <span class="start-hub-card-desc">{pack.summary}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-quiet start-hub-pack-copy"
+                    data-testid={`course-pack-copy-${pack.id}`}
+                    title="Copy declarative .qutty.json template for your syllabus or GitHub Classroom repo"
+                    onClick={() => copyPackTemplate(pack)}
+                  >
+                    {copiedPackId === pack.id
+                      ? "Copied .qutty.json!"
+                      : "Copy .qutty.json"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         <footer class="start-hub-footer">
           {quickLayouts.length > 0 && (

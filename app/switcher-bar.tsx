@@ -114,6 +114,7 @@ export interface SwitcherBarProps {
     | "onApi"
     | "onDb"
     | "onContainers"
+    | "onJupyter"
     | "installHost"
   >;
   /** The picker opened (the workspace refreshes its entries). */
@@ -1004,6 +1005,14 @@ export function SwitcherBar(props: SwitcherBarProps) {
               onContainers: () => {
                 setMenu("none");
                 props.launch.onContainers?.();
+              },
+            }
+            : {})}
+          {...(props.launch.onJupyter
+            ? {
+              onJupyter: () => {
+                setMenu("none");
+                props.launch.onJupyter?.();
               },
             }
             : {})}
