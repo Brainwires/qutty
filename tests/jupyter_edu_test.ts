@@ -217,6 +217,10 @@ Deno.test("Demo JupyterBackend discovers notebooks/kernels, runs cells, and mana
 
   const nodeKernel = d.kernels.find((k) => k.name === "nodejs");
   assertEquals(nodeKernel?.language, "javascript");
+  const denextKernel = d.kernels.find((k) => k.name === "denext");
+  const denoKernel = d.kernels.find((k) => k.name === "deno");
+  assertEquals(denextKernel?.displayName, "Denext (TypeScript)");
+  assertEquals(denoKernel?.displayName, "Deno (TypeScript)");
   const jsExec = await demo.executeCell({
     code: 'console.log("hello node")',
     language: "javascript",

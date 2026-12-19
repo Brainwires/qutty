@@ -70,6 +70,7 @@ const USER_BIN_DIRS: readonly string[] = [
   ".local/share/pnpm",
   "Library/pnpm",
   ".bun/bin",
+  ".denext/bin",
   ".deno/bin",
   ".cargo/bin",
   ".volta/bin",

@@ -108,6 +108,7 @@ export function createDemoJupyterBackend(): JupyterBackend {
         jupyterBin: "/usr/local/bin/jupyter",
         pythonBin: "/usr/bin/python3",
         nodeBin: "/usr/local/bin/node",
+        denextBin: "/Users/demo/.denext/bin/denext",
         denoBin: "/usr/local/bin/deno",
         uvBin: "/usr/local/bin/uv",
         kernels: [
@@ -120,6 +121,11 @@ export function createDemoJupyterBackend(): JupyterBackend {
             name: "nodejs",
             displayName: "Node.js (JavaScript)",
             language: "javascript",
+          },
+          {
+            name: "denext",
+            displayName: "Denext (TypeScript)",
+            language: "typescript",
           },
           {
             name: "deno",

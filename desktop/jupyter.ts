@@ -127,22 +127,37 @@ export class JupyterService {
     jupyterBin?: string;
     pythonBin?: string;
     nodeBin?: string;
+    denextBin?: string;
     denoBin?: string;
     uvBin?: string;
   }> {
-    const [jupyterBin, python3, python, nodeBin, denoBin, uvBin] = await Promise
-      .all([
+    const [jupyterBin, python3, python, nodeBin, denextCli, rawDenoBin, uvBin] =
+      await Promise.all([
         resolveProgram("jupyter"),
         resolveProgram("python3"),
         resolveProgram("python"),
         resolveProgram("node"),
+        resolveProgram("denext"),
         resolveProgram("deno"),
         resolveProgram("uv"),
       ]);
+    // Keep Denext and stock Deno strictly separate: if `deno` on PATH is actually Denext's
+    // patched Deno runtime (`3.0.0-denext.*`), classify it as Denext rather than reporting it as
+    // stock Deno.
+    let denextBin = denextCli;
+    let denoBin = rawDenoBin;
+    if (rawDenoBin) {
+      const ver = await runQuick(rawDenoBin, ["--version"], undefined, 4_000);
+      if (/\bdenext\b/i.test(`${ver.stdout}\n${ver.stderr}`)) {
+        if (!denextBin) denextBin = rawDenoBin;
+        denoBin = undefined;
+      }
+    }
     return {
       ...(jupyterBin ? { jupyterBin } : {}),
       ...(python3 || python ? { pythonBin: python3 ?? python } : {}),
       ...(nodeBin ? { nodeBin } : {}),
+      ...(denextBin ? { denextBin } : {}),
       ...(denoBin ? { denoBin } : {}),
       ...(uvBin ? { uvBin } : {}),
     };
@@ -183,6 +198,15 @@ export class JupyterService {
           name: "nodejs",
           displayName: "Node.js (JavaScript)",
           language: "javascript",
+        });
+      }
+    }
+    if (tools.denextBin) {
+      if (!kernels.some((k) => k.name === "denext")) {
+        kernels.push({
+          name: "denext",
+          displayName: "Denext (TypeScript)",
+          language: "typescript",
         });
       }
     }
@@ -510,19 +534,32 @@ export class JupyterService {
       }
     }
 
-    // Node.js (JavaScript), Deno (TypeScript), R via Rscript, or Bash/Sh.
-    const wantNode = opts.kernelName === "nodejs" ||
+    // Denext (TypeScript), Deno (TypeScript), Node.js (JavaScript), R via Rscript, or Bash/Sh.
+    const wantDenext = opts.kernelName === "denext";
+    const wantNode = !wantDenext && (
+      opts.kernelName === "nodejs" ||
       opts.kernelName === "javascript" ||
       opts.kernelName === "ijavascript" ||
-      (lang === "javascript" && opts.kernelName !== "deno");
-    const runtimeSpec = wantNode
-      ? { cmd: "node", args: ["-e", opts.code] }
-      : lang === "typescript" || lang === "javascript" ||
-          opts.kernelName === "deno"
-      ? { cmd: "deno", args: ["eval", "--no-lock", opts.code] }
-      : lang === "r"
-      ? { cmd: "Rscript", args: ["-e", opts.code] }
-      : { cmd: "bash", args: ["-c", opts.code] };
+      (lang === "javascript" && opts.kernelName !== "deno")
+    );
+    let runtimeSpec: { cmd: string; args: string[] };
+    if (wantDenext) {
+      const denextCli = await resolveProgram("denext");
+      runtimeSpec = denextCli
+        ? { cmd: "denext", args: ["deno", "eval", "--no-lock", opts.code] }
+        : { cmd: "deno", args: ["eval", "--no-lock", opts.code] };
+    } else if (wantNode) {
+      runtimeSpec = { cmd: "node", args: ["-e", opts.code] };
+    } else if (
+      lang === "typescript" || lang === "javascript" ||
+      opts.kernelName === "deno"
+    ) {
+      runtimeSpec = { cmd: "deno", args: ["eval", "--no-lock", opts.code] };
+    } else if (lang === "r") {
+      runtimeSpec = { cmd: "Rscript", args: ["-e", opts.code] };
+    } else {
+      runtimeSpec = { cmd: "bash", args: ["-c", opts.code] };
+    }
 
     const bin = await resolveProgram(runtimeSpec.cmd);
     if (!bin) {

@@ -753,6 +753,9 @@ export function JupyterTileBody(props: {
                 node: <code>{discovery?.nodeBin ?? "not found"}</code>
               </span>
               <span>
+                denext: <code>{discovery?.denextBin ?? "not found"}</code>
+              </span>
+              <span>
                 deno: <code>{discovery?.denoBin ?? "not found"}</code>
               </span>
               <span>
@@ -763,12 +766,25 @@ export function JupyterTileBody(props: {
               <button
                 type="button"
                 class="btn-quiet"
-                data-testid="jup-install-deno-kernel"
-                title="Register Deno's built-in official TypeScript/JavaScript kernel with JupyterLab"
+                data-testid="jup-install-denext-kernel"
+                title="Register Denext's runtime as its own TypeScript/JavaScript kernel in JupyterLab"
                 onClick={() =>
                   hooks.onOpenTerminal(
                     tile.cwd ?? discovery?.cwd,
-                    "deno jupyter --install",
+                    'denext deno jupyter --install -n denext -d "Denext (TypeScript)"',
+                  )}
+              >
+                + Install Denext Kernel (TS/JS)
+              </button>
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="jup-install-deno-kernel"
+                title="Register stock Deno's TypeScript/JavaScript kernel in JupyterLab"
+                onClick={() =>
+                  hooks.onOpenTerminal(
+                    tile.cwd ?? discovery?.cwd,
+                    'deno jupyter --install -n deno -d "Deno (TypeScript)"',
                   )}
               >
                 + Install Deno Kernel (TS/JS)
