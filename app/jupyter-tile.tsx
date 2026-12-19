@@ -6,7 +6,7 @@
 //   launch (opens authenticated URL directly in a Qutty Web Tile), and University JupyterHub connect.
 // - Remote GPU (SSH): 1-click SSH port-forwarded remote JupyterLab launcher for university GPU clusters.
 
-import { useCallback, useEffect, useState } from "denext";
+import { useCallback, useEffect, useRef, useState } from "denext";
 import type { JupyterBackend } from "../lib/jupyter/demo.ts";
 import {
   buildSshJupyterTunnelCommand,
@@ -118,21 +118,29 @@ export function JupyterTileBody(props: {
   const [localPort, setLocalPort] = useState(tile.localPort ?? 8888);
   const [remoteDir, setRemoteDir] = useState("");
 
+  // Keep latest callbacks in a ref so parent workspace ticks never re-trigger discovery or reload.
+  const hooksRef = useRef(hooks);
+  hooksRef.current = hooks;
+  const loadedPathRef = useRef<string | undefined>(undefined);
+  const notebookPathRef = useRef(tile.notebookPath);
+  notebookPathRef.current = tile.notebookPath;
+
   const refresh = useCallback(async () => {
     setBusy(true);
     setError(null);
     try {
-      const d = await hooks.backend.discover(tile.cwd);
+      const d = await hooksRef.current.backend.discover(tile.cwd);
       setDiscovery(d);
-      if (!tile.notebookPath && d.notebooks.length > 0) {
+      if (!notebookPathRef.current && d.notebooks.length > 0) {
         const first = d.notebooks[0];
-        const loaded = await hooks.backend.openNotebook(first);
+        const loaded = await hooksRef.current.backend.openNotebook(first);
         if (loaded.ok) {
           const parsed = parseNotebook(loaded.content);
           if (parsed.ok) {
+            loadedPathRef.current = first;
             setDoc(parsed.doc);
             setDirty(false);
-            hooks.onChange(id, { notebookPath: first, cwd: d.cwd });
+            hooksRef.current.onChange(id, { notebookPath: first, cwd: d.cwd });
           }
         }
       }
@@ -141,7 +149,7 @@ export function JupyterTileBody(props: {
     } finally {
       setBusy(false);
     }
-  }, [hooks, id, tile.cwd, tile.notebookPath]);
+  }, [hooks.backend, id, tile.cwd]);
 
   useEffect(() => {
     void refresh();
@@ -149,7 +157,7 @@ export function JupyterTileBody(props: {
 
   const loadPath = useCallback(async (path: string) => {
     setError(null);
-    const res = await hooks.backend.openNotebook(path);
+    const res = await hooksRef.current.backend.openNotebook(path);
     if (!res.ok) {
       setError(res.error);
       return;
@@ -159,14 +167,15 @@ export function JupyterTileBody(props: {
       setError(parsed.error);
       return;
     }
+    loadedPathRef.current = path;
     setDoc(parsed.doc);
     setDirty(false);
     setStatus(`Opened ${path.split("/").pop()}`);
-    hooks.onChange(id, { notebookPath: path });
-  }, [hooks, id]);
+    hooksRef.current.onChange(id, { notebookPath: path });
+  }, [hooks.backend, id]);
 
   useEffect(() => {
-    if (tile.notebookPath) {
+    if (tile.notebookPath && tile.notebookPath !== loadedPathRef.current) {
       void loadPath(tile.notebookPath);
     }
   }, [tile.notebookPath, loadPath]);
@@ -204,6 +213,8 @@ export function JupyterTileBody(props: {
   const exportScript = async () => {
     const ext = doc.language === "typescript"
       ? "ts"
+      : doc.language === "javascript"
+      ? "js"
       : doc.language === "r"
       ? "R"
       : "py";
@@ -412,12 +423,16 @@ export function JupyterTileBody(props: {
           )}
           <button
             type="button"
-            class="btn-quiet"
+            class={`btn-quiet jup-refresh-btn${busy ? " is-spinning" : ""}`}
             data-testid="jup-refresh"
             disabled={busy}
+            title={busy
+              ? "Scanning kernels & servers…"
+              : "Refresh kernels, servers & notebooks"}
+            aria-label="Refresh kernels, servers and notebooks"
             onClick={() => void refresh()}
           >
-            {busy ? "Scanning…" : "Refresh"}
+            <span class="jup-refresh-icon" aria-hidden="true">↻</span>
           </button>
         </div>
       </div>
@@ -531,7 +546,13 @@ export function JupyterTileBody(props: {
               data-testid="jup-export-script"
               onClick={() => void exportScript()}
             >
-              Export .{doc.language === "typescript" ? "ts" : "py"}
+              Export .{doc.language === "typescript"
+                ? "ts"
+                : doc.language === "javascript"
+                ? "js"
+                : doc.language === "r"
+                ? "R"
+                : "py"}
             </button>
             <button
               type="button"
@@ -729,8 +750,58 @@ export function JupyterTileBody(props: {
                 python: <code>{discovery?.pythonBin ?? "not found"}</code>
               </span>
               <span>
+                node: <code>{discovery?.nodeBin ?? "not found"}</code>
+              </span>
+              <span>
+                denext: <code>{discovery?.denextBin ?? "not found"}</code>
+              </span>
+              <span>
+                deno: <code>{discovery?.denoBin ?? "not found"}</code>
+              </span>
+              <span>
                 uv: <code>{discovery?.uvBin ?? "not found"}</code>
               </span>
+            </div>
+            <div class="jup-inline-row">
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="jup-install-denext-kernel"
+                title="Register Denext's runtime as its own TypeScript/JavaScript kernel in JupyterLab"
+                onClick={() =>
+                  hooks.onOpenTerminal(
+                    tile.cwd ?? discovery?.cwd,
+                    'denext deno jupyter --install -n denext -d "Denext (TypeScript)"',
+                  )}
+              >
+                + Install Denext Kernel (TS/JS)
+              </button>
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="jup-install-deno-kernel"
+                title="Register stock Deno's TypeScript/JavaScript kernel in JupyterLab"
+                onClick={() =>
+                  hooks.onOpenTerminal(
+                    tile.cwd ?? discovery?.cwd,
+                    'deno jupyter --install -n deno -d "Deno (TypeScript)"',
+                  )}
+              >
+                + Install Deno Kernel (TS/JS)
+              </button>
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="jup-install-node-kernel"
+                title="Install tslab to run Node.js & TypeScript kernels inside JupyterLab"
+                onClick={() =>
+                  hooks.onOpenTerminal(
+                    tile.cwd ?? discovery?.cwd,
+                    "npm install -g tslab && tslab install",
+                  )}
+              >
+                + Install Node.js Kernel (tslab)
+              </button>
             </div>
           </section>
 

@@ -20154,6 +20154,30 @@ textarea.agent-input::placeholder {
   align-items: center;
   gap: 6px;
 }
+.jup-refresh-btn {
+  width: 30px;
+  min-width: 30px;
+  padding: 4px 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.jup-refresh-icon {
+  display: inline-block;
+  line-height: 1;
+}
+.jup-refresh-btn.is-spinning .jup-refresh-icon {
+  animation: jup-spin 0.8s linear infinite;
+}
+@keyframes jup-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
 .jup-select,
 .jup-input {
   padding: 4px 8px;

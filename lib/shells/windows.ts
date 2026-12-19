@@ -126,6 +126,7 @@ export function winUserBinDirs(get: WinEnvGet): string[] {
         ".local\\bin",
         ".claude\\local",
         ".bun\\bin",
+        ".denext\\bin",
         ".deno\\bin",
         ".cargo\\bin",
         ".volta\\bin",
