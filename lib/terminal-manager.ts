@@ -111,9 +111,23 @@ import {
   type LinkHoverState,
   TerminalLinks,
 } from "./terminal-links.ts";
-import { KittyKeyboardState, SyncOutputBuffer } from "./terminal-protocols.ts";
 import { AdaptiveWriteBatcher } from "./terminal-batcher.ts";
-import { KittyGraphicsState } from "./kitty-graphics.ts";
+import { KittyGraphicsState, type KittyPlacement } from "./kitty-graphics.ts";
+import {
+  ansi256Hex,
+  formatOsc4Reply,
+  formatOsc52Reply,
+  formatOscColorReply,
+  formatThemeModeReply,
+  KittyKeyboardState,
+  parseOsc52,
+  parseOsc777,
+  parseOsc9,
+  SyncOutputBuffer,
+  type TerminalOscNotification,
+  type TerminalProgress,
+} from "./terminal-protocols.ts";
+import { terminalUxStore } from "./terminal-ux.ts";
 
 /** The line written into a terminal whose program could not be started. */
 function spawnFailure(profile: TerminalProfile, why: string): string {
@@ -193,6 +207,12 @@ export interface TerminalManagerEvents {
    * this handler such a paste reaches the source tile only.
    */
   onBroadcastPaste?(id: string, data: string, tiles: number): void;
+  /** Terminal emitted an OSC 9;4 progress bar update (normal, error, indeterminate, paused, clear). */
+  onProgress?(id: string, progress: TerminalProgress): void;
+  /** Terminal emitted a standard OSC 9 or OSC 777 desktop notification. */
+  onNotification?(id: string, notification: TerminalOscNotification): void;
+  /** Terminal's z-indexed or animated Kitty graphics placements changed. */
+  onKittyPlacements?(id: string, placements: readonly KittyPlacement[]): void;
 }
 
 const ACTIVITY_THROTTLE_MS = 300;
@@ -252,6 +272,20 @@ interface Managed {
   kittyKeys: KittyKeyboardState;
   /** Kitty graphics protocol (APC `ESC _ G`) parser bridging placements to xterm's image addon. */
   kittyGfx: KittyGraphicsState;
+  /** Whether the running TUI enabled DEC mode 2031 (live light/dark theme change reports). */
+  themeWatch: boolean;
+  /** Latest OSC 9;4 progress state on this terminal, if any. */
+  progress: TerminalProgress | null;
+}
+
+/** Infer `"dark"` vs `"light"` from a hex background color for CSI ? 996 n / DEC 2031 reports. */
+function schemeOfHex(hex: string | undefined): "dark" | "light" {
+  const c = (hex ?? "").trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(c)) return "dark";
+  const r = parseInt(c.slice(0, 2), 16);
+  const g = parseInt(c.slice(2, 4), 16);
+  const b = parseInt(c.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) >= 140 ? "light" : "dark";
 }
 
 /** A terminal's state as the e2e test hooks read it (see lib/test-hooks.ts). */
@@ -397,9 +431,19 @@ export class TerminalManager {
     ) {
       return;
     }
+    const prevScheme = schemeOfHex(prev.background);
+    const nextScheme = schemeOfHex(theme.background);
     this.#theme = { ...theme };
     for (const m of this.#terms.values()) {
-      if (!m.disposed) m.term.options.theme = { ...theme };
+      if (m.disposed) continue;
+      m.term.options.theme = { ...theme };
+      if (
+        prevScheme !== nextScheme && m.themeWatch && !m.replaying && m.ptyId &&
+        !m.exited
+      ) {
+        void this.#backend.write(m.ptyId, formatThemeModeReply(nextScheme))
+          .catch(() => {});
+      }
     }
   }
 
@@ -544,7 +588,17 @@ export class TerminalManager {
         if (!m.replaying && m.ptyId && !m.exited) {
           void this.#backend.write(m.ptyId, reply).catch(() => {});
         }
+      }, {
+        onPlacementsChange: (placements) => {
+          if (!m.disposed) this.#events.onKittyPlacements?.(m.id, placements);
+        },
+        getCursor: () => ({
+          col: term.buffer.active.cursorX,
+          row: term.buffer.active.cursorY,
+        }),
       }),
+      themeWatch: false,
+      progress: null,
     };
     this.#terms.set(id, m);
     // Kitty keyboard protocol (CSI > / < / = / ? u) and DECRQM for DEC mode 2026.
@@ -563,15 +617,132 @@ export class TerminalManager {
       { prefix: "?", intermediates: "$", final: "p" },
       (params) => {
         const mode = toNums(params)[0];
-        if (mode !== 2026) return false;
-        if (!m.replaying && m.ptyId && !m.exited) {
-          void this.#backend.write(m.ptyId, m.syncOutput.decrqmReply()).catch(
-            () => {},
-          );
+        if (mode === 2026) {
+          if (!m.replaying && m.ptyId && !m.exited) {
+            void this.#backend.write(m.ptyId, m.syncOutput.decrqmReply()).catch(
+              () => {},
+            );
+          }
+          return true;
         }
-        return true;
+        if (mode === 2031) {
+          if (!m.replaying && m.ptyId && !m.exited) {
+            const flag = m.themeWatch ? 1 : 2;
+            void this.#backend.write(m.ptyId, `\x1b[?2031;${flag}$y`).catch(
+              () => {},
+            );
+          }
+          return true;
+        }
+        return false;
       },
     );
+    // CSI ? 996 n: query dark/light theme preference (`CSI ? 997 ; 1|2 n`).
+    term.parser.registerCsiHandler({ prefix: "?", final: "n" }, (params) => {
+      if (toNums(params)[0] !== 996) return false;
+      if (!m.replaying && m.ptyId && !m.exited) {
+        const reply = formatThemeModeReply(schemeOfHex(this.#theme.background));
+        void this.#backend.write(m.ptyId, reply).catch(() => {});
+      }
+      return true;
+    });
+    // DECSET / DECRST 2031: subscribe/unsubscribe to live light/dark theme change reports.
+    term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => {
+      if (!toNums(params).includes(2031)) return false;
+      m.themeWatch = true;
+      return false;
+    });
+    term.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => {
+      if (!toNums(params).includes(2031)) return false;
+      m.themeWatch = false;
+      return false;
+    });
+    // OSC 9: progress bars (`9;4;<state>;<pct>`) & terminal desktop notifications (`9;<msg>`).
+    term.parser.registerOscHandler(9, (data) => {
+      const parsed = parseOsc9(data);
+      if (!parsed) return false;
+      if (parsed.kind === "progress") {
+        m.progress = parsed.progress.state === "clear" ? null : parsed.progress;
+        if (!m.replaying) this.#events.onProgress?.(m.id, parsed.progress);
+      } else if (!m.replaying) {
+        this.#events.onNotification?.(m.id, parsed.notification);
+      }
+      return true;
+    });
+    // OSC 777: rxvt/VTE/Ghostty desktop notifications (`777;notify;<title>;<body>`).
+    term.parser.registerOscHandler(777, (data) => {
+      const note = parseOsc777(data);
+      if (!note) return false;
+      if (!m.replaying) this.#events.onNotification?.(m.id, note);
+      return true;
+    });
+    // OSC 4: 256-color palette queries (`4;<idx>;?`, including chained pairs).
+    term.parser.registerOscHandler(4, (data) => {
+      const parts = data.split(";");
+      if (parts.length < 2) return false;
+      let handled = false;
+      for (let i = 0; i + 1 < parts.length; i += 2) {
+        const idx = Number.parseInt(parts[i].trim(), 10);
+        if (parts[i + 1].trim() !== "?") continue;
+        const hex = ansi256Hex(
+          idx,
+          this.#theme as Record<string, string | undefined>,
+        );
+        const reply = hex ? formatOsc4Reply(idx, hex) : null;
+        if (reply && !m.replaying && m.ptyId && !m.exited) {
+          void this.#backend.write(m.ptyId, reply).catch(() => {});
+          handled = true;
+        }
+      }
+      return handled;
+    });
+    // OSC 10 / 11 / 12: foreground, background, and cursor color queries (`?`).
+    for (const code of [10, 11, 12] as const) {
+      term.parser.registerOscHandler(code, (data) => {
+        if (data.trim() !== "?") return false;
+        if (!m.replaying && m.ptyId && !m.exited) {
+          const hex = code === 10
+            ? (this.#theme.foreground ?? "#d9e0e8")
+            : code === 11
+            ? (this.#theme.background ?? "#0d1117")
+            : (this.#theme.cursor ?? this.#theme.foreground ?? "#d9e0e8");
+          const reply = formatOscColorReply(code, hex);
+          if (reply) void this.#backend.write(m.ptyId, reply).catch(() => {});
+        }
+        return true;
+      });
+    }
+    // OSC 52: gated clipboard write/read (critical over SSH & tmux).
+    term.parser.registerOscHandler(52, (data) => {
+      if (m.replaying) return true;
+      const policy = terminalUxStore.get().osc52Policy;
+      if (policy === "deny") return true;
+      const action = parseOsc52(data);
+      if (!action) return false;
+      if (action.kind === "write") {
+        void globalThis.navigator?.clipboard?.writeText(action.text).catch(
+          () => {},
+        );
+      } else if (action.kind === "read" && policy === "allow") {
+        void globalThis.navigator?.clipboard?.readText().then((txt) => {
+          if (!m.disposed && m.ptyId && !m.exited) {
+            void this.#backend.write(
+              m.ptyId,
+              formatOsc52Reply(action.selection, txt ?? ""),
+            ).catch(() => {});
+          }
+        }, () => {});
+      }
+      return true;
+    });
+    // Copy-on-select (Ghostty `copy-on-select`): automatically copy non-empty selection.
+    term.onSelectionChange(() => {
+      if (m.disposed || !terminalUxStore.get().copyOnSelect) return;
+      const sel = term.getSelection();
+      if (sel) {
+        void globalThis.navigator?.clipboard?.writeText(sel).catch(() => {});
+      }
+    });
     // OSC 7 (`ESC ] 7 ; file://host/path BEL`): where the shell is. An SSH tile's is remote (where
     // a dropped file is uploaded to); a local tile's resolves the relative paths it prints.
     term.parser.registerOscHandler(7, (data) => {
@@ -666,6 +837,9 @@ export class TerminalManager {
         const enter = data === "\r" || data === "\n";
         if (enter && restartsOnEnter(m.profile)) void this.restart(id);
         return;
+      }
+      if (terminalUxStore.get().mouseHideWhileTyping && m.host) {
+        m.host.setAttribute("data-hide-cursor", "true");
       }
       this.#input(m, data, origin);
     });
@@ -928,8 +1102,63 @@ export class TerminalManager {
         e.preventDefault();
       }
     };
+    const onPointerMove = () => {
+      if (el.hasAttribute("data-hide-cursor")) {
+        el.removeAttribute("data-hide-cursor");
+      }
+    };
     el.addEventListener("mousedown", onMouseDown, true);
-    m.unsubs.push(() => el.removeEventListener("mousedown", onMouseDown, true));
+    el.addEventListener("pointermove", onPointerMove, { passive: true });
+    m.unsubs.push(() => {
+      el.removeEventListener("mousedown", onMouseDown, true);
+      el.removeEventListener("pointermove", onPointerMove);
+    });
+  }
+
+  /**
+   * Pixel rect `{ x, y, width, height }` of terminal `id`'s active cursor relative to its host
+   * element, used by the WebGL GLSL cursor-smear shader overlay (`app/terminal-shader-canvas.tsx`).
+   */
+  cursorPixelRect(
+    id: string,
+  ): { x: number; y: number; width: number; height: number } | null {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed || !m.host || m.term.cols <= 0 || m.term.rows <= 0) {
+      return null;
+    }
+    const screen = m.host.querySelector(".xterm-screen") as HTMLElement | null;
+    if (!screen) return null;
+    const hostRect = m.host.getBoundingClientRect();
+    const screenRect = screen.getBoundingClientRect();
+    if (screenRect.width <= 0 || screenRect.height <= 0) return null;
+    const cellW = screenRect.width / m.term.cols;
+    const cellH = screenRect.height / m.term.rows;
+    const buf = m.term.buffer.active;
+    const x = (screenRect.left - hostRect.left) + buf.cursorX * cellW;
+    const y = (screenRect.top - hostRect.top) + buf.cursorY * cellH;
+    return { x, y, width: cellW, height: cellH };
+  }
+
+  /** Approximate terminal cell pixel dimensions for overlay placement (`<KittyGraphicsOverlay>`). */
+  cellSize(id: string): { width: number; height: number } {
+    const rect = this.cursorPixelRect(id);
+    if (rect && rect.width > 0 && rect.height > 0) {
+      return { width: rect.width, height: rect.height };
+    }
+    return {
+      width: Math.max(6, Math.round(this.#font.fontSize * 0.6)),
+      height: Math.max(
+        12,
+        Math.round(this.#font.fontSize * this.#font.lineHeight),
+      ),
+    };
+  }
+
+  /** Clear terminal `id`'s scrollback and viewport (Ghostty `clear_screen` keybind). */
+  clear(id: string): void {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return;
+    m.term.clear();
   }
 
   /**
@@ -1164,6 +1393,7 @@ export class TerminalManager {
       const spawned = await this.#backend.spawn({
         cols,
         rows,
+        shellAutoInject: terminalUxStore.get().shellAutoInject,
         ...(await this.#command(m.profile)),
       });
       if (m.disposed) {

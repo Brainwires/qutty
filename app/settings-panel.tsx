@@ -27,6 +27,7 @@ import { UpdatesPanel, type UpdatesPanelProps } from "./updates-panel.tsx";
 import {
   DiagnosticsSettings,
   ShaderSettings,
+  TerminalUxSettings,
 } from "./diagnostics-settings.tsx";
 import { type KeyPlatform, shortcutDocs } from "../lib/workspace/keys.ts";
 import { appIconPlace } from "../lib/os-labels.ts";
@@ -117,6 +118,10 @@ export interface SettingsPanelProps {
   platform: KeyPlatform;
   /** Live tile count for the Diagnostics report summary. */
   tileCount?: number;
+  /** Open or create `~/.config/qutty/config` inside Qutty's editor. */
+  onOpenConfigFile?(): void;
+  /** Re-read and apply `~/.config/qutty/config` immediately. */
+  onReloadConfigFile?(): void;
   /** Brainwires Updates & Install Manager (Qutty, Denext CLI + Runtime, Fleet). */
   updates?: UpdatesPanelProps;
   onLayout(patch: Partial<LayoutOptions>): void;
@@ -817,6 +822,15 @@ export function SettingsPanel(props: SettingsPanelProps) {
           testid="shaders-section"
         >
           <ShaderSettings />
+        </SettingsGroup>
+        <SettingsGroup
+          title="Terminal behavior & protocols"
+          testid="terminal-ux-section"
+        >
+          <TerminalUxSettings
+            onOpenConfigFile={props.onOpenConfigFile}
+            onReloadConfigFile={props.onReloadConfigFile}
+          />
         </SettingsGroup>
       </>
     ),

@@ -30,14 +30,24 @@ export const USER_KEYBIND_ACTIONS = [
   { id: "new_terminal", label: "New Terminal" },
   { id: "new_web_tile", label: "New Web Tile" },
   { id: "close_tile", label: "Close Focused Tile" },
+  { id: "reopen_closed_tile", label: "Reopen Closed Tile" },
+  { id: "split_right", label: "Split Pane Right" },
+  { id: "split_down", label: "Split Pane Down" },
+  { id: "equalize_splits", label: "Equalize Splits" },
   { id: "next_tile", label: "Focus Next Tile" },
   { id: "prev_tile", label: "Focus Previous Tile" },
   { id: "move_tile_next", label: "Move Focused Tile to Next Slot" },
   { id: "move_tile_prev", label: "Move Focused Tile to Previous Slot" },
   { id: "toggle_monocle", label: "Toggle Monocle" },
+  { id: "toggle_broadcast", label: "Toggle Broadcast Input" },
+  { id: "zoom_in", label: "Zoom In" },
+  { id: "zoom_out", label: "Zoom Out" },
+  { id: "zoom_reset", label: "Reset Zoom" },
+  { id: "clear_terminal", label: "Clear Terminal" },
   { id: "prompt_prev", label: "Jump to Previous Prompt (OSC 133)" },
   { id: "prompt_next", label: "Jump to Next Prompt (OSC 133)" },
   { id: "copy_last_output", label: "Copy Last Command Output" },
+  { id: "reload_config", label: "Reload Config File" },
   { id: "open_settings", label: "Open Settings" },
   { id: "new_agent_window", label: "New Agent Mode Window (Sandboxed)" },
   { id: "open_quick_terminal", label: "Open Quick Terminal" },
@@ -48,7 +58,14 @@ export type UserKeybindAction = (typeof USER_KEYBIND_ACTIONS)[number]["id"];
 
 const VALID_ACTIONS = new Set<string>(USER_KEYBIND_ACTIONS.map((a) => a.id));
 
-/** One user-defined single-chord or multi-key leader binding. */
+/** One action step inside a keybind or multi-action chain. */
+export interface UserKeybindStep {
+  readonly action: UserKeybindAction;
+  /** Optional text/escape sequence when `action === "send_text"`. */
+  readonly text?: string;
+}
+
+/** One user-defined single-chord, leader sequence, or chained keybinding. */
 export interface UserKeybind {
   readonly id: string;
   /** Chord or `>`-separated leader sequence, e.g. `"Ctrl+B > c"`. */
@@ -56,7 +73,35 @@ export interface UserKeybind {
   readonly action: UserKeybindAction;
   /** Optional text/escape sequence when `action === "send_text"`. */
   readonly text?: string;
+  /** Optional additional chained steps executed sequentially after `action` (Ghostty `chain:`). */
+  readonly chain?: readonly UserKeybindStep[];
 }
+
+/** Resolve a keybind into its ordered execution steps (1 for normal binds, 2+ for chains). */
+export function resolveKeybindSteps(
+  bind: UserKeybind,
+): readonly UserKeybindStep[] {
+  const first: UserKeybindStep = {
+    action: bind.action,
+    ...(bind.text !== undefined ? { text: bind.text } : {}),
+  };
+  if (!bind.chain || bind.chain.length === 0) return [first];
+  return [first, ...bind.chain];
+}
+
+/** Optional one-click tmux-style leader-key preset pack (`Ctrl+B > …`). */
+export const TMUX_LEADER_PRESET: readonly UserKeybind[] = [
+  { id: "tmux-c", sequence: "Ctrl+B > c", action: "new_terminal" },
+  { id: "tmux-x", sequence: "Ctrl+B > x", action: "close_tile" },
+  { id: "tmux-u", sequence: "Ctrl+B > u", action: "reopen_closed_tile" },
+  { id: "tmux-v", sequence: "Ctrl+B > %", action: "split_right" },
+  { id: "tmux-h", sequence: 'Ctrl+B > "', action: "split_down" },
+  { id: "tmux-eq", sequence: "Ctrl+B > =", action: "equalize_splits" },
+  { id: "tmux-n", sequence: "Ctrl+B > n", action: "next_tile" },
+  { id: "tmux-p", sequence: "Ctrl+B > p", action: "prev_tile" },
+  { id: "tmux-z", sequence: "Ctrl+B > z", action: "toggle_monocle" },
+  { id: "tmux-r", sequence: "Ctrl+B > r", action: "reload_config" },
+];
 
 export const DEFAULT_USER_KEYBINDS: readonly UserKeybind[] = [];
 
@@ -201,6 +246,108 @@ export function unescapeSendText(raw: string): string {
   );
 }
 
+const GHOSTTY_ACTION_ALIASES: Readonly<Record<string, UserKeybindAction>> = {
+  new_tab: "new_terminal",
+  new_window: "new_terminal",
+  close_surface: "close_tile",
+  close_tab: "close_tile",
+  undo_close: "reopen_closed_tile",
+  reopen_tab: "reopen_closed_tile",
+  "new_split:right": "split_right",
+  "new_split:down": "split_down",
+  "new_split:auto": "split_right",
+  equalize_splits: "equalize_splits",
+  next_tab: "next_tile",
+  previous_tab: "prev_tile",
+  "goto_split:next": "next_tile",
+  "goto_split:previous": "prev_tile",
+  toggle_split_zoom: "toggle_monocle",
+  increase_font_size: "zoom_in",
+  decrease_font_size: "zoom_out",
+  reset_font_size: "zoom_reset",
+  clear_screen: "clear_terminal",
+  "jump_to_prompt:-1": "prompt_prev",
+  "jump_to_prompt:1": "prompt_next",
+  reload_config: "reload_config",
+  open_config: "open_settings",
+  toggle_quick_terminal: "open_quick_terminal",
+  toggle_command_palette: "command_palette",
+};
+
+function parseSingleActionToken(raw: string): UserKeybindStep | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if (s.startsWith("text:") || s.startsWith("send_text:")) {
+    const idx = s.indexOf(":");
+    return { action: "send_text", text: s.slice(idx + 1).slice(0, 512) };
+  }
+  const low = s.toLowerCase();
+  if (VALID_ACTIONS.has(low)) {
+    return { action: low as UserKeybindAction };
+  }
+  if (Object.hasOwn(GHOSTTY_ACTION_ALIASES, low)) {
+    return { action: GHOSTTY_ACTION_ALIASES[low] };
+  }
+  return null;
+}
+
+/**
+ * Parse a Ghostty-style keybind declaration:
+ * - `ctrl+b>c=new_terminal`
+ * - `ctrl+b>x=chain:copy_last_output,new_terminal`
+ * - `alt+g=text:git status\r`
+ */
+export function parseGhosttyKeybindLine(
+  raw: string,
+  idPrefix = "cfg-kb",
+): UserKeybind | null {
+  const eq = raw.indexOf("=");
+  if (eq <= 0) return null;
+  // Strip Ghostty trigger prefixes like `global:`, `unconsumed:`, `performable:`.
+  const trigger = raw.slice(0, eq).trim().replace(
+    /^(?:(?:global|unconsumed|all|performable):)+/i,
+    "",
+  );
+  const rhs = raw.slice(eq + 1).trim();
+  if (!trigger || !rhs) return null;
+  if (!parseKeySequence(trigger, "mac")) return null;
+
+  let steps: UserKeybindStep[] = [];
+  if (rhs.toLowerCase().startsWith("chain:")) {
+    const parts = rhs.slice("chain:".length).split(",");
+    for (const part of parts) {
+      const step = parseSingleActionToken(part);
+      if (!step) return null;
+      steps.push(step);
+      if (steps.length >= 8) break;
+    }
+  } else {
+    const step = parseSingleActionToken(rhs);
+    if (!step) return null;
+    steps = [step];
+  }
+  if (steps.length === 0) return null;
+  const [first, ...rest] = steps;
+  return {
+    id: `${idPrefix}-${trigger.replace(/\s+/g, "")}`,
+    sequence: trigger,
+    action: first.action,
+    ...(first.text !== undefined ? { text: first.text } : {}),
+    ...(rest.length > 0 ? { chain: rest } : {}),
+  };
+}
+
+/** Format a {@linkcode UserKeybind} back into a `~/.config/qutty/config` `keybind = ...` line. */
+export function formatGhosttyKeybindLine(bind: UserKeybind): string {
+  const steps = resolveKeybindSteps(bind);
+  const fmt = (s: UserKeybindStep) =>
+    s.action === "send_text" ? `text:${s.text ?? ""}` : s.action;
+  const rhs = steps.length === 1
+    ? fmt(steps[0])
+    : `chain:${steps.map(fmt).join(",")}`;
+  return `keybind = ${bind.sequence}=${rhs}`;
+}
+
 /** Sanitize a persisted or imported list of custom keybinds. */
 export function sanitizeUserKeybinds(raw: unknown): UserKeybind[] {
   if (!Array.isArray(raw)) return [];
@@ -224,11 +371,33 @@ export function sanitizeUserKeybinds(raw: unknown): UserKeybind[] {
     const text = action === "send_text" && typeof o.text === "string"
       ? o.text.slice(0, 512)
       : undefined;
+    let chain: UserKeybindStep[] | undefined;
+    if (Array.isArray(o.chain)) {
+      const parsed: UserKeybindStep[] = [];
+      for (const s of o.chain) {
+        if (parsed.length >= 7) break;
+        if (!s || typeof s !== "object") continue;
+        const so = s as Record<string, unknown>;
+        if (typeof so.action !== "string" || !VALID_ACTIONS.has(so.action)) {
+          continue;
+        }
+        const stAction = so.action as UserKeybindAction;
+        const stText = stAction === "send_text" && typeof so.text === "string"
+          ? so.text.slice(0, 512)
+          : undefined;
+        parsed.push({
+          action: stAction,
+          ...(stText !== undefined ? { text: stText } : {}),
+        });
+      }
+      if (parsed.length > 0) chain = parsed;
+    }
     out.push({
       id,
       sequence: seq,
       action,
       ...(text !== undefined ? { text } : {}),
+      ...(chain ? { chain } : {}),
     });
   }
   return out;
@@ -277,6 +446,33 @@ export class KeySequenceMatcher {
   /** Whether any custom bindings are active. */
   get hasBindings(): boolean {
     return this.#compiled.length > 0;
+  }
+
+  /** Available next-step hints while a leader prefix is pending (for the on-screen HUD). */
+  pendingHints(): readonly {
+    readonly nextKey: string;
+    readonly label: string;
+  }[] {
+    if (this.#step === 0 || this.#pending.length === 0) return [];
+    const out: { nextKey: string; label: string }[] = [];
+    const seen = new Set<string>();
+    for (const c of this.#pending) {
+      const segs = c.bind.sequence.split(">").map((s) => s.trim()).filter(
+        Boolean,
+      );
+      const nextKey = segs[this.#step];
+      if (!nextKey || seen.has(nextKey)) continue;
+      seen.add(nextKey);
+      const actionLabel = USER_KEYBIND_ACTIONS.find((a) =>
+        a.id === c.bind.action
+      )?.label ?? c.bind.action;
+      const chainSuffix = c.bind.chain && c.bind.chain.length > 0
+        ? ` (+${c.bind.chain.length})`
+        : "";
+      out.push({ nextKey, label: `${actionLabel}${chainSuffix}` });
+      if (out.length >= 8) break;
+    }
+    return out;
   }
 
   /** Reset any in-flight leader prefix. */

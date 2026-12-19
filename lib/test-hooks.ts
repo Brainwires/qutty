@@ -200,6 +200,13 @@ export function withBackendSpy(
     },
     info: (id) => backend.info(id),
     keyBindings: () => backend.keyBindings(),
+    ...(backend.configRead ? { configRead: () => backend.configRead!() } : {}),
+    ...(backend.configEnsure
+      ? { configEnsure: (s) => backend.configEnsure!(s) }
+      : {}),
+    ...(backend.onConfigChanged
+      ? { onConfigChanged: (cb) => backend.onConfigChanged!(cb) }
+      : {}),
     launchables: () => backend.launchables(),
     installLog: (entry) => backend.installLog(entry),
     sandboxStatus: () => backend.sandboxStatus(),

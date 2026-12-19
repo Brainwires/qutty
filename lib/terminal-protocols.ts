@@ -374,3 +374,244 @@ export class KittyKeyboardState {
     return mf ? `\x1b[${keyField};${mf}u` : `\x1b[${keyField}u`;
   }
 }
+
+// ---- Ghostty-compatible OSC 9;4, OSC 9/777, OSC 10/11/12, CSI ? 996 n / DEC 2031, OSC 52 -----
+
+// ---- OSC 9;4 progress bars & OSC 9 / 777 notifications ---------------------------------------
+
+export type TerminalProgressState =
+  | "clear"
+  | "normal"
+  | "error"
+  | "indeterminate"
+  | "paused";
+
+export interface TerminalProgress {
+  readonly state: TerminalProgressState;
+  /** 0..100 for normal/error/paused; 0 for clear/indeterminate. */
+  readonly percent: number;
+}
+
+export interface TerminalOscNotification {
+  readonly title: string;
+  readonly body: string;
+}
+
+export type Osc9Result =
+  | { readonly kind: "progress"; readonly progress: TerminalProgress }
+  | { readonly kind: "notify"; readonly notification: TerminalOscNotification };
+
+const MAX_NOTIFY_TEXT = 320;
+
+function cleanNotifyText(raw: string): string {
+  // Strip control characters except spaces and cap length.
+  let out = "";
+  for (let i = 0; i < raw.length && out.length < MAX_NOTIFY_TEXT; i++) {
+    const c = raw.charCodeAt(i);
+    if (c >= 0x20 && c !== 0x7f) out += raw[i];
+    else if (c === 0x09 || c === 0x0a) out += " ";
+  }
+  return out.trim();
+}
+
+/**
+ * Parse an `OSC 9 ; <data>` payload:
+ * - `4;<st>[;<pr>]` → progress bar state (0=clear, 1=normal, 2=error, 3=indeterminate, 4=paused)
+ * - anything else → desktop notification message
+ */
+export function parseOsc9(data: string): Osc9Result | null {
+  if (!data) return null;
+  if (data === "4" || data.startsWith("4;")) {
+    const parts = data.split(";");
+    const code = parseInt(parts[1] ?? "0", 10);
+    const rawPct = parts[2] !== undefined ? parseInt(parts[2], 10) : 0;
+    const percent = Number.isFinite(rawPct)
+      ? Math.max(0, Math.min(100, rawPct))
+      : 0;
+    let state: TerminalProgressState;
+    if (code === 0) state = "clear";
+    else if (code === 1) state = "normal";
+    else if (code === 2) state = "error";
+    else if (code === 3) state = "indeterminate";
+    else if (code === 4) state = "paused";
+    else return null;
+    return {
+      kind: "progress",
+      progress: {
+        state,
+        percent: state === "clear" || state === "indeterminate" ? 0 : percent,
+      },
+    };
+  }
+  const body = cleanNotifyText(data);
+  if (!body) return null;
+  return {
+    kind: "notify",
+    notification: { title: "Terminal", body },
+  };
+}
+
+/** Parse an `OSC 777 ; notify ; <title> ; <body>` payload (rxvt-unicode / VTE / Ghostty). */
+export function parseOsc777(data: string): TerminalOscNotification | null {
+  if (!data.startsWith("notify;")) return null;
+  const rest = data.slice("notify;".length);
+  const sep = rest.indexOf(";");
+  const rawTitle = sep >= 0 ? rest.slice(0, sep) : rest;
+  const rawBody = sep >= 0 ? rest.slice(sep + 1) : "";
+  const title = cleanNotifyText(rawTitle) || "Terminal";
+  const body = cleanNotifyText(rawBody);
+  if (!title && !body) return null;
+  return { title, body: body || title };
+}
+
+// ---- Dynamic Color Queries (OSC 10/11/12) & Theme Mode (CSI ? 996 n / DEC 2031) --------------
+
+/** Convert a `#rrggbb` or `#rgb` CSS hex color into X11 16-bit `rgb:RRRR/GGGG/BBBB` format. */
+export function hexToXParseColor(hex: string): string | null {
+  const clean = hex.trim().replace(/^#/, "");
+  let r: string;
+  let g: string;
+  let b: string;
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    r = clean.slice(0, 2).toLowerCase();
+    g = clean.slice(2, 4).toLowerCase();
+    b = clean.slice(4, 6).toLowerCase();
+  } else if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    r = clean[0].toLowerCase().repeat(2);
+    g = clean[1].toLowerCase().repeat(2);
+    b = clean[2].toLowerCase().repeat(2);
+  } else {
+    return null;
+  }
+  return `rgb:${r}${r}/${g}${g}/${b}${b}`;
+}
+
+/** Format an OSC 10 (fg), 11 (bg), or 12 (cursor) query reply for `?`. */
+export function formatOscColorReply(
+  oscCode: 10 | 11 | 12,
+  hexColor: string,
+): string | null {
+  const xcolor = hexToXParseColor(hexColor);
+  if (!xcolor) return null;
+  return `\x1b]${oscCode};${xcolor}\x1b\\`;
+}
+
+const ANSI_16_KEYS = [
+  "black",
+  "red",
+  "green",
+  "yellow",
+  "blue",
+  "magenta",
+  "cyan",
+  "white",
+  "brightBlack",
+  "brightRed",
+  "brightGreen",
+  "brightYellow",
+  "brightBlue",
+  "brightMagenta",
+  "brightCyan",
+  "brightWhite",
+] as const;
+
+const CUBE_LEVELS = [0, 95, 135, 175, 215, 255];
+
+/** Resolve a 256-color palette index (0..255) to `#rrggbb` using the active theme for 0..15. */
+export function ansi256Hex(
+  index: number,
+  theme: Readonly<Record<string, string | undefined>>,
+): string | null {
+  if (!Number.isInteger(index) || index < 0 || index > 255) return null;
+  if (index < 16) {
+    const val = theme[ANSI_16_KEYS[index]];
+    return typeof val === "string" && val.startsWith("#") ? val : null;
+  }
+  const hex2 = (n: number) => n.toString(16).padStart(2, "0");
+  if (index < 232) {
+    const n = index - 16;
+    const r = CUBE_LEVELS[Math.floor(n / 36)];
+    const g = CUBE_LEVELS[Math.floor((n % 36) / 6)];
+    const b = CUBE_LEVELS[n % 6];
+    return `#${hex2(r)}${hex2(g)}${hex2(b)}`;
+  }
+  const gray = 8 + (index - 232) * 10;
+  return `#${hex2(gray)}${hex2(gray)}${hex2(gray)}`;
+}
+
+/** Format an `OSC 4 ; <idx> ; rgb:RRRR/GGGG/BBBB ST` reply for a palette color query. */
+export function formatOsc4Reply(
+  index: number,
+  hexColor: string,
+): string | null {
+  if (!Number.isInteger(index) || index < 0 || index > 255) return null;
+  const xcolor = hexToXParseColor(hexColor);
+  if (!xcolor) return null;
+  return `\x1b]4;${index};${xcolor}\x1b\\`;
+}
+
+/**
+ * Format the DSR light/dark theme report (`CSI ? 997 ; 1 n` for dark, `CSI ? 997 ; 2 n` for light)
+ * used by Neovim, Fish, Helix, and Ghostty (in response to `CSI ? 996 n` or DEC mode 2031 changes).
+ */
+export function formatThemeModeReply(scheme: "dark" | "light"): string {
+  return scheme === "dark" ? "\x1b[?997;1n" : "\x1b[?997;2n";
+}
+
+// ---- Gated OSC 52 Clipboard ------------------------------------------------------------------
+
+export type Osc52Policy = "write-only" | "allow" | "deny";
+
+export type Osc52Action =
+  | { readonly kind: "read"; readonly selection: string }
+  | {
+    readonly kind: "write";
+    readonly selection: string;
+    readonly text: string;
+  };
+
+const MAX_OSC52_B64 = 700_000; // ~512 KB decoded
+
+/** Decode a UTF-8 base64 string safely without throwing on malformed input. */
+function decodeBase64Utf8(b64: string): string | null {
+  const cleaned = b64.replace(/\s+/g, "");
+  if (cleaned.length > MAX_OSC52_B64) return null;
+  if (cleaned.length === 0) return "";
+  try {
+    const bin = atob(cleaned);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** Encode a UTF-8 string into base64 safely. */
+function encodeBase64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+/** Parse an `OSC 52 ; <selection> ; <payload>` sequence. */
+export function parseOsc52(data: string): Osc52Action | null {
+  const sep = data.indexOf(";");
+  if (sep < 0) return null;
+  const rawSel = data.slice(0, sep).trim();
+  const selection = /^[cps0-7]*$/.test(rawSel) ? (rawSel || "c") : "c";
+  const payload = data.slice(sep + 1);
+  if (payload === "?") {
+    return { kind: "read", selection };
+  }
+  const text = decodeBase64Utf8(payload);
+  if (text === null) return null;
+  return { kind: "write", selection, text };
+}
+
+/** Encode an `OSC 52` clipboard read reply. */
+export function formatOsc52Reply(selection: string, text: string): string {
+  const sel = /^[cps0-7]+$/.test(selection) ? selection : "c";
+  return `\x1b]52;${sel};${encodeBase64Utf8(text)}\x1b\\`;
+}

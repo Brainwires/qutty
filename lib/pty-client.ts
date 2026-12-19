@@ -254,6 +254,7 @@ import {
   saveFile,
 } from "denext/mobile";
 import { isWindowsPage } from "./workspace/keys.ts";
+import type { ConfigFileSnapshot } from "./qutty-config.ts";
 
 export type {
   SshCommand,
@@ -298,6 +299,8 @@ export interface PtySpawnOptions {
    * to its opener (desktop/hub.ts; lib/agent/login.ts).
    */
   loginBrowser?: boolean;
+  /** Whether to auto-inject zero-config OSC 133/7 shell hooks for login shells (default `true`). */
+  shellAutoInject?: boolean;
 }
 
 /** What `spawn` returns. */
@@ -346,6 +349,12 @@ export interface PtyBackend {
   resize(id: string, cols: number, rows: number): Promise<void>;
   /** The user's macOS DefaultKeyBinding.dict text (null when absent or not macOS). */
   keyBindings(): Promise<string | null>;
+  /** Read `~/.config/qutty/config` (returns `exists: false` when absent or in browser demo). */
+  configRead?(): Promise<ConfigFileSnapshot>;
+  /** Create `~/.config/qutty/config` with `starter` if absent and return its snapshot. */
+  configEnsure?(starter: string): Promise<ConfigFileSnapshot>;
+  /** Subscribe to live saves on `~/.config/qutty/config`. */
+  onConfigChanged?(cb: (snap: ConfigFileSnapshot) => void): () => void;
   /** What the `+` picker can start: installed shells and agent tools (lib/launcher.ts). */
   launchables(): Promise<Launchables>;
   /** Log one install from the `+` menu (lib/install.ts): only the table's commands are taken. */
@@ -1175,6 +1184,17 @@ export function createDesktopBackend(
     },
     async keyBindings() {
       return await pty.keyBindings({});
+    },
+    async configRead() {
+      return await pty.configRead({});
+    },
+    async configEnsure(starter: string) {
+      return await pty.configEnsure({ starter });
+    },
+    onConfigChanged(cb) {
+      return onDesktopEvent("pty", "configChanged", (data) => {
+        cb(data as ConfigFileSnapshot);
+      });
     },
     async launchables() {
       return await pty.launchables({});
@@ -2863,6 +2883,25 @@ export function createDemoBackend(): PtyBackend {
     },
     keyBindings() {
       return Promise.resolve(null);
+    },
+    configRead() {
+      return Promise.resolve({
+        path: "~/.config/qutty/config",
+        exists: false,
+        content: "",
+        mtimeMs: 0,
+      });
+    },
+    configEnsure(starter: string) {
+      return Promise.resolve({
+        path: "~/.config/qutty/config",
+        exists: true,
+        content: starter,
+        mtimeMs: Date.now(),
+      });
+    },
+    onConfigChanged() {
+      return () => {};
     },
     launchables() {
       return Promise.resolve(
