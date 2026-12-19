@@ -250,10 +250,12 @@ import { appCapabilities, setBadge } from "denext/desktop/app";
 import {
   checkPermission,
   pickDocument,
+  pickFolder,
   requestPermission,
   saveFile,
 } from "denext/mobile";
 import { isWindowsPage } from "./workspace/keys.ts";
+import type { ConfigFileSnapshot } from "./qutty-config.ts";
 
 export type {
   SshCommand,
@@ -298,6 +300,8 @@ export interface PtySpawnOptions {
    * to its opener (desktop/hub.ts; lib/agent/login.ts).
    */
   loginBrowser?: boolean;
+  /** Whether to auto-inject zero-config OSC 133/7 shell hooks for login shells (default `true`). */
+  shellAutoInject?: boolean;
 }
 
 /** What `spawn` returns. */
@@ -346,6 +350,12 @@ export interface PtyBackend {
   resize(id: string, cols: number, rows: number): Promise<void>;
   /** The user's macOS DefaultKeyBinding.dict text (null when absent or not macOS). */
   keyBindings(): Promise<string | null>;
+  /** Read `~/.config/qutty/config` (returns `exists: false` when absent or in browser demo). */
+  configRead?(): Promise<ConfigFileSnapshot>;
+  /** Create `~/.config/qutty/config` with `starter` if absent and return its snapshot. */
+  configEnsure?(starter: string): Promise<ConfigFileSnapshot>;
+  /** Subscribe to live saves on `~/.config/qutty/config`. */
+  onConfigChanged?(cb: (snap: ConfigFileSnapshot) => void): () => void;
   /** What the `+` picker can start: installed shells and agent tools (lib/launcher.ts). */
   launchables(): Promise<Launchables>;
   /** Log one install from the `+` menu (lib/install.ts): only the table's commands are taken. */
@@ -772,6 +782,20 @@ export interface PtyBackend {
     suggestedName: string,
     type: string,
   ): Promise<{ name: string; path?: string } | null>;
+  /**
+   * Open the native OS folder chooser (`dialogs` capability): returns the selected absolute folder
+   * path, or `null` when cancelled or unavailable.
+   */
+  pickFolder(): Promise<string | null>;
+  /**
+   * Open the native OS file chooser (`dialogs` capability): returns the chosen file's name,
+   * optional absolute `path` (desktop), and optional UTF-8 `text` when `readText` is true, or
+   * `null` when cancelled or unavailable.
+   */
+  pickFile(opts?: {
+    types?: string[];
+    readText?: boolean;
+  }): Promise<{ name: string; path?: string; text?: string } | null>;
   /** Every agent session's updates (each page follows its own tiles' ids). */
   onAgent(cb: (update: AgentUpdate) => void): () => void;
 }
@@ -1142,6 +1166,48 @@ export function createDesktopBackend(
     });
   };
 
+  const saveTextImpl = async (
+    text: string,
+    suggestedName: string,
+    type: string,
+  ): Promise<{ name: string; path?: string } | null> => {
+    const saved = await saveFile(text, { suggestedName, types: [type] });
+    return saved
+      ? { name: saved.name, ...(saved.path ? { path: saved.path } : {}) }
+      : null;
+  };
+
+  const pickFileImpl = async (opts?: {
+    types?: string[];
+    readText?: boolean;
+  }): Promise<{ name: string; path?: string; text?: string } | null> => {
+    try {
+      const picked = await pickDocument({
+        ...(opts?.types && opts.types.length > 0 ? { types: opts.types } : {}),
+        ...(opts?.readText ? { readData: true } : {}),
+      });
+      if (!picked) return null;
+      let text: string | undefined;
+      if (opts?.readText && typeof picked.data === "string") {
+        try {
+          const bin = atob(picked.data);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          text = new TextDecoder().decode(bytes);
+        } catch {
+          text = picked.data;
+        }
+      }
+      return {
+        name: picked.name,
+        ...(picked.path ? { path: picked.path } : {}),
+        ...(text !== undefined ? { text } : {}),
+      };
+    } catch {
+      return null;
+    }
+  };
+
   return {
     kind: "desktop",
     session: createDesktopSession({
@@ -1175,6 +1241,17 @@ export function createDesktopBackend(
     },
     async keyBindings() {
       return await pty.keyBindings({});
+    },
+    async configRead() {
+      return await pty.configRead({});
+    },
+    async configEnsure(starter: string) {
+      return await pty.configEnsure({ starter });
+    },
+    onConfigChanged(cb) {
+      return onDesktopEvent("pty", "configChanged", (data) => {
+        cb(data as ConfigFileSnapshot);
+      });
     },
     async launchables() {
       return await pty.launchables({});
@@ -1609,10 +1686,14 @@ export function createDesktopBackend(
     },
     apiClient: {
       apiSend: (req) => apiClient.apiSend(req),
+      pickFile: pickFileImpl,
+      saveText: saveTextImpl,
     },
     db: {
       dbListTables: (conn) => db.dbListTables(conn),
       dbQuery: (req) => db.dbQuery(req),
+      pickFile: pickFileImpl,
+      saveText: saveTextImpl,
     },
     containers: {
       containersSnapshot: () => containers.containersSnapshot({}),
@@ -1667,13 +1748,16 @@ export function createDesktopBackend(
     async agentFiles(cwd) {
       return sanitizeFileList(await hub.agentFiles({ cwd }));
     },
-    async saveText(text, suggestedName, type) {
-      // Denext's save panel (the `dialogs` capability): the runtime writes the file.
-      const saved = await saveFile(text, { suggestedName, types: [type] });
-      return saved
-        ? { name: saved.name, ...(saved.path ? { path: saved.path } : {}) }
-        : null;
+    saveText: saveTextImpl,
+    async pickFolder() {
+      try {
+        const picked = await pickFolder();
+        return picked?.path ?? null;
+      } catch {
+        return null;
+      }
     },
+    pickFile: pickFileImpl,
     onAgent: (cb) => {
       listenAgents();
       return agentUpdates.on(cb);
@@ -2864,6 +2948,25 @@ export function createDemoBackend(): PtyBackend {
     keyBindings() {
       return Promise.resolve(null);
     },
+    configRead() {
+      return Promise.resolve({
+        path: "~/.config/qutty/config",
+        exists: false,
+        content: "",
+        mtimeMs: 0,
+      });
+    },
+    configEnsure(starter: string) {
+      return Promise.resolve({
+        path: "~/.config/qutty/config",
+        exists: true,
+        content: starter,
+        mtimeMs: Date.now(),
+      });
+    },
+    onConfigChanged() {
+      return () => {};
+    },
     launchables() {
       return Promise.resolve(
         installs.launchables(structuredClone(DEMO_LAUNCHABLES)),
@@ -3058,6 +3161,16 @@ export function createDemoBackend(): PtyBackend {
       const g = globalThis as { __e2eSaved?: { name: string; text: string }[] };
       (g.__e2eSaved ??= []).push({ name: suggestedName, text });
       return Promise.resolve({ name: suggestedName });
+    },
+    pickFolder: () => {
+      const g = globalThis as { __e2ePickedFolder?: string | null };
+      return Promise.resolve(g.__e2ePickedFolder ?? null);
+    },
+    pickFile: () => {
+      const g = globalThis as {
+        __e2ePickedFile?: { name: string; path?: string; text?: string } | null;
+      };
+      return Promise.resolve(g.__e2ePickedFile ?? null);
     },
     onAgent: (cb) => agentUpdates.on(cb),
   };

@@ -182,6 +182,7 @@ export function useScmTiles(o: {
       },
       openFile: (path) => openInEditor(path),
       ...(openInBuiltinEditor ? { openInBuiltinEditor } : {}),
+      pickFolder: () => backend.pickFolder(),
       reveal: (path) =>
         void backend.linkOpen({ kind: "reveal", path }).catch((e) =>
           console.warn("scm: reveal failed", e)

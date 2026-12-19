@@ -52,6 +52,12 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "denext";
 import { type LayoutTile, rankScale, type Rect } from "../lib/layout/mod.ts";
+import { TerminalShaderCanvas } from "./terminal-shader-canvas.tsx";
+import { KittyGraphicsOverlay } from "./kitty-graphics-overlay.tsx";
+import type { KittyPlacement } from "../lib/kitty-graphics.ts";
+import type { GlslShaderConfig } from "../lib/terminal-shaders.ts";
+import type { TerminalProgress } from "../lib/terminal-protocols.ts";
+import type { BgImageFit } from "../lib/terminal-ux.ts";
 import {
   ratioFromPointer,
   type SplitGutter,
@@ -174,6 +180,16 @@ export interface TileClusterProps extends TileExtras {
   terminals: TerminalEntry[];
   /** Each tile's activity state (missing: none). */
   activity: ReadonlyMap<string, ActivityState>;
+  /** Each tile's OSC 9;4 progress bar state (missing: none). */
+  progress?: ReadonlyMap<string, TerminalProgress>;
+  /** Each tile's z-indexed / animated Kitty graphics placements. */
+  kittyPlacements?: ReadonlyMap<string, readonly KittyPlacement[]>;
+  /** WebGL GLSL post-processing shader configuration for the focused terminal tile. */
+  glslShader?: GlslShaderConfig;
+  /** Active theme accent hex color for GLSL shader uniforms. */
+  accentHex?: string;
+  /** Optional terminal background image layer. */
+  bgImage?: { url: string; opacity: number; fit: BgImageFit };
   /** Settings → Tiles → Tile title. */
   tileTitle: TileTitle;
   tiles: LayoutTile[];
@@ -285,6 +301,11 @@ export function TileCluster(props: TileClusterProps) {
           key={entry.id}
           entry={entry}
           activity={props.activity.get(entry.id) ?? "none"}
+          progress={props.progress?.get(entry.id)}
+          kittyPlacements={props.kittyPlacements?.get(entry.id)}
+          glslShader={props.glslShader}
+          accentHex={props.accentHex}
+          bgImage={props.bgImage}
           title={displayTitle(entry, props.tileTitle)}
           tile={byId.get(entry.id)}
           focused={entry.id === props.focusedId}
@@ -350,6 +371,11 @@ const LEAVE_MS = 260;
 interface TerminalTileProps extends TileExtras {
   entry: TerminalEntry;
   activity: ActivityState;
+  progress?: TerminalProgress;
+  kittyPlacements?: readonly KittyPlacement[];
+  glslShader?: GlslShaderConfig;
+  accentHex?: string;
+  bgImage?: { url: string; opacity: number; fit: BgImageFit };
   /** What the header shows (the program's title or the process's). */
   title: string;
   tile: LayoutTile | undefined;
@@ -888,6 +914,26 @@ function TerminalTile(props: TerminalTileProps) {
               </button>
             </span>
           </span>
+          {props.progress && props.progress.state !== "clear" && (
+            <span
+              class={`tile-progress is-${props.progress.state}`}
+              data-testid="tile-progress"
+              data-state={props.progress.state}
+              role="progressbar"
+              aria-valuenow={props.progress.state === "indeterminate"
+                ? undefined
+                : props.progress.percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <span
+                class="tile-progress-fill"
+                style={props.progress.state === "indeterminate"
+                  ? undefined
+                  : { width: `${props.progress.percent}%` }}
+              />
+            </span>
+          )}
         </header>
         {web
           ? (
@@ -967,15 +1013,49 @@ function TerminalTile(props: TerminalTileProps) {
             />
           )
           : (
-            <div
-              class="tile-body"
-              data-part="tile-body"
-              data-testid="tile-body"
-              ref={hostRef}
-              style={full
-                ? scaledBodyStyle(full, rect, focused, props.headH)
-                : undefined}
-            />
+            <>
+              {props.bgImage && (
+                <div
+                  class="tile-bg-image"
+                  data-testid="tile-bg-image"
+                  aria-hidden="true"
+                  style={{
+                    backgroundImage: `url("${
+                      props.bgImage.url.replace(/"/g, "%22")
+                    }")`,
+                    opacity: String(props.bgImage.opacity),
+                    backgroundSize: props.bgImage.fit === "fill"
+                      ? "100% 100%"
+                      : props.bgImage.fit,
+                  }}
+                />
+              )}
+              <div
+                class={`tile-body${props.bgImage ? " has-bg-image" : ""}`}
+                data-part="tile-body"
+                data-testid="tile-body"
+                ref={hostRef}
+                style={full
+                  ? scaledBodyStyle(full, rect, focused, props.headH)
+                  : undefined}
+              />
+              {props.kittyPlacements && props.kittyPlacements.length > 0 && (
+                <KittyGraphicsOverlay
+                  placements={props.kittyPlacements}
+                  cellSize={props.manager.cellSize(id)}
+                  reducedMotion={props.reducedMotion}
+                />
+              )}
+              {focused && props.glslShader &&
+                props.glslShader.preset !== "off" && (
+                <TerminalShaderCanvas
+                  config={props.glslShader}
+                  accentHex={props.accentHex ?? "#7fd8c2"}
+                  reducedMotion={props.reducedMotion}
+                  getCursorRect={() => props.manager.cursorPixelRect(id)}
+                />
+              )}
+            </>
           )}
         {full && (
           // Hidden (CSS) rather than unmounted once focused: the pointerdown that focuses the

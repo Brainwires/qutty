@@ -41,7 +41,9 @@ import {
 import {
   getTitleBarPreferences,
   makeWindowDraggable,
+  setWindowBackdrop,
   setWindowButtonPosition,
+  windowCapabilities,
 } from "denext/desktop/window";
 import { windowButtonPosition } from "../lib/workspace/window-buttons.ts";
 
@@ -135,10 +137,17 @@ import {
 import { GlobalTranscriptSearchModal } from "./agent-timeline.tsx";
 import {
   KeySequenceMatcher,
+  resolveKeybindSteps,
   unescapeSendText,
   type UserKeybind,
   userKeybindsStore,
 } from "../lib/user-keybinds.ts";
+import {
+  type ConfigFileSnapshot,
+  parseQuttyConfig,
+  serializeQuttyConfig,
+} from "../lib/qutty-config.ts";
+import type { KittyPlacement } from "../lib/kitty-graphics.ts";
 import { collectPluginActions, pluginsStore } from "../lib/plugins.ts";
 import {
   agentWindowQuery,
@@ -154,6 +163,10 @@ import {
   resolveTerminalFilter,
   terminalShaderStore,
 } from "../lib/terminal-inspector.ts";
+import { terminalUxStore } from "../lib/terminal-ux.ts";
+import { glslShaderStore } from "../lib/terminal-shaders.ts";
+import { UndoCloseStack } from "../lib/workspace/undo-close.ts";
+import type { TerminalProgress } from "../lib/terminal-protocols.ts";
 import { crashReporter } from "../lib/crash-report.ts";
 import {
   PasswordPromptTracker,
@@ -486,6 +499,79 @@ function WorkspaceView() {
   >(null);
   const shaderCfg = useSynced(terminalShaderStore);
   const terminalFilter = resolveTerminalFilter(shaderCfg);
+  const uxCfg = useSynced(terminalUxStore);
+  const glslCfg = useSynced(glslShaderStore);
+  const [tileProgress, setTileProgress] = useState<
+    ReadonlyMap<string, TerminalProgress>
+  >(() => new Map());
+  const [kittyPlacements, setKittyPlacements] = useState<
+    ReadonlyMap<string, readonly KittyPlacement[]>
+  >(() => new Map());
+  const [leaderHud, setLeaderHud] = useState<
+    {
+      prefix: string;
+      hints: readonly { readonly nextKey: string; readonly label: string }[];
+    } | null
+  >(null);
+  const leaderHudTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  useEffect(() => () => clearTimeout(leaderHudTimerRef.current), []);
+  const undoCloseRef = useRef(new UndoCloseStack());
+  const [termToast, setTermToast] = useState<
+    { tileId: string; title: string; body: string } | null
+  >(null);
+  const termToastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  useEffect(() => () => clearTimeout(termToastTimerRef.current), []);
+  const vibrancyAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!desktop) return;
+    let live = true;
+    void windowCapabilities().then((caps) => {
+      if (!live) return;
+      const hasVibrancy = (caps as Record<string, unknown>).vibrancy === true ||
+        (caps as Record<string, unknown>).backdrop === true;
+      if (!hasVibrancy) return;
+      if (uxCfg.nativeVibrancy) {
+        vibrancyAppliedRef.current = true;
+        void setWindowBackdrop("vibrancy", {
+          material: "under-window",
+          state: "active",
+        }).catch(() => {});
+      } else if (vibrancyAppliedRef.current) {
+        vibrancyAppliedRef.current = false;
+        void setWindowBackdrop("none").catch(() => {});
+      }
+    }).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [desktop, uxCfg.nativeVibrancy]);
+
+  const fireTerminalNotification = useCallback(
+    (tileId: string, title: string, body: string) => {
+      const doc = globalThis.document;
+      const winUnfocused = doc ? (!doc.hasFocus() || doc.hidden) : false;
+      const tileUnfocused = stateRef.current.focusedId !== tileId;
+      if (winUnfocused && typeof Notification !== "undefined") {
+        if (Notification.permission === "granted") {
+          try {
+            new Notification(title, { body });
+          } catch { /* ignore notification errors */ }
+        }
+      }
+      if (winUnfocused || tileUnfocused) {
+        setTermToast({ tileId, title, body });
+        clearTimeout(termToastTimerRef.current);
+        termToastTimerRef.current = setTimeout(() => setTermToast(null), 7_000);
+      }
+    },
+    [],
+  );
+  const fireTermNotifyRef = useRef(fireTerminalNotification);
+  fireTermNotifyRef.current = fireTerminalNotification;
   const [agentToast, setAgentToast] = useState<AgentAlertEvent | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -921,6 +1007,28 @@ function WorkspaceView() {
   });
 
   const closeTerminal = useCallback((id: string) => {
+    const closingEntry = stateRef.current.terminals.find((t) => t.id === id);
+    if (closingEntry) {
+      const cwd = managerRef.current?.lastCwd(id);
+      undoCloseRef.current.push({
+        closedAt: Date.now(),
+        title: closingEntry.title,
+        entry: closingEntry,
+        ...(cwd ? { cwd } : {}),
+      });
+    }
+    setTileProgress((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
+      return next;
+    });
+    setKittyPlacements((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
+      return next;
+    });
     // An agent tile's session ends with it.
     if (isAgentTile(stateRef.current.terminals, id)) {
       agentsRef.current?.store?.close(id);
@@ -946,6 +1054,141 @@ function WorkspaceView() {
   }, [run]);
   const closeRef = useRef(closeTerminal);
   closeRef.current = closeTerminal;
+
+  const reopenClosedTile = useCallback(() => {
+    const rec = undoCloseRef.current.pop();
+    if (!rec) return false;
+    const e = rec.entry;
+    if (e.web) {
+      void openWebTile(e.web.url);
+    } else if (e.editor) {
+      openEditorTile(e.editor);
+    } else if (e.denext) {
+      openDenextTile(e.denext);
+    } else if (e.tests) {
+      openTestsTile(e.tests);
+    } else if (e.api) {
+      openApiTile(e.api);
+    } else if (e.db) {
+      openDbTile(e.db);
+    } else if (e.containers) {
+      openContainersTile(e.containers);
+    } else if (e.fleet) {
+      openFleetTile(e.fleet);
+    } else if (e.ssh) {
+      openTile(e.ssh);
+    } else {
+      openTile({
+        kind: "shell",
+        ...(rec.cwd ? { cwd: rec.cwd } : {}),
+        ...(e.sandbox ? { sandbox: true } : {}),
+      });
+    }
+    return true;
+  }, [
+    openWebTile,
+    openEditorTile,
+    openDenextTile,
+    openTestsTile,
+    openApiTile,
+    openDbTile,
+    openContainersTile,
+    openFleetTile,
+    openTile,
+  ]);
+  const reopenRef = useRef(reopenClosedTile);
+  reopenRef.current = reopenClosedTile;
+  const splitFocusedPaneRef = useRef<(axis: SplitAxis) => void>(() => {});
+
+  const applyQuttyConfig = useCallback(
+    (snap: ConfigFileSnapshot, silent: boolean) => {
+      if (!snap.exists || !snap.content.trim()) return;
+      const { config, warnings, entries } = parseQuttyConfig(snap.content);
+      if (entries === 0) return;
+      if (config.theme !== undefined) {
+        run({ type: "setTheme", theme: config.theme });
+      }
+      if (config.themeAuto !== undefined) {
+        run({ type: "setThemeAuto", on: config.themeAuto });
+      }
+      if (config.darkTheme !== undefined) {
+        run({ type: "setTheme", theme: config.darkTheme });
+      }
+      if (config.lightTheme !== undefined && config.themeAuto) {
+        run({ type: "setTheme", theme: config.lightTheme });
+      }
+      if (config.font) {
+        run({ type: "setFont", patch: config.font });
+      }
+      if (config.layoutPattern) {
+        run({ type: "setLayout", patch: { pattern: config.layoutPattern } });
+      }
+      if (config.barPosition) {
+        run({ type: "setBarPosition", position: config.barPosition });
+      }
+      if (config.ux) {
+        terminalUxStore.set({ ...terminalUxStore.get(), ...config.ux });
+      }
+      if (config.glslPreset) {
+        glslShaderStore.set({
+          ...glslShaderStore.get(),
+          preset: config.glslPreset,
+        });
+      }
+      if (config.keybinds && config.keybinds.length > 0) {
+        const manual = userKeybindsStore.get().filter((b) =>
+          !b.id.startsWith("cfg-")
+        );
+        userKeybindsStore.set([...manual, ...config.keybinds]);
+      }
+      if (!silent) {
+        const msg = warnings.length > 0
+          ? `Reloaded (${entries} options, ${warnings.length} warnings)`
+          : `Reloaded ${entries} option${entries === 1 ? "" : "s"}`;
+        setTermToast({
+          tileId: stateRef.current.focusedId ?? "",
+          title: "~/.config/qutty/config",
+          body: msg,
+        });
+        clearTimeout(termToastTimerRef.current);
+        termToastTimerRef.current = setTimeout(() => setTermToast(null), 5_000);
+      }
+    },
+    [run],
+  );
+  const applyConfigRef = useRef(applyQuttyConfig);
+  applyConfigRef.current = applyQuttyConfig;
+
+  const reloadConfigFile = useCallback(async () => {
+    const backend = managerRef.current?.backend;
+    if (!backend?.configRead) return;
+    const snap = await backend.configRead().catch(() => null);
+    if (snap && snap.exists) applyConfigRef.current(snap, false);
+  }, []);
+  const reloadConfigRef = useRef(reloadConfigFile);
+  reloadConfigRef.current = reloadConfigFile;
+
+  const openConfigFileInEditor = useCallback(async () => {
+    const backend = managerRef.current?.backend;
+    if (!backend?.configEnsure) return;
+    const s = stateRef.current.settings;
+    const starter = serializeQuttyConfig({
+      theme: s.theme,
+      themeAuto: s.themeAuto,
+      darkTheme: s.darkTheme,
+      lightTheme: s.lightTheme,
+      fontSize: s.fontSize,
+      lineHeight: s.lineHeight,
+      fontLigatures: s.fontLigatures,
+      ux: terminalUxStore.get(),
+      glslPreset: glslShaderStore.get().preset,
+      keybinds: userKeybindsStore.get(),
+    });
+    const snap = await backend.configEnsure(starter).catch(() => null);
+    if (snap?.path) {
+      openEditorTile({ path: snap.path, mode: "code" });
+    }
+  }, [openEditorTile]);
 
   const focusTerminal = useCallback((id: string) => {
     run({ type: "focus", id, now: Date.now() });
@@ -1979,6 +2222,50 @@ function WorkspaceView() {
           now: Date.now(),
         });
         commandDoneRef.current(id, done);
+        const ux = terminalUxStore.get();
+        if (
+          ux.commandNotifySec > 0 &&
+          done.durationMs !== null &&
+          done.durationMs >= ux.commandNotifySec * 1000
+        ) {
+          const entry = stateRef.current.terminals.find((t) => t.id === id);
+          const secs = Math.max(1, Math.round(done.durationMs / 1000));
+          const status = done.exitCode === 0 || done.exitCode === null
+            ? `finished in ${secs}s`
+            : `exited ${done.exitCode} after ${secs}s`;
+          const summary = done.command
+            ? `${done.command.slice(0, 60)} — ${status}`
+            : `Command ${status}`;
+          fireTermNotifyRef.current(id, entry?.title ?? "Terminal", summary);
+        }
+      },
+      onProgress: (id, progress) => {
+        setTileProgress((prev) => {
+          if (progress.state === "clear") {
+            if (!prev.has(id)) return prev;
+            const next = new Map(prev);
+            next.delete(id);
+            return next;
+          }
+          const next = new Map(prev);
+          next.set(id, progress);
+          return next;
+        });
+      },
+      onNotification: (id, note) => {
+        const entry = stateRef.current.terminals.find((t) => t.id === id);
+        const title = note.title === "Terminal" && entry?.title
+          ? entry.title
+          : note.title;
+        fireTermNotifyRef.current(id, title, note.body);
+      },
+      onKittyPlacements: (id, placements) => {
+        setKittyPlacements((prev) => {
+          const next = new Map(prev);
+          if (placements.length === 0) next.delete(id);
+          else next.set(id, placements);
+          return next;
+        });
       },
       onCommandRunning: (id, running) =>
         dispatch({ type: "commandRunning", id, running }),
@@ -1992,6 +2279,10 @@ function WorkspaceView() {
       isWorkspaceShortcut: (e) =>
         commandForKey(e, plat) !== null ||
         isTalkKey(e, talkKeysRef.current, plat) ||
+        (e.code === "KeyT" && e.shiftKey && !e.altKey &&
+          (plat === "mac"
+            ? e.metaKey && !e.ctrlKey
+            : plat === "other" && e.ctrlKey && !e.metaKey)) ||
         (e.code === "KeyF" && !e.altKey &&
           (plat === "mac"
             ? e.metaKey && !e.ctrlKey && !e.shiftKey
@@ -1999,8 +2290,16 @@ function WorkspaceView() {
     });
     managerRef.current = manager;
     if (testMode) installE2eHooks(manager, spy);
+    // Load `~/.config/qutty/config` once at boot and watch live saves across windows.
+    void backend.configRead?.().then((snap) => {
+      if (snap.exists) applyConfigRef.current(snap, true);
+    }).catch(() => {});
+    const offConfig = backend.onConfigChanged?.((snap) => {
+      applyConfigRef.current(snap, false);
+    });
     setReady(true);
     return () => {
+      offConfig?.();
       mq?.removeEventListener?.("change", onMq);
       globalThis.removeEventListener("storage", onStorage);
       globalThis.removeEventListener("error", onWinError);
@@ -2112,65 +2411,97 @@ function WorkspaceView() {
       seqMatcher.cur = new KeySequenceMatcher(list, platform);
     });
     const runUserBind = (bind: UserKeybind) => {
-      const fid = stateRef.current.focusedId;
-      switch (bind.action) {
-        case "command_palette":
-          setPaletteOpen((v) => !v);
-          break;
-        case "new_terminal":
-          runCommand({ kind: "newTerminal" });
-          break;
-        case "new_web_tile":
-          openWebTile(stateRef.current.settings.links.home || "qutty:start");
-          break;
-        case "close_tile":
-          runCommand({ kind: "closeFocused" });
-          break;
-        case "next_tile":
-          runCommand({ kind: "cycle", dir: 1 });
-          break;
-        case "prev_tile":
-          runCommand({ kind: "cycle", dir: -1 });
-          break;
-        case "move_tile_next":
-          run({ type: "moveFocusedSlot", dir: "next" });
-          break;
-        case "move_tile_prev":
-          run({ type: "moveFocusedSlot", dir: "prev" });
-          break;
-        case "toggle_monocle":
-          runCommand({ kind: "toggleMonocle" });
-          break;
-        case "prompt_prev":
-          if (fid) managerRef.current?.jumpToPrompt(fid, "prev");
-          break;
-        case "prompt_next":
-          if (fid) managerRef.current?.jumpToPrompt(fid, "next");
-          break;
-        case "copy_last_output":
-          if (fid) {
-            const out = managerRef.current?.selectCommandOutput(fid);
-            if (out) {
-              void globalThis.navigator?.clipboard?.writeText(out).catch(
-                () => {},
-              );
+      for (const step of resolveKeybindSteps(bind)) {
+        const fid = stateRef.current.focusedId;
+        switch (step.action) {
+          case "command_palette":
+            setPaletteOpen((v) => !v);
+            break;
+          case "new_terminal":
+            runCommand({ kind: "newTerminal" });
+            break;
+          case "new_web_tile":
+            openWebTile(stateRef.current.settings.links.home || "qutty:start");
+            break;
+          case "close_tile":
+            runCommand({ kind: "closeFocused" });
+            break;
+          case "reopen_closed_tile":
+            reopenRef.current();
+            break;
+          case "split_right":
+            splitFocusedPaneRef.current("horizontal");
+            break;
+          case "split_down":
+            splitFocusedPaneRef.current("vertical");
+            break;
+          case "equalize_splits":
+            setSplitTree((cur) => (cur ? equalizeSplits(cur) : null));
+            break;
+          case "next_tile":
+            runCommand({ kind: "cycle", dir: 1 });
+            break;
+          case "prev_tile":
+            runCommand({ kind: "cycle", dir: -1 });
+            break;
+          case "move_tile_next":
+            run({ type: "moveFocusedSlot", dir: "next" });
+            break;
+          case "move_tile_prev":
+            run({ type: "moveFocusedSlot", dir: "prev" });
+            break;
+          case "toggle_monocle":
+            runCommand({ kind: "toggleMonocle" });
+            break;
+          case "toggle_broadcast":
+            runCommand({ kind: "toggleBroadcast" });
+            break;
+          case "zoom_in":
+            runCommand({ kind: "zoom", dir: 1 });
+            break;
+          case "zoom_out":
+            runCommand({ kind: "zoom", dir: -1 });
+            break;
+          case "zoom_reset":
+            runCommand({ kind: "zoomReset" });
+            break;
+          case "clear_terminal":
+            if (fid) managerRef.current?.clear(fid);
+            break;
+          case "prompt_prev":
+            if (fid) managerRef.current?.jumpToPrompt(fid, "prev");
+            break;
+          case "prompt_next":
+            if (fid) managerRef.current?.jumpToPrompt(fid, "next");
+            break;
+          case "copy_last_output":
+            if (fid) {
+              const out = managerRef.current?.selectCommandOutput(fid);
+              if (out) {
+                void globalThis.navigator?.clipboard?.writeText(out).catch(
+                  () => {},
+                );
+              }
             }
-          }
-          break;
-        case "open_settings":
-          setSettingsOpen(true);
-          break;
-        case "new_agent_window":
-          openAgentWindow();
-          break;
-        case "open_quick_terminal":
-          openQuickTerminal();
-          break;
-        case "send_text":
-          if (fid && bind.text) {
-            managerRef.current?.writeText(fid, unescapeSendText(bind.text));
-          }
-          break;
+            break;
+          case "reload_config":
+            void reloadConfigRef.current();
+            break;
+          case "open_settings":
+            setSettingsOpen(true);
+            break;
+          case "new_agent_window":
+            openAgentWindow();
+            break;
+          case "open_quick_terminal":
+            openQuickTerminal();
+            break;
+          case "send_text":
+            if (fid && step.text) {
+              managerRef.current?.writeText(fid, unescapeSendText(step.text));
+            }
+            break;
+        }
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2192,10 +2523,21 @@ function WorkspaceView() {
         if (!inField) {
           const res = seqMatcher.cur.feed(e);
           if (res.kind === "pending") {
+            setLeaderHud({
+              prefix: res.prefix,
+              hints: seqMatcher.cur.pendingHints(),
+            });
+            clearTimeout(leaderHudTimerRef.current);
+            leaderHudTimerRef.current = setTimeout(
+              () => setLeaderHud(null),
+              1250,
+            );
             e.preventDefault();
             e.stopPropagation();
             return;
           }
+          clearTimeout(leaderHudTimerRef.current);
+          setLeaderHud(null);
           if (res.kind === "match") {
             e.preventDefault();
             e.stopPropagation();
@@ -2236,6 +2578,19 @@ function WorkspaceView() {
           setTermFindOpen((cur) => ({ ...cur, [entry.id]: true }));
           return;
         }
+      }
+      // Undo close tab / tile: Cmd+Shift+T (macOS), Ctrl+Shift+T (Linux), Ctrl+Alt+Shift+T (Windows).
+      if (
+        !modalOpen && !settingsOpen && e.code === "KeyT" && e.shiftKey &&
+        ((platform === "mac" && e.metaKey && !e.ctrlKey && !e.altKey) ||
+          (platform === "other" && e.ctrlKey && !e.metaKey && !e.altKey) ||
+          (platform === "win" && e.ctrlKey && e.altKey && !e.metaKey)) &&
+        undoCloseRef.current.length > 0
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        reopenRef.current();
+        return;
       }
       // The one router: over a focused web tile its browser keys first (⌘L, ⌘R, ⌘[ …).
       const focusedId = stateRef.current.focusedId;
@@ -2446,6 +2801,7 @@ function WorkspaceView() {
       return target ? splitPane(base, target, newId, axis, 0.5) : base;
     });
   }, [openTile, slots]);
+  splitFocusedPaneRef.current = splitFocusedPane;
 
   const handleGutterResize = useCallback((gutterId: string, ratio: number) => {
     if (gutterId === "master") {
@@ -2915,6 +3271,36 @@ function WorkspaceView() {
         title: "New Terminal",
         category: "Tiles",
         run: newTerminal,
+      },
+      ...(undoCloseRef.current.length > 0
+        ? [{
+          id: "reopen-closed-tile",
+          title: `Reopen Closed Tile (${
+            undoCloseRef.current.peek()?.title ?? "last closed"
+          })`,
+          category: "Tiles" as const,
+          keywords: "undo close reopen restore tab tile",
+          hint: platform === "mac"
+            ? "⌘⇧T"
+            : platform === "win"
+            ? "Ctrl+Alt+Shift+T"
+            : "Ctrl+Shift+T",
+          run: () => void reopenRef.current(),
+        }]
+        : []),
+      {
+        id: "open-config-file",
+        title: "Open ~/.config/qutty/config in Editor",
+        category: "Settings",
+        keywords: "config file ghostty plain text dotfiles edit",
+        run: () => void openConfigFileInEditor(),
+      },
+      {
+        id: "reload-config-file",
+        title: "Reload ~/.config/qutty/config",
+        category: "Settings",
+        keywords: "config reload refresh ghostty",
+        run: () => void reloadConfigFile(),
       },
       {
         id: "new-web",
@@ -3590,9 +3976,17 @@ function WorkspaceView() {
       data-activity-mode={settings.activity.indicators}
       data-window-mode={windowMode.kind}
       data-shader={shaderCfg.preset}
-      style={terminalFilter
-        ? { "--terminal-filter": terminalFilter } as Record<string, string>
-        : undefined}
+      data-vibrancy={uxCfg.nativeVibrancy ? "on" : undefined}
+      data-bg-translucent={uxCfg.bgOpacity < 1 ? "on" : undefined}
+      style={{
+        ...(terminalFilter ? { "--terminal-filter": terminalFilter } : {}),
+        ...(uxCfg.unfocusedDimOpacity < 1
+          ? { "--unfocused-tile-opacity": String(uxCfg.unfocusedDimOpacity) }
+          : {}),
+        ...(uxCfg.bgOpacity < 1
+          ? { "--terminal-bg-opacity": String(uxCfg.bgOpacity) }
+          : {}),
+      } as Record<string, string>}
     >
       {windowMode.kind === "agent" && (
         <AgentModeBanner
@@ -3631,6 +4025,7 @@ function WorkspaceView() {
           }
           : {})}
         activity={activity}
+        progress={uxCfg.progressBarEnabled ? tileProgress : undefined}
         visibleIds={visibleIds}
         position={barPosition}
         pattern={settings.layout.pattern}
@@ -3826,6 +4221,17 @@ function WorkspaceView() {
             manager={manager}
             terminals={state.terminals}
             activity={activity}
+            progress={uxCfg.progressBarEnabled ? tileProgress : undefined}
+            kittyPlacements={kittyPlacements}
+            glslShader={glslCfg}
+            accentHex={theme.chrome["--accent"]}
+            bgImage={uxCfg.bgImageUrl
+              ? {
+                url: uxCfg.bgImageUrl,
+                opacity: uxCfg.bgImageOpacity,
+                fit: uxCfg.bgImageFit,
+              }
+              : undefined}
             tileTitle={settings.tileTitle}
             tiles={view.tiles}
             freeform={view.freeform}
@@ -4207,6 +4613,49 @@ function WorkspaceView() {
           />
         )}
       </div>
+      {leaderHud && (
+        <div
+          class="leader-hud"
+          data-testid="leader-hud"
+          role="status"
+          aria-live="polite"
+        >
+          <kbd class="leader-hud-prefix">{leaderHud.prefix} ›</kbd>
+          {leaderHud.hints.map((h) => (
+            <span class="leader-hud-hint" key={h.nextKey}>
+              <kbd>{h.nextKey}</kbd>
+              <span>{h.label}</span>
+            </span>
+          ))}
+          <span class="leader-hud-esc">Esc cancel</span>
+        </div>
+      )}
+      {termToast && !agentToast && (
+        <div
+          class="agent-toast term-toast"
+          data-testid="term-toast"
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            class="agent-toast-text"
+            style={{ cursor: "pointer" }}
+            onClick={() => {
+              focusTerminal(termToast.tileId);
+              setTermToast(null);
+            }}
+          >
+            <strong>{termToast.title}</strong> {termToast.body}
+          </span>
+          <button
+            type="button"
+            class="btn-quiet"
+            onClick={() => setTermToast(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {agentToast && (
         <div
           class="agent-toast"
@@ -4458,6 +4907,11 @@ function WorkspaceView() {
               openWebTile(url);
             },
           }}
+          onOpenConfigFile={() => {
+            closeSettings();
+            void openConfigFileInEditor();
+          }}
+          onReloadConfigFile={() => void reloadConfigFile()}
           onLayout={(patch) => run({ type: "setLayout", patch })}
           view={state.view}
           onView={view.setView}

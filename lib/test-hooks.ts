@@ -200,6 +200,13 @@ export function withBackendSpy(
     },
     info: (id) => backend.info(id),
     keyBindings: () => backend.keyBindings(),
+    ...(backend.configRead ? { configRead: () => backend.configRead!() } : {}),
+    ...(backend.configEnsure
+      ? { configEnsure: (s) => backend.configEnsure!(s) }
+      : {}),
+    ...(backend.onConfigChanged
+      ? { onConfigChanged: (cb) => backend.onConfigChanged!(cb) }
+      : {}),
     launchables: () => backend.launchables(),
     installLog: (entry) => backend.installLog(entry),
     sandboxStatus: () => backend.sandboxStatus(),
@@ -337,6 +344,8 @@ export function withBackendSpy(
     agentPastSessions: (agent, cwd) => backend.agentPastSessions(agent, cwd),
     agentFiles: (cwd) => backend.agentFiles(cwd),
     saveText: (text, name, type) => backend.saveText(text, name, type),
+    pickFolder: () => backend.pickFolder(),
+    pickFile: (opts) => backend.pickFile(opts),
     onAgent: (cb) => backend.onAgent(cb),
   };
 }

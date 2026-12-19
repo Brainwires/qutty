@@ -83,6 +83,8 @@ export interface ScmTileHooks {
   openFile?: (path: string) => void;
   /** Open a file directly in Qutty's Built-in VS Code-style Editor tile. */
   openInBuiltinEditor?: (path: string) => void;
+  /** Open the native OS folder chooser to select a repository folder. */
+  pickFolder?: () => Promise<string | null>;
   /** Show a file or folder in Finder / the file manager. */
   reveal(path: string): void;
   /** A terminal in `cwd`, beside this tile. */
@@ -173,7 +175,33 @@ export function ScmBody(props: {
   );
 }
 
-/** Pick the repository: a typed folder, or one of the open terminals' repositories. */
+const RECENT_SCM_REPOS_KEY = "qutty.scm.recentRepos.v1";
+
+function loadRecentRepos(): string[] {
+  try {
+    const raw = globalThis.localStorage?.getItem(RECENT_SCM_REPOS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((r): r is string =>
+        typeof r === "string" && r.trim().length > 0
+      ).slice(0, 8);
+    }
+  } catch { /* ignore */ }
+  return [];
+}
+
+function recordRecentRepo(root: string): void {
+  try {
+    const prev = loadRecentRepos().filter((r) => r !== root);
+    globalThis.localStorage?.setItem(
+      RECENT_SCM_REPOS_KEY,
+      JSON.stringify([root, ...prev].slice(0, 8)),
+    );
+  } catch { /* ignore */ }
+}
+
+/** Pick the repository: a native OS folder chooser, a typed folder, or recent/open repositories. */
 function Chooser(props: {
   hooks: ScmTileHooks;
   current: string | null;
@@ -183,7 +211,9 @@ function Chooser(props: {
   const { hooks } = props;
   const [path, setPath] = useState(props.current ?? "");
   const [error, setError] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const [repos, setRepos] = useState<string[]>([]);
+  const [recentRepos] = useState<string[]>(() => loadRecentRepos());
   useEffect(() => {
     let gone = false;
     void hooks.terminalFolders().then(async (dirs) => {
@@ -194,12 +224,31 @@ function Chooser(props: {
     });
     return () => void (gone = true);
   }, [hooks]);
+  const pickRoot = (r: string) => {
+    recordRecentRepo(r);
+    props.onPick(r);
+  };
   const open = async (p: string) => {
     setError(null);
     const r = await hooks.client.repoRoot(p.trim()).catch(() => null);
-    if (r) props.onPick(r);
+    if (r) pickRoot(r);
     else setError(`${p.trim() || "That folder"} is not in a git repository.`);
   };
+  const browse = async () => {
+    if (!hooks.pickFolder || browsing) return;
+    setBrowsing(true);
+    setError(null);
+    try {
+      const picked = await hooks.pickFolder();
+      if (picked) {
+        setPath(picked);
+        await open(picked);
+      }
+    } finally {
+      setBrowsing(false);
+    }
+  };
+  const filteredRecent = recentRepos.filter((r) => !repos.includes(r));
   return (
     <div class="scm-chooser" data-testid="scm-chooser">
       <div class="scm-chooser-title">Choose a repository</div>
@@ -218,6 +267,18 @@ function Chooser(props: {
           value={path}
           onInput={(e) => setPath((e.target as HTMLInputElement).value)}
         />
+        {hooks.pickFolder && (
+          <button
+            type="button"
+            class="btn-quiet scm-btn"
+            data-testid="scm-chooser-browse"
+            disabled={browsing}
+            onClick={() => void browse()}
+            title="Choose a folder using the system file dialog"
+          >
+            {browsing ? "Browsing…" : "Browse…"}
+          </button>
+        )}
         <button
           type="submit"
           class="btn-primary scm-btn"
@@ -247,7 +308,25 @@ function Chooser(props: {
               class="scm-row"
               data-testid="scm-chooser-repo"
               key={r}
-              onClick={() => props.onPick(r)}
+              onClick={() => pickRoot(r)}
+            >
+              <span class="scm-path">
+                <b>{repoName(r)}</b> <span class="scm-dim">{r}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      {filteredRecent.length > 0 && (
+        <div class="scm-chooser-list">
+          <div class="scm-dim">Recent repositories</div>
+          {filteredRecent.map((r) => (
+            <button
+              type="button"
+              class="scm-row"
+              data-testid="scm-chooser-recent"
+              key={r}
+              onClick={() => void open(r)}
             >
               <span class="scm-path">
                 <b>{repoName(r)}</b> <span class="scm-dim">{r}</span>

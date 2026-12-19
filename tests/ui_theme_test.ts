@@ -91,6 +91,18 @@ Deno.test("themes: dark themes then light themes, unique ids, Sea Glass the defa
     "dracula",
     "nord",
     "solarized-dark",
+    "rose-pine",
+    "rose-pine-moon",
+    "kanagawa",
+    "kanagawa-dragon",
+    "one-dark",
+    "everforest-dark",
+    "ayu-dark",
+    "ayu-mirage",
+    "monokai-pro",
+    "github-dark",
+    "nightfox",
+    "vesper",
     "paper",
     "cloud",
     "sakura",
@@ -98,11 +110,15 @@ Deno.test("themes: dark themes then light themes, unique ids, Sea Glass the defa
     "gruvbox-light",
     "solarized-light",
     "tokyo-day",
+    "rose-pine-dawn",
+    "github-light",
+    "everforest-light",
+    "ayu-light",
   ]);
   const darkCount = THEMES.filter((t) => t.scheme === "dark").length;
   const lightCount = THEMES.filter((t) => t.scheme === "light").length;
-  assertEquals(darkCount, 9);
-  assertEquals(lightCount, 7);
+  assertEquals(darkCount, 21);
+  assertEquals(lightCount, 11);
   assertEquals(
     THEMES.map((t) => t.scheme),
     [...Array(darkCount).fill("dark"), ...Array(lightCount).fill("light")],

@@ -73,6 +73,9 @@ const USER_BIN_DIRS: readonly string[] = [
   ".deno/bin",
   ".cargo/bin",
   ".volta/bin",
+  ".docker/bin",
+  ".orbstack/bin",
+  ".rd/bin",
   "bin",
 ];
 

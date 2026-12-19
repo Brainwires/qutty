@@ -6,7 +6,7 @@
 
 import { defineDesktopExtension } from "denext/desktop";
 import { emptyInput, objectSchema, str } from "./schema.ts";
-import { resolveProgram } from "./pty.ts";
+import { programPath, resolveProgram } from "./pty.ts";
 import {
   type ContainerAction,
   type ContainerRuntime,
@@ -52,16 +52,22 @@ export class ContainersService {
         : ["ps", "-a", "--format", "json"];
       const out = await new Deno.Command(detected.bin, {
         args,
+        env: { PATH: programPath(detected.bin) },
         stdin: "null",
         stdout: "piped",
         stderr: "piped",
-        signal: AbortSignal.timeout(8_000),
+        signal: AbortSignal.timeout(12_000),
       }).output();
       if (!out.success) {
+        const errText = dec.decode(out.stderr).trim();
+        const hint =
+          /cannot connect|is the docker daemon running|connection refused/i
+              .test(errText)
+            ? `${errText} (If Docker Desktop is in Resource Saver mode or paused, open it to wake the engine.)`
+            : errText || `${detected.runtime} daemon not running`;
         return {
           runtime: detected.runtime,
-          runtimeError: dec.decode(out.stderr).trim() ||
-            `${detected.runtime} daemon not running`,
+          runtimeError: hint,
           containers: [],
           ports,
           checkedAt: Date.now(),
@@ -103,6 +109,7 @@ export class ContainersService {
     try {
       const out = await new Deno.Command(bin, {
         args,
+        env: { PATH: programPath(bin) },
         stdin: "null",
         stdout: "null",
         stderr: "piped",
@@ -136,6 +143,7 @@ export class ContainersService {
     try {
       const out = await new Deno.Command(bin, {
         args: ["logs", "--tail", String(tail), req.id],
+        env: { PATH: programPath(bin) },
         stdin: "null",
         stdout: "piped",
         stderr: "piped",

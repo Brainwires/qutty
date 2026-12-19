@@ -48,6 +48,7 @@ import {
 } from "../lib/workspace/store.ts";
 import { isTintId } from "../lib/workspace/themes.ts";
 import { type ActivityState, displayTitle } from "../lib/workspace/activity.ts";
+import type { TerminalProgress } from "../lib/terminal-protocols.ts";
 import { PatternPreview } from "./pattern-preview.tsx";
 import { TilesMenuSection, ViewMenuSection } from "./view-menu.tsx";
 import { VIEW_LABELS } from "../lib/workspace/freeform.ts";
@@ -75,6 +76,8 @@ export interface SwitcherBarProps {
   activeSession?: { name: string; color?: string; onOpen(): void };
   /** Each tile's activity state (missing: none). */
   activity: ReadonlyMap<string, ActivityState>;
+  /** Each tile's OSC 9;4 progress bar state (missing: none). */
+  progress?: ReadonlyMap<string, TerminalProgress>;
   visibleIds: Set<string>;
   position: BarPosition;
   pattern: LayoutPattern;
@@ -786,6 +789,25 @@ export function SwitcherBar(props: SwitcherBarProps) {
         >
           ×
         </button>
+        {(() => {
+          const prog = props.progress?.get(id);
+          if (!prog || prog.state === "clear") return null;
+          return (
+            <span
+              class={`chip-progress is-${prog.state}`}
+              data-testid="chip-progress"
+              data-state={prog.state}
+              aria-hidden="true"
+            >
+              <span
+                class="tile-progress-fill"
+                style={prog.state === "indeterminate"
+                  ? undefined
+                  : { width: `${prog.percent}%` }}
+              />
+            </span>
+          );
+        })()}
       </div>
     );
   };

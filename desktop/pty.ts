@@ -83,6 +83,17 @@ import {
   userBinDirs,
 } from "../lib/launcher.ts";
 import { envKey, homeDir, mergeEnv, pathDelimiter } from "./os/env.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
+import {
+  AUTO_INJECT_FILES,
+  shellAutoInjectEnv,
+} from "../lib/shell-auto-inject.ts";
+import {
+  ensureConfigFile,
+  readConfigFile,
+  startConfigWatcher,
+} from "./config-file.ts";
+import type { ConfigFileSnapshot } from "../lib/qutty-config.ts";
 import { isAbsolutePath, joinLike } from "../lib/os-path.ts";
 import {
   batchCommandLine,
@@ -160,6 +171,8 @@ export interface PtySpawnArgs {
    * tile: the hub sets `$BROWSER` to its opener (lib/agent/login.ts). Never sandboxed.
    */
   loginBrowser?: boolean;
+  /** Whether to auto-inject zero-config OSC 133/7 shell integration hooks (default `true`). */
+  shellAutoInject?: boolean;
 }
 
 /** `spawn` result. */
@@ -235,6 +248,9 @@ const spawnInput = objectSchema<PtySpawnArgs>((v, issues) => {
       : {}),
     ...(v.loginBrowser === true && v.sandbox !== true
       ? { loginBrowser: true }
+      : {}),
+    ...(typeof v.shellAutoInject === "boolean"
+      ? { shellAutoInject: v.shellAutoInject }
       : {}),
   };
 });
@@ -343,12 +359,48 @@ function darwinLibc() {
 const encoder = new TextEncoder();
 const cstr = (s: string) => encoder.encode(`${s}\0`);
 
+let cachedInjectDir: string | null | undefined;
+
+/** Materialize Qutty's zero-config POSIX shell integration scripts once into a temp dir. */
+function ensureAutoInjectDir(): string | null {
+  if (cachedInjectDir !== undefined) return cachedInjectDir;
+  try {
+    const baseTmp = (Deno.env.get("TMPDIR") || "/tmp").replace(/\/+$/, "");
+    const user = (Deno.env.get("USER") || "user").replace(
+      /[^A-Za-z0-9_-]/g,
+      "",
+    );
+    const root = `${baseTmp}/qutty-shell-inject-${user}`;
+    ensureDir(root, 0o700);
+    for (const [rel, content] of Object.entries(AUTO_INJECT_FILES)) {
+      const full = `${root}/${rel}`;
+      const dir = full.slice(0, full.lastIndexOf("/"));
+      ensureDir(dir, 0o700);
+      writeFileAtomic(full, encoder.encode(content), 0o600);
+    }
+    cachedInjectDir = root;
+  } catch {
+    cachedInjectDir = null;
+  }
+  return cachedInjectDir;
+}
+
 /** The bin folders a Finder-launched app's `PATH` lacks, searched after `PATH` itself. */
 const FALLBACK_BIN = [
   "/usr/local/bin",
   "/opt/homebrew/bin",
+  "/opt/homebrew/sbin",
+  "/usr/local/sbin",
+  "/Applications/Docker.app/Contents/Resources/bin",
+  "/opt/podman/bin",
+  "/Applications/Postgres.app/Contents/Versions/latest/bin",
+  "/opt/homebrew/opt/libpq/bin",
+  "/opt/homebrew/opt/mysql-client/bin",
+  "/opt/homebrew/opt/sqlite/bin",
   "/usr/bin",
+  "/usr/sbin",
   "/bin",
+  "/sbin",
 ];
 
 /**
@@ -975,6 +1027,17 @@ export class PtyHost {
     // misleads the ones that read it (Git Bash, WSL through `WSLENV`).
     if (!IS_WINDOWS && !env.LANG && !env.LC_ALL && !env.LC_CTYPE) {
       env.LANG = "en_US.UTF-8";
+    }
+    // Zero-config Ghostty-style shell integration (OSC 133 + OSC 7) for interactive POSIX shells.
+    if (
+      !IS_WINDOWS && args.program === undefined && !sandboxed &&
+      args.shellAutoInject !== false
+    ) {
+      const injectRoot = ensureAutoInjectDir();
+      if (injectRoot) {
+        const patch = shellAutoInjectEnv(shell, injectRoot, env);
+        if (patch) env = mergeEnv(env, patch);
+      }
     }
 
     const id = `pty-${++this.#nextId}`;
@@ -1766,12 +1829,20 @@ async function ptySelfTest(): Promise<void> {
   log("OK");
 }
 
+const configEnsureInput = objectSchema<{ starter: string }>((v, issues) => ({
+  starter: str(v, "starter", issues, 256 * 1024),
+}));
+
 export default defineDesktopExtension({
   name: "pty",
-  events: ["data", "exit"],
+  events: ["data", "exit", "configChanged"],
   setup: (h: DesktopExtensionHost) => {
     const sessions = terminalSessions();
     sessions.connect(h);
+    const stopConfigWatch = startConfigWatcher((snap) => {
+      h.emit("configChanged", snap);
+    });
+    globalThis.addEventListener("unload", () => stopConfigWatch());
     if (h.appSupportDir) {
       installLogPath = `${h.appSupportDir}/install-log.jsonl`;
     }
@@ -1885,6 +1956,16 @@ export default defineDesktopExtension({
           return null;
         }
       },
+    },
+    // Ghostty-style plain-text config (`~/.config/qutty/config`): read & ensure starter file.
+    configRead: {
+      input: emptyInput,
+      handler: (): Promise<ConfigFileSnapshot> => readConfigFile(),
+    },
+    configEnsure: {
+      input: configEnsureInput,
+      handler: (args: unknown): Promise<ConfigFileSnapshot> =>
+        ensureConfigFile((args as { starter: string }).starter),
     },
   },
 });

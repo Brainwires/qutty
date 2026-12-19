@@ -198,6 +198,7 @@ suite("theme", (test) => {
       "Zoom",
       "Inactive tiles",
       "Terminal shaders & effects",
+      "Terminal behavior & protocols",
     ]);
     assert(
       await app.exists(

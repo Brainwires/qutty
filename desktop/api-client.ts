@@ -7,6 +7,11 @@ import { defineDesktopExtension } from "denext/desktop";
 import { objectSchema, str } from "./schema.ts";
 import { resolveProgram } from "./pty.ts";
 import {
+  type ApiFormField,
+  CURL_TIMING_MARKER,
+  parseCurlTimingMarker,
+} from "../lib/api-client/pro.ts";
+import {
   type ApiResponseData,
   HTTP_METHODS,
   type HttpMethod,
@@ -73,13 +78,14 @@ export class ApiClientService {
     const args = [
       "-sS",
       "-i",
-      "-L",
-      "--max-redirs",
-      "5",
+      ...(req.followRedirects === false ? [] : ["-L", "--max-redirs", "5"]),
+      ...(req.insecureTls ? ["-k"] : []),
       "--max-time",
       String(timeoutSec),
       "--max-filesize",
       String(MAX_RESPONSE_BYTES),
+      "-w",
+      `${CURL_TIMING_MARKER}{"dns":%{time_namelookup},"connect":%{time_connect},"tls":%{time_appconnect},"ttfb":%{time_starttransfer},"total":%{time_total}}`,
       "-X",
       req.method,
     ];
@@ -87,7 +93,23 @@ export class ApiClientService {
       if (!k.trim() || /[\r\n]/.test(k) || /[\r\n]/.test(v)) continue;
       args.push("-H", `${k.trim()}: ${v}`);
     }
-    const hasBody = !!req.body && req.method !== "GET" && req.method !== "HEAD";
+    const multipart = (req.multipartFields ?? []).filter((f) =>
+      f.enabled && f.key.trim().length > 0 && !/[\r\n]/.test(f.key) &&
+      !/[\r\n]/.test(f.value)
+    );
+    const hasMultipart = multipart.length > 0 && req.method !== "GET" &&
+      req.method !== "HEAD";
+    if (hasMultipart) {
+      for (const f of multipart) {
+        const k = f.key.trim();
+        args.push(
+          "-F",
+          f.kind === "file" ? `${k}=@${f.value}` : `${k}=${f.value}`,
+        );
+      }
+    }
+    const hasBody = !hasMultipart && !!req.body && req.method !== "GET" &&
+      req.method !== "HEAD";
     if (hasBody) {
       args.push("--data-binary", "@-");
     }
@@ -122,8 +144,8 @@ export class ApiClientService {
           error: dec.decode(out.stderr).trim() || `curl exited ${out.code}`,
         };
       }
-      const raw = dec.decode(out.stdout);
-      const parsed = parseCurlHttpOutput(raw);
+      const { rawHttp, timing } = parseCurlTimingMarker(dec.decode(out.stdout));
+      const parsed = parseCurlHttpOutput(rawHttp);
       return {
         ok: parsed.status >= 200 && parsed.status < 300,
         status: parsed.status,
@@ -131,8 +153,12 @@ export class ApiClientService {
         durationMs,
         sizeBytes: enc.encode(parsed.body).byteLength,
         headers: parsed.headers,
+        ...(parsed.setCookies.length > 0
+          ? { setCookies: parsed.setCookies }
+          : {}),
         body: parsed.body,
         ...(parsed.contentType ? { contentType: parsed.contentType } : {}),
+        ...(timing ? { timing } : {}),
       };
     } catch (e) {
       return {
@@ -177,11 +203,37 @@ const sendInput = objectSchema<ApiSendRequest>((v, issues) => {
       Number.isFinite(v.timeoutMs)
     ? Math.max(1_000, Math.min(120_000, Math.round(v.timeoutMs)))
     : undefined;
+  const followRedirects = typeof v.followRedirects === "boolean"
+    ? v.followRedirects
+    : undefined;
+  const insecureTls = typeof v.insecureTls === "boolean"
+    ? v.insecureTls
+    : undefined;
+  let multipartFields: ApiFormField[] | undefined;
+  if (Array.isArray(v.multipartFields)) {
+    multipartFields = [];
+    for (const rawField of v.multipartFields.slice(0, 64)) {
+      if (!rawField || typeof rawField !== "object") continue;
+      const f = rawField as Record<string, unknown>;
+      if (typeof f.key !== "string" || typeof f.value !== "string") continue;
+      multipartFields.push({
+        key: f.key.slice(0, 256),
+        value: f.value.slice(0, 4096),
+        kind: f.kind === "file" ? "file" : "text",
+        enabled: f.enabled !== false,
+      });
+    }
+  }
   return {
     method,
     url,
     headers,
     ...(body !== undefined ? { body } : {}),
+    ...(multipartFields && multipartFields.length > 0
+      ? { multipartFields }
+      : {}),
+    ...(followRedirects !== undefined ? { followRedirects } : {}),
+    ...(insecureTls !== undefined ? { insecureTls } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   };
 });
