@@ -62,6 +62,8 @@ export interface JupyterRunningServer {
 export interface JupyterDiscovery {
   readonly jupyterBin?: string;
   readonly pythonBin?: string;
+  readonly nodeBin?: string;
+  readonly denoBin?: string;
   readonly uvBin?: string;
   readonly kernels: readonly JupyterKernelSpec[];
   readonly servers: readonly JupyterRunningServer[];

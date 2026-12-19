@@ -126,17 +126,24 @@ export class JupyterService {
   async #detectTools(): Promise<{
     jupyterBin?: string;
     pythonBin?: string;
+    nodeBin?: string;
+    denoBin?: string;
     uvBin?: string;
   }> {
-    const [jupyterBin, python3, python, uvBin] = await Promise.all([
-      resolveProgram("jupyter"),
-      resolveProgram("python3"),
-      resolveProgram("python"),
-      resolveProgram("uv"),
-    ]);
+    const [jupyterBin, python3, python, nodeBin, denoBin, uvBin] = await Promise
+      .all([
+        resolveProgram("jupyter"),
+        resolveProgram("python3"),
+        resolveProgram("python"),
+        resolveProgram("node"),
+        resolveProgram("deno"),
+        resolveProgram("uv"),
+      ]);
     return {
       ...(jupyterBin ? { jupyterBin } : {}),
       ...(python3 || python ? { pythonBin: python3 ?? python } : {}),
+      ...(nodeBin ? { nodeBin } : {}),
+      ...(denoBin ? { denoBin } : {}),
       ...(uvBin ? { uvBin } : {}),
     };
   }
@@ -168,7 +175,18 @@ export class JupyterService {
         language: "python",
       });
     }
-    if (await resolveProgram("deno")) {
+    if (tools.nodeBin) {
+      if (
+        !kernels.some((k) => k.name === "nodejs" || k.name === "javascript")
+      ) {
+        kernels.push({
+          name: "nodejs",
+          displayName: "Node.js (JavaScript)",
+          language: "javascript",
+        });
+      }
+    }
+    if (tools.denoBin) {
       if (!kernels.some((k) => k.name === "deno")) {
         kernels.push({
           name: "deno",
@@ -492,9 +510,15 @@ export class JupyterService {
       }
     }
 
-    // TypeScript / JavaScript via Deno, R via Rscript, or Bash/Sh.
-    const runtimeSpec = lang === "typescript" || lang === "javascript" ||
-        opts.kernelName === "deno"
+    // Node.js (JavaScript), Deno (TypeScript), R via Rscript, or Bash/Sh.
+    const wantNode = opts.kernelName === "nodejs" ||
+      opts.kernelName === "javascript" ||
+      opts.kernelName === "ijavascript" ||
+      (lang === "javascript" && opts.kernelName !== "deno");
+    const runtimeSpec = wantNode
+      ? { cmd: "node", args: ["-e", opts.code] }
+      : lang === "typescript" || lang === "javascript" ||
+          opts.kernelName === "deno"
       ? { cmd: "deno", args: ["eval", "--no-lock", opts.code] }
       : lang === "r"
       ? { cmd: "Rscript", args: ["-e", opts.code] }

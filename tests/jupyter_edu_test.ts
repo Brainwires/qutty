@@ -215,6 +215,17 @@ Deno.test("Demo JupyterBackend discovers notebooks/kernels, runs cells, and mana
   assertEquals(exec.ok, true);
   assertEquals(exec.outputs[0].text, "42\n");
 
+  const nodeKernel = d.kernels.find((k) => k.name === "nodejs");
+  assertEquals(nodeKernel?.language, "javascript");
+  const jsExec = await demo.executeCell({
+    code: 'console.log("hello node")',
+    language: "javascript",
+    kernelName: "nodejs",
+    executionCount: 2,
+  });
+  assertEquals(jsExec.ok, true);
+  assertEquals(jsExec.outputs[0].text, "hello node\n");
+
   const started = await demo.startServer({ port: 8891 });
   assert(started.ok);
   assertEquals(started.server.port, 8891);

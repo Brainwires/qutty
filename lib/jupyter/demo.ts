@@ -107,12 +107,19 @@ export function createDemoJupyterBackend(): JupyterBackend {
       return Promise.resolve({
         jupyterBin: "/usr/local/bin/jupyter",
         pythonBin: "/usr/bin/python3",
+        nodeBin: "/usr/local/bin/node",
+        denoBin: "/usr/local/bin/deno",
         uvBin: "/usr/local/bin/uv",
         kernels: [
           {
             name: "python3",
             displayName: "Python 3 (ipykernel)",
             language: "python",
+          },
+          {
+            name: "nodejs",
+            displayName: "Node.js (JavaScript)",
+            language: "javascript",
           },
           {
             name: "deno",
