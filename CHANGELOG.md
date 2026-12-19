@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.14.0 — 2026-12-18
+
+- **Ghostty Parity — Complete Waves 1 & 2:**
+  - **Zero-Config Shell Integration & Command Alerts:** Automatic non-invasive
+    `OSC 133` + `OSC 7` hook auto-injection for `zsh` (self-restoring
+    `ZDOTDIR`), `fish` (`XDG_DATA_DIRS` `vendor_conf.d`), and `bash`
+    (`PROMPT_COMMAND`), plus desktop & in-app notifications when unfocused
+    long-running commands finish.
+  - **Terminal Progress Bars & Notifications:** Live state-colored `OSC 9;4`
+    progress bars (`normal`, `error`, `indeterminate`, `paused`, `clear`) on
+    tile headers and switcher-bar chips, plus `OSC 9` and `OSC 777` desktop
+    notifications.
+  - **Dynamic Color Queries & Theme Detection:** Full `OSC 4` (256-color
+    palette), `OSC 10/11/12` (fg/bg/cursor `rgb:RRRR/GGGG/BBBB`), and
+    `CSI ? 996 n` / `DEC 2031` live light/dark theme reporting for Neovim, Fish,
+    and Helix.
+  - **Gated `OSC 52` Clipboard Controls:** Configurable `write-only` (safe
+    default), `allow`, or `deny` clipboard access for SSH and tmux sessions.
+  - **Terminal UX Polish & Undo Close Tile:** Copy-on-select, hide mouse while
+    typing, unfocused tile dimming, and 15-item **Undo Close Tab/Tile** (`⌘⇧T` /
+    `Ctrl+Shift+T` / Command Palette).
+  - **WebGL GLSL Shadertoy Overlay & Animated Cursor Trail:** GPU-rendered
+    post-processing presets (`cursor-smear`, `crt-bloom`, `retro-amber`,
+    `matrix-glow`, and custom Shadertoy `mainImage`) with `iCurrentCursor`,
+    `iPreviousCursor`, `iTimeCursorChange`, and `iAccentColor` uniforms.
+  - **Background Opacity, Native Vibrancy & Custom Background Images:**
+    Translucent terminal backgrounds, macOS `setWindowBackdrop("vibrancy")`
+    toggle, and URL/upload background artwork with opacity & fit controls.
+  - **Leader-Key Chords, Keybind Chains & Leader HUD:** Multi-action `chain:`
+    keybinds, Ghostty `keybind = ...` parser/formatter, 10 new actions, optional
+    one-click Tmux `Ctrl+B` pack, and a live Which-Key **Leader HUD** pill.
+  - **Live-Reloading `~/.config/qutty/config` & 32 Built-In Themes:**
+    Ghostty-compatible plain-text config with automatic live reload across
+    windows, plus 16 new WCAG-verified themes (Rosé Pine/Moon/Dawn, Kanagawa
+    Wave/Dragon, One Dark, Everforest Dark/Light, Ayu Dark/Mirage/Light, Monokai
+    Pro, GitHub Dark/Light, Nightfox, Vesper).
+  - **Full Kitty Graphics Lifecycle:** Multi-frame animations
+    (`a=f`/`a=a`/`a=c`), negative & positive z-index layering, placement
+    tracking, full `a=d` delete modes, and `<KittyGraphicsOverlay>`.
+- **Workbench Pro Upgrades & Fixes:**
+  - **API Client Pro:** Auto-detect cURL / Postman v2.1 / OpenAPI 3.x / `.http`
+    importer, JSON/Raw/Form/Multipart bodies, folders/search/history,
+    declarative assertions + JSONPath variable chaining, JSON Tree Explorer,
+    Cookies, HTML Preview, Diff vs previous run, timing waterfall, and
+    5-language codegen.
+  - **Database Explorer Pro:** Connection URL parser, native SQLite file picker,
+    Test Connection, Environment tags, Read-Only Safe Mode, Multi-Tab SQL
+    Worksheets, Format SQL, EXPLAIN, Saved Queries, Schema search,
+    Data/Structure/DDL tabs, WHERE filter, Pagination, Cell Inspector drawer,
+    TablePlus-style staged inline edit/insert/delete with SQL preview, and
+    CSV/JSON/SQL/Markdown exports.
+  - **Containers & Ports macOS `PATH` Fix:** Resolves Docker Desktop, Podman,
+    OrbStack, Rancher Desktop, and Homebrew DB clients automatically when
+    launched from Finder/Dock.
+  - **Source Control Native Folder Picker:** Native **Browse…** folder dialog
+    and persistent Recent Repositories list.
+
 ## 0.13.2 — 2026-12-18
 
 - **Companion Glass Card Parity Over Web Tiles:**
