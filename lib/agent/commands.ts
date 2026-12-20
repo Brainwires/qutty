@@ -40,13 +40,13 @@ const LOCAL: readonly SlashCommand[] = [
   },
   { name: "model", description: "Pick the model", source: "local" },
   {
-    name: "fork",
-    description: "Fork this conversation into a new Coding tile",
+    name: "compact",
+    description: "Compact the conversation to free context",
     source: "local",
   },
   {
-    name: "compact",
-    description: "Compact the conversation to free context",
+    name: "fork",
+    description: "Fork this conversation into a new Coding tile",
     source: "local",
   },
 ];

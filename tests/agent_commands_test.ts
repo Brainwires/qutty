@@ -35,8 +35,8 @@ Deno.test("menuCommands: Qutty's first, then the agent's, each name once", () =>
   assertEquals(list.map((c) => `${c.source}:${c.name}`), [
     "local:clear",
     "local:model",
-    "local:fork",
     "local:compact",
+    "local:fork",
     "agent:review",
     "skill:deploy",
     "subagent:reviewer",
