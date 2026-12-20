@@ -133,6 +133,25 @@ import {
 import { SpacesBar } from "./spaces-bar.tsx";
 import { AgentEnvModal } from "./agent-env-panel.tsx";
 import { EscalationInboxModal } from "./agent-inbox.tsx";
+import { WorkflowsModal } from "./workflows-modal.tsx";
+import { VoiceModeModal } from "./voice-mode-modal.tsx";
+import { IssueLauncherModal } from "./issue-launcher-modal.tsx";
+import {
+  appendScheduleHistory,
+  type DeclarativeWorkflow,
+  dueScheduledTasks,
+  loadSchedulesState,
+  saveSchedulesState,
+  type ScheduledAgentTask,
+  type SchedulesState,
+  upsertScheduledTask,
+} from "../lib/agent/schedules.ts";
+import {
+  loadVoiceConversation,
+  saveVoiceConversation,
+  stripMarkdownForSpeech,
+  type VoiceConversationConfig,
+} from "../lib/voice/conversation.ts";
 import {
   assignTileToSpace,
   createSpace,
@@ -2058,9 +2077,143 @@ function WorkspaceView() {
   );
   const [envModalOpen, setEnvModalOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [workflowsOpen, setWorkflowsOpen] = useState(false);
+  const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  const [issueLauncherOpen, setIssueLauncherOpen] = useState(false);
+  const [schedulesState, setSchedulesState] = useState<SchedulesState>(() =>
+    loadSchedulesState()
+  );
+  const [voiceConv, setVoiceConv] = useState<VoiceConversationConfig>(() =>
+    loadVoiceConversation()
+  );
   const [dismissedEscalations, setDismissedEscalations] = useState<
     ReadonlySet<string>
   >(() => new Set());
+
+  const updateSchedules = useCallback(
+    (fn: (s: SchedulesState) => SchedulesState) => {
+      setSchedulesState((cur) => {
+        const next = fn(cur);
+        saveSchedulesState(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const updateVoiceConv = useCallback((next: VoiceConversationConfig) => {
+    setVoiceConv(next);
+    saveVoiceConversation(next);
+  }, []);
+
+  const runScheduledTask = useCallback((task: ScheduledAgentTask) => {
+    const startedAt = Date.now();
+    const id = `t${++seqRef.current}`;
+    run({
+      type: "add",
+      id,
+      now: startedAt,
+      chat: {
+        agent: task.harness,
+        cwd: task.cwd,
+        ...(task.model ? { model: task.model } : {}),
+        ...(task.effort ? { effort: task.effort } : {}),
+      },
+      title: `⏰ ${task.name}`,
+    });
+    setTimeout(() => {
+      agentsRef.current?.store?.send(id, { text: task.prompt });
+    }, 350);
+    updateSchedules((s) =>
+      appendScheduleHistory(
+        upsertScheduledTask(s, {
+          ...task,
+          lastRunAt: startedAt,
+          lastStatus: "ok",
+        }),
+        {
+          id: `run-${startedAt}`,
+          taskId: task.id,
+          taskName: task.name,
+          startedAt,
+          finishedAt: Date.now(),
+          status: "ok",
+          summary: `Launched ${task.harness} in ${task.cwd}`,
+        },
+      )
+    );
+  }, [run, updateSchedules]);
+
+  const runDeclarativeWorkflow = useCallback((wf: DeclarativeWorkflow) => {
+    if (wf.steps.length === 0) return;
+    const startedAt = Date.now();
+    const id = `t${++seqRef.current}`;
+    run({
+      type: "add",
+      id,
+      now: startedAt,
+      chat: {
+        agent: wf.harness,
+        cwd: wf.cwd,
+        ...(wf.model ? { model: wf.model } : {}),
+      },
+      title: `⚡ ${wf.name}`,
+    });
+    const combinedSteps = wf.steps.map((st, idx) =>
+      `Step ${idx + 1} (${st.title}): ${st.prompt}${
+        st.verifyCommand
+          ? `\nAfter completing this step, verify with: \`${st.verifyCommand}\``
+          : ""
+      }`
+    ).join("\n\n");
+    setTimeout(() => {
+      agentsRef.current?.store?.send(id, { text: combinedSteps });
+    }, 350);
+    updateSchedules((s) =>
+      appendScheduleHistory(s, {
+        id: `wf-run-${startedAt}`,
+        taskId: wf.id,
+        taskName: wf.name,
+        startedAt,
+        finishedAt: Date.now(),
+        status: "ok",
+        summary: `Started ${wf.steps.length}-step workflow in ${wf.cwd}`,
+      })
+    );
+  }, [run, updateSchedules]);
+
+  // Evaluate recurring scheduled Coding tasks every 30s (at most once per matching minute).
+  const schedulesRef = useRef(schedulesState);
+  schedulesRef.current = schedulesState;
+  const runTaskRef = useRef(runScheduledTask);
+  runTaskRef.current = runScheduledTask;
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const due = dueScheduledTasks(schedulesRef.current.tasks, Date.now());
+      for (const task of due) runTaskRef.current(task);
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Auto-read completed Coding tile replies aloud when Universal Hands-Free Voice Mode is enabled.
+  const prevReviewIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!voiceConv.handsFreeEnabled || !voiceConv.autoSpeakReplies) return;
+    const reviewNow = agentTiles.summaries.filter((s) => s.group === "review");
+    for (const item of reviewNow) {
+      if (prevReviewIdsRef.current.has(item.id)) continue;
+      const spoken = stripMarkdownForSpeech(
+        item.detail || `${item.name} finished.`,
+      );
+      if (spoken) voice.alert(spoken);
+    }
+    prevReviewIdsRef.current = new Set(reviewNow.map((s) => s.id));
+  }, [
+    agentTiles.summaries,
+    voiceConv.handsFreeEnabled,
+    voiceConv.autoSpeakReplies,
+    voice,
+  ]);
 
   const updateSpaces = useCallback((fn: (s: SpacesState) => SpacesState) => {
     setSpacesState((cur) => {
@@ -4253,6 +4406,30 @@ function WorkspaceView() {
         run: () => setInboxOpen(true),
       },
       {
+        id: "agent-workflows-schedules",
+        title: "Agents: Scheduled Tasks & Declarative Workflows",
+        category: "Tiles",
+        keywords: "cron schedule recurring workflow automation agent task",
+        run: () => setWorkflowsOpen(true),
+      },
+      {
+        id: "voice-handsfree-mode",
+        title: "Voice: Hands-Free Voice Mode & Custom STT Endpoint",
+        category: "Settings",
+        keywords:
+          "voice hands free dictation stt whisper endpoint audio speech",
+        run: () => setVoiceModeOpen(true),
+      },
+      {
+        id: "forge-issue-launcher",
+        title:
+          "Forge: PR / Issue Launcher, Harness Updater & 1Password (op://)",
+        category: "Tiles",
+        keywords:
+          "github gitlab bitbucket forgejo linear jira pr issue update claude codex agy 1password op",
+        run: () => setIssueLauncherOpen(true),
+      },
+      {
         id: "updates-check-all",
         title: "Updates: Check Qutty, Denext & Fleet Versions",
         category: "Settings",
@@ -5329,6 +5506,51 @@ function WorkspaceView() {
           onSetAutoArchive={(minutes) =>
             updateTriagePrefs((p) => ({ ...p, autoArchiveMinutes: minutes }))}
           onClose={() => setInboxOpen(false)}
+        />
+      )}
+      {workflowsOpen && (
+        <WorkflowsModal
+          state={schedulesState}
+          defaultCwd={(focusedId ? tileCwds[focusedId]?.cwd : undefined) ??
+            state.worktree?.path ?? "."}
+          onChange={(next) => updateSchedules(() => next)}
+          onRunTask={runScheduledTask}
+          onRunWorkflow={runDeclarativeWorkflow}
+          onClose={() => setWorkflowsOpen(false)}
+        />
+      )}
+      {voiceModeOpen && (
+        <VoiceModeModal
+          config={voiceConv}
+          onChange={updateVoiceConv}
+          onClose={() => setVoiceModeOpen(false)}
+        />
+      )}
+      {issueLauncherOpen && (
+        <IssueLauncherModal
+          defaultCwd={(focusedId ? tileCwds[focusedId]?.cwd : undefined) ??
+            state.worktree?.path ?? "."}
+          agentTools={manager?.backend.agentTools}
+          onLaunchCoding={({ cwd, prompt, title }) => {
+            const id = `t${++seqRef.current}`;
+            run({
+              type: "add",
+              id,
+              now: Date.now(),
+              chat: { agent: "claude", cwd },
+              title,
+            });
+            setTimeout(() => {
+              agentsRef.current?.store?.send(id, { text: prompt });
+            }, 350);
+          }}
+          onRunTerminal={(cwd, command) => {
+            const tid = openTile({ kind: "shell", cwd, sandbox: false });
+            if (tid && command) {
+              setTimeout(() => manager?.writeText(tid, `${command}\n`), 300);
+            }
+          }}
+          onClose={() => setIssueLauncherOpen(false)}
         />
       )}
       {globalSearchOpen && (

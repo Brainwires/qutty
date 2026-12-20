@@ -58,6 +58,9 @@ export interface AgentToolsClient {
     req: CheckpointRestoreRequest,
   ): Promise<CheckpointRestoreResult>;
   setKeepAwake?(active: boolean): Promise<{ ok: boolean; active: boolean }>;
+  resolveOpSecret?(
+    ref: string,
+  ): Promise<{ ok: boolean; length?: number; error?: string }>;
 }
 
 /** Page-side client for the workspace Shared Context Bridge (`interoperable-context.org` + Hub MCP). */
@@ -222,6 +225,14 @@ export function createDemoAgentTools(): AgentToolsClient {
     setKeepAwake(active) {
       demoKeepAwake = active;
       return Promise.resolve({ ok: true, active: demoKeepAwake });
+    },
+    resolveOpSecret(ref) {
+      return Promise.resolve({
+        ok: ref.startsWith("op://"),
+        ...(ref.startsWith("op://")
+          ? { length: 32 }
+          : { error: "Invalid op:// reference" }),
+      });
     },
   };
 }

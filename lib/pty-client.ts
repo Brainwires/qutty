@@ -1680,6 +1680,7 @@ export function createDesktopBackend(
       checkpointList: (hubId) => agentTools.agentToolsCheckpointList({ hubId }),
       checkpointRestore: (req) => agentTools.agentToolsCheckpointRestore(req),
       setKeepAwake: (active) => agentTools.agentToolsSetKeepAwake({ active }),
+      resolveOpSecret: (ref) => agentTools.agentToolsResolveOp({ ref }),
     },
     sharedContext: {
       list: () => hub.contextList({}),

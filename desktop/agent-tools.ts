@@ -27,6 +27,7 @@ import {
   type ProjectScript,
   sanitizeRelativeRepoPath,
 } from "../lib/scm/worktree-include.ts";
+import { isValidOpReference } from "../lib/scm/forges.ts";
 import type {
   CheckpointCaptureRequest,
   CheckpointRestoreRequest,
@@ -563,6 +564,40 @@ export class AgentToolsService {
     } catch { /* unsupported or binary missing */ }
     return { ok: false, active: false };
   }
+
+  async resolveOpSecret(
+    ref: string,
+  ): Promise<{ ok: boolean; length?: number; error?: string }> {
+    if (!isValidOpReference(ref)) {
+      return { ok: false, error: "Invalid op:// secret reference." };
+    }
+    const bin = await resolveProgram("op");
+    if (!bin) {
+      return {
+        ok: false,
+        error: "1Password CLI (`op`) not found on PATH.",
+      };
+    }
+    try {
+      const out = await new Deno.Command(bin, {
+        args: ["read", "--no-newline", ref.trim()],
+        stdin: "null",
+        stdout: "piped",
+        stderr: "piped",
+        signal: AbortSignal.timeout(15_000),
+      }).output();
+      if (!out.success) {
+        return {
+          ok: false,
+          error: dec.decode(out.stderr).trim() ||
+            `op read exited with code ${out.code}`,
+        };
+      }
+      return { ok: true, length: out.stdout.length };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
 }
 
 const service = new AgentToolsService();
@@ -620,6 +655,10 @@ const keepAwakeInput = objectSchema<{ active: boolean }>((v, issues) => ({
   active: optBool(v, "active", issues) ?? false,
 }));
 
+const resolveOpInput = objectSchema<{ ref: string }>((v, issues) => ({
+  ref: str(v, "ref", issues, 256),
+}));
+
 export default defineDesktopExtension({
   name: "agentTools",
   methods: {
@@ -660,6 +699,13 @@ export default defineDesktopExtension({
       input: keepAwakeInput,
       handler: (args: unknown): Promise<{ ok: boolean; active: boolean }> =>
         service.setKeepAwake((args as { active: boolean }).active),
+    },
+    agentToolsResolveOp: {
+      input: resolveOpInput,
+      handler: (
+        args: unknown,
+      ): Promise<{ ok: boolean; length?: number; error?: string }> =>
+        service.resolveOpSecret((args as { ref: string }).ref),
     },
   },
 });
