@@ -9,9 +9,11 @@
 
 import {
   createEmptyNotebook,
+  type JupyterCompletionResult,
   type JupyterDiscovery,
   type JupyterExecuteResult,
   type JupyterRunningServer,
+  type JupyterVariable,
   type NotebookDoc,
   type NotebookOutput,
   parseNotebook,
@@ -34,12 +36,23 @@ export interface JupyterBackend {
   >;
   stopServer(id: string): Promise<{ ok: boolean }>;
   executeCell(opts: {
+    sessionId?: string;
     code: string;
     language: string;
     kernelName?: string;
     cwd?: string;
     executionCount: number;
   }): Promise<JupyterExecuteResult>;
+  interruptKernel(sessionId: string): Promise<{ ok: boolean }>;
+  restartKernel(sessionId: string): Promise<{ ok: boolean }>;
+  listVariables(sessionId: string): Promise<JupyterVariable[]>;
+  completeCode(opts: {
+    sessionId: string;
+    language: string;
+    kernelName?: string;
+    code: string;
+    cursor: number;
+  }): Promise<JupyterCompletionResult>;
 }
 
 const DEMO_NOTEBOOK_DOC: NotebookDoc = {
@@ -101,6 +114,28 @@ export function createDemoJupyterBackend(): JupyterBackend {
     ],
   ]);
   const servers: JupyterRunningServer[] = [];
+  const sessionVars = new Map<string, Map<string, JupyterVariable>>();
+  const varsFor = (sessionId = "default"): Map<string, JupyterVariable> => {
+    let m = sessionVars.get(sessionId);
+    if (!m) {
+      m = new Map<string, JupyterVariable>([
+        ["xs", {
+          name: "xs",
+          type: "list",
+          shape: "len=5",
+          value: "[1, 2, 3, 4, 5]",
+        }],
+        ["ys", {
+          name: "ys",
+          type: "list",
+          shape: "len=5",
+          value: "[1, 4, 9, 16, 25]",
+        }],
+      ]);
+      sessionVars.set(sessionId, m);
+    }
+    return m;
+  };
 
   return {
     discover(cwd = "/workspace/labs") {
@@ -174,12 +209,29 @@ export function createDemoJupyterBackend(): JupyterBackend {
       return Promise.resolve({ ok: idx >= 0 });
     },
     executeCell(opts) {
+      const vars = varsFor(opts.sessionId);
       const lines = opts.code.split("\n");
       const printed: string[] = [];
       for (const l of lines) {
+        const assign =
+          /^\s*(?:const|let|var\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*;?\s*$/
+            .exec(l);
+        if (
+          assign && !l.trim().startsWith("print") &&
+          !l.trim().startsWith("console.")
+        ) {
+          const [, name, val] = assign;
+          vars.set(name, {
+            name,
+            type: /^\d/.test(val) ? "number" : "value",
+            value: val,
+          });
+        }
         const m = /^\s*(?:print|console\.log)\((.*)\)\s*;?\s*$/.exec(l);
         if (m) {
-          printed.push(m[1].replace(/^['"]|['"]$/g, ""));
+          const inner = m[1].trim();
+          const v = vars.get(inner);
+          printed.push(v ? v.value : inner.replace(/^['"]|['"]$/g, ""));
         }
       }
       const outputs: NotebookOutput[] = [
@@ -196,7 +248,36 @@ export function createDemoJupyterBackend(): JupyterBackend {
         executionCount: opts.executionCount,
         durationMs: 12,
         outputs,
+        variables: [...vars.values()],
       });
+    },
+    interruptKernel() {
+      return Promise.resolve({ ok: true });
+    },
+    restartKernel(sessionId) {
+      sessionVars.set(sessionId, new Map());
+      return Promise.resolve({ ok: true });
+    },
+    listVariables(sessionId) {
+      return Promise.resolve([...varsFor(sessionId).values()]);
+    },
+    completeCode(opts) {
+      const before = opts.code.slice(0, opts.cursor);
+      let i = before.length;
+      while (i > 0 && /[A-Za-z0-9_.]/.test(before[i - 1])) i--;
+      const prefix = before.slice(i);
+      const pool = [
+        ...varsFor(opts.sessionId).keys(),
+        "print",
+        "len",
+        "range",
+        "sum",
+        "console.log",
+        "Math.sqrt",
+      ];
+      const matches = [...new Set(pool)].filter((w) => w.startsWith(prefix))
+        .sort();
+      return Promise.resolve({ matches, replaceStart: i });
     },
   };
 }

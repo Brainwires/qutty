@@ -1716,6 +1716,10 @@ export function createDesktopBackend(
       startServer: (opts) => jupyter.startServer(opts),
       stopServer: (id) => jupyter.stopServer({ id }),
       executeCell: (opts) => jupyter.executeCell(opts),
+      interruptKernel: (sessionId) => jupyter.interruptKernel({ sessionId }),
+      restartKernel: (sessionId) => jupyter.restartKernel({ sessionId }),
+      listVariables: (sessionId) => jupyter.listVariables({ sessionId }),
+      completeCode: (opts) => jupyter.completeCode(opts),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;

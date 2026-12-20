@@ -4470,6 +4470,22 @@ function WorkspaceView() {
                     );
                   }
                 },
+                onAskAi: (prompt, cwd) => {
+                  const folder = cwd || ".";
+                  void agentsRef.current?.openCoding({ folder }).then((res) => {
+                    if (res.ok) {
+                      void manager.backend.agentSend(res.hubId, {
+                        text: prompt,
+                      }).catch(() => {});
+                    } else {
+                      void globalThis.navigator?.clipboard?.writeText(prompt)
+                        .catch(() => {});
+                    }
+                  }).catch(() => {
+                    void globalThis.navigator?.clipboard?.writeText(prompt)
+                      .catch(() => {});
+                  });
+                },
                 onChange: (id, patch) =>
                   run({ type: "updateJupyter", id, patch }),
               }

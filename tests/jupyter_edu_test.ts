@@ -3,17 +3,21 @@ import {
   buildSshJupyterTunnelCommand,
   createEmptyNotebook,
   extractJupyterLaunchUrl,
+  extractNotebookToc,
   jupyterTitle,
   notebookToScript,
   parseJupyterServerList,
   parseKernelspecList,
   parseNotebook,
+  sanitizeHtmlOutput,
   sanitizeJupyterTile,
   serializeNotebook,
   stripNotebookOutputs,
   summarizeNotebookDiff,
 } from "../lib/jupyter/nbformat.ts";
+import { parseLatexMath, splitMarkdownMath } from "../lib/jupyter/math.ts";
 import { createDemoJupyterBackend } from "../lib/jupyter/demo.ts";
+import { resolveKernelKind } from "../desktop/jupyter-kernels.ts";
 import {
   COURSE_STARTER_PACKS,
   coursePackById,
@@ -284,4 +288,99 @@ Deno.test("JupyterTile store, snapshot restore, and project-template round-trip"
 
   const tpl = buildProjectTemplate(s.terminals, "master-stack", "ML Lab");
   assertEquals(tpl.tiles[0].kind, "jupyter");
+});
+
+Deno.test("LaTeX math parser and Markdown math splitter handle equations safely", () => {
+  const segs = splitMarkdownMath(
+    "Cost is $50, inline $\\alpha + \\frac{1}{2}$, code `$x$`, and $$E = mc^2$$.",
+  );
+  assertEquals(
+    segs.filter((s) => s.kind === "inline-math").map((s) => s.tex),
+    ["\\alpha + \\frac{1}{2}"],
+  );
+  assertEquals(
+    segs.filter((s) => s.kind === "display-math").map((s) => s.tex),
+    ["E = mc^2"],
+  );
+
+  const nodes = parseLatexMath("\\frac{\\nabla L}{\\sqrt{n}} + \\mathbb{R}^d");
+  assert(nodes.some((n) => n.kind === "frac"));
+  assert(nodes.some((n) => n.kind === "sup"));
+});
+
+Deno.test("sanitizeHtmlOutput preserves Pandas tables and strips XSS payloads", () => {
+  const dirty =
+    '<table class="dataframe"><tr><td onclick="alert(1)">42</td></tr></table>' +
+    '<script>evil()</script><iframe src="https://x"></iframe>' +
+    '<a href="javascript:alert(2)">click</a>';
+  const clean = sanitizeHtmlOutput(dirty);
+  assertMatch(clean, /<table class="dataframe">/);
+  assertMatch(clean, />42<\/td>/);
+  assertEquals(clean.includes("<script"), false);
+  assertEquals(clean.includes("<iframe"), false);
+  assertEquals(clean.includes("onclick"), false);
+  assertEquals(clean.includes("javascript:"), false);
+});
+
+Deno.test("extractNotebookToc builds outline and skips fenced code blocks", () => {
+  const nb = parseNotebook(JSON.stringify({
+    nbformat: 4,
+    nbformat_minor: 5,
+    metadata: {},
+    cells: [
+      {
+        cell_type: "markdown",
+        id: "m1",
+        metadata: {},
+        source: "# Lab 1\n```python\n# not a heading\n```\n## Part A",
+      },
+      {
+        cell_type: "code",
+        id: "c1",
+        metadata: {},
+        source: "# comment",
+        outputs: [],
+      },
+      { cell_type: "markdown", id: "m2", metadata: {}, source: "### Results" },
+    ],
+  }));
+  assert(nb.ok);
+  const toc = extractNotebookToc(nb.doc.cells);
+  assertEquals(toc.map((t) => [t.level, t.text, t.cellId]), [
+    [1, "Lab 1", "m1"],
+    [2, "Part A", "m1"],
+    [3, "Results", "m2"],
+  ]);
+});
+
+Deno.test("Demo JupyterBackend stateful variables, completion, restart & kernel kind resolution", async () => {
+  assertEquals(resolveKernelKind("python", "python3"), "python");
+  assertEquals(resolveKernelKind("javascript", "nodejs"), "nodejs");
+  assertEquals(resolveKernelKind("typescript", "denext"), "denext");
+  assertEquals(resolveKernelKind("typescript", "deno"), "deno");
+  assertEquals(resolveKernelKind("bash", "bash"), null);
+
+  const demo = createDemoJupyterBackend();
+  const r1 = await demo.executeCell({
+    sessionId: "s1",
+    code: "alpha = 99\nprint(alpha)",
+    language: "python",
+    executionCount: 1,
+  });
+  assertEquals(r1.ok, true);
+  assertEquals(r1.outputs[0].text, "99\n");
+  assert(r1.variables?.some((v) => v.name === "alpha" && v.value === "99"));
+
+  const comp = await demo.completeCode({
+    sessionId: "s1",
+    language: "python",
+    code: "alp",
+    cursor: 3,
+  });
+  assertEquals(comp.matches, ["alpha"]);
+  assertEquals(comp.replaceStart, 0);
+
+  await demo.restartKernel("s1");
+  const after = await demo.listVariables("s1");
+  assertEquals(after.length, 0);
 });
