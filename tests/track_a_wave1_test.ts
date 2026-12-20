@@ -170,6 +170,7 @@ Deno.test("AgentToolsService real git checkpoint capture, rewind, and undo-rewin
 
   try {
     await git(["init", "-q"]);
+    await git(["config", "core.autocrlf", "false"]);
     await git(["config", "user.email", "test@qutty.local"]);
     await git(["config", "user.name", "Qutty Test"]);
     await Deno.writeTextFile(`${tmp}/hello.txt`, "version-1\n");
@@ -202,7 +203,10 @@ Deno.test("AgentToolsService real git checkpoint capture, rewind, and undo-rewin
     assertExists(restored.safetyCheckpointId);
 
     // Verify tracked file restored & newly added file removed
-    assertEquals(await Deno.readTextFile(`${tmp}/hello.txt`), "version-1\n");
+    assertEquals(
+      (await Deno.readTextFile(`${tmp}/hello.txt`)).replace(/\r\n/g, "\n"),
+      "version-1\n",
+    );
     let exists = true;
     try {
       await Deno.stat(`${tmp}/added-by-agent.txt`);
@@ -222,11 +226,14 @@ Deno.test("AgentToolsService real git checkpoint capture, rewind, and undo-rewin
     });
     assert(undone.ok, undone.error);
     assertEquals(
-      await Deno.readTextFile(`${tmp}/hello.txt`),
+      (await Deno.readTextFile(`${tmp}/hello.txt`)).replace(/\r\n/g, "\n"),
       "version-2-mutated\n",
     );
     assertEquals(
-      await Deno.readTextFile(`${tmp}/added-by-agent.txt`),
+      (await Deno.readTextFile(`${tmp}/added-by-agent.txt`)).replace(
+        /\r\n/g,
+        "\n",
+      ),
       "temp file\n",
     );
   } finally {
