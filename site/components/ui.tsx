@@ -38,34 +38,88 @@ export interface ShotInfo {
   caption: string;
 }
 
-/** The screenshots (site/scripts/screenshots.ts takes them, 2000x1250 WebP). */
+/** The screenshots (site/scripts/screenshots.ts takes them, 2000x1250 WebP), prioritized by workflow impact. */
 export const SHOTS = {
   cascade: {
     src: "/screenshots/cascade.webp",
     alt:
       "Qutty with five terminals in the cascade layout: the focused one on the left is largest, the others step down in size",
-    caption: "The cascade layout: the focused terminal is largest, the rest step back.",
+    caption: "Cascade tiling: the focused tile gets the most space while the rest step back.",
+  },
+  codingAgent: {
+    src: "/screenshots/coding-agent.webp",
+    alt:
+      "Claude Code running inside Qutty's native Coding tile with streaming markdown, tool-call diff review, and inline approval buttons",
+    caption:
+      "Native Coding Agent tile: streaming answers, inline diffs, and Allow / Deny controls.",
+  },
+  editorScm: {
+    src: "/screenshots/editor-scm.webp",
+    alt:
+      "Built-in VS Code-style Code Editor with syntax highlighting tiled beside Git Source Control staging and unified diffs",
+    caption: "Built-in Code / Markdown / Hex Editor side-by-side with Git Source Control.",
+  },
+  jupyter: {
+    src: "/screenshots/jupyter.webp",
+    alt:
+      "Native Jupyter Notebook tile with syntax-highlighted code cells, live outputs, Markdown Outline, and Variable Explorer",
+    caption:
+      "Native Jupyter Notebooks (.ipynb): persistent Python, Node, Denext & Deno kernels, Outline, and Variable Explorer.",
+  },
+  playground: {
+    src: "/screenshots/playground.webp",
+    alt:
+      "Built-in offline Local Web Playground with HTML/CSS/JS/TS/JSX editors, live sandboxed preview, and captured console",
+    caption: "Offline Local Web Playground (HTML / CSS / JS · TS · JSX) + 1-click MIT LiveCodes.",
   },
   browser: {
     src: "/screenshots/browser.webp",
     alt: "A web tile showing a local development server's dashboard beside a terminal",
-    caption: "A web tile beside the terminal that printed its address.",
+    caption: "Built-in Web Browser tile beside the terminal that printed its URL.",
+  },
+  apiDb: {
+    src: "/screenshots/api-db.webp",
+    alt:
+      "Built-in API Client for REST, GraphQL and WebSockets tiled beside Database Explorer for SQLite, PostgreSQL and MySQL",
+    caption:
+      "API Client (REST / GraphQL / WebSocket) & Database Explorer (SQLite / Postgres / MySQL).",
   },
   companion: {
     src: "/screenshots/companion.webp",
     alt:
-      "The companion, a round face in the corner, answering a question about the tiles in a speech bubble",
-    caption: "The companion answers about your tiles.",
+      "The AI voice companion in the corner answering a question about the open tiles in its speech bubble",
+    caption:
+      "AI Voice Companion: hold a key to speak, ask about any tile, or let it drive the workspace.",
+  },
+  startHub: {
+    src: "/screenshots/start-hub.webp",
+    alt:
+      "Qutty Start Hub with 1-click Workspace, SSH/VNC/RDP/RTCI Connection Managers, Dev Workbenches, and Course Starter Packs",
+    caption:
+      "Start Hub: 1-click launch for every tile, remote connection manager, and Course Starter Pack.",
+  },
+  containers: {
+    src: "/screenshots/containers.webp",
+    alt:
+      "Built-in Containers and Listening Ports workbench showing Docker containers and active local ports",
+    caption:
+      "Containers & Local Listening Ports: inspect Docker/Podman containers and kill stuck ports.",
+  },
+  denextTests: {
+    src: "/screenshots/denext-tests.webp",
+    alt:
+      "Built-in Denext IDE route and task explorer tiled beside Qutty's integrated visual Test Runner",
+    caption: "Denext IDE workbench & integrated Test Runner with visual pass/fail and coverage.",
   },
   light: {
     src: "/screenshots/theme-light.webp",
     alt: "Qutty in the light Cloud theme with four terminals",
-    caption: "Cloud, one of three light themes.",
+    caption: "Cloud — one of 32 WCAG-verified built-in themes.",
   },
   dark: {
     src: "/screenshots/theme-dark.webp",
     alt: "Qutty in the dark Plum theme with four terminals",
-    caption: "Plum, one of three dark themes.",
+    caption: "Plum — live-reloading themes, custom fonts, and GLSL terminal shaders.",
   },
 } satisfies Record<string, ShotInfo>;
 

@@ -4,7 +4,7 @@ import { Shot, type ShotInfo, SHOTS } from "../../components/ui.tsx";
 export const metadata = {
   title: "Features — Qutty",
   description:
-    "Everything Qutty does: cascade tiling with seven layouts, coding agents in a plain terminal or in Qutty's chat view, an agent hub over MCP, a voice companion, web tiles, shells that survive quitting, SSH, six themes.",
+    "Everything Qutty does: cascade tiling, coding agents & MCP hub, VS Code-style code/Markdown/hex editors, Git Source Control, native Jupyter notebooks, offline Web Playground, API Client, Database Explorer, Containers, web tiles, voice companion, SSH/VNC/RDP/RTCI, and 32 themes.",
 };
 
 interface Feature {
@@ -45,15 +45,68 @@ const FEATURES: Feature[] = [
   },
   {
     id: "chat-tiles",
-    title: "Claude Code as a chat tile",
+    title: "Coding agents as native chat tiles",
     lead:
-      "Coding → Claude Code in the + menu opens Claude Code as a chat tile that looks like a terminal.",
+      "Coding → Claude Code, Codex, Antigravity, Gemini or Ollama opens a rich transcript & diff review tile built right into the workspace.",
+    shot: SHOTS.codingAgent,
     points: [
       "The transcript streams in the terminal's font and colours: your prompts, the answer's markdown with highlighted code, dimmed thinking, and each tool call as a compact row that opens to the diff, the command and its output.",
-      "Claude Code asks before it edits or runs something: Allow, Allow always or Deny, right in the transcript.",
+      "Approve or deny tool edits and shell commands right inside the transcript — Allow, Allow always, or Deny — with a live token gauge and Changes review tab.",
       "A prompt box that grows to about twenty lines, with history, saved prompts, attachments (images go to the model as images), hold-to-dictate and Stop.",
-      "Pick the model from the header, rename the agent, or open the same session in Claude Code's own terminal UI.",
+      "Pick the model from the header, rename the agent, fork timelines, or open the same session in the harness's own terminal UI.",
       "The bar's Agents button lists your agent tiles as Needs you, To review and Working.",
+    ],
+  },
+  {
+    id: "editor-scm",
+    title: "Built-in Code Editor & Git Source Control",
+    lead:
+      "Edit code, preview or WYSIWYG-edit Markdown, inspect binary files in Hex mode, and stage/diff/commit Git changes without leaving Qutty.",
+    shot: SHOTS.editorScm,
+    points: [
+      "Syntax-highlighted code editor with LSP go-to-definition, hover, Find All References, multi-file search, code folding, and split view.",
+      "Visual Studio-parity Source Control tile: stage/unstage files and hunks, unified & inline diffs, branch switching, stash, commit history, blame, worktrees, and PR review.",
+      "Clean semantic cell diffs for Jupyter `.ipynb` notebooks that filter out noisy execution counts and giant base64 plot churn.",
+      "Register Qutty as your OS default document opener for `.txt`, `.md`, `.ipynb`, and source files.",
+    ],
+  },
+  {
+    id: "jupyter",
+    title: "Native Jupyter Notebooks, JupyterLab & Remote GPU",
+    lead:
+      "Open and run `.ipynb` notebooks natively with persistent stateful kernels — or launch full managed JupyterLab and university SSH GPU tunnels in one click.",
+    shot: SHOTS.jupyter,
+    points: [
+      "Persistent stateful kernels for Python 3, Node.js, Denext, and stock Deno — variables, imports, and DataFrames stay alive across cells, with auto last-expression results and inline matplotlib plots.",
+      "Syntax-highlighted cells, line numbers, live kernel Tab completion, offline LaTeX math (`$...$` / `$$...$$`), GFM tables, Markdown Outline, Variable Explorer, and full Jupyter Command/Edit mode shortcuts.",
+      "1-click Fix with AI sends any cell traceback straight to a Qutty Coding tile, and Strip Outputs keeps Git commits spotless.",
+      "Launch local `jupyter lab` (or `uv tool run jupyterlab`), connect to department JupyterHub, or open a 1-click SSH port-forwarded GPU cluster session.",
+    ],
+  },
+  {
+    id: "playground",
+    title: "Local Web Playground & MIT LiveCodes",
+    lead:
+      "Prototype HTML, CSS, JavaScript, TypeScript, and JSX 100% offline with zero-latency live preview — or spin up full MIT LiveCodes (90+ languages) on demand.",
+    shot: SHOTS.playground,
+    points: [
+      "Zero-CDN offline TypeScript & JSX transpiler + offline JSX runtime in a sandboxed live preview with responsive viewport presets (Full, 1280, 768, 390).",
+      "Live captured Console (`log`, `warn`, `error`), interactive preview JS REPL, and 1-click Fix with AI for runtime errors.",
+      "7 starter templates (HTML/CSS/JS, TypeScript Canvas Physics, Offline JSX, CS 101 Sorting Visualizer, WebGL Shader, CSS Grid/SVG, Blank).",
+      "1-click Export standalone `.html`, Save Static Files, or Promote to Denext App (`deno.json` + `app/page.tsx`).",
+    ],
+  },
+  {
+    id: "workbenches",
+    title: "API Client, Database Explorer, Containers & Denext IDE",
+    lead:
+      "Replace Postman, TablePlus, Docker UIs, and standalone test runners with native tiles that live right beside your shells.",
+    shot: SHOTS.apiDb,
+    points: [
+      "API Client Pro: REST, GraphQL & WebSockets with environments, bearer/OAuth auth, cURL import/export, response diffing, and collections.",
+      "Database Explorer Pro: browse schemas, run SQL queries with autocomplete, edit rows inline, and export CSV/JSON for SQLite, PostgreSQL, and MySQL.",
+      "Containers & Local Ports: monitor Docker/Podman containers, tail logs, and find or kill processes holding local dev ports.",
+      "Denext IDE & Visual Test Runner: inspect routes, extensions, and tasks, and run tests with live pass/fail tree and coverage bars.",
     ],
   },
   {
@@ -137,16 +190,15 @@ const FEATURES: Feature[] = [
   },
   {
     id: "looks",
-    title: "Themes, fonts and your keys",
+    title: "Themes, fonts, shaders and your keys",
     lead:
-      "Six themes, three dark (Sea Glass, Plum, Ember) and three light (Paper, Cloud, Sakura), switched live in every terminal.",
+      "32 WCAG-verified built-in themes (dark and light), live-reloading `~/.config/qutty/config`, custom GLSL shaders, and native key bindings.",
     shot: SHOTS.light,
     points: [
-      "Adjustable font typeface and size, with your installed monospace fonts listed.",
-      "Your macOS key bindings (~/Library/KeyBindings/DefaultKeyBinding.dict) work inside the terminal.",
-      "A native menu bar: Shell, Edit, View, Window and Help on macOS; Shell, View, Window and Help on Linux.",
-      "⌘-click opens URLs, OSC 8 hyperlinks and file paths that exist.",
-      "Mouse reporting for vim, tmux and htop. Real shells through a PTY, rendered with xterm.js (WebGL when available).",
+      "32 built-in dark and light themes switched live across every tile, plus custom background opacity, native vibrancy, and WebGL Shadertoy post-processing shaders.",
+      "Adjustable font typeface and size, with your installed monospace fonts listed and ligature/emoji support.",
+      "Leader-key chords, keybind chains with a live Which-Key HUD, and your macOS key bindings (`~/Library/KeyBindings/DefaultKeyBinding.dict`).",
+      "Zero-config shell integration (zsh, bash, fish), OSC 9;4 progress bars, Kitty Graphics Protocol, and real PTY shells rendered with WebGL xterm.js.",
     ],
   },
 ];

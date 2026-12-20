@@ -664,6 +664,77 @@ figcaption {
   margin-top: 20px;
 }
 
+.window.is-clickable {
+  cursor: zoom-in;
+  transition: transform 140ms ease, border-color 140ms ease;
+}
+
+.window.is-clickable:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+}
+
+.gallery-actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 28px;
+}
+
+.gallery-toggle {
+  cursor: pointer;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(6, 10, 18, 0.86);
+  backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.lightbox-inner {
+  width: min(1240px, 96vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.lightbox-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.lightbox-btn {
+  padding: 4px 10px;
+  min-height: 30px;
+  cursor: pointer;
+}
+
+.lightbox-inner img {
+  width: 100%;
+  height: auto;
+  max-height: calc(92vh - 52px);
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+}
+
 @media (max-width: 720px) {
   .shots {
     grid-template-columns: minmax(0, 1fr);

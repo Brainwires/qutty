@@ -18,6 +18,8 @@ import { App, ROOT, waitFor } from "../../tests/e2e/harness.ts";
 import { modClick } from "../../tests/e2e/link_helpers.ts";
 import { newWebTile, printUrl } from "../../tests/e2e/web_helpers.ts";
 import { tileSel } from "../../tests/e2e/ssh_helpers.ts";
+import { openAgent, prompt } from "../../tests/e2e/agent_helpers.ts";
+import { ARROW, MENU } from "../../tests/e2e/launch_helpers.ts";
 
 const OUT_DIR = fromFileUrl(new URL("../public/screenshots/", import.meta.url));
 const WIDTH = 1440;
@@ -160,6 +162,24 @@ async function companionAnswer(app: App, question: string, answer: string): Prom
   );
 }
 
+/** Open a top-level item from the `+` launcher dropdown (`launch-editor`, `launch-jupyter`, ...). */
+async function launchMenuItem(app: App, testId: string): Promise<void> {
+  if (!(await app.exists(MENU))) await app.click(ARROW);
+  await waitFor(() => app.exists(`[data-testid=${testId}]`), 5000, testId);
+  await app.click(`[data-testid=${testId}]`);
+}
+
+/** Close all currently open tiles so the Start Hub empty state shows cleanly. */
+async function closeAllTiles(app: App): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    const chips = await app.chips();
+    if (chips.length === 0) break;
+    await app.closeChip(chips[0].id);
+    await pause(120);
+  }
+  await waitFor(() => app.exists("[data-testid=empty-new-jupyter]"), 4000, "start hub");
+}
+
 // ---- the shots -------------------------------------------------------------------------------
 
 interface Shot {
@@ -174,13 +194,110 @@ const SHOTS: Shot[] = [
     alt: "Five terminals in the cascade layout, the focused one largest",
     async take(app) {
       const ids = await busyTerminals(app, ["ls", "top", "date", "ls", "help"]);
-      // Focus a few, so the recency order (and the sizes) step down.
       for (const i of [1, 3, 4]) await app.focusChip(ids[i]);
     },
   },
   {
+    name: "coding-agent",
+    alt:
+      "Claude Code running inside Qutty's Coding tile with syntax-highlighted diff and approval controls",
+    async take(app) {
+      const term = (await busyTerminals(app, ["help"]))[0];
+      const agentId = await openAgent(app, "~/qutty");
+      await prompt(app, agentId, "fix the greeting in notes.md");
+      await waitFor(
+        () => app.exists(`${tileSel(agentId)} [data-testid=agent-tool]`),
+        10_000,
+        "agent tool call row",
+      );
+      await pause(600);
+      // Expand the edit tool call row so the diff shows right in the screenshot.
+      await app.eval((s: string) => {
+        const heads = document.querySelectorAll<HTMLElement>(
+          `${s} [data-testid=agent-tool] .agent-tool-head`,
+        );
+        heads[heads.length - 1]?.click();
+      }, tileSel(agentId));
+      await app.focusChip(term);
+      await app.focusChip(agentId);
+    },
+  },
+  {
+    name: "editor-scm",
+    alt: "Built-in VS Code-style Code Editor tiled beside Git Source Control staging and diff view",
+    async take(app) {
+      await closeAllTiles(app);
+      await app.click("[data-testid=empty-new-editor]");
+      await waitFor(() => app.exists("[data-testid=editor-tile]"), 6000, "editor tile");
+      await pause(300);
+      await app.eval(() => {
+        const items = [
+          ...document.querySelectorAll<HTMLElement>("[data-testid=editor-tile] button"),
+        ];
+        items.find((b) => b.textContent?.includes("src"))?.click();
+      });
+      await pause(300);
+      await app.eval(() => {
+        const items = [
+          ...document.querySelectorAll<HTMLElement>("[data-testid=editor-tile] button"),
+        ];
+        const ts = items.find((b) => b.textContent?.includes(".ts")) ??
+          items.find((b) => b.textContent?.includes("deno.json"));
+        ts?.click();
+      });
+      await launchMenuItem(app, "launch-source-control");
+      await waitFor(() => app.exists("[data-testid=scm]"), 6000, "scm tile");
+      if (await app.exists("[data-testid=scm-chooser-path]")) {
+        await app.click("[data-testid=scm-chooser-path]");
+        await app.page.keyboard.type("/Users/demo/Source/qutty-demo");
+        await app.click("[data-testid=scm-chooser-open]");
+        await pause(500);
+      }
+      await app.eval(() => {
+        const btn = document.querySelector<HTMLElement>(
+          "[data-testid=scm] [data-testid=scm-file], [data-testid=scm] .scm-file",
+        );
+        btn?.click();
+      });
+      await pause(400);
+    },
+  },
+  {
+    name: "jupyter",
+    alt:
+      "Native Jupyter Notebook tile with syntax-highlighted Python cells, outputs, Outline, and Variable Explorer",
+    async take(app) {
+      await closeAllTiles(app);
+      await app.click("[data-testid=empty-new-jupyter]");
+      await waitFor(() => app.exists("[data-testid=jup-notebook-view]"), 6000, "jupyter tile");
+      await pause(400);
+      if (await app.exists("[data-testid=jup-toggle-toc]")) {
+        await app.click("[data-testid=jup-toggle-toc]");
+      }
+      if (await app.exists("[data-testid=jup-toggle-vars]")) {
+        await app.click("[data-testid=jup-toggle-vars]");
+      }
+      if (await app.exists("[data-testid=jup-cell-run]")) {
+        await app.click("[data-testid=jup-cell-run]");
+        await pause(400);
+      }
+    },
+  },
+  {
+    name: "playground",
+    alt:
+      "Built-in offline Local Web Playground with HTML/CSS/JS editor, live preview, and captured console",
+    async take(app) {
+      await closeAllTiles(app);
+      await app.click("[data-testid=empty-new-playground]");
+      await waitFor(() => app.exists("[data-testid=pg-editor-view]"), 6000, "playground tile");
+      await pause(700);
+    },
+  },
+  {
     name: "browser",
-    alt: "A web tile showing a local development server next to the terminal that printed its URL",
+    alt:
+      "A web tile showing a local development server's dashboard beside the terminal that printed its URL",
     async take(app, { devOrigin }) {
       const url = `${devOrigin}/`;
       const term = await printUrl(app, url);
@@ -197,8 +314,31 @@ const SHOTS: Shot[] = [
     },
   },
   {
+    name: "api-db",
+    alt:
+      "Built-in API Client (REST/GraphQL/WebSocket) tiled beside Database Explorer (SQLite/Postgres/MySQL)",
+    async take(app) {
+      await closeAllTiles(app);
+      await app.click("[data-testid=empty-new-api]");
+      await waitFor(() => app.exists("[data-testid=api-client-tile]"), 6000, "api client tile");
+      await pause(250);
+      await app.eval(() => {
+        const btn = [
+          ...document.querySelectorAll<HTMLElement>("[data-testid=api-client-tile] button"),
+        ].find((b) => b.textContent?.trim() === "Send");
+        btn?.click();
+      });
+      await launchMenuItem(app, "launch-db");
+      await waitFor(() => app.exists("[data-testid=db-explorer-tile]"), 6000, "db tile");
+      if (await app.exists("[data-testid=db-run-query]")) {
+        await app.click("[data-testid=db-run-query]");
+      }
+      await pause(500);
+    },
+  },
+  {
     name: "companion",
-    alt: "The companion answering a question about the tiles in its speech bubble",
+    alt: "The AI voice companion answering a question about the tiles in its speech bubble",
     async take(app) {
       const ids = await busyTerminals(app, ["help", "top", "ls"]);
       await app.focusChip(ids[0]);
@@ -206,8 +346,50 @@ const SHOTS: Shot[] = [
     },
   },
   {
+    name: "start-hub",
+    alt:
+      "Qutty Start Hub with 1-click Workspace, Connection Managers, Workbenches, and CS Course Starter Packs",
+    async take(app) {
+      await closeAllTiles(app);
+    },
+  },
+  {
+    name: "containers",
+    alt:
+      "Built-in Containers & Local Listening Ports workbench showing Docker containers and active ports",
+    async take(app) {
+      await closeAllTiles(app);
+      await app.click("[data-testid=empty-new-containers]");
+      await waitFor(() => app.exists("[data-testid=containers-tile]"), 6000, "containers tile");
+      await pause(400);
+    },
+  },
+  {
+    name: "denext-tests",
+    alt: "Built-in Denext IDE route explorer tiled beside the integrated visual Test Runner",
+    async take(app) {
+      await closeAllTiles(app);
+      await app.click("[data-testid=empty-new-denext]");
+      await waitFor(() => app.exists("[data-testid=denext-tile-body]"), 6000, "denext tile");
+      await app.click("[data-testid=denext-cwd-input]");
+      await app.page.keyboard.type("/workspace/demo-denext-app");
+      await app.press("Enter");
+      await pause(400);
+      await launchMenuItem(app, "launch-tests");
+      await waitFor(() => app.exists("[data-testid=tests-tile-body]"), 6000, "test runner tile");
+      await app.click("[data-testid=tests-cwd-input]");
+      await app.page.keyboard.type("/workspace/demo-denext-app");
+      await app.press("Enter");
+      await pause(400);
+      if (await app.exists("[data-testid=tests-run-all]")) {
+        await app.click("[data-testid=tests-run-all]");
+      }
+      await pause(600);
+    },
+  },
+  {
     name: "theme-light",
-    alt: "Qutty in the light Cloud theme",
+    alt: "Qutty in the light Cloud theme with four terminals",
     async take(app) {
       await setTheme(app, "cloud");
       const ids = await busyTerminals(app, ["ls", "help", "date", "colors"]);
@@ -216,7 +398,7 @@ const SHOTS: Shot[] = [
   },
   {
     name: "theme-dark",
-    alt: "Qutty in the dark Plum theme",
+    alt: "Qutty in the dark Plum theme with four terminals",
     async take(app) {
       await setTheme(app, "plum");
       const ids = await busyTerminals(app, ["ls", "help", "date", "colors"]);
