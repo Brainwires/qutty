@@ -1,5 +1,80 @@
 # Changelog
 
+## 1.0.0-alpha.1 — 2026-12-20
+
+- **Track A · Wave 1 — Multi-Repo Workspaces, Composer Safety & Git-Ref Turn
+  Rewind (#190):**
+  - **Multi-Repo Workspaces, `.worktreeinclude` & Project Scripts
+    (`lib/scm/worktree-include.ts`, `desktop/scm.ts`,
+    `lib/agent/multi-repo.ts`):** Automatic gitignore-style `.worktreeinclude`
+    file copy (e.g. `.env.local`) when creating worktrees, `.qutty.json`
+    `worktreeSetup` hooks, per-tile secondary repository attachments (`+ Repo`),
+    and 1-click project script launchers (`▶ script`).
+  - **Composer Safety & Flow (`lib/privacy/redact.ts`, `app/prompt-box.tsx`,
+    `app/switcher-bar.tsx`):** Pasted secret/API-key detection & 1-click
+    env-placeholder redaction chips, **Broadcast / Privacy Mode** toggle
+    blurring sensitive paths/hosts/tokens, **Quote → Agent** from Built-in
+    Editor and Source Control diff hunks, `/fork` local slash command, queued
+    prompt reordering (`↑`/`↓`), and automatic **Keep Awake While Agents Run**
+    (`caffeinate` / `systemd-inhibit`).
+  - **Real Git-Ref Turn Checkpointing & 1-Click Multi-File Agent Rewind
+    (`lib/agent/checkpoints.ts`, `desktop/agent-tools.ts`,
+    `app/agent-timeline.tsx`):** Isolated `GIT_INDEX_FILE` + `git write-tree`
+    snapshots captured automatically before every Coding tile turn without
+    touching `.git/index` or `git stash`, with 1-click **Rewind** in Timeline &
+    Turn Footers plus automatic pre-rewind safety backup & **Undo last rewind**.
+- **Track A · Wave 2 — Arc-Style Spaces, Agent Browser MCP & Escalation Inbox
+  (#190):**
+  - **Arc-Style Workspace Spaces (`lib/workspace/spaces.ts`,
+    `app/spaces-bar.tsx`):** Named spaces with icons & accent colors to
+    partition tiles by project/workflow without closing running sessions.
+  - **Agent Browser Control MCP (`qutty web`) & Shared Environment MCP/Skills
+    (`lib/agent/env-mcp.ts`, `app/agent-env-panel.tsx`, `lib/hub/protocol.ts`,
+    `lib/hub/tools.ts`):** Opt-in browser control letting any Coding tile drive
+    Qutty Web Tiles directly via the Hub MCP with zero Chrome extensions, plus a
+    shared environment-level MCP server & global skills/rules registry.
+  - **Escalation Inbox (`Needs You`), `ping_human` MCP Tool, Subagent Lineage,
+    Snooze & Mute (`lib/agent/triage.ts`, `app/agent-inbox.tsx`):** Focused
+    human escalation inbox separating high-urgency decisions from noisy chatter,
+    parent→child Subagent Lineage tree viewer, tile snooze presets
+    (`30m`/`2h`/`4h`/`Tomorrow`), per-tile mute, and opt-in auto-archive.
+- **Track A · Wave 3 — Scheduled Workflows, Hands-Free Voice & Multi-Forge
+  Launcher (#190):**
+  - **Scheduled / Recurring Agent Tasks & Declarative Workflows
+    (`lib/agent/schedules.ts`, `app/workflows-modal.tsx`):** 5-field cron
+    scheduler with explicit harness/model/effort, run history log, and
+    multi-step declarative workflows (`prompt` → optional verification gate →
+    next step).
+  - **Universal Hands-Free Voice Mode & Custom STT Endpoint
+    (`lib/voice/conversation.ts`, `app/voice-mode-modal.tsx`):**
+    Harness-ToS-compliant hands-free listen→send→speak loop across every Coding
+    harness plus optional OpenAI-compatible `/v1/audio/transcriptions` endpoint
+    (local Whisper.cpp, Groq, OpenAI).
+  - **Multi-Forge PR & Issue Launcher + 1-Click Harness Updater + 1Password
+    `op://` (`lib/scm/forges.ts`, `app/issue-launcher-modal.tsx`):** Launch
+    Coding tiles from GitHub, GitLab, Bitbucket, Forgejo/Gitea, Linear, and Jira
+    URLs/keys with per-org `gh auth switch` hints, 1-click CLI updaters
+    (`claude`, `codex`, `agy`, `gemini`, `opencode`, `aider`), and `op://`
+    secret reference verification.
+- **Track B · Qutty Remote Phases 1–3 — Self-Hostable E2EE Mobile PWA, Relay &
+  Personal Leader Hub (#190):**
+  - **Phase 1 (`lib/remote/protocol.ts`, `desktop/qutty-remote.ts`):** Strictly
+    opt-in (off by default) LAN/Tailscale HTTP+WS host serving an installable
+    zero-App-Store Mobile PWA (`/remote`), Ed25519 QR/URI + 6-digit SAS
+    verification pairing, least-privilege scopes (`view`/`triage`/`full`),
+    immutable audit log, and `ntfy` away-from-desk webhook alerts.
+  - **Phase 2 (`lib/remote/webrtc-signaling.ts`, `tools/qutty-remote-relay/`):**
+    AES-256-GCM E2EE WebRTC/`rtci` signaling envelopes and a 1-container
+    self-hostable Deno/Docker relay that only ever forwards opaque ciphertext.
+  - **Phase 3 (`lib/remote/hub-sync.ts`, `app/remote-modal.tsx`):** Personal
+    Leader Hub role with revision-based Spaces/MCP/Snooze/Schedules sync, leader
+    failover, and multiplexed desktop-to-desktop machine fleet (SSH & RTCI
+    Access).
+- **Docs Site (`qutty.org`) Social Cards (#190):** Deduplicated Open
+  Graph/Twitter meta tags, added `og:image:secure_url`, `og:image:type`, and
+  unconditional `theme-color`, and tuned `Cache-Control` headers so Messenger,
+  Discord, and Slack render rich preview cards.
+
 ## 0.17.0 — 2026-12-20
 
 - **Built-in Hybrid Local Web Playground & MIT LiveCodes Tile (#188):**

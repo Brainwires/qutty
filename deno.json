@@ -1,6 +1,6 @@
 {
   "//": "Denext comes from JSR. To dogfood a local checkout instead, add \"links\": [\"../denext\"].",
-  "version": "0.17.0",
+  "version": "1.0.0-alpha.1",
   "license": "MIT",
   "tasks": {
     "dev": "deno run -A jsr:@denext/denext@^4.32.1/cli dev .",
