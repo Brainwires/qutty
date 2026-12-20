@@ -65,6 +65,18 @@ import {
   MAX_CONTEXT_CONTENT_CHARS,
   MAX_CONTEXT_TITLE_CHARS,
 } from "../agent/interoperable-context.ts";
+import {
+  addDocumentToRagIndex,
+  EMPTY_RAG_INDEX,
+  type PrivateRagIndex,
+  ragIndexStats,
+  searchRagIndex,
+} from "../rag/private-rag.ts";
+import {
+  generatePlotSvg,
+  type PlotSeries,
+  runComputeEval,
+} from "../mcp/compute-tools.ts";
 
 /** The server name agents see (`mcp__qutty__…` in Claude Code). */
 const SERVER_NAME = "qutty";
@@ -181,6 +193,11 @@ export const TOOL_HINTS: Readonly<Record<string, ToolHints>> = {
   context_write: LOCAL,
   context_delete: LOCAL,
   context_export: READS,
+  rag_search: READS,
+  rag_list_docs: READS,
+  rag_add_doc: LOCAL,
+  compute_eval: READS,
+  plot_svg: READS,
 };
 
 /** What the companion's newer tools act through (absent: they answer that they are unavailable). */
@@ -197,6 +214,7 @@ export function buildToolRegistry(
   extras: ToolRegistryExtras = {},
 ): McpToolRegistry {
   const reg = new McpToolRegistry();
+  let ragIndex: PrivateRagIndex = EMPTY_RAG_INDEX;
   const web = webToolHost({
     tiles: core.webTiles,
     tile: (target) => core.tile(target),
@@ -704,6 +722,198 @@ export function buildToolRegistry(
       return action === null
         ? { id, urgency, answered: false, note: "dismissed or timed out" }
         : { id, urgency, answered: true, action };
+    },
+  );
+
+  // --- offline Private RAG & STEM Compute / SVG Plotter (available to all tiles) ----------------
+  add(
+    "rag_add_doc",
+    "Index a local document, design spec, or note into Qutty's offline Private RAG knowledge base " +
+      "so every Coding harness in this workspace can query it with rag_search.",
+    obj({
+      title: { type: "string", description: "Document title or filename" },
+      content: {
+        type: "string",
+        description: "Document text or markdown content",
+      },
+      source: { type: "string", description: "Optional source path or URI" },
+      workspace: {
+        type: "string",
+        description: "Optional workspace / Space scope",
+      },
+      id: {
+        type: "string",
+        description: "Optional stable document id to update in place",
+      },
+    }, ["title", "content"]),
+    (a) => {
+      const title = str(a, "title", 160);
+      const content = str(a, "content", 200_000);
+      const res = addDocumentToRagIndex(ragIndex, {
+        title,
+        content,
+        ...(optStr(a, "source", 1024)
+          ? { source: optStr(a, "source", 1024) }
+          : {}),
+        ...(optStr(a, "workspace", 256)
+          ? { workspace: optStr(a, "workspace", 256) }
+          : {}),
+        ...(optStr(a, "id", 128) ? { id: optStr(a, "id", 128) } : {}),
+      });
+      ragIndex = res.index;
+      return { doc: res.doc, stats: ragIndexStats(ragIndex) };
+    },
+  );
+  add(
+    "rag_list_docs",
+    "List documents currently indexed in Qutty's offline Private RAG knowledge base.",
+    obj({
+      workspace: { type: "string", description: "Optional workspace filter" },
+    }),
+    (a) => {
+      const ws = optStr(a, "workspace", 256);
+      const docs = ws
+        ? ragIndex.documents.filter((d) => !d.workspace || d.workspace === ws)
+        : ragIndex.documents;
+      return { documents: docs, stats: ragIndexStats(ragIndex) };
+    },
+  );
+  add(
+    "rag_search",
+    "Search Qutty's local offline Private RAG knowledge base using hybrid BM25 + phrase ranking. " +
+      "Returns top matching chunks with source titles and relevance scores.",
+    obj({
+      query: { type: "string", description: "Search query or question" },
+      top_k: {
+        type: "integer",
+        description: "Max chunks to return (1..20, default 5)",
+      },
+      workspace: { type: "string", description: "Optional workspace filter" },
+    }, ["query"]),
+    (a) => {
+      const query = str(a, "query", 1000);
+      const topK = optInt(a, "top_k", 1, 20) ?? 5;
+      const ws = optStr(a, "workspace", 256);
+      const hits = searchRagIndex(ragIndex, query, {
+        topK,
+        ...(ws ? { workspace: ws } : {}),
+      });
+      return { query, hits, stats: ragIndexStats(ragIndex) };
+    },
+  );
+  add(
+    "compute_eval",
+    "100% offline scientific compute engine: evaluate mathematical expressions (eval), " +
+      "numerical derivatives (diff), Simpson definite integrals (integrate), descriptive statistics " +
+      "(stats), or square matrix determinants (det).",
+    obj({
+      operation: {
+        type: "string",
+        enum: ["eval", "diff", "integrate", "stats", "det"],
+        description: "Operation kind (default eval)",
+      },
+      expression: {
+        type: "string",
+        description:
+          "Math expression (e.g. 'sin(pi/4)^2 + cos(pi/4)^2' or 'x^3 - 2*x')",
+      },
+      variables: {
+        type: "object",
+        description: "Optional numeric variable bindings (e.g. { x: 2.5 })",
+      },
+      at: { type: "number", description: "Evaluation point x0 for diff" },
+      from: { type: "number", description: "Lower bound a for integrate" },
+      to: { type: "number", description: "Upper bound b for integrate" },
+      data: {
+        type: "array",
+        items: { type: "number" },
+        description: "Numeric array for stats",
+      },
+      matrix: {
+        type: "array",
+        items: { type: "array", items: { type: "number" } },
+        description: "Square numeric matrix for det",
+      },
+    }),
+    (a) => {
+      const operation = optStr(a, "operation", 16) as
+        | "eval"
+        | "diff"
+        | "integrate"
+        | "stats"
+        | "det"
+        | undefined;
+      try {
+        return runComputeEval({
+          operation,
+          expression: optStr(a, "expression", 1024),
+          variables: a.variables && typeof a.variables === "object" &&
+              !Array.isArray(a.variables)
+            ? a.variables as Record<string, number>
+            : undefined,
+          at: typeof a.at === "number" ? a.at : undefined,
+          from: typeof a.from === "number" ? a.from : undefined,
+          to: typeof a.to === "number" ? a.to : undefined,
+          data: Array.isArray(a.data)
+            ? a.data.filter((v): v is number => typeof v === "number")
+            : undefined,
+          matrix: Array.isArray(a.matrix) ? a.matrix as number[][] : undefined,
+        });
+      } catch (err) {
+        throw new HubError(err instanceof Error ? err.message : String(err));
+      }
+    },
+  );
+  add(
+    "plot_svg",
+    "Generate a crisp 100% offline 2D SVG plot (line, scatter, bar, or mathematical function f(x)) " +
+      "that renders live inline inside Qutty Coding tiles.",
+    obj({
+      kind: { type: "string", enum: ["line", "scatter", "bar", "function"] },
+      title: { type: "string" },
+      x_label: { type: "string" },
+      y_label: { type: "string" },
+      expression: {
+        type: "string",
+        description:
+          "For kind='function': math expression in x (e.g. 'sin(x)/x')",
+      },
+      x_min: { type: "number" },
+      x_max: { type: "number" },
+      samples: { type: "integer" },
+      series: {
+        type: "array",
+        description: "Array of { label?, color?, x?, y: number[] } series",
+      },
+      categories: { type: "array", items: { type: "string" } },
+    }, ["kind"]),
+    (a) => {
+      const kind = str(a, "kind", 16) as
+        | "line"
+        | "scatter"
+        | "bar"
+        | "function";
+      try {
+        const svg = generatePlotSvg({
+          kind,
+          title: optStr(a, "title", 120),
+          xLabel: optStr(a, "x_label", 80),
+          yLabel: optStr(a, "y_label", 80),
+          expression: optStr(a, "expression", 512),
+          xMin: typeof a.x_min === "number" ? a.x_min : undefined,
+          xMax: typeof a.x_max === "number" ? a.x_max : undefined,
+          samples: optInt(a, "samples", 20, 400),
+          series: Array.isArray(a.series)
+            ? a.series as PlotSeries[]
+            : undefined,
+          categories: Array.isArray(a.categories)
+            ? a.categories.map(String)
+            : undefined,
+        });
+        return { title: optStr(a, "title", 120) ?? "Plot", svg };
+      } catch (err) {
+        throw new HubError(err instanceof Error ? err.message : String(err));
+      }
     },
   );
 

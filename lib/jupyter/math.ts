@@ -491,3 +491,59 @@ export function splitMarkdownMath(input: string): MathSegment[] {
   flush();
   return out;
 }
+
+function escapeMathHtml(s: string): string {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function renderNodesHtml(nodes: readonly MathNode[]): string {
+  return nodes.map((n) => {
+    switch (n.kind) {
+      case "text":
+        return `<span class="jup-math-t${n.style ? ` is-${n.style}` : ""}">${
+          escapeMathHtml(n.value)
+        }</span>`;
+      case "op":
+        return `<span class="jup-math-op">${escapeMathHtml(n.value)}</span>`;
+      case "frac":
+        return `<span class="jup-math-frac"><span class="jup-math-num">${
+          renderNodesHtml(n.num)
+        }</span><span class="jup-math-den">${
+          renderNodesHtml(n.den)
+        }</span></span>`;
+      case "sqrt":
+        return `<span class="jup-math-sqrt"><span class="jup-math-rad">√</span><span class="jup-math-rad-body">${
+          renderNodesHtml(n.body)
+        }</span></span>`;
+      case "sup":
+        return `<span class="jup-math-script">${
+          renderNodesHtml(n.base)
+        }<sup class="jup-math-sup">${renderNodesHtml(n.exp)}</sup></span>`;
+      case "sub":
+        return `<span class="jup-math-script">${
+          renderNodesHtml(n.base)
+        }<sub class="jup-math-sub">${renderNodesHtml(n.sub)}</sub></span>`;
+      case "subsup":
+        return `<span class="jup-math-script">${
+          renderNodesHtml(n.base)
+        }<span class="jup-math-stack"><sup class="jup-math-sup">${
+          renderNodesHtml(n.exp)
+        }</sup><sub class="jup-math-sub">${
+          renderNodesHtml(n.sub)
+        }</sub></span></span>`;
+    }
+  }).join("");
+}
+
+/** Render a LaTeX math string into XSS-safe semantic HTML for Markdown Preview & WYSIWYG. */
+export function renderLatexMathHtml(tex: string, display = false): string {
+  const inner = renderNodesHtml(parseLatexMath(tex));
+  const attr = escapeMathHtml(tex.trim());
+  return display
+    ? `<div class="jup-math-display" data-math-display="1" data-tex="${attr}">${inner}</div>`
+    : `<span class="jup-math-inline" data-math-inline="1" data-tex="${attr}">${inner}</span>`;
+}

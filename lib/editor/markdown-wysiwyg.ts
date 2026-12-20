@@ -1,6 +1,8 @@
 // Bidirectional GitHub-Flavored Markdown ↔ safe HTML helpers for Qutty's Markdown Preview
 // and Markdown WYSIWYG editor modes. Always HTML-escapes raw text and allowlists link protocols.
 
+import { renderLatexMathHtml, splitMarkdownMath } from "../jupyter/math.ts";
+
 function escapeHtml(s: string): string {
   return s
     .replaceAll("&", "&amp;")
@@ -31,7 +33,7 @@ function safeHref(raw: string): string {
   return "#";
 }
 
-function renderInline(line: string): string {
+function renderInlinePlain(line: string): string {
   let out = escapeHtml(line);
   // Inline code first (protect inner content)
   const codeSpans: string[] = [];
@@ -62,6 +64,15 @@ function renderInline(line: string): string {
   return out;
 }
 
+function renderInline(line: string): string {
+  if (!line.includes("$")) return renderInlinePlain(line);
+  return splitMarkdownMath(line).map((seg) => {
+    if (seg.kind === "inline-math") return renderLatexMathHtml(seg.tex, false);
+    if (seg.kind === "display-math") return renderLatexMathHtml(seg.tex, true);
+    return renderInlinePlain(seg.value);
+  }).join("");
+}
+
 /** Convert Markdown text into clean, XSS-safe semantic HTML for Preview and WYSIWYG editing. */
 export function markdownToSafeHtml(md: string): string {
   const lines = md.replace(/\r\n/g, "\n").split("\n");
@@ -87,6 +98,31 @@ export function markdownToSafeHtml(md: string): string {
           escapeHtml(codeLines.join("\n"))
         }</code></pre>`,
       );
+      continue;
+    }
+
+    // Display math block ($$...$$ on single line or fenced across lines)
+    const trimmedLine = line.trim();
+    if (trimmedLine.startsWith("$$")) {
+      if (trimmedLine.length > 4 && trimmedLine.endsWith("$$")) {
+        blocks.push(renderLatexMathHtml(trimmedLine.slice(2, -2).trim(), true));
+        i++;
+        continue;
+      }
+      const mathLines: string[] = [];
+      const firstRest = trimmedLine.slice(2).trim();
+      if (firstRest) mathLines.push(firstRest);
+      i++;
+      while (i < lines.length && !lines[i].trim().endsWith("$$")) {
+        mathLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) {
+        const tail = lines[i].trim().slice(0, -2).trim();
+        if (tail) mathLines.push(tail);
+        i++;
+      }
+      blocks.push(renderLatexMathHtml(mathLines.join("\n").trim(), true));
       continue;
     }
 

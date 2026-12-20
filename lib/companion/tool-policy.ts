@@ -282,6 +282,40 @@ export const COMPANION_TOOL_CATALOG: readonly ToolEntry[] = [
     shared: true,
     allows: "Export shared workspace context as a portable bundle.",
   },
+  {
+    name: "rag_search",
+    group: "hub",
+    shared: true,
+    allows:
+      "Search the local offline Private RAG knowledge base for relevant document chunks.",
+  },
+  {
+    name: "rag_list_docs",
+    group: "hub",
+    shared: true,
+    allows:
+      "List documents indexed in the local offline Private RAG knowledge base.",
+  },
+  {
+    name: "rag_add_doc",
+    group: "hub",
+    shared: true,
+    allows:
+      "Index a local document or note into the offline Private RAG knowledge base.",
+  },
+  {
+    name: "compute_eval",
+    group: "hub",
+    shared: true,
+    allows:
+      "Evaluate math expressions, derivatives, integrals, statistics, or matrix determinants offline.",
+  },
+  {
+    name: "plot_svg",
+    group: "hub",
+    shared: true,
+    allows: "Generate 2D SVG line, scatter, bar, or function plots offline.",
+  },
 ];
 
 /** The names of every tool in the catalog. */

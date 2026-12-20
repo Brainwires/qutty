@@ -164,6 +164,12 @@ import { shortTokens } from "../lib/agent/claude-stream.ts";
 import { sessionChanges, shortPath } from "../lib/agent/changes.ts";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 import { Markdown } from "./markdown.tsx";
+import {
+  type AgentArtifact,
+  parseAgentArtifacts,
+} from "../lib/agent/artifacts.ts";
+import { classifyMcpToolResult } from "../lib/agent/mcp-result-view.ts";
+import { AgentArtifactStrip, McpResultCard } from "./mcp-result-card.tsx";
 import { lastReply } from "../lib/agent/prompt-box.ts";
 import {
   isPlanApproval,
@@ -284,6 +290,8 @@ export interface AgentTileHooks {
   pickFolder?: () => Promise<string | null>;
   /** Run a project script (from `.qutty.json` / `deno.json` / `package.json`) in a terminal tile. */
   runScript?: (cwd: string, command: string) => void;
+  /** Open an inline Coding-tile artifact directly in a Qutty Playground tile. */
+  openArtifactInPlayground?: (artifact: AgentArtifact) => void;
 }
 
 /** The selector of agent tile `id`'s prompt box. */
@@ -2173,7 +2181,8 @@ function RowView(
           </div>
         </div>
       );
-    case "text":
+    case "text": {
+      const artifacts = parseAgentArtifacts(row.text);
       return (
         <div
           class="agent-row agent-text"
@@ -2184,9 +2193,18 @@ function RowView(
         >
           <CopyButton text={() => rowText(row)} label="Copy message" />
           <span class="agent-mark agent-bullet">●</span>
-          <Markdown text={row.text} openUrl={hooks.openUrl} />
+          <div class="agent-text-body">
+            <Markdown text={row.text} openUrl={hooks.openUrl} />
+            {artifacts.length > 0 && (
+              <AgentArtifactStrip
+                artifacts={artifacts}
+                onOpenInPlayground={hooks.openArtifactInPlayground}
+              />
+            )}
+          </div>
         </div>
       );
+    }
     case "thinking":
       return <Thinking row={row} />;
     case "tool": {
@@ -2603,14 +2621,19 @@ function ToolDetailView(
       </pre>
     );
   }
+  const parsedMcp = row.result !== undefined
+    ? classifyMcpToolResult(row.name, row.result)
+    : null;
   return (
     <div class="agent-detail" data-testid="agent-detail">
       {row.input && Object.keys(row.input).length > 0 && (
         <pre class="agent-args">{JSON.stringify(row.input, null, 2)}</pre>
       )}
-      {row.result !== undefined && (
-        <Clipped text={row.result} full={props.full} />
-      )}
+      {parsedMcp && parsedMcp.kind !== "text"
+        ? <McpResultCard result={parsedMcp} rawText={row.result!} />
+        : row.result !== undefined && (
+          <Clipped text={row.result} full={props.full} />
+        )}
     </div>
   );
 }
