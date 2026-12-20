@@ -69,6 +69,7 @@ export interface SharedContextClient {
     rawJson: string,
     mode?: "merge" | "replace",
   ): Promise<ImportContextResult>;
+  setAgentWebControl?(enabled: boolean): Promise<boolean>;
   onChange(cb: (entries: SharedContextEntry[]) => void): () => void;
 }
 
@@ -98,6 +99,7 @@ export function createDemoSharedContext(): SharedContextClient {
       const bundle = parseContextBundle(rawJson);
       return Promise.resolve(store.importBundle(bundle, mode));
     },
+    setAgentWebControl: (enabled) => Promise.resolve(enabled),
     onChange(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);

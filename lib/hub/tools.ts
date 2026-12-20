@@ -153,6 +153,7 @@ export const TOOL_HINTS: Readonly<Record<string, ToolHints>> = {
   read_messages: LOCAL,
   wait_for_message: LOCAL,
   ask_user: LOCAL,
+  ping_human: LOCAL,
   focus_tile: LOCAL,
   deliver: LOCAL,
   write_tile: TYPES,
@@ -651,6 +652,60 @@ export function buildToolRegistry(
         : { id, answered: true, action };
     },
   );
+  add(
+    "ping_human",
+    "Escalate a concise decision or blocker straight to Qutty's focused 'Needs You' Escalation " +
+      "Inbox without cluttering the transcript. Use when you genuinely need human judgment.",
+    obj({
+      summary: {
+        type: "string",
+        description:
+          "Short 1-2 sentence summary of what needs the human's attention",
+      },
+      urgency: {
+        type: "string",
+        enum: ["normal", "high"],
+        description: "Escalation priority (default normal)",
+      },
+      actions: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: 6,
+        description: "Optional quick-reply buttons (e.g. ['Approve', 'Skip'])",
+      },
+      wait: {
+        type: "boolean",
+        description:
+          "Wait for the user's answer (default false so agents don't block)",
+      },
+    }, ["summary"]),
+    async (a, who, ctx) => {
+      const summary = str(a, "summary", 1000);
+      const urgency = optStr(a, "urgency", 16) === "high" ? "high" : "normal";
+      const wait = optBool(a, "wait") ?? false;
+      const prefix = urgency === "high" ? "[URGENT] " : "";
+      const { id, answer } = core.ask(
+        who,
+        `${prefix}${summary}`,
+        actionsOf(a),
+        {
+          wait,
+          signal: ctx.signal,
+        },
+      );
+      if (!answer) {
+        return {
+          id,
+          urgency,
+          status: "escalated to Needs You inbox",
+        };
+      }
+      const action = await answer;
+      return action === null
+        ? { id, urgency, answered: false, note: "dismissed or timed out" }
+        : { id, urgency, answered: true, action };
+    },
+  );
 
   // --- companion only ---------------------------------------------------------------------------
   add(
@@ -849,6 +904,8 @@ export interface HubHandlerOptions {
    * it calls it anyway. Tiles are never affected. Absent: every tool is the companion's.
    */
   companionTools?: () => CompanionToolSettings;
+  /** Opt-in: allow Coding tiles to drive Qutty Web Tiles via `qutty` MCP web tools. */
+  agentWebControl?: () => boolean;
 }
 
 /** Why a call the companion's settings refuse was refused (the model reads it). */
@@ -959,7 +1016,8 @@ export function createHubHandler(
         );
       }
       if (!tools.hasTool(name)) return fail(`unknown tool: ${name}`);
-      if (!canCall(who, name)) {
+      const webAllowed = opts.agentWebControl?.() === true;
+      if (!canCall(who, name, { agentWebControl: webAllowed })) {
         audit(name, who, args, false, "refused: companion only");
         return fail(
           `${name} is for the companion only. Ask the tile's agent (send_message) or the ` +

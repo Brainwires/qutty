@@ -130,6 +130,37 @@ import {
   AttentionJumpBar,
   WorktreeLifecycleBar,
 } from "./agent-worktree-bar.tsx";
+import { SpacesBar } from "./spaces-bar.tsx";
+import { AgentEnvModal } from "./agent-env-panel.tsx";
+import { EscalationInboxModal } from "./agent-inbox.tsx";
+import {
+  assignTileToSpace,
+  createSpace,
+  deleteSpace,
+  filterTilesBySpace,
+  loadSpacesState,
+  pruneSpacesTiles,
+  saveSpacesState,
+  setActiveSpace,
+  type SpacesState,
+} from "../lib/workspace/spaces.ts";
+import {
+  type EnvironmentRegistry,
+  loadEnvRegistry,
+  saveEnvRegistry,
+} from "../lib/agent/env-mcp.ts";
+import {
+  type EscalationItem,
+  isTileMuted,
+  isTileSnoozed,
+  loadTriagePrefs,
+  pruneExpiredSnoozes,
+  saveTriagePrefs,
+  snoozeTile,
+  type TileTriagePrefs,
+  toggleTileMute,
+  unsnoozeTile,
+} from "../lib/agent/triage.ts";
 import {
   collectAttentionTiles,
   nextAttentionTile,
@@ -2014,9 +2045,128 @@ function WorkspaceView() {
     ...(state.worktree ? { worktree: state.worktree.path } : {}),
   });
   agentsRef.current = agentTiles;
-  const attentionTiles = useMemo(
+
+  // Arc-style Workspace Spaces, Shared Environment MCP/Skills, and Escalation Inbox / Triage prefs.
+  const [spacesState, setSpacesState] = useState<SpacesState>(() =>
+    loadSpacesState()
+  );
+  const [envRegistry, setEnvRegistry] = useState<EnvironmentRegistry>(() =>
+    loadEnvRegistry()
+  );
+  const [triagePrefs, setTriagePrefs] = useState<TileTriagePrefs>(() =>
+    pruneExpiredSnoozes(loadTriagePrefs())
+  );
+  const [envModalOpen, setEnvModalOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [dismissedEscalations, setDismissedEscalations] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+
+  const updateSpaces = useCallback((fn: (s: SpacesState) => SpacesState) => {
+    setSpacesState((cur) => {
+      const next = fn(cur);
+      saveSpacesState(next);
+      return next;
+    });
+  }, []);
+
+  const updateEnvRegistry = useCallback((next: EnvironmentRegistry) => {
+    setEnvRegistry(next);
+    saveEnvRegistry(next);
+  }, []);
+
+  const updateTriagePrefs = useCallback(
+    (fn: (p: TileTriagePrefs) => TileTriagePrefs) => {
+      setTriagePrefs((cur) => {
+        const next = fn(cur);
+        saveTriagePrefs(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  // Sync opt-in Agent Browser Control MCP (`qutty web`) to the desktop Hub.
+  useEffect(() => {
+    if (!ready) return;
+    void managerRef.current?.backend.sharedContext.setAgentWebControl?.(
+      envRegistry.agentWebControl,
+    ).catch(() => {});
+  }, [ready, envRegistry.agentWebControl]);
+
+  // Prune closed tiles from Spaces and auto-assign newly opened tiles to the active Space.
+  const prevTileIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const live = new Set(state.terminals.map((t) => t.id));
+    const newlyAdded = state.terminals.filter((t) =>
+      !prevTileIdsRef.current.has(t.id)
+    );
+    prevTileIdsRef.current = live;
+    setSpacesState((cur) => {
+      let next = pruneSpacesTiles(cur, live);
+      if (next.activeSpaceId && newlyAdded.length > 0) {
+        for (const t of newlyAdded) {
+          next = assignTileToSpace(next, t.id, next.activeSpaceId);
+        }
+      }
+      if (next !== cur) saveSpacesState(next);
+      return next;
+    });
+  }, [state.terminals]);
+
+  // Periodically unsnooze tiles whose snooze window has elapsed.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setTriagePrefs((cur) => {
+        const pruned = pruneExpiredSnoozes(cur);
+        if (pruned !== cur) saveTriagePrefs(pruned);
+        return pruned;
+      });
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const rawAttentionTiles = useMemo(
     () => collectAttentionTiles(agentTiles.summaries, state.focusedId),
     [agentTiles.summaries, state.focusedId],
+  );
+  const attentionTiles = useMemo(() => {
+    const now = Date.now();
+    return rawAttentionTiles.filter((item) =>
+      !isTileMuted(triagePrefs, item.id) &&
+      !isTileSnoozed(triagePrefs, item.id, now)
+    );
+  }, [rawAttentionTiles, triagePrefs]);
+
+  const escalationItems = useMemo<EscalationItem[]>(() => {
+    const out: EscalationItem[] = [];
+    for (const s of agentTiles.summaries) {
+      if (s.group !== "needs" && s.group !== "review") continue;
+      const eid = `${s.id}:${s.group}:${s.detail}`;
+      if (dismissedEscalations.has(eid)) continue;
+      out.push({
+        id: eid,
+        tileId: s.id,
+        tileName: s.name,
+        urgency: s.group === "needs" ? "high" : "normal",
+        summary: s.detail ||
+          (s.group === "needs" ? "Waiting for your approval" : "Turn complete"),
+        actions: [],
+        createdAt: Date.now(),
+      });
+    }
+    return out;
+  }, [agentTiles.summaries, dismissedEscalations]);
+
+  const barState = useMemo(
+    () =>
+      spacesState.activeSpaceId
+        ? {
+          ...state,
+          terminals: filterTilesBySpace(state.terminals, spacesState),
+        }
+        : state,
+    [state, spacesState],
   );
   // `qutty-hook open <url>` from one of this page's terminals: a login tile's sign-in page opens
   // as its login says; any other terminal's link opens as a clicked one does (Settings → Links).
@@ -4061,6 +4211,48 @@ function WorkspaceView() {
         run: () => toggleKeepAwake(),
       },
       {
+        id: "spaces-create",
+        title: "Spaces: Create New Workspace Space",
+        category: "Tiles",
+        keywords: "arc space group project folder workspace",
+        run: () => {
+          const name = typeof globalThis.prompt === "function"
+            ? globalThis.prompt("New Workspace Space name:")
+            : "Workspace";
+          if (name && name.trim()) {
+            updateSpaces((s) =>
+              createSpace(s, {
+                name: name.trim(),
+                ...(focusedId ? { tileIds: [focusedId] } : {}),
+              }).state
+            );
+          }
+        },
+      },
+      {
+        id: "spaces-show-all",
+        title: "Spaces: Show All Spaces",
+        category: "Tiles",
+        keywords: "arc space all tiles reset filter",
+        run: () => updateSpaces((s) => setActiveSpace(s, null)),
+      },
+      {
+        id: "agent-env-registry",
+        title:
+          "Agents: Shared Environment MCP, Skills & Browser Control (qutty web)",
+        category: "Settings",
+        keywords:
+          "mcp browser control qutty web shared skills rules environment",
+        run: () => setEnvModalOpen(true),
+      },
+      {
+        id: "agent-escalation-inbox",
+        title: "Agents: Open 'Needs You' Escalation Inbox (Snooze & Mute)",
+        category: "Tiles",
+        keywords: "needs you inbox escalation snooze mute triage notifications",
+        run: () => setInboxOpen(true),
+      },
+      {
         id: "updates-check-all",
         title: "Updates: Check Qutty, Denext & Fleet Versions",
         category: "Settings",
@@ -4239,7 +4431,7 @@ function WorkspaceView() {
         />
       )}
       <SwitcherBar
-        state={state}
+        state={barState}
         privateWindow={privateWindow !== undefined}
         {...(barProfile ? { profile: barProfile } : {})}
         {...(activeNamedSession
@@ -4442,6 +4634,35 @@ function WorkspaceView() {
             />
           </>
         }
+      />
+      <SpacesBar
+        spaces={spacesState}
+        totalTiles={state.terminals.length}
+        focusedTileId={focusedId}
+        onSelect={(spaceId) => {
+          updateSpaces((s) => setActiveSpace(s, spaceId));
+          if (spaceId) {
+            const sp = spacesState.spaces.find((x) => x.id === spaceId);
+            const first = sp?.tileIds.find((tid) =>
+              state.terminals.some((t) => t.id === tid)
+            );
+            if (first) run({ type: "focus", id: first, now: Date.now() });
+          }
+        }}
+        onCreate={(name, icon, color) =>
+          updateSpaces((s) =>
+            createSpace(s, {
+              name,
+              icon,
+              color,
+              ...(focusedId ? { tileIds: [focusedId] } : {}),
+            }).state
+          )}
+        onDelete={(spaceId) => updateSpaces((s) => deleteSpace(s, spaceId))}
+        onAssignFocused={(spaceId) => {
+          if (!focusedId) return;
+          updateSpaces((s) => assignTileToSpace(s, focusedId, spaceId));
+        }}
       />
       <div
         class="cluster"
@@ -5085,7 +5306,31 @@ function WorkspaceView() {
       <AttentionJumpBar
         items={attentionTiles}
         onFocus={(id) => run({ type: "focus", id, now: Date.now() })}
+        onOpenInbox={() => setInboxOpen(true)}
       />
+      {envModalOpen && (
+        <AgentEnvModal
+          registry={envRegistry}
+          onChange={updateEnvRegistry}
+          onClose={() => setEnvModalOpen(false)}
+        />
+      )}
+      {inboxOpen && (
+        <EscalationInboxModal
+          items={escalationItems}
+          prefs={triagePrefs}
+          onFocusTile={(id) => run({ type: "focus", id, now: Date.now() })}
+          onSnooze={(id, untilMs) =>
+            updateTriagePrefs((p) => snoozeTile(p, id, untilMs))}
+          onUnsnooze={(id) => updateTriagePrefs((p) => unsnoozeTile(p, id))}
+          onToggleMute={(id) => updateTriagePrefs((p) => toggleTileMute(p, id))}
+          onDismiss={(itemId) =>
+            setDismissedEscalations((prev) => new Set([...prev, itemId]))}
+          onSetAutoArchive={(minutes) =>
+            updateTriagePrefs((p) => ({ ...p, autoArchiveMinutes: minutes }))}
+          onClose={() => setInboxOpen(false)}
+        />
+      )}
       {globalSearchOpen && (
         <GlobalTranscriptSearchModal
           sources={state.terminals

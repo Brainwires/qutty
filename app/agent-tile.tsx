@@ -197,6 +197,12 @@ import type {
 } from "../lib/agent/tools-client.ts";
 import type { SharedContextEntry } from "../lib/agent/interoperable-context.ts";
 import { ContextBridgePanel } from "./agent-context-panel.tsx";
+import { SubagentLineagePanel } from "./agent-inbox.tsx";
+import { extractSubagentLineage } from "../lib/agent/triage.ts";
+import {
+  buildEnvContextAttachment,
+  loadEnvRegistry,
+} from "../lib/agent/env-mcp.ts";
 import type { TurnGitCheckpoint } from "../lib/agent/checkpoints.ts";
 import {
   buildMultiRepoAttachment,
@@ -1641,6 +1647,9 @@ export function AgentBody(
       )}
       {showTimeline && (
         <div class="agent-scroll" data-testid="agent-timeline-scroll">
+          <SubagentLineagePanel
+            nodes={extractSubagentLineage(t?.rows ?? [])}
+          />
           <TimelineView
             turns={turns}
             gitCheckpoints={gitCheckpoints}
@@ -2964,6 +2973,15 @@ function Prompt(
               kind: "text",
               mediaType: "text/markdown",
               data: multiRepoNote,
+            });
+          }
+          const envNote = buildEnvContextAttachment(loadEnvRegistry());
+          if (envNote) {
+            extra.push({
+              name: "shared-environment.md",
+              kind: "text",
+              mediaType: "text/markdown",
+              data: envNote,
             });
           }
           const ctxTags = extractContextMentions(text);

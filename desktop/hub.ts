@@ -590,6 +590,8 @@ export interface HubServiceOptions {
 /** The hub: sockets, MCP sessions, mirrors and the {@linkcode HubCore}. */
 export class HubService {
   readonly core: HubCore;
+  /** Opt-in: allow Coding tiles to invoke safe `qutty web` browser MCP tools. */
+  agentWebControl = false;
   /** The agent tiles' sessions (desktop/agent-host.ts): each one a hub tile of its own. */
   readonly agents: AgentSessions;
   #agentTools!: AgentToolHost;
@@ -733,6 +735,7 @@ export class HubService {
     });
     const handler = createHubHandler(this.core, toolRegistry, {
       companionTools: () => this.companion.tools,
+      agentWebControl: () => this.agentWebControl,
       audit: (call) => this.companion.record(call),
       agents: {
         has: (id) => this.agents.has(id),
@@ -2795,6 +2798,17 @@ export default defineDesktopExtension({
             requireService().core.context.importBundle(bundle, mode ?? "merge"),
           );
         }),
+    },
+    /** Enable or disable Agent Browser Control MCP (`qutty web`) for Coding tiles. */
+    setAgentWebControl: {
+      input: objectSchema<{ enabled: boolean }>((v, issues) => ({
+        enabled: optBool(v, "enabled", issues) ?? false,
+      })),
+      handler: (args: unknown): boolean => {
+        const enabled = (args as { enabled: boolean }).enabled;
+        requireService().agentWebControl = enabled;
+        return enabled;
+      },
     },
   },
 });

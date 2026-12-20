@@ -1687,6 +1687,7 @@ export function createDesktopBackend(
       remove: (id) => hub.contextDelete({ id }),
       importBundle: (rawJson, mode = "merge") =>
         hub.contextImport({ rawJson, mode }),
+      setAgentWebControl: (enabled) => hub.setAgentWebControl({ enabled }),
       onChange: (cb) =>
         onDesktopEvent<{ entries: SharedContextEntry[] }>(
           "hub",

@@ -21311,3 +21311,212 @@ textarea.agent-input::placeholder {
 [data-privacy-mode="true"] .scm-repo-path:hover {
   filter: none;
 }
+
+/* Track A Wave 2: Arc-Style Workspace Spaces, Shared Env MCP, Escalation Inbox & Lineage */
+.spaces-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.02);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+.space-pill-wrap {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+}
+.space-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.03);
+  color: var(--text-2);
+  font-size: calc(11.5px * var(--ui-scale));
+  cursor: pointer;
+  white-space: nowrap;
+}
+.space-pill.is-active {
+  border-color: var(--space-color, var(--accent));
+  color: var(--text);
+  background: rgba(var(--hi-rgb), 0.08);
+}
+.space-pill-count {
+  font-size: calc(10px * var(--ui-scale));
+  opacity: 0.65;
+}
+.space-pill-del {
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: calc(12px * var(--ui-scale));
+}
+.space-pill-del:hover {
+  color: var(--text);
+}
+.space-creator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.space-creator-pick,
+.space-creator-dot {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  width: 22px;
+  height: 22px;
+  background: transparent;
+  cursor: pointer;
+}
+.space-creator-input,
+.space-assign-select {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-1);
+  color: var(--text);
+  padding: 2px 7px;
+  font-size: calc(11.5px * var(--ui-scale));
+}
+.space-assign-wrap {
+  margin-left: auto;
+}
+.agent-env-body,
+.agent-inbox-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: min(640px, 86vw);
+  max-height: 76vh;
+  overflow: auto;
+}
+.agent-env-head,
+.agent-inbox-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.agent-env-head h3,
+.agent-inbox-head h3 {
+  margin: 0;
+  margin-right: auto;
+}
+.agent-env-tabs {
+  display: flex;
+  gap: 6px;
+}
+.agent-env-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.agent-env-tools-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.agent-env-tool-pill,
+.agent-env-badge,
+.agent-inbox-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: calc(11px * var(--ui-scale));
+  color: var(--text-2);
+}
+.agent-env-form {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.agent-env-form.is-col {
+  flex-direction: column;
+}
+.agent-env-form input,
+.agent-env-form select,
+.agent-env-form textarea {
+  flex: 1;
+  min-width: 120px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-1);
+  color: var(--text);
+  padding: 5px 8px;
+  font: inherit;
+}
+.agent-env-list,
+.agent-inbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agent-env-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.agent-inbox-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.agent-inbox-card.is-high {
+  border-color: rgba(245, 158, 11, 0.6);
+}
+.agent-inbox-card-top,
+.agent-inbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-inbox-dot.is-high {
+  color: #fbbf24;
+  font-weight: 700;
+}
+.agent-lineage-panel {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(var(--hi-rgb), 0.02);
+}
+.agent-lineage-head {
+  font-weight: 600;
+  font-size: calc(11.5px * var(--ui-scale));
+  margin-bottom: 6px;
+}
+.agent-lineage-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: calc(12px * var(--ui-scale));
+}
+.agent-lineage-name {
+  font-weight: 600;
+}
+.agent-lineage-desc {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

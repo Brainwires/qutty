@@ -247,6 +247,12 @@ export const COMPANION_TOOL_CATALOG: readonly ToolEntry[] = [
     allows: "Ask you a question with buttons in its bubble.",
   },
   {
+    name: "ping_human",
+    group: "hub",
+    shared: true,
+    allows: "Escalate a focused decision to your Needs You inbox.",
+  },
+  {
     name: "context_list",
     group: "hub",
     shared: true,
