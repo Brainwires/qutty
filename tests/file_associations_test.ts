@@ -478,3 +478,37 @@ Deno.test("file associations: demo backend & runDockCommands openFile dispatch",
   assertEquals(openedFiles, ["/tmp/README.md"]);
   assertEquals(openedUrls, ["https://qutty.org"]);
 });
+
+Deno.test("file associations: macOS ignores unregistered alias UTIs (e.g. public.markdown)", async () => {
+  // On macOS, `net.daringfireball.markdown` is registered while `public.markdown` returns null / -50.
+  const registered = new Map<string, string>([
+    ["net.daringfireball.markdown", "com.microsoft.VSCode"],
+  ]);
+  const macos: MacosUtiBridge = {
+    getDefaultHandler: (uti) => registered.get(uti) ?? null,
+    setDefaultHandler: (uti, id) => {
+      if (!registered.has(uti)) return -50; // paramErr for unregistered alias UTI
+      registered.set(uti, id);
+      return 0;
+    },
+    appBundlePath: () => Promise.resolve("/Applications/Qutty.app"),
+    registerBundle: () => Promise.resolve(),
+  };
+  const svc = new FileAssociationsService({
+    os: "darwin",
+    macos,
+    runner: { run: () => Promise.resolve({ code: 0, out: "" }) },
+  });
+
+  const before = await svc.status();
+  const mdBefore = before.groups.find((g) => g.id === "markdown")!;
+  assertEquals(mdBefore.isDefault, false);
+  assertEquals(mdBefore.currentHandler, "VS Code");
+
+  const res = await svc.set(["markdown"]);
+  assertEquals(res.result, "ok");
+  const mdAfter = res.status.groups.find((g) => g.id === "markdown")!;
+  assertEquals(mdAfter.isDefault, true);
+  assertEquals(mdAfter.partial, false);
+  assertEquals(mdAfter.currentHandler, "Qutty");
+});

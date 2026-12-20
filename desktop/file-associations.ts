@@ -167,7 +167,12 @@ function createRealMacosUtiBridge(runner: CommandRunner): MacosUtiBridge {
       const cfUti = makeCfString(libs, uti);
       if (!cfUti) return null;
       try {
+        // Query Viewer|Editor first (the exact role mask written by `setDefaultHandler` and
+        // honored by Finder / NSWorkspace), falling back to `kLSRolesAll` if unset.
         const res = libs.cs.symbols.LSCopyDefaultRoleHandlerForContentType(
+          cfUti,
+          kLSRolesViewerAndEditor,
+        ) || libs.cs.symbols.LSCopyDefaultRoleHandlerForContentType(
           cfUti,
           kLSRolesAll,
         );
@@ -285,10 +290,12 @@ export class FileAssociationsService {
       (g) => {
         const probeUtis = g.utis.slice(0, 3);
         const handlers = probeUtis.map((u) => this.#macos.getDefaultHandler(u));
-        const quttyCount = handlers.filter((h) => isQuttyHandlerId(h)).length;
-        const primary = handlers.find((h) => h !== null) ?? null;
-        const isDefault = probeUtis.length > 0 &&
-          quttyCount === probeUtis.length;
+        // Ignore unregistered alias UTIs (e.g. `public.markdown` on macOS where only
+        // `net.daringfireball.markdown` is registered) when determining group default state.
+        const resolved = handlers.filter((h): h is string => h !== null);
+        const quttyCount = resolved.filter((h) => isQuttyHandlerId(h)).length;
+        const primary = resolved[0] ?? null;
+        const isDefault = resolved.length > 0 && quttyCount === resolved.length;
         const partial = !isDefault && quttyCount > 0;
         return {
           id: g.id,
@@ -345,8 +352,12 @@ export class FileAssociationsService {
           "macOS LaunchServices declined the registration. Re-install the latest Qutty.app bundle and try again.",
       };
     }
+    const requestedIds = new Set(groups.map((g) => g.id));
+    const allRequestedDefault = status.groups
+      .filter((g) => requestedIds.has(g.id))
+      .every((g) => g.isDefault);
     return {
-      result: okCount === total ? "ok" : "partial",
+      result: okCount === total || allRequestedDefault ? "ok" : "partial",
       status,
     };
   }

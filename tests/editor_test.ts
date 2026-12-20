@@ -5,6 +5,7 @@ import {
   editorTitle,
   isBinaryBytes,
   sanitizeEditorTile,
+  shouldLoadEditorTilePath,
 } from "../lib/editor/types.ts";
 import {
   markdownToSafeHtml,
@@ -297,4 +298,18 @@ Deno.test("demo editor & EditorService support CRUD, Find-in-Files, Find All Ref
   } finally {
     await Deno.remove(dir, { recursive: true }).catch(() => {});
   }
+});
+
+Deno.test("editor: shouldLoadEditorTilePath loads on initial mount and skips already-loaded active path", () => {
+  const md = "/work/README.md";
+  // Initial mount: activePath starts empty and tabs are empty -> must load.
+  assertEquals(shouldLoadEditorTilePath(md, "", []), true);
+  // Even if activePath matches tilePath, an unloaded tab list must still trigger a load.
+  assertEquals(shouldLoadEditorTilePath(md, md, []), true);
+  // Once loaded and active, do not re-read on mode switches or re-renders.
+  assertEquals(shouldLoadEditorTilePath(md, md, [md]), false);
+  // Switching to a different external tile path triggers a load/activation.
+  assertEquals(shouldLoadEditorTilePath("/work/NOTES.md", md, [md]), true);
+  // No path -> nothing to load.
+  assertEquals(shouldLoadEditorTilePath(undefined, "", []), false);
 });

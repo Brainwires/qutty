@@ -15,6 +15,7 @@ import {
   type EditorDirEntry,
   type EditorMode,
   type EditorTile,
+  shouldLoadEditorTilePath,
 } from "../lib/editor/types.ts";
 import {
   markdownToSafeHtml,
@@ -155,7 +156,9 @@ function formatSize(bytes: number): string {
 export function EditorTileBody(props: EditorTileProps) {
   const { backend, tile, onTileChange } = props;
   const [tabs, setTabs] = useState<EditorTab[]>([]);
-  const [activePath, setActivePath] = useState(tile.path ?? "");
+  // Start activePath empty so the mount effect below actually loads `tile.path` into `tabs`
+  // instead of short-circuiting `tile.path !== activePath` and rendering an empty buffer.
+  const [activePath, setActivePath] = useState("");
   const [pathInput, setPathInput] = useState(tile.path ?? "");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -423,10 +426,17 @@ export function EditorTileBody(props: EditorTileProps) {
     jumpToOffset(jump.line, jump.col, activeTab.text);
   }, [activePath, activeTab, jumpToOffset]);
 
-  // Initial load on mount or when tile.path / tile.line changes externally (e.g. "Edit" from SCM or Test Runner jump).
+  // Initial load on mount or when tile.path / tile.line changes externally (e.g. "Edit" from SCM,
+  // OS file-association open, or Test Runner jump).
   useEffect(() => {
-    if (tile.path && tile.path !== activePath) {
-      void openFile(tile.path, {
+    if (
+      shouldLoadEditorTilePath(
+        tile.path,
+        activePath,
+        tabs.map((t) => t.path),
+      )
+    ) {
+      void openFile(tile.path!, {
         forcedMode: tile.mode,
         ...(tile.line ? { line: tile.line } : {}),
       });
