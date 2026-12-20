@@ -161,3 +161,17 @@ export function editorTitle(tile: EditorTile): string {
   const sep = Math.max(tile.path.lastIndexOf("/"), tile.path.lastIndexOf("\\"));
   return sep >= 0 ? tile.path.slice(sep + 1) || tile.path : tile.path;
 }
+
+/**
+ * Decide whether `EditorTileBody` needs to load `tilePath` from disk: true whenever a non-empty
+ * `tilePath` is either not the currently active tab or has not been loaded into `loadedPaths` yet
+ * (e.g. initial mount of a tile opened via Finder / OS file association / SCM "Edit").
+ */
+export function shouldLoadEditorTilePath(
+  tilePath: string | undefined,
+  activePath: string,
+  loadedPaths: readonly string[],
+): boolean {
+  if (!tilePath) return false;
+  return tilePath !== activePath || !loadedPaths.includes(tilePath);
+}
