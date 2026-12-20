@@ -121,6 +121,11 @@ import {
   sanitizeJupyterTile,
 } from "../jupyter/nbformat.ts";
 import {
+  type PlaygroundTile,
+  playgroundTitle,
+  sanitizePlaygroundTile,
+} from "../playground/templates.ts";
+import {
   DEFAULT_SCM_SETTINGS,
   sanitizeScmSettings,
   sanitizeWorktreeMark,
@@ -317,6 +322,8 @@ export interface TerminalEntry extends TileSignals {
   containers?: ContainersTile;
   /** Set for a built-in Jupyter Notebook / Lab tile (app/jupyter-tile.tsx), no PTY. */
   jupyter?: JupyterTile;
+  /** Set for a built-in Local Web Playground tile (app/playground-tile.tsx), no PTY. */
+  playground?: PlaygroundTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /**
@@ -509,6 +516,8 @@ export type WorkspaceAction =
     containers?: ContainersTile;
     /** A built-in Jupyter Notebook / Lab tile (no PTY). */
     jupyter?: JupyterTile;
+    /** A built-in Local Web Playground tile (no PTY). */
+    playground?: PlaygroundTile;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -535,6 +544,8 @@ export type WorkspaceAction =
   | { type: "updateContainers"; id: string; patch: Partial<ContainersTile> }
   /** Update a Jupyter tile's active tab / notebook path / hub / SSH config & sync title. */
   | { type: "updateJupyter"; id: string; patch: Partial<JupyterTile> }
+  /** Update a Local Web Playground tile's template / code / viewport / layout & sync title. */
+  | { type: "updatePlayground"; id: string; patch: Partial<PlaygroundTile> }
   /**
    * A tile moved here from another window (lib/workspace/tile-move.ts): its entry under its new
    * `entry.id`, focused, in the slot of tile `before` (tiles in place) or at free-form `rect`;
@@ -1031,7 +1042,8 @@ export function isShellTile(t: TerminalEntry): boolean {
   return !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.rdp &&
     !t.fleet && !t.editor && !t.denext && !t.tests && !t.api && !t.db &&
     !t.containers &&
-    !t.jupyter;
+    !t.jupyter &&
+    !t.playground;
 }
 
 /** Number of currently running (non-exited) shell tiles in the window. */
@@ -1412,6 +1424,10 @@ function reduceCore(
           editor || denext || tests || api || db || containers
         ? undefined
         : sanitizeJupyterTile(action.jupyter);
+      const playground = web || chat || scm || rmd || vnc || rdp || fleet ||
+          editor || denext || tests || api || db || containers || jupyter
+        ? undefined
+        : sanitizePlaygroundTile(action.playground);
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1443,6 +1459,8 @@ function reduceCore(
             ? containersTitle(containers)
             : jupyter
             ? jupyterTitle(jupyter)
+            : playground
+            ? playgroundTitle(playground)
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1466,6 +1484,7 @@ function reduceCore(
         ...(db ? { db } : {}),
         ...(containers ? { containers } : {}),
         ...(jupyter ? { jupyter } : {}),
+        ...(playground ? { playground } : {}),
       };
       // Beside tile `after` (in the tile order and the creation order the bar may show), else
       // last.
@@ -1643,6 +1662,23 @@ function reduceCore(
             ...t,
             jupyter: next,
             title: jupyterTitle(next),
+          };
+        }),
+      };
+    }
+    case "updatePlayground": {
+      return {
+        ...state,
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id || !t.playground) return t;
+          const next = sanitizePlaygroundTile({
+            ...t.playground,
+            ...action.patch,
+          }) ?? t.playground;
+          return {
+            ...t,
+            playground: next,
+            title: playgroundTitle(next),
           };
         }),
       };

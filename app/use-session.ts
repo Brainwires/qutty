@@ -127,7 +127,7 @@ export function applyRestorePlan(
       !("rmd" in t) && !("vnc" in t) && !("rdp" in t) &&
       !("fleet" in t) && !("denext" in t) && !("tests" in t) &&
       !("api" in t) && !("db" in t) && !("containers" in t) &&
-      !("jupyter" in t)
+      !("jupyter" in t) && !("playground" in t)
     ) {
       m?.adopt(t.id, t.profile, t.pty, t.home);
     }

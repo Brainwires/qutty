@@ -108,6 +108,8 @@ export interface LaunchMenuProps {
   onContainers?(): void;
   /** Open built-in Jupyter Notebook / Lab / Remote SSH GPU tile. */
   onJupyter?(): void;
+  /** Open built-in Local Web Playground & LiveCodes tile. */
+  onPlayground?(): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -560,7 +562,7 @@ export function LaunchMenu(props: LaunchMenuProps) {
           {(props.sandbox || props.onSourceControl || props.onRmd ||
             props.onRemoteDesktop || props.onFleet || props.onEditor ||
             props.onDenext || props.onTests || props.onApi || props.onDb ||
-            props.onContainers || props.onJupyter) && (
+            props.onContainers || props.onJupyter || props.onPlayground) && (
             <div class="launch-sep" role="separator" />
           )}
           {props.sandbox && (
@@ -751,6 +753,20 @@ export function LaunchMenu(props: LaunchMenuProps) {
             >
               <LaunchIcon kind="web" />
               <span class="menu-label">Jupyter Notebook / Lab</span>
+            </button>
+          )}
+          {props.onPlayground && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-playground"
+              title="Built-in offline HTML/CSS/JS/TS/JSX Local Playground & MIT LiveCodes launcher"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onPlayground?.()}
+            >
+              <LaunchIcon kind="web" />
+              <span class="menu-label">Web Playground (Local / LiveCodes)</span>
             </button>
           )}
         </div>

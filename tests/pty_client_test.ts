@@ -163,6 +163,7 @@ Deno.test("desktop: kind, extension name, and no bridge traffic at creation", ()
     "db",
     "containers",
     "jupyter",
+    "playground",
     "session",
     "scm",
     "downloads",

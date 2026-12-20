@@ -217,6 +217,8 @@ export default {
         "./desktop/containers.ts",
         // Built-in Jupyter Notebook / Lab / Remote SSH GPU workbench (`desktop/jupyter.ts`).
         "./desktop/jupyter.ts",
+        // Built-in Local Web Playground & LiveCodes launcher (`desktop/playground.ts`).
+        "./desktop/playground.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

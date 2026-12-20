@@ -212,6 +212,7 @@ import type { ApiClientTile } from "../lib/api-client/store.ts";
 import type { DbTile } from "../lib/db/format.ts";
 import type { ContainersTile } from "../lib/containers/parse.ts";
 import type { JupyterTile } from "../lib/jupyter/nbformat.ts";
+import type { PlaygroundTile } from "../lib/playground/templates.ts";
 import {
   COURSE_STARTER_PACKS,
   type CourseStarterPack,
@@ -638,7 +639,8 @@ function WorkspaceView() {
       !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id) &&
       !isApiTile(after.terminals, id) && !isDbTile(after.terminals, id) &&
       !isContainersTile(after.terminals, id) &&
-      !isJupyterTile(after.terminals, id)
+      !isJupyterTile(after.terminals, id) &&
+      !isPlaygroundTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -663,7 +665,8 @@ function WorkspaceView() {
       isApiTile(stateRef.current.terminals, id) ||
       isDbTile(stateRef.current.terminals, id) ||
       isContainersTile(stateRef.current.terminals, id) ||
-      isJupyterTile(stateRef.current.terminals, id)
+      isJupyterTile(stateRef.current.terminals, id) ||
+      isPlaygroundTile(stateRef.current.terminals, id)
     ) {
       /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
@@ -815,6 +818,31 @@ function WorkspaceView() {
       };
       const id = `t${++seqRef.current}`;
       run({ type: "add", id, now: Date.now(), jupyter });
+      return id;
+    },
+    [run, tileCwds],
+  );
+
+  /** Open a built-in Local Web Playground & LiveCodes tile. */
+  const openPlaygroundTile = useCallback(
+    (opts: PlaygroundTile = {}) => {
+      const focused = stateRef.current.focusedId;
+      const focusedCwd = focused ? tileCwds[focused]?.cwd : undefined;
+      const playground: PlaygroundTile = {
+        tab: opts.tab ?? "editor",
+        templateId: opts.templateId ?? "vanilla-counter",
+        ...(opts.title ? { title: opts.title } : {}),
+        ...(opts.scriptMode ? { scriptMode: opts.scriptMode } : {}),
+        ...(opts.html !== undefined ? { html: opts.html } : {}),
+        ...(opts.css !== undefined ? { css: opts.css } : {}),
+        ...(opts.script !== undefined ? { script: opts.script } : {}),
+        ...(opts.viewport ? { viewport: opts.viewport } : {}),
+        ...(opts.layout ? { layout: opts.layout } : {}),
+        ...(opts.cwd ?? focusedCwd ? { cwd: opts.cwd ?? focusedCwd } : {}),
+        ...(opts.externalUrl ? { externalUrl: opts.externalUrl } : {}),
+      };
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), playground });
       return id;
     },
     [run, tileCwds],
@@ -1104,6 +1132,8 @@ function WorkspaceView() {
       openContainersTile(e.containers);
     } else if (e.jupyter) {
       openJupyterTile(e.jupyter);
+    } else if (e.playground) {
+      openPlaygroundTile(e.playground);
     } else if (e.fleet) {
       openFleetTile(e.fleet);
     } else if (e.ssh) {
@@ -1125,6 +1155,7 @@ function WorkspaceView() {
     openDbTile,
     openContainersTile,
     openJupyterTile,
+    openPlaygroundTile,
     openFleetTile,
     openTile,
   ]);
@@ -1971,7 +2002,7 @@ function WorkspaceView() {
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
         !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
         !t.editor && !t.denext && !t.tests && !t.api && !t.db &&
-        !t.containers && !t.jupyter
+        !t.containers && !t.jupyter && !t.playground
       );
       for (const term of terms) {
         const text = mgr.recentOutput(term.id, 150);
@@ -2605,7 +2636,7 @@ function WorkspaceView() {
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
           !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
           !entry.tests && !entry.api && !entry.db && !entry.containers &&
-          !entry.jupyter
+          !entry.jupyter && !entry.playground
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -3196,6 +3227,12 @@ function WorkspaceView() {
             ...(tile.notebookPath ? { notebookPath: tile.notebookPath } : {}),
             ...(tile.cwd ?? cwd ? { cwd: tile.cwd ?? cwd } : {}),
           });
+        } else if (tile.kind === "playground") {
+          openPlaygroundTile({
+            ...(tile.tab ? { tab: tile.tab } : {}),
+            ...(tile.templateId ? { templateId: tile.templateId } : {}),
+            ...(cwd ? { cwd } : {}),
+          });
         } else if (tile.kind === "agent") {
           void agentTiles.openCoding({
             folder: tile.cwd ?? cwd ?? ".",
@@ -3218,6 +3255,7 @@ function WorkspaceView() {
       openDbTile,
       openContainersTile,
       openJupyterTile,
+      openPlaygroundTile,
       agentTiles,
     ],
   );
@@ -3828,6 +3866,14 @@ function WorkspaceView() {
           "jupyter notebook ipynb lab jupyterhub python data science ml gpu ssh",
         run: () => openJupyterTile({ tab: "notebook" }),
       },
+      {
+        id: "playground-open-local",
+        title: "New Web Playground Tile (Local / LiveCodes)",
+        category: "Terminal",
+        keywords:
+          "playground codepen sandpack livecodes html css js ts jsx prototype web",
+        run: () => openPlaygroundTile({ tab: "editor" }),
+      },
       ...COURSE_STARTER_PACKS.map((pack): PaletteCommand => ({
         id: `course-pack:${pack.id}`,
         title: `Course Starter Pack: ${pack.name}`,
@@ -4167,6 +4213,7 @@ function WorkspaceView() {
           onDb: () => openDbTile({ engine: "sqlite" }),
           onContainers: () => openContainersTile({ tab: "containers" }),
           onJupyter: () => openJupyterTile({ tab: "notebook" }),
+          onPlayground: () => openPlaygroundTile({ tab: "editor" }),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
           acpProviders: state.settings.acpProviders,
@@ -4490,13 +4537,60 @@ function WorkspaceView() {
                   run({ type: "updateJupyter", id, patch }),
               }
               : undefined}
+            playground={manager
+              ? {
+                backend: manager.backend.playground,
+                pickFolder: () =>
+                  manager.backend.pickFolder?.().then((f) => f ?? null) ??
+                    Promise.resolve(null),
+                saveText: (name, content) =>
+                  manager.backend.saveText?.(
+                    name,
+                    content,
+                    "text/html",
+                  ).then((ok) => (ok ? name : null)) ??
+                    Promise.resolve(null),
+                onOpenWebUrl: (url) => void openWebTile(url),
+                onOpenTerminal: (cwd, command) => {
+                  const tid = openTile({
+                    kind: "shell",
+                    ...(cwd ? { cwd } : {}),
+                  });
+                  if (tid && command) {
+                    setTimeout(
+                      () => manager.writeText(tid, `${command}\r`),
+                      350,
+                    );
+                  }
+                },
+                onOpenEditor: (path) => openEditorTile({ path, mode: "code" }),
+                onAskAi: (prompt, cwd) => {
+                  const folder = cwd || ".";
+                  void agentsRef.current?.openCoding({ folder }).then((res) => {
+                    if (res.ok) {
+                      void manager.backend.agentSend(res.hubId, {
+                        text: prompt,
+                      }).catch(() => {});
+                    } else {
+                      void globalThis.navigator?.clipboard?.writeText(prompt)
+                        .catch(() => {});
+                    }
+                  }).catch(() => {
+                    void globalThis.navigator?.clipboard?.writeText(prompt)
+                      .catch(() => {});
+                  });
+                },
+                onChange: (id, patch) =>
+                  run({ type: "updatePlayground", id, patch }),
+              }
+              : undefined}
             renderHeadActions={(entry) => {
               const dir = !entry.ssh && !entry.web && !entry.chat &&
                   !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
                   !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
                   !entry.api && !entry.db && !entry.containers &&
-                  !entry.jupyter && !entry.sandbox
+                  !entry.jupyter && !entry.playground && !entry.sandbox
                 ? tileCwds[entry.id]
                 : undefined;
               return (
@@ -4535,7 +4629,7 @@ function WorkspaceView() {
                   !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
                   !entry.editor && !entry.denext && !entry.tests &&
                   !entry.api && !entry.db && !entry.containers &&
-                  !entry.jupyter && (
+                  !entry.jupyter && !entry.playground && (
                   <BroadcastCheck
                     checked={broadcast.members.has(entry.id)}
                     ssh={entry.ssh !== undefined}
@@ -4566,7 +4660,7 @@ function WorkspaceView() {
               const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
                 !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
                 !entry.denext && !entry.tests && !entry.api && !entry.db &&
-                !entry.containers && !entry.jupyter;
+                !entry.containers && !entry.jupyter && !entry.playground;
               const sendPromptToAgent = (prompt: string) => {
                 const target = [...stateRef.current.terminals].reverse().find(
                   (t) => t.chat,
@@ -4742,6 +4836,7 @@ function WorkspaceView() {
             onNewDb={() => openDbTile({ engine: "sqlite" })}
             onNewContainers={() => openContainersTile({ tab: "containers" })}
             onNewJupyter={() => openJupyterTile({ tab: "notebook" })}
+            onNewPlayground={() => openPlaygroundTile({ tab: "editor" })}
             onLaunchCoursePack={(pack: CourseStarterPack) =>
               launchProjectTemplate(pack.template)}
             onOpenLayout={(id) => layouts.open(id)}
@@ -5444,6 +5539,14 @@ function isJupyterTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.jupyter !== undefined);
+}
+
+/** Whether tile `id` is a built-in Local Web Playground tile (no terminal). */
+function isPlaygroundTile(
+  terminals: readonly { id: string; playground?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.playground !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

@@ -108,6 +108,10 @@ import {
   type ContainersTileHooks,
 } from "./containers-tile.tsx";
 import { JupyterTileBody, type JupyterTileHooks } from "./jupyter-tile.tsx";
+import {
+  PlaygroundTileBody,
+  type PlaygroundTileHooks,
+} from "./playground-tile.tsx";
 import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import type { EditorTile } from "../lib/editor/types.ts";
@@ -163,6 +167,8 @@ interface TileExtras {
   containers?: ContainersTileHooks;
   /** What built-in Jupyter tiles (an entry with `jupyter`) are drawn with (app/jupyter-tile.tsx). */
   jupyter?: JupyterTileHooks;
+  /** What built-in Playground tiles (an entry with `playground`) are drawn with (app/playground-tile.tsx). */
+  playground?: PlaygroundTileHooks;
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
   /** A header dragged out of the window may move its tile to another window. */
@@ -345,6 +351,7 @@ export function TileCluster(props: TileClusterProps) {
           db={props.db}
           containers={props.containers}
           jupyter={props.jupyter}
+          playground={props.playground}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -600,10 +607,13 @@ function TerminalTile(props: TerminalTileProps) {
   const jupyter = entry.jupyter && props.jupyter
     ? { tile: entry.jupyter, hooks: props.jupyter }
     : undefined;
+  const playground = entry.playground && props.playground
+    ? { tile: entry.playground, hooks: props.playground }
+    : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
   const zoom = web || rmd || vnc || rdp || fleet || editor || denext || tests ||
-      api || db || containers || jupyter
+      api || db || containers || jupyter || playground
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -613,9 +623,9 @@ function TerminalTile(props: TerminalTileProps) {
     ...(agent ? { "--harness": HARNESS_COLORS[agentHarness(entry.chat)] } : {}),
     ...(zoomed ? { "--tile-zoom": String(zoom) } : {}),
   };
-  // A web, agent, scm, rmd, vnc, fleet, editor, denext, tests, api, containers, or jupyter tile's body is never scaled: it has no terminal to keep at one size.
+  // A web, agent, scm, rmd, vnc, fleet, editor, denext, tests, api, containers, jupyter, or playground tile's body is never scaled: it has no terminal to keep at one size.
   const full = web || agent || scm || rmd || vnc || fleet || editor || denext ||
-      tests || api || db || containers || jupyter
+      tests || api || db || containers || jupyter || playground
     ? null
     : props.full;
   const classes = ["tile", `is-${phase}`];
@@ -631,6 +641,7 @@ function TerminalTile(props: TerminalTileProps) {
   if (db) classes.push("is-db");
   if (containers) classes.push("is-containers");
   if (jupyter) classes.push("is-jupyter");
+  if (playground) classes.push("is-playground");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -826,6 +837,14 @@ function TerminalTile(props: TerminalTileProps) {
               data-testid="tile-jupyter-badge"
             >
               JUPYTER
+            </span>
+          )}
+          {entry.playground && (
+            <span
+              class="tile-badge tile-badge-playground"
+              data-testid="tile-playground-badge"
+            >
+              PLAYGROUND
             </span>
           )}
           {entry.sandbox && (
@@ -1034,6 +1053,14 @@ function TerminalTile(props: TerminalTileProps) {
               id={id}
               tile={jupyter.tile}
               hooks={jupyter.hooks}
+            />
+          )
+          : playground
+          ? (
+            <PlaygroundTileBody
+              id={id}
+              tile={playground.tile}
+              hooks={playground.hooks}
             />
           )
           : (

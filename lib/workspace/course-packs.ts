@@ -46,9 +46,10 @@ export const COURSE_STARTER_PACKS: readonly CourseStarterPack[] = [
   {
     id: "cs-databases-web",
     name: "Databases & Web Dev",
-    courseTag: "DB + API",
-    summary: "SQLite/Postgres Explorer + API Client + Code Editor + Terminal",
-    replaces: "Postman + TablePlus/DBeaver + VS Code + Terminal",
+    courseTag: "DB + Web",
+    summary:
+      "SQLite/Postgres Explorer + API Client + Local Web Playground + Terminal",
+    replaces: "Postman + TablePlus/DBeaver + CodePen + Terminal",
     template: {
       version: 1,
       name: "Databases & Web Dev Lab",
@@ -56,7 +57,7 @@ export const COURSE_STARTER_PACKS: readonly CourseStarterPack[] = [
       tiles: [
         { kind: "db", engine: "sqlite", label: "Course DB" },
         { kind: "api" },
-        { kind: "editor", mode: "code" },
+        { kind: "playground", templateId: "vanilla-counter" },
         { kind: "terminal", title: "Dev Server" },
       ],
     },
