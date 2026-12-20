@@ -136,6 +136,19 @@ import { EscalationInboxModal } from "./agent-inbox.tsx";
 import { WorkflowsModal } from "./workflows-modal.tsx";
 import { VoiceModeModal } from "./voice-mode-modal.tsx";
 import { IssueLauncherModal } from "./issue-launcher-modal.tsx";
+import { RemoteModal } from "./remote-modal.tsx";
+import {
+  loadRemoteHostConfig,
+  type RemoteHostConfig,
+  saveRemoteHostConfig,
+} from "../lib/remote/protocol.ts";
+import {
+  loadMachinePeers,
+  mergeLeaderBundle,
+  type RemoteMachinePeer,
+  saveMachinePeers,
+  type SyncedWorkspaceBundle,
+} from "../lib/remote/hub-sync.ts";
 import {
   appendScheduleHistory,
   type DeclarativeWorkflow,
@@ -2080,6 +2093,14 @@ function WorkspaceView() {
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const [issueLauncherOpen, setIssueLauncherOpen] = useState(false);
+  const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+  const [remoteConfig, setRemoteConfig] = useState<RemoteHostConfig>(() =>
+    loadRemoteHostConfig()
+  );
+  const [machinePeers, setMachinePeers] = useState<RemoteMachinePeer[]>(() =>
+    loadMachinePeers()
+  );
+  const [syncRevision, setSyncRevision] = useState(1);
   const [schedulesState, setSchedulesState] = useState<SchedulesState>(() =>
     loadSchedulesState()
   );
@@ -4421,6 +4442,15 @@ function WorkspaceView() {
         run: () => setVoiceModeOpen(true),
       },
       {
+        id: "qutty-remote-open",
+        title:
+          "Qutty Remote: Mobile PWA Pairing, E2EE Relay & Personal Leader Hub",
+        category: "Settings",
+        keywords:
+          "remote mobile pwa qr pairing tailscale lan webrtc rtci relay leader hub sync",
+        run: () => setRemoteModalOpen(true),
+      },
+      {
         id: "forge-issue-launcher",
         title:
           "Forge: PR / Issue Launcher, Harness Updater & 1Password (op://)",
@@ -5551,6 +5581,73 @@ function WorkspaceView() {
             }
           }}
           onClose={() => setIssueLauncherOpen(false)}
+        />
+      )}
+      {remoteModalOpen && (
+        <RemoteModal
+          config={remoteConfig}
+          peers={machinePeers}
+          agentTools={manager?.backend.agentTools}
+          onChangeConfig={(next) => {
+            setRemoteConfig(next);
+            saveRemoteHostConfig(next);
+          }}
+          onChangePeers={(next) => {
+            setMachinePeers(next);
+            saveMachinePeers(next);
+          }}
+          onExportSyncBundle={() => {
+            const bundle: SyncedWorkspaceBundle = {
+              v: 1,
+              revision: syncRevision,
+              updatedAt: Date.now(),
+              leaderId: remoteConfig.machineName,
+              leaderName: remoteConfig.machineName,
+              spaces: spacesState,
+              envRegistry,
+              triagePrefs,
+              schedules: schedulesState,
+              voiceConv,
+            };
+            return JSON.stringify(bundle, null, 2);
+          }}
+          onImportSyncBundle={(rawJson) => {
+            try {
+              const incoming = JSON.parse(rawJson) as SyncedWorkspaceBundle;
+              if (incoming?.v !== 1 || typeof incoming.revision !== "number") {
+                return "Invalid Qutty Sync Bundle JSON.";
+              }
+              const local: SyncedWorkspaceBundle = {
+                v: 1,
+                revision: syncRevision,
+                updatedAt: Date.now(),
+                leaderId: remoteConfig.machineName,
+                leaderName: remoteConfig.machineName,
+                spaces: spacesState,
+                envRegistry,
+                triagePrefs,
+                schedules: schedulesState,
+                voiceConv,
+              };
+              const { merged, winner } = mergeLeaderBundle(local, incoming);
+              setSyncRevision(merged.revision + 1);
+              if (merged.spaces) updateSpaces(() => merged.spaces!);
+              if (merged.envRegistry) updateEnvRegistry(merged.envRegistry);
+              if (merged.triagePrefs) {
+                updateTriagePrefs(() => merged.triagePrefs!);
+              }
+              if (merged.schedules) updateSchedules(() => merged.schedules!);
+              if (merged.voiceConv) updateVoiceConv(merged.voiceConv);
+              return `Applied sync bundle (winner: ${winner}, rev ${merged.revision}) ✓`;
+            } catch {
+              return "Could not parse sync bundle JSON.";
+            }
+          }}
+          onConnectSsh={(alias) => {
+            openTile({ kind: "ssh", target: { alias }, label: alias });
+          }}
+          onOpenRtciAccess={() => setRmdOpen(true)}
+          onClose={() => setRemoteModalOpen(false)}
         />
       )}
       {globalSearchOpen && (

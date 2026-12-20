@@ -1681,6 +1681,16 @@ export function createDesktopBackend(
       checkpointRestore: (req) => agentTools.agentToolsCheckpointRestore(req),
       setKeepAwake: (active) => agentTools.agentToolsSetKeepAwake({ active }),
       resolveOpSecret: (ref) => agentTools.agentToolsResolveOp({ ref }),
+      remoteHostStart: (cfg) => agentTools.remoteHostStart(cfg),
+      remoteHostStop: () => agentTools.remoteHostStop({}),
+      remoteHostStatus: () => agentTools.remoteHostStatus({}),
+      remoteHostCreatePairing: (scope = "triage", publicHostUrl) =>
+        agentTools.remoteHostCreatePairing({
+          scope,
+          ...(publicHostUrl ? { publicHostUrl } : {}),
+        }),
+      remoteHostRevokeDevice: (deviceId) =>
+        agentTools.remoteHostRevokeDevice({ deviceId }),
     },
     sharedContext: {
       list: () => hub.contextList({}),

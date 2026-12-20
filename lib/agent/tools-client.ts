@@ -21,6 +21,12 @@ import type {
   CheckpointRestoreResult,
   TurnGitCheckpoint,
 } from "./checkpoints.ts";
+import type {
+  PairingTicket,
+  RemoteHostConfig,
+  RemoteHostStatus,
+  RemotePermissionScope,
+} from "../remote/protocol.ts";
 import {
   createDemoSharedContextEntries,
   type ImportContextResult,
@@ -61,6 +67,14 @@ export interface AgentToolsClient {
   resolveOpSecret?(
     ref: string,
   ): Promise<{ ok: boolean; length?: number; error?: string }>;
+  remoteHostStart?(config: RemoteHostConfig): Promise<RemoteHostStatus>;
+  remoteHostStop?(): Promise<RemoteHostStatus>;
+  remoteHostStatus?(): Promise<RemoteHostStatus>;
+  remoteHostCreatePairing?(
+    scope?: RemotePermissionScope,
+    publicHostUrl?: string,
+  ): Promise<PairingTicket>;
+  remoteHostRevokeDevice?(deviceId: string): Promise<RemoteHostStatus>;
 }
 
 /** Page-side client for the workspace Shared Context Bridge (`interoperable-context.org` + Hub MCP). */
@@ -233,6 +247,36 @@ export function createDemoAgentTools(): AgentToolsClient {
           ? { length: 32 }
           : { error: "Invalid op:// reference" }),
       });
+    },
+    remoteHostStart(cfg) {
+      return Promise.resolve({
+        running: true,
+        listenUrl: `http://127.0.0.1:${cfg.port}`,
+        pwaUrl: `http://127.0.0.1:${cfg.port}/remote`,
+        devices: [],
+        audit: [],
+      });
+    },
+    remoteHostStop() {
+      return Promise.resolve({ running: false, devices: [], audit: [] });
+    },
+    remoteHostStatus() {
+      return Promise.resolve({ running: false, devices: [], audit: [] });
+    },
+    remoteHostCreatePairing(scope = "triage") {
+      return Promise.resolve({
+        token: "demo-token",
+        sasCode: "123456",
+        hostUrl: "http://127.0.0.1:4789",
+        hostPubB64: "demo-pub",
+        pairingUri:
+          "http://127.0.0.1:4789/remote?token=demo-token&pub=demo-pub&sas=123456",
+        expiresAt: Date.now() + 300_000,
+        defaultScope: scope,
+      });
+    },
+    remoteHostRevokeDevice() {
+      return Promise.resolve({ running: false, devices: [], audit: [] });
     },
   };
 }

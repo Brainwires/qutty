@@ -28,6 +28,13 @@ import {
   sanitizeRelativeRepoPath,
 } from "../lib/scm/worktree-include.ts";
 import { isValidOpReference } from "../lib/scm/forges.ts";
+import { QuttyRemoteHost } from "./qutty-remote.ts";
+import type {
+  PairingTicket,
+  RemoteHostConfig,
+  RemoteHostStatus,
+  RemotePermissionScope,
+} from "../lib/remote/protocol.ts";
 import type {
   CheckpointCaptureRequest,
   CheckpointRestoreRequest,
@@ -218,6 +225,7 @@ async function removeFileViaCmd(path: string): Promise<void> {
 export class AgentToolsService {
   #checkpoints = new Map<string, TurnGitCheckpoint[]>();
   #keepAwakeChild: Deno.ChildProcess | null = null;
+  readonly remoteHost = new QuttyRemoteHost();
 
   async discover(cwd: string): Promise<AgentProjectTools> {
     if (!isAbsolutePath(cwd)) throw new Error("cwd must be absolute");
@@ -659,6 +667,42 @@ const resolveOpInput = objectSchema<{ ref: string }>((v, issues) => ({
   ref: str(v, "ref", issues, 256),
 }));
 
+const remoteStartInput = objectSchema<RemoteHostConfig>((v, issues) => ({
+  enabled: true,
+  bindHost: typeof v.bindHost === "string" && v.bindHost.trim()
+    ? v.bindHost.trim().slice(0, 128)
+    : "0.0.0.0",
+  port: optInt(v, "port", issues, 1024, 65535) ?? 4789,
+  allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+  ntfyWebhookUrl: typeof v.ntfyWebhookUrl === "string"
+    ? v.ntfyWebhookUrl.slice(0, 512)
+    : "",
+  relayUrl: typeof v.relayUrl === "string" ? v.relayUrl.slice(0, 512) : "",
+  leaderRole: v.leaderRole === "leader" || v.leaderRole === "follower"
+    ? v.leaderRole
+    : "standalone",
+  leaderUrl: typeof v.leaderUrl === "string" ? v.leaderUrl.slice(0, 512) : "",
+  machineName: typeof v.machineName === "string" && v.machineName.trim()
+    ? v.machineName.trim().slice(0, 64)
+    : "My Workstation",
+}));
+
+const remoteEmptyInput = objectSchema<Record<string, never>>(() => ({}));
+
+const remotePairInput = objectSchema<{
+  scope: RemotePermissionScope;
+  publicHostUrl?: string;
+}>((v) => ({
+  scope: v.scope === "view" || v.scope === "full" ? v.scope : "triage",
+  ...(typeof v.publicHostUrl === "string" && v.publicHostUrl.trim()
+    ? { publicHostUrl: v.publicHostUrl.trim().slice(0, 512) }
+    : {}),
+}));
+
+const remoteRevokeInput = objectSchema<{ deviceId: string }>((v, issues) => ({
+  deviceId: str(v, "deviceId", issues, 128),
+}));
+
 export default defineDesktopExtension({
   name: "agentTools",
   methods: {
@@ -706,6 +750,36 @@ export default defineDesktopExtension({
         args: unknown,
       ): Promise<{ ok: boolean; length?: number; error?: string }> =>
         service.resolveOpSecret((args as { ref: string }).ref),
+    },
+    remoteHostStart: {
+      input: remoteStartInput,
+      handler: (args: unknown): Promise<RemoteHostStatus> =>
+        service.remoteHost.start(args as RemoteHostConfig),
+    },
+    remoteHostStop: {
+      input: remoteEmptyInput,
+      handler: (): Promise<RemoteHostStatus> => service.remoteHost.stop(),
+    },
+    remoteHostStatus: {
+      input: remoteEmptyInput,
+      handler: (): RemoteHostStatus => service.remoteHost.status(),
+    },
+    remoteHostCreatePairing: {
+      input: remotePairInput,
+      handler: (args: unknown): Promise<PairingTicket> => {
+        const a = args as {
+          scope: RemotePermissionScope;
+          publicHostUrl?: string;
+        };
+        return service.remoteHost.createPairingTicket(a.scope, a.publicHostUrl);
+      },
+    },
+    remoteHostRevokeDevice: {
+      input: remoteRevokeInput,
+      handler: (args: unknown): RemoteHostStatus =>
+        service.remoteHost.revokeDevice(
+          (args as { deviceId: string }).deviceId,
+        ),
     },
   },
 });
