@@ -3677,7 +3677,7 @@ function WorkspaceView() {
       : undefined,
     handlers: {
       newTerminal: () => runCommand({ kind: "newTerminal" }),
-      agentChat: () => agentTiles.openLaunch(),
+      agentChat: () => agentTiles.openLaunch("claude"),
       codexChat: () => agentTiles.openLaunch("codex"),
       agentTerminal: launcher.launchAgent,
       // A link the OS handed Qutty as the browser (desktop/open-url.ts): a web tile, focused.
