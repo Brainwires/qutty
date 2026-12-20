@@ -130,6 +130,69 @@ import {
   AttentionJumpBar,
   WorktreeLifecycleBar,
 } from "./agent-worktree-bar.tsx";
+import { SpacesBar } from "./spaces-bar.tsx";
+import { AgentEnvModal } from "./agent-env-panel.tsx";
+import { EscalationInboxModal } from "./agent-inbox.tsx";
+import { WorkflowsModal } from "./workflows-modal.tsx";
+import { VoiceModeModal } from "./voice-mode-modal.tsx";
+import { IssueLauncherModal } from "./issue-launcher-modal.tsx";
+import { RemoteModal } from "./remote-modal.tsx";
+import {
+  loadRemoteHostConfig,
+  type RemoteHostConfig,
+  saveRemoteHostConfig,
+} from "../lib/remote/protocol.ts";
+import {
+  loadMachinePeers,
+  mergeLeaderBundle,
+  type RemoteMachinePeer,
+  saveMachinePeers,
+  type SyncedWorkspaceBundle,
+} from "../lib/remote/hub-sync.ts";
+import {
+  appendScheduleHistory,
+  type DeclarativeWorkflow,
+  dueScheduledTasks,
+  loadSchedulesState,
+  saveSchedulesState,
+  type ScheduledAgentTask,
+  type SchedulesState,
+  upsertScheduledTask,
+} from "../lib/agent/schedules.ts";
+import {
+  loadVoiceConversation,
+  saveVoiceConversation,
+  stripMarkdownForSpeech,
+  type VoiceConversationConfig,
+} from "../lib/voice/conversation.ts";
+import {
+  assignTileToSpace,
+  createSpace,
+  deleteSpace,
+  filterTilesBySpace,
+  loadSpacesState,
+  pruneSpacesTiles,
+  saveSpacesState,
+  setActiveSpace,
+  type SpacesState,
+} from "../lib/workspace/spaces.ts";
+import {
+  type EnvironmentRegistry,
+  loadEnvRegistry,
+  saveEnvRegistry,
+} from "../lib/agent/env-mcp.ts";
+import {
+  type EscalationItem,
+  isTileMuted,
+  isTileSnoozed,
+  loadTriagePrefs,
+  pruneExpiredSnoozes,
+  saveTriagePrefs,
+  snoozeTile,
+  type TileTriagePrefs,
+  toggleTileMute,
+  unsnoozeTile,
+} from "../lib/agent/triage.ts";
 import {
   collectAttentionTiles,
   nextAttentionTile,
@@ -2014,9 +2077,270 @@ function WorkspaceView() {
     ...(state.worktree ? { worktree: state.worktree.path } : {}),
   });
   agentsRef.current = agentTiles;
-  const attentionTiles = useMemo(
+
+  // Arc-style Workspace Spaces, Shared Environment MCP/Skills, and Escalation Inbox / Triage prefs.
+  const [spacesState, setSpacesState] = useState<SpacesState>(() =>
+    loadSpacesState()
+  );
+  const [envRegistry, setEnvRegistry] = useState<EnvironmentRegistry>(() =>
+    loadEnvRegistry()
+  );
+  const [triagePrefs, setTriagePrefs] = useState<TileTriagePrefs>(() =>
+    pruneExpiredSnoozes(loadTriagePrefs())
+  );
+  const [envModalOpen, setEnvModalOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [workflowsOpen, setWorkflowsOpen] = useState(false);
+  const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  const [issueLauncherOpen, setIssueLauncherOpen] = useState(false);
+  const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+  const [remoteConfig, setRemoteConfig] = useState<RemoteHostConfig>(() =>
+    loadRemoteHostConfig()
+  );
+  const [machinePeers, setMachinePeers] = useState<RemoteMachinePeer[]>(() =>
+    loadMachinePeers()
+  );
+  const [syncRevision, setSyncRevision] = useState(1);
+  const [schedulesState, setSchedulesState] = useState<SchedulesState>(() =>
+    loadSchedulesState()
+  );
+  const [voiceConv, setVoiceConv] = useState<VoiceConversationConfig>(() =>
+    loadVoiceConversation()
+  );
+  const [dismissedEscalations, setDismissedEscalations] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+
+  const updateSchedules = useCallback(
+    (fn: (s: SchedulesState) => SchedulesState) => {
+      setSchedulesState((cur) => {
+        const next = fn(cur);
+        saveSchedulesState(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const updateVoiceConv = useCallback((next: VoiceConversationConfig) => {
+    setVoiceConv(next);
+    saveVoiceConversation(next);
+  }, []);
+
+  const runScheduledTask = useCallback((task: ScheduledAgentTask) => {
+    const startedAt = Date.now();
+    const id = `t${++seqRef.current}`;
+    run({
+      type: "add",
+      id,
+      now: startedAt,
+      chat: {
+        agent: task.harness,
+        cwd: task.cwd,
+        ...(task.model ? { model: task.model } : {}),
+        ...(task.effort ? { effort: task.effort } : {}),
+      },
+      title: `⏰ ${task.name}`,
+    });
+    setTimeout(() => {
+      agentsRef.current?.store?.send(id, { text: task.prompt });
+    }, 350);
+    updateSchedules((s) =>
+      appendScheduleHistory(
+        upsertScheduledTask(s, {
+          ...task,
+          lastRunAt: startedAt,
+          lastStatus: "ok",
+        }),
+        {
+          id: `run-${startedAt}`,
+          taskId: task.id,
+          taskName: task.name,
+          startedAt,
+          finishedAt: Date.now(),
+          status: "ok",
+          summary: `Launched ${task.harness} in ${task.cwd}`,
+        },
+      )
+    );
+  }, [run, updateSchedules]);
+
+  const runDeclarativeWorkflow = useCallback((wf: DeclarativeWorkflow) => {
+    if (wf.steps.length === 0) return;
+    const startedAt = Date.now();
+    const id = `t${++seqRef.current}`;
+    run({
+      type: "add",
+      id,
+      now: startedAt,
+      chat: {
+        agent: wf.harness,
+        cwd: wf.cwd,
+        ...(wf.model ? { model: wf.model } : {}),
+      },
+      title: `⚡ ${wf.name}`,
+    });
+    const combinedSteps = wf.steps.map((st, idx) =>
+      `Step ${idx + 1} (${st.title}): ${st.prompt}${
+        st.verifyCommand
+          ? `\nAfter completing this step, verify with: \`${st.verifyCommand}\``
+          : ""
+      }`
+    ).join("\n\n");
+    setTimeout(() => {
+      agentsRef.current?.store?.send(id, { text: combinedSteps });
+    }, 350);
+    updateSchedules((s) =>
+      appendScheduleHistory(s, {
+        id: `wf-run-${startedAt}`,
+        taskId: wf.id,
+        taskName: wf.name,
+        startedAt,
+        finishedAt: Date.now(),
+        status: "ok",
+        summary: `Started ${wf.steps.length}-step workflow in ${wf.cwd}`,
+      })
+    );
+  }, [run, updateSchedules]);
+
+  // Evaluate recurring scheduled Coding tasks every 30s (at most once per matching minute).
+  const schedulesRef = useRef(schedulesState);
+  schedulesRef.current = schedulesState;
+  const runTaskRef = useRef(runScheduledTask);
+  runTaskRef.current = runScheduledTask;
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const due = dueScheduledTasks(schedulesRef.current.tasks, Date.now());
+      for (const task of due) runTaskRef.current(task);
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Auto-read completed Coding tile replies aloud when Universal Hands-Free Voice Mode is enabled.
+  const prevReviewIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!voiceConv.handsFreeEnabled || !voiceConv.autoSpeakReplies) return;
+    const reviewNow = agentTiles.summaries.filter((s) => s.group === "review");
+    for (const item of reviewNow) {
+      if (prevReviewIdsRef.current.has(item.id)) continue;
+      const spoken = stripMarkdownForSpeech(
+        item.detail || `${item.name} finished.`,
+      );
+      if (spoken) voice.alert(spoken);
+    }
+    prevReviewIdsRef.current = new Set(reviewNow.map((s) => s.id));
+  }, [
+    agentTiles.summaries,
+    voiceConv.handsFreeEnabled,
+    voiceConv.autoSpeakReplies,
+    voice,
+  ]);
+
+  const updateSpaces = useCallback((fn: (s: SpacesState) => SpacesState) => {
+    setSpacesState((cur) => {
+      const next = fn(cur);
+      saveSpacesState(next);
+      return next;
+    });
+  }, []);
+
+  const updateEnvRegistry = useCallback((next: EnvironmentRegistry) => {
+    setEnvRegistry(next);
+    saveEnvRegistry(next);
+  }, []);
+
+  const updateTriagePrefs = useCallback(
+    (fn: (p: TileTriagePrefs) => TileTriagePrefs) => {
+      setTriagePrefs((cur) => {
+        const next = fn(cur);
+        saveTriagePrefs(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  // Sync opt-in Agent Browser Control MCP (`qutty web`) to the desktop Hub.
+  useEffect(() => {
+    if (!ready) return;
+    void managerRef.current?.backend.sharedContext.setAgentWebControl?.(
+      envRegistry.agentWebControl,
+    ).catch(() => {});
+  }, [ready, envRegistry.agentWebControl]);
+
+  // Prune closed tiles from Spaces and auto-assign newly opened tiles to the active Space.
+  const prevTileIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const live = new Set(state.terminals.map((t) => t.id));
+    const newlyAdded = state.terminals.filter((t) =>
+      !prevTileIdsRef.current.has(t.id)
+    );
+    prevTileIdsRef.current = live;
+    setSpacesState((cur) => {
+      let next = pruneSpacesTiles(cur, live);
+      if (next.activeSpaceId && newlyAdded.length > 0) {
+        for (const t of newlyAdded) {
+          next = assignTileToSpace(next, t.id, next.activeSpaceId);
+        }
+      }
+      if (next !== cur) saveSpacesState(next);
+      return next;
+    });
+  }, [state.terminals]);
+
+  // Periodically unsnooze tiles whose snooze window has elapsed.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setTriagePrefs((cur) => {
+        const pruned = pruneExpiredSnoozes(cur);
+        if (pruned !== cur) saveTriagePrefs(pruned);
+        return pruned;
+      });
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const rawAttentionTiles = useMemo(
     () => collectAttentionTiles(agentTiles.summaries, state.focusedId),
     [agentTiles.summaries, state.focusedId],
+  );
+  const attentionTiles = useMemo(() => {
+    const now = Date.now();
+    return rawAttentionTiles.filter((item) =>
+      !isTileMuted(triagePrefs, item.id) &&
+      !isTileSnoozed(triagePrefs, item.id, now)
+    );
+  }, [rawAttentionTiles, triagePrefs]);
+
+  const escalationItems = useMemo<EscalationItem[]>(() => {
+    const out: EscalationItem[] = [];
+    for (const s of agentTiles.summaries) {
+      if (s.group !== "needs" && s.group !== "review") continue;
+      const eid = `${s.id}:${s.group}:${s.detail}`;
+      if (dismissedEscalations.has(eid)) continue;
+      out.push({
+        id: eid,
+        tileId: s.id,
+        tileName: s.name,
+        urgency: s.group === "needs" ? "high" : "normal",
+        summary: s.detail ||
+          (s.group === "needs" ? "Waiting for your approval" : "Turn complete"),
+        actions: [],
+        createdAt: Date.now(),
+      });
+    }
+    return out;
+  }, [agentTiles.summaries, dismissedEscalations]);
+
+  const barState = useMemo(
+    () =>
+      spacesState.activeSpaceId
+        ? {
+          ...state,
+          terminals: filterTilesBySpace(state.terminals, spacesState),
+        }
+        : state,
+    [state, spacesState],
   );
   // `qutty-hook open <url>` from one of this page's terminals: a login tile's sign-in page opens
   // as its login says; any other terminal's link opens as a clicked one does (Settings → Links).
@@ -2081,6 +2405,80 @@ function WorkspaceView() {
     });
   }, [openBackend]);
 
+  // Broadcast / Privacy mode (blurs sensitive paths, hosts, tokens) & Keep-Awake while agents run.
+  const [privacyMode, setPrivacyMode] = useState(() => {
+    try {
+      return globalThis.localStorage?.getItem("qutty.privacyMode") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const togglePrivacyMode = useCallback(() => {
+    setPrivacyMode((prev) => {
+      const next = !prev;
+      try {
+        globalThis.localStorage?.setItem("qutty.privacyMode", next ? "1" : "0");
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+  const [keepAwake, setKeepAwake] = useState(() => {
+    try {
+      const v = globalThis.localStorage?.getItem("qutty.keepAwake");
+      return v === null ? true : v === "1";
+    } catch {
+      return true;
+    }
+  });
+  const toggleKeepAwake = useCallback(() => {
+    setKeepAwake((prev) => {
+      const next = !prev;
+      try {
+        globalThis.localStorage?.setItem("qutty.keepAwake", next ? "1" : "0");
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  // Automatically prevent system idle sleep while any Coding tile is actively working.
+  const anyAgentWorking = agentTiles.summaries.some((s) =>
+    s.group === "working"
+  );
+  useEffect(() => {
+    if (!ready) return;
+    const setAwake = managerRef.current?.backend.agentTools.setKeepAwake;
+    if (!setAwake) return;
+    const active = keepAwake && anyAgentWorking;
+    void setAwake(active).catch(() => {});
+    return () => {
+      if (active) void setAwake(false).catch(() => {});
+    };
+  }, [ready, keepAwake, anyAgentWorking]);
+
+  const quoteToAgent = useCallback((quote: string) => {
+    const store = agentsRef.current?.store;
+    if (!store) return;
+    const terms = stateRef.current.terminals;
+    const fid = stateRef.current.focusedId;
+    const target = terms.find((t) => t.id === fid && t.chat) ??
+      [...terms].reverse().find((t) => t.chat);
+    if (target) {
+      run({ type: "focus", id: target.id, now: Date.now() });
+      store.insert(target.id, quote);
+      return;
+    }
+    const id = `t${++seqRef.current}`;
+    const cwd = (fid ? tileCwds[fid]?.cwd : undefined) ??
+      stateRef.current.worktree?.path ?? ".";
+    run({
+      type: "add",
+      id,
+      now: Date.now(),
+      chat: { agent: "claude", cwd },
+    });
+    setTimeout(() => store.insert(id, quote), 250);
+  }, [run, tileCwds]);
+
   // Source Control tiles (app/scm-tile.tsx) and worktree workspaces (lib/scm/worktrees.ts).
   const scmTiles = useScmTiles({
     backend: ready ? managerRef.current?.backend ?? null : null,
@@ -2092,6 +2490,7 @@ function WorkspaceView() {
     nextId: () => `t${++seqRef.current}`,
     openTile,
     openInBuiltinEditor: (path) => openEditorTile({ path }),
+    onQuoteToAgent: quoteToAgent,
     openInEditor,
     agents: agentsRef,
   });
@@ -3968,6 +4367,99 @@ function WorkspaceView() {
         run: () => openSettings("links"),
       },
       {
+        id: "toggle-privacy-mode",
+        title: privacyMode
+          ? "Privacy Mode: Disable Broadcast / Privacy Mode"
+          : "Privacy Mode: Enable Broadcast / Privacy Mode",
+        category: "Settings",
+        keywords: "privacy broadcast screen share blur redact secrets hide",
+        run: () => togglePrivacyMode(),
+      },
+      {
+        id: "toggle-keep-awake",
+        title: keepAwake
+          ? "Agents: Disable Keep Awake While Agents Run"
+          : "Agents: Enable Keep Awake While Agents Run",
+        category: "Settings",
+        keywords: "caffeinate sleep awake prevent idle coding agents",
+        run: () => toggleKeepAwake(),
+      },
+      {
+        id: "spaces-create",
+        title: "Spaces: Create New Workspace Space",
+        category: "Tiles",
+        keywords: "arc space group project folder workspace",
+        run: () => {
+          const name = typeof globalThis.prompt === "function"
+            ? globalThis.prompt("New Workspace Space name:")
+            : "Workspace";
+          if (name && name.trim()) {
+            updateSpaces((s) =>
+              createSpace(s, {
+                name: name.trim(),
+                ...(focusedId ? { tileIds: [focusedId] } : {}),
+              }).state
+            );
+          }
+        },
+      },
+      {
+        id: "spaces-show-all",
+        title: "Spaces: Show All Spaces",
+        category: "Tiles",
+        keywords: "arc space all tiles reset filter",
+        run: () => updateSpaces((s) => setActiveSpace(s, null)),
+      },
+      {
+        id: "agent-env-registry",
+        title:
+          "Agents: Shared Environment MCP, Skills & Browser Control (qutty web)",
+        category: "Settings",
+        keywords:
+          "mcp browser control qutty web shared skills rules environment",
+        run: () => setEnvModalOpen(true),
+      },
+      {
+        id: "agent-escalation-inbox",
+        title: "Agents: Open 'Needs You' Escalation Inbox (Snooze & Mute)",
+        category: "Tiles",
+        keywords: "needs you inbox escalation snooze mute triage notifications",
+        run: () => setInboxOpen(true),
+      },
+      {
+        id: "agent-workflows-schedules",
+        title: "Agents: Scheduled Tasks & Declarative Workflows",
+        category: "Tiles",
+        keywords: "cron schedule recurring workflow automation agent task",
+        run: () => setWorkflowsOpen(true),
+      },
+      {
+        id: "voice-handsfree-mode",
+        title: "Voice: Hands-Free Voice Mode & Custom STT Endpoint",
+        category: "Settings",
+        keywords:
+          "voice hands free dictation stt whisper endpoint audio speech",
+        run: () => setVoiceModeOpen(true),
+      },
+      {
+        id: "qutty-remote-open",
+        title:
+          "Qutty Remote: Mobile PWA Pairing, E2EE Relay & Personal Leader Hub",
+        category: "Settings",
+        keywords:
+          "remote mobile pwa qr pairing tailscale lan webrtc rtci relay leader hub sync",
+        run: () => setRemoteModalOpen(true),
+      },
+      {
+        id: "forge-issue-launcher",
+        title:
+          "Forge: PR / Issue Launcher, Harness Updater & 1Password (op://)",
+        category: "Tiles",
+        keywords:
+          "github gitlab bitbucket forgejo linear jira pr issue update claude codex agy 1password op",
+        run: () => setIssueLauncherOpen(true),
+      },
+      {
         id: "updates-check-all",
         title: "Updates: Check Qutty, Denext & Fleet Versions",
         category: "Settings",
@@ -4091,6 +4583,10 @@ function WorkspaceView() {
     platform,
     namedSessions,
     switchToNamedSession,
+    privacyMode,
+    togglePrivacyMode,
+    keepAwake,
+    toggleKeepAwake,
   ]);
 
   return (
@@ -4109,6 +4605,7 @@ function WorkspaceView() {
       data-shader={shaderCfg.preset}
       data-vibrancy={uxCfg.nativeVibrancy ? "on" : undefined}
       data-bg-translucent={uxCfg.bgOpacity < 1 ? "on" : undefined}
+      data-privacy-mode={privacyMode ? "true" : undefined}
       style={{
         ...(terminalFilter ? { "--terminal-filter": terminalFilter } : {}),
         ...(uxCfg.unfocusedDimOpacity < 1
@@ -4141,7 +4638,7 @@ function WorkspaceView() {
         />
       )}
       <SwitcherBar
-        state={state}
+        state={barState}
         privateWindow={privateWindow !== undefined}
         {...(barProfile ? { profile: barProfile } : {})}
         {...(activeNamedSession
@@ -4258,6 +4755,8 @@ function WorkspaceView() {
         faviconOf={(t) => faviconFor(favicons, t.web?.url)}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}
+        privacyMode={privacyMode}
+        onTogglePrivacyMode={togglePrivacyMode}
         helpOpen={helpOpen}
         helpBadge={hasUnseenContextualTour(
           state.settings.toursSeen,
@@ -4343,6 +4842,35 @@ function WorkspaceView() {
           </>
         }
       />
+      <SpacesBar
+        spaces={spacesState}
+        totalTiles={state.terminals.length}
+        focusedTileId={focusedId}
+        onSelect={(spaceId) => {
+          updateSpaces((s) => setActiveSpace(s, spaceId));
+          if (spaceId) {
+            const sp = spacesState.spaces.find((x) => x.id === spaceId);
+            const first = sp?.tileIds.find((tid) =>
+              state.terminals.some((t) => t.id === tid)
+            );
+            if (first) run({ type: "focus", id: first, now: Date.now() });
+          }
+        }}
+        onCreate={(name, icon, color) =>
+          updateSpaces((s) =>
+            createSpace(s, {
+              name,
+              icon,
+              color,
+              ...(focusedId ? { tileIds: [focusedId] } : {}),
+            }).state
+          )}
+        onDelete={(spaceId) => updateSpaces((s) => deleteSpace(s, spaceId))}
+        onAssignFocused={(spaceId) => {
+          if (!focusedId) return;
+          updateSpaces((s) => assignTileToSpace(s, focusedId, spaceId));
+        }}
+      />
       <div
         class="cluster"
         ref={clusterRef}
@@ -4422,6 +4950,7 @@ function WorkspaceView() {
                 backend: manager.backend.editor,
                 onChange: (id, patch) =>
                   run({ type: "updateEditor", id, patch }),
+                onQuoteToAgent: quoteToAgent,
               }
               : undefined}
             denext={manager
@@ -4984,7 +5513,143 @@ function WorkspaceView() {
       <AttentionJumpBar
         items={attentionTiles}
         onFocus={(id) => run({ type: "focus", id, now: Date.now() })}
+        onOpenInbox={() => setInboxOpen(true)}
       />
+      {envModalOpen && (
+        <AgentEnvModal
+          registry={envRegistry}
+          onChange={updateEnvRegistry}
+          onClose={() => setEnvModalOpen(false)}
+        />
+      )}
+      {inboxOpen && (
+        <EscalationInboxModal
+          items={escalationItems}
+          prefs={triagePrefs}
+          onFocusTile={(id) => run({ type: "focus", id, now: Date.now() })}
+          onSnooze={(id, untilMs) =>
+            updateTriagePrefs((p) => snoozeTile(p, id, untilMs))}
+          onUnsnooze={(id) => updateTriagePrefs((p) => unsnoozeTile(p, id))}
+          onToggleMute={(id) => updateTriagePrefs((p) => toggleTileMute(p, id))}
+          onDismiss={(itemId) =>
+            setDismissedEscalations((prev) => new Set([...prev, itemId]))}
+          onSetAutoArchive={(minutes) =>
+            updateTriagePrefs((p) => ({ ...p, autoArchiveMinutes: minutes }))}
+          onClose={() => setInboxOpen(false)}
+        />
+      )}
+      {workflowsOpen && (
+        <WorkflowsModal
+          state={schedulesState}
+          defaultCwd={(focusedId ? tileCwds[focusedId]?.cwd : undefined) ??
+            state.worktree?.path ?? "."}
+          onChange={(next) => updateSchedules(() => next)}
+          onRunTask={runScheduledTask}
+          onRunWorkflow={runDeclarativeWorkflow}
+          onClose={() => setWorkflowsOpen(false)}
+        />
+      )}
+      {voiceModeOpen && (
+        <VoiceModeModal
+          config={voiceConv}
+          onChange={updateVoiceConv}
+          onClose={() => setVoiceModeOpen(false)}
+        />
+      )}
+      {issueLauncherOpen && (
+        <IssueLauncherModal
+          defaultCwd={(focusedId ? tileCwds[focusedId]?.cwd : undefined) ??
+            state.worktree?.path ?? "."}
+          agentTools={manager?.backend.agentTools}
+          onLaunchCoding={({ cwd, prompt, title }) => {
+            const id = `t${++seqRef.current}`;
+            run({
+              type: "add",
+              id,
+              now: Date.now(),
+              chat: { agent: "claude", cwd },
+              title,
+            });
+            setTimeout(() => {
+              agentsRef.current?.store?.send(id, { text: prompt });
+            }, 350);
+          }}
+          onRunTerminal={(cwd, command) => {
+            const tid = openTile({ kind: "shell", cwd, sandbox: false });
+            if (tid && command) {
+              setTimeout(() => manager?.writeText(tid, `${command}\n`), 300);
+            }
+          }}
+          onClose={() => setIssueLauncherOpen(false)}
+        />
+      )}
+      {remoteModalOpen && (
+        <RemoteModal
+          config={remoteConfig}
+          peers={machinePeers}
+          agentTools={manager?.backend.agentTools}
+          onChangeConfig={(next) => {
+            setRemoteConfig(next);
+            saveRemoteHostConfig(next);
+          }}
+          onChangePeers={(next) => {
+            setMachinePeers(next);
+            saveMachinePeers(next);
+          }}
+          onExportSyncBundle={() => {
+            const bundle: SyncedWorkspaceBundle = {
+              v: 1,
+              revision: syncRevision,
+              updatedAt: Date.now(),
+              leaderId: remoteConfig.machineName,
+              leaderName: remoteConfig.machineName,
+              spaces: spacesState,
+              envRegistry,
+              triagePrefs,
+              schedules: schedulesState,
+              voiceConv,
+            };
+            return JSON.stringify(bundle, null, 2);
+          }}
+          onImportSyncBundle={(rawJson) => {
+            try {
+              const incoming = JSON.parse(rawJson) as SyncedWorkspaceBundle;
+              if (incoming?.v !== 1 || typeof incoming.revision !== "number") {
+                return "Invalid Qutty Sync Bundle JSON.";
+              }
+              const local: SyncedWorkspaceBundle = {
+                v: 1,
+                revision: syncRevision,
+                updatedAt: Date.now(),
+                leaderId: remoteConfig.machineName,
+                leaderName: remoteConfig.machineName,
+                spaces: spacesState,
+                envRegistry,
+                triagePrefs,
+                schedules: schedulesState,
+                voiceConv,
+              };
+              const { merged, winner } = mergeLeaderBundle(local, incoming);
+              setSyncRevision(merged.revision + 1);
+              if (merged.spaces) updateSpaces(() => merged.spaces!);
+              if (merged.envRegistry) updateEnvRegistry(merged.envRegistry);
+              if (merged.triagePrefs) {
+                updateTriagePrefs(() => merged.triagePrefs!);
+              }
+              if (merged.schedules) updateSchedules(() => merged.schedules!);
+              if (merged.voiceConv) updateVoiceConv(merged.voiceConv);
+              return `Applied sync bundle (winner: ${winner}, rev ${merged.revision}) ✓`;
+            } catch {
+              return "Could not parse sync bundle JSON.";
+            }
+          }}
+          onConnectSsh={(alias) => {
+            openTile({ kind: "ssh", target: { alias }, label: alias });
+          }}
+          onOpenRtciAccess={() => setRmdOpen(true)}
+          onClose={() => setRemoteModalOpen(false)}
+        />
+      )}
       {globalSearchOpen && (
         <GlobalTranscriptSearchModal
           sources={state.terminals

@@ -9,17 +9,31 @@ import {
   searchAllTranscripts,
   type TurnCheckpoint,
 } from "../lib/agent/timeline.ts";
+import {
+  formatCheckpointLabel,
+  type TurnGitCheckpoint,
+} from "../lib/agent/checkpoints.ts";
 import { Modal } from "./modal.tsx";
 
 export function TimelineView(props: {
   turns: readonly TurnCheckpoint[];
+  gitCheckpoints?: readonly TurnGitCheckpoint[];
   onJump(rowId: string): void;
   onFork?: (turn: TurnCheckpoint) => void;
   onRewind?: (turn: TurnCheckpoint) => Promise<string | null>;
+  onRestoreCheckpoint?: (cp: TurnGitCheckpoint) => Promise<string | null>;
 }) {
   const [confirmRow, setConfirmRow] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  const byTurn = new Map<number, TurnGitCheckpoint>();
+  const safetyBackups: TurnGitCheckpoint[] = [];
+  for (const cp of props.gitCheckpoints ?? []) {
+    if (cp.safety) safetyBackups.push(cp);
+    else byTurn.set(cp.turnIndex, cp);
+  }
+  const latestSafety = safetyBackups.at(-1);
 
   if (props.turns.length === 0) {
     return (
@@ -46,109 +60,151 @@ export function TimelineView(props: {
             {statusNote}
           </span>
         )}
+        {latestSafety && props.onRestoreCheckpoint && (
+          <button
+            type="button"
+            class="agent-link-btn"
+            data-testid="agent-rewind-undo"
+            disabled={busy}
+            title={`Restore ${formatCheckpointLabel(latestSafety)}`}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const msg = await props.onRestoreCheckpoint!(latestSafety);
+                setStatusNote(msg ?? "Restored pre-rewind backup");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Undo last rewind ({latestSafety.treeOid.slice(0, 7)})
+          </button>
+        )}
       </div>
       <div class="agent-timeline-rail">
-        {props.turns.map((turn) => (
-          <div
-            class={`agent-turn-card is-${turn.outcome}`}
-            data-testid="agent-turn-card"
-            data-turn={turn.index}
-            key={turn.rowId}
-          >
-            <div class="agent-turn-top">
-              <span class={`agent-turn-dot is-${turn.outcome}`}>
-                {turn.outcome === "ok"
-                  ? "✓"
-                  : turn.outcome === "error"
-                  ? "✗"
-                  : "●"}
-              </span>
-              <span class="agent-turn-num">#{turn.index}</span>
-              <span class="agent-turn-prompt" title={turn.promptPreview}>
-                {turn.promptPreview}
-              </span>
-            </div>
-            <div class="agent-turn-meta">
-              <span>
-                {turn.toolCount} {turn.toolCount === 1 ? "tool" : "tools"}
-              </span>
-              {turn.editedFiles.length > 0 && (
-                <span title={turn.editedFiles.join(", ")}>
-                  · {turn.editedFiles.length}{" "}
-                  {turn.editedFiles.length === 1 ? "file" : "files"} edited
+        {props.turns.map((turn) => {
+          const gitCp = byTurn.get(turn.index);
+          const canRewind = Boolean(props.onRewind) &&
+            (turn.editedFiles.length > 0 || Boolean(gitCp));
+          return (
+            <div
+              class={`agent-turn-card is-${turn.outcome}`}
+              data-testid="agent-turn-card"
+              data-turn={turn.index}
+              key={turn.rowId}
+            >
+              <div class="agent-turn-top">
+                <span class={`agent-turn-dot is-${turn.outcome}`}>
+                  {turn.outcome === "ok"
+                    ? "✓"
+                    : turn.outcome === "error"
+                    ? "✗"
+                    : "●"}
                 </span>
-              )}
-              <span class="agent-changes-spacer" />
-              <button
-                type="button"
-                class="agent-link-btn"
-                data-testid="agent-turn-jump"
-                onClick={() => props.onJump(turn.rowId)}
-              >
-                Jump
-              </button>
-              {props.onFork && (
+                <span class="agent-turn-num">#{turn.index}</span>
+                <span class="agent-turn-prompt" title={turn.promptPreview}>
+                  {turn.promptPreview}
+                </span>
+                {gitCp && (
+                  <span
+                    class="agent-turn-cp-badge"
+                    data-testid="agent-turn-cp-badge"
+                    title={`Git tree checkpoint ${gitCp.treeOid}`}
+                  >
+                    git:{gitCp.treeOid.slice(0, 7)}
+                  </span>
+                )}
+              </div>
+              <div class="agent-turn-meta">
+                <span>
+                  {turn.toolCount} {turn.toolCount === 1 ? "tool" : "tools"}
+                </span>
+                {turn.editedFiles.length > 0 && (
+                  <span title={turn.editedFiles.join(", ")}>
+                    · {turn.editedFiles.length}{" "}
+                    {turn.editedFiles.length === 1 ? "file" : "files"} edited
+                  </span>
+                )}
+                <span class="agent-changes-spacer" />
                 <button
                   type="button"
                   class="agent-link-btn"
-                  data-testid="agent-turn-fork"
-                  title="Open a forked Coding tile from this turn"
-                  onClick={() => props.onFork!(turn)}
+                  data-testid="agent-turn-jump"
+                  onClick={() => props.onJump(turn.rowId)}
                 >
-                  Fork
+                  Jump
                 </button>
-              )}
-              {props.onRewind && turn.editedFiles.length > 0 && (
-                <button
-                  type="button"
-                  class="agent-link-btn is-danger"
-                  data-testid="agent-turn-rewind"
-                  disabled={busy}
-                  title="Revert all file edits made in this turn and later turns"
-                  onClick={() => setConfirmRow(turn.rowId)}
+                {props.onFork && (
+                  <button
+                    type="button"
+                    class="agent-link-btn"
+                    data-testid="agent-turn-fork"
+                    title="Open a forked Coding tile from this turn"
+                    onClick={() => props.onFork!(turn)}
+                  >
+                    Fork
+                  </button>
+                )}
+                {canRewind && (
+                  <button
+                    type="button"
+                    class="agent-link-btn is-danger"
+                    data-testid="agent-turn-rewind"
+                    disabled={busy}
+                    title={gitCp
+                      ? `Restore Git checkpoint ${
+                        gitCp.treeOid.slice(0, 7)
+                      } (pre-turn #${turn.index})`
+                      : "Revert all file edits made in this turn and later turns"}
+                    onClick={() => setConfirmRow(turn.rowId)}
+                  >
+                    Rewind
+                  </button>
+                )}
+              </div>
+              {confirmRow === turn.rowId && props.onRewind && (
+                <div
+                  class="agent-changes-confirm"
+                  data-testid="agent-rewind-confirm"
                 >
-                  Rewind
-                </button>
+                  <span>
+                    Rewind files back to before turn <b>#{turn.index}</b>?{" "}
+                    {gitCp
+                      ? "A pre-rewind backup snapshot is captured automatically."
+                      : "Edits from earlier turns stay untouched."}
+                  </span>
+                  <button
+                    type="button"
+                    class="btn-primary agent-btn is-danger"
+                    data-testid="agent-rewind-yes"
+                    disabled={busy}
+                    onClick={async () => {
+                      setConfirmRow(null);
+                      setBusy(true);
+                      try {
+                        const msg = await props.onRewind!(turn);
+                        setStatusNote(
+                          msg ?? `Rewound to before #${turn.index}`,
+                        );
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    Rewind
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-quiet agent-btn"
+                    onClick={() => setConfirmRow(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
               )}
             </div>
-            {confirmRow === turn.rowId && props.onRewind && (
-              <div
-                class="agent-changes-confirm"
-                data-testid="agent-rewind-confirm"
-              >
-                <span>
-                  Rewind files back to before turn{" "}
-                  <b>#{turn.index}</b>? Edits from earlier turns stay untouched.
-                </span>
-                <button
-                  type="button"
-                  class="btn-primary agent-btn is-danger"
-                  data-testid="agent-rewind-yes"
-                  disabled={busy}
-                  onClick={async () => {
-                    setConfirmRow(null);
-                    setBusy(true);
-                    try {
-                      const msg = await props.onRewind!(turn);
-                      setStatusNote(msg ?? `Rewound to before #${turn.index}`);
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  Rewind
-                </button>
-                <button
-                  type="button"
-                  class="btn-quiet agent-btn"
-                  onClick={() => setConfirmRow(null)}
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

@@ -14,6 +14,19 @@ import {
   buildCatalogItem,
   type ProjectSkillsCatalog,
 } from "./skills-catalog.ts";
+import type { ProjectScript } from "../scm/worktree-include.ts";
+import type {
+  CheckpointCaptureRequest,
+  CheckpointRestoreRequest,
+  CheckpointRestoreResult,
+  TurnGitCheckpoint,
+} from "./checkpoints.ts";
+import type {
+  PairingTicket,
+  RemoteHostConfig,
+  RemoteHostStatus,
+  RemotePermissionScope,
+} from "../remote/protocol.ts";
 import {
   createDemoSharedContextEntries,
   type ImportContextResult,
@@ -29,6 +42,9 @@ export interface AgentProjectTools {
   cwd: string;
   gates: VerifyGateSpec[];
   catalog: ProjectSkillsCatalog;
+  scripts?: ProjectScript[];
+  worktreeSetup?: string[];
+  repos?: string[];
 }
 
 export interface AgentToolsClient {
@@ -40,6 +56,25 @@ export interface AgentToolsClient {
     program: string;
     args: string[];
   }): Promise<VerifyGateResult>;
+  checkpointCapture?(
+    req: CheckpointCaptureRequest,
+  ): Promise<TurnGitCheckpoint | null>;
+  checkpointList?(hubId: string): Promise<TurnGitCheckpoint[]>;
+  checkpointRestore?(
+    req: CheckpointRestoreRequest,
+  ): Promise<CheckpointRestoreResult>;
+  setKeepAwake?(active: boolean): Promise<{ ok: boolean; active: boolean }>;
+  resolveOpSecret?(
+    ref: string,
+  ): Promise<{ ok: boolean; length?: number; error?: string }>;
+  remoteHostStart?(config: RemoteHostConfig): Promise<RemoteHostStatus>;
+  remoteHostStop?(): Promise<RemoteHostStatus>;
+  remoteHostStatus?(): Promise<RemoteHostStatus>;
+  remoteHostCreatePairing?(
+    scope?: RemotePermissionScope,
+    publicHostUrl?: string,
+  ): Promise<PairingTicket>;
+  remoteHostRevokeDevice?(deviceId: string): Promise<RemoteHostStatus>;
 }
 
 /** Page-side client for the workspace Shared Context Bridge (`interoperable-context.org` + Hub MCP). */
@@ -51,6 +86,7 @@ export interface SharedContextClient {
     rawJson: string,
     mode?: "merge" | "replace",
   ): Promise<ImportContextResult>;
+  setAgentWebControl?(enabled: boolean): Promise<boolean>;
   onChange(cb: (entries: SharedContextEntry[]) => void): () => void;
 }
 
@@ -80,6 +116,7 @@ export function createDemoSharedContext(): SharedContextClient {
       const bundle = parseContextBundle(rawJson);
       return Promise.resolve(store.importBundle(bundle, mode));
     },
+    setAgentWebControl: (enabled) => Promise.resolve(enabled),
     onChange(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);
@@ -88,6 +125,8 @@ export function createDemoSharedContext(): SharedContextClient {
 }
 
 export function createDemoAgentTools(): AgentToolsClient {
+  const demoCheckpoints = new Map<string, TurnGitCheckpoint[]>();
+  let demoKeepAwake = false;
   return {
     discover(cwd) {
       const root = cwd || "/workspace";
@@ -128,7 +167,18 @@ export function createDemoAgentTools(): AgentToolsClient {
           }),
         ],
       };
-      return Promise.resolve({ cwd: root, gates, catalog });
+      return Promise.resolve({
+        cwd: root,
+        gates,
+        catalog,
+        scripts: [
+          { name: "dev", command: "deno task dev" },
+          { name: "check", command: "deno task check" },
+          { name: "test", command: "deno task test" },
+        ],
+        worktreeSetup: [],
+        repos: [],
+      });
     },
     runGate(req) {
       const started = Date.now();
@@ -141,6 +191,92 @@ export function createDemoAgentTools(): AgentToolsClient {
         output: `[demo] ${req.program} ${req.args.join(" ")} passed.`,
         ranAt: Date.now(),
       });
+    },
+    checkpointCapture(req) {
+      const list = demoCheckpoints.get(req.hubId) ?? [];
+      const cp: TurnGitCheckpoint = {
+        id: `cp-${Date.now()}-${list.length + 1}`,
+        hubId: req.hubId,
+        cwd: req.cwd,
+        turnRowId: req.turnRowId,
+        turnIndex: req.turnIndex,
+        treeOid: `demo${String(list.length + 1).padStart(36, "0")}`,
+        promptPreview: req.promptPreview.slice(0, 120),
+        capturedAt: Date.now(),
+      };
+      list.push(cp);
+      demoCheckpoints.set(req.hubId, list.slice(-50));
+      return Promise.resolve(cp);
+    },
+    checkpointList(hubId) {
+      return Promise.resolve([...(demoCheckpoints.get(hubId) ?? [])]);
+    },
+    checkpointRestore(req) {
+      const list = demoCheckpoints.get(req.hubId) ?? [];
+      const found = list.find((c) => c.id === req.checkpointId);
+      if (!found) {
+        return Promise.resolve({ ok: false, error: "Checkpoint not found." });
+      }
+      const safety: TurnGitCheckpoint = {
+        id: `cp-safety-${Date.now()}`,
+        hubId: req.hubId,
+        cwd: req.cwd,
+        turnRowId: found.turnRowId,
+        turnIndex: found.turnIndex,
+        treeOid: `safe${String(list.length + 1).padStart(36, "0")}`,
+        promptPreview: `Pre-rewind backup (#${found.turnIndex})`,
+        capturedAt: Date.now(),
+        safety: true,
+      };
+      list.push(safety);
+      demoCheckpoints.set(req.hubId, list.slice(-50));
+      return Promise.resolve({
+        ok: true,
+        restoredTreeOid: found.treeOid,
+        safetyCheckpointId: safety.id,
+      });
+    },
+    setKeepAwake(active) {
+      demoKeepAwake = active;
+      return Promise.resolve({ ok: true, active: demoKeepAwake });
+    },
+    resolveOpSecret(ref) {
+      return Promise.resolve({
+        ok: ref.startsWith("op://"),
+        ...(ref.startsWith("op://")
+          ? { length: 32 }
+          : { error: "Invalid op:// reference" }),
+      });
+    },
+    remoteHostStart(cfg) {
+      return Promise.resolve({
+        running: true,
+        listenUrl: `http://127.0.0.1:${cfg.port}`,
+        pwaUrl: `http://127.0.0.1:${cfg.port}/remote`,
+        devices: [],
+        audit: [],
+      });
+    },
+    remoteHostStop() {
+      return Promise.resolve({ running: false, devices: [], audit: [] });
+    },
+    remoteHostStatus() {
+      return Promise.resolve({ running: false, devices: [], audit: [] });
+    },
+    remoteHostCreatePairing(scope = "triage") {
+      return Promise.resolve({
+        token: "demo-token",
+        sasCode: "123456",
+        hostUrl: "http://127.0.0.1:4789",
+        hostPubB64: "demo-pub",
+        pairingUri:
+          "http://127.0.0.1:4789/remote?token=demo-token&pub=demo-pub&sas=123456",
+        expiresAt: Date.now() + 300_000,
+        defaultScope: scope,
+      });
+    },
+    remoteHostRevokeDevice() {
+      return Promise.resolve({ running: false, devices: [], audit: [] });
     },
   };
 }

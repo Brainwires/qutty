@@ -1676,6 +1676,21 @@ export function createDesktopBackend(
     agentTools: {
       discover: (cwd) => agentTools.agentToolsDiscover({ cwd }),
       runGate: (req) => agentTools.agentToolsRunGate(req),
+      checkpointCapture: (req) => agentTools.agentToolsCheckpointCapture(req),
+      checkpointList: (hubId) => agentTools.agentToolsCheckpointList({ hubId }),
+      checkpointRestore: (req) => agentTools.agentToolsCheckpointRestore(req),
+      setKeepAwake: (active) => agentTools.agentToolsSetKeepAwake({ active }),
+      resolveOpSecret: (ref) => agentTools.agentToolsResolveOp({ ref }),
+      remoteHostStart: (cfg) => agentTools.remoteHostStart(cfg),
+      remoteHostStop: () => agentTools.remoteHostStop({}),
+      remoteHostStatus: () => agentTools.remoteHostStatus({}),
+      remoteHostCreatePairing: (scope = "triage", publicHostUrl) =>
+        agentTools.remoteHostCreatePairing({
+          scope,
+          ...(publicHostUrl ? { publicHostUrl } : {}),
+        }),
+      remoteHostRevokeDevice: (deviceId) =>
+        agentTools.remoteHostRevokeDevice({ deviceId }),
     },
     sharedContext: {
       list: () => hub.contextList({}),
@@ -1683,6 +1698,7 @@ export function createDesktopBackend(
       remove: (id) => hub.contextDelete({ id }),
       importBundle: (rawJson, mode = "merge") =>
         hub.contextImport({ rawJson, mode }),
+      setAgentWebControl: (enabled) => hub.setAgentWebControl({ enabled }),
       onChange: (cb) =>
         onDesktopEvent<{ entries: SharedContextEntry[] }>(
           "hub",

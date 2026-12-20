@@ -494,6 +494,14 @@ export const queueAgentInput = objectSchema<{ id: string; op: QueueOp }>(
         return { id, op: { op: raw.op } };
       case "remove":
         return { id, op: { op: "remove", index, was } };
+      case "reorder":
+        if (raw.delta === -1 || raw.delta === 1) {
+          return {
+            id,
+            op: { op: "reorder", index, delta: raw.delta, was },
+          };
+        }
+        break;
       case "edit":
         if (typeof raw.text === "string" && raw.text.length <= 100_000) {
           return { id, op: { op: "edit", index, was, text: raw.text } };
@@ -501,7 +509,7 @@ export const queueAgentInput = objectSchema<{ id: string; op: QueueOp }>(
     }
     issues.push({
       message:
-        "op is edit (index, was, text), remove (index, was), clear or sendNow",
+        "op is edit (index, was, text), remove (index, was), reorder (index, delta, was), clear or sendNow",
       path: ["op"],
     });
     return { id, op: { op: "clear" } };

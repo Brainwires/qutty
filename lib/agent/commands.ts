@@ -30,7 +30,7 @@ export interface SlashCommand {
 }
 
 /** The commands Qutty handles itself (`/compact` is passed on, but always offered). */
-export type LocalCommand = "clear" | "model" | "compact";
+export type LocalCommand = "clear" | "model" | "compact" | "fork";
 
 const LOCAL: readonly SlashCommand[] = [
   {
@@ -42,6 +42,11 @@ const LOCAL: readonly SlashCommand[] = [
   {
     name: "compact",
     description: "Compact the conversation to free context",
+    source: "local",
+  },
+  {
+    name: "fork",
+    description: "Fork this conversation into a new Coding tile",
     source: "local",
   },
 ];
@@ -128,9 +133,9 @@ export function commandText(c: SlashCommand): string {
   return c.source === "subagent" ? `@agent-${c.name} ` : `/${c.name} `;
 }
 
-/** The local command a prompt is (`/clear`, `/model`; `/compact` too, which still goes on). */
+/** The local command a prompt is (`/clear`, `/model`, `/fork`; `/compact` too, which still goes on). */
 export function localCommand(text: string): LocalCommand | undefined {
-  const m = /^\/(clear|model|compact)\s*$/.exec(text.trim());
+  const m = /^\/(clear|model|compact|fork)\s*$/.exec(text.trim());
   return m ? m[1] as LocalCommand : undefined;
 }
 

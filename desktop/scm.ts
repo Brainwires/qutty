@@ -71,7 +71,13 @@ import {
   parentDir,
   toSlashes,
 } from "../lib/os-path.ts";
-import { writeFileAtomic } from "./libc.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
+import {
+  matchWorktreeInclude,
+  parseQuttyProjectConfig,
+  parseWorktreeInclude,
+  sanitizeRelativeRepoPath,
+} from "../lib/scm/worktree-include.ts";
 import { resolveConflictText } from "../lib/scm/conflicts.ts";
 import {
   LOG_FORMAT,
@@ -104,6 +110,7 @@ import type {
   ScmStatus,
   ScmTag,
   ScmWorktree,
+  WorktreeAddResult,
   WorktreeRemoveResult,
 } from "../lib/scm/types.ts";
 
@@ -809,24 +816,100 @@ export class ScmService {
     );
   }
 
-  worktreeAdd(
+  async worktreeAdd(
     req: { root: string; path: string; branch: string; create?: boolean },
-  ): Promise<ScmResult> {
+  ): Promise<WorktreeAddResult> {
     if (!isAbsolutePath(req.path)) {
-      return Promise.resolve({
+      return {
         ok: false,
         error: "The folder must be an absolute path.",
-      });
+      };
     }
     if (req.branch.startsWith("-")) {
-      return Promise.resolve({ ok: false, error: "Not a branch name." });
+      return { ok: false, error: "Not a branch name." };
     }
-    return this.#write(
+    const added = await this.#write(
       req.root,
       req.create
         ? ["worktree", "add", "-b", req.branch, req.path]
         : ["worktree", "add", req.path, req.branch],
     );
+    if (!added.ok) return added;
+
+    const copiedFiles: string[] = [];
+    let setupCommands: string[] | undefined;
+
+    // Copy any gitignored/untracked files matching `.worktreeinclude` (e.g. `.env.local`).
+    try {
+      const includeRaw = await Deno.readTextFile(
+        joinLike(req.root, ".worktreeinclude"),
+      );
+      const rules = parseWorktreeInclude(includeRaw);
+      if (rules.length > 0) {
+        const listed = await this.git(req.root, [
+          "status",
+          "--ignored",
+          "--porcelain",
+          "-z",
+          "-uall",
+        ]);
+        const candidates: string[] = [];
+        if (listed.code === 0 && listed.stdout) {
+          for (const rec of listed.stdout.split("\0")) {
+            if (rec.length < 4) continue;
+            const code = rec.slice(0, 2);
+            if (code !== "!!" && code !== "??") continue;
+            const rel = sanitizeRelativeRepoPath(rec.slice(3));
+            if (rel && matchWorktreeInclude(rel, rules)) candidates.push(rel);
+            if (candidates.length >= 200) break;
+          }
+        }
+        const isWin = hostOs === "windows";
+        const MAX_COPY_BYTES = 10 * 1024 * 1024;
+        for (const rel of candidates) {
+          try {
+            const src = joinLike(req.root, rel);
+            const st = await Deno.stat(src);
+            if (!st.isFile || st.size > MAX_COPY_BYTES) continue;
+            const dst = joinLike(req.path, rel);
+            const dir = parentDir(dst);
+            if (dir) {
+              if (isWin) await Deno.mkdir(dir, { recursive: true });
+              else ensureDir(dir, 0o755);
+            }
+            const bytes = await Deno.readFile(src);
+            if (isWin) await Deno.writeFile(dst, bytes);
+            else {writeFileAtomic(
+                dst,
+                bytes,
+                st.mode ? (st.mode & 0o777) : 0o644,
+              );}
+            copiedFiles.push(rel);
+          } catch {
+            // Skip unreadable or race-deleted files without failing worktree creation.
+          }
+        }
+      }
+    } catch {
+      // No `.worktreeinclude` present: normal worktree creation.
+    }
+
+    // Surface `.qutty.json` `worktreeSetup` hooks if configured in the repo.
+    try {
+      const quttyRaw = await Deno.readTextFile(
+        joinLike(req.path, ".qutty.json"),
+      );
+      const cfg = parseQuttyProjectConfig(quttyRaw);
+      if (cfg.worktreeSetup.length > 0) setupCommands = cfg.worktreeSetup;
+    } catch {
+      // No `.qutty.json` present.
+    }
+
+    return {
+      ok: true,
+      ...(copiedFiles.length > 0 ? { copiedFiles } : {}),
+      ...(setupCommands ? { setupCommands } : {}),
+    };
   }
 
   /**

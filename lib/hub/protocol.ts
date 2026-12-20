@@ -173,6 +173,7 @@ export const TILE_TOOLS = [
   "wait_for_events",
   "read_page",
   "ask_user",
+  "ping_human",
   "context_list",
   "context_read",
   "context_write",
@@ -216,8 +217,29 @@ export const COMPANION_TOOLS = [
  * Companion → Tools (lib/companion/tool-policy.ts); the hub's handler checks that
  * (lib/hub/tools.ts `createHubHandler`), so it never changes what a tile may call.
  */
-export function canCall(identity: HubIdentity, tool: string): boolean {
+/** Web tile control tools that opt-in Agent Browser Control (`qutty web`) unlocks for Coding tiles. */
+export const AGENT_WEB_TOOLS = [
+  "open_web",
+  "web_navigate",
+  "web_go",
+  "web_click",
+  "web_type",
+  "web_scroll",
+  "web_screenshot",
+] as const;
+
+export function canCall(
+  identity: HubIdentity,
+  tool: string,
+  opts?: { agentWebControl?: boolean },
+): boolean {
   if ((TILE_TOOLS as readonly string[]).includes(tool)) return true;
+  if (
+    opts?.agentWebControl === true && identity.role === "tile" &&
+    (AGENT_WEB_TOOLS as readonly string[]).includes(tool)
+  ) {
+    return true;
+  }
   if ((COMPANION_TOOLS as readonly string[]).includes(tool)) {
     return identity.role === "companion";
   }

@@ -197,6 +197,21 @@ import type {
 } from "../lib/agent/tools-client.ts";
 import type { SharedContextEntry } from "../lib/agent/interoperable-context.ts";
 import { ContextBridgePanel } from "./agent-context-panel.tsx";
+import { SubagentLineagePanel } from "./agent-inbox.tsx";
+import { extractSubagentLineage } from "../lib/agent/triage.ts";
+import {
+  buildEnvContextAttachment,
+  loadEnvRegistry,
+} from "../lib/agent/env-mcp.ts";
+import type { TurnGitCheckpoint } from "../lib/agent/checkpoints.ts";
+import {
+  buildMultiRepoAttachment,
+  EXTRA_REPOS_STORAGE_KEY,
+  normalizeExtraRepos,
+  parseExtraReposMap,
+  repoDisplayName,
+  updateExtraReposMap,
+} from "../lib/agent/multi-repo.ts";
 import {
   catalogToAgentCommands,
   type ProjectSkillsCatalog,
@@ -265,6 +280,10 @@ export interface AgentTileHooks {
   agentTools?: AgentToolsClient;
   /** Workspace Shared Context Bridge (Hub MCP + interoperable-context.org). */
   sharedContext?: SharedContextClient;
+  /** Pick an additional repository folder to attach to this Coding tile. */
+  pickFolder?: () => Promise<string | null>;
+  /** Run a project script (from `.qutty.json` / `deno.json` / `package.json`) in a terminal tile. */
+  runScript?: (cwd: string, command: string) => void;
 }
 
 /** The selector of agent tile `id`'s prompt box. */
@@ -1137,12 +1156,54 @@ export function AgentBody(
       return false;
     }
   });
+  const [gitCheckpoints, setGitCheckpoints] = useState<TurnGitCheckpoint[]>([]);
+  const [extraRepos, setExtraRepos] = useState<string[]>(() => {
+    try {
+      const map = parseExtraReposMap(
+        globalThis.localStorage?.getItem(EXTRA_REPOS_STORAGE_KEY),
+      );
+      return normalizeExtraRepos(cwd, map[id] ?? []);
+    } catch {
+      return [];
+    }
+  });
+  const [scriptsExpanded, setScriptsExpanded] = useState(false);
   const prevRunningRef = useRef<boolean>(false);
+
+  const persistExtraRepos = useCallback((nextRepos: readonly string[]) => {
+    const norm = normalizeExtraRepos(cwd, nextRepos);
+    setExtraRepos(norm);
+    try {
+      const cur = parseExtraReposMap(
+        globalThis.localStorage?.getItem(EXTRA_REPOS_STORAGE_KEY),
+      );
+      const updated = updateExtraReposMap(cur, id, cwd, norm);
+      globalThis.localStorage?.setItem(
+        EXTRA_REPOS_STORAGE_KEY,
+        JSON.stringify(updated),
+      );
+    } catch { /* storage blocked */ }
+  }, [cwd, id]);
+
+  const refreshCheckpoints = useCallback(() => {
+    const listFn = hooks.agentTools?.checkpointList;
+    if (!listFn) return;
+    void listFn(id).then(setGitCheckpoints, () => {});
+  }, [hooks.agentTools, id]);
+
+  useEffect(() => {
+    refreshCheckpoints();
+  }, [refreshCheckpoints]);
 
   const refreshProjectTools = useCallback(() => {
     if (!cwd || !hooks.agentTools) return;
     void hooks.agentTools.discover(cwd).then((found) => {
       setProjectTools(found);
+      if (found.repos && found.repos.length > 0) {
+        setExtraRepos((prev) =>
+          prev.length > 0 ? prev : normalizeExtraRepos(cwd, found.repos ?? [])
+        );
+      }
       setGateEnabled((prev) => {
         const next = { ...prev };
         for (const g of found.gates) {
@@ -1217,6 +1278,71 @@ export function AgentBody(
     () => extractTurnCheckpoints(t?.rows ?? [], cwd, t?.running ?? false),
     [t?.rows, cwd, t?.running],
   );
+
+  const rewindTurn = useCallback(async (
+    turn: TurnCheckpoint,
+  ): Promise<string | null> => {
+    const gitCp = gitCheckpoints.find((c) =>
+      !c.safety && c.turnIndex === turn.index
+    );
+    if (gitCp && cwd && hooks.agentTools?.checkpointRestore) {
+      const res = await hooks.agentTools.checkpointRestore({
+        hubId: id,
+        cwd,
+        checkpointId: gitCp.id,
+      });
+      refreshCheckpoints();
+      if (res.ok) {
+        return `Restored git checkpoint ${
+          gitCp.treeOid.slice(0, 7)
+        } (pre-turn #${turn.index})`;
+      }
+      return res.error ?? "Could not restore git checkpoint.";
+    }
+    const targets = rewindTargetsAtTurn(t?.rows ?? [], turn.rowId, cwd);
+    if (targets.length === 0) return "No file edits to rewind.";
+    const res = await hooks.store.revertTargets(id, targets);
+    const okCount = res.filter((r) => r.ok).length;
+    const failCount = res.length - okCount;
+    return failCount === 0
+      ? `Rewound ${okCount} ${okCount === 1 ? "file" : "files"}`
+      : `Rewound ${okCount}/${res.length} files (${failCount} skipped)`;
+  }, [
+    gitCheckpoints,
+    cwd,
+    hooks.agentTools,
+    hooks.store,
+    id,
+    refreshCheckpoints,
+    t?.rows,
+  ]);
+
+  const restoreCheckpoint = useCallback(async (
+    cp: TurnGitCheckpoint,
+  ): Promise<string | null> => {
+    if (!cwd || !hooks.agentTools?.checkpointRestore) return null;
+    const res = await hooks.agentTools.checkpointRestore({
+      hubId: id,
+      cwd,
+      checkpointId: cp.id,
+    });
+    refreshCheckpoints();
+    return res.ok
+      ? `Restored snapshot ${cp.treeOid.slice(0, 7)}`
+      : (res.error ?? "Could not restore snapshot.");
+  }, [cwd, hooks.agentTools, id, refreshCheckpoints]);
+
+  const addExtraRepo = useCallback(async () => {
+    let picked: string | null = null;
+    if (hooks.pickFolder) {
+      picked = await hooks.pickFolder();
+    } else if (typeof globalThis.prompt === "function") {
+      picked = globalThis.prompt("Attach additional repository folder path:");
+    }
+    if (picked && picked.trim()) {
+      persistExtraRepos([...extraRepos, picked.trim()]);
+    }
+  }, [extraRepos, hooks.pickFolder, persistExtraRepos]);
 
   // Auto-run verification gates when an agent turn completes with file changes.
   useEffect(() => {
@@ -1426,6 +1552,74 @@ export function AgentBody(
           }
         }}
       />
+      {(cwd &&
+        (extraRepos.length > 0 || (projectTools?.scripts?.length ?? 0) > 0 ||
+          hooks.pickFolder)) && (
+        <div
+          class="agent-workspace-strip"
+          data-testid="agent-workspace-strip"
+        >
+          <span class="agent-ws-group">
+            <button
+              type="button"
+              class="agent-ws-chip is-add"
+              data-testid="agent-add-repo"
+              title="Attach another repository folder to this Coding tile's multi-repo context"
+              onClick={() => void addExtraRepo()}
+            >
+              + Repo
+            </button>
+            {extraRepos.map((repo) => (
+              <span
+                class="agent-ws-chip privacy-blur"
+                data-testid="agent-extra-repo"
+                key={repo}
+                title={repo}
+              >
+                ▤ {repoDisplayName(repo)}
+                <button
+                  type="button"
+                  class="agent-ws-chip-x"
+                  aria-label={`Detach ${repoDisplayName(repo)}`}
+                  onClick={() =>
+                    persistExtraRepos(extraRepos.filter((r) => r !== repo))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </span>
+          {(projectTools?.scripts?.length ?? 0) > 0 && hooks.runScript && (
+            <span class="agent-ws-group agent-ws-scripts">
+              {(scriptsExpanded
+                ? projectTools!.scripts!
+                : projectTools!.scripts!.slice(0, 4)).map((sc) => (
+                  <button
+                    type="button"
+                    class="agent-ws-chip is-script"
+                    data-testid="agent-project-script"
+                    key={sc.name}
+                    title={`Run \`${sc.command}\` in a terminal`}
+                    onClick={() => hooks.runScript!(cwd, sc.command)}
+                  >
+                    ▶ {sc.name}
+                  </button>
+                ))}
+              {projectTools!.scripts!.length > 4 && (
+                <button
+                  type="button"
+                  class="agent-ws-chip"
+                  onClick={() => setScriptsExpanded((v) => !v)}
+                >
+                  {scriptsExpanded
+                    ? "Less"
+                    : `+${projectTools!.scripts!.length - 4}`}
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+      )}
       {showChanges && (
         <div class="agent-scroll" data-testid="agent-changes-scroll">
           <ChangesView
@@ -1453,8 +1647,12 @@ export function AgentBody(
       )}
       {showTimeline && (
         <div class="agent-scroll" data-testid="agent-timeline-scroll">
+          <SubagentLineagePanel
+            nodes={extractSubagentLineage(t?.rows ?? [])}
+          />
           <TimelineView
             turns={turns}
+            gitCheckpoints={gitCheckpoints}
             onJump={(rowId) => {
               setTab("log");
               requestAnimationFrame(() => {
@@ -1469,24 +1667,8 @@ export function AgentBody(
                   hooks.forkFrom!(id, turn),
               }
               : {})}
-            onRewind={async (turn) => {
-              const targets = rewindTargetsAtTurn(
-                t?.rows ?? [],
-                turn.rowId,
-                cwd,
-              );
-              if (targets.length === 0) {
-                return "No file edits to rewind.";
-              }
-              const res = await hooks.store.revertTargets(id, targets);
-              const okCount = res.filter((r) =>
-                r.ok
-              ).length;
-              const failCount = res.length - okCount;
-              return failCount === 0
-                ? `Rewound ${okCount} ${okCount === 1 ? "file" : "files"}`
-                : `Rewound ${okCount}/${res.length} files (${failCount} skipped)`;
-            }}
+            onRewind={rewindTurn}
+            onRestoreCheckpoint={restoreCheckpoint}
           />
         </div>
       )}
@@ -1623,6 +1805,8 @@ export function AgentBody(
                 hooks={hooks}
                 tileId={id}
                 agent={agent}
+                turns={turns}
+                onRewindTurn={rewindTurn}
               />
             )}
             {windowed && (
@@ -1694,9 +1878,12 @@ export function AgentBody(
         transcript={t}
         agent={agent}
         cwd={cwd}
+        extraRepos={extraRepos}
+        turns={turns}
         projectCatalog={projectTools?.catalog}
         disabled={!state?.snap}
         placeholder={promptPlaceholder(backend)}
+        onCheckpointCaptured={refreshCheckpoints}
         onSent={jump}
       />
     </div>
@@ -1812,6 +1999,8 @@ function Items(
     hooks: AgentTileHooks;
     tileId: string;
     agent: AgentKind | undefined;
+    turns?: readonly TurnCheckpoint[];
+    onRewindTurn?: (turn: TurnCheckpoint) => Promise<string | null>;
   },
 ) {
   const { t } = props;
@@ -1836,6 +2025,10 @@ function Items(
               hooks={props.hooks}
               tileId={props.tileId}
               agent={props.agent}
+              {...(props.turns ? { turns: props.turns } : {})}
+              {...(props.onRewindTurn
+                ? { onRewindTurn: props.onRewindTurn }
+                : {})}
               {...(item.permission ? { question: item.permission } : {})}
               {...(item.children ? { children: item.children } : {})}
             />
@@ -1939,6 +2132,8 @@ function RowView(
     hooks: AgentTileHooks;
     tileId: string;
     agent: AgentKind | undefined;
+    turns?: readonly TurnCheckpoint[];
+    onRewindTurn?: (turn: TurnCheckpoint) => Promise<string | null>;
     /** The tool call's permission question, drawn under its head. */
     question?: Extract<Row, { type: "permission" }>;
     /** A subagent's tool call: what it did. */
@@ -2116,18 +2311,109 @@ function RowView(
           · {row.text}
         </div>
       );
-    case "footer":
+    case "footer": {
+      const footerIdx = props.t.rows.findIndex((r) => r.id === row.id);
+      let matchingTurn: TurnCheckpoint | undefined;
+      if (footerIdx >= 0 && props.turns && props.turns.length > 0) {
+        for (let i = footerIdx - 1; i >= 0; i--) {
+          const prev = props.t.rows[i];
+          if (prev?.type === "user") {
+            matchingTurn = props.turns.find((tu) => tu.rowId === prev.id);
+            break;
+          }
+        }
+      }
       return (
-        <div
-          class="agent-row agent-footer"
-          data-testid="agent-footer"
-          data-outcome={row.outcome}
-          data-row-id={row.id}
-        >
-          {footerText(row)}
-        </div>
+        <TurnFooterRow
+          row={row}
+          turn={matchingTurn}
+          onRewindTurn={props.onRewindTurn}
+        />
       );
+    }
   }
+}
+
+function TurnFooterRow(props: {
+  row: Extract<Row, { type: "footer" }>;
+  turn?: TurnCheckpoint;
+  onRewindTurn?: (turn: TurnCheckpoint) => Promise<string | null>;
+}) {
+  const { row, turn, onRewindTurn } = props;
+  const [confirming, setConfirming] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const statsBits: string[] = [];
+  if (turn) {
+    if (turn.toolCount > 0) {
+      statsBits.push(
+        `${turn.toolCount} ${turn.toolCount === 1 ? "tool" : "tools"}`,
+      );
+    }
+    if (turn.editedFiles.length > 0) {
+      statsBits.push(
+        `${turn.editedFiles.length} ${
+          turn.editedFiles.length === 1 ? "file" : "files"
+        }`,
+      );
+    }
+  }
+  return (
+    <div
+      class="agent-row agent-footer"
+      data-testid="agent-footer"
+      data-outcome={row.outcome}
+      data-row-id={row.id}
+    >
+      <span>
+        {footerText(row)}
+        {statsBits.length > 0 ? ` · ${statsBits.join(" · ")}` : ""}
+      </span>
+      {turn && onRewindTurn && !confirming && (
+        <button
+          type="button"
+          class="agent-link-btn agent-footer-rewind"
+          data-testid="agent-footer-rewind"
+          disabled={busy}
+          title={`Rewind workspace files back to before turn #${turn.index}`}
+          onClick={() => setConfirming(true)}
+        >
+          ↩ Rewind
+        </button>
+      )}
+      {turn && onRewindTurn && confirming && (
+        <span class="agent-footer-confirm">
+          <span>Rewind to before #{turn.index}?</span>
+          <button
+            type="button"
+            class="agent-link-btn is-danger"
+            data-testid="agent-footer-rewind-yes"
+            disabled={busy}
+            onClick={async () => {
+              setConfirming(false);
+              setBusy(true);
+              try {
+                const msg = await onRewindTurn(turn);
+                if (msg) setNote(msg);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Yes
+          </button>
+          <button
+            type="button"
+            class="agent-link-btn"
+            onClick={() => setConfirming(false)}
+          >
+            No
+          </button>
+        </span>
+      )}
+      {note && <span class="agent-footer-note">· {note}</span>}
+    </div>
+  );
 }
 
 function Thinking(props: { row: Extract<Row, { type: "thinking" }> }) {
@@ -2490,8 +2776,13 @@ function Prompt(
     agent: AgentKind | undefined;
     /** The tile's folder (the `@` picker's files). */
     cwd: string | undefined;
+    /** Attached secondary repositories for multi-repo Coding tile context. */
+    extraRepos?: readonly string[];
+    /** Current conversation turns (used by `/fork` and checkpoint numbering). */
+    turns?: readonly TurnCheckpoint[];
     /** Discovered project slash commands & skills to surface in the `/` menu. */
     projectCatalog?: ProjectSkillsCatalog;
+    onCheckpointCaptured?(): void;
     onSent(): void;
   },
 ) {
@@ -2636,15 +2927,35 @@ function Prompt(
           edit: (index, was, text) =>
             store.queue(id, { op: "edit", index, was, text }),
           remove: (index, was) => store.queue(id, { op: "remove", index, was }),
+          reorder: (index, delta, was) =>
+            store.queue(id, { op: "reorder", index, delta, was }),
           sendNow: () => store.queue(id, { op: "sendNow" }),
           clear: () => store.queue(id, { op: "clear" }),
         }}
         own={() =>
           (t?.rows ?? []).flatMap((r) => r.type === "user" ? [r.text] : [])}
         onSend={(text, files) => {
-          // `/clear` and `/model` are Qutty's; anything else (`/compact` too) goes to the agent.
+          // `/clear`, `/model`, and `/fork` are Qutty's; anything else (`/compact` too) goes to the agent.
           const local = files.length === 0 ? localCommand(text) : undefined;
           if (local === "model") return store.signal(id, "model");
+          if (local === "fork") {
+            const latestTurn = props.turns?.at(-1);
+            if (latestTurn && hooks.forkFrom) {
+              hooks.forkFrom(id, latestTurn);
+            } else if (hooks.forkFrom) {
+              hooks.forkFrom(id, {
+                index: 1,
+                rowId: "fork-empty",
+                lastRowId: "fork-empty",
+                at: Date.now(),
+                promptPreview: "Forked session",
+                toolCount: 0,
+                editedFiles: [],
+                outcome: "ok",
+              });
+            }
+            return;
+          }
           if (local === "clear") {
             if ((t?.rows.length ?? 0) > CLEAR_CONFIRM_ROWS) {
               setConfirmClear(true);
@@ -2652,6 +2963,27 @@ function Prompt(
             return;
           }
           const extra: AgentAttachment[] = [];
+          const multiRepoNote = buildMultiRepoAttachment(
+            cwd,
+            props.extraRepos ?? [],
+          );
+          if (multiRepoNote) {
+            extra.push({
+              name: "attached-repos.md",
+              kind: "text",
+              mediaType: "text/markdown",
+              data: multiRepoNote,
+            });
+          }
+          const envNote = buildEnvContextAttachment(loadEnvRegistry());
+          if (envNote) {
+            extra.push({
+              name: "shared-environment.md",
+              kind: "text",
+              mediaType: "text/markdown",
+              data: envNote,
+            });
+          }
           const ctxTags = extractContextMentions(text);
           if (ctxTags.includes("terminal") && hooks.readTerminalContext) {
             const snap = hooks.readTerminalContext();
@@ -2702,6 +3034,16 @@ function Prompt(
             }
           }
           const allFiles = [...files, ...extra];
+          const nextTurnIndex = (props.turns?.length ?? 0) + 1;
+          if (cwd && hooks.agentTools?.checkpointCapture) {
+            void hooks.agentTools.checkpointCapture({
+              hubId: id,
+              cwd,
+              turnRowId: `turn-${nextTurnIndex}`,
+              turnIndex: nextTurnIndex,
+              promptPreview: text.slice(0, 140),
+            }).then(() => props.onCheckpointCaptured?.(), () => {});
+          }
           store.send(id, {
             text,
             ...(allFiles.length > 0 ? { attachments: allFiles } : {}),

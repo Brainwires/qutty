@@ -291,14 +291,24 @@ interface PageInfo {
   description: string;
 }
 
+function stripDuplicateMeta(html: string): string {
+  // Remove layout-emitted og:title/description/url and twitter:title/description so
+  // each page has exactly ONE clean set of social card tags (Facebook/Discord/Slack
+  // scrapers warn or drop cards on duplicate og:title / og:description tags).
+  return html.replace(
+    /<meta\s+(?:property="og:(?:title|description|url)"|name="twitter:(?:title|description)")\s+content="[^"]*"\s*\/?>/gi,
+    "",
+  );
+}
+
 function headInjection(url: string, title: string, desc: string): string {
   const t = escAttr(title);
   const d = escAttr(desc);
   return [
     `<link rel="canonical" href="${url}">`,
+    `<meta property="og:url" content="${url}">`,
     `<meta property="og:title" content="${t}">`,
     desc ? `<meta property="og:description" content="${d}">` : "",
-    `<meta property="og:url" content="${url}">`,
     `<meta name="twitter:title" content="${t}">`,
     desc ? `<meta name="twitter:description" content="${d}">` : "",
   ].filter(Boolean).join("\n");
@@ -346,9 +356,10 @@ async function processPage(fileAbs: string): Promise<PageInfo | null> {
     "")
     .trim();
 
-  // 1) inject canonical + per-page og/twitter (idempotent).
+  // 1) inject canonical + per-page og/twitter (idempotent, deduplicated).
   if (!html.includes('rel="canonical"')) {
-    const injected = html.replace(
+    const cleaned = stripDuplicateMeta(html);
+    const injected = cleaned.replace(
       /<\/head>/i,
       `${headInjection(url, title, description)}\n</head>`,
     );

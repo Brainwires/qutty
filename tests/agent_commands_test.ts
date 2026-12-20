@@ -36,6 +36,7 @@ Deno.test("menuCommands: Qutty's first, then the agent's, each name once", () =>
     "local:clear",
     "local:model",
     "local:compact",
+    "local:fork",
     "agent:review",
     "skill:deploy",
     "subagent:reviewer",
@@ -43,10 +44,10 @@ Deno.test("menuCommands: Qutty's first, then the agent's, each name once", () =>
   // Qutty's own loop has nothing to compact.
   assertEquals(
     menuCommands("ollama", undefined).map((c) => c.name),
-    ["clear", "model"],
+    ["clear", "model", "fork"],
   );
-  // Codex lists no commands: Qutty's three.
-  assertEquals(menuCommands("codex", undefined).length, 3);
+  // Codex lists no commands: Qutty's four.
+  assertEquals(menuCommands("codex", undefined).length, 4);
 });
 
 Deno.test("filterCommands: a prefix, then a word's prefix, then the letters in order", () => {

@@ -14,6 +14,7 @@ import {
 import type { DiffFile, DiffHunk } from "../lib/scm/types.ts";
 import { languageFamily, tokenizeCode } from "../lib/editor/syntax.ts";
 import { summarizeNotebookDiff } from "../lib/jupyter/nbformat.ts";
+import { formatQuotedSelection } from "../lib/privacy/redact.ts";
 
 type LangFamily = ReturnType<typeof languageFamily>;
 
@@ -158,6 +159,8 @@ export function DiffView(props: {
   ): void;
   /** The file's own actions in the view's bar. */
   actions?: ReactNode;
+  /** Quote a diff hunk or selected lines straight into the active Coding tile composer. */
+  onQuoteToAgent?(quote: string): void;
   onClose(): void;
 }) {
   const { file, target } = props;
@@ -362,6 +365,36 @@ export function DiffView(props: {
                     {ACTION_LABEL[a]}
                   </button>
                 ))}
+                {props.onQuoteToAgent && (
+                  <button
+                    type="button"
+                    class="scm-link-btn"
+                    data-testid="scm-hunk-quote"
+                    title="Quote this hunk into the active Coding tile composer"
+                    onClick={() => {
+                      const lines = unifiedLines(h);
+                      const chosen = pickedCount > 0
+                        ? lines.filter((_, idx) => picked.has(idx))
+                        : lines;
+                      const startLine = chosen[0]?.newNo ?? chosen[0]?.oldNo ??
+                        h.newStart;
+                      const last = chosen.at(-1);
+                      const endLine = last?.newNo ?? last?.oldNo ??
+                        (h.newStart + Math.max(0, h.newLines - 1));
+                      const code = chosen.map((l) => `${SIGN[l.kind]}${l.text}`)
+                        .join("\n");
+                      props.onQuoteToAgent!(formatQuotedSelection({
+                        path: target.path,
+                        startLine,
+                        endLine,
+                        code,
+                        language: "diff",
+                      }));
+                    }}
+                  >
+                    Quote → Agent
+                  </button>
+                )}
               </div>
               <pre class="scm-hunk-lines">
                 {props.sideBySide

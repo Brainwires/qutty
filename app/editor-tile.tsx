@@ -74,6 +74,7 @@ import {
   type GutterMark,
   gutterMarksFromDiff,
 } from "../lib/scm/blame.ts";
+import { formatQuotedSelection } from "../lib/privacy/redact.ts";
 
 function parentDir(path: string): string {
   const clean = path.replace(/[\\/]+$/, "");
@@ -106,6 +107,8 @@ export interface EditorTileProps {
   backend: EditorBackend;
   scm?: ScmClient;
   onTileChange?(patch: Partial<EditorTile>): void;
+  /** Insert a quoted code selection directly into the active Coding tile composer. */
+  onQuoteToAgent?(quote: string): void;
 }
 
 interface EditorTab {
@@ -3245,6 +3248,40 @@ export function EditorTileBody(props: EditorTileProps) {
                 onClick={() => setBlameOn((v) => !v)}
               >
                 {blameLoading ? "Blame…" : blameOn ? "Blame: On" : "Git Blame"}
+              </button>
+            )}
+            {props.onQuoteToAgent && activePath && !binary && (
+              <button
+                type="button"
+                class="editor-status-btn"
+                data-testid="editor-quote-agent"
+                title="Quote selected lines (or current line) into the active Coding tile composer"
+                onClick={() => {
+                  const el = textareaRef.current;
+                  const lines = text.split("\n");
+                  let startLine = cursorLine;
+                  let endLine = cursorLine;
+                  let snippet = lines[Math.max(0, cursorLine - 1)] ?? "";
+                  if (el && el.selectionEnd > el.selectionStart) {
+                    const s = lineColAtOffset(text, el.selectionStart);
+                    const e = lineColAtOffset(text, el.selectionEnd);
+                    startLine = s.line;
+                    endLine = e.line;
+                    snippet = text.slice(el.selectionStart, el.selectionEnd);
+                  }
+                  const display = workspaceRoot
+                    ? relPath(activePath, workspaceRoot)
+                    : activePath;
+                  props.onQuoteToAgent!(formatQuotedSelection({
+                    path: display,
+                    startLine,
+                    endLine,
+                    code: snippet,
+                    language: lang === "plain" ? "" : lang,
+                  }));
+                }}
+              >
+                Quote → Agent
               </button>
             )}
           </>

@@ -125,6 +125,7 @@ export type AgentUpdate =
 export type QueueOp =
   | { op: "edit"; index: number; was: string; text: string }
   | { op: "remove"; index: number; was: string }
+  | { op: "reorder"; index: number; delta: -1 | 1; was: string }
   | { op: "clear" }
   | { op: "sendNow" };
 
@@ -367,6 +368,17 @@ export class AgentSessions {
           } else s.queue[op.index] = { ...m, text };
         }
         if (s.queue.length === 0) s.queuePaused = false;
+        this.#queueChanged(s);
+        return true;
+      }
+      case "reorder": {
+        const m = s.queue[op.index];
+        const nextIdx = op.index + op.delta;
+        if (!m || m.text !== op.was) return false;
+        if (nextIdx < 0 || nextIdx >= s.queue.length) return false;
+        const swap = s.queue[nextIdx]!;
+        s.queue[nextIdx] = m;
+        s.queue[op.index] = swap;
         this.#queueChanged(s);
         return true;
       }

@@ -142,6 +142,9 @@ export interface SwitcherBarProps {
   onToggleHelp?(): void;
   paletteOpen?: boolean;
   onTogglePalette?(): void;
+  /** Broadcast / Privacy mode blurs sensitive tokens, paths, and hostnames on screen. */
+  privacyMode?: boolean;
+  onTogglePrivacyMode?(): void;
   /** The system meter's figures (Settings → System monitor); absent: no meter. */
   stats?: Smoothed;
   /** The Workspaces menu (desktop app), before the settings button. */
@@ -1356,6 +1359,37 @@ export function SwitcherBar(props: SwitcherBarProps) {
           )}
         </div>
         {props.workspaces}
+        {props.onTogglePrivacyMode && (
+          <button
+            type="button"
+            class={`bar-btn bar-privacy${props.privacyMode ? " is-open" : ""}`}
+            data-testid="bar-privacy"
+            onClick={props.onTogglePrivacyMode}
+            aria-pressed={props.privacyMode === true}
+            aria-label={props.privacyMode
+              ? "Disable Broadcast / Privacy Mode"
+              : "Enable Broadcast / Privacy Mode"}
+            title={props.privacyMode
+              ? "Broadcast / Privacy Mode ON — sensitive paths & tokens blurred (click to disable)"
+              : "Broadcast / Privacy Mode — blur sensitive paths, hosts & secrets for screen sharing"}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              width="14"
+              height="14"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M1.5 8s2.5-4 6.5-4 6.5 4 6.5 4-2.5 4-6.5 4-6.5-4-6.5-4z" />
+              <circle cx="8" cy="8" r="1.8" />
+              {props.privacyMode && <path d="M2.5 13.5L13.5 2.5" />}
+            </svg>
+          </button>
+        )}
         {props.onTogglePalette && (
           <button
             type="button"

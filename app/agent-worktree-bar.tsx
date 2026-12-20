@@ -8,6 +8,7 @@ import type { ScmClient } from "../lib/scm/types.ts";
 export function AttentionJumpBar(props: {
   items: readonly AttentionTile[];
   onFocus(tileId: string): void;
+  onOpenInbox?(): void;
 }) {
   if (props.items.length === 0) return null;
   return (
@@ -20,6 +21,17 @@ export function AttentionJumpBar(props: {
       <span class="agent-jump-bar-label">
         Waiting ({props.items.length}):
       </span>
+      {props.onOpenInbox && (
+        <button
+          type="button"
+          class="agent-jump-pill"
+          data-testid="agent-open-inbox"
+          title="Open the focused Needs You Escalation Inbox (snooze, mute, triage)"
+          onClick={props.onOpenInbox}
+        >
+          Inbox
+        </button>
+      )}
       {props.items.slice(0, 6).map((item) => (
         <button
           type="button"

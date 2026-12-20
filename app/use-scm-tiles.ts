@@ -69,9 +69,19 @@ export function useScmTiles(o: {
   openTile(profile: TerminalProfile): string | null;
   openInEditor(path: string, line?: number): void;
   openInBuiltinEditor?(path: string): void;
+  onQuoteToAgent?(quote: string): void;
   agents: RefObject<AgentTilesView | null>;
 }) {
-  const { backend, manager, state, dispatch, run, nextId, openTile } = o;
+  const {
+    backend,
+    manager,
+    state,
+    dispatch,
+    run,
+    nextId,
+    openTile,
+    onQuoteToAgent,
+  } = o;
   const client = backend?.scm;
   const [openedFor] = useState(openedForWorktree);
   const [followRoot, setFollowRoot] = useState<string | null>(null);
@@ -182,6 +192,7 @@ export function useScmTiles(o: {
       },
       openFile: (path) => openInEditor(path),
       ...(openInBuiltinEditor ? { openInBuiltinEditor } : {}),
+      ...(onQuoteToAgent ? { onQuoteToAgent } : {}),
       pickFolder: () => backend.pickFolder(),
       reveal: (path) =>
         void backend.linkOpen({ kind: "reveal", path }).catch((e) =>
