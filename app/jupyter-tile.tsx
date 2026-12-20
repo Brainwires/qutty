@@ -1,28 +1,42 @@
 // Built-in Jupyter Workbench Tile (`app/jupyter-tile.tsx`):
-// - Notebook (.ipynb): native interactive nbformat v4 editor + real kernel execution (Shift+Enter),
-//   Markdown/Code cells, rich outputs (streams, tracebacks, PNG/SVG plots), Strip Outputs for Git,
-//   Export Script (.py/.ts), Save, and native file browser.
+// - Notebook (.ipynb): full native interactive nbformat v4 workbench with persistent stateful
+//   kernels (Python, Node.js, Denext, Deno), syntax-highlighted cells, line numbers, live Tab
+//   completion, offline LaTeX math + GFM Markdown, rich outputs (DataFrames, matplotlib PNG/SVG,
+//   JSON, tracebacks + "Fix with AI"), Command/Edit mode shortcuts, drag-reorder, split/merge,
+//   undo delete, Table of Contents, Variable Explorer, and Git-clean Strip Outputs.
 // - JupyterLab & Hub: auto-discovers running Jupyter servers, 1-click managed local JupyterLab
-//   launch (opens authenticated URL directly in a Qutty Web Tile), and University JupyterHub connect.
-// - Remote GPU (SSH): 1-click SSH port-forwarded remote JupyterLab launcher for university GPU clusters.
+//   launch (opens authenticated URL directly in a Qutty Web Tile), 1-click Denext/Deno/Node
+//   kernelspec installers, and University JupyterHub connect.
+// - Remote GPU (SSH): 1-click SSH port-forwarded remote JupyterLab launcher for university clusters.
 
-import { useCallback, useEffect, useRef, useState } from "denext";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "denext";
 import type { JupyterBackend } from "../lib/jupyter/demo.ts";
 import {
   buildSshJupyterTunnelCommand,
   createEmptyNotebook,
+  extractNotebookToc,
   type JupyterDiscovery,
   type JupyterTab,
   type JupyterTile,
+  type JupyterVariable,
   type NotebookCell,
   type NotebookCellType,
   type NotebookDoc,
-  type NotebookOutput,
   notebookToScript,
   parseNotebook,
   serializeNotebook,
   stripNotebookOutputs,
 } from "../lib/jupyter/nbformat.ts";
+import { JupyterCodeCell } from "./jupyter-code-cell.tsx";
+import { CellOutputs, JupyterMarkdown } from "./jupyter-outputs.tsx";
+import { JupyterTocPanel, JupyterVariablesPanel } from "./jupyter-panels.tsx";
 
 export interface JupyterTileHooks {
   backend: JupyterBackend;
@@ -30,66 +44,13 @@ export interface JupyterTileHooks {
   saveText?(name: string, content: string): Promise<string | null>;
   onOpenWebUrl(url: string): void;
   onOpenTerminal(cwd?: string, command?: string): void;
+  onAskAi?(prompt: string, cwd?: string): void;
   onChange(id: string, patch: Partial<JupyterTile>): void;
 }
 
-function CellOutputs(props: { outputs: readonly NotebookOutput[] }) {
-  if (props.outputs.length === 0) return null;
-  return (
-    <div class="jup-outputs" data-testid="jup-cell-outputs">
-      {props.outputs.map((o, idx) => {
-        if (o.output_type === "stream") {
-          return (
-            <pre
-              key={idx}
-              class={`jup-out-stream${o.name === "stderr" ? " is-stderr" : ""}`}
-            >
-              {o.text}
-            </pre>
-          );
-        }
-        if (o.output_type === "error") {
-          return (
-            <pre key={idx} class="jup-out-error">
-              <strong>{o.ename}: {o.evalue}</strong>
-              {o.traceback && o.traceback.length > 0
-                ? `\n${o.traceback.join("\n")}`
-                : ""}
-            </pre>
-          );
-        }
-        const data = o.data ?? {};
-        if (data["image/png"]) {
-          return (
-            <img
-              key={idx}
-              class="jup-out-img"
-              src={`data:image/png;base64,${
-                data["image/png"].replace(/\s+/g, "")
-              }`}
-              alt="Notebook output"
-            />
-          );
-        }
-        if (data["image/svg+xml"]) {
-          return (
-            <img
-              key={idx}
-              class="jup-out-img"
-              src={`data:image/svg+xml;charset=utf-8,${
-                encodeURIComponent(data["image/svg+xml"])
-              }`}
-              alt="Notebook SVG output"
-            />
-          );
-        }
-        const text = data["text/plain"] ?? data["text/markdown"] ??
-          data["application/json"] ?? "";
-        if (!text) return null;
-        return <pre key={idx} class="jup-out-result">{text}</pre>;
-      })}
-    </div>
-  );
+interface DeletedCellEntry {
+  cell: NotebookCell;
+  index: number;
 }
 
 export function JupyterTileBody(props: {
@@ -99,6 +60,7 @@ export function JupyterTileBody(props: {
 }) {
   const { id, tile, hooks } = props;
   const tab: JupyterTab = tile.tab ?? "notebook";
+  const sessionId = `nb-${id}`;
 
   const [discovery, setDiscovery] = useState<JupyterDiscovery | null>(null);
   const [busy, setBusy] = useState(false);
@@ -109,7 +71,24 @@ export function JupyterTileBody(props: {
   const [dirty, setDirty] = useState(false);
   const [execSeq, setExecSeq] = useState(1);
   const [runningCellId, setRunningCellId] = useState<string | null>(null);
-  const [editingMdId, setEditingMdId] = useState<string | null>(null);
+  const [kernelState, setKernelState] = useState<"idle" | "busy" | "ready">(
+    "ready",
+  );
+  const [durations, setDurations] = useState<Record<string, number>>({});
+  const [collapsedOut, setCollapsedOut] = useState<Record<string, boolean>>({});
+  const [variables, setVariables] = useState<readonly JupyterVariable[]>([]);
+
+  // Active cell, Command vs Edit mode, sidebars, find bar, undo/clipboard, drag-reorder.
+  const [activeCellId, setActiveCellId] = useState<string | null>(null);
+  const [editCellId, setEditCellId] = useState<string | null>(null);
+  const [showLineNumbers, setShowLineNumbers] = useState(true);
+  const [showToc, setShowToc] = useState(false);
+  const [showVars, setShowVars] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [undoStack, setUndoStack] = useState<readonly DeletedCellEntry[]>([]);
+  const [clipboardCell, setClipboardCell] = useState<NotebookCell | null>(null);
+  const [dragCellId, setDragCellId] = useState<string | null>(null);
 
   const [serverPort, setServerPort] = useState(8888);
   const [hubDraft, setHubDraft] = useState(tile.hubUrl ?? "");
@@ -124,6 +103,19 @@ export function JupyterTileBody(props: {
   const loadedPathRef = useRef<string | undefined>(undefined);
   const notebookPathRef = useRef(tile.notebookPath);
   notebookPathRef.current = tile.notebookPath;
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const chordRef = useRef<{ key: string; at: number } | null>(null);
+  const nbRootRef = useRef<HTMLDivElement | null>(null);
+
+  const tocItems = useMemo(() => extractNotebookToc(doc.cells), [doc.cells]);
+
+  // Ensure persistent kernel process is torn down if this tile unmounts.
+  useEffect(() => {
+    return () => {
+      void hooksRef.current.backend.restartKernel(sessionId).catch(() => {});
+    };
+  }, [sessionId]);
 
   const refresh = useCallback(async () => {
     setBusy(true);
@@ -139,6 +131,7 @@ export function JupyterTileBody(props: {
           if (parsed.ok) {
             loadedPathRef.current = first;
             setDoc(parsed.doc);
+            setActiveCellId(parsed.doc.cells[0]?.id ?? null);
             setDirty(false);
             hooksRef.current.onChange(id, { notebookPath: first, cwd: d.cwd });
           }
@@ -169,6 +162,8 @@ export function JupyterTileBody(props: {
     }
     loadedPathRef.current = path;
     setDoc(parsed.doc);
+    setActiveCellId(parsed.doc.cells[0]?.id ?? null);
+    setEditCellId(null);
     setDirty(false);
     setStatus(`Opened ${path.split("/").pop()}`);
     hooksRef.current.onChange(id, { notebookPath: path });
@@ -187,7 +182,7 @@ export function JupyterTileBody(props: {
   };
 
   const saveCurrent = async () => {
-    const content = serializeNotebook(doc);
+    const content = serializeNotebook(docRef.current);
     if (tile.notebookPath) {
       const res = await hooks.backend.saveNotebook(tile.notebookPath, content);
       if (!res.ok) {
@@ -243,58 +238,180 @@ export function JupyterTileBody(props: {
     setDirty(true);
   };
 
-  const addCell = (kind: NotebookCellType, afterIdx?: number) => {
-    const newCell: NotebookCell = {
-      id: `cell-${Date.now().toString(36)}-${
-        Math.random().toString(36).slice(2, 5)
-      }`,
-      cell_type: kind,
-      source: kind === "markdown" ? "## Section\n\nNotes…" : "",
-      execution_count: null,
-      outputs: [],
-      metadata: {},
-    };
+  const newCellObj = (
+    kind: NotebookCellType,
+    source?: string,
+  ): NotebookCell => ({
+    id: `cell-${Date.now().toString(36)}-${
+      Math.random().toString(36).slice(2, 6)
+    }`,
+    cell_type: kind,
+    source: source ?? (kind === "markdown" ? "## Section\n\nNotes…" : ""),
+    execution_count: null,
+    outputs: [],
+    metadata: {},
+  });
+
+  const insertCellAt = (
+    kind: NotebookCellType,
+    index?: number,
+    source?: string,
+    enterEdit = true,
+  ): string => {
+    const created = newCellObj(kind, source);
     setDoc((cur) => {
       const next = [...cur.cells];
-      const at = afterIdx === undefined ? next.length : afterIdx + 1;
-      next.splice(at, 0, newCell);
+      const at = index === undefined
+        ? next.length
+        : Math.max(0, Math.min(next.length, index));
+      next.splice(at, 0, created);
       return { ...cur, cells: next };
     });
-    if (kind === "markdown") setEditingMdId(newCell.id);
+    setActiveCellId(created.id);
+    if (enterEdit) setEditCellId(created.id);
     setDirty(true);
+    return created.id;
   };
 
-  const moveCell = (idx: number, dir: -1 | 1) => {
-    const to = idx + dir;
+  const moveCell = (fromIdx: number, toIdx: number) => {
     setDoc((cur) => {
-      if (to < 0 || to >= cur.cells.length) return cur;
+      if (
+        fromIdx < 0 || fromIdx >= cur.cells.length || toIdx < 0 ||
+        toIdx >= cur.cells.length || fromIdx === toIdx
+      ) {
+        return cur;
+      }
       const next = [...cur.cells];
-      const [item] = next.splice(idx, 1);
-      next.splice(to, 0, item);
+      const [item] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, item);
       return { ...cur, cells: next };
     });
     setDirty(true);
   };
 
   const deleteCell = (cellId: string) => {
+    const curCells = docRef.current.cells;
+    const idx = curCells.findIndex((c) => c.id === cellId);
+    if (idx < 0) return;
+    const removed = curCells[idx];
+    setUndoStack((s) => [...s.slice(-19), { cell: removed, index: idx }]);
     setDoc((cur) => ({
       ...cur,
       cells: cur.cells.filter((c) => c.id !== cellId),
     }));
+    const nextSel = curCells[idx + 1]?.id ?? curCells[idx - 1]?.id ?? null;
+    setActiveCellId(nextSel);
+    if (editCellId === cellId) setEditCellId(null);
     setDirty(true);
+    setStatus("Cell deleted (press Z to undo)");
   };
 
-  const runCell = async (cell: NotebookCell) => {
-    if (cell.cell_type !== "code") return;
+  const undoDelete = () => {
+    setUndoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const last = stack[stack.length - 1];
+      setDoc((cur) => {
+        const next = [...cur.cells];
+        next.splice(Math.min(last.index, next.length), 0, last.cell);
+        return { ...cur, cells: next };
+      });
+      setActiveCellId(last.cell.id);
+      setDirty(true);
+      setStatus("Restored deleted cell");
+      return stack.slice(0, -1);
+    });
+  };
+
+  const setCellType = (cellId: string, kind: NotebookCellType) => {
+    updateCell(cellId, (c) => ({
+      ...c,
+      cell_type: kind,
+      ...(kind !== "code" ? { execution_count: null, outputs: [] } : {}),
+    }));
+  };
+
+  const mergeWithBelow = (idx: number) => {
+    const cells = docRef.current.cells;
+    if (idx < 0 || idx >= cells.length - 1) return;
+    const top = cells[idx];
+    const bot = cells[idx + 1];
+    setDoc((cur) => {
+      const next = [...cur.cells];
+      next[idx] = {
+        ...top,
+        source: `${top.source}\n\n${bot.source}`,
+      };
+      next.splice(idx + 1, 1);
+      return { ...cur, cells: next };
+    });
+    setDirty(true);
+    setStatus("Merged cell with cell below");
+  };
+
+  const splitCellAt = (idx: number, offset: number) => {
+    const cell = docRef.current.cells[idx];
+    if (!cell) return;
+    const head = cell.source.slice(0, offset).replace(/\n$/, "");
+    const tail = cell.source.slice(offset).replace(/^\n/, "");
+    const lower = newCellObj(cell.cell_type, tail);
+    setDoc((cur) => {
+      const next = [...cur.cells];
+      next[idx] = { ...cell, source: head };
+      next.splice(idx + 1, 0, lower);
+      return { ...cur, cells: next };
+    });
+    setActiveCellId(lower.id);
+    setEditCellId(lower.id);
+    setDirty(true);
+    setStatus("Split cell at cursor");
+  };
+
+  const refreshVariables = async () => {
+    const vs = await hooks.backend.listVariables(sessionId).catch(() => []);
+    setVariables(vs);
+  };
+
+  const interruptKernel = async () => {
+    const r = await hooks.backend.interruptKernel(sessionId).catch(() => ({
+      ok: false,
+    }));
+    setStatus(
+      r.ok ? "Sent interrupt to kernel" : "No running kernel to interrupt",
+    );
+  };
+
+  const restartKernel = async () => {
+    await hooks.backend.restartKernel(sessionId).catch(() => {});
+    setExecSeq(1);
+    setVariables([]);
+    setKernelState("ready");
+    setStatus("Kernel restarted — namespace cleared");
+  };
+
+  const runCell = async (
+    cell: NotebookCell,
+    advance: "none" | "next" | "insert" = "none",
+  ) => {
+    if (cell.cell_type !== "code") {
+      setEditCellId(null);
+      if (advance === "next") {
+        const idx = docRef.current.cells.findIndex((c) => c.id === cell.id);
+        const next = docRef.current.cells[idx + 1];
+        if (next) setActiveCellId(next.id);
+      }
+      return;
+    }
     const count = execSeq;
     setExecSeq((n) => n + 1);
     setRunningCellId(cell.id);
+    setKernelState("busy");
     setError(null);
     try {
       const res = await hooks.backend.executeCell({
+        sessionId,
         code: cell.source,
-        language: doc.language,
-        kernelName: doc.kernelName,
+        language: docRef.current.language,
+        kernelName: docRef.current.kernelName,
         cwd: tile.cwd ?? discovery?.cwd,
         executionCount: count,
       });
@@ -303,21 +420,174 @@ export function JupyterTileBody(props: {
         execution_count: res.executionCount,
         outputs: res.outputs,
       }));
+      setDurations((d) => ({ ...d, [cell.id]: res.durationMs }));
+      if (res.variables) setVariables(res.variables);
+      setKernelState("idle");
       setStatus(
         res.ok
           ? `Cell [${res.executionCount}] ran in ${res.durationMs}ms`
           : `Cell [${res.executionCount}] failed: ${res.error ?? "error"}`,
       );
+      if (advance === "insert") {
+        const idx = docRef.current.cells.findIndex((c) => c.id === cell.id);
+        insertCellAt("code", idx + 1, "", true);
+      } else if (advance === "next") {
+        const idx = docRef.current.cells.findIndex((c) => c.id === cell.id);
+        const next = docRef.current.cells[idx + 1];
+        if (next) {
+          setActiveCellId(next.id);
+          setEditCellId(next.cell_type === "code" ? next.id : null);
+        } else {
+          insertCellAt("code", idx + 1, "", true);
+        }
+      }
     } catch (e) {
+      setKernelState("idle");
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setRunningCellId(null);
     }
   };
 
-  const runAll = async () => {
-    for (const c of doc.cells) {
-      if (c.cell_type === "code") await runCell(c);
+  const runRange = async (startIdx: number, endExclusive: number) => {
+    const slice = docRef.current.cells.slice(startIdx, endExclusive);
+    for (const c of slice) {
+      if (c.cell_type === "code") await runCell(c, "none");
+    }
+  };
+
+  const askAiFix = (cell: NotebookCell, trace: string) => {
+    const prompt = [
+      `Fix this ${doc.language} Jupyter notebook cell error:`,
+      "",
+      "```" + doc.language,
+      cell.source,
+      "```",
+      "",
+      "Traceback:",
+      "```",
+      trace,
+      "```",
+    ].join("\n");
+    if (hooks.onAskAi) {
+      hooks.onAskAi(prompt, tile.cwd ?? discovery?.cwd);
+      setStatus("Sent cell & traceback to Coding Agent");
+    } else {
+      void globalThis.navigator?.clipboard?.writeText(prompt).catch(() => {});
+      setStatus("Copied traceback prompt to clipboard");
+    }
+  };
+
+  // Jupyter Command-Mode keyboard shortcuts when focus is on the notebook container (not inside an input/textarea).
+  const handleNotebookKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    const inField = target &&
+      (target.tagName === "TEXTAREA" || target.tagName === "INPUT" ||
+        target.tagName === "SELECT");
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      void saveCurrent();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      setFindOpen((v) => !v);
+      return;
+    }
+    if (inField) return;
+
+    const cells = docRef.current.cells;
+    const activeIdx = Math.max(
+      0,
+      cells.findIndex((c) => c.id === activeCellId),
+    );
+    const active = cells[activeIdx];
+    const k = e.key.toLowerCase();
+
+    // Double-key chords: DD (delete), II (interrupt), 00 (restart)
+    const now = Date.now();
+    if (
+      chordRef.current && chordRef.current.key === k &&
+      now - chordRef.current.at < 700
+    ) {
+      chordRef.current = null;
+      if (k === "d" && active) {
+        e.preventDefault();
+        deleteCell(active.id);
+        return;
+      }
+      if (k === "i") {
+        e.preventDefault();
+        void interruptKernel();
+        return;
+      }
+      if (k === "0") {
+        e.preventDefault();
+        void restartKernel();
+        return;
+      }
+    }
+    if (k === "d" || k === "i" || k === "0") {
+      chordRef.current = { key: k, at: now };
+      return;
+    }
+    chordRef.current = null;
+
+    if (e.key === "ArrowDown" || k === "j") {
+      e.preventDefault();
+      const next = cells[Math.min(cells.length - 1, activeIdx + 1)];
+      if (next) setActiveCellId(next.id);
+    } else if (e.key === "ArrowUp" || k === "k") {
+      e.preventDefault();
+      const prev = cells[Math.max(0, activeIdx - 1)];
+      if (prev) setActiveCellId(prev.id);
+    } else if (e.key === "Enter" && active) {
+      e.preventDefault();
+      if (e.shiftKey) void runCell(active, "next");
+      else if (e.ctrlKey || e.metaKey) void runCell(active, "none");
+      else setEditCellId(active.id);
+    } else if (k === "a") {
+      e.preventDefault();
+      insertCellAt("code", activeIdx, "", false);
+    } else if (k === "b") {
+      e.preventDefault();
+      insertCellAt("code", activeIdx + 1, "", false);
+    } else if (k === "m" && e.shiftKey) {
+      e.preventDefault();
+      mergeWithBelow(activeIdx);
+    } else if (k === "m" && active) {
+      e.preventDefault();
+      setCellType(active.id, "markdown");
+    } else if (k === "y" && active) {
+      e.preventDefault();
+      setCellType(active.id, "code");
+    } else if (k === "z") {
+      e.preventDefault();
+      undoDelete();
+    } else if (k === "c" && active) {
+      e.preventDefault();
+      setClipboardCell(active);
+      setStatus("Copied cell");
+    } else if (k === "x" && active) {
+      e.preventDefault();
+      setClipboardCell(active);
+      deleteCell(active.id);
+    } else if (k === "v" && clipboardCell) {
+      e.preventDefault();
+      insertCellAt(
+        clipboardCell.cell_type,
+        activeIdx + 1,
+        clipboardCell.source,
+        false,
+      );
+      setStatus("Pasted cell below");
+    } else if (k === "o" && active) {
+      e.preventDefault();
+      setCollapsedOut((m) => ({ ...m, [active.id]: !m[active.id] }));
+    } else if (k === "l") {
+      e.preventDefault();
+      setShowLineNumbers((v) => !v);
     }
   };
 
@@ -357,9 +627,20 @@ export function JupyterTileBody(props: {
   });
 
   const setTab = (next: JupyterTab) => hooks.onChange(id, { tab: next });
+  const activeIdx = doc.cells.findIndex((c) => c.id === activeCellId);
+  const fq = findQuery.trim().toLowerCase();
+  const findMatches = fq
+    ? doc.cells.filter((c) => c.source.toLowerCase().includes(fq)).length
+    : 0;
 
   return (
-    <div class="jup-tile" data-testid="jupyter-tile">
+    <div
+      ref={nbRootRef}
+      class="jup-tile"
+      data-testid="jupyter-tile"
+      tabIndex={-1}
+      onKeyDown={handleNotebookKeyDown}
+    >
       <div class="jup-bar">
         <div class="jup-tabs" role="tablist">
           <button
@@ -394,6 +675,14 @@ export function JupyterTileBody(props: {
           </button>
         </div>
         <div class="jup-bar-right">
+          <span
+            class={`jup-kernel-pill is-${kernelState}`}
+            data-testid="jup-kernel-status"
+            title={`Stateful kernel session (${doc.kernelDisplayName})`}
+          >
+            <span class="jup-kernel-dot" aria-hidden="true" />
+            {kernelState === "busy" ? "Busy" : "Idle"}
+          </span>
           {discovery && discovery.kernels.length > 0 && (
             <select
               class="jup-select"
@@ -410,6 +699,7 @@ export function JupyterTileBody(props: {
                     kernelDisplayName: k.displayName,
                     language: k.language,
                   }));
+                  void restartKernel();
                   setDirty(true);
                 }
               }}
@@ -487,15 +777,17 @@ export function JupyterTileBody(props: {
               class="btn-quiet"
               data-testid="jup-new-nb"
               onClick={() => {
-                setDoc(
-                  createEmptyNotebook(
-                    doc.kernelName,
-                    doc.kernelDisplayName,
-                    doc.language,
-                  ),
+                const nb = createEmptyNotebook(
+                  doc.kernelName,
+                  doc.kernelDisplayName,
+                  doc.language,
                 );
+                setDoc(nb);
+                setActiveCellId(nb.cells[0]?.id ?? null);
+                setEditCellId(null);
                 setDirty(true);
                 hooks.onChange(id, { notebookPath: undefined });
+                void restartKernel();
                 setStatus("Created new unsaved notebook");
               }}
             >
@@ -506,16 +798,40 @@ export function JupyterTileBody(props: {
               class="btn-quiet jup-btn-accent"
               data-testid="jup-run-all"
               onClick={() =>
-                void runAll()}
+                void runRange(0, doc.cells.length)}
             >
               ▶ Run All
             </button>
             <button
               type="button"
               class="btn-quiet"
-              data-testid="jup-add-code"
+              data-testid="jup-interrupt"
+              title="Interrupt running kernel (Command mode: II)"
+              disabled={kernelState !== "busy"}
               onClick={() =>
-                addCell("code")}
+                void interruptKernel()}
+            >
+              ■ Stop
+            </button>
+            <button
+              type="button"
+              class="btn-quiet"
+              data-testid="jup-restart"
+              title="Restart stateful kernel & clear memory (Command mode: 00)"
+              onClick={() => void restartKernel()}
+            >
+              ↻ Restart
+            </button>
+            <button
+              type="button"
+              class="btn-quiet"
+              data-testid="jup-add-code"
+              title="Add code cell (Command mode: B)"
+              onClick={() =>
+                insertCellAt(
+                  "code",
+                  activeIdx >= 0 ? activeIdx + 1 : undefined,
+                )}
             >
               + Code
             </button>
@@ -523,10 +839,57 @@ export function JupyterTileBody(props: {
               type="button"
               class="btn-quiet"
               data-testid="jup-add-md"
-              onClick={() => addCell("markdown")}
+              onClick={() =>
+                insertCellAt(
+                  "markdown",
+                  activeIdx >= 0 ? activeIdx + 1 : undefined,
+                )}
             >
               + Markdown
             </button>
+            <button
+              type="button"
+              class={`btn-quiet${showToc ? " jup-btn-accent" : ""}`}
+              data-testid="jup-toggle-toc"
+              title="Toggle Markdown Table of Contents outline"
+              onClick={() => setShowToc((v) => !v)}
+            >
+              Outline
+            </button>
+            <button
+              type="button"
+              class={`btn-quiet${showVars ? " jup-btn-accent" : ""}`}
+              data-testid="jup-toggle-vars"
+              title="Toggle live Variable Explorer"
+              onClick={() => {
+                setShowVars((v) => {
+                  if (!v) void refreshVariables();
+                  return !v;
+                });
+              }}
+            >
+              Vars ({variables.length})
+            </button>
+            <button
+              type="button"
+              class={`btn-quiet${findOpen ? " jup-btn-accent" : ""}`}
+              data-testid="jup-toggle-find"
+              title="Find in notebook (⌘F)"
+              onClick={() => setFindOpen((v) => !v)}
+            >
+              Find
+            </button>
+            {undoStack.length > 0 && (
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="jup-undo-delete"
+                title="Undo last deleted cell (Command mode: Z)"
+                onClick={undoDelete}
+              >
+                Undo ({undoStack.length})
+              </button>
+            )}
             <button
               type="button"
               class="btn-quiet"
@@ -564,136 +927,330 @@ export function JupyterTileBody(props: {
             </button>
           </div>
 
-          <div class="jup-cells" data-testid="jup-cells">
-            {doc.cells.map((cell, idx) => {
-              const isRunning = runningCellId === cell.id;
-              return (
-                <div
-                  key={cell.id}
-                  class={`jup-cell is-${cell.cell_type}${
-                    isRunning ? " is-running" : ""
-                  }`}
-                  data-testid="jup-cell"
-                  data-cell-type={cell.cell_type}
-                >
-                  <div class="jup-cell-head">
-                    <span class="jup-cell-tag">
-                      {cell.cell_type === "code"
-                        ? `[${
-                          isRunning ? "*" : (cell.execution_count ?? " ")
-                        }] ${doc.language}`
-                        : cell.cell_type}
-                    </span>
-                    <div class="jup-cell-acts">
-                      {cell.cell_type === "code" && (
-                        <button
-                          type="button"
-                          class="jup-act-btn is-run"
-                          data-testid="jup-cell-run"
-                          disabled={isRunning}
-                          title="Run cell (Shift+Enter)"
-                          onClick={() => void runCell(cell)}
+          {findOpen && (
+            <div class="jup-find-bar" data-testid="jup-find-bar">
+              <input
+                type="text"
+                class="jup-input"
+                placeholder="Search across all cells…"
+                autoFocus
+                value={findQuery}
+                onInput={(e) =>
+                  setFindQuery((e.currentTarget as HTMLInputElement).value)}
+              />
+              <span class="jup-find-count">
+                {fq ? `${findMatches} matching cell(s)` : "Type to filter"}
+              </span>
+              <button
+                type="button"
+                class="jup-act-btn"
+                onClick={() => {
+                  setFindOpen(false);
+                  setFindQuery("");
+                }}
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          <div class="jup-nb-body">
+            {showToc && (
+              <JupyterTocPanel
+                items={tocItems}
+                activeCellId={activeCellId}
+                onSelect={(cid) => {
+                  setActiveCellId(cid);
+                  const el = nbRootRef.current?.querySelector(
+                    `[data-cell-id="${cid}"]`,
+                  );
+                  el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                }}
+                onClose={() => setShowToc(false)}
+              />
+            )}
+
+            <div class="jup-cells" data-testid="jup-cells">
+              {doc.cells.map((cell, idx) => {
+                const isRunning = runningCellId === cell.id;
+                const isActive = activeCellId === cell.id;
+                const isEditing = editCellId === cell.id;
+                const matchesFind = fq &&
+                  cell.source.toLowerCase().includes(fq);
+                return (
+                  <div
+                    key={cell.id}
+                    data-cell-id={cell.id}
+                    class={`jup-cell is-${cell.cell_type}${
+                      isRunning ? " is-running" : ""
+                    }${isActive ? " is-active" : ""}${
+                      isEditing ? " is-editing" : ""
+                    }${matchesFind ? " is-match" : ""}`}
+                    data-testid="jup-cell"
+                    data-cell-type={cell.cell_type}
+                    onClick={() => setActiveCellId(cell.id)}
+                    onDragOver={(e: { preventDefault(): void }) => {
+                      if (dragCellId && dragCellId !== cell.id) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onDrop={(e: { preventDefault(): void }) => {
+                      e.preventDefault();
+                      if (!dragCellId || dragCellId === cell.id) return;
+                      const from = doc.cells.findIndex((c) =>
+                        c.id === dragCellId
+                      );
+                      if (from >= 0) moveCell(from, idx);
+                      setDragCellId(null);
+                    }}
+                  >
+                    <div class="jup-cell-head">
+                      <div class="jup-cell-head-left">
+                        <span
+                          class="jup-drag-grip"
+                          draggable
+                          title="Drag to reorder cell"
+                          onDragStart={() => setDragCellId(cell.id)}
+                          onDragEnd={() => setDragCellId(null)}
                         >
-                          ▶ Run
-                        </button>
-                      )}
-                      {cell.cell_type === "markdown" && (
+                          ⋮⋮
+                        </span>
+                        <span class="jup-cell-tag">
+                          {cell.cell_type === "code"
+                            ? `[${
+                              isRunning ? "*" : (cell.execution_count ?? " ")
+                            }] ${doc.language}`
+                            : cell.cell_type}
+                        </span>
+                      </div>
+                      <div class="jup-cell-acts">
+                        {cell.cell_type === "code" && (
+                          <>
+                            <button
+                              type="button"
+                              class="jup-act-btn is-run"
+                              data-testid="jup-cell-run"
+                              disabled={isRunning}
+                              title="Run cell (Shift+Enter)"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void runCell(cell, "none");
+                              }}
+                            >
+                              ▶ Run
+                            </button>
+                            <button
+                              type="button"
+                              class="jup-act-btn"
+                              title="Run all cells above"
+                              disabled={idx === 0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void runRange(0, idx);
+                              }}
+                            >
+                              ▲ Run Above
+                            </button>
+                            <button
+                              type="button"
+                              class="jup-act-btn"
+                              title="Run this cell and all cells below"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void runRange(idx, doc.cells.length);
+                              }}
+                            >
+                              ▼ Below
+                            </button>
+                          </>
+                        )}
+                        {cell.cell_type === "markdown" && (
+                          <button
+                            type="button"
+                            class="jup-act-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditCellId(isEditing ? null : cell.id);
+                            }}
+                          >
+                            {isEditing ? "Preview" : "Edit"}
+                          </button>
+                        )}
                         <button
                           type="button"
                           class="jup-act-btn"
-                          onClick={() =>
-                            setEditingMdId(
-                              editingMdId === cell.id ? null : cell.id,
-                            )}
+                          title={cell.cell_type === "code"
+                            ? "Convert to Markdown (M)"
+                            : "Convert to Code (Y)"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCellType(
+                              cell.id,
+                              cell.cell_type === "code" ? "markdown" : "code",
+                            );
+                          }}
                         >
-                          {editingMdId === cell.id ? "Done" : "Edit"}
+                          {cell.cell_type === "code" ? "MD" : "Code"}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        class="jup-act-btn"
-                        title="Move cell up"
-                        disabled={idx === 0}
-                        onClick={() => moveCell(idx, -1)}
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        class="jup-act-btn"
-                        title="Move cell down"
-                        disabled={idx === doc.cells.length - 1}
-                        onClick={() => moveCell(idx, 1)}
-                      >
-                        ↓
-                      </button>
-                      <button
-                        type="button"
-                        class="jup-act-btn"
-                        title="Add code cell below"
-                        onClick={() => addCell("code", idx)}
-                      >
-                        +
-                      </button>
-                      <button
-                        type="button"
-                        class="jup-act-btn is-danger"
-                        title="Delete cell"
-                        onClick={() => deleteCell(cell.id)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  </div>
-                  {cell.cell_type === "markdown" && editingMdId !== cell.id
-                    ? (
-                      <div
-                        class="jup-md-preview"
-                        onDoubleClick={() => setEditingMdId(cell.id)}
-                      >
-                        {cell.source.split("\n").map((line, li) => {
-                          if (line.startsWith("### ")) {
-                            return <h4 key={li}>{line.slice(4)}</h4>;
-                          }
-                          if (line.startsWith("## ")) {
-                            return <h3 key={li}>{line.slice(3)}</h3>;
-                          }
-                          if (line.startsWith("# ")) {
-                            return <h2 key={li}>{line.slice(2)}</h2>;
-                          }
-                          return <p key={li}>{line || "\u00A0"}</p>;
-                        })}
+                        <button
+                          type="button"
+                          class="jup-act-btn"
+                          title="Merge with cell below (Shift+M)"
+                          disabled={idx === doc.cells.length - 1}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            mergeWithBelow(idx);
+                          }}
+                        >
+                          ⤓
+                        </button>
+                        <button
+                          type="button"
+                          class="jup-act-btn"
+                          title="Move cell up"
+                          disabled={idx === 0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            moveCell(idx, idx - 1);
+                          }}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          class="jup-act-btn"
+                          title="Move cell down"
+                          disabled={idx === doc.cells.length - 1}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            moveCell(idx, idx + 1);
+                          }}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          class="jup-act-btn"
+                          title="Insert code cell below (B)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            insertCellAt("code", idx + 1);
+                          }}
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          class="jup-act-btn is-danger"
+                          title="Delete cell (DD)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteCell(cell.id);
+                          }}
+                        >
+                          ×
+                        </button>
                       </div>
-                    )
-                    : (
-                      <textarea
-                        class="jup-cell-editor"
-                        data-testid="jup-cell-editor"
-                        rows={Math.max(
-                          2,
-                          Math.min(18, cell.source.split("\n").length + 1),
-                        )}
-                        value={cell.source}
-                        onInput={(e) => {
-                          const v =
-                            (e.currentTarget as HTMLTextAreaElement).value;
-                          updateCell(cell.id, (c) => ({ ...c, source: v }));
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && e.shiftKey) {
-                            e.preventDefault();
-                            if (cell.cell_type === "code") void runCell(cell);
-                            else setEditingMdId(null);
-                          }
-                        }}
+                    </div>
+
+                    {cell.cell_type === "markdown" && !isEditing
+                      ? (
+                        <div
+                          class="jup-md-preview"
+                          onDoubleClick={() => {
+                            setActiveCellId(cell.id);
+                            setEditCellId(cell.id);
+                          }}
+                        >
+                          <JupyterMarkdown
+                            text={cell.source}
+                            onOpenUrl={(u) => hooks.onOpenWebUrl(u)}
+                          />
+                        </div>
+                      )
+                      : (
+                        <JupyterCodeCell
+                          value={cell.source}
+                          language={doc.language}
+                          cellType={cell.cell_type}
+                          showLineNumbers={showLineNumbers}
+                          autoFocus={isEditing}
+                          onChange={(v) =>
+                            updateCell(cell.id, (c) => ({ ...c, source: v }))}
+                          onFocus={() => {
+                            setActiveCellId(cell.id);
+                            setEditCellId(cell.id);
+                          }}
+                          onEscape={() => {
+                            setEditCellId(null);
+                            nbRootRef.current?.focus();
+                          }}
+                          onRunAdvance={() => void runCell(cell, "next")}
+                          onRunStay={() => void runCell(cell, "none")}
+                          onRunInsertBelow={() => void runCell(cell, "insert")}
+                          onSplitAt={(off) => splitCellAt(idx, off)}
+                          onComplete={(code, cursor) =>
+                            hooks.backend.completeCode({
+                              sessionId,
+                              language: doc.language,
+                              kernelName: doc.kernelName,
+                              code,
+                              cursor,
+                            })}
+                        />
+                      )}
+
+                    {cell.cell_type === "code" && (
+                      <CellOutputs
+                        outputs={cell.outputs}
+                        collapsed={Boolean(collapsedOut[cell.id])}
+                        durationMs={durations[cell.id]}
+                        onToggleCollapse={() =>
+                          setCollapsedOut((m) => ({
+                            ...m,
+                            [cell.id]: !m[cell.id],
+                          }))}
+                        onClear={() =>
+                          updateCell(cell.id, (c) => ({
+                            ...c,
+                            outputs: [],
+                            execution_count: null,
+                          }))}
+                        onOpenUrl={(u) => hooks.onOpenWebUrl(u)}
+                        onFixError={(trace) => askAiFix(cell, trace)}
                       />
                     )}
-                  {cell.cell_type === "code" && (
-                    <CellOutputs outputs={cell.outputs} />
-                  )}
-                </div>
-              );
-            })}
+                  </div>
+                );
+              })}
+
+              <div class="jup-shortcuts-hint">
+                <span>
+                  <strong>Edit:</strong> <code>Shift+↵</code> run &amp; next ·
+                  {" "}
+                  <code>⌘/Ctrl+↵</code> run · <code>Tab</code> complete ·{" "}
+                  <code>Ctrl+Shift+-</code> split · <code>Esc</code>{" "}
+                  command mode
+                </span>
+                <span>
+                  <strong>Command:</strong> <code>A</code>/<code>B</code>{" "}
+                  insert · <code>DD</code> delete · <code>Z</code> undo ·{" "}
+                  <code>M</code>/<code>Y</code> md/code · <code>O</code>{" "}
+                  fold output · <code>L</code> line # · <code>II</code> stop ·
+                  {" "}
+                  <code>00</code> restart
+                </span>
+              </div>
+            </div>
+
+            {showVars && (
+              <JupyterVariablesPanel
+                variables={variables}
+                kernelLabel={doc.kernelDisplayName}
+                onRefresh={() => void refreshVariables()}
+                onClose={() => setShowVars(false)}
+              />
+            )}
           </div>
         </div>
       )}
@@ -875,7 +1432,7 @@ export function JupyterTileBody(props: {
                   hooks.onOpenWebUrl(u);
                 }}
               >
-                Open JupyterHub
+                Open JupyterHub in Web Tile
               </button>
             </div>
           </section>
@@ -885,12 +1442,12 @@ export function JupyterTileBody(props: {
       {tab === "ssh" && (
         <div class="jup-panel" data-testid="jup-ssh-view">
           <section class="jup-card">
-            <h3>One-Click Remote GPU JupyterLab (SSH Tunnel)</h3>
+            <h3>One-Click Remote GPU Cluster (SSH Port Forward)</h3>
             <p class="jup-hint">
-              Opens an SSH port-forwarded terminal running{" "}
-              <code>jupyter lab --no-browser</code>{" "}
-              on a university Slurm/GPU node—no manual <code>ssh -L</code>{" "}
-              flags needed.
+              Opens an SSH tunnel to your university GPU node or Slurm login
+              host, launches remote{" "}
+              <code>jupyter lab --no-browser</code>, and forwards it cleanly to
+              localhost so you can open it in a Web Tile.
             </p>
             <div class="jup-ssh-grid">
               <label class="jup-field">

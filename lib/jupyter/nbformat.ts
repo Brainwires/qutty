@@ -73,11 +73,31 @@ export interface JupyterDiscovery {
   readonly checkedAt: number;
 }
 
+export interface JupyterVariable {
+  readonly name: string;
+  readonly type: string;
+  readonly value: string;
+  readonly shape?: string;
+}
+
+export interface JupyterCompletionResult {
+  readonly matches: readonly string[];
+  readonly replaceStart: number;
+}
+
+export interface NotebookTocItem {
+  readonly cellId: string;
+  readonly cellIndex: number;
+  readonly level: number;
+  readonly text: string;
+}
+
 export interface JupyterExecuteResult {
   readonly ok: boolean;
   readonly executionCount: number;
   readonly durationMs: number;
   readonly outputs: readonly NotebookOutput[];
+  readonly variables?: readonly JupyterVariable[];
   readonly error?: string;
 }
 
@@ -644,4 +664,64 @@ export function summarizeNotebookDiff(
   }
 
   return { blocks, skippedNoise };
+}
+
+/**
+ * Extract Markdown heading items (`#` through `####`) from a notebook's cells to power the
+ * interactive Table of Contents sidebar.
+ */
+export function extractNotebookToc(
+  cells: readonly NotebookCell[],
+): NotebookTocItem[] {
+  const items: NotebookTocItem[] = [];
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i];
+    if (cell.cell_type !== "markdown") continue;
+    let inFence = false;
+    for (const raw of cell.source.split("\n")) {
+      if (/^\s*```/.test(raw)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const m = /^(#{1,4})\s+(.+?)\s*#*$/.exec(raw.trim());
+      if (m) {
+        items.push({
+          cellId: cell.id,
+          cellIndex: i,
+          level: m[1].length,
+          text: m[2].replace(/[*_`~]/g, "").trim(),
+        });
+      }
+    }
+  }
+  return items;
+}
+
+/**
+ * Sanitize untrusted `text/html` notebook outputs (such as Pandas DataFrames, SymPy tables, or
+ * styled HTML) so they render cleanly in Qutty without script execution or external resource
+ * hijacking.
+ */
+export function sanitizeHtmlOutput(raw: string): string {
+  return raw
+    // Strip dangerous container tags and their contents.
+    .replace(
+      /<\s*(script|iframe|object|embed|applet|form|meta|link|base|noscript)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
+      "",
+    )
+    .replace(
+      /<\s*(script|iframe|object|embed|applet|form|meta|link|base|input|button|textarea|select)\b[^>]*\/?>/gi,
+      "",
+    )
+    // Strip inline event handlers (onclick=..., onload=..., etc.).
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    // Neutralize javascript:/vbscript:/data:text/html URLs in href/src/xlink:href.
+    .replace(
+      /\b(href|src|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi,
+      '$1="#"',
+    )
+    // Remove @import or expression() inside <style> blocks (Pandas uses <style scoped>).
+    .replace(/@import\b[^;]+;?/gi, "")
+    .replace(/expression\s*\([^)]*\)/gi, "");
 }

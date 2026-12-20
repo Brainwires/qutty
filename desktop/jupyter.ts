@@ -15,15 +15,18 @@ import { programPath, resolveProgram } from "./pty.ts";
 import { writeFileAtomic } from "./libc.ts";
 import {
   extractJupyterLaunchUrl,
+  type JupyterCompletionResult,
   type JupyterDiscovery,
   type JupyterExecuteResult,
   type JupyterKernelSpec,
   type JupyterRunningServer,
+  type JupyterVariable,
   type NotebookOutput,
   parseJupyterServerList,
   parseKernelspecList,
   parseNotebook,
 } from "../lib/jupyter/nbformat.ts";
+import { KernelSessionManager, resolveKernelKind } from "./jupyter-kernels.ts";
 
 const dec = new TextDecoder();
 const enc = new TextEncoder();
@@ -36,25 +39,6 @@ interface ManagedServer {
   child: Deno.ChildProcess;
   info: JupyterRunningServer;
 }
-
-const PY_CELL_WRAPPER = `
-import io, json, sys, traceback, contextlib
-code = sys.stdin.read()
-out_buf, err_buf = io.StringIO(), io.StringIO()
-res = {"stdout": "", "stderr": "", "error": None}
-try:
-    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-        exec(compile(code, "<qutty-cell>", "exec"), {"__name__": "__main__"})
-except BaseException as e:
-    res["error"] = {
-        "ename": type(e).__name__,
-        "evalue": str(e),
-        "traceback": traceback.format_exc().splitlines(),
-    }
-res["stdout"] = out_buf.getvalue()
-res["stderr"] = err_buf.getvalue()
-sys.stdout.write("__QUTTY_JUPYTER_JSON__" + json.dumps(res))
-`;
 
 async function runQuick(
   bin: string,
@@ -121,6 +105,7 @@ async function scanNotebooks(root: string): Promise<string[]> {
 
 export class JupyterService {
   #managed = new Map<string, ManagedServer>();
+  #kernels = new KernelSessionManager();
   #nextId = 0;
 
   async #detectTools(): Promise<{
@@ -418,9 +403,33 @@ export class JupyterService {
 
   stopAll(): void {
     for (const id of [...this.#managed.keys()]) this.stopServer(id);
+    this.#kernels.stopAll();
+  }
+
+  interruptKernel(sessionId: string): { ok: boolean } {
+    return this.#kernels.interrupt(sessionId);
+  }
+
+  restartKernel(sessionId: string): { ok: boolean } {
+    return this.#kernels.restart(sessionId);
+  }
+
+  listVariables(sessionId: string): Promise<JupyterVariable[]> {
+    return this.#kernels.listVariables(sessionId);
+  }
+
+  completeCode(opts: {
+    sessionId: string;
+    language: string;
+    kernelName?: string;
+    code: string;
+    cursor: number;
+  }): Promise<JupyterCompletionResult> {
+    return this.#kernels.complete(opts);
   }
 
   async executeCell(opts: {
+    sessionId?: string;
     code: string;
     language: string;
     kernelName?: string;
@@ -430,136 +439,22 @@ export class JupyterService {
     const start = Date.now();
     const lang = (opts.language || "python").toLowerCase();
     const cwd = opts.cwd?.trim() || undefined;
+    const persistentKind = resolveKernelKind(lang, opts.kernelName);
 
-    if (lang === "python") {
-      const py = (await resolveProgram("python3")) ??
-        (await resolveProgram("python"));
-      if (!py) {
-        return {
-          ok: false,
-          executionCount: opts.executionCount,
-          durationMs: Date.now() - start,
-          outputs: [{
-            output_type: "error",
-            ename: "KernelNotFound",
-            evalue: "python3 not found on PATH",
-            traceback: ["Install Python 3 or activate a virtualenv."],
-          }],
-          error: "python3 not found on PATH",
-        };
-      }
-      try {
-        const child = new Deno.Command(py, {
-          args: ["-u", "-c", PY_CELL_WRAPPER],
-          ...(cwd ? { cwd } : {}),
-          env: { PATH: programPath(py), PYTHONIOENCODING: "utf-8" },
-          stdin: "piped",
-          stdout: "piped",
-          stderr: "piped",
-          signal: AbortSignal.timeout(30_000),
-        }).spawn();
-        const w = child.stdin.getWriter();
-        await w.write(enc.encode(opts.code));
-        await w.close();
-        const res = await child.output();
-        const rawOut = dec.decode(res.stdout);
-        const rawErr = dec.decode(res.stderr);
-        const marker = "__QUTTY_JUPYTER_JSON__";
-        const idx = rawOut.lastIndexOf(marker);
-        const outputs: NotebookOutput[] = [];
-        if (idx >= 0) {
-          const parsed = JSON.parse(rawOut.slice(idx + marker.length)) as {
-            stdout?: string;
-            stderr?: string;
-            error?:
-              | { ename: string; evalue: string; traceback: string[] }
-              | null;
-          };
-          if (parsed.stdout) {
-            outputs.push({
-              output_type: "stream",
-              name: "stdout",
-              text: parsed.stdout,
-            });
-          }
-          if (parsed.stderr) {
-            outputs.push({
-              output_type: "stream",
-              name: "stderr",
-              text: parsed.stderr,
-            });
-          }
-          if (parsed.error) {
-            outputs.push({
-              output_type: "error",
-              ename: parsed.error.ename,
-              evalue: parsed.error.evalue,
-              traceback: parsed.error.traceback,
-            });
-          }
-          return {
-            ok: !parsed.error,
-            executionCount: opts.executionCount,
-            durationMs: Date.now() - start,
-            outputs,
-            ...(parsed.error ? { error: parsed.error.evalue } : {}),
-          };
-        }
-        if (rawOut) {
-          outputs.push({ output_type: "stream", name: "stdout", text: rawOut });
-        }
-        if (rawErr) {
-          outputs.push({ output_type: "stream", name: "stderr", text: rawErr });
-        }
-        return {
-          ok: res.success,
-          executionCount: opts.executionCount,
-          durationMs: Date.now() - start,
-          outputs,
-        };
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        return {
-          ok: false,
-          executionCount: opts.executionCount,
-          durationMs: Date.now() - start,
-          outputs: [{
-            output_type: "error",
-            ename: "ExecutionError",
-            evalue: msg,
-            traceback: [msg],
-          }],
-          error: msg,
-        };
-      }
+    if (persistentKind) {
+      return await this.#kernels.execute({
+        sessionId: opts.sessionId?.trim() || `default-${persistentKind}`,
+        kind: persistentKind,
+        code: opts.code,
+        cwd,
+        executionCount: opts.executionCount,
+      });
     }
 
-    // Denext (TypeScript), Deno (TypeScript), Node.js (JavaScript), R via Rscript, or Bash/Sh.
-    const wantDenext = opts.kernelName === "denext";
-    const wantNode = !wantDenext && (
-      opts.kernelName === "nodejs" ||
-      opts.kernelName === "javascript" ||
-      opts.kernelName === "ijavascript" ||
-      (lang === "javascript" && opts.kernelName !== "deno")
-    );
-    let runtimeSpec: { cmd: string; args: string[] };
-    if (wantDenext) {
-      const denextCli = await resolveProgram("denext");
-      runtimeSpec = denextCli
-        ? { cmd: "denext", args: ["deno", "eval", "--no-lock", opts.code] }
-        : { cmd: "deno", args: ["eval", "--no-lock", opts.code] };
-    } else if (wantNode) {
-      runtimeSpec = { cmd: "node", args: ["-e", opts.code] };
-    } else if (
-      lang === "typescript" || lang === "javascript" ||
-      opts.kernelName === "deno"
-    ) {
-      runtimeSpec = { cmd: "deno", args: ["eval", "--no-lock", opts.code] };
-    } else if (lang === "r") {
-      runtimeSpec = { cmd: "Rscript", args: ["-e", opts.code] };
-    } else {
-      runtimeSpec = { cmd: "bash", args: ["-c", opts.code] };
-    }
+    // Stateless fallback for R via Rscript or Bash/Sh.
+    const runtimeSpec = lang === "r"
+      ? { cmd: "Rscript", args: ["-e", opts.code] }
+      : { cmd: "bash", args: ["-c", opts.code] };
 
     const bin = await resolveProgram(runtimeSpec.cmd);
     if (!bin) {
@@ -628,13 +523,36 @@ const stopServerInput = objectSchema<{ id: string }>((v, issues) => ({
   id: str(v, "id", issues, 64),
 }));
 
+const sessionIdInput = objectSchema<{ sessionId: string }>((v, issues) => ({
+  sessionId: str(v, "sessionId", issues, 128),
+}));
+
+const completeCodeInput = objectSchema<{
+  sessionId: string;
+  language: string;
+  kernelName?: string;
+  code: string;
+  cursor: number;
+}>((v, issues) => ({
+  sessionId: str(v, "sessionId", issues, 128),
+  language: str(v, "language", issues, 64),
+  kernelName: optStr(v, "kernelName", issues, 64),
+  code: str(v, "code", issues, 512 * 1024),
+  cursor: typeof v.cursor === "number" && Number.isInteger(v.cursor) &&
+      v.cursor >= 0
+    ? v.cursor
+    : 0,
+}));
+
 const executeCellInput = objectSchema<{
+  sessionId?: string;
   code: string;
   language: string;
   kernelName?: string;
   cwd?: string;
   executionCount: number;
 }>((v, issues) => ({
+  sessionId: optStr(v, "sessionId", issues, 128),
   code: str(v, "code", issues, 512 * 1024),
   language: str(v, "language", issues, 64),
   kernelName: optStr(v, "kernelName", issues, 64),
@@ -683,11 +601,40 @@ export default defineDesktopExtension({
       handler: (args: unknown) =>
         service.executeCell(
           args as {
+            sessionId?: string;
             code: string;
             language: string;
             kernelName?: string;
             cwd?: string;
             executionCount: number;
+          },
+        ),
+    },
+    interruptKernel: {
+      input: sessionIdInput,
+      handler: (args: unknown) =>
+        service.interruptKernel((args as { sessionId: string }).sessionId),
+    },
+    restartKernel: {
+      input: sessionIdInput,
+      handler: (args: unknown) =>
+        service.restartKernel((args as { sessionId: string }).sessionId),
+    },
+    listVariables: {
+      input: sessionIdInput,
+      handler: (args: unknown) =>
+        service.listVariables((args as { sessionId: string }).sessionId),
+    },
+    completeCode: {
+      input: completeCodeInput,
+      handler: (args: unknown) =>
+        service.completeCode(
+          args as {
+            sessionId: string;
+            language: string;
+            kernelName?: string;
+            code: string;
+            cursor: number;
           },
         ),
     },
