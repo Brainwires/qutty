@@ -21520,3 +21520,266 @@ textarea.agent-input::placeholder {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* --- alpha.3 Brainwires Studio salvage: Artifacts, Rich MCP Cards, Catalog, Security & Private RAG --- */
+
+.agent-text-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.agent-artifact-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.agent-artifact-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.03));
+  overflow: hidden;
+}
+
+.agent-artifact-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.agent-artifact-title {
+  font-weight: 600;
+}
+
+.agent-artifact-iframe {
+  width: 100%;
+  height: 280px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: #0f1419;
+}
+
+.mcp-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.03));
+  margin-top: 6px;
+  overflow: hidden;
+}
+
+.mcp-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.mcp-card-badge {
+  font-weight: 600;
+  color: var(--accent, #3dd68c);
+}
+
+.mcp-card-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mcp-card-svg {
+  padding: 10px;
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+.mcp-card-svg svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.mcp-card-iframe {
+  width: 100%;
+  height: 260px;
+  border: 0;
+  background: #fff;
+}
+
+.mcp-card-table-wrap {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.mcp-card-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.mcp-card-table th,
+.mcp-card-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mcp-sort-btn {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+.mcp-rag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+}
+
+.mcp-rag-hit {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.mcp-rag-hit-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.mcp-rag-hit-text {
+  white-space: pre-wrap;
+  line-height: 1.4;
+}
+
+.mcp-compute-box {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mcp-compute-val {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--accent, #3dd68c);
+}
+
+.mcp-gh-box {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-gh-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mcp-gh-state {
+  font-size: 11px;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.mcp-gh-state.is-open {
+  color: #3dd68c;
+  border-color: #3dd68c;
+}
+
+.mcp-gh-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.mcp-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.mcp-catalog-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.mcp-catalog-head,
+.mcp-catalog-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mcp-srv-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-policy-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  margin-left: 16px;
+  border-left: 2px solid var(--accent, #3dd68c);
+  font-size: 12px;
+}
+
+.mcp-audit-box {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+.mcp-audit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mcp-audit-row .is-ok {
+  color: #3dd68c;
+}
+
+.mcp-audit-row .is-err {
+  color: #ff7b72;
+}

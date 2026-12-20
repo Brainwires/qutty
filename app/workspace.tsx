@@ -176,6 +176,7 @@ import {
   setActiveSpace,
   type SpacesState,
 } from "../lib/workspace/spaces.ts";
+import { artifactToPlaygroundPatch } from "../lib/agent/artifacts.ts";
 import {
   type EnvironmentRegistry,
   loadEnvRegistry,
@@ -2058,6 +2059,8 @@ function WorkspaceView() {
     speech,
     ...(capture ? { capture } : {}),
     openInEditor,
+    openArtifactInPlayground: (artifact) =>
+      openPlaygroundTile(artifactToPlaygroundPatch(artifact)),
     readTerminalContext: () => {
       const mgr = managerRef.current;
       if (!mgr) return null;

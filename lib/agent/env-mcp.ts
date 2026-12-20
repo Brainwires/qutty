@@ -8,6 +8,13 @@
  * @module
  */
 
+import {
+  appendMcpAuditEntry,
+  defaultMcpSecurityPolicy,
+  type McpAuditEntry,
+  type McpSecurityPolicy,
+} from "../mcp/security-policy.ts";
+
 const ENV_REGISTRY_STORAGE_KEY = "qutty.agent.envRegistry.v1";
 
 export type EnvMcpTransport = "stdio" | "http";
@@ -37,6 +44,10 @@ export interface EnvironmentRegistry {
   agentWebControl: boolean;
   servers: EnvMcpServer[];
   rules: EnvGlobalRule[];
+  /** Per-server MCP security policies keyed by server id (read-only, path globs, rate limits). */
+  securityPolicies?: Record<string, McpSecurityPolicy>;
+  /** Bounded audit log of MCP policy checks & invocations. */
+  auditLog?: McpAuditEntry[];
 }
 
 export const DEFAULT_ENV_REGISTRY: EnvironmentRegistry = {
@@ -123,6 +134,36 @@ export function removeEnvGlobalRule(
   id: string,
 ): EnvironmentRegistry {
   return { ...reg, rules: reg.rules.filter((r) => r.id !== id) };
+}
+
+export function getEnvMcpPolicy(
+  reg: EnvironmentRegistry,
+  serverId: string,
+): McpSecurityPolicy {
+  return reg.securityPolicies?.[serverId] ?? defaultMcpSecurityPolicy(serverId);
+}
+
+export function setEnvMcpPolicy(
+  reg: EnvironmentRegistry,
+  policy: McpSecurityPolicy,
+): EnvironmentRegistry {
+  return {
+    ...reg,
+    securityPolicies: {
+      ...(reg.securityPolicies ?? {}),
+      [policy.serverId]: policy,
+    },
+  };
+}
+
+export function recordEnvMcpAudit(
+  reg: EnvironmentRegistry,
+  entry: Omit<McpAuditEntry, "id" | "timestamp">,
+): EnvironmentRegistry {
+  return {
+    ...reg,
+    auditLog: appendMcpAuditEntry(reg.auditLog ?? [], entry, 200),
+  };
 }
 
 /** Export enabled environment MCP servers as standard `mcpServers` JSON (Claude/Codex/Gemini/Antigravity). */
@@ -232,6 +273,17 @@ export function parseEnvRegistry(
       agentWebControl: obj.agentWebControl === true,
       servers,
       rules,
+      ...(obj.securityPolicies && typeof obj.securityPolicies === "object"
+        ? {
+          securityPolicies: obj.securityPolicies as Record<
+            string,
+            McpSecurityPolicy
+          >,
+        }
+        : {}),
+      ...(Array.isArray(obj.auditLog)
+        ? { auditLog: obj.auditLog.slice(0, 200) as McpAuditEntry[] }
+        : {}),
     };
   } catch {
     return DEFAULT_ENV_REGISTRY;

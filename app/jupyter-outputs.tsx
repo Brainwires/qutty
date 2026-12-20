@@ -11,11 +11,8 @@ import {
   parseInline,
   parseMarkdown,
 } from "../lib/agent/markdown.ts";
-import {
-  type MathNode,
-  parseLatexMath,
-  splitMarkdownMath,
-} from "../lib/jupyter/math.ts";
+import { splitMarkdownMath } from "../lib/jupyter/math.ts";
+import { LatexMath as BaseLatexMath } from "./markdown.tsx";
 import {
   type NotebookOutput,
   sanitizeHtmlOutput,
@@ -25,75 +22,14 @@ import {
 // Offline LaTeX Math Renderer (pure JSX — zero raw HTML)
 // ---------------------------------------------------------------------------------------------
 
-function renderMathNodes(nodes: readonly MathNode[]): ReactNode[] {
-  return nodes.map((n, idx): ReactNode => {
-    switch (n.kind) {
-      case "text":
-        return (
-          <span
-            key={idx}
-            class={`jup-math-t${n.style ? ` is-${n.style}` : ""}`}
-          >
-            {n.value}
-          </span>
-        );
-      case "op":
-        return <span key={idx} class="jup-math-op">{n.value}</span>;
-      case "frac":
-        return (
-          <span key={idx} class="jup-math-frac">
-            <span class="jup-math-num">{renderMathNodes(n.num)}</span>
-            <span class="jup-math-den">{renderMathNodes(n.den)}</span>
-          </span>
-        );
-      case "sqrt":
-        return (
-          <span key={idx} class="jup-math-sqrt">
-            <span class="jup-math-rad">√</span>
-            <span class="jup-math-rad-body">{renderMathNodes(n.body)}</span>
-          </span>
-        );
-      case "sup":
-        return (
-          <span key={idx} class="jup-math-script">
-            {renderMathNodes(n.base)}
-            <sup class="jup-math-sup">{renderMathNodes(n.exp)}</sup>
-          </span>
-        );
-      case "sub":
-        return (
-          <span key={idx} class="jup-math-script">
-            {renderMathNodes(n.base)}
-            <sub class="jup-math-sub">{renderMathNodes(n.sub)}</sub>
-          </span>
-        );
-      case "subsup":
-        return (
-          <span key={idx} class="jup-math-script">
-            {renderMathNodes(n.base)}
-            <span class="jup-math-stack">
-              <sup class="jup-math-sup">{renderMathNodes(n.exp)}</sup>
-              <sub class="jup-math-sub">{renderMathNodes(n.sub)}</sub>
-            </span>
-          </span>
-        );
-    }
-  });
-}
-
 function LatexMath(props: { tex: string; display?: boolean }) {
-  const nodes = parseLatexMath(props.tex);
-  return props.display
-    ? (
-      <div class="jup-math-display" data-testid="jup-math-display">
-        {renderMathNodes(nodes)}
-      </div>
-    )
-    : (
-      <span class="jup-math-inline" data-testid="jup-math-inline">
-        {renderMathNodes(nodes)}
-      </span>
-    );
+  return (
+    <BaseLatexMath
+      tex={props.tex}
+      display={props.display}
+      testid={props.display ? "jup-math-display" : "jup-math-inline"}
+    />
+  );
 }
 
 // ---------------------------------------------------------------------------------------------

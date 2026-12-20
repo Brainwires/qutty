@@ -179,6 +179,11 @@ export const TILE_TOOLS = [
   "context_write",
   "context_delete",
   "context_export",
+  "rag_search",
+  "rag_list_docs",
+  "rag_add_doc",
+  "compute_eval",
+  "plot_svg",
 ] as const;
 
 /** The tools only the companion may call: they act on other tiles (and drive web tiles). */
