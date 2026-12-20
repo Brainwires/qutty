@@ -14,6 +14,13 @@ import {
   buildCatalogItem,
   type ProjectSkillsCatalog,
 } from "./skills-catalog.ts";
+import type { ProjectScript } from "../scm/worktree-include.ts";
+import type {
+  CheckpointCaptureRequest,
+  CheckpointRestoreRequest,
+  CheckpointRestoreResult,
+  TurnGitCheckpoint,
+} from "./checkpoints.ts";
 import {
   createDemoSharedContextEntries,
   type ImportContextResult,
@@ -29,6 +36,9 @@ export interface AgentProjectTools {
   cwd: string;
   gates: VerifyGateSpec[];
   catalog: ProjectSkillsCatalog;
+  scripts?: ProjectScript[];
+  worktreeSetup?: string[];
+  repos?: string[];
 }
 
 export interface AgentToolsClient {
@@ -40,6 +50,14 @@ export interface AgentToolsClient {
     program: string;
     args: string[];
   }): Promise<VerifyGateResult>;
+  checkpointCapture?(
+    req: CheckpointCaptureRequest,
+  ): Promise<TurnGitCheckpoint | null>;
+  checkpointList?(hubId: string): Promise<TurnGitCheckpoint[]>;
+  checkpointRestore?(
+    req: CheckpointRestoreRequest,
+  ): Promise<CheckpointRestoreResult>;
+  setKeepAwake?(active: boolean): Promise<{ ok: boolean; active: boolean }>;
 }
 
 /** Page-side client for the workspace Shared Context Bridge (`interoperable-context.org` + Hub MCP). */
@@ -88,6 +106,8 @@ export function createDemoSharedContext(): SharedContextClient {
 }
 
 export function createDemoAgentTools(): AgentToolsClient {
+  const demoCheckpoints = new Map<string, TurnGitCheckpoint[]>();
+  let demoKeepAwake = false;
   return {
     discover(cwd) {
       const root = cwd || "/workspace";
@@ -128,7 +148,18 @@ export function createDemoAgentTools(): AgentToolsClient {
           }),
         ],
       };
-      return Promise.resolve({ cwd: root, gates, catalog });
+      return Promise.resolve({
+        cwd: root,
+        gates,
+        catalog,
+        scripts: [
+          { name: "dev", command: "deno task dev" },
+          { name: "check", command: "deno task check" },
+          { name: "test", command: "deno task test" },
+        ],
+        worktreeSetup: [],
+        repos: [],
+      });
     },
     runGate(req) {
       const started = Date.now();
@@ -141,6 +172,54 @@ export function createDemoAgentTools(): AgentToolsClient {
         output: `[demo] ${req.program} ${req.args.join(" ")} passed.`,
         ranAt: Date.now(),
       });
+    },
+    checkpointCapture(req) {
+      const list = demoCheckpoints.get(req.hubId) ?? [];
+      const cp: TurnGitCheckpoint = {
+        id: `cp-${Date.now()}-${list.length + 1}`,
+        hubId: req.hubId,
+        cwd: req.cwd,
+        turnRowId: req.turnRowId,
+        turnIndex: req.turnIndex,
+        treeOid: `demo${String(list.length + 1).padStart(36, "0")}`,
+        promptPreview: req.promptPreview.slice(0, 120),
+        capturedAt: Date.now(),
+      };
+      list.push(cp);
+      demoCheckpoints.set(req.hubId, list.slice(-50));
+      return Promise.resolve(cp);
+    },
+    checkpointList(hubId) {
+      return Promise.resolve([...(demoCheckpoints.get(hubId) ?? [])]);
+    },
+    checkpointRestore(req) {
+      const list = demoCheckpoints.get(req.hubId) ?? [];
+      const found = list.find((c) => c.id === req.checkpointId);
+      if (!found) {
+        return Promise.resolve({ ok: false, error: "Checkpoint not found." });
+      }
+      const safety: TurnGitCheckpoint = {
+        id: `cp-safety-${Date.now()}`,
+        hubId: req.hubId,
+        cwd: req.cwd,
+        turnRowId: found.turnRowId,
+        turnIndex: found.turnIndex,
+        treeOid: `safe${String(list.length + 1).padStart(36, "0")}`,
+        promptPreview: `Pre-rewind backup (#${found.turnIndex})`,
+        capturedAt: Date.now(),
+        safety: true,
+      };
+      list.push(safety);
+      demoCheckpoints.set(req.hubId, list.slice(-50));
+      return Promise.resolve({
+        ok: true,
+        restoredTreeOid: found.treeOid,
+        safetyCheckpointId: safety.id,
+      });
+    },
+    setKeepAwake(active) {
+      demoKeepAwake = active;
+      return Promise.resolve({ ok: true, active: demoKeepAwake });
     },
   };
 }

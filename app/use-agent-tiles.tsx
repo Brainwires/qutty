@@ -574,8 +574,19 @@ export function useAgentTiles(o: {
         ? {
           agentTools: o.backend.agentTools,
           sharedContext: o.backend.sharedContext,
+          pickFolder: () => o.backend!.pickFolder(),
         }
         : {}),
+      runScript: (scriptCwd: string, command: string) => {
+        const tid = openTile({
+          kind: "shell",
+          cwd: scriptCwd,
+          sandbox: false,
+        });
+        if (tid && command) {
+          setTimeout(() => o.manager?.writeText(tid, `${command}\n`), 300);
+        }
+      },
     };
   }, [
     store,
@@ -688,9 +699,20 @@ export function useAgentTiles(o: {
       create: true,
     })
       .catch((e) => ({
-        ok: false,
+        ok: false as const,
         error: e instanceof Error ? e.message : String(e),
       }));
+    if (r.ok && "setupCommands" in r && r.setupCommands?.length) {
+      const joined = r.setupCommands.join(" && ");
+      const tid = openTile({
+        kind: "shell",
+        cwd: path,
+        sandbox: false,
+      });
+      if (tid) {
+        setTimeout(() => o.manager?.writeText(tid, `${joined}\n`), 350);
+      }
+    }
     return r.ok
       ? { path }
       : { error: r.error ?? "git could not add the worktree." };

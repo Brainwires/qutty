@@ -95,6 +95,8 @@ export interface ScmTileHooks {
   openWorktree(mark: WorktreeMark): void;
   /** Launch or focus a Coding tile seeded with an automated PR review audit prompt. */
   launchPrReview?: (root: string, prNumber: number, prompt: string) => void;
+  /** Quote a diff hunk/selection into the active Coding tile composer. */
+  onQuoteToAgent?: (quote: string) => void;
   /** Settings → Source Control → Worktree folder (empty: beside the repository). */
   worktreeFolder: string;
 }
@@ -1733,6 +1735,9 @@ function Panel(props: {
             busy={busy}
             onHunk={onHunk}
             onLines={onLines}
+            {...(hooks.onQuoteToAgent
+              ? { onQuoteToAgent: hooks.onQuoteToAgent }
+              : {})}
             onClose={() => setTarget(null)}
             actions={target.kind !== "commit" && (
               <DiffFileActions

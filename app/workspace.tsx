@@ -2081,6 +2081,80 @@ function WorkspaceView() {
     });
   }, [openBackend]);
 
+  // Broadcast / Privacy mode (blurs sensitive paths, hosts, tokens) & Keep-Awake while agents run.
+  const [privacyMode, setPrivacyMode] = useState(() => {
+    try {
+      return globalThis.localStorage?.getItem("qutty.privacyMode") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const togglePrivacyMode = useCallback(() => {
+    setPrivacyMode((prev) => {
+      const next = !prev;
+      try {
+        globalThis.localStorage?.setItem("qutty.privacyMode", next ? "1" : "0");
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+  const [keepAwake, setKeepAwake] = useState(() => {
+    try {
+      const v = globalThis.localStorage?.getItem("qutty.keepAwake");
+      return v === null ? true : v === "1";
+    } catch {
+      return true;
+    }
+  });
+  const toggleKeepAwake = useCallback(() => {
+    setKeepAwake((prev) => {
+      const next = !prev;
+      try {
+        globalThis.localStorage?.setItem("qutty.keepAwake", next ? "1" : "0");
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  // Automatically prevent system idle sleep while any Coding tile is actively working.
+  const anyAgentWorking = agentTiles.summaries.some((s) =>
+    s.group === "working"
+  );
+  useEffect(() => {
+    if (!ready) return;
+    const setAwake = managerRef.current?.backend.agentTools.setKeepAwake;
+    if (!setAwake) return;
+    const active = keepAwake && anyAgentWorking;
+    void setAwake(active).catch(() => {});
+    return () => {
+      if (active) void setAwake(false).catch(() => {});
+    };
+  }, [ready, keepAwake, anyAgentWorking]);
+
+  const quoteToAgent = useCallback((quote: string) => {
+    const store = agentsRef.current?.store;
+    if (!store) return;
+    const terms = stateRef.current.terminals;
+    const fid = stateRef.current.focusedId;
+    const target = terms.find((t) => t.id === fid && t.chat) ??
+      [...terms].reverse().find((t) => t.chat);
+    if (target) {
+      run({ type: "focus", id: target.id, now: Date.now() });
+      store.insert(target.id, quote);
+      return;
+    }
+    const id = `t${++seqRef.current}`;
+    const cwd = (fid ? tileCwds[fid]?.cwd : undefined) ??
+      stateRef.current.worktree?.path ?? ".";
+    run({
+      type: "add",
+      id,
+      now: Date.now(),
+      chat: { agent: "claude", cwd },
+    });
+    setTimeout(() => store.insert(id, quote), 250);
+  }, [run, tileCwds]);
+
   // Source Control tiles (app/scm-tile.tsx) and worktree workspaces (lib/scm/worktrees.ts).
   const scmTiles = useScmTiles({
     backend: ready ? managerRef.current?.backend ?? null : null,
@@ -2092,6 +2166,7 @@ function WorkspaceView() {
     nextId: () => `t${++seqRef.current}`,
     openTile,
     openInBuiltinEditor: (path) => openEditorTile({ path }),
+    onQuoteToAgent: quoteToAgent,
     openInEditor,
     agents: agentsRef,
   });
@@ -3968,6 +4043,24 @@ function WorkspaceView() {
         run: () => openSettings("links"),
       },
       {
+        id: "toggle-privacy-mode",
+        title: privacyMode
+          ? "Privacy Mode: Disable Broadcast / Privacy Mode"
+          : "Privacy Mode: Enable Broadcast / Privacy Mode",
+        category: "Settings",
+        keywords: "privacy broadcast screen share blur redact secrets hide",
+        run: () => togglePrivacyMode(),
+      },
+      {
+        id: "toggle-keep-awake",
+        title: keepAwake
+          ? "Agents: Disable Keep Awake While Agents Run"
+          : "Agents: Enable Keep Awake While Agents Run",
+        category: "Settings",
+        keywords: "caffeinate sleep awake prevent idle coding agents",
+        run: () => toggleKeepAwake(),
+      },
+      {
         id: "updates-check-all",
         title: "Updates: Check Qutty, Denext & Fleet Versions",
         category: "Settings",
@@ -4091,6 +4184,10 @@ function WorkspaceView() {
     platform,
     namedSessions,
     switchToNamedSession,
+    privacyMode,
+    togglePrivacyMode,
+    keepAwake,
+    toggleKeepAwake,
   ]);
 
   return (
@@ -4109,6 +4206,7 @@ function WorkspaceView() {
       data-shader={shaderCfg.preset}
       data-vibrancy={uxCfg.nativeVibrancy ? "on" : undefined}
       data-bg-translucent={uxCfg.bgOpacity < 1 ? "on" : undefined}
+      data-privacy-mode={privacyMode ? "true" : undefined}
       style={{
         ...(terminalFilter ? { "--terminal-filter": terminalFilter } : {}),
         ...(uxCfg.unfocusedDimOpacity < 1
@@ -4258,6 +4356,8 @@ function WorkspaceView() {
         faviconOf={(t) => faviconFor(favicons, t.web?.url)}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}
+        privacyMode={privacyMode}
+        onTogglePrivacyMode={togglePrivacyMode}
         helpOpen={helpOpen}
         helpBadge={hasUnseenContextualTour(
           state.settings.toursSeen,
@@ -4422,6 +4522,7 @@ function WorkspaceView() {
                 backend: manager.backend.editor,
                 onChange: (id, patch) =>
                   run({ type: "updateEditor", id, patch }),
+                onQuoteToAgent: quoteToAgent,
               }
               : undefined}
             denext={manager

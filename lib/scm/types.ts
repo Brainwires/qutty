@@ -209,6 +209,12 @@ export interface RemoteRequest {
   opId: string;
 }
 
+/** Creating a worktree: includes any `.worktreeinclude` files copied and `.qutty.json` setup hooks. */
+export interface WorktreeAddResult extends ScmResult {
+  copiedFiles?: string[];
+  setupCommands?: string[];
+}
+
 /** Removing a worktree: `dirty` when it has uncommitted changes and `force` was not given. */
 export interface WorktreeRemoveResult extends ScmResult {
   dirty?: boolean;
@@ -264,7 +270,7 @@ export interface ScmClient {
   worktrees(root: string): Promise<ScmWorktree[]>;
   worktreeAdd(
     request: { root: string; path: string; branch: string; create?: boolean },
-  ): Promise<ScmResult>;
+  ): Promise<WorktreeAddResult>;
   /**
    * `git worktree remove` of the checkout at `path` (never its branch). A checkout with
    * uncommitted changes is refused with `dirty` unless `force` (then `--force`).

@@ -21196,3 +21196,118 @@ textarea.agent-input::placeholder {
   color: var(--text);
   font: calc(12px * var(--ui-scale))/1.3 var(--mono);
 }
+
+/* Track A Wave 1: Multi-Repo Strip, Secret Redaction Chips, Turn Rewind, Privacy Mode */
+.agent-workspace-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.02);
+  font-size: calc(11px * var(--ui-scale));
+}
+.agent-ws-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.agent-ws-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.04);
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+.agent-ws-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.agent-ws-chip.is-script {
+  color: var(--accent);
+}
+.agent-ws-chip-x {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 2px;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.agent-ws-chip-x:hover {
+  opacity: 1;
+}
+.agent-secret-chip,
+.agent-secret-redact-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  font-size: calc(11px * var(--ui-scale));
+  cursor: pointer;
+}
+.agent-secret-redact-all {
+  border-color: rgba(239, 68, 68, 0.6);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  font-weight: 600;
+}
+.agent-turn-cp-badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  font: calc(10px * var(--ui-scale))/1.3 var(--mono);
+  color: var(--text-3);
+}
+.agent-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.agent-footer-rewind {
+  opacity: 0.75;
+}
+.agent-footer-rewind:hover {
+  opacity: 1;
+}
+.agent-footer-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.agent-footer-note {
+  color: var(--accent);
+}
+.bar-privacy.is-open {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.14);
+}
+[data-privacy-mode="true"] .privacy-blur,
+[data-privacy-mode="true"] .agent-welcome-cwd,
+[data-privacy-mode="true"] .scm-repo-path,
+[data-privacy-mode="true"] .ssh-host,
+[data-privacy-mode="true"] .db-conn-str,
+[data-privacy-mode="true"] .api-header-val {
+  filter: blur(5px);
+  transition: filter 0.15s ease;
+}
+[data-privacy-mode="true"] .privacy-blur:hover,
+[data-privacy-mode="true"] .agent-welcome-cwd:hover,
+[data-privacy-mode="true"] .scm-repo-path:hover {
+  filter: none;
+}

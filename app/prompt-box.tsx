@@ -56,6 +56,7 @@ import {
   extractContextMentions,
   mentionedRefs,
 } from "../lib/agent/mentions.ts";
+import { detectSecrets, redactSecretMatches } from "../lib/privacy/redact.ts";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 
 /** Close a popover on a press outside `ref` or Escape. */
@@ -355,6 +356,7 @@ export interface QueueActions {
   paused: boolean;
   edit(index: number, was: string, text: string): void;
   remove(index: number, was: string): void;
+  reorder?(index: number, delta: -1 | 1, was: string): void;
   sendNow(): void;
   clear(): void;
 }
@@ -407,6 +409,7 @@ export interface PromptBoxProps {
 function QueuedMessage(
   props: {
     index: number;
+    total: number;
     text: string;
     testPrefix: string;
     actions?: QueueActions;
@@ -457,6 +460,32 @@ function QueuedMessage(
       <span class="agent-queued-text">{props.text}</span>
       {actions && (
         <span class="agent-queued-actions">
+          {actions.reorder && props.total > 1 && (
+            <>
+              <button
+                type="button"
+                class="agent-link-btn"
+                data-testid={`${p}-queued-up`}
+                disabled={props.index === 0}
+                aria-label="Move queued message up"
+                title="Move up"
+                onClick={() => actions.reorder!(props.index, -1, props.text)}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                class="agent-link-btn"
+                data-testid={`${p}-queued-down`}
+                disabled={props.index >= props.total - 1}
+                aria-label="Move queued message down"
+                title="Move down"
+                onClick={() => actions.reorder!(props.index, 1, props.text)}
+              >
+                ↓
+              </button>
+            </>
+          )}
           <button
             type="button"
             class="agent-link-btn"
@@ -773,12 +802,13 @@ export function PromptBox(props: PromptBoxProps) {
     pressAt.current = undefined;
   };
   const empty = !text && files.length === 0;
+  const secretMatches = detectSecrets(text);
   const contextTags = extractContextMentions(text);
   const rangedRefs = mentionedRefs(text).filter((r) =>
     r.startLine !== undefined
   );
   const hasContextChips = contextTags.length > 0 || rangedRefs.length > 0 ||
-    stashes.length > 0;
+    stashes.length > 0 || secretMatches.length > 0;
   return (
     <div
       class={`agent-prompt${dragging ? " is-dragging" : ""}`}
@@ -789,6 +819,30 @@ export function PromptBox(props: PromptBoxProps) {
     >
       {hasContextChips && (
         <div class="agent-context-bar" data-testid={`${p}-context-bar`}>
+          {secretMatches.map((m) => (
+            <button
+              type="button"
+              class="agent-secret-chip"
+              data-testid={`${p}-secret-chip`}
+              data-kind={m.kind}
+              key={m.id}
+              title={`Possible ${m.label} (${m.preview}) — click to mask as ${m.envHint}`}
+              onClick={() => place(redactSecretMatches(text, [m]))}
+            >
+              ⚠ {m.label} ({m.preview}) → {m.envHint}
+            </button>
+          ))}
+          {secretMatches.length > 1 && (
+            <button
+              type="button"
+              class="agent-secret-redact-all"
+              data-testid={`${p}-secret-redact-all`}
+              title="Replace all detected secrets with environment variable placeholders"
+              onClick={() => place(redactSecretMatches(text, secretMatches))}
+            >
+              Redact all ({secretMatches.length})
+            </button>
+          )}
           {contextTags.map((tag) => (
             <span
               class="agent-context-chip"
@@ -837,6 +891,7 @@ export function PromptBox(props: PromptBoxProps) {
             <QueuedMessage
               key={`${i}-${q}`}
               index={i}
+              total={queue.length}
               text={q}
               testPrefix={p}
               {...(props.queueActions ? { actions: props.queueActions } : {})}

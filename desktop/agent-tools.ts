@@ -1,11 +1,16 @@
 // Desktop extension (`agentTools`) for Coding Tiles:
 // - Discovers project verification gates (.qutty.json, deno.json, package.json, Cargo.toml,
-//   pyproject.toml) and custom slash commands / skills / rules (.claude/commands, .qutty/commands,
-//   skills/*/SKILL.md, CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, .qutty/rules/*.md).
+//   pyproject.toml), project scripts/worktreeSetup/repos, and custom slash commands / skills /
+//   rules (.claude/commands, .qutty/commands, skills/*/SKILL.md, CLAUDE.md, AGENTS.md, GEMINI.md,
+//   .cursorrules, .qutty/rules/*.md).
 // - Runs a single verification gate command with bounded output and a 60s timeout.
+// - Captures and restores Git-ref turn checkpoints using a temporary `GIT_INDEX_FILE` so the
+//   user's real Git index and `git stash` are never mutated.
+// - Manages system keep-awake (`caffeinate` on macOS, `systemd-inhibit` on Linux) while
+//   Coding agents are actively running.
 
 import { defineDesktopExtension } from "denext/desktop";
-import { objectSchema, str } from "./schema.ts";
+import { objectSchema, optBool, optInt, str } from "./schema.ts";
 import { resolveProgram } from "./pty.ts";
 import { isAbsolutePath, joinLike } from "../lib/os-path.ts";
 import {
@@ -17,11 +22,24 @@ import {
   type ProjectCatalogItem,
   type ProjectSkillsCatalog,
 } from "../lib/agent/skills-catalog.ts";
+import {
+  parseQuttyProjectConfig,
+  type ProjectScript,
+  sanitizeRelativeRepoPath,
+} from "../lib/scm/worktree-include.ts";
+import type {
+  CheckpointCaptureRequest,
+  CheckpointRestoreRequest,
+  CheckpointRestoreResult,
+  TurnGitCheckpoint,
+} from "../lib/agent/checkpoints.ts";
 import type { AgentProjectTools } from "../lib/agent/tools-client.ts";
 
 const MAX_READ_BYTES = 128 * 1024;
 const MAX_OUTPUT_CHARS = 12_000;
 const GATE_TIMEOUT_MS = 60_000;
+const GIT_TIMEOUT_MS = 20_000;
+const MAX_CHECKPOINTS_PER_HUB = 60;
 const dec = new TextDecoder();
 
 async function readTextIfSmall(path: string): Promise<string | undefined> {
@@ -41,6 +59,53 @@ async function fileExists(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function discoverProjectScripts(
+  quttyJson: string | undefined,
+  denoJson: string | undefined,
+  packageJson: string | undefined,
+): ProjectScript[] {
+  const out: ProjectScript[] = [];
+  const seen = new Set<string>();
+  const add = (name: string, command: string) => {
+    if (!name || !command || seen.has(name) || out.length >= 24) return;
+    seen.add(name);
+    out.push({ name, command });
+  };
+
+  for (const s of parseQuttyProjectConfig(quttyJson).scripts) {
+    add(s.name, s.command);
+  }
+  if (denoJson) {
+    try {
+      const parsed = JSON.parse(denoJson) as {
+        tasks?: Record<string, unknown>;
+      };
+      if (parsed.tasks && typeof parsed.tasks === "object") {
+        for (const [k, v] of Object.entries(parsed.tasks)) {
+          if (typeof v === "string" && v.trim()) {
+            add(k, `deno task ${k}`);
+          }
+        }
+      }
+    } catch { /* ignore invalid jsonc */ }
+  }
+  if (packageJson) {
+    try {
+      const parsed = JSON.parse(packageJson) as {
+        scripts?: Record<string, unknown>;
+      };
+      if (parsed.scripts && typeof parsed.scripts === "object") {
+        for (const [k, v] of Object.entries(parsed.scripts)) {
+          if (typeof v === "string" && v.trim()) {
+            add(k, `npm run ${k}`);
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  return out;
 }
 
 async function scanMarkdownDir(
@@ -100,7 +165,59 @@ async function scanSkillDirs(
   } catch { /* directory absent */ }
 }
 
+function tmpIndexPath(): string {
+  const base = Deno.env.get("TMPDIR") || Deno.env.get("TEMP") ||
+    Deno.env.get("TMP") || "/tmp";
+  const sep = base.endsWith("/") || base.endsWith("\\") ? "" : "/";
+  return `${base}${sep}qutty-cp-${crypto.randomUUID()}.idx`;
+}
+
+async function runGit(
+  gitBin: string,
+  cwd: string,
+  args: string[],
+  extraEnv?: Record<string, string>,
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  const out = await new Deno.Command(gitBin, {
+    args,
+    cwd,
+    stdin: "null",
+    stdout: "piped",
+    stderr: "piped",
+    ...(extraEnv ? { env: extraEnv } : {}),
+    signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
+  }).output();
+  return {
+    ok: out.success,
+    stdout: dec.decode(out.stdout),
+    stderr: dec.decode(out.stderr),
+  };
+}
+
+async function removeFileViaCmd(path: string): Promise<void> {
+  try {
+    if (Deno.build.os === "windows") {
+      await new Deno.Command("cmd", {
+        args: ["/c", "del", "/f", "/q", path],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).output();
+    } else {
+      await new Deno.Command("/bin/rm", {
+        args: ["-f", "--", path],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).output();
+    }
+  } catch { /* best-effort cleanup */ }
+}
+
 export class AgentToolsService {
+  #checkpoints = new Map<string, TurnGitCheckpoint[]>();
+  #keepAwakeChild: Deno.ChildProcess | null = null;
+
   async discover(cwd: string): Promise<AgentProjectTools> {
     if (!isAbsolutePath(cwd)) throw new Error("cwd must be absolute");
 
@@ -121,6 +238,12 @@ export class AgentToolsService {
       hasCargoToml: hasCargo,
       hasPyproject: hasPy,
     });
+    const quttyCfg = parseQuttyProjectConfig(quttyJson);
+    const scripts = discoverProjectScripts(
+      quttyJson,
+      denoJson ?? denoJsonc,
+      packageJson,
+    );
 
     const commands: ProjectCatalogItem[] = [];
     const skills: ProjectCatalogItem[] = [];
@@ -164,7 +287,14 @@ export class AgentToolsService {
     rules.sort((a, b) => a.relPath.localeCompare(b.relPath));
 
     const catalog: ProjectSkillsCatalog = { commands, skills, rules };
-    return { cwd, gates, catalog };
+    return {
+      cwd,
+      gates,
+      catalog,
+      scripts,
+      worktreeSetup: quttyCfg.worktreeSetup,
+      repos: quttyCfg.repos,
+    };
   }
 
   async runGate(req: {
@@ -225,6 +355,214 @@ export class AgentToolsService {
       };
     }
   }
+
+  async #snapshotTree(
+    gitBin: string,
+    repoRoot: string,
+  ): Promise<string | null> {
+    const tmpIdx = tmpIndexPath();
+    try {
+      const env = { GIT_INDEX_FILE: tmpIdx };
+      // Seed temp index from HEAD when available, then stage the entire working tree.
+      await runGit(gitBin, repoRoot, ["read-tree", "HEAD"], env);
+      const added = await runGit(gitBin, repoRoot, ["add", "-A"], env);
+      if (!added.ok) return null;
+      const tree = await runGit(gitBin, repoRoot, ["write-tree"], env);
+      if (!tree.ok) return null;
+      const oid = tree.stdout.trim();
+      return /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
+    } catch {
+      return null;
+    } finally {
+      await removeFileViaCmd(tmpIdx);
+    }
+  }
+
+  async checkpointCapture(
+    req: CheckpointCaptureRequest,
+    safety = false,
+  ): Promise<TurnGitCheckpoint | null> {
+    if (!isAbsolutePath(req.cwd)) return null;
+    const gitBin = await resolveProgram("git");
+    if (!gitBin) return null;
+    try {
+      const top = await runGit(gitBin, req.cwd, [
+        "rev-parse",
+        "--show-toplevel",
+      ]);
+      if (!top.ok) return null;
+      const repoRoot = top.stdout.trim();
+      if (!repoRoot) return null;
+      const treeOid = await this.#snapshotTree(gitBin, repoRoot);
+      if (!treeOid) return null;
+      const cp: TurnGitCheckpoint = {
+        id: `cp-${crypto.randomUUID().slice(0, 12)}`,
+        hubId: req.hubId,
+        cwd: repoRoot,
+        turnRowId: req.turnRowId,
+        turnIndex: req.turnIndex,
+        treeOid,
+        promptPreview: req.promptPreview.slice(0, 160),
+        capturedAt: Date.now(),
+        ...(safety ? { safety: true } : {}),
+      };
+      const list = this.#checkpoints.get(req.hubId) ?? [];
+      list.push(cp);
+      if (list.length > MAX_CHECKPOINTS_PER_HUB) {
+        list.splice(0, list.length - MAX_CHECKPOINTS_PER_HUB);
+      }
+      this.#checkpoints.set(req.hubId, list);
+      return cp;
+    } catch {
+      return null;
+    }
+  }
+
+  checkpointList(hubId: string): TurnGitCheckpoint[] {
+    return [...(this.#checkpoints.get(hubId) ?? [])];
+  }
+
+  async checkpointRestore(
+    req: CheckpointRestoreRequest,
+  ): Promise<CheckpointRestoreResult> {
+    const list = this.#checkpoints.get(req.hubId) ?? [];
+    const target = list.find((c) => c.id === req.checkpointId);
+    if (!target) {
+      return { ok: false, error: "Checkpoint not found for this session." };
+    }
+    const gitBin = await resolveProgram("git");
+    if (!gitBin) return { ok: false, error: "git not found on PATH." };
+
+    // Always snapshot current state first so even a rewind can be undone.
+    const safety = await this.checkpointCapture({
+      hubId: req.hubId,
+      cwd: target.cwd,
+      turnRowId: target.turnRowId,
+      turnIndex: target.turnIndex,
+      promptPreview: `Pre-rewind backup (#${target.turnIndex})`,
+    }, true);
+
+    const tmpIdx = tmpIndexPath();
+    try {
+      // Remove files added since the target checkpoint (using the safety tree diff).
+      if (safety) {
+        const added = await runGit(gitBin, target.cwd, [
+          "diff-tree",
+          "--no-commit-id",
+          "--name-only",
+          "-r",
+          "-z",
+          "--diff-filter=A",
+          target.treeOid,
+          safety.treeOid,
+        ]);
+        if (added.ok && added.stdout) {
+          for (const rawPath of added.stdout.split("\0")) {
+            const rel = sanitizeRelativeRepoPath(rawPath);
+            if (!rel) continue;
+            await removeFileViaCmd(joinLike(target.cwd, rel));
+          }
+        }
+      }
+
+      // Restore every file from the checkpoint tree using an isolated temporary index.
+      const env = { GIT_INDEX_FILE: tmpIdx };
+      const readRes = await runGit(
+        gitBin,
+        target.cwd,
+        ["read-tree", target.treeOid],
+        env,
+      );
+      if (!readRes.ok) {
+        return {
+          ok: false,
+          error: readRes.stderr.trim() || "Could not read checkpoint tree.",
+        };
+      }
+      const coRes = await runGit(
+        gitBin,
+        target.cwd,
+        ["checkout-index", "-a", "-f"],
+        env,
+      );
+      if (!coRes.ok) {
+        return {
+          ok: false,
+          error: coRes.stderr.trim() || "Could not restore checkpoint files.",
+        };
+      }
+      return {
+        ok: true,
+        restoredTreeOid: target.treeOid,
+        ...(safety ? { safetyCheckpointId: safety.id } : {}),
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+      };
+    } finally {
+      await removeFileViaCmd(tmpIdx);
+    }
+  }
+
+  async setKeepAwake(
+    active: boolean,
+  ): Promise<{ ok: boolean; active: boolean }> {
+    if (!active) {
+      const child = this.#keepAwakeChild;
+      this.#keepAwakeChild = null;
+      if (child) {
+        try {
+          child.kill("SIGTERM");
+          await child.status.catch(() => {});
+        } catch { /* already exited */ }
+      }
+      return { ok: true, active: false };
+    }
+
+    if (this.#keepAwakeChild) {
+      return { ok: true, active: true };
+    }
+
+    try {
+      if (Deno.build.os === "darwin") {
+        const bin = await resolveProgram("caffeinate") ?? "/usr/bin/caffeinate";
+        this.#keepAwakeChild = new Deno.Command(bin, {
+          args: ["-i", "-w", String(Deno.pid)],
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).spawn();
+        this.#keepAwakeChild.status.then(() => {
+          this.#keepAwakeChild = null;
+        }).catch(() => {});
+        return { ok: true, active: true };
+      }
+      if (Deno.build.os === "linux") {
+        const bin = await resolveProgram("systemd-inhibit");
+        if (bin) {
+          this.#keepAwakeChild = new Deno.Command(bin, {
+            args: [
+              "--what=idle",
+              "--who=Qutty",
+              "--why=Coding agent running",
+              "sleep",
+              "86400",
+            ],
+            stdin: "null",
+            stdout: "null",
+            stderr: "null",
+          }).spawn();
+          this.#keepAwakeChild.status.then(() => {
+            this.#keepAwakeChild = null;
+          }).catch(() => {});
+          return { ok: true, active: true };
+        }
+      }
+    } catch { /* unsupported or binary missing */ }
+    return { ok: false, active: false };
+  }
 }
 
 const service = new AgentToolsService();
@@ -254,6 +592,34 @@ const runGateInput = objectSchema<{
   };
 });
 
+const checkpointCaptureInput = objectSchema<CheckpointCaptureRequest>(
+  (v, issues) => ({
+    hubId: str(v, "hubId", issues, 128),
+    cwd: str(v, "cwd", issues, 4096),
+    turnRowId: str(v, "turnRowId", issues, 128),
+    turnIndex: optInt(v, "turnIndex", issues, 0, 100_000) ?? 0,
+    promptPreview: typeof v.promptPreview === "string"
+      ? v.promptPreview.slice(0, 256)
+      : "",
+  }),
+);
+
+const checkpointListInput = objectSchema<{ hubId: string }>((v, issues) => ({
+  hubId: str(v, "hubId", issues, 128),
+}));
+
+const checkpointRestoreInput = objectSchema<CheckpointRestoreRequest>(
+  (v, issues) => ({
+    hubId: str(v, "hubId", issues, 128),
+    cwd: str(v, "cwd", issues, 4096),
+    checkpointId: str(v, "checkpointId", issues, 128),
+  }),
+);
+
+const keepAwakeInput = objectSchema<{ active: boolean }>((v, issues) => ({
+  active: optBool(v, "active", issues) ?? false,
+}));
+
 export default defineDesktopExtension({
   name: "agentTools",
   methods: {
@@ -274,6 +640,26 @@ export default defineDesktopExtension({
             args: string[];
           },
         ),
+    },
+    agentToolsCheckpointCapture: {
+      input: checkpointCaptureInput,
+      handler: (args: unknown): Promise<TurnGitCheckpoint | null> =>
+        service.checkpointCapture(args as CheckpointCaptureRequest),
+    },
+    agentToolsCheckpointList: {
+      input: checkpointListInput,
+      handler: (args: unknown): TurnGitCheckpoint[] =>
+        service.checkpointList((args as { hubId: string }).hubId),
+    },
+    agentToolsCheckpointRestore: {
+      input: checkpointRestoreInput,
+      handler: (args: unknown): Promise<CheckpointRestoreResult> =>
+        service.checkpointRestore(args as CheckpointRestoreRequest),
+    },
+    agentToolsSetKeepAwake: {
+      input: keepAwakeInput,
+      handler: (args: unknown): Promise<{ ok: boolean; active: boolean }> =>
+        service.setKeepAwake((args as { active: boolean }).active),
     },
   },
 });

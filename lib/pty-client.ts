@@ -1676,6 +1676,10 @@ export function createDesktopBackend(
     agentTools: {
       discover: (cwd) => agentTools.agentToolsDiscover({ cwd }),
       runGate: (req) => agentTools.agentToolsRunGate(req),
+      checkpointCapture: (req) => agentTools.agentToolsCheckpointCapture(req),
+      checkpointList: (hubId) => agentTools.agentToolsCheckpointList({ hubId }),
+      checkpointRestore: (req) => agentTools.agentToolsCheckpointRestore(req),
+      setKeepAwake: (active) => agentTools.agentToolsSetKeepAwake({ active }),
     },
     sharedContext: {
       list: () => hub.contextList({}),
