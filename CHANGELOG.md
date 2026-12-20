@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.16.0 — 2026-12-20
+
+- **Full Native Jupyter Notebook Parity (#187):**
+  - **Persistent Stateful Kernels (`desktop/jupyter-kernels.ts`,
+    `desktop/jupyter.ts`):** Long-lived kernel workers per notebook session for
+    **Python 3**, **Node.js**, **Denext (`3.0.0-denext.*`)**, and **Stock Deno**
+    so variables, imports, DataFrames, and functions persist across cells — with
+    auto last-expression `execute_result` (`_repr_html_`, `_repr_svg_`,
+    `_repr_png_`, `_repr_latex_`, `_repr_markdown_`), automatic headless
+    `matplotlib` inline PNG figure capture, IPython magics (`!cmd`,
+    `%matplotlib`, `%time`, `%timeit`, `%pwd`, `%cd`, `%who`, `%whos`,
+    `%reset`), **Interrupt (`■ Stop` / `II`)**, **Restart (`↻ Restart` /
+    `00`)**, **Run All / Run Above / Run Below**, live **Idle / Busy** status
+    pill, and kernel-backed **Tab completion**.
+  - **Rich Outputs & Offline LaTeX Math (`lib/jupyter/math.ts`,
+    `app/jupyter-outputs.tsx`):** Pure-JSX offline LaTeX math renderer (`$...$`
+    inline & `$$...$$` display math with stacked fractions, radicals, scripts,
+    and Greek/calculus/linear-algebra symbols), full GFM Markdown (tables,
+    syntax-highlighted fenced code blocks, lists, links), sanitized `text/html`
+    Pandas DataFrame tables, click-to-zoom PNG/JPEG/SVG plots, collapsible long
+    streams, execution timing badges, and 1-click **"Fix with AI"** on
+    tracebacks opening a Qutty Coding tile pre-seeded with cell + error.
+  - **Syntax-Highlighted Code Cells, Command/Edit Mode UX & Sidebars
+    (`app/jupyter-code-cell.tsx`, `app/jupyter-panels.tsx`,
+    `app/jupyter-tile.tsx`):** Theme-native syntax highlighting, toggleable line
+    numbers, auto-indent, Tab completion popover, full Jupyter Command/Edit
+    shortcuts (`Shift+↵`, `⌘/Ctrl+↵`, `Alt+↵`, `Ctrl+Shift+-` split, `Esc`,
+    `A`/`B`, `DD`, `Z` undo delete, `M`/`Y`, `Shift+M` merge, `C`/`X`/`V`, `O`,
+    `L`, `II`, `00`, `⌘F` find), drag-and-drop cell reordering, **Outline
+    (TOC)** sidebar, and live **Variable Explorer** drawer.
+
 ## 0.15.1 — 2026-12-19
 
 - **Jupyter Notebook Polish, Node.js & Separate Denext / Deno Kernels (#186):**
