@@ -205,8 +205,15 @@ async function runGit(
 async function removeFileViaCmd(path: string): Promise<void> {
   try {
     if (Deno.build.os === "windows") {
+      const winPath = path.replace(/\//g, "\\");
+      try {
+        await Deno.remove(winPath);
+        return;
+      } catch {
+        // Fall through to cmd del if Deno.remove fails (e.g. read-only attribute).
+      }
       await new Deno.Command("cmd", {
-        args: ["/c", "del", "/f", "/q", path],
+        args: ["/c", "del", "/f", "/q", winPath],
         stdin: "null",
         stdout: "null",
         stderr: "null",
