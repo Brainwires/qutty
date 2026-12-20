@@ -1,6 +1,7 @@
 import { Link } from "denext";
 import { DownloadButton } from "../components/download-button.tsx";
-import { JsonLd, Shot, SHOTS, Tile } from "../components/ui.tsx";
+import { ShotGallery } from "../components/shot-gallery.tsx";
+import { JsonLd, SHOTS, Tile } from "../components/ui.tsx";
 import { findAsset, latestRelease } from "../lib/release.ts";
 import { DESCRIPTION, softwareJsonLd, TAGLINE } from "../lib/site.ts";
 
@@ -25,51 +26,51 @@ const PATTERNS: { name: string; rects: [number, number, number, number][] }[] = 
 
 const HIGHLIGHTS: { title: string; body: string; href: string }[] = [
   {
-    title: "Seven layouts, or none",
-    body:
-      "Cascade, spiral, master-stack, columns, rows, grid and monocle, with animated transitions. Or switch a workspace to free-form and move, resize and overlap tiles like windows.",
-    href: "/features#layouts",
-  },
-  {
     title: "Coding agents, two ways",
     body:
-      "Run Claude Code, Codex, Gemini CLI, opencode or aider in a plain terminal, or open Claude Code, Codex or a local model in Qutty's chat view with the agent running headless.",
+      "Run Claude Code, Codex, Antigravity, Gemini CLI, opencode or aider in a terminal — or open them in Qutty's native Coding tile with inline diffs, approvals, and a shared MCP hub.",
     href: "/features#agents",
   },
   {
-    title: "Agents that talk to each other",
+    title: "Code Editor & Git Source Control",
     body:
-      "Every terminal gets its own MCP server. Agents in different tiles can list each other, read any tile's screen, send messages, and ask you a question with buttons.",
-    href: "/features#hub",
+      "Built-in VS Code-style code, Markdown WYSIWYG, and hex editors with LSP navigation alongside a full Git staging, diff, history, and PR review workbench.",
+    href: "/features#editor-scm",
   },
   {
-    title: "Claude Code as a chat tile",
+    title: "Native Jupyter Notebooks & Lab",
     body:
-      "A transcript in the terminal's font: markdown answers, compact tool-call rows that open to the diff, and Allow, Allow always or Deny right where it asks.",
-    href: "/features#chat-tiles",
+      "Open and run .ipynb notebooks natively with persistent Python, Node.js, Denext & Deno kernels, inline plots, LaTeX math, Variable Explorer — or launch full JupyterLab & SSH GPU tunnels.",
+    href: "/features#jupyter",
   },
   {
-    title: "A companion you can talk to",
+    title: "Local Web Playground & LiveCodes",
     body:
-      "Hold a key and speak. Speech to text runs on your computer by default. The companion sees every tile, can act on them, and browses the web for you.",
-    href: "/features#companion",
+      "Instant 100% offline HTML / CSS / JS · TS · JSX prototyping with live preview, captured console, 1-click Promote to Denext App, plus managed local MIT LiveCodes (90+ languages).",
+    href: "/features#playground",
   },
   {
-    title: "Web pages in tiles",
+    title: "API Client, Databases & Containers",
     body:
-      "⌘-click a URL in a terminal and the page opens beside it, with bookmarks, history, find, zoom and sign-ins that stay signed in.",
+      "Test REST, GraphQL and WebSockets, browse SQLite/PostgreSQL/MySQL schemas, and inspect Docker containers & local listening ports without leaving your workspace.",
+    href: "/features#workbenches",
+  },
+  {
+    title: "Web pages & AI Voice Companion",
+    body:
+      "⌘-click any URL to open a real browser tile with bookmarks, passkeys, and per-tab crash isolation — paired with an on-device voice companion that sees and drives your tiles.",
     href: "/features#web-tiles",
   },
   {
-    title: "Shells that outlive the app",
+    title: "Seven layouts, persistent shells",
     body:
-      "Quit and your shells keep running; they come back in their tiles at the next launch. Drag a tile out of the window to move it, running, to another one.",
-    href: "/features#sessions",
+      "Cascade, spiral, master-stack, columns, rows, grid, monocle, or free-form windows. Shells survive quitting and rebooting, and tiles drag live between windows.",
+    href: "/features#layouts",
   },
   {
-    title: "SSH, built in",
+    title: "SSH, VNC, RDP & RTCI Access",
     body:
-      "A connection manager over your ~/.ssh/config, broadcast input across tiles, port forwards on a live connection, and drag-and-drop file transfer.",
+      "Built-in SSH connection manager with broadcast input, SFTP and port forwards, plus native VNC, Windows Remote Desktop, and E2EE RTCI Access tiles.",
     href: "/features#ssh",
   },
 ];
@@ -149,19 +150,32 @@ export default async function Home() {
 
       <section class="wrap section" aria-labelledby="see-title">
         <div class="section-head">
-          <h2 id="see-title">One window, every terminal</h2>
+          <h2 id="see-title">One workspace for terminals, agents, code &amp; notebooks</h2>
           <p>
-            The focused terminal is largest, the one you used before it second largest, and so on.
-            Terminals that don't fit wait in the switcher bar with their shells running.
+            Tile live shells beside coding agents, a VS Code-style editor, Git Source Control,
+            native Jupyter notebooks, an offline web playground, and real browser tabs. Click any
+            screenshot to inspect it full-size.
           </p>
         </div>
-        <Shot shot={SHOTS.cascade} eager />
-        <div class="shots">
-          <Shot shot={SHOTS.companion} />
-          <Shot shot={SHOTS.browser} />
-          <Shot shot={SHOTS.light} />
-          <Shot shot={SHOTS.dark} />
-        </div>
+        <ShotGallery
+          featured={SHOTS.cascade}
+          initial={[
+            SHOTS.codingAgent,
+            SHOTS.editorScm,
+            SHOTS.jupyter,
+            SHOTS.playground,
+          ]}
+          more={[
+            SHOTS.browser,
+            SHOTS.apiDb,
+            SHOTS.companion,
+            SHOTS.startHub,
+            SHOTS.containers,
+            SHOTS.denextTests,
+            SHOTS.light,
+            SHOTS.dark,
+          ]}
+        />
       </section>
 
       <section class="wrap section" aria-labelledby="hl-title">
