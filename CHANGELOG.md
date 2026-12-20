@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.17.0 — 2026-12-20
+
+- **Built-in Hybrid Local Web Playground & MIT LiveCodes Tile (#188):**
+  - **Native 100% Offline Web Playground (`app/playground-tile.tsx`,
+    `lib/playground/templates.ts`):** CodePen-style split/stack/preview HTML,
+    CSS, and JS/TS/JSX prototyping workbench with syntax highlighting, line
+    numbers, auto-indent, zero-CDN offline TypeScript + JSX transpiler & offline
+    JSX runtime (`__h`, `__Frag`), 7 starter templates (**HTML/CSS/JS Starter**,
+    **TypeScript + Canvas Physics**, **Offline JSX Component**, **CS 101 Sorting
+    Visualizer**, **WebGL Fragment Shader**, **CSS Grid & Animated SVG**,
+    **Blank**), responsive viewport presets (`Full` / `1280` / `768` / `390`),
+    captured live **Console** + live **Preview JS REPL** + 1-click **"Fix with
+    AI"** into a Qutty Coding tile, standalone `.html` export, and 1-click
+    **Promote to Folder / Denext App** (`deno.json` + `app/page.tsx` +
+    `public/styles.css`).
+  - **MIT LiveCodes & External Playgrounds (`desktop/playground.ts`):** 1-click
+    managed local **LiveCodes** server (`livecodes` or `npx -y livecodes`)
+    opening directly in a Qutty Web Tile, plus quick-launch buttons for
+    **LiveCodes.io (MIT · 90+ languages)**, **CodePen**, **StackBlitz**, and
+    custom self-hosted URLs.
+  - **Full Workspace Integration:** Wired into Start Hub, `+` Launch Menu,
+    Command Palette, the **Databases & Web Dev** Course Starter Pack,
+    `.qutty.json` project templates, session save/restore, and Undo Close Tile.
+
 ## 0.16.0 — 2026-12-20
 
 - **Full Native Jupyter Notebook Parity (#187):**
