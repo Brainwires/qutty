@@ -71,6 +71,11 @@ import {
   jupyterTitle,
   sanitizeJupyterTile,
 } from "../jupyter/nbformat.ts";
+import {
+  type PlaygroundTile,
+  playgroundTitle,
+  sanitizePlaygroundTile,
+} from "../playground/templates.ts";
 import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
 import { type Row, sanitizeRows, savedRows } from "../agent/transcript.ts";
 import { sanitizeOrder } from "./tile-order.ts";
@@ -172,6 +177,11 @@ export interface JupyterTileSnapshot {
   jupyter: JupyterTile;
 }
 
+/** A Local Web Playground tile (no PTY). */
+export interface PlaygroundTileSnapshot {
+  playground: PlaygroundTile;
+}
+
 /** One tile as saved: every Qutty tile type is preserved across detach and full exit. */
 export type TileSnapshot =
   | TerminalTileSnapshot
@@ -188,7 +198,8 @@ export type TileSnapshot =
   | ApiTileSnapshot
   | DbTileSnapshot
   | ContainersTileSnapshot
-  | JupyterTileSnapshot;
+  | JupyterTileSnapshot
+  | PlaygroundTileSnapshot;
 
 /** What the page saves of its workspace. */
 export interface WorkspaceSnapshot {
@@ -327,6 +338,12 @@ export interface RestoredJupyterTile {
   jupyter: JupyterTile;
 }
 
+/** One Local Web Playground tile to rebuild. */
+export interface RestoredPlaygroundTile {
+  id: string;
+  playground: PlaygroundTile;
+}
+
 /** One tile to rebuild. */
 export type RestoredTile =
   | RestoredTerminalTile
@@ -343,7 +360,8 @@ export type RestoredTile =
   | RestoredApiTile
   | RestoredDbTile
   | RestoredContainersTile
-  | RestoredJupyterTile;
+  | RestoredJupyterTile
+  | RestoredPlaygroundTile;
 
 /** How to rebuild a workspace. */
 export interface RestorePlan {
@@ -410,6 +428,8 @@ export function snapshotOf(
       ? { containers: { ...t.containers } }
       : t.jupyter
       ? { jupyter: { ...t.jupyter } }
+      : t.playground
+      ? { playground: { ...t.playground } }
       : tile(t.id);
     if (s) tiles[t.id] = s;
   }
@@ -554,6 +574,10 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
     ? undefined
     : sanitizeJupyterTile(t.jupyter);
   if (jupyter) return { jupyter };
+  const playground = t.playground === undefined
+    ? undefined
+    : sanitizePlaygroundTile(t.playground);
+  if (playground) return { playground };
   const profile = profileOf(t.profile);
   if (!profile) return undefined;
   return {
@@ -1035,6 +1059,38 @@ export function planRestore(
       tiles.push({ id: entry.id, jupyter: tile.jupyter });
       continue;
     }
+    if ("playground" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        rdp: _rdp,
+        fleet: _fl,
+        denext: _dx,
+        tests: _ts,
+        api: _api,
+        db: _db,
+        containers: _ct,
+        jupyter: _jp,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        playground: tile.playground,
+        title: playgroundTitle(tile.playground),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, playground: tile.playground });
+      continue;
+    }
     const pty = tile.ptyId !== null ? byId.get(tile.ptyId) : undefined;
     if (pty) claimed.add(pty.id);
     const exit = pty ? pty.exit : undefined;
@@ -1199,7 +1255,7 @@ export function relaunchSnapshot(
       "web" in tile || "scm" in tile || "editor" in tile || "rmd" in tile ||
       "vnc" in tile || "rdp" in tile || "fleet" in tile || "denext" in tile ||
       "tests" in tile || "api" in tile || "db" in tile ||
-      "containers" in tile || "jupyter" in tile
+      "containers" in tile || "jupyter" in tile || "playground" in tile
     ) {
       tiles[id] = tile;
     } else {
@@ -1335,6 +1391,8 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       ? { ...rest, containers: tile.containers }
       : "jupyter" in tile
       ? { ...rest, jupyter: tile.jupyter }
+      : "playground" in tile
+      ? { ...rest, playground: tile.playground }
       : rest,
     tile,
     ...size,

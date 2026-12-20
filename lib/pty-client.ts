@@ -178,6 +178,11 @@ import {
   type JupyterBackend,
 } from "./jupyter/demo.ts";
 import type jupyterExtension from "../desktop/jupyter.ts";
+import {
+  createDemoPlaygroundBackend,
+  type PlaygroundBackend,
+} from "./playground/demo.ts";
+import type playgroundExtension from "../desktop/playground.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -719,6 +724,8 @@ export interface PtyBackend {
   readonly containers: ContainersBackend;
   /** Built-in Jupyter Notebook / Lab / Kernel backend (desktop/jupyter.ts; demo: lib/jupyter/demo.ts). */
   readonly jupyter: JupyterBackend;
+  /** Built-in Local Web Playground & LiveCodes backend (desktop/playground.ts; demo: lib/playground/demo.ts). */
+  readonly playground: PlaygroundBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -1044,6 +1051,7 @@ export function createDesktopBackend(
   const db = desktopExtension<typeof dbExtension>("db");
   const containers = desktopExtension<typeof containersExtension>("containers");
   const jupyter = desktopExtension<typeof jupyterExtension>("jupyter");
+  const playground = desktopExtension<typeof playgroundExtension>("playground");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -1720,6 +1728,13 @@ export function createDesktopBackend(
       restartKernel: (sessionId) => jupyter.restartKernel({ sessionId }),
       listVariables: (sessionId) => jupyter.listVariables({ sessionId }),
       completeCode: (opts) => jupyter.completeCode(opts),
+    },
+    playground: {
+      detectEnvironment: () => playground.detectEnvironment({}),
+      transpile: (opts) => playground.transpile(opts),
+      exportFolder: (opts) => playground.exportFolder(opts),
+      startLiveCodes: (opts) => playground.startLiveCodes(opts),
+      stopLiveCodes: (id) => playground.stopLiveCodes({ id }),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -3117,6 +3132,7 @@ export function createDemoBackend(): PtyBackend {
     db: createDemoDb(),
     containers: createDemoContainers(),
     jupyter: createDemoJupyterBackend(),
+    playground: createDemoPlaygroundBackend(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

@@ -41,6 +41,11 @@ export type QuttyTemplateTile =
     tab?: "notebook" | "servers" | "ssh";
     notebookPath?: string;
     cwd?: string;
+  }
+  | {
+    kind: "playground";
+    tab?: "editor" | "livecodes";
+    templateId?: string;
   };
 
 export interface QuttyProjectTemplate {
@@ -233,6 +238,18 @@ export function parseProjectTemplate(
         });
         break;
       }
+      case "playground": {
+        const tab = t.tab === "editor" || t.tab === "livecodes"
+          ? t.tab
+          : undefined;
+        const templateId = safeStr(t.templateId, 64);
+        tiles.push({
+          kind: "playground",
+          ...(tab ? { tab } : {}),
+          ...(templateId ? { templateId } : {}),
+        });
+        break;
+      }
     }
   }
 
@@ -315,6 +332,14 @@ export function buildProjectTemplate(
           ? { notebookPath: t.jupyter.notebookPath }
           : {}),
         ...(t.jupyter.cwd ? { cwd: t.jupyter.cwd } : {}),
+      });
+    } else if (t.playground) {
+      tiles.push({
+        kind: "playground",
+        ...(t.playground.tab ? { tab: t.playground.tab } : {}),
+        ...(t.playground.templateId
+          ? { templateId: t.playground.templateId }
+          : {}),
       });
     } else if (!t.rmd && !t.vnc && !t.ssh) {
       tiles.push({ kind: "terminal", title: t.title });
