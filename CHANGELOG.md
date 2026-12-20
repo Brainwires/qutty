@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.0.0-alpha.2 — 2026-12-20
+
+- **Coding Tile Studio-Salvage Wave (#192):**
+  - **Inline Live Artifacts → Playground Preview (`lib/agent/artifacts.ts`,
+    `app/mcp-result-card.tsx`, `app/agent-tile.tsx`, `app/workspace.tsx`):**
+    Detects XML `<artifact>` tags, fenced artifact blocks, and standalone
+    HTML/SVG/Mermaid snippets from any Coding harness, showing inline sandboxed
+    preview cards + 1-click **Open in Playground ↗**.
+  - **100% Local Private RAG Knowledge Base + Hub MCP (`lib/rag/private-rag.ts`,
+    `lib/hub/tools.ts`, `app/agent-env-panel.tsx`):** Offline chunking, text
+    extraction, and hybrid BM25 + exact-phrase search exposed to every Coding
+    harness via `rag_search`, `rag_list_docs`, and `rag_add_doc` Hub MCP tools
+    plus an interactive Private RAG tab.
+  - **Rich Typed MCP Tool Result Cards & MCP-UI (`ui://`)
+    (`lib/agent/mcp-result-view.ts`, `app/mcp-result-card.tsx`,
+    `app/agent-tile.tsx`):** Renders structured MCP tool outputs as inline SVG
+    plots, sandboxed MCP-UI previews, sortable tables with 1-click CSV copy,
+    Private RAG citation cards, Compute Engine results, and GitHub PR/Issue
+    cards.
+  - **Per-Server MCP Security Policies & Tool Audit Log
+    (`lib/mcp/security-policy.ts`, `lib/agent/env-mcp.ts`,
+    `app/agent-env-panel.tsx`):** Per-server read-only mode, allowed/blocked
+    path globs, file-size limits, per-minute rate limits, confirmation gates,
+    and bounded audit trail.
+  - **Unified Offline LaTeX Math Rendering (`lib/jupyter/math.ts`,
+    `lib/editor/markdown-wysiwyg.ts`, `app/markdown.tsx`,
+    `app/jupyter-outputs.tsx`):** Zero-CDN offline `$...$` and `$$...$$` math
+    rendering shared across Coding tile transcripts, Built-in Editor MD Preview,
+    and Jupyter Markdown cells.
+  - **1-Click MCP Catalog + Bundled Offline STEM Hub Tools
+    (`lib/mcp/catalog.ts`, `lib/mcp/compute-tools.ts`, `lib/hub/tools.ts`):**
+    Searchable/tag-filterable 1-click MCP Catalog tab + offline `compute_eval`
+    (safe recursive-descent evaluator, `diff`, `integrate`, `stats`, `det`) and
+    `plot_svg` (2D SVG line/scatter/bar/function charts).
+- **Built-in Editor & macOS File Association Fixes (#191):**
+  - **Fix blank Editor / MD Preview on direct file open (`app/editor-tile.tsx`,
+    `lib/editor/types.ts`):** Opening a file directly into a new Editor tile
+    (e.g. Finder double-click, `open README.md`, SCM Edit) now always loads the
+    file into `tabs` on mount instead of short-circuiting with an empty `0 B`
+    buffer and locked view-mode buttons.
+  - **Fix macOS LaunchServices default-handler status
+    (`desktop/file-associations.ts`):** Queries `kLSRolesViewerAndEditor` first
+    (matching `setDefaultHandler` and Finder/`NSWorkspace`) and ignores
+    unregistered macOS alias UTIs (such as `public.markdown`) so Markdown
+    default-opener status reports accurately.
+
 ## 1.0.0-alpha.1 — 2026-12-20
 
 - **Track A · Wave 1 — Multi-Repo Workspaces, Composer Safety & Git-Ref Turn
