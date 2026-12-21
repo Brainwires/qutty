@@ -535,8 +535,21 @@ export function PromptBox(props: PromptBoxProps) {
   const [note, setNote] = useState("");
   const [dragging, setDragging] = useState(false);
   const [menu, setMenu] = useState<PromptMenu>("none");
+  const [promptFilter, setPromptFilter] = useState("");
   const menuRef = useRef<HTMLDivElement | null>(null);
-  useDismiss(menu !== "none", menuRef, () => setMenu("none"));
+  useDismiss(menu === "shot", menuRef, () => setMenu("none"));
+  useEffect(() => {
+    if (menu !== "saved" && menu !== "history") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenu("none");
+      }
+    };
+    globalThis.addEventListener("keydown", onKey, true);
+    return () => globalThis.removeEventListener("keydown", onKey, true);
+  }, [menu]);
   /** The lists a menu shows, read from storage as it opens. */
   const [saved, setSaved] = useState<string[]>([]);
   const [recent, setRecent] = useState<string[]>([]);
@@ -741,11 +754,10 @@ export function PromptBox(props: PromptBoxProps) {
 
   const openMenu = (which: PromptMenu) => {
     if (menu === which) return setMenu("none");
-    if (which === "saved") {
+    if (which === "saved" || which === "history") {
       setSaved(loadPrompts(SAVED_STORAGE_KEY, SAVED_MAX));
-    }
-    if (which === "history") {
       setRecent(history().reverse().slice(0, HISTORY_MENU));
+      setPromptFilter("");
     }
     if (which === "shot") setShots(capture?.tiles() ?? []);
     setMenu(which);
@@ -1204,100 +1216,197 @@ export function PromptBox(props: PromptBoxProps) {
             ))}
           </div>
         )}
-        {menu === "saved" && (
-          <div
-            class="menu agent-menu agent-pop"
-            role="menu"
-            data-testid={`${p}-saved-menu`}
-          >
-            {saved.length === 0 && (
-              <div class="agent-pop-empty">No saved prompts yet</div>
-            )}
-            {saved.map((s, i) => (
-              <div class="agent-pop-row" key={`${i}-${s}`}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="menu-item"
-                  data-testid={`${p}-saved-item`}
-                  title={s}
-                  onClick={() => {
-                    setMenu("none");
-                    insert(s);
-                  }}
-                >
-                  <span class="menu-label">{s}</span>
-                </button>
-                <button
-                  type="button"
-                  class="agent-file-x"
-                  data-testid={`${p}-saved-remove`}
-                  aria-label={`Remove saved prompt ${i + 1}`}
-                  title="Remove"
-                  onClick={() => keepSaved(removeSaved(saved, i))}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-            <div class="menu-sep" />
-            <button
-              type="button"
-              role="menuitem"
-              class="menu-item"
-              data-testid={`${p}-saved-add`}
-              disabled={!text.trim()}
-              onClick={() => keepSaved(addSaved(saved, text))}
+        {(menu === "saved" || menu === "history") && (() => {
+          const q = promptFilter.trim().toLowerCase();
+          const filteredSaved = q
+            ? saved.filter((s) => s.toLowerCase().includes(q))
+            : saved;
+          const filteredTemplates = q
+            ? BUILTIN_PROMPT_TEMPLATES.filter((t) =>
+              t.name.toLowerCase().includes(q) ||
+              t.description.toLowerCase().includes(q) ||
+              t.body.toLowerCase().includes(q)
+            )
+            : BUILTIN_PROMPT_TEMPLATES;
+          const filteredRecent = q
+            ? recent.filter((s) => s.toLowerCase().includes(q))
+            : recent;
+          return (
+            <div
+              class="prompt-lib-backdrop"
+              onPointerDown={(e) => {
+                if (e.target === e.currentTarget) setMenu("none");
+              }}
             >
-              <span class="menu-label">+ Save the current prompt</span>
-            </button>
-            <div class="menu-sep" />
-            <div class="agent-pop-section">Templates</div>
-            {BUILTIN_PROMPT_TEMPLATES.map((tpl) => (
-              <button
-                type="button"
-                role="menuitem"
-                class="menu-item"
-                data-testid={`${p}-template-item`}
-                data-template={tpl.id}
-                key={tpl.id}
-                title={tpl.description}
-                onClick={() => applyTemplate(tpl.body)}
+              <div
+                class="prompt-lib-modal"
+                role="dialog"
+                aria-modal="true"
+                aria-label={menu === "saved"
+                  ? "Saved prompts & templates"
+                  : "Prompt history"}
+                data-testid={menu === "saved"
+                  ? `${p}-saved-menu`
+                  : `${p}-history-menu`}
               >
-                <span class="menu-label">{tpl.name}</span>
-                <span class="menu-hint">{tpl.description}</span>
-              </button>
-            ))}
-          </div>
-        )}
-        {menu === "history" && (
-          <div
-            class="menu agent-menu agent-pop"
-            role="menu"
-            data-testid={`${p}-history-menu`}
-          >
-            {recent.length === 0 && (
-              <div class="agent-pop-empty">No prompts yet</div>
-            )}
-            {recent.map((s, i) => (
-              <button
-                type="button"
-                role="menuitem"
-                class="menu-item"
-                data-testid={`${p}-history-item`}
-                key={`${i}-${s}`}
-                title={s}
-                onClick={() => {
-                  setMenu("none");
-                  recall.current = -1;
-                  place(s);
-                }}
-              >
-                <span class="menu-label">{s}</span>
-              </button>
-            ))}
-          </div>
-        )}
+                <div class="prompt-lib-head">
+                  <div class="prompt-lib-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={menu === "saved"}
+                      class={`btn-quiet agent-btn${
+                        menu === "saved" ? " is-active" : ""
+                      }`}
+                      onClick={() => setMenu("saved")}
+                    >
+                      Saved &amp; Templates ({saved.length +
+                        BUILTIN_PROMPT_TEMPLATES.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={menu === "history"}
+                      class={`btn-quiet agent-btn${
+                        menu === "history" ? " is-active" : ""
+                      }`}
+                      onClick={() => setMenu("history")}
+                    >
+                      Prompt History ({recent.length})
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn-quiet agent-btn"
+                    onClick={() => setMenu("none")}
+                  >
+                    Close
+                  </button>
+                </div>
+                <div class="prompt-lib-toolbar">
+                  <input
+                    type="search"
+                    class="prompt-lib-search"
+                    placeholder={menu === "saved"
+                      ? "Filter saved prompts & templates…"
+                      : "Search sent prompt history…"}
+                    value={promptFilter}
+                    onInput={(e) =>
+                      setPromptFilter(
+                        (e.currentTarget as HTMLInputElement).value,
+                      )}
+                  />
+                  {menu === "saved" && (
+                    <button
+                      type="button"
+                      class="btn-primary agent-btn"
+                      data-testid={`${p}-saved-add`}
+                      disabled={!text.trim()}
+                      onClick={() => keepSaved(addSaved(saved, text))}
+                    >
+                      + Save current prompt
+                    </button>
+                  )}
+                </div>
+                <div class="prompt-lib-body">
+                  {menu === "saved" && (
+                    <>
+                      <div class="prompt-lib-section">
+                        Saved Prompts ({filteredSaved.length})
+                      </div>
+                      {filteredSaved.length === 0 && (
+                        <div class="prompt-lib-empty">
+                          {saved.length === 0
+                            ? "No saved prompts yet — type a prompt and click “+ Save current prompt”."
+                            : "No saved prompts match your filter."}
+                        </div>
+                      )}
+                      {filteredSaved.map((s) => {
+                        const idx = saved.indexOf(s);
+                        return (
+                          <div class="prompt-lib-card" key={`${idx}-${s}`}>
+                            <button
+                              type="button"
+                              class="prompt-lib-card-btn"
+                              data-testid={`${p}-saved-item`}
+                              title={s}
+                              onClick={() => {
+                                setMenu("none");
+                                insert(s);
+                              }}
+                            >
+                              <span class="prompt-lib-card-body">{s}</span>
+                            </button>
+                            <button
+                              type="button"
+                              class="agent-file-x"
+                              data-testid={`${p}-saved-remove`}
+                              aria-label={`Remove saved prompt ${idx + 1}`}
+                              title="Remove"
+                              onClick={() => keepSaved(removeSaved(saved, idx))}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        );
+                      })}
+                      <div class="prompt-lib-section">
+                        Built-in Templates ({filteredTemplates.length})
+                      </div>
+                      <div class="prompt-lib-grid">
+                        {filteredTemplates.map((tpl) => (
+                          <button
+                            type="button"
+                            class="prompt-lib-tpl-card"
+                            data-testid={`${p}-template-item`}
+                            data-template={tpl.id}
+                            key={tpl.id}
+                            title={tpl.description}
+                            onClick={() => applyTemplate(tpl.body)}
+                          >
+                            <span class="prompt-lib-tpl-name">
+                              {tpl.name}
+                            </span>
+                            <span class="prompt-lib-tpl-desc">
+                              {tpl.description}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  {menu === "history" && (
+                    <>
+                      {filteredRecent.length === 0 && (
+                        <div class="prompt-lib-empty">
+                          {recent.length === 0
+                            ? "No sent prompts recorded yet."
+                            : "No prompts match your search."}
+                        </div>
+                      )}
+                      {filteredRecent.map((s, i) => (
+                        <button
+                          type="button"
+                          class="prompt-lib-card prompt-lib-card-btn"
+                          data-testid={`${p}-history-item`}
+                          key={`${i}-${s}`}
+                          title={s}
+                          onClick={() => {
+                            setMenu("none");
+                            recall.current = -1;
+                            place(s);
+                          }}
+                        >
+                          <span class="prompt-lib-card-body">{s}</span>
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
         {menu === "shot" && (
           <div
             class="menu agent-menu agent-pop"

@@ -40,6 +40,7 @@ import {
   INACTIVE_TILE_MODES,
   type InactiveTiles,
   LAYOUT_RANGES,
+  type NewTabPosition,
   PATTERNS,
   type Settings,
   SETTINGS_TABS,
@@ -146,6 +147,7 @@ export interface SettingsPanelProps {
   /** Settings → Tiles. */
   onActivity(patch: Partial<ActivitySettings>): void;
   onTileTitle(tileTitle: TileTitle): void;
+  onNewTabPosition(pos: NewTabPosition): void;
   onFont(patch: Partial<FontSettings>): void;
   /** Settings → Appearance → Chat text: the agent chat's type scale. */
   onChatTextSize(size: ChatTextSize): void;
@@ -922,8 +924,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
       <TileSettingsSection
         activity={settings.activity}
         tileTitle={settings.tileTitle}
+        newTabPosition={settings.newTabPosition}
         onActivity={props.onActivity}
         onTileTitle={props.onTileTitle}
+        onNewTabPosition={props.onNewTabPosition}
       />
     ),
     links: (

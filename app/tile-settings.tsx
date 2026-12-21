@@ -13,13 +13,19 @@ import {
   TILE_TITLES,
   type TileTitle,
 } from "../lib/workspace/activity.ts";
+import {
+  NEW_TAB_POSITIONS,
+  type NewTabPosition,
+} from "../lib/workspace/store.ts";
 import { SettingsGroup } from "./settings-ui.tsx";
 
 export interface TileSettingsProps {
   activity: ActivitySettings;
   tileTitle: TileTitle;
+  newTabPosition: NewTabPosition;
   onActivity(patch: Partial<ActivitySettings>): void;
   onTileTitle(tileTitle: TileTitle): void;
+  onNewTabPosition(pos: NewTabPosition): void;
 }
 
 const INDICATOR_LABELS: Record<ActivityIndicators, string> = {
@@ -46,6 +52,19 @@ const TOGGLE_LABELS: Record<typeof ACTIVITY_TOGGLES[number], string> = {
 const TITLE_LABELS: Record<TileTitle, string> = {
   program: "Program title",
   process: "Process title",
+};
+
+const TAB_POSITION_LABELS: Record<NewTabPosition, string> = {
+  left: "Left (start)",
+  "after-current": "Next to current",
+  right: "Right (end)",
+};
+
+const TAB_POSITION_HINTS: Record<NewTabPosition, string> = {
+  left: "New tabs are inserted at the start of the tab bar (index 0).",
+  "after-current":
+    "New tabs open immediately to the right of the currently focused tab.",
+  right: "New tabs are appended at the right end of the tab bar.",
 };
 
 export function TileSettingsSection(props: TileSettingsProps) {
@@ -98,6 +117,34 @@ export function TileSettingsSection(props: TileSettingsProps) {
           A running command shows while the main switch is on. Focusing a tile
           clears what it showed.
         </span>
+      </SettingsGroup>
+      <SettingsGroup title="Tab Bar">
+        <div class="field">
+          <span class="field-label">New tabs open at</span>
+          <div
+            class="segmented"
+            role="radiogroup"
+            aria-label="New tabs open at"
+          >
+            {NEW_TAB_POSITIONS.map((pos) => (
+              <button
+                type="button"
+                key={pos}
+                role="radio"
+                aria-checked={pos === props.newTabPosition}
+                class={pos === props.newTabPosition ? "is-active" : ""}
+                data-testid="setting-new-tab-position"
+                data-value={pos}
+                onClick={() => props.onNewTabPosition(pos)}
+              >
+                {TAB_POSITION_LABELS[pos]}
+              </button>
+            ))}
+          </div>
+          <span class="field-hint">
+            {TAB_POSITION_HINTS[props.newTabPosition]}
+          </span>
+        </div>
       </SettingsGroup>
       <SettingsGroup title="Titles">
         <label class="field">

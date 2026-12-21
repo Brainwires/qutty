@@ -573,7 +573,11 @@ suite("voice", (test) => {
   test("hold-to-dictate with the companion off: the badge shows, the transcript is typed, no Enter", async (app) => {
     // Review is on, but with no the companion to hold the review box the dictation is typed at
     // once.
-    await withSettings(app, { dictateKey: "Mod+Shift+D", review: true }, "off");
+    await withSettings(
+      app,
+      { dictateKey: "Mod+Shift+D", dictateConfirmed: true, review: true },
+      "off",
+    );
     assert(!(await app.exists(OVERLAY)), "no companion");
     const id = (await app.focusedId())!;
     await app.focusTerminalInput(id);
@@ -607,7 +611,7 @@ suite("voice", (test) => {
   test("hold-to-dictate on a web tile: its cross-origin page can't take text, and a note says so", async (app) => {
     await withSettings(
       app,
-      { dictateKey: "Mod+Shift+D", review: false },
+      { dictateKey: "Mod+Shift+D", dictateConfirmed: true, review: false },
       "off",
     );
     const pages = await serveWebPages();
@@ -663,7 +667,11 @@ suite("voice", (test) => {
   });
 
   test("hold-to-dictate with the companion shown and review on: the review box is aimed at the tile", async (app) => {
-    await withVoice(app, { dictateKey: "Mod+Shift+D", review: true });
+    await withVoice(app, {
+      dictateKey: "Mod+Shift+D",
+      dictateConfirmed: true,
+      review: true,
+    });
     const id = (await app.focusedId())!;
     await app.focusTerminalInput(id);
     await willHear(app, "echo reviewed dictation");

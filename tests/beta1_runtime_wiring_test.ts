@@ -30,6 +30,11 @@ import {
 import { DEFAULT_REMOTE_HOST_CONFIG } from "../lib/remote/protocol.ts";
 import { HubCore } from "../lib/hub/core.ts";
 import { buildToolRegistry, createHubHandler } from "../lib/hub/tools.ts";
+import {
+  initialState,
+  reduce,
+  sanitizeSettings,
+} from "../lib/workspace/store.ts";
 import { joinLike } from "../lib/os-path.ts";
 import type { EnvMcpServer } from "../lib/agent/env-mcp.ts";
 import type { SyncedWorkspaceBundle } from "../lib/remote/hub-sync.ts";
@@ -564,4 +569,42 @@ Deno.test("Headless background cron scheduler ticks, persists history, and gener
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+Deno.test("New tab placement setting inserts tabs at left, after-current, or right", () => {
+  let s = initialState();
+  assertEquals(s.settings.newTabPosition, "right");
+
+  // Default (right): appends at the end
+  s = reduce(s, { type: "add", id: "t1", now: 1 });
+  s = reduce(s, { type: "add", id: "t2", now: 2 });
+  assertEquals(s.order, ["t1", "t2"]);
+
+  // Left: inserts at index 0
+  s = reduce(s, { type: "setNewTabPosition", newTabPosition: "left" });
+  s = reduce(s, { type: "add", id: "t3", now: 3 });
+  assertEquals(s.order, ["t3", "t1", "t2"]);
+  assertEquals(s.terminals.map((t) => t.id), ["t3", "t1", "t2"]);
+
+  // After-current: inserts right after focused tile (focus t1, add t4 -> between t1 and t2)
+  s = reduce(s, { type: "setNewTabPosition", newTabPosition: "after-current" });
+  s = reduce(s, { type: "focus", id: "t1", now: 4 });
+  s = reduce(s, { type: "add", id: "t4", now: 5 });
+  assertEquals(s.order, ["t3", "t1", "t4", "t2"]);
+  assertEquals(s.terminals.map((t) => t.id), ["t3", "t1", "t4", "t2"]);
+
+  // Explicit `after` still overrides setting (e.g. web link opened beside a specific tile)
+  s = reduce(s, { type: "setNewTabPosition", newTabPosition: "left" });
+  s = reduce(s, { type: "add", id: "t5", now: 6, after: "t2" });
+  assertEquals(s.order, ["t3", "t1", "t4", "t2", "t5"]);
+
+  // Persists through sanitizeSettings and falls back on junk
+  assertEquals(
+    sanitizeSettings({ newTabPosition: "after-current" }).newTabPosition,
+    "after-current",
+  );
+  assertEquals(
+    sanitizeSettings({ newTabPosition: "bogus" }).newTabPosition,
+    "right",
+  );
 });

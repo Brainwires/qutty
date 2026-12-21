@@ -5875,6 +5875,8 @@ function WorkspaceView() {
           onFocusToMain={(on) => run({ type: "setFocusToMain", on })}
           onActivity={(patch) => run({ type: "setActivity", patch })}
           onTileTitle={(tileTitle) => run({ type: "setTileTitle", tileTitle })}
+          onNewTabPosition={(newTabPosition) =>
+            run({ type: "setNewTabPosition", newTabPosition })}
           onDockBadge={(on) => run({ type: "setDockBadge", on })}
           onNotifyAgents={(on) => run({ type: "setNotifyAgents", on })}
           onBounceForPermission={(on) =>
