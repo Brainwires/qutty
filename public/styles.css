@@ -23708,3 +23708,203 @@ td.ctr-ops {
   font-size: 11.5px;
   color: #f87171;
 }
+
+/* === Termius-Parity Connections Manager & Dual-Pane SFTP === */
+.conn-head-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  margin-right: 6px;
+}
+.ssh-termius-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ssh-mini-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.025);
+}
+.ssh-mini-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ssh-code-area {
+  font-family: var(--mono);
+  font-size: 12px;
+  resize: vertical;
+}
+.ssh-snippet-split {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.95fr) minmax(220px, 1.25fr);
+  gap: 10px;
+  align-items: start;
+}
+.ssh-snippet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow: auto;
+}
+.ssh-snippet-row {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.02);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ssh-snippet-row.is-active,
+.ssh-snippet-row:hover {
+  border-color: var(--accent, #38bdf8);
+  background: rgba(var(--accent-rgb, 56, 189, 248), 0.12);
+}
+.ssh-snippet-row code {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssh-mini-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ssh-snippet-detail {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ssh-var-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.ssh-cmd-preview {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.ssh-cluster-run,
+.ssh-identity-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.ssh-identity-box h4 {
+  margin: 0;
+  font-size: 13px;
+}
+.remote-panes {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.remote-panes.is-dual {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.remote-local-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  padding-right: 8px;
+}
+.remote-pane-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 8px;
+  font-size: 11.5px;
+}
+.remote-pane-bar .mono {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sftp-chmod-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding-top: 4px;
+  font-size: 11.5px;
+}
+.sftp-chmod-sym {
+  font-family: var(--mono);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(var(--hi-rgb), 0.08);
+}
+.sftp-chmod-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sftp-chmod-group small {
+  text-transform: uppercase;
+  font-size: 10px;
+  color: var(--text-3);
+}
+.sftp-chmod-group label {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+}
+.sftp-queue-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.025);
+  font-size: 11.5px;
+}
+.sftp-queue-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sftp-queue-status.is-done {
+  color: #4ade80;
+}
+.sftp-queue-status.is-error {
+  color: #f87171;
+}

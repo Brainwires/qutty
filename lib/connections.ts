@@ -21,6 +21,11 @@ import {
 } from "./ssh-config.ts";
 import type { SshRecent } from "./ssh-command.ts";
 import { isTintId } from "./workspace/themes.ts";
+import {
+  type HostProtocol,
+  isSafeSerialDevice,
+  normalizeFolderPath,
+} from "./ssh/termius.ts";
 
 // ---------------------------------------------------------------------------------------------
 // The list
@@ -68,13 +73,15 @@ export function hostDetail(host: SshHost): string {
   });
 }
 
-/** The lower-cased words a host is found by: aliases, HostName, User and tags. */
+/** The lower-cased words a host is found by: aliases, HostName, User, folder, protocol and tags. */
 function haystack(host: SshHost | undefined, extra: string[] = []): string[] {
   const words = [
     ...extra,
     ...(host?.aliases ?? []),
     host?.hostName,
     host?.user,
+    host?.folder,
+    host?.protocol,
     ...(host?.tags ?? []),
   ];
   return words.filter((w): w is string => !!w).map((w) => w.toLowerCase());
@@ -213,6 +220,12 @@ export interface HostForm {
   favorite: boolean;
   tmux: boolean;
   remoteCommand: string;
+  protocol: HostProtocol;
+  folder: string;
+  identityId: string;
+  serialDevice: string;
+  serialBaud: string;
+  logSession: boolean;
 }
 
 export const EMPTY_FORM: HostForm = {
@@ -227,6 +240,12 @@ export const EMPTY_FORM: HostForm = {
   favorite: false,
   tmux: false,
   remoteCommand: "",
+  protocol: "ssh",
+  folder: "",
+  identityId: "",
+  serialDevice: "",
+  serialBaud: "115200",
+  logSession: false,
 };
 
 /** A saved host's fields, for editing. */
@@ -243,6 +262,12 @@ export function formFromHost(host: SshHost): HostForm {
     favorite: !!host.favorite,
     tmux: !!host.tmux,
     remoteCommand: host.remoteCommand ?? "",
+    protocol: host.protocol ?? "ssh",
+    folder: host.folder ?? "",
+    identityId: host.identityId ?? "",
+    serialDevice: host.serialDevice ?? "",
+    serialBaud: host.serialBaud ? String(host.serialBaud) : "115200",
+    logSession: !!host.logSession,
   };
 }
 
@@ -326,6 +351,20 @@ export function hostInputFromForm(
     errors.tags = "Tags are letters, digits, dot, dash and underscore.";
   }
   if (f.tint && !isTintId(f.tint)) errors.tint = "Unknown tint.";
+  if (f.protocol === "serial") {
+    const dev = f.serialDevice.trim();
+    if (!dev || !isSafeSerialDevice(dev)) {
+      errors.serialDevice =
+        "Use /dev/cu.*, /dev/ttyUSB*, /dev/ttyACM*, or COM*.";
+    }
+    const baudText = f.serialBaud.trim();
+    const baudNum = baudText ? Number(baudText) : 115200;
+    if (
+      !Number.isInteger(baudNum) || baudNum < 300 || baudNum > 4_000_000
+    ) {
+      errors.serialBaud = "300 to 4000000.";
+    }
+  }
   if (Object.keys(errors).length > 0) return { errors };
   const text = (
     k: "hostName" | "user" | "identityFile" | "proxyJump" | "remoteCommand",
@@ -334,6 +373,10 @@ export function hostInputFromForm(
     return v ? { [k]: v } : {};
   };
   const alias = f.alias.trim();
+  const folder = normalizeFolderPath(f.folder);
+  const serialBaud = f.protocol === "serial"
+    ? Number(f.serialBaud.trim() || "115200")
+    : undefined;
   return {
     input: {
       alias,
@@ -348,6 +391,13 @@ export function hostInputFromForm(
       ...(f.tint ? { tint: f.tint } : {}),
       ...(f.favorite ? { favorite: true } : {}),
       ...(f.tmux ? { tmux: true } : {}),
+      ...(f.protocol && f.protocol !== "ssh" ? { protocol: f.protocol } : {}),
+      ...(folder ? { folder } : {}),
+      ...(f.identityId.trim() ? { identityId: f.identityId.trim() } : {}),
+      ...(f.protocol === "serial" && f.serialDevice.trim()
+        ? { serialDevice: f.serialDevice.trim(), serialBaud }
+        : {}),
+      ...(f.logSession ? { logSession: true } : {}),
     },
   };
 }

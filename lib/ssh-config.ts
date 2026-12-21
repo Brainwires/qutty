@@ -38,6 +38,18 @@ export interface SshHostMeta {
    * (lib/ssh-forward.ts parses them). Never started on their own: only from the panel.
    */
   forwards?: string[];
+  /** Connection protocol (default `"ssh"`): supports `"mosh"`, `"telnet"`, and `"serial"`. */
+  protocol?: "ssh" | "mosh" | "telnet" | "serial";
+  /** Nested folder path (e.g. `"Client / Prod / US-East"`) for inherited group defaults. */
+  folder?: string;
+  /** Reusable Identity Vault ID attached to this host. */
+  identityId?: string;
+  /** Serial device path (`/dev/cu.*`, `/dev/ttyUSB0`, `COM3`) when `protocol === "serial"`. */
+  serialDevice?: string;
+  /** Serial baud rate (e.g. 115200) when `protocol === "serial"`. */
+  serialBaud?: number;
+  /** Automatically record timestamped session logs for this host. */
+  logSession?: boolean;
 }
 
 /** One `Host` entry, as the connection manager lists it. */
@@ -317,6 +329,28 @@ function normalizeMeta(raw: Record<string, unknown>): SshHostMeta {
       meta.forwards = [...new Set(forwards)].slice(0, MAX_STORED_FORWARDS);
     }
   }
+  if (
+    raw.protocol === "ssh" || raw.protocol === "mosh" ||
+    raw.protocol === "telnet" || raw.protocol === "serial"
+  ) {
+    if (raw.protocol !== "ssh") meta.protocol = raw.protocol;
+  }
+  if (typeof raw.folder === "string" && raw.folder.trim()) {
+    meta.folder = raw.folder.trim().slice(0, 128);
+  }
+  if (typeof raw.identityId === "string" && raw.identityId.trim()) {
+    meta.identityId = raw.identityId.trim().slice(0, 64);
+  }
+  if (typeof raw.serialDevice === "string" && raw.serialDevice.trim()) {
+    meta.serialDevice = raw.serialDevice.trim().slice(0, 128);
+  }
+  if (
+    typeof raw.serialBaud === "number" && Number.isInteger(raw.serialBaud) &&
+    raw.serialBaud >= 300 && raw.serialBaud <= 4_000_000
+  ) {
+    meta.serialBaud = raw.serialBaud;
+  }
+  if (raw.logSession === true) meta.logSession = true;
   return meta;
 }
 

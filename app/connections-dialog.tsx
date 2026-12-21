@@ -30,6 +30,7 @@ import {
 import type { PtyBackend } from "../lib/pty-client.ts";
 import {
   type SshHost,
+  type SshHostInput,
   type SshQuickTarget,
   type SshTarget,
   targetLabel,
@@ -52,6 +53,28 @@ import {
   parseJumpChain,
   resolveHostJumpPath,
 } from "../lib/ssh/jump-chain.ts";
+import {
+  buildSessionLogFilename,
+  HOST_PROTOCOLS,
+  type HostFolderDefaults,
+  type HostProtocol,
+  loadHostFolders,
+  loadIdentities,
+  normalizeFolderPath,
+  resolveInheritedHost,
+  saveHostFolders,
+  saveIdentities,
+  SERIAL_BAUD_RATES,
+  type SshIdentity,
+} from "../lib/ssh/termius.ts";
+import {
+  CloudDiscoverPane,
+  FolderDefaultsPane,
+  IdentitiesSubPanel,
+  KnownHostsPane,
+  SerialQuickPane,
+  SnippetsPane,
+} from "./ssh-termius-panes.tsx";
 
 /** What to connect to, as the workspace opens it. */
 export interface ConnectRequest {
@@ -68,6 +91,10 @@ export interface ConnectionsDialogProps {
   /** Open straight into the New form, prefilled (the "save this host" offer). */
   initialForm?: HostForm;
   onConnect(request: ConnectRequest): void;
+  /** Run a snippet command in the currently focused terminal tile. */
+  onRunSnippet?(command: string, autoExecute: boolean): void;
+  /** Broadcast a snippet command across all hosts tagged `#tag`. */
+  onBroadcastSnippet?(tag: string, command: string, autoExecute: boolean): void;
   onClose(): void;
 }
 
@@ -77,7 +104,12 @@ type Pane =
   | { mode: "form"; form: HostForm; previousAlias?: string; errors: FormErrors }
   | { mode: "confirmDelete"; host: SshHost }
   | { mode: "forwards"; item: ConnectionItem }
-  | { mode: "keys" };
+  | { mode: "keys" }
+  | { mode: "snippets" }
+  | { mode: "discover" }
+  | { mode: "knownHosts" }
+  | { mode: "folders" }
+  | { mode: "serial" };
 
 const errorText = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
@@ -108,8 +140,24 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [folders, setFolders] = useState<HostFolderDefaults[]>(() =>
+    loadHostFolders()
+  );
+  const [identities, setIdentities] = useState<SshIdentity[]>(() =>
+    loadIdentities()
+  );
+  const [activeFolder, setActiveFolder] = useState<string>("");
   const filterRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  const updateFolders = (next: HostFolderDefaults[]) => {
+    setFolders(next);
+    saveHostFolders(next);
+  };
+  const updateIdentities = (next: SshIdentity[]) => {
+    setIdentities(next);
+    saveIdentities(next);
+  };
 
   const reload = async (select?: string) => {
     try {
@@ -129,9 +177,35 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
     if (!props.initialForm) filterRef.current?.focus();
   }, []);
 
+  const resolvedHosts = useMemo(
+    () => hosts.map((h) => resolveInheritedHost(h, folders, identities)),
+    [hosts, folders, identities],
+  );
+  const folderNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of folders) set.add(normalizeFolderPath(f.path));
+    for (const h of hosts) {
+      if (h.folder) set.add(normalizeFolderPath(h.folder));
+    }
+    return [...set].filter(Boolean).sort();
+  }, [folders, hosts]);
+  const visibleHosts = useMemo(
+    () =>
+      activeFolder
+        ? resolvedHosts.filter((h) => {
+          const nf = normalizeFolderPath(h.folder ?? "");
+          return nf === activeFolder || nf.startsWith(`${activeFolder} / `);
+        })
+        : resolvedHosts,
+    [resolvedHosts, activeFolder],
+  );
+  const existingAliases = useMemo(
+    () => new Set(hosts.flatMap((h) => h.aliases)),
+    [hosts],
+  );
   const groups = useMemo(
-    () => connectionGroups(hosts, recents, query),
-    [hosts, recents, query],
+    () => connectionGroups(visibleHosts, recents, query),
+    [visibleHosts, recents, query],
   );
   const clusters = useMemo(() => clusterGroupsFromHosts(hosts), [hosts]);
   const items = useMemo(() => flattenGroups(groups), [groups]);
@@ -215,23 +289,89 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
     >
       <div class="modal-head">
         <h2>Connections</h2>
-        <button
-          type="button"
-          class={`btn-quiet${pane.mode === "keys" ? " is-active" : ""}`}
-          data-testid="conn-keys"
-          onClick={() =>
-            setPane(pane.mode === "keys" ? { mode: "view" } : { mode: "keys" })}
-        >
-          SSH Keys
-        </button>
-        <button
-          type="button"
-          class="btn-quiet"
-          data-testid="conn-new"
-          onClick={() => startEdit({ ...EMPTY_FORM })}
-        >
-          New host
-        </button>
+        <div class="conn-head-tabs">
+          <button
+            type="button"
+            class={`btn-quiet${pane.mode === "snippets" ? " is-active" : ""}`}
+            data-testid="conn-snippets"
+            onClick={() =>
+              setPane(
+                pane.mode === "snippets"
+                  ? { mode: "view" }
+                  : { mode: "snippets" },
+              )}
+          >
+            Snippets
+          </button>
+          <button
+            type="button"
+            class={`btn-quiet${pane.mode === "discover" ? " is-active" : ""}`}
+            data-testid="conn-discover"
+            onClick={() =>
+              setPane(
+                pane.mode === "discover"
+                  ? { mode: "view" }
+                  : { mode: "discover" },
+              )}
+          >
+            Discover
+          </button>
+          <button
+            type="button"
+            class={`btn-quiet${pane.mode === "keys" ? " is-active" : ""}`}
+            data-testid="conn-keys"
+            onClick={() =>
+              setPane(
+                pane.mode === "keys" ? { mode: "view" } : { mode: "keys" },
+              )}
+          >
+            Keys &amp; IDs
+          </button>
+          <button
+            type="button"
+            class={`btn-quiet${pane.mode === "knownHosts" ? " is-active" : ""}`}
+            data-testid="conn-known-hosts"
+            onClick={() =>
+              setPane(
+                pane.mode === "knownHosts"
+                  ? { mode: "view" }
+                  : { mode: "knownHosts" },
+              )}
+          >
+            Known Hosts
+          </button>
+          <button
+            type="button"
+            class={`btn-quiet${pane.mode === "folders" ? " is-active" : ""}`}
+            data-testid="conn-folders"
+            onClick={() =>
+              setPane(
+                pane.mode === "folders"
+                  ? { mode: "view" }
+                  : { mode: "folders" },
+              )}
+          >
+            Folders
+          </button>
+          <button
+            type="button"
+            class={`btn-quiet${pane.mode === "serial" ? " is-active" : ""}`}
+            data-testid="conn-serial"
+            onClick={() => setPane(
+              pane.mode === "serial" ? { mode: "view" } : { mode: "serial" },
+            )}
+          >
+            Serial
+          </button>
+          <button
+            type="button"
+            class="btn-quiet"
+            data-testid="conn-new"
+            onClick={() => startEdit({ ...EMPTY_FORM })}
+          >
+            + New host
+          </button>
+        </div>
         <button
           type="button"
           class="bar-btn"
@@ -267,6 +407,35 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
           data-testid="conn-list"
           ref={listRef}
         >
+          {folderNames.length > 0 && (
+            <div class="conn-cluster-bar" data-testid="conn-folder-bar">
+              <span class="theme-group-label">Folders</span>
+              <div class="conn-cluster-chips">
+                <button
+                  type="button"
+                  class={`conn-cluster-btn${
+                    activeFolder === "" ? " is-active" : ""
+                  }`}
+                  onClick={() =>
+                    setActiveFolder("")}
+                >
+                  All
+                </button>
+                {folderNames.map((fn) => (
+                  <button
+                    key={fn}
+                    type="button"
+                    class={`conn-cluster-btn${
+                      activeFolder === fn ? " is-active" : ""
+                    }`}
+                    onClick={() => setActiveFolder(fn)}
+                  >
+                    {fn}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {clusters.length > 0 && (
             <div class="conn-cluster-bar" data-testid="conn-cluster-bar">
               <span class="theme-group-label">Cluster broadcast groups</span>
@@ -342,6 +511,7 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
             <HostFormPane
               form={pane.form}
               hosts={hosts}
+              identities={identities}
               errors={pane.errors}
               editing={pane.previousAlias !== undefined}
               busy={busy}
@@ -354,6 +524,49 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
             <SshKeyManagerPane
               backend={backend}
               selectedHost={current?.host}
+              identities={identities}
+              onIdentitiesChange={updateIdentities}
+              onBack={backToView}
+            />
+          )}
+          {pane.mode === "snippets" && (
+            <SnippetsPane
+              hosts={hosts}
+              onRunInTerminal={props.onRunSnippet}
+              onBroadcastCluster={props.onBroadcastSnippet}
+              onBack={backToView}
+            />
+          )}
+          {pane.mode === "discover" && (
+            <CloudDiscoverPane
+              backend={backend}
+              existingAliases={existingAliases}
+              onImportHost={async (input: SshHostInput) => {
+                const saved = await backend.sshSaveHost(input);
+                await reload(`qutty:${saved.alias}`);
+              }}
+              onBack={backToView}
+            />
+          )}
+          {pane.mode === "knownHosts" && (
+            <KnownHostsPane backend={backend} onBack={backToView} />
+          )}
+          {pane.mode === "folders" && (
+            <FolderDefaultsPane
+              folders={folders}
+              identities={identities}
+              onChange={updateFolders}
+              onBack={backToView}
+            />
+          )}
+          {pane.mode === "serial" && (
+            <SerialQuickPane
+              backend={backend}
+              onSaveAndConnect={async (input: SshHostInput) => {
+                const saved = await backend.sshSaveHost(input);
+                await reload(`qutty:${saved.alias}`);
+                connect({ target: { alias: saved.alias }, label: saved.alias });
+              }}
               onBack={backToView}
             />
           )}
@@ -504,9 +717,28 @@ function HostDetail(props: HostDetailProps) {
         )}
       </div>
       <dl class="facts">
+        <Fact
+          label="Protocol"
+          value={h?.protocol && h.protocol !== "ssh"
+            ? h.protocol.toUpperCase()
+            : undefined}
+          mono={false}
+        />
+        <Fact label="Folder" value={h?.folder} mono={false} />
+        <Fact
+          label="Inherited"
+          value={(h as (SshHost & { inheritedFrom?: string }) | undefined)
+            ?.inheritedFrom}
+          mono={false}
+        />
         <Fact label="User" value={h?.user ?? quick?.user} />
         <Fact label="Host" value={h?.hostName ?? quick?.host} />
         <Fact label="Port" value={h?.port ?? quick?.port} />
+        <Fact label="Serial" value={h?.serialDevice} />
+        <Fact
+          label="Baud"
+          value={h?.serialDevice ? h?.serialBaud ?? 115200 : undefined}
+        />
         <Fact label="Key" value={h?.identityFile} />
         <Fact label="Jump host" value={h?.proxyJump} />
         <Fact label="Tags" value={h?.tags?.join(", ")} mono={false} />
@@ -515,6 +747,12 @@ function HostDetail(props: HostDetailProps) {
           label="tmux"
           value={h?.tmux ? "attach on connect" : undefined}
           mono={false}
+        />
+        <Fact
+          label="Session log"
+          value={h?.logSession
+            ? `auto (~/.config/qutty/logs/${buildSessionLogFilename(h.alias)})`
+            : undefined}
         />
         <Fact label="Command" value={h?.remoteCommand} />
         <Fact label="From" value={h?.source} />
@@ -684,6 +922,7 @@ function ConfirmDelete(props: {
 interface HostFormPaneProps {
   form: HostForm;
   hosts: readonly SshHost[];
+  identities: readonly SshIdentity[];
   errors: FormErrors;
   editing: boolean;
   busy: boolean;
@@ -692,7 +931,10 @@ interface HostFormPaneProps {
   onCancel(): void;
 }
 
-type TextKey = Exclude<keyof HostForm, "favorite" | "tmux" | "tint">;
+type TextKey = Exclude<
+  keyof HostForm,
+  "favorite" | "tmux" | "tint" | "protocol" | "identityId" | "logSession"
+>;
 
 function HostFormPane(props: HostFormPaneProps) {
   const { form, errors } = props;
@@ -720,7 +962,7 @@ function HostFormPane(props: HostFormPaneProps) {
       )}
     </label>
   );
-  const check = (key: "favorite" | "tmux", label: string) => (
+  const check = (key: "favorite" | "tmux" | "logSession", label: string) => (
     <label class="form-check">
       <input
         type="checkbox"
@@ -749,13 +991,83 @@ function HostFormPane(props: HostFormPaneProps) {
       <h3>{props.editing ? `Edit ${form.alias}` : "New Qutty host"}</h3>
       <div class="form-grid">
         {text("alias", "Name", "web-1")}
-        {text("hostName", "Host", "web-1.example.com")}
-        {text("user", "User", "deploy")}
-        {text("port", "Port", "22")}
-        {text("identityFile", "Key file", "~/.ssh/id_ed25519")}
-        {text("proxyJump", "Jump host", "bastion")}
+        <label class="form-field">
+          <span class="form-label">Protocol</span>
+          <select
+            class="text-input"
+            data-testid="form-protocol"
+            value={form.protocol}
+            onChange={(e) =>
+              props.onChange({
+                ...form,
+                protocol: e.currentTarget.value as HostProtocol,
+              })}
+          >
+            {HOST_PROTOCOLS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label} — {p.hint}
+              </option>
+            ))}
+          </select>
+        </label>
+        {form.protocol === "serial"
+          ? (
+            <>
+              {text("serialDevice", "Serial device", "/dev/cu.usbserial-0001")}
+              <label class="form-field">
+                <span class="form-label">Baud rate</span>
+                <select
+                  class="text-input"
+                  data-testid="form-serialBaud"
+                  value={form.serialBaud || "115200"}
+                  onChange={(e) =>
+                    props.onChange({
+                      ...form,
+                      serialBaud: e.currentTarget.value,
+                    })}
+                >
+                  {SERIAL_BAUD_RATES.map((r) => (
+                    <option key={r} value={String(r)}>{r} bps</option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )
+          : (
+            <>
+              {text("hostName", "Host", "web-1.example.com")}
+              {text("user", "User", "deploy")}
+              {text("port", "Port", form.protocol === "telnet" ? "23" : "22")}
+            </>
+          )}
+        {text("folder", "Folder (nested)", "Client / Prod / US-East")}
+        {props.identities.length > 0 && (
+          <label class="form-field">
+            <span class="form-label">Reusable Identity</span>
+            <select
+              class="text-input"
+              data-testid="form-identityId"
+              value={form.identityId}
+              onChange={(e) =>
+                props.onChange({ ...form, identityId: e.currentTarget.value })}
+            >
+              <option value="">None (use host / folder fields)</option>
+              {props.identities.map((id) => (
+                <option key={id.id} value={id.id}>
+                  {id.name}
+                  {id.user ? ` (${id.user})` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {form.protocol !== "serial" &&
+          text("identityFile", "Key file", "~/.ssh/id_ed25519")}
+        {form.protocol !== "serial" &&
+          text("proxyJump", "Jump host", "bastion")}
         {text("tags", "Tags", "prod, eu")}
-        {text("remoteCommand", "Remote command", "")}
+        {form.protocol !== "serial" &&
+          text("remoteCommand", "Remote command", "")}
       </div>
       {props.hosts.length > 0 && (
         <div class="ssh-jump-builder" data-testid="form-jump-builder">
@@ -811,6 +1123,7 @@ function HostFormPane(props: HostFormPaneProps) {
       <div class="form-checks">
         {check("favorite", "Favorite")}
         {check("tmux", "Attach to tmux on connect")}
+        {check("logSession", "Record session log")}
       </div>
       {props.editing && (
         <p class="field-hint">
@@ -865,6 +1178,8 @@ function TintPicker(props: { value: string; onChange(tint: string): void }) {
 function SshKeyManagerPane(props: {
   backend: PtyBackend;
   selectedHost?: SshHost;
+  identities: readonly SshIdentity[];
+  onIdentitiesChange(next: SshIdentity[]): void;
   onBack(): void;
 }) {
   const [keys, setKeys] = useState<SshKeyEntry[]>([]);
@@ -944,8 +1259,10 @@ function SshKeyManagerPane(props: {
           aria-label="Key type"
         >
           <option value="ed25519">Ed25519</option>
-          <option value="rsa">RSA 4096</option>
+          <option value="ed25519-sk">Ed25519-SK (FIDO2 / YubiKey)</option>
           <option value="ecdsa">ECDSA</option>
+          <option value="ecdsa-sk">ECDSA-SK (FIDO2 / YubiKey)</option>
+          <option value="rsa">RSA 4096</option>
         </select>
         <input
           type="text"
@@ -1023,6 +1340,11 @@ function SshKeyManagerPane(props: {
             ))}
           </ul>
         )}
+
+      <IdentitiesSubPanel
+        identities={props.identities}
+        onChange={props.onIdentitiesChange}
+      />
     </div>
   );
 }

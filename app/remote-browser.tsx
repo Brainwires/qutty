@@ -13,6 +13,12 @@ import {
   parentRemote,
   sortEntries,
 } from "../lib/ssh-ui.ts";
+import {
+  chmodBitsToOctal,
+  chmodBitsToSymbolic,
+  octalToChmodBits,
+  type SftpQueueItem,
+} from "../lib/ssh/termius.ts";
 import { Modal } from "./modal.tsx";
 
 export interface RemoteBrowserProps {
@@ -42,7 +48,67 @@ export function RemoteBrowser(props: RemoteBrowserProps) {
     | { kind: "chmod"; path: string; value: string }
   >(null);
   const [opBusy, setOpBusy] = useState(false);
+  const [dualPane, setDualPane] = useState(false);
+  const [localListing, setLocalListing] = useState<SshListing | null>(null);
+  const [localEntries, setLocalEntries] = useState<SshDirEntry[]>([]);
+  const [localIndex, setLocalIndex] = useState(0);
+  const [queue, setQueue] = useState<SftpQueueItem[]>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  const openLocal = async (path?: string) => {
+    if (!props.backend.sshLocalList) return;
+    try {
+      const l = await props.backend.sshLocalList(path);
+      setLocalListing(l);
+      setLocalEntries(sortEntries(l.entries));
+      setLocalIndex(0);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  useEffect(() => {
+    if (dualPane && !localListing) void openLocal();
+  }, [dualPane]);
+
+  const queueUploadLocal = async (entry: SshDirEntry) => {
+    if (!localListing || !listing) return;
+    const sep = localListing.path.endsWith("/") ? "" : "/";
+    const localPath = `${localListing.path}${sep}${entry.name}`;
+    const qid = `up-${Date.now().toString(36)}-${entry.name}`;
+    setQueue((prev) => [
+      {
+        id: qid,
+        direction: "upload",
+        name: entry.name,
+        source: localPath,
+        dest: listing.path,
+        status: "running",
+        percent: 25,
+      },
+      ...prev.slice(0, 7),
+    ]);
+    try {
+      await props.backend.sshUpload({
+        target: props.target,
+        localPaths: [localPath],
+        remoteDir: listing.path,
+      });
+      setQueue((prev) =>
+        prev.map((q) =>
+          q.id === qid ? { ...q, status: "done", percent: 100 } : q
+        )
+      );
+      await open(listing.path);
+    } catch (err) {
+      setQueue((prev) =>
+        prev.map((q) =>
+          q.id === qid ? { ...q, status: "error", error: errorText(err) } : q
+        )
+      );
+      setError(errorText(err));
+    }
+  };
 
   const open = async (path?: string) => {
     setLoading(true);
@@ -111,8 +177,18 @@ export function RemoteBrowser(props: RemoteBrowserProps) {
     >
       <div class="modal-head">
         <h2>
-          Download from <span class="mono">{props.label}</span>
+          SFTP · <span class="mono">{props.label}</span>
         </h2>
+        {props.backend.sshLocalList && (
+          <button
+            type="button"
+            class={`btn-quiet${dualPane ? " is-active" : ""}`}
+            data-testid="remote-dual-toggle"
+            onClick={() => setDualPane((v) => !v)}
+          >
+            {dualPane ? "Single Pane" : "Dual Pane (Local ↔ Remote)"}
+          </button>
+        )}
         <button
           type="button"
           class="bar-btn"
@@ -247,6 +323,39 @@ export function RemoteBrowser(props: RemoteBrowserProps) {
           >
             Cancel
           </button>
+          {opMode.kind === "chmod" && (() => {
+            const bits = octalToChmodBits(opMode.value);
+            const flip = (
+              who: "owner" | "group" | "other",
+              perm: "r" | "w" | "x",
+            ) => {
+              const next = {
+                ...bits,
+                [who]: { ...bits[who], [perm]: !bits[who][perm] },
+              };
+              setOpMode({ ...opMode, value: chmodBitsToOctal(next) });
+            };
+            return (
+              <div class="sftp-chmod-grid" data-testid="remote-chmod-grid">
+                <code class="sftp-chmod-sym">{chmodBitsToSymbolic(bits)}</code>
+                {(["owner", "group", "other"] as const).map((who) => (
+                  <span key={who} class="sftp-chmod-group">
+                    <small>{who}</small>
+                    {(["r", "w", "x"] as const).map((p) => (
+                      <label key={p}>
+                        <input
+                          type="checkbox"
+                          checked={bits[who][p]}
+                          onChange={() => flip(who, p)}
+                        />
+                        {p}
+                      </label>
+                    ))}
+                  </span>
+                ))}
+              </div>
+            );
+          })()}
         </form>
       )}
       {error && (
@@ -254,55 +363,126 @@ export function RemoteBrowser(props: RemoteBrowserProps) {
           {error}
         </p>
       )}
-      <div
-        class="remote-list"
-        role="listbox"
-        aria-label="Remote files"
-        tabIndex={0}
-        ref={listRef}
-        data-testid="remote-list"
-        onKeyDown={(e) => {
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            e.preventDefault();
-            const d = e.key === "ArrowDown" ? 1 : -1;
-            setIndex((i) => Math.min(entries.length - 1, Math.max(0, i + d)));
-          } else if (e.key === "Enter") {
-            e.preventDefault();
-            activate(selected);
-          } else if (e.key === "Backspace") {
-            e.preventDefault();
-            up();
-          }
-        }}
-      >
-        {entries.map((e, i) => (
-          <div
-            key={e.name}
-            role="option"
-            aria-selected={i === index}
-            class={`remote-row${i === index ? " is-selected" : ""}`}
-            data-testid="remote-row"
-            data-name={e.name}
-            data-kind={e.kind}
-            onClick={() => setIndex(i)}
-            onDoubleClick={() => activate(e)}
-          >
-            <span class={`remote-icon is-${e.kind}`} aria-hidden="true" />
-            <span class="remote-name">
-              {e.name}
-              {e.target !== undefined && (
-                <span class="remote-link">→ {e.target}</span>
+      <div class={`remote-panes${dualPane ? " is-dual" : ""}`}>
+        {dualPane && (
+          <div class="remote-local-pane" data-testid="remote-local-pane">
+            <div class="remote-pane-bar">
+              <button
+                type="button"
+                class="btn-quiet"
+                disabled={!localListing || localListing.path === "/"}
+                onClick={() =>
+                  localListing &&
+                  void openLocal(parentRemote(localListing.path))}
+              >
+                ↑ Local
+              </button>
+              <span class="mono">{localListing?.path ?? "~"}</span>
+              {localEntries[localIndex] && (
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-testid="remote-upload-selected"
+                  onClick={() =>
+                    void queueUploadLocal(localEntries[localIndex])}
+                >
+                  Upload →
+                </button>
               )}
-            </span>
-            <span class="remote-size">
-              {e.kind === "dir" ? "" : formatSize(e.size)}
-            </span>
+            </div>
+            <div class="remote-list" role="listbox" aria-label="Local files">
+              {localEntries.map((e, i) => (
+                <div
+                  key={e.name}
+                  role="option"
+                  aria-selected={i === localIndex}
+                  class={`remote-row${i === localIndex ? " is-selected" : ""}`}
+                  onClick={() => setLocalIndex(i)}
+                  onDoubleClick={() => {
+                    if (e.kind === "dir" && localListing) {
+                      void openLocal(joinRemote(localListing.path, e.name));
+                    } else {
+                      void queueUploadLocal(e);
+                    }
+                  }}
+                >
+                  <span class={`remote-icon is-${e.kind}`} aria-hidden="true" />
+                  <span class="remote-name">{e.name}</span>
+                  <span class="remote-size">
+                    {e.kind === "dir" ? "" : formatSize(e.size)}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
-        ))}
-        {listing && entries.length === 0 && (
-          <p class="conn-empty">This folder is empty.</p>
         )}
+        <div
+          class="remote-list"
+          role="listbox"
+          aria-label="Remote files"
+          tabIndex={0}
+          ref={listRef}
+          data-testid="remote-list"
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const d = e.key === "ArrowDown" ? 1 : -1;
+              setIndex((i) => Math.min(entries.length - 1, Math.max(0, i + d)));
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              activate(selected);
+            } else if (e.key === "Backspace") {
+              e.preventDefault();
+              up();
+            }
+          }}
+        >
+          {entries.map((e, i) => (
+            <div
+              key={e.name}
+              role="option"
+              aria-selected={i === index}
+              class={`remote-row${i === index ? " is-selected" : ""}`}
+              data-testid="remote-row"
+              data-name={e.name}
+              data-kind={e.kind}
+              onClick={() => setIndex(i)}
+              onDoubleClick={() => activate(e)}
+            >
+              <span class={`remote-icon is-${e.kind}`} aria-hidden="true" />
+              <span class="remote-name">
+                {e.name}
+                {e.target !== undefined && (
+                  <span class="remote-link">→ {e.target}</span>
+                )}
+              </span>
+              <span class="remote-size">
+                {e.kind === "dir" ? "" : formatSize(e.size)}
+              </span>
+            </div>
+          ))}
+          {listing && entries.length === 0 && (
+            <p class="conn-empty">This folder is empty.</p>
+          )}
+        </div>
       </div>
+      {queue.length > 0 && (
+        <div class="sftp-queue-bar" data-testid="sftp-transfer-queue">
+          <span class="theme-group-label">Transfer Queue ({queue.length})</span>
+          {queue.map((q) => (
+            <div key={q.id} class="sftp-queue-row">
+              <span>{q.direction === "upload" ? "↑" : "↓"} {q.name}</span>
+              <span class={`sftp-queue-status is-${q.status}`}>
+                {q.status === "error"
+                  ? q.error ?? "failed"
+                  : q.status === "done"
+                  ? "100% ✓"
+                  : `${q.percent}%`}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
       <div class="modal-foot">
         <span>Saves to ~/Downloads (never overwrites)</span>
         <span class="modal-foot-end pane-actions">

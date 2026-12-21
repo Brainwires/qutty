@@ -106,6 +106,24 @@ import {
   type SshKeyType,
   validateKeyGenName,
 } from "../lib/ssh/keys.ts";
+import {
+  type DiscoveredHost,
+  type HostProtocol,
+  isSafeSerialDevice,
+  type KnownHostEntry,
+  moshArgv,
+  normalizeFolderPath,
+  parseAwsEc2Json,
+  parseAzureVmsJson,
+  parseDoctlDropletsJson,
+  parseGcloudInstancesJson,
+  parseKnownHosts,
+  parseMultipassJson,
+  parseTailscaleStatusJson,
+  removeKnownHostLine,
+  serialCommand,
+  telnetArgv,
+} from "../lib/ssh/termius.ts";
 import { homeDir, type HostOs, hostOs } from "./os/env.ts";
 import {
   findProgram,
@@ -377,6 +395,23 @@ const hostInput = objectSchema<SshHostInput>((v, issues) => {
   const previousAlias = v.previousAlias === undefined
     ? undefined
     : alias(v, "previousAlias", issues);
+  const protocol = (v.protocol === "ssh" || v.protocol === "mosh" ||
+      v.protocol === "telnet" || v.protocol === "serial")
+    ? (v.protocol as HostProtocol)
+    : undefined;
+  const folder = typeof v.folder === "string" && v.folder.trim()
+    ? normalizeFolderPath(v.folder)
+    : undefined;
+  const identityId = optStr(v, "identityId", issues, 64);
+  const serialDevice = checked(
+    v,
+    "serialDevice",
+    issues,
+    isSafeSerialDevice,
+    "a serial device path",
+  );
+  const serialBaud = optInt(v, "serialBaud", issues, 300, 4_000_000);
+  const logSession = optBool(v, "logSession", issues);
   return {
     alias: alias(v, "alias", issues),
     previousAlias,
@@ -396,6 +431,12 @@ const hostInput = objectSchema<SshHostInput>((v, issues) => {
     favorite: optBool(v, "favorite", issues),
     tmux: optBool(v, "tmux", issues),
     remoteCommand: optStr(v, "remoteCommand", issues, MAX_PATH),
+    ...(protocol ? { protocol } : {}),
+    ...(folder ? { folder } : {}),
+    ...(identityId ? { identityId } : {}),
+    ...(serialDevice ? { serialDevice } : {}),
+    ...(serialBaud !== undefined ? { serialBaud } : {}),
+    ...(logSession !== undefined ? { logSession } : {}),
   };
 });
 
@@ -765,18 +806,88 @@ export class SshService {
 
   // --- connecting ----------------------------------------------------------------------------
 
-  /** The ssh argv for a tile; records the connection as recent. */
+  /** The ssh/mosh/telnet/serial argv for a tile; records the connection as recent. */
   async command(target: SshTarget): Promise<SshCommand> {
     const problem = targetProblem(target);
     if (problem) throw new DesktopCapError("validation", problem);
     const host = "alias" in target
       ? await this.#findHost(target.alias)
       : undefined;
+    const protocol = host?.protocol ?? "ssh";
+    await this.#recordRecent(target);
+
+    if (protocol === "mosh") {
+      const mosh = await findProgram("mosh");
+      if (!mosh) {
+        throw new DesktopCapError(
+          "unavailable",
+          "mosh is not installed on PATH (install with `brew install mosh` or `apt install mosh`).",
+        );
+      }
+      return {
+        program: mosh,
+        args: moshArgv(target, this.#conn),
+        label: targetLabel(target),
+        ...(host ? { host } : {}),
+      };
+    }
+
+    if (protocol === "telnet") {
+      const telnet = await findProgram("telnet");
+      if (!telnet) {
+        throw new DesktopCapError(
+          "unavailable",
+          "telnet is not installed on PATH.",
+        );
+      }
+      const destHost = host?.hostName ??
+        ("alias" in target ? target.alias : target.host);
+      const destPort = host?.port ??
+        ("alias" in target ? undefined : target.port);
+      return {
+        program: telnet,
+        args: telnetArgv(destHost, destPort),
+        label: targetLabel(target),
+        ...(host ? { host } : {}),
+      };
+    }
+
+    if (protocol === "serial") {
+      const dev = host?.serialDevice;
+      if (!dev || !isSafeSerialDevice(dev)) {
+        throw new DesktopCapError(
+          "validation",
+          "Serial host is missing a valid device path (e.g. /dev/cu.usbserial or COM3).",
+        );
+      }
+      const os: "darwin" | "linux" | "windows" = this.#windows
+        ? "windows"
+        : Deno.build.os === "darwin"
+        ? "darwin"
+        : "linux";
+      const spec = serialCommand(
+        { device: dev, baudRate: host?.serialBaud ?? 115200 },
+        os,
+      );
+      const prog = await findProgram(spec.program);
+      if (!prog) {
+        throw new DesktopCapError(
+          "unavailable",
+          `${spec.program} is not installed on PATH for serial console connections.`,
+        );
+      }
+      return {
+        program: prog,
+        args: spec.args,
+        label: targetLabel(target),
+        ...(host ? { host } : {}),
+      };
+    }
+
     // The ControlPath socket lives in ~/.ssh; ssh only warns and goes on without multiplexing
     // when the folder is missing, which would make every tile authenticate again.
     this.#ensureSshDir();
     const args = sshArgv(target, this.#conn, host ?? {});
-    await this.#recordRecent(target);
     return {
       program: await this.#program("ssh"),
       args,
@@ -1248,7 +1359,8 @@ export class SshService {
   }): Promise<SshKeyEntry> {
     const nameErr = validateKeyGenName(req.name);
     if (nameErr) throw new DesktopCapError("invalid_args", nameErr);
-    const keyType: SshKeyType = req.type === "rsa" || req.type === "ecdsa"
+    const keyType: SshKeyType = req.type === "rsa" || req.type === "ecdsa" ||
+        req.type === "ed25519-sk" || req.type === "ecdsa-sk"
       ? req.type
       : "ed25519";
     const sshDir = `${this.#home.replace(/[\\/]+$/, "")}/.ssh`;
@@ -1287,6 +1399,182 @@ export class SshService {
       ...(parsed?.publicKey ? { publicKey: parsed.publicKey } : {}),
       loadedInAgent: false,
     };
+  }
+
+  /** Parse `~/.ssh/known_hosts` for visual inspection & stale-key cleanup. */
+  async knownHosts(): Promise<KnownHostEntry[]> {
+    const path = `${this.#home.replace(/[\\/]+$/, "")}/.ssh/known_hosts`;
+    const text = await readTextOrUndefined(path);
+    return text ? parseKnownHosts(text) : [];
+  }
+
+  /** Remove one line from `~/.ssh/known_hosts` atomically. */
+  async removeKnownHost(lineNumber: number): Promise<KnownHostEntry[]> {
+    const path = `${this.#home.replace(/[\\/]+$/, "")}/.ssh/known_hosts`;
+    const text = await readTextOrUndefined(path);
+    if (text === undefined) return [];
+    const next = removeKnownHostLine(text, lineNumber);
+    if (next !== text) write(path, encode(next), 0o644);
+    return parseKnownHosts(next);
+  }
+
+  /** Discover SSH hosts via local CLIs already installed & authenticated on this machine. */
+  async discoverHosts(): Promise<
+    { hosts: DiscoveredHost[]; providersChecked: string[] }
+  > {
+    const runCli = async (
+      cmd: string,
+      args: string[],
+    ): Promise<string | null> => {
+      const bin = await findProgram(cmd);
+      if (!bin) return null;
+      try {
+        const out = await new Deno.Command(bin, {
+          args,
+          stdin: "null",
+          stdout: "piped",
+          stderr: "null",
+          signal: AbortSignal.timeout(4_500),
+        }).output();
+        if (!out.success) return null;
+        return new TextDecoder().decode(out.stdout);
+      } catch {
+        return null;
+      }
+    };
+    const probes: {
+      name: string;
+      cmd: string;
+      args: string[];
+      parse: (s: string) => DiscoveredHost[];
+    }[] = [
+      {
+        name: "tailscale",
+        cmd: "tailscale",
+        args: ["status", "--json"],
+        parse: parseTailscaleStatusJson,
+      },
+      {
+        name: "aws",
+        cmd: "aws",
+        args: ["ec2", "describe-instances", "--output", "json"],
+        parse: parseAwsEc2Json,
+      },
+      {
+        name: "gcp",
+        cmd: "gcloud",
+        args: ["compute", "instances", "list", "--format=json"],
+        parse: parseGcloudInstancesJson,
+      },
+      {
+        name: "azure",
+        cmd: "az",
+        args: ["vm", "list", "-d", "--output", "json"],
+        parse: parseAzureVmsJson,
+      },
+      {
+        name: "digitalocean",
+        cmd: "doctl",
+        args: ["compute", "droplet", "list", "--output", "json"],
+        parse: parseDoctlDropletsJson,
+      },
+      {
+        name: "multipass",
+        cmd: "multipass",
+        args: ["list", "--format", "json"],
+        parse: parseMultipassJson,
+      },
+    ];
+    const providersChecked: string[] = [];
+    const results = await Promise.all(
+      probes.map(async (p) => {
+        const raw = await runCli(p.cmd, p.args);
+        if (raw === null) return [];
+        providersChecked.push(p.name);
+        return p.parse(raw);
+      }),
+    );
+    return { hosts: results.flat(), providersChecked };
+  }
+
+  /** Enumerate local serial devices (`/dev/cu.*`, `/dev/ttyUSB*`, `COM*`). */
+  async serialPorts(): Promise<string[]> {
+    const out: string[] = [];
+    if (this.#windows) {
+      try {
+        const res = await new Deno.Command("powershell", {
+          args: [
+            "-NoProfile",
+            "-Command",
+            "[System.IO.Ports.SerialPort]::GetPortNames()",
+          ],
+          stdin: "null",
+          stdout: "piped",
+          stderr: "null",
+          signal: AbortSignal.timeout(3_000),
+        }).output();
+        if (res.success) {
+          for (
+            const line of new TextDecoder().decode(res.stdout).split(/\r?\n/)
+          ) {
+            const dev = line.trim();
+            if (isSafeSerialDevice(dev)) out.push(dev);
+          }
+        }
+      } catch { /* ignore */ }
+      return out.sort();
+    }
+    try {
+      for await (const e of Deno.readDir("/dev")) {
+        const full = `/dev/${e.name}`;
+        if (
+          Deno.build.os === "darwin"
+            ? /^cu\./.test(e.name) && isSafeSerialDevice(full)
+            : /^tty(?:USB|ACM|S|AMA)\d+$/.test(e.name) &&
+              isSafeSerialDevice(full)
+        ) {
+          out.push(full);
+        }
+      }
+    } catch { /* /dev unreadable */ }
+    return out.sort();
+  }
+
+  /** List a local directory for Qutty's Dual-Pane Local ↔ Remote SFTP browser. */
+  async localList(dirPath?: string): Promise<SshListing> {
+    const target = !dirPath || dirPath === "~"
+      ? this.#home
+      : dirPath.startsWith("~/")
+      ? join(this.#home, dirPath.slice(2))
+      : dirPath;
+    const entries: SshListing["entries"] = [];
+    try {
+      for await (const e of Deno.readDir(target)) {
+        let size = 0;
+        if (e.isFile) {
+          try {
+            size = (await Deno.stat(join(target, e.name))).size;
+          } catch { /* ignore */ }
+        }
+        entries.push({
+          name: e.name,
+          kind: e.isDirectory
+            ? "dir"
+            : e.isFile
+            ? "file"
+            : e.isSymlink
+            ? "link"
+            : "other",
+          size,
+        });
+      }
+    } catch (err) {
+      throw new DesktopCapError(
+        "not_found",
+        err instanceof Error ? err.message : "Could not read local folder",
+      );
+    }
+    return { path: target, entries };
   }
 
   async #listAgentKeys() {
@@ -1501,11 +1789,14 @@ const keyGenInput = objectSchema<{
   const rawType = v.type;
   let type: SshKeyType | undefined;
   if (rawType !== undefined) {
-    if (rawType === "ed25519" || rawType === "rsa" || rawType === "ecdsa") {
+    if (
+      rawType === "ed25519" || rawType === "ed25519-sk" ||
+      rawType === "rsa" || rawType === "ecdsa" || rawType === "ecdsa-sk"
+    ) {
       type = rawType;
     } else {
       issues.push({
-        message: "type must be ed25519, rsa, or ecdsa",
+        message: "type must be ed25519, ed25519-sk, rsa, ecdsa, or ecdsa-sk",
         path: ["type"],
       });
     }
@@ -1519,6 +1810,16 @@ const keyGenInput = objectSchema<{
     ...(comment ? { comment } : {}),
   };
 });
+
+const removeKnownHostInput = objectSchema<{ lineNumber: number }>(
+  (v, issues) => ({
+    lineNumber: optInt(v, "lineNumber", issues, 1, 1_000_000) ?? 1,
+  }),
+);
+
+const localListInput = objectSchema<{ path?: string }>((v, issues) => ({
+  path: optStr(v, "path", issues, MAX_PATH),
+}));
 
 export default defineDesktopExtension({
   name: "ssh",
@@ -1632,6 +1933,38 @@ export default defineDesktopExtension({
         getService(ctx).keyGen(
           args as { name: string; type?: SshKeyType; comment?: string },
         ),
+    },
+    sshKnownHosts: {
+      input: emptyInput,
+      handler: (_args: unknown, ctx): Promise<KnownHostEntry[]> =>
+        getService(ctx).knownHosts(),
+    },
+    sshRemoveKnownHost: {
+      input: removeKnownHostInput,
+      handler: (args: unknown, ctx): Promise<KnownHostEntry[]> =>
+        getService(ctx).removeKnownHost(
+          (args as { lineNumber: number }).lineNumber,
+        ),
+    },
+    sshDiscoverHosts: {
+      input: emptyInput,
+      timeoutMs: 12_000,
+      handler: (
+        _args: unknown,
+        ctx,
+      ): Promise<{ hosts: DiscoveredHost[]; providersChecked: string[] }> =>
+        getService(ctx).discoverHosts(),
+    },
+    sshSerialPorts: {
+      input: emptyInput,
+      timeoutMs: 6_000,
+      handler: (_args: unknown, ctx): Promise<string[]> =>
+        getService(ctx).serialPorts(),
+    },
+    sshLocalList: {
+      input: localListInput,
+      handler: (args: unknown, ctx): Promise<SshListing> =>
+        getService(ctx).localList((args as { path?: string }).path),
     },
   },
 });

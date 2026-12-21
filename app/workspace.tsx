@@ -6169,6 +6169,39 @@ function WorkspaceView() {
           platform={platform}
           initialForm={ssh.dialog.form}
           onConnect={ssh.connect}
+          onRunSnippet={(command, autoExecute) => {
+            const payload = autoExecute ? `${command}\r` : command;
+            const targetId = focusedId && manager.has(focusedId)
+              ? focusedId
+              : state.order.find((id) => manager.has(id));
+            if (targetId) {
+              manager.writeText(targetId, payload);
+              ssh.closeDialog();
+            }
+          }}
+          onBroadcastSnippet={(tag, command, autoExecute) => {
+            const payload = autoExecute ? `${command}\r` : command;
+            void manager.backend.sshHosts().then(({ hosts }) => {
+              const tagged = new Set(
+                hosts.filter((h) => h.tags?.includes(tag)).map((h) => h.alias),
+              );
+              let sent = 0;
+              for (const id of state.order) {
+                const prof = manager.profile(id);
+                if (
+                  prof?.kind === "ssh" && "alias" in prof.target &&
+                  tagged.has(prof.target.alias)
+                ) {
+                  manager.writeText(id, payload);
+                  sent++;
+                }
+              }
+              if (sent === 0 && focusedId && manager.has(focusedId)) {
+                manager.writeText(focusedId, payload);
+              }
+            }).catch(() => {});
+            ssh.closeDialog();
+          }}
           onClose={ssh.closeDialog}
         />
       )}
