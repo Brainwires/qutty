@@ -390,16 +390,19 @@ Deno.test("windows menus: Shell has Windows Terminal's accelerators, Settings…
     "-",
     "Broadcast Input [Ctrl+Shift+I]",
     "-",
+    "Print…",
+    "-",
     "Settings… [Ctrl+,]",
     "-",
     "Exit",
   ]);
   // Linux: no Exit, no Ctrl+, (as before); macOS: neither (the app menu has them).
   assertEquals(lines(shellMenu("other").items).slice(-2), ["-", "Settings…"]);
-  assertEquals(
-    lines(shellMenu("mac").items).at(-1),
+  assertEquals(lines(shellMenu("mac").items).slice(-3), [
     "Broadcast Input [CmdOrCtrl+Shift+I]",
-  );
+    "-",
+    "Print…",
+  ]);
   assert(!lines(shellMenu("other").items).includes("Exit"));
 });
 
