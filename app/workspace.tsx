@@ -5521,6 +5521,13 @@ function WorkspaceView() {
       {envModalOpen && (
         <AgentEnvModal
           registry={envRegistry}
+          agentTools={manager?.backend.agentTools}
+          pickFile={manager?.backend.pickFile
+            ? () =>
+              manager.backend.pickFile!({
+                types: ["md", "txt", "ts", "js", "py", "json", "html", "pdf"],
+              }).then((f) => typeof f === "string" ? f : (f?.path ?? null))
+            : undefined}
           onChange={updateEnvRegistry}
           onClose={() => setEnvModalOpen(false)}
         />
@@ -5546,7 +5553,13 @@ function WorkspaceView() {
           state={schedulesState}
           defaultCwd={(focusedId ? tileCwds[focusedId]?.cwd : undefined) ??
             state.worktree?.path ?? "."}
-          onChange={(next) => updateSchedules(() => next)}
+          agentTools={manager?.backend.agentTools}
+          onChange={(next) => {
+            updateSchedules(() => next);
+            void manager?.backend.agentTools?.schedulerSave?.(next).catch(
+              () => {},
+            );
+          }}
           onRunTask={runScheduledTask}
           onRunWorkflow={runDeclarativeWorkflow}
           onClose={() => setWorkflowsOpen(false)}

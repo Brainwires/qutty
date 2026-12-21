@@ -16,8 +16,10 @@ import {
   type PeerTransportKind,
   promotePeerToLeader,
   type RemoteMachinePeer,
+  type RemotePeerTileSummary,
   removeMachinePeer,
   summarizeFleetPeers,
+  type SyncedWorkspaceBundle,
   upsertMachinePeer,
 } from "../lib/remote/hub-sync.ts";
 import type { AgentToolsClient } from "../lib/agent/tools-client.ts";
@@ -49,6 +51,12 @@ export function RemoteModal(props: {
   );
   const [peerSsh, setPeerSsh] = useState("");
   const [importText, setImportText] = useState("");
+  const [bearerToken, setBearerToken] = useState("");
+  const [inspectedPeerId, setInspectedPeerId] = useState<string | null>(null);
+  const [inspectedTiles, setInspectedTiles] = useState<RemotePeerTileSummary[]>(
+    [],
+  );
+  const [remotePromptText, setRemotePromptText] = useState("");
 
   useEffect(() => {
     void props.agentTools?.remoteHostStatus?.().then(setStatus, () => {});
@@ -100,6 +108,96 @@ export function RemoteModal(props: {
     if (!props.agentTools?.remoteHostRevokeDevice) return;
     const st = await props.agentTools.remoteHostRevokeDevice(deviceId);
     setStatus(st);
+  };
+
+  const connectRelayNow = async () => {
+    if (!props.agentTools?.remoteHostConnectRelay || !draft.relayUrl.trim()) {
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const st = await props.agentTools.remoteHostConnectRelay({
+        relayUrl: draft.relayUrl,
+      });
+      setStatus(st);
+      setNotice(
+        st.relayConnected
+          ? `Connected to E2EE relay (room ${st.relayRoomId ?? "default"}) ✓`
+          : st.relayError ?? "Relay did not connect.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const syncWithLeaderNow = async () => {
+    if (!props.agentTools?.remoteSyncLeader || !draft.leaderUrl.trim()) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const localBundle = JSON.parse(
+        props.onExportSyncBundle(),
+      ) as SyncedWorkspaceBundle;
+      const res = await props.agentTools.remoteSyncLeader({
+        leaderUrl: draft.leaderUrl,
+        bearerToken,
+        localBundle,
+        allowLanHttp: draft.allowLanHttp,
+      });
+      if (!res.ok || !res.bundle) {
+        setNotice(res.error ?? "Leader sync failed.");
+        return;
+      }
+      setNotice(props.onImportSyncBundle(JSON.stringify(res.bundle)));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const inspectPeerTiles = async (peer: RemoteMachinePeer) => {
+    if (!props.agentTools?.remoteListPeerTiles) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await props.agentTools.remoteListPeerTiles({
+        peerUrl: peer.endpoint,
+        bearerToken,
+        allowLanHttp: draft.allowLanHttp,
+      });
+      if (!res.ok) {
+        setNotice(res.error ?? "Could not fetch peer tiles.");
+        return;
+      }
+      setInspectedPeerId(peer.id);
+      setInspectedTiles(res.tiles ?? []);
+      setNotice(
+        `Loaded ${(res.tiles ?? []).length} tiles from ${
+          res.machineName ?? peer.name
+        } ✓`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const promptPeerTile = async (peer: RemoteMachinePeer, tileId: string) => {
+    if (
+      !props.agentTools?.remoteSendPeerPrompt || !remotePromptText.trim()
+    ) return;
+    const res = await props.agentTools.remoteSendPeerPrompt({
+      peerUrl: peer.endpoint,
+      bearerToken,
+      tileId,
+      text: remotePromptText,
+      allowLanHttp: draft.allowLanHttp,
+    });
+    if (res.ok) {
+      setNotice(`Sent prompt to ${peer.name} / ${tileId} ✓`);
+      setRemotePromptText("");
+    } else {
+      setNotice(res.error ?? "Failed to send remote prompt.");
+    }
   };
 
   const addPeer = () => {
@@ -365,6 +463,31 @@ export function RemoteModal(props: {
                   }
                 }}
               />
+              {props.agentTools?.remoteHostConnectRelay && (
+                <button
+                  type="button"
+                  class="btn-primary agent-btn"
+                  data-testid="remote-connect-relay-btn"
+                  disabled={busy || !draft.relayUrl.trim() || !relayValid}
+                  onClick={() => void connectRelayNow()}
+                >
+                  {status?.relayConnected ? "Reconnect Relay" : "Connect Relay"}
+                </button>
+              )}
+            </div>
+            <div class="agent-env-row">
+              <span
+                class={`agent-env-badge${
+                  status?.relayConnected ? " is-ok" : ""
+                }`}
+              >
+                {status?.relayConnected
+                  ? `Relay Live · ${status.relayRoomId ?? "room"}`
+                  : "Relay Disconnected"}
+              </span>
+              {status?.relayError && (
+                <span class="agent-dim">{status.relayError}</span>
+              )}
             </div>
             {!relayValid && (
               <div class="agent-dim">
@@ -433,6 +556,27 @@ export function RemoteModal(props: {
                 host.
               </div>
             )}
+            <div class="agent-env-form">
+              <input
+                type="password"
+                placeholder="Paired device Bearer token (for live Leader Hub sync & remote tiles)"
+                value={bearerToken}
+                onInput={(e) =>
+                  setBearerToken((e.currentTarget as HTMLInputElement).value)}
+              />
+              {draft.leaderRole === "follower" &&
+                props.agentTools?.remoteSyncLeader && (
+                <button
+                  type="button"
+                  class="btn-primary agent-btn"
+                  data-testid="remote-sync-leader-btn"
+                  disabled={busy || !draft.leaderUrl.trim() || !leaderUrlValid}
+                  onClick={() => void syncWithLeaderNow()}
+                >
+                  Sync with Leader Now
+                </button>
+              )}
+            </div>
             <div class="agent-env-row">
               <span>
                 Fleet:{" "}
@@ -534,6 +678,15 @@ export function RemoteModal(props: {
                       Make Leader
                     </button>
                   )}
+                  {props.agentTools?.remoteListPeerTiles && (
+                    <button
+                      type="button"
+                      class="agent-link-btn"
+                      onClick={() => void inspectPeerTiles(p)}
+                    >
+                      Inspect Tiles
+                    </button>
+                  )}
                   {p.sshAlias && props.onConnectSsh && (
                     <button
                       type="button"
@@ -557,6 +710,50 @@ export function RemoteModal(props: {
                 </div>
               ))}
             </div>
+
+            {inspectedPeerId && (
+              <div class="agent-inbox-card" data-testid="remote-peer-tiles">
+                <strong>
+                  Live Peer Tiles ({inspectedTiles.length})
+                </strong>
+                {inspectedTiles.length === 0 && (
+                  <div class="agent-dim">No active tiles on this peer.</div>
+                )}
+                <div class="agent-env-form">
+                  <input
+                    type="text"
+                    placeholder="Quick prompt to send to a remote tile…"
+                    value={remotePromptText}
+                    onInput={(e) =>
+                      setRemotePromptText(
+                        (e.currentTarget as HTMLInputElement).value,
+                      )}
+                  />
+                </div>
+                {inspectedTiles.map((t) => {
+                  const peer = props.peers.find((p) =>
+                    p.id === inspectedPeerId
+                  );
+                  return (
+                    <div class="agent-env-row" key={t.id}>
+                      <strong>{t.title}</strong>
+                      <span class="agent-env-badge">{t.status}</span>
+                      <span class="agent-changes-spacer" />
+                      {peer && (
+                        <button
+                          type="button"
+                          class="agent-link-btn"
+                          disabled={!remotePromptText.trim()}
+                          onClick={() => void promptPeerTile(peer, t.id)}
+                        >
+                          Send Prompt
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             <div class="agent-env-form">
               <input

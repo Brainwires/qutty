@@ -27,6 +27,27 @@ import type {
   RemoteHostStatus,
   RemotePermissionScope,
 } from "../remote/protocol.ts";
+import type {
+  RemotePeerTileSummary,
+  SyncedWorkspaceBundle,
+} from "../remote/hub-sync.ts";
+import type { EnvMcpServer } from "./env-mcp.ts";
+import type {
+  McpAuditEntry,
+  McpSecurityPolicy,
+} from "../mcp/security-policy.ts";
+import type { RagDocument, RagSearchHit } from "../rag/private-rag.ts";
+import type { ScheduleRunRecord, SchedulesState } from "./schedules.ts";
+import {
+  addDocumentToRagIndex,
+  EMPTY_RAG_INDEX,
+  type PrivateRagIndex,
+  ragIndexStats,
+  removeDocumentFromRagIndex,
+  searchRagIndex,
+} from "../rag/private-rag.ts";
+import { defaultMcpSecurityPolicy } from "../mcp/security-policy.ts";
+import { EMPTY_SCHEDULES_STATE } from "./schedules.ts";
 import {
   createDemoSharedContextEntries,
   type ImportContextResult,
@@ -45,6 +66,60 @@ export interface AgentProjectTools {
   scripts?: ProjectScript[];
   worktreeSetup?: string[];
   repos?: string[];
+}
+
+export interface RagStatsSummary {
+  documentCount: number;
+  chunkCount: number;
+  totalTokens: number;
+  totalBytes: number;
+}
+
+export interface HarnessSyncResult {
+  harness: "claude" | "gemini" | "opencode" | "codex";
+  path: string;
+  status: "synced" | "skipped" | "error";
+  addedOrUpdated: number;
+  removed: number;
+  detail?: string;
+}
+
+export interface McpHarnessSyncReport {
+  syncedAt: number;
+  enabledCount: number;
+  harnesses: HarnessSyncResult[];
+}
+
+export interface LeaderSyncResult {
+  ok: boolean;
+  bundle?: SyncedWorkspaceBundle;
+  winner?: "local" | "incoming";
+  error?: string;
+}
+
+export interface PeerTilesResult {
+  ok: boolean;
+  machineName?: string;
+  tiles?: RemotePeerTileSummary[];
+  error?: string;
+}
+
+export interface OsDaemonStatus {
+  platform: "macos" | "linux" | "windows";
+  supported: boolean;
+  installed: boolean;
+  unitPaths: string[];
+  detail?: string;
+}
+
+export interface BackgroundSchedulerStatus {
+  running: boolean;
+  taskCount: number;
+  enabledCount: number;
+  lastTickAt?: number;
+  schedulesPath: string;
+  daemon: OsDaemonStatus;
+  state: SchedulesState;
 }
 
 export interface AgentToolsClient {
@@ -75,6 +150,74 @@ export interface AgentToolsClient {
     publicHostUrl?: string,
   ): Promise<PairingTicket>;
   remoteHostRevokeDevice?(deviceId: string): Promise<RemoteHostStatus>;
+  remoteHostConnectRelay?(opts: {
+    relayUrl: string;
+    roomId?: string;
+    sharedSecret?: string;
+  }): Promise<RemoteHostStatus>;
+  remoteUpdateLeaderBundle?(
+    bundle: SyncedWorkspaceBundle,
+  ): Promise<{ bundle: SyncedWorkspaceBundle; winner: "local" | "incoming" }>;
+  remoteSyncLeader?(opts: {
+    leaderUrl: string;
+    bearerToken: string;
+    localBundle: SyncedWorkspaceBundle;
+    allowLanHttp?: boolean;
+  }): Promise<LeaderSyncResult>;
+  remoteListPeerTiles?(opts: {
+    peerUrl: string;
+    bearerToken: string;
+    allowLanHttp?: boolean;
+  }): Promise<PeerTilesResult>;
+  remoteSendPeerPrompt?(opts: {
+    peerUrl: string;
+    bearerToken: string;
+    tileId: string;
+    text: string;
+    allowLanHttp?: boolean;
+  }): Promise<{ ok: boolean; error?: string }>;
+  ragList?(workspace?: string): Promise<{
+    documents: RagDocument[];
+    stats: RagStatsSummary;
+  }>;
+  ragAdd?(input: {
+    id?: string;
+    title: string;
+    content: string;
+    source?: string;
+    workspace?: string;
+  }): Promise<{ doc: RagDocument; stats: RagStatsSummary }>;
+  ragImportFile?(
+    filePath: string,
+    workspace?: string,
+  ): Promise<
+    { ok: true; doc: RagDocument; stats: RagStatsSummary } | {
+      ok: false;
+      error: string;
+    }
+  >;
+  ragRemove?(
+    docId: string,
+  ): Promise<{ removed: boolean; stats: RagStatsSummary }>;
+  ragSearch?(
+    query: string,
+    opts?: { topK?: number; workspace?: string },
+  ): Promise<{ query: string; hits: RagSearchHit[]; stats: RagStatsSummary }>;
+  mcpSyncHarnesses?(
+    servers: readonly EnvMcpServer[],
+  ): Promise<McpHarnessSyncReport>;
+  mcpAuditList?(): Promise<{
+    hubPolicy: McpSecurityPolicy;
+    auditLog: McpAuditEntry[];
+  }>;
+  mcpSetHubPolicy?(
+    policy: Partial<McpSecurityPolicy>,
+  ): Promise<McpSecurityPolicy>;
+  schedulerStatus?(): Promise<BackgroundSchedulerStatus>;
+  schedulerSave?(state: SchedulesState): Promise<BackgroundSchedulerStatus>;
+  schedulerRunNow?(taskId: string): Promise<ScheduleRunRecord | null>;
+  schedulerInstallDaemon?(): Promise<OsDaemonStatus>;
+  schedulerUninstallDaemon?(): Promise<OsDaemonStatus>;
 }
 
 /** Page-side client for the workspace Shared Context Bridge (`interoperable-context.org` + Hub MCP). */
@@ -127,6 +270,10 @@ export function createDemoSharedContext(): SharedContextClient {
 export function createDemoAgentTools(): AgentToolsClient {
   const demoCheckpoints = new Map<string, TurnGitCheckpoint[]>();
   let demoKeepAwake = false;
+  let demoRag: PrivateRagIndex = EMPTY_RAG_INDEX;
+  let demoHubPolicy: McpSecurityPolicy = defaultMcpSecurityPolicy("qutty-hub");
+  let demoSchedules: SchedulesState = EMPTY_SCHEDULES_STATE;
+  let demoDaemonInstalled = false;
   return {
     discover(cwd) {
       const root = cwd || "/workspace";
@@ -277,6 +424,169 @@ export function createDemoAgentTools(): AgentToolsClient {
     },
     remoteHostRevokeDevice() {
       return Promise.resolve({ running: false, devices: [], audit: [] });
+    },
+    remoteHostConnectRelay(opts) {
+      return Promise.resolve({
+        running: true,
+        relayConnected: true,
+        relayRoomId: opts.roomId ?? "demo-room",
+        devices: [],
+        audit: [],
+      });
+    },
+    remoteUpdateLeaderBundle(bundle) {
+      return Promise.resolve({ bundle, winner: "incoming" });
+    },
+    remoteSyncLeader(opts) {
+      return Promise.resolve({
+        ok: true,
+        bundle: opts.localBundle,
+        winner: "local",
+      });
+    },
+    remoteListPeerTiles() {
+      return Promise.resolve({
+        ok: true,
+        machineName: "Demo Peer",
+        tiles: [],
+      });
+    },
+    remoteSendPeerPrompt() {
+      return Promise.resolve({ ok: true });
+    },
+    ragList(workspace) {
+      const documents = workspace
+        ? demoRag.documents.filter((d) =>
+          !d.workspace || d.workspace === workspace
+        )
+        : [...demoRag.documents];
+      return Promise.resolve({ documents, stats: ragIndexStats(demoRag) });
+    },
+    ragAdd(input) {
+      const res = addDocumentToRagIndex(demoRag, input);
+      demoRag = res.index;
+      return Promise.resolve({ doc: res.doc, stats: ragIndexStats(demoRag) });
+    },
+    ragImportFile(filePath) {
+      const res = addDocumentToRagIndex(demoRag, {
+        title: filePath.split(/[\\/]/).pop() || filePath,
+        content: `[demo imported content from ${filePath}]`,
+        source: filePath,
+      });
+      demoRag = res.index;
+      return Promise.resolve({
+        ok: true as const,
+        doc: res.doc,
+        stats: ragIndexStats(demoRag),
+      });
+    },
+    ragRemove(docId) {
+      const before = demoRag.documents.length;
+      demoRag = removeDocumentFromRagIndex(demoRag, docId);
+      return Promise.resolve({
+        removed: demoRag.documents.length < before,
+        stats: ragIndexStats(demoRag),
+      });
+    },
+    ragSearch(query, opts) {
+      const hits = searchRagIndex(demoRag, query, opts);
+      return Promise.resolve({
+        query,
+        hits,
+        stats: ragIndexStats(demoRag),
+      });
+    },
+    mcpSyncHarnesses(servers) {
+      const enabledCount = servers.filter((s) => s.enabled).length;
+      return Promise.resolve({
+        syncedAt: Date.now(),
+        enabledCount,
+        harnesses: [
+          {
+            harness: "claude",
+            path: "~/.claude.json",
+            status: "synced",
+            addedOrUpdated: enabledCount,
+            removed: 0,
+          },
+          {
+            harness: "codex",
+            path: "~/.codex/config.toml",
+            status: "synced",
+            addedOrUpdated: enabledCount,
+            removed: 0,
+          },
+        ],
+      });
+    },
+    mcpAuditList() {
+      return Promise.resolve({ hubPolicy: demoHubPolicy, auditLog: [] });
+    },
+    mcpSetHubPolicy(policy) {
+      demoHubPolicy = { ...demoHubPolicy, ...policy, serverId: "qutty-hub" };
+      return Promise.resolve({ ...demoHubPolicy });
+    },
+    schedulerStatus() {
+      return Promise.resolve({
+        running: demoSchedules.tasks.some((t) => t.enabled),
+        taskCount: demoSchedules.tasks.length,
+        enabledCount: demoSchedules.tasks.filter((t) => t.enabled).length,
+        schedulesPath: "~/.config/qutty/schedules.json",
+        daemon: {
+          platform: "macos",
+          supported: true,
+          installed: demoDaemonInstalled,
+          unitPaths: ["~/Library/LaunchAgents/org.qutty.scheduler.plist"],
+        },
+        state: demoSchedules,
+      });
+    },
+    schedulerSave(state) {
+      demoSchedules = state;
+      return Promise.resolve({
+        running: demoSchedules.tasks.some((t) => t.enabled),
+        taskCount: demoSchedules.tasks.length,
+        enabledCount: demoSchedules.tasks.filter((t) => t.enabled).length,
+        schedulesPath: "~/.config/qutty/schedules.json",
+        daemon: {
+          platform: "macos",
+          supported: true,
+          installed: demoDaemonInstalled,
+          unitPaths: ["~/Library/LaunchAgents/org.qutty.scheduler.plist"],
+        },
+        state: demoSchedules,
+      });
+    },
+    schedulerRunNow(taskId) {
+      const t = demoSchedules.tasks.find((x) => x.id === taskId);
+      if (!t) return Promise.resolve(null);
+      return Promise.resolve({
+        id: `demo-${Date.now()}`,
+        taskId: t.id,
+        taskName: t.name,
+        startedAt: Date.now(),
+        finishedAt: Date.now(),
+        status: "ok",
+        summary: `[demo] Ran ${t.name} via ${t.harness}`,
+      });
+    },
+    schedulerInstallDaemon() {
+      demoDaemonInstalled = true;
+      return Promise.resolve({
+        platform: "macos",
+        supported: true,
+        installed: true,
+        unitPaths: ["~/Library/LaunchAgents/org.qutty.scheduler.plist"],
+      });
+    },
+    schedulerUninstallDaemon() {
+      demoDaemonInstalled = false;
+      return Promise.resolve({
+        platform: "macos",
+        supported: true,
+        installed: false,
+        unitPaths: ["~/Library/LaunchAgents/org.qutty.scheduler.plist"],
+      });
     },
   };
 }

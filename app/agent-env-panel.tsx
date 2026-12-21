@@ -5,7 +5,7 @@
 // - 100% Local Private RAG Knowledge Base (index local notes/docs, live BM25 search)
 // - Global Skills & Rules shared cleanly across every Coding harness
 
-import { useMemo, useState } from "denext";
+import { useEffect, useMemo, useState } from "denext";
 import {
   type EnvironmentRegistry,
   type EnvMcpTransport,
@@ -25,21 +25,34 @@ import {
   type McpCatalogEntry,
   mcpCatalogTags,
 } from "../lib/mcp/catalog.ts";
+import type {
+  McpAuditEntry,
+  McpSecurityPolicy,
+} from "../lib/mcp/security-policy.ts";
 import {
   addDocumentToRagIndex,
   loadPrivateRagIndex,
   type PrivateRagIndex,
+  type RagDocument,
   ragIndexStats,
+  type RagSearchHit,
   removeDocumentFromRagIndex,
   savePrivateRagIndex,
   searchRagIndex,
 } from "../lib/rag/private-rag.ts";
+import type {
+  AgentToolsClient,
+  McpHarnessSyncReport,
+  RagStatsSummary,
+} from "../lib/agent/tools-client.ts";
 import { Modal } from "./modal.tsx";
 
 type EnvTab = "browser" | "catalog" | "mcp" | "rag" | "rules";
 
 export function AgentEnvModal(props: {
   registry: EnvironmentRegistry;
+  agentTools?: AgentToolsClient;
+  pickFile?: () => Promise<string | null>;
   onChange(next: EnvironmentRegistry): void;
   onClose(): void;
 }) {
@@ -63,30 +76,114 @@ export function AgentEnvModal(props: {
     [catalogQuery, catalogTag],
   );
 
-  // Security policy editor state
+  // Security policy editor & live MCP sync / audit state
   const [policyServerId, setPolicyServerId] = useState<string | null>(null);
+  const [syncReport, setSyncReport] = useState<McpHarnessSyncReport | null>(
+    null,
+  );
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [hubPolicy, setHubPolicy] = useState<McpSecurityPolicy | null>(null);
+  const [liveAudit, setLiveAudit] = useState<McpAuditEntry[]>([]);
 
-  // Local Private RAG state
+  // Local Private RAG state (hydrated from live desktop DiskPrivateRagStore when available)
   const [ragIndex, setRagIndex] = useState<PrivateRagIndex>(() =>
     loadPrivateRagIndex()
   );
+  const [diskDocs, setDiskDocs] = useState<RagDocument[] | null>(null);
+  const [diskStats, setDiskStats] = useState<RagStatsSummary | null>(null);
+  const [diskHits, setDiskHits] = useState<RagSearchHit[]>([]);
+  const [ragNotice, setRagNotice] = useState<string | null>(null);
   const [ragTitle, setRagTitle] = useState("");
   const [ragContent, setRagContent] = useState("");
   const [ragQuery, setRagQuery] = useState("");
-  const ragStats = useMemo(() => ragIndexStats(ragIndex), [ragIndex]);
+
+  const hasDiskRag = Boolean(props.agentTools?.ragList);
+
+  const refreshDiskRag = async () => {
+    if (!props.agentTools?.ragList) return;
+    try {
+      const res = await props.agentTools.ragList();
+      setDiskDocs(res.documents);
+      setDiskStats(res.stats);
+    } catch { /* fallback to local */ }
+  };
+
+  const refreshMcpAudit = async () => {
+    if (!props.agentTools?.mcpAuditList) return;
+    try {
+      const res = await props.agentTools.mcpAuditList();
+      setHubPolicy(res.hubPolicy);
+      setLiveAudit(res.auditLog);
+    } catch { /* ignore */ }
+  };
+
+  useEffect(() => {
+    void refreshDiskRag();
+    void refreshMcpAudit();
+  }, [props.agentTools]);
+
+  useEffect(() => {
+    if (!hasDiskRag || !props.agentTools?.ragSearch) return;
+    const q = ragQuery.trim();
+    if (!q) {
+      setDiskHits([]);
+      return;
+    }
+    let cancelled = false;
+    void props.agentTools.ragSearch(q, { topK: 5 }).then((res) => {
+      if (!cancelled) setDiskHits(res.hits);
+    }, () => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [hasDiskRag, props.agentTools, ragQuery, diskDocs]);
+
+  const ragDocs = diskDocs ?? ragIndex.documents;
+  const ragStats = diskStats ?? ragIndexStats(ragIndex);
   const ragHits = useMemo(
     () =>
-      ragQuery.trim() ? searchRagIndex(ragIndex, ragQuery, { topK: 5 }) : [],
-    [ragIndex, ragQuery],
+      hasDiskRag
+        ? diskHits
+        : (ragQuery.trim()
+          ? searchRagIndex(ragIndex, ragQuery, { topK: 5 })
+          : []),
+    [hasDiskRag, diskHits, ragIndex, ragQuery],
   );
+
+  const mergedAuditLog = useMemo(() => {
+    const local = registry.auditLog ?? [];
+    const seen = new Set<string>();
+    const combined: McpAuditEntry[] = [];
+    for (const a of [...liveAudit, ...local]) {
+      if (seen.has(a.id)) continue;
+      seen.add(a.id);
+      combined.push(a);
+    }
+    combined.sort((a, b) => b.timestamp - a.timestamp);
+    return combined.slice(0, 50);
+  }, [liveAudit, registry.auditLog]);
 
   const updateRag = (next: PrivateRagIndex) => {
     setRagIndex(next);
     savePrivateRagIndex(next);
   };
 
-  const addRagDoc = () => {
+  const addRagDoc = async () => {
     if (!ragTitle.trim() || !ragContent.trim()) return;
+    setRagNotice(null);
+    if (props.agentTools?.ragAdd) {
+      try {
+        await props.agentTools.ragAdd({
+          title: ragTitle,
+          content: ragContent,
+        });
+        await refreshDiskRag();
+        setRagNotice("Indexed to disk & live in Hub MCP rag_search ✓");
+        setRagTitle("");
+        setRagContent("");
+        return;
+      } catch { /* fallback below */ }
+    }
     const { index } = addDocumentToRagIndex(ragIndex, {
       title: ragTitle,
       content: ragContent,
@@ -94,6 +191,47 @@ export function AgentEnvModal(props: {
     updateRag(index);
     setRagTitle("");
     setRagContent("");
+  };
+
+  const importRagFile = async () => {
+    if (!props.pickFile || !props.agentTools?.ragImportFile) return;
+    const picked = await props.pickFile().catch(() => null);
+    if (!picked) return;
+    const res = await props.agentTools.ragImportFile(picked);
+    if (res.ok) {
+      await refreshDiskRag();
+      setRagNotice(
+        `Imported "${res.doc.title}" (${res.doc.chunkCount} chunks) ✓`,
+      );
+    } else {
+      setRagNotice(res.error);
+    }
+  };
+
+  const removeRagDoc = async (docId: string) => {
+    if (props.agentTools?.ragRemove) {
+      await props.agentTools.ragRemove(docId);
+      await refreshDiskRag();
+      return;
+    }
+    updateRag(removeDocumentFromRagIndex(ragIndex, docId));
+  };
+
+  const syncHarnesses = async () => {
+    if (!props.agentTools?.mcpSyncHarnesses) return;
+    setSyncBusy(true);
+    try {
+      const report = await props.agentTools.mcpSyncHarnesses(registry.servers);
+      setSyncReport(report);
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const updateHubPolicy = async (patch: Partial<McpSecurityPolicy>) => {
+    if (!props.agentTools?.mcpSetHubPolicy) return;
+    const next = await props.agentTools.mcpSetHubPolicy(patch);
+    setHubPolicy(next);
   };
 
   const addServer = () => {
@@ -500,14 +638,57 @@ export function AgentEnvModal(props: {
                 );
               })}
             </div>
-            {(registry.auditLog?.length ?? 0) > 0 && (
+            {hubPolicy && (
+              <div class="mcp-policy-editor" data-testid="hub-mcp-policy">
+                <strong>Built-in Qutty Hub MCP Guard</strong>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={hubPolicy.readOnly}
+                    onChange={(e) =>
+                      void updateHubPolicy({
+                        readOnly: (e.currentTarget as HTMLInputElement).checked,
+                      })}
+                  />{" "}
+                  Read-only mode (block mutating Hub tools)
+                </label>
+                <label>
+                  Rate limit/min:{" "}
+                  <input
+                    type="number"
+                    min={1}
+                    max={600}
+                    value={hubPolicy.rateLimitPerMinute}
+                    onInput={(e) =>
+                      void updateHubPolicy({
+                        rateLimitPerMinute: Math.max(
+                          1,
+                          Number((e.currentTarget as HTMLInputElement).value) ||
+                            60,
+                        ),
+                      })}
+                  />
+                </label>
+              </div>
+            )}
+            {mergedAuditLog.length > 0 && (
               <div class="mcp-audit-box" data-testid="mcp-audit-log">
-                <div class="agent-dim">
-                  <strong>
-                    Recent Security Audit Log ({registry.auditLog!.length})
+                <div class="agent-env-row">
+                  <strong class="agent-dim">
+                    Recent Security Audit Log ({mergedAuditLog.length})
                   </strong>
+                  <span class="agent-changes-spacer" />
+                  {props.agentTools?.mcpAuditList && (
+                    <button
+                      type="button"
+                      class="agent-link-btn"
+                      onClick={() => void refreshMcpAudit()}
+                    >
+                      Refresh
+                    </button>
+                  )}
                 </div>
-                {registry.auditLog!.slice(0, 8).map((a) => (
+                {mergedAuditLog.slice(0, 8).map((a) => (
                   <div class="mcp-audit-row" key={a.id}>
                     <span class={a.allowed ? "is-ok" : "is-err"}>
                       {a.allowed ? "✓" : "✕"}
@@ -518,8 +699,21 @@ export function AgentEnvModal(props: {
                 ))}
               </div>
             )}
-            {registry.servers.length > 0 && (
-              <div class="agent-env-export">
+            <div class="agent-env-export">
+              {props.agentTools?.mcpSyncHarnesses && (
+                <button
+                  type="button"
+                  class="btn-primary agent-btn"
+                  data-testid="mcp-sync-harnesses-btn"
+                  disabled={syncBusy}
+                  onClick={() => void syncHarnesses()}
+                >
+                  {syncBusy
+                    ? "Syncing Harnesses…"
+                    : "Sync to Installed Harnesses"}
+                </button>
+              )}
+              {registry.servers.length > 0 && (
                 <button
                   type="button"
                   class="btn-quiet agent-btn"
@@ -534,6 +728,24 @@ export function AgentEnvModal(props: {
                 >
                   {copied ? "Copied mcpServers JSON ✓" : "Copy mcpServers JSON"}
                 </button>
+              )}
+            </div>
+            {syncReport && (
+              <div class="agent-env-row" data-testid="mcp-sync-report">
+                {syncReport.harnesses.map((h) => (
+                  <span
+                    key={h.harness}
+                    class={`agent-env-badge${
+                      h.status === "synced" ? " is-ok" : ""
+                    }`}
+                    title={h.detail ?? h.path}
+                  >
+                    {h.harness}:{" "}
+                    {h.status === "synced"
+                      ? `✓ (${h.addedOrUpdated})`
+                      : h.status}
+                  </span>
+                ))}
               </div>
             )}
           </div>
@@ -561,11 +773,23 @@ export function AgentEnvModal(props: {
                 <button
                   type="button"
                   class="btn-primary agent-btn"
-                  onClick={addRagDoc}
+                  onClick={() =>
+                    void addRagDoc()}
                 >
                   Index Locally
                 </button>
+                {props.pickFile && props.agentTools?.ragImportFile && (
+                  <button
+                    type="button"
+                    class="btn-quiet agent-btn"
+                    data-testid="rag-import-file-btn"
+                    onClick={() => void importRagFile()}
+                  >
+                    Import File…
+                  </button>
+                )}
               </div>
+              {ragNotice && <div class="agent-dim">{ragNotice}</div>}
               <textarea
                 rows={3}
                 placeholder="Paste spec, notes, README, or textbook excerpt to index locally…"
@@ -574,7 +798,7 @@ export function AgentEnvModal(props: {
                   setRagContent((e.currentTarget as HTMLTextAreaElement).value)}
               />
             </div>
-            {ragIndex.documents.length > 0 && (
+            {ragDocs.length > 0 && (
               <div class="agent-env-form">
                 <input
                   type="text"
@@ -601,7 +825,7 @@ export function AgentEnvModal(props: {
               </div>
             )}
             <div class="agent-env-list">
-              {ragIndex.documents.map((d) => (
+              {ragDocs.map((d) => (
                 <div class="agent-env-row" key={d.id}>
                   <strong>{d.title}</strong>
                   <span class="agent-dim">
@@ -611,8 +835,7 @@ export function AgentEnvModal(props: {
                   <button
                     type="button"
                     class="agent-link-btn is-danger"
-                    onClick={() =>
-                      updateRag(removeDocumentFromRagIndex(ragIndex, d.id))}
+                    onClick={() => void removeRagDoc(d.id)}
                   >
                     Remove
                   </button>
