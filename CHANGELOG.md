@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.0.0-beta.2 — 2026-12-21
+
+- **Step-by-Step First-Run Config Wizard (#196, #197):**
+  - Added a 6-step interactive onboarding wizard (`app/first-run-wizard.tsx`,
+    `lib/workspace/first-run.ts`) auto-opening once on first launch (and
+    re-openable anytime from **Settings → General → Setup & Tour**, Command
+    Palette, or Start Hub):
+    1. **Startup & Tabs** (Start Hub vs Restore last session vs Terminal vs
+       Custom Layout, Save open tabs on exit, New tab placement, Tab bar edge).
+    2. **Theme, Sizing & Layout** (live color-theme swatches, OS light/dark
+       auto-follow, interface scale, terminal font size, default tiling layout).
+    3. **Default Apps & File Types** (associate Qutty as default opener for
+       Markdown, code/config files, and Default Web Browser).
+    4. **Coding Agents & Companion** (auto-detects installed official CLI
+       harnesses, initial harness preference, Companion placement/harness/live
+       avatar picker).
+    5. **Voice & Wake Word** (macOS-safe dictation shortcuts, 1-click offline
+       Whisper speech model download, and interactive Siri-style wake setup).
+    6. **Ready Summary** (with 1-click **Take 1-Minute Tour** or **Start Using
+       Qutty**).
+- **Always-Running Singleton OS Wake-Word Listener Daemon (#197):**
+  - Added headless singleton daemon mode (`qutty --qutty-wake-daemon`,
+    `desktop/wake-daemon.ts`, `lib/voice/wake.ts`) protected by an exclusive PID
+    lock (`~/.config/qutty/wake-daemon.pid`) so ONE shared background listener
+    serves all Qutty windows and can launch/activate Qutty even when closed.
+  - Supports **any user-chosen activation word or phrase** — defaults to
+    **`"Hey, Qutty"`** (pronounced `"cuttie"`, with built-in phonetic variants
+    plus custom aliases and `Strict` / `Balanced` / `Relaxed` sensitivity).
+  - Generates & installs native OS background services (macOS `LaunchAgent` with
+    `RunAtLoad` + `KeepAlive`, Linux `systemd --user` with `Restart=always`, and
+    Windows Startup launcher).
+  - Added a shared iOS **"Set Up Siri"-style `<WakeWordSetupCard>`**
+    (`app/wake-word-setup.tsx`) embedded in both First-Run Wizard Step 5 and
+    **Settings → Voice**, featuring a live mic-reactive orb, 3 interactive
+    voice-check prompts, phrase tester, and 1-click background service
+    install/uninstall.
+  - Synced `.deno-desktop/config.json` desktop extension manifest with
+    `desktop/jupyter.ts`, `desktop/playground.ts`, and
+    `application/x-ipynb+json`.
+
 ## 1.0.0-beta.1 — 2026-12-21
 
 - **Live Runtime Wiring for Beta.1 (#195):**
