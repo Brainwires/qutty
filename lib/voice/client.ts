@@ -21,6 +21,13 @@ import { formatSize, WHISPER_BASE_EN } from "./model.ts";
 import { KOKORO_FILES, type KokoroStatus, type KokoroVoice } from "./kokoro.ts";
 import { LEVEL_MS } from "./level.ts";
 import {
+  DEFAULT_WAKE_CONFIG,
+  sanitizeWakeConfig,
+  type WakeTriggerEvent,
+  type WakeWordConfig,
+  type WakeWordStateSnapshot,
+} from "./wake.ts";
+import {
   ApiKeys,
   type KeyPresence,
   memorySecretStore,
@@ -98,6 +105,16 @@ export interface VoiceBackend {
   keySet(service: CloudService, key: string): Promise<void>;
   /** Remove `service`'s key from the OS keychain. */
   keyClear(service: CloudService): Promise<void>;
+  /** Current singleton OS wake-word configuration & daemon state. */
+  wakeStatus(): Promise<WakeWordStateSnapshot>;
+  /** Persist custom wake-word configuration. */
+  wakeSaveConfig(config: WakeWordConfig): Promise<WakeWordStateSnapshot>;
+  /** Install and start the singleton OS background wake listener. */
+  wakeInstallDaemon(): Promise<WakeWordStateSnapshot>;
+  /** Stop and uninstall the singleton OS background wake listener. */
+  wakeUninstallDaemon(): Promise<WakeWordStateSnapshot>;
+  /** Subscribe to wake-word triggers emitted by the singleton background listener. */
+  onWakeTrigger(cb: (event: WakeTriggerEvent) => void): () => void;
 }
 
 /** How Kokoro says something. */
@@ -168,6 +185,11 @@ export function createDesktopVoice(): VoiceBackend {
     keyClear: async (service) => {
       await voice.keyClear({ service });
     },
+    wakeStatus: () => voice.wakeStatus({}),
+    wakeSaveConfig: (config) => voice.wakeSaveConfig(config),
+    wakeInstallDaemon: () => voice.wakeInstallDaemon({}),
+    wakeUninstallDaemon: () => voice.wakeUninstallDaemon({}),
+    onWakeTrigger: eventFanOut<WakeTriggerEvent>("wake"),
   };
 }
 
@@ -219,6 +241,26 @@ export function createDemoVoice(
     label: WHISPER_BASE_EN.label,
     size: formatSize(WHISPER_BASE_EN.sizeBytes),
   };
+  let demoWakeConfig: WakeWordConfig = { ...DEFAULT_WAKE_CONFIG, aliases: [] };
+  let demoDaemonInstalled = false;
+  const wakeSubs = new Set<(event: WakeTriggerEvent) => void>();
+  const demoWakeSnapshot = (): WakeWordStateSnapshot => ({
+    config: { ...demoWakeConfig, aliases: [...demoWakeConfig.aliases] },
+    daemon: {
+      platform: "macos",
+      supported: true,
+      installed: demoDaemonInstalled,
+      running: demoDaemonInstalled && demoWakeConfig.enabled,
+      unitPaths: [
+        "~/Library/LaunchAgents/dev.brainwires.qutty.wake.plist",
+      ],
+      detail: demoDaemonInstalled
+        ? demoWakeConfig.enabled
+          ? "Singleton wake listener active (demo mode)"
+          : "Background listener installed (paused while wake word is off)"
+        : "Background listener not installed",
+    },
+  });
   return {
     kind: "demo",
     status: () =>
@@ -273,6 +315,25 @@ export function createDemoVoice(
     keyStatus: () => keys.presence(),
     keySet: (service, key) => keys.set(service, key),
     keyClear: (service) => keys.clear(service),
+    wakeStatus: () => Promise.resolve(demoWakeSnapshot()),
+    wakeSaveConfig: (config) => {
+      demoWakeConfig = sanitizeWakeConfig(config);
+      return Promise.resolve(demoWakeSnapshot());
+    },
+    wakeInstallDaemon: () => {
+      demoDaemonInstalled = true;
+      return Promise.resolve(demoWakeSnapshot());
+    },
+    wakeUninstallDaemon: () => {
+      demoDaemonInstalled = false;
+      return Promise.resolve(demoWakeSnapshot());
+    },
+    onWakeTrigger: (cb) => {
+      wakeSubs.add(cb);
+      return () => {
+        wakeSubs.delete(cb);
+      };
+    },
   };
 }
 

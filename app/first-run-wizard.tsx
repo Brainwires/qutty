@@ -35,7 +35,9 @@ import type { CompanionMode } from "../lib/companion/protocol.ts";
 import { BUILTIN_LOOKS } from "../lib/companion/looks.ts";
 import { PTT_KEYS, type PttKey } from "../lib/voice/settings.ts";
 import type { ModelState } from "../lib/voice/model.ts";
+import type { WakeWordStateSnapshot } from "../lib/voice/wake.ts";
 import type { VoiceApi } from "./use-voice.ts";
+import { WakeWordSetupCard } from "./wake-word-setup.tsx";
 import {
   canAskToBeDefault,
   defaultBrowserFailure,
@@ -218,6 +220,9 @@ export function FirstRunWizard(props: FirstRunWizardProps) {
   );
   const [voiceModel, setVoiceModel] = useState<ModelState | null>(null);
   const [voiceModelSize, setVoiceModelSize] = useState("57 MB");
+  const [wakeSnapshot, setWakeSnapshot] = useState<
+    WakeWordStateSnapshot | null
+  >(null);
 
   useEffect(() => {
     let live = true;
@@ -802,6 +807,12 @@ export function FirstRunWizard(props: FirstRunWizardProps) {
                     )}
                 </div>
               </div>
+
+              <WakeWordSetupCard
+                voice={props.voice}
+                variant="wizard"
+                onSnapshotChange={setWakeSnapshot}
+              />
             </div>
           )}
 
@@ -847,10 +858,14 @@ export function FirstRunWizard(props: FirstRunWizardProps) {
                   </span>
                 </div>
                 <div class="frw-summary-item">
-                  <span class="frw-summary-k">Voice Dictation</span>
-                  <strong>{formatPtt(activeDictate)}</strong>
+                  <span class="frw-summary-k">Voice &amp; Wake Word</span>
+                  <strong>
+                    {wakeSnapshot?.config.enabled
+                      ? `“${wakeSnapshot.config.phrase}” ✓`
+                      : formatPtt(activeDictate)}
+                  </strong>
                   <span>
-                    Speech model:{" "}
+                    Dictate: {formatPtt(activeDictate)} · Model:{" "}
                     {voiceModel?.state === "ready"
                       ? "Downloaded ✓"
                       : "Optional"}

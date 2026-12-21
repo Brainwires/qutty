@@ -88,6 +88,18 @@ import {
   type SecretStore,
 } from "../lib/secrets/api-keys.ts";
 import { LEVEL_MS, levelGate, normalizeLevel } from "../lib/voice/level.ts";
+import {
+  sanitizeWakeConfig,
+  type WakeTriggerEvent,
+  type WakeWordConfig,
+  type WakeWordStateSnapshot,
+} from "../lib/voice/wake.ts";
+import {
+  getWakeStateSnapshot,
+  installWakeDaemon,
+  uninstallWakeDaemon,
+  writeWakeConfig,
+} from "./wake-daemon.ts";
 
 /** How long a transcription may take. */
 const TRANSCRIBE_TIMEOUT_MS = 120_000;
@@ -595,6 +607,12 @@ const keys = voiceKeys(() => store);
 let emitModel: (state: ModelState) => void = () => {};
 let emitLevel: (level: number) => void = () => {};
 let emitKokoro: (state: ModelState) => void = () => {};
+let emitWake: (event: WakeTriggerEvent) => void = () => {};
+
+/** Emit a wake-word trigger from the desktop main process to open Qutty windows. */
+export function emitWakeTrigger(event: WakeTriggerEvent): void {
+  emitWake(event);
+}
 
 function requireService(): VoiceService {
   if (!service) throw new DesktopCapError("unavailable", "voice is not ready");
@@ -682,9 +700,13 @@ const keyClearInput = objectSchema<{ service: CloudService }>(
   (v, issues) => ({ service: serviceOf(v, issues) }),
 );
 
+const wakeSaveConfigInput = objectSchema<WakeWordConfig>(
+  (v) => sanitizeWakeConfig(v),
+);
+
 export default defineDesktopExtension({
   name: "voice",
-  events: ["model", "level", "kokoro"],
+  events: ["model", "level", "kokoro", "wake"],
   setup: (host) => {
     store = host.secureStore;
     service = new VoiceService(
@@ -697,6 +719,7 @@ export default defineDesktopExtension({
     emitModel = (state) => host.emit("model", state);
     emitLevel = (level) => host.emit("level", { level });
     emitKokoro = (state) => host.emit("kokoro", state);
+    emitWake = (event) => host.emit("wake", event);
     // A check of the packaged app's voice path without the UI or the microphone (see TODO.md):
     // QUTTY_VOICE_SELFTEST=<a WAV file> logs the library, fetches the model if needed, transcribes
     // the file, and plays it once.
@@ -823,6 +846,35 @@ export default defineDesktopExtension({
       handler: async (args: unknown): Promise<void> => {
         const { service } = args as { service: CloudService };
         await asValidation(() => keys.clear(service));
+      },
+    },
+    /** Singleton OS wake-word config and daemon status. */
+    wakeStatus: {
+      input: emptyInput,
+      handler: (): WakeWordStateSnapshot => getWakeStateSnapshot(),
+    },
+    /** Persist user's custom wake-word phrase & behavior to `~/.config/qutty/wake-config.json`. */
+    wakeSaveConfig: {
+      input: wakeSaveConfigInput,
+      handler: (args: unknown): WakeWordStateSnapshot => {
+        writeWakeConfig(args as WakeWordConfig);
+        return getWakeStateSnapshot();
+      },
+    },
+    /** Install and start the OS-level singleton background wake listener. */
+    wakeInstallDaemon: {
+      input: emptyInput,
+      handler: async (): Promise<WakeWordStateSnapshot> => {
+        await installWakeDaemon();
+        return getWakeStateSnapshot();
+      },
+    },
+    /** Stop and remove the OS-level singleton background wake listener. */
+    wakeUninstallDaemon: {
+      input: emptyInput,
+      handler: async (): Promise<WakeWordStateSnapshot> => {
+        await uninstallWakeDaemon();
+        return getWakeStateSnapshot();
       },
     },
   },

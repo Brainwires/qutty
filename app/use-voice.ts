@@ -285,6 +285,23 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
     };
   }, [voice, listening]);
 
+  // Singleton OS wake-word triggers ("Hey, Qutty" or user's custom phrase): only the active
+  // voice surface (focused window or floating companion) handles each trigger once.
+  useEffect(() => {
+    if (!voice || !controller) return;
+    return voice.onWakeTrigger((ev) => {
+      if (optsRef.current.answers === false) return;
+      const doc = (globalThis as { document?: Document }).document;
+      if (doc && typeof doc.hasFocus === "function" && !doc.hasFocus()) return;
+      const remainder = ev.remainder.trim();
+      if (remainder) {
+        controller.send(remainder);
+      } else {
+        void controller.press();
+      }
+    });
+  }, [voice, controller]);
+
   // Answers read aloud.
   useEffect(() => {
     if (!backend) return;

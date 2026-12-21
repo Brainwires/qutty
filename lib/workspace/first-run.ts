@@ -58,10 +58,10 @@ export const FIRST_RUN_STEPS: readonly FirstRunStepMeta[] = [
   },
   {
     id: "voice",
-    title: "Voice & Dictation (Optional)",
+    title: "Voice & Wake Word (Optional)",
     shortLabel: "Voice",
     subtitle:
-      "Configure macOS-safe dictation shortcuts and optionally download the offline speech model.",
+      'Set up hands-free "Hey, Qutty" voice activation, dictation shortcuts, and the offline speech model.',
   },
   {
     id: "ready",
