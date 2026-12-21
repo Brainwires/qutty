@@ -149,6 +149,8 @@ interface TileExtras {
     backend: EditorBackend;
     onChange(id: string, patch: Partial<EditorTile>): void;
     onQuoteToAgent?(quote: string): void;
+    onRevealPath?(path: string): void;
+    onOpenExternal?(url: string): void;
   };
   /** What built-in Denext IDE tiles (an entry with `denext`) are drawn with (app/denext-tile.tsx). */
   denext?: DenextTileHooks;
@@ -1002,11 +1004,18 @@ function TerminalTile(props: TerminalTileProps) {
           : editor
           ? (
             <EditorTileBody
+              tileId={id}
               tile={editor.tile}
               backend={editor.hooks.backend}
               {...(props.scm?.client ? { scm: props.scm.client } : {})}
               {...(editor.hooks.onQuoteToAgent
                 ? { onQuoteToAgent: editor.hooks.onQuoteToAgent }
+                : {})}
+              {...(editor.hooks.onRevealPath
+                ? { onRevealPath: editor.hooks.onRevealPath }
+                : {})}
+              {...(editor.hooks.onOpenExternal
+                ? { onOpenExternal: editor.hooks.onOpenExternal }
                 : {})}
               onTileChange={(patch) => editor.hooks.onChange(id, patch)}
             />

@@ -19,6 +19,13 @@ import {
 } from "denext";
 import type { JupyterBackend } from "../lib/jupyter/demo.ts";
 import {
+  buildNotebookPrintHtml,
+  exportHtmlFileName,
+  printHtmlDocument,
+  TILE_PRINT_EVENT,
+} from "../lib/document/print-share.ts";
+import { ShareMenuButton } from "./share-menu.tsx";
+import {
   buildSshJupyterTunnelCommand,
   createEmptyNotebook,
   extractNotebookToc,
@@ -204,6 +211,26 @@ export function JupyterTileBody(props: {
       }
     }
   };
+
+  const printNotebook = useCallback(() => {
+    const title = tile.notebookPath?.split("/").pop() ?? "Jupyter Notebook";
+    const html = buildNotebookPrintHtml({
+      title,
+      path: tile.notebookPath,
+      language: docRef.current.language,
+      cells: docRef.current.cells,
+    });
+    if (printHtmlDocument(html)) setStatus("Opened Print dialog");
+  }, [tile.notebookPath]);
+
+  useEffect(() => {
+    const onTilePrint = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ tileId?: string }>).detail;
+      if (detail?.tileId === id) printNotebook();
+    };
+    globalThis.addEventListener(TILE_PRINT_EVENT, onTilePrint);
+    return () => globalThis.removeEventListener(TILE_PRINT_EVENT, onTilePrint);
+  }, [id, printNotebook]);
 
   const exportScript = async () => {
     const ext = doc.language === "typescript"
@@ -917,6 +944,37 @@ export function JupyterTileBody(props: {
                 ? "R"
                 : "py"}
             </button>
+            <button
+              type="button"
+              class="btn-quiet"
+              data-testid="jup-print"
+              title="Print notebook or Save as PDF"
+              onClick={printNotebook}
+            >
+              Print
+            </button>
+            <ShareMenuButton
+              buttonClass="btn-quiet"
+              testid="jup-share"
+              getPayload={() => {
+                const title = tile.notebookPath?.split("/").pop() ??
+                  "Jupyter Notebook";
+                return {
+                  title,
+                  text: notebookToScript(doc),
+                  html: buildNotebookPrintHtml({
+                    title,
+                    path: tile.notebookPath,
+                    language: doc.language,
+                    cells: doc.cells,
+                  }),
+                  ...(tile.notebookPath ? { filePath: tile.notebookPath } : {}),
+                  fileName: exportHtmlFileName(title),
+                };
+              }}
+              onPrint={printNotebook}
+              onNotice={setStatus}
+            />
             <button
               type="button"
               class="btn-quiet"

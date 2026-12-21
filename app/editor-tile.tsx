@@ -76,6 +76,14 @@ import {
   gutterMarksFromDiff,
 } from "../lib/scm/blame.ts";
 import { formatQuotedSelection } from "../lib/privacy/redact.ts";
+import {
+  buildCodePrintHtml,
+  buildMarkdownPrintHtml,
+  exportHtmlFileName,
+  printHtmlDocument,
+  TILE_PRINT_EVENT,
+} from "../lib/document/print-share.ts";
+import { ShareMenuButton } from "./share-menu.tsx";
 
 function parentDir(path: string): string {
   const clean = path.replace(/[\\/]+$/, "");
@@ -104,12 +112,17 @@ function joinPath(dir: string, name: string): string {
 }
 
 export interface EditorTileProps {
+  tileId?: string;
   tile: EditorTile;
   backend: EditorBackend;
   scm?: ScmClient;
   onTileChange?(patch: Partial<EditorTile>): void;
   /** Insert a quoted code selection directly into the active Coding tile composer. */
   onQuoteToAgent?(quote: string): void;
+  /** Reveal a local file path in the OS file manager (Finder / Explorer / Files). */
+  onRevealPath?(path: string): void;
+  /** Open a `mailto:` or external URL through the OS handler. */
+  onOpenExternal?(url: string): void;
 }
 
 interface EditorTab {
@@ -1168,6 +1181,44 @@ export function EditorTileBody(props: EditorTileProps) {
     setSplitPath(other?.path ?? activePath);
   }, [activePath, splitPath, tabs]);
 
+  const buildPrintHtml = useCallback(() => {
+    const title = activePath ? baseName(activePath) : "Untitled Document";
+    const isMd = mode === "markdown-preview" || mode === "markdown-wysiwyg" ||
+      /\.(?:md|markdown|mdx)$/i.test(activePath);
+    if (isMd && !binary) {
+      return buildMarkdownPrintHtml({
+        title,
+        subtitle: activePath || undefined,
+        markdown: text,
+      });
+    }
+    return buildCodePrintHtml({
+      title,
+      path: activePath || undefined,
+      text: binary
+        ? `[Binary file: ${title} (${formatSize(bytes.length)})]`
+        : text,
+      lineNumbers: !binary,
+    });
+  }, [activePath, binary, bytes.length, mode, text]);
+
+  const printActiveDocument = useCallback(() => {
+    if (!activePath && !text) return;
+    if (printHtmlDocument(buildPrintHtml())) {
+      setNotice("Opened Print dialog");
+    }
+  }, [activePath, buildPrintHtml, text]);
+
+  useEffect(() => {
+    if (!props.tileId) return;
+    const onTilePrint = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ tileId?: string }>).detail;
+      if (detail?.tileId === props.tileId) printActiveDocument();
+    };
+    globalThis.addEventListener(TILE_PRINT_EVENT, onTilePrint);
+    return () => globalThis.removeEventListener(TILE_PRINT_EVENT, onTilePrint);
+  }, [props.tileId, printActiveDocument]);
+
   // Global keyboard shortcuts inside the Editor tile
   const onKeyDown = (e: {
     key: string;
@@ -1226,9 +1277,16 @@ export function EditorTileBody(props: EditorTileProps) {
         e.preventDefault();
         setFindOpen(true);
       }
+    } else if (mod && e.shiftKey && lower === "p") {
+      e.preventDefault();
+      printActiveDocument();
     } else if (mod && !e.shiftKey && lower === "p") {
       e.preventDefault();
-      void openOverlay("quick-open");
+      if (mode === "markdown-preview" || mode === "markdown-wysiwyg") {
+        printActiveDocument();
+      } else {
+        void openOverlay("quick-open");
+      }
     } else if (mod && !e.shiftKey && lower === "g") {
       e.preventDefault();
       void openOverlay("go-to-line");
@@ -1818,6 +1876,36 @@ export function EditorTileBody(props: EditorTileProps) {
             Hex
           </button>
         </div>
+
+        <button
+          type="button"
+          class="editor-btn"
+          disabled={!activePath && !text}
+          onClick={printActiveDocument}
+          title="Print or Save as PDF (Cmd/Ctrl+Shift+P, or Cmd/Ctrl+P in Preview)"
+          data-testid="editor-print-btn"
+        >
+          Print
+        </button>
+
+        <ShareMenuButton
+          buttonClass="editor-btn"
+          testid="editor-share-btn"
+          getPayload={() => {
+            const title = activePath ? baseName(activePath) : "Document";
+            return {
+              title,
+              text: binary ? activePath : text,
+              html: buildPrintHtml(),
+              ...(activePath ? { filePath: activePath } : {}),
+              fileName: exportHtmlFileName(title),
+            };
+          }}
+          onPrint={printActiveDocument}
+          onRevealPath={props.onRevealPath}
+          onOpenExternal={props.onOpenExternal}
+          onNotice={setNotice}
+        />
 
         <button
           type="button"

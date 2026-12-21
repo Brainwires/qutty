@@ -11,6 +11,13 @@ import {
 } from "../lib/web/reader.ts";
 import { MarkdownBlocks } from "./markdown.tsx";
 import type { WebTileView } from "./web-tile.tsx";
+import {
+  buildReaderPrintHtml,
+  exportHtmlFileName,
+  printHtmlDocument,
+  readerBlocksToMarkdown,
+} from "../lib/document/print-share.ts";
+import { ShareMenuButton } from "./share-menu.tsx";
 
 export function ReaderView(props: { view: WebTileView }) {
   const { view } = props;
@@ -84,6 +91,65 @@ export function ReaderView(props: { view: WebTileView }) {
             >
               {serif ? "Serif" : "Sans"}
             </button>
+            <button
+              type="button"
+              class="btn-quiet"
+              data-testid="web-reader-print"
+              title="Print Reader View article (⌘P)"
+              onClick={() => {
+                const md = readerBlocksToMarkdown(r.article.blocks);
+                printHtmlDocument(
+                  buildReaderPrintHtml({
+                    title: r.article.title,
+                    description: r.article.description,
+                    url: r.article.url,
+                    host: r.article.host,
+                    readingMinutes: r.article.readingMinutes,
+                    markdown: md,
+                    serif,
+                  }),
+                );
+              }}
+            >
+              Print
+            </button>
+            <ShareMenuButton
+              buttonClass="btn-quiet"
+              testid="web-reader-share"
+              getPayload={() => {
+                const md = readerBlocksToMarkdown(r.article.blocks);
+                return {
+                  title: r.article.title,
+                  url: r.article.url,
+                  text: md,
+                  html: buildReaderPrintHtml({
+                    title: r.article.title,
+                    description: r.article.description,
+                    url: r.article.url,
+                    host: r.article.host,
+                    readingMinutes: r.article.readingMinutes,
+                    markdown: md,
+                    serif,
+                  }),
+                  fileName: exportHtmlFileName(r.article.title),
+                };
+              }}
+              onPrint={() => {
+                const md = readerBlocksToMarkdown(r.article.blocks);
+                printHtmlDocument(
+                  buildReaderPrintHtml({
+                    title: r.article.title,
+                    description: r.article.description,
+                    url: r.article.url,
+                    host: r.article.host,
+                    readingMinutes: r.article.readingMinutes,
+                    markdown: md,
+                    serif,
+                  }),
+                );
+              }}
+              onSavePdf={view.can.printToPdf ? view.savePdf : undefined}
+            />
           </div>
         )}
         <button
