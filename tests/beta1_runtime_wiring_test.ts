@@ -608,3 +608,21 @@ Deno.test("New tab placement setting inserts tabs at left, after-current, or rig
     "right",
   );
 });
+
+Deno.test("Companion minimized state toggles cleanly without altering preferred mode or corner", () => {
+  let s = initialState();
+  assertEquals(s.settings.companion.minimized, false);
+  assertEquals(s.settings.companion.mode, "window");
+
+  s = reduce(s, { type: "setCompanion", patch: { minimized: true } });
+  assertEquals(s.settings.companion.minimized, true);
+  assertEquals(s.settings.companion.mode, "window");
+  assertEquals(
+    sanitizeSettings(JSON.parse(JSON.stringify(s.settings))).companion
+      .minimized,
+    true,
+  );
+
+  s = reduce(s, { type: "setCompanion", patch: { minimized: false } });
+  assertEquals(s.settings.companion.minimized, false);
+});

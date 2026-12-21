@@ -96,6 +96,18 @@ function saveVoiceMode(on: boolean): Settings | null {
   }
 }
 
+function saveCompanionMinimized(minimized: boolean): Settings | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "{}");
+    raw.companion = { ...(raw.companion ?? {}), minimized };
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(raw));
+    return storedSettings();
+  } catch (e) {
+    console.warn("companion: could not save minimized state", e);
+    return null;
+  }
+}
+
 /** The settings, followed as another window changes them. */
 function useSharedSettings(): [Settings, (next: Settings) => void] {
   const [settings, setSettings] = useState<Settings>(storedSettings);
@@ -330,6 +342,10 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
               const next = saveVoiceMode(!settings.voice.voiceMode);
               if (next) setSettings(next);
             },
+          }}
+          onMinimize={() => {
+            const next = saveCompanionMinimized(true);
+            if (next) setSettings(next);
           }}
         />
       )}

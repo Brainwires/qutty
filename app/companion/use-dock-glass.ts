@@ -166,10 +166,32 @@ function partBoxes(
   });
   const boxes: DockBox[] = [];
   for (const e of drawnParts(overlay).filter(showsSomething)) {
-    boxes.push(toBox(e.getBoundingClientRect()));
+    const r = toBox(e.getBoundingClientRect());
     if (e.classList.contains("squash")) {
+      boxes.push({
+        left: r.left - 8,
+        top: r.top - 4,
+        right: r.right,
+        bottom: r.bottom,
+      });
       const beadBox = restingBeadBox(e, origin);
-      if (beadBox) boxes.push(beadBox);
+      if (beadBox) {
+        boxes.push({
+          left: beadBox.left - 8,
+          top: beadBox.top - 4,
+          right: beadBox.right,
+          bottom: beadBox.bottom,
+        });
+      }
+    } else if (e.classList.contains("companion-card-rail")) {
+      boxes.push({
+        left: r.left,
+        top: r.top - 4,
+        right: r.right + 6,
+        bottom: r.bottom,
+      });
+    } else {
+      boxes.push(r);
     }
   }
   return boxes;

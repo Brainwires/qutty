@@ -62,6 +62,21 @@ import {
   type PinSupport,
   pinTooltip,
 } from "../lib/workspace/pin.ts";
+import type { PtyBackend } from "../lib/pty-client.ts";
+import { CompanionMiniAvatar } from "./companion/companion-overlay.tsx";
+
+export interface SwitcherBarCompanion {
+  /** Companion is currently being dragged: highlight the bar as a drop target. */
+  readonly dropTarget: boolean;
+  /** Pointer is hovering directly over the bar during a companion drag. */
+  readonly dropOver: boolean;
+  /** Companion is minimized into the bar's square restore button. */
+  readonly minimized: boolean;
+  readonly name: string;
+  readonly look: string;
+  readonly backend?: PtyBackend;
+  onRestore(): void;
+}
 
 export interface SwitcherBarProps {
   state: WorkspaceState;
@@ -74,6 +89,8 @@ export interface SwitcherBarProps {
   profile?: { id: string; name: string; color: string; icon?: string };
   /** Active named session pill in the switcher bar (click opens the Session Switcher). */
   activeSession?: { name: string; color?: string; onOpen(): void };
+  /** Companion drag-to-minimize target + right-justified square restore button. */
+  companionBar?: SwitcherBarCompanion;
   /** Each tile's activity state (missing: none). */
   activity: ReadonlyMap<string, ActivityState>;
   /** Each tile's OSC 9;4 progress bar state (missing: none). */
@@ -822,7 +839,9 @@ export function SwitcherBar(props: SwitcherBarProps) {
       ref={barRef}
       class={`bar bar-${props.position}${vertical ? " is-vertical" : ""}${
         props.privateWindow ? " is-private" : ""
-      }${props.profile ? " has-profile" : ""}`}
+      }${props.profile ? " has-profile" : ""}${
+        props.companionBar?.dropTarget ? " is-companion-drop" : ""
+      }${props.companionBar?.dropOver ? " is-companion-drop-over" : ""}`}
       style={props.profile?.color
         ? { "--profile-color": props.profile.color } as Record<string, string>
         : undefined}
@@ -832,6 +851,11 @@ export function SwitcherBar(props: SwitcherBarProps) {
       data-position={props.position}
       data-private={props.privateWindow ? "true" : undefined}
       data-profile={props.profile?.id}
+      data-companion-drop={props.companionBar?.dropOver
+        ? "over"
+        : props.companionBar?.dropTarget
+        ? "active"
+        : undefined}
     >
       <div class="bar-lead" data-no-window-drag>
         {props.privateWindow && (
@@ -1207,6 +1231,22 @@ export function SwitcherBar(props: SwitcherBarProps) {
         })}
       </div>
       <div class="bar-tail" data-no-window-drag>
+        {props.companionBar?.minimized && (
+          <button
+            type="button"
+            class="bar-btn bar-companion-restore"
+            data-testid="bar-companion-restore"
+            title={`Restore ${props.companionBar.name}`}
+            aria-label={`Restore ${props.companionBar.name}`}
+            onClick={props.companionBar.onRestore}
+          >
+            <CompanionMiniAvatar
+              backend={props.companionBar.backend}
+              look={props.companionBar.look}
+              name={props.companionBar.name}
+            />
+          </button>
+        )}
         {hiddenIds.length > 0 && (
           <div class="menu-anchor">
             <button

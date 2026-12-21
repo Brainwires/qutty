@@ -1889,15 +1889,24 @@ function WorkspaceView() {
   });
   const broadcastRef = useRef(broadcast);
   broadcastRef.current = broadcast;
-  // Where the companion is: this window's corner, the floating window, or nowhere.
+  // Where the companion is: this window's corner, the floating window, or nowhere (minimized
+  // hides it into the tab bar's square restore button without changing its preferred mode).
+  const companionMinimized = state.settings.companion.minimized === true;
+  const companionEffectiveMode = companionMinimized
+    ? "off"
+    : state.settings.companion.mode;
+  const [companionDragBar, setCompanionDragBar] = useState<{
+    dragging: boolean;
+    over: boolean;
+  }>({ dragging: false, over: false });
   const floating = useFloatingCompanion({
     backend: ready ? managerRef.current?.backend ?? null : null,
     active: ready,
     desktop,
-    mode: state.settings.companion.mode,
+    mode: companionEffectiveMode,
     allSpaces: state.settings.companion.floatAllSpaces,
   });
-  const companionPlaced = companionPlace(state.settings.companion.mode, {
+  const companionPlaced = companionPlace(companionEffectiveMode, {
     supported: floating.support?.ok === true,
     showing: floating.showing,
   });
@@ -4664,6 +4673,19 @@ function WorkspaceView() {
             },
           }
           : {})}
+        companionBar={{
+          dropTarget: companionDragBar.dragging,
+          dropOver: companionDragBar.over,
+          minimized: companionMinimized &&
+            state.settings.companion.mode !== "off",
+          name: settings.companion.name,
+          look: settings.companion.look,
+          backend: manager?.backend,
+          onRestore: () => {
+            setCompanionDragBar({ dragging: false, over: false });
+            run({ type: "setCompanion", patch: { minimized: false } });
+          },
+        }}
         activity={activity}
         progress={uxCfg.progressBarEnabled ? tileProgress : undefined}
         visibleIds={visibleIds}
@@ -5318,6 +5340,11 @@ function WorkspaceView() {
             onRefocus={refocus}
             onCorner={(corner) =>
               run({ type: "setCompanion", patch: { corner } })}
+            onMinimize={() => {
+              setCompanionDragBar({ dragging: false, over: false });
+              run({ type: "setCompanion", patch: { minimized: true } });
+            }}
+            onDragBar={setCompanionDragBar}
             voice={voice}
             pttLabel={pttAvailable(
                 resolvePttKey(settings.voice.pttKey, platform),

@@ -32,6 +32,18 @@ export function dropCorner(
   return cornerIn(at, area);
 }
 
+/** Whether client point `at` lies over the workspace tab bar (`[data-testid="bar"]`). */
+export function isPointOverTabBar(at: Point): boolean {
+  if (typeof document === "undefined") return false;
+  const bar = document.querySelector<HTMLElement>('[data-testid="bar"]');
+  if (!bar) return false;
+  const r = bar.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return false;
+  const pad = 4;
+  return at.x >= r.left - pad && at.x <= r.right + pad &&
+    at.y >= r.top - pad && at.y <= r.bottom + pad;
+}
+
 export interface CompanionDragOptions {
   /** The poke target: the press starts on it. */
   readonly target: { readonly current: HTMLElement | null };
@@ -43,6 +55,12 @@ export interface CompanionDragOptions {
   readonly overlay: { readonly current: HTMLElement | null };
   /** The companion was dropped: the corner it snaps to. */
   onDrop(corner: CompanionCorner): void;
+  /** Optional drop-zone check (e.g. tab bar): when true on release, `onDropToZone` runs instead. */
+  isOverDropZone?(at: Point): boolean;
+  /** Fired when drag starts/ends or enters/leaves the drop zone (for tab bar highlight). */
+  onDragState?(state: { dragging: boolean; overDropZone: boolean }): void;
+  /** Called when released over the drop zone (minimizes companion to tab bar). */
+  onDropToZone?(): void;
   /** Move the window rather than the overlay (the floating companion's window). */
   readonly mover?: WindowMover;
 }
@@ -92,6 +110,7 @@ export function useCompanionDrag(opts: CompanionDragOptions): CompanionDrag {
     }
     if (els.length === 0) return;
     let press: Press | null = null;
+    let overZone = false;
     let clear: ReturnType<typeof setTimeout> | undefined;
     const move = (dx: number, dy: number) => {
       if (optsRef.current.mover) return;
@@ -105,9 +124,11 @@ export function useCompanionDrag(opts: CompanionDragOptions): CompanionDrag {
       const was = press?.dragging === true;
       const grab = press?.start ?? { x: 0, y: 0 };
       press = null;
+      overZone = false;
       move(0, 0);
       if (was) {
         optsRef.current.mover?.end(cancelled, grab);
+        optsRef.current.onDragState?.({ dragging: false, overDropZone: false });
         setDragging(false);
       }
       return was;
@@ -135,6 +156,20 @@ export function useCompanionDrag(opts: CompanionDragOptions): CompanionDrag {
         press.dragging = true;
         mover?.start();
         setDragging(true);
+        overZone = optsRef.current.isOverDropZone?.(at) ?? false;
+        optsRef.current.onDragState?.({
+          dragging: true,
+          overDropZone: overZone,
+        });
+      } else {
+        const nextOver = optsRef.current.isOverDropZone?.(at) ?? false;
+        if (nextOver !== overZone) {
+          overZone = nextOver;
+          optsRef.current.onDragState?.({
+            dragging: true,
+            overDropZone: overZone,
+          });
+        }
       }
       if (mover) {
         mover.moveBy(e.screenX - press.screen.x, e.screenY - press.screen.y);
@@ -148,11 +183,15 @@ export function useCompanionDrag(opts: CompanionDragOptions): CompanionDrag {
       clearTimeout(clear);
       clear = setTimeout(() => swallow.current = false, 0);
       if (optsRef.current.mover) return;
+      const at = { x: e.clientX, y: e.clientY };
+      if (
+        optsRef.current.isOverDropZone?.(at) && optsRef.current.onDropToZone
+      ) {
+        optsRef.current.onDropToZone();
+        return;
+      }
       optsRef.current.onDrop(
-        dropCorner(optsRef.current.overlay.current, {
-          x: e.clientX,
-          y: e.clientY,
-        }),
+        dropCorner(optsRef.current.overlay.current, at),
       );
     };
     const onCancel = (e: PointerEvent) => {
