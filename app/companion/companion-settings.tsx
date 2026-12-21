@@ -55,6 +55,7 @@ export interface CompanionSettingsProps {
   /** Settings → Voice → Voice mode, offered here too. */
   voiceMode?: boolean;
   onVoiceMode?(on: boolean): void;
+  onOpenStudio?(editId?: string | null): void;
   onChange(patch: Partial<CompanionSettings>): void;
 }
 
@@ -285,6 +286,7 @@ export function CompanionSettingsSection(props: CompanionSettingsProps) {
           settings={settings}
           looks={props.backend?.looks}
           shown={shown}
+          {...(props.onOpenStudio ? { onOpenStudio: props.onOpenStudio } : {})}
           onChange={onChange}
         />
       </SettingsGroup>

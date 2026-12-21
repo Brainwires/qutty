@@ -28,17 +28,30 @@ import { shellOpen } from "./os/win32.ts";
 import { type HostOs, hostOs } from "./os/env.ts";
 import { buildLook, isLookFileName } from "../lib/companion/look-build.ts";
 import {
+  builtinLook,
+  type ImportLookPackInput,
   isLookId,
   type Look,
   LOOK_LIMITS,
+  type LookFilePayload,
   type LookListing,
   type LookProblem,
   type LookSummary,
+  type SaveLookInput,
 } from "../lib/companion/looks.ts";
 import {
   starterFiles,
   starterFolderName,
 } from "../lib/companion/look-template.ts";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  isAllowedPackFileName,
+  LOOK_PACK_EXT,
+  packLookZip,
+  STUDIO_RECIPE_FILE,
+  unpackLookZip,
+} from "../lib/companion/studio-zip.ts";
 
 /** The looks folder's name in the app-support folder. */
 export const LOOKS_FOLDER = "companions";
@@ -215,6 +228,192 @@ export class LookStore {
     const r = await this.#runner.run(exe, args, { timeoutMs: 15_000 });
     if (r.code !== 0) throw new Error(`${program} exited with ${r.code}`);
   }
+
+  /** Save a validated local look folder inside `<app support>/companions/<id>/`. */
+  async save(
+    input: SaveLookInput,
+  ): Promise<{ look: Look } | { error: string }> {
+    const id = input.id.trim();
+    if (!isLookId(id)) {
+      return {
+        error:
+          'Look id must be lower-case letters, digits and dashes (like "my-look")',
+      };
+    }
+    if (builtinLook(id)) {
+      return {
+        error: `"${id}" is a built-in look id and cannot be overwritten`,
+      };
+    }
+    const files = new Map<string, Uint8Array>();
+    for (const f of input.files) {
+      if (!isAllowedPackFileName(f.name)) continue;
+      let bytes: Uint8Array;
+      try {
+        bytes = base64ToBytes(f.base64);
+      } catch {
+        return { error: `Invalid base64 payload for "${f.name}"` };
+      }
+      files.set(f.name, bytes);
+    }
+    const built = buildLook(files);
+    if (!built.ok) return { error: built.error };
+    if (built.look.id !== id) {
+      return {
+        error: `look.json id "${built.look.id}" does not match "${id}"`,
+      };
+    }
+
+    await Deno.mkdir(this.dir, { recursive: true });
+    const folder = join(this.dir, id);
+    await Deno.mkdir(folder, { recursive: true });
+
+    // Remove stale look/studio files that are no longer part of this look.
+    try {
+      for await (const entry of Deno.readDir(folder)) {
+        if (
+          entry.isFile && isAllowedPackFileName(entry.name) &&
+          !files.has(entry.name)
+        ) {
+          await Deno.remove(join(folder, entry.name)).catch(() => {});
+        }
+      }
+    } catch { /* ignore */ }
+
+    for (const [name, bytes] of files) {
+      await Deno.writeFile(join(folder, name), bytes);
+    }
+    return { look: built.look };
+  }
+
+  /** Remove a locally installed custom look folder (built-ins can never be deleted). */
+  async remove(id: string): Promise<{ ok: boolean; error?: string }> {
+    if (!isLookId(id) || builtinLook(id)) {
+      return { ok: false, error: `Cannot delete "${id}"` };
+    }
+    const { looks } = await this.#scan(["idle"]);
+    const found = looks.find((l) => l.look.id === id);
+    const folderName = found?.folder ?? id;
+    const target = join(this.dir, folderName);
+    try {
+      const info = await Deno.lstat(target);
+      if (!info.isDirectory) {
+        return { ok: false, error: `Look "${id}" is not a folder` };
+      }
+      await Deno.remove(target, { recursive: true });
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof Deno.errors.NotFound) {
+        return { ok: false, error: `Look "${id}" not found` };
+      }
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** Export a local look folder as a shareable `.quttylook` ZIP archive (base64). */
+  async exportPack(
+    id: string,
+  ): Promise<{ filename: string; base64: string } | { error: string }> {
+    if (!isLookId(id)) return { error: "not a look id" };
+    const { looks } = await this.#scan(["idle"]);
+    const found = looks.find((l) => l.look.id === id);
+    if (!found) return { error: `No local look "${id}" found` };
+    const folder = join(this.dir, found.folder);
+    const files = new Map<string, Uint8Array>();
+    for await (const entry of Deno.readDir(folder)) {
+      if (!entry.isFile || !isAllowedPackFileName(entry.name)) continue;
+      const p = join(folder, entry.name);
+      const info = await Deno.lstat(p);
+      if (!info.isFile || info.size > MAX_FILE) continue;
+      files.set(entry.name, await Deno.readFile(p));
+    }
+    const built = buildLook(files);
+    if (!built.ok) return { error: built.error };
+    const zip = await packLookZip(files);
+    return {
+      filename: `${id}${LOOK_PACK_EXT}`,
+      base64: bytesToBase64(zip),
+    };
+  }
+
+  /** Import a `.quttylook` ZIP archive (base64) into the local looks folder. */
+  async importPack(
+    input: ImportLookPackInput,
+  ): Promise<{ look: Look; recipeJson?: string } | { error: string }> {
+    let rawZip: Uint8Array;
+    try {
+      rawZip = base64ToBytes(input.base64);
+    } catch {
+      return { error: "Invalid archive encoding" };
+    }
+    const unpacked = await unpackLookZip(rawZip);
+    if (!unpacked.ok) return { error: unpacked.error };
+    const files = unpacked.files;
+    const initial = buildLook(files);
+    if (!initial.ok) return { error: initial.error };
+
+    let finalId = initial.look.id;
+    await Deno.mkdir(this.dir, { recursive: true });
+    const taken = new Set<string>();
+    try {
+      for await (const entry of Deno.readDir(this.dir)) taken.add(entry.name);
+    } catch { /* empty */ }
+
+    if (taken.has(finalId) && !input.overwrite) {
+      let n = 2;
+      while (taken.has(`${finalId}-${n}`)) n++;
+      finalId = `${finalId}-${n}`;
+      const dec = new TextDecoder();
+      const enc = new TextEncoder();
+      const manifestObj = JSON.parse(dec.decode(files.get("look.json")!));
+      manifestObj.id = finalId;
+      files.set(
+        "look.json",
+        enc.encode(`${JSON.stringify(manifestObj, null, 2)}\n`),
+      );
+      if (files.has(STUDIO_RECIPE_FILE)) {
+        try {
+          const recObj = JSON.parse(dec.decode(files.get(STUDIO_RECIPE_FILE)!));
+          recObj.id = finalId;
+          files.set(
+            STUDIO_RECIPE_FILE,
+            enc.encode(`${JSON.stringify(recObj, null, 2)}\n`),
+          );
+        } catch { /* ignore malformed optional recipe */ }
+      }
+    }
+
+    const payloads: LookFilePayload[] = [...files.entries()].map((
+      [name, bytes],
+    ) => ({ name, base64: bytesToBase64(bytes) }));
+    const saved = await this.save({ id: finalId, files: payloads });
+    if ("error" in saved) return saved;
+    const recipeBytes = files.get(STUDIO_RECIPE_FILE);
+    return {
+      look: saved.look,
+      ...(recipeBytes
+        ? { recipeJson: new TextDecoder().decode(recipeBytes) }
+        : {}),
+    };
+  }
+
+  /** Read `studio.json` from a local look folder, if it was created with Companion Studio. */
+  async readRecipe(id: string): Promise<{ recipeJson: string | null }> {
+    if (!isLookId(id)) return { recipeJson: null };
+    const { looks } = await this.#scan(["idle"]);
+    const found = looks.find((l) => l.look.id === id);
+    if (!found) return { recipeJson: null };
+    try {
+      const p = join(this.dir, found.folder, STUDIO_RECIPE_FILE);
+      const info = await Deno.lstat(p);
+      if (!info.isFile || info.size > LOOK_LIMITS.manifestBytes) {
+        return { recipeJson: null };
+      }
+      return { recipeJson: await Deno.readTextFile(p) };
+    } catch {
+      return { recipeJson: null };
+    }
+  }
 }
 
 let store: LookStore | undefined;
@@ -227,6 +426,61 @@ function requireStore(): LookStore {
 const idInput = objectSchema<{ id: string }>((v, issues) => ({
   id: str(v, "id", issues, 64),
 }));
+
+const saveInput = objectSchema<SaveLookInput>((v, issues) => {
+  const id = str(v, "id", issues, 64);
+  const rawFiles = v.files;
+  const files: LookFilePayload[] = [];
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    issues.push({ path: ["files"], message: "must be a non-empty array" });
+  } else if (rawFiles.length > LOOK_LIMITS.images + 8) {
+    issues.push({ path: ["files"], message: "too many files" });
+  } else {
+    for (let i = 0; i < rawFiles.length; i++) {
+      const item = rawFiles[i];
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        issues.push({ path: ["files", i], message: "must be an object" });
+        continue;
+      }
+      const o = item as Record<string, unknown>;
+      const name = typeof o.name === "string" ? o.name : "";
+      const b64 = typeof o.base64 === "string" ? o.base64 : "";
+      if (!name || name.length > 64) {
+        issues.push({ path: ["files", i, "name"], message: "invalid name" });
+      }
+      if (!b64 || b64.length > 2 * 1024 * 1024) {
+        issues.push({
+          path: ["files", i, "base64"],
+          message: "invalid or oversized file payload",
+        });
+      }
+      files.push({ name, base64: b64 });
+    }
+  }
+  return { id, files };
+});
+
+const importPackInput = objectSchema<ImportLookPackInput>((v, issues) => {
+  const base64 = typeof v.base64 === "string" ? v.base64 : "";
+  if (!base64 || base64.length > 14 * 1024 * 1024) {
+    issues.push({
+      path: ["base64"],
+      message: "must be a non-empty base64 .quttylook payload",
+    });
+  }
+  let overwrite: boolean | undefined;
+  if (v.overwrite !== undefined) {
+    if (typeof v.overwrite !== "boolean") {
+      issues.push({ path: ["overwrite"], message: "must be a boolean" });
+    } else {
+      overwrite = v.overwrite;
+    }
+  }
+  return {
+    base64,
+    ...(overwrite !== undefined ? { overwrite } : {}),
+  };
+});
 
 export default defineDesktopExtension({
   name: "looks",
@@ -264,6 +518,44 @@ export default defineDesktopExtension({
     openFolder: {
       input: emptyInput,
       handler: (): Promise<void> => requireStore().open(),
+    },
+    /** Save a validated local look folder from Companion Studio. */
+    save: {
+      input: saveInput,
+      handler: (
+        args: unknown,
+      ): Promise<{ look: Look } | { error: string }> =>
+        requireStore().save(args as SaveLookInput),
+    },
+    /** Delete a locally installed custom look folder. */
+    remove: {
+      input: idInput,
+      handler: (
+        args: unknown,
+      ): Promise<{ ok: boolean; error?: string }> =>
+        requireStore().remove((args as { id: string }).id),
+    },
+    /** Export a local look as a shareable `.quttylook` zip archive (base64). */
+    exportPack: {
+      input: idInput,
+      handler: (
+        args: unknown,
+      ): Promise<{ filename: string; base64: string } | { error: string }> =>
+        requireStore().exportPack((args as { id: string }).id),
+    },
+    /** Import a `.quttylook` zip archive (base64) into the local looks folder. */
+    importPack: {
+      input: importPackInput,
+      handler: (
+        args: unknown,
+      ): Promise<{ look: Look; recipeJson?: string } | { error: string }> =>
+        requireStore().importPack(args as ImportLookPackInput),
+    },
+    /** Read saved `studio.json` recipe for a local look (if any). */
+    readRecipe: {
+      input: idInput,
+      handler: (args: unknown): Promise<{ recipeJson: string | null }> =>
+        requireStore().readRecipe((args as { id: string }).id),
     },
   },
 });
