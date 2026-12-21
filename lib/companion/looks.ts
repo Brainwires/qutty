@@ -540,6 +540,24 @@ export function sanitizeLookCss(
 // The backend
 // ---------------------------------------------------------------------------------------------
 
+/** One file entry passed when saving a local look from Companion Studio. */
+export interface LookFilePayload {
+  readonly name: string;
+  readonly base64: string;
+}
+
+/** Input for saving a local look folder on this machine. */
+export interface SaveLookInput {
+  readonly id: string;
+  readonly files: readonly LookFilePayload[];
+}
+
+/** Input for importing a `.quttylook` zip archive onto this machine. */
+export interface ImportLookPackInput {
+  readonly base64: string;
+  readonly overwrite?: boolean;
+}
+
 /** What the page asks of the looks folder (desktop/companion-looks.ts; the demo's in memory). */
 export interface LooksBackend {
   /** The looks folder, its looks with their thumbnails, and the folders that are not looks. */
@@ -550,4 +568,18 @@ export interface LooksBackend {
   create(): Promise<{ path: string }>;
   /** Open the looks folder in the file manager. */
   openFolder(): Promise<void>;
+  /** Save (create or update) a custom local look into `<app support>/companions/<id>/`. */
+  save?(input: SaveLookInput): Promise<{ look: Look } | { error: string }>;
+  /** Delete a locally installed custom look folder (never built-ins). */
+  remove?(id: string): Promise<{ ok: boolean; error?: string }>;
+  /** Export a local look as a shareable `.quttylook` ZIP archive (base64). */
+  exportPack?(
+    id: string,
+  ): Promise<{ filename: string; base64: string } | { error: string }>;
+  /** Import a `.quttylook` ZIP archive (base64) into the local looks folder. */
+  importPack?(
+    input: ImportLookPackInput,
+  ): Promise<{ look: Look; recipeJson?: string } | { error: string }>;
+  /** Read the saved `studio.json` recipe (if any) for editing a local look in Companion Studio. */
+  readRecipe?(id: string): Promise<{ recipeJson: string | null }>;
 }

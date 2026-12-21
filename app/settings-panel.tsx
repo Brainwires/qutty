@@ -211,6 +211,8 @@ export interface SettingsPanelProps {
   onOpenFirstRun?: () => void;
   /** Settings → General → Encrypted Workspace Backup & Sync modal. */
   onOpenBackup?: () => void;
+  /** Settings → Companion → Look → Companion Studio modal. */
+  onOpenCompanionStudio?: (editId?: string | null) => void;
   /** Settings → System monitor → Floating Resource Telemetry HUD. */
   hudEnabled?: boolean;
   onToggleHud?: (enabled: boolean) => void;
@@ -1090,6 +1092,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
         {...(props.floating ? { floating: props.floating } : {})}
         voiceMode={settings.voice.voiceMode}
         onVoiceMode={(voiceMode) => props.onVoice({ voiceMode })}
+        {...(props.onOpenCompanionStudio
+          ? { onOpenStudio: props.onOpenCompanionStudio }
+          : {})}
         onChange={props.onCompanion}
       />
     ),

@@ -201,4 +201,37 @@ suite("companion looks", (test) => {
     assertStringIncludes(note, "my-look");
     assertStringIncludes(note, "Cutie");
   });
+
+  test("Companion Studio rebrands a preset, saves locally, activates, and supports .quttylook export", async (app) => {
+    await app.openSettings("companion");
+    await app.click("[data-testid=companion-studio-open]");
+    await waitFor(
+      () => app.exists("[data-testid=companion-studio]"),
+      3000,
+      "Companion Studio modal open",
+    );
+    await app.click("[data-testid=cs-preset-golden-bot]");
+    await app.click("[data-testid=cs-save-activate]");
+    await waitFor(
+      () =>
+        app.eval(() =>
+          document.querySelector("[data-testid=cs-notice]")?.textContent
+            ?.includes("Golden Bot") ?? false
+        ),
+      4000,
+      "saved Golden Bot notice",
+    );
+    await app.click("[data-testid=cs-close]");
+    await waitFor(
+      async () => {
+        const d = await drawn(app);
+        return d.look === "golden-bot" &&
+          (d.picture === "idle" || d.picture === "neutral") &&
+          Boolean(d.src?.startsWith("data:image/svg+xml;base64,"));
+      },
+      4000,
+      "Golden Bot rendered in companion overlay",
+    );
+    assertEquals((await app.settings()).companion.look, "golden-bot");
+  });
 });

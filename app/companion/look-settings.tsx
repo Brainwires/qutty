@@ -6,7 +6,7 @@
 // chosen look cannot be had (the companion then wears Cutie). docs/companion-looks.md is the
 // procedure.
 
-import { type ReactNode, useEffect, useState } from "denext";
+import { type ReactNode, useEffect, useRef, useState } from "denext";
 import type { CompanionSettings } from "../../lib/companion/settings.ts";
 import {
   BUILTIN_LOOK_NAME,
@@ -16,6 +16,10 @@ import {
   type LookListing,
   type LooksBackend,
 } from "../../lib/companion/looks.ts";
+import {
+  bytesToBase64,
+  LOOK_PACK_EXT,
+} from "../../lib/companion/studio-zip.ts";
 import { CompanionFace } from "./companion-face.tsx";
 import {
   reloadLooks,
@@ -70,12 +74,14 @@ export function LookSettings(props: {
   settings: CompanionSettings;
   looks: LooksBackend | undefined;
   shown: boolean;
+  onOpenStudio?(editId?: string | null): void;
   onChange(patch: Partial<CompanionSettings>): void;
 }) {
   const { settings, looks, onChange } = props;
   const [listing, setListing] = useState<LookListing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const importRef = useRef<HTMLInputElement>(null);
   const version = useLooksVersion();
   useEffect(() => {
     if (!looks) return;
@@ -166,8 +172,55 @@ export function LookSettings(props: {
         </span>
       </div>
       <div class="field">
-        <span class="field-label">Your looks</span>
+        <span class="field-label">Your looks &amp; Companion Studio</span>
         <div class="companion-look-actions">
+          {props.onOpenStudio && (
+            <button
+              type="button"
+              class="btn-primary"
+              data-testid="companion-studio-open"
+              disabled={!looks || busy}
+              onClick={() =>
+                props.onOpenStudio?.(custom ? settings.look : null)}
+            >
+              Companion Studio…
+            </button>
+          )}
+          {looks?.importPack && (
+            <>
+              <input
+                ref={importRef}
+                type="file"
+                accept=".quttylook,.zip,application/zip"
+                hidden
+                onChange={(e) => {
+                  const f = (e.target as HTMLInputElement).files?.[0];
+                  if (!f || !looks.importPack) return;
+                  act(async () => {
+                    const bytes = new Uint8Array(await f.arrayBuffer());
+                    const res = await looks.importPack!({
+                      base64: bytesToBase64(bytes),
+                    });
+                    if ("error" in res) {
+                      throw new Error(res.error);
+                    }
+                    reloadLooks();
+                    onChange({ look: res.look.id });
+                  });
+                  (e.target as HTMLInputElement).value = "";
+                }}
+              />
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="companion-looks-import"
+                disabled={busy}
+                onClick={() => importRef.current?.click()}
+              >
+                Import {LOOK_PACK_EXT}…
+              </button>
+            </>
+          )}
           <button
             type="button"
             class="btn-quiet"

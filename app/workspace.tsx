@@ -249,6 +249,7 @@ import { RmdDialog } from "./rmd-dialog.tsx";
 import { TaskManagerDialog } from "./task-manager-dialog.tsx";
 import { BackupDialog } from "./backup-dialog.tsx";
 import { FirstRunWizard } from "./first-run-wizard.tsx";
+import { CompanionStudio } from "./companion/companion-studio.tsx";
 import {
   markFirstRunCompleted,
   shouldAutoOpenFirstRun,
@@ -587,6 +588,10 @@ function WorkspaceView() {
     null,
   );
   const [backupOpen, setBackupOpen] = useState(false);
+  const [companionStudioOpen, setCompanionStudioOpen] = useState(false);
+  const [companionStudioEditId, setCompanionStudioEditId] = useState<
+    string | null
+  >(null);
   const [hudEnabled, setHudEnabled] = useState(false);
   const toggleHud = (next: boolean) => {
     setHudEnabled(next);
@@ -1911,7 +1916,7 @@ function WorkspaceView() {
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
     webDialog !== null || installer.dialog !== null || savingLayout ||
-    groupDialog !== null || helpOpen || firstRunOpen ||
+    groupDialog !== null || helpOpen || firstRunOpen || companionStudioOpen ||
     sessionSwitcherMode !== false;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
@@ -4522,6 +4527,17 @@ function WorkspaceView() {
         run: () => setVoiceModeOpen(true),
       },
       {
+        id: "companion-studio-open",
+        title: "Companion Studio: Rebrand Companion & Import/Export .quttylook",
+        category: "Settings",
+        keywords:
+          "companion studio look rebrand custom avatar zip quttylook import export theme",
+        run: () => {
+          setCompanionStudioEditId(null);
+          setCompanionStudioOpen(true);
+        },
+      },
+      {
         id: "first-run-config-wizard",
         title: "Setup: Run First-Run Config Wizard",
         category: "Settings",
@@ -6048,6 +6064,11 @@ function WorkspaceView() {
             closeSettings();
             setBackupOpen(true);
           }}
+          onOpenCompanionStudio={(editId) => {
+            closeSettings();
+            setCompanionStudioEditId(editId ?? null);
+            setCompanionStudioOpen(true);
+          }}
           hudEnabled={hudEnabled}
           onToggleHud={toggleHud}
           onClose={closeSettings}
@@ -6089,6 +6110,19 @@ function WorkspaceView() {
             setFirstRunOpen(false);
             if (opts?.startTour) tour.start();
             else refocus();
+          }}
+        />
+      )}
+      {companionStudioOpen && (
+        <CompanionStudio
+          looks={manager?.backend.looks}
+          activeLookId={settings.companion.look}
+          initialEditId={companionStudioEditId}
+          onActivate={(id) =>
+            run({ type: "setCompanion", patch: { look: id } })}
+          onClose={() => {
+            setCompanionStudioOpen(false);
+            refocus();
           }}
         />
       )}

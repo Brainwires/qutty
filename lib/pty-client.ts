@@ -1599,6 +1599,11 @@ export function createDesktopBackend(
       get: (id) => looks.get({ id }),
       create: () => looks.create({}),
       openFolder: () => looks.openFolder({}),
+      save: (input) => looks.save(input),
+      remove: (id) => looks.remove({ id }),
+      exportPack: (id) => looks.exportPack({ id }),
+      importPack: (input) => looks.importPack(input),
+      readRecipe: (id) => looks.readRecipe({ id }),
     },
     rmd: {
       rmdSession: (serverUrl) => rmd.rmdSession({ serverUrl }),
