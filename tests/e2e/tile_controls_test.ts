@@ -110,31 +110,24 @@ suite("tile window controls", (test) => {
     await app.assertLayoutMatches();
   });
 
-  test("minimizing every tile leaves a quiet empty state, the chips in the bar", async (app) => {
+  test("minimizing every tile shows the Start Hub launcher while keeping minimized chips in the bar", async (app) => {
     const ids = await app.ensureTerminals(2);
     for (const id of ids) {
       await app.click(`${tileSel(id)} [data-testid=tile-minimize]`);
       await parked(app, id);
     }
     await waitFor(
-      () => app.exists("[data-testid=all-minimized]"),
+      () => app.exists("[data-testid=start-hub]"),
       3000,
-      "the empty state",
+      "the Start Hub launcher",
     );
-    assertEquals(
-      await app.eval(() =>
-        document.querySelector("[data-testid=all-minimized]")!.textContent
-      ),
-      "All tiles minimized",
-    );
-    assert(!(await app.exists("[data-testid=empty]")), "not 'No terminals'");
     assertEquals(await app.focusedId(), null);
     assertEquals((await app.chips()).map((c) => c.minimized), [true, true]);
     await app.focusChip(ids[0]);
     await waitFor(
-      async () => !(await app.exists("[data-testid=all-minimized]")),
+      async () => !(await app.exists("[data-testid=start-hub]")),
       3000,
-      "the empty state gone",
+      "the Start Hub launcher gone",
     );
     await app.settle();
     await app.assertLayoutMatches();

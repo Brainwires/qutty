@@ -5554,14 +5554,8 @@ function WorkspaceView() {
             onPaste={broadcast.resolvePaste}
           />
         )}
-        {ready && session.booted && state.terminals.length > 0 &&
-          focusedId === null && (
-            // Every tile is minimized: their chips in the bar restore them.
-            <div class="empty is-minimized" data-testid="all-minimized">
-              <p>All tiles minimized</p>
-            </div>
-          )}
-        {ready && session.booted && state.terminals.length === 0 && (
+        {ready && session.booted &&
+          (state.terminals.length === 0 || focusedId === null) && (
           <StartHub
             platform={platform}
             canWeb={webEngine !== null}

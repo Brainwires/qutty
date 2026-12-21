@@ -13600,14 +13600,13 @@ textarea.agent-input::placeholder {
 .bar-fleet {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 0 8px;
-  font-size: calc(11px * var(--ui-scale));
-  font-weight: 500;
+  gap: calc(6px * var(--ui-scale));
+  padding: 0 calc(8px * var(--ui-scale));
+  font: 500 calc(11px * var(--ui-scale))/1 var(--mono);
 }
 .bar-fleet-dot {
-  width: 7px;
-  height: 7px;
+  width: calc(7px * var(--ui-scale));
+  height: calc(7px * var(--ui-scale));
   border-radius: 50%;
   background: #3fb950;
 }
@@ -14513,9 +14512,8 @@ textarea.agent-input::placeholder {
 /* Brainwires Updates & Install Manager (app/updates-panel.tsx) */
 .bar-updates {
   color: var(--accent);
-  font-size: calc(11px * var(--ui-scale));
-  font-weight: 600;
-  padding: 0 7px;
+  font: 600 calc(11px * var(--ui-scale))/1 var(--mono);
+  padding: 0 calc(7px * var(--ui-scale));
 }
 .updates-panel {
   display: flex;
