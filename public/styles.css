@@ -15560,6 +15560,7 @@ textarea.agent-input::placeholder {
   border-color: color-mix(in srgb, #10b981 48%, transparent);
 }
 .denext-tile-body {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -15996,6 +15997,7 @@ textarea.agent-input::placeholder {
 }
 
 .tests-tile-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -16004,6 +16006,70 @@ textarea.agent-input::placeholder {
   color: var(--text);
   font-size: 12px;
   overflow: hidden;
+}
+
+.folder-prompt-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.56);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+  padding: 16px;
+}
+.folder-prompt-modal {
+  width: 100%;
+  max-width: 480px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg, var(--ink));
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.folder-prompt-head,
+.folder-prompt-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.folder-prompt-foot {
+  border-bottom: none;
+  border-top: 1px solid var(--line);
+  justify-content: flex-end;
+}
+.folder-prompt-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.folder-prompt-desc {
+  margin: 0 0 4px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.folder-prompt-label {
+  font-size: 11px;
+  color: var(--text-2);
+}
+.folder-prompt-row {
+  display: flex;
+  gap: 8px;
+}
+.folder-prompt-input {
+  flex: 1;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--ink);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
 }
 
 .tests-toolbar,

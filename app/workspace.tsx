@@ -5019,6 +5019,9 @@ function WorkspaceView() {
             denext={manager
               ? {
                 backend: manager.backend.denext,
+                ...(manager.backend.kind === "desktop"
+                  ? { pickFolder: () => manager.backend.pickFolder() }
+                  : {}),
                 onChange: (id, patch) =>
                   run({ type: "updateDenext", id, patch }),
                 onOpenFile: (path, root) =>
@@ -5042,6 +5045,9 @@ function WorkspaceView() {
             tests={manager
               ? {
                 backend: manager.backend.testRunner,
+                ...(manager.backend.kind === "desktop"
+                  ? { pickFolder: () => manager.backend.pickFolder() }
+                  : {}),
                 onChange: (id, patch) =>
                   run({ type: "updateTests", id, patch }),
                 onOpenFile: (path, root, line) =>
