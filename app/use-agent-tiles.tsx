@@ -37,7 +37,11 @@ import {
 } from "../lib/agent/acp-registry.ts";
 import { type AgentStore, type AgentSummary, useAgents } from "./use-agents.ts";
 import { AgentLaunchDialog, type AgentTileHooks } from "./agent-tile.tsx";
-import type { AgentChat } from "../lib/agent/tile.ts";
+import {
+  type AgentChat,
+  buildAgentLaunchOptions,
+  parseAgentLaunchSelection,
+} from "../lib/agent/tile.ts";
 import {
   authUrlIn,
   LOGIN_OUTPUT_KEEP,
@@ -144,6 +148,28 @@ const CODING_WAIT_MS = 15_000;
 
 /** Where the last Coding tile opened from the folder question was (a layout's Coding tile's). */
 const LAST_FOLDER_KEY = "qutty.coding.lastFolder";
+/** The last Coding harness selected in the generic startup dialog. */
+const LAST_HARNESS_KEY = "qutty.coding.lastHarness";
+
+function lastCodingHarness(): string | undefined {
+  try {
+    return globalThis.localStorage?.getItem(LAST_HARNESS_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberCodingHarness(
+  agent: AgentKind | undefined,
+  acp?: AcpLaunchSpec,
+): void {
+  try {
+    const val = agent === "acp" && acp?.id
+      ? `acp:${acp.id}`
+      : (agent ?? "claude");
+    globalThis.localStorage?.setItem(LAST_HARNESS_KEY, val);
+  } catch { /* private mode, quota */ }
+}
 
 /** The folder the last Coding tile was opened in from the folder question, if any. */
 export function lastCodingFolder(): string | undefined {
@@ -220,6 +246,17 @@ export function useAgentTiles(o: {
     },
   });
 
+  const [apiKey, setApiKey] = useState(false);
+  const { backend } = o;
+  const refreshApiKey = useCallback(() => {
+    if (!backend) return;
+    void backend.companionKeyStatus().then(
+      (s) => setApiKey(s.anthropic),
+      () => setApiKey(false),
+    );
+  }, [backend]);
+  useEffect(refreshApiKey, [refreshApiKey]);
+
   const [asking, setAsking] = useState<
     {
       cwd: string;
@@ -236,10 +273,26 @@ export function useAgentTiles(o: {
     tileId?: string,
     acpProviderId?: string,
   ) => {
-    const provider = agent === "acp" && acpProviderId
-      ? state.settings.acpProviders.find((p) => p.id === acpProviderId)
-      : undefined;
-    const acp = provider ? toAcpLaunchSpec(provider) : undefined;
+    let resolvedAgent = agent;
+    let resolvedAcp: AcpLaunchSpec | undefined;
+    if (agent === "acp" && acpProviderId) {
+      const provider = state.settings.acpProviders.find((p) =>
+        p.id === acpProviderId
+      );
+      resolvedAcp = provider ? toAcpLaunchSpec(provider) : undefined;
+    } else if (agent === undefined && !preset) {
+      // Generic launch (e.g. Start Hub → Coding Agent): restore the last harness picked if any.
+      const saved = lastCodingHarness();
+      if (saved) {
+        const opts = buildAgentLaunchOptions({
+          apiKey,
+          acpProviders: state.settings.acpProviders,
+        });
+        const picked = parseAgentLaunchSelection(saved, opts);
+        resolvedAgent = picked.agent;
+        resolvedAcp = picked.acp;
+      }
+    }
     // In a worktree workspace a folder outside the worktree gives way to the worktree's.
     const ask = (asked: string) => {
       const cwd = worktree && !isInside(asked, worktree) && asked !== worktree
@@ -247,10 +300,12 @@ export function useAgentTiles(o: {
         : asked;
       setAsking({
         cwd,
-        ...(agent && agent !== "claude" ? { agent } : {}),
+        ...(resolvedAgent && resolvedAgent !== "claude"
+          ? { agent: resolvedAgent }
+          : {}),
         ...(preset ? { preset } : {}),
         ...(tileId ? { tileId } : {}),
-        ...(acp ? { acp } : {}),
+        ...(resolvedAcp ? { acp: resolvedAcp } : {}),
       });
     };
     // The folder of the focused tile when it is known (shell marks, OSC 7, the process's), else
@@ -264,22 +319,12 @@ export function useAgentTiles(o: {
     );
   }, [
     manager,
+    apiKey,
     state.terminals,
     state.focusedId,
     state.settings.acpProviders,
     worktree,
   ]);
-
-  const [apiKey, setApiKey] = useState(false);
-  const { backend } = o;
-  const refreshApiKey = useCallback(() => {
-    if (!backend) return;
-    void backend.companionKeyStatus().then(
-      (s) => setApiKey(s.anthropic),
-      () => setApiKey(false),
-    );
-  }, [backend]);
-  useEffect(refreshApiKey, [refreshApiKey]);
 
   const { fontFamily, fontFamilyCustom, fontSize, lineHeight, fontWeight } =
     state.settings;
@@ -721,11 +766,37 @@ export function useAgentTiles(o: {
       ? { path }
       : { error: r.error ?? "git could not add the worktree." };
   };
+  const harnessOptions = asking
+    ? buildAgentLaunchOptions({
+      apiKey,
+      acpProviders: state.settings.acpProviders,
+      currentAgent: asking.agent,
+      currentAcp: asking.acp,
+    })
+    : [];
   const dialog = asking && (
     <AgentLaunchDialog
       initialCwd={asking.cwd}
       {...(asking.agent ? { agent: asking.agent } : {})}
       {...(asking.acp ? { acp: asking.acp } : {})}
+      harnessOptions={harnessOptions}
+      onHarnessChange={(nextAgent, nextAcp) => {
+        setAsking((cur) =>
+          cur
+            ? {
+              cwd: cur.cwd,
+              ...(nextAgent && nextAgent !== "claude"
+                ? { agent: nextAgent }
+                : {}),
+              ...(nextAcp ? { acp: nextAcp } : {}),
+              ...(cur.tileId ? { tileId: cur.tileId } : {}),
+            }
+            : null
+        );
+      }}
+      {...(backend?.kind === "desktop"
+        ? { onPickFolder: () => backend.pickFolder() }
+        : {})}
       presets={presets.filter((p) => p.agent === asking.agent)}
       {...(asking.preset ? { initialPreset: asking.preset } : {})}
       {...(store &&
@@ -750,6 +821,7 @@ export function useAgentTiles(o: {
         }
         setAsking(null);
         rememberCodingFolder(folder);
+        rememberCodingHarness(asking.agent, asking.acp);
         const chat = presetChat(
           folder,
           asking.agent,

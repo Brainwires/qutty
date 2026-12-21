@@ -142,6 +142,8 @@ import {
   agentEfforts,
   agentGroup,
   agentHarness,
+  type AgentLaunchOption,
+  agentLaunchOptionValue,
   agentModels,
   agentModes,
   groupText,
@@ -149,6 +151,7 @@ import {
   MODE_LABELS,
   modeHint,
   modelLabel,
+  parseAgentLaunchSelection,
 } from "../lib/agent/tile.ts";
 import {
   canLoginInTile,
@@ -3121,6 +3124,12 @@ export function AgentLaunchDialog(
     agent?: AgentKind;
     /** Custom ACP provider details when `agent === "acp"`. */
     acp?: AcpLaunchSpec;
+    /** Selectable Coding harnesses shown in the startup dialog (Claude, Codex, Antigravity, …). */
+    harnessOptions?: readonly AgentLaunchOption[];
+    /** Called when the user switches the Coding harness inside the startup dialog. */
+    onHarnessChange?(agent: AgentKind | undefined, acp?: AcpLaunchSpec): void;
+    /** Optional native folder picker for the Working folder field. */
+    onPickFolder?(): Promise<string | null>;
     /** Settings → Agents → Presets (the backend's). */
     presets: readonly AgentPreset[];
     /** The preset picked in the `+` menu. */
@@ -3156,6 +3165,17 @@ export function AgentLaunchDialog(
     ref.current?.focus();
     ref.current?.select();
   }, []);
+  // Keep preset and past-session state in sync when the user switches harnesses in the dialog.
+  useEffect(() => {
+    setPreset((cur) =>
+      cur && props.presets.some((p) => p.id === cur) ? cur : ""
+    );
+    setResume(null);
+    if (past) {
+      if (props.listPast && cwd.trim()) loadPast(cwd);
+      else setPast(null);
+    }
+  }, [props.agent, props.acp?.id]);
   /** Ask for the folder's past sessions (the section opened, or the folder changed). */
   const loadPast = (folder: string) => {
     if (!props.listPast || !folder.trim()) return;
@@ -3207,22 +3227,65 @@ export function AgentLaunchDialog(
         <div class="agent-launch-title">
           ✻ {agentLabel(props.agent, props.acp)} (chat)
         </div>
+        {props.harnessOptions && props.harnessOptions.length > 0 &&
+          props.onHarnessChange && (
+          <>
+            <label class="agent-launch-label" for="agent-launch-harness">
+              Harness
+            </label>
+            <select
+              id="agent-launch-harness"
+              class="field-select agent-launch-input"
+              data-testid="agent-launch-harness"
+              value={agentLaunchOptionValue(props.agent, props.acp)}
+              onChange={(e) => {
+                const picked = parseAgentLaunchSelection(
+                  (e.target as HTMLSelectElement).value,
+                  props.harnessOptions!,
+                );
+                props.onHarnessChange!(picked.agent, picked.acp);
+              }}
+            >
+              {props.harnessOptions.map((opt) => (
+                <option value={opt.value} key={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          </>
+        )}
         <label class="agent-launch-label" for="agent-launch-cwd">
           Working folder
         </label>
-        <input
-          id="agent-launch-cwd"
-          ref={ref}
-          class="agent-launch-input"
-          data-testid="agent-launch-cwd"
-          spellcheck={false}
-          value={cwd}
-          onInput={(e) => setCwd((e.target as HTMLInputElement).value)}
-          onBlur={() => {
-            // The past sessions shown are the folder's.
-            if (past && past.cwd !== cwd) loadPast(cwd);
-          }}
-        />
+        <div class="agent-launch-cwd-row">
+          <input
+            id="agent-launch-cwd"
+            ref={ref}
+            class="agent-launch-input"
+            data-testid="agent-launch-cwd"
+            spellcheck={false}
+            value={cwd}
+            onInput={(e) => setCwd((e.target as HTMLInputElement).value)}
+            onBlur={() => {
+              // The past sessions shown are the folder's.
+              if (past && past.cwd !== cwd) loadPast(cwd);
+            }}
+          />
+          {props.onPickFolder && (
+            <button
+              type="button"
+              class="btn-quiet agent-launch-browse"
+              data-testid="agent-launch-browse"
+              onClick={() => {
+                void props.onPickFolder!().then((picked) => {
+                  if (!picked) return;
+                  setCwd(picked);
+                  if (past) loadPast(picked);
+                });
+              }}
+            >
+              Browse…
+            </button>
+          )}
+        </div>
         {props.presets.length > 0 && (
           <>
             <label class="agent-launch-label" for="agent-launch-preset">

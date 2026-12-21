@@ -11012,6 +11012,21 @@ textarea.agent-input::placeholder {
   outline: none;
   border-color: var(--accent);
 }
+.agent-launch-cwd-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.agent-launch-cwd-row .agent-launch-input {
+  flex: 1;
+  min-width: 0;
+}
+.agent-launch-browse {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
 .agent-launch-actions {
   display: flex;
   justify-content: flex-end;

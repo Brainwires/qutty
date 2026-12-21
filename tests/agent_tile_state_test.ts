@@ -9,7 +9,14 @@ import {
   type WorkspaceState,
 } from "../lib/workspace/store.ts";
 import { planRestore, snapshotOf } from "../lib/workspace/session.ts";
-import { agentGroup, modelLabel, sanitizeChat } from "../lib/agent/tile.ts";
+import {
+  agentGroup,
+  agentLaunchOptionValue,
+  buildAgentLaunchOptions,
+  modelLabel,
+  parseAgentLaunchSelection,
+  sanitizeChat,
+} from "../lib/agent/tile.ts";
 import { emptyTranscript, type Row } from "../lib/agent/transcript.ts";
 import {
   highlight,
@@ -214,4 +221,42 @@ Deno.test("highlight: keywords, strings, comments, numbers; # comments for shell
     highlight("x = 1", "").map((t) => t.s).join(""),
     "x = 1",
   );
+});
+
+Deno.test("agent launch options: lists built-in harnesses, optional API key & custom ACP providers", () => {
+  const base = buildAgentLaunchOptions();
+  const ids = base.map((o) => o.value);
+  assert(ids.includes("claude"));
+  assert(ids.includes("codex"));
+  assert(ids.includes("antigravity"));
+  assert(ids.includes("gemini"));
+  assert(ids.includes("opencode"));
+  assert(ids.includes("goose"));
+  assert(ids.includes("aider"));
+  assert(ids.includes("ollama"));
+  assert(!ids.includes("anthropic"));
+
+  const withExtras = buildAgentLaunchOptions({
+    apiKey: true,
+    acpProviders: [{
+      id: "my-acp",
+      label: "My ACP",
+      program: "my-acp-cli",
+      args: ["--acp"],
+    }],
+  });
+  assert(withExtras.some((o) => o.value === "anthropic"));
+  assert(
+    withExtras.some((o) => o.value === "acp:my-acp" && o.label === "My ACP"),
+  );
+
+  assertEquals(parseAgentLaunchSelection("claude", withExtras), {});
+  assertEquals(parseAgentLaunchSelection("antigravity", withExtras), {
+    agent: "antigravity",
+  });
+  const acpPicked = parseAgentLaunchSelection("acp:my-acp", withExtras);
+  assertEquals(acpPicked.agent, "acp");
+  assertEquals(acpPicked.acp?.id, "my-acp");
+  assertEquals(agentLaunchOptionValue("acp", acpPicked.acp), "acp:my-acp");
+  assertEquals(agentLaunchOptionValue(undefined), "claude");
 });

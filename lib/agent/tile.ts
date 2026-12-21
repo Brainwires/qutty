@@ -11,12 +11,18 @@
 import {
   AGENT_KINDS,
   type AgentKind,
+  agentLabel,
   type AgentModeInfo,
   isAcpAgent,
   PERMISSION_MODES,
   type PermissionMode,
 } from "./adapter.ts";
-import { type AcpLaunchSpec, sanitizeAcpLaunch } from "./acp-registry.ts";
+import {
+  type AcpLaunchSpec,
+  type CustomAcpProvider,
+  sanitizeAcpLaunch,
+  toAcpLaunchSpec,
+} from "./acp-registry.ts";
 import { isAgentMode } from "./acp.ts";
 import { CLAUDE_EFFORTS, isModelName, isSessionId } from "./claude-stream.ts";
 import type { Transcript } from "./transcript.ts";
@@ -378,4 +384,98 @@ export function groupText(group: AgentGroup): string {
     case "idle":
       return "idle";
   }
+}
+
+/** One selectable coding harness in `AgentLaunchDialog`. */
+export interface AgentLaunchOption {
+  /** Select option value (`"claude"`, `"codex"`, `"antigravity"`, ..., or `"acp:<id>"`). */
+  value: string;
+  /** Human-readable harness name shown in the dropdown. */
+  label: string;
+  agent: AgentKind;
+  acp?: AcpLaunchSpec;
+}
+
+const BUILTIN_LAUNCH_HARNESSES: readonly AgentKind[] = [
+  "claude",
+  "codex",
+  "antigravity",
+  "gemini",
+  "opencode",
+  "goose",
+  "aider",
+  "ollama",
+];
+
+/** Compute the `<select>` value string for a given `agent` / custom `acp` pair. */
+export function agentLaunchOptionValue(
+  agent: AgentKind | undefined,
+  acp?: Pick<AcpLaunchSpec, "id">,
+): string {
+  if (agent === "acp" && acp?.id) return `acp:${acp.id}`;
+  return agent ?? "claude";
+}
+
+/**
+ * Build the list of Coding Tile harnesses offered in `AgentLaunchDialog`:
+ * all built-in harnesses (Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Goose, Aider,
+ * Ollama), Anthropic API (when an API key is configured or already selected), and any custom
+ * ACP providers configured in Settings.
+ */
+export function buildAgentLaunchOptions(opts: {
+  apiKey?: boolean;
+  acpProviders?: readonly CustomAcpProvider[];
+  currentAgent?: AgentKind;
+  currentAcp?: AcpLaunchSpec;
+} = {}): AgentLaunchOption[] {
+  const out: AgentLaunchOption[] = BUILTIN_LAUNCH_HARNESSES.map((kind) => ({
+    value: kind,
+    label: agentLabel(kind),
+    agent: kind,
+  }));
+  if (opts.apiKey || opts.currentAgent === "anthropic") {
+    out.push({
+      value: "anthropic",
+      label: agentLabel("anthropic"),
+      agent: "anthropic",
+    });
+  }
+  const seenAcp = new Set<string>();
+  for (const provider of opts.acpProviders ?? []) {
+    if (provider.enabled === false) continue;
+    const spec = toAcpLaunchSpec(provider);
+    if (seenAcp.has(spec.id)) continue;
+    seenAcp.add(spec.id);
+    out.push({
+      value: `acp:${spec.id}`,
+      label: agentLabel("acp", spec),
+      agent: "acp",
+      acp: spec,
+    });
+  }
+  if (
+    opts.currentAgent === "acp" && opts.currentAcp &&
+    !seenAcp.has(opts.currentAcp.id)
+  ) {
+    out.push({
+      value: `acp:${opts.currentAcp.id}`,
+      label: agentLabel("acp", opts.currentAcp),
+      agent: "acp",
+      acp: opts.currentAcp,
+    });
+  }
+  return out;
+}
+
+/** Resolve a `<select>` value back into `{ agent, acp }` (where `claude` normalizes to `undefined`). */
+export function parseAgentLaunchSelection(
+  value: string,
+  options: readonly AgentLaunchOption[],
+): { agent?: AgentKind; acp?: AcpLaunchSpec } {
+  const match = options.find((o) => o.value === value);
+  if (!match || match.agent === "claude") return {};
+  return {
+    agent: match.agent,
+    ...(match.acp ? { acp: match.acp } : {}),
+  };
 }
