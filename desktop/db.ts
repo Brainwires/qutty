@@ -154,6 +154,7 @@ async function runCliCommand(
 
 function cliNameForEngine(engine: DbEngine): string {
   if (engine === "sqlite") return "sqlite3";
+  if (engine === "duckdb") return "duckdb";
   if (engine === "postgres") return "psql";
   return "mysql";
 }
@@ -170,6 +171,13 @@ function buildCliSpec(conn: DbConnectionInput): {
     }
     return {
       args: ["-safe", "-bail", "-json", "--", filePath],
+    };
+  }
+
+  if (conn.engine === "duckdb") {
+    const filePath = conn.filePath?.trim() || ":memory:";
+    return {
+      args: ["-json", filePath],
     };
   }
 
@@ -220,6 +228,20 @@ LEFT JOIN pragma_table_info(m.name) p
 WHERE m.type IN ('table', 'view')
   AND m.name NOT LIKE 'sqlite_%'
 ORDER BY m.type, m.name, p.cid;
+`;
+
+const DUCKDB_SCHEMA_SQL = `
+SELECT t.table_name AS table_name,
+       t.table_type AS table_type,
+       c.column_name AS col_name,
+       c.data_type AS col_type,
+       CASE WHEN c.is_nullable = 'NO' THEN 1 ELSE 0 END AS not_null,
+       0 AS pk
+FROM information_schema.tables t
+LEFT JOIN information_schema.columns c
+  ON c.table_schema = t.table_schema AND c.table_name = t.table_name
+WHERE t.table_schema NOT IN ('information_schema', 'pg_catalog')
+ORDER BY t.table_name, c.ordinal_position;
 `;
 
 const POSTGRES_SCHEMA_SQL = `
@@ -296,7 +318,7 @@ function parseSchemaTables(
   engine: DbEngine,
   stdout: string,
 ): DbTableInfo[] {
-  if (engine === "sqlite") {
+  if (engine === "sqlite" || engine === "duckdb") {
     const parsed = parseSqliteJsonOutput(stdout);
     const colMap = new Map(parsed.columns.map((c, i) => [c, i]));
     const mapped = parsed.rows.map((r) => {
@@ -379,6 +401,8 @@ export class DbService {
 
     const sql = conn.engine === "sqlite"
       ? SQLITE_SCHEMA_SQL
+      : conn.engine === "duckdb"
+      ? DUCKDB_SCHEMA_SQL
       : conn.engine === "postgres"
       ? POSTGRES_SCHEMA_SQL
       : MYSQL_SCHEMA_SQL;
@@ -491,7 +515,10 @@ export class DbService {
         };
       }
 
-      if (res.truncatedBytes && req.engine === "sqlite") {
+      if (
+        res.truncatedBytes &&
+        (req.engine === "sqlite" || req.engine === "duckdb")
+      ) {
         return {
           ok: false,
           columns: [],
@@ -504,7 +531,7 @@ export class DbService {
         };
       }
 
-      const parsed = req.engine === "sqlite"
+      const parsed = req.engine === "sqlite" || req.engine === "duckdb"
         ? parseSqliteJsonOutput(res.stdout, maxRows)
         : parseDelimitedTabularOutput(res.stdout, "\t", maxRows);
 

@@ -17551,6 +17551,7 @@ textarea.agent-input::placeholder {
   color: #c084fc;
 }
 .db-tile {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -17558,6 +17559,199 @@ textarea.agent-input::placeholder {
   background: var(--bg, var(--ink));
   color: var(--text);
   font-size: 12.5px;
+}
+.db-sql-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.db-ac-menu {
+  position: absolute;
+  left: 8px;
+  bottom: 6px;
+  transform: translateY(100%);
+  z-index: 25;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  min-width: 240px;
+  max-width: 380px;
+  max-height: 220px;
+  overflow-y: auto;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg, var(--ink));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+}
+.db-ac-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 11.5px;
+}
+.db-ac-item.is-active,
+.db-ac-item:hover {
+  background: rgba(var(--accent-rgb, 56, 189, 248), 0.18);
+}
+.db-ac-kind {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(var(--hi-rgb), 0.08);
+  color: var(--text-3);
+}
+.db-ac-kind.is-table {
+  color: #38bdf8;
+}
+.db-ac-kind.is-column {
+  color: #4ade80;
+}
+.db-ac-detail {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+.db-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(var(--accent-rgb, 56, 189, 248), 0.14);
+  color: var(--accent, #38bdf8);
+  font-size: 11px;
+  font-family: var(--mono);
+}
+.db-filter-chip button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.db-stats-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--accent-rgb, 56, 189, 248), 0.08);
+  font-size: 11.5px;
+}
+.db-erd-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.db-erd-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+}
+.db-erd-zoom {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.db-erd-canvas {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+  background: var(--ink);
+}
+.db-erd-node {
+  cursor: pointer;
+}
+.db-erd-box {
+  fill: var(--bg, #11161d);
+  stroke: var(--line, #2a3340);
+  stroke-width: 1.2;
+}
+.db-erd-node:hover .db-erd-box {
+  stroke: var(--accent, #38bdf8);
+}
+.db-erd-box-head {
+  fill: rgba(56, 189, 248, 0.16);
+}
+.db-erd-title {
+  fill: var(--text, #e6edf3);
+  font-size: 12px;
+  font-weight: 700;
+}
+.db-erd-col {
+  fill: var(--text-2, #b8c4d0);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.db-erd-type {
+  fill: var(--text-3, #7a8899);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.db-record-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.db-record-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+}
+.db-record-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.db-record-table th,
+.db-record-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.db-record-col {
+  width: 200px;
+  color: var(--text-2);
+}
+.db-record-val {
+  font-family: var(--mono);
+  cursor: pointer;
+  word-break: break-word;
+}
+.db-record-val.is-null {
+  color: var(--text-3);
+  font-style: italic;
+}
+.db-record-ops {
+  display: flex;
+  gap: 4px;
+  white-space: nowrap;
+}
+.db-import-modal {
+  max-width: 560px;
+}
+.db-import-preview {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(74, 222, 128, 0.12);
+  color: #4ade80;
+  font-size: 11.5px;
 }
 .db-sidebar {
   width: 248px;

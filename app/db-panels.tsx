@@ -94,7 +94,7 @@ export function DbConnectionForm(props: DbConnectionFormProps) {
       ...(envTag ? { envTag } : {}),
       ...(readOnly ? { readOnly: true } : {}),
     };
-    return engine === "sqlite"
+    return engine === "sqlite" || engine === "duckdb"
       ? { ...base, filePath: filePath.trim() || ":memory:" }
       : {
         ...base,
@@ -158,7 +158,7 @@ export function DbConnectionForm(props: DbConnectionFormProps) {
       <div class="db-url-paste">
         <input
           type="text"
-          placeholder="Paste postgres://, mysql://, or sqlite:// URL…"
+          placeholder="Paste postgres://, mysql://, sqlite://, or duckdb:// URL…"
           value={urlInput}
           onInput={(e) => setUrlInput(e.currentTarget.value)}
         />
@@ -185,6 +185,8 @@ export function DbConnectionForm(props: DbConnectionFormProps) {
               <option key={eng} value={eng}>
                 {eng === "sqlite"
                   ? "SQLite"
+                  : eng === "duckdb"
+                  ? "DuckDB"
                   : eng === "postgres"
                   ? "PostgreSQL"
                   : "MySQL"}
@@ -218,7 +220,7 @@ export function DbConnectionForm(props: DbConnectionFormProps) {
         />
       </label>
 
-      {engine === "sqlite"
+      {engine === "sqlite" || engine === "duckdb"
         ? (
           <label class="db-field">
             <span>File Path</span>
@@ -226,7 +228,9 @@ export function DbConnectionForm(props: DbConnectionFormProps) {
               <input
                 type="text"
                 value={filePath}
-                placeholder="/path/to/app.db or :memory:"
+                placeholder={engine === "duckdb"
+                  ? "/path/to/analytics.duckdb or :memory:"
+                  : "/path/to/app.db or :memory:"}
                 onInput={(e) => setFilePath(e.currentTarget.value)}
               />
               {props.backend.pickFile && (

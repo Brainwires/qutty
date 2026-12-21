@@ -26,6 +26,21 @@ import {
   parseDbConnectionUrl,
   synthesizeTableDdl,
 } from "../lib/db/pro.ts";
+import {
+  buildForeignKeysSql,
+  buildImportSql,
+  buildMultiFilterBrowseSql,
+  computeColumnStats,
+  exportMermaidErd,
+  formatColumnAsSqlIn,
+  layoutErDiagram,
+  parseCsvForImport,
+  parseForeignKeys,
+  parseJsonForImport,
+  splitSqlStatements,
+  statementAtCursor,
+  suggestSqlCompletions,
+} from "../lib/db/dbeaver.ts";
 import { DbService } from "../desktop/db.ts";
 import { resolveProgram } from "../desktop/pty.ts";
 import { initialState, reduce } from "../lib/workspace/store.ts";
@@ -501,4 +516,108 @@ Deno.test("db pro: connection URL parser, SQL formatter, pagination, EXPLAIN, mu
   assertEquals(parseCellInputValue("NULL", "abc"), null);
   assertEquals(parseCellInputValue("42", 10), 42);
   assertEquals(parseCellInputValue("false", true), false);
+});
+
+Deno.test("db explorer DBeaver suite: statement split/cursor, autocomplete, ERD/FKs, stats, multi-filter, import & DuckDB", () => {
+  // 1. DuckDB URL parsing
+  const duck = parseDbConnectionUrl("duckdb:///tmp/analytics.duckdb");
+  assertEquals(duck?.engine, "duckdb");
+  assertEquals(duck?.filePath, "/tmp/analytics.duckdb");
+
+  // 2. Statement splitter & statementAtCursor (ignores semicolons in strings & comments)
+  const script = [
+    "-- comment; ignored",
+    "SELECT 'a;b' AS s;",
+    "SELECT * FROM orders WHERE id = 2;",
+  ].join("\n");
+  const stmts = splitSqlStatements(script);
+  assertEquals(stmts.length, 2);
+  assertMatch(stmts[0].sql, /SELECT 'a;b' AS s/);
+  assertEquals(
+    statementAtCursor(script, script.indexOf("orders")),
+    "SELECT * FROM orders WHERE id = 2",
+  );
+
+  // 3. Schema-aware SQL autocomplete (dot-qualified + alias + table)
+  const schema = [
+    {
+      name: "users",
+      type: "table" as const,
+      columns: [
+        { name: "id", type: "INTEGER", nullable: false, pk: true },
+        { name: "email", type: "TEXT", nullable: false, pk: false },
+      ],
+    },
+    {
+      name: "orders",
+      type: "table" as const,
+      columns: [
+        { name: "id", type: "INTEGER", nullable: false, pk: true },
+        { name: "user_id", type: "INTEGER", nullable: false, pk: false },
+      ],
+    },
+  ];
+  const dotSql = "SELECT u.em FROM users u";
+  const dotAc = suggestSqlCompletions(dotSql, dotSql.indexOf("em") + 2, schema);
+  assertEquals(dotAc.items[0]?.label, "email");
+  assertEquals(dotAc.items[0]?.kind, "column");
+
+  // 4. Foreign keys, ER diagram layout & Mermaid export
+  assertMatch(buildForeignKeysSql("sqlite"), /pragma_foreign_key_list/);
+  const fks = parseForeignKeys(
+    ["from_table", "from_column", "to_table", "to_column"],
+    [["orders", "user_id", "users", "id"]],
+  );
+  assertEquals(fks.length, 1);
+  const erd = layoutErDiagram(schema, fks);
+  assertEquals(erd.nodes.length, 2);
+  assertEquals(erd.edges.length, 1);
+  const mmd = exportMermaidErd(schema, fks);
+  assertMatch(mmd, /erDiagram/);
+  assertMatch(mmd, /users \|\|--o\{ orders/);
+
+  // 5. Column statistics & SQL IN formatter
+  const stats = computeColumnStats("amount", [[10], [20], [null], [30]], 0);
+  assertEquals(stats.total, 4);
+  assertEquals(stats.nonNull, 3);
+  assertEquals(stats.nulls, 1);
+  assertEquals(stats.avg, 20);
+  assertEquals(stats.sum, 60);
+  assertEquals(
+    formatColumnAsSqlIn("id", [[1], [2], [1], [null]], 0, "sqlite"),
+    '"id" IN (1, 2)',
+  );
+
+  // 6. Multi-filter WHERE SQL
+  const multiSql = buildMultiFilterBrowseSql({
+    table: "orders",
+    engine: "postgres",
+    limit: 50,
+    offset: 0,
+    filters: [
+      { column: "status", op: "eq", value: "paid" },
+      { column: "total", op: "gt", value: "100" },
+    ],
+  });
+  assertMatch(multiSql, /WHERE "status" = 'paid' AND "total" > 100/);
+
+  // 7. CSV & JSON Import parsers + SQL generator
+  const csv = parseCsvForImport(
+    'id,name,active\n1,"Ada, L.",true\n2,Grace,false',
+  );
+  assertEquals(csv.columns, ["id", "name", "active"]);
+  assertEquals(csv.rows[0], [1, "Ada, L.", true]);
+  const json = parseJsonForImport('[{"id":1,"score":9.5}]');
+  const impSql = buildImportSql({
+    table: "scores",
+    engine: "sqlite",
+    columns: json.columns,
+    rows: json.rows,
+    createTable: true,
+  });
+  assertMatch(impSql, /CREATE TABLE IF NOT EXISTS "scores"/);
+  assertMatch(
+    impSql,
+    /INSERT INTO "scores" \("id", "score"\) VALUES \(1, 9\.5\);/,
+  );
 });
