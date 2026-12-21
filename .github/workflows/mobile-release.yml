@@ -1,0 +1,196 @@
+# On-demand mobile store & OTA release workflow (runs on Fleet self-hosted runners via pick-runners).
+#
+# Use Actions → "Mobile release" → Run workflow to:
+#   - Ship a TestFlight / Play Internal (`beta`) or App Store / Play Production (`release`) build
+#   - Or publish a signed Denext OTA UI-only bundle (`ota`) when native layers haven't changed
+#
+# See docs/mobile-release.md for required Apple Developer & Google Play repository secrets.
+name: Mobile release
+
+on:
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: "beta (TestFlight / Play internal), release (App Store / Play production), or ota (UI-only bundle)"
+        type: choice
+        options: [beta, release, ota]
+        default: beta
+      platforms:
+        description: "Which mobile platforms"
+        type: choice
+        options: [both, ios, android]
+        default: both
+      ota_notes:
+        description: "Optional release notes for OTA UI updates"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DENO_VERSION: 2.9.8
+  DENEXT_CLI: deno run -A --node-modules-dir=none jsr:@denext/denext@^4.32.1/cli
+  DENEXT_APP_DIR: ..
+  FASTLANE_SKIP_UPDATE_CHECK: "1"
+  FASTLANE_HIDE_CHANGELOG: "1"
+  LANE: ${{ inputs.lane }}
+
+jobs:
+  runners:
+    name: pick runners
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      plan: ${{ steps.pick.outputs.plan }}
+    steps:
+      - id: pick
+        uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e
+        with:
+          jobs: "ios=macos-arm64@macos-15 android=linux-x64@ubuntu-24.04 ota=linux-x64@ubuntu-24.04"
+          vars: ${{ toJSON(vars) }}
+
+  ios:
+    name: iOS (${{ inputs.lane }})
+    needs: runners
+    if: inputs.lane != 'ota' && inputs.platforms != 'android'
+    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').ios || 'macos-15' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Select full Xcode when present
+        run: |
+          if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+      - name: Install Capacitor packages
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/deno/denext-deno/fastlane
+          key: denext-fastlane-${{ runner.os }}-${{ runner.arch }}-87ac5c698faa3ea5
+      - name: fastlane ios
+        working-directory: mobile
+        run: $DENEXT_CLI fastlane ios "$LANE"
+        env:
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID || secrets.NOTARY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID || secrets.NOTARY_ISSUER }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY || secrets.NOTARY_KEY_P8 }}
+          DENEXT_IOS_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+
+  android:
+    name: Android (${{ inputs.lane }})
+    needs: runners
+    if: inputs.lane != 'ota' && inputs.platforms != 'ios'
+    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').android || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Ensure Android SDK is available
+        run: |
+          set -eu
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/platforms" ]; then
+            exit 0
+          fi
+          SDK_DIR="${HOME}/.local/share/qutty-android-sdk"
+          mkdir -p "${SDK_DIR}/cmdline-tools"
+          if [ ! -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            curl -fsSL -o "${RUNNER_TEMP}/cmdline-tools.zip" \
+              "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            unzip -q -o "${RUNNER_TEMP}/cmdline-tools.zip" -d "${SDK_DIR}/cmdline-tools"
+            rm -rf "${SDK_DIR}/cmdline-tools/latest"
+            mv "${SDK_DIR}/cmdline-tools/cmdline-tools" "${SDK_DIR}/cmdline-tools/latest"
+            rm -f "${RUNNER_TEMP}/cmdline-tools.zip"
+          fi
+          yes | "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+      - name: Install Capacitor packages
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/deno/denext-deno/fastlane
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: denext-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/android/variables.gradle', 'mobile/package.json') }}
+          restore-keys: |
+            denext-android-${{ runner.os }}-${{ runner.arch }}-
+      - name: Decode upload keystore
+        run: (umask 077 && echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.jks")
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      - name: fastlane android
+        working-directory: mobile
+        run: $DENEXT_CLI fastlane android "$LANE"
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.SUPPLY_JSON_KEY_DATA }}
+          DENEXT_ANDROID_KEYSTORE: ${{ runner.temp }}/upload.jks
+          DENEXT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          DENEXT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          DENEXT_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
+
+  ota:
+    name: Build Denext OTA UI Bundle
+    needs: runners
+    if: inputs.lane == 'ota'
+    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').ota || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - name: Export & stamp signed OTA manifest
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
+          DENEXT_OTA_APP_ID: org.qutty.Qutty
+          OTA_NOTES: ${{ inputs.ota_notes }}
+        run: |
+          set -eu
+          deno task export
+          ARGS="ota manifest out --native-fingerprint auto --dir mobile --app-id org.qutty.Qutty"
+          if [ -n "${OTA_NOTES}" ]; then
+            $DENEXT_CLI $ARGS --notes "$OTA_NOTES"
+          else
+            $DENEXT_CLI $ARGS
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qutty-mobile-ota-bundle
+          path: out/
+          retention-days: 30
