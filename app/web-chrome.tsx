@@ -262,6 +262,39 @@ function browserMenuEntries(
         ...(view.can.print
           ? [item("print", "Print…", "page", view.print)]
           : []),
+        {
+          kind: "submenu" as const,
+          id: "share-page",
+          label: "Share",
+          entries: () => [
+            ...(view.shareNative
+              ? [{
+                kind: "item" as const,
+                id: "share-native",
+                label: "System Share Sheet…",
+                run: view.shareNative,
+              }]
+              : []),
+            {
+              kind: "item" as const,
+              id: "share-copy-link",
+              label: "Copy Link",
+              run: () => view.copy(view.url),
+            },
+            {
+              kind: "item" as const,
+              id: "share-copy-md",
+              label: "Copy Markdown Link",
+              run: view.copyMarkdownLink,
+            },
+            {
+              kind: "item" as const,
+              id: "share-email",
+              label: "Email Link…",
+              run: view.emailPage,
+            },
+          ],
+        },
         item(
           "cdp-inspector-drawer",
           view.inspectorOpen ? "Close CDP Inspector" : "CDP Inspector Drawer",
@@ -1398,6 +1431,9 @@ function PageContextMenu(props: { view: WebTileView }) {
     item("save-pdf", "Save Page as PDF…", view.savePdf);
   }
   if (view.can.print) item("print", "Print…", view.print);
+  item("share-copy-md", "Copy Markdown Link", view.copyMarkdownLink);
+  item("share-email", "Email Link…", view.emailPage);
+  if (view.shareNative) item("share-native", "Share…", view.shareNative);
   if (view.can.devTools) {
     sep();
     item("inspect", "Inspect Element", view.devTools);

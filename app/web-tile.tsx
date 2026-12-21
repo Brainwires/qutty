@@ -73,6 +73,15 @@ import { registerTabMedia, unregisterTabMedia } from "../lib/web/media.ts";
 import { isLocalHtmlFileUrl, localHtmlFilePath } from "../lib/web/file-url.ts";
 import { suggestedPdfFilename } from "../lib/web/pdf.ts";
 import {
+  buildMailtoUrl,
+  buildReaderPrintHtml,
+  canNativeShare,
+  formatMarkdownLink,
+  printHtmlDocument,
+  readerBlocksToMarkdown,
+  shareViaNativeSheet,
+} from "../lib/document/print-share.ts";
+import {
   certificateCommonName,
   certificateIssuerName,
   formatCertDate,
@@ -386,6 +395,12 @@ export interface WebTileView {
   /** Runtime native view id (used for extension action popups). */
   nativeViewId?: string;
   print(): void;
+  /** Open OS native Share Sheet for this page (when supported by runtime). */
+  shareNative?(): void;
+  /** Copy page URL as Markdown `[Title](url)`. */
+  copyMarkdownLink(): void;
+  /** Open default email client prefilled with this page's title and URL. */
+  emailPage(): void;
   /** Render the current page to PDF bytes and open the OS save dialog. */
   savePdf(): void;
   /** `true` while a PDF export is in flight. */
@@ -1926,6 +1941,20 @@ export function useWebTile(
       case "zoomReset":
         return zoomReset();
       case "print":
+        if (readerRef.current.status === "ready") {
+          const art = readerRef.current.article;
+          printHtmlDocument(
+            buildReaderPrintHtml({
+              title: art.title,
+              description: art.description,
+              url: art.url,
+              host: art.host,
+              readingMinutes: art.readingMinutes,
+              markdown: readerBlocksToMarkdown(art.blocks),
+            }),
+          );
+          return;
+        }
         if (can.print) {
           void v?.print().catch((e) => console.warn("web tile: print", e));
         }
@@ -2053,6 +2082,27 @@ export function useWebTile(
     answerExtensionPermission,
     ...(mountedView?.nativeId ? { nativeViewId: mountedView.nativeId } : {}),
     print: () => runCommand({ kind: "print" }),
+    ...(canNativeShare()
+      ? {
+        shareNative: () => {
+          void shareViaNativeSheet({
+            title: page?.title || url,
+            url,
+          });
+        },
+      }
+      : {}),
+    copyMarkdownLink: () => {
+      copy(formatMarkdownLink(page?.title || url, url));
+    },
+    emailPage: () => {
+      const t = page?.title || url;
+      const mailto = buildMailtoUrl({
+        subject: t,
+        body: `${page?.title ? `${page.title}\n` : ""}${url}`,
+      });
+      globalThis.open?.(mailto, "_blank");
+    },
     savePdf,
     pdfSaving,
     devTools: () => {

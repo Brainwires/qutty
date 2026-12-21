@@ -66,7 +66,9 @@ import {
   openLocalFile,
 } from "./desktop/open-file.ts";
 import {
+  cleanupBrokenWakeLaunchAgent,
   runStandaloneWakeDaemon,
+  startInProcessWakeListener,
   startWakeTriggerWatcher,
   WAKE_DAEMON_ARG,
 } from "./desktop/wake-daemon.ts";
@@ -112,12 +114,17 @@ if (!app.sidecarChild) {
   // `session` extension follows the windows opened from now on, these were open before.
   for (const w of app.windows.list()) focusKeeper.follow(w.id, w.window);
   trayMode.install(app, workspaces);
-  // Singleton main-process wake trigger watcher: brings Qutty forward (reopening a window if
-  // none are open) and delivers the wake event once across all open windows.
-  startWakeTriggerWatcher((ev) => {
+  // Auto-heal any legacy macOS LaunchAgent plist that pointed at the packaged `.app` binary
+  // (which caused launchd to relaunch Qutty in a loop).
+  void cleanupBrokenWakeLaunchAgent().catch(() => {});
+  // Singleton main-process wake listener & trigger watcher: shares ONE mic listener across all
+  // Qutty windows and delivers each wake trigger once without ever respawning Qutty after quit.
+  const handleWakeTrigger = (ev: Parameters<typeof emitWakeTrigger>[0]) => {
     dockReopenWindow(workspaces, app.windows);
     emitWakeTrigger(ev);
-  });
+  };
+  startWakeTriggerWatcher(handleWakeTrigger);
+  startInProcessWakeListener(handleWakeTrigger);
   // Qutty as the web browser (`desktop.app.webBrowser`) and default document opener: an http(s)
   // link opens in a web tile; a local `file://` URL or CLI/second-instance file path opens in a
   // built-in editor tile of the window used last, or a new window (desktop/open-url.ts,

@@ -84,6 +84,8 @@ export const ITEM = {
   closeAndEnd: CLOSE_AND_END_ITEM,
   connections: "qutty:shell:connections",
   broadcast: "qutty:shell:broadcast",
+  /** Shell → Print… (Web, Reader View, Document/Editor, and Jupyter tiles). */
+  print: "qutty:shell:print",
   webPage: "qutty:launch-web",
   bookmarks: "qutty:web:bookmarks",
   history: "qutty:web:history",
@@ -474,6 +476,8 @@ export function shellMenu(
       it(ITEM.closeAndEnd, "Close Window and End Its Shells"),
       SEP,
       it(ITEM.broadcast, "Broadcast Input", { type: "checkbox" }),
+      SEP,
+      it(ITEM.print, "Print…"),
       // macOS keeps Settings… in the app menu (the page's `setAppMenu`). ⌘, is the macOS
       // standard; Linux gets no Ctrl+,. Windows: Windows Terminal's Ctrl+, and, last, Exit (no
       // accelerator: Alt+F4 is the window's own close, which keeps the terminals).
@@ -612,6 +616,8 @@ export interface NativeMenuInput {
   zoomTogether?: boolean;
   /** The focused tile is a web tile (Find in Page…, Developer Tools). */
   webFocused?: boolean;
+  /** The focused tile supports Print… (Web, Document/Editor, or Jupyter). */
+  printableFocused?: boolean;
   /** Every tile, in the switcher bar's order (⌘1 is the first). */
   tiles: readonly MenuTile[];
   /** The tile groups, in the switcher bar's order (Window → Groups; absent or empty: none). */
@@ -684,6 +690,11 @@ export function menuInput(
     webFocused: state.terminals.some((t) =>
       t.id === state.focusedId && t.web !== undefined
     ),
+    printableFocused: state.terminals.some((t) =>
+      t.id === state.focusedId &&
+      (t.web !== undefined || t.editor !== undefined ||
+        t.jupyter !== undefined)
+    ),
     tiles,
     ...(groups.length > 0 ? { groups } : {}),
     ...(pin ? { pin } : {}),
@@ -720,6 +731,9 @@ export function menuItemStates(
     [ITEM.zoomTogether]: { checked: input.zoomTogether === true },
     [ITEM.findInPage]: { enabled: input.webFocused === true },
     [ITEM.devTools]: { enabled: input.webFocused === true },
+    [ITEM.print]: {
+      enabled: input.printableFocused === true || input.webFocused === true,
+    },
   };
   for (
     const id of [
@@ -957,6 +971,8 @@ export type MenuAction =
   | { kind: "web"; command: WebKeyCommand }
   /** Window → Always on Top on / off (lib/workspace/pin.ts). */
   | { kind: "alwaysOnTop" }
+  /** Shell → Print… (Web, Document/Editor, or Jupyter tile). */
+  | { kind: "print" }
   /** Help → Take the Tour. */
   | { kind: "tour" }
   /** Window → Save Layout… */
@@ -1036,6 +1052,7 @@ export function menuAction(id: string): MenuAction | null {
   }
   if (id === ITEM.zoomTogether) return { kind: "zoomTogether" };
   if (id === ITEM.alwaysOnTop) return { kind: "alwaysOnTop" };
+  if (id === ITEM.print) return { kind: "print" };
   if (id === ITEM.tour) return { kind: "tour" };
   if (id === ITEM.saveLayout) return { kind: "saveLayout" };
   if (

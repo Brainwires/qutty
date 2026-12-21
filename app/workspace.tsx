@@ -330,6 +330,7 @@ import { CloseWindowDialog } from "./close-window-dialog.tsx";
 import type { WindowClose } from "../lib/workspace/windows.ts";
 import { useFreeformView } from "./use-freeform-view.ts";
 import { useNativeMenus } from "./use-native-menus.ts";
+import { dispatchTilePrint } from "../lib/document/print-share.ts";
 import { tileKindOf, useTour, useTourAutoStart } from "./tour.tsx";
 import { HelpDrawer } from "./help-drawer.tsx";
 import { hasUnseenContextualTour } from "../lib/tour/steps.ts";
@@ -3598,6 +3599,18 @@ function WorkspaceView() {
       toggleZoomTogether: tileZoom.toggleTogether,
       toggleAlwaysOnTop: windowPin.toggle,
       startTour: () => tour.start(),
+      printFocused: () => {
+        const cur = stateRef.current;
+        const id = cur.focusedId;
+        if (!id) return;
+        const tile = cur.terminals.find((t) => t.id === id);
+        if (!tile) return;
+        if (tile.web !== undefined) {
+          void runWebCommand(id, { kind: "print" });
+        } else if (tile.editor !== undefined || tile.jupyter !== undefined) {
+          dispatchTilePrint(id);
+        }
+      },
       saveLayout: () => layouts.askSave(),
       openLayout: layouts.open,
       newProfileWindow: profiles.openWindow,
@@ -5039,6 +5052,12 @@ function WorkspaceView() {
                 onChange: (id, patch) =>
                   run({ type: "updateEditor", id, patch }),
                 onQuoteToAgent: quoteToAgent,
+                onRevealPath: (path) =>
+                  void manager.backend.linkOpen({ kind: "reveal", path })
+                    .catch(() => {}),
+                onOpenExternal: (url) =>
+                  void manager.backend.linkOpen({ kind: "url", url })
+                    .catch(() => {}),
               }
               : undefined}
             denext={manager

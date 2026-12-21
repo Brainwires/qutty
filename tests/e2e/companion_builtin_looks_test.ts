@@ -176,4 +176,51 @@ suite("companion built-in looks", (test) => {
       assertEquals((await app.settings()).companion.look, id);
     });
   }
+
+  test("minimized tab-bar avatar renders full-color SVG fills, white eyes, and hidden thought dots", async (app) => {
+    await pick(app, "puppy");
+    await waitFor(
+      async () => {
+        const a = await avatar(app, "g.companion-bead.companion-puppy");
+        return a?.look === "puppy" && a.part;
+      },
+      4000,
+      "puppy active before minimize",
+    );
+    await app.click("[data-testid=companion-minimize]");
+    await waitFor(
+      () => app.exists("[data-testid=bar-companion-restore]"),
+      3000,
+      "minimized tab-bar companion restore button",
+    );
+    const mini = await app.eval(() => {
+      const btn = document.querySelector<HTMLElement>(
+        "[data-testid=bar-companion-restore]",
+      )!;
+      const wrap = btn.querySelector<HTMLElement>(".bar-companion-mini")!;
+      const eye = btn.querySelector<SVGElement>(".companion-eye-white")!;
+      const head = btn.querySelector<SVGElement>(".companion-puppy-head")!;
+      const thought = btn.querySelector<SVGElement>(".companion-thought")!;
+      const wrapStyle = getComputedStyle(wrap);
+      return {
+        position: wrapStyle.position,
+        btnWidth: Math.round(btn.getBoundingClientRect().width),
+        eyeFill: getComputedStyle(eye).fill,
+        headFill: getComputedStyle(head).fill,
+        thoughtOpacity: getComputedStyle(thought).opacity,
+      };
+    });
+    assertEquals(mini.position, "relative");
+    assert(
+      mini.btnWidth >= 24 && mini.btnWidth <= 40,
+      `restore button should stay square/compact, got ${mini.btnWidth}`,
+    );
+    assertEquals(mini.eyeFill, "rgb(255, 255, 255)");
+    assert(
+      mini.headFill.includes("url(") &&
+        mini.headFill.includes("companion-puppy-head"),
+      `puppy head should use gradient fill, got ${mini.headFill}`,
+    );
+    assertEquals(mini.thoughtOpacity, "0");
+  });
 });

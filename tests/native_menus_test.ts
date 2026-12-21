@@ -174,6 +174,8 @@ Deno.test("native menus: the Shell menu, macOS and elsewhere", () => {
     CLOSE_AND_END_ITEM,
     "separator",
     ITEM.broadcast,
+    "separator",
+    ITEM.print,
   ]);
   // With a web engine the same: History and Bookmark Manager are in New Tile With → Web Browser,
   // as in the `+` menu.
