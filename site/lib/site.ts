@@ -3,10 +3,10 @@
 /** The production origin (keep in sync with scripts/seo.ts). */
 export const SITE_ORIGIN = "https://qutty.org";
 
-export const TAGLINE = "The terminal you're using gets the most space.";
+export const TAGLINE = "One workspace for every agent, shell, and tool.";
 
 export const DESCRIPTION =
-  "Qutty is an all-in-one tiling terminal & developer workbench for macOS and Linux: coding agents, MCP hub, VS Code-style editor & Git Source Control, native Jupyter notebooks, offline Web Playground, API/DB/Containers tools, built-in browser tiles, and persistent shells. Free and open source (MIT).";
+  "Qutty is the open-source AI developer workspace for macOS and Linux. Run Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, and Ollama side by side — tiled with a GPU terminal, code editor, Git review, browser, Jupyter notebooks, offline Playground, and API/DB tools. Bring your own subscriptions. Free and open source (MIT).";
 
 export const GITHUB_URL = "https://github.com/Brainwires/qutty";
 export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
@@ -25,7 +25,7 @@ export function softwareJsonLd(
     url: SITE_ORIGIN,
     image: `${SITE_ORIGIN}/og.png`,
     applicationCategory: "DeveloperApplication",
-    applicationSubCategory: "Terminal emulator",
+    applicationSubCategory: "AI developer workspace and tiling terminal",
     operatingSystem: "macOS, Linux",
     softwareVersion: release.version,
     downloadUrl,

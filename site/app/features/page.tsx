@@ -4,7 +4,7 @@ import { Shot, type ShotInfo, SHOTS } from "../../components/ui.tsx";
 export const metadata = {
   title: "Features — Qutty",
   description:
-    "Everything Qutty does: cascade tiling, coding agents & MCP hub, VS Code-style code/Markdown/hex editors, Git Source Control, native Jupyter notebooks, offline Web Playground, API Client, Database Explorer, Containers, web tiles, voice companion, SSH/VNC/RDP/RTCI, and 32 themes.",
+    "Everything Qutty does: multi-harness coding tiles with Git-ref turn rewind, inline live artifacts, offline Private RAG & STEM Hub MCP, VS Code-style code/Markdown/hex editors, Git Source Control, native Jupyter notebooks, offline Web Playground, API Client, Database Explorer, Containers, browser tiles, voice companion, Qutty Remote, SSH/VNC/RDP/RTCI, and 32 themes.",
 };
 
 interface Feature {
@@ -17,57 +17,66 @@ interface Feature {
 
 const FEATURES: Feature[] = [
   {
-    id: "layouts",
-    title: "Tiling that follows your attention",
-    lead:
-      "In the cascade layout the focused terminal is largest, the previous one second largest, and so on: tiles shrink the longer they go unused.",
-    shot: SHOTS.cascade,
-    points: [
-      "Seven layout patterns: cascade (dwindle), spiral, master-stack, columns, rows, grid and monocle, with animated transitions. Adjustable main share and gap.",
-      "The switcher bar, on any edge of the window, holds the terminals that don't fit the cluster.",
-      "Tiled or free-form, per workspace: let Qutty lay the tiles out, or move, resize, overlap, cascade and arrange them as windows inside the workspace.",
-      "Minimize, Maximize and Restore on every tile. A minimized tile waits in the switcher bar with its shell running.",
-      "Tiles can stay where they are: turn off “Focused tile moves to the main spot” and focusing only moves the focus. Drag a tile by its header onto another to swap them.",
-      "Inactive tiles can be scaled down instead of resized, so full-screen programs like vim and htop never redraw at a new size.",
-    ],
-  },
-  {
     id: "agents",
-    title: "Coding agents, two ways",
+    title: "Every coding harness, two ways — on your own subscriptions",
     lead:
-      "The + menu opens a coding agent either as its own terminal app in a plain terminal (Terminal) or in Qutty's chat view with the agent running headless (Coding).",
+      "Run Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Goose, Aider, Ollama, or custom ACP providers either as their native TUI in a shell tile or inside Qutty's rich Coding tile — strictly ToS-compliant, zero API-key markup.",
     points: [
-      "Terminal → Claude Code, Codex, Gemini CLI, opencode, aider and other harnesses: the agent's own terminal UI in an ordinary terminal tile, nothing drawn around it.",
-      "Coding → Claude Code, Codex, Ollama or the Anthropic API: Qutty's chat view, a transcript and a prompt box, with the agent running headless behind it.",
-      "Either way Qutty knows the agent is there: its name and whether it is working, idle or waiting for you show on the tile's header, its activity dot and the app icon's badge.",
-      "Agents in terminals are recognised from the agent hub, their process and what is on their screen. Restart Qutty and the agents that were running resume in their tiles.",
+      "Pick your harness right from the Coding Tile startup dialog (with native folder browsing, per-harness presets, past-session resume, and 1-click new Git worktree creation).",
+      "Terminal mode runs the harness's own CLI untouched in a full GPU terminal; Coding mode gives you a streaming transcript, inline diff approvals, token gauge, and structured tool-call cards.",
+      "Multi-repo attachments, `.worktreeinclude` automatic ignored-file copy (e.g. `.env.local`), `.qutty.json` setup hooks, and 1-click project script launchers right inside each Coding tile.",
+      "Automatic Keep Awake while agents run (`caffeinate` / `systemd-inhibit`), secret/API-key paste detection with 1-click redaction, Broadcast / Privacy Mode for screen-sharing, and 1-click harness updater.",
     ],
   },
   {
     id: "chat-tiles",
-    title: "Coding agents as native chat tiles",
+    title: "Native Coding tiles, Git-ref Turn Rewind & Live Artifacts",
     lead:
-      "Coding → Claude Code, Codex, Antigravity, Gemini or Ollama opens a rich transcript & diff review tile built right into the workspace.",
+      "A rich interactive GUI over every CLI harness with automatic Git-ref turn checkpoints, inline live HTML/SVG/React artifacts, rich MCP tool result cards, and offline LaTeX math.",
     shot: SHOTS.codingAgent,
     points: [
-      "The transcript streams in the terminal's font and colours: your prompts, the answer's markdown with highlighted code, dimmed thinking, and each tool call as a compact row that opens to the diff, the command and its output.",
-      "Approve or deny tool edits and shell commands right inside the transcript — Allow, Allow always, or Deny — with a live token gauge and Changes review tab.",
-      "A prompt box that grows to about twenty lines, with history, saved prompts, attachments (images go to the model as images), hold-to-dictate and Stop.",
-      "Pick the model from the header, rename the agent, fork timelines, or open the same session in the harness's own terminal UI.",
-      "The bar's Agents button lists your agent tiles as Needs you, To review and Working.",
+      "Git-ref Turn Checkpointing snapshots your working tree into isolated Git objects before every turn (never touching `.git/index` or `git stash`), with 1-click multi-file Rewind and automatic Undo Rewind safety backups.",
+      "Inline Live Artifacts detect `<artifact>` tags and fenced HTML/SVG/React/Mermaid outputs from any harness, offering inline sandboxed preview plus 1-click Open in Playground.",
+      "Rich typed MCP tool result cards render SQL/JSON as sortable tables with CSV export, inline SVG plots, sandboxed MCP-UI (`ui://`) widgets, Private RAG citations, Compute results, and GitHub PR/Issue cards.",
+      "Approve or deny tool edits inline (Allow, Allow always, Deny), `/fork` sessions into sibling tiles, reorder queued prompts, Quote → Agent from the editor or Git diff, and read LaTeX math (`$...$` / `$$...$$`) offline.",
+    ],
+  },
+  {
+    id: "hub",
+    title: "Shared Hub MCP, Offline Private RAG & STEM Compute",
+    lead:
+      "Every terminal and Coding tile connects to Qutty's built-in Hub MCP — sharing workspace context, local Private RAG knowledge, browser control, offline math/plotting, and security policies across every harness.",
+    points: [
+      "100% Local Private RAG (`rag_search`, `rag_list_docs`, `rag_add_doc`): index specs, PDFs, notes, and docs locally with paragraph/sentence chunking and hybrid BM25 search — zero cloud uploads.",
+      "Bundled offline STEM Hub tools: `compute_eval` (safe scientific evaluator, numerical derivatives, Simpson integration, statistics, matrix determinants) and `plot_svg` (2D SVG line, scatter, bar, and function charts rendered live inline).",
+      "1-Click MCP Catalog & Shared Environment Registry: toggle verified MCP servers and global skills/rules once across all harnesses, with per-server security policies (read-only, path globs, rate limits, confirmation gates) and audit logs.",
+      "Opt-in Agent Browser Control (`qutty web`): lets any Coding tile open, navigate, read, click, type, scroll, and screenshot Qutty Web Tiles directly with no Chrome extension required.",
+      "Interoperable Shared Workspace Context (`context_list/read/write/export`), inter-agent messaging (`send_message`, `list_peers`), and shared Docker sandbox support.",
+    ],
+  },
+  {
+    id: "orchestration",
+    title: "Arc-style Spaces, Needs You Inbox & Scheduled Workflows",
+    lead:
+      "Stay calm while running a fleet of agents: partition tiles into Spaces, triage only real escalations, and automate recurring work on cron schedules.",
+    points: [
+      "Arc-style Workspace Spaces group tiles by project or workflow with custom icons and accent colors without closing running sessions.",
+      "Focused Needs You Escalation Inbox powered by the `ping_human` MCP tool, paired with a parent→child Subagent Lineage tree viewer, thread Snooze (`30m`/`2h`/`4h`/`Tomorrow`), per-tile Mute, and Auto-Archive.",
+      "5-field cron Scheduled Agent Tasks (with explicit harness, model, and effort + run history) and Declarative Multi-Step Workflows.",
+      "Multi-Forge PR & Issue Launcher for GitHub, GitLab, Bitbucket, Forgejo/Gitea, Linear, and Jira — with per-org `gh auth switch` and 1Password `op://` reference checks.",
     ],
   },
   {
     id: "editor-scm",
     title: "Built-in Code Editor & Git Source Control",
     lead:
-      "Edit code, preview or WYSIWYG-edit Markdown, inspect binary files in Hex mode, and stage/diff/commit Git changes without leaving Qutty.",
+      "Edit code, preview or WYSIWYG-edit Markdown with offline LaTeX math, inspect binaries in Hex mode, and stage/diff/commit Git changes without leaving Qutty.",
     shot: SHOTS.editorScm,
     points: [
-      "Syntax-highlighted code editor with LSP go-to-definition, hover, Find All References, multi-file search, code folding, and split view.",
+      "Syntax-highlighted code editor with LSP go-to-definition, hover, Find All References, multi-file search, code folding, split view, and Quote → Agent.",
       "Visual Studio-parity Source Control tile: stage/unstage files and hunks, unified & inline diffs, branch switching, stash, commit history, blame, worktrees, and PR review.",
       "Clean semantic cell diffs for Jupyter `.ipynb` notebooks that filter out noisy execution counts and giant base64 plot churn.",
-      "Register Qutty as your OS default document opener for `.txt`, `.md`, `.ipynb`, and source files.",
+      "Register Qutty as your OS default document opener for `.txt`, `.md`, `.ipynb`, and source files right from Settings → Links & web.",
     ],
   },
   {
@@ -92,7 +101,7 @@ const FEATURES: Feature[] = [
     points: [
       "Zero-CDN offline TypeScript & JSX transpiler + offline JSX runtime in a sandboxed live preview with responsive viewport presets (Full, 1280, 768, 390).",
       "Live captured Console (`log`, `warn`, `error`), interactive preview JS REPL, and 1-click Fix with AI for runtime errors.",
-      "7 starter templates (HTML/CSS/JS, TypeScript Canvas Physics, Offline JSX, CS 101 Sorting Visualizer, WebGL Shader, CSS Grid/SVG, Blank).",
+      "7 starter templates (HTML/CSS/JS, TypeScript Canvas Physics, Offline JSX, CS 101 Sorting Visualizer, WebGL Shader, CSS Grid/SVG, Blank) plus 1-click artifact handoff from any Coding tile.",
       "1-click Export standalone `.html`, Save Static Files, or Promote to Denext App (`deno.json` + `app/page.tsx`).",
     ],
   },
@@ -110,95 +119,53 @@ const FEATURES: Feature[] = [
     ],
   },
   {
-    id: "hub",
-    title: "The agent hub",
-    lead:
-      "Every terminal gets its own MCP server, so coding agents in different tiles (Claude Code, Codex, any MCP client, any account) can work together.",
-    points: [
-      "Agents can list each other, read any tile's screen and scrollback, message one another or the whole window, and ask you a question with buttons.",
-      "Messages reach Claude Code between tool calls or when it would stop, through its hooks; any agent can read them with read_messages or wait_for_message.",
-      "Claude Code and Codex started from the + menu are connected automatically. For agents started by hand, Settings → Agents installs the registration and shows exactly what it changes.",
-      "Agent tiles show the agent's name, busy, idle or waiting, and unread messages in their header.",
-      "A shared Docker sandbox: one long-lived container per window that sandboxed tiles run in, so agents share a filesystem and tools without touching your Mac.",
-      "An Ollama helper launches a harness on a local model you pulled.",
-    ],
-  },
-  {
-    id: "companion",
-    title: "The companion",
-    lead:
-      "A small animated face in a corner of the window. Agents' questions appear in its speech bubble, and you can chat with it or talk to it.",
-    shot: SHOTS.companion,
-    points: [
-      "Its brain is a Claude Code session on your own login (or an API key, or a local Ollama model) that sees every tile and can act on them: type into a tile, open, close or focus one, and nudge an idle agent.",
-      "Hold the talk key and speak. Speech to text runs on your computer by default, with Whisper; nothing goes to a cloud service unless you pick one.",
-      "Hold to dictate types what you said into the focused tile, with the companion off too.",
-      "It browses: ask it to look something up and it opens a web tile, reads the page, follows links and fills forms, asking you before anything like a purchase or a sign-in.",
-      "Answers and alerts can be read aloud, and scripts can make it talk with qutty-hook say.",
-      "Every privileged action is logged and listed in Settings.",
-      "Three looks built in: Cutie, a round steel bead; Bubbles, a ball of little bubbles; and Mooey, a cow. Or draw your own, one picture per mood.",
-    ],
-  },
-  {
     id: "web-tiles",
-    title: "Web tiles",
+    title: "Built-in Web Browser & On-Device Voice Companion",
     lead:
-      "⌘-click a link in a terminal, or type an address in a web tile, and the page opens in a tile beside the terminal, in the layout like any other tile.",
+      "⌘-click any link to open a real, isolated browser tile right beside your work — paired with an animated on-device AI voice companion and universal hands-free voice mode.",
     shot: SHOTS.browser,
     points: [
-      "Bookmarks with a bookmarks bar and a manager that imports from Chrome, Safari, Firefox and Edge; history with search.",
-      "Browser keys while a web tile is focused: the address field, reload, back and forward, find in page, zoom, print.",
-      "Sign-ins are kept across restarts (macOS 14 or later), in cookies separate from your browser's.",
-      "A link a page opens in a new window opens in a new tile beside it.",
-      "Any site opens in the app on macOS; elsewhere, local development pages, with the rest sent to the default browser.",
+      "Per-tab process isolation with crash-loop guard, EasyList ad & tracker blocking, passkeys, bookmarks manager (Chrome/Safari/Firefox/Edge import), downloads, and DevTools/CDP inspector.",
+      "On-device Whisper speech-to-text and Kokoro/system TTS powering both the living Companion (configurable to Claude, Antigravity, Codex, Gemini, Ollama, or API) and Universal Hands-Free Voice Mode across every harness.",
+      "Optional custom OpenAI-compatible `/v1/audio/transcriptions` endpoint support for self-hosted GPU STT servers.",
+      "Every privileged Companion action is controlled by per-tool switches and recorded in Settings.",
     ],
   },
   {
-    id: "sessions",
-    title: "Shells that last",
+    id: "layouts",
+    title: "Tiling that follows your attention + persistent shells",
     lead:
-      "Quitting asks whether to keep the shells running. Kept shells come back at the next launch in their tiles, with what they printed meanwhile.",
+      "In cascade mode your focused tile is largest and unused tiles gracefully step back — with seven layouts, free-form windows, and shells that survive quitting and rebooting.",
+    shot: SHOTS.cascade,
     points: [
-      "After a restart of the computer, shell tiles come back in their last folder with their old text shown above the new prompt.",
-      "Move a tile to another window: drag its header out and let go over another Qutty window. A terminal keeps running, with its scrollback, its folder and its agent name.",
-      "Closing a window can keep its shells running; Reopen Closed Window, the Dock or the menu-bar icon brings them back.",
-      "A menu-bar icon (a tray icon on Linux) lists the workspaces with running terminals.",
+      "Seven layout patterns: cascade (dwindle), spiral, master-stack, columns, rows, grid and monocle, with animated transitions and adjustable main share and gap.",
+      "Tiled or free-form per workspace, live tile drag between windows, minimize/maximize, and optional scale-down mode so vim and htop never reflow.",
+      "Quitting can keep shells running in the background and restore all tabs, browser pages, and agent sessions on relaunch.",
+      "Activity glow on unfocused headers: shimmer while running, amber when an agent needs you, red on failure, green on finish.",
     ],
   },
   {
-    id: "ssh",
-    title: "SSH",
+    id: "remote",
+    title: "Qutty Remote (Mobile PWA & E2EE WebRTC) + SSH / VNC / RDP / RTCI",
     lead:
-      "A connection manager (⌘⇧O) over the hosts in your ~/.ssh/config and Qutty's own, grouped as Favorites, Qutty hosts, your config and Recent.",
+      "Connect out to every remote machine — and optionally connect back into your own Qutty workspace from your phone or another laptop, end-to-end encrypted.",
     points: [
-      "SSH tiles carry the host's name, an SSH badge and an optional tint, and a Disconnected card with Reconnect.",
-      "Broadcast input: type in one checked tile and it goes to all of them, with a banner that says where.",
-      "Port forwards (-L, -R, -D) on a live connection, without reconnecting.",
-      "Drop files on an SSH tile to upload them to the remote shell's folder; Download… browses the remote side.",
-    ],
-  },
-  {
-    id: "activity",
-    title: "Activity at a glance",
-    lead:
-      "An unfocused tile shows what happened in it while you looked elsewhere, on its header and border.",
-    points: [
-      "New output tints the header; a running command draws a slow shimmer; a bell or an agent waiting for you gives the tile an amber border; a failed command a red one; a finished one a brief green header.",
-      "Tiles are titled by what the program calls itself: a remote shell's user@host, vim's file, an agent's task.",
-      "The switcher bar's chips show the same colours.",
+      "Qutty Remote (strictly opt-in, off by default): LAN/Tailscale host serving a zero-App-Store Mobile PWA with Ed25519 QR pairing, 6-digit SAS verification, least-privilege scopes (`view`/`triage`/`full`), immutable audit log, and `ntfy` alerts.",
+      "AES-256-GCM + HKDF-SHA256 E2EE WebRTC/`rtci` signaling envelopes, self-hostable 1-container Deno/Docker relay, and Personal Leader Hub for syncing Spaces, MCP, Snooze, and Schedules across machines.",
+      "SSH connection manager (`⌘⇧O`) over `~/.ssh/config` with broadcast input, live `-L/-R/-D` port forwards, and drag-and-drop SFTP.",
+      "Native VNC, Windows Remote Desktop (RDP), and built-in WebRTC RTCI Access tiles right inside the same workspace.",
     ],
   },
   {
     id: "looks",
-    title: "Themes, fonts, shaders and your keys",
+    title: "32 themes, fonts, GLSL shaders & Ghostty-class terminal protocols",
     lead:
-      "32 WCAG-verified built-in themes (dark and light), live-reloading `~/.config/qutty/config`, custom GLSL shaders, and native key bindings.",
+      "32 WCAG-verified dark and light themes, live-reloading `~/.config/qutty/config`, custom Shadertoy GLSL shaders, and modern terminal protocols out of the box.",
     shot: SHOTS.light,
     points: [
-      "32 built-in dark and light themes switched live across every tile, plus custom background opacity, native vibrancy, and WebGL Shadertoy post-processing shaders.",
-      "Adjustable font typeface and size, with your installed monospace fonts listed and ligature/emoji support.",
-      "Leader-key chords, keybind chains with a live Which-Key HUD, and your macOS key bindings (`~/Library/KeyBindings/DefaultKeyBinding.dict`).",
-      "Zero-config shell integration (zsh, bash, fish), OSC 9;4 progress bars, Kitty Graphics Protocol, and real PTY shells rendered with WebGL xterm.js.",
+      "32 built-in dark and light themes switched live across every tile, plus custom background opacity, native vibrancy, and WebGL post-processing shaders.",
+      "Adjustable font typeface and size, ligatures, emoji, leader-key chords, keybind chains with a live Which-Key HUD, and macOS `DefaultKeyBinding.dict` support.",
+      "Zero-config shell integration (zsh, bash, fish), OSC 9;4 progress bars, Kitty Graphics Protocol, semantic prompt jumping, and WebGL xterm.js rendering.",
     ],
   },
 ];
@@ -207,10 +174,11 @@ export default function Features() {
   return (
     <div class="wrap">
       <header class="page-head">
-        <h1>Features</h1>
+        <div class="section-kicker">Feature Tour</div>
+        <h1>Everything built into Qutty</h1>
         <p>
-          What Qutty does, from the layouts to the agents. For what changed in each release, see the
-          {" "}
+          From multi-harness Coding tiles and offline Private RAG to native Jupyter notebooks,
+          browser tiles, and E2EE remote access. For release-by-release notes, see the{" "}
           <Link href="/changelog">changelog</Link>.
         </p>
       </header>
