@@ -9,7 +9,9 @@ import {
 } from "../lib/voice/wake.ts";
 import {
   acquireWakeSingletonLock,
+  cleanupBrokenWakeLaunchAgent,
   installWakeDaemon,
+  isGuiAppBundleBinary,
   readAliveDaemonPid,
   readFreshWakeTrigger,
   readWakeConfig,
@@ -131,22 +133,26 @@ Deno.test("wake daemon: config, singleton PID lock, trigger handoff, and OS serv
     assertEquals(fresh.remainder, "check CI");
     assertEquals(readFreshWakeTrigger(cfgDir, now + 60_000), null);
 
-    // 4. OS service templates include --qutty-wake-daemon & auto-restart
+    // 4. OS service templates include --qutty-wake-daemon & safe crash-only restart
     const plist = renderWakeMacosPlist({
-      programPath: "/Applications/Qutty.app/Contents/MacOS/qutty",
+      programPath: "/usr/local/bin/qutty-wake",
       args: [WAKE_DAEMON_ARG],
       logDir: `${cfgDir}/logs`,
     });
     assert(plist.includes("dev.brainwires.qutty.wake"));
     assert(plist.includes(WAKE_DAEMON_ARG));
     assert(plist.includes("<key>KeepAlive</key>"));
+    assert(plist.includes("<key>SuccessfulExit</key>"));
+    assert(plist.includes("<false/>"));
+    assert(plist.includes("<key>ThrottleInterval</key>"));
+    assert(!/<key>KeepAlive<\/key>\s*<true\/>/.test(plist));
     assert(plist.includes("<key>RunAtLoad</key>"));
 
     const systemd = renderWakeLinuxSystemdUnit({
       programPath: "/usr/local/bin/qutty",
       args: [WAKE_DAEMON_ARG],
     });
-    assert(systemd.includes("Restart=always"));
+    assert(systemd.includes("Restart=on-failure"));
     assert(systemd.includes(WAKE_DAEMON_ARG));
 
     const winCmd = renderWakeWindowsLauncher({
@@ -154,6 +160,46 @@ Deno.test("wake daemon: config, singleton PID lock, trigger handoff, and OS serv
       args: [WAKE_DAEMON_ARG],
     });
     assert(winCmd.includes(WAKE_DAEMON_ARG));
+
+    // 4b. Packaged macOS .app GUI binaries must NEVER be registered as a LaunchAgent, and any
+    // legacy broken plist from beta.2 must be auto-cleaned.
+    assertEquals(
+      isGuiAppBundleBinary("/Applications/Qutty.app/Contents/MacOS/qutty"),
+      true,
+    );
+    assertEquals(isGuiAppBundleBinary("/usr/local/bin/qutty-wake"), false);
+
+    const blocked = await installWakeDaemon({
+      homeDir: home,
+      configDir: cfgDir,
+      platform: "macos",
+      programPath: "/Applications/Qutty.app/Contents/MacOS/qutty",
+      skipOsActivation: true,
+    });
+    assertEquals(blocked.installed, false);
+    assertEquals(blocked.supported, false);
+
+    const legacyPlistPath =
+      `${home}/Library/LaunchAgents/dev.brainwires.qutty.wake.plist`;
+    await Deno.mkdir(`${home}/Library/LaunchAgents`, { recursive: true });
+    await Deno.writeTextFile(
+      legacyPlistPath,
+      `<plist><dict><key>ProgramArguments</key><array><string>/Applications/Qutty.app/Contents/MacOS/qutty</string></array><key>KeepAlive</key><true/></dict></plist>`,
+    );
+    assertEquals(
+      await cleanupBrokenWakeLaunchAgent({
+        homeDir: home,
+        skipOsActivation: true,
+      }),
+      true,
+    );
+    assertEquals(
+      await cleanupBrokenWakeLaunchAgent({
+        homeDir: home,
+        skipOsActivation: true,
+      }),
+      false,
+    );
 
     // 5. Install / status / uninstall across macOS, Linux, Windows
     for (const platform of ["macos", "linux", "windows"] as const) {

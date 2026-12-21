@@ -97,6 +97,7 @@ import {
 import {
   getWakeStateSnapshot,
   installWakeDaemon,
+  notifyWakeConfigChanged,
   uninstallWakeDaemon,
   writeWakeConfig,
 } from "./wake-daemon.ts";
@@ -858,6 +859,7 @@ export default defineDesktopExtension({
       input: wakeSaveConfigInput,
       handler: (args: unknown): WakeWordStateSnapshot => {
         writeWakeConfig(args as WakeWordConfig);
+        notifyWakeConfigChanged();
         return getWakeStateSnapshot();
       },
     },

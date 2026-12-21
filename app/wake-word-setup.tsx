@@ -120,7 +120,10 @@ export function WakeWordSetupCard(props: WakeWordSetupCardProps) {
     try {
       const nextCfg: WakeWordConfig = { ...config, ...patch };
       let snap = await backend.wakeSaveConfig(nextCfg);
-      if (opts?.autoInstall && nextCfg.enabled && !snap.daemon.installed) {
+      if (
+        opts?.autoInstall && nextCfg.enabled && snap.daemon.supported &&
+        !snap.daemon.installed
+      ) {
         snap = await backend.wakeInstallDaemon();
       }
       applySnapshot(snap);
@@ -490,21 +493,22 @@ export function WakeWordSetupCard(props: WakeWordSetupCardProps) {
             </span>
           </div>
         </div>
-        {snapshot && (
-          <button
-            type="button"
-            class={snapshot.daemon.installed ? "btn-quiet" : "btn-primary"}
-            data-testid={snapshot.daemon.installed
-              ? "wake-daemon-uninstall"
-              : "wake-daemon-install"}
-            disabled={!backend || busy}
-            onClick={() => void toggleDaemon()}
-          >
-            {snapshot.daemon.installed
-              ? "Uninstall Listener"
-              : "Install Background Listener"}
-          </button>
-        )}
+        {snapshot && (snapshot.daemon.supported || snapshot.daemon.installed) &&
+          (
+            <button
+              type="button"
+              class={snapshot.daemon.installed ? "btn-quiet" : "btn-primary"}
+              data-testid={snapshot.daemon.installed
+                ? "wake-daemon-uninstall"
+                : "wake-daemon-install"}
+              disabled={!backend || busy}
+              onClick={() => void toggleDaemon()}
+            >
+              {snapshot.daemon.installed
+                ? "Uninstall Listener"
+                : "Install Background Listener"}
+            </button>
+          )}
       </div>
 
       {statusError && (

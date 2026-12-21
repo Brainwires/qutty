@@ -37,6 +37,15 @@ export const WAKE_DAEMON_ARG = "--qutty-wake-daemon";
 const TRIGGER_MAX_AGE_MS = 20_000;
 const WAKE_POLL_MS = 450;
 
+/**
+ * True when `programPath` points inside a packaged macOS `.app` GUI bundle.
+ * Denext's packaged macOS binary always boots the native Cocoa GUI shell, so pointing a
+ * `launchd` LaunchAgent at it causes infinite window-relaunch loops whenever the daemon exits.
+ */
+export function isGuiAppBundleBinary(programPath: string): boolean {
+  return /\.app\/Contents\/MacOS\//i.test(programPath.replaceAll("\\", "/"));
+}
+
 function xmlEscape(s: string): string {
   return s
     .replaceAll("&", "&amp;")
@@ -155,7 +164,7 @@ export function releaseWakeSingletonLock(
   } catch { /* already gone */ }
 }
 
-/** Render macOS `launchd` LaunchAgent plist for the always-running Qutty wake daemon. */
+/** Render macOS `launchd` LaunchAgent plist for a headless singleton wake daemon. */
 export function renderWakeMacosPlist(opts: {
   programPath: string;
   args: readonly string[];
@@ -179,7 +188,12 @@ ${allArgs}
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+      <key>SuccessfulExit</key>
+      <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>15</integer>
     <key>ProcessType</key>
     <string>Background</string>
     <key>StandardOutPath</key>
@@ -191,7 +205,7 @@ ${allArgs}
 `;
 }
 
-/** Render Linux `systemd --user` unit for the always-running Qutty wake daemon. */
+/** Render Linux `systemd --user` unit for a headless singleton wake daemon. */
 export function renderWakeLinuxSystemdUnit(opts: {
   programPath: string;
   args: readonly string[];
@@ -206,8 +220,8 @@ After=default.target sound.target
 [Service]
 Type=simple
 ExecStart=${execLine}
-Restart=always
-RestartSec=3
+Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=default.target
@@ -255,10 +269,51 @@ function fileExists(path: string): boolean {
   }
 }
 
+/**
+ * Auto-heal any legacy macOS LaunchAgent plist that pointed directly at a `.app/Contents/MacOS/`
+ * GUI bundle binary or used unconditional `<key>KeepAlive</key><true/>` (which caused Qutty to
+ * relaunch in a loop on macOS). Returns true if a broken plist was found and removed.
+ */
+export async function cleanupBrokenWakeLaunchAgent(opts?: {
+  homeDir?: string;
+  skipOsActivation?: boolean;
+}): Promise<boolean> {
+  if (!opts?.homeDir && Deno.build.os !== "darwin") return false;
+  const home = opts?.homeDir?.trim() || defaultHomeDir();
+  const plistPath = wakeUnitPaths("macos", home)[0];
+  let content: string;
+  try {
+    content = Deno.readTextFileSync(plistPath);
+  } catch {
+    return false;
+  }
+  const hasGuiBundle = isGuiAppBundleBinary(content);
+  const hasUnconditionalKeepAlive = /<key>\s*KeepAlive\s*<\/key>\s*<true\s*\/>/i
+    .test(content);
+  if (!hasGuiBundle && !hasUnconditionalKeepAlive) {
+    return false;
+  }
+  if (!opts?.skipOsActivation && !opts?.homeDir) {
+    try {
+      await new Deno.Command("launchctl", {
+        args: ["unload", "-w", plistPath],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).output();
+    } catch { /* ignore */ }
+  }
+  try {
+    Deno.removeSync(plistPath);
+  } catch { /* already gone */ }
+  return true;
+}
+
 export function wakeDaemonStatus(opts?: {
   homeDir?: string;
   configDir?: string;
   platform?: "macos" | "linux" | "windows";
+  programPath?: string;
 }): WakeDaemonStatus {
   const platform = opts?.platform ?? daemonPlatform();
   const home = opts?.homeDir?.trim() || defaultHomeDir();
@@ -267,18 +322,26 @@ export function wakeDaemonStatus(opts?: {
   const installed = unitPaths.length > 0 && unitPaths.every(fileExists);
   const pid = readAliveDaemonPid(configDir);
   const running = pid !== undefined;
+  const currentProgram = opts?.programPath ?? Deno.execPath();
+  const guiBundleBlocked = platform === "macos" &&
+    !opts?.homeDir &&
+    isGuiAppBundleBinary(currentProgram);
   const detail = running
-    ? `Singleton wake listener active (PID ${pid})`
+    ? guiBundleBlocked
+      ? `In-app singleton wake listener active (PID ${pid})`
+      : `Singleton wake listener active (PID ${pid})`
     : installed
     ? platform === "macos"
       ? "macOS LaunchAgent installed (starting on login)"
       : platform === "linux"
       ? "Linux systemd --user service installed"
       : "Windows Startup launcher installed"
+    : guiBundleBlocked
+    ? "In-app singleton listener manages all Qutty windows (turn Always-On Wake Word on to listen while Qutty runs)"
     : "Background listener not installed";
   return {
     platform,
-    supported: true,
+    supported: !guiBundleBlocked,
     installed,
     running,
     ...(pid !== undefined ? { pid } : {}),
@@ -301,6 +364,27 @@ export async function installWakeDaemon(opts?: {
   const programPath = opts?.programPath ?? Deno.execPath();
   const args = [WAKE_DAEMON_ARG];
   const unitPaths = wakeUnitPaths(platform, home);
+
+  // Never register a macOS `.app` GUI bundle executable as a LaunchAgent — launching it boots
+  // the Cocoa GUI shell and relaunches Qutty in a loop.
+  if (platform === "macos" && isGuiAppBundleBinary(programPath)) {
+    await cleanupBrokenWakeLaunchAgent({
+      homeDir: opts?.homeDir,
+      skipOsActivation: opts?.skipOsActivation,
+    });
+    const pid = readAliveDaemonPid(configDir);
+    return {
+      platform,
+      supported: false,
+      installed: false,
+      running: pid !== undefined,
+      ...(pid !== undefined ? { pid } : {}),
+      unitPaths,
+      detail: pid !== undefined
+        ? `In-app singleton wake listener active (PID ${pid})`
+        : "In-app singleton listener manages all Qutty windows while Qutty runs (packaged macOS .app cannot run as a headless LaunchAgent)",
+    };
+  }
 
   Deno.mkdirSync(logDir, { recursive: true });
   for (const p of unitPaths) {
@@ -408,7 +492,10 @@ export async function uninstallWakeDaemon(opts?: {
   }
 
   const runningPid = readAliveDaemonPid(configDir);
-  if (runningPid !== undefined && !opts?.skipOsActivation && !opts?.homeDir) {
+  if (
+    runningPid !== undefined && runningPid !== Deno.pid &&
+    !opts?.skipOsActivation && !opts?.homeDir
+  ) {
     try {
       Deno.kill(runningPid, "SIGTERM");
     } catch { /* ignore */ }
@@ -570,6 +657,137 @@ function openAudioLib(): AudioLib | null {
     } catch { /* try next */ }
   }
   return null;
+}
+
+let wakeConfigNudge: (() => void) | null = null;
+
+/** Nudge any active in-process wake listener when wake config changes. */
+export function notifyWakeConfigChanged(): void {
+  wakeConfigNudge?.();
+}
+
+/**
+ * In-process singleton wake listener for Qutty's desktop main process.
+ * Guarantees at most ONE mic listener across all Qutty windows and never spawns a separate
+ * GUI process or relaunches Qutty after quit.
+ */
+export function startInProcessWakeListener(
+  onTrigger: (event: WakeTriggerEvent) => void,
+  configDir = defaultQuttyConfigDir(),
+): () => void {
+  let stopping = false;
+  let holdsLock = false;
+  let wakeResolve: (() => void) | null = null;
+  const wait = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const t = setTimeout(() => {
+        if (wakeResolve === done) wakeResolve = null;
+        resolve();
+      }, ms);
+      const done = () => {
+        clearTimeout(t);
+        if (wakeResolve === done) wakeResolve = null;
+        resolve();
+      };
+      wakeResolve = done;
+    });
+  wakeConfigNudge = () => wakeResolve?.();
+
+  let lib: AudioLib | null = null;
+  let lastTriggerAt = 0;
+
+  void (async () => {
+    try {
+      while (!stopping) {
+        const cfg = readWakeConfig(configDir);
+        if (!cfg.enabled) {
+          if (holdsLock) {
+            releaseWakeSingletonLock(configDir);
+            holdsLock = false;
+          }
+          await wait(2_000);
+          continue;
+        }
+        if (!holdsLock) {
+          if (!acquireWakeSingletonLock(configDir)) {
+            await wait(3_000);
+            continue;
+          }
+          holdsLock = true;
+        }
+        if (!lib) lib = openAudioLib();
+        const modelPath = findWhisperModelPath();
+        if (!lib || !modelPath) {
+          await wait(5_000);
+          continue;
+        }
+        try {
+          if (!lib.modelLoaded()) lib.loadModel(modelPath);
+          if (lib.state() !== CaptureState.idle) lib.cancel();
+          lib.startCapture();
+          let sawSpeech = false;
+          const startAt = Date.now();
+          while (!stopping && Date.now() - startAt < 2_800) {
+            if (lib.level() > 0.08) sawSpeech = true;
+            if (lib.state() === CaptureState.error) break;
+            await wait(60);
+          }
+          if (!sawSpeech || stopping) {
+            lib.cancel();
+            await wait(250);
+            continue;
+          }
+          lib.stopCapture();
+          const deadline = Date.now() + 30_000;
+          while (!stopping && lib.state() === CaptureState.transcribing) {
+            if (Date.now() > deadline) {
+              lib.cancel();
+              break;
+            }
+            await wait(50);
+          }
+          if (
+            stopping || lib.state() === CaptureState.idle ||
+            lib.state() === CaptureState.error
+          ) {
+            continue;
+          }
+          const transcript = lib.take();
+          const match = matchWakePhrase(transcript, cfg);
+          if (match.matched && Date.now() - lastTriggerAt > 2_500) {
+            lastTriggerAt = Date.now();
+            onTrigger({
+              id: `wake-${Date.now()}-${
+                Math.random().toString(36).slice(2, 7)
+              }`,
+              triggeredAt: Date.now(),
+              phrase: cfg.phrase,
+              matchedVariant: match.matchedVariant,
+              transcript: transcript.trim(),
+              remainder: cfg.autoSubmitCommand ? match.remainder : "",
+            });
+          }
+        } catch {
+          await wait(1_500);
+        }
+      }
+    } finally {
+      if (holdsLock) {
+        releaseWakeSingletonLock(configDir);
+        holdsLock = false;
+      }
+      wakeConfigNudge = null;
+    }
+  })();
+
+  return () => {
+    stopping = true;
+    wakeResolve?.();
+    if (holdsLock) {
+      releaseWakeSingletonLock(configDir);
+      holdsLock = false;
+    }
+  };
 }
 
 /**

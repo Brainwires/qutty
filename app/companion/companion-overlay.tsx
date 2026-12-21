@@ -596,7 +596,7 @@ function Avatar(
     : <CompanionFace {...props} />;
 }
 
-/** Miniature companion avatar rendered inside the tab bar's square restore button. */
+/** Miniature companion avatar rendered inside the tab bar's square restore button and wizard look picker. */
 export function CompanionMiniAvatar(props: {
   backend?: PtyBackend;
   look?: string;
@@ -604,7 +604,7 @@ export function CompanionMiniAvatar(props: {
 }) {
   const { look } = useCompanionLook(props.backend?.looks, props.look);
   return (
-    <span class="bar-companion-mini" aria-hidden="true">
+    <span class="companion-overlay bar-companion-mini" aria-hidden="true">
       <Avatar
         look={look}
         label={props.name}
