@@ -248,6 +248,11 @@ import { IoInspectorDrawer } from "./io-inspector.tsx";
 import { RmdDialog } from "./rmd-dialog.tsx";
 import { TaskManagerDialog } from "./task-manager-dialog.tsx";
 import { BackupDialog } from "./backup-dialog.tsx";
+import { FirstRunWizard } from "./first-run-wizard.tsx";
+import {
+  markFirstRunCompleted,
+  shouldAutoOpenFirstRun,
+} from "../lib/workspace/first-run.ts";
 import { ResourceHud } from "./resource-hud.tsx";
 import {
   HUD_STORAGE_KEY,
@@ -537,6 +542,17 @@ function WorkspaceView() {
       ),
     [],
   );
+  const [firstRunOpen, setFirstRunOpen] = useState(() => {
+    const search = typeof globalThis.location === "object"
+      ? globalThis.location.search
+      : "";
+    const params = new URLSearchParams(search);
+    return shouldAutoOpenFirstRun({
+      testMode: isTestMode(),
+      windowKind: windowMode.kind,
+      isPrivate: params.has("private"),
+    });
+  });
   const [agentMode, setAgentMode] = useState(initialAgentModeState);
   const agentModeRef = useRef(agentMode);
   agentModeRef.current = agentMode;
@@ -1894,7 +1910,8 @@ function WorkspaceView() {
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
     webDialog !== null || installer.dialog !== null || savingLayout ||
-    groupDialog !== null || helpOpen || sessionSwitcherMode !== false;
+    groupDialog !== null || helpOpen || firstRunOpen ||
+    sessionSwitcherMode !== false;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
     if (windowClose.asking) setSettingsOpen(false);
@@ -4492,6 +4509,14 @@ function WorkspaceView() {
         run: () => setVoiceModeOpen(true),
       },
       {
+        id: "first-run-config-wizard",
+        title: "Setup: Run First-Run Config Wizard",
+        category: "Settings",
+        keywords:
+          "first run setup wizard onboarding default apps file associations theme companion voice",
+        run: () => setFirstRunOpen(true),
+      },
+      {
         id: "qutty-remote-open",
         title:
           "Qutty Remote: Mobile PWA Pairing, E2EE Relay & Personal Leader Hub",
@@ -5475,6 +5500,7 @@ function WorkspaceView() {
             onOpenSessions={() => setSessionSwitcherMode("switch")}
             onOpenStartupSettings={() =>
               openSettings("general", "setting-startup-mode")}
+            onOpenFirstRun={() => setFirstRunOpen(true)}
           />
         )}
       </div>
@@ -5995,6 +6021,10 @@ function WorkspaceView() {
             closeSettings();
             tour.start();
           }}
+          onOpenFirstRun={() => {
+            closeSettings();
+            setFirstRunOpen(true);
+          }}
           onOpenBackup={() => {
             closeSettings();
             setBackupOpen(true);
@@ -6017,6 +6047,29 @@ function WorkspaceView() {
           onClose={() => {
             setOllamaOpen(false);
             refocus();
+          }}
+        />
+      )}
+      {firstRunOpen && (
+        <FirstRunWizard
+          settings={settings}
+          activeThemeId={activeThemeId}
+          platform={platform}
+          backend={manager?.backend ?? null}
+          launchSections={launcher.sections}
+          ollamaInstalled={ollama.status.installed}
+          voice={voice}
+          dispatch={run}
+          onSkip={() => {
+            markFirstRunCompleted();
+            setFirstRunOpen(false);
+            refocus();
+          }}
+          onFinish={(opts) => {
+            markFirstRunCompleted();
+            setFirstRunOpen(false);
+            if (opts?.startTour) tour.start();
+            else refocus();
           }}
         />
       )}

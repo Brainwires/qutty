@@ -38,6 +38,7 @@ export interface StartHubProps {
   onOpenLayout(id: string): void;
   onOpenSessions(): void;
   onOpenStartupSettings(): void;
+  onOpenFirstRun?(): void;
 }
 
 export function StartHub(props: StartHubProps) {
@@ -341,6 +342,16 @@ export function StartHub(props: StartHubProps) {
             >
               Named Sessions <kbd>{shortcutLabel("Mod+Shift+S", platform)}</kbd>
             </button>
+            {props.onOpenFirstRun && (
+              <button
+                type="button"
+                class="btn-quiet start-hub-link"
+                data-testid="start-hub-first-run"
+                onClick={props.onOpenFirstRun}
+              >
+                Setup wizard…
+              </button>
+            )}
             <button
               type="button"
               class="btn-quiet start-hub-link"

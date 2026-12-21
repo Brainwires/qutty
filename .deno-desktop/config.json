@@ -63,6 +63,7 @@
           "image/svg+xml",
           "text/csv",
           "text/tab-separated-values",
+          "application/x-ipynb+json",
           "application/wasm"
         ]
       }
@@ -116,7 +117,9 @@
         "./desktop/test-runner.ts",
         "./desktop/api-client.ts",
         "./desktop/db.ts",
-        "./desktop/containers.ts"
+        "./desktop/containers.ts",
+        "./desktop/jupyter.ts",
+        "./desktop/playground.ts"
       ],
       "systemStats": true,
       "microphone": {

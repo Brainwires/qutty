@@ -1,0 +1,669 @@
+// Always-Running Singleton OS Wake-Word Daemon & Service Installer (`--qutty-wake-daemon`).
+//
+// Guarantees ONE single background wake-word listener across the entire OS:
+// - Exclusive PID lock (`~/.config/qutty/wake-daemon.pid`) so multiple Qutty windows never run
+//   duplicate mic listeners.
+// - Listens via Qutty's bundled local `rullama-audio-ffi` + offline Whisper model (100% on-device).
+// - Supports ANY user-chosen activation phrase (default: `"Hey, Qutty"`, pronounced `"cuttie"`).
+// - When triggered, writes an atomic trigger event (`~/.config/qutty/wake-trigger.json`) AND
+//   launches/activates Qutty if no instance is running.
+// - Generates & installs OS background services:
+//   - macOS: `~/Library/LaunchAgents/dev.brainwires.qutty.wake.plist` (`KeepAlive`, `RunAtLoad`)
+//   - Linux: `~/.config/systemd/user/qutty-wake.service` (`Restart=always`)
+//   - Windows: `%APPDATA%\Qutty\qutty-wake.cmd` + Startup folder shortcut
+
+import { bundledLibraryPath } from "denext/desktop";
+import { joinLike, parentDir } from "../lib/os-path.ts";
+import { defaultQuttyConfigDir, writeJsonAtomicSync } from "./rag.ts";
+import {
+  DEFAULT_WAKE_CONFIG,
+  matchWakePhrase,
+  sanitizeWakeConfig,
+  type WakeDaemonStatus,
+  type WakeTriggerEvent,
+  type WakeWordConfig,
+  type WakeWordStateSnapshot,
+} from "../lib/voice/wake.ts";
+import {
+  AUDIO_LIB_NAME,
+  AUDIO_SYMBOLS,
+  AudioLib,
+  audioLibCandidates,
+  CaptureState,
+} from "../lib/voice/ffi.ts";
+import { WHISPER_BASE_EN } from "../lib/voice/model.ts";
+
+export const WAKE_DAEMON_ARG = "--qutty-wake-daemon";
+const TRIGGER_MAX_AGE_MS = 20_000;
+const WAKE_POLL_MS = 450;
+
+function xmlEscape(s: string): string {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function daemonPlatform(): "macos" | "linux" | "windows" {
+  if (Deno.build.os === "darwin") return "macos";
+  if (Deno.build.os === "windows") return "windows";
+  return "linux";
+}
+
+function defaultHomeDir(): string {
+  return Deno.env.get("HOME") || Deno.env.get("USERPROFILE") || ".";
+}
+
+export function wakeConfigPath(configDir = defaultQuttyConfigDir()): string {
+  return joinLike(configDir, "wake-config.json");
+}
+
+export function wakePidPath(configDir = defaultQuttyConfigDir()): string {
+  return joinLike(configDir, "wake-daemon.pid");
+}
+
+export function wakeTriggerPath(configDir = defaultQuttyConfigDir()): string {
+  return joinLike(configDir, "wake-trigger.json");
+}
+
+export function readWakeConfig(
+  configDir = defaultQuttyConfigDir(),
+): WakeWordConfig {
+  try {
+    const raw = Deno.readTextFileSync(wakeConfigPath(configDir));
+    return sanitizeWakeConfig(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_WAKE_CONFIG, aliases: [] };
+  }
+}
+
+export function writeWakeConfig(
+  config: WakeWordConfig,
+  configDir = defaultQuttyConfigDir(),
+): WakeWordConfig {
+  const clean = sanitizeWakeConfig(config);
+  writeJsonAtomicSync(wakeConfigPath(configDir), clean);
+  return clean;
+}
+
+/** Check whether a numeric PID is currently alive on this OS. */
+export function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  if (pid === Deno.pid) return true;
+  if (Deno.build.os === "windows") {
+    try {
+      const out = new Deno.Command("tasklist", {
+        args: ["/FI", `PID eq ${pid}`, "/NH"],
+        stdin: "null",
+        stdout: "piped",
+        stderr: "null",
+      }).outputSync();
+      const text = new TextDecoder().decode(out.stdout);
+      return text.includes(String(pid));
+    } catch {
+      return false;
+    }
+  }
+  try {
+    Deno.kill(pid, "SIGCONT");
+    return true;
+  } catch (e) {
+    // On Unix EPERM means the process exists (owned by another user); ESRCH means dead.
+    if (e instanceof Deno.errors.PermissionDenied) return true;
+    return false;
+  }
+}
+
+/** Read singleton PID lockfile and verify whether that wake daemon process is alive. */
+export function readAliveDaemonPid(
+  configDir = defaultQuttyConfigDir(),
+): number | undefined {
+  try {
+    const text = Deno.readTextFileSync(wakePidPath(configDir)).trim();
+    const pid = Number.parseInt(text, 10);
+    if (Number.isInteger(pid) && pid > 1 && isPidAlive(pid)) return pid;
+  } catch { /* missing */ }
+  return undefined;
+}
+
+/** Acquire exclusive singleton PID lock; returns false if another live daemon already holds it. */
+export function acquireWakeSingletonLock(
+  configDir = defaultQuttyConfigDir(),
+  selfPid = Deno.pid,
+): boolean {
+  const existing = readAliveDaemonPid(configDir);
+  if (existing !== undefined && existing !== selfPid) {
+    return false;
+  }
+  const path = wakePidPath(configDir);
+  const dir = parentDir(path);
+  if (dir) Deno.mkdirSync(dir, { recursive: true });
+  Deno.writeTextFileSync(path, `${selfPid}\n`);
+  return true;
+}
+
+export function releaseWakeSingletonLock(
+  configDir = defaultQuttyConfigDir(),
+  selfPid = Deno.pid,
+): void {
+  try {
+    const text = Deno.readTextFileSync(wakePidPath(configDir)).trim();
+    if (Number.parseInt(text, 10) === selfPid) {
+      Deno.removeSync(wakePidPath(configDir));
+    }
+  } catch { /* already gone */ }
+}
+
+/** Render macOS `launchd` LaunchAgent plist for the always-running Qutty wake daemon. */
+export function renderWakeMacosPlist(opts: {
+  programPath: string;
+  args: readonly string[];
+  logDir: string;
+  label?: string;
+}): string {
+  const label = opts.label ?? "dev.brainwires.qutty.wake";
+  const allArgs = [opts.programPath, ...opts.args]
+    .map((a) => `      <string>${xmlEscape(a)}</string>`)
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>${xmlEscape(label)}</string>
+    <key>ProgramArguments</key>
+    <array>
+${allArgs}
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>${xmlEscape(joinLike(opts.logDir, "wake-daemon.out.log"))}</string>
+    <key>StandardErrorPath</key>
+    <string>${xmlEscape(joinLike(opts.logDir, "wake-daemon.err.log"))}</string>
+  </dict>
+</plist>
+`;
+}
+
+/** Render Linux `systemd --user` unit for the always-running Qutty wake daemon. */
+export function renderWakeLinuxSystemdUnit(opts: {
+  programPath: string;
+  args: readonly string[];
+}): string {
+  const execLine = [opts.programPath, ...opts.args]
+    .map((a) => (/\s/.test(a) ? `"${a.replaceAll('"', '\\"')}"` : a))
+    .join(" ");
+  return `[Unit]
+Description=Qutty Always-On Voice Wake-Word Listener (Singleton)
+After=default.target sound.target
+
+[Service]
+Type=simple
+ExecStart=${execLine}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+/** Render Windows Startup launcher batch file for the singleton wake daemon. */
+export function renderWakeWindowsLauncher(opts: {
+  programPath: string;
+  args: readonly string[];
+}): string {
+  const cmd = `"${opts.programPath}" ${opts.args.join(" ")}`;
+  return `@echo off\r\nstart "" /B ${cmd}\r\n`;
+}
+
+function wakeUnitPaths(
+  platform: "macos" | "linux" | "windows",
+  homeDir: string,
+): string[] {
+  if (platform === "macos") {
+    return [
+      joinLike(
+        homeDir,
+        "Library/LaunchAgents/dev.brainwires.qutty.wake.plist",
+      ),
+    ];
+  }
+  if (platform === "linux") {
+    return [joinLike(homeDir, ".config/systemd/user/qutty-wake.service")];
+  }
+  return [
+    joinLike(
+      homeDir,
+      "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/qutty-wake.cmd",
+    ),
+  ];
+}
+
+function fileExists(path: string): boolean {
+  try {
+    Deno.statSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function wakeDaemonStatus(opts?: {
+  homeDir?: string;
+  configDir?: string;
+  platform?: "macos" | "linux" | "windows";
+}): WakeDaemonStatus {
+  const platform = opts?.platform ?? daemonPlatform();
+  const home = opts?.homeDir?.trim() || defaultHomeDir();
+  const configDir = opts?.configDir ?? defaultQuttyConfigDir();
+  const unitPaths = wakeUnitPaths(platform, home);
+  const installed = unitPaths.length > 0 && unitPaths.every(fileExists);
+  const pid = readAliveDaemonPid(configDir);
+  const running = pid !== undefined;
+  const detail = running
+    ? `Singleton wake listener active (PID ${pid})`
+    : installed
+    ? platform === "macos"
+      ? "macOS LaunchAgent installed (starting on login)"
+      : platform === "linux"
+      ? "Linux systemd --user service installed"
+      : "Windows Startup launcher installed"
+    : "Background listener not installed";
+  return {
+    platform,
+    supported: true,
+    installed,
+    running,
+    ...(pid !== undefined ? { pid } : {}),
+    unitPaths,
+    detail,
+  };
+}
+
+export async function installWakeDaemon(opts?: {
+  homeDir?: string;
+  configDir?: string;
+  platform?: "macos" | "linux" | "windows";
+  programPath?: string;
+  skipOsActivation?: boolean;
+}): Promise<WakeDaemonStatus> {
+  const platform = opts?.platform ?? daemonPlatform();
+  const home = opts?.homeDir?.trim() || defaultHomeDir();
+  const configDir = opts?.configDir ?? defaultQuttyConfigDir();
+  const logDir = joinLike(configDir, "logs");
+  const programPath = opts?.programPath ?? Deno.execPath();
+  const args = [WAKE_DAEMON_ARG];
+  const unitPaths = wakeUnitPaths(platform, home);
+
+  Deno.mkdirSync(logDir, { recursive: true });
+  for (const p of unitPaths) {
+    const dir = parentDir(p);
+    if (dir) Deno.mkdirSync(dir, { recursive: true });
+  }
+
+  if (platform === "macos") {
+    Deno.writeTextFileSync(
+      unitPaths[0],
+      renderWakeMacosPlist({ programPath, args, logDir }),
+    );
+    if (!opts?.skipOsActivation && !opts?.homeDir) {
+      try {
+        await new Deno.Command("launchctl", {
+          args: ["unload", "-w", unitPaths[0]],
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).output();
+      } catch { /* ignore */ }
+      try {
+        await new Deno.Command("launchctl", {
+          args: ["load", "-w", unitPaths[0]],
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).output();
+      } catch { /* best effort */ }
+    }
+  } else if (platform === "linux") {
+    Deno.writeTextFileSync(
+      unitPaths[0],
+      renderWakeLinuxSystemdUnit({ programPath, args }),
+    );
+    if (!opts?.skipOsActivation && !opts?.homeDir) {
+      try {
+        await new Deno.Command("systemctl", {
+          args: ["--user", "daemon-reload"],
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).output();
+        await new Deno.Command("systemctl", {
+          args: ["--user", "enable", "--now", "qutty-wake.service"],
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).output();
+      } catch { /* best effort */ }
+    }
+  } else {
+    Deno.writeTextFileSync(
+      unitPaths[0],
+      renderWakeWindowsLauncher({ programPath, args }),
+    );
+    if (
+      !opts?.skipOsActivation && !opts?.homeDir &&
+      readAliveDaemonPid(configDir) === undefined
+    ) {
+      try {
+        new Deno.Command(programPath, {
+          args,
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).spawn();
+      } catch { /* best effort */ }
+    }
+  }
+  return wakeDaemonStatus({ homeDir: home, configDir, platform });
+}
+
+export async function uninstallWakeDaemon(opts?: {
+  homeDir?: string;
+  configDir?: string;
+  platform?: "macos" | "linux" | "windows";
+  skipOsActivation?: boolean;
+}): Promise<WakeDaemonStatus> {
+  const platform = opts?.platform ?? daemonPlatform();
+  const home = opts?.homeDir?.trim() || defaultHomeDir();
+  const configDir = opts?.configDir ?? defaultQuttyConfigDir();
+  const unitPaths = wakeUnitPaths(platform, home);
+
+  if (platform === "macos" && !opts?.skipOsActivation && !opts?.homeDir) {
+    try {
+      await new Deno.Command("launchctl", {
+        args: ["unload", "-w", unitPaths[0]],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).output();
+    } catch { /* ignore */ }
+  } else if (
+    platform === "linux" && !opts?.skipOsActivation && !opts?.homeDir
+  ) {
+    try {
+      await new Deno.Command("systemctl", {
+        args: ["--user", "disable", "--now", "qutty-wake.service"],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).output();
+    } catch { /* ignore */ }
+  }
+
+  const runningPid = readAliveDaemonPid(configDir);
+  if (runningPid !== undefined && !opts?.skipOsActivation && !opts?.homeDir) {
+    try {
+      Deno.kill(runningPid, "SIGTERM");
+    } catch { /* ignore */ }
+  }
+
+  for (const p of unitPaths) {
+    try {
+      Deno.removeSync(p);
+    } catch { /* already gone */ }
+  }
+  return wakeDaemonStatus({ homeDir: home, configDir, platform });
+}
+
+export function getWakeStateSnapshot(opts?: {
+  homeDir?: string;
+  configDir?: string;
+}): WakeWordStateSnapshot {
+  const configDir = opts?.configDir ?? defaultQuttyConfigDir();
+  return {
+    config: readWakeConfig(configDir),
+    daemon: wakeDaemonStatus(opts),
+  };
+}
+
+/** Write an atomic wake trigger event for Qutty's desktop main process to pick up. */
+export function writeWakeTrigger(
+  event: WakeTriggerEvent,
+  configDir = defaultQuttyConfigDir(),
+): void {
+  writeJsonAtomicSync(wakeTriggerPath(configDir), event);
+}
+
+/** Read a fresh wake trigger event (returns null if missing, invalid, or expired). */
+export function readFreshWakeTrigger(
+  configDir = defaultQuttyConfigDir(),
+  now = Date.now(),
+): WakeTriggerEvent | null {
+  try {
+    const raw = JSON.parse(
+      Deno.readTextFileSync(wakeTriggerPath(configDir)),
+    ) as Partial<WakeTriggerEvent>;
+    if (
+      typeof raw.id !== "string" || typeof raw.triggeredAt !== "number" ||
+      now - raw.triggeredAt > TRIGGER_MAX_AGE_MS
+    ) {
+      return null;
+    }
+    return {
+      id: raw.id,
+      triggeredAt: raw.triggeredAt,
+      phrase: typeof raw.phrase === "string" ? raw.phrase : "",
+      matchedVariant: typeof raw.matchedVariant === "string"
+        ? raw.matchedVariant
+        : "",
+      transcript: typeof raw.transcript === "string" ? raw.transcript : "",
+      remainder: typeof raw.remainder === "string" ? raw.remainder : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Launch or activate Qutty on the host OS when a wake phrase is detected. */
+async function launchOrActivateQutty(): Promise<void> {
+  try {
+    if (Deno.build.os === "darwin") {
+      await new Deno.Command("open", {
+        args: ["-a", "Qutty"],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).output();
+      return;
+    }
+    if (Deno.build.os === "windows") {
+      new Deno.Command(Deno.execPath(), {
+        args: [],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).spawn();
+      return;
+    }
+    new Deno.Command(Deno.execPath(), {
+      args: [],
+      stdin: "null",
+      stdout: "null",
+      stderr: "null",
+    }).spawn();
+  } catch (err) {
+    console.warn("wake-daemon: could not launch Qutty", err);
+  }
+}
+
+/**
+ * Watch `~/.config/qutty/wake-trigger.json` inside Qutty's desktop main process (singleton,
+ * deduplicated by event ID so multiple windows never double-fire).
+ */
+export function startWakeTriggerWatcher(
+  onTrigger: (event: WakeTriggerEvent) => void,
+  configDir = defaultQuttyConfigDir(),
+): () => void {
+  let lastSeenId: string | null = null;
+  const check = () => {
+    const ev = readFreshWakeTrigger(configDir);
+    if (!ev || ev.id === lastSeenId) return;
+    lastSeenId = ev.id;
+    onTrigger(ev);
+  };
+  check();
+  const timer = setInterval(check, WAKE_POLL_MS);
+  return () => clearInterval(timer);
+}
+
+/** Locate Qutty's local Whisper model path (`<app support>/models/ggml-base.en-q5_1.bin`). */
+function findWhisperModelPath(): string | null {
+  const home = defaultHomeDir();
+  const file = WHISPER_BASE_EN.file;
+  const candidates = Deno.build.os === "darwin"
+    ? [
+      joinLike(home, `Library/Application Support/Qutty/models/${file}`),
+      joinLike(
+        home,
+        `Library/Application Support/dev.brainwires.qutty/models/${file}`,
+      ),
+    ]
+    : Deno.build.os === "windows"
+    ? [joinLike(home, `AppData/Roaming/Qutty/models/${file}`)]
+    : [joinLike(home, `.local/share/qutty/models/${file}`)];
+  for (const p of candidates) {
+    if (fileExists(p)) return p;
+  }
+  return null;
+}
+
+/** Open the bundled native `rullama-audio-ffi` library if present. */
+function openAudioLib(): AudioLib | null {
+  const home = defaultHomeDir();
+  const supportDir = Deno.build.os === "darwin"
+    ? joinLike(home, "Library/Application Support/Qutty")
+    : Deno.build.os === "windows"
+    ? joinLike(home, "AppData/Roaming/Qutty")
+    : joinLike(home, ".local/share/qutty");
+  let bundled: string | null = null;
+  try {
+    bundled = bundledLibraryPath(AUDIO_LIB_NAME);
+  } catch { /* standalone without runtime bundle metadata */ }
+  const candidates = audioLibCandidates({
+    os: Deno.build.os,
+    env: Deno.env.get("QUTTY_AUDIO_LIB") || undefined,
+    bundled,
+    appSupportDir: supportDir,
+  });
+  for (const path of candidates) {
+    if (!fileExists(path)) continue;
+    try {
+      const dl = Deno.dlopen(path, AUDIO_SYMBOLS);
+      return new AudioLib(dl.symbols);
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
+/**
+ * Standalone singleton wake-word daemon loop (`qutty --qutty-wake-daemon`).
+ * Captures short local speech bursts gated by WebRTC VAD, transcribes offline via Whisper,
+ * matches against the user's custom phrase, writes the trigger event, and launches/focuses Qutty.
+ */
+export async function runStandaloneWakeDaemon(
+  configDir = defaultQuttyConfigDir(),
+): Promise<void> {
+  if (!acquireWakeSingletonLock(configDir)) {
+    // Another singleton wake listener is already active — exit cleanly.
+    return;
+  }
+  let stopping = false;
+  const cleanup = () => {
+    stopping = true;
+    releaseWakeSingletonLock(configDir);
+  };
+  try {
+    Deno.addSignalListener("SIGTERM", cleanup);
+    Deno.addSignalListener("SIGINT", cleanup);
+  } catch { /* Windows signal subset */ }
+
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  let lib: AudioLib | null = null;
+  let lastTriggerAt = 0;
+
+  try {
+    while (!stopping) {
+      const cfg = readWakeConfig(configDir);
+      if (!cfg.enabled) {
+        await sleep(2_000);
+        continue;
+      }
+      if (!lib) lib = openAudioLib();
+      const modelPath = findWhisperModelPath();
+      if (!lib || !modelPath) {
+        await sleep(5_000);
+        continue;
+      }
+      try {
+        // Short VAD-gated listen window (2.8s); if speech detected, transcribe locally & check wake phrase.
+        if (!lib.modelLoaded()) lib.loadModel(modelPath);
+        if (lib.state() !== CaptureState.idle) lib.cancel();
+        lib.startCapture();
+        let sawSpeech = false;
+        const startAt = Date.now();
+        while (!stopping && Date.now() - startAt < 2_800) {
+          if (lib.level() > 0.08) sawSpeech = true;
+          if (lib.state() === CaptureState.error) break;
+          await sleep(60);
+        }
+        if (!sawSpeech || stopping) {
+          lib.cancel();
+          await sleep(250);
+          continue;
+        }
+        lib.stopCapture();
+        const deadline = Date.now() + 30_000;
+        while (!stopping && lib.state() === CaptureState.transcribing) {
+          if (Date.now() > deadline) {
+            lib.cancel();
+            break;
+          }
+          await sleep(50);
+        }
+        if (
+          stopping || lib.state() === CaptureState.idle ||
+          lib.state() === CaptureState.error
+        ) {
+          continue;
+        }
+        const transcript = lib.take();
+        const match = matchWakePhrase(transcript, cfg);
+        if (match.matched && Date.now() - lastTriggerAt > 2_500) {
+          lastTriggerAt = Date.now();
+          writeWakeTrigger({
+            id: `wake-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            triggeredAt: Date.now(),
+            phrase: cfg.phrase,
+            matchedVariant: match.matchedVariant,
+            transcript: transcript.trim(),
+            remainder: cfg.autoSubmitCommand ? match.remainder : "",
+          }, configDir);
+          if (cfg.launchAppOnWake) {
+            await launchOrActivateQutty();
+          }
+        }
+      } catch {
+        await sleep(1_500);
+      }
+    }
+  } finally {
+    releaseWakeSingletonLock(configDir);
+  }
+}

@@ -38,6 +38,7 @@ import {
 } from "../../lib/voice/voices.ts";
 import { ApiKeyField } from "./api-key-field.tsx";
 import { SettingsGroup } from "../settings-ui.tsx";
+import { WakeWordSetupCard } from "../wake-word-setup.tsx";
 import {
   isCloudEngine,
   PTT_KEYS,
@@ -883,6 +884,12 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
           checked={settings.dictate}
           onChange={(dictate) => onChange({ dictate })}
         />
+      </SettingsGroup>
+      <SettingsGroup
+        title="Always-On Wake Word (Singleton Listener)"
+        testid="voice-wake-section"
+      >
+        <WakeWordSetupCard voice={voice} variant="settings" />
       </SettingsGroup>
     </div>
   );

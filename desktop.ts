@@ -65,6 +65,19 @@ import {
   fileUrlToLocalPath,
   openLocalFile,
 } from "./desktop/open-file.ts";
+import {
+  runStandaloneWakeDaemon,
+  startWakeTriggerWatcher,
+  WAKE_DAEMON_ARG,
+} from "./desktop/wake-daemon.ts";
+import { emitWakeTrigger } from "./desktop/voice.ts";
+
+// Headless singleton OS wake-word daemon mode (`qutty --qutty-wake-daemon`).
+// Runs with zero GUI window and exits cleanly if another singleton listener is already active.
+if (Deno.args.includes(WAKE_DAEMON_ARG)) {
+  await runStandaloneWakeDaemon();
+  Deno.exit(0);
+}
 
 // The Windows jump list's clicks (desktop/jump-list.ts): a task that started the app is delivered
 // as soon as something listens, so listen before anything else.
@@ -99,6 +112,12 @@ if (!app.sidecarChild) {
   // `session` extension follows the windows opened from now on, these were open before.
   for (const w of app.windows.list()) focusKeeper.follow(w.id, w.window);
   trayMode.install(app, workspaces);
+  // Singleton main-process wake trigger watcher: brings Qutty forward (reopening a window if
+  // none are open) and delivers the wake event once across all open windows.
+  startWakeTriggerWatcher((ev) => {
+    dockReopenWindow(workspaces, app.windows);
+    emitWakeTrigger(ev);
+  });
   // Qutty as the web browser (`desktop.app.webBrowser`) and default document opener: an http(s)
   // link opens in a web tile; a local `file://` URL or CLI/second-instance file path opens in a
   // built-in editor tile of the window used last, or a new window (desktop/open-url.ts,
