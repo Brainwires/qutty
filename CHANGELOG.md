@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.0-alpha.3 — 2026-12-20
+
+- **Coding Tile Startup Dialog Harness Selector & Folder Picker (#193):**
+  - Added a **Harness** dropdown (`Claude Code`, `Codex`, `Antigravity`,
+    `Gemini CLI`, `OpenCode`, `Goose`, `Aider`, `Ollama`, `Anthropic API` when
+    configured, and enabled custom ACP providers) directly inside
+    `AgentLaunchDialog` (`app/agent-tile.tsx`, `app/use-agent-tiles.tsx`,
+    `lib/agent/tile.ts`).
+  - Switching harnesses updates the dialog title live, filters **Presets** to
+    that harness, refreshes **Resume a past session**, and remembers the last
+    selected harness for generic Start Hub → **Coding Agent** launches.
+  - Added a native **Browse…** folder picker button beside the **Working
+    folder** field on desktop.
+
 ## 1.0.0-alpha.2 — 2026-12-20
 
 - **Coding Tile Studio-Salvage Wave (#192):**
