@@ -1,5 +1,67 @@
 # Changelog
 
+## 1.0.0-beta.1 — 2026-12-21
+
+- **Live Runtime Wiring for Beta.1 (#195):**
+  - **Persistent Private RAG Disk Store & Hub MCP Bridge (`desktop/rag.ts`,
+    `desktop/hub.ts`, `lib/hub/tools.ts`, `app/agent-env-panel.tsx`):** Persists
+    indexed Private RAG documents to `~/.config/qutty/rag-index.json`, adds
+    native local file import (`Browse…`), and exposes live indexed docs to every
+    Coding harness via Hub MCP (`rag_search`, `rag_list_docs`, `rag_add_doc`).
+  - **External MCP Harness Auto-Sync & Live Policy Gate (`desktop/mcp-sync.ts`,
+    `desktop/hub.ts`, `lib/hub/tools.ts`, `app/agent-env-panel.tsx`):** Syncs
+    Qutty-managed MCP servers to Claude Code (`~/.claude.json`), Gemini CLI
+    (`~/.gemini/settings.json`), OpenCode (`~/.config/opencode/opencode.json`),
+    and Codex (`~/.codex/config.toml`) while preserving user-managed entries;
+    enforces live per-server read-only, path-glob, and sliding 60s rate limits
+    with persisted tool audit logging.
+  - **Qutty Remote E2EE Relay & Leader Hub Sync (`desktop/remote-client.ts`,
+    `desktop/qutty-remote.ts`, `tools/qutty-remote-relay/server.ts`,
+    `app/remote-modal.tsx`):** Live outbound AES-256-GCM/HKDF-SHA256 encrypted
+    WebSocket relay client plus paired Bearer-token Leader Hub HTTP sync
+    (`/api/hub/sync`, `/api/hub/tiles`, `/api/hub/tiles/prompt`).
+  - **Headless Background Cron Scheduler & OS Daemon Generator
+    (`desktop/scheduler.ts`, `desktop/agent-tools.ts`,
+    `app/workflows-modal.tsx`):** Runs recurring tasks using official
+    non-interactive CLI modes, persists `~/.config/qutty/schedules.json`, and
+    generates/installs macOS `launchd` agents and Linux `systemd --user` timers.
+- **Docker / Podman Desktop Workbench Overhaul (#195):**
+  - Upgraded **Containers & Ports** into a full Docker Desktop-class workbench
+    supporting **Docker Desktop**, standalone **Docker Engine** (Linux/systemd,
+    Colima, OrbStack, Lima, Rancher Desktop), and **Podman** with sidebar
+    navigation (**Containers**, **Images**, **Volumes**, **Networks**,
+    **Compose**, **Builds & Disk**, **Registry / Hub**, **Listening Ports**),
+    live CPU/RAM/disk telemetry, Docker Context switching, container detail
+    inspector (Logs, Inspect, Stats, Diff, Image Layers), Run New Container
+    modal, and 1-click shell/Web Tile launchers.
+- **Database Explorer — DBeaver Productivity Suite (#195):**
+  - Added schema-aware **SQL Autocomplete** (`Ctrl+Space` & `table.`/`alias.`
+    dot-completion), **Statement-at-Cursor (`⌘Enter`)** vs **Run Script
+    (`⌘⇧Enter`)**, interactive **SVG ER Diagram + Mermaid ERD export (`ERD`
+    tab)**, **Vertical Record View (`Grid / Record`) + Foreign-Key Jump**,
+    **Column Statistics (`Col Stats`) + Copy `IN (...)`**, **CSV/JSON Data
+    Import Wizard**, **Multi-AND filter stacking**, and **DuckDB** engine
+    support.
+- **Companion, Voice, Coding & Workspace UX Polish (#195):**
+  - **Companion Quick Minimize to Tab Bar:** Drag Companion onto the tab bar
+    (live drop-target highlight) or click the new top-right `–` minimize button
+    on the roomier glass card; adds a right-justified square tab-bar restore
+    button displaying a live mini avatar of the current Companion.
+  - **Last Instantiated Coding Tile Default:** New generic Coding tiles now
+    default to the last instantiated Coding harness (including custom ACP
+    providers) rather than hardcoding Claude Code.
+  - **Voice Dictation UX & macOS Hotkey Fix:** Replaced macOS-colliding `⌘⇧M`
+    with `⌘⇧K` (Hold-to-Talk) and active `⌘⇧D` (Hold-to-Dictate) with a
+    first-use confirmation prompt and interactive 1-click **Download model** /
+    **Voice Settings…** error card.
+  - **Tab Placement, Prompt Library Modal, Start Hub & Folder Pickers:** Added
+    **Settings → Tiles → Tab Bar → New tabs open at** (`Left`,
+    `Next to
+    current`, `Right`), replaced cramped saved/history popovers
+    with a spacious searchable modal, aligned/widened Start Hub cards & pills,
+    and added immediate startup folder-picker modals + native **Browse…**
+    buttons to **Denext IDE** and **Test Runner**.
+
 ## 1.0.0-alpha.3 — 2026-12-20
 
 - **Coding Tile Startup Dialog Harness Selector & Folder Picker (#193):**
