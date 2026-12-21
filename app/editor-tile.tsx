@@ -327,8 +327,9 @@ export function EditorTileBody(props: EditorTileProps) {
       queueMicrotask(() => {
         el.focus();
         el.setSelectionRange(offset, offset);
-        // Approximate line height scroll centering (12.5px * 1.5 = 18.75px).
-        const targetTop = Math.max(0, (line - 6) * 18.75);
+        // Scale scroll centering with the editor's computed line height (follows --ui-scale).
+        const lh = parseFloat(getComputedStyle(el).lineHeight) || 18.75;
+        const targetTop = Math.max(0, (line - 6) * lh);
         el.scrollTop = targetTop;
         if (highlightRef.current) highlightRef.current.scrollTop = el.scrollTop;
         if (gutterRef.current) gutterRef.current.scrollTop = el.scrollTop;
@@ -1138,7 +1139,8 @@ export function EditorTileBody(props: EditorTileProps) {
     if (el) {
       el.focus();
       el.setSelectionRange(m.start, m.end);
-      el.scrollTop = Math.max(0, (m.line - 6) * 18.75);
+      const lh = parseFloat(getComputedStyle(el).lineHeight) || 18.75;
+      el.scrollTop = Math.max(0, (m.line - 6) * lh);
       syncScroll(el);
     }
   };

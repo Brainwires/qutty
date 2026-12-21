@@ -148,3 +148,61 @@ Deno.test("styles.css: the first paint is the Default size, and the chrome follo
     "WebIcon SVGs scale with --ui-scale",
   );
 });
+
+Deno.test("styles.css: tool tiles, dialogs, and chrome scale font sizes with --ui-scale", () => {
+  // Every tool tile body & modal must respond to Settings → Appearance → Interface size
+  // (`--ui-scale`), never hardcoding raw px font sizes.
+  for (
+    const sel of [
+      ".denext-tile-body",
+      ".denext-tab,",
+      ".tests-tile-body",
+      ".api-tile",
+      ".db-tile",
+      ".ctr-tile",
+      ".jup-tile",
+      ".cs-modal",
+      ".frw-modal",
+    ]
+  ) {
+    const idx = CSS.indexOf(sel);
+    assert(idx >= 0, `expected selector ${sel} in public/styles.css`);
+    const block = CSS.slice(idx, CSS.indexOf("}", idx));
+    if (block.includes("font-size:")) {
+      assert(
+        block.includes("var(--ui-scale)"),
+        `${sel} font-size must scale with --ui-scale`,
+      );
+    }
+  }
+
+  // Regression guard: only SVG-viewBox companion glyphs and fixed avatar circles may use raw px
+  // font sizes in public/styles.css.
+  const ALLOWED_RAW_PX = [
+    ".companion-overlay .companion-avatar .companion-exclaim",
+    ".companion-overlay .companion-avatar .companion-zs text",
+    ".agent-head-avatar.is-big",
+  ];
+  const violations: string[] = [];
+  const lines = CSS.split("\n");
+  let curSel = "";
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.includes("{") && !l.trimStart().startsWith("/*")) {
+      curSel = l.split("{")[0].trim();
+    }
+    const allowed = ALLOWED_RAW_PX.some((s) => curSel.includes(s));
+    if (
+      !allowed &&
+      /^\s*font-size\s*:\s*[\d.]+px\b/.test(l)
+    ) {
+      violations.push(`L${i + 1} (${curSel}): ${l.trim()}`);
+    }
+    if (l.includes("}")) curSel = "";
+  }
+  assertEquals(
+    violations,
+    [],
+    `Found unscaled font-size px rules:\n${violations.slice(0, 20).join("\n")}`,
+  );
+});
