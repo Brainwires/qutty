@@ -13849,7 +13849,7 @@ textarea.agent-input::placeholder {
   display: flex;
 }
 .editor-sidebar {
-  width: 210px;
+  width: min(calc(210px * var(--ui-scale)), 36%);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -16969,7 +16969,7 @@ textarea.agent-input::placeholder {
   font-size: calc(12.5px * var(--ui-scale));
 }
 .api-sidebar {
-  width: 220px;
+  width: min(calc(220px * var(--ui-scale)), 36%);
   flex: none;
   border-right: 1px solid var(--line);
   display: flex;
@@ -17773,7 +17773,7 @@ textarea.agent-input::placeholder {
   font-size: calc(11.5px * var(--ui-scale));
 }
 .db-sidebar {
-  width: 248px;
+  width: min(calc(248px * var(--ui-scale)), 38%);
   flex: none;
   border-right: 1px solid var(--line);
   display: flex;
@@ -18479,7 +18479,7 @@ textarea.agent-input::placeholder {
   overflow: hidden;
 }
 .ctr-sidebar {
-  width: 184px;
+  width: min(calc(184px * var(--ui-scale)), 34%);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -18552,7 +18552,7 @@ textarea.agent-input::placeholder {
   border-radius: 6px;
 }
 .ctr-nav-ico {
-  width: 16px;
+  width: calc(16px * var(--ui-scale));
   text-align: center;
   opacity: 0.85;
 }
