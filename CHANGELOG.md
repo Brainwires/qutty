@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.0.0-beta.3 — 2026-12-21
+
+- **Termius-Parity SSH & Remote Suite (#198–#206, #207):**
+  - Added full Termius-parity features across SSH & Remote Connections: reusable
+    command **Snippets** with `{{var}}` templating and multi-host cluster run,
+    **Mosh**, **Serial**, and **Telnet** transports, **Dual-Pane SFTP** with
+    interactive `chmod` permissions and transfer queue, hierarchical **Host
+    Groups / Folders**, **FIDO2 / Hardware Security Key** (`ed25519-sk` /
+    `ecdsa-sk`) & SSH identity management, automatic **CLI / Cloud Host
+    Discovery**, and interactive **`known_hosts` Manager**.
+- **Print & Share Across Documents, Reader View, Notebooks & Web Pages (#208):**
+  - Added clean printable HTML generation (`lib/document/print-share.ts`,
+    `app/share-menu.tsx`), native print (`Cmd+P` / `Shell → Print…`), standalone
+    HTML export, Markdown link copy, mailto share, and Web Share API across
+    Editor tiles, Reader View, Jupyter Notebooks, and Web Pages.
+- **Urgent Companion & macOS Wake-Daemon Fixes (#208):**
+  - Fixed Companion mini-avatars rendering as black silhouettes with hollow eye
+    sockets and stray thought dots in First-Run Wizard Step 4 and the minimized
+    tab-bar restore button.
+  - Fixed macOS `launchd` wake-word LaunchAgent relaunch loop: guarded
+    `installWakeDaemon()` against `.app/Contents/MacOS/` GUI bundles, switched
+    `KeepAlive` to crash-only (`SuccessfulExit: false`) with `ThrottleInterval`,
+    added automatic startup cleanup of legacy `beta.2` plists, and added an
+    in-process singleton wake listener across all open windows.
+- **Qutty Mobile (iOS & Android Capacitor 8 + Denext OTA + Fastlane CI)
+  (#209–#211, #213):**
+  - Added isolated Capacitor 8 mobile shell in `mobile/` (`org.qutty.Qutty`, iOS
+    SPM + Android Gradle, 12 native plugins, dark icons & splash from
+    `icons/source.png`, valid `PrivacyInfo.xcprivacy`), `DenextOta` live UI
+    updates with native SHA-256 fingerprint gate, touch-first **Qutty Mobile**
+    remote UI, and Fastlane CI pipelines in `release.yml` & `mobile-release.yml`
+    routed via Fleet runners.
+
 ## 1.0.0-beta.2 — 2026-12-21
 
 - **Step-by-Step First-Run Config Wizard (#196, #197):**
