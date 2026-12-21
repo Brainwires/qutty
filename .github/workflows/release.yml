@@ -28,6 +28,9 @@ on:
       - scripts/package-linux.ts
       - scripts/build-audio-lib.ts
       - denext.config.ts
+      - mobile/capacitor.config.json
+      - mobile/package.json
+      - mobile/fastlane/**
   workflow_dispatch:
     inputs:
       signing_check:
@@ -73,9 +76,9 @@ jobs:
           # check alone when it is asked for.
           jobs: >-
             ${{ github.event_name == 'push'
-            && 'build_arm64=macos-arm64@macos-15 build_x86_64=macos-x64@macos-15-intel linux_x86_64=linux-x64@ubuntu-24.04 release=linux-x64@ubuntu-latest'
+            && 'build_arm64=macos-arm64@macos-15 build_x86_64=macos-x64@macos-15-intel linux_x86_64=linux-x64@ubuntu-24.04 mobile_android=linux-x64@ubuntu-24.04 release=linux-x64@ubuntu-latest'
             || inputs.signing_check && 'signing_check=macos-arm64@macos-15'
-            || 'linux_x86_64=linux-x64@ubuntu-24.04' }}
+            || 'linux_x86_64=linux-x64@ubuntu-24.04 mobile_android=linux-x64@ubuntu-24.04' }}
           vars: ${{ toJSON(vars) }}
 
   build:
@@ -507,10 +510,197 @@ jobs:
           # A dry run's packages are for inspection only.
           retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
 
+  # Best-effort iOS mobile release (TestFlight for pre-releases, App Store for stable tags).
+  # Uses GitHub's `macos-15` (which preinstalls full Xcode + iOS SDK) until full Xcode.app is
+  # provisioned inside the self-hosted `ci-mac` Fleet VM (tracked in #212).
+  # Falls back to an unsigned verification `.ipa` when store secrets are not configured yet.
+  mobile_ios:
+    name: Build iOS (Fastlane)
+    needs: runners
+    if: ${{ !cancelled() && !inputs.signing_check }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      DENEXT_CLI: deno run -A --node-modules-dir=none jsr:@denext/denext@^4.32.1/cli
+      DENEXT_APP_DIR: ..
+      FASTLANE_SKIP_UPDATE_CHECK: "1"
+      FASTLANE_HIDE_CHANGELOG: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Version & Xcode toolchain
+        id: version
+        run: |
+          set -eu
+          VERSION="$(deno eval 'console.log(JSON.parse(Deno.readTextFileSync("deno.json")).version)')"
+          # Apple CFBundleShortVersionString / MARKETING_VERSION must be strictly numeric (X.Y.Z).
+          IOS_VERSION="${VERSION%%-*}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "ios_version=${IOS_VERSION}" >> "$GITHUB_OUTPUT"
+          case "$VERSION" in
+            *-*) echo "lane=beta" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "lane=release" >> "$GITHUB_OUTPUT" ;;
+          esac
+          if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install Capacitor packages
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/deno/denext-deno/fastlane
+          key: denext-fastlane-${{ runner.os }}-${{ runner.arch }}-87ac5c698faa3ea5
+
+      - name: Build & ship iOS (TestFlight / App Store, or unsigned verify)
+        working-directory: mobile
+        env:
+          VERSION: ${{ steps.version.outputs.ios_version }}
+          LANE: ${{ steps.version.outputs.lane }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID || secrets.NOTARY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID || secrets.NOTARY_ISSUER }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY || secrets.NOTARY_KEY_P8 }}
+          DENEXT_IOS_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -eu
+          if [ "${GITHUB_EVENT_NAME}" = push ] && [ -n "${DENEXT_IOS_TEAM}" ] && [ -n "${APP_STORE_CONNECT_API_KEY_KEY_ID}" ] && [ -n "${APP_STORE_CONNECT_API_KEY_KEY}" ]; then
+            $DENEXT_CLI fastlane ios "$LANE" "version_name:${VERSION}"
+          else
+            echo "::notice::iOS store secrets not configured (or dry run); building unsigned verification .ipa."
+            $DENEXT_CLI mobile build ios --dir . --app .. --unsigned --version-name "$VERSION"
+          fi
+
+  # Best-effort Android mobile release (Play Internal for pre-releases, Play Production for stable
+  # tags + signed `.apk` on GitHub Release) via Fleet Linux runner (`biscuits`, fallback `ubuntu-24.04`).
+  mobile_android:
+    name: Build Android (Fastlane)
+    needs: runners
+    if: ${{ !cancelled() && !inputs.signing_check }}
+    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').mobile_android || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    env:
+      DENEXT_CLI: deno run -A --node-modules-dir=none jsr:@denext/denext@^4.32.1/cli
+      DENEXT_APP_DIR: ..
+      FASTLANE_SKIP_UPDATE_CHECK: "1"
+      FASTLANE_HIDE_CHANGELOG: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Version
+        id: version
+        run: |
+          set -eu
+          VERSION="$(deno eval 'console.log(JSON.parse(Deno.readTextFileSync("deno.json")).version)')"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          case "$VERSION" in
+            *-*) echo "lane=beta" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "lane=release" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Ensure Android SDK is available
+        run: |
+          set -eu
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/platforms" ]; then
+            echo "Using preinstalled ANDROID_HOME=${ANDROID_HOME}"
+            exit 0
+          fi
+          SDK_DIR="${HOME}/.local/share/qutty-android-sdk"
+          mkdir -p "${SDK_DIR}/cmdline-tools"
+          if [ ! -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            curl -fsSL -o "${RUNNER_TEMP}/cmdline-tools.zip" \
+              "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            unzip -q -o "${RUNNER_TEMP}/cmdline-tools.zip" -d "${SDK_DIR}/cmdline-tools"
+            rm -rf "${SDK_DIR}/cmdline-tools/latest"
+            mv "${SDK_DIR}/cmdline-tools/cmdline-tools" "${SDK_DIR}/cmdline-tools/latest"
+            rm -f "${RUNNER_TEMP}/cmdline-tools.zip"
+          fi
+          export ANDROID_HOME="${SDK_DIR}"
+          export ANDROID_SDK_ROOT="${SDK_DIR}"
+          yes | "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Install Capacitor packages
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/deno/denext-deno/fastlane
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: denext-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/android/variables.gradle', 'mobile/package.json') }}
+          restore-keys: |
+            denext-android-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build & ship Android (Play Store + release APK)
+        working-directory: mobile
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          LANE: ${{ steps.version.outputs.lane }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DENEXT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          DENEXT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          DENEXT_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.SUPPLY_JSON_KEY_DATA }}
+        run: |
+          set -eu
+          mkdir -p ../release
+          if [ "${GITHUB_EVENT_NAME}" = push ] && [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${SUPPLY_JSON_KEY_DATA}" ]; then
+            (umask 077 && echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.jks")
+            export DENEXT_ANDROID_KEYSTORE="$RUNNER_TEMP/upload.jks"
+            $DENEXT_CLI fastlane android "$LANE" "version_name:${VERSION}"
+            $DENEXT_CLI mobile build android --dir . --app .. --release --apk --skip-export --version-name "$VERSION"
+            APK="$(ls -t dist/mobile/android/*.apk | head -n 1)"
+            cp "$APK" "../release/Qutty-${VERSION}-android.apk"
+          else
+            echo "::notice::Android signing/Play secrets not configured (or dry run); building unsigned verification .apk."
+            $DENEXT_CLI mobile build android --dir . --app .. --release --apk --version-name "$VERSION"
+            APK="$(ls -t dist/mobile/android/*.apk | head -n 1)"
+            cp "$APK" "../release/Qutty-${VERSION}-android-unsigned.apk"
+          fi
+          (cd ../release && for f in *.apk; do sha256sum "$f" > "$f.sha256"; done)
+
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qutty-android
+          path: release/
+          if-no-files-found: warn
+          retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
+
   release:
     name: Publish GitHub release
-    needs: [runners, build, linux]
-    # Tags only, once both macOS apps are built; Linux is best-effort (see the top).
+    needs: [runners, build, linux, mobile_ios, mobile_android]
+    # Tags only, once both macOS apps are built; Linux & mobile are best-effort.
     if: always() && github.event_name == 'push' && needs.build.result == 'success'
     runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').release || 'ubuntu-latest' }}
     timeout-minutes: 15

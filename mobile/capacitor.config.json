@@ -1,0 +1,24 @@
+{
+  "appId": "org.qutty.Qutty",
+  "appName": "Qutty",
+  "webDir": "../out",
+  "ios": {
+    "contentInset": "automatic",
+    "backgroundColor": "#0b1116",
+    "scheme": "Qutty"
+  },
+  "android": {
+    "backgroundColor": "#0b1116",
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchAutoHide": false,
+      "backgroundColor": "#0b1116",
+      "showSpinner": false
+    },
+    "Keyboard": {
+      "resizeOnFullScreen": true
+    }
+  }
+}

@@ -1,0 +1,12 @@
+# denext-fastlane-template: 1 sha256=149901a7db01fbb64eb86a579c38b7c76136d8c1e8629a0158f449623d700526
+# Written by `denext mobile add fastlane`. `denext fastlane …` runs denext's own pinned fastlane
+# (installed on first use; no Ruby setup) and does not read this file. It is for running fastlane
+# through your own Ruby instead, which fastlane plugins need: `bundle install` (commit
+# Gemfile.lock), then `bundle exec fastlane …`.
+source "https://rubygems.org"
+
+gem "fastlane", "~> 2.240"
+
+# `bundle exec fastlane add_plugin <name>` records plugins in fastlane/Pluginfile.
+plugins_path = File.join(File.dirname(__FILE__), "fastlane", "Pluginfile")
+eval_gemfile(plugins_path) if File.exist?(plugins_path)

@@ -1,0 +1,19 @@
+# denext-fastlane-template: 1 sha256=a8e8eab764d68318d7244fd88e97cedd6b908831625455f54ec70795b6f353a3
+# Written by `denext mobile add fastlane`: what fastlane generates on every run.
+report.xml
+README.md
+Preview.html
+test_output/
+screenshots/**/*.png
+# Credentials belong in the environment (CI secrets); never commit a key file.
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+*.jks
+*.keystore
+# Play Console service-account keys (supply's json_key_file) are JSON; nothing fastlane needs
+# committed here is.
+*.json
+.env
+.env.*

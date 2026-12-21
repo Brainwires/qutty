@@ -29,6 +29,8 @@
     "tests/fixtures/skins/**",
     // site/ is qutty.org, its own Denext app with its own deno.json and CI job.
     "site/**",
+    // mobile/ is Qutty's Capacitor + Fastlane iOS/Android shell (separate npm/Xcode/Gradle project).
+    "mobile/**",
     // The test look's files (look.css, SVGs) are data the looks tests read from disk.
     "tests/fixtures/looks/**"
   ],

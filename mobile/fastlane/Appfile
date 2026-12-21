@@ -1,0 +1,23 @@
+# denext-fastlane-template: 1 sha256=6641310e3e68529275c4b407377b4da74ffa4c6d85ea7936111ac9ec687dfd2f
+# Written by `denext mobile add fastlane`: who the app is. Identifiers only: every
+# credential comes from the environment (a CI secret, or your shell), never from this file.
+
+# The base app's bundle id / package name (capacitor.config appId; `denext mobile doctor
+# --release` reports a mismatch). A flavor build carries its own id (denext.config
+# mobile.flavors), which the lanes read from the build itself.
+app_identifier("org.qutty.Qutty")
+package_name("org.qutty.Qutty")
+
+# An environment variable, nil when unset or empty (an unset CI secret is an empty string).
+env = ->(name) { ENV[name].to_s.empty? ? nil : ENV[name] }
+
+# Apple: the Developer Portal team and, when it differs, the App Store Connect team.
+apple_team = env.call("DENEXT_IOS_TEAM") || env.call("APPLE_TEAM_ID")
+team_id(apple_team) if apple_team
+itc_team_id(env.call("FASTLANE_ITC_TEAM_ID")) if env.call("FASTLANE_ITC_TEAM_ID")
+apple_id(env.call("FASTLANE_APPLE_ID")) if env.call("FASTLANE_APPLE_ID")
+
+# Google Play: the service-account key file. In CI set SUPPLY_JSON_KEY_DATA (the key's
+# contents) instead, which supply reads itself.
+play_key = env.call("SUPPLY_JSON_KEY") || env.call("DENEXT_PLAY_SERVICE_ACCOUNT")
+json_key_file(play_key) if play_key && !env.call("SUPPLY_JSON_KEY_DATA")

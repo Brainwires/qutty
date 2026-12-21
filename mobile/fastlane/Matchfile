@@ -1,0 +1,15 @@
+# denext-fastlane-template: 1 sha256=fff4b43ad9081e03cd30092f110c5a23ef243238d8c4e2c6cf7645390b7f27dc
+# Written by `denext mobile add fastlane`. match keeps the team's distribution certificate
+# (and an App Store profile per app id) in one encrypted store that every machine and CI share.
+#
+# Create it once, from a Mac with access to the Apple account:
+#   MATCH_GIT_URL=… denext fastlane match appstore
+# The iOS lanes then run match read-only before each build whenever MATCH_GIT_URL (or
+# MATCH_STORAGE_MODE) is set, so the build signs with that certificate instead of minting a new
+# one. The passphrase is MATCH_PASSWORD; a private git store over HTTPS takes
+# MATCH_GIT_BASIC_AUTHORIZATION (base64 of "user:token"). None of them belongs in this file.
+
+git_url(ENV["MATCH_GIT_URL"]) unless ENV["MATCH_GIT_URL"].to_s.empty?
+storage_mode(ENV["MATCH_STORAGE_MODE"].to_s.empty? ? "git" : ENV["MATCH_STORAGE_MODE"])
+type("appstore")
+app_identifier(["org.qutty.Qutty"])

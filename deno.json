@@ -20,6 +20,12 @@
     "audio:lib": "deno run -A scripts/build-audio-lib.ts",
     "relay:build": "cargo build --release --locked --manifest-path tools/qutty-relay/Cargo.toml",
     "relay:build:linux": "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --locked --manifest-path tools/qutty-relay/Cargo.toml --target x86_64-unknown-linux-musl",
+    "mobile:sync": "deno task export && deno run -A jsr:@denext/denext@^4.32.1/cli ota manifest out --native-fingerprint auto --dir mobile && cd mobile && npx cap sync",
+    "mobile:assets": "deno run -A jsr:@denext/denext@^4.32.1/cli mobile assets --dir mobile --icon icons/source.png --background-color '#0b1116' --dark-background-color '#0b1116'",
+    "mobile:fingerprint": "deno run -A jsr:@denext/denext@^4.32.1/cli mobile fingerprint --dir mobile --write",
+    "mobile:doctor": "deno run -A jsr:@denext/denext@^4.32.1/cli mobile doctor --dir mobile --store --release",
+    "mobile:ios": "DENEXT_APP_DIR=.. deno run -A jsr:@denext/denext@^4.32.1/cli fastlane --cwd mobile ios build",
+    "mobile:android": "DENEXT_APP_DIR=.. deno run -A jsr:@denext/denext@^4.32.1/cli fastlane --cwd mobile android build",
     "fallow": "fallow dead-code -q && fallow dupes -q && fallow health -q --min-score 85"
   },
   "allowScripts": {
@@ -97,11 +103,13 @@
     ],
     "exclude": [
       "vendor/",
-      "site/"
+      "site/",
+      "mobile/"
     ]
   },
   "exclude": [
-    ".deno/"
+    ".deno/",
+    "mobile/"
   ],
   "desktop": {
     "app": {
@@ -113,6 +121,7 @@
     "exclude": [
       "vendor/",
       "site/",
+      "mobile/",
       "resources/blocklists/"
     ]
   },

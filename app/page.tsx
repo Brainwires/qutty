@@ -1,7 +1,7 @@
 // The only route. A Server Component shell (pre-rendered into the static export) around the
 // workspace island, which is where everything interactive lives.
 import type { PageProps } from "denext/server";
-import { Workspace } from "./workspace.tsx";
+import { WorkspaceRoot } from "./mobile-gate.tsx";
 import { FRAME_SRC } from "../lib/web/url.ts";
 
 export const metadata = { title: "Qutty" };
@@ -20,5 +20,5 @@ export const csp = {
 };
 
 export default function Home(_props: PageProps) {
-  return <Workspace />;
+  return <WorkspaceRoot />;
 }
