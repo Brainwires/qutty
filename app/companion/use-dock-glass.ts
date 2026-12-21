@@ -169,7 +169,7 @@ function partBoxes(
     const r = toBox(e.getBoundingClientRect());
     if (e.classList.contains("squash")) {
       boxes.push({
-        left: r.left - 8,
+        left: r.left - 4,
         top: r.top - 4,
         right: r.right,
         bottom: r.bottom,
@@ -177,7 +177,7 @@ function partBoxes(
       const beadBox = restingBeadBox(e, origin);
       if (beadBox) {
         boxes.push({
-          left: beadBox.left - 8,
+          left: beadBox.left - 4,
           top: beadBox.top - 4,
           right: beadBox.right,
           bottom: beadBox.bottom,
@@ -187,7 +187,7 @@ function partBoxes(
       boxes.push({
         left: r.left,
         top: r.top - 4,
-        right: r.right + 6,
+        right: r.right,
         bottom: r.bottom,
       });
     } else {
