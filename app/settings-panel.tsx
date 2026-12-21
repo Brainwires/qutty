@@ -207,6 +207,8 @@ export interface SettingsPanelProps {
   backend: PtyBackend | null;
   /** Settings → General → Take the tour (app/tour.tsx). */
   onTour?: () => void;
+  /** Settings → General → First-Run Config Wizard (app/first-run-wizard.tsx). */
+  onOpenFirstRun?: () => void;
   /** Settings → General → Encrypted Workspace Backup & Sync modal. */
   onOpenBackup?: () => void;
   /** Settings → System monitor → Floating Resource Telemetry HUD. */
@@ -622,22 +624,40 @@ export function SettingsPanel(props: SettingsPanelProps) {
             theme={props.settings.theme}
           />
         </SettingsGroup>
-        {props.onTour && (
-          <SettingsGroup title="Tour" testid="tour-section">
-            <div class="field">
-              <button
-                type="button"
-                class="btn-quiet"
-                data-testid="settings-take-tour"
-                onClick={props.onTour}
-              >
-                Take the tour
-              </button>
-              <span class="field-hint">
-                A one-minute walk through tiles, the + menu, layouts, agents and
-                more.
-              </span>
-            </div>
+        {(props.onTour || props.onOpenFirstRun) && (
+          <SettingsGroup title="Setup & Tour" testid="tour-section">
+            {props.onOpenFirstRun && (
+              <div class="field">
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  data-testid="settings-first-run-wizard"
+                  onClick={props.onOpenFirstRun}
+                >
+                  Run First-Run Setup Wizard…
+                </button>
+                <span class="field-hint">
+                  Walk through startup mode, theme &amp; layout, OS default file
+                  associations, coding agents, companion, and voice dictation.
+                </span>
+              </div>
+            )}
+            {props.onTour && (
+              <div class="field">
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  data-testid="settings-take-tour"
+                  onClick={props.onTour}
+                >
+                  Take the tour
+                </button>
+                <span class="field-hint">
+                  A one-minute walk through tiles, the + menu, layouts, agents
+                  and more.
+                </span>
+              </div>
+            )}
           </SettingsGroup>
         )}
       </>
