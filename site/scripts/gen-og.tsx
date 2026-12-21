@@ -61,7 +61,7 @@ function Tile(
           padding: "0 16px",
           background: C.head,
           color: focused ? C.text : C.text2,
-          fontSize: 16,
+          fontSize: 15,
         }}
       >
         {dot
@@ -73,7 +73,7 @@ function Tile(
           : null}
         {title}
       </div>
-      <div style={{ display: "flex", flexDirection: "column", flex: 1, padding: "0 40px" }}>
+      <div style={{ display: "flex", flexDirection: "column", flex: 1, padding: "0 36px" }}>
         {children}
       </div>
     </div>
@@ -93,36 +93,67 @@ const card = (
     }}
   >
     <div style={{ display: "flex", flex: 1, gap: 10 }}>
-      <Tile title="zsh — ~/qutty" focused flex={1.6}>
-        <div style={{ display: "flex", alignItems: "center", marginTop: 48 }}>
-          <img src={iconSrc} width={72} height={72} style={{ borderRadius: 16 }} />
-          <span style={{ fontSize: 48, fontWeight: 700, marginLeft: 20, letterSpacing: "-0.02em" }}>
+      <Tile title="qutty — ~/workspace" focused dot={C.accent} flex={1.75}>
+        <div style={{ display: "flex", alignItems: "center", marginTop: 34 }}>
+          <img src={iconSrc} width={64} height={64} style={{ borderRadius: 14 }} />
+          <span style={{ fontSize: 44, fontWeight: 700, marginLeft: 18, letterSpacing: "-0.02em" }}>
             Qutty
+          </span>
+          <span
+            style={{
+              marginLeft: 16,
+              fontSize: 17,
+              color: C.accent,
+              background: "rgba(127,216,194,0.12)",
+              border: "1px solid rgba(127,216,194,0.35)",
+              borderRadius: 999,
+              padding: "4px 12px",
+            }}
+          >
+            MIT · macOS &amp; Linux
           </span>
         </div>
         <div
           style={{
             display: "flex",
-            fontSize: 60,
+            fontSize: 54,
             fontWeight: 700,
-            lineHeight: 1.06,
+            lineHeight: 1.07,
             letterSpacing: "-0.03em",
-            marginTop: 40,
+            marginTop: 30,
           }}
         >
-          The terminal you're using gets the most space.
+          One workspace for every agent, shell, and tool.
         </div>
-        <div style={{ display: "flex", fontSize: 26, color: C.text2, marginTop: 28 }}>
-          A tiling terminal for macOS and Linux, built for coding agents.
+        <div
+          style={{ display: "flex", fontSize: 23, color: C.text2, marginTop: 22, lineHeight: 1.35 }}
+        >
+          Claude Code, Codex, Antigravity, Gemini &amp; Ollama tiled beside your editor, Git,
+          browser, Jupyter &amp; DB tools.
         </div>
       </Tile>
-      <div style={{ display: "flex", flexDirection: "column", flex: 1, gap: 10 }}>
-        <Tile title="claude — ~/app" flex={1.3} dot={C.amber} />
+      <div style={{ display: "flex", flexDirection: "column", flex: 0.95, gap: 10 }}>
+        <Tile title="coding — claude · codex · agy" flex={1.3} dot={C.amber}>
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              marginTop: 22,
+              fontSize: 18,
+              color: C.text2,
+            }}
+          >
+            <span style={{ color: C.text, fontWeight: 700, marginBottom: 8 }}>
+              Bring your own subs
+            </span>
+            <span>Git-ref turn rewind, live artifacts &amp; offline Private RAG</span>
+          </div>
+        </Tile>
         <div style={{ display: "flex", flex: 1, gap: 10 }}>
-          <Tile title="ssh — prod" flex={1.3} />
-          <div style={{ display: "flex", flexDirection: "column", flex: 1, gap: 10 }}>
-            <Tile title="top" flex={1.3} dot={C.green} />
-            <Tile title="vim" flex={1} />
+          <Tile title="editor + git" flex={1.1} dot={C.accent} />
+          <div style={{ display: "flex", flexDirection: "column", flex: 0.9, gap: 10 }}>
+            <Tile title="jupyter" flex={1} dot={C.green} />
+            <Tile title="qutty.org" flex={1} />
           </div>
         </div>
       </div>
@@ -130,7 +161,8 @@ const card = (
   </div>
 );
 
-const res = new ImageResponse(card, { width: 1200, height: 630, offline: true });
-const bytes = new Uint8Array(await res.arrayBuffer());
-await Deno.writeFile(OUT, bytes);
-console.log(`og image: ${bytes.length} bytes → ${OUT}`);
+const png = new Uint8Array(
+  await new ImageResponse(card, { width: 1200, height: 630 }).arrayBuffer(),
+);
+await Deno.writeFile(OUT, png);
+console.log(`og: wrote ${OUT} (${png.byteLength} bytes)`);
