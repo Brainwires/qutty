@@ -29,19 +29,50 @@ import {
 } from "../lib/scm/worktree-include.ts";
 import { isValidOpReference } from "../lib/scm/forges.ts";
 import { QuttyRemoteHost } from "./qutty-remote.ts";
+import {
+  fetchPeerTiles,
+  sendPeerTilePrompt,
+  syncWithLeaderHub,
+} from "./remote-client.ts";
+import { sharedRagStore } from "./rag.ts";
+import { sharedMcpAuditStore, syncEnvMcpToHarnesses } from "./mcp-sync.ts";
+import {
+  installOsSchedulerDaemon,
+  QuttyBackgroundScheduler,
+  uninstallOsSchedulerDaemon,
+} from "./scheduler.ts";
 import type {
   PairingTicket,
   RemoteHostConfig,
   RemoteHostStatus,
   RemotePermissionScope,
 } from "../lib/remote/protocol.ts";
+import type { SyncedWorkspaceBundle } from "../lib/remote/hub-sync.ts";
+import type { EnvMcpServer } from "../lib/agent/env-mcp.ts";
+import type {
+  McpAuditEntry,
+  McpSecurityPolicy,
+} from "../lib/mcp/security-policy.ts";
+import type { RagDocument, RagSearchHit } from "../lib/rag/private-rag.ts";
+import type {
+  ScheduleRunRecord,
+  SchedulesState,
+} from "../lib/agent/schedules.ts";
 import type {
   CheckpointCaptureRequest,
   CheckpointRestoreRequest,
   CheckpointRestoreResult,
   TurnGitCheckpoint,
 } from "../lib/agent/checkpoints.ts";
-import type { AgentProjectTools } from "../lib/agent/tools-client.ts";
+import type {
+  AgentProjectTools,
+  BackgroundSchedulerStatus,
+  LeaderSyncResult,
+  McpHarnessSyncReport,
+  OsDaemonStatus,
+  PeerTilesResult,
+  RagStatsSummary,
+} from "../lib/agent/tools-client.ts";
 
 const MAX_READ_BYTES = 128 * 1024;
 const MAX_OUTPUT_CHARS = 12_000;
@@ -233,6 +264,7 @@ export class AgentToolsService {
   #checkpoints = new Map<string, TurnGitCheckpoint[]>();
   #keepAwakeChild: Deno.ChildProcess | null = null;
   readonly remoteHost = new QuttyRemoteHost();
+  readonly scheduler = new QuttyBackgroundScheduler();
 
   async discover(cwd: string): Promise<AgentProjectTools> {
     if (!isAbsolutePath(cwd)) throw new Error("cwd must be absolute");
@@ -710,6 +742,155 @@ const remoteRevokeInput = objectSchema<{ deviceId: string }>((v, issues) => ({
   deviceId: str(v, "deviceId", issues, 128),
 }));
 
+const remoteConnectRelayInput = objectSchema<{
+  relayUrl: string;
+  roomId?: string;
+  sharedSecret?: string;
+}>((v, issues) => ({
+  relayUrl: str(v, "relayUrl", issues, 512),
+  ...(typeof v.roomId === "string" && v.roomId.trim()
+    ? { roomId: v.roomId.trim().slice(0, 64) }
+    : {}),
+  ...(typeof v.sharedSecret === "string" && v.sharedSecret.trim()
+    ? { sharedSecret: v.sharedSecret.trim().slice(0, 256) }
+    : {}),
+}));
+
+const remoteBundleInput = objectSchema<{ bundle: SyncedWorkspaceBundle }>(
+  (v, issues) => {
+    const b = v.bundle as Partial<SyncedWorkspaceBundle> | undefined;
+    if (
+      !b || typeof b !== "object" || b.v !== 1 || typeof b.revision !== "number"
+    ) {
+      issues.push({
+        path: ["bundle"],
+        message: "bundle must be a valid SyncedWorkspaceBundle",
+      });
+    }
+    return { bundle: b as SyncedWorkspaceBundle };
+  },
+);
+
+const remoteSyncLeaderInput = objectSchema<{
+  leaderUrl: string;
+  bearerToken: string;
+  localBundle: SyncedWorkspaceBundle;
+  allowLanHttp?: boolean;
+}>((v, issues) => ({
+  leaderUrl: str(v, "leaderUrl", issues, 512),
+  bearerToken: typeof v.bearerToken === "string"
+    ? v.bearerToken.slice(0, 256)
+    : "",
+  localBundle: v.localBundle as SyncedWorkspaceBundle,
+  allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+}));
+
+const remotePeerTilesInput = objectSchema<{
+  peerUrl: string;
+  bearerToken: string;
+  allowLanHttp?: boolean;
+}>((v, issues) => ({
+  peerUrl: str(v, "peerUrl", issues, 512),
+  bearerToken: typeof v.bearerToken === "string"
+    ? v.bearerToken.slice(0, 256)
+    : "",
+  allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+}));
+
+const remotePeerPromptInput = objectSchema<{
+  peerUrl: string;
+  bearerToken: string;
+  tileId: string;
+  text: string;
+  allowLanHttp?: boolean;
+}>((v, issues) => ({
+  peerUrl: str(v, "peerUrl", issues, 512),
+  bearerToken: typeof v.bearerToken === "string"
+    ? v.bearerToken.slice(0, 256)
+    : "",
+  tileId: str(v, "tileId", issues, 128),
+  text: str(v, "text", issues, 16_000),
+  allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+}));
+
+const ragListInput = objectSchema<{ workspace?: string }>((v) => ({
+  ...(typeof v.workspace === "string" && v.workspace.trim()
+    ? { workspace: v.workspace.trim().slice(0, 256) }
+    : {}),
+}));
+
+const ragAddInput = objectSchema<{
+  id?: string;
+  title: string;
+  content: string;
+  source?: string;
+  workspace?: string;
+}>((v, issues) => ({
+  ...(typeof v.id === "string" && v.id.trim()
+    ? { id: v.id.trim().slice(0, 128) }
+    : {}),
+  title: str(v, "title", issues, 160),
+  content: str(v, "content", issues, 500_000),
+  ...(typeof v.source === "string" && v.source.trim()
+    ? { source: v.source.trim().slice(0, 1024) }
+    : {}),
+  ...(typeof v.workspace === "string" && v.workspace.trim()
+    ? { workspace: v.workspace.trim().slice(0, 256) }
+    : {}),
+}));
+
+const ragImportFileInput = objectSchema<{
+  filePath: string;
+  workspace?: string;
+}>((v, issues) => ({
+  filePath: str(v, "filePath", issues, 4096),
+  ...(typeof v.workspace === "string" && v.workspace.trim()
+    ? { workspace: v.workspace.trim().slice(0, 256) }
+    : {}),
+}));
+
+const ragRemoveInput = objectSchema<{ docId: string }>((v, issues) => ({
+  docId: str(v, "docId", issues, 128),
+}));
+
+const ragSearchInput = objectSchema<{
+  query: string;
+  topK?: number;
+  workspace?: string;
+}>((v, issues) => ({
+  query: str(v, "query", issues, 1000),
+  ...(optInt(v, "topK", issues, 1, 20) !== undefined
+    ? { topK: optInt(v, "topK", issues, 1, 20) }
+    : {}),
+  ...(typeof v.workspace === "string" && v.workspace.trim()
+    ? { workspace: v.workspace.trim().slice(0, 256) }
+    : {}),
+}));
+
+const mcpSyncInput = objectSchema<{ servers: EnvMcpServer[] }>((v) => ({
+  servers: Array.isArray(v.servers) ? v.servers as EnvMcpServer[] : [],
+}));
+
+const mcpPolicyInput = objectSchema<{ policy: Partial<McpSecurityPolicy> }>(
+  (v) => ({
+    policy:
+      (v.policy && typeof v.policy === "object" ? v.policy : {}) as Partial<
+        McpSecurityPolicy
+      >,
+  }),
+);
+
+const schedulerSaveInput = objectSchema<{ state: SchedulesState }>((v) => ({
+  state:
+    (v.state && typeof v.state === "object"
+      ? v.state
+      : { tasks: [], workflows: [], history: [] }) as SchedulesState,
+}));
+
+const schedulerRunNowInput = objectSchema<{ taskId: string }>((v, issues) => ({
+  taskId: str(v, "taskId", issues, 128),
+}));
+
 export default defineDesktopExtension({
   name: "agentTools",
   methods: {
@@ -787,6 +968,163 @@ export default defineDesktopExtension({
         service.remoteHost.revokeDevice(
           (args as { deviceId: string }).deviceId,
         ),
+    },
+    remoteHostConnectRelay: {
+      input: remoteConnectRelayInput,
+      handler: (args: unknown): Promise<RemoteHostStatus> =>
+        service.remoteHost.connectRelay(
+          args as {
+            relayUrl: string;
+            roomId?: string;
+            sharedSecret?: string;
+          },
+        ),
+    },
+    remoteUpdateLeaderBundle: {
+      input: remoteBundleInput,
+      handler: (
+        args: unknown,
+      ): { bundle: SyncedWorkspaceBundle; winner: "local" | "incoming" } =>
+        service.remoteHost.updateLeaderBundle(
+          (args as { bundle: SyncedWorkspaceBundle }).bundle,
+        ),
+    },
+    remoteSyncLeader: {
+      input: remoteSyncLeaderInput,
+      handler: (args: unknown): Promise<LeaderSyncResult> =>
+        syncWithLeaderHub(
+          args as {
+            leaderUrl: string;
+            bearerToken: string;
+            localBundle: SyncedWorkspaceBundle;
+            allowLanHttp?: boolean;
+          },
+        ),
+    },
+    remoteListPeerTiles: {
+      input: remotePeerTilesInput,
+      handler: (args: unknown): Promise<PeerTilesResult> =>
+        fetchPeerTiles(
+          args as {
+            peerUrl: string;
+            bearerToken: string;
+            allowLanHttp?: boolean;
+          },
+        ),
+    },
+    remoteSendPeerPrompt: {
+      input: remotePeerPromptInput,
+      handler: (args: unknown): Promise<{ ok: boolean; error?: string }> =>
+        sendPeerTilePrompt(
+          args as {
+            peerUrl: string;
+            bearerToken: string;
+            tileId: string;
+            text: string;
+            allowLanHttp?: boolean;
+          },
+        ),
+    },
+    ragList: {
+      input: ragListInput,
+      handler: (
+        args: unknown,
+      ): { documents: RagDocument[]; stats: RagStatsSummary } =>
+        sharedRagStore().listDocs((args as { workspace?: string }).workspace),
+    },
+    ragAdd: {
+      input: ragAddInput,
+      handler: (
+        args: unknown,
+      ): { doc: RagDocument; stats: RagStatsSummary } =>
+        sharedRagStore().addDoc(
+          args as {
+            id?: string;
+            title: string;
+            content: string;
+            source?: string;
+            workspace?: string;
+          },
+        ),
+    },
+    ragImportFile: {
+      input: ragImportFileInput,
+      handler: (
+        args: unknown,
+      ): Promise<
+        { ok: true; doc: RagDocument; stats: RagStatsSummary } | {
+          ok: false;
+          error: string;
+        }
+      > => {
+        const a = args as { filePath: string; workspace?: string };
+        return sharedRagStore().importFile(a.filePath, a.workspace);
+      },
+    },
+    ragRemove: {
+      input: ragRemoveInput,
+      handler: (
+        args: unknown,
+      ): { removed: boolean; stats: RagStatsSummary } =>
+        sharedRagStore().removeDoc((args as { docId: string }).docId),
+    },
+    ragSearch: {
+      input: ragSearchInput,
+      handler: (
+        args: unknown,
+      ): { query: string; hits: RagSearchHit[]; stats: RagStatsSummary } => {
+        const a = args as { query: string; topK?: number; workspace?: string };
+        return sharedRagStore().search(a.query, {
+          ...(a.topK !== undefined ? { topK: a.topK } : {}),
+          ...(a.workspace ? { workspace: a.workspace } : {}),
+        });
+      },
+    },
+    mcpSyncHarnesses: {
+      input: mcpSyncInput,
+      handler: (args: unknown): McpHarnessSyncReport =>
+        syncEnvMcpToHarnesses((args as { servers: EnvMcpServer[] }).servers),
+    },
+    mcpAuditList: {
+      input: remoteEmptyInput,
+      handler: (): {
+        hubPolicy: McpSecurityPolicy;
+        auditLog: McpAuditEntry[];
+      } => ({
+        hubPolicy: sharedMcpAuditStore().getHubPolicy(),
+        auditLog: sharedMcpAuditStore().listAudit(),
+      }),
+    },
+    mcpSetHubPolicy: {
+      input: mcpPolicyInput,
+      handler: (args: unknown): McpSecurityPolicy =>
+        sharedMcpAuditStore().setHubPolicy(
+          (args as { policy: Partial<McpSecurityPolicy> }).policy,
+        ),
+    },
+    schedulerStatus: {
+      input: remoteEmptyInput,
+      handler: (): BackgroundSchedulerStatus => service.scheduler.status(),
+    },
+    schedulerSave: {
+      input: schedulerSaveInput,
+      handler: (args: unknown): BackgroundSchedulerStatus => {
+        service.scheduler.saveState((args as { state: SchedulesState }).state);
+        return service.scheduler.status();
+      },
+    },
+    schedulerRunNow: {
+      input: schedulerRunNowInput,
+      handler: (args: unknown): Promise<ScheduleRunRecord | null> =>
+        service.scheduler.runTaskNow((args as { taskId: string }).taskId),
+    },
+    schedulerInstallDaemon: {
+      input: remoteEmptyInput,
+      handler: (): Promise<OsDaemonStatus> => installOsSchedulerDaemon(),
+    },
+    schedulerUninstallDaemon: {
+      input: remoteEmptyInput,
+      handler: (): Promise<OsDaemonStatus> => uninstallOsSchedulerDaemon(),
     },
   },
 });

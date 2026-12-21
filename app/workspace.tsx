@@ -87,6 +87,7 @@ import {
   type KeyCommand,
   type KeyPlatform,
   pttAvailable,
+  resolvePttKey,
   routeKey,
   shortcutLabel,
 } from "../lib/workspace/keys.ts";
@@ -352,7 +353,15 @@ import { LinkMenu } from "./link-menu.tsx";
 import { useLauncher } from "./use-launcher.ts";
 import { type InstallRequest, useInstaller } from "./use-installer.ts";
 import { InstallDialog } from "./install-dialog.tsx";
-import type { AgentAttachment, AgentKind } from "../lib/agent/adapter.ts";
+import {
+  type AgentAttachment,
+  agentDefaultName,
+  type AgentKind,
+} from "../lib/agent/adapter.ts";
+import {
+  rememberLastCodingHarness,
+  resolveLastCodingHarness,
+} from "../lib/agent/tile.ts";
 import { useHub } from "./use-hub.ts";
 import {
   playNotifySound,
@@ -373,6 +382,7 @@ import { useVoice } from "./use-voice.ts";
 import {
   dictating,
   DictatingBadge,
+  DictationFirstUseModal,
   DictationHud,
   DictationNote,
 } from "./dictation.tsx";
@@ -1566,7 +1576,12 @@ function WorkspaceView() {
   }, [openWebTile]);
   // The keys a native web view hands back while its page has the keyboard: the workspace's
   // shortcuts and the talk keys.
-  const { pttKey, dictateKey } = state.settings.voice;
+  const pttKey = resolvePttKey(state.settings.voice.pttKey, platform);
+  const dictateKey = resolvePttKey(
+    state.settings.voice.dictateKey,
+    platform,
+    "off",
+  );
   useEffect(() => {
     webEngine?.setForwardKeys?.(
       forwardAccelerators({ pttKey, dictateKey }, platform),
@@ -1820,13 +1835,24 @@ function WorkspaceView() {
   installerRef.current = installer;
   /** Ollama is known not to be installed (its rows offer an install). */
   const ollamaMissing = ollama.loaded && !ollama.status.installed;
-  /** Coding → an agent tile on `agent`, or first its install when its tool is missing. */
+  /** Coding → an agent tile on `agent` (or the last instantiated harness when omitted). */
   const openChat = useCallback((
     agent?: AgentKind,
     presetId?: string,
     acpProvider?: string,
   ) => {
-    const kind = agent ?? "claude";
+    // Generic launch (e.g. Start Hub → Coding Agent): go straight to the startup dialog
+    // pre-selected to the last Coding tile harness instantiated (never force a Claude install).
+    if (agent === undefined) {
+      agentsRef.current?.openLaunch(
+        undefined,
+        presetId,
+        undefined,
+        acpProvider,
+      );
+      return;
+    }
+    const kind = agent;
     const tool = kind === "claude" || kind === "codex" || kind === "gemini" ||
         kind === "opencode" || kind === "goose" || kind === "aider"
       ? kind
@@ -1882,15 +1908,24 @@ function WorkspaceView() {
   });
   const broadcastRef = useRef(broadcast);
   broadcastRef.current = broadcast;
-  // Where the companion is: this window's corner, the floating window, or nowhere.
+  // Where the companion is: this window's corner, the floating window, or nowhere (minimized
+  // hides it into the tab bar's square restore button without changing its preferred mode).
+  const companionMinimized = state.settings.companion.minimized === true;
+  const companionEffectiveMode = companionMinimized
+    ? "off"
+    : state.settings.companion.mode;
+  const [companionDragBar, setCompanionDragBar] = useState<{
+    dragging: boolean;
+    over: boolean;
+  }>({ dragging: false, over: false });
   const floating = useFloatingCompanion({
     backend: ready ? managerRef.current?.backend ?? null : null,
     active: ready,
     desktop,
-    mode: state.settings.companion.mode,
+    mode: companionEffectiveMode,
     allSpaces: state.settings.companion.floatAllSpaces,
   });
-  const companionPlaced = companionPlace(state.settings.companion.mode, {
+  const companionPlaced = companionPlace(companionEffectiveMode, {
     supported: floating.support?.ok === true,
     showing: floating.showing,
   });
@@ -1916,6 +1951,7 @@ function WorkspaceView() {
   useActivityBeacon(elsewhere);
   // One voice for every window: the floating companion's, else the focused or last-active one's.
   const speaker = useVoiceSpeaker(elsewhere);
+  const [dictatePromptOpen, setDictatePromptOpen] = useState(false);
   const voice = useVoice({
     backend: managerRef.current?.backend,
     settings: state.settings.voice,
@@ -1926,6 +1962,7 @@ function WorkspaceView() {
     review: companionShown && !docked,
     answers: !elsewhere && speaker,
     companionName: state.settings.companion.name,
+    onDictateFirstUse: () => setDictatePromptOpen(true),
     // A dictation goes to the focused tile: its terminal, agent prompt, editor buffer, or a web
     // tile's page (which answers once the page took the text, or did not).
     deliverToFocused: (text): DictateOutcome | Promise<DictateOutcome> => {
@@ -2473,11 +2510,21 @@ function WorkspaceView() {
     const id = `t${++seqRef.current}`;
     const cwd = (fid ? tileCwds[fid]?.cwd : undefined) ??
       stateRef.current.worktree?.path ?? ".";
+    const picked = resolveLastCodingHarness({
+      apiKey: agentsRef.current?.apiKey,
+      acpProviders: stateRef.current.settings.acpProviders,
+    });
+    rememberLastCodingHarness(picked.agent, picked.acp);
     run({
       type: "add",
       id,
       now: Date.now(),
-      chat: { agent: "claude", cwd },
+      chat: {
+        ...(picked.agent ? { agent: picked.agent } : {}),
+        ...(picked.acp ? { acp: picked.acp } : {}),
+        cwd,
+      },
+      title: agentDefaultName(picked.agent, picked.acp),
     });
     setTimeout(() => store.insert(id, quote), 250);
   }, [run, tileCwds]);
@@ -2535,8 +2582,8 @@ function WorkspaceView() {
   });
   const commandDoneRef = useRef(reactions.onCommandDone);
   commandDoneRef.current = reactions.onCommandDone;
-  const talkKeysRef = useRef(state.settings.voice);
-  talkKeysRef.current = state.settings.voice;
+  const talkKeysRef = useRef({ pttKey, dictateKey });
+  talkKeysRef.current = { pttKey, dictateKey };
 
   const runCommand = useCallback((cmd: KeyCommand) => {
     const now = Date.now();
@@ -4655,6 +4702,19 @@ function WorkspaceView() {
             },
           }
           : {})}
+        companionBar={{
+          dropTarget: companionDragBar.dragging,
+          dropOver: companionDragBar.over,
+          minimized: companionMinimized &&
+            state.settings.companion.mode !== "off",
+          name: settings.companion.name,
+          look: settings.companion.look,
+          backend: manager?.backend,
+          onRestore: () => {
+            setCompanionDragBar({ dragging: false, over: false });
+            run({ type: "setCompanion", patch: { minimized: false } });
+          },
+        }}
         activity={activity}
         progress={uxCfg.progressBarEnabled ? tileProgress : undefined}
         visibleIds={visibleIds}
@@ -4959,6 +5019,9 @@ function WorkspaceView() {
             denext={manager
               ? {
                 backend: manager.backend.denext,
+                ...(manager.backend.kind === "desktop"
+                  ? { pickFolder: () => manager.backend.pickFolder() }
+                  : {}),
                 onChange: (id, patch) =>
                   run({ type: "updateDenext", id, patch }),
                 onOpenFile: (path, root) =>
@@ -4982,6 +5045,9 @@ function WorkspaceView() {
             tests={manager
               ? {
                 backend: manager.backend.testRunner,
+                ...(manager.backend.kind === "desktop"
+                  ? { pickFolder: () => manager.backend.pickFolder() }
+                  : {}),
                 onChange: (id, patch) =>
                   run({ type: "updateTests", id, patch }),
                 onOpenFile: (path, root, line) =>
@@ -5264,7 +5330,29 @@ function WorkspaceView() {
           />
         )}
         {manager && (!companionShown || docked) && (
-          <DictationNote state={voice.state} />
+          <DictationNote
+            state={voice.state}
+            voice={voice.voice}
+            onOpenVoiceSettings={() => openSettings("voice")}
+            onDismiss={voice.cancel}
+          />
+        )}
+        {dictatePromptOpen && (
+          <DictationFirstUseModal
+            shortcutLabel={shortcutLabel(dictateKey, platform)}
+            onEnable={() => {
+              run({ type: "setVoice", patch: { dictateConfirmed: true } });
+              setDictatePromptOpen(false);
+            }}
+            onDisable={() => {
+              run({
+                type: "setVoice",
+                patch: { dictateKey: "off", dictateConfirmed: false },
+              });
+              setDictatePromptOpen(false);
+            }}
+            onCancel={() => setDictatePromptOpen(false)}
+          />
         )}
         {manager && companionShown && (
           <CompanionOverlay
@@ -5287,9 +5375,20 @@ function WorkspaceView() {
             onRefocus={refocus}
             onCorner={(corner) =>
               run({ type: "setCompanion", patch: { corner } })}
+            onMinimize={() => {
+              setCompanionDragBar({ dragging: false, over: false });
+              run({ type: "setCompanion", patch: { minimized: true } });
+            }}
+            onDragBar={setCompanionDragBar}
             voice={voice}
-            pttLabel={pttAvailable(settings.voice.pttKey, platform)
-              ? shortcutLabel(settings.voice.pttKey, platform)
+            pttLabel={pttAvailable(
+                resolvePttKey(settings.voice.pttKey, platform),
+                platform,
+              )
+              ? shortcutLabel(
+                resolvePttKey(settings.voice.pttKey, platform),
+                platform,
+              )
               : ""}
             hot={hotWanted && sys.hot}
             onHotShown={onHotShown}
@@ -5304,6 +5403,7 @@ function WorkspaceView() {
             onReactionShown={reactions.onShown}
             onOpenSettings={() =>
               openSettings("companion", "setting-companion-brain")}
+            onOpenVoiceSettings={() => openSettings("voice")}
             {...(ambientHere && !docked
               ? {
                 ambient: {
@@ -5521,6 +5621,13 @@ function WorkspaceView() {
       {envModalOpen && (
         <AgentEnvModal
           registry={envRegistry}
+          agentTools={manager?.backend.agentTools}
+          pickFile={manager?.backend.pickFile
+            ? () =>
+              manager.backend.pickFile!({
+                types: ["md", "txt", "ts", "js", "py", "json", "html", "pdf"],
+              }).then((f) => typeof f === "string" ? f : (f?.path ?? null))
+            : undefined}
           onChange={updateEnvRegistry}
           onClose={() => setEnvModalOpen(false)}
         />
@@ -5546,7 +5653,13 @@ function WorkspaceView() {
           state={schedulesState}
           defaultCwd={(focusedId ? tileCwds[focusedId]?.cwd : undefined) ??
             state.worktree?.path ?? "."}
-          onChange={(next) => updateSchedules(() => next)}
+          agentTools={manager?.backend.agentTools}
+          onChange={(next) => {
+            updateSchedules(() => next);
+            void manager?.backend.agentTools?.schedulerSave?.(next).catch(
+              () => {},
+            );
+          }}
           onRunTask={runScheduledTask}
           onRunWorkflow={runDeclarativeWorkflow}
           onClose={() => setWorkflowsOpen(false)}
@@ -5566,11 +5679,20 @@ function WorkspaceView() {
           agentTools={manager?.backend.agentTools}
           onLaunchCoding={({ cwd, prompt, title }) => {
             const id = `t${++seqRef.current}`;
+            const picked = resolveLastCodingHarness({
+              apiKey: agentsRef.current?.apiKey,
+              acpProviders: state.settings.acpProviders,
+            });
+            rememberLastCodingHarness(picked.agent, picked.acp);
             run({
               type: "add",
               id,
               now: Date.now(),
-              chat: { agent: "claude", cwd },
+              chat: {
+                ...(picked.agent ? { agent: picked.agent } : {}),
+                ...(picked.acp ? { acp: picked.acp } : {}),
+                cwd,
+              },
               title,
             });
             setTimeout(() => {
@@ -5824,6 +5946,8 @@ function WorkspaceView() {
           onFocusToMain={(on) => run({ type: "setFocusToMain", on })}
           onActivity={(patch) => run({ type: "setActivity", patch })}
           onTileTitle={(tileTitle) => run({ type: "setTileTitle", tileTitle })}
+          onNewTabPosition={(newTabPosition) =>
+            run({ type: "setNewTabPosition", newTabPosition })}
           onDockBadge={(on) => run({ type: "setDockBadge", on })}
           onNotifyAgents={(on) => run({ type: "setNotifyAgents", on })}
           onBounceForPermission={(on) =>

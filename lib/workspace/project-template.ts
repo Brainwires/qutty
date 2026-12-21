@@ -15,6 +15,7 @@ import type { AgentKind } from "../agent/adapter.ts";
 import type { EditorMode } from "../editor/types.ts";
 import { isTestFramework, type TestFramework } from "../testing/discovery.ts";
 import { type DbEngine, isDbEngine } from "../db/format.ts";
+import type { ContainersTab } from "../containers/parse.ts";
 import type { LayoutPattern } from "../layout/mod.ts";
 import type { TerminalEntry } from "./store.ts";
 
@@ -35,7 +36,7 @@ export type QuttyTemplateTile =
   | { kind: "tests"; cwd?: string; framework?: TestFramework }
   | { kind: "api"; url?: string }
   | { kind: "db"; engine?: DbEngine; label?: string }
-  | { kind: "containers"; tab?: "containers" | "ports" }
+  | { kind: "containers"; tab?: ContainersTab }
   | {
     kind: "jupyter";
     tab?: "notebook" | "servers" | "ssh";

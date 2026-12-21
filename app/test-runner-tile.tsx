@@ -16,8 +16,17 @@ import {
   type TestRunResult,
 } from "../lib/testing/discovery.ts";
 
+import {
+  FolderPromptModal,
+  readStoredFolder,
+  rememberStoredFolder,
+} from "./folder-prompt-modal.tsx";
+
+const LAST_TESTS_FOLDER_KEY = "qutty.tests.lastFolder";
+
 export interface TestRunnerTileHooks {
   backend: TestRunnerBackend;
+  pickFolder?(): Promise<string | null>;
   onChange(id: string, patch: Partial<TestRunnerTile>): void;
   onOpenFile(path: string, root?: string, line?: number): void;
 }
@@ -63,6 +72,8 @@ export function TestRunnerBody(props: {
   const [tab, setTab] = useState<TestRunnerTab>(props.tile.tab ?? "tests");
   const [cwdInput, setCwdInput] = useState(props.tile.cwd ?? "");
   const [activeCwd, setActiveCwd] = useState(props.tile.cwd ?? "");
+  const [promptOpen, setPromptOpen] = useState(!props.tile.cwd);
+  const [picking, setPicking] = useState(false);
   const [framework, setFramework] = useState<TestFramework>(
     props.tile.framework ?? "deno",
   );
@@ -120,7 +131,22 @@ export function TestRunnerBody(props: {
     setActiveCwd(clean);
     setCwdInput(clean);
     setRunResult(null);
+    if (clean) {
+      setPromptOpen(false);
+      rememberStoredFolder(LAST_TESTS_FOLDER_KEY, clean);
+    }
     props.hooks.onChange(props.id, { cwd: clean || undefined });
+  };
+
+  const browseFolder = async () => {
+    if (!props.hooks.pickFolder || picking) return;
+    setPicking(true);
+    try {
+      const picked = await props.hooks.pickFolder();
+      if (picked && picked.trim()) applyCwd(picked.trim());
+    } finally {
+      setPicking(false);
+    }
   };
 
   const selectFramework = (nextFw: TestFramework) => {
@@ -233,6 +259,17 @@ export function TestRunnerBody(props: {
           <button type="submit" class="tests-btn">
             Load
           </button>
+          {props.hooks.pickFolder && (
+            <button
+              type="button"
+              class="tests-btn"
+              data-testid="tests-browse-btn"
+              disabled={picking}
+              onClick={() => void browseFolder()}
+            >
+              {picking ? "…" : "Browse…"}
+            </button>
+          )}
         </form>
 
         <div
@@ -408,11 +445,21 @@ export function TestRunnerBody(props: {
           <div class="tests-empty">
             <strong>Open a project to run tests</strong>
             <p class="field-hint">
-              Enter a project folder with <code>deno.json</code>,{" "}
+              Select a project folder with <code>deno.json</code>,{" "}
               <code>package.json</code>, <code>Cargo.toml</code>, or{" "}
               <code>pyproject.toml</code>{" "}
               to discover tests, run suites, and visualize line coverage.
             </p>
+            {props.hooks.pickFolder && (
+              <button
+                type="button"
+                class="tests-btn tests-btn-primary"
+                disabled={picking}
+                onClick={() => void browseFolder()}
+              >
+                {picking ? "Opening…" : "Browse for Folder…"}
+              </button>
+            )}
           </div>
         )
         : (
@@ -760,6 +807,18 @@ export function TestRunnerBody(props: {
             )}
           </div>
         )}
+      {promptOpen && !activeCwd && (
+        <FolderPromptModal
+          testid="tests-folder-modal"
+          title="Open a Project for Test Runner"
+          description="Discover and run Deno, Vitest, Jest, Cargo, or Pytest suites with live status, stack traces, and visual line coverage."
+          placeholder="/path/to/project"
+          initialPath={cwdInput || readStoredFolder(LAST_TESTS_FOLDER_KEY)}
+          pickFolder={props.hooks.pickFolder}
+          onSelect={(path) => applyCwd(path)}
+          onDismiss={() => setPromptOpen(false)}
+        />
+      )}
     </div>
   );
 }

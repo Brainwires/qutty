@@ -13,8 +13,17 @@ import {
   preferredDevCommand,
 } from "../lib/denext/project.ts";
 
+import {
+  FolderPromptModal,
+  readStoredFolder,
+  rememberStoredFolder,
+} from "./folder-prompt-modal.tsx";
+
+const LAST_DENEXT_FOLDER_KEY = "qutty.denext.lastFolder";
+
 export interface DenextTileHooks {
   backend: DenextBackend;
+  pickFolder?(): Promise<string | null>;
   onChange(id: string, patch: Partial<DenextTile>): void;
   onOpenFile(path: string, root?: string): void;
   onOpenTerminal(cwd: string, command?: string): void;
@@ -51,6 +60,8 @@ export function DenextBody(props: {
   const [tab, setTab] = useState<DenextTileTab>(props.tile.tab ?? "routes");
   const [cwdInput, setCwdInput] = useState(props.tile.cwd ?? "");
   const [activeCwd, setActiveCwd] = useState(props.tile.cwd ?? "");
+  const [promptOpen, setPromptOpen] = useState(!props.tile.cwd);
+  const [picking, setPicking] = useState(false);
   const [summary, setSummary] = useState<DenextProjectSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +104,22 @@ export function DenextBody(props: {
     const clean = nextCwd.trim();
     setActiveCwd(clean);
     setCwdInput(clean);
+    if (clean) {
+      setPromptOpen(false);
+      rememberStoredFolder(LAST_DENEXT_FOLDER_KEY, clean);
+    }
     props.hooks.onChange(props.id, { cwd: clean || undefined });
+  };
+
+  const browseFolder = async () => {
+    if (!props.hooks.pickFolder || picking) return;
+    setPicking(true);
+    try {
+      const picked = await props.hooks.pickFolder();
+      if (picked && picked.trim()) applyCwd(picked.trim());
+    } finally {
+      setPicking(false);
+    }
   };
 
   const runTaskInline = async (taskName: string) => {
@@ -152,6 +178,17 @@ export function DenextBody(props: {
           <button type="submit" class="denext-btn">
             Load
           </button>
+          {props.hooks.pickFolder && (
+            <button
+              type="button"
+              class="denext-btn"
+              data-testid="denext-browse-btn"
+              disabled={picking}
+              onClick={() => void browseFolder()}
+            >
+              {picking ? "…" : "Browse…"}
+            </button>
+          )}
         </form>
 
         {summary?.config.denextVersion && (
@@ -267,10 +304,22 @@ export function DenextBody(props: {
           <div class="denext-empty">
             <strong>Open a Denext project</strong>
             <p class="field-hint">
-              Enter the path to a Denext workspace containing{" "}
-              <code>denext.config.ts</code> or <code>deno.json</code>{" "}
-              to inspect routes, desktop extensions, capabilities, and tasks.
+              Select a Denext workspace containing <code>denext.config.ts</code>
+              {" "}
+              or <code>deno.json</code>{" "}
+              to inspect App Router routes, desktop extensions, capabilities,
+              live dev preview, and tasks.
             </p>
+            {props.hooks.pickFolder && (
+              <button
+                type="button"
+                class="denext-btn denext-btn-primary"
+                disabled={picking}
+                onClick={() => void browseFolder()}
+              >
+                {picking ? "Opening…" : "Browse for Folder…"}
+              </button>
+            )}
           </div>
         )
         : !summary
@@ -287,6 +336,16 @@ export function DenextBody(props: {
               {summary.reason ??
                 "No denext.config.ts or Denext import in deno.json found in this folder."}
             </p>
+            {props.hooks.pickFolder && (
+              <button
+                type="button"
+                class="denext-btn denext-btn-primary"
+                disabled={picking}
+                onClick={() => void browseFolder()}
+              >
+                Choose Another Folder…
+              </button>
+            )}
           </div>
         )
         : (
@@ -643,6 +702,18 @@ export function DenextBody(props: {
             )}
           </div>
         )}
+      {promptOpen && !activeCwd && (
+        <FolderPromptModal
+          testid="denext-folder-modal"
+          title="Open a Denext Project"
+          description="Denext IDE inspects your Denext workspace's App Router routes, desktop extensions, capabilities, and tasks — and lets you launch the dev server, live preview, check, and build tasks in one click."
+          placeholder="/path/to/denext-app"
+          initialPath={cwdInput || readStoredFolder(LAST_DENEXT_FOLDER_KEY)}
+          pickFolder={props.hooks.pickFolder}
+          onSelect={(path) => applyCwd(path)}
+          onDismiss={() => setPromptOpen(false)}
+        />
+      )}
     </div>
   );
 }

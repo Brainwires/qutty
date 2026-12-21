@@ -1691,6 +1691,36 @@ export function createDesktopBackend(
         }),
       remoteHostRevokeDevice: (deviceId) =>
         agentTools.remoteHostRevokeDevice({ deviceId }),
+      remoteHostConnectRelay: (opts) => agentTools.remoteHostConnectRelay(opts),
+      remoteUpdateLeaderBundle: (bundle) =>
+        agentTools.remoteUpdateLeaderBundle({ bundle }),
+      remoteSyncLeader: (opts) => agentTools.remoteSyncLeader(opts),
+      remoteListPeerTiles: (opts) => agentTools.remoteListPeerTiles(opts),
+      remoteSendPeerPrompt: (opts) => agentTools.remoteSendPeerPrompt(opts),
+      ragList: (workspace) =>
+        agentTools.ragList(workspace ? { workspace } : {}),
+      ragAdd: (input) => agentTools.ragAdd(input),
+      ragImportFile: (filePath, workspace) =>
+        agentTools.ragImportFile({
+          filePath,
+          ...(workspace ? { workspace } : {}),
+        }),
+      ragRemove: (docId) => agentTools.ragRemove({ docId }),
+      ragSearch: (query, opts) =>
+        agentTools.ragSearch({
+          query,
+          ...(opts?.topK !== undefined ? { topK: opts.topK } : {}),
+          ...(opts?.workspace ? { workspace: opts.workspace } : {}),
+        }),
+      mcpSyncHarnesses: (servers) =>
+        agentTools.mcpSyncHarnesses({ servers: [...servers] }),
+      mcpAuditList: () => agentTools.mcpAuditList({}),
+      mcpSetHubPolicy: (policy) => agentTools.mcpSetHubPolicy({ policy }),
+      schedulerStatus: () => agentTools.schedulerStatus({}),
+      schedulerSave: (state) => agentTools.schedulerSave({ state }),
+      schedulerRunNow: (taskId) => agentTools.schedulerRunNow({ taskId }),
+      schedulerInstallDaemon: () => agentTools.schedulerInstallDaemon({}),
+      schedulerUninstallDaemon: () => agentTools.schedulerUninstallDaemon({}),
     },
     sharedContext: {
       list: () => hub.contextList({}),
@@ -1731,6 +1761,21 @@ export function createDesktopBackend(
       containersSnapshot: () => containers.containersSnapshot({}),
       containersAction: (req) => containers.containersAction(req),
       containersLogs: (req) => containers.containersLogs(req),
+      containersInspect: (req) => containers.containersInspect(req),
+      containersDiff: (req) => containers.containersDiff(req),
+      containersRun: (req) => containers.containersRun(req),
+      imagesPull: (req) => containers.imagesPull(req),
+      imagesRemove: (req) => containers.imagesRemove(req),
+      imagesHistory: (req) => containers.imagesHistory(req),
+      volumesCreate: (req) => containers.volumesCreate(req),
+      volumesRemove: (req) => containers.volumesRemove(req),
+      networksCreate: (req) => containers.networksCreate(req),
+      networksRemove: (req) => containers.networksRemove(req),
+      composeAction: (req) => containers.composeAction(req),
+      systemPrune: (req) => containers.systemPrune(req),
+      hubSearch: (req) => containers.hubSearch(req),
+      contextUse: (req) => containers.contextUse(req),
+      engineWake: () => containers.engineWake({}),
       portsKill: (req) => containers.portsKill(req),
     },
     jupyter: {

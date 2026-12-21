@@ -1,7 +1,8 @@
 // Scheduled / Recurring Agent Tasks & Declarative Multi-Step Workflows modal.
 
-import { useState } from "denext";
+import { useEffect, useState } from "denext";
 import type { AgentKind } from "../lib/agent/adapter.ts";
+import { resolveLastCodingHarness } from "../lib/agent/tile.ts";
 import {
   type DeclarativeWorkflow,
   nextCronRun,
@@ -13,6 +14,10 @@ import {
   upsertScheduledTask,
   upsertWorkflow,
 } from "../lib/agent/schedules.ts";
+import type {
+  AgentToolsClient,
+  BackgroundSchedulerStatus,
+} from "../lib/agent/tools-client.ts";
 import { Modal } from "./modal.tsx";
 
 const HARNESS_CHOICES: { id: AgentKind; label: string }[] = [
@@ -27,6 +32,7 @@ const HARNESS_CHOICES: { id: AgentKind; label: string }[] = [
 export function WorkflowsModal(props: {
   state: SchedulesState;
   defaultCwd: string;
+  agentTools?: AgentToolsClient;
   onChange(next: SchedulesState): void;
   onRunTask(task: ScheduledAgentTask): void;
   onRunWorkflow(wf: DeclarativeWorkflow): void;
@@ -35,10 +41,70 @@ export function WorkflowsModal(props: {
   const [tab, setTab] = useState<"schedules" | "workflows" | "history">(
     "schedules",
   );
+  const [schedStatus, setSchedStatus] = useState<
+    BackgroundSchedulerStatus | null
+  >(null);
+  const [daemonBusy, setDaemonBusy] = useState(false);
+  const [bgNotice, setBgNotice] = useState<string | null>(null);
+
+  const refreshScheduler = async () => {
+    if (!props.agentTools?.schedulerStatus) return;
+    try {
+      const st = await props.agentTools.schedulerStatus();
+      setSchedStatus(st);
+      if (st.state.history.length > props.state.history.length) {
+        props.onChange({
+          ...props.state,
+          history: st.state.history,
+        });
+      }
+    } catch { /* ignore */ }
+  };
+
+  useEffect(() => {
+    void refreshScheduler();
+  }, [props.agentTools]);
+
+  const toggleDaemon = async () => {
+    if (!props.agentTools) return;
+    setDaemonBusy(true);
+    setBgNotice(null);
+    try {
+      const installed = schedStatus?.daemon.installed === true;
+      const daemon = installed
+        ? await props.agentTools.schedulerUninstallDaemon?.()
+        : await props.agentTools.schedulerInstallDaemon?.();
+      if (daemon) {
+        setSchedStatus((prev) => prev ? { ...prev, daemon } : prev);
+        setBgNotice(
+          daemon.installed
+            ? `Installed OS background runner (${daemon.platform}) ✓`
+            : "Removed OS background runner.",
+        );
+      }
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
+  const runHeadlessNow = async (taskId: string) => {
+    if (!props.agentTools?.schedulerRunNow) return;
+    setBgNotice("Running headless task in background…");
+    const rec = await props.agentTools.schedulerRunNow(taskId);
+    await refreshScheduler();
+    if (rec) {
+      setBgNotice(
+        `${rec.taskName}: ${rec.status} — ${rec.summary.slice(0, 100)}`,
+      );
+    }
+  };
   const [name, setName] = useState("");
   const [cron, setCron] = useState("0 9 * * 1-5");
   const [cwd, setCwd] = useState(props.defaultCwd);
-  const [harness, setHarness] = useState<AgentKind>("claude");
+  const [harness, setHarness] = useState<AgentKind>(() => {
+    const last = resolveLastCodingHarness().agent;
+    return last && HARNESS_CHOICES.some((c) => c.id === last) ? last : "claude";
+  });
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -150,6 +216,41 @@ export function WorkflowsModal(props: {
 
         {tab === "schedules" && (
           <div class="agent-env-section" data-testid="workflows-schedules">
+            {schedStatus && (
+              <div class="agent-env-row" data-testid="scheduler-daemon-bar">
+                <span
+                  class={`agent-env-badge${
+                    schedStatus.running ? " is-ok" : ""
+                  }`}
+                >
+                  Background Ticker: {schedStatus.running ? "Active" : "Idle"}
+                </span>
+                <span
+                  class={`agent-env-badge${
+                    schedStatus.daemon.installed ? " is-ok" : ""
+                  }`}
+                  title={schedStatus.daemon.unitPaths.join(", ")}
+                >
+                  OS Daemon ({schedStatus.daemon.platform}):{" "}
+                  {schedStatus.daemon.installed ? "Installed ✓" : "Off"}
+                </span>
+                <span class="agent-changes-spacer" />
+                {schedStatus.daemon.supported && (
+                  <button
+                    type="button"
+                    class="btn-quiet agent-btn"
+                    data-testid="scheduler-daemon-toggle-btn"
+                    disabled={daemonBusy}
+                    onClick={() => void toggleDaemon()}
+                  >
+                    {schedStatus.daemon.installed
+                      ? "Uninstall OS Runner"
+                      : "Install OS Background Runner"}
+                  </button>
+                )}
+              </div>
+            )}
+            {bgNotice && <div class="agent-dim">{bgNotice}</div>}
             <div class="agent-env-form is-col">
               <div class="agent-env-form">
                 <input
@@ -253,6 +354,15 @@ export function WorkflowsModal(props: {
                   >
                     Run now
                   </button>
+                  {props.agentTools?.schedulerRunNow && (
+                    <button
+                      type="button"
+                      class="agent-link-btn"
+                      onClick={() => void runHeadlessNow(t.id)}
+                    >
+                      Headless
+                    </button>
+                  )}
                   <button
                     type="button"
                     class="agent-link-btn is-danger"

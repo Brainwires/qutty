@@ -146,6 +146,8 @@ export interface CompanionSettings {
   mode: CompanionMode;
   /** The corner of the tile area it sits in (in the window). */
   corner: CompanionCorner;
+  /** Minimized into a square restore button on the tab bar (keeps `mode` and `corner` intact). */
+  minimized: boolean;
   /** Floating: the companion's window shows on every Space / virtual desktop. */
   floatAllSpaces: boolean;
   /**
@@ -222,6 +224,7 @@ export const DEFAULT_COMPANION: CompanionSettings = {
   name: DEFAULT_COMPANION_NAME,
   mode: "window",
   corner: "bottom-right",
+  minimized: false,
   floatAllSpaces: true,
   blurOverWeb: true,
   brain: true,
@@ -247,6 +250,7 @@ export const DEFAULT_COMPANION: CompanionSettings = {
 };
 
 const FLAGS = [
+  "minimized",
   "floatAllSpaces",
   "blurOverWeb",
   "brain",

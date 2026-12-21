@@ -14,7 +14,7 @@
  * @module
  */
 
-export type DbEngine = "sqlite" | "postgres" | "mysql";
+export type DbEngine = "sqlite" | "duckdb" | "postgres" | "mysql";
 
 export interface DbConnectionSpec {
   id: string;
@@ -62,12 +62,18 @@ export interface DbTableInfo {
   columns?: DbColumnInfo[];
 }
 
-export const DB_ENGINES: readonly DbEngine[] = ["sqlite", "postgres", "mysql"];
+export const DB_ENGINES: readonly DbEngine[] = [
+  "sqlite",
+  "duckdb",
+  "postgres",
+  "mysql",
+];
 export const DB_CONNECTIONS_STORAGE_KEY = "qutty.dbExplorer.connections.v1";
 export const DB_HISTORY_STORAGE_KEY = "qutty.dbExplorer.history.v1";
 
 export function isDbEngine(value: unknown): value is DbEngine {
-  return value === "sqlite" || value === "postgres" || value === "mysql";
+  return value === "sqlite" || value === "duckdb" || value === "postgres" ||
+    value === "mysql";
 }
 
 export function defaultPortForEngine(engine: DbEngine): number | undefined {

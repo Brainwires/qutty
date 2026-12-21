@@ -69,7 +69,10 @@ import {
   addDocumentToRagIndex,
   EMPTY_RAG_INDEX,
   type PrivateRagIndex,
+  type RagDocument,
   ragIndexStats,
+  type RagSearchHit,
+  type RagSearchOptions,
   searchRagIndex,
 } from "../rag/private-rag.ts";
 import {
@@ -200,12 +203,38 @@ export const TOOL_HINTS: Readonly<Record<string, ToolHints>> = {
   plot_svg: READS,
 };
 
+/** Optional external Private RAG host (e.g. disk-backed store shared with the UI). */
+export interface RagToolHost {
+  listDocs(workspace?: string): {
+    documents: RagDocument[];
+    stats: ReturnType<typeof ragIndexStats>;
+  };
+  addDoc(input: {
+    id?: string;
+    title: string;
+    content: string;
+    source?: string;
+    workspace?: string;
+    mimeType?: string;
+  }): { doc: RagDocument; stats: ReturnType<typeof ragIndexStats> };
+  search(
+    query: string,
+    opts?: RagSearchOptions,
+  ): {
+    query: string;
+    hits: RagSearchHit[];
+    stats: ReturnType<typeof ragIndexStats>;
+  };
+}
+
 /** What the companion's newer tools act through (absent: they answer that they are unavailable). */
 export interface ToolRegistryExtras {
   /** The Coding tiles' sessions (lib/hub/agent-tools.ts). */
   agents?: AgentToolHost;
   /** The network, for `web_fetch` / `web_crawl` (lib/hub/fetch-tools.ts). */
   fetch?: FetchToolHost;
+  /** Persistent Private RAG store shared between Hub MCP and the UI (desktop/rag.ts). */
+  rag?: RagToolHost;
 }
 
 /** Build the tool registry for `core`; each tool is listed with its {@linkcode TOOL_HINTS}. */
@@ -749,16 +778,24 @@ export function buildToolRegistry(
     (a) => {
       const title = str(a, "title", 160);
       const content = str(a, "content", 200_000);
+      const source = optStr(a, "source", 1024);
+      const workspace = optStr(a, "workspace", 256);
+      const id = optStr(a, "id", 128);
+      if (extras.rag) {
+        return extras.rag.addDoc({
+          title,
+          content,
+          ...(source ? { source } : {}),
+          ...(workspace ? { workspace } : {}),
+          ...(id ? { id } : {}),
+        });
+      }
       const res = addDocumentToRagIndex(ragIndex, {
         title,
         content,
-        ...(optStr(a, "source", 1024)
-          ? { source: optStr(a, "source", 1024) }
-          : {}),
-        ...(optStr(a, "workspace", 256)
-          ? { workspace: optStr(a, "workspace", 256) }
-          : {}),
-        ...(optStr(a, "id", 128) ? { id: optStr(a, "id", 128) } : {}),
+        ...(source ? { source } : {}),
+        ...(workspace ? { workspace } : {}),
+        ...(id ? { id } : {}),
       });
       ragIndex = res.index;
       return { doc: res.doc, stats: ragIndexStats(ragIndex) };
@@ -772,6 +809,7 @@ export function buildToolRegistry(
     }),
     (a) => {
       const ws = optStr(a, "workspace", 256);
+      if (extras.rag) return extras.rag.listDocs(ws);
       const docs = ws
         ? ragIndex.documents.filter((d) => !d.workspace || d.workspace === ws)
         : ragIndex.documents;
@@ -794,6 +832,12 @@ export function buildToolRegistry(
       const query = str(a, "query", 1000);
       const topK = optInt(a, "top_k", 1, 20) ?? 5;
       const ws = optStr(a, "workspace", 256);
+      if (extras.rag) {
+        return extras.rag.search(query, {
+          topK,
+          ...(ws ? { workspace: ws } : {}),
+        });
+      }
       const hits = searchRagIndex(ragIndex, query, {
         topK,
         ...(ws ? { workspace: ws } : {}),
@@ -1116,6 +1160,12 @@ export interface HubHandlerOptions {
   companionTools?: () => CompanionToolSettings;
   /** Opt-in: allow Coding tiles to drive Qutty Web Tiles via `qutty` MCP web tools. */
   agentWebControl?: () => boolean;
+  /** Optional live MCP security policy check (read-only, path globs, rate-limit, audit log). */
+  checkMcpPolicy?: (
+    toolName: string,
+    args: Record<string, unknown>,
+    mutating: boolean,
+  ) => { allowed: boolean; reason?: string };
 }
 
 /** Why a call the companion's settings refuse was refused (the model reads it). */
@@ -1242,6 +1292,21 @@ export function createHubHandler(
       ) {
         audit(name, who, args, false, "refused: turned off in Settings", true);
         return fail(disabledToolMessage(name));
+      }
+      if (who.role === "tile" && opts.checkMcpPolicy) {
+        const mutating = TOOL_HINTS[name]?.readOnlyHint !== true;
+        const decision = opts.checkMcpPolicy(name, args, mutating);
+        if (!decision.allowed) {
+          audit(
+            name,
+            who,
+            args,
+            false,
+            decision.reason ?? "blocked by MCP security policy",
+            true,
+          );
+          return fail(decision.reason ?? `Tool "${name}" blocked by policy.`);
+        }
       }
       try {
         const result = await tools.dispatch(name, args, ctx);

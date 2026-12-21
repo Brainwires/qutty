@@ -182,6 +182,9 @@ import {
   companionToolbox,
   createHubHandler,
 } from "../lib/hub/tools.ts";
+import { sharedRagStore } from "./rag.ts";
+import { sharedMcpAuditStore } from "./mcp-sync.ts";
+import { setRemoteHubBridge } from "./qutty-remote.ts";
 import {
   claudeHooksSettings,
   claudeMcpConfig,
@@ -732,10 +735,13 @@ export class HubService {
     const toolRegistry = buildToolRegistry(this.core, {
       agents: this.#agentTools,
       fetch: fetchToolHost(toolDeps),
+      rag: sharedRagStore(),
     });
     const handler = createHubHandler(this.core, toolRegistry, {
       companionTools: () => this.companion.tools,
       agentWebControl: () => this.agentWebControl,
+      checkMcpPolicy: (toolName, args, mutating) =>
+        sharedMcpAuditStore().checkHubTool(toolName, args, mutating),
       audit: (call) => this.companion.record(call),
       agents: {
         has: (id) => this.agents.has(id),
@@ -766,6 +772,31 @@ export class HubService {
     this.#server = new McpServer(handler);
     this.#appSupportDir = opts.appSupportDir;
     this.#loadSharedContext();
+    setRemoteHubBridge({
+      listTiles: () =>
+        this.core.snapshot().tiles.map((t) => ({
+          id: t.id,
+          title: t.name || t.id,
+          kind: this.agents.has(t.id) ? "coding" : "terminal",
+          status: t.status === "waiting"
+            ? "needs"
+            : t.status === "busy"
+            ? "working"
+            : "idle",
+          ...(t.harness ? { detail: t.harness } : {}),
+        })),
+      sendPrompt: async (tileId, text) => {
+        if (this.agents.has(tileId)) {
+          return this.agents.send(tileId, { text });
+        }
+        try {
+          await this.core.writeTile(tileId, `${text}\r`);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    });
     this.#foreground = opts.foreground ??
       ((id) => terminalSessions().host.foreground(id));
     const later = opts.later ?? ((fn: () => void, ms: number) => {

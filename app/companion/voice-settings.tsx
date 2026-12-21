@@ -51,6 +51,7 @@ import {
 import {
   type KeyPlatform,
   pttAvailable,
+  resolvePttKey,
   shortcutLabel,
 } from "../../lib/workspace/keys.ts";
 import {
@@ -803,7 +804,7 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
           <select
             class="field-select"
             data-testid="setting-voice-ptt"
-            value={settings.pttKey}
+            value={resolvePttKey(settings.pttKey, platform)}
             onChange={(e) =>
               onChange({
                 pttKey: (e.target as HTMLSelectElement).value as PttKey,
@@ -811,20 +812,27 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
           >
             {PTT_KEYS.filter((k) => k === "off" || pttAvailable(k, platform))
               .map(
-                (k) => (
-                  <option
-                    value={k}
-                    key={k}
-                    disabled={k !== "off" && k === settings.dictateKey}
-                  >
-                    {k === "off"
-                      ? "Off (mic button only)"
-                      : shortcutLabel(k, platform)}
-                    {k !== "off" && k === settings.dictateKey
-                      ? " (the dictate key)"
-                      : ""}
-                  </option>
-                ),
+                (k) => {
+                  const activeDictate = resolvePttKey(
+                    settings.dictateKey,
+                    platform,
+                    "off",
+                  );
+                  return (
+                    <option
+                      value={k}
+                      key={k}
+                      disabled={k !== "off" && k === activeDictate}
+                    >
+                      {k === "off"
+                        ? "Off (mic button only)"
+                        : shortcutLabel(k, platform)}
+                      {k !== "off" && k === activeDictate
+                        ? " (the dictate key)"
+                        : ""}
+                    </option>
+                  );
+                },
               )}
           </select>
         </label>
@@ -833,7 +841,7 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
           <select
             class="field-select"
             data-testid="setting-voice-dictate-key"
-            value={settings.dictateKey}
+            value={resolvePttKey(settings.dictateKey, platform, "off")}
             onChange={(e) =>
               onChange({
                 dictateKey: (e.target as HTMLSelectElement).value as PttKey,
@@ -841,18 +849,21 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
           >
             {PTT_KEYS.filter((k) => k === "off" || pttAvailable(k, platform))
               .map(
-                (k) => (
-                  <option
-                    value={k}
-                    key={k}
-                    disabled={k !== "off" && k === settings.pttKey}
-                  >
-                    {k === "off" ? "Off" : shortcutLabel(k, platform)}
-                    {k !== "off" && k === settings.pttKey
-                      ? " (the hold-to-talk key)"
-                      : ""}
-                  </option>
-                ),
+                (k) => {
+                  const activePtt = resolvePttKey(settings.pttKey, platform);
+                  return (
+                    <option
+                      value={k}
+                      key={k}
+                      disabled={k !== "off" && k === activePtt}
+                    >
+                      {k === "off" ? "Off" : shortcutLabel(k, platform)}
+                      {k !== "off" && k === activePtt
+                        ? " (the hold-to-talk key)"
+                        : ""}
+                    </option>
+                  );
+                },
               )}
           </select>
           <span class="field-hint" data-testid="setting-voice-dictate-key-hint">

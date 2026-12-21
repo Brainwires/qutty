@@ -1,6 +1,6 @@
 // Built-in Database Explorer Tile (SQLite, PostgreSQL & MySQL — TablePlus/DataGrip replacement).
 
-import { useCallback, useEffect, useMemo, useState } from "denext";
+import { useCallback, useEffect, useMemo, useRef, useState } from "denext";
 import type { DbBackend, DbConnectionInput } from "../lib/db/demo.ts";
 import {
   DB_CONNECTIONS_STORAGE_KEY,
@@ -21,8 +21,6 @@ import {
   buildDeleteRowSql,
   buildExplainSql,
   buildInsertRowSql,
-  buildTableBrowseSql,
-  buildTableCountSql,
   buildTableDdlSql,
   buildUpdateRowSql,
   connectionBadgeLabel,
@@ -37,11 +35,31 @@ import {
   quoteDbIdent,
 } from "../lib/db/pro.ts";
 import {
+  buildForeignKeysSql,
+  buildMultiFilterBrowseSql,
+  buildMultiFilterCountSql,
+  computeColumnStats,
+  type DbForeignKey,
+  formatColumnAsSqlIn,
+  parseForeignKeys,
+  splitSqlStatements,
+  type SqlCompletionItem,
+  statementAtCursor,
+  suggestSqlCompletions,
+} from "../lib/db/dbeaver.ts";
+import {
   DbCellInspector,
   DbConnectionForm,
   DbInsertRowForm,
   DbStructureView,
 } from "./db-panels.tsx";
+import {
+  DbColumnStatsBar,
+  DbErDiagramView,
+  DbImportModal,
+  DbRecordView,
+  DbSqlAutocomplete,
+} from "./db-dbeaver-panels.tsx";
 
 export interface DbTileBodyProps {
   tile: DbTile;
@@ -99,6 +117,7 @@ function loadSavedQueries(): DbSavedQuery[] {
 function engineLabel(engine: DbEngine): string {
   if (engine === "postgres") return "PG";
   if (engine === "mysql") return "MYSQL";
+  if (engine === "duckdb") return "DUCK";
   return "SQLITE";
 }
 
@@ -461,10 +480,26 @@ export function DbTileBody(props: DbTileBodyProps) {
     loadSavedQueries,
   );
 
-  // Browse / Pagination / Filter / Structure / DDL state
-  const [viewMode, setViewMode] = useState<"data" | "structure" | "ddl">(
-    "data",
-  );
+  // Browse / Pagination / Filter / Structure / DDL / ERD state
+  const [viewMode, setViewMode] = useState<
+    "data" | "structure" | "ddl" | "erd"
+  >("data");
+  const [dataLayout, setDataLayout] = useState<"grid" | "record">("grid");
+  const [recordRowIdx, setRecordRowIdx] = useState(0);
+  const [extraFilters, setExtraFilters] = useState<DbTableFilter[]>([]);
+  const [foreignKeys, setForeignKeys] = useState<DbForeignKey[]>([]);
+  const [fkLoading, setFkLoading] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [statsColIdx, setStatsColIdx] = useState<number | null>(null);
+  const sqlEditorRef = useRef<HTMLTextAreaElement | null>(null);
+  const [acState, setAcState] = useState<
+    {
+      replaceStart: number;
+      cursor: number;
+      items: SqlCompletionItem[];
+      activeIdx: number;
+    } | null
+  >(null);
   const [pageSize, setPageSize] = useState(100);
   const [pageOffset, setPageOffset] = useState(0);
   const [totalRows, setTotalRows] = useState<number | null>(null);
@@ -647,28 +682,34 @@ export function DbTileBody(props: DbTileBodyProps) {
       offset: number,
       limit: number,
       filter: DbTableFilter | null,
+      stackedFilters: readonly DbTableFilter[] = extraFilters,
     ) => {
       if (!activeConn) return;
-      const browseSql = buildTableBrowseSql({
+      const allFilters = [
+        ...stackedFilters,
+        ...(filter && filter.column.trim() ? [filter] : []),
+      ];
+      const browseSql = buildMultiFilterBrowseSql({
         table: table.name,
         engine: activeConn.engine,
         schema: table.schema,
         limit,
         offset,
-        filter,
+        filters: allFilters,
       });
       setSql(browseSql);
       setPageOffset(offset);
+      setRecordRowIdx(0);
       await runSql(browseSql);
       // Fetch total row count in background for pagination readout
       try {
         const countRes = await props.backend.dbQuery({
           ...buildConnectionInput(activeConn, sessionPasswords[activeConn.id]),
-          sql: buildTableCountSql(
+          sql: buildMultiFilterCountSql(
             table.name,
             activeConn.engine,
             table.schema,
-            filter,
+            allFilters,
           ),
           maxRows: 1,
         });
@@ -678,8 +719,118 @@ export function DbTileBody(props: DbTileBodyProps) {
         }
       } catch { /* non-critical */ }
     },
-    [activeConn, props.backend, sessionPasswords, runSql],
+    [activeConn, props.backend, sessionPasswords, runSql, extraFilters],
   );
+
+  const loadForeignKeys = useCallback(async () => {
+    if (!activeConn) return;
+    setFkLoading(true);
+    try {
+      const res = await props.backend.dbQuery({
+        ...buildConnectionInput(activeConn, sessionPasswords[activeConn.id]),
+        sql: buildForeignKeysSql(activeConn.engine),
+        maxRows: 500,
+      });
+      if (res.ok) setForeignKeys(parseForeignKeys(res.columns, res.rows));
+    } catch {
+      /* non-critical */
+    } finally {
+      setFkLoading(false);
+    }
+  }, [activeConn, props.backend, sessionPasswords]);
+
+  const runCurrentStatement = () => {
+    const el = sqlEditorRef.current;
+    const selStart = el?.selectionStart ?? 0;
+    const selEnd = el?.selectionEnd ?? 0;
+    const target = selEnd > selStart
+      ? sql.slice(selStart, selEnd).trim()
+      : statementAtCursor(sql, selStart);
+    setViewMode("data");
+    setAcState(null);
+    void runSql(target || sql);
+  };
+
+  const runFullScript = async () => {
+    const stmts = splitSqlStatements(sql);
+    if (stmts.length <= 1) {
+      setViewMode("data");
+      await runSql(sql);
+      return;
+    }
+    if (!activeConn || running) return;
+    if (activeConn.readOnly && stmts.some((s) => isMutatingSql(s.sql))) {
+      setNotice("Blocked: Read-Only Safe Mode prevents mutating script.");
+      return;
+    }
+    setViewMode("data");
+    setAcState(null);
+    setRunning(true);
+    let totalMs = 0;
+    let lastRes: DbQueryResult | null = null;
+    try {
+      for (const s of stmts) {
+        const res = await props.backend.dbQuery({
+          ...buildConnectionInput(activeConn, sessionPasswords[activeConn.id]),
+          sql: s.sql,
+          maxRows,
+        });
+        totalMs += res.durationMs;
+        lastRes = res;
+        if (!res.ok) break;
+      }
+      if (lastRes) setResult(lastRes);
+      if (lastRes?.ok) {
+        setNotice(`Executed ${stmts.length} statements (${totalMs} ms)`);
+      }
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const updateAutocomplete = (
+    text: string,
+    cursor: number,
+    force = false,
+  ) => {
+    const before = text.slice(0, cursor);
+    const shouldSuggest = force || /\.$/.test(before) ||
+      /[A-Za-z_][\w$]{1,}$/.test(before);
+    if (!shouldSuggest) {
+      setAcState(null);
+      return;
+    }
+    const { replaceStart, items } = suggestSqlCompletions(text, cursor, tables);
+    if (items.length === 0) setAcState(null);
+    else setAcState({ replaceStart, cursor, items, activeIdx: 0 });
+  };
+
+  const applyCompletion = (item: SqlCompletionItem) => {
+    if (!acState) return;
+    const next = sql.slice(0, acState.replaceStart) + item.insertText +
+      sql.slice(acState.cursor);
+    const nextCursor = acState.replaceStart + item.insertText.length;
+    setSql(next);
+    setAcState(null);
+    requestAnimationFrame(() => {
+      const el = sqlEditorRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const activeColStats = useMemo(() => {
+    if (
+      statsColIdx === null || !result?.ok || !result.columns[statsColIdx]
+    ) return null;
+    return computeColumnStats(
+      result.columns[statsColIdx],
+      result.rows,
+      statsColIdx,
+    );
+  }, [statsColIdx, result]);
 
   const loadDdl = useCallback(
     async (table: DbTableInfo) => {
@@ -1228,64 +1379,188 @@ export function DbTileBody(props: DbTileBodyProps) {
 
             <button
               type="button"
+              class="editor-btn"
+              disabled={running || !sql.trim()}
+              title="Run entire multi-statement script (Cmd+Shift+Enter / Ctrl+Shift+Enter)"
+              onClick={() => void runFullScript()}
+            >
+              Run Script
+            </button>
+            <button
+              type="button"
               class="editor-btn is-primary db-run-btn"
               data-testid="db-run-query"
               disabled={running || !sql.trim()}
-              title="Run query (Cmd+Enter / Ctrl+Enter)"
-              onClick={() => {
-                setViewMode("data");
-                void runSql(sql);
-              }}
+              title="Run statement at cursor or selection (Cmd+Enter / Ctrl+Enter)"
+              onClick={runCurrentStatement}
             >
               {running ? "Running…" : "▶ Run"}
             </button>
           </div>
 
-          <textarea
-            class="db-sql-editor"
-            data-testid="db-sql-editor"
-            spellcheck={false}
-            placeholder="Write SQL here… (⌘Enter or Ctrl+Enter to execute)"
-            value={sql}
-            onInput={(e) => setSql(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                setViewMode("data");
-                void runSql(sql);
-              }
-            }}
-          />
+          <div class="db-sql-wrap">
+            <textarea
+              ref={sqlEditorRef}
+              class="db-sql-editor"
+              data-testid="db-sql-editor"
+              spellcheck={false}
+              placeholder="Write SQL here… (⌘Enter statement · ⌘⇧Enter full script · Ctrl+Space autocomplete)"
+              value={sql}
+              onInput={(e) => {
+                const el = e.currentTarget;
+                setSql(el.value);
+                updateAutocomplete(
+                  el.value,
+                  el.selectionStart ?? el.value.length,
+                );
+              }}
+              onBlur={() => setTimeout(() => setAcState(null), 150)}
+              onKeyDown={(e) => {
+                if (acState && acState.items.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setAcState((cur) =>
+                      cur
+                        ? {
+                          ...cur,
+                          activeIdx: (cur.activeIdx + 1) % cur.items.length,
+                        }
+                        : null
+                    );
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setAcState((cur) =>
+                      cur
+                        ? {
+                          ...cur,
+                          activeIdx: (cur.activeIdx - 1 + cur.items.length) %
+                            cur.items.length,
+                        }
+                        : null
+                    );
+                    return;
+                  }
+                  if (
+                    e.key === "Tab" ||
+                    (e.key === "Enter" && !e.metaKey && !e.ctrlKey)
+                  ) {
+                    e.preventDefault();
+                    applyCompletion(acState.items[acState.activeIdx]);
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setAcState(null);
+                    return;
+                  }
+                }
+                if (e.ctrlKey && e.code === "Space") {
+                  e.preventDefault();
+                  const el = e.currentTarget;
+                  updateAutocomplete(
+                    el.value,
+                    el.selectionStart ?? el.value.length,
+                    true,
+                  );
+                  return;
+                }
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  if (e.shiftKey) void runFullScript();
+                  else runCurrentStatement();
+                }
+              }}
+            />
+            {acState && (
+              <DbSqlAutocomplete
+                items={acState.items}
+                activeIdx={acState.activeIdx}
+                onSelect={applyCompletion}
+              />
+            )}
+          </div>
         </div>
 
         <div class="db-results-pane">
           <div class="db-results-head">
             <div class="db-results-stats">
-              {activeTableInfo
-                ? (
-                  <div class="api-subtabs">
-                    {(["data", "structure", "ddl"] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        class={`editor-mode-btn${
-                          viewMode === m ? " is-active" : ""
-                        }`}
-                        onClick={() => {
-                          setViewMode(m);
-                          if (m === "ddl") void loadDdl(activeTableInfo);
-                        }}
-                      >
-                        {m === "data"
-                          ? "Data"
-                          : m === "structure"
-                          ? "Structure"
-                          : "DDL"}
-                      </button>
-                    ))}
-                  </div>
-                )
-                : <strong>Results</strong>}
+              <div class="api-subtabs">
+                <button
+                  type="button"
+                  class={`editor-mode-btn${
+                    viewMode === "data" ? " is-active" : ""
+                  }`}
+                  onClick={() => setViewMode("data")}
+                >
+                  Data
+                </button>
+                {activeTableInfo && (
+                  <>
+                    <button
+                      type="button"
+                      class={`editor-mode-btn${
+                        viewMode === "structure" ? " is-active" : ""
+                      }`}
+                      onClick={() => setViewMode("structure")}
+                    >
+                      Structure
+                    </button>
+                    <button
+                      type="button"
+                      class={`editor-mode-btn${
+                        viewMode === "ddl" ? " is-active" : ""
+                      }`}
+                      onClick={() => {
+                        setViewMode("ddl");
+                        void loadDdl(activeTableInfo);
+                      }}
+                    >
+                      DDL
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  data-testid="db-tab-erd"
+                  class={`editor-mode-btn${
+                    viewMode === "erd" ? " is-active" : ""
+                  }`}
+                  onClick={() => {
+                    setViewMode("erd");
+                    void loadForeignKeys();
+                  }}
+                >
+                  ERD
+                </button>
+              </div>
+              {viewMode === "data" && result?.ok && result.rows.length > 0 && (
+                <div class="api-subtabs">
+                  <button
+                    type="button"
+                    class={`editor-mode-btn${
+                      dataLayout === "grid" ? " is-active" : ""
+                    }`}
+                    onClick={() => setDataLayout("grid")}
+                  >
+                    Grid
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="db-layout-record"
+                    class={`editor-mode-btn${
+                      dataLayout === "record" ? " is-active" : ""
+                    }`}
+                    onClick={() => {
+                      setDataLayout("record");
+                      if (foreignKeys.length === 0) void loadForeignKeys();
+                    }}
+                  >
+                    Record
+                  </button>
+                </div>
+              )}
               {result && result.ok && (
                 <>
                   <span class="db-stat-pill is-ok">
@@ -1304,6 +1579,31 @@ export function DbTileBody(props: DbTileBodyProps) {
               {notice && <span class="db-notice">{notice}</span>}
             </div>
             <div class="db-export-ops">
+              {!activeConn.readOnly && (
+                <button
+                  type="button"
+                  class="editor-btn"
+                  data-testid="db-import-btn"
+                  onClick={() => setShowImport(true)}
+                >
+                  Import
+                </button>
+              )}
+              {selectedCell && result?.ok && (
+                <button
+                  type="button"
+                  class={`editor-btn${
+                    statsColIdx === selectedCell.colIdx ? " is-primary" : ""
+                  }`}
+                  title="Show statistics for selected column"
+                  onClick={() =>
+                    setStatsColIdx((cur) =>
+                      cur === selectedCell.colIdx ? null : selectedCell.colIdx
+                    )}
+                >
+                  Col Stats
+                </button>
+              )}
               {activeTableInfo && !activeConn.readOnly &&
                 activeTableInfo.type === "table" && (
                 <button
@@ -1408,6 +1708,53 @@ export function DbTileBody(props: DbTileBodyProps) {
               >
                 Apply
               </button>
+              <button
+                type="button"
+                class="editor-btn"
+                title="Pin filter as an AND condition so you can add more"
+                onClick={() => {
+                  if (!filterCol) return;
+                  const next = [
+                    ...extraFilters,
+                    { column: filterCol, op: filterOp, value: filterVal },
+                  ];
+                  setExtraFilters(next);
+                  setFilterVal("");
+                  void browseTablePage(
+                    activeTableInfo,
+                    0,
+                    pageSize,
+                    null,
+                    next,
+                  );
+                }}
+              >
+                + AND
+              </button>
+              {extraFilters.map((ef, idx) => (
+                <span key={idx} class="db-filter-chip">
+                  {ef.column} {ef.op} {ef.value}
+                  <button
+                    type="button"
+                    aria-label="Remove filter"
+                    onClick={() => {
+                      const next = extraFilters.filter((_, i) =>
+                        i !== idx
+                      );
+                      setExtraFilters(next);
+                      void browseTablePage(
+                        activeTableInfo,
+                        0,
+                        pageSize,
+                        null,
+                        next,
+                      );
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
               <input
                 type="text"
                 class="db-filter-input"
@@ -1521,7 +1868,39 @@ export function DbTileBody(props: DbTileBodyProps) {
             <pre class="db-preview-sql">{pendingSqlStatements.join("\n")}</pre>
           )}
 
-          {viewMode !== "data" && activeTableInfo
+          {activeColStats && viewMode === "data" && (
+            <DbColumnStatsBar
+              stats={activeColStats}
+              onCopyIn={() => {
+                if (statsColIdx === null || !result?.ok) return;
+                const expr = formatColumnAsSqlIn(
+                  activeColStats.column,
+                  result.rows,
+                  statsColIdx,
+                  activeConn.engine,
+                );
+                void globalThis.navigator?.clipboard?.writeText(expr)
+                  .catch(() => {});
+                setNotice(`Copied ${activeColStats.column} IN (...)`);
+              }}
+              onClose={() => setStatsColIdx(null)}
+            />
+          )}
+
+          {viewMode === "erd"
+            ? (
+              <DbErDiagramView
+                tables={tables}
+                foreignKeys={foreignKeys}
+                loading={fkLoading}
+                onRefresh={() => void loadForeignKeys()}
+                onSelectTable={(tbl) => {
+                  setViewMode("data");
+                  handleSelectTable(tbl);
+                }}
+              />
+            )
+            : viewMode !== "data" && activeTableInfo
             ? (
               <DbStructureView
                 table={activeTableInfo}
@@ -1530,6 +1909,53 @@ export function DbTileBody(props: DbTileBodyProps) {
                 ddlLoading={ddlLoading}
                 mode={viewMode}
                 onInsertIdent={insertIdentIntoSql}
+              />
+            )
+            : dataLayout === "record" && result?.ok
+            ? (
+              <DbRecordView
+                columns={result.columns}
+                rows={result.rows}
+                rowIndex={recordRowIdx}
+                foreignKeys={foreignKeys}
+                activeTable={activeTableInfo?.name ?? null}
+                onChangeRow={(idx) => setRecordRowIdx(idx)}
+                onInspectCell={(rIdx, cIdx) =>
+                  setSelectedCell({ rowIdx: rIdx, colIdx: cIdx })}
+                onFilterValue={(col, val, op) => {
+                  if (!activeTableInfo) return;
+                  const f: DbTableFilter = val === null
+                    ? {
+                      column: col,
+                      op: op === "eq" ? "is-null" : "not-null",
+                      value: "",
+                    }
+                    : { column: col, op, value: String(val) };
+                  const next = [...extraFilters, f];
+                  setExtraFilters(next);
+                  void browseTablePage(
+                    activeTableInfo,
+                    0,
+                    pageSize,
+                    null,
+                    next,
+                  );
+                }}
+                onFollowFk={(fk, val) => {
+                  const target = tables.find((t) =>
+                    t.name.toLowerCase() === fk.toTable.toLowerCase()
+                  );
+                  if (!target) return;
+                  const f: DbTableFilter = {
+                    column: fk.toColumn,
+                    op: "eq",
+                    value: String(val),
+                  };
+                  setActiveTable(`${target.schema ?? ""}:${target.name}`);
+                  setExtraFilters([f]);
+                  setViewMode("data");
+                  void browseTablePage(target, 0, pageSize, null, [f]);
+                }}
               />
             )
             : (
@@ -1543,8 +1969,10 @@ export function DbTileBody(props: DbTileBodyProps) {
                 canMutate={canInlineEdit}
                 selectedCell={selectedCell}
                 onToggleSort={handleToggleSort}
-                onSelectCell={(rIdx, cIdx) =>
-                  setSelectedCell({ rowIdx: rIdx, colIdx: cIdx })}
+                onSelectCell={(rIdx, cIdx) => {
+                  setSelectedCell({ rowIdx: rIdx, colIdx: cIdx });
+                  setRecordRowIdx(rIdx);
+                }}
                 onToggleDeleteRow={(rIdx) =>
                   setDeletedRows((prev) => {
                     const next = new Set(prev);
@@ -1554,6 +1982,51 @@ export function DbTileBody(props: DbTileBodyProps) {
                   })}
               />
             )}
+
+          {showImport && (
+            <DbImportModal
+              engine={activeConn.engine}
+              defaultTable={activeTableInfo?.name ?? ""}
+              backend={props.backend}
+              busy={running}
+              onClose={() => setShowImport(false)}
+              onExecuteSql={(importSql, rowCount) => {
+                setShowImport(false);
+                setSql(importSql);
+                void (async () => {
+                  const stmts = splitSqlStatements(importSql);
+                  setRunning(true);
+                  let ok = true;
+                  try {
+                    for (const s of stmts) {
+                      const r = await props.backend.dbQuery({
+                        ...buildConnectionInput(
+                          activeConn,
+                          sessionPasswords[activeConn.id],
+                        ),
+                        sql: s.sql,
+                        maxRows: 10,
+                      });
+                      if (!r.ok) {
+                        setResult(r);
+                        ok = false;
+                        break;
+                      }
+                    }
+                    if (ok) {
+                      setNotice(`Imported ${rowCount} row(s) successfully`);
+                      await refreshTables(
+                        activeConn,
+                        sessionPasswords[activeConn.id],
+                      );
+                    }
+                  } finally {
+                    setRunning(false);
+                  }
+                })();
+              }}
+            />
+          )}
 
           {selectedCell && result?.ok && viewMode === "data" && (
             <DbCellInspector

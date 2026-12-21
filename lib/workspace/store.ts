@@ -347,6 +347,18 @@ export interface TerminalAgent {
   label: string;
 }
 
+export type NewTabPosition = "left" | "after-current" | "right";
+
+export const NEW_TAB_POSITIONS: readonly NewTabPosition[] = [
+  "left",
+  "after-current",
+  "right",
+];
+
+function sanitizeNewTabPosition(v: unknown): NewTabPosition {
+  return v === "left" || v === "after-current" || v === "right" ? v : "right";
+}
+
 /** What is persisted between runs (the terminal font fields come from `FontSettings`). */
 export interface Settings extends FontSettings {
   layout: LayoutOptions;
@@ -396,6 +408,8 @@ export interface Settings extends FontSettings {
   activity: ActivitySettings;
   /** Settings → Tiles: what a tile's header shows, the program's title or the process's. */
   tileTitle: TileTitle;
+  /** Settings → Tiles: where newly created tabs are inserted in the tab bar. */
+  newTabPosition: NewTabPosition;
   /** Settings → Layout: the view a new workspace starts in (each one keeps its own after). */
   defaultView: ViewMode;
   /**
@@ -611,6 +625,7 @@ export type WorkspaceAction =
   | { type: "programTitle"; id: string; title: string }
   | { type: "setActivity"; patch: Partial<ActivitySettings> }
   | { type: "setTileTitle"; tileTitle: TileTitle }
+  | { type: "setNewTabPosition"; newTabPosition: NewTabPosition }
   | { type: "setLayout"; patch: Partial<LayoutOptions> }
   | { type: "cyclePattern"; dir?: 1 | -1 }
   | { type: "toggleMonocle" }
@@ -712,6 +727,7 @@ export const DEFAULT_SETTINGS: Settings = {
   windowClose: DEFAULT_WINDOW_CLOSE,
   activity: { ...DEFAULT_ACTIVITY },
   tileTitle: "program",
+  newTabPosition: "right",
   defaultView: "tiled",
   zoomTogether: false,
   sharedZoom: 1,
@@ -933,6 +949,9 @@ export function sanitizeSettings(
     out.activity = sanitizeActivity(r.activity, out.activity);
   }
   if (r.tileTitle !== undefined) out.tileTitle = sanitizeTileTitle(r.tileTitle);
+  if (r.newTabPosition !== undefined) {
+    out.newTabPosition = sanitizeNewTabPosition(r.newTabPosition);
+  }
   if (r.defaultView !== undefined) {
     out.defaultView = sanitizeViewMode(r.defaultView);
   }
@@ -1486,30 +1505,46 @@ function reduceCore(
         ...(jupyter ? { jupyter } : {}),
         ...(playground ? { playground } : {}),
       };
-      // Beside tile `after` (in the tile order and the creation order the bar may show), else
-      // last.
-      const atT = action.after === undefined
+      // Placement: explicit `after` wins (e.g. a web link opened beside its tile); otherwise follow
+      // Settings → Tiles → New tabs open at (`left`, `after-current`, or `right`).
+      const anchorId = action.after !== undefined
+        ? action.after
+        : state.settings.newTabPosition === "after-current" &&
+            state.focusedId !== null
+        ? state.focusedId
+        : undefined;
+      const insertLeft = action.after === undefined &&
+        state.settings.newTabPosition === "left";
+      const atT = anchorId === undefined
         ? -1
-        : state.terminals.findIndex((t) => t.id === action.after);
-      const atO = action.after === undefined
-        ? -1
-        : state.order.indexOf(action.after);
+        : state.terminals.findIndex((t) => t.id === anchorId);
+      const atO = anchorId === undefined ? -1 : state.order.indexOf(anchorId);
       const keep = action.background === true ? state.focusedId : null;
-      const added: WorkspaceState = {
-        ...state,
-        terminals: atT < 0 ? [...state.terminals, entry] : [
+      const nextTerminals = insertLeft
+        ? [entry, ...state.terminals]
+        : atT < 0
+        ? [...state.terminals, entry]
+        : [
           ...state.terminals.slice(0, atT + 1),
           entry,
           ...state.terminals.slice(atT + 1),
-        ],
-        mru: keep
-          ? [keep, action.id, ...state.mru.filter((x) => x !== keep)]
-          : touch(state.mru, action.id),
-        order: atO < 0 ? appendId(state.order, action.id) : [
+        ];
+      const nextOrder = insertLeft
+        ? [action.id, ...state.order.filter((x) => x !== action.id)]
+        : atO < 0
+        ? appendId(state.order, action.id)
+        : [
           ...state.order.slice(0, atO + 1),
           action.id,
           ...state.order.slice(atO + 1),
-        ],
+        ];
+      const added: WorkspaceState = {
+        ...state,
+        terminals: nextTerminals,
+        mru: keep
+          ? [keep, action.id, ...state.mru.filter((x) => x !== keep)]
+          : touch(state.mru, action.id),
+        order: nextOrder,
         focusedId: keep ?? action.id,
         cycle: null,
       };
@@ -1903,6 +1938,11 @@ function reduceCore(
       const tileTitle = sanitizeTileTitle(action.tileTitle);
       if (state.settings.tileTitle === tileTitle) return state;
       return { ...state, settings: { ...state.settings, tileTitle } };
+    }
+    case "setNewTabPosition": {
+      const newTabPosition = sanitizeNewTabPosition(action.newTabPosition);
+      if (state.settings.newTabPosition === newTabPosition) return state;
+      return { ...state, settings: { ...state.settings, newTabPosition } };
     }
     case "setLayout": {
       const layout = sanitizeLayout(state.settings.layout, action.patch);

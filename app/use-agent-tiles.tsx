@@ -40,7 +40,8 @@ import { AgentLaunchDialog, type AgentTileHooks } from "./agent-tile.tsx";
 import {
   type AgentChat,
   buildAgentLaunchOptions,
-  parseAgentLaunchSelection,
+  rememberLastCodingHarness,
+  resolveLastCodingHarness,
 } from "../lib/agent/tile.ts";
 import {
   authUrlIn,
@@ -148,28 +149,6 @@ const CODING_WAIT_MS = 15_000;
 
 /** Where the last Coding tile opened from the folder question was (a layout's Coding tile's). */
 const LAST_FOLDER_KEY = "qutty.coding.lastFolder";
-/** The last Coding harness selected in the generic startup dialog. */
-const LAST_HARNESS_KEY = "qutty.coding.lastHarness";
-
-function lastCodingHarness(): string | undefined {
-  try {
-    return globalThis.localStorage?.getItem(LAST_HARNESS_KEY) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function rememberCodingHarness(
-  agent: AgentKind | undefined,
-  acp?: AcpLaunchSpec,
-): void {
-  try {
-    const val = agent === "acp" && acp?.id
-      ? `acp:${acp.id}`
-      : (agent ?? "claude");
-    globalThis.localStorage?.setItem(LAST_HARNESS_KEY, val);
-  } catch { /* private mode, quota */ }
-}
 
 /** The folder the last Coding tile was opened in from the folder question, if any. */
 export function lastCodingFolder(): string | undefined {
@@ -281,17 +260,13 @@ export function useAgentTiles(o: {
       );
       resolvedAcp = provider ? toAcpLaunchSpec(provider) : undefined;
     } else if (agent === undefined && !preset) {
-      // Generic launch (e.g. Start Hub → Coding Agent): restore the last harness picked if any.
-      const saved = lastCodingHarness();
-      if (saved) {
-        const opts = buildAgentLaunchOptions({
-          apiKey,
-          acpProviders: state.settings.acpProviders,
-        });
-        const picked = parseAgentLaunchSelection(saved, opts);
-        resolvedAgent = picked.agent;
-        resolvedAcp = picked.acp;
-      }
+      // Generic launch (e.g. Start Hub → Coding Agent): default to the last Coding tile instantiated.
+      const picked = resolveLastCodingHarness({
+        apiKey,
+        acpProviders: state.settings.acpProviders,
+      });
+      resolvedAgent = picked.agent;
+      resolvedAcp = picked.acp;
     }
     // In a worktree workspace a folder outside the worktree gives way to the worktree's.
     const ask = (asked: string) => {
@@ -666,13 +641,36 @@ export function useAgentTiles(o: {
   ]);
 
   const presets = state.settings.agentPresets;
-  const codingRef = useRef({ store, presets, worktree, run, nextId: o.nextId });
-  codingRef.current = { store, presets, worktree, run, nextId: o.nextId };
+  const codingRef = useRef({
+    store,
+    presets,
+    worktree,
+    run,
+    nextId: o.nextId,
+    apiKey,
+    acpProviders: state.settings.acpProviders,
+  });
+  codingRef.current = {
+    store,
+    presets,
+    worktree,
+    run,
+    nextId: o.nextId,
+    apiKey,
+    acpProviders: state.settings.acpProviders,
+  };
   const openCoding = useCallback(
     async (req: CodingRequest): Promise<CodingResult> => {
       const c = codingRef.current;
       if (!c.store) return { ok: false, error: "the window is not ready" };
-      const agent = req.agent && req.agent !== "claude" ? req.agent : undefined;
+      const picked = req.agent !== undefined
+        ? { agent: req.agent !== "claude" ? req.agent : undefined }
+        : resolveLastCodingHarness({
+          apiKey: c.apiKey,
+          acpProviders: c.acpProviders,
+        });
+      const agent = picked.agent;
+      const acp = picked.acp;
       const preset = req.preset
         ? c.presets.find((p) =>
           (p.agent ?? undefined) === agent &&
@@ -685,7 +683,7 @@ export function useAgentTiles(o: {
           .map((p) => p.name);
         return {
           ok: false,
-          error: `no ${agentDefaultName(agent)} preset "${req.preset}"${
+          error: `no ${agentDefaultName(agent, acp)} preset "${req.preset}"${
             names.length ? ` (Settings → Agents has: ${names.join(", ")})` : ""
           }`,
         };
@@ -695,14 +693,15 @@ export function useAgentTiles(o: {
           req.folder !== c.worktree
         ? c.worktree
         : req.folder;
-      const chat = presetChat(folder, agent, preset);
+      rememberLastCodingHarness(agent, acp);
+      const chat = presetChat(folder, agent, preset, acp);
       const id = c.nextId();
       c.run({
         type: "add",
         id,
         now: Date.now(),
         chat: req.model ? { ...chat, model: req.model } : chat,
-        title: agentDefaultName(agent),
+        title: agentDefaultName(agent, acp),
       });
       const deadline = Date.now() + CODING_WAIT_MS;
       while (Date.now() < deadline) {
@@ -821,7 +820,7 @@ export function useAgentTiles(o: {
         }
         setAsking(null);
         rememberCodingFolder(folder);
-        rememberCodingHarness(asking.agent, asking.acp);
+        rememberLastCodingHarness(asking.agent, asking.acp);
         const chat = presetChat(
           folder,
           asking.agent,

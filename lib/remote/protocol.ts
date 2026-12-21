@@ -94,6 +94,9 @@ export interface RemoteHostStatus {
   devices: PairedDevice[];
   audit: RemoteAuditEntry[];
   activeTicket?: PairingTicket;
+  relayConnected?: boolean;
+  relayRoomId?: string;
+  relayError?: string;
   error?: string;
 }
 

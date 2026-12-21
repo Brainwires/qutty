@@ -63,11 +63,17 @@ export function isCloudEngine(engine: TtsEngineId | SttEngineId): boolean {
  * app's shortcut space (lib/workspace/keys.ts), never a key a terminal program receives. Space is
  * offered on macOS only (Ctrl+Shift+Space reaches the terminal as NUL elsewhere).
  */
-export type PttKey = "Mod+Shift+M" | "Mod+Shift+K" | "Mod+Shift+Space" | "off";
+export type PttKey =
+  | "Mod+Shift+K"
+  | "Mod+Shift+D"
+  | "Mod+Shift+M"
+  | "Mod+Shift+Space"
+  | "off";
 /** Every push-to-talk choice (the hold-to-dictate key picks from the same list). */
 export const PTT_KEYS: readonly PttKey[] = [
-  "Mod+Shift+M",
   "Mod+Shift+K",
+  "Mod+Shift+D",
+  "Mod+Shift+M",
   "Mod+Shift+Space",
   "off",
 ];
@@ -100,10 +106,13 @@ export interface VoiceSettings {
   pttKey: PttKey;
   /**
    * The hold-to-dictate key: held, it listens; let go, what was said is typed into the focused
-   * tile, whatever `dictate` says and whether or not the companion is shown. `"off"` by default
-   * (the user picks it), and never the same key as `pttKey`.
+   * tile, whatever `dictate` says and whether or not the companion is shown. Enabled by default
+   * on a non-system shortcut (`Mod+Shift+D`) with a first-use confirmation prompt
+   * (`dictateConfirmed`), and never the same key as `pttKey`.
    */
   dictateKey: PttKey;
+  /** Whether the user has confirmed first use of the hold-to-dictate shortcut. */
+  dictateConfirmed: boolean;
   /** Show the transcript in the chat box (Send / Edit / Cancel) before it is sent. */
   review: boolean;
   /** Type transcripts into the focused tile, with no model involved. */
@@ -122,8 +131,9 @@ export const DEFAULT_VOICE: VoiceSettings = {
   alertPermission: false,
   alertBuildFailed: false,
   sttEngine: "local",
-  pttKey: "Mod+Shift+M",
-  dictateKey: "off",
+  pttKey: "Mod+Shift+K",
+  dictateKey: "Mod+Shift+D",
+  dictateConfirmed: false,
   review: true,
   dictate: false,
 };
@@ -134,6 +144,7 @@ const BOOLEAN_KEYS = [
   "alertFinished",
   "alertPermission",
   "alertBuildFailed",
+  "dictateConfirmed",
   "review",
   "dictate",
 ] as const;
@@ -164,6 +175,10 @@ export function sanitizeVoice(
   if (PTT_KEYS.includes(r.pttKey as PttKey)) out.pttKey = r.pttKey as PttKey;
   if (PTT_KEYS.includes(r.dictateKey as PttKey)) {
     out.dictateKey = r.dictateKey as PttKey;
+    // Explicitly choosing a dictate shortcut confirms first use unless explicitly cleared.
+    if (out.dictateKey !== "off" && r.dictateConfirmed === undefined) {
+      out.dictateConfirmed = true;
+    }
   }
   // The two keys are never the same one: push-to-talk keeps it, dictation goes back to off.
   if (out.dictateKey !== "off" && out.dictateKey === out.pttKey) {

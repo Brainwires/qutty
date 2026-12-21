@@ -293,14 +293,14 @@ suite("voice", (test) => {
     const kb = app.page.keyboard;
     await kb.down(app.mod);
     await kb.down("Shift");
-    await kb.down("KeyM" as never);
+    await kb.down("KeyK" as never);
     await waitFor(
       async () => await app.attr(MIC, "data-phase") === "listening",
       2000,
       "listening",
     );
     await new Promise((r) => setTimeout(r, 400));
-    await kb.up("KeyM" as never);
+    await kb.up("KeyK" as never);
     await kb.up("Shift");
     await kb.up(app.mod);
     await waitFor(() => app.exists(REVIEW), 3000, "the review box");
@@ -551,8 +551,8 @@ suite("voice", (test) => {
     assertEquals(
       keys,
       app.platform === "mac"
-        ? ["Mod+Shift+M", "Mod+Shift+K", "Mod+Shift+Space", "off"]
-        : ["Mod+Shift+M", "Mod+Shift+K", "off"],
+        ? ["Mod+Shift+K", "Mod+Shift+D", "Mod+Shift+Space", "off"]
+        : ["Mod+Shift+K", "Mod+Shift+D", "Mod+Shift+M", "off"],
     );
     // Push-to-talk off: the key no longer listens.
     await app.eval(() => {
@@ -573,12 +573,16 @@ suite("voice", (test) => {
   test("hold-to-dictate with the companion off: the badge shows, the transcript is typed, no Enter", async (app) => {
     // Review is on, but with no the companion to hold the review box the dictation is typed at
     // once.
-    await withSettings(app, { dictateKey: "Mod+Shift+K", review: true }, "off");
+    await withSettings(
+      app,
+      { dictateKey: "Mod+Shift+D", dictateConfirmed: true, review: true },
+      "off",
+    );
     assert(!(await app.exists(OVERLAY)), "no companion");
     const id = (await app.focusedId())!;
     await app.focusTerminalInput(id);
     await willHear(app, "echo held dictation.");
-    await holdDictateKey(app, "K", id);
+    await holdDictateKey(app, "D", id);
     await app.waitForText(id, "echo held dictation");
     // Typed, not run, one line, and the key itself never reached the terminal.
     assert(
@@ -596,8 +600,8 @@ suite("voice", (test) => {
     const kb = app.page.keyboard;
     await kb.down(app.mod);
     await kb.down("Shift");
-    await kb.down("KeyM" as never);
-    await kb.up("KeyM" as never);
+    await kb.down("KeyK" as never);
+    await kb.up("KeyK" as never);
     await kb.up("Shift");
     await kb.up(app.mod);
     await new Promise((r) => setTimeout(r, 300));
@@ -607,7 +611,7 @@ suite("voice", (test) => {
   test("hold-to-dictate on a web tile: its cross-origin page can't take text, and a note says so", async (app) => {
     await withSettings(
       app,
-      { dictateKey: "Mod+Shift+K", review: false },
+      { dictateKey: "Mod+Shift+D", dictateConfirmed: true, review: false },
       "off",
     );
     const pages = await serveWebPages();
@@ -639,7 +643,7 @@ suite("voice", (test) => {
         "the page loaded",
       );
       await willHear(app, "hello page");
-      await holdDictateKey(app, "K", web);
+      await holdDictateKey(app, "D", web);
       const note = await waitFor(
         () =>
           app.eval(
@@ -663,18 +667,43 @@ suite("voice", (test) => {
   });
 
   test("hold-to-dictate with the companion shown and review on: the review box is aimed at the tile", async (app) => {
-    await withVoice(app, { dictateKey: "Mod+Shift+K", review: true });
+    await withVoice(app, {
+      dictateKey: "Mod+Shift+D",
+      dictateConfirmed: true,
+      review: true,
+    });
     const id = (await app.focusedId())!;
     await app.focusTerminalInput(id);
     await willHear(app, "echo reviewed dictation");
-    await holdDictateKey(app, "K", id);
+    await holdDictateKey(app, "D", id);
     await waitFor(() => app.exists(REVIEW), 3000, "the review box");
     assertEquals(await app.attr(REVIEW, "data-target"), "dictate");
     await app.click("[data-testid=voice-review-send]");
     await app.waitForText(id, "echo reviewed dictation");
   });
 
-  test("Settings → Voice: the dictate key is off by default, and never the hold-to-talk key", async (app) => {
+  test("Settings → Voice: the dictate key defaults to Mod+Shift+D, prompts on first use, and never clashes with hold-to-talk", async (app) => {
+    // First-use confirmation prompt appears before recording when dictateConfirmed is false.
+    const kb = app.page.keyboard;
+    await kb.down(app.mod);
+    await kb.down("Shift");
+    await kb.down("KeyD" as never);
+    await kb.up("KeyD" as never);
+    await kb.up("Shift");
+    await kb.up(app.mod);
+    await waitFor(
+      () => app.exists("[data-testid=dictate-first-use-modal]"),
+      2000,
+      "first-use dictation prompt",
+    );
+    assertEquals((await app.settings()).voice.dictateConfirmed, false);
+    await app.click("[data-testid=dictate-consent-allow]");
+    await waitFor(
+      async () => (await app.settings()).voice.dictateConfirmed === true,
+      2000,
+      "dictation confirmed",
+    );
+
     await app.openSettings("voice");
     await waitFor(
       () => app.exists("[data-testid=voice-settings]"),
@@ -694,35 +723,35 @@ suite("voice", (test) => {
           "[data-testid=setting-voice-dictate-key]",
         )!.value
       ),
-      "off",
+      "Mod+Shift+D",
     );
-    // The hold-to-talk key (⌘⇧M / Ctrl+Shift+M) is greyed out in the dictate list.
+    // The hold-to-talk key (⌘⇧K / Ctrl+Shift+K) is greyed out in the dictate list.
     const dictate = await options("setting-voice-dictate-key");
     assertEquals(
       dictate.filter((o) => o.disabled).map((o) => o.value),
-      ["Mod+Shift+M"],
+      ["Mod+Shift+K"],
+    );
+    // And the dictate key (⌘⇧D / Ctrl+Shift+D) is greyed out in the hold-to-talk list.
+    await waitFor(
+      async () =>
+        (await options("setting-voice-ptt")).filter((o) => o.disabled).map((
+          o,
+        ) => o.value).join() === "Mod+Shift+D",
+      2000,
+      "the dictate key greyed out in the hold-to-talk list",
     );
     await app.eval(() => {
       const s = document.querySelector<HTMLSelectElement>(
         "[data-testid=setting-voice-dictate-key]",
       )!;
-      s.value = "Mod+Shift+K";
+      s.value = "off";
       s.dispatchEvent(new Event("input", { bubbles: true }));
       s.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await waitFor(
-      async () => (await app.settings()).voice.dictateKey === "Mod+Shift+K",
+      async () => (await app.settings()).voice.dictateKey === "off",
       2000,
       "the dictate key saved",
-    );
-    // And the other way round.
-    await waitFor(
-      async () =>
-        (await options("setting-voice-ptt")).filter((o) => o.disabled).map((
-          o,
-        ) => o.value).join() === "Mod+Shift+K",
-      2000,
-      "the dictate key greyed out in the hold-to-talk list",
     );
   });
 

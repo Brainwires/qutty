@@ -103,6 +103,7 @@ import type {
 import type { AskRequest } from "../../lib/hub/protocol.ts";
 import type { PtyBackend } from "../../lib/pty-client.ts";
 import type { VoiceApi } from "../use-voice.ts";
+import { VoiceNoticeCard } from "../dictation.tsx";
 import type { VoicePhase } from "../../lib/voice/controller.ts";
 import {
   LEVEL_STEPS,
@@ -112,6 +113,7 @@ import {
 import { type OsPointerMode, useCompanionLife } from "./use-companion-life.ts";
 import {
   dropCorner,
+  isPointOverTabBar,
   useCompanionDrag,
   type WindowMover,
 } from "./use-companion-drag.ts";
@@ -185,6 +187,8 @@ export interface CompanionOverlayProps {
   onReactionShown?(reaction: Reaction): void;
   /** Open Settings → Companion at the brain switch (the chat box's link while the brain is off). */
   onOpenSettings?(): void;
+  /** Open Settings → Voice (e.g. from a missing speech-model notice). */
+  onOpenVoiceSettings?(): void;
   /** Drawn in the floating companion's own window (app/companion/floating-companion.tsx). */
   floating?: boolean;
   /**
@@ -234,6 +238,10 @@ export interface CompanionOverlayProps {
    * cannot be had leaves Cutie.
    */
   look?: string;
+  /** Minimize the companion into a square restore button on the tab bar. */
+  onMinimize?(): void;
+  /** Fires while dragging the companion so the tab bar highlights as a drop target. */
+  onDragBar?(state: { dragging: boolean; over: boolean }): void;
 }
 
 /** Voice mode's speaker button: whether it is on, and the toggle. */
@@ -588,6 +596,26 @@ function Avatar(
     : <CompanionFace {...props} />;
 }
 
+/** Miniature companion avatar rendered inside the tab bar's square restore button. */
+export function CompanionMiniAvatar(props: {
+  backend?: PtyBackend;
+  look?: string;
+  name: string;
+}) {
+  const { look } = useCompanionLook(props.backend?.looks, props.look);
+  return (
+    <span class="bar-companion-mini" aria-hidden="true">
+      <Avatar
+        look={look}
+        label={props.name}
+        state="idle"
+        lively={false}
+        builtin={builtinLook(props.look)?.id}
+      />
+    </span>
+  );
+}
+
 /** The companion, its bubble and its chat box, in a corner of the tile area. */
 export function CompanionOverlay(props: CompanionOverlayProps) {
   const { backend } = props;
@@ -606,16 +634,28 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     handleKey: props.dragHandle ? props.dragHandleKey : inlineGlass,
     overlay: overlayRef,
     onDrop: (corner) => props.onCorner?.(corner),
+    ...(!props.floating && props.onMinimize
+      ? {
+        isOverDropZone: isPointOverTabBar,
+        onDropToZone: () => props.onMinimize?.(),
+        onDragState: ({ dragging, overDropZone }) =>
+          props.onDragBar?.({ dragging, over: overDropZone }),
+      }
+      : {}),
     ...(props.mover ? { mover: props.mover } : {}),
   });
   useInlineGlass(overlayRef, inlineGlassRef, inlineGlass);
-  // Dropped in its dock: the same corner as a drop here (see the module comment).
+  // Dropped in its dock: the same corner as a drop here (or minimized when dropped on the bar).
   const dockDropRef = useRef(props);
   dockDropRef.current = props;
   useEffect(() => {
     if (!props.docked) return;
     return backend.onCompanionDockDrop((at) => {
       const p = dockDropRef.current;
+      if (p.onMinimize && isPointOverTabBar(at)) {
+        p.onMinimize();
+        return;
+      }
       const corner = dropCorner(overlayRef.current, at);
       if (corner !== p.corner) p.onCorner?.(corner);
       else p.onDockBack?.();
@@ -906,14 +946,26 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
         </p>
       )}
       {voiceNote && (
-        <p
-          class="voice-note"
+        <div
+          class={`voice-note${voicePhase === "error" ? " has-actions" : ""}`}
           data-testid="voice-note"
           data-phase={voicePhase}
+          data-companion-hit={voicePhase === "error" ? "" : undefined}
           role="status"
         >
-          {voiceNote}
-        </p>
+          {voicePhase === "error"
+            ? (
+              <VoiceNoticeCard
+                message={voiceNote}
+                phase={voicePhase}
+                voice={voice?.voice}
+                onOpenVoiceSettings={props.onOpenVoiceSettings ??
+                  props.onOpenSettings}
+                onDismiss={() => voice?.cancel()}
+              />
+            )
+            : voiceNote}
+        </div>
       )}
       <div class="stage">
         <div class="squash" ref={squashRef} data-companion-hit="">
@@ -963,16 +1015,52 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
             }}
           />
         )}
-        {status && (
-          <span
-            class="companion-status"
-            data-companion-hit=""
-            data-testid="companion-status"
-            data-state={status.enabled ? status.state : "off"}
-            title={statusLabel}
-            aria-label={statusLabel}
-            role="img"
-          />
+        {(props.onMinimize || status) && (
+          <div class="companion-card-rail" data-companion-hit="">
+            {props.onMinimize && (
+              <button
+                type="button"
+                class="companion-minimize"
+                data-companion-hit=""
+                data-testid="companion-minimize"
+                aria-label={`Minimize ${name}`}
+                title={`Minimize ${name} to tab bar (or drag onto the tab bar)`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onMinimize?.();
+                }}
+              >
+                <svg
+                  viewBox="0 0 12 12"
+                  width="10"
+                  height="10"
+                  aria-hidden="true"
+                >
+                  <line
+                    x1="2.2"
+                    y1="6"
+                    x2="9.8"
+                    y2="6"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </button>
+            )}
+            {status && (
+              <span
+                class="companion-status"
+                data-companion-hit=""
+                data-testid="companion-status"
+                data-state={status.enabled ? status.state : "off"}
+                title={statusLabel}
+                aria-label={statusLabel}
+                role="img"
+              />
+            )}
+          </div>
         )}
       </div>
     </div>

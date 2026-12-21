@@ -643,6 +643,7 @@ suite("companion", (test) => {
       name: "Cutie",
       mode: "off",
       corner: "top-left",
+      minimized: false,
       floatAllSpaces: true,
       blurOverWeb: true,
       brain: false,

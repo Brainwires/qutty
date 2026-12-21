@@ -71,6 +71,7 @@ import {
   detectKeyPlatform,
   type KeyPlatform,
   pttAvailable,
+  resolvePttKey,
   shortcutLabel,
 } from "../../lib/workspace/keys.ts";
 
@@ -91,6 +92,18 @@ function saveVoiceMode(on: boolean): Settings | null {
     return storedSettings();
   } catch (e) {
     console.warn("companion: could not save voice mode", e);
+    return null;
+  }
+}
+
+function saveCompanionMinimized(minimized: boolean): Settings | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "{}");
+    raw.companion = { ...(raw.companion ?? {}), minimized };
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(raw));
+    return storedSettings();
+  } catch (e) {
+    console.warn("companion: could not save minimized state", e);
     return null;
   }
 }
@@ -297,8 +310,14 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
             }
           }}
           voice={voice}
-          pttLabel={pttAvailable(settings.voice.pttKey, platform)
-            ? shortcutLabel(settings.voice.pttKey, platform)
+          pttLabel={pttAvailable(
+              resolvePttKey(settings.voice.pttKey, platform),
+              platform,
+            )
+            ? shortcutLabel(
+              resolvePttKey(settings.voice.pttKey, platform),
+              platform,
+            )
             : ""}
           reactions={{
             nightSleepy: companion.nightSleepy,
@@ -323,6 +342,10 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
               const next = saveVoiceMode(!settings.voice.voiceMode);
               if (next) setSettings(next);
             },
+          }}
+          onMinimize={() => {
+            const next = saveCompanionMinimized(true);
+            if (next) setSettings(next);
           }}
         />
       )}

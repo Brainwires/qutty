@@ -99,6 +99,18 @@ export function parseDbConnectionUrl(raw: string): ParsedDbUrl | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
+  if (/^duckdb:\/\//i.test(trimmed)) {
+    const filePath = decodeURIComponent(trimmed.replace(/^duckdb:\/\//i, ""));
+    if (!filePath) return null;
+    const base = filePath.split("/").pop() || "DuckDB";
+    return { engine: "duckdb", name: base, filePath };
+  }
+
+  if (/\.(duckdb|ddb)$/i.test(trimmed) && !trimmed.includes("://")) {
+    const base = trimmed.split("/").pop() || "DuckDB";
+    return { engine: "duckdb", name: base, filePath: trimmed };
+  }
+
   if (/^sqlite(\+file)?:\/\//i.test(trimmed) || /^file:\/\//i.test(trimmed)) {
     const filePath = decodeURIComponent(
       trimmed.replace(/^(sqlite(\+file)?|file):\/\//i, ""),
@@ -234,6 +246,9 @@ export function buildTableDdlSql(
   }
   if (engine === "mysql") {
     return `SHOW CREATE TABLE ${qualifiedTableName(table, engine, schema)};`;
+  }
+  if (engine === "duckdb") {
+    return `SELECT table_name AS name, sql FROM duckdb_tables() WHERE table_name = '${esc}';`;
   }
   const sch = (schema || "public").replaceAll("'", "''");
   return `SELECT indexname AS name, indexdef AS sql FROM pg_indexes WHERE schemaname = '${sch}' AND tablename = '${esc}' ORDER BY indexname;`;

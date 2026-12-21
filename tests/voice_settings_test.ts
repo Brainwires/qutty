@@ -35,6 +35,11 @@ Deno.test("voice settings: defaults are local and quiet", () => {
   assertEquals(DEFAULT_VOICE.kokoroVoice, "");
   assertEquals(DEFAULT_VOICE.speakAnswers, false);
   assertEquals(DEFAULT_VOICE.review, true);
+  assertEquals(DEFAULT_VOICE.pttKey, "Mod+Shift+K");
+  assert(!pttAvailable("Mod+Shift+M", "mac"));
+  assert(pttAvailable("Mod+Shift+M", "other"));
+  assert(pttAvailable("Mod+Shift+K", "mac"));
+  assert(pttAvailable("Mod+Shift+D", "mac"));
   assert(!isCloudEngine(DEFAULT_VOICE.sttEngine));
   assert(!isCloudEngine(DEFAULT_VOICE.ttsEngine));
   assert(isCloudEngine("deepgram") && isCloudEngine("elevenlabs"));
@@ -48,7 +53,7 @@ Deno.test("voice settings: each field checked, junk ignored", () => {
     voice: "Samantha",
     rate: 9,
     volume: -1,
-    pttKey: "Mod+Shift+K",
+    pttKey: "Mod+Shift+Space",
     alertBuildFailed: true,
     review: "yes",
     dictate: 1,
@@ -61,7 +66,7 @@ Deno.test("voice settings: each field checked, junk ignored", () => {
     voice: "Samantha",
     rate: 2,
     volume: 0,
-    pttKey: "Mod+Shift+K",
+    pttKey: "Mod+Shift+Space",
     alertBuildFailed: true,
   });
   assertEquals(
@@ -136,11 +141,19 @@ const key = (code: string, mods: Partial<KeyLike> = {}): KeyLike => ({
 });
 
 Deno.test("push-to-talk key: Mod+Shift only, per platform", () => {
-  const macDown = key("KeyM", { metaKey: true, shiftKey: true });
-  assert(isPushToTalk(macDown, "Mod+Shift+M", "mac"));
-  assert(!isPushToTalk(macDown, "Mod+Shift+M", "other"));
-  assert(!isPushToTalk(macDown, "Mod+Shift+K", "mac"));
+  const macDown = key("KeyK", { metaKey: true, shiftKey: true });
+  assert(isPushToTalk(macDown, "Mod+Shift+K", "mac"));
+  assert(!isPushToTalk(macDown, "Mod+Shift+K", "other"));
+  assert(!isPushToTalk(macDown, "Mod+Shift+D", "mac"));
   assert(!isPushToTalk(macDown, "off", "mac"));
+  // Mod+Shift+M is kept off macOS (⌘M minimizes windows) and allowed on other platforms.
+  assert(
+    !isPushToTalk(
+      key("KeyM", { metaKey: true, shiftKey: true }),
+      "Mod+Shift+M",
+      "mac",
+    ),
+  );
   assert(
     isPushToTalk(
       key("KeyM", { ctrlKey: true, shiftKey: true }),
@@ -149,11 +162,11 @@ Deno.test("push-to-talk key: Mod+Shift only, per platform", () => {
     ),
   );
   // Without Shift, or with Alt, it is the terminal's (or another shortcut's).
-  assert(!isPushToTalk(key("KeyM", { metaKey: true }), "Mod+Shift+M", "mac"));
+  assert(!isPushToTalk(key("KeyK", { metaKey: true }), "Mod+Shift+K", "mac"));
   assert(
     !isPushToTalk(
-      key("KeyM", { metaKey: true, shiftKey: true, altKey: true }),
-      "Mod+Shift+M",
+      key("KeyK", { metaKey: true, shiftKey: true, altKey: true }),
+      "Mod+Shift+K",
       "mac",
     ),
   );
@@ -168,23 +181,23 @@ Deno.test("push-to-talk key: Mod+Shift only, per platform", () => {
     ),
   );
   // Letting go of the key, Shift or the modifier ends the hold.
-  assert(isPushToTalkRelease({ key: "m", code: "KeyM" }, "Mod+Shift+M", "mac"));
+  assert(isPushToTalkRelease({ key: "k", code: "KeyK" }, "Mod+Shift+K", "mac"));
   assert(
     isPushToTalkRelease(
       { key: "Shift", code: "ShiftLeft" },
-      "Mod+Shift+M",
+      "Mod+Shift+K",
       "mac",
     ),
   );
   assert(
     isPushToTalkRelease(
       { key: "Meta", code: "MetaLeft" },
-      "Mod+Shift+M",
+      "Mod+Shift+K",
       "mac",
     ),
   );
   assert(
-    !isPushToTalkRelease({ key: "a", code: "KeyA" }, "Mod+Shift+M", "mac"),
+    !isPushToTalkRelease({ key: "a", code: "KeyA" }, "Mod+Shift+K", "mac"),
   );
 });
 
@@ -203,8 +216,9 @@ Deno.test("push-to-talk key: no choice is a workspace shortcut", () => {
   }
 });
 
-Deno.test("dictate key: off by default; old settings, junk and a clash with push-to-talk fall back", () => {
-  assertEquals(DEFAULT_VOICE.dictateKey, "off");
+Deno.test("dictate key: active by default with first-use confirmation; junk and clash with push-to-talk fall back", () => {
+  assertEquals(DEFAULT_VOICE.dictateKey, "Mod+Shift+D");
+  assertEquals(DEFAULT_VOICE.dictateConfirmed, false);
   // Saved before the field existed.
   const { dictateKey: _gone, ...old } = {
     ...DEFAULT_VOICE,
@@ -213,61 +227,63 @@ Deno.test("dictate key: off by default; old settings, junk and a clash with push
   assertEquals(sanitizeVoice(old), {
     ...DEFAULT_VOICE,
     pttKey: "Mod+Shift+K",
-    dictateKey: "off",
+    dictateKey: "Mod+Shift+D",
+    dictateConfirmed: false,
   });
-  assertEquals(
-    sanitizeVoice({ dictateKey: "Mod+Shift+K" }).dictateKey,
-    "Mod+Shift+K",
-  );
-  assertEquals(sanitizeVoice({ dictateKey: "F9" }).dictateKey, "off");
-  assertEquals(sanitizeVoice({ dictateKey: 3 }).dictateKey, "off");
+  const picked = sanitizeVoice({ dictateKey: "Mod+Shift+Space" });
+  assertEquals(picked.dictateKey, "Mod+Shift+Space");
+  assertEquals(picked.dictateConfirmed, true);
+  assertEquals(sanitizeVoice({ dictateKey: "F9" }).dictateKey, "Mod+Shift+D");
+  assertEquals(sanitizeVoice({ dictateKey: 3 }).dictateKey, "Mod+Shift+D");
   // Never the push-to-talk key: push-to-talk keeps it.
-  assertEquals(sanitizeVoice({ dictateKey: "Mod+Shift+M" }).dictateKey, "off");
-  const both = sanitizeVoice({ pttKey: "off", dictateKey: "Mod+Shift+M" });
-  assertEquals([both.pttKey, both.dictateKey], ["off", "Mod+Shift+M"]);
-  const moved = sanitizeVoice({ pttKey: "Mod+Shift+K" }, {
+  assertEquals(sanitizeVoice({ dictateKey: "Mod+Shift+K" }).dictateKey, "off");
+  const both = sanitizeVoice({ pttKey: "off", dictateKey: "Mod+Shift+K" });
+  assertEquals([both.pttKey, both.dictateKey], ["off", "Mod+Shift+K"]);
+  const moved = sanitizeVoice({ pttKey: "Mod+Shift+D" }, {
     ...DEFAULT_VOICE,
-    dictateKey: "Mod+Shift+K",
+    dictateKey: "Mod+Shift+D",
   });
-  assertEquals([moved.pttKey, moved.dictateKey], ["Mod+Shift+K", "off"]);
+  assertEquals([moved.pttKey, moved.dictateKey], ["Mod+Shift+D", "off"]);
   // Through the store, persisted and read back.
   const s1 = reduce(initialState(), {
     type: "setVoice",
-    patch: { dictateKey: "Mod+Shift+K" },
+    patch: { dictateKey: "Mod+Shift+Space" },
   });
   const saved = JSON.parse(JSON.stringify(s1.settings));
-  assertEquals(sanitizeSettings(saved).voice.dictateKey, "Mod+Shift+K");
+  assertEquals(sanitizeSettings(saved).voice.dictateKey, "Mod+Shift+Space");
+  assertEquals(sanitizeSettings(saved).voice.dictateConfirmed, true);
 });
 
 Deno.test("dictate key: detected like push-to-talk, never when it clashes or is off", () => {
   const macK = key("KeyK", { metaKey: true, shiftKey: true });
-  const macM = key("KeyM", { metaKey: true, shiftKey: true });
-  assert(dictateKeyAvailable("Mod+Shift+K", "Mod+Shift+M", "mac"));
-  assert(!dictateKeyAvailable("Mod+Shift+M", "Mod+Shift+M", "mac"));
-  assert(!dictateKeyAvailable("off", "Mod+Shift+M", "mac"));
+  const macD = key("KeyD", { metaKey: true, shiftKey: true });
+  assert(dictateKeyAvailable("Mod+Shift+D", "Mod+Shift+K", "mac"));
+  assert(!dictateKeyAvailable("Mod+Shift+K", "Mod+Shift+K", "mac"));
+  assert(!dictateKeyAvailable("off", "Mod+Shift+K", "mac"));
   assert(!dictateKeyAvailable("Mod+Shift+Space", "off", "other"));
   assert(dictateKeyAvailable("Mod+Shift+M", "off", "other"));
+  assert(!dictateKeyAvailable("Mod+Shift+M", "off", "mac"));
   // Both talk keys are declined by xterm; any other key is not.
   const voice = {
-    pttKey: "Mod+Shift+M" as const,
-    dictateKey: "Mod+Shift+K" as const,
+    pttKey: "Mod+Shift+K" as const,
+    dictateKey: "Mod+Shift+D" as const,
   };
   assert(isTalkKey(macK, voice, "mac"));
-  assert(isTalkKey(macM, voice, "mac"));
+  assert(isTalkKey(macD, voice, "mac"));
   assert(
     !isTalkKey(key("KeyJ", { metaKey: true, shiftKey: true }), voice, "mac"),
   );
-  assert(!isTalkKey(macK, { ...voice, dictateKey: "off" }, "mac"));
+  assert(!isTalkKey(macD, { ...voice, dictateKey: "off" }, "mac"));
   assert(
     isTalkKey(
-      key("KeyK", { ctrlKey: true, shiftKey: true }),
+      key("KeyD", { ctrlKey: true, shiftKey: true }),
       voice,
       "other",
     ),
   );
   // Its release is push-to-talk's: its own key, Shift or the modifier.
-  assert(isPushToTalkRelease({ key: "k", code: "KeyK" }, "Mod+Shift+K", "mac"));
+  assert(isPushToTalkRelease({ key: "d", code: "KeyD" }, "Mod+Shift+D", "mac"));
   assert(
-    !isPushToTalkRelease({ key: "m", code: "KeyM" }, "Mod+Shift+K", "mac"),
+    !isPushToTalkRelease({ key: "m", code: "KeyM" }, "Mod+Shift+D", "mac"),
   );
 });
