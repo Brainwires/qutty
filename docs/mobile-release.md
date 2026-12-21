@@ -113,10 +113,12 @@ deno run -A jsr:@denext/denext@^4.32.1/cli mobile add-ota mobile --public-key ot
 
 ## 4. Fleet Self-Hosted Runner Provisioning
 
-- **`mac-arm` (Mac mini M5 Pro):**
-  - Full `/Applications/Xcode.app` + iOS SDK are already installed.
-  - Workflows automatically set
-    `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` if present.
+- **`mac-arm` (Mac mini M5 Pro / `ci-mac` VM):**
+  - The host Mac mini has full `/Applications/Xcode.app` + iOS SDK, while the
+    `ci-mac` runner VM currently has CommandLineTools only. Until full Xcode.app
+    is installed inside `ci-mac` (#212), `mobile_ios` runs on `macos-15`
+    (preinstalled Xcode + iOS SDK); once `ci-mac` has Xcode, switch `mobile_ios`
+    back to `pick-runners` (`macos-arm64@macos-15`).
   - Denext installs and caches its pinned Fastlane (`2.240.1`) automatically on
     first run.
 - **`biscuits` (`linux-x64`):**

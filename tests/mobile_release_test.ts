@@ -80,7 +80,6 @@ Deno.test("mobile project: Capacitor config, Fastlane lanes, Privacy manifest, a
   assertStringIncludes(privacy, "<false/>");
 
   const releaseYml = Deno.readTextFileSync(".github/workflows/release.yml");
-  assertStringIncludes(releaseYml, "mobile_ios=macos-arm64@macos-15");
   assertStringIncludes(releaseYml, "mobile_android=linux-x64@ubuntu-24.04");
   assertStringIncludes(releaseYml, "mobile_ios:");
   assertStringIncludes(releaseYml, "mobile_android:");
@@ -89,7 +88,7 @@ Deno.test("mobile project: Capacitor config, Fastlane lanes, Privacy manifest, a
     ".github/workflows/mobile-release.yml",
   );
   assertStringIncludes(mobileYml, "pick-runners");
-  assertStringIncludes(mobileYml, "ios=macos-arm64@macos-15");
+  assertStringIncludes(mobileYml, "runs-on: macos-15");
   assertStringIncludes(mobileYml, "android=linux-x64@ubuntu-24.04");
   assertStringIncludes(mobileYml, "ota manifest out");
 });

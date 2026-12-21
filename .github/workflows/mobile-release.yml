@@ -53,14 +53,16 @@ jobs:
       - id: pick
         uses: Brainwires/.github/actions/pick-runners@8a0cb356b969132668442f9539b75d3173d59b3e
         with:
-          jobs: "ios=macos-arm64@macos-15 android=linux-x64@ubuntu-24.04 ota=linux-x64@ubuntu-24.04"
+          jobs: "android=linux-x64@ubuntu-24.04 ota=linux-x64@ubuntu-24.04"
           vars: ${{ toJSON(vars) }}
 
+  # Uses GitHub's `macos-15` (preinstalled Xcode + iOS SDK) until full Xcode.app is provisioned
+  # inside the self-hosted `ci-mac` Fleet VM (tracked in #212).
   ios:
     name: iOS (${{ inputs.lane }})
     needs: runners
     if: inputs.lane != 'ota' && inputs.platforms != 'android'
-    runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').ios || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
