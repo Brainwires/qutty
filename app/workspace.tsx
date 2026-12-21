@@ -5273,7 +5273,12 @@ function WorkspaceView() {
           />
         )}
         {manager && (!companionShown || docked) && (
-          <DictationNote state={voice.state} />
+          <DictationNote
+            state={voice.state}
+            voice={voice.voice}
+            onOpenVoiceSettings={() => openSettings("voice")}
+            onDismiss={voice.cancel}
+          />
         )}
         {dictatePromptOpen && (
           <DictationFirstUseModal
@@ -5336,6 +5341,7 @@ function WorkspaceView() {
             onReactionShown={reactions.onShown}
             onOpenSettings={() =>
               openSettings("companion", "setting-companion-brain")}
+            onOpenVoiceSettings={() => openSettings("voice")}
             {...(ambientHere && !docked
               ? {
                 ambient: {

@@ -103,6 +103,7 @@ import type {
 import type { AskRequest } from "../../lib/hub/protocol.ts";
 import type { PtyBackend } from "../../lib/pty-client.ts";
 import type { VoiceApi } from "../use-voice.ts";
+import { VoiceNoticeCard } from "../dictation.tsx";
 import type { VoicePhase } from "../../lib/voice/controller.ts";
 import {
   LEVEL_STEPS,
@@ -185,6 +186,8 @@ export interface CompanionOverlayProps {
   onReactionShown?(reaction: Reaction): void;
   /** Open Settings → Companion at the brain switch (the chat box's link while the brain is off). */
   onOpenSettings?(): void;
+  /** Open Settings → Voice (e.g. from a missing speech-model notice). */
+  onOpenVoiceSettings?(): void;
   /** Drawn in the floating companion's own window (app/companion/floating-companion.tsx). */
   floating?: boolean;
   /**
@@ -906,14 +909,26 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
         </p>
       )}
       {voiceNote && (
-        <p
-          class="voice-note"
+        <div
+          class={`voice-note${voicePhase === "error" ? " has-actions" : ""}`}
           data-testid="voice-note"
           data-phase={voicePhase}
+          data-companion-hit={voicePhase === "error" ? "" : undefined}
           role="status"
         >
-          {voiceNote}
-        </p>
+          {voicePhase === "error"
+            ? (
+              <VoiceNoticeCard
+                message={voiceNote}
+                phase={voicePhase}
+                voice={voice?.voice}
+                onOpenVoiceSettings={props.onOpenVoiceSettings ??
+                  props.onOpenSettings}
+                onDismiss={() => voice?.cancel()}
+              />
+            )
+            : voiceNote}
+        </div>
       )}
       <div class="stage">
         <div class="squash" ref={squashRef} data-companion-hit="">
