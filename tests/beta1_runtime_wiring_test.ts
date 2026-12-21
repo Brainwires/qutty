@@ -36,6 +36,10 @@ import {
   sanitizeSettings,
 } from "../lib/workspace/store.ts";
 import { joinLike } from "../lib/os-path.ts";
+import {
+  rememberLastCodingHarness,
+  resolveLastCodingHarness,
+} from "../lib/agent/tile.ts";
 import type { EnvMcpServer } from "../lib/agent/env-mcp.ts";
 import type { SyncedWorkspaceBundle } from "../lib/remote/hub-sync.ts";
 
@@ -625,4 +629,46 @@ Deno.test("Companion minimized state toggles cleanly without altering preferred 
 
   s = reduce(s, { type: "setCompanion", patch: { minimized: false } });
   assertEquals(s.settings.companion.minimized, false);
+});
+
+Deno.test("Last instantiated Coding tile harness defaults to Claude initially and remembers every subsequent harness", () => {
+  const map = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+
+  // Initial value before any Coding tile has been instantiated: Claude Code (`{}`)
+  assertEquals(resolveLastCodingHarness({ storage }), {});
+
+  // Instantiating Antigravity makes it the default for the next Coding tile
+  rememberLastCodingHarness("antigravity", undefined, storage);
+  assertEquals(resolveLastCodingHarness({ storage }), { agent: "antigravity" });
+
+  // Instantiating Codex switches the default to Codex
+  rememberLastCodingHarness("codex", undefined, storage);
+  assertEquals(resolveLastCodingHarness({ storage }), { agent: "codex" });
+
+  // Custom ACP provider is preserved with its AcpLaunchSpec
+  const customProvider = {
+    id: "my-acp",
+    label: "My ACP",
+    program: "my-acp-cli",
+    args: ["--acp"],
+    enabled: true,
+  };
+  rememberLastCodingHarness("acp", { id: "my-acp" }, storage);
+  const resolvedAcp = resolveLastCodingHarness({
+    storage,
+    acpProviders: [customProvider],
+  });
+  assertEquals(resolvedAcp.agent, "acp");
+  assertEquals(resolvedAcp.acp?.id, "my-acp");
+  assertEquals(resolvedAcp.acp?.program, "my-acp-cli");
+
+  // Instantiating Claude Code updates the remembered default back to Claude Code
+  rememberLastCodingHarness(undefined, undefined, storage);
+  assertEquals(resolveLastCodingHarness({ storage }), {});
 });

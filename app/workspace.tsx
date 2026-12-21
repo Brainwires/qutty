@@ -353,7 +353,15 @@ import { LinkMenu } from "./link-menu.tsx";
 import { useLauncher } from "./use-launcher.ts";
 import { type InstallRequest, useInstaller } from "./use-installer.ts";
 import { InstallDialog } from "./install-dialog.tsx";
-import type { AgentAttachment, AgentKind } from "../lib/agent/adapter.ts";
+import {
+  type AgentAttachment,
+  agentDefaultName,
+  type AgentKind,
+} from "../lib/agent/adapter.ts";
+import {
+  rememberLastCodingHarness,
+  resolveLastCodingHarness,
+} from "../lib/agent/tile.ts";
 import { useHub } from "./use-hub.ts";
 import {
   playNotifySound,
@@ -1827,13 +1835,24 @@ function WorkspaceView() {
   installerRef.current = installer;
   /** Ollama is known not to be installed (its rows offer an install). */
   const ollamaMissing = ollama.loaded && !ollama.status.installed;
-  /** Coding → an agent tile on `agent`, or first its install when its tool is missing. */
+  /** Coding → an agent tile on `agent` (or the last instantiated harness when omitted). */
   const openChat = useCallback((
     agent?: AgentKind,
     presetId?: string,
     acpProvider?: string,
   ) => {
-    const kind = agent ?? "claude";
+    // Generic launch (e.g. Start Hub → Coding Agent): go straight to the startup dialog
+    // pre-selected to the last Coding tile harness instantiated (never force a Claude install).
+    if (agent === undefined) {
+      agentsRef.current?.openLaunch(
+        undefined,
+        presetId,
+        undefined,
+        acpProvider,
+      );
+      return;
+    }
+    const kind = agent;
     const tool = kind === "claude" || kind === "codex" || kind === "gemini" ||
         kind === "opencode" || kind === "goose" || kind === "aider"
       ? kind
@@ -2491,11 +2510,21 @@ function WorkspaceView() {
     const id = `t${++seqRef.current}`;
     const cwd = (fid ? tileCwds[fid]?.cwd : undefined) ??
       stateRef.current.worktree?.path ?? ".";
+    const picked = resolveLastCodingHarness({
+      apiKey: agentsRef.current?.apiKey,
+      acpProviders: stateRef.current.settings.acpProviders,
+    });
+    rememberLastCodingHarness(picked.agent, picked.acp);
     run({
       type: "add",
       id,
       now: Date.now(),
-      chat: { agent: "claude", cwd },
+      chat: {
+        ...(picked.agent ? { agent: picked.agent } : {}),
+        ...(picked.acp ? { acp: picked.acp } : {}),
+        cwd,
+      },
+      title: agentDefaultName(picked.agent, picked.acp),
     });
     setTimeout(() => store.insert(id, quote), 250);
   }, [run, tileCwds]);
@@ -5644,11 +5673,20 @@ function WorkspaceView() {
           agentTools={manager?.backend.agentTools}
           onLaunchCoding={({ cwd, prompt, title }) => {
             const id = `t${++seqRef.current}`;
+            const picked = resolveLastCodingHarness({
+              apiKey: agentsRef.current?.apiKey,
+              acpProviders: state.settings.acpProviders,
+            });
+            rememberLastCodingHarness(picked.agent, picked.acp);
             run({
               type: "add",
               id,
               now: Date.now(),
-              chat: { agent: "claude", cwd },
+              chat: {
+                ...(picked.agent ? { agent: picked.agent } : {}),
+                ...(picked.acp ? { acp: picked.acp } : {}),
+                cwd,
+              },
               title,
             });
             setTimeout(() => {

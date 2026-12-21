@@ -925,9 +925,9 @@ export function SwitcherBar(props: SwitcherBarProps) {
             : {})}
           {...(props.launch.onAgentChat
             ? {
-              onAgentChat: (agent, preset) => {
+              onAgentChat: (agent, preset, acpProvider) => {
                 setMenu("none");
-                props.launch.onAgentChat?.(agent, preset);
+                props.launch.onAgentChat?.(agent, preset, acpProvider);
               },
             }
             : {})}

@@ -479,3 +479,44 @@ export function parseAgentLaunchSelection(
     ...(match.acp ? { acp: match.acp } : {}),
   };
 }
+
+/** LocalStorage key holding the last instantiated Coding tile harness. */
+const LAST_CODING_HARNESS_KEY = "qutty.coding.lastHarness";
+
+/** Persist the last instantiated Coding tile harness so future generic Coding tiles default to it. */
+export function rememberLastCodingHarness(
+  agent: AgentKind | undefined,
+  acp?: Pick<AcpLaunchSpec, "id">,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    store?.setItem(LAST_CODING_HARNESS_KEY, agentLaunchOptionValue(agent, acp));
+  } catch { /* private mode, quota */ }
+}
+
+/**
+ * Resolve the default Coding tile harness from the last Coding tile instantiated.
+ * Falls back to Claude Code (`{}`) only as the initial value before any Coding tile is created.
+ */
+export function resolveLastCodingHarness(opts: {
+  apiKey?: boolean;
+  acpProviders?: readonly CustomAcpProvider[];
+  storage?: Pick<Storage, "getItem"> | null;
+} = {}): { agent?: AgentKind; acp?: AcpLaunchSpec } {
+  let saved: string | undefined;
+  try {
+    const store = opts.storage === undefined
+      ? globalThis.localStorage
+      : opts.storage;
+    saved = store?.getItem(LAST_CODING_HARNESS_KEY) ?? undefined;
+  } catch {
+    saved = undefined;
+  }
+  if (!saved) return {};
+  const options = buildAgentLaunchOptions({
+    apiKey: opts.apiKey,
+    acpProviders: opts.acpProviders,
+  });
+  return parseAgentLaunchSelection(saved, options);
+}

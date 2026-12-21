@@ -35,6 +35,10 @@ import {
 } from "../lib/scm/worktrees.ts";
 import { sessionChanges } from "../lib/agent/changes.ts";
 import { relativeTo } from "../lib/agent/paths.ts";
+import {
+  rememberLastCodingHarness,
+  resolveLastCodingHarness,
+} from "../lib/agent/tile.ts";
 import type { ScmTileHooks } from "./scm-tile.tsx";
 import type { AgentTilesView } from "./use-agent-tiles.tsx";
 
@@ -215,11 +219,20 @@ export function useScmTiles(o: {
           return;
         }
         const id = nextId();
+        const picked = resolveLastCodingHarness({
+          apiKey: agents.current?.apiKey,
+          acpProviders: state.settings.acpProviders,
+        });
+        rememberLastCodingHarness(picked.agent, picked.acp);
         run({
           type: "add",
           id,
           now: Date.now(),
-          chat: { agent: "claude", cwd: root },
+          chat: {
+            ...(picked.agent ? { agent: picked.agent } : {}),
+            ...(picked.acp ? { acp: picked.acp } : {}),
+            cwd: root,
+          },
           title: `Review PR #${prNumber}`,
         });
         setTimeout(() => {
@@ -246,6 +259,7 @@ export function useScmTiles(o: {
     openScm,
     openWorktree,
     state.settings.scm.worktreeFolder,
+    state.settings.acpProviders,
   ]);
 
   return {

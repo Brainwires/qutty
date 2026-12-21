@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "denext";
 import type { AgentKind } from "../lib/agent/adapter.ts";
+import { resolveLastCodingHarness } from "../lib/agent/tile.ts";
 import {
   type DeclarativeWorkflow,
   nextCronRun,
@@ -100,7 +101,10 @@ export function WorkflowsModal(props: {
   const [name, setName] = useState("");
   const [cron, setCron] = useState("0 9 * * 1-5");
   const [cwd, setCwd] = useState(props.defaultCwd);
-  const [harness, setHarness] = useState<AgentKind>("claude");
+  const [harness, setHarness] = useState<AgentKind>(() => {
+    const last = resolveLastCodingHarness().agent;
+    return last && HARNESS_CHOICES.some((c) => c.id === last) ? last : "claude";
+  });
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [prompt, setPrompt] = useState("");
