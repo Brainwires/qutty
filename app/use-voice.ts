@@ -64,6 +64,7 @@ import {
   isPushToTalk,
   isPushToTalkRelease,
   type KeyPlatform,
+  resolvePttKey,
 } from "../lib/workspace/keys.ts";
 
 export interface UseVoiceOptions {
@@ -320,8 +321,9 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
   // The hold-to-talk key (with the overlay shown) and the hold-to-dictate key (always, once
   // picked): intercepted at the window (capture) before xterm, like the workspace's shortcuts;
   // xterm's own handler declines them (app/workspace.tsx `isWorkspaceShortcut`).
-  const { pttKey, dictateKey } = opts.settings;
   const { platform, enabled } = opts;
+  const pttKey = resolvePttKey(opts.settings.pttKey, platform);
+  const dictateKey = resolvePttKey(opts.settings.dictateKey, platform, "off");
   useHoldKey(controller, pttKey, platform, enabled, false);
   useHoldKey(
     controller,

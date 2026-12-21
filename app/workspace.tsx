@@ -87,6 +87,7 @@ import {
   type KeyCommand,
   type KeyPlatform,
   pttAvailable,
+  resolvePttKey,
   routeKey,
   shortcutLabel,
 } from "../lib/workspace/keys.ts";
@@ -1566,7 +1567,12 @@ function WorkspaceView() {
   }, [openWebTile]);
   // The keys a native web view hands back while its page has the keyboard: the workspace's
   // shortcuts and the talk keys.
-  const { pttKey, dictateKey } = state.settings.voice;
+  const pttKey = resolvePttKey(state.settings.voice.pttKey, platform);
+  const dictateKey = resolvePttKey(
+    state.settings.voice.dictateKey,
+    platform,
+    "off",
+  );
   useEffect(() => {
     webEngine?.setForwardKeys?.(
       forwardAccelerators({ pttKey, dictateKey }, platform),
@@ -2535,8 +2541,8 @@ function WorkspaceView() {
   });
   const commandDoneRef = useRef(reactions.onCommandDone);
   commandDoneRef.current = reactions.onCommandDone;
-  const talkKeysRef = useRef(state.settings.voice);
-  talkKeysRef.current = state.settings.voice;
+  const talkKeysRef = useRef({ pttKey, dictateKey });
+  talkKeysRef.current = { pttKey, dictateKey };
 
   const runCommand = useCallback((cmd: KeyCommand) => {
     const now = Date.now();
@@ -5288,8 +5294,14 @@ function WorkspaceView() {
             onCorner={(corner) =>
               run({ type: "setCompanion", patch: { corner } })}
             voice={voice}
-            pttLabel={pttAvailable(settings.voice.pttKey, platform)
-              ? shortcutLabel(settings.voice.pttKey, platform)
+            pttLabel={pttAvailable(
+                resolvePttKey(settings.voice.pttKey, platform),
+                platform,
+              )
+              ? shortcutLabel(
+                resolvePttKey(settings.voice.pttKey, platform),
+                platform,
+              )
               : ""}
             hot={hotWanted && sys.hot}
             onHotShown={onHotShown}

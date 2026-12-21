@@ -423,20 +423,35 @@ export function shortcutDocs(platform: KeyPlatform): [string, string][] {
 
 /** The `KeyboardEvent.code` of each push-to-talk choice's key. */
 const PTT_CODES: Record<Exclude<PttKey, "off">, string> = {
-  "Mod+Shift+M": "KeyM",
   "Mod+Shift+K": "KeyK",
+  "Mod+Shift+D": "KeyD",
+  "Mod+Shift+M": "KeyM",
   "Mod+Shift+Space": "Space",
 };
 
 /**
- * Whether push-to-talk `key` can be used on `platform`: never a key the terminal receives. Every
- * choice is Mod+Shift+<key>, the app's shortcut space (like Mod+Shift+L), and none collides with
- * {@linkcode commandForKey}. Ctrl+Shift+Space reaches a terminal as NUL off macOS, so Space is
- * macOS only (⌘ never reaches the terminal there).
+ * Whether push-to-talk `key` can be used on `platform`: never a key the terminal receives and
+ * never a macOS system window shortcut (`⌘M` minimizes windows on macOS, so `Mod+Shift+M` is
+ * kept off macOS to prevent accidental minimizes). Ctrl+Shift+Space reaches a terminal as NUL off
+ * macOS, so Space is macOS only (⌘ never reaches the terminal there).
  */
 export function pttAvailable(key: PttKey, platform: KeyPlatform): boolean {
   if (key === "off") return false;
+  if (key === "Mod+Shift+M" && platform === "mac") return false;
   return key !== "Mod+Shift+Space" || platform === "mac";
+}
+
+/**
+ * Resolve a stored talk key for `platform`, transparently replacing any key unavailable on that OS
+ * (such as an older macOS config carrying `Mod+Shift+M`) with `fallback`.
+ */
+export function resolvePttKey(
+  key: PttKey,
+  platform: KeyPlatform,
+  fallback: PttKey = "Mod+Shift+K",
+): PttKey {
+  if (key === "off") return "off";
+  return pttAvailable(key, platform) ? key : fallback;
 }
 
 /**

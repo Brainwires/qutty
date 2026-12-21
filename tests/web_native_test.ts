@@ -855,13 +855,13 @@ Deno.test("keys: the forward keys are the workspace's shortcuts and the talk key
   assert(mac.length <= MAX_FORWARD_KEYS);
   // The talk keys, once picked (and available on the platform).
   const talk = {
-    pttKey: "Mod+Shift+M",
+    pttKey: "Mod+Shift+K",
     dictateKey: "Mod+Shift+Space",
   } as const;
   const withTalk = forwardAccelerators(talk, "mac");
   assertEquals(
     withTalk.filter((k) => !mac.includes(k)),
-    ["CmdOrCtrl+Shift+M", "CmdOrCtrl+Shift+Space"],
+    ["CmdOrCtrl+Shift+K", "CmdOrCtrl+Shift+Space"],
   );
   assert(!forwardAccelerators(talk, "other").includes("CmdOrCtrl+Shift+Space"));
   assert(withTalk.length <= MAX_FORWARD_KEYS);

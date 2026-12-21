@@ -63,11 +63,17 @@ export function isCloudEngine(engine: TtsEngineId | SttEngineId): boolean {
  * app's shortcut space (lib/workspace/keys.ts), never a key a terminal program receives. Space is
  * offered on macOS only (Ctrl+Shift+Space reaches the terminal as NUL elsewhere).
  */
-export type PttKey = "Mod+Shift+M" | "Mod+Shift+K" | "Mod+Shift+Space" | "off";
+export type PttKey =
+  | "Mod+Shift+K"
+  | "Mod+Shift+D"
+  | "Mod+Shift+M"
+  | "Mod+Shift+Space"
+  | "off";
 /** Every push-to-talk choice (the hold-to-dictate key picks from the same list). */
 export const PTT_KEYS: readonly PttKey[] = [
-  "Mod+Shift+M",
   "Mod+Shift+K",
+  "Mod+Shift+D",
+  "Mod+Shift+M",
   "Mod+Shift+Space",
   "off",
 ];
@@ -122,7 +128,7 @@ export const DEFAULT_VOICE: VoiceSettings = {
   alertPermission: false,
   alertBuildFailed: false,
   sttEngine: "local",
-  pttKey: "Mod+Shift+M",
+  pttKey: "Mod+Shift+K",
   dictateKey: "off",
   review: true,
   dictate: false,

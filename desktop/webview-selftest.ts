@@ -266,7 +266,7 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
   const keys = [
     ...new Set([
       ...forwardAccelerators(
-        { pttKey: "Mod+Shift+M", dictateKey: "Mod+Shift+K" },
+        { pttKey: "Mod+Shift+K", dictateKey: "Mod+Shift+D" },
         platform,
       ),
       ...forwardAccelerators(

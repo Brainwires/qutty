@@ -71,6 +71,7 @@ import {
   detectKeyPlatform,
   type KeyPlatform,
   pttAvailable,
+  resolvePttKey,
   shortcutLabel,
 } from "../../lib/workspace/keys.ts";
 
@@ -297,8 +298,14 @@ export function FloatingCompanion(props: { dock?: boolean } = {}) {
             }
           }}
           voice={voice}
-          pttLabel={pttAvailable(settings.voice.pttKey, platform)
-            ? shortcutLabel(settings.voice.pttKey, platform)
+          pttLabel={pttAvailable(
+              resolvePttKey(settings.voice.pttKey, platform),
+              platform,
+            )
+            ? shortcutLabel(
+              resolvePttKey(settings.voice.pttKey, platform),
+              platform,
+            )
             : ""}
           reactions={{
             nightSleepy: companion.nightSleepy,
