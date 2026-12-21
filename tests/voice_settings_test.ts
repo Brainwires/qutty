@@ -53,7 +53,7 @@ Deno.test("voice settings: each field checked, junk ignored", () => {
     voice: "Samantha",
     rate: 9,
     volume: -1,
-    pttKey: "Mod+Shift+D",
+    pttKey: "Mod+Shift+Space",
     alertBuildFailed: true,
     review: "yes",
     dictate: 1,
@@ -66,7 +66,7 @@ Deno.test("voice settings: each field checked, junk ignored", () => {
     voice: "Samantha",
     rate: 2,
     volume: 0,
-    pttKey: "Mod+Shift+D",
+    pttKey: "Mod+Shift+Space",
     alertBuildFailed: true,
   });
   assertEquals(
@@ -216,8 +216,9 @@ Deno.test("push-to-talk key: no choice is a workspace shortcut", () => {
   }
 });
 
-Deno.test("dictate key: off by default; old settings, junk and a clash with push-to-talk fall back", () => {
-  assertEquals(DEFAULT_VOICE.dictateKey, "off");
+Deno.test("dictate key: active by default with first-use confirmation; junk and clash with push-to-talk fall back", () => {
+  assertEquals(DEFAULT_VOICE.dictateKey, "Mod+Shift+D");
+  assertEquals(DEFAULT_VOICE.dictateConfirmed, false);
   // Saved before the field existed.
   const { dictateKey: _gone, ...old } = {
     ...DEFAULT_VOICE,
@@ -226,14 +227,14 @@ Deno.test("dictate key: off by default; old settings, junk and a clash with push
   assertEquals(sanitizeVoice(old), {
     ...DEFAULT_VOICE,
     pttKey: "Mod+Shift+K",
-    dictateKey: "off",
+    dictateKey: "Mod+Shift+D",
+    dictateConfirmed: false,
   });
-  assertEquals(
-    sanitizeVoice({ dictateKey: "Mod+Shift+D" }).dictateKey,
-    "Mod+Shift+D",
-  );
-  assertEquals(sanitizeVoice({ dictateKey: "F9" }).dictateKey, "off");
-  assertEquals(sanitizeVoice({ dictateKey: 3 }).dictateKey, "off");
+  const picked = sanitizeVoice({ dictateKey: "Mod+Shift+Space" });
+  assertEquals(picked.dictateKey, "Mod+Shift+Space");
+  assertEquals(picked.dictateConfirmed, true);
+  assertEquals(sanitizeVoice({ dictateKey: "F9" }).dictateKey, "Mod+Shift+D");
+  assertEquals(sanitizeVoice({ dictateKey: 3 }).dictateKey, "Mod+Shift+D");
   // Never the push-to-talk key: push-to-talk keeps it.
   assertEquals(sanitizeVoice({ dictateKey: "Mod+Shift+K" }).dictateKey, "off");
   const both = sanitizeVoice({ pttKey: "off", dictateKey: "Mod+Shift+K" });
@@ -246,10 +247,11 @@ Deno.test("dictate key: off by default; old settings, junk and a clash with push
   // Through the store, persisted and read back.
   const s1 = reduce(initialState(), {
     type: "setVoice",
-    patch: { dictateKey: "Mod+Shift+D" },
+    patch: { dictateKey: "Mod+Shift+Space" },
   });
   const saved = JSON.parse(JSON.stringify(s1.settings));
-  assertEquals(sanitizeSettings(saved).voice.dictateKey, "Mod+Shift+D");
+  assertEquals(sanitizeSettings(saved).voice.dictateKey, "Mod+Shift+Space");
+  assertEquals(sanitizeSettings(saved).voice.dictateConfirmed, true);
 });
 
 Deno.test("dictate key: detected like push-to-talk, never when it clashes or is off", () => {

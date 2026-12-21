@@ -374,6 +374,7 @@ import { useVoice } from "./use-voice.ts";
 import {
   dictating,
   DictatingBadge,
+  DictationFirstUseModal,
   DictationHud,
   DictationNote,
 } from "./dictation.tsx";
@@ -1922,6 +1923,7 @@ function WorkspaceView() {
   useActivityBeacon(elsewhere);
   // One voice for every window: the floating companion's, else the focused or last-active one's.
   const speaker = useVoiceSpeaker(elsewhere);
+  const [dictatePromptOpen, setDictatePromptOpen] = useState(false);
   const voice = useVoice({
     backend: managerRef.current?.backend,
     settings: state.settings.voice,
@@ -1932,6 +1934,7 @@ function WorkspaceView() {
     review: companionShown && !docked,
     answers: !elsewhere && speaker,
     companionName: state.settings.companion.name,
+    onDictateFirstUse: () => setDictatePromptOpen(true),
     // A dictation goes to the focused tile: its terminal, agent prompt, editor buffer, or a web
     // tile's page (which answers once the page took the text, or did not).
     deliverToFocused: (text): DictateOutcome | Promise<DictateOutcome> => {
@@ -5271,6 +5274,23 @@ function WorkspaceView() {
         )}
         {manager && (!companionShown || docked) && (
           <DictationNote state={voice.state} />
+        )}
+        {dictatePromptOpen && (
+          <DictationFirstUseModal
+            shortcutLabel={shortcutLabel(dictateKey, platform)}
+            onEnable={() => {
+              run({ type: "setVoice", patch: { dictateConfirmed: true } });
+              setDictatePromptOpen(false);
+            }}
+            onDisable={() => {
+              run({
+                type: "setVoice",
+                patch: { dictateKey: "off", dictateConfirmed: false },
+              });
+              setDictatePromptOpen(false);
+            }}
+            onCancel={() => setDictatePromptOpen(false)}
+          />
         )}
         {manager && companionShown && (
           <CompanionOverlay

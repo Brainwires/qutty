@@ -9,6 +9,7 @@
 
 import { useEffect, useRef, useState } from "denext";
 import { boxOf, useAreaOverlays } from "./use-html-overlay.ts";
+import { Modal } from "./modal.tsx";
 import type { VoiceState } from "../lib/voice/controller.ts";
 import {
   DEFAULT_SPEECH_LOCALE,
@@ -225,5 +226,71 @@ export function DictationNote(props: { state: VoiceState }) {
     >
       {message}
     </p>
+  );
+}
+
+/**
+ * First-use confirmation prompt shown the first time the user presses the Hold-to-Dictate
+ * shortcut so dictation is ready out of the box without silently activating the microphone.
+ */
+export function DictationFirstUseModal(props: {
+  shortcutLabel: string;
+  onEnable(): void;
+  onDisable(): void;
+  onCancel(): void;
+}) {
+  return (
+    <Modal
+      label="Enable Voice Dictation"
+      testid="dictate-first-use-modal"
+      class="agent-env-modal"
+      onClose={props.onCancel}
+    >
+      <div class="agent-env-body">
+        <div class="agent-env-head">
+          <h3>Enable Voice Dictation?</h3>
+          <button
+            type="button"
+            class="btn-quiet agent-btn"
+            onClick={props.onCancel}
+          >
+            Cancel
+          </button>
+        </div>
+        <div class="agent-dim">
+          Holding <strong>{props.shortcutLabel}</strong>{" "}
+          records your microphone and types what you say directly into whichever
+          tile is focused (Coding tile, Terminal, Editor, or Web page). Speech
+          recognition runs locally on-device by default.
+        </div>
+        <div class="agent-env-form">
+          <button
+            type="button"
+            class="btn-primary agent-btn"
+            data-testid="dictate-consent-allow"
+            onClick={props.onEnable}
+          >
+            Enable Dictation
+          </button>
+          <button
+            type="button"
+            class="btn-quiet agent-btn"
+            data-testid="dictate-consent-disable"
+            onClick={props.onDisable}
+          >
+            Disable {props.shortcutLabel} Shortcut
+          </button>
+          <span class="agent-changes-spacer" />
+          <button
+            type="button"
+            class="btn-quiet agent-btn"
+            data-testid="dictate-consent-cancel"
+            onClick={props.onCancel}
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }

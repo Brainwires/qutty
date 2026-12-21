@@ -86,6 +86,8 @@ export interface UseVoiceOptions {
   companionName?: string;
   /** Type `text` into the focused tile (its terminal, or a web tile's page, which answers late). */
   deliverToFocused(text: string): DictateOutcome | Promise<DictateOutcome>;
+  /** Called instead of recording when the user triggers Hold-to-Dictate before confirming first use. */
+  onDictateFirstUse?(): void;
 }
 
 /** What the overlay and Settings → Voice use. */
@@ -324,6 +326,7 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
   const { platform, enabled } = opts;
   const pttKey = resolvePttKey(opts.settings.pttKey, platform);
   const dictateKey = resolvePttKey(opts.settings.dictateKey, platform, "off");
+  const dictateConfirmed = opts.settings.dictateConfirmed;
   useHoldKey(controller, pttKey, platform, enabled, false);
   useHoldKey(
     controller,
@@ -331,6 +334,13 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
     platform,
     dictateKeyAvailable(dictateKey, pttKey, platform),
     true,
+    dictateConfirmed ? undefined : () => {
+      if (optsRef.current.onDictateFirstUse) {
+        optsRef.current.onDictateFirstUse();
+        return false;
+      }
+      return true;
+    },
   );
 
   return {
@@ -394,6 +404,7 @@ function useHoldKey(
   platform: KeyPlatform,
   active: boolean,
   dictate: boolean,
+  beforePress?: () => boolean,
 ): void {
   useEffect(() => {
     if (!controller || !active) return;
@@ -403,6 +414,7 @@ function useHoldKey(
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat || downAt !== undefined) return;
+      if (beforePress && !beforePress()) return;
       downAt = Date.now();
       void controller.press(dictate ? { dictate } : {});
     };
@@ -429,5 +441,5 @@ function useHoldKey(
       globalThis.removeEventListener("blur", end);
       if (downAt !== undefined) void controller.cancel();
     };
-  }, [controller, key, platform, active, dictate]);
+  }, [controller, key, platform, active, dictate, beforePress]);
 }

@@ -674,7 +674,28 @@ suite("voice", (test) => {
     await app.waitForText(id, "echo reviewed dictation");
   });
 
-  test("Settings → Voice: the dictate key is off by default, and never the hold-to-talk key", async (app) => {
+  test("Settings → Voice: the dictate key defaults to Mod+Shift+D, prompts on first use, and never clashes with hold-to-talk", async (app) => {
+    // First-use confirmation prompt appears before recording when dictateConfirmed is false.
+    const kb = app.page.keyboard;
+    await kb.down(app.mod);
+    await kb.down("Shift");
+    await kb.down("KeyD" as never);
+    await kb.up("KeyD" as never);
+    await kb.up("Shift");
+    await kb.up(app.mod);
+    await waitFor(
+      () => app.exists("[data-testid=dictate-first-use-modal]"),
+      2000,
+      "first-use dictation prompt",
+    );
+    assertEquals((await app.settings()).voice.dictateConfirmed, false);
+    await app.click("[data-testid=dictate-consent-allow]");
+    await waitFor(
+      async () => (await app.settings()).voice.dictateConfirmed === true,
+      2000,
+      "dictation confirmed",
+    );
+
     await app.openSettings("voice");
     await waitFor(
       () => app.exists("[data-testid=voice-settings]"),
@@ -694,7 +715,7 @@ suite("voice", (test) => {
           "[data-testid=setting-voice-dictate-key]",
         )!.value
       ),
-      "off",
+      "Mod+Shift+D",
     );
     // The hold-to-talk key (⌘⇧K / Ctrl+Shift+K) is greyed out in the dictate list.
     const dictate = await options("setting-voice-dictate-key");
@@ -702,20 +723,7 @@ suite("voice", (test) => {
       dictate.filter((o) => o.disabled).map((o) => o.value),
       ["Mod+Shift+K"],
     );
-    await app.eval(() => {
-      const s = document.querySelector<HTMLSelectElement>(
-        "[data-testid=setting-voice-dictate-key]",
-      )!;
-      s.value = "Mod+Shift+D";
-      s.dispatchEvent(new Event("input", { bubbles: true }));
-      s.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await waitFor(
-      async () => (await app.settings()).voice.dictateKey === "Mod+Shift+D",
-      2000,
-      "the dictate key saved",
-    );
-    // And the other way round.
+    // And the dictate key (⌘⇧D / Ctrl+Shift+D) is greyed out in the hold-to-talk list.
     await waitFor(
       async () =>
         (await options("setting-voice-ptt")).filter((o) => o.disabled).map((
@@ -723,6 +731,19 @@ suite("voice", (test) => {
         ) => o.value).join() === "Mod+Shift+D",
       2000,
       "the dictate key greyed out in the hold-to-talk list",
+    );
+    await app.eval(() => {
+      const s = document.querySelector<HTMLSelectElement>(
+        "[data-testid=setting-voice-dictate-key]",
+      )!;
+      s.value = "off";
+      s.dispatchEvent(new Event("input", { bubbles: true }));
+      s.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await waitFor(
+      async () => (await app.settings()).voice.dictateKey === "off",
+      2000,
+      "the dictate key saved",
     );
   });
 
