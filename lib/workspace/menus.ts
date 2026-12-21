@@ -65,6 +65,7 @@ import {
   type LaunchTreeOptions,
 } from "../launcher.ts";
 import { AGENT_KINDS, type AgentKind } from "../agent/adapter.ts";
+import type { WindowSnapAction } from "./window-snap.ts";
 
 /** The custom top-level menus' ids (`setMenu`). */
 export const MENU_IDS = {
@@ -128,6 +129,16 @@ export const ITEM = {
   windowHistory: "qutty:window:history",
   /** Window → Groups: the section's heading (never enabled). */
   groupsHeading: "qutty:window:groups",
+  /** Window → Tile Window to Left of Screen (lib/workspace/window-snap.ts). */
+  windowTileLeft: "qutty:window:tile-left",
+  /** Window → Tile Window to Right of Screen (lib/workspace/window-snap.ts). */
+  windowTileRight: "qutty:window:tile-right",
+  /** Window → Fill Screen (lib/workspace/window-snap.ts). */
+  windowFillScreen: "qutty:window:fill-screen",
+  /** Window → Center Window (lib/workspace/window-snap.ts). */
+  windowCenter: "qutty:window:center",
+  /** Window → Restore Previous Size (lib/workspace/window-snap.ts). */
+  windowRestoreBounds: "qutty:window:restore-bounds",
 } as const;
 
 /** The Window menu's "Open Layout: <name>" items: this prefix and the layout's id. */
@@ -624,6 +635,8 @@ export interface NativeMenuInput {
   groups?: readonly MenuGroup[];
   /** Window → Always on Top: on or off, and whether it can be (absent: no item). */
   pin?: WindowPinInput;
+  /** Window → Move & Resize (snap left/right/fill/center/restore; absent: no items). */
+  windowSnap?: { canRestore: boolean };
   /** Window → History… (web tiles can be shown: any engine). */
   webHistory?: boolean;
 }
@@ -792,6 +805,7 @@ export function windowMenuItems(
 ): DesktopWindowMenuAppItem[] {
   const own = [
     ...pinItem(input.pin),
+    ...windowSnapItems(input.windowSnap),
     ...layoutItems(layouts),
     ...profileItems(profiles),
     ...(input.webHistory
@@ -930,6 +944,41 @@ function pinItem(pin: WindowPinInput | undefined): DesktopWindowMenuAppItem[] {
   }];
 }
 
+/** Window → Move & Resize items (none without `windowSnap`). */
+function windowSnapItems(
+  snap: { canRestore: boolean } | undefined,
+): DesktopWindowMenuAppItem[] {
+  if (!snap) return [];
+  return [
+    { type: "separator" },
+    {
+      id: ITEM.windowTileLeft,
+      label: "Tile Window to Left of Screen",
+      accelerator: "Ctrl+Alt+Left",
+    },
+    {
+      id: ITEM.windowTileRight,
+      label: "Tile Window to Right of Screen",
+      accelerator: "Ctrl+Alt+Right",
+    },
+    {
+      id: ITEM.windowFillScreen,
+      label: "Fill Screen",
+      accelerator: "Ctrl+Alt+Up",
+    },
+    {
+      id: ITEM.windowCenter,
+      label: "Center Window",
+      accelerator: "Ctrl+Alt+Down",
+    },
+    {
+      id: ITEM.windowRestoreBounds,
+      label: "Restore Previous Size",
+      enabled: snap.canRestore,
+    },
+  ];
+}
+
 /** What a click on a native item asks the key window's page to do. */
 export type MenuAction =
   /** What the shortcut does (the page's `runCommand`). */
@@ -982,7 +1031,9 @@ export type MenuAction =
   /** Window → New Window: <profile> (lib/web/profiles.ts). */
   | { kind: "newProfileWindow"; id: string }
   /** Window → Groups: expand or collapse tile group `id`. */
-  | { kind: "toggleGroup"; id: string };
+  | { kind: "toggleGroup"; id: string }
+  /** Window → Tile / Fill / Center / Restore (lib/workspace/window-snap.ts). */
+  | { kind: "windowSnap"; action: WindowSnapAction };
 
 const KEY_ITEMS: Record<string, KeyCommand> = {
   [ITEM.newTile]: { kind: "newTerminal" },
@@ -1052,6 +1103,17 @@ export function menuAction(id: string): MenuAction | null {
   }
   if (id === ITEM.zoomTogether) return { kind: "zoomTogether" };
   if (id === ITEM.alwaysOnTop) return { kind: "alwaysOnTop" };
+  if (id === ITEM.windowTileLeft) return { kind: "windowSnap", action: "left" };
+  if (id === ITEM.windowTileRight) {
+    return { kind: "windowSnap", action: "right" };
+  }
+  if (id === ITEM.windowFillScreen) {
+    return { kind: "windowSnap", action: "fill" };
+  }
+  if (id === ITEM.windowCenter) return { kind: "windowSnap", action: "center" };
+  if (id === ITEM.windowRestoreBounds) {
+    return { kind: "windowSnap", action: "restore" };
+  }
   if (id === ITEM.print) return { kind: "print" };
   if (id === ITEM.tour) return { kind: "tour" };
   if (id === ITEM.saveLayout) return { kind: "saveLayout" };
@@ -1119,6 +1181,7 @@ export function menuActionAllowed(
   modalOpen: boolean,
 ): boolean {
   return !modalOpen || action.kind === "alwaysOnTop" ||
+    action.kind === "windowSnap" ||
     (action.kind === "key" &&
       (action.command.kind === "openConnections" ||
         action.command.kind === "openSessions"));

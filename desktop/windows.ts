@@ -181,3 +181,30 @@ export function appWindowBounds(
     return null;
   }
 }
+
+/**
+ * Move and resize window `id` on screen (`Deno.BrowserWindow.setBounds`), used when dragging the
+ * center split divider ("nub") between two side-by-side tiled Qutty windows so both frames update
+ * in lockstep. Returns `true` when the runtime accepted the bounds.
+ */
+export function setAppWindowBounds(
+  id: string,
+  bounds: { x: number; y: number; width: number; height: number },
+): boolean {
+  try {
+    const rw = shared[WINDOWS_KEY]?.get(id)?.window as
+      | { setBounds?(b: Partial<typeof bounds>): void }
+      | undefined;
+    if (!rw || typeof rw.setBounds !== "function") return false;
+    rw.setBounds({
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: Math.max(200, Math.round(bounds.width)),
+      height: Math.max(200, Math.round(bounds.height)),
+    });
+    return true;
+  } catch (err) {
+    console.error(`window ${id}: could not set bounds`, err);
+    return false;
+  }
+}

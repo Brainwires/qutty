@@ -190,6 +190,8 @@ export interface SwitcherBarProps {
   };
   /** A web tile's favicon (a `data:` URL), when its site's is known. */
   faviconOf?(entry: TerminalEntry): string | undefined;
+  /** Exposes the bar DOM node to the workspace (for OS window edge-snap dragging). */
+  onBarElement?(el: HTMLElement | null): void;
 }
 
 /** How far (px) a pressed chip must move before it is being dragged. */
@@ -398,10 +400,19 @@ export function SwitcherBar(props: SwitcherBarProps) {
   };
 
   // The bar background is the window's drag region on desktop (chips and buttons opt out).
+  const onBarElementRef = useRef(props.onBarElement);
+  onBarElementRef.current = props.onBarElement;
   useEffect(() => {
     const el = barRef.current;
-    if (!props.desktop || !el) return;
-    return makeWindowDraggable(el);
+    onBarElementRef.current?.(el);
+    if (!props.desktop || !el) {
+      return () => onBarElementRef.current?.(null);
+    }
+    const off = makeWindowDraggable(el);
+    return () => {
+      off();
+      onBarElementRef.current?.(null);
+    };
   }, [props.desktop, props.position]);
 
   // FLIP: chips that moved start at their old position and glide to the new one.
