@@ -17,7 +17,9 @@ import type {
   MoveResult,
   MoveTarget,
   SessionJoin,
+  SnapRect,
   TileArrival,
+  WindowFrameEntry,
   WorkspaceInfo,
 } from "../desktop/session.ts";
 import type { DragOver, MoveRequest } from "../desktop/tile-move.ts";
@@ -58,9 +60,24 @@ export type {
   MoveRequest,
   MoveResult,
   MoveTarget,
+  SnapRect,
   TileArrival,
+  WindowFrameEntry,
   WorkspaceInfo,
 };
+
+/** Multi-window frame inspection & lockstep paired split resizing (lib/workspace/window-snap.ts). */
+export interface WindowSnapSession {
+  frames(): Promise<WindowFrameEntry[]>;
+  resizePair(pair: {
+    leftId: string;
+    left: SnapRect;
+    rightId: string;
+    right: SnapRect;
+  }): Promise<boolean>;
+  notifyMoved(): Promise<void>;
+  onFramesChanged(cb: () => void): () => void;
+}
 
 /**
  * Moving this window's tiles to other windows (desktop/tile-move.ts): the header menu's "Move to
@@ -212,6 +229,8 @@ export interface SessionBackend {
   onChanged(cb: (workspaces: WorkspaceInfo[]) => void): () => void;
   /** The Dock menu's commands for this window (absent: no Dock menu, the demo). */
   readonly dockCommands?: DockCommands;
+  /** Cross-window frame listing and lockstep paired split resize (desktop app only). */
+  readonly windowSnap?: WindowSnapSession;
 }
 
 /**
@@ -439,6 +458,13 @@ export function createDesktopSession(deps: {
       take: () => ext.takeDockCommands({}),
       onWaiting: (cb) =>
         deps.onDesktopEvent("session", "dockCommand", () => cb()),
+    },
+    windowSnap: {
+      frames: () => ext.windowFrames({}),
+      resizePair: (pair) => ext.resizeWindowPair(pair).then((r) => r.ok),
+      notifyMoved: () => ext.notifyWindowMoved({}),
+      onFramesChanged: (cb) =>
+        deps.onDesktopEvent("session", "windowFramesChanged", () => cb()),
     },
   };
 }

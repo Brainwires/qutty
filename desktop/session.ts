@@ -39,7 +39,13 @@ import {
   type DesktopConfirmOptions,
   type DesktopExtensionHost,
 } from "denext/desktop";
-import { emptyInput, objectSchema, optBool, str } from "./schema.ts";
+import {
+  emptyInput,
+  type Issue,
+  objectSchema,
+  optBool,
+  str,
+} from "./schema.ts";
 import {
   type BusyTile,
   type WorkspaceInfo,
@@ -63,7 +69,12 @@ import {
   appWindowOrder,
   closeAppWindow,
   focusAppWindow,
+  setAppWindowBounds,
 } from "./windows.ts";
+import type {
+  SnapRect,
+  WindowFrameEntry,
+} from "../lib/workspace/window-snap.ts";
 import { isCompanionWindow } from "./companion-window.ts";
 import { type FocusKeeper, focusKeeper } from "./focus-after-close.ts";
 import { CLOSE_AND_END_ITEM } from "../lib/workspace/windows.ts";
@@ -101,7 +112,9 @@ export type {
   MoveResult,
   MoveTarget,
   PtyReplay,
+  SnapRect,
   TileArrival,
+  WindowFrameEntry,
   WorkspaceInfo,
 };
 
@@ -233,6 +246,54 @@ const keepInput = objectSchema<{ on: boolean }>((v, issues) => {
   }
   return { on: v.on === true };
 });
+
+function rectField(
+  v: Record<string, unknown>,
+  key: string,
+  issues: Issue[],
+): SnapRect {
+  const raw = v[key];
+  if (typeof raw !== "object" || raw === null) {
+    issues.push({ message: `${key} must be a rect object`, path: [key] });
+    return { x: 0, y: 0, width: 200, height: 200 };
+  }
+  const r = raw as Record<string, unknown>;
+  const nums = ["x", "y", "width", "height"] as const;
+  for (const f of nums) {
+    if (typeof r[f] !== "number" || !Number.isFinite(r[f])) {
+      issues.push({
+        message: `${key}.${f} must be a finite number`,
+        path: [key, f],
+      });
+    }
+  }
+  const width = typeof r.width === "number" ? r.width : 200;
+  const height = typeof r.height === "number" ? r.height : 200;
+  if (width < 200 || height < 200) {
+    issues.push({
+      message: `${key} width and height must be at least 200`,
+      path: [key],
+    });
+  }
+  return {
+    x: typeof r.x === "number" ? Math.round(r.x) : 0,
+    y: typeof r.y === "number" ? Math.round(r.y) : 0,
+    width: Math.max(200, Math.round(width)),
+    height: Math.max(200, Math.round(height)),
+  };
+}
+
+const resizePairInput = objectSchema<{
+  leftId: string;
+  left: SnapRect;
+  rightId: string;
+  right: SnapRect;
+}>((v, issues) => ({
+  leftId: str(v, "leftId", issues, 64),
+  left: rectField(v, "left", issues),
+  rightId: str(v, "rightId", issues, 64),
+  right: rectField(v, "right", issues),
+}));
 
 const windowOf = (ctx: { windowId?: string }) => ctx.windowId ?? "main";
 
@@ -648,6 +709,7 @@ export default defineDesktopExtension({
     "moveRequest",
     "dockCommand",
     "shellsLost",
+    "windowFramesChanged",
   ],
   setup: (host) => {
     mover = createTileMover(host);
@@ -662,6 +724,11 @@ export default defineDesktopExtension({
       }, CHANGED_DEBOUNCE_MS);
     });
     followWindows(host);
+    host.onWindowClosed((info) => {
+      if (!info.appQuitting && isAppWindow(info)) {
+        host.emit("windowFramesChanged", {}, { retain: false });
+      }
+    });
     keepFocus(host);
     // The PTY daemon died under the running app: the window showing the workspace offers to start
     // its tiles' shells again and resume their agents (desktop/kept-shells.ts).
@@ -905,6 +972,46 @@ export default defineDesktopExtension({
         }
         const { confirm } = args as { confirm: boolean };
         return endWindow(windowOf(ctx), confirm);
+      },
+    },
+    /** All open workspace windows and their current screen frames (for paired window tiling). */
+    windowFrames: {
+      input: emptyInput,
+      handler: (): WindowFrameEntry[] => {
+        const list = appWindowList() ?? [];
+        const out: WindowFrameEntry[] = [];
+        for (const w of list) {
+          if (!isAppWindow(w)) continue;
+          const bounds = appWindowBounds(w.id);
+          if (!bounds) continue;
+          out.push({ id: w.id, bounds, visible: w.visible !== false });
+        }
+        return out;
+      },
+    },
+    /**
+     * Resize two side-by-side tiled workspace windows in lockstep when dragging the center split
+     * divider ("nub").
+     */
+    resizeWindowPair: {
+      input: resizePairInput,
+      handler: (args: unknown): { ok: boolean } => {
+        const { leftId, left, rightId, right } = args as {
+          leftId: string;
+          left: SnapRect;
+          rightId: string;
+          right: SnapRect;
+        };
+        const a = setAppWindowBounds(leftId, left);
+        const b = setAppWindowBounds(rightId, right);
+        return { ok: a && b };
+      },
+    },
+    /** Tell all workspace windows that a window snapped/resized so paired nubs re-check adjacency. */
+    notifyWindowMoved: {
+      input: emptyInput,
+      handler: (): void => {
+        pageEmit?.("windowFramesChanged", {}, { retain: false });
       },
     },
   },

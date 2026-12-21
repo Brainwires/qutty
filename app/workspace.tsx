@@ -331,6 +331,8 @@ import { CloseWindowDialog } from "./close-window-dialog.tsx";
 import type { WindowClose } from "../lib/workspace/windows.ts";
 import { useFreeformView } from "./use-freeform-view.ts";
 import { useNativeMenus } from "./use-native-menus.ts";
+import { useWindowSnap } from "./use-window-snap.ts";
+import { WindowSnapPreview, WindowSplitNub } from "./window-snap-overlay.tsx";
 import { dispatchTilePrint } from "../lib/document/print-share.ts";
 import { tileKindOf, useTour, useTourAutoStart } from "./tour.tsx";
 import { HelpDrawer } from "./help-drawer.tsx";
@@ -510,6 +512,8 @@ function WorkspaceView() {
   const seqRef = useRef(0);
   const clusterRef = useRef<HTMLDivElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const [stripEl, setStripEl] = useState<HTMLDivElement | null>(null);
+  const [barEl, setBarEl] = useState<HTMLElement | null>(null);
 
   const [bounds, setBounds] = useState<Rect>({ x: 0, y: 0, w: 0, h: 0 });
   const [ready, setReady] = useState(false);
@@ -3238,6 +3242,7 @@ function WorkspaceView() {
   const barPosition = settings.barPosition;
   useEffect(() => {
     const el = stripRef.current;
+    setStripEl(el);
     if (!desktop || !el) return;
     return makeWindowDraggable(el);
   }, [desktop, barPosition]);
@@ -3558,6 +3563,13 @@ function WorkspaceView() {
     setDialog: setGroupDialog,
   });
   const favicons = useSynced(faviconStore);
+  const windowSnap = useWindowSnap({
+    desktop,
+    platform,
+    modalOpen,
+    session: managerRef.current?.backend.session.windowSnap,
+    dragElements: [barEl, stripEl],
+  });
   const nativeMenus = useNativeMenus({
     ready: ready && desktop,
     platform,
@@ -3576,6 +3588,7 @@ function WorkspaceView() {
     sourceControl: true,
     modalOpen,
     ...(pinInput ? { pin: pinInput } : {}),
+    windowSnap: { canRestore: windowSnap.canRestore },
     layouts: layouts.menu,
     profiles: profileMenu,
     ...(tileMove.enabled && managerRef.current?.backend.session.moves
@@ -3603,6 +3616,7 @@ function WorkspaceView() {
       onFocus: launcher.refresh,
       toggleZoomTogether: tileZoom.toggleTogether,
       toggleAlwaysOnTop: windowPin.toggle,
+      windowSnap: (action) => void windowSnap.snap(action),
       startTour: () => tour.start(),
       printFocused: () => {
         const cur = stateRef.current;
@@ -3963,6 +3977,48 @@ function WorkspaceView() {
             keywords: "agent mode sandbox companion autonomous window",
             run: openAgentWindow,
           },
+          {
+            id: "window-tile-left",
+            title: "Tile Window to Left Half",
+            category: "View" as const,
+            keywords: "snap split half left window screen move resize",
+            hint: platform === "mac" ? "⌃⌥←" : "Ctrl+Alt+←",
+            run: () => void windowSnap.snap("left"),
+          },
+          {
+            id: "window-tile-right",
+            title: "Tile Window to Right Half",
+            category: "View" as const,
+            keywords: "snap split half right window screen move resize",
+            hint: platform === "mac" ? "⌃⌥→" : "Ctrl+Alt+→",
+            run: () => void windowSnap.snap("right"),
+          },
+          {
+            id: "window-fill-screen",
+            title: "Fill Screen (Snap Window)",
+            category: "View" as const,
+            keywords: "snap maximize fill full window screen",
+            hint: platform === "mac" ? "⌃⌥↑" : "Ctrl+Alt+↑",
+            run: () => void windowSnap.snap("fill"),
+          },
+          {
+            id: "window-center",
+            title: "Center Window on Screen",
+            category: "View" as const,
+            keywords: "snap center window screen move resize",
+            hint: platform === "mac" ? "⌃⌥↓" : "Ctrl+Alt+↓",
+            run: () => void windowSnap.snap("center"),
+          },
+          ...(windowSnap.canRestore
+            ? [{
+              id: "window-restore-bounds",
+              title: "Restore Previous Window Size",
+              category: "View" as const,
+              keywords: "unsnap restore previous window size bounds",
+              hint: platform === "mac" ? "⌃⌥⌫" : "Ctrl+Alt+Backspace",
+              run: () => void windowSnap.snap("restore"),
+            }]
+            : []),
           {
             id: "open-quick-terminal",
             title: "Open Quick Terminal (Drop-Down)",
@@ -4743,6 +4799,7 @@ function WorkspaceView() {
       )}
       <SwitcherBar
         state={barState}
+        onBarElement={setBarEl}
         privateWindow={privateWindow !== undefined}
         {...(barProfile ? { profile: barProfile } : {})}
         {...(activeNamedSession
@@ -5674,6 +5731,13 @@ function WorkspaceView() {
           onOpenScm={() => scmTiles.openForFocused()}
         />
       )}
+      <WindowSnapPreview zone={windowSnap.dragZone} />
+      <WindowSplitNub
+        paired={windowSnap.paired}
+        dragRatio={windowSnap.dragRatio}
+        onStartDrag={windowSnap.startNubDrag}
+        onDoubleClick={() => void windowSnap.equalizeSplit()}
+      />
       <AttentionJumpBar
         items={attentionTiles}
         onFocus={(id) => run({ type: "focus", id, now: Date.now() })}

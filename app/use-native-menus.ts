@@ -67,6 +67,7 @@ import {
 import type { AgentKind } from "../lib/agent/adapter.ts";
 import type { CustomAcpProvider } from "../lib/agent/acp-registry.ts";
 import type { InstallHost } from "../lib/install.ts";
+import type { WindowSnapAction } from "../lib/workspace/window-snap.ts";
 
 /**
  * Whether this page drives native menus: the desktop app on a runtime that sets per-window
@@ -112,6 +113,8 @@ export interface NativeMenuHandlers {
   toggleZoomTogether(): void;
   /** Window → Always on Top on / off (app/use-window-pin.ts). */
   toggleAlwaysOnTop(): void;
+  /** Window → Tile Left / Right / Fill / Center / Restore (app/use-window-snap.ts). */
+  windowSnap?(action: WindowSnapAction): void;
   /** Window → Save Layout… (app/use-layouts.tsx). */
   saveLayout(): void;
   /** Window → Open Layout: <name>. */
@@ -161,6 +164,8 @@ export interface NativeMenusOptions {
   modalOpen: boolean;
   /** Window → Always on Top's state (absent: no item yet). */
   pin?: WindowPinInput;
+  /** Window → Tile / Fill / Center / Restore state (absent: no items). */
+  windowSnap?: { canRestore: boolean };
   /** The saved layouts the Window menu offers to open (absent: no layout items). */
   layouts?: readonly { id: string; name: string }[];
   /** The browser profiles the Window menu offers new windows with (absent: no such items). */
@@ -207,12 +212,14 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
 
   // This window's state: only what changed since the last push.
   const webHistory = opts.webDialogs;
+  const windowSnapState = opts.windowSnap;
   const input = useMemo(
     () => ({
       ...menuInput(opts.state, opts.broadcast, opts.pin),
       ...(webHistory ? { webHistory } : {}),
+      ...(windowSnapState ? { windowSnap: windowSnapState } : {}),
     }),
-    [opts.state, opts.broadcast, opts.pin, webHistory],
+    [opts.state, opts.broadcast, opts.pin, webHistory, windowSnapState],
   );
   const pushed = useRef(new Map<string, DesktopMenuItemState>());
   const [epoch, setEpoch] = useState(0);
@@ -399,6 +406,8 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return h.toggleZoomTogether();
         case "alwaysOnTop":
           return h.toggleAlwaysOnTop();
+        case "windowSnap":
+          return h.windowSnap?.(action.action);
         case "saveLayout":
           return h.saveLayout();
         case "openLayout":
