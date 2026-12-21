@@ -9,7 +9,12 @@
 
 import type { SshHost } from "../ssh-config.ts";
 
-export type SshKeyType = "ed25519" | "rsa" | "ecdsa";
+export type SshKeyType =
+  | "ed25519"
+  | "ed25519-sk"
+  | "rsa"
+  | "ecdsa"
+  | "ecdsa-sk";
 
 export interface SshKeyEntry {
   name: string;
@@ -57,7 +62,11 @@ export function parsePublicKeyLine(
   const parts = line.trim().split(/\s+/);
   if (parts.length < 2) return null;
   const rawType = parts[0];
-  const keyType = rawType.startsWith("ssh-ed25519")
+  const keyType = rawType.startsWith("sk-ssh-ed25519")
+    ? "ED25519-SK (FIDO2)"
+    : rawType.startsWith("sk-ecdsa-")
+    ? "ECDSA-SK (FIDO2)"
+    : rawType.startsWith("ssh-ed25519")
     ? "ED25519"
     : rawType.startsWith("ssh-rsa")
     ? "RSA"

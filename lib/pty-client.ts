@@ -190,6 +190,7 @@ import type { RecheckReason } from "./agent/login.ts";
 import { createDemoInstalls, type DemoInstallRun } from "./install-demo.ts";
 import { baseName } from "./ssh-ui.ts";
 import type { SshKeyEntry, SshKeyType } from "./ssh/keys.ts";
+import type { DiscoveredHost, KnownHostEntry } from "./ssh/termius.ts";
 import {
   type AgentRestartPatch,
   AgentSessions,
@@ -510,6 +511,18 @@ export interface PtyBackend {
     type?: SshKeyType;
     comment?: string;
   }): Promise<SshKeyEntry>;
+  /** Inspect parsed `~/.ssh/known_hosts` entries. */
+  sshKnownHosts?(): Promise<KnownHostEntry[]>;
+  /** Remove a stale host key line from `~/.ssh/known_hosts`. */
+  sshRemoveKnownHost?(lineNumber: number): Promise<KnownHostEntry[]>;
+  /** Discover SSH hosts via local CLIs (Tailscale, AWS, GCP, Azure, DigitalOcean, Multipass). */
+  sshDiscoverHosts?(): Promise<
+    { hosts: DiscoveredHost[]; providersChecked: string[] }
+  >;
+  /** Enumerate local serial port devices (`/dev/cu.*`, `/dev/ttyUSB*`, `COM*`). */
+  sshSerialPorts?(): Promise<string[]>;
+  /** List a local directory for Dual-Pane SFTP transfers. */
+  sshLocalList?(path?: string): Promise<SshListing>;
   /** Progress and completion of every transfer. Subscribe before starting one. */
   onTransfer(cb: (event: SshTransferEvent) => void): () => void;
 
@@ -1383,6 +1396,21 @@ export function createDesktopBackend(
     },
     async sshKeyGen(req) {
       return await ssh.sshKeyGen(req);
+    },
+    async sshKnownHosts() {
+      return await ssh.sshKnownHosts({});
+    },
+    async sshRemoveKnownHost(lineNumber) {
+      return await ssh.sshRemoveKnownHost({ lineNumber });
+    },
+    async sshDiscoverHosts() {
+      return await ssh.sshDiscoverHosts({});
+    },
+    async sshSerialPorts() {
+      return await ssh.sshSerialPorts({});
+    },
+    async sshLocalList(path) {
+      return await ssh.sshLocalList(path !== undefined ? { path } : {});
     },
     async sshForwardAdd(args) {
       return await ssh.sshForwardAdd(args);
@@ -3118,6 +3146,11 @@ export function createDemoBackend(): PtyBackend {
     sshProbe: (target) => ssh.sshProbe(target),
     sshKeys: () => ssh.sshKeys(),
     sshKeyGen: (req) => ssh.sshKeyGen(req),
+    sshKnownHosts: () => ssh.sshKnownHosts(),
+    sshRemoveKnownHost: (lineNumber) => ssh.sshRemoveKnownHost(lineNumber),
+    sshDiscoverHosts: () => ssh.sshDiscoverHosts(),
+    sshSerialPorts: () => ssh.sshSerialPorts(),
+    sshLocalList: (path) => ssh.sshLocalList(path),
     sshForwardAdd: (args) => ssh.sshForwardAdd(args),
     sshForwardCancel: (args) => ssh.sshForwardCancel(args),
     sshSaveForwards: (args) => ssh.sshSaveForwards(args),

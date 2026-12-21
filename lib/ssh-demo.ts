@@ -24,6 +24,7 @@ import {
 } from "./ssh-config.ts";
 import type { RemoteMachineProbe } from "./remote-machines.ts";
 import type { SshKeyEntry, SshKeyType } from "./ssh/keys.ts";
+import type { DiscoveredHost, KnownHostEntry } from "./ssh/termius.ts";
 import {
   remoteBaseName,
   remoteOperandPath,
@@ -114,6 +115,22 @@ export function remoteOf(
 export function createDemoSsh(emit: (event: SshTransferEvent) => void) {
   let hosts = demoHosts();
   let recents: SshRecent[] = [];
+  let demoKnownHosts: KnownHostEntry[] = [
+    {
+      lineNumber: 1,
+      hosts: "prod-1.example.com,203.0.113.10",
+      hashed: false,
+      keyType: "ssh-ed25519",
+      keyPreview: "AAAAC3NzaC1lZD…9xDemo01",
+    },
+    {
+      lineNumber: 2,
+      hosts: "|1|demoHashSalt==|demoHostHash==",
+      hashed: true,
+      keyType: "ecdsa-sha2-nistp256",
+      keyPreview: "AAAAE2VjZHNhLX…7zDemo02",
+    },
+  ];
   let nextTransfer = 0;
   const running = new Map<
     string,
@@ -344,6 +361,57 @@ export function createDemoSsh(emit: (event: SshTransferEvent) => void) {
           req.comment ?? ""
         }`.trim(),
         loadedInAgent: false,
+      });
+    },
+    sshKnownHosts(): Promise<KnownHostEntry[]> {
+      return Promise.resolve([...demoKnownHosts]);
+    },
+    sshRemoveKnownHost(lineNumber: number): Promise<KnownHostEntry[]> {
+      demoKnownHosts = demoKnownHosts
+        .filter((k) => k.lineNumber !== lineNumber)
+        .map((k, idx) => ({ ...k, lineNumber: idx + 1 }));
+      return Promise.resolve([...demoKnownHosts]);
+    },
+    sshDiscoverHosts(): Promise<
+      { hosts: DiscoveredHost[]; providersChecked: string[] }
+    > {
+      return Promise.resolve({
+        providersChecked: ["tailscale", "aws"],
+        hosts: [
+          {
+            provider: "tailscale",
+            alias: "mac-studio",
+            hostName: "mac-studio.tailnet.ts.net",
+            tags: ["tailscale"],
+            state: "online",
+            detail: "macOS · 100.64.0.12",
+          },
+          {
+            provider: "aws",
+            alias: "api-prod-1",
+            hostName: "54.198.12.34",
+            user: "ec2-user",
+            tags: ["aws"],
+            state: "running",
+            region: "us-east-1a",
+            detail: "i-0demo1234",
+          },
+        ],
+      });
+    },
+    sshSerialPorts(): Promise<string[]> {
+      return Promise.resolve(["/dev/cu.usbserial-0001", "/dev/cu.usbmodem101"]);
+    },
+    sshLocalList(path?: string): Promise<SshListing> {
+      const p = !path || path === "~" ? "/Users/demo" : path;
+      return Promise.resolve({
+        path: p,
+        entries: [
+          { name: "Documents", kind: "dir", size: 4096 },
+          { name: "Downloads", kind: "dir", size: 4096 },
+          { name: "deploy.sh", kind: "file", size: 2048 },
+          { name: "notes.md", kind: "file", size: 1024 },
+        ],
       });
     },
     /** Like ssh: no master, no forward; a privileged port is refused the way bind(2) would be. */
