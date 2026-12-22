@@ -27,6 +27,7 @@ import type { RemoteTakeoverClient } from "../lib/pty-client.ts";
 import type { PtydAttachMode } from "../lib/ptyd/protocol.ts";
 import type { RemoteHostSession } from "../lib/ptyd/remote-takeover.ts";
 import { type SshTarget, targetLabel } from "../lib/ssh-config.ts";
+import type { DiscoveredHost } from "../lib/ssh/termius.ts";
 import { Modal } from "./modal.tsx";
 import {
   type RemoteTakeoverHostItem,
@@ -39,6 +40,9 @@ export function RemoteModal(props: {
   agentTools?: AgentToolsClient;
   remoteTakeover?: RemoteTakeoverClient;
   takeoverHosts?: readonly RemoteTakeoverHostItem[];
+  discoveredHosts?: readonly DiscoveredHost[];
+  discoveringHosts?: boolean;
+  onRefreshDiscoveredHosts?(): void;
   onAttachRemoteSession?(
     target: SshTarget,
     session: RemoteHostSession,
@@ -311,6 +315,8 @@ export function RemoteModal(props: {
             <RemoteTakeoverPanel
               client={props.remoteTakeover}
               hosts={props.takeoverHosts ?? []}
+              discovering={props.discoveringHosts}
+              onRefreshHosts={props.onRefreshDiscoveredHosts}
               onAttach={async (target, session, mode) => {
                 await props.onAttachRemoteSession?.(target, session, mode);
                 props.onClose();
@@ -768,6 +774,104 @@ export function RemoteModal(props: {
                 </div>
               ))}
             </div>
+
+            {(() => {
+              const peerKeys = new Set(
+                props.peers.flatMap((p) => [
+                  p.name.toLowerCase(),
+                  p.endpoint.toLowerCase(),
+                  ...(p.sshAlias ? [p.sshAlias.toLowerCase()] : []),
+                ]),
+              );
+              const tsPeers = (props.discoveredHosts ?? []).filter((d) =>
+                d.provider === "tailscale" &&
+                !peerKeys.has(d.alias.toLowerCase()) &&
+                !peerKeys.has(d.hostName.toLowerCase())
+              );
+              if (tsPeers.length === 0 && !props.onRefreshDiscoveredHosts) {
+                return null;
+              }
+              return (
+                <div class="agent-inbox-card" data-testid="remote-ts-peers">
+                  <div class="agent-inbox-card-top">
+                    <strong>
+                      Tailscale Peers Detected ({tsPeers.length})
+                    </strong>
+                    <span class="agent-changes-spacer" />
+                    {props.onRefreshDiscoveredHosts && (
+                      <button
+                        type="button"
+                        class="btn-quiet agent-btn"
+                        disabled={props.discoveringHosts}
+                        onClick={props.onRefreshDiscoveredHosts}
+                      >
+                        {props.discoveringHosts
+                          ? "Scanning…"
+                          : "Rescan Tailscale"}
+                      </button>
+                    )}
+                  </div>
+                  {tsPeers.length === 0
+                    ? (
+                      <div class="agent-dim">
+                        No additional Tailscale machines found on this tailnet.
+                      </div>
+                    )
+                    : (
+                      tsPeers.slice(0, 8).map((d) => {
+                        const osGuess = d.detail?.toLowerCase().includes("mac")
+                          ? "macos"
+                          : d.detail?.toLowerCase().includes("win")
+                          ? "windows"
+                          : "linux";
+                        return (
+                          <div
+                            class="agent-env-row"
+                            key={`ts:${d.alias}:${d.hostName}`}
+                          >
+                            <span
+                              class={`rtk-dot${
+                                d.state === "online"
+                                  ? " is-online"
+                                  : " is-offline"
+                              }`}
+                            />
+                            <strong>{d.alias}</strong>
+                            <code class="agent-dim">{d.hostName}</code>
+                            {d.detail && (
+                              <span class="agent-dim">{d.detail}</span>
+                            )}
+                            <span class="agent-changes-spacer" />
+                            <button
+                              type="button"
+                              class="agent-link-btn"
+                              onClick={() => {
+                                props.onChangePeers(
+                                  upsertMachinePeer(props.peers, {
+                                    name: d.alias,
+                                    os: osGuess,
+                                    endpoint: `http://${d.hostName}:4789`,
+                                    transport: "tailscale",
+                                    online: d.state === "online",
+                                    isLeader: props.peers.length === 0,
+                                    tiles: [],
+                                    sshAlias: d.hostName,
+                                  }),
+                                );
+                                setNotice(
+                                  `Added Tailscale peer ${d.alias} to Fleet ✓`,
+                                );
+                              }}
+                            >
+                              + Add to Fleet
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                </div>
+              );
+            })()}
 
             {inspectedPeerId && (
               <div class="agent-inbox-card" data-testid="remote-peer-tiles">

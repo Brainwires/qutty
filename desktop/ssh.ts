@@ -1422,11 +1422,24 @@ export class SshService {
   async discoverHosts(): Promise<
     { hosts: DiscoveredHost[]; providersChecked: string[] }
   > {
+    const resolveCli = async (cmd: string): Promise<string | null> => {
+      const bin = await findProgram(cmd);
+      if (bin) return bin;
+      // On macOS, the standalone / App Store Tailscale.app bundles the CLI outside $PATH.
+      if (cmd === "tailscale" && Deno.build.os === "darwin") {
+        const appCli = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+        try {
+          const st = await Deno.stat(appCli);
+          if (st.isFile) return appCli;
+        } catch { /* not installed */ }
+      }
+      return null;
+    };
     const runCli = async (
       cmd: string,
       args: string[],
     ): Promise<string | null> => {
-      const bin = await findProgram(cmd);
+      const bin = await resolveCli(cmd);
       if (!bin) return null;
       try {
         const out = await new Deno.Command(bin, {

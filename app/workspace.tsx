@@ -145,11 +145,12 @@ import {
 import type { PtydAttachMode } from "../lib/ptyd/protocol.ts";
 import {
   formatRemoteTileTitle,
-  parseRemoteHostInput,
+  mergeTakeoverHosts,
   remoteFallbackAttachArgv,
   type RemoteHostSession,
 } from "../lib/ptyd/remote-takeover.ts";
 import type { SshTarget } from "../lib/ssh-config.ts";
+import type { DiscoveredHost } from "../lib/ssh/termius.ts";
 import {
   loadRemoteHostConfig,
   type RemoteHostConfig,
@@ -1930,6 +1931,11 @@ function WorkspaceView() {
   }, [ollamaMissing, installer.request]);
 
   const [remoteTakeoverOpen, setRemoteTakeoverOpen] = useState(false);
+  const [remoteTakeoverInitialHost, setRemoteTakeoverInitialHost] = useState<
+    SshTarget | undefined
+  >(undefined);
+  const [discoveredHosts, setDiscoveredHosts] = useState<DiscoveredHost[]>([]);
+  const [discoveringHosts, setDiscoveringHosts] = useState(false);
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
     webDialog !== null || installer.dialog !== null || savingLayout ||
@@ -3575,39 +3581,31 @@ function WorkspaceView() {
     dialog: groupDialog,
     setDialog: setGroupDialog,
   });
-  const takeoverHosts = useMemo((): RemoteTakeoverHostItem[] => {
-    const out: RemoteTakeoverHostItem[] = [];
-    const seen = new Set<string>();
-    for (const h of sshHosts) {
-      const target: SshTarget = { alias: h.alias };
-      const key = targetLabel(target);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({
-        label: h.alias,
-        target,
-        subtitle: h.hostName && h.hostName !== h.alias
-          ? h.hostName
-          : h.user
-          ? `${h.user}@${h.alias}`
-          : "SSH config",
-      });
+  const refreshDiscoveredHosts = useCallback(async () => {
+    const discover = managerRef.current?.backend.sshDiscoverHosts;
+    if (!discover) return;
+    setDiscoveringHosts(true);
+    try {
+      const res = await discover();
+      setDiscoveredHosts(res.hosts);
+    } catch {
+      /* Tailscale / local CLI discovery is best-effort */
+    } finally {
+      setDiscoveringHosts(false);
     }
-    for (const p of machinePeers) {
-      const raw = p.sshAlias?.trim() || "";
-      const parsed = raw ? parseRemoteHostInput(raw) : null;
-      if (!parsed) continue;
-      const key = targetLabel(parsed);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({
-        label: p.name,
-        target: parsed,
-        subtitle: `${p.transport} · ${raw}`,
-      });
+  }, []);
+
+  useEffect(() => {
+    if (remoteTakeoverOpen || remoteModalOpen) {
+      void refreshDiscoveredHosts();
     }
-    return out;
-  }, [sshHosts, machinePeers]);
+  }, [remoteTakeoverOpen, remoteModalOpen, refreshDiscoveredHosts]);
+
+  const takeoverHosts = useMemo(
+    (): RemoteTakeoverHostItem[] =>
+      mergeTakeoverHosts(sshHosts, machinePeers, discoveredHosts),
+    [sshHosts, machinePeers, discoveredHosts],
+  );
 
   const attachRemoteSession = useCallback(
     async (
@@ -5965,6 +5963,9 @@ function WorkspaceView() {
           agentTools={manager?.backend.agentTools}
           remoteTakeover={manager?.backend.remoteTakeover}
           takeoverHosts={takeoverHosts}
+          discoveredHosts={discoveredHosts}
+          discoveringHosts={discoveringHosts}
+          onRefreshDiscoveredHosts={() => void refreshDiscoveredHosts()}
           onAttachRemoteSession={attachRemoteSession}
           onSpawnRemoteShell={spawnRemotePersistentShell}
           onChangeConfig={(next) => {
@@ -6033,12 +6034,18 @@ function WorkspaceView() {
         <RemoteTakeoverModal
           client={manager?.backend.remoteTakeover}
           hosts={takeoverHosts}
+          initialHost={remoteTakeoverInitialHost}
+          discovering={discoveringHosts}
+          onRefreshHosts={() => void refreshDiscoveredHosts()}
           onAttach={attachRemoteSession}
           onSpawnPersistent={spawnRemotePersistentShell}
           onOpenSsh={(target) => {
             openTile({ kind: "ssh", target, label: targetLabel(target) });
           }}
-          onClose={() => setRemoteTakeoverOpen(false)}
+          onClose={() => {
+            setRemoteTakeoverOpen(false);
+            setRemoteTakeoverInitialHost(undefined);
+          }}
         />
       )}
       {globalSearchOpen && (
@@ -6459,6 +6466,11 @@ function WorkspaceView() {
               }
             }).catch(() => {});
             ssh.closeDialog();
+          }}
+          onBrowseSessions={(target) => {
+            ssh.closeDialog();
+            setRemoteTakeoverInitialHost(target);
+            setRemoteTakeoverOpen(true);
           }}
           onClose={ssh.closeDialog}
         />
