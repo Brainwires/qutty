@@ -544,7 +544,7 @@ Deno.test({
 
       const hi = await app.hello();
       assertEquals(hi.v, PTYD_PROTOCOL);
-      assertEquals(hi.features, ["info"]);
+      assertEquals(hi.features, ["info", "takeover"]);
       assertEquals(hi.pid, Deno.pid);
 
       // A second daemon of this version finds the lock held and leaves the first alone.

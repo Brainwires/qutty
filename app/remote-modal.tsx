@@ -23,12 +23,32 @@ import {
   upsertMachinePeer,
 } from "../lib/remote/hub-sync.ts";
 import type { AgentToolsClient } from "../lib/agent/tools-client.ts";
+import type { RemoteTakeoverClient } from "../lib/pty-client.ts";
+import type { PtydAttachMode } from "../lib/ptyd/protocol.ts";
+import type { RemoteHostSession } from "../lib/ptyd/remote-takeover.ts";
+import { type SshTarget, targetLabel } from "../lib/ssh-config.ts";
 import { Modal } from "./modal.tsx";
+import {
+  type RemoteTakeoverHostItem,
+  RemoteTakeoverPanel,
+} from "./remote-takeover-modal.tsx";
 
 export function RemoteModal(props: {
   config: RemoteHostConfig;
   peers: readonly RemoteMachinePeer[];
   agentTools?: AgentToolsClient;
+  remoteTakeover?: RemoteTakeoverClient;
+  takeoverHosts?: readonly RemoteTakeoverHostItem[];
+  onAttachRemoteSession?(
+    target: SshTarget,
+    session: RemoteHostSession,
+    mode: PtydAttachMode,
+  ): Promise<void> | void;
+  onSpawnRemoteShell?(
+    target: SshTarget,
+    socketPath: string,
+    defaultShell?: string,
+  ): Promise<void> | void;
   onChangeConfig(next: RemoteHostConfig): void;
   onChangePeers(next: RemoteMachinePeer[]): void;
   onExportSyncBundle(): string;
@@ -37,7 +57,9 @@ export function RemoteModal(props: {
   onOpenRtciAccess?(): void;
   onClose(): void;
 }) {
-  const [tab, setTab] = useState<"host" | "relay" | "fleet">("host");
+  const [tab, setTab] = useState<"takeover" | "host" | "relay" | "fleet">(
+    props.remoteTakeover ? "takeover" : "host",
+  );
   const [draft, setDraft] = useState<RemoteHostConfig>(props.config);
   const [status, setStatus] = useState<RemoteHostStatus | null>(null);
   const [scope, setScope] = useState<RemotePermissionScope>("triage");
@@ -233,6 +255,18 @@ export function RemoteModal(props: {
         <div class="agent-env-head">
           <h3>Qutty Remote (Self-Hostable · E2EE)</h3>
           <div class="agent-env-tabs" role="tablist">
+            {props.remoteTakeover && (
+              <button
+                type="button"
+                role="tab"
+                class={`btn-quiet agent-btn${
+                  tab === "takeover" ? " is-active" : ""
+                }`}
+                onClick={() => setTab("takeover")}
+              >
+                Process Takeover
+              </button>
+            )}
             <button
               type="button"
               role="tab"
@@ -270,6 +304,30 @@ export function RemoteModal(props: {
             Close
           </button>
         </div>
+
+        {tab === "takeover" && props.onAttachRemoteSession &&
+          props.onSpawnRemoteShell && (
+          <div class="agent-env-section" data-testid="remote-takeover-tab">
+            <RemoteTakeoverPanel
+              client={props.remoteTakeover}
+              hosts={props.takeoverHosts ?? []}
+              onAttach={async (target, session, mode) => {
+                await props.onAttachRemoteSession?.(target, session, mode);
+                props.onClose();
+              }}
+              onSpawnPersistent={async (target, socketPath, shell) => {
+                await props.onSpawnRemoteShell?.(target, socketPath, shell);
+                props.onClose();
+              }}
+              onOpenSsh={props.onConnectSsh
+                ? (t) => {
+                  props.onConnectSsh?.(targetLabel(t));
+                  props.onClose();
+                }
+                : undefined}
+            />
+          </div>
+        )}
 
         {tab === "host" && (
           <div class="agent-env-section" data-testid="remote-host-tab">

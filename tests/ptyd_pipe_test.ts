@@ -94,7 +94,7 @@ Deno.test({
 
     const first = await connectPtyd(path);
     assertEquals((await first.hello()).v, PTYD_PROTOCOL);
-    assertEquals((await first.hello()).features, ["info"]);
+    assertEquals((await first.hello()).features, ["info", "takeover"]);
     assertEquals((await first.hello()).pid, Deno.pid);
 
     // A second daemon for the same pipe leaves the first alone.

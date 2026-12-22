@@ -68,6 +68,7 @@ import { persistSelfTest, runSelfTest } from "./persist-selftest.ts";
 import {
   dim,
   emptyInput,
+  type Issue,
   objectSchema,
   optStr,
   optStrList,
@@ -121,6 +122,16 @@ import {
   installSpec,
   isTableCommand,
 } from "../lib/install.ts";
+import {
+  attachRemotePtydSession,
+  killRemotePtydSession,
+  probeRemoteHost,
+  spawnRemotePtydSession,
+} from "./remote-ptyd.ts";
+import type { RemoteHostProbeResult } from "../lib/ptyd/remote-takeover.ts";
+import type { PtydAttachMode } from "../lib/ptyd/protocol.ts";
+import type { SshTarget } from "../lib/ssh-config.ts";
+import { targetProblem } from "../lib/ssh-config.ts";
 
 export type { Launchables };
 
@@ -1126,6 +1137,11 @@ export class PtyHost {
     return { id, pid: pty.pid, shell: started, cwd };
   }
 
+  /** Allocate the next unique local terminal id (`pty-N`) for an externally adopted PTY. */
+  allocateId(): string {
+    return `pty-${++this.#nextId}`;
+  }
+
   /**
    * Take on a terminal that runs already (one the PTY daemon kept from the app's last launch) as
    * terminal `id`: its `replay` is emitted first, then its output and its exit as usual. Later
@@ -1833,6 +1849,96 @@ const configEnsureInput = objectSchema<{ starter: string }>((v, issues) => ({
   starter: str(v, "starter", issues, 256 * 1024),
 }));
 
+function sshTargetField(
+  v: Record<string, unknown>,
+  issues: Issue[],
+): SshTarget {
+  const raw = v.target;
+  if (typeof raw !== "object" || raw === null) {
+    issues.push({ message: "target must be an object", path: ["target"] });
+    return { host: "" };
+  }
+  const t = raw as Record<string, unknown>;
+  let target: SshTarget;
+  if (typeof t.alias === "string" && t.alias.trim()) {
+    target = { alias: t.alias.trim() };
+  } else {
+    const host = typeof t.host === "string" ? t.host.trim() : "";
+    const user = typeof t.user === "string" && t.user.trim()
+      ? t.user.trim()
+      : undefined;
+    const port = typeof t.port === "number" && Number.isInteger(t.port)
+      ? t.port
+      : undefined;
+    target = {
+      host,
+      ...(user ? { user } : {}),
+      ...(port !== undefined ? { port } : {}),
+    };
+  }
+  const err = targetProblem(target);
+  if (err) issues.push({ message: err, path: ["target"] });
+  return target;
+}
+
+const remoteProbeInput = objectSchema<{ target: SshTarget }>((v, issues) => ({
+  target: sshTargetField(v, issues),
+}));
+
+const remoteTakeoverInput = objectSchema<{
+  target: SshTarget;
+  sessionId: string;
+  socketPath: string;
+  mode: PtydAttachMode;
+  cols: number;
+  rows: number;
+  pid?: number;
+}>((v, issues) => {
+  const mode = v.mode === "watch" ? "watch" : "takeover";
+  const pid = typeof v.pid === "number" && Number.isInteger(v.pid) && v.pid > 0
+    ? v.pid
+    : undefined;
+  return {
+    target: sshTargetField(v, issues),
+    sessionId: str(v, "sessionId", issues, 128),
+    socketPath: str(v, "socketPath", issues, 512),
+    mode,
+    cols: dim(v, "cols", issues),
+    rows: dim(v, "rows", issues),
+    ...(pid !== undefined ? { pid } : {}),
+  };
+});
+
+const remoteSpawnInput = objectSchema<{
+  target: SshTarget;
+  socketPath: string;
+  cols: number;
+  rows: number;
+  cwd?: string;
+  shell?: string;
+}>((v, issues) => ({
+  target: sshTargetField(v, issues),
+  socketPath: str(v, "socketPath", issues, 512),
+  cols: dim(v, "cols", issues),
+  rows: dim(v, "rows", issues),
+  ...(optStr(v, "cwd", issues, 1024) !== undefined
+    ? { cwd: v.cwd as string }
+    : {}),
+  ...(optStr(v, "shell", issues, 512) !== undefined
+    ? { shell: v.shell as string }
+    : {}),
+}));
+
+const remoteKillInput = objectSchema<{
+  target: SshTarget;
+  socketPath: string;
+  sessionId: string;
+}>((v, issues) => ({
+  target: sshTargetField(v, issues),
+  socketPath: str(v, "socketPath", issues, 512),
+  sessionId: str(v, "sessionId", issues, 128),
+}));
+
 export default defineDesktopExtension({
   name: "pty",
   events: ["data", "exit", "configChanged"],
@@ -1966,6 +2072,73 @@ export default defineDesktopExtension({
       input: configEnsureInput,
       handler: (args: unknown): Promise<ConfigFileSnapshot> =>
         ensureConfigFile((args as { starter: string }).starter),
+    },
+    // Remote machine live `ptyd` / `tmux` / `screen` session discovery & process takeover (#221).
+    remoteProbe: {
+      input: remoteProbeInput,
+      handler: (args: unknown): Promise<RemoteHostProbeResult> =>
+        probeRemoteHost((args as { target: SshTarget }).target),
+    },
+    remoteTakeover: {
+      input: remoteTakeoverInput,
+      handler: async (args: unknown, ctx): Promise<PtySpawnResult> => {
+        const a = args as {
+          target: SshTarget;
+          sessionId: string;
+          socketPath: string;
+          mode: PtydAttachMode;
+          cols: number;
+          rows: number;
+          pid?: number;
+        };
+        const attached = await attachRemotePtydSession(a);
+        return terminalSessions().attachExternal(
+          callerOf(ctx),
+          attached.pty,
+          {
+            shell: attached.command ?? "ptyd",
+            cwd: attached.cwd,
+            cols: a.cols,
+            rows: a.rows,
+          },
+          attached.replay,
+        );
+      },
+    },
+    remoteSpawn: {
+      input: remoteSpawnInput,
+      handler: async (args: unknown, ctx): Promise<PtySpawnResult> => {
+        const a = args as {
+          target: SshTarget;
+          socketPath: string;
+          cols: number;
+          rows: number;
+          cwd?: string;
+          shell?: string;
+        };
+        const spawned = await spawnRemotePtydSession(a);
+        return terminalSessions().attachExternal(
+          callerOf(ctx),
+          spawned.pty,
+          {
+            shell: spawned.shell,
+            cwd: spawned.cwd,
+            cols: a.cols,
+            rows: a.rows,
+          },
+        );
+      },
+    },
+    remoteKill: {
+      input: remoteKillInput,
+      handler: async (args: unknown): Promise<{ ok: boolean }> => {
+        const a = args as {
+          target: SshTarget;
+          socketPath: string;
+          sessionId: string;
+        };
+        return { ok: await killRemotePtydSession(a) };
+      },
     },
   },
 });
