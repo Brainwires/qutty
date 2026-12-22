@@ -95,6 +95,8 @@ export interface ConnectionsDialogProps {
   onRunSnippet?(command: string, autoExecute: boolean): void;
   /** Broadcast a snippet command across all hosts tagged `#tag`. */
   onBroadcastSnippet?(tag: string, command: string, autoExecute: boolean): void;
+  /** Open Remote Process Takeover pre-targeted to `target`. */
+  onBrowseSessions?(target: SshTarget): void;
   onClose(): void;
 }
 
@@ -545,6 +547,7 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
                 const saved = await backend.sshSaveHost(input);
                 await reload(`qutty:${saved.alias}`);
               }}
+              onBrowseSessions={props.onBrowseSessions}
               onBack={backToView}
             />
           )}
@@ -611,6 +614,10 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
               allHosts={hosts}
               onForwards={() => setPane({ mode: "forwards", item: current })}
               onConnect={() => connect(requestFor(current))}
+              onBrowseSessions={props.onBrowseSessions &&
+                  current.host?.protocol !== "serial"
+                ? () => props.onBrowseSessions!(current.target)
+                : undefined}
               onEdit={(h) => startEdit(formFromHost(h), h.alias)}
               onDelete={(h) => setPane({ mode: "confirmDelete", host: h })}
               onDuplicate={(h) => startEdit(formForDuplicate(h, hosts))}
@@ -694,6 +701,7 @@ interface HostDetailProps {
   allHosts: readonly SshHost[];
   onConnect(): void;
   onForwards(): void;
+  onBrowseSessions?(): void;
   onEdit(host: SshHost): void;
   onDelete(host: SshHost): void;
   onDuplicate(host: SshHost): void;
@@ -823,6 +831,16 @@ function HostDetail(props: HostDetailProps) {
         >
           Port forwards…
         </button>
+        {props.onBrowseSessions && (
+          <button
+            type="button"
+            class="btn-quiet"
+            data-testid="host-live-sessions"
+            onClick={props.onBrowseSessions}
+          >
+            Live Sessions…
+          </button>
+        )}
         {h?.editable && (
           <button
             type="button"

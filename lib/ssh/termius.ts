@@ -528,6 +528,12 @@ export function parseTailscaleStatusJson(jsonText: string): DiscoveredHost[] {
         detail: [peer.OS, ip].filter(Boolean).join(" · "),
       });
     }
+    out.sort((a, b) => {
+      const aOn = a.state === "online" ? 0 : 1;
+      const bOn = b.state === "online" ? 0 : 1;
+      if (aOn !== bOn) return aOn - bOn;
+      return a.alias.localeCompare(b.alias);
+    });
     return out;
   } catch {
     return [];

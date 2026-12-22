@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useState } from "denext";
 import type { PtyBackend } from "../lib/pty-client.ts";
-import type { SshHost, SshHostInput } from "../lib/ssh-config.ts";
+import type { SshHost, SshHostInput, SshTarget } from "../lib/ssh-config.ts";
 import { TINT_IDS } from "../lib/workspace/themes.ts";
 import {
   type CommandSnippet,
@@ -343,6 +343,7 @@ export function CloudDiscoverPane(props: {
   backend: PtyBackend;
   existingAliases: ReadonlySet<string>;
   onImportHost(input: SshHostInput): Promise<void>;
+  onBrowseSessions?(target: SshTarget): void;
   onBack(): void;
 }) {
   const [hosts, setHosts] = useState<DiscoveredHost[]>([]);
@@ -472,6 +473,20 @@ export function CloudDiscoverPane(props: {
                         ? "Import Copy"
                         : "Import to Hosts"}
                     </button>
+                    {props.onBrowseSessions && (
+                      <button
+                        type="button"
+                        class="btn-quiet"
+                        data-testid={`discover-sessions-${d.alias}`}
+                        onClick={() =>
+                          props.onBrowseSessions!({
+                            host: d.hostName,
+                            ...(d.user ? { user: d.user } : {}),
+                          })}
+                      >
+                        Live Sessions…
+                      </button>
+                    )}
                   </div>
                 </li>
               );

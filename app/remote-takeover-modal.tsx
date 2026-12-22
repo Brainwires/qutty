@@ -10,22 +10,23 @@ import {
   parseRemoteHostInput,
   type RemoteHostProbeResult,
   type RemoteHostSession,
+  type RemoteTakeoverHostEntry,
 } from "../lib/ptyd/remote-takeover.ts";
 import { type SshTarget, targetLabel } from "../lib/ssh-config.ts";
 import { Modal } from "./modal.tsx";
 
-export interface RemoteTakeoverHostItem {
-  readonly label: string;
-  readonly target: SshTarget;
-  readonly subtitle?: string;
-}
+export type RemoteTakeoverHostItem = RemoteTakeoverHostEntry;
 
 export interface RemoteTakeoverPanelProps {
   readonly client?: RemoteTakeoverClient;
-  /** Pre-known hosts (from `~/.ssh/config` and Qutty Remote peers). */
+  /** Pre-known hosts (from `~/.ssh/config`, Qutty Remote peers, and Tailscale discovery). */
   readonly hosts: readonly RemoteTakeoverHostItem[];
   /** Optional initial host to probe right away. */
   readonly initialHost?: SshTarget;
+  /** True while local CLI / Tailscale peer auto-discovery is in progress. */
+  readonly discovering?: boolean;
+  /** Re-run Tailscale / local CLI host discovery. */
+  onRefreshHosts?(): void;
   /** Attach/Take Over or Watch a discovered remote session in a native Qutty tile. */
   onAttach(
     target: SshTarget,
@@ -146,7 +147,21 @@ export function RemoteTakeoverPanel(props: RemoteTakeoverPanelProps) {
   return (
     <div class="rtk-layout" data-testid="remote-takeover-panel">
       <aside class="rtk-hosts">
-        <div class="rtk-section-head">Machines</div>
+        <div class="rtk-section-row">
+          <div class="rtk-section-head">Machines</div>
+          {props.onRefreshHosts && (
+            <button
+              type="button"
+              class="rtk-mini-btn"
+              data-testid="rtk-refresh-hosts"
+              disabled={props.discovering}
+              title="Auto-discover Tailscale and local CLI peers"
+              onClick={props.onRefreshHosts}
+            >
+              {props.discovering ? "Scanning…" : "Scan Tailscale"}
+            </button>
+          )}
+        </div>
         <form class="rtk-host-form" onSubmit={submitCustomHost}>
           <input
             type="text"
@@ -168,7 +183,12 @@ export function RemoteTakeoverPanel(props: RemoteTakeoverPanelProps) {
         <div class="rtk-host-list">
           {props.hosts.length === 0 && (
             <div class="rtk-empty-small">
-              No saved SSH hosts yet — enter <code>user@host</code> above.
+              {props.discovering ? "Scanning Tailscale & local hosts…" : (
+                <>
+                  No saved SSH or Tailscale hosts yet — enter{" "}
+                  <code>user@host</code> above.
+                </>
+              )}
             </div>
           )}
           {props.hosts.map((h) => {
@@ -180,7 +200,20 @@ export function RemoteTakeoverPanel(props: RemoteTakeoverPanelProps) {
                 class={`rtk-host-item${active ? " is-active" : ""}`}
                 onClick={() => void runProbe(h.target)}
               >
-                <span class="rtk-host-name">{h.label}</span>
+                <span class="rtk-host-top">
+                  {h.online !== undefined && (
+                    <span
+                      class={`rtk-dot${
+                        h.online ? " is-online" : " is-offline"
+                      }`}
+                      title={h.online ? "Online" : "Offline"}
+                    />
+                  )}
+                  <span class="rtk-host-name">{h.label}</span>
+                  {h.provider && (
+                    <span class="rtk-provider-pill">{h.provider}</span>
+                  )}
+                </span>
                 {h.subtitle && <span class="rtk-host-sub">{h.subtitle}</span>}
               </button>
             );
@@ -411,6 +444,8 @@ export function RemoteTakeoverModal(
         client={props.client}
         hosts={props.hosts}
         initialHost={props.initialHost}
+        discovering={props.discovering}
+        onRefreshHosts={props.onRefreshHosts}
         onAttach={async (target, session, mode) => {
           await props.onAttach(target, session, mode);
           props.onClose();

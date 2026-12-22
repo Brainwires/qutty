@@ -388,3 +388,181 @@ export function parseRemoteHostInput(raw: string): SshTarget | null {
   };
   return targetProblem(target) ? null : target;
 }
+
+/** One selectable machine entry in the Remote Process Takeover sidebar. */
+export interface RemoteTakeoverHostEntry {
+  readonly label: string;
+  readonly target: SshTarget;
+  readonly subtitle?: string;
+  readonly online?: boolean;
+  readonly provider?: string;
+}
+
+/** Minimal SSH host shape needed by {@linkcode mergeTakeoverHosts}. */
+export interface MergeSshHostInput {
+  readonly alias: string;
+  readonly hostName?: string;
+  readonly user?: string;
+}
+
+/** Minimal Qutty Remote peer shape needed by {@linkcode mergeTakeoverHosts}. */
+export interface MergePeerInput {
+  readonly name: string;
+  readonly transport: string;
+  readonly online: boolean;
+  readonly sshAlias?: string;
+}
+
+/** Minimal discovered CLI host shape needed by {@linkcode mergeTakeoverHosts}. */
+export interface MergeDiscoveredInput {
+  readonly provider: string;
+  readonly alias: string;
+  readonly hostName: string;
+  readonly user?: string;
+  readonly state?: string;
+  readonly detail?: string;
+}
+
+function providerLabel(provider: string): string {
+  switch (provider.toLowerCase()) {
+    case "tailscale":
+      return "Tailscale";
+    case "aws":
+      return "AWS";
+    case "gcp":
+      return "GCP";
+    case "azure":
+      return "Azure";
+    case "digitalocean":
+      return "DO";
+    case "multipass":
+      return "Multipass";
+    default:
+      return provider;
+  }
+}
+
+/**
+ * Merge saved SSH config hosts, Qutty Remote fleet peers, and auto-discovered hosts (such as
+ * Tailscale peers) into one deduplicated, online-aware sidebar list for Remote Process Takeover.
+ *
+ * When a Tailscale / discovered peer matches an existing SSH alias or hostname, its live online
+ * status and provider badge enrich the existing entry instead of duplicating it.
+ */
+export function mergeTakeoverHosts(
+  sshHosts: readonly MergeSshHostInput[],
+  peers: readonly MergePeerInput[],
+  discovered: readonly MergeDiscoveredInput[] = [],
+): RemoteTakeoverHostEntry[] {
+  const out: {
+    label: string;
+    target: SshTarget;
+    subtitle?: string;
+    online?: boolean;
+    provider?: string;
+    matchKeys: Set<string>;
+  }[] = [];
+
+  const findExisting = (keys: string[]) =>
+    out.find((e) => keys.some((k) => e.matchKeys.has(k)));
+
+  for (const h of sshHosts) {
+    const target: SshTarget = { alias: h.alias };
+    const keys = [
+      h.alias.toLowerCase(),
+      targetLabel(target).toLowerCase(),
+      ...(h.hostName ? [h.hostName.toLowerCase()] : []),
+    ];
+    if (findExisting(keys)) continue;
+    out.push({
+      label: h.alias,
+      target,
+      subtitle: h.hostName && h.hostName !== h.alias
+        ? h.hostName
+        : h.user
+        ? `${h.user}@${h.alias}`
+        : "SSH config",
+      matchKeys: new Set(keys),
+    });
+  }
+
+  for (const p of peers) {
+    const raw = p.sshAlias?.trim() || "";
+    const parsed = raw ? parseRemoteHostInput(raw) : null;
+    if (!parsed) continue;
+    const keys = [
+      p.name.toLowerCase(),
+      raw.toLowerCase(),
+      targetLabel(parsed).toLowerCase(),
+      ...("host" in parsed ? [parsed.host.toLowerCase()] : []),
+    ];
+    const existing = findExisting(keys);
+    if (existing) {
+      if (existing.online === undefined) existing.online = p.online;
+      if (!existing.provider && p.transport === "tailscale") {
+        existing.provider = "Tailscale";
+      }
+      continue;
+    }
+    out.push({
+      label: p.name,
+      target: parsed,
+      subtitle: `${p.transport} · ${raw}`,
+      online: p.online,
+      ...(p.transport === "tailscale" ? { provider: "Tailscale" } : {}),
+      matchKeys: new Set(keys),
+    });
+  }
+
+  // Sort discovered hosts so online Tailscale peers appear first.
+  const sortedDiscovered = [...discovered].sort((a, b) => {
+    const aTs = a.provider === "tailscale" ? 0 : 1;
+    const bTs = b.provider === "tailscale" ? 0 : 1;
+    if (aTs !== bTs) return aTs - bTs;
+    const aOn = a.state === "online" || a.state === "running" ? 0 : 1;
+    const bOn = b.state === "online" || b.state === "running" ? 0 : 1;
+    if (aOn !== bOn) return aOn - bOn;
+    return a.alias.localeCompare(b.alias);
+  });
+
+  for (const d of sortedDiscovered) {
+    const online = d.state === "online" || d.state === "running"
+      ? true
+      : d.state === "offline" || d.state === "stopped"
+      ? false
+      : undefined;
+    const prov = providerLabel(d.provider);
+    const shortDns = d.hostName.split(".")[0]?.toLowerCase();
+    const keys = [
+      d.alias.toLowerCase(),
+      d.hostName.toLowerCase(),
+      ...(shortDns ? [shortDns] : []),
+    ];
+    const existing = findExisting(keys);
+    if (existing) {
+      if (online !== undefined) existing.online = online;
+      if (!existing.provider) existing.provider = prov;
+      if (
+        d.detail && existing.subtitle && !existing.subtitle.includes(d.detail)
+      ) {
+        existing.subtitle = `${existing.subtitle} · ${d.detail}`;
+      }
+      continue;
+    }
+    const target: SshTarget = {
+      host: d.hostName,
+      ...(d.user ? { user: d.user } : {}),
+    };
+    if (targetProblem(target)) continue;
+    out.push({
+      label: d.alias,
+      target,
+      subtitle: d.detail || d.hostName,
+      ...(online !== undefined ? { online } : {}),
+      provider: prov,
+      matchKeys: new Set([...keys, targetLabel(target).toLowerCase()]),
+    });
+  }
+
+  return out.map(({ matchKeys: _m, ...entry }) => entry);
+}
