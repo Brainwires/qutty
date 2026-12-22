@@ -73,6 +73,7 @@ import {
   WAKE_DAEMON_ARG,
 } from "./desktop/wake-daemon.ts";
 import { emitWakeTrigger } from "./desktop/voice.ts";
+import { sharedTileApiServer } from "./desktop/tile-api.ts";
 
 // Headless singleton OS wake-word daemon mode (`qutty --qutty-wake-daemon`).
 // Runs with zero GUI window and exits cleanly if another singleton listener is already active.
@@ -125,6 +126,8 @@ if (!app.sidecarChild) {
   };
   startWakeTriggerWatcher(handleWakeTrigger);
   startInProcessWakeListener(handleWakeTrigger);
+  // Local per-user Tile API socket so `qutty tile list / inspect / call` can inspect & drive live tiles.
+  void sharedTileApiServer().start().catch(() => {});
   // Qutty as the web browser (`desktop.app.webBrowser`) and default document opener: an http(s)
   // link opens in a web tile; a local `file://` URL or CLI/second-instance file path opens in a
   // built-in editor tile of the window used last, or a new window (desktop/open-url.ts,

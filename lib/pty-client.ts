@@ -1796,6 +1796,26 @@ export function createDesktopBackend(
       schedulerRunNow: (taskId) => agentTools.schedulerRunNow({ taskId }),
       schedulerInstallDaemon: () => agentTools.schedulerInstallDaemon({}),
       schedulerUninstallDaemon: () => agentTools.schedulerUninstallDaemon({}),
+      tileApiPublish: (windowId, tiles) =>
+        agentTools.tileApiPublish({ windowId, tiles: [...tiles] }),
+      tileApiRespond: (result) => agentTools.tileApiRespond(result),
+      onTileApiCall: (cb) =>
+        onDesktopEvent(
+          "agentTools",
+          "tileApiCall",
+          (ev) => cb(ev as Parameters<typeof cb>[0]),
+        ),
+      quttySkillStatus: () => agentTools.quttySkillStatus({}),
+      quttySkillInstall: (selection = "detected") =>
+        agentTools.quttySkillInstall({ selection }),
+      quttySkillUninstall: (harness) =>
+        agentTools.quttySkillUninstall({ harness }),
+      configMigrateDetect: (sources) =>
+        agentTools.configMigrateDetect(
+          sources ? { sources: [...sources] } : {},
+        ),
+      configMigrateApply: (sources) =>
+        agentTools.configMigrateApply(sources ? { sources: [...sources] } : {}),
     },
     sharedContext: {
       list: () => hub.contextList({}),

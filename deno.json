@@ -11,6 +11,7 @@
     "check": "deno check desktop.ts desktop/ lib/ app/ tests/",
     "export": "deno run -A jsr:@denext/denext@^4.32.1/cli export .",
     "desktop": "deno run -A jsr:@denext/denext@^4.32.1/cli desktop run .",
+    "cli": "deno run -A tools/qutty-cli.ts",
     "desktop:dev": "deno run -A jsr:@denext/denext@^4.32.1/cli desktop dev .",
     "desktop:scripts": "deno run -A jsr:@denext/denext@^4.32.1/cli desktop package --regenerate-scripts .",
     "desktop:package": "deno run -A jsr:@denext/denext@^4.32.1/cli desktop package .",
