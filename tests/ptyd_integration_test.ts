@@ -79,7 +79,7 @@ Deno.test({
     first = await connectPtyd(path);
     const hello = await first.hello();
     assertEquals(hello.v, PTYD_PROTOCOL);
-    assertEquals(hello.features, ["info"]);
+    assertEquals(hello.features, ["info", "takeover"]);
     const pty = await first.open("pty-1", {
       cmd: "/bin/sh",
       args: [],

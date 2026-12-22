@@ -47,7 +47,7 @@ Deno.test("ptyd protocol: info is a request; a Windows program path is absolute 
   // An optional op: the version (and with it the socket's name) stays what older apps look for.
   assertEquals(PTYD_PROTOCOL, 1);
   assertEquals(ptydSocketName(), "ptyd-1.sock");
-  assertEquals(PTYD_FEATURES, ["info"]);
+  assertEquals(PTYD_FEATURES, ["info", "takeover"]);
   assertEquals(parseRequest('{"id":1,"op":"info","sid":"pty-1"}'), {
     id: 1,
     req: { op: "info", sid: "pty-1" },

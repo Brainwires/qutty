@@ -192,7 +192,7 @@ Deno.test("ptyd compat: an old app with a new daemon: hello is still version 1, 
   assertEquals(hello.v, 1);
   assertEquals(hello.pid, 4242);
   // (What a new app reads; an old one never looks at it.)
-  assertEquals(hello.features, ["info"]);
+  assertEquals(hello.features, ["info", "takeover"]);
   // Its ops, as it sends them: none of them changed shape.
   const spawned = await rawRequest(app, got, {
     id: 2,
@@ -233,6 +233,7 @@ Deno.test("ptyd compat: an old app with a new daemon: hello is still version 1, 
     cols: 80,
     rows: 24,
     attached: true,
+    viewers: 1,
   }]);
   assertEquals(
     await rawRequest(app, got, { id: 6, op: "detach", sid: "pty-1" }),
