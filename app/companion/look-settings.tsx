@@ -113,7 +113,7 @@ export function LookSettings(props: {
     : "";
   return (
     <>
-      <div class="field">
+      <div class="field field-stack">
         <span class="field-label">Look</span>
         <div
           class="companion-look-picker"
@@ -171,7 +171,7 @@ export function LookSettings(props: {
             : ""}
         </span>
       </div>
-      <div class="field">
+      <div class="field field-stack">
         <span class="field-label">Your looks &amp; Companion Studio</span>
         <div class="companion-look-actions">
           {props.onOpenStudio && (

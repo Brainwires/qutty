@@ -2485,6 +2485,14 @@ kbd {
   grid-column: 1 / -1;
   max-width: 62ch;
 }
+.settings-content .field.field-stack {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: calc(8px * var(--ui-scale));
+}
+.settings-content .field.field-stack > :not(.field-label):not(.field-hint) {
+  grid-column: 1;
+  justify-self: stretch;
+}
 /* A checkbox row: the label, then the box on the right. */
 .settings-content .field-check > .field-label {
   order: -1;
@@ -5279,11 +5287,11 @@ kbd {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  width: 84px;
-  padding: 6px;
+  gap: calc(4px * var(--ui-scale));
+  min-width: calc(84px * var(--ui-scale));
+  padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale));
   border: 1px solid var(--line-2);
-  border-radius: 8px;
+  border-radius: calc(8px * var(--ui-scale));
   background: transparent;
   color: inherit;
   font: inherit;
@@ -5312,8 +5320,8 @@ kbd {
 .companion-look-actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
+  justify-content: flex-start;
+  gap: calc(8px * var(--ui-scale));
 }
 /* A built-in look's thumbnail: the look itself, resting, in the 56 px square. It wears
    `.companion-overlay` for the face's scoped rules; none of the overlay's placement. */
