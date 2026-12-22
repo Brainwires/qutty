@@ -235,7 +235,7 @@ Deno.test("ptyd: spawn, output, input, resize, exit over the client", async () =
   assertEquals(await c.hello(), {
     v: PTYD_PROTOCOL,
     pid: 4242,
-    features: ["info"],
+    features: ["info", "takeover"],
   });
   const pty = await c.open("pty-1", SPAWN);
   const fake = ptys.opened[0];

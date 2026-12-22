@@ -139,6 +139,18 @@ import { VoiceModeModal } from "./voice-mode-modal.tsx";
 import { IssueLauncherModal } from "./issue-launcher-modal.tsx";
 import { RemoteModal } from "./remote-modal.tsx";
 import {
+  type RemoteTakeoverHostItem,
+  RemoteTakeoverModal,
+} from "./remote-takeover-modal.tsx";
+import type { PtydAttachMode } from "../lib/ptyd/protocol.ts";
+import {
+  formatRemoteTileTitle,
+  parseRemoteHostInput,
+  remoteFallbackAttachArgv,
+  type RemoteHostSession,
+} from "../lib/ptyd/remote-takeover.ts";
+import type { SshTarget } from "../lib/ssh-config.ts";
+import {
   loadRemoteHostConfig,
   type RemoteHostConfig,
   saveRemoteHostConfig,
@@ -1917,11 +1929,12 @@ function WorkspaceView() {
     } else setOllamaOpen(true);
   }, [ollamaMissing, installer.request]);
 
+  const [remoteTakeoverOpen, setRemoteTakeoverOpen] = useState(false);
   const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
     ollamaOpen || forwardsFor !== null || windowClose.asking ||
     webDialog !== null || installer.dialog !== null || savingLayout ||
     groupDialog !== null || helpOpen || firstRunOpen || companionStudioOpen ||
-    sessionSwitcherMode !== false;
+    remoteTakeoverOpen || sessionSwitcherMode !== false;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
     if (windowClose.asking) setSettingsOpen(false);
@@ -3562,6 +3575,115 @@ function WorkspaceView() {
     dialog: groupDialog,
     setDialog: setGroupDialog,
   });
+  const takeoverHosts = useMemo((): RemoteTakeoverHostItem[] => {
+    const out: RemoteTakeoverHostItem[] = [];
+    const seen = new Set<string>();
+    for (const h of sshHosts) {
+      const target: SshTarget = { alias: h.alias };
+      const key = targetLabel(target);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        label: h.alias,
+        target,
+        subtitle: h.hostName && h.hostName !== h.alias
+          ? h.hostName
+          : h.user
+          ? `${h.user}@${h.alias}`
+          : "SSH config",
+      });
+    }
+    for (const p of machinePeers) {
+      const raw = p.sshAlias?.trim() || "";
+      const parsed = raw ? parseRemoteHostInput(raw) : null;
+      if (!parsed) continue;
+      const key = targetLabel(parsed);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        label: p.name,
+        target: parsed,
+        subtitle: `${p.transport} · ${raw}`,
+      });
+    }
+    return out;
+  }, [sshHosts, machinePeers]);
+
+  const attachRemoteSession = useCallback(
+    async (
+      target: SshTarget,
+      session: RemoteHostSession,
+      mode: PtydAttachMode,
+    ) => {
+      const title = formatRemoteTileTitle(target, session, mode);
+      if (session.kind !== "ptyd") {
+        // Fallback takeover/watch for tmux or screen sessions via interactive SSH.
+        openTile({
+          kind: "agent",
+          program: "ssh",
+          name: title,
+          label: title,
+          args: remoteFallbackAttachArgv(target, session, mode),
+          plain: true,
+        });
+        return;
+      }
+      const mgr = managerRef.current;
+      const api = mgr?.backend.remoteTakeover;
+      if (!mgr || !api || !session.socketPath) {
+        throw new Error("Remote ptyd takeover is unavailable.");
+      }
+      const cols = session.cols ?? 120;
+      const rows = session.rows ?? 36;
+      const spawned = await api.takeover({
+        target,
+        sessionId: session.id,
+        socketPath: session.socketPath,
+        mode,
+        cols,
+        rows,
+        ...(session.pid !== undefined ? { pid: session.pid } : {}),
+      });
+      const tileId = `t${++seqRef.current}`;
+      mgr.adopt(
+        tileId,
+        { kind: "ssh", target, label: title },
+        { id: spawned.id, cols, rows, data: "", seq: 0, truncated: false },
+      );
+      run({ type: "add", id: tileId, title, now: Date.now() });
+    },
+    [openTile, run],
+  );
+
+  const spawnRemotePersistentShell = useCallback(
+    async (target: SshTarget, socketPath: string, defaultShell?: string) => {
+      const mgr = managerRef.current;
+      const api = mgr?.backend.remoteTakeover;
+      if (!mgr || !api) {
+        throw new Error("Remote ptyd spawn is unavailable.");
+      }
+      const cols = 120;
+      const rows = 36;
+      const spawned = await api.spawn({
+        target,
+        socketPath,
+        cols,
+        rows,
+        ...(defaultShell ? { shell: defaultShell } : {}),
+      });
+      const hostLabel = targetLabel(target);
+      const title = `${hostLabel} · persistent shell`;
+      const tileId = `t${++seqRef.current}`;
+      mgr.adopt(
+        tileId,
+        { kind: "ssh", target, label: title },
+        { id: spawned.id, cols, rows, data: "", seq: 0, truncated: false },
+      );
+      run({ type: "add", id: tileId, title, now: Date.now() });
+    },
+    [run],
+  );
+
   const favicons = useSynced(faviconStore);
   const windowSnap = useWindowSnap({
     desktop,
@@ -4600,6 +4722,15 @@ function WorkspaceView() {
         keywords:
           "first run setup wizard onboarding default apps file associations theme companion voice",
         run: () => setFirstRunOpen(true),
+      },
+      {
+        id: "qutty-remote-takeover",
+        title:
+          "Remote Process Takeover (Attach / Watch Live Sessions on Another Computer)",
+        category: "Tiles",
+        keywords:
+          "remote takeover ptyd rex attach watch mirror ssh tmux screen process machine",
+        run: () => setRemoteTakeoverOpen(true),
       },
       {
         id: "qutty-remote-open",
@@ -5832,6 +5963,10 @@ function WorkspaceView() {
           config={remoteConfig}
           peers={machinePeers}
           agentTools={manager?.backend.agentTools}
+          remoteTakeover={manager?.backend.remoteTakeover}
+          takeoverHosts={takeoverHosts}
+          onAttachRemoteSession={attachRemoteSession}
+          onSpawnRemoteShell={spawnRemotePersistentShell}
           onChangeConfig={(next) => {
             setRemoteConfig(next);
             saveRemoteHostConfig(next);
@@ -5892,6 +6027,18 @@ function WorkspaceView() {
           }}
           onOpenRtciAccess={() => setRmdOpen(true)}
           onClose={() => setRemoteModalOpen(false)}
+        />
+      )}
+      {remoteTakeoverOpen && (
+        <RemoteTakeoverModal
+          client={manager?.backend.remoteTakeover}
+          hosts={takeoverHosts}
+          onAttach={attachRemoteSession}
+          onSpawnPersistent={spawnRemotePersistentShell}
+          onOpenSsh={(target) => {
+            openTile({ kind: "ssh", target, label: targetLabel(target) });
+          }}
+          onClose={() => setRemoteTakeoverOpen(false)}
         />
       )}
       {globalSearchOpen && (

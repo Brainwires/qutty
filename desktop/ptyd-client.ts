@@ -15,6 +15,7 @@ import {
   LineDecoder,
   parseForeground,
   PTYD_PROTOCOL,
+  type PtydAttachMode,
   type PtydExit,
   type PtydForeground,
   type PtydRequest,
@@ -241,7 +242,11 @@ export class PtydClient {
   }
 
   /** Start a terminal in the daemon (attached here) as terminal `sid`. */
-  async open(sid: string, o: DenoPtyOptions): Promise<RemotePty> {
+  async open(
+    sid: string,
+    o: DenoPtyOptions,
+    opts?: { keepOnDisconnect?: boolean },
+  ): Promise<RemotePty> {
     const early: Record<string, unknown>[] = [];
     this.#early.set(sid, early);
     try {
@@ -253,6 +258,7 @@ export class PtydClient {
         env: o.env ?? {},
         cols: o.cols,
         rows: o.rows,
+        ...(opts?.keepOnDisconnect ? { keepOnDisconnect: true } : {}),
       });
       const pty = this.#track(new RemotePty(this, sid, pid));
       for (const m of early) this.#event(pty, m);
@@ -263,19 +269,24 @@ export class PtydClient {
   }
 
   /**
-   * Take over daemon terminal `sid`: its events come here from now on, and the answer has what it
-   * printed before (and its exit, when it ended while nobody was attached).
+   * Take over or watch daemon terminal `sid`: its events come here from now on, and the answer
+   * has what it printed before (and its exit, when it ended while nobody was attached).
    */
   async adopt(
     sid: string,
     pid: number,
+    opts?: { mode?: PtydAttachMode; keepOnDisconnect?: boolean },
   ): Promise<
     { pty: RemotePty; replay: string; truncated: boolean; exit?: PtydExit }
   > {
     // Tracked first: an event right after the answer must find it.
     const pty = this.#track(new RemotePty(this, sid, pid));
     try {
-      const { replay, truncated, exit } = await this.request("attach", { sid });
+      const { replay, truncated, exit } = await this.request("attach", {
+        sid,
+        ...(opts?.mode ? { mode: opts.mode } : {}),
+        ...(opts?.keepOnDisconnect ? { keepOnDisconnect: true } : {}),
+      });
       if (exit) {
         // It ended while nobody was attached: its replay ends with the exit.
         this.#ptys.delete(sid);

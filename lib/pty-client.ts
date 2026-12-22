@@ -267,6 +267,8 @@ import {
 } from "denext/mobile";
 import { isWindowsPage } from "./workspace/keys.ts";
 import type { ConfigFileSnapshot } from "./qutty-config.ts";
+import type { RemoteHostProbeResult } from "./ptyd/remote-takeover.ts";
+import type { PtydAttachMode } from "./ptyd/protocol.ts";
 
 export type {
   SshCommand,
@@ -343,11 +345,39 @@ export interface PtyExit {
   signal: number | null;
 }
 
+export interface RemoteTakeoverClient {
+  probe(target: SshTarget): Promise<RemoteHostProbeResult>;
+  takeover(params: {
+    target: SshTarget;
+    sessionId: string;
+    socketPath: string;
+    mode: PtydAttachMode;
+    cols: number;
+    rows: number;
+    pid?: number;
+  }): Promise<PtySpawned>;
+  spawn(params: {
+    target: SshTarget;
+    socketPath: string;
+    cols: number;
+    rows: number;
+    cwd?: string;
+    shell?: string;
+  }): Promise<PtySpawned>;
+  kill(params: {
+    target: SshTarget;
+    socketPath: string;
+    sessionId: string;
+  }): Promise<boolean>;
+}
+
 /** A PTY backend: the desktop extension or the in-browser demo shell. */
 export interface PtyBackend {
   readonly kind: "desktop" | "demo";
   /** The workspaces: join this window's, save it, list / reopen / end them (lib/session-client.ts). */
   readonly session: SessionBackend;
+  /** Live remote `ptyd` / `tmux` / `screen` session discovery and process takeover (#221). */
+  readonly remoteTakeover?: RemoteTakeoverClient;
   spawn(options: PtySpawnOptions): Promise<PtySpawned>;
   /**
    * Send input. `binary` marks xterm `onBinary` data (one byte per char, e.g. legacy mouse
@@ -1253,6 +1283,18 @@ export function createDesktopBackend(
       // Subscribe first: the shell's first output can arrive before `spawn` resolves.
       listen();
       return await pty.spawn(options);
+    },
+    remoteTakeover: {
+      probe: (target) => pty.remoteProbe({ target }),
+      async takeover(params) {
+        listen();
+        return await pty.remoteTakeover(params);
+      },
+      async spawn(params) {
+        listen();
+        return await pty.remoteSpawn(params);
+      },
+      kill: (params) => pty.remoteKill(params).then((r) => r.ok),
     },
     async write(id, data, options) {
       await pty.write(

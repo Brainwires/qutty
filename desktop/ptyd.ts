@@ -260,7 +260,10 @@ export class PtyDaemon {
       case "spawn":
         return this.#spawn(client, req);
       case "attach":
-        return this.#attach(client, req.sid);
+        return this.#attach(client, req.sid, {
+          mode: req.mode,
+          keepOnDisconnect: req.keepOnDisconnect,
+        });
       case "detach": {
         const s = this.#get(req.sid);
         s.clients.delete(client);
@@ -336,6 +339,8 @@ export class PtyDaemon {
       rows: s.rows,
       ...(s.exit ? { exit: s.exit } : {}),
       attached: s.clients.size > 0,
+      viewers: s.clients.size,
+      ...(s.kept ? { kept: true } : {}),
     }));
   }
 
@@ -364,7 +369,7 @@ export class PtyDaemon {
       cols: req.cols,
       rows: req.rows,
       clients: new Set([client]),
-      kept: false,
+      kept: req.keepOnDisconnect === true,
     };
     this.#sessions.set(req.sid, s);
     const pumped = this.#pump(s);
@@ -384,14 +389,19 @@ export class PtyDaemon {
   #attach(
     client: Client,
     sid: string,
+    opts?: { mode?: "takeover" | "watch"; keepOnDisconnect?: boolean },
   ): { replay: string; truncated: boolean; exit?: PtydExit } {
     const s = this.#get(sid);
-    // One app at a time: a second attach takes the terminal over.
-    for (const other of s.clients) {
-      if (other !== client) s.clients.delete(other);
+    // Takeover (default): exclusive ownership — prior viewers step back.
+    // Watch: co-view/co-drive alongside existing clients without kicking off the host window.
+    if (opts?.mode !== "watch") {
+      for (const other of s.clients) {
+        if (other !== client) s.clients.delete(other);
+      }
     }
     s.clients.add(client);
-    s.kept = false;
+    if (opts?.keepOnDisconnect === true) s.kept = true;
+    else if (opts?.mode !== "watch") s.kept = false;
     const { text, truncated } = s.ring.text();
     return { replay: text, truncated, ...(s.exit ? { exit: s.exit } : {}) };
   }

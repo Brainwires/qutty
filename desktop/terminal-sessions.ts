@@ -221,6 +221,32 @@ export class TerminalSessions {
     });
   }
 
+  /**
+   * Adopt an externally created PTY (e.g. a live remote `ptyd` session taken over from another
+   * machine) directly into `caller`'s active workspace and return its spawn result.
+   */
+  attachExternal(
+    caller: CallerWindow,
+    pty: DenoPty,
+    info: { shell: string; cwd: string; cols: number; rows: number },
+    replay = "",
+  ): PtySpawnResult {
+    const workspace = this.workspaceOf(caller.id);
+    const id = this.host.allocateId();
+    this.host.adopt(id, pty, {
+      shell: info.shell,
+      cwd: info.cwd,
+      owner: workspace,
+      ...(replay ? { replay } : {}),
+      onCreated: () => {
+        this.#owned.add(id, id, { owner: caller.id });
+        this.#ws.addPty(workspace, id);
+        this.#sizes.set(id, { cols: info.cols, rows: info.rows });
+      },
+    });
+    return { id, pid: pty.pid, shell: info.shell, cwd: info.cwd };
+  }
+
   /** Every terminal the sessions know (running or ended, not yet released). */
   ids(): string[] {
     return [...this.#sizes.keys()];

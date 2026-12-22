@@ -34,7 +34,7 @@
 export const PTYD_PROTOCOL = 1;
 
 /** The optional ops this daemon has, as its `hello` answer lists them (`features`). */
-export const PTYD_FEATURES: readonly string[] = ["info"];
+export const PTYD_FEATURES: readonly string[] = ["info", "takeover"];
 
 /**
  * Whether a failed request's error says the daemon does not know the op (an older daemon asked
@@ -80,6 +80,10 @@ export interface PtydSession {
   exit?: PtydExit;
   /** A client is attached (gets its events). */
   attached: boolean;
+  /** How many clients are currently attached (1 = active, >1 = watched/co-driven). */
+  viewers?: number;
+  /** Kept alive if every attached client disconnects (remote takeover / kept shells). */
+  kept?: boolean;
 }
 
 /**
@@ -125,7 +129,12 @@ export interface PtydSpawn {
   env: Record<string, string>;
   cols: number;
   rows: number;
+  /** Keep the process running if its client disconnects (used for remote persistent shells). */
+  keepOnDisconnect?: boolean;
 }
+
+/** How an `attach` request joins an existing session. */
+export type PtydAttachMode = "takeover" | "watch";
 
 /** The requests, by op (`hello` and `shutdown` are the same in every version). */
 export type PtydRequest =
@@ -133,7 +142,12 @@ export type PtydRequest =
   | { op: "shutdown" }
   | { op: "list" }
   | ({ op: "spawn" } & PtydSpawn)
-  | { op: "attach"; sid: string }
+  | {
+    op: "attach";
+    sid: string;
+    mode?: PtydAttachMode;
+    keepOnDisconnect?: boolean;
+  }
   | { op: "detach"; sid: string }
   | { op: "peek"; sid: string; maxBytes: number }
   | { op: "info"; sid: string }
@@ -251,10 +265,25 @@ export function parseRequest(
           env: v.env as Record<string, string>,
           cols: v.cols,
           rows: v.rows,
+          ...(v.keepOnDisconnect === true ? { keepOnDisconnect: true } : {}),
         },
       };
     }
-    case "attach":
+    case "attach": {
+      if (!isSid(v.sid)) return bad("sid");
+      if (v.mode !== undefined && v.mode !== "takeover" && v.mode !== "watch") {
+        return bad("mode");
+      }
+      return {
+        id,
+        req: {
+          op: "attach",
+          sid: v.sid,
+          ...(v.mode !== undefined ? { mode: v.mode } : {}),
+          ...(v.keepOnDisconnect === true ? { keepOnDisconnect: true } : {}),
+        },
+      };
+    }
     case "detach":
     case "release":
     case "info":
