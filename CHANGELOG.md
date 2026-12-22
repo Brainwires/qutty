@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.0-beta.4 — 2026-12-21
+
+- **Companion Studio — Local Companion Rebrander & `.quttylook` Zip Packs (#215,
+  #216):**
+  - Added an interactive **Companion Studio** modal (accessible from Settings →
+    Companion → Look and `Cmd+K`) to rebrand Qutty's companion locally on your
+    machine across 6 silhouettes, 8 accessories, 6 presets, 10 color channels,
+    and per-mood SVG overrides (25 moods + 4 lip-sync frames, zero scripts).
+  - Added zero-dependency PKZIP `.quttylook` archive export/import with zip-slip
+    validation so custom companion looks can be shared effortlessly.
+- **OS Window Edge-Snap, Half/Quarter Tiling & Paired Split Divider "Nub" (#217,
+  #218):**
+  - Added cross-platform titlebar edge-drag window snapping (Left Half, Right
+    Half, Fill Screen, and tight-corner Quarters respecting display `workArea`
+    and multi-monitor setups) with a live translucent release preview HUD.
+  - Added the vertical split divider ("nub") between side-by-side tiled Qutty
+    windows that resizes both windows in lockstep with a live `% / %` ratio
+    readout and double-click 50/50 equalize.
+  - Added `Window` menu tiling items, `Ctrl+Alt+←/→/↑/↓/⌫` (plus `⌃⌥C` on macOS)
+    shortcuts, and matching `Cmd+K` Command Palette commands.
+- **Full Interface Size (`--ui-scale`) Scaling & Start Hub on All Minimized
+  (#219):**
+  - Scaled 520 previously hardcoded font rules and proportional sidebars across
+    **Denext IDE**, **Test Runner**, **Database Explorer**, **Containers &
+    Ports**, **API Client**, **Jupyter**, **Playground**, **Editor**, **Source
+    Control**, **Fleet**, **Remote Desktop**, **CDP Inspector**, **Companion
+    Studio**, **First-Run Wizard**, **Wake Word Setup**, and the **Fleet /
+    Updates** top bar pills with `var(--ui-scale)`.
+  - Minimizing all open tiles now displays the **Start Hub** launcher (while
+    keeping minimized chips in the switcher bar to restore them on click).
+
 ## 1.0.0-beta.3 — 2026-12-21
 
 - **Termius-Parity SSH & Remote Suite (#198–#206, #207):**
