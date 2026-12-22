@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.0.0-beta.5 — 2026-12-22
+
+- **Remote `ptyd` Live Process Takeover, Watch Mode & `tmux`/`screen` Fallback
+  (#221, #226):**
+  - Added single-roundtrip SSH host probing and live process takeover over
+    OpenSSH `-W` Unix-socket stdio tunneling — attach to, take over, or co-view
+    (`Watch`) live terminal sessions running on another computer without opening
+    TCP ports or killing remote processes on detach.
+  - Added seamless fallback discovery and attach for `tmux` and `screen`
+    sessions on hosts without Qutty installed, plus spawning new remote
+    persistent shells directly inside the remote host's `ptyd`.
+- **Tailscale Peer Auto-Discovery in Takeover, Fleet & Connections (#224,
+  #227):**
+  - Added automatic macOS `/Applications/Tailscale.app/Contents/MacOS/Tailscale`
+    fallback when `tailscale` is not on `$PATH`, online-first MagicDNS peer
+    sorting, and deduplicated host merging that enriches matching SSH aliases
+    with live online status dots and a `Tailscale` provider badge.
+  - Added automatic Tailscale discovery in **Remote Process Takeover** and
+    **Qutty Remote → Leader Hub & Fleet** (with 1-click `+ Add to Fleet`), plus
+    1-click **`Live Sessions…`** buttons from SSH Connections and Local-CLI Host
+    Discovery.
+- **Unified Introspectable Tile API & `qutty` CLI (#222, #228):**
+  - Added a typed introspection schema registry across all 16 Qutty tile kinds
+    and a local per-user Unix socket IPC server (`/tmp/qutty-<uid>/api-1.sock`)
+    with live workspace snapshot publishing and method dispatch.
+  - Added the `qutty` CLI (`deno task cli`) supporting `qutty tile list`,
+    `qutty tile inspect <id|kind>`, `qutty tile call <id> <method> [json]`,
+    `qutty config check`, `qutty config migrate`, `qutty keymap`, and
+    `qutty skill setup`.
+- **Built-in `QUTTY_SKILL.md` & 1-Click Agent Skill Setup (#223, #228):**
+  - Added a built-in `SKILL.md` teaching coding agents how to inspect and drive
+    Qutty tiles, validate configs, inspect keymaps, and work with remote `ptyd`
+    sessions, with 1-click install/uninstall for Claude Code, Gemini CLI /
+    Antigravity, Codex, OpenCode, Cursor, Goose, and Aider in the First-Run
+    Wizard, Settings → Agents, and CLI.
+- **First-Run Terminal Config Migration (#225, #228):**
+  - Added automatic detection and translation of settings and keybindings from
+    `tmux`, Ghostty, iTerm2 (including binary macOS plists), Kitty, Alacritty,
+    and WezTerm into validated Ghostty-compatible `~/.config/qutty/config` lines
+    with `.bak` backups and an optional **"Migrate with Coding Agent"**
+    launcher.
+- **Companion Look Settings Layout Fix (#220):**
+  - Stacked the **"Your looks & Companion Studio"** label cleanly above its
+    action button row so enlarged interface sizes never collide or overlap.
+
 ## 1.0.0-beta.4 — 2026-12-21
 
 - **Companion Studio — Local Companion Rebrander & `.quttylook` Zip Packs (#215,
