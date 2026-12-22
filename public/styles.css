@@ -25093,3 +25093,138 @@ td.ctr-ops {
   font-weight: 600;
   flex: none;
 }
+
+/* Rex Platform Cards: Qutty Agent Skill (#223) & Terminal Config Migration (#225) */
+.rex-card {
+  margin-top: calc(12px * var(--ui-scale));
+  padding: calc(12px * var(--ui-scale)) calc(14px * var(--ui-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--ui-scale));
+}
+.rex-card.is-compact {
+  padding: calc(10px * var(--ui-scale)) calc(12px * var(--ui-scale));
+}
+.rex-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: calc(10px * var(--ui-scale));
+}
+.rex-card-head strong {
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--text);
+}
+.rex-hint {
+  margin: calc(3px * var(--ui-scale)) 0 0;
+  font-size: calc(11.5px * var(--ui-scale));
+  color: var(--text-2);
+  line-height: 1.45;
+  max-width: 62ch;
+}
+.rex-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--ui-scale));
+  flex: none;
+}
+.rex-chip-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: calc(7px * var(--ui-scale));
+}
+.rex-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--ui-scale));
+  padding: calc(7px * var(--ui-scale)) calc(9px * var(--ui-scale));
+  border-radius: calc(7px * var(--ui-scale));
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.02);
+}
+.rex-chip.is-installed {
+  border-color: rgba(74, 222, 128, 0.35);
+  background: rgba(74, 222, 128, 0.07);
+}
+.rex-chip-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.rex-chip-name {
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rex-chip-meta {
+  font-size: calc(10.5px * var(--ui-scale));
+  color: var(--text-3);
+}
+.rex-mini-btn {
+  padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.04);
+  color: var(--text-2);
+  font-size: calc(11px * var(--ui-scale));
+  cursor: pointer;
+  flex: none;
+}
+.rex-mini-btn:hover:not(:disabled) {
+  border-color: rgba(var(--accent-rgb, 45, 212, 191), 0.55);
+  color: var(--text);
+}
+.rex-source-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(7px * var(--ui-scale));
+}
+.rex-source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--ui-scale));
+  padding: calc(4px * var(--ui-scale)) calc(9px * var(--ui-scale));
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(var(--hi-rgb), 0.03);
+  font-size: calc(11.5px * var(--ui-scale));
+  color: var(--text-2);
+  cursor: pointer;
+}
+.rex-source-pill.is-active {
+  border-color: rgba(var(--accent-rgb, 45, 212, 191), 0.55);
+  background: rgba(var(--accent-rgb, 45, 212, 191), 0.14);
+  color: var(--text);
+}
+.rex-source-count {
+  font-family: var(--mono);
+  font-size: calc(10px * var(--ui-scale));
+  color: var(--text-3);
+}
+.rex-preview {
+  margin: 0;
+  padding: calc(9px * var(--ui-scale)) calc(11px * var(--ui-scale));
+  border-radius: calc(7px * var(--ui-scale));
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.28);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--ui-scale));
+  color: var(--text-2);
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.rex-notice {
+  margin: 0;
+  font-size: calc(11.5px * var(--ui-scale));
+  color: #5eead4;
+}

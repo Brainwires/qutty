@@ -74,6 +74,10 @@ import {
 import type { LaunchSection, PlusOpens } from "../lib/launcher.ts";
 import { ThemePreview } from "./theme-preview.tsx";
 import { AgentIntegration } from "./agent-integration.tsx";
+import {
+  QuttySkillSetupCard,
+  TerminalConfigMigrateCard,
+} from "./rex-setup-cards.tsx";
 import { AgentPresetsSection } from "./agent-presets-settings.tsx";
 import { AcpProvidersSection } from "./acp-providers-settings.tsx";
 import { McpServersSection } from "./mcp-settings.tsx";
@@ -123,6 +127,8 @@ export interface SettingsPanelProps {
   onOpenConfigFile?(): void;
   /** Re-read and apply `~/.config/qutty/config` immediately. */
   onReloadConfigFile?(): void;
+  /** Launch a Coding Agent tile pre-seeded to migrate existing terminal configs. */
+  onMigrateWithAgent?(prompt: string): void;
   /** Brainwires Updates & Install Manager (Qutty, Denext CLI + Runtime, Fleet). */
   updates?: UpdatesPanelProps;
   onLayout(patch: Partial<LayoutOptions>): void;
@@ -855,6 +861,13 @@ export function SettingsPanel(props: SettingsPanelProps) {
             onOpenConfigFile={props.onOpenConfigFile}
             onReloadConfigFile={props.onReloadConfigFile}
           />
+          {props.backend && (
+            <TerminalConfigMigrateCard
+              agentTools={props.backend.agentTools}
+              onConfigApplied={props.onReloadConfigFile}
+              onMigrateWithAgent={props.onMigrateWithAgent}
+            />
+          )}
         </SettingsGroup>
       </>
     ),
@@ -1019,6 +1032,12 @@ export function SettingsPanel(props: SettingsPanelProps) {
       <>
         <SettingsGroup title="Agent integration" testid="integration-section">
           <AgentIntegration backend={props.backend} />
+        </SettingsGroup>
+        <SettingsGroup
+          title="Qutty Agent Skill (SKILL.md)"
+          testid="qutty-skill-section"
+        >
+          <QuttySkillSetupCard agentTools={props.backend.agentTools} />
         </SettingsGroup>
         <SettingsGroup title="Waiting agents" testid="dock-badge-section">
           <label class="field field-check">

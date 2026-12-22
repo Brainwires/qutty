@@ -48,6 +48,10 @@ import {
 import { notifyDefaultBrowser } from "./use-default-browser.ts";
 import { FileAssociationsSettingsSection } from "./file-associations-settings.tsx";
 import { CompanionMiniAvatar } from "./companion/companion-overlay.tsx";
+import {
+  QuttySkillSetupCard,
+  TerminalConfigMigrateCard,
+} from "./rex-setup-cards.tsx";
 import { LAYOUTS_CHANGED } from "./use-layouts.tsx";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import {
@@ -68,6 +72,8 @@ export interface FirstRunWizardProps {
   ollamaInstalled?: boolean;
   voice: VoiceApi | null;
   dispatch(action: WorkspaceAction): void;
+  onConfigApplied?(): void;
+  onMigrateWithAgent?(prompt: string): void;
   onFinish(opts?: { startTour?: boolean }): void;
   onSkip(): void;
 }
@@ -451,6 +457,18 @@ export function FirstRunWizard(props: FirstRunWizardProps) {
                   </button>
                 ))}
               </div>
+
+              <TerminalConfigMigrateCard
+                agentTools={backend?.agentTools}
+                compact
+                onConfigApplied={props.onConfigApplied}
+                onMigrateWithAgent={props.onMigrateWithAgent
+                  ? (prompt) => {
+                    props.onFinish();
+                    props.onMigrateWithAgent!(prompt);
+                  }
+                  : undefined}
+              />
             </div>
           )}
 
@@ -704,6 +722,12 @@ export function FirstRunWizard(props: FirstRunWizardProps) {
                   </div>
                 </>
               )}
+
+              <div class="frw-group-label">Qutty Agent Skill</div>
+              <QuttySkillSetupCard
+                agentTools={backend?.agentTools}
+                compact
+              />
             </div>
           )}
 

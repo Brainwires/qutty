@@ -41,6 +41,29 @@ import {
   QuttyBackgroundScheduler,
   uninstallOsSchedulerDaemon,
 } from "./scheduler.ts";
+import { sharedTileApiServer } from "./tile-api.ts";
+import {
+  getQuttySkillStatus,
+  installQuttySkill,
+  uninstallQuttySkill,
+} from "./qutty-skill.ts";
+import {
+  applyTerminalConfigMigration,
+  type ConfigMigrationApplyResult,
+  detectTerminalConfigMigration,
+} from "./config-migrate.ts";
+import type {
+  QuttySkillInstallReport,
+  SkillHarnessId,
+} from "../lib/agent/qutty-skill.ts";
+import type {
+  ConfigMigrationPlan,
+  TerminalConfigSourceId,
+} from "../lib/workspace/config-migrate.ts";
+import type {
+  LiveTileSnapshot,
+  TileApiCallResult,
+} from "../lib/workspace/tile-api.ts";
 import type {
   PairingTicket,
   RemoteHostConfig,
@@ -891,8 +914,51 @@ const schedulerRunNowInput = objectSchema<{ taskId: string }>((v, issues) => ({
   taskId: str(v, "taskId", issues, 128),
 }));
 
+const tileApiPublishInput = objectSchema<{
+  windowId: string;
+  tiles: LiveTileSnapshot[];
+}>((v) => ({
+  windowId: typeof v.windowId === "string" ? v.windowId.slice(0, 128) : "main",
+  tiles: Array.isArray(v.tiles) ? v.tiles as LiveTileSnapshot[] : [],
+}));
+
+const tileApiRespondInput = objectSchema<TileApiCallResult>((v, issues) => ({
+  callId: str(v, "callId", issues, 128),
+  ok: Boolean(v.ok),
+  ...(v.data !== undefined ? { data: v.data } : {}),
+  ...(typeof v.error === "string" ? { error: v.error.slice(0, 1024) } : {}),
+}));
+
+const quttySkillInstallInput = objectSchema<{
+  selection: SkillHarnessId[] | "detected" | "all";
+}>((v) => ({
+  selection: v.selection === "all" || v.selection === "detected"
+    ? v.selection
+    : Array.isArray(v.selection)
+    ? v.selection as SkillHarnessId[]
+    : "detected",
+}));
+
+const quttySkillUninstallInput = objectSchema<{ harness: SkillHarnessId }>(
+  (v, issues) => ({
+    harness: str(v, "harness", issues, 32) as SkillHarnessId,
+  }),
+);
+
+const configMigrateInput = objectSchema<{
+  sources?: TerminalConfigSourceId[];
+}>((v) => ({
+  ...(Array.isArray(v.sources)
+    ? { sources: v.sources as TerminalConfigSourceId[] }
+    : {}),
+}));
+
 export default defineDesktopExtension({
   name: "agentTools",
+  events: ["tileApiCall"],
+  setup: (host) => {
+    sharedTileApiServer().onCall((req) => host.emit("tileApiCall", req));
+  },
   methods: {
     agentToolsDiscover: {
       input: discoverInput,
@@ -1125,6 +1191,52 @@ export default defineDesktopExtension({
     schedulerUninstallDaemon: {
       input: remoteEmptyInput,
       handler: (): Promise<OsDaemonStatus> => uninstallOsSchedulerDaemon(),
+    },
+    tileApiPublish: {
+      input: tileApiPublishInput,
+      handler: (args: unknown): { ok: true } => {
+        const a = args as { windowId: string; tiles: LiveTileSnapshot[] };
+        sharedTileApiServer().publishTiles(a.windowId, a.tiles);
+        return { ok: true };
+      },
+    },
+    tileApiRespond: {
+      input: tileApiRespondInput,
+      handler: (args: unknown): { ok: true } => {
+        sharedTileApiServer().resolveCall(args as TileApiCallResult);
+        return { ok: true };
+      },
+    },
+    quttySkillStatus: {
+      input: remoteEmptyInput,
+      handler: (): Promise<QuttySkillInstallReport> => getQuttySkillStatus(),
+    },
+    quttySkillInstall: {
+      input: quttySkillInstallInput,
+      handler: (args: unknown): Promise<QuttySkillInstallReport> =>
+        installQuttySkill(
+          (args as { selection: SkillHarnessId[] | "detected" | "all" })
+            .selection,
+        ),
+    },
+    quttySkillUninstall: {
+      input: quttySkillUninstallInput,
+      handler: (args: unknown): Promise<QuttySkillInstallReport> =>
+        uninstallQuttySkill((args as { harness: SkillHarnessId }).harness),
+    },
+    configMigrateDetect: {
+      input: configMigrateInput,
+      handler: (args: unknown): Promise<ConfigMigrationPlan> =>
+        detectTerminalConfigMigration(
+          args as { sources?: TerminalConfigSourceId[] },
+        ),
+    },
+    configMigrateApply: {
+      input: configMigrateInput,
+      handler: (args: unknown): Promise<ConfigMigrationApplyResult> =>
+        applyTerminalConfigMigration(
+          args as { sources?: TerminalConfigSourceId[] },
+        ),
     },
   },
 });

@@ -39,6 +39,22 @@ import type {
 import type { RagDocument, RagSearchHit } from "../rag/private-rag.ts";
 import type { ScheduleRunRecord, SchedulesState } from "./schedules.ts";
 import {
+  QUTTY_SKILL_VERSION,
+  type QuttySkillInstallReport,
+  SKILL_HARNESSES,
+  type SkillHarnessId,
+} from "./qutty-skill.ts";
+import {
+  buildConfigMigrationPlan,
+  type ConfigMigrationPlan,
+  type TerminalConfigSourceId,
+} from "../workspace/config-migrate.ts";
+import type {
+  LiveTileSnapshot,
+  TileApiCallRequest,
+  TileApiCallResult,
+} from "../workspace/tile-api.ts";
+import {
   addDocumentToRagIndex,
   EMPTY_RAG_INDEX,
   type PrivateRagIndex,
@@ -120,6 +136,14 @@ export interface BackgroundSchedulerStatus {
   schedulesPath: string;
   daemon: OsDaemonStatus;
   state: SchedulesState;
+}
+
+export interface ConfigMigrateApplyReport {
+  readonly ok: boolean;
+  readonly configPath: string;
+  readonly backupPath?: string;
+  readonly plan: ConfigMigrationPlan;
+  readonly error?: string;
 }
 
 export interface AgentToolsClient {
@@ -218,6 +242,25 @@ export interface AgentToolsClient {
   schedulerRunNow?(taskId: string): Promise<ScheduleRunRecord | null>;
   schedulerInstallDaemon?(): Promise<OsDaemonStatus>;
   schedulerUninstallDaemon?(): Promise<OsDaemonStatus>;
+  tileApiPublish?(
+    windowId: string,
+    tiles: readonly LiveTileSnapshot[],
+  ): Promise<{ ok: true }>;
+  tileApiRespond?(result: TileApiCallResult): Promise<{ ok: true }>;
+  onTileApiCall?(cb: (req: TileApiCallRequest) => void): () => void;
+  quttySkillStatus?(): Promise<QuttySkillInstallReport>;
+  quttySkillInstall?(
+    selection?: SkillHarnessId[] | "detected" | "all",
+  ): Promise<QuttySkillInstallReport>;
+  quttySkillUninstall?(
+    harness: SkillHarnessId,
+  ): Promise<QuttySkillInstallReport>;
+  configMigrateDetect?(
+    sources?: readonly TerminalConfigSourceId[],
+  ): Promise<ConfigMigrationPlan>;
+  configMigrateApply?(
+    sources?: readonly TerminalConfigSourceId[],
+  ): Promise<ConfigMigrateApplyReport>;
 }
 
 /** Page-side client for the workspace Shared Context Bridge (`interoperable-context.org` + Hub MCP). */
@@ -586,6 +629,74 @@ export function createDemoAgentTools(): AgentToolsClient {
         supported: true,
         installed: false,
         unitPaths: ["~/Library/LaunchAgents/org.qutty.scheduler.plist"],
+      });
+    },
+    tileApiPublish() {
+      return Promise.resolve({ ok: true });
+    },
+    tileApiRespond() {
+      return Promise.resolve({ ok: true });
+    },
+    onTileApiCall() {
+      return () => {};
+    },
+    quttySkillStatus() {
+      return Promise.resolve({
+        version: QUTTY_SKILL_VERSION,
+        installedCount: 0,
+        targets: SKILL_HARNESSES.map((h) => ({
+          id: h.id,
+          label: h.label,
+          path: `~/${h.skillRelPath}`,
+          harnessDetected: h.id === "claude" || h.id === "gemini",
+          installed: false,
+          upToDate: false,
+        })),
+      });
+    },
+    quttySkillInstall(selection = "detected") {
+      const want = selection === "all"
+        ? new Set<string>(SKILL_HARNESSES.map((h) => h.id))
+        : Array.isArray(selection)
+        ? new Set<string>(selection)
+        : new Set<string>(["claude", "gemini"]);
+      const targets = SKILL_HARNESSES.map((h) => ({
+        id: h.id,
+        label: h.label,
+        path: `~/${h.skillRelPath}`,
+        harnessDetected: h.id === "claude" || h.id === "gemini",
+        installed: want.has(h.id),
+        upToDate: want.has(h.id),
+      }));
+      return Promise.resolve({
+        version: QUTTY_SKILL_VERSION,
+        installedCount: targets.filter((t) => t.installed).length,
+        targets,
+      });
+    },
+    quttySkillUninstall() {
+      return Promise.resolve({
+        version: QUTTY_SKILL_VERSION,
+        installedCount: 0,
+        targets: SKILL_HARNESSES.map((h) => ({
+          id: h.id,
+          label: h.label,
+          path: `~/${h.skillRelPath}`,
+          harnessDetected: h.id === "claude" || h.id === "gemini",
+          installed: false,
+          upToDate: false,
+        })),
+      });
+    },
+    configMigrateDetect() {
+      return Promise.resolve(buildConfigMigrationPlan([]));
+    },
+    configMigrateApply() {
+      return Promise.resolve({
+        ok: false,
+        configPath: "~/.config/qutty/config",
+        plan: buildConfigMigrationPlan([]),
+        error: "Config migration runs inside the Qutty desktop app.",
       });
     },
   };

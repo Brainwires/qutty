@@ -149,6 +149,11 @@ import {
   remoteFallbackAttachArgv,
   type RemoteHostSession,
 } from "../lib/ptyd/remote-takeover.ts";
+import type {
+  LiveTileSnapshot,
+  TileApiCallRequest,
+  TileApiKind,
+} from "../lib/workspace/tile-api.ts";
 import type { SshTarget } from "../lib/ssh-config.ts";
 import type { DiscoveredHost } from "../lib/ssh/termius.ts";
 import {
@@ -3682,6 +3687,176 @@ function WorkspaceView() {
     [run],
   );
 
+  // Unified Introspectable Tile API (#222): publish live tile snapshots & handle CLI calls.
+  useEffect(() => {
+    const api = managerRef.current?.backend.agentTools;
+    if (!api?.tileApiPublish) return;
+    const snapshots: LiveTileSnapshot[] = state.terminals.map((t) => {
+      const kind: TileApiKind = t.chat
+        ? "agent"
+        : t.web
+        ? "web"
+        : t.editor
+        ? "editor"
+        : t.scm
+        ? "scm"
+        : t.api
+        ? "api"
+        : t.db
+        ? "db"
+        : t.containers
+        ? "containers"
+        : t.tests
+        ? "tests"
+        : t.jupyter
+        ? "jupyter"
+        : t.playground
+        ? "playground"
+        : t.denext
+        ? "denext"
+        : t.fleet
+        ? "fleet"
+        : t.rmd
+        ? "rmd"
+        : t.vnc
+        ? "vnc"
+        : t.rdp
+        ? "rdp"
+        : "terminal";
+      return {
+        id: t.id,
+        kind,
+        title: t.title,
+        focused: t.id === focusedId,
+        minimized: Boolean(t.minimized),
+        ...(t.chat?.cwd ? { cwd: t.chat.cwd } : {}),
+        ...(t.web?.url ? { url: t.web.url } : {}),
+        ...(t.editor?.path ? { filePath: t.editor.path } : {}),
+        ...(t.chat?.agent ? { agent: t.chat.agent } : {}),
+        ...(t.ssh?.label ? { remoteHost: t.ssh.label } : {}),
+      };
+    });
+    void api.tileApiPublish("main", snapshots).catch(() => {});
+  }, [state.terminals, focusedId]);
+
+  useEffect(() => {
+    const api = managerRef.current?.backend.agentTools;
+    if (!api?.onTileApiCall || !api.tileApiRespond) return;
+    return api.onTileApiCall((req: TileApiCallRequest) => {
+      const respond = (ok: boolean, data?: unknown, error?: string) => {
+        void api.tileApiRespond?.({
+          callId: req.callId,
+          ok,
+          ...(data !== undefined ? { data } : {}),
+          ...(error ? { error } : {}),
+        }).catch(() => {});
+      };
+      try {
+        switch (req.method) {
+          case "focus":
+            run({ type: "focus", id: req.tileId, now: Date.now() });
+            respond(true, { focused: req.tileId });
+            return;
+          case "close":
+            closeTerminal(req.tileId);
+            respond(true, { closed: req.tileId });
+            return;
+          case "minimize":
+            run({ type: "minimize", id: req.tileId, now: Date.now() });
+            respond(true, { minimized: req.tileId });
+            return;
+          case "restore":
+            run({ type: "restoreTile", id: req.tileId, now: Date.now() });
+            respond(true, { restored: req.tileId });
+            return;
+          case "rename": {
+            const title = String(req.params?.title ?? "").trim();
+            if (!title) {
+              respond(false, undefined, "title is required");
+              return;
+            }
+            run({ type: "title", id: req.tileId, title });
+            respond(true, { id: req.tileId, title });
+            return;
+          }
+          case "send_input": {
+            const text = String(req.params?.text ?? "");
+            const enter = Boolean(req.params?.enter);
+            const mgr = managerRef.current;
+            if (!mgr?.has(req.tileId)) {
+              respond(false, undefined, "Tile has no active terminal PTY");
+              return;
+            }
+            mgr.writeText(req.tileId, enter ? `${text}\r` : text);
+            respond(true, { sent: text.length + (enter ? 1 : 0) });
+            return;
+          }
+          case "clear": {
+            const mgr = managerRef.current;
+            if (mgr?.has(req.tileId)) mgr.writeText(req.tileId, "\x0c");
+            respond(true, { cleared: req.tileId });
+            return;
+          }
+          case "interrupt": {
+            const mgr = managerRef.current;
+            if (mgr?.has(req.tileId)) mgr.writeText(req.tileId, "\x03");
+            respond(true, { interrupted: req.tileId });
+            return;
+          }
+          case "navigate": {
+            const url = String(req.params?.url ?? "").trim();
+            if (!/^https?:\/\//i.test(url)) {
+              respond(
+                false,
+                undefined,
+                "url must start with http:// or https://",
+              );
+              return;
+            }
+            run({
+              type: "webPage",
+              id: req.tileId,
+              page: { url, title: url },
+            });
+            respond(true, { navigated: url });
+            return;
+          }
+          case "open_file": {
+            const path = String(req.params?.path ?? "").trim();
+            if (!path) {
+              respond(false, undefined, "path is required");
+              return;
+            }
+            run({
+              type: "updateEditor",
+              id: req.tileId,
+              patch: { path },
+            });
+            respond(true, { opened: path });
+            return;
+          }
+          default:
+            respond(
+              false,
+              undefined,
+              `Method "${req.method}" is not implemented for live dispatch on this tile yet.`,
+            );
+        }
+      } catch (err) {
+        respond(
+          false,
+          undefined,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
+  }, [run, closeTerminal]);
+
+  const launchConfigMigrationAgent = useCallback((prompt: string) => {
+    void globalThis.navigator?.clipboard?.writeText(prompt).catch(() => {});
+    openChat();
+  }, [openChat]);
+
   const favicons = useSynced(faviconStore);
   const windowSnap = useWindowSnap({
     desktop,
@@ -4720,6 +4895,23 @@ function WorkspaceView() {
         keywords:
           "first run setup wizard onboarding default apps file associations theme companion voice",
         run: () => setFirstRunOpen(true),
+      },
+      {
+        id: "setup-qutty-skill",
+        title: "Agents: Install Qutty Agent Skill (SKILL.md)",
+        category: "Settings",
+        keywords:
+          "skill md claude gemini codex opencode cursor goose aider cli tile api",
+        run: () => openSettings("agents"),
+      },
+      {
+        id: "setup-migrate-terminal-config",
+        title:
+          "Config: Migrate Terminal Config (tmux, Ghostty, iTerm2, Kitty, Alacritty, WezTerm)",
+        category: "Settings",
+        keywords:
+          "migrate import tmux ghostty iterm2 kitty alacritty wezterm config keybinds",
+        run: () => openSettings("appearance"),
       },
       {
         id: "qutty-remote-takeover",
@@ -6208,6 +6400,10 @@ function WorkspaceView() {
             void openConfigFileInEditor();
           }}
           onReloadConfigFile={() => void reloadConfigFile()}
+          onMigrateWithAgent={(prompt) => {
+            closeSettings();
+            launchConfigMigrationAgent(prompt);
+          }}
           onLayout={(patch) => run({ type: "setLayout", patch })}
           view={state.view}
           onView={view.setView}
@@ -6312,6 +6508,8 @@ function WorkspaceView() {
           ollamaInstalled={ollama.status.installed}
           voice={voice}
           dispatch={run}
+          onConfigApplied={() => void reloadConfigFile()}
+          onMigrateWithAgent={launchConfigMigrationAgent}
           onSkip={() => {
             markFirstRunCompleted();
             setFirstRunOpen(false);
