@@ -151,6 +151,11 @@ interface TileExtras {
     onQuoteToAgent?(quote: string): void;
     onRevealPath?(path: string): void;
     onOpenExternal?(url: string): void;
+    onSaveText?(
+      text: string,
+      suggestedName: string,
+      type: string,
+    ): Promise<{ name: string; path?: string } | null>;
   };
   /** What built-in Denext IDE tiles (an entry with `denext`) are drawn with (app/denext-tile.tsx). */
   denext?: DenextTileHooks;
@@ -1016,6 +1021,9 @@ function TerminalTile(props: TerminalTileProps) {
                 : {})}
               {...(editor.hooks.onOpenExternal
                 ? { onOpenExternal: editor.hooks.onOpenExternal }
+                : {})}
+              {...(editor.hooks.onSaveText
+                ? { onSaveText: editor.hooks.onSaveText }
                 : {})}
               onTileChange={(patch) => editor.hooks.onChange(id, patch)}
             />

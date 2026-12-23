@@ -152,7 +152,7 @@ function problems(bar: readonly NativeEntry[], os: string): string[] {
   const top = bar.flatMap((e) =>
     typeof e === "object" && "submenu" in e ? [e.submenu.label] : []
   );
-  for (const label of ["Shell", "View", "Window", "Help"]) {
+  for (const label of ["File", "Shell", "View", "Window", "Help"]) {
     if (!top.includes(label)) out.push(`no ${label} menu`);
   }
   if (os === "darwin" && !top.includes("Edit")) out.push("no Edit menu");

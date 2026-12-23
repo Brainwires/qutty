@@ -129,7 +129,17 @@ export interface NativeMenuHandlers {
   onFocus(): void;
   /** Help → Take the Tour (app/tour.tsx). */
   startTour?(): void;
-  /** Shell → Print… (Web, Reader View, Document/Editor, or Jupyter tile). */
+  /** File → New File. */
+  newFile?(): void;
+  /** File → Open File… */
+  openFile?(): void;
+  /** File → Open Folder… */
+  openFolder?(): void;
+  /** File → Save. */
+  saveFile?(): void;
+  /** File → Save As… */
+  saveFileAs?(): void;
+  /** File → Print… (Web, Reader View, Document/Editor, or Jupyter tile). */
   printFocused?(): void;
 }
 
@@ -421,6 +431,16 @@ export function useNativeMenus(opts: NativeMenusOptions): boolean {
           return h.openSourceControl(action.show);
         case "tour":
           return h.startTour?.();
+        case "newFile":
+          return h.newFile?.();
+        case "openFile":
+          return h.openFile?.();
+        case "openFolder":
+          return h.openFolder?.();
+        case "saveFile":
+          return h.saveFile?.();
+        case "saveFileAs":
+          return h.saveFileAs?.();
         case "print":
           return h.printFocused?.();
         case "web":

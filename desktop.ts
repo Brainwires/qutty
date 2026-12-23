@@ -61,8 +61,10 @@ import { menusSelfTest } from "./desktop/menus-selftest.ts";
 import { focusKeeper } from "./desktop/focus-after-close.ts";
 import { openWebLink } from "./desktop/open-url.ts";
 import {
+  type DesktopOpenFileEventTarget,
   extractLaunchFilePaths,
   fileUrlToLocalPath,
+  installDesktopOpenFileListeners,
   openLocalFile,
 } from "./desktop/open-file.ts";
 import {
@@ -147,6 +149,12 @@ if (!app.sidecarChild) {
     }
     void openWebLink(url, openDeps);
   });
+  // Native macOS `openfile` events and `file://` `openurl` events (Denext's `onOpenUrl` filters to
+  // http/https only, and tray mode has no mounted page subscribed to `onOpenFile`).
+  installDesktopOpenFileListeners(
+    (Deno as unknown as { desktop?: DesktopOpenFileEventTarget }).desktop,
+    (path) => void openLocalFile(path, openDeps),
+  );
   // Files passed to a second launch (Linux / Windows "Open With → Qutty" or CLI `qutty file.md`).
   app.onSecondInstance(({ args, cwd }) => {
     for (const p of extractLaunchFilePaths(args, cwd)) {

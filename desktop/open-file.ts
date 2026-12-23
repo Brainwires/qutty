@@ -14,10 +14,51 @@ import { resolvePath } from "../lib/links.ts";
 import { homeDir, type HostOs, hostOs } from "./os/env.ts";
 import { runsOnOpen } from "./links.ts";
 
+function envLocalHostnames(): readonly string[] {
+  const out: string[] = [];
+  for (const key of ["HOSTNAME", "HOST", "COMPUTERNAME"]) {
+    try {
+      const v = Deno.env.get(key)?.trim();
+      if (v) out.push(v);
+    } catch { /* ignore env read errors */ }
+  }
+  return out;
+}
+
+function stripLocalDomain(host: string): string {
+  return host.toLowerCase().replace(/\.(local|lan)$/, "");
+}
+
+function isLocalFileHostname(
+  hostname: string,
+  os: HostOs,
+  localHostnames: readonly string[],
+): boolean {
+  const h = hostname.toLowerCase();
+  if (!h || h === "localhost" || h === "127.0.0.1" || h === "[::1]") {
+    return true;
+  }
+  const bare = stripLocalDomain(h);
+  for (const known of localHostnames) {
+    const k = known.toLowerCase();
+    if (h === k || bare === stripLocalDomain(k)) return true;
+  }
+  // On macOS, terminals (e.g. iTerm2 OSC 8 hyperlinks) commonly embed the machine's Bonjour/LAN
+  // hostname (`file://My-Mac.local/Users/...` or `file://My-Mac.lan/Users/...` or single-label).
+  if (
+    os === "darwin" &&
+    (!h.includes(".") || h.endsWith(".local") || h.endsWith(".lan"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Convert a `file://` URL to a decoded local file path, or `null` if not a local file URL. */
 export function fileUrlToLocalPath(
   raw: string,
   os: HostOs = hostOs,
+  localHostnames: readonly string[] = envLocalHostnames(),
 ): string | null {
   if (!/^file:\/\//i.test(raw)) return null;
   let u: URL;
@@ -27,8 +68,8 @@ export function fileUrlToLocalPath(
     return null;
   }
   if (u.protocol !== "file:") return null;
-  // Ignore remote UNC / non-localhost hostnames except empty / localhost.
-  if (u.hostname && u.hostname.toLowerCase() !== "localhost") {
+  // Ignore remote UNC / non-local hostnames except localhost / this machine's hostname.
+  if (!isLocalFileHostname(u.hostname, os, localHostnames)) {
     if (os === "windows") {
       return `\\\\${u.hostname}${
         decodeURIComponent(u.pathname).replaceAll("/", "\\")
@@ -97,6 +138,66 @@ async function realFileStat(
   } catch {
     return null;
   }
+}
+
+/** Minimal subset of `Deno.desktop` used to observe native `openfile` and `openurl` events. */
+export interface DesktopOpenFileEventTarget {
+  readonly launchUrls?: readonly string[];
+  readonly launchFiles?: readonly string[];
+  addEventListener?(type: string, listener: (event: Event) => void): void;
+  removeEventListener?(type: string, listener: (event: Event) => void): void;
+}
+
+/**
+ * Subscribe directly to `Deno.desktop`'s `openfile` and `openurl` events (and replay any
+ * cold-start `launchUrls` `file://` links or `launchFiles`) so local files opened at launch or
+ * while Qutty is running (including in tray mode with zero windows open, or `file://` URLs that
+ * Denext's web-only `onOpenUrl` router ignores) always route through {@linkcode openLocalFile}.
+ */
+export function installDesktopOpenFileListeners(
+  api: DesktopOpenFileEventTarget | undefined,
+  onFile: (path: string) => void,
+  os: HostOs = hostOs,
+): () => void {
+  if (!api) return () => {};
+  // Cold-start `file://` URLs (dropped by Denext's http/https-only `onOpenUrl` router) and
+  // cold-start `launchFiles` (queued on `DockCommandQueue` so tray / restored windows receive them).
+  if (Array.isArray(api.launchUrls)) {
+    for (const raw of api.launchUrls) {
+      if (typeof raw !== "string") continue;
+      const localPath = fileUrlToLocalPath(raw.trim(), os);
+      if (localPath) onFile(localPath);
+    }
+  }
+  if (Array.isArray(api.launchFiles)) {
+    for (const raw of api.launchFiles) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      onFile(fileUrlToLocalPath(trimmed, os) ?? trimmed);
+    }
+  }
+  if (typeof api.addEventListener !== "function") return () => {};
+  const onOpenFileEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ path?: unknown }>).detail;
+    const raw = typeof detail?.path === "string" ? detail.path.trim() : "";
+    if (!raw) return;
+    const path = fileUrlToLocalPath(raw, os) ?? raw;
+    onFile(path);
+  };
+  const onOpenUrlEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ url?: unknown }>).detail;
+    const raw = typeof detail?.url === "string" ? detail.url.trim() : "";
+    if (!raw) return;
+    const localPath = fileUrlToLocalPath(raw, os);
+    if (localPath) onFile(localPath);
+  };
+  api.addEventListener("openfile", onOpenFileEvent);
+  api.addEventListener("openurl", onOpenUrlEvent);
+  return () => {
+    api.removeEventListener?.("openfile", onOpenFileEvent);
+    api.removeEventListener?.("openurl", onOpenUrlEvent);
+  };
 }
 
 /**

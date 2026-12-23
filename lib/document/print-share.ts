@@ -17,13 +17,29 @@ import { markdownToSafeHtml } from "../editor/markdown-wysiwyg.ts";
 import type { MdBlock } from "../agent/markdown.ts";
 import type { NotebookCell } from "../jupyter/nbformat.ts";
 
-/** Custom window event fired when native `Shell → Print…` or Command Palette triggers Print on a tile. */
+/** Custom window event fired when native `File → Print…` or Command Palette triggers Print on a tile. */
 export const TILE_PRINT_EVENT = "qutty:tile-print";
 
 /** Dispatch a print request to the currently focused Document / Jupyter tile. */
 export function dispatchTilePrint(tileId: string): void {
   globalThis.dispatchEvent?.(
     new CustomEvent(TILE_PRINT_EVENT, { detail: { tileId } }),
+  );
+}
+
+/** Editor tile file-menu commands dispatched from native `File → New File / Save / Save As…`. */
+export type EditorFileAction = "new-file" | "save" | "save-as";
+
+/** Custom window event fired when native `File` menu commands target an Editor tile. */
+export const TILE_EDITOR_ACTION_EVENT = "qutty:tile-editor-action";
+
+/** Dispatch a File menu action (`new-file`, `save`, `save-as`) to a specific Editor tile. */
+export function dispatchTileEditorAction(
+  tileId: string,
+  action: EditorFileAction,
+): void {
+  globalThis.dispatchEvent?.(
+    new CustomEvent(TILE_EDITOR_ACTION_EVENT, { detail: { tileId, action } }),
   );
 }
 

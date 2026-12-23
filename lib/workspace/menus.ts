@@ -69,6 +69,7 @@ import type { WindowSnapAction } from "./window-snap.ts";
 
 /** The custom top-level menus' ids (`setMenu`). */
 export const MENU_IDS = {
+  file: "qutty:file",
   shell: "qutty:shell",
   view: "qutty:view",
   help: "qutty:help",
@@ -77,6 +78,16 @@ export const MENU_IDS = {
 /** The ids of the native items (besides the view model's, lib/workspace/mdi-menu.ts). */
 export const ITEM = {
   settings: "qutty:app:settings",
+  /** File → New File (new untitled buffer in the focused Editor tile or a new Editor tile). */
+  newFile: "qutty:file:new-file",
+  /** File → Open File… (OS open panel → built-in Editor / document tile). */
+  openFile: "qutty:file:open-file",
+  /** File → Open Folder… (OS folder panel → built-in Editor workspace). */
+  openFolder: "qutty:file:open-folder",
+  /** File → Save (saves the focused Editor tile's active buffer, or Save As… if untitled). */
+  saveFile: "qutty:file:save",
+  /** File → Save As… (OS save panel → writes the focused Editor tile's active buffer). */
+  saveFileAs: "qutty:file:save-as",
   newTile: "qutty:shell:new-tile",
   newWindow: "qutty:shell:new-window",
   /** Shell → New Private Window (lib/web/private.ts): answered by the backend, as New Window. */
@@ -456,7 +467,32 @@ function launchItems(
 }
 
 /**
- * The Shell menu (File's place): new tiles (New Tile With: the `+` menu's submenus) and windows,
+ * The File menu: New File, Open File…, Open Folder…, Save, Save As…, and Print….
+ *
+ * Accelerators (`⌘O`, `⌘S`) are macOS-only so GTK / Windows menu accelerators never intercept
+ * `Ctrl+O` or `Ctrl+S` before a focused terminal PTY receives them.
+ */
+export function fileMenu(platform: KeyPlatform): DesktopMenuUpdate {
+  const macOnly = (accelerator: string): Partial<DesktopMenuItemSpec> =>
+    platform === "mac" ? { accelerator } : {};
+  return {
+    label: "File",
+    after: "app",
+    items: [
+      item(ITEM.newFile, "New File", {}, platform),
+      item(ITEM.openFile, "Open File…", macOnly("CmdOrCtrl+O"), platform),
+      item(ITEM.openFolder, "Open Folder…", {}, platform),
+      SEP,
+      item(ITEM.saveFile, "Save", macOnly("CmdOrCtrl+S"), platform),
+      item(ITEM.saveFileAs, "Save As…", {}, platform),
+      SEP,
+      item(ITEM.print, "Print…", {}, platform),
+    ],
+  };
+}
+
+/**
+ * The Shell menu: new tiles (New Tile With: the `+` menu's submenus) and windows,
  * closing, broadcast input.
  */
 export function shellMenu(
@@ -487,8 +523,6 @@ export function shellMenu(
       it(ITEM.closeAndEnd, "Close Window and End Its Shells"),
       SEP,
       it(ITEM.broadcast, "Broadcast Input", { type: "checkbox" }),
-      SEP,
-      it(ITEM.print, "Print…"),
       // macOS keeps Settings… in the app menu (the page's `setAppMenu`). ⌘, is the macOS
       // standard; Linux gets no Ctrl+,. Windows: Windows Terminal's Ctrl+, and, last, Exit (no
       // accelerator: Alt+F4 is the window's own close, which keeps the terminals).
@@ -606,6 +640,7 @@ export function customMenus(
   platform: KeyPlatform,
 ): { id: string; menu: DesktopMenuUpdate }[] {
   return [
+    { id: MENU_IDS.file, menu: fileMenu(platform) },
     { id: MENU_IDS.shell, menu: shellMenu(platform) },
     { id: MENU_IDS.view, menu: viewMenuSpec(platform) },
     { id: MENU_IDS.help, menu: helpMenu(platform) },
@@ -627,6 +662,8 @@ export interface NativeMenuInput {
   zoomTogether?: boolean;
   /** The focused tile is a web tile (Find in Page…, Developer Tools). */
   webFocused?: boolean;
+  /** The focused tile is a built-in Editor tile (File → Save, Save As…). */
+  editorFocused?: boolean;
   /** The focused tile supports Print… (Web, Document/Editor, or Jupyter). */
   printableFocused?: boolean;
   /** Every tile, in the switcher bar's order (⌘1 is the first). */
@@ -703,6 +740,9 @@ export function menuInput(
     webFocused: state.terminals.some((t) =>
       t.id === state.focusedId && t.web !== undefined
     ),
+    editorFocused: state.terminals.some((t) =>
+      t.id === state.focusedId && t.editor !== undefined
+    ),
     printableFocused: state.terminals.some((t) =>
       t.id === state.focusedId &&
       (t.web !== undefined || t.editor !== undefined ||
@@ -744,6 +784,8 @@ export function menuItemStates(
     [ITEM.zoomTogether]: { checked: input.zoomTogether === true },
     [ITEM.findInPage]: { enabled: input.webFocused === true },
     [ITEM.devTools]: { enabled: input.webFocused === true },
+    [ITEM.saveFile]: { enabled: input.editorFocused === true },
+    [ITEM.saveFileAs]: { enabled: input.editorFocused === true },
     [ITEM.print]: {
       enabled: input.printableFocused === true || input.webFocused === true,
     },
@@ -1020,7 +1062,17 @@ export type MenuAction =
   | { kind: "web"; command: WebKeyCommand }
   /** Window → Always on Top on / off (lib/workspace/pin.ts). */
   | { kind: "alwaysOnTop" }
-  /** Shell → Print… (Web, Document/Editor, or Jupyter tile). */
+  /** File → New File. */
+  | { kind: "newFile" }
+  /** File → Open File… */
+  | { kind: "openFile" }
+  /** File → Open Folder… */
+  | { kind: "openFolder" }
+  /** File → Save. */
+  | { kind: "saveFile" }
+  /** File → Save As… */
+  | { kind: "saveFileAs" }
+  /** File → Print… (Web, Document/Editor, or Jupyter tile). */
   | { kind: "print" }
   /** Help → Take the Tour. */
   | { kind: "tour" }
@@ -1114,6 +1166,11 @@ export function menuAction(id: string): MenuAction | null {
   if (id === ITEM.windowRestoreBounds) {
     return { kind: "windowSnap", action: "restore" };
   }
+  if (id === ITEM.newFile) return { kind: "newFile" };
+  if (id === ITEM.openFile) return { kind: "openFile" };
+  if (id === ITEM.openFolder) return { kind: "openFolder" };
+  if (id === ITEM.saveFile) return { kind: "saveFile" };
+  if (id === ITEM.saveFileAs) return { kind: "saveFileAs" };
   if (id === ITEM.print) return { kind: "print" };
   if (id === ITEM.tour) return { kind: "tour" };
   if (id === ITEM.saveLayout) return { kind: "saveLayout" };

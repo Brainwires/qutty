@@ -351,7 +351,10 @@ import { useFreeformView } from "./use-freeform-view.ts";
 import { useNativeMenus } from "./use-native-menus.ts";
 import { useWindowSnap } from "./use-window-snap.ts";
 import { WindowSnapPreview, WindowSplitNub } from "./window-snap-overlay.tsx";
-import { dispatchTilePrint } from "../lib/document/print-share.ts";
+import {
+  dispatchTileEditorAction,
+  dispatchTilePrint,
+} from "../lib/document/print-share.ts";
 import { tileKindOf, useTour, useTourAutoStart } from "./tour.tsx";
 import { HelpDrawer } from "./help-drawer.tsx";
 import { hasUnseenContextualTour } from "../lib/tour/steps.ts";
@@ -465,6 +468,7 @@ import { parseWebUrl } from "../lib/web/url.ts";
 import {
   classifyOpenedFile,
   parentDirectoryOf,
+  parseOpenedFileTarget,
 } from "../lib/file-associations.ts";
 import { onOpenFile as onOsOpenFile } from "denext/mobile";
 import { privateQuery } from "../lib/web/private.ts";
@@ -811,8 +815,13 @@ function WorkspaceView() {
   /** Open a built-in VS Code-style Editor tile (Code, Markdown Preview, Markdown WYSIWYG, Hex). */
   const openEditorTile = useCallback(
     (
-      opts: { path?: string; mode?: EditorMode; root?: string; line?: number } =
-        {},
+      opts: {
+        path?: string;
+        mode?: EditorMode;
+        root?: string;
+        line?: number;
+        untitled?: boolean;
+      } = {},
     ) => {
       const focused = stateRef.current.focusedId;
       const focusedCwd = focused ? tileCwds[focused]?.cwd : undefined;
@@ -820,6 +829,7 @@ function WorkspaceView() {
         ...(opts.path ? { path: opts.path } : {}),
         ...(opts.mode ? { mode: opts.mode } : {}),
         ...(opts.line ? { line: opts.line } : {}),
+        ...(opts.untitled ? { untitled: true } : {}),
         ...(opts.root
           ? { root: opts.root }
           : focusedCwd
@@ -3913,6 +3923,42 @@ function WorkspaceView() {
       toggleAlwaysOnTop: windowPin.toggle,
       windowSnap: (action) => void windowSnap.snap(action),
       startTour: () => tour.start(),
+      newFile: () => {
+        const cur = stateRef.current;
+        const id = cur.focusedId;
+        const tile = id ? cur.terminals.find((t) => t.id === id) : undefined;
+        if (id && tile?.editor !== undefined) {
+          dispatchTileEditorAction(id, "new-file");
+        } else {
+          openEditorTile({ mode: "code", untitled: true });
+        }
+      },
+      openFile: () => {
+        void managerRef.current?.backend.pickFile?.().then((picked) => {
+          if (picked?.path) openOsDocumentFile(picked.path);
+        }).catch(() => {});
+      },
+      openFolder: () => {
+        void managerRef.current?.backend.pickFolder?.().then((folder) => {
+          if (folder) openEditorTile({ root: folder, mode: "code" });
+        }).catch(() => {});
+      },
+      saveFile: () => {
+        const cur = stateRef.current;
+        const id = cur.focusedId;
+        const tile = id ? cur.terminals.find((t) => t.id === id) : undefined;
+        if (id && tile?.editor !== undefined) {
+          dispatchTileEditorAction(id, "save");
+        }
+      },
+      saveFileAs: () => {
+        const cur = stateRef.current;
+        const id = cur.focusedId;
+        const tile = id ? cur.terminals.find((t) => t.id === id) : undefined;
+        if (id && tile?.editor !== undefined) {
+          dispatchTileEditorAction(id, "save-as");
+        }
+      },
       printFocused: () => {
         const cur = stateRef.current;
         const id = cur.focusedId;
@@ -3932,9 +3978,10 @@ function WorkspaceView() {
     },
   });
   const lastOsOpenedRef = useRef<{ path: string; at: number } | null>(null);
-  const openOsDocumentFile = useCallback((path: string) => {
-    const trimmed = path.trim();
-    if (!trimmed) return;
+  const openOsDocumentFile = useCallback((rawPath: string) => {
+    const parsed = parseOpenedFileTarget(rawPath);
+    if (!parsed) return;
+    const { path: trimmed, line } = parsed;
     const now = Date.now();
     const prev = lastOsOpenedRef.current;
     if (prev && prev.path === trimmed && now - prev.at < 2000) return;
@@ -3959,12 +4006,30 @@ function WorkspaceView() {
       });
       return;
     }
+    const existing = stateRef.current.terminals.find((t) =>
+      t.editor?.path === trimmed
+    );
+    if (existing) {
+      if (existing.minimized) {
+        run({ type: "restoreTile", id: existing.id, now });
+      }
+      run({ type: "focus", id: existing.id, now });
+      if (line) {
+        run({
+          type: "updateEditor",
+          id: existing.id,
+          patch: { path: trimmed, line },
+        });
+      }
+      return;
+    }
     openEditorTile({
       path: trimmed,
       mode: classified.editorMode,
+      ...(line ? { line } : {}),
       ...(root ? { root } : {}),
     });
-  }, [openEditorTile, openJupyterTile, openWebTile, webEngine]);
+  }, [openEditorTile, openJupyterTile, openWebTile, run, webEngine]);
 
   const launchProjectTemplate = useCallback(
     (tpl: QuttyProjectTemplate, cwd?: string) => {
@@ -4054,16 +4119,18 @@ function WorkspaceView() {
   );
 
   // Files handed to Qutty directly by the OS (macOS Finder "Open With → Qutty", double-click on
-  // an associated document, or drag onto the Dock icon) arrive via Denext's `onOpenFile`.
+  // an associated document, clicking a `file://` link, or drag onto the Dock icon) arrive via
+  // Denext's `onOpenFile`. Wait until `session.booted` so a cold-start `applyRestorePlan`
+  // (`{ type: "restore" }`) never overwrites a document opened at launch.
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !session.booted) return;
     return onOsOpenFile((file) => {
       if (file.path) openOsDocumentFile(file.path);
     });
-  }, [ready, openOsDocumentFile]);
+  }, [ready, session.booted, openOsDocumentFile]);
 
   useDockCommands({
-    source: ready
+    source: ready && session.booted
       ? managerRef.current?.backend.session.dockCommands
       : undefined,
     handlers: {
@@ -4795,6 +4862,72 @@ function WorkspaceView() {
         run: () => openEditorTile({ mode: "hex" }),
       },
       {
+        id: "file-new",
+        title: "File: New File",
+        category: "File",
+        keywords: "new file untitled blank document editor",
+        run: () => {
+          const cur = stateRef.current;
+          const id = cur.focusedId;
+          const tile = id ? cur.terminals.find((t) => t.id === id) : undefined;
+          if (id && tile?.editor !== undefined) {
+            dispatchTileEditorAction(id, "new-file");
+          } else {
+            openEditorTile({ mode: "code", untitled: true });
+          }
+        },
+      },
+      {
+        id: "file-open",
+        title: "File: Open File…",
+        category: "File",
+        keywords: "open file browse document markdown code editor",
+        run: () => {
+          void managerRef.current?.backend.pickFile?.().then((picked) => {
+            if (picked?.path) openOsDocumentFile(picked.path);
+          }).catch(() => {});
+        },
+      },
+      {
+        id: "file-open-folder",
+        title: "File: Open Folder…",
+        category: "File",
+        keywords: "open folder directory workspace explorer editor",
+        run: () => {
+          void managerRef.current?.backend.pickFolder?.().then((folder) => {
+            if (folder) openEditorTile({ root: folder, mode: "code" });
+          }).catch(() => {});
+        },
+      },
+      {
+        id: "file-save",
+        title: "File: Save",
+        category: "File",
+        keywords: "save file document buffer editor",
+        run: () => {
+          const cur = stateRef.current;
+          const id = cur.focusedId;
+          const tile = id ? cur.terminals.find((t) => t.id === id) : undefined;
+          if (id && tile?.editor !== undefined) {
+            dispatchTileEditorAction(id, "save");
+          }
+        },
+      },
+      {
+        id: "file-save-as",
+        title: "File: Save As…",
+        category: "File",
+        keywords: "save as export file document editor",
+        run: () => {
+          const cur = stateRef.current;
+          const id = cur.focusedId;
+          const tile = id ? cur.terminals.find((t) => t.id === id) : undefined;
+          if (id && tile?.editor !== undefined) {
+            dispatchTileEditorAction(id, "save-as");
+          }
+        },
+      },
+      {
         id: "settings-file-associations",
         title: "Settings: Default Document Opener & File Associations",
         category: "Settings",
@@ -5452,6 +5585,8 @@ function WorkspaceView() {
                 onOpenExternal: (url) =>
                   void manager.backend.linkOpen({ kind: "url", url })
                     .catch(() => {}),
+                onSaveText: (content, suggestedName, type) =>
+                  manager.backend.saveText(content, suggestedName, type),
               }
               : undefined}
             denext={manager

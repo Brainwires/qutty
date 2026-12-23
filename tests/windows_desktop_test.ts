@@ -390,18 +390,14 @@ Deno.test("windows menus: Shell has Windows Terminal's accelerators, Settings…
     "-",
     "Broadcast Input [Ctrl+Shift+I]",
     "-",
-    "Print…",
-    "-",
     "Settings… [Ctrl+,]",
     "-",
     "Exit",
   ]);
   // Linux: no Exit, no Ctrl+, (as before); macOS: neither (the app menu has them).
   assertEquals(lines(shellMenu("other").items).slice(-2), ["-", "Settings…"]);
-  assertEquals(lines(shellMenu("mac").items).slice(-3), [
+  assertEquals(lines(shellMenu("mac").items).slice(-1), [
     "Broadcast Input [CmdOrCtrl+Shift+I]",
-    "-",
-    "Print…",
   ]);
   assert(!lines(shellMenu("other").items).includes("Exit"));
 });
@@ -438,10 +434,12 @@ Deno.test("windows menus: Help has About Qutty on Windows only", () => {
   assertEquals(lines(helpMenu().items), tourAndRepo);
   assertEquals(
     customMenus("win").map((m) => [m.id, m.menu.label]),
-    [[MENU_IDS.shell, "Shell"], [MENU_IDS.view, "View"], [
-      MENU_IDS.help,
-      "Help",
-    ]],
+    [
+      [MENU_IDS.file, "File"],
+      [MENU_IDS.shell, "Shell"],
+      [MENU_IDS.view, "View"],
+      [MENU_IDS.help, "Help"],
+    ],
   );
   // About and Exit are the backend's: the page leaves them alone.
   assertEquals(menuAction(ITEM.about), null);
@@ -553,8 +551,8 @@ Deno.test("windows menus: the backend sets Windows' menus and Exit quits through
       return Promise.resolve(true);
     },
   }, "windows");
-  assertEquals(set[0][1], shellMenu("win"));
-  assertEquals(set[2][1], helpMenu("win"));
+  assertEquals(set[1][1], shellMenu("win"));
+  assertEquals(set[3][1], helpMenu("win"));
   handler!(ITEM.newTile);
   assertEquals(quits, 0);
   handler!(ITEM.exit);
