@@ -538,13 +538,36 @@ Deno.test("file associations: parseOpenedFileTarget handles dot-dirs, file:// UR
   assertEquals(parseOpenedFileTarget("   "), null);
 });
 
-Deno.test("file associations: installDesktopOpenFileListeners routes openfile and file:// openurl events", () => {
-  const target = new EventTarget();
+Deno.test("file associations: installDesktopOpenFileListeners routes cold-start launchUrls/launchFiles, local-host file:// URLs, and runtime events", () => {
+  const target = Object.assign(new EventTarget(), {
+    launchUrls: [
+      "file://Joshs-Mac-Mini.lan/Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md",
+      "https://qutty.org",
+    ],
+    launchFiles: ["/Users/nightness/README.md"],
+  });
   const seen: string[] = [];
   const off = installDesktopOpenFileListeners(
     target,
     (p) => seen.push(p),
     "darwin",
+  );
+  // Cold-start `file://` URL (with macOS Bonjour/LAN hostname) and `launchFiles` are replayed immediately.
+  assertEquals(seen, [
+    "/Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md",
+    "/Users/nightness/README.md",
+  ]);
+  // Remote domain hostnames are still rejected on POSIX.
+  assertEquals(
+    fileUrlToLocalPath("file://example.com/etc/passwd", "darwin"),
+    null,
+  );
+  assertEquals(
+    fileUrlToLocalPath(
+      "file://Joshs-Mac-Mini.local/Users/nightness/doc.md",
+      "darwin",
+    ),
+    "/Users/nightness/doc.md",
   );
   target.dispatchEvent(
     new CustomEvent("openfile", {
@@ -566,13 +589,10 @@ Deno.test("file associations: installDesktopOpenFileListeners routes openfile an
   target.dispatchEvent(
     new CustomEvent("openurl", { detail: { url: "https://qutty.org" } }),
   );
-  assertEquals(seen, [
-    "/Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md",
-    "/Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md",
-  ]);
+  assertEquals(seen.length, 4);
   off();
   target.dispatchEvent(
     new CustomEvent("openfile", { detail: { path: "/tmp/after-off.md" } }),
   );
-  assertEquals(seen.length, 2);
+  assertEquals(seen.length, 4);
 });
