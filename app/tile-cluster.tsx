@@ -116,6 +116,7 @@ import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import type { EditorTile } from "../lib/editor/types.ts";
 import { HARNESS_COLORS } from "../lib/agent/avatar.ts";
+import { shouldTransferFocusOnRelease } from "../lib/workspace/defer-focus.ts";
 import { agentHarness } from "../lib/agent/tile.ts";
 
 /** The workspace's additions to a tile (SSH tiles, agent badges). */
@@ -451,6 +452,14 @@ function TerminalTile(props: TerminalTileProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLElement | null>(null);
   const attachedRef = useRef(false);
+  const cancelPendingFocusRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelPendingFocusRef.current?.(), []);
+  useEffect(() => {
+    if (focused) {
+      cancelPendingFocusRef.current?.();
+      cancelPendingFocusRef.current = null;
+    }
+  }, [focused]);
   const lastRectRef = useRef<Rect>({ x: 0, y: 0, w: 0, h: 0 });
   const lastRankRef = useRef(0);
   if (tile) {
@@ -703,13 +712,50 @@ function TerminalTile(props: TerminalTileProps) {
           prop === "width" || prop === "height" || prop === "transform"
         ) manager.fitNow(id);
       }}
-      onPointerDownCapture={(e: { target: EventTarget | null }) => {
-        // Focusing an unfocused tile moves it to the top slot, so a press that focused it first
-        // would have its button slide away before the release and the click would miss. Header
-        // buttons (close, minimize, the web toolbar…) and anything marked `data-keep-focus` (the
-        // broadcast checkbox) act without it; each focuses afterwards where that makes sense.
+      onPointerDownCapture={(e: {
+        target: EventTarget | null;
+        button?: number;
+        clientX?: number;
+        clientY?: number;
+      }) => {
+        // Wait for mouse-up before focusing an unfocused tile so dragging text, links, images,
+        // or buttons from an inactive tile into the active tile never flips the layout mid-drag.
+        // Header buttons (close, minimize, the web toolbar…) and `data-keep-focus` controls act
+        // without changing focus; non-primary presses (right-click menus) never flip the layout.
+        if (focused || (e.button !== undefined && e.button !== 0)) return;
         const t = e.target as Element | null;
-        if (!focused && !t?.closest?.(KEEP_FOCUS)) props.onFocus(id);
+        if (t?.closest?.(KEEP_FOCUS)) return;
+        cancelPendingFocusRef.current?.();
+        const startOnHead = Boolean(t?.closest?.(".tile-head"));
+        const startX = e.clientX ?? 0;
+        const startY = e.clientY ?? 0;
+        const cleanup = () => {
+          globalThis.removeEventListener("pointerup", onUp, true);
+          globalThis.removeEventListener("pointercancel", onCancel, true);
+          if (cancelPendingFocusRef.current === cleanup) {
+            cancelPendingFocusRef.current = null;
+          }
+        };
+        const onCancel = () => cleanup();
+        const onUp = (up: PointerEvent) => {
+          cleanup();
+          const rect = rootRef.current?.getBoundingClientRect() ?? null;
+          const release = { x: up.clientX, y: up.clientY };
+          if (!shouldTransferFocusOnRelease(rect, release)) return;
+          // In tiled mode, a header drag swaps or moves the tile to another window; let the drag
+          // handler own the outcome instead of flipping focus. In free-form mode, dragging a
+          // tile's header moves that window and raises/focuses it on release.
+          if (
+            !ff && startOnHead &&
+            Math.hypot(up.clientX - startX, up.clientY - startY) > 6
+          ) {
+            return;
+          }
+          props.onFocus(id);
+        };
+        cancelPendingFocusRef.current = cleanup;
+        globalThis.addEventListener("pointerup", onUp, true);
+        globalThis.addEventListener("pointercancel", onCancel, true);
       }}
     >
       <div class="tile-inner">

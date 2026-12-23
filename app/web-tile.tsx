@@ -48,6 +48,8 @@
 // from the workspace's one key router (lib/workspace/keys.ts `routeKey`) to `runWebCommand`.
 
 import { useCallback, useEffect, useRef, useState } from "denext";
+import { getPointer, getWindowState } from "denext/desktop/window";
+import { deferNativeTileFocus } from "../lib/workspace/defer-focus.ts";
 import type {
   WebCdpSession,
   WebCookie,
@@ -1121,6 +1123,11 @@ export function useWebTile(
     if (!engine || !host || !activeEmbeddable || viewRef.current) return;
     let live = true;
     const offs: (() => void)[] = [];
+    let cancelDeferredFocus: (() => void) | null = null;
+    offs.push(() => {
+      cancelDeferredFocus?.();
+      cancelDeferredFocus = null;
+    });
     void engine.mount(host, target).then((v) => {
       if (!live) return void v.close();
       viewRef.current = v;
@@ -1299,7 +1306,43 @@ export function useWebTile(
         }),
         v.on("focus-change", (e) => {
           const f = focusRef.current;
-          if (e.focused && !f.focused) f.onFocus(id);
+          if (!e.focused || f.focused) {
+            cancelDeferredFocus?.();
+            cancelDeferredFocus = null;
+            return;
+          }
+          // Defer focus transfer while the primary mouse button is still held down so dragging
+          // links, images, or text out of an inactive native web tile into the active tile does
+          // not flip the tiles mid-drag.
+          cancelDeferredFocus?.();
+          cancelDeferredFocus = deferNativeTileFocus({
+            getPointer: () =>
+              native ? getPointer().catch(() => null) : Promise.resolve(null),
+            getWindowRect: () =>
+              native
+                ? getWindowState().catch(() => null)
+                : Promise.resolve(null),
+            getTileRect: () => host.getBoundingClientRect(),
+            getViewport: () => ({
+              width: globalThis.innerWidth || 0,
+              height: globalThis.innerHeight || 0,
+            }),
+            onCommit: () => {
+              cancelDeferredFocus = null;
+              if (!live) return;
+              const cur = focusRef.current;
+              if (!cur.focused) cur.onFocus(id);
+            },
+            onCancel: () => {
+              cancelDeferredFocus = null;
+              if (!live) return;
+              // The user dragged out of this inactive web tile onto another tile: give keyboard
+              // focus back so the inactive web view does not hold it.
+              if (!focusRef.current.focused) {
+                void viewRef.current?.blur?.().catch(() => {});
+              }
+            },
+          });
         }),
         v.on("keydown", (e) => {
           if (e.forwarded) {
