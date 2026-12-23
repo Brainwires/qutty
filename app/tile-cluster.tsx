@@ -742,9 +742,11 @@ function TerminalTile(props: TerminalTileProps) {
           const rect = rootRef.current?.getBoundingClientRect() ?? null;
           const release = { x: up.clientX, y: up.clientY };
           if (!shouldTransferFocusOnRelease(rect, release)) return;
-          // If the user dragged the header (swap/move), let the drag handler own the outcome.
+          // In tiled mode, a header drag swaps or moves the tile to another window; let the drag
+          // handler own the outcome instead of flipping focus. In free-form mode, dragging a
+          // tile's header moves that window and raises/focuses it on release.
           if (
-            startOnHead &&
+            !ff && startOnHead &&
             Math.hypot(up.clientX - startX, up.clientY - startY) > 6
           ) {
             return;
