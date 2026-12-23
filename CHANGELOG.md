@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.0-beta.7 — 2026-12-23
+
+- **Mouse-Up Focus Transfer & Cross-Tile Drag Stability (#235):**
+  - Deferred focus transfer for inactive HTML tiles and native WebView tiles
+    until mouse-up inside the same tile, so dragging text, links, images, or
+    elements from an inactive tile into the active tile no longer flips the
+    tiled layout mid-drag.
+  - Preserved free-form MDI header drag-to-raise/focus and tiled header swap
+    gestures without interference.
+- **Context-Aware `+` Button & `⌘T` / `Ctrl+T` (#234):**
+  - Clicking `+` in the tab bar (or pressing `⌘T` / `Ctrl+T`) now opens a new
+    tile matching the active tile's kind (e.g., Web browser, Coding agent,
+    Editor, Database, API Client, Containers, Jupyter, Playground, Denext IDE,
+    Test Runner, Source Control, Fleet, Remote Desktop, or Terminal) with a
+    matching dynamic tooltip, while still honoring an explicit **Settings → +
+    opens** pin.
+- **Context Menu Contrast & Viewport Positioning (#233):**
+  - Raised resting `.menu-item` foreground contrast to `var(--text)` across dark
+    and light themes.
+  - Portaled `PopupMenu`, `LinkMenu`, `BookmarkPopover`, and
+    `SiteSettingsPopover` to `document.body` and added viewport flip/clamping
+    (`lib/web/menu-position.ts`) so menus opened near window edges are never
+    clipped by tile boundaries or the viewport.
+
 ## 1.0.0-beta.6 — 2026-12-23
 
 - **Built-in Editor — Full Native VS Code Parity (#230, #231):**
