@@ -6,6 +6,7 @@
 // Keyboard: Escape closes; Tab stays inside the popover. Clicking outside closes it.
 
 import { useEffect, useRef, useState } from "denext";
+import { createPortal } from "denext/client";
 import { recordIf } from "../lib/web/private.ts";
 import {
   forgetPermission,
@@ -102,7 +103,7 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
     );
   };
 
-  return (
+  const popover = (
     <div
       ref={ref}
       class="site-popover"
@@ -407,4 +408,6 @@ export function SiteSettingsPopover(props: SiteSettingsPopoverProps) {
       </div>
     </div>
   );
+  const portalRoot = typeof document !== "undefined" ? document.body : null;
+  return portalRoot ? createPortal(popover, portalRoot) : popover;
 }

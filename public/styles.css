@@ -1064,14 +1064,16 @@ kbd {
   gap: calc(8px * var(--ui-scale));
   padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale));
   border-radius: calc(5px * var(--ui-scale));
-  color: var(--text-2);
+  color: var(--text);
   font: calc(11.5px * var(--ui-scale))/1 var(--mono);
   cursor: pointer;
   text-align: left;
 }
-.menu-item:hover {
-  background: rgba(var(--hi-rgb), 0.06);
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: rgba(var(--hi-rgb), 0.09);
   color: var(--text);
+  outline: none;
 }
 .menu-item.is-active {
   color: var(--accent);
@@ -1109,7 +1111,8 @@ kbd {
 }
 .menu-item:disabled,
 .menu-item[aria-disabled="true"] {
-  opacity: 0.42;
+  color: var(--text-3, var(--text-2));
+  opacity: 0.55;
   cursor: default;
   background: transparent;
 }
@@ -6798,20 +6801,20 @@ html:has(.floating-companion) body {
   background: rgba(var(--hi-rgb), 0.08);
   color: var(--text);
 }
-/* The web tiles' menus (app/web-menu.tsx): fixed, above the tiles and the bars. */
+/* The web tiles' menus (app/web-menu.tsx): portaled to body, fixed above tiles and bars. */
 .menu.web-menu {
   position: fixed;
   z-index: 905;
   min-width: calc(200px * var(--ui-scale));
   max-width: calc(340px * var(--ui-scale));
-  max-height: min(70vh, calc(560px * var(--ui-scale)));
+  max-height: min(calc(100vh - 12px), calc(560px * var(--ui-scale)));
   overflow-y: auto;
 }
 .web-menu-item {
   font: calc(11.5px * var(--ui-scale))/1.15 var(--sans);
 }
 .web-menu-item.is-open {
-  background: rgba(var(--hi-rgb), 0.06);
+  background: rgba(var(--hi-rgb), 0.09);
   color: var(--text);
 }
 .web-menu-item.is-danger {
@@ -6822,7 +6825,7 @@ html:has(.floating-companion) body {
   display: inline-grid;
   place-items: center;
   width: calc(14px * var(--ui-scale));
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .web-menu-hint {
   flex: none;

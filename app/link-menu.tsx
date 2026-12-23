@@ -3,8 +3,10 @@
 // click elsewhere or picking an item closes it; ↑/↓ move between the items. The items come from
 // app/use-links.ts.
 
-import { useEffect, useRef } from "denext";
+import { useEffect, useLayoutEffect, useRef, useState } from "denext";
+import { createPortal } from "denext/client";
 import { moveIndex } from "../lib/launcher.ts";
+import { placePopupMenu } from "../lib/web/menu-position.ts";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 
 export interface LinkMenuItem {
@@ -40,11 +42,23 @@ export function LinkMenu(props: LinkMenuProps) {
     return () => globalThis.removeEventListener("pointerdown", onDown, true);
   }, []);
 
-  // Kept inside the window.
-  const w = globalThis.innerWidth ?? 1000;
-  const h = globalThis.innerHeight ?? 800;
-  const left = Math.max(4, Math.min(props.x, w - 280));
-  const top = Math.max(4, Math.min(props.y, h - 40 - 30 * props.items.length));
+  // Measure actual rendered size (respecting --ui-scale) and keep strictly inside the window.
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setPos(
+      placePopupMenu(
+        { x: props.x, y: props.y },
+        { w: el.offsetWidth, h: el.offsetHeight },
+        "below",
+        {
+          w: globalThis.innerWidth || 1000,
+          h: globalThis.innerHeight || 800,
+        },
+      ),
+    );
+  }, [props.x, props.y, props.items.length]);
 
   const onKey = (e: { key: string; preventDefault(): void }) => {
     const items = [
@@ -60,13 +74,16 @@ export function LinkMenu(props: LinkMenuProps) {
     e.preventDefault();
   };
 
-  return (
+  const menu = (
     <div
       class="menu link-menu"
       role="menu"
       ref={ref}
       data-testid={props.testId ?? "link-menu"}
-      style={{ left: `${left}px`, top: `${top}px` }}
+      style={{
+        left: `${pos?.left ?? -9999}px`,
+        top: `${pos?.top ?? -9999}px`,
+      }}
       onKeyDown={onKey}
     >
       <div class="link-menu-title" title={props.title}>{props.title}</div>
@@ -94,4 +111,6 @@ export function LinkMenu(props: LinkMenuProps) {
       ))}
     </div>
   );
+  const host = typeof document !== "undefined" ? document.body : null;
+  return host ? createPortal(menu, host) : menu;
 }

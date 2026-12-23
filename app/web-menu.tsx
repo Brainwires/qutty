@@ -14,7 +14,9 @@ import {
   useRef,
   useState,
 } from "denext";
+import { createPortal } from "denext/client";
 import { moveIndex } from "../lib/launcher.ts";
+import { type MenuAnchor, placePopupMenu } from "../lib/web/menu-position.ts";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import { WebIcon } from "./web-icons.tsx";
 
@@ -49,12 +51,7 @@ export type MenuEntry =
   | { kind: "heading"; label: string };
 
 /** A rectangle in the viewport. */
-export interface Anchor {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-}
+export type Anchor = MenuAnchor;
 
 export interface PopupMenuProps {
   /** A point (a right click) or the element it drops from. */
@@ -77,24 +74,10 @@ function place(
   size: { w: number; h: number },
   side: "below" | "right",
 ): { left: number; top: number } {
-  const vw = globalThis.innerWidth || 1000;
-  const vh = globalThis.innerHeight || 800;
-  const a: Anchor = "x" in at
-    ? { left: at.x, top: at.y, right: at.x, bottom: at.y }
-    : at;
-  let left: number;
-  let top: number;
-  if (side === "right") {
-    left = a.right + size.w <= vw - 4 ? a.right : a.left - size.w;
-    top = a.top - 4;
-  } else {
-    left = a.left;
-    top = a.bottom + size.h <= vh - 4 || "x" in at ? a.bottom : a.top - size.h;
-  }
-  return {
-    left: Math.max(4, Math.min(left, vw - size.w - 4)),
-    top: Math.max(4, Math.min(top, vh - size.h - 4)),
-  };
+  return placePopupMenu(at, size, side, {
+    w: globalThis.innerWidth || 1000,
+    h: globalThis.innerHeight || 800,
+  });
 }
 
 export function PopupMenu(props: PopupMenuProps) {
@@ -124,7 +107,7 @@ export function PopupMenu(props: PopupMenuProps) {
     levels.push({ entries: parent.entries(), at: o.at });
   }
 
-  return (
+  const layer = (
     <div class="web-menu-layer" ref={layerRef}>
       {levels.map((level, depth) => (
         <MenuLevel
@@ -157,6 +140,10 @@ export function PopupMenu(props: PopupMenuProps) {
       ))}
     </div>
   );
+  // Portal to `document.body` so ancestor `.tile` transforms (`will-change: transform`,
+  // `translate3d`) and `overflow: hidden` never hijack `position: fixed` or clip the menu.
+  const host = typeof document !== "undefined" ? document.body : null;
+  return host ? createPortal(layer, host) : layer;
 }
 
 /**
@@ -197,6 +184,9 @@ function MenuLevel(props: {
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const atKey = "x" in props.at
+    ? `${props.at.x},${props.at.y}`
+    : `${props.at.left},${props.at.top},${props.at.right},${props.at.bottom}`;
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -204,7 +194,7 @@ function MenuLevel(props: {
       w: el.offsetWidth,
       h: el.offsetHeight,
     }, props.depth === 0 ? "below" : "right"));
-  }, [props.entries.length]);
+  }, [props.entries.length, atKey]);
   useEffect(() => {
     // The top menu takes the keyboard at once; a submenu when it was opened by key.
     if (props.depth === 0 || pendingFocus === props.depth) {

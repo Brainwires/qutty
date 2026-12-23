@@ -8,6 +8,7 @@
 // in the browsers). A click outside saves and closes.
 
 import { useEffect, useRef, useState } from "denext";
+import { createPortal } from "denext/client";
 import {
   addFolder,
   bookmarkUrl,
@@ -107,7 +108,7 @@ export function BookmarkPopover(props: BookmarkPopoverProps) {
     ? "Edit folder"
     : "Edit bookmark";
 
-  return (
+  const popover = (
     <div
       ref={ref}
       class="bm-popover"
@@ -207,4 +208,6 @@ export function BookmarkPopover(props: BookmarkPopoverProps) {
       </div>
     </div>
   );
+  const host = typeof document !== "undefined" ? document.body : null;
+  return host ? createPortal(popover, host) : popover;
 }
