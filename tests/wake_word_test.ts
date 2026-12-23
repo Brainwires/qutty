@@ -261,23 +261,29 @@ Deno.test("demo voice backend supports wake-word RPCs", async () => {
 
 Deno.test("wake daemon: discovers org.qutty.Qutty Whisper model paths and checks PID liveness without SIGCONT", async () => {
   const tmp = await Deno.makeTempDir({ prefix: "qutty-wake-paths-" });
+  const norm = (p: string | null | undefined) => p?.replace(/\\/g, "/") ?? null;
+  const tmpNorm = tmp.replace(/\\/g, "/");
   try {
     // 1. org.qutty.Qutty is prioritized first on macOS, Linux, and Windows
     assertEquals(
-      wakeAppSupportDirs({ os: "darwin", homeDir: tmp })[0],
-      `${tmp}/Library/Application Support/org.qutty.Qutty`,
+      norm(wakeAppSupportDirs({ os: "darwin", homeDir: tmp })[0]),
+      `${tmpNorm}/Library/Application Support/org.qutty.Qutty`,
     );
     assertEquals(
-      wakeAppSupportDirs({ os: "linux", homeDir: tmp, xdgDataHome: "" })[0],
-      `${tmp}/.local/share/org.qutty.Qutty`,
+      norm(
+        wakeAppSupportDirs({ os: "linux", homeDir: tmp, xdgDataHome: "" })[0],
+      ),
+      `${tmpNorm}/.local/share/org.qutty.Qutty`,
     );
     assertEquals(
-      wakeAppSupportDirs({
-        os: "windows",
-        homeDir: tmp,
-        appData: `${tmp}/AppData/Roaming`,
-      })[0],
-      `${tmp}/AppData/Roaming/org.qutty.Qutty`,
+      norm(
+        wakeAppSupportDirs({
+          os: "windows",
+          homeDir: tmp,
+          appData: `${tmp}/AppData/Roaming`,
+        })[0],
+      ),
+      `${tmpNorm}/AppData/Roaming/org.qutty.Qutty`,
     );
 
     // 2. findWhisperModelPath discovers models downloaded by desktop/voice.ts under org.qutty.Qutty
@@ -287,8 +293,8 @@ Deno.test("wake daemon: discovers org.qutty.Qutty Whisper model paths and checks
     await Deno.mkdir(macModelDir, { recursive: true });
     await Deno.writeTextFile(macModel, "whisper-stub");
     assertEquals(
-      findWhisperModelPath({ os: "darwin", homeDir: tmp }),
-      macModel,
+      norm(findWhisperModelPath({ os: "darwin", homeDir: tmp })),
+      norm(macModel),
     );
 
     const linuxModelDir = `${tmp}/.local/share/org.qutty.Qutty/models`;
@@ -296,8 +302,10 @@ Deno.test("wake daemon: discovers org.qutty.Qutty Whisper model paths and checks
     await Deno.mkdir(linuxModelDir, { recursive: true });
     await Deno.writeTextFile(linuxModel, "whisper-stub");
     assertEquals(
-      findWhisperModelPath({ os: "linux", homeDir: tmp, xdgDataHome: "" }),
-      linuxModel,
+      norm(
+        findWhisperModelPath({ os: "linux", homeDir: tmp, xdgDataHome: "" }),
+      ),
+      norm(linuxModel),
     );
 
     // 3. PID liveness check works cleanly via signal 0 / OpenProcess
