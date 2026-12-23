@@ -4,6 +4,7 @@
 
 import { assert, assertEquals, assertStrictEquals } from "@std/assert";
 import {
+  activeTileKind,
   AGENT_TOOLS,
   buildAgents,
   buildShells,
@@ -589,5 +590,55 @@ Deno.test("flyoutPosition: beside the menu, flipped and moved up near the edges"
       { width: 400, height: 800 },
     ),
     { left: 92, top: 95, side: "right" },
+  );
+});
+
+Deno.test("activeTileKind & plusLabel: follows the active tile kind unless Settings pins an entry", () => {
+  assertEquals(activeTileKind(undefined), "terminal");
+  assertEquals(activeTileKind({}), "terminal");
+  assertEquals(activeTileKind({ web: { url: "https://qutty.org" } }), "web");
+  assertEquals(activeTileKind({ editor: { mode: "code" } }), "editor");
+  assertEquals(activeTileKind({ chat: { agent: "claude" } }), "chat");
+  assertEquals(activeTileKind({ scm: { root: "/repo" } }), "scm");
+  assertEquals(activeTileKind({ jupyter: { tab: "notebook" } }), "jupyter");
+  assertEquals(activeTileKind({ api: { mode: "rest" } }), "api");
+  assertEquals(activeTileKind({ db: { engine: "sqlite" } }), "db");
+  assertEquals(activeTileKind({ containers: {} }), "containers");
+  assertEquals(activeTileKind({ playground: {} }), "playground");
+  assertEquals(activeTileKind({ tests: {} }), "tests");
+  assertEquals(activeTileKind({ denext: {} }), "denext");
+  assertEquals(activeTileKind({ fleet: {} }), "fleet");
+  assertEquals(activeTileKind({ rmd: {} }), "rmd");
+  assertEquals(activeTileKind({ vnc: {} }), "vnc");
+  assertEquals(activeTileKind({ rdp: {} }), "rdp");
+  assertEquals(activeTileKind({ ssh: { label: "prod-web" } }), "ssh");
+
+  assertEquals(plusLabel(undefined), "New terminal");
+  assertEquals(plusLabel(undefined, { web: {} }), "New web browser");
+  assertEquals(plusLabel(undefined, { editor: {} }), "New editor");
+  assertEquals(plusLabel(undefined, { chat: {} }), "New coding tile");
+  assertEquals(plusLabel(undefined, { scm: {} }), "New source control");
+  assertEquals(plusLabel(undefined, { jupyter: {} }), "New Jupyter notebook");
+  assertEquals(
+    plusLabel(undefined, { ssh: { label: "prod-web" } }),
+    "New SSH: prod-web",
+  );
+  // Explicit Settings -> `+` opens pin always takes precedence over the active tile.
+  assertEquals(
+    plusLabel(
+      {
+        kind: "agent",
+        id: "agent:claude",
+        label: "Claude Code",
+        detail: "claude",
+        agent: {
+          name: "claude",
+          label: "Claude Code",
+          path: "/usr/bin/claude",
+        },
+      },
+      { web: {} },
+    ),
+    "New: Claude Code",
   );
 });

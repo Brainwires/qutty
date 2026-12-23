@@ -864,12 +864,121 @@ export function plusEntry(
   return entry?.kind === "shell" && entry.shell.isDefault ? undefined : entry;
 }
 
-/** The `+` button's tooltip: what plain `+` will open. */
-export function plusLabel(entry: LaunchEntry | undefined): string {
-  if (!entry) return "New terminal";
-  return entry.kind === "ssh"
-    ? `New: ssh ${entry.label}`
-    : entry.kind === "ollama"
-    ? `New: ${entry.label} (Ollama)`
-    : `New: ${entry.label}`;
+/** Tile kind used by the context-aware `+` button when Settings → `+` opens is `"default"`. */
+export type ActiveTileKind =
+  | "terminal"
+  | "ssh"
+  | "web"
+  | "chat"
+  | "editor"
+  | "scm"
+  | "fleet"
+  | "denext"
+  | "tests"
+  | "api"
+  | "db"
+  | "containers"
+  | "jupyter"
+  | "playground"
+  | "rmd"
+  | "vnc"
+  | "rdp";
+
+/** Minimal focused-tile slice inspected by {@linkcode activeTileKind} and {@linkcode plusLabel}. */
+export interface ActiveTileSample {
+  web?: unknown;
+  chat?: unknown;
+  editor?: unknown;
+  scm?: unknown;
+  fleet?: unknown;
+  denext?: unknown;
+  tests?: unknown;
+  api?: unknown;
+  db?: unknown;
+  containers?: unknown;
+  jupyter?: unknown;
+  playground?: unknown;
+  rmd?: unknown;
+  vnc?: unknown;
+  rdp?: unknown;
+  ssh?: { label?: string };
+}
+
+/** Identify what tile kind `+` should open to match the currently focused tile. */
+export function activeTileKind(
+  tile: ActiveTileSample | undefined,
+): ActiveTileKind {
+  if (!tile) return "terminal";
+  if (tile.web !== undefined) return "web";
+  if (tile.chat !== undefined) return "chat";
+  if (tile.editor !== undefined) return "editor";
+  if (tile.scm !== undefined) return "scm";
+  if (tile.fleet !== undefined) return "fleet";
+  if (tile.denext !== undefined) return "denext";
+  if (tile.tests !== undefined) return "tests";
+  if (tile.api !== undefined) return "api";
+  if (tile.db !== undefined) return "db";
+  if (tile.containers !== undefined) return "containers";
+  if (tile.jupyter !== undefined) return "jupyter";
+  if (tile.playground !== undefined) return "playground";
+  if (tile.rmd !== undefined) return "rmd";
+  if (tile.vnc !== undefined) return "vnc";
+  if (tile.rdp !== undefined) return "rdp";
+  if (tile.ssh !== undefined) return "ssh";
+  return "terminal";
+}
+
+/**
+ * The `+` button's tooltip: respects an explicit Settings → `+` opens pin (`entry`), otherwise
+ * follows the currently active tile's kind (web browser, editor, coding, SSH, etc.).
+ */
+export function plusLabel(
+  entry: LaunchEntry | undefined,
+  activeTile?: ActiveTileSample,
+): string {
+  if (entry) {
+    return entry.kind === "ssh"
+      ? `New: ssh ${entry.label}`
+      : entry.kind === "ollama"
+      ? `New: ${entry.label} (Ollama)`
+      : `New: ${entry.label}`;
+  }
+  switch (activeTileKind(activeTile)) {
+    case "web":
+      return "New web browser";
+    case "chat":
+      return "New coding tile";
+    case "editor":
+      return "New editor";
+    case "scm":
+      return "New source control";
+    case "fleet":
+      return "New Fleet dashboard";
+    case "denext":
+      return "New Denext IDE";
+    case "tests":
+      return "New test runner";
+    case "api":
+      return "New API client";
+    case "db":
+      return "New database explorer";
+    case "containers":
+      return "New containers & ports";
+    case "jupyter":
+      return "New Jupyter notebook";
+    case "playground":
+      return "New playground";
+    case "rmd":
+      return "New ReachMyDevice";
+    case "vnc":
+      return "New VNC remote desktop";
+    case "rdp":
+      return "New RDP remote desktop";
+    case "ssh":
+      return activeTile?.ssh?.label
+        ? `New SSH: ${activeTile.ssh.label}`
+        : "New SSH terminal";
+    default:
+      return "New terminal";
+  }
 }
