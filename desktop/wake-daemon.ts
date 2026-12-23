@@ -15,6 +15,9 @@
 import { bundledLibraryPath } from "denext/desktop";
 import { joinLike, parentDir } from "../lib/os-path.ts";
 import { defaultQuttyConfigDir, writeJsonAtomicSync } from "./rag.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
+import { processAlive } from "./hub-socket.ts";
+import { removeFile } from "./os/remove.ts";
 import {
   DEFAULT_WAKE_CONFIG,
   matchWakePhrase,
@@ -36,6 +39,7 @@ import { WHISPER_BASE_EN } from "../lib/voice/model.ts";
 export const WAKE_DAEMON_ARG = "--qutty-wake-daemon";
 const TRIGGER_MAX_AGE_MS = 20_000;
 const WAKE_POLL_MS = 450;
+const enc = new TextEncoder();
 
 /**
  * True when `programPath` points inside a packaged macOS `.app` GUI bundle.
@@ -96,32 +100,11 @@ export function writeWakeConfig(
   return clean;
 }
 
-/** Check whether a numeric PID is currently alive on this OS. */
+/** Check whether a numeric PID is currently alive on this OS (signal 0 on POSIX, OpenProcess on Windows). */
 export function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   if (pid === Deno.pid) return true;
-  if (Deno.build.os === "windows") {
-    try {
-      const out = new Deno.Command("tasklist", {
-        args: ["/FI", `PID eq ${pid}`, "/NH"],
-        stdin: "null",
-        stdout: "piped",
-        stderr: "null",
-      }).outputSync();
-      const text = new TextDecoder().decode(out.stdout);
-      return text.includes(String(pid));
-    } catch {
-      return false;
-    }
-  }
-  try {
-    Deno.kill(pid, "SIGCONT");
-    return true;
-  } catch (e) {
-    // On Unix EPERM means the process exists (owned by another user); ESRCH means dead.
-    if (e instanceof Deno.errors.PermissionDenied) return true;
-    return false;
-  }
+  return processAlive(pid);
 }
 
 /** Read singleton PID lockfile and verify whether that wake daemon process is alive. */
@@ -147,8 +130,8 @@ export function acquireWakeSingletonLock(
   }
   const path = wakePidPath(configDir);
   const dir = parentDir(path);
-  if (dir) Deno.mkdirSync(dir, { recursive: true });
-  Deno.writeTextFileSync(path, `${selfPid}\n`);
+  if (dir) ensureDir(dir, 0o700);
+  writeFileAtomic(path, enc.encode(`${selfPid}\n`), 0o600);
   return true;
 }
 
@@ -159,7 +142,7 @@ export function releaseWakeSingletonLock(
   try {
     const text = Deno.readTextFileSync(wakePidPath(configDir)).trim();
     if (Number.parseInt(text, 10) === selfPid) {
-      Deno.removeSync(wakePidPath(configDir));
+      removeFile(wakePidPath(configDir));
     }
   } catch { /* already gone */ }
 }
@@ -303,9 +286,7 @@ export async function cleanupBrokenWakeLaunchAgent(opts?: {
       }).output();
     } catch { /* ignore */ }
   }
-  try {
-    Deno.removeSync(plistPath);
-  } catch { /* already gone */ }
+  removeFile(plistPath);
   return true;
 }
 
@@ -386,16 +367,17 @@ export async function installWakeDaemon(opts?: {
     };
   }
 
-  Deno.mkdirSync(logDir, { recursive: true });
+  ensureDir(logDir, 0o755);
   for (const p of unitPaths) {
     const dir = parentDir(p);
-    if (dir) Deno.mkdirSync(dir, { recursive: true });
+    if (dir) ensureDir(dir, 0o755);
   }
 
   if (platform === "macos") {
-    Deno.writeTextFileSync(
+    writeFileAtomic(
       unitPaths[0],
-      renderWakeMacosPlist({ programPath, args, logDir }),
+      enc.encode(renderWakeMacosPlist({ programPath, args, logDir })),
+      0o644,
     );
     if (!opts?.skipOsActivation && !opts?.homeDir) {
       try {
@@ -416,9 +398,10 @@ export async function installWakeDaemon(opts?: {
       } catch { /* best effort */ }
     }
   } else if (platform === "linux") {
-    Deno.writeTextFileSync(
+    writeFileAtomic(
       unitPaths[0],
-      renderWakeLinuxSystemdUnit({ programPath, args }),
+      enc.encode(renderWakeLinuxSystemdUnit({ programPath, args })),
+      0o644,
     );
     if (!opts?.skipOsActivation && !opts?.homeDir) {
       try {
@@ -437,9 +420,10 @@ export async function installWakeDaemon(opts?: {
       } catch { /* best effort */ }
     }
   } else {
-    Deno.writeTextFileSync(
+    writeFileAtomic(
       unitPaths[0],
-      renderWakeWindowsLauncher({ programPath, args }),
+      enc.encode(renderWakeWindowsLauncher({ programPath, args })),
+      0o644,
     );
     if (
       !opts?.skipOsActivation && !opts?.homeDir &&
@@ -502,9 +486,7 @@ export async function uninstallWakeDaemon(opts?: {
   }
 
   for (const p of unitPaths) {
-    try {
-      Deno.removeSync(p);
-    } catch { /* already gone */ }
+    removeFile(p);
   }
   return wakeDaemonStatus({ homeDir: home, configDir, platform });
 }
@@ -610,45 +592,81 @@ export function startWakeTriggerWatcher(
   return () => clearInterval(timer);
 }
 
+/**
+ * Candidate Qutty app-support directories in priority order, starting with `org.qutty.Qutty`
+ * (matching `desktop.app.identifier` in `denext.config.ts`, where `desktop/voice.ts` stores
+ * downloaded Whisper models and optional native audio libraries).
+ */
+export function wakeAppSupportDirs(opts?: {
+  os?: string;
+  homeDir?: string;
+  xdgDataHome?: string;
+  appData?: string;
+}): string[] {
+  const os = opts?.os ?? Deno.build.os;
+  const home = opts?.homeDir?.trim() || defaultHomeDir();
+  if (os === "darwin") {
+    return [
+      joinLike(home, "Library/Application Support/org.qutty.Qutty"),
+      joinLike(home, "Library/Application Support/Qutty"),
+      joinLike(home, "Library/Application Support/dev.brainwires.qutty"),
+    ];
+  }
+  if (os === "windows") {
+    const appData = opts?.appData?.trim() || Deno.env.get("APPDATA")?.trim() ||
+      joinLike(home, "AppData/Roaming");
+    return [
+      joinLike(appData, "org.qutty.Qutty"),
+      joinLike(appData, "Qutty"),
+    ];
+  }
+  const xdgData = opts?.xdgDataHome?.trim() ||
+    Deno.env.get("XDG_DATA_HOME")?.trim() ||
+    joinLike(home, ".local/share");
+  return [
+    joinLike(xdgData, "org.qutty.Qutty"),
+    joinLike(xdgData, "qutty"),
+  ];
+}
+
 /** Locate Qutty's local Whisper model path (`<app support>/models/ggml-base.en-q5_1.bin`). */
-function findWhisperModelPath(): string | null {
-  const home = defaultHomeDir();
+export function findWhisperModelPath(opts?: {
+  os?: string;
+  homeDir?: string;
+  xdgDataHome?: string;
+  appData?: string;
+}): string | null {
   const file = WHISPER_BASE_EN.file;
-  const candidates = Deno.build.os === "darwin"
-    ? [
-      joinLike(home, `Library/Application Support/Qutty/models/${file}`),
-      joinLike(
-        home,
-        `Library/Application Support/dev.brainwires.qutty/models/${file}`,
-      ),
-    ]
-    : Deno.build.os === "windows"
-    ? [joinLike(home, `AppData/Roaming/Qutty/models/${file}`)]
-    : [joinLike(home, `.local/share/qutty/models/${file}`)];
-  for (const p of candidates) {
-    if (fileExists(p)) return p;
+  for (const dir of wakeAppSupportDirs(opts)) {
+    const candidate = joinLike(dir, `models/${file}`);
+    if (fileExists(candidate)) return candidate;
   }
   return null;
 }
 
 /** Open the bundled native `rullama-audio-ffi` library if present. */
 function openAudioLib(): AudioLib | null {
-  const home = defaultHomeDir();
-  const supportDir = Deno.build.os === "darwin"
-    ? joinLike(home, "Library/Application Support/Qutty")
-    : Deno.build.os === "windows"
-    ? joinLike(home, "AppData/Roaming/Qutty")
-    : joinLike(home, ".local/share/qutty");
   let bundled: string | null = null;
   try {
     bundled = bundledLibraryPath(AUDIO_LIB_NAME);
   } catch { /* standalone without runtime bundle metadata */ }
-  const candidates = audioLibCandidates({
-    os: Deno.build.os,
-    env: Deno.env.get("QUTTY_AUDIO_LIB") || undefined,
-    bundled,
-    appSupportDir: supportDir,
-  });
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (const supportDir of wakeAppSupportDirs()) {
+    for (
+      const path of audioLibCandidates({
+        os: Deno.build.os,
+        env: Deno.env.get("QUTTY_AUDIO_LIB") || undefined,
+        bundled,
+        appSupportDir: supportDir,
+      })
+    ) {
+      if (!seen.has(path)) {
+        seen.add(path);
+        candidates.push(path);
+      }
+    }
+  }
   for (const path of candidates) {
     if (!fileExists(path)) continue;
     try {

@@ -19,7 +19,7 @@ export function errno(): number {
   return fs.errno();
 }
 
-/** Create the directory `path` (its parent must exist); an existing one is fine (left alone). The
+/** Create the directory `path` (and missing parents); an existing one is fine (left alone). The
  * mode applies on macOS and Linux and is ignored on Windows. */
 export function ensureDir(path: string, mode: number): void {
   fs.ensureDir(path, mode);

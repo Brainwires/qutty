@@ -21,11 +21,16 @@ import {
 } from "../lib/agent/schedules.ts";
 import { resolveProgram } from "./pty.ts";
 import { defaultQuttyConfigDir, writeJsonAtomicSync } from "./rag.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
+import { removeFile } from "./os/remove.ts";
+import { isGuiAppBundleBinary } from "./wake-daemon.ts";
 import type {
   BackgroundSchedulerStatus,
   OsDaemonStatus,
 } from "../lib/agent/tools-client.ts";
 
+export const SCHEDULER_TICK_ARG = "--qutty-scheduler-tick";
+const enc = new TextEncoder();
 const dec = new TextDecoder();
 const MAX_TASK_OUTPUT_CHARS = 4_000;
 const TASK_TIMEOUT_MS = 10 * 60_000;
@@ -241,6 +246,13 @@ export class QuttyBackgroundScheduler {
     } catch { /* not supported in all contexts */ }
   }
 
+  /** Start the in-process ticker immediately if at least one persisted schedule is enabled. */
+  startIfEnabled(intervalMs = 30_000): boolean {
+    if (!this.#state.tasks.some((t) => t.enabled)) return false;
+    this.start(intervalMs);
+    return true;
+  }
+
   stop(): void {
     if (!this.#timer) return;
     clearInterval(this.#timer);
@@ -323,6 +335,19 @@ export class QuttyBackgroundScheduler {
       state: this.#state,
     };
   }
+}
+
+/** Run a single headless scheduler tick (used by `--qutty-scheduler-tick` CLI invocations). */
+export async function runHeadlessSchedulerTick(opts?: {
+  filePath?: string;
+  runner?: HeadlessTaskRunner;
+  nowMs?: number;
+}): Promise<ScheduleRunRecord[]> {
+  const scheduler = new QuttyBackgroundScheduler({
+    ...(opts?.filePath ? { filePath: opts.filePath } : {}),
+    ...(opts?.runner ? { runner: opts.runner } : {}),
+  });
+  return await scheduler.tick(opts?.nowMs ?? Date.now());
 }
 
 function xmlEscape(s: string): string {
@@ -435,9 +460,46 @@ function existsSync(path: string): boolean {
   }
 }
 
+/**
+ * Auto-heal any legacy macOS scheduler LaunchAgent plist that pointed directly at a
+ * `.app/Contents/MacOS/` GUI bundle binary (which caused launchd to relaunch Qutty's GUI
+ * every 60 seconds). Returns true if a broken plist was found and removed.
+ */
+export async function cleanupBrokenSchedulerLaunchAgent(opts?: {
+  homeDir?: string;
+  skipOsActivation?: boolean;
+}): Promise<boolean> {
+  if (!opts?.homeDir && Deno.build.os !== "darwin") return false;
+  const home = opts?.homeDir?.trim() || Deno.env.get("HOME") ||
+    Deno.env.get("USERPROFILE") || ".";
+  const plistPath = daemonUnitPaths("macos", home)[0];
+  let content: string;
+  try {
+    content = Deno.readTextFileSync(plistPath);
+  } catch {
+    return false;
+  }
+  if (!isGuiAppBundleBinary(content)) {
+    return false;
+  }
+  if (!opts?.skipOsActivation && !opts?.homeDir) {
+    try {
+      await new Deno.Command("launchctl", {
+        args: ["unload", "-w", plistPath],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).output();
+    } catch { /* ignore */ }
+  }
+  removeFile(plistPath);
+  return true;
+}
+
 export function osSchedulerDaemonStatus(opts?: {
   homeDir?: string;
   platform?: "macos" | "linux" | "windows";
+  programPath?: string;
 }): OsDaemonStatus {
   const platform = opts?.platform ?? daemonPlatform();
   const home = opts?.homeDir?.trim() || Deno.env.get("HOME") ||
@@ -453,16 +515,22 @@ export function osSchedulerDaemonStatus(opts?: {
         "In-process background ticker runs while Qutty stays in the system tray.",
     };
   }
+  const currentProgram = opts?.programPath ?? Deno.execPath();
+  const guiBundleBlocked = platform === "macos" &&
+    (opts?.programPath !== undefined || !opts?.homeDir) &&
+    isGuiAppBundleBinary(currentProgram);
   const installed = unitPaths.length > 0 && unitPaths.every(existsSync);
   return {
     platform,
-    supported: true,
+    supported: !guiBundleBlocked,
     installed,
     unitPaths,
     detail: installed
       ? platform === "macos"
         ? "macOS launchd LaunchAgent installed"
         : "Linux systemd --user timer installed"
+      : guiBundleBlocked
+      ? "In-process background ticker runs while Qutty is open (packaged macOS .app cannot run as a headless LaunchAgent)"
       : "Not installed (in-process background ticker active while Qutty runs)",
   };
 }
@@ -478,16 +546,33 @@ export async function installOsSchedulerDaemon(opts?: {
     Deno.env.get("USERPROFILE") || ".";
   const logDir = joinLike(defaultQuttyConfigDir(), "logs");
   const programPath = opts?.programPath ?? Deno.execPath();
-  const args = ["--qutty-scheduler-tick"];
+  const args = [SCHEDULER_TICK_ARG];
   const unitPaths = daemonUnitPaths(platform, home);
   if (platform === "windows") {
     return osSchedulerDaemonStatus({ homeDir: home, platform });
   }
 
-  Deno.mkdirSync(logDir, { recursive: true });
+  // Never register a macOS `.app` GUI bundle executable as a LaunchAgent — launching it every
+  // 60 seconds boots the Cocoa GUI shell and relaunches Qutty in an infinite loop.
+  if (platform === "macos" && isGuiAppBundleBinary(programPath)) {
+    await cleanupBrokenSchedulerLaunchAgent({
+      homeDir: opts?.homeDir,
+      skipOsActivation: opts?.skipOsActivation,
+    });
+    return {
+      platform,
+      supported: false,
+      installed: false,
+      unitPaths,
+      detail:
+        "In-process background ticker runs while Qutty is open (packaged macOS .app cannot run as a headless LaunchAgent)",
+    };
+  }
+
+  ensureDir(logDir, 0o755);
   for (const p of unitPaths) {
     const dir = parentDir(p);
-    if (dir) Deno.mkdirSync(dir, { recursive: true });
+    if (dir) ensureDir(dir, 0o755);
   }
 
   if (platform === "macos") {
@@ -496,7 +581,7 @@ export async function installOsSchedulerDaemon(opts?: {
       args,
       logDir,
     });
-    Deno.writeTextFileSync(unitPaths[0], plist);
+    writeFileAtomic(unitPaths[0], enc.encode(plist), 0o644);
     if (!opts?.skipOsActivation && !opts?.homeDir) {
       try {
         await new Deno.Command("launchctl", {
@@ -513,8 +598,8 @@ export async function installOsSchedulerDaemon(opts?: {
       args,
       logDir,
     });
-    Deno.writeTextFileSync(unitPaths[0], service);
-    Deno.writeTextFileSync(unitPaths[1], timer);
+    writeFileAtomic(unitPaths[0], enc.encode(service), 0o644);
+    writeFileAtomic(unitPaths[1], enc.encode(timer), 0o644);
     if (!opts?.skipOsActivation && !opts?.homeDir) {
       try {
         await new Deno.Command("systemctl", {
@@ -566,9 +651,7 @@ export async function uninstallOsSchedulerDaemon(opts?: {
     } catch { /* ignore */ }
   }
   for (const p of unitPaths) {
-    try {
-      Deno.removeSync(p);
-    } catch { /* already gone */ }
+    removeFile(p);
   }
   return osSchedulerDaemonStatus({ homeDir: home, platform });
 }

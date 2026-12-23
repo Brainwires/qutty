@@ -323,6 +323,9 @@ export default {
     //   key brain (lib/companion/anthropic-provider.ts: api.anthropic.com). Nothing else is
     //   reachable, and none of the three cloud hosts is called unless the user picked it and saved
     //   a key.
+    // - netListen: opt-in Qutty Remote host (`desktop/qutty-remote.ts`, OFF by default) binds
+    //   0.0.0.0 when enabled for LAN/Tailscale pairing. Direction-split `--allow-net-listen`
+    //   grants bind only and never widens outbound `netConnect`.
     // The Whisper model download runs `curl` in a hidden PTY, so no `net` for it either.
     extraPermissions: {
       run: ["*"],
@@ -332,6 +335,9 @@ export default {
         "api.deepgram.com",
         "api.elevenlabs.io",
         "api.anthropic.com",
+      ],
+      netListen: [
+        "0.0.0.0",
       ],
     },
   },

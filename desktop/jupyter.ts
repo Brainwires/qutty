@@ -30,7 +30,6 @@ import { KernelSessionManager, resolveKernelKind } from "./jupyter-kernels.ts";
 
 const dec = new TextDecoder();
 const enc = new TextEncoder();
-const IS_WINDOWS = Deno.build.os === "windows";
 const MAX_NOTEBOOK_BYTES = 16 * 1024 * 1024;
 const MAX_SCANNED_NOTEBOOKS = 40;
 
@@ -256,29 +255,27 @@ export class JupyterService {
     }
   }
 
-  async saveNotebook(
+  saveNotebook(
     path: string,
     content: string,
   ): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
     const p = path.trim();
     if (!p.toLowerCase().endsWith(".ipynb")) {
-      return { ok: false, error: "Notebook path must end with .ipynb." };
+      return Promise.resolve({
+        ok: false,
+        error: "Notebook path must end with .ipynb.",
+      });
     }
     const check = parseNotebook(content);
-    if (!check.ok) return { ok: false, error: check.error };
+    if (!check.ok) return Promise.resolve({ ok: false, error: check.error });
     try {
-      const bytes = enc.encode(content);
-      if (IS_WINDOWS) {
-        await Deno.writeFile(p, bytes);
-      } else {
-        writeFileAtomic(p, bytes, 0o644);
-      }
-      return { ok: true, path: p };
+      writeFileAtomic(p, enc.encode(content), 0o644);
+      return Promise.resolve({ ok: true, path: p });
     } catch (e) {
-      return {
+      return Promise.resolve({
         ok: false,
         error: e instanceof Error ? e.message : String(e),
-      };
+      });
     }
   }
 

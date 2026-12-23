@@ -84,6 +84,7 @@ import {
   userBinDirs,
 } from "../lib/launcher.ts";
 import { envKey, homeDir, mergeEnv, pathDelimiter } from "./os/env.ts";
+import { privateUserDir } from "./hub-socket.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
 import {
   AUTO_INJECT_FILES,
@@ -370,29 +371,30 @@ function darwinLibc() {
 const encoder = new TextEncoder();
 const cstr = (s: string) => encoder.encode(`${s}\0`);
 
-let cachedInjectDir: string | null | undefined;
+let cachedInjectDir: Promise<string | null> | undefined;
 
-/** Materialize Qutty's zero-config POSIX shell integration scripts once into a temp dir. */
-function ensureAutoInjectDir(): string | null {
+/**
+ * Materialize Qutty's zero-config POSIX shell integration scripts once inside the verified
+ * uid-owned `0o700` non-symlink private user folder (`privateUserDir()`).
+ */
+function ensureAutoInjectDir(): Promise<string | null> {
   if (cachedInjectDir !== undefined) return cachedInjectDir;
-  try {
-    const baseTmp = (Deno.env.get("TMPDIR") || "/tmp").replace(/\/+$/, "");
-    const user = (Deno.env.get("USER") || "user").replace(
-      /[^A-Za-z0-9_-]/g,
-      "",
-    );
-    const root = `${baseTmp}/qutty-shell-inject-${user}`;
-    ensureDir(root, 0o700);
-    for (const [rel, content] of Object.entries(AUTO_INJECT_FILES)) {
-      const full = `${root}/${rel}`;
-      const dir = full.slice(0, full.lastIndexOf("/"));
-      ensureDir(dir, 0o700);
-      writeFileAtomic(full, encoder.encode(content), 0o600);
+  cachedInjectDir = (async () => {
+    try {
+      const base = await privateUserDir();
+      const root = `${base}/shell-inject`;
+      ensureDir(root, 0o700);
+      for (const [rel, content] of Object.entries(AUTO_INJECT_FILES)) {
+        const full = `${root}/${rel}`;
+        const dir = full.slice(0, full.lastIndexOf("/"));
+        ensureDir(dir, 0o700);
+        writeFileAtomic(full, encoder.encode(content), 0o600);
+      }
+      return root;
+    } catch {
+      return null;
     }
-    cachedInjectDir = root;
-  } catch {
-    cachedInjectDir = null;
-  }
+  })();
   return cachedInjectDir;
 }
 
@@ -617,13 +619,20 @@ export async function logInstall(
     command: entry.command,
     result: entry.result.slice(0, MAX_INSTALL_RESULT),
   };
-  await Deno.mkdir(path.slice(0, path.lastIndexOf("/")) || "/", {
-    recursive: true,
-  });
-  await Deno.writeTextFile(path, `${JSON.stringify(line)}\n`, {
-    append: true,
-    mode: 0o600,
-  });
+  const dir = path.slice(
+    0,
+    Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")),
+  );
+  if (dir) ensureDir(dir, 0o700);
+  let existing = "";
+  try {
+    existing = await Deno.readTextFile(path);
+  } catch { /* first entry */ }
+  writeFileAtomic(
+    path,
+    encoder.encode(`${existing}${JSON.stringify(line)}\n`),
+    0o600,
+  );
 }
 
 /**
@@ -1044,7 +1053,7 @@ export class PtyHost {
       !IS_WINDOWS && args.program === undefined && !sandboxed &&
       args.shellAutoInject !== false
     ) {
-      const injectRoot = ensureAutoInjectDir();
+      const injectRoot = await ensureAutoInjectDir();
       if (injectRoot) {
         const patch = shellAutoInjectEnv(shell, injectRoot, env);
         if (patch) env = mergeEnv(env, patch);

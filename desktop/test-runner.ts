@@ -13,6 +13,7 @@ import {
   startProcess,
 } from "./run-command.ts";
 import { homeDir, hostOs } from "./os/env.ts";
+import { removeTree } from "./os/remove.ts";
 import { isAbsolutePath, joinLike } from "../lib/os-path.ts";
 import {
   type CoverageSummary,
@@ -406,9 +407,7 @@ export class TestRunnerService {
     } finally {
       if (covTempDir) {
         try {
-          await Deno.remove(joinLike(cleanCwd, covTempDir), {
-            recursive: true,
-          });
+          await removeTree(joinLike(cleanCwd, covTempDir));
         } catch {
           // ignore cleanup failure
         }

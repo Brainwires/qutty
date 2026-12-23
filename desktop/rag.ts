@@ -6,6 +6,7 @@
 // `~/.config/qutty/rag-index.json` (or `%APPDATA%/qutty/rag-index.json`).
 
 import { joinLike, parentDir } from "../lib/os-path.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
 import {
   addDocumentToRagIndex,
   EMPTY_RAG_INDEX,
@@ -21,6 +22,7 @@ import type { RagToolHost } from "../lib/hub/tools.ts";
 import type { RagStatsSummary } from "../lib/agent/tools-client.ts";
 
 const MAX_IMPORT_BYTES = 2 * 1024 * 1024; // 2 MiB per local file
+const enc = new TextEncoder();
 
 /** Resolve Qutty's per-user config directory across macOS, Linux, and Windows. */
 export function defaultQuttyConfigDir(): string {
@@ -35,24 +37,14 @@ export function defaultQuttyConfigDir(): string {
   return joinLike(home, ".config/qutty");
 }
 
-/** Cross-platform atomic JSON write (temp file + rename). */
+/** Cross-platform atomic JSON write via FFI (`0o700` dir, `0o600` file, no `--allow-write`). */
 export function writeJsonAtomicSync(filePath: string, value: unknown): void {
   const dir = parentDir(filePath);
   if (dir) {
-    Deno.mkdirSync(dir, { recursive: true });
+    ensureDir(dir, 0o700);
   }
   const payload = JSON.stringify(value, null, 2) + "\n";
-  const tmp = `${filePath}.tmp.${crypto.randomUUID().slice(0, 8)}`;
-  Deno.writeTextFileSync(tmp, payload);
-  try {
-    Deno.renameSync(tmp, filePath);
-  } catch {
-    // Fallback on filesystems where cross-rename fails.
-    Deno.writeTextFileSync(filePath, payload);
-    try {
-      Deno.removeSync(tmp);
-    } catch { /* ignore */ }
-  }
+  writeFileAtomic(filePath, enc.encode(payload), 0o600);
 }
 
 function inferMimeType(filePath: string): string {

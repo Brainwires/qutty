@@ -4,6 +4,7 @@
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import { join } from "@std/path";
 import { ensureDir, renamePath, writeFileAtomic } from "../desktop/libc.ts";
+import { removeTree } from "../desktop/os/remove.ts";
 import * as win32fs from "../desktop/os/fs-win32.ts";
 import {
   moveToRecycleBin,
@@ -53,6 +54,69 @@ Deno.test(
       assertThrows(() =>
         writeFileAtomic(join(root, "no", "such", "x"), bytes("x"), 0o600)
       );
+
+      // Recursive ensureDir creates nested parents in one call.
+      const nested = join(root, "deep", "nested", "folder");
+      ensureDir(nested, 0o700);
+      assert((await Deno.stat(nested)).isDirectory);
+
+      // removeTree removes nested directories and never follows symlinks into outside folders.
+      const outside = join(root, "outside");
+      ensureDir(outside, 0o700);
+      const keep = join(outside, "keep.txt");
+      writeFileAtomic(keep, bytes("keep"), 0o600);
+      writeFileAtomic(join(nested, "leaf.txt"), bytes("leaf"), 0o600);
+      if (Deno.build.os !== "windows") {
+        await Deno.symlink(outside, join(nested, "link-outside"));
+      }
+      await removeTree(join(root, "deep"));
+      assertEquals(await Deno.readTextFile(keep), "keep");
+      await Deno.stat(join(root, "deep")).then(
+        () => {
+          throw new Error("expected deep to be removed");
+        },
+        () => {},
+      );
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+);
+
+Deno.test(
+  "fs-posix: writeFileAtomic enforces exact mode via fchmod, cleans up temp files, and does not follow target symlinks",
+  { ...opts, ignore: Deno.build.os === "windows" },
+  async () => {
+    const root = await Deno.makeTempDir({ prefix: "qutty-posix-atomic-" });
+    try {
+      // Exact mode (0o600) is enforced regardless of umask.
+      const secret = join(root, "secret.json");
+      writeFileAtomic(secret, bytes('{"ok":true}'), 0o600);
+      const st = await Deno.lstat(secret);
+      assertEquals((st.mode ?? 0) & 0o777, 0o600);
+
+      // Failed rename (target is a directory -> EISDIR) must unlink the random temp file.
+      const dirTarget = join(root, "existing-dir");
+      ensureDir(dirTarget, 0o700);
+      assertThrows(() => writeFileAtomic(dirTarget, bytes("nope"), 0o600));
+      const remaining = await names(root);
+      assertEquals(
+        remaining.filter((n) => n.endsWith(".tmp")),
+        [],
+        `leaked temp files: ${remaining.join(", ")}`,
+      );
+
+      // Target symlink is atomically replaced without modifying the pointed-to file.
+      const victim = join(root, "victim.txt");
+      writeFileAtomic(victim, bytes("untouched"), 0o600);
+      const link = join(root, "target-link");
+      await Deno.symlink(victim, link);
+      writeFileAtomic(link, bytes("replaced"), 0o600);
+      assertEquals(await Deno.readTextFile(victim), "untouched");
+      assertEquals(await Deno.readTextFile(link), "replaced");
+      const linkStat = await Deno.lstat(link);
+      assertEquals(linkStat.isSymlink, false);
+      assertEquals((linkStat.mode ?? 0) & 0o777, 0o600);
     } finally {
       await Deno.remove(root, { recursive: true });
     }

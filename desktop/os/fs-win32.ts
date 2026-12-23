@@ -48,6 +48,7 @@ const INVALID_HANDLE = 0xffff_ffff_ffff_ffffn;
 /** The largest single WriteFile (its length is a DWORD; stay well under it). */
 const MAX_CHUNK = 1 << 30;
 
+const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_SHARING_VIOLATION = 32;
 const ERROR_LOCK_VIOLATION = 33;
@@ -63,9 +64,22 @@ export function errno(): number {
   return kernel32().GetLastError();
 }
 
-/** `CreateDirectoryW(path)`; an existing directory is fine. `mode` is ignored on Windows. */
+/** `CreateDirectoryW(path)`, creating missing parents; an existing directory is fine. `mode` is ignored on Windows. */
 export function ensureDir(path: string, _mode: number): void {
-  kernel32().CreateDirectoryW(wideString(path), null);
+  const clean = path.replace(/[\\/]+$/, "");
+  if (!clean || /^[A-Za-z]:$/.test(clean)) return;
+  const k = kernel32();
+  if (k.CreateDirectoryW(wideString(clean), null) !== 0) return;
+  if (k.GetLastError() === ERROR_PATH_NOT_FOUND) {
+    const sep = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+    if (sep > 0) {
+      const parent = clean.slice(0, sep);
+      if (!/^\\\\[^\\]+$/.test(parent)) {
+        ensureDir(parent, _mode);
+        k.CreateDirectoryW(wideString(clean), null);
+      }
+    }
+  }
 }
 
 /** A handle that failed: null or `INVALID_HANDLE_VALUE`. */
@@ -107,7 +121,7 @@ export function writeFileAtomic(
   _mode: number,
 ): void {
   const k = kernel32();
-  const tmp = `${path}.${Deno.pid}.tmp`;
+  const tmp = `${path}.${Deno.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
   const wtmp = wideString(tmp);
   const h = k.CreateFileW(
     wtmp,

@@ -177,6 +177,9 @@
         "api.deepgram.com",
         "api.elevenlabs.io",
         "api.anthropic.com"
+      ],
+      "netListen": [
+        "0.0.0.0"
       ]
     }
   },

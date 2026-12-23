@@ -57,15 +57,8 @@ export async function ensureConfigFile(
   const sep = IS_WINDOWS ? "\\" : "/";
   const dir = path.slice(0, path.lastIndexOf(sep));
   try {
-    if (IS_WINDOWS) {
-      await Deno.mkdir(dir, { recursive: true });
-      await Deno.writeTextFile(path, starterContent);
-    } else {
-      const parent = dir.slice(0, dir.lastIndexOf("/"));
-      if (parent) ensureDir(parent, 0o755);
-      ensureDir(dir, 0o755);
-      writeFileAtomic(path, new TextEncoder().encode(starterContent), 0o644);
-    }
+    if (dir) ensureDir(dir, 0o755);
+    writeFileAtomic(path, new TextEncoder().encode(starterContent), 0o644);
   } catch {
     return current;
   }

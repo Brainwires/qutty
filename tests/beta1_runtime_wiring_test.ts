@@ -13,11 +13,14 @@ import {
 } from "../desktop/remote-client.ts";
 import {
   buildHeadlessHarnessCommand,
+  cleanupBrokenSchedulerLaunchAgent,
   installOsSchedulerDaemon,
   osSchedulerDaemonStatus,
   QuttyBackgroundScheduler,
   renderLinuxSystemdUnits,
   renderMacosLaunchAgentPlist,
+  runHeadlessSchedulerTick,
+  SCHEDULER_TICK_ARG,
   uninstallOsSchedulerDaemon,
 } from "../desktop/scheduler.ts";
 import { handleRelayRequest } from "../tools/qutty-remote-relay/server.ts";
@@ -78,6 +81,10 @@ Deno.test("Private RAG disk store persists across reloads, imports files, and br
     const imported = await store.importFile(notePath, "qutty");
     assert(imported.ok);
     assertEquals(imported.doc.title, "architecture.md");
+    if (Deno.build.os !== "windows") {
+      const ragStat = await Deno.lstat(indexPath);
+      assertEquals((ragStat.mode ?? 0) & 0o777, 0o600);
+    }
 
     // Re-open from disk to prove persistence across restarts
     const reloaded = new DiskPrivateRagStore(indexPath);
@@ -177,6 +184,12 @@ Deno.test("MCP harness auto-sync preserves user servers and prunes disabled Qutt
     const claude1 = JSON.parse(
       await Deno.readTextFile(joinLike(home, ".claude.json")),
     );
+    if (Deno.build.os !== "windows") {
+      const claudeStat = await Deno.lstat(joinLike(home, ".claude.json"));
+      assertEquals((claudeStat.mode ?? 0) & 0o777, 0o600);
+      const codexStat = await Deno.lstat(joinLike(home, ".codex/config.toml"));
+      assertEquals((codexStat.mode ?? 0) & 0o777, 0o600);
+    }
     assert(claude1.mcpServers["user-custom"]);
     assertEquals(claude1.mcpServers.postgres.command, "npx");
     assertEquals(claude1.mcpServers["docs-http"].type, "http");
@@ -519,10 +532,85 @@ Deno.test("Headless background cron scheduler ticks, persists history, and gener
     const secondTick = await scheduler.tick(nineThirty + 15_000);
     assertEquals(secondTick.length, 0);
 
-    // Reload from disk to confirm history persisted
+    // Reload from disk to confirm history persisted and boot auto-start works
     const reloaded = new QuttyBackgroundScheduler({ filePath: schedFile });
     assertEquals(reloaded.state.history.length, 1);
     assertEquals(reloaded.state.tasks[0].lastStatus, "ok");
+    assertEquals(reloaded.status().running, false);
+    assertEquals(reloaded.startIfEnabled(), true);
+    assertEquals(reloaded.status().running, true);
+    reloaded.stop();
+    assertEquals(reloaded.status().running, false);
+
+    // Disabled-only schedule store must NOT start the ticker on boot
+    const emptySched = new QuttyBackgroundScheduler({
+      filePath: joinLike(dir, "empty-schedules.json"),
+    });
+    assertEquals(emptySched.startIfEnabled(), false);
+    assertEquals(emptySched.status().running, false);
+
+    // Headless single-shot `--qutty-scheduler-tick` helper executes due tasks without a timer
+    assertEquals(SCHEDULER_TICK_ARG, "--qutty-scheduler-tick");
+    const headlessRan: string[] = [];
+    const nextDayNineThirty = new Date(2026, 11, 22, 9, 30, 0, 0).getTime();
+    const headlessRecords = await runHeadlessSchedulerTick({
+      filePath: schedFile,
+      nowMs: nextDayNineThirty,
+      runner: (task) => {
+        headlessRan.push(task.id);
+        return Promise.resolve({ ok: true, summary: "Headless OK" });
+      },
+    });
+    assertEquals(headlessRecords.length, 1);
+    assertEquals(headlessRan, ["sched-1"]);
+
+    // Packaged macOS `.app` GUI bundle binary must NEVER be registered as a LaunchAgent, and
+    // legacy broken scheduler plists are auto-healed.
+    const blockedMac = await installOsSchedulerDaemon({
+      homeDir: dir,
+      platform: "macos",
+      programPath: "/Applications/Qutty.app/Contents/MacOS/qutty",
+      skipOsActivation: true,
+    });
+    assertEquals(blockedMac.installed, false);
+    assertEquals(blockedMac.supported, false);
+    assertEquals(
+      osSchedulerDaemonStatus({
+        homeDir: dir,
+        platform: "macos",
+        programPath: "/Applications/Qutty.app/Contents/MacOS/qutty",
+      }).supported,
+      false,
+    );
+    const brokenSchedPlist = joinLike(
+      dir,
+      "Library/LaunchAgents/org.qutty.scheduler.plist",
+    );
+    await Deno.mkdir(joinLike(dir, "Library/LaunchAgents"), {
+      recursive: true,
+    });
+    await Deno.writeTextFile(
+      brokenSchedPlist,
+      renderMacosLaunchAgentPlist({
+        programPath: "/Applications/Qutty.app/Contents/MacOS/qutty",
+        args: [SCHEDULER_TICK_ARG],
+        logDir: joinLike(dir, "logs"),
+      }),
+    );
+    assertEquals(
+      await cleanupBrokenSchedulerLaunchAgent({
+        homeDir: dir,
+        skipOsActivation: true,
+      }),
+      true,
+    );
+    assertEquals(
+      await cleanupBrokenSchedulerLaunchAgent({
+        homeDir: dir,
+        skipOsActivation: true,
+      }),
+      false,
+    );
 
     // macOS plist & Linux systemd unit generation + temp-home install/uninstall
     const plist = renderMacosLaunchAgentPlist({

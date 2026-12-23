@@ -74,6 +74,11 @@ import {
   startWakeTriggerWatcher,
   WAKE_DAEMON_ARG,
 } from "./desktop/wake-daemon.ts";
+import {
+  cleanupBrokenSchedulerLaunchAgent,
+  runHeadlessSchedulerTick,
+  SCHEDULER_TICK_ARG,
+} from "./desktop/scheduler.ts";
 import { emitWakeTrigger } from "./desktop/voice.ts";
 import { sharedTileApiServer } from "./desktop/tile-api.ts";
 
@@ -81,6 +86,13 @@ import { sharedTileApiServer } from "./desktop/tile-api.ts";
 // Runs with zero GUI window and exits cleanly if another singleton listener is already active.
 if (Deno.args.includes(WAKE_DAEMON_ARG)) {
   await runStandaloneWakeDaemon();
+  Deno.exit(0);
+}
+
+// Headless single-shot OS scheduler tick (`qutty --qutty-scheduler-tick`).
+// Runs due scheduled tasks without launching the GUI window and exits cleanly.
+if (Deno.args.includes(SCHEDULER_TICK_ARG)) {
+  await runHeadlessSchedulerTick();
   Deno.exit(0);
 }
 
@@ -117,9 +129,10 @@ if (!app.sidecarChild) {
   // `session` extension follows the windows opened from now on, these were open before.
   for (const w of app.windows.list()) focusKeeper.follow(w.id, w.window);
   trayMode.install(app, workspaces);
-  // Auto-heal any legacy macOS LaunchAgent plist that pointed at the packaged `.app` binary
+  // Auto-heal any legacy macOS LaunchAgent plists that pointed at the packaged `.app` binary
   // (which caused launchd to relaunch Qutty in a loop).
   void cleanupBrokenWakeLaunchAgent().catch(() => {});
+  void cleanupBrokenSchedulerLaunchAgent().catch(() => {});
   // Singleton main-process wake listener & trigger watcher: shares ONE mic listener across all
   // Qutty windows and delivers each wake trigger once without ever respawning Qutty after quit.
   const handleWakeTrigger = (ev: Parameters<typeof emitWakeTrigger>[0]) => {

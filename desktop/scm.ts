@@ -864,7 +864,6 @@ export class ScmService {
             if (candidates.length >= 200) break;
           }
         }
-        const isWin = hostOs === "windows";
         const MAX_COPY_BYTES = 10 * 1024 * 1024;
         for (const rel of candidates) {
           try {
@@ -873,17 +872,13 @@ export class ScmService {
             if (!st.isFile || st.size > MAX_COPY_BYTES) continue;
             const dst = joinLike(req.path, rel);
             const dir = parentDir(dst);
-            if (dir) {
-              if (isWin) await Deno.mkdir(dir, { recursive: true });
-              else ensureDir(dir, 0o755);
-            }
+            if (dir) ensureDir(dir, 0o755);
             const bytes = await Deno.readFile(src);
-            if (isWin) await Deno.writeFile(dst, bytes);
-            else {writeFileAtomic(
-                dst,
-                bytes,
-                st.mode ? (st.mode & 0o777) : 0o644,
-              );}
+            writeFileAtomic(
+              dst,
+              bytes,
+              st.mode ? (st.mode & 0o777) : 0o644,
+            );
             copiedFiles.push(rel);
           } catch {
             // Skip unreadable or race-deleted files without failing worktree creation.

@@ -43,6 +43,8 @@ import { isAbsolutePath, isWindowsAbsolute, joinLike } from "../lib/os-path.ts";
 import type { RevertFs, RevertTarget } from "../lib/agent/changes.ts";
 import { ClaudeAgentAdapter, cliAuthStatus } from "./agent-claude.ts";
 import { CodexAgentAdapter } from "./agent-codex.ts";
+import { writeFileAtomic } from "./libc.ts";
+import { removeFile } from "./os/remove.ts";
 import { AcpAgentAdapter, acpProfileFor } from "./agent-acp.ts";
 import { AiderAgentAdapter } from "./agent-aider.ts";
 import { anthropicAgent, deferredOllamaAgent } from "./agent-inference.ts";
@@ -376,6 +378,8 @@ export async function claudeHistory(
   return [];
 }
 
+const revertEnc = new TextEncoder();
+
 /** The real file system for reverting an agent's changes (lib/agent/changes.ts). */
 export const revertFs: RevertFs = {
   read: (path) =>
@@ -383,8 +387,18 @@ export const revertFs: RevertFs = {
       if (e instanceof Deno.errors.NotFound) return null;
       throw e;
     }),
-  write: (path, content) => Deno.writeTextFile(path, content),
-  remove: (path) => Deno.remove(path),
+  write: async (path, content) => {
+    let mode = 0o644;
+    try {
+      const st = await Deno.stat(path);
+      if (st.mode !== null) mode = st.mode & 0o777;
+    } catch { /* new file */ }
+    writeFileAtomic(path, revertEnc.encode(content), mode);
+  },
+  remove: (path) => {
+    removeFile(path);
+    return Promise.resolve();
+  },
 };
 
 /** `agentRevert`'s input: the session and the files (each with what was accepted already). */
