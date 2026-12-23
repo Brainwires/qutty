@@ -34,6 +34,8 @@ export interface ApiFormField {
   value: string;
   kind: "text" | "file";
   enabled: boolean;
+  /** Opaque OS file-picker handle (required on desktop for `kind: "file"` uploads). */
+  fileHandle?: unknown;
 }
 
 export type ApiAssertionKind =

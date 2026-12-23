@@ -155,7 +155,7 @@ export interface AskAnswer {
 
 /** Who is on the other end of a hub connection (set by the socket it came through). */
 export type HubIdentity =
-  | { role: "tile"; tileId: string }
+  | { role: "tile"; tileId: string; sandbox?: boolean }
   | { role: "companion" };
 
 /** The tools every tile's agent gets. */
@@ -241,6 +241,7 @@ export function canCall(
   if ((TILE_TOOLS as readonly string[]).includes(tool)) return true;
   if (
     opts?.agentWebControl === true && identity.role === "tile" &&
+    identity.sandbox !== true &&
     (AGENT_WEB_TOOLS as readonly string[]).includes(tool)
   ) {
     return true;

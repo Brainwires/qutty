@@ -388,6 +388,9 @@ export function sftpArgv(
 
 /** Quote a path for an sftp command line (it splits on whitespace and honors `"` and `\`). */
 export function sftpQuote(path: string): string {
+  if (/[\r\n\0]/.test(path)) {
+    throw new Error("SFTP path must not contain newlines or NUL bytes");
+  }
   return `"${path.replace(/[\\"]/g, "\\$&")}"`;
 }
 
@@ -506,11 +509,20 @@ export function parseSftpListing(text: string): SshListing | undefined {
 // Download naming
 // ---------------------------------------------------------------------------------------------
 
-/** The last path component (`download` for the root or the home itself). */
+/** The last path component (`download` for root, home, traversal, or empty names). */
 export function remoteBaseName(remotePath: string): string {
-  const trimmed = remotePath.replace(/\/+$/, "");
-  const base = trimmed.slice(trimmed.lastIndexOf("/") + 1);
-  return base === "" || base === "~" ? "download" : base;
+  const trimmed = remotePath.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/);
+  const raw = parts[parts.length - 1] ?? "";
+  // Strip ASCII control characters and `:` (Windows drive letters / alternate data streams).
+  // deno-lint-ignore no-control-regex
+  const cleaned = raw.replace(/[\x00-\x1f\x7f:]/g, "").trim();
+  if (
+    cleaned === "" || cleaned === "~" || cleaned === "." || cleaned === ".."
+  ) {
+    return "download";
+  }
+  return cleaned;
 }
 
 /**

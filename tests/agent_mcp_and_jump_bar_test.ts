@@ -17,6 +17,7 @@ import {
   nextAttentionTile,
 } from "../lib/agent/jump-bar.ts";
 import type { AgentSummary } from "../app/use-agents.ts";
+import { classifyMcpToolResult } from "../lib/agent/mcp-result-view.ts";
 
 Deno.test("mcp-registry: parses args/env safely (strips QUTTY_*), sanitizes, and exports Claude/Codex configs", () => {
   assertEquals(
@@ -117,4 +118,80 @@ Deno.test("jump-bar: ranks needs > review and cycles focus", () => {
   assertEquals(nextAttentionTile(items, "t3")?.id, "t2");
   assertEquals(nextAttentionTile(items, "t2")?.id, "t1");
   assertEquals(nextAttentionTile(items, "t1")?.id, "t2");
+});
+
+Deno.test("C2 mcp-result-view: rejects dangerous SVG payloads and non-http(s) GitHub URLs", async () => {
+  // Valid standalone SVG is classified as svg.
+  const safeSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>';
+  assertEquals(classifyMcpToolResult("plot_svg", safeSvg).kind, "svg");
+
+  // Dangerous SVG vectors fall back to plain text.
+  const evilSvgs = [
+    '<svg><foreignObject><body onload="alert(1)"></body></foreignObject></svg>',
+    '<svg><iframe src="https://evil.test"></iframe></svg>',
+    "<svg><script>alert(1)</script></svg>",
+    '<svg><object data="javascript:alert(1)"></object></svg>',
+    '<svg><embed src="https://evil.test/x.swf"></embed></svg>',
+    "<svg/onload=alert(1)></svg>",
+    '<svg><a xlink:href="javascript:alert(1)"><text>x</text></a></svg>',
+    '<svg><image href="data:text/html,<script>alert(1)</script>"/></svg>',
+  ];
+  for (const payload of evilSvgs) {
+    assertEquals(
+      classifyMcpToolResult("plot_svg", payload).kind,
+      "text",
+      `expected plain text fallback for ${payload}`,
+    );
+    assertEquals(
+      classifyMcpToolResult("plot_svg", JSON.stringify({ svg: payload })).kind,
+      "text",
+      `expected wrapped JSON fallback for ${payload}`,
+    );
+  }
+
+  // GitHub card URLs: only http: and https: are accepted.
+  const ghGood = classifyMcpToolResult(
+    "get_pr",
+    JSON.stringify({
+      number: 42,
+      title: "Fix bug",
+      state: "open",
+      html_url: "https://github.com/org/repo/pull/42",
+    }),
+  );
+  assertEquals(ghGood.kind, "github");
+  if (ghGood.kind === "github") {
+    assertEquals(ghGood.url, "https://github.com/org/repo/pull/42");
+    assertEquals(ghGood.itemType, "pr");
+  }
+
+  for (
+    const badUrl of [
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "data:text/html,<h1>x</h1>",
+    ]
+  ) {
+    const ghBad = classifyMcpToolResult(
+      "get_issue",
+      JSON.stringify({
+        number: 7,
+        title: "Evil",
+        state: "open",
+        html_url: badUrl,
+      }),
+    );
+    assertEquals(ghBad.kind, "github");
+    if (ghBad.kind === "github") {
+      assertEquals(ghBad.url, undefined, `must drop unsafe URL ${badUrl}`);
+    }
+  }
+
+  // McpResultCard must never use dangerouslySetInnerHTML for SVG rendering.
+  const cardSrc = await Deno.readTextFile(
+    new URL("../app/mcp-result-card.tsx", import.meta.url),
+  );
+  assertEquals(cardSrc.includes("dangerouslySetInnerHTML"), false);
+  assert(cardSrc.includes("data:image/svg+xml;charset=utf-8,"));
 });

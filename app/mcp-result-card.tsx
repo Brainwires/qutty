@@ -109,11 +109,14 @@ export function McpResultCard(props: {
       </div>
 
       {result.kind === "svg" && (
-        <div
-          class="mcp-card-svg"
-          // Safe SVG verified by extractSafeSvg (no <script>, no inline event handlers).
-          dangerouslySetInnerHTML={{ __html: result.svg }}
-        />
+        <div class="mcp-card-svg">
+          <img
+            src={`data:image/svg+xml;charset=utf-8,${
+              encodeURIComponent(result.svg)
+            }`}
+            alt={result.title ?? "SVG output"}
+          />
+        </div>
       )}
 
       {result.kind === "ui-resource" && (

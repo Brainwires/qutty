@@ -319,3 +319,50 @@ Deno.test({
     }
   },
 });
+
+Deno.test({
+  name:
+    "C5 companion MCP config isolation: stored inside 0300 companion/ with random UUID name and cleaned on stop()",
+  ignore: posixOnly,
+  async fn() {
+    const f = await fixture({ localTransport: "tcp" });
+    const { hub, socketDir } = f;
+    try {
+      await hub.companion.start();
+      const dir = companionSocketDir(socketDir);
+      // Must live inside companion/ (not directly in socketDir).
+      assert(
+        hub.companion.mcpConfig.startsWith(`${dir}/mcp-`),
+        `expected mcpConfig inside ${dir}, got ${hub.companion.mcpConfig}`,
+      );
+      assert(hub.companion.mcpConfig.endsWith(".json"));
+      // Legacy predictable path in socketDir must NOT exist.
+      const legacyExists = await Deno.stat(`${socketDir}/companion-mcp.json`)
+        .then(() => true, () => false);
+      assertEquals(legacyExists, false);
+      // companion/ directory is 0300 (non-listable) and config file is 0600.
+      assertEquals((await Deno.stat(dir)).mode! & 0o777, 0o300);
+      assertEquals(
+        (await Deno.stat(hub.companion.mcpConfig)).mode! & 0o777,
+        0o600,
+      );
+      let listed = true;
+      try {
+        for await (const _ of Deno.readDir(dir)) break;
+      } catch {
+        listed = false;
+      }
+      assertEquals(listed, false, "companion/ must not be listable");
+      // Still directly readable by the process that knows the random filename.
+      const cfg = JSON.parse(await Deno.readTextFile(hub.companion.mcpConfig));
+      assert(cfg.mcpServers?.qutty);
+    } finally {
+      await f.dispose();
+      const gone = await Deno.stat(hub.companion.mcpConfig).then(
+        () => false,
+        () => true,
+      );
+      assert(gone, "stop() removes the randomized companion MCP config");
+    }
+  },
+});

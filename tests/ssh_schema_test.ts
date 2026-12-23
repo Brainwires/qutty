@@ -196,6 +196,21 @@ Deno.test("ssh schema: sshDownload", () => {
   bad("sshDownload", { ...ALIAS, remotePath: "/x", localDir: "" }, [
     "localDir",
   ]);
+  // C7: Reject newlines and NUL bytes in remotePath.
+  bad("sshDownload", { ...ALIAS, remotePath: "/tmp/a\n!id" }, ["remotePath"]);
+  bad("sshDownload", { ...ALIAS, remotePath: "/tmp/a\r!id" }, ["remotePath"]);
+  bad("sshDownload", { ...ALIAS, remotePath: "/tmp/a\0b" }, ["remotePath"]);
+});
+
+Deno.test("ssh schema: sshFileOp rejects newline and NUL injection in path", () => {
+  assertEquals(ok("sshFileOp", { ...ALIAS, op: "mkdir", path: "/tmp/ok" }), {
+    ...ALIAS,
+    op: "mkdir",
+    path: "/tmp/ok",
+  });
+  bad("sshFileOp", { ...ALIAS, op: "mkdir", path: '/tmp/a"\n!id' }, ["path"]);
+  bad("sshFileOp", { ...ALIAS, op: "remove", path: "/tmp/a\r!id" }, ["path"]);
+  bad("sshFileOp", { ...ALIAS, op: "remove", path: "/tmp/a\0b" }, ["path"]);
 });
 
 Deno.test("ssh schema: sshList", () => {

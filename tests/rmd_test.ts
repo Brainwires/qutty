@@ -777,3 +777,112 @@ Deno.test("RmdService: persists sessions and host passwords across restarts via 
     Deno.removeSync(tmp, { recursive: true });
   }
 });
+
+Deno.test("C8 RmdService security: blocks curl --config newline injection, validates session tokens, disables redirects, uses private temp dir", async () => {
+  const tmp = Deno.makeTempDirSync({ prefix: "qutty-rmd-sec-" });
+  const seenArgvs: string[][] = [];
+  let nextResponse =
+    '{"session":"bad\\"\\noutput = /tmp/pwned","username":"evil"}\n__QUTTY_HTTP_STATUS__:200';
+  const fakeRunner = {
+    run(_program: string, args: string[]) {
+      seenArgvs.push(args);
+      return Promise.resolve({ code: 0, out: nextResponse });
+    },
+  };
+  try {
+    // 1. Login rejects malicious server session token containing newlines/quotes.
+    const svc = new RmdService({
+      runner: fakeRunner,
+      find: () => Promise.resolve("/usr/bin/curl"),
+      tempDir: tmp,
+    });
+    await assertRejects(
+      () => svc.login({ username: "alice", password: "pw" }),
+      Error,
+      "invalid session token",
+    );
+    // Remote HTTPS call uses --proto =https and --max-redirs 0 (never -L).
+    assertEquals(seenArgvs[0].includes("-L"), false);
+    assertEquals(seenArgvs[0][seenArgvs[0].indexOf("--proto") + 1], "=https");
+    assertEquals(
+      seenArgvs[0][seenArgvs[0].indexOf("--max-redirs") + 1],
+      "0",
+    );
+
+    // 2. Loopback dev server allows =http,https while still disabling redirects.
+    nextResponse =
+      '{"session":"good_tok-1.2+3/4=","username":"alice"}\n__QUTTY_HTTP_STATUS__:200';
+    await svc.login({
+      serverUrl: "http://127.0.0.1:8080",
+      username: "alice",
+      password: "pw",
+    });
+    assertEquals(seenArgvs[1].includes("-L"), false);
+    assertEquals(
+      seenArgvs[1][seenArgvs[1].indexOf("--proto") + 1],
+      "=http,https",
+    );
+    assertEquals(
+      seenArgvs[1][seenArgvs[1].indexOf("--max-redirs") + 1],
+      "0",
+    );
+
+    // 3. Poisoned keychain session containing newlines is ignored by #loadSession().
+    const poisonedBag = new Map<string, string>([
+      [
+        `rmd:session:${DEFAULT_RMD_SERVER}`,
+        JSON.stringify({
+          token: 'tok"\nurl = "file:///etc/passwd',
+          username: "mallory",
+        }),
+      ],
+    ]);
+    const svcPoison = new RmdService({
+      runner: fakeRunner,
+      find: () => Promise.resolve("/usr/bin/curl"),
+      tempDir: tmp,
+      secrets: {
+        get: (k) => Promise.resolve(poisonedBag.get(k) ?? null),
+        set: () => Promise.resolve(),
+        delete: () => Promise.resolve(),
+      },
+    });
+    assertEquals((await svcPoison.session()).signedIn, false);
+    await assertRejects(() => svcPoison.devices(), Error, "Not signed in");
+
+    // 4. curlQuote itself rejects newlines/NULs (e.g. malicious tempDir/bodyPath).
+    const svcBadDir = new RmdService({
+      runner: fakeRunner,
+      find: () => Promise.resolve("/usr/bin/curl"),
+      tempDir: `${tmp}\noutput = /tmp/pwned`,
+    });
+    await assertRejects(
+      () => svcBadDir.login({ username: "alice", password: "pw" }),
+      Error,
+      "newlines",
+    );
+
+    // 5. Default tempDir (omitted) uses privateUserDir() (not bare /tmp).
+    let seenCfgPath = "";
+    const svcDefaultDir = new RmdService({
+      runner: {
+        run(_p, args) {
+          seenCfgPath = args[args.indexOf("--config") + 1] ?? "";
+          return Promise.resolve({
+            code: 0,
+            out:
+              '{"session":"clean_token","username":"bob"}\n__QUTTY_HTTP_STATUS__:200',
+          });
+        },
+      },
+      find: () => Promise.resolve("/usr/bin/curl"),
+    });
+    await svcDefaultDir.login({ username: "bob", password: "pw" });
+    assert(
+      seenCfgPath.includes("qutty-"),
+      `expected config in private user dir, got ${seenCfgPath}`,
+    );
+  } finally {
+    Deno.removeSync(tmp, { recursive: true });
+  }
+});

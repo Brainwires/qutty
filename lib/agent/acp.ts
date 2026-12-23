@@ -134,6 +134,83 @@ const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
 /** ACP's "authentication required". */
 export const ACP_AUTH_REQUIRED = -32000;
+/** JSON-RPC server error for denied filesystem operations. */
+const PERMISSION_DENIED = -32001;
+/** Maximum bytes `fs/read_text_file` will return (2 MiB). */
+export const MAX_ACP_READ_BYTES = 2 * 1024 * 1024;
+
+const utf8Encoder = new TextEncoder();
+const WIN_ABS = /^([A-Za-z]:)([\\/].*)$/;
+
+function isWindowsPath(p: string): boolean {
+  return WIN_ABS.test(p);
+}
+
+function normalizeLexical(raw: string): string {
+  const win = WIN_ABS.exec(raw);
+  const sep = win ? "\\" : "/";
+  const prefix = win ? `${win[1]}\\` : "/";
+  const rest = win ? win[2] : raw;
+  const parts: string[] = [];
+  for (const seg of rest.split(/[\\/]+/)) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length > 0) parts.pop();
+      continue;
+    }
+    parts.push(seg);
+  }
+  return parts.length === 0 ? prefix : `${prefix}${parts.join(sep)}`;
+}
+
+function parentLexical(norm: string): { parent: string; name: string } | null {
+  const win = WIN_ABS.exec(norm);
+  const root = win ? `${win[1]}\\` : "/";
+  if (norm === root) return null;
+  const sep = win ? "\\" : "/";
+  const idx = norm.lastIndexOf(sep);
+  if (idx < 0) return null;
+  const name = norm.slice(idx + 1);
+  const parent = idx <= root.length - 1 ? root : norm.slice(0, idx);
+  return { parent, name };
+}
+
+function isWithinDir(root: string, target: string): boolean {
+  const win = isWindowsPath(root) || isWindowsPath(target);
+  const norm = (p: string) => {
+    const s = p.replaceAll("\\", "/").replace(/\/+$/, "");
+    return win ? s.toLowerCase() : s;
+  };
+  const r = norm(root) || "/";
+  const t = norm(target) || "/";
+  if (t === r) return false;
+  return r === "/" ? t.startsWith("/") : t.startsWith(`${r}/`);
+}
+
+async function resolveCanonical(rawPath: string, fs: AcpFs): Promise<string> {
+  if (!fs.realPath) return normalizeLexical(rawPath);
+  try {
+    return await fs.realPath(rawPath);
+  } catch {
+    let cur = normalizeLexical(rawPath);
+    const tail: string[] = [];
+    while (true) {
+      const split = parentLexical(cur);
+      if (!split) break;
+      tail.unshift(split.name);
+      cur = split.parent;
+      try {
+        const realAncestor = await fs.realPath(cur);
+        const sep = isWindowsPath(realAncestor) ? "\\" : "/";
+        const base = realAncestor.replace(/[\\/]+$/, "");
+        return `${base}${sep}${tail.join(sep)}`;
+      } catch {
+        // Keep walking up to nearest existing ancestor.
+      }
+    }
+    throw new AcpError(INVALID_PARAMS, "path ancestor does not exist");
+  }
+}
 
 /** What {@linkcode acpAgentArgv} needs. */
 export interface AcpAgentConfig {
@@ -793,8 +870,10 @@ export function acpPlanText(entries: unknown): string | undefined {
 
 /** The text files the agent may ask the client for (absolute paths). */
 export interface AcpFs {
-  read(path: string): Promise<string>;
+  read(path: string, maxBytes?: number): Promise<string>;
   write(path: string, content: string): Promise<void>;
+  /** Resolve symlinks to a canonical absolute path (strongly recommended for real filesystems). */
+  realPath?(path: string): Promise<string>;
 }
 
 /** What the client needs. */
@@ -1092,14 +1171,20 @@ export class AcpClient {
     return acpSessionList(await this.request("session/list", { cwd }));
   }
 
+  /** Whether client-side `fs/*` capabilities are active for this session (never when sandboxed). */
+  #fsEnabled(): boolean {
+    return this.#opts.fs !== undefined && this.#spec?.sandbox !== true;
+  }
+
   /** `initialize`: the protocol version checked, what the agent can do kept. */
   async #initialize(): Promise<void> {
+    const fsEnabled = this.#fsEnabled();
     const init = await this.request("initialize", {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: {
         fs: {
-          readTextFile: this.#opts.fs !== undefined,
-          writeTextFile: this.#opts.fs !== undefined,
+          readTextFile: fsEnabled,
+          writeTextFile: fsEnabled,
         },
         terminal: false,
         // Question cards answer forms; sub-agents nest under their row.
@@ -1564,7 +1649,7 @@ export class AcpClient {
             outcome: await this.#permission(params),
           });
         case "fs/read_text_file":
-          if (this.#opts.fs) {
+          if (this.#fsEnabled()) {
             return await this.#answer(id, {
               content: await this.#readFile(params),
             });
@@ -1573,10 +1658,8 @@ export class AcpClient {
         case "elicitation/create":
           return await this.#answer(id, await this.#elicitation(params));
         case "fs/write_text_file":
-          if (this.#opts.fs) {
-            const path = this.#filePath(params);
-            await this.#opts.fs.write(path, str(params.content) ?? "");
-            this.#log(`fs/write_text_file ${path}`);
+          if (this.#fsEnabled()) {
+            await this.#writeFile(params);
             return await this.#answer(id, {});
           }
           break;
@@ -1600,15 +1683,76 @@ export class AcpClient {
 
   #filePath(params: Json): string {
     const path = str(params.path);
-    if (!path || !isAbsolutePath(path)) {
+    if (!path || path.includes("\0") || !isAbsolutePath(path)) {
       throw new AcpError(INVALID_PARAMS, "path must be an absolute path");
     }
     return path;
   }
 
-  /** `fs/read_text_file`: the file, or `limit` lines of it from line `line` (1-based). */
+  /** Resolve `params.path` canonically and enforce strict containment inside `spec.cwd`. */
+  async #containedPath(params: Json): Promise<string> {
+    const raw = this.#filePath(params);
+    const cwd = this.#spec?.cwd;
+    if (!cwd || !isAbsolutePath(cwd)) {
+      throw new AcpError(
+        PERMISSION_DENIED,
+        "cannot access files without an active workspace folder",
+      );
+    }
+    const fs = this.#opts.fs!;
+    let root: string;
+    try {
+      root = fs.realPath ? await fs.realPath(cwd) : normalizeLexical(cwd);
+    } catch {
+      throw new AcpError(
+        PERMISSION_DENIED,
+        "workspace folder cannot be resolved",
+      );
+    }
+    const canonical = await resolveCanonical(raw, fs);
+    if (!isWithinDir(root, canonical)) {
+      throw new AcpError(
+        PERMISSION_DENIED,
+        "path escapes the session workspace folder",
+      );
+    }
+    return canonical;
+  }
+
+  /** Effective write policy from the live ACP mode or session spec's permissionMode. */
+  #effectiveWritePolicy(): "plan" | "auto" | "ask" {
+    const mode = (
+      this.#mode ??
+        this.#spec?.agentMode ??
+        this.#spec?.permissionMode ??
+        "default"
+    ).toLowerCase();
+    if (mode === "plan" || this.#spec?.permissionMode === "plan") {
+      return "plan";
+    }
+    if (
+      mode === "acceptedits" ||
+      mode === "accept-edits" ||
+      mode === "accept_edits" ||
+      mode === "bypasspermissions" ||
+      mode === "bypass-permissions" ||
+      mode === "auto"
+    ) {
+      return "auto";
+    }
+    return "ask";
+  }
+
+  /** `fs/read_text_file`: strictly inside `cwd`, bounded to {@linkcode MAX_ACP_READ_BYTES}. */
   async #readFile(params: Json): Promise<string> {
-    const text = await this.#opts.fs!.read(this.#filePath(params));
+    const path = await this.#containedPath(params);
+    const text = await this.#opts.fs!.read(path, MAX_ACP_READ_BYTES);
+    if (utf8Encoder.encode(text).byteLength > MAX_ACP_READ_BYTES) {
+      throw new AcpError(
+        INVALID_PARAMS,
+        `file exceeds ${MAX_ACP_READ_BYTES} byte read limit`,
+      );
+    }
     const line = num(params.line);
     const limit = num(params.limit);
     if (line === undefined && limit === undefined) return text;
@@ -1616,6 +1760,29 @@ export class AcpClient {
     const from = Math.max(0, (line ?? 1) - 1);
     return lines.slice(from, limit !== undefined ? from + limit : undefined)
       .join("\n");
+  }
+
+  /** `fs/write_text_file`: strictly inside `cwd`, gated by permissionMode & `hooks.approve`. */
+  async #writeFile(params: Json): Promise<void> {
+    const path = await this.#containedPath(params);
+    const policy = this.#effectiveWritePolicy();
+    if (policy === "plan") {
+      throw new AcpError(
+        PERMISSION_DENIED,
+        "fs/write_text_file is not allowed in plan mode",
+      );
+    }
+    if (policy === "ask") {
+      const decision = await this.#opts.hooks.approve({
+        toolName: "Write",
+        input: { file_path: path },
+      });
+      if (decision === "deny") {
+        throw new AcpError(PERMISSION_DENIED, "Write denied by user");
+      }
+    }
+    await this.#opts.fs!.write(path, str(params.content) ?? "");
+    this.#log(`fs/write_text_file ${path}`);
   }
 
   /** `elicitation/create`: a form is a question card; anything else is declined. */

@@ -15,7 +15,8 @@ import { objectSchema, optStr, str } from "./schema.ts";
 import { type CommandRunner, helperRunner } from "./ollama.ts";
 import { findProgram } from "./run-command.ts";
 import { writeFileAtomic } from "./libc.ts";
-import { unlinkPath } from "./hub-socket.ts";
+import { privateUserDir, unlinkPath } from "./hub-socket.ts";
+import { joinLike } from "../lib/os-path.ts";
 import {
   DEFAULT_RMD_SERVER,
   normalizeServerUrl,
@@ -26,6 +27,8 @@ import {
 
 const REQUEST_TIMEOUT_MS = 20_000;
 const HTTP_MARKER = "\n__QUTTY_HTTP_STATUS__:";
+/** Strict bearer session token charset (no whitespace, quotes, or newlines). */
+const SESSION_TOKEN_RE = /^[A-Za-z0-9._~+/=-]{1,1024}$/;
 const enc = new TextEncoder();
 
 interface StoredSession {
@@ -44,20 +47,17 @@ const hostPwKey = (serverUrl: string, hostId: string) =>
   `rmd:hostpw:${serverUrl}:${hostId}`;
 
 function curlQuote(value: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error(
+      "curl config value must not contain newlines or NUL bytes",
+    );
+  }
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-function defaultTempDir(): string {
-  try {
-    return (
-      Deno.env.get("TMPDIR") ||
-      Deno.env.get("TEMP") ||
-      Deno.env.get("TMP") ||
-      "/tmp"
-    ).replace(/[\\/]+$/, "");
-  } catch {
-    return "/tmp";
-  }
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" ||
+    hostname === "::1" || hostname === "[::1]";
 }
 
 function parseHttpError(status: number, body: string): string {
@@ -77,7 +77,7 @@ function parseHttpError(status: number, body: string): string {
 export class RmdService {
   #runner: CommandRunner;
   #find: (name: string) => Promise<string | undefined>;
-  #tempDir: string;
+  #tempDir: string | undefined;
   #secrets: SecretBag | undefined;
   #sessions = new Map<string, StoredSession>();
   #seq = 0;
@@ -90,8 +90,14 @@ export class RmdService {
   }) {
     this.#runner = opts.runner;
     this.#find = opts.find ?? ((name) => findProgram(name));
-    this.#tempDir = opts.tempDir ?? defaultTempDir();
+    this.#tempDir = opts.tempDir;
     this.#secrets = opts.secrets;
+  }
+
+  async #resolveTempDir(): Promise<string> {
+    if (this.#tempDir) return this.#tempDir;
+    this.#tempDir = await privateUserDir();
+    return this.#tempDir;
   }
 
   async #loadSession(serverUrl: string): Promise<StoredSession | undefined> {
@@ -103,7 +109,8 @@ export class RmdService {
       if (!raw) return undefined;
       const parsed = JSON.parse(raw) as Partial<StoredSession>;
       if (
-        typeof parsed.token === "string" && parsed.token &&
+        typeof parsed.token === "string" &&
+        SESSION_TOKEN_RE.test(parsed.token) &&
         typeof parsed.username === "string" && parsed.username
       ) {
         const s: StoredSession = {
@@ -142,10 +149,20 @@ export class RmdService {
     const curl = await this.#find("curl");
     if (!curl) throw new Error("curl is required to reach the server");
 
-    const id = `${Deno.pid}-${Date.now()}-${++this.#seq}`;
-    const cfgPath = `${this.#tempDir}/qutty-rmd-${id}.cfg`;
+    if (opts.token !== undefined && !SESSION_TOKEN_RE.test(opts.token)) {
+      throw new Error("Invalid session token");
+    }
+
+    const parsedUrl = new URL(opts.url);
+    const proto = isLoopbackHost(parsedUrl.hostname) ? "=http,https" : "=https";
+
+    const tempDir = await this.#resolveTempDir();
+    const id = `${Deno.pid}-${Date.now()}-${++this.#seq}-${
+      crypto.randomUUID().slice(0, 8)
+    }`;
+    const cfgPath = joinLike(tempDir, `qutty-rmd-${id}.cfg`);
     const bodyPath = opts.body !== undefined
-      ? `${this.#tempDir}/qutty-rmd-${id}.json`
+      ? joinLike(tempDir, `qutty-rmd-${id}.json`)
       : undefined;
 
     const lines = [
@@ -174,7 +191,10 @@ export class RmdService {
         curl,
         [
           "-sS",
-          "-L",
+          "--proto",
+          proto,
+          "--max-redirs",
+          "0",
           "--max-time",
           "18",
           "--config",
@@ -249,6 +269,9 @@ export class RmdService {
     );
     if (!res?.session) {
       throw new Error("Server did not return a session token");
+    }
+    if (!SESSION_TOKEN_RE.test(res.session)) {
+      throw new Error("Server returned an invalid session token");
     }
     const resolvedUser = res.username?.trim() || username;
     const stored: StoredSession = {
