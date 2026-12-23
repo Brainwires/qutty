@@ -2,6 +2,7 @@
 // and themes). Pure scoring and filtering; UI lives in app/command-palette.tsx.
 
 export type PaletteCategory =
+  | "File"
   | "Tiles"
   | "Terminal"
   | "View"

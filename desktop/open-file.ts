@@ -99,6 +99,45 @@ async function realFileStat(
   }
 }
 
+/** Minimal subset of `Deno.desktop` used to observe native `openfile` and `openurl` events. */
+export interface DesktopOpenFileEventTarget {
+  addEventListener?(type: string, listener: (event: Event) => void): void;
+  removeEventListener?(type: string, listener: (event: Event) => void): void;
+}
+
+/**
+ * Subscribe directly to `Deno.desktop`'s `openfile` and `openurl` events so local files opened
+ * while Qutty is running (including in tray mode with zero windows open, or `file://` URLs that
+ * Denext's web-only `onOpenUrl` router ignores) always route through {@linkcode openLocalFile}.
+ */
+export function installDesktopOpenFileListeners(
+  api: DesktopOpenFileEventTarget | undefined,
+  onFile: (path: string) => void,
+  os: HostOs = hostOs,
+): () => void {
+  if (typeof api?.addEventListener !== "function") return () => {};
+  const onOpenFileEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ path?: unknown }>).detail;
+    const raw = typeof detail?.path === "string" ? detail.path.trim() : "";
+    if (!raw) return;
+    const path = fileUrlToLocalPath(raw, os) ?? raw;
+    onFile(path);
+  };
+  const onOpenUrlEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ url?: unknown }>).detail;
+    const raw = typeof detail?.url === "string" ? detail.url.trim() : "";
+    if (!raw) return;
+    const localPath = fileUrlToLocalPath(raw, os);
+    if (localPath) onFile(localPath);
+  };
+  api.addEventListener("openfile", onOpenFileEvent);
+  api.addEventListener("openurl", onOpenUrlEvent);
+  return () => {
+    api.removeEventListener?.("openfile", onOpenFileEvent);
+    api.removeEventListener?.("openurl", onOpenUrlEvent);
+  };
+}
+
 /**
  * Route an OS-opened local document file `path` to the frontmost non-private workspace window
  * (bringing it forward, or opening a new window if none is open).

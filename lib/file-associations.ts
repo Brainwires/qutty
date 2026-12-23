@@ -525,6 +525,47 @@ export function mergeMacosDocumentTypesPlist(plistXml: string): string {
   return plistXml.slice(0, closeIdx) + section + plistXml.slice(closeIdx);
 }
 
+/**
+ * Normalize a raw OS-opened document path or `file://` URL, stripping optional `#L12` /
+ * `#L12-L34` line fragments and decoding percent-encoding on `file://` URLs.
+ */
+export function parseOpenedFileTarget(
+  raw: string,
+): { path: string; line?: number } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let path = trimmed;
+  let line: number | undefined;
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== "file:") return null;
+      const hashLine = /^#L?(\d+)(?:-L?\d+)?$/i.exec(u.hash);
+      if (hashLine) {
+        const parsed = Number.parseInt(hashLine[1], 10);
+        if (parsed > 0) line = parsed;
+      }
+      const decoded = decodeURIComponent(u.pathname);
+      path = /^\/[a-zA-Z]:/.test(decoded) ? decoded.slice(1) : decoded;
+    } catch {
+      return null;
+    }
+  } else {
+    const hashIdx = path.lastIndexOf("#");
+    if (hashIdx > 0) {
+      const hashLine = /^#L?(\d+)(?:-L?\d+)?$/i.exec(path.slice(hashIdx));
+      if (hashLine) {
+        const parsed = Number.parseInt(hashLine[1], 10);
+        if (parsed > 0) line = parsed;
+        path = path.slice(0, hashIdx);
+      }
+    }
+  }
+  const clean = path.trim();
+  if (!clean) return null;
+  return line !== undefined ? { path: clean, line } : { path: clean };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Demo / in-browser stand-in (for E2E tests and browser preview)
 // ---------------------------------------------------------------------------------------------

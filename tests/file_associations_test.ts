@@ -17,6 +17,7 @@ import {
   isQuttyHandlerId,
   mergeMacosDocumentTypesPlist,
   parentDirectoryOf,
+  parseOpenedFileTarget,
   parseRegQueryValue,
   parseXdgMimeDefault,
   QUTTY_APP_ID,
@@ -32,6 +33,7 @@ import {
 import {
   extractLaunchFilePaths,
   fileUrlToLocalPath,
+  installDesktopOpenFileListeners,
   openLocalFile,
 } from "../desktop/open-file.ts";
 import { runDockCommands } from "../app/use-dock-commands.ts";
@@ -511,4 +513,66 @@ Deno.test("file associations: macOS ignores unregistered alias UTIs (e.g. public
   assertEquals(mdAfter.isDefault, true);
   assertEquals(mdAfter.partial, false);
   assertEquals(mdAfter.currentHandler, "Qutty");
+});
+
+Deno.test("file associations: parseOpenedFileTarget handles dot-dirs, file:// URLs, percent-encoding, and #L fragments", () => {
+  assertEquals(
+    parseOpenedFileTarget(
+      "file:///Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md",
+    ),
+    {
+      path:
+        "/Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md",
+    },
+  );
+  assertEquals(
+    parseOpenedFileTarget(
+      "file:///Users/dev/My%20Docs/notes.md#L42-L55",
+    ),
+    { path: "/Users/dev/My Docs/notes.md", line: 42 },
+  );
+  assertEquals(
+    parseOpenedFileTarget("/Users/dev/.config/app.md#L12"),
+    { path: "/Users/dev/.config/app.md", line: 12 },
+  );
+  assertEquals(parseOpenedFileTarget("   "), null);
+});
+
+Deno.test("file associations: installDesktopOpenFileListeners routes openfile and file:// openurl events", () => {
+  const target = new EventTarget();
+  const seen: string[] = [];
+  const off = installDesktopOpenFileListeners(
+    target,
+    (p) => seen.push(p),
+    "darwin",
+  );
+  target.dispatchEvent(
+    new CustomEvent("openfile", {
+      detail: {
+        path:
+          "/Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md",
+      },
+    }),
+  );
+  target.dispatchEvent(
+    new CustomEvent("openurl", {
+      detail: {
+        url:
+          "file:///Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md#L10-L20",
+      },
+    }),
+  );
+  // Regular http(s) URLs are ignored here (handled by openWebLink).
+  target.dispatchEvent(
+    new CustomEvent("openurl", { detail: { url: "https://qutty.org" } }),
+  );
+  assertEquals(seen, [
+    "/Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md",
+    "/Users/nightness/.gemini/antigravity-cli/brain/574d381e/cnsa2_launch_kit.md",
+  ]);
+  off();
+  target.dispatchEvent(
+    new CustomEvent("openfile", { detail: { path: "/tmp/after-off.md" } }),
+  );
+  assertEquals(seen.length, 2);
 });

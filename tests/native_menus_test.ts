@@ -12,6 +12,7 @@ import {
   barItemId,
   createShortcutGuard,
   customMenus,
+  fileMenu,
   helpMenu,
   ITEM,
   itemAccelerator,
@@ -98,7 +99,12 @@ function tree(items: readonly DesktopMenuItemSpec[]): unknown[] {
 
 /** Every menu the bar has for `platform`, the Shell menu with launch entries. */
 function allMenus(platform: KeyPlatform): DesktopMenuUpdate[] {
-  return [shellMenu(platform, LAUNCH), viewMenuSpec(platform), helpMenu()];
+  return [
+    fileMenu(platform),
+    shellMenu(platform, LAUNCH),
+    viewMenuSpec(platform),
+    helpMenu(),
+  ];
 }
 
 const INPUT: NativeMenuInput = {
@@ -158,6 +164,64 @@ Deno.test("native menus: macOS's app menu has Settings… (⌘,) between About a
   assertEquals(appMenu("other"), null);
 });
 
+Deno.test("native menus: the File menu has New/Open/Open Folder/Save/Save As/Print with macOS-only O/S accelerators", () => {
+  const ids = (m: DesktopMenuUpdate) =>
+    m.items.map((i) => i.id ?? i.label ?? i.type);
+  const mac = fileMenu("mac");
+  assertEquals(mac.label, "File");
+  assertEquals(mac.after, "app");
+  assertEquals(ids(mac), [
+    ITEM.newFile,
+    ITEM.openFile,
+    ITEM.openFolder,
+    "separator",
+    ITEM.saveFile,
+    ITEM.saveFileAs,
+    "separator",
+    ITEM.print,
+  ]);
+  assertEquals(
+    mac.items.find((i) => i.id === ITEM.openFile)?.accelerator,
+    "CmdOrCtrl+O",
+  );
+  assertEquals(
+    mac.items.find((i) => i.id === ITEM.saveFile)?.accelerator,
+    "CmdOrCtrl+S",
+  );
+  assertEquals(
+    mac.items.find((i) => i.id === ITEM.saveFileAs)?.accelerator,
+    undefined,
+  );
+  // Linux and Windows never take plain Ctrl+O / Ctrl+S from terminals.
+  for (const p of ["other", "win"] as const) {
+    const m = fileMenu(p);
+    assertEquals(
+      m.items.find((i) => i.id === ITEM.openFile)?.accelerator,
+      undefined,
+    );
+    assertEquals(
+      m.items.find((i) => i.id === ITEM.saveFile)?.accelerator,
+      undefined,
+    );
+  }
+  assertEquals(menuAction(ITEM.newFile), { kind: "newFile" });
+  assertEquals(menuAction(ITEM.openFile), { kind: "openFile" });
+  assertEquals(menuAction(ITEM.openFolder), { kind: "openFolder" });
+  assertEquals(menuAction(ITEM.saveFile), { kind: "saveFile" });
+  assertEquals(menuAction(ITEM.saveFileAs), { kind: "saveFileAs" });
+  // Save & Save As are enabled only when an Editor tile is focused.
+  assertEquals(menuItemStates(INPUT)[ITEM.saveFile], { enabled: false });
+  assertEquals(menuItemStates(INPUT)[ITEM.saveFileAs], { enabled: false });
+  assertEquals(
+    menuItemStates({ ...INPUT, editorFocused: true })[ITEM.saveFile],
+    { enabled: true },
+  );
+  assertEquals(
+    menuItemStates({ ...INPUT, editorFocused: true })[ITEM.saveFileAs],
+    { enabled: true },
+  );
+});
+
 Deno.test("native menus: the Shell menu, macOS and elsewhere", () => {
   const ids = (m: DesktopMenuUpdate) =>
     m.items.map((i) => i.id ?? i.label ?? i.type);
@@ -174,8 +238,6 @@ Deno.test("native menus: the Shell menu, macOS and elsewhere", () => {
     CLOSE_AND_END_ITEM,
     "separator",
     ITEM.broadcast,
-    "separator",
-    ITEM.print,
   ]);
   // With a web engine the same: History and Bookmark Manager are in New Tile With → Web Browser,
   // as in the `+` menu.
@@ -303,7 +365,7 @@ Deno.test("native menus: item ids are unique, plain and short enough for Denext"
     }
     assertEquals(
       customMenus(platform).map((m) => m.id),
-      [MENU_IDS.shell, MENU_IDS.view, MENU_IDS.help],
+      [MENU_IDS.file, MENU_IDS.shell, MENU_IDS.view, MENU_IDS.help],
     );
   }
 });
@@ -357,10 +419,12 @@ Deno.test("native menus: every shortcut is one the workspace already has (or ⌘
       }).flatMap((i) => i.accelerator ? [i.accelerator] : []),
     ];
     for (const a of accelerators) {
-      // New Window and New Private Window are the backend's, as is macOS's Settings….
+      // New Window and New Private Window are the backend's, as are macOS-only File (⌘O, ⌘S)
+      // and Settings… (⌘,).
       if (
         a === "CmdOrCtrl+N" || a === "CmdOrCtrl+Shift+N" ||
-        (a === "CmdOrCtrl+," && platform === "mac")
+        ((a === "CmdOrCtrl+," || a === "CmdOrCtrl+O" ||
+          a === "CmdOrCtrl+S") && platform === "mac")
       ) {
         continue;
       }
@@ -672,11 +736,13 @@ Deno.test("native menus: the backend sets the Shell, View and Help menus and ope
     windows: { open: (o) => void opened.push(o) },
   }, "linux");
   assertEquals(set.map(([id]) => id), [
+    MENU_IDS.file,
     MENU_IDS.shell,
     MENU_IDS.view,
     MENU_IDS.help,
   ]);
-  assertEquals(set[0][1], shellMenu("other"));
+  assertEquals(set[0][1], fileMenu("other"));
+  assertEquals(set[1][1], shellMenu("other"));
   handler!(ITEM.newTile);
   assertEquals(opened, [], "not the backend's");
   handler!(ITEM.newWindow);

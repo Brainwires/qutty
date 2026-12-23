@@ -12,6 +12,8 @@ export interface EditorTile {
   root?: string;
   /** Optional 1-based target line to jump to when opening the file. */
   line?: number;
+  /** When true on an empty tile, immediately opens a blank untitled buffer ready to type. */
+  untitled?: boolean;
 }
 
 export interface EditorFileData {

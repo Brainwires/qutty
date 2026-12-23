@@ -79,8 +79,10 @@ import { formatQuotedSelection } from "../lib/privacy/redact.ts";
 import {
   buildCodePrintHtml,
   buildMarkdownPrintHtml,
+  type EditorFileAction,
   exportHtmlFileName,
   printHtmlDocument,
+  TILE_EDITOR_ACTION_EVENT,
   TILE_PRINT_EVENT,
 } from "../lib/document/print-share.ts";
 import { ShareMenuButton } from "./share-menu.tsx";
@@ -94,8 +96,15 @@ function parentDir(path: string): string {
 }
 
 function baseName(path: string): string {
+  if (path.startsWith("untitled:")) {
+    return `Untitled-${path.slice("untitled:".length)}`;
+  }
   const sep = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return sep >= 0 ? path.slice(sep + 1) || path : path;
+}
+
+function isUntitledPath(path: string): boolean {
+  return path.startsWith("untitled:");
 }
 
 function relPath(full: string, root: string): string {
@@ -123,6 +132,12 @@ export interface EditorTileProps {
   onRevealPath?(path: string): void;
   /** Open a `mailto:` or external URL through the OS handler. */
   onOpenExternal?(url: string): void;
+  /** Native OS Save As panel (`saveText` from desktop backend). */
+  onSaveText?(
+    text: string,
+    suggestedName: string,
+    type: string,
+  ): Promise<{ name: string; path?: string } | null>;
 }
 
 interface EditorTab {
@@ -132,6 +147,7 @@ interface EditorTab {
   bytes: Uint8Array;
   binary: boolean;
   dirty: boolean;
+  untitled?: boolean;
   mtimeMs?: number;
   cursorLine: number;
   cursorCol: number;
@@ -204,7 +220,10 @@ export function EditorTileBody(props: EditorTileProps) {
   const [blameLoading, setBlameLoading] = useState(false);
 
   // Sidebar state (Files vs Search)
-  const [explorerOpen, setExplorerOpen] = useState(!tile.path);
+  const [explorerOpen, setExplorerOpen] = useState(
+    !tile.path && !tile.untitled,
+  );
+  const untitledSeqRef = useRef(0);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("files");
   const [workspaceRoot, setWorkspaceRoot] = useState(
     tile.root ?? (tile.path ? parentDir(tile.path) : "/"),
@@ -440,26 +459,53 @@ export function EditorTileBody(props: EditorTileProps) {
     jumpToOffset(jump.line, jump.col, activeTab.text);
   }, [activePath, activeTab, jumpToOffset]);
 
+  const newUntitledTab = useCallback(() => {
+    const id = `untitled:${++untitledSeqRef.current}`;
+    const nextTab: EditorTab = {
+      path: id,
+      mode: "code",
+      text: "",
+      bytes: new Uint8Array(),
+      binary: false,
+      dirty: true,
+      untitled: true,
+      cursorLine: 1,
+      cursorCol: 1,
+    };
+    setTabs((prev) => [...prev, nextTab]);
+    setActivePath(id);
+    setPathInput("");
+    setError(null);
+    setNotice(null);
+    setStaleConflict(null);
+    onTileChange?.({ path: undefined, mode: "code", untitled: true });
+    queueMicrotask(() => textareaRef.current?.focus());
+  }, [onTileChange]);
+
   // Initial load on mount or when tile.path / tile.line changes externally (e.g. "Edit" from SCM,
   // OS file-association open, or Test Runner jump).
   useEffect(() => {
     if (
+      tile.path &&
+      !isUntitledPath(tile.path) &&
       shouldLoadEditorTilePath(
         tile.path,
         activePath,
         tabs.map((t) => t.path),
       )
     ) {
-      void openFile(tile.path!, {
+      void openFile(tile.path, {
         forcedMode: tile.mode,
         ...(tile.line ? { line: tile.line } : {}),
       });
     } else if (tile.path && tile.path === activePath && tile.line) {
       jumpToOffset(tile.line, 1);
+    } else if (tile.untitled && !tile.path && tabs.length === 0) {
+      newUntitledTab();
     } else if (!tile.path && dirPath && entries.length === 0) {
       void loadDir(dirPath);
     }
-  }, [tile.path, tile.mode, tile.line]);
+  }, [tile.path, tile.mode, tile.line, tile.untitled]);
 
   // Populate WYSIWYG DOM when entering markdown-wysiwyg mode for a file.
   useEffect(() => {
@@ -528,9 +574,95 @@ export function EditorTileBody(props: EditorTileProps) {
     }
   }, [activeTab, formatTextForPath, formatting, updateActiveTab]);
 
+  const saveFileAs = useCallback(async () => {
+    if (!activeTab || saving) return;
+    if (!props.onSaveText) {
+      setError("Save As dialog is unavailable in this environment");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const suggestedName = activeTab.untitled || isUntitledPath(activeTab.path)
+        ? (activeTab.mode === "markdown-preview" ||
+            activeTab.mode === "markdown-wysiwyg"
+          ? "untitled.md"
+          : "untitled.txt")
+        : baseName(activeTab.path);
+      const saved = await props.onSaveText(
+        activeTab.text,
+        suggestedName,
+        "text/plain",
+      );
+      if (!saved) return;
+      const savedPath = saved.path?.trim();
+      const payload = activeTab.mode === "hex" || activeTab.binary
+        ? activeTab.bytes
+        : enc.encode(activeTab.text);
+      if (savedPath) {
+        const oldPath = activeTab.path;
+        const nextMode = activeTab.untitled
+          ? detectDefaultMode(savedPath, activeTab.binary)
+          : activeTab.mode;
+        setTabs((prev) => {
+          const withoutDup = prev.filter((t) =>
+            t.path === oldPath || t.path !== savedPath
+          );
+          return withoutDup.map((t) =>
+            t.path === oldPath
+              ? {
+                ...t,
+                path: savedPath,
+                mode: nextMode,
+                bytes: payload,
+                dirty: false,
+                untitled: false,
+                mtimeMs: Date.now(),
+              }
+              : t
+          );
+        });
+        setActivePath(savedPath);
+        setPathInput(savedPath);
+        setStaleConflict(null);
+        onTileChange?.({ path: savedPath, mode: nextMode, untitled: false });
+        const parent = parentDir(savedPath);
+        if (parent) {
+          setWorkspaceRoot((prev) => (prev === "/" ? parent : prev));
+          void loadDir(parent);
+        }
+        setNotice(`Saved as ${baseName(savedPath)}`);
+      } else {
+        updateActiveTab((t) => ({
+          ...t,
+          bytes: payload,
+          dirty: false,
+          mtimeMs: Date.now(),
+        }));
+        setNotice(`Saved ${saved.name}`);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }, [
+    activeTab,
+    loadDir,
+    onTileChange,
+    props.onSaveText,
+    saving,
+    updateActiveTab,
+  ]);
+
   const saveFile = useCallback(
     async (forceOverwrite = false) => {
       if (!activeTab || saving) return;
+      if (activeTab.untitled || isUntitledPath(activeTab.path)) {
+        await saveFileAs();
+        return;
+      }
       setSaving(true);
       setError(null);
       setNotice(null);
@@ -590,6 +722,7 @@ export function EditorTileBody(props: EditorTileProps) {
       backend,
       formatOnSave,
       formatTextForPath,
+      saveFileAs,
       saving,
       updateActiveTab,
     ],
@@ -1217,9 +1350,26 @@ export function EditorTileBody(props: EditorTileProps) {
       const detail = (ev as CustomEvent<{ tileId?: string }>).detail;
       if (detail?.tileId === props.tileId) printActiveDocument();
     };
+    const onTileEditorAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        tileId?: string;
+        action?: EditorFileAction;
+      }>).detail;
+      if (detail?.tileId !== props.tileId) return;
+      if (detail.action === "new-file") newUntitledTab();
+      else if (detail.action === "save") void saveFile();
+      else if (detail.action === "save-as") void saveFileAs();
+    };
     globalThis.addEventListener(TILE_PRINT_EVENT, onTilePrint);
-    return () => globalThis.removeEventListener(TILE_PRINT_EVENT, onTilePrint);
-  }, [props.tileId, printActiveDocument]);
+    globalThis.addEventListener(TILE_EDITOR_ACTION_EVENT, onTileEditorAction);
+    return () => {
+      globalThis.removeEventListener(TILE_PRINT_EVENT, onTilePrint);
+      globalThis.removeEventListener(
+        TILE_EDITOR_ACTION_EVENT,
+        onTileEditorAction,
+      );
+    };
+  }, [props.tileId, printActiveDocument, newUntitledTab, saveFile, saveFileAs]);
 
   // Global keyboard shortcuts inside the Editor tile
   const onKeyDown = (e: {
@@ -1912,11 +2062,15 @@ export function EditorTileBody(props: EditorTileProps) {
         <button
           type="button"
           class="editor-btn editor-save-btn"
-          disabled={!activePath || !dirty || saving}
+          disabled={!activeTab || (!dirty && !activeTab.untitled) || saving}
           onClick={() => void saveFile()}
           title="Save file (Cmd/Ctrl+S)"
         >
-          {saving ? "Saving…" : dirty ? "● Save" : "Saved"}
+          {saving
+            ? "Saving…"
+            : dirty || activeTab?.untitled
+            ? "● Save"
+            : "Saved"}
         </button>
       </div>
 
@@ -1939,8 +2093,12 @@ export function EditorTileBody(props: EditorTileProps) {
                   title={tab.path}
                   onClick={() => {
                     setActivePath(tab.path);
-                    setPathInput(tab.path);
-                    onTileChange?.({ path: tab.path, mode: tab.mode });
+                    setPathInput(tab.untitled ? "" : tab.path);
+                    onTileChange?.({
+                      path: tab.untitled ? undefined : tab.path,
+                      mode: tab.mode,
+                      untitled: tab.untitled === true,
+                    });
                   }}
                 >
                   {tab.dirty && <span class="editor-tab-dot">●</span>}
