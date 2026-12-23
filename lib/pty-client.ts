@@ -1732,7 +1732,40 @@ export function createDesktopBackend(
           ...(opts ?? {}),
         }),
       editorFormat: (path, text) => editor.editorFormat({ path, text }),
+      editorConfig: (path) => editor.editorConfig({ path }),
       editorLspSync: (root, path, text) => lsp.lspSync({ root, path, text }),
+      editorLspFormat: (root, path, text, tabSize, insertSpaces) =>
+        lsp.lspFormat({
+          root,
+          path,
+          text,
+          ...(tabSize !== undefined ? { tabSize } : {}),
+          ...(insertSpaces !== undefined ? { insertSpaces } : {}),
+        }),
+      editorLspRangeFormat: (
+        root,
+        path,
+        text,
+        startLine,
+        startCol,
+        endLine,
+        endCol,
+        tabSize,
+        insertSpaces,
+      ) =>
+        lsp.lspRangeFormat({
+          root,
+          path,
+          text,
+          startLine,
+          startCol,
+          endLine,
+          endCol,
+          ...(tabSize !== undefined ? { tabSize } : {}),
+          ...(insertSpaces !== undefined ? { insertSpaces } : {}),
+        }),
+      editorLspSemanticTokens: (root, path, text) =>
+        lsp.lspSemanticTokens({ root, path, text }),
       editorLspHover: (root, path, text, line, col) =>
         lsp.lspHover({ root, path, text, line, col }),
       editorLspComplete: (root, path, text, line, col) =>

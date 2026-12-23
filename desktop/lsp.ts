@@ -5,12 +5,15 @@
 // versions and live `publishDiagnostics`, and serves hover, completion, and definition requests.
 
 import { defineDesktopExtension } from "denext/desktop";
-import { objectSchema, str } from "./schema.ts";
+import { objectSchema, optBool, optInt, str } from "./schema.ts";
 import { resolveProgram } from "./pty.ts";
 import { isAbsolutePath } from "../lib/os-path.ts";
 import {
+  applyLspTextEdits,
+  decodeLspSemanticTokens,
   detectLspCandidates,
   encodeLspMessage,
+  LSP_SEMANTIC_TOKEN_TYPES,
   type LspCompletionItem,
   type LspDiagnostic,
   LspFrameDecoder,
@@ -22,8 +25,11 @@ import {
   normalizeLspDiagnostics,
   normalizeLspHover,
   normalizeLspLocations,
+  normalizeLspTextEdits,
   pathToFileUri,
 } from "../lib/editor/lsp-protocol.ts";
+import type { EditorFormatResult } from "../lib/editor/format.ts";
+import type { SemanticTokenSpan } from "../lib/editor/syntax.ts";
 
 const REQUEST_TIMEOUT_MS = 6_000;
 const MAX_DOC_BYTES = 2 * 1024 * 1024;
@@ -43,6 +49,10 @@ class LspServerProcess {
   #docs = new Map<string, { version: number; text: string }>();
   #diagnostics = new Map<string, LspDiagnostic[]>();
   #diagWaiters = new Map<string, (() => void)[]>();
+  #semanticLegend: readonly string[] = LSP_SEMANTIC_TOKEN_TYPES;
+  #supportsSemanticTokens = false;
+  #supportsFormatting = false;
+  #supportsRangeFormatting = false;
   #closed = false;
 
   constructor(
@@ -68,7 +78,7 @@ class LspServerProcess {
 
   async initialize(root: string): Promise<void> {
     const rootUri = pathToFileUri(root);
-    await this.request("initialize", {
+    const initRes = await this.request("initialize", {
       processId: Deno.pid,
       rootUri,
       workspaceFolders: [{
@@ -81,6 +91,14 @@ class LspServerProcess {
           hover: { contentFormat: ["markdown", "plaintext"] },
           completion: { completionItem: { snippetSupport: false } },
           definition: {},
+          formatting: {},
+          rangeFormatting: {},
+          semanticTokens: {
+            requests: { full: true },
+            tokenTypes: [...LSP_SEMANTIC_TOKEN_TYPES],
+            tokenModifiers: [],
+            formats: ["relative"],
+          },
           publishDiagnostics: { relatedInformation: false },
         },
       },
@@ -89,7 +107,27 @@ class LspServerProcess {
         lint: true,
         unstable: true,
       },
-    });
+    }) as {
+      capabilities?: {
+        documentFormattingProvider?: unknown;
+        documentRangeFormattingProvider?: unknown;
+        semanticTokensProvider?: {
+          legend?: { tokenTypes?: string[] };
+        };
+      };
+    } | null;
+    const caps = initRes?.capabilities;
+    this.#supportsFormatting = Boolean(caps?.documentFormattingProvider);
+    this.#supportsRangeFormatting = Boolean(
+      caps?.documentRangeFormattingProvider,
+    );
+    if (caps?.semanticTokensProvider) {
+      this.#supportsSemanticTokens = true;
+      const types = caps.semanticTokensProvider.legend?.tokenTypes;
+      if (Array.isArray(types) && types.length > 0) {
+        this.#semanticLegend = types;
+      }
+    }
     await this.notify("initialized", {});
   }
 
@@ -177,6 +215,86 @@ class LspServerProcess {
       },
     });
     return normalizeLspLocations(res);
+  }
+
+  async formatDocument(
+    path: string,
+    text: string,
+    tabSize: number,
+    insertSpaces: boolean,
+  ): Promise<EditorFormatResult | null> {
+    if (!this.#supportsFormatting) return null;
+    const res = await this.request("textDocument/formatting", {
+      textDocument: { uri: pathToFileUri(path) },
+      options: { tabSize, insertSpaces },
+    });
+    const edits = normalizeLspTextEdits(res);
+    if (edits.length === 0) {
+      return {
+        formatted: text,
+        changed: false,
+        formatter: `LSP (${this.label})`,
+      };
+    }
+    const formatted = applyLspTextEdits(text, edits);
+    return {
+      formatted,
+      changed: formatted !== text,
+      formatter: `LSP (${this.label})`,
+    };
+  }
+
+  async formatRange(
+    path: string,
+    text: string,
+    startLine: number,
+    startCol: number,
+    endLine: number,
+    endCol: number,
+    tabSize: number,
+    insertSpaces: boolean,
+  ): Promise<EditorFormatResult | null> {
+    if (!this.#supportsRangeFormatting) return null;
+    const res = await this.request("textDocument/rangeFormatting", {
+      textDocument: { uri: pathToFileUri(path) },
+      range: {
+        start: {
+          line: Math.max(0, startLine - 1),
+          character: Math.max(0, startCol - 1),
+        },
+        end: {
+          line: Math.max(0, endLine - 1),
+          character: Math.max(0, endCol - 1),
+        },
+      },
+      options: { tabSize, insertSpaces },
+    });
+    const edits = normalizeLspTextEdits(res);
+    if (edits.length === 0) {
+      return {
+        formatted: text,
+        changed: false,
+        formatter: `LSP (${this.label})`,
+      };
+    }
+    const formatted = applyLspTextEdits(text, edits);
+    return {
+      formatted,
+      changed: formatted !== text,
+      formatter: `LSP (${this.label})`,
+    };
+  }
+
+  async semanticTokens(
+    path: string,
+    text: string,
+  ): Promise<SemanticTokenSpan[]> {
+    if (!this.#supportsSemanticTokens) return [];
+    const res = await this.request("textDocument/semanticTokens/full", {
+      textDocument: { uri: pathToFileUri(path) },
+    }) as { data?: number[] } | null;
+    if (!res || !Array.isArray(res.data)) return [];
+    return decodeLspSemanticTokens(text, res.data, this.#semanticLegend);
   }
 
   async shutdown(): Promise<void> {
@@ -415,6 +533,68 @@ export class LspService {
     }
   }
 
+  async formatDocument(
+    root: string,
+    path: string,
+    text: string,
+    tabSize = 2,
+    insertSpaces = true,
+  ): Promise<EditorFormatResult | null> {
+    const sess = await this.#getSession(root, path);
+    if (!sess) return null;
+    try {
+      await sess.proc.syncDocument(path, sess.languageId, text);
+      return await sess.proc.formatDocument(path, text, tabSize, insertSpaces);
+    } catch {
+      return null;
+    }
+  }
+
+  async formatRange(
+    root: string,
+    path: string,
+    text: string,
+    startLine: number,
+    startCol: number,
+    endLine: number,
+    endCol: number,
+    tabSize = 2,
+    insertSpaces = true,
+  ): Promise<EditorFormatResult | null> {
+    const sess = await this.#getSession(root, path);
+    if (!sess) return null;
+    try {
+      await sess.proc.syncDocument(path, sess.languageId, text);
+      return await sess.proc.formatRange(
+        path,
+        text,
+        startLine,
+        startCol,
+        endLine,
+        endCol,
+        tabSize,
+        insertSpaces,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  async semanticTokens(
+    root: string,
+    path: string,
+    text: string,
+  ): Promise<SemanticTokenSpan[]> {
+    const sess = await this.#getSession(root, path);
+    if (!sess) return [];
+    try {
+      await sess.proc.syncDocument(path, sess.languageId, text);
+      return await sess.proc.semanticTokens(path, text);
+    } catch {
+      return [];
+    }
+  }
+
   async shutdownAll(): Promise<void> {
     const all = [...this.#sessions.values()];
     this.#sessions.clear();
@@ -467,6 +647,50 @@ const posInput = objectSchema<{
   };
 });
 
+const formatDocInput = objectSchema<{
+  root: string;
+  path: string;
+  text: string;
+  tabSize?: number;
+  insertSpaces?: boolean;
+}>((v, issues) => ({
+  root: str(v, "root", issues, 4096),
+  path: str(v, "path", issues, 4096),
+  text: typeof v.text === "string" ? v.text.slice(0, MAX_DOC_BYTES) : "",
+  ...(optInt(v, "tabSize", issues, 1, 16) !== undefined
+    ? { tabSize: optInt(v, "tabSize", issues, 1, 16) }
+    : {}),
+  ...(optBool(v, "insertSpaces", issues) !== undefined
+    ? { insertSpaces: optBool(v, "insertSpaces", issues) }
+    : {}),
+}));
+
+const formatRangeInput = objectSchema<{
+  root: string;
+  path: string;
+  text: string;
+  startLine: number;
+  startCol: number;
+  endLine: number;
+  endCol: number;
+  tabSize?: number;
+  insertSpaces?: boolean;
+}>((v, issues) => ({
+  root: str(v, "root", issues, 4096),
+  path: str(v, "path", issues, 4096),
+  text: typeof v.text === "string" ? v.text.slice(0, MAX_DOC_BYTES) : "",
+  startLine: optInt(v, "startLine", issues, 1, 1_000_000) ?? 1,
+  startCol: optInt(v, "startCol", issues, 1, 100_000) ?? 1,
+  endLine: optInt(v, "endLine", issues, 1, 1_000_000) ?? 1,
+  endCol: optInt(v, "endCol", issues, 1, 100_000) ?? 1,
+  ...(optInt(v, "tabSize", issues, 1, 16) !== undefined
+    ? { tabSize: optInt(v, "tabSize", issues, 1, 16) }
+    : {}),
+  ...(optBool(v, "insertSpaces", issues) !== undefined
+    ? { insertSpaces: optBool(v, "insertSpaces", issues) }
+    : {}),
+}));
+
 export default defineDesktopExtension({
   name: "lsp",
   methods: {
@@ -514,6 +738,59 @@ export default defineDesktopExtension({
           col: number;
         };
         return service.definition(a.root, a.path, a.text, a.line, a.col);
+      },
+    },
+    lspFormat: {
+      input: formatDocInput,
+      handler: (args: unknown): Promise<EditorFormatResult | null> => {
+        const a = args as {
+          root: string;
+          path: string;
+          text: string;
+          tabSize?: number;
+          insertSpaces?: boolean;
+        };
+        return service.formatDocument(
+          a.root,
+          a.path,
+          a.text,
+          a.tabSize,
+          a.insertSpaces,
+        );
+      },
+    },
+    lspRangeFormat: {
+      input: formatRangeInput,
+      handler: (args: unknown): Promise<EditorFormatResult | null> => {
+        const a = args as {
+          root: string;
+          path: string;
+          text: string;
+          startLine: number;
+          startCol: number;
+          endLine: number;
+          endCol: number;
+          tabSize?: number;
+          insertSpaces?: boolean;
+        };
+        return service.formatRange(
+          a.root,
+          a.path,
+          a.text,
+          a.startLine,
+          a.startCol,
+          a.endLine,
+          a.endCol,
+          a.tabSize,
+          a.insertSpaces,
+        );
+      },
+    },
+    lspSemanticTokens: {
+      input: syncInput,
+      handler: (args: unknown): Promise<SemanticTokenSpan[]> => {
+        const a = args as { root: string; path: string; text: string };
+        return service.semanticTokens(a.root, a.path, a.text);
       },
     },
   },

@@ -7,6 +7,8 @@
  * @module
  */
 
+import type { SemanticTokenSpan, TokenKind } from "./syntax.ts";
+
 export type LspSeverity = "error" | "warning" | "info" | "hint";
 
 export interface LspDiagnostic {
@@ -276,7 +278,8 @@ export function detectLspCandidates(path: string): LspServerCandidate[] {
   }
   if (
     ext === "c" || ext === "h" || ext === "cpp" || ext === "cc" ||
-    ext === "hpp"
+    ext === "cxx" || ext === "hpp" || ext === "hh" || ext === "m" ||
+    ext === "mm"
   ) {
     return [{
       id: "clangd",
@@ -284,6 +287,78 @@ export function detectLspCandidates(path: string): LspServerCandidate[] {
       languageId: ext === "c" || ext === "h" ? "c" : "cpp",
       program: "clangd",
       args: [],
+    }];
+  }
+  if (ext === "zig" || ext === "zon") {
+    return [{
+      id: "zls",
+      label: "zls",
+      languageId: "zig",
+      program: "zls",
+      args: [],
+    }];
+  }
+  if (ext === "swift") {
+    return [{
+      id: "sourcekit-lsp",
+      label: "sourcekit-lsp",
+      languageId: "swift",
+      program: "sourcekit-lsp",
+      args: [],
+    }];
+  }
+  if (ext === "lua") {
+    return [{
+      id: "lua-ls",
+      label: "lua-language-server",
+      languageId: "lua",
+      program: "lua-language-server",
+      args: [],
+    }];
+  }
+  if (ext === "sh" || ext === "bash" || ext === "zsh") {
+    return [{
+      id: "bash-ls",
+      label: "bash-language-server",
+      languageId: "shellscript",
+      program: "bash-language-server",
+      args: ["start"],
+    }];
+  }
+  if (ext === "toml") {
+    return [{
+      id: "taplo",
+      label: "taplo lsp",
+      languageId: "toml",
+      program: "taplo",
+      args: ["lsp", "stdio"],
+    }];
+  }
+  if (ext === "tf" || ext === "tfvars" || ext === "hcl") {
+    return [{
+      id: "terraform-ls",
+      label: "terraform-ls",
+      languageId: "terraform",
+      program: "terraform-ls",
+      args: ["serve"],
+    }];
+  }
+  if (ext === "nix") {
+    return [{
+      id: "nil",
+      label: "nil (Nix LSP)",
+      languageId: "nix",
+      program: "nil",
+      args: [],
+    }];
+  }
+  if (ext === "yaml" || ext === "yml") {
+    return [{
+      id: "yaml-ls",
+      label: "yaml-language-server",
+      languageId: "yaml",
+      program: "yaml-language-server",
+      args: ["--stdio"],
     }];
   }
   return [];
@@ -450,6 +525,187 @@ export function normalizeLspLocations(raw: unknown): LspLocation[] {
     const line = Math.max(1, Number(range?.start?.line ?? 0) + 1);
     const col = Math.max(1, Number(range?.start?.character ?? 0) + 1);
     out.push({ path: fileUriToPath(uri), line, col });
+  }
+  return out;
+}
+
+/** Standard LSP `TextEdit` returned by `textDocument/formatting` and `rangeFormatting`. */
+export interface LspTextEdit {
+  readonly startLine: number; // 0-based
+  readonly startChar: number; // 0-based
+  readonly endLine: number; // 0-based
+  readonly endChar: number; // 0-based
+  readonly newText: string;
+}
+
+/** Normalize raw LSP `TextEdit[]` into typed `LspTextEdit[]`. */
+export function normalizeLspTextEdits(raw: unknown): LspTextEdit[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LspTextEdit[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const e = item as {
+      range?: {
+        start?: { line?: number; character?: number };
+        end?: { line?: number; character?: number };
+      };
+      newText?: unknown;
+    };
+    if (typeof e.newText !== "string" || !e.range) continue;
+    out.push({
+      startLine: Math.max(0, Number(e.range.start?.line ?? 0)),
+      startChar: Math.max(0, Number(e.range.start?.character ?? 0)),
+      endLine: Math.max(0, Number(e.range.end?.line ?? 0)),
+      endChar: Math.max(0, Number(e.range.end?.character ?? 0)),
+      newText: e.newText,
+    });
+  }
+  return out;
+}
+
+/** Compute UTF-16 line start offsets for `text`. */
+function lineStartOffsets(text: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  }
+  return starts;
+}
+
+function posToOffset(
+  text: string,
+  starts: readonly number[],
+  line: number,
+  char: number,
+): number {
+  if (line >= starts.length) return text.length;
+  const lineStart = starts[Math.max(0, line)];
+  const nextStart = line + 1 < starts.length
+    ? starts[line + 1] - 1
+    : text.length;
+  const lineEnd = nextStart > lineStart && text.charCodeAt(nextStart - 1) === 13
+    ? nextStart - 1
+    : nextStart;
+  return Math.min(lineEnd, lineStart + Math.max(0, char));
+}
+
+/**
+ * Apply LSP `TextEdit[]` atomically to `text` (sorted end-to-start per the LSP specification).
+ */
+export function applyLspTextEdits(
+  text: string,
+  edits: readonly LspTextEdit[],
+): string {
+  if (edits.length === 0) return text;
+  const starts = lineStartOffsets(text);
+  const resolved = edits.map((e) => ({
+    start: posToOffset(text, starts, e.startLine, e.startChar),
+    end: posToOffset(text, starts, e.endLine, e.endChar),
+    newText: e.newText,
+  }));
+  resolved.sort((a, b) => b.start - a.start || b.end - a.end);
+  let out = text;
+  for (const r of resolved) {
+    out = out.slice(0, r.start) + r.newText + out.slice(r.end);
+  }
+  return out;
+}
+
+/** Standard LSP semantic token type legend requested during `initialize`. */
+export const LSP_SEMANTIC_TOKEN_TYPES: readonly string[] = [
+  "namespace",
+  "type",
+  "class",
+  "enum",
+  "interface",
+  "struct",
+  "typeParameter",
+  "parameter",
+  "variable",
+  "property",
+  "enumMember",
+  "event",
+  "function",
+  "method",
+  "macro",
+  "keyword",
+  "modifier",
+  "comment",
+  "string",
+  "number",
+  "regexp",
+  "operator",
+  "decorator",
+];
+
+function semanticTypeToTokenKind(lspType: string): TokenKind | null {
+  switch (lspType) {
+    case "namespace":
+    case "type":
+    case "class":
+    case "enum":
+    case "interface":
+    case "struct":
+    case "typeParameter":
+      return "type";
+    case "function":
+    case "method":
+      return "function";
+    case "macro":
+    case "decorator":
+      return "decorator";
+    case "property":
+    case "enumMember":
+    case "parameter":
+      return "property";
+    case "keyword":
+    case "modifier":
+      return "keyword";
+    case "string":
+    case "regexp":
+      return "string";
+    case "number":
+      return "number";
+    case "comment":
+      return "comment";
+    case "operator":
+      return "operator";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Decode LSP `textDocument/semanticTokens/full` delta-encoded `data: number[]` into sorted
+ * `SemanticTokenSpan[]` ready for `highlightCodeHtml`.
+ */
+export function decodeLspSemanticTokens(
+  text: string,
+  data: readonly number[],
+  legendTypes: readonly string[] = LSP_SEMANTIC_TOKEN_TYPES,
+): SemanticTokenSpan[] {
+  if (!Array.isArray(data) || data.length < 5) return [];
+  const starts = lineStartOffsets(text);
+  const out: SemanticTokenSpan[] = [];
+  let line = 0;
+  let col = 0;
+
+  for (let i = 0; i + 4 < data.length && out.length < 4000; i += 5) {
+    const deltaLine = data[i];
+    const deltaStart = data[i + 1];
+    const length = data[i + 2];
+    const tokenTypeIdx = data[i + 3];
+    if (deltaLine > 0) {
+      line += deltaLine;
+      col = deltaStart;
+    } else {
+      col += deltaStart;
+    }
+    const kind = semanticTypeToTokenKind(legendTypes[tokenTypeIdx] ?? "");
+    if (!kind || length <= 0) continue;
+    const start = posToOffset(text, starts, line, col);
+    const end = Math.min(text.length, start + length);
+    if (end > start) out.push({ start, end, kind });
   }
   return out;
 }
