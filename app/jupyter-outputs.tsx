@@ -14,8 +14,8 @@ import {
 import { splitMarkdownMath } from "../lib/jupyter/math.ts";
 import { LatexMath as BaseLatexMath } from "./markdown.tsx";
 import {
+  buildJupyterHtmlSrcDoc,
   type NotebookOutput,
-  sanitizeHtmlOutput,
 } from "../lib/jupyter/nbformat.ts";
 
 // ---------------------------------------------------------------------------------------------
@@ -349,14 +349,15 @@ export function CellOutputs(props: {
           );
         }
         if (data["text/html"]) {
-          const safe = sanitizeHtmlOutput(data["text/html"]);
+          const srcDoc = buildJupyterHtmlSrcDoc(data["text/html"]);
           return (
-            <div
+            <iframe
               key={idx}
-              class="jup-out-html"
+              class="jup-out-html jup-out-html-frame"
               data-testid="jup-out-html"
-              // Sanitized by sanitizeHtmlOutput (strips scripts, iframes, forms, event handlers, js URLs).
-              dangerouslySetInnerHTML={{ __html: safe }}
+              title="Notebook HTML output"
+              sandbox=""
+              srcDoc={srcDoc}
             />
           );
         }

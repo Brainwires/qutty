@@ -22,53 +22,106 @@ import type { ApiSendRequest } from "../lib/api-client/demo.ts";
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** RFC 7230 HTTP header field-name token characters. */
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+export interface ApiClientSendOptions {
+  /** Resolve an OS file-picker handle (`ctx.pickedPath`) to a verified local path. */
+  resolvePickedPath?: (handle: unknown) => string;
+}
+
+export interface ApiCurlExecResult {
+  success: boolean;
+  code: number;
+  stdout: Uint8Array;
+  stderr: Uint8Array;
+}
+
+export interface ApiClientServiceOptions {
+  findCurl?: () => Promise<string | undefined>;
+  exec?: (
+    curl: string,
+    args: string[],
+    opts: { body?: string; timeoutMs: number },
+  ) => Promise<ApiCurlExecResult>;
+}
+
+async function defaultExec(
+  curl: string,
+  args: string[],
+  opts: { body?: string; timeoutMs: number },
+): Promise<ApiCurlExecResult> {
+  const hasBody = opts.body !== undefined;
+  const child = new Deno.Command(curl, {
+    args,
+    stdin: hasBody ? "piped" : "null",
+    stdout: "piped",
+    stderr: "piped",
+    signal: AbortSignal.timeout(opts.timeoutMs),
+  }).spawn();
+
+  if (hasBody) {
+    const writer = child.stdin.getWriter();
+    await writer.write(enc.encode(opts.body!));
+    await writer.close();
+  }
+
+  return await child.output();
+}
+
+function errorResponse(
+  statusText: string,
+  error: string,
+  durationMs = 0,
+): ApiResponseData {
+  return {
+    ok: false,
+    status: 0,
+    statusText,
+    durationMs,
+    sizeBytes: 0,
+    headers: {},
+    body: "",
+    error,
+  };
+}
+
 export class ApiClientService {
-  async send(req: ApiSendRequest): Promise<ApiResponseData> {
+  #findCurl: () => Promise<string | undefined>;
+  #exec: NonNullable<ApiClientServiceOptions["exec"]>;
+
+  constructor(opts: ApiClientServiceOptions = {}) {
+    this.#findCurl = opts.findCurl ?? (() => resolveProgram("curl"));
+    this.#exec = opts.exec ?? defaultExec;
+  }
+
+  async send(
+    req: ApiSendRequest,
+    opts: ApiClientSendOptions = {},
+  ): Promise<ApiResponseData> {
     const started = Date.now();
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(req.url);
     } catch {
-      return {
-        ok: false,
-        status: 0,
-        statusText: "Invalid URL",
-        durationMs: 0,
-        sizeBytes: 0,
-        headers: {},
-        body: "",
-        error: `Invalid URL: ${req.url}`,
-      };
+      return errorResponse("Invalid URL", `Invalid URL: ${req.url}`);
     }
     if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-      return {
-        ok: false,
-        status: 0,
-        statusText: "Unsupported protocol",
-        durationMs: 0,
-        sizeBytes: 0,
-        headers: {},
-        body: "",
-        error:
-          `Only http:// and https:// URLs are supported (got ${parsedUrl.protocol})`,
-      };
+      return errorResponse(
+        "Unsupported protocol",
+        `Only http:// and https:// URLs are supported (got ${parsedUrl.protocol})`,
+      );
     }
 
-    const curl = await resolveProgram("curl");
+    const curl = await this.#findCurl();
     if (!curl) {
-      return {
-        ok: false,
-        status: 0,
-        statusText: "curl unavailable",
-        durationMs: Date.now() - started,
-        sizeBytes: 0,
-        headers: {},
-        body: "",
-        error: "curl was not found on PATH.",
-      };
+      return errorResponse(
+        "curl unavailable",
+        "curl was not found on PATH.",
+        Date.now() - started,
+      );
     }
 
     const timeoutSec = Math.max(
@@ -78,6 +131,10 @@ export class ApiClientService {
     const args = [
       "-sS",
       "-i",
+      "--proto",
+      "=http,https",
+      "--proto-redir",
+      "=http,https",
       ...(req.followRedirects === false ? [] : ["-L", "--max-redirs", "5"]),
       ...(req.insecureTls ? ["-k"] : []),
       "--max-time",
@@ -90,22 +147,68 @@ export class ApiClientService {
       req.method,
     ];
     for (const [k, v] of Object.entries(req.headers)) {
-      if (!k.trim() || /[\r\n]/.test(k) || /[\r\n]/.test(v)) continue;
-      args.push("-H", `${k.trim()}: ${v}`);
+      const name = k.trim();
+      if (
+        !name || !HTTP_HEADER_NAME_RE.test(name) || /[\r\n\0]/.test(v)
+      ) {
+        continue;
+      }
+      args.push("-H", `${name}: ${v}`);
     }
-    const multipart = (req.multipartFields ?? []).filter((f) =>
-      f.enabled && f.key.trim().length > 0 && !/[\r\n]/.test(f.key) &&
-      !/[\r\n]/.test(f.value)
+    const enabledMultipart = (req.multipartFields ?? []).filter((f) =>
+      f.enabled
     );
-    const hasMultipart = multipart.length > 0 && req.method !== "GET" &&
+    const hasMultipart = enabledMultipart.length > 0 && req.method !== "GET" &&
       req.method !== "HEAD";
     if (hasMultipart) {
-      for (const f of multipart) {
+      for (const f of enabledMultipart) {
         const k = f.key.trim();
-        args.push(
-          "-F",
-          f.kind === "file" ? `${k}=@${f.value}` : `${k}=${f.value}`,
-        );
+        if (!k) continue;
+        if (/[=\r\n\0]/.test(k)) {
+          return errorResponse(
+            "Invalid form field",
+            `Multipart field name "${k}" contains forbidden characters (=, newline, or NUL).`,
+            Date.now() - started,
+          );
+        }
+        if (f.kind === "file") {
+          if (f.fileHandle === undefined || !opts.resolvePickedPath) {
+            return errorResponse(
+              "File not picked",
+              `Multipart file field "${k}" must be chosen with the OS file picker (Browse…).`,
+              Date.now() - started,
+            );
+          }
+          let picked: string;
+          try {
+            picked = opts.resolvePickedPath(f.fileHandle);
+          } catch (e) {
+            return errorResponse(
+              "Invalid file handle",
+              e instanceof Error ? e.message : String(e),
+              Date.now() - started,
+            );
+          }
+          if (!picked || /[\r\n\0]/.test(picked)) {
+            return errorResponse(
+              "Invalid file path",
+              `Multipart file field "${k}" resolved to an invalid path.`,
+              Date.now() - started,
+            );
+          }
+          // Quote the resolved path for curl `-F` so `;` / `,` in filenames cannot inject directives.
+          args.push("-F", `${k}=@"${picked.replace(/[\\"]/g, "\\$&")}"`);
+        } else {
+          if (f.value.includes("\0")) {
+            return errorResponse(
+              "Invalid form field",
+              `Multipart text field "${k}" must not contain NUL bytes.`,
+              Date.now() - started,
+            );
+          }
+          // `--form-string` sends literal text without interpreting `@`, `<`, or `;type=`.
+          args.push("--form-string", `${k}=${f.value}`);
+        }
       }
     }
     const hasBody = !hasMultipart && !!req.body && req.method !== "GET" &&
@@ -116,33 +219,17 @@ export class ApiClientService {
     args.push("--", parsedUrl.toString());
 
     try {
-      const child = new Deno.Command(curl, {
-        args,
-        stdin: hasBody ? "piped" : "null",
-        stdout: "piped",
-        stderr: "piped",
-        signal: AbortSignal.timeout((timeoutSec + 2) * 1000),
-      }).spawn();
-
-      if (hasBody) {
-        const writer = child.stdin.getWriter();
-        await writer.write(enc.encode(req.body!));
-        await writer.close();
-      }
-
-      const out = await child.output();
+      const out = await this.#exec(curl, args, {
+        ...(hasBody ? { body: req.body! } : {}),
+        timeoutMs: (timeoutSec + 2) * 1000,
+      });
       const durationMs = Date.now() - started;
       if (!out.success && out.stdout.byteLength === 0) {
-        return {
-          ok: false,
-          status: 0,
-          statusText: "Request failed",
+        return errorResponse(
+          "Request failed",
+          dec.decode(out.stderr).trim() || `curl exited ${out.code}`,
           durationMs,
-          sizeBytes: 0,
-          headers: {},
-          body: "",
-          error: dec.decode(out.stderr).trim() || `curl exited ${out.code}`,
-        };
+        );
       }
       const { rawHttp, timing } = parseCurlTimingMarker(dec.decode(out.stdout));
       const parsed = parseCurlHttpOutput(rawHttp);
@@ -161,16 +248,11 @@ export class ApiClientService {
         ...(timing ? { timing } : {}),
       };
     } catch (e) {
-      return {
-        ok: false,
-        status: 0,
-        statusText: "Network error",
-        durationMs: Date.now() - started,
-        sizeBytes: 0,
-        headers: {},
-        body: "",
-        error: e instanceof Error ? e.message : String(e),
-      };
+      return errorResponse(
+        "Network error",
+        e instanceof Error ? e.message : String(e),
+        Date.now() - started,
+      );
     }
   }
 }
@@ -221,6 +303,9 @@ const sendInput = objectSchema<ApiSendRequest>((v, issues) => {
         value: f.value.slice(0, 4096),
         kind: f.kind === "file" ? "file" : "text",
         enabled: f.enabled !== false,
+        ...(f.kind === "file" && f.fileHandle !== undefined
+          ? { fileHandle: f.fileHandle }
+          : {}),
       });
     }
   }
@@ -238,14 +323,22 @@ const sendInput = objectSchema<ApiSendRequest>((v, issues) => {
   };
 });
 
+type ApiSendCtx = {
+  pickedPath?: (handle: unknown) => string;
+};
+
 export default defineDesktopExtension({
   name: "api-client",
   methods: {
     apiSend: {
       input: sendInput,
       timeoutMs: 125_000,
-      handler: (args: unknown): Promise<ApiResponseData> =>
-        service.send(args as ApiSendRequest),
+      handler: (args: unknown, ctx: ApiSendCtx): Promise<ApiResponseData> =>
+        service.send(args as ApiSendRequest, {
+          ...(ctx?.pickedPath
+            ? { resolvePickedPath: (handle) => ctx.pickedPath!(handle) }
+            : {}),
+        }),
     },
   },
 });

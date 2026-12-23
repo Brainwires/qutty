@@ -21929,6 +21929,14 @@ td.ctr-ops {
   overflow-x: auto;
   font-size: calc(12px * var(--ui-scale));
 }
+.jup-out-html-frame {
+  display: block;
+  width: 100%;
+  min-height: 120px;
+  max-height: 360px;
+  border: 0;
+  background: transparent;
+}
 .jup-out-html table,
 .jup-table {
   border-collapse: collapse;
@@ -22902,7 +22910,8 @@ td.ctr-ops {
   overflow-x: auto;
 }
 
-.mcp-card-svg svg {
+.mcp-card-svg svg,
+.mcp-card-svg img {
   max-width: 100%;
   height: auto;
 }

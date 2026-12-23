@@ -66,13 +66,37 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Check whether a string contains a safe standalone SVG graphic (no `<script>`). */
+/**
+ * Check whether a string contains a safe standalone SVG graphic (defense-in-depth alongside
+ * non-scripted `<img>` rendering: rejects scripts, foreignObject, iframe, object, embed,
+ * inline event handlers, and javascript:/vbscript:/data:text/html URIs).
+ */
 function extractSafeSvg(raw: string): string | null {
   const m = /<svg\b[\s\S]*?<\/svg>/i.exec(raw);
   if (!m) return null;
   const svg = m[0];
-  if (/<script\b|on\w+\s*=|javascript:/i.test(svg)) return null;
+  if (
+    /<\s*(?:script|foreignobject|iframe|object|embed)\b|(?:^|[\s/"'])on[a-z]+\s*=|(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/i
+      .test(svg)
+  ) {
+    return null;
+  }
   return svg;
+}
+
+/** Accept only `http:` and `https:` URLs (blocks `javascript:`, `file:`, `data:`, etc.). */
+function safeHttpUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === "http:" || u.protocol === "https:"
+      ? u.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Classify a tool call's output string into a rich typed representation when possible. */
@@ -174,11 +198,9 @@ export function classifyMcpToolResult(
         typeof parsed.title === "string" && typeof parsed.state === "string" &&
         (typeof parsed.html_url === "string" || typeof parsed.url === "string")
       ) {
-        const url = typeof parsed.html_url === "string"
-          ? parsed.html_url
-          : String(parsed.url);
+        const url = safeHttpUrl(parsed.html_url) ?? safeHttpUrl(parsed.url);
         const isPr = "pull_request" in parsed || "merged" in parsed ||
-          url.includes("/pull/");
+          (url?.includes("/pull/") ?? false);
         const labels = Array.isArray(parsed.labels)
           ? parsed.labels.map((l) =>
             typeof l === "string"
@@ -200,7 +222,7 @@ export function classifyMcpToolResult(
           number: parsed.number,
           title: parsed.title,
           state: parsed.state,
-          url,
+          ...(url ? { url } : {}),
           labels,
           ...(author ? { author } : {}),
         };

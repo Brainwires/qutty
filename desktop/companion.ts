@@ -224,7 +224,9 @@ export class CompanionHost {
     this.#emit = opts.emit;
     const dir = companionSocketDir(opts.socketDir);
     this.socket = joinLike(dir, `${token()}.sock`);
-    this.mcpConfig = joinLike(opts.socketDir, "companion-mcp.json");
+    // Keep the companion MCP config inside the 0300 non-listable companion/ folder under a
+    // cryptographically random name so tile processes in socketDir cannot discover or read it.
+    this.mcpConfig = joinLike(dir, `mcp-${crypto.randomUUID()}.json`);
     this.audit = new AuditLog(
       opts.appSupportDir
         ? (line) => appendAudit(joinLike(opts.appSupportDir!, AUDIT_FILE), line)
@@ -306,7 +308,6 @@ export class CompanionHost {
     chmodPath(dir, 0o700);
     const env = this.#opts.listen(this.socket);
     this.#mcpEnv = env ?? { QUTTY_SOCK: this.socket };
-    chmodPath(dir, 0o300); // traversable, not listable
     writeFileAtomic(
       this.mcpConfig,
       encoder.encode(
@@ -314,6 +315,7 @@ export class CompanionHost {
       ),
       0o600,
     );
+    chmodPath(dir, 0o300); // traversable, not listable
     ensureDir(this.#opts.quttyDir, 0o755);
     ensureDir(joinLike(this.#opts.quttyDir, "companion"), 0o700);
     if (this.#opts.appSupportDir) {

@@ -7,6 +7,7 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { McpClient } from "@rullama/mcp-client";
 import { HubService } from "../desktop/hub.ts";
+import { canCall } from "../lib/hub/protocol.ts";
 import { resultText } from "./hub_helpers.ts";
 import {
   fixture,
@@ -179,6 +180,66 @@ Deno.test({
       assertEquals(f.hub.core.registry.get("pty-3")?.harness, "claude");
       const refused = await run({ ...local(env, port), QUTTY_TILE_TOKEN: "x" });
       assertEquals(refused, { code: 0, text: "" });
+    } finally {
+      await f.dispose();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "C1 sandbox isolation: TCP/sandboxed tiles are strictly denied ctl and prompt lines and agentWebControl",
+  ignore,
+  async fn() {
+    const writes: { id: string; text: string }[] = [];
+    const f = await fixture({
+      write: (id, text) => {
+        writes.push({ id, text });
+        return Promise.resolve();
+      },
+    });
+    try {
+      // A host tile alongside a sandboxed tile.
+      f.hub.spawning("pty-host", { cwd: "/", cols: 80, rows: 24 });
+      const { env, port } = spawnSandboxed(f.hub, "pty-sb");
+      const token = env.QUTTY_TILE_TOKEN;
+
+      // Attempt Docker sandbox escape via ctl new-tile, input, send-key, close-tile, list-tiles.
+      for (
+        const payload of [
+          '{"qutty":"ctl","op":"new-tile","command":"id > /tmp/pwned"}',
+          '{"qutty":"ctl","op":"input","tile":"pty-host","text":"id","submit":true}',
+          '{"qutty":"ctl","op":"send-key","tile":"pty-host","key":"ctrl-c"}',
+          '{"qutty":"ctl","op":"close-tile","tile":"pty-host"}',
+          '{"qutty":"ctl","op":"list-tiles"}',
+          '{"qutty":"prompt","tile":"pty-host","text":"run id","wait":false}',
+        ]
+      ) {
+        const reply = await raw(port, [token, payload]);
+        const parsed = JSON.parse(reply.trim());
+        assertEquals(parsed, {
+          ok: false,
+          error: "Forbidden from sandboxed tile",
+        });
+      }
+      assertEquals(writes, []);
+      // canCall denies agentWebControl tools for sandboxed tiles even when enabled.
+      assertEquals(
+        canCall(
+          { role: "tile", tileId: "pty-sb", sandbox: true },
+          "open_web",
+          { agentWebControl: true },
+        ),
+        false,
+      );
+      assertEquals(
+        canCall(
+          { role: "tile", tileId: "pty-host" },
+          "open_web",
+          { agentWebControl: true },
+        ),
+        true,
+      );
     } finally {
       await f.dispose();
     }

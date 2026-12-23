@@ -852,7 +852,9 @@ export interface PtyBackend {
   pickFile(opts?: {
     types?: string[];
     readText?: boolean;
-  }): Promise<{ name: string; path?: string; text?: string } | null>;
+  }): Promise<
+    { name: string; path?: string; text?: string; handle?: unknown } | null
+  >;
   /** Every agent session's updates (each page follows its own tiles' ids). */
   onAgent(cb: (update: AgentUpdate) => void): () => void;
 }
@@ -1239,7 +1241,9 @@ export function createDesktopBackend(
   const pickFileImpl = async (opts?: {
     types?: string[];
     readText?: boolean;
-  }): Promise<{ name: string; path?: string; text?: string } | null> => {
+  }): Promise<
+    { name: string; path?: string; text?: string; handle?: unknown } | null
+  > => {
     try {
       const picked = await pickDocument({
         ...(opts?.types && opts.types.length > 0 ? { types: opts.types } : {}),
@@ -1260,6 +1264,7 @@ export function createDesktopBackend(
       return {
         name: picked.name,
         ...(picked.path ? { path: picked.path } : {}),
+        ...(picked.handle !== undefined ? { handle: picked.handle } : {}),
         ...(text !== undefined ? { text } : {}),
       };
     } catch {

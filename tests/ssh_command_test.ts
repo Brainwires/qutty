@@ -18,6 +18,7 @@ import {
   remoteOperandPath,
   scpArgv,
   sftpArgv,
+  sftpFileOpBatch,
   sftpListBatch,
   sftpQuote,
   shellQuote,
@@ -285,6 +286,24 @@ Deno.test("sftp argv and batch", () => {
     `cd "/a\\"b\\\\c"\npwd\nls -la\nbye\n`,
   );
   assertEquals(sftpQuote("x"), `"x"`);
+
+  // C7: SFTP batch newline & NUL injection must throw.
+  for (
+    const bad of ["foo\n!id", "foo\r!id", "foo\0bar", 'a"\nget /etc/passwd']
+  ) {
+    assertThrows(() => sftpQuote(bad), Error, "newlines");
+    assertThrows(() => sftpListBatch(bad), Error, "newlines");
+    assertThrows(
+      () => sftpFileOpBatch({ op: "mkdir", path: bad }),
+      Error,
+      "newlines",
+    );
+    assertThrows(
+      () => sftpFileOpBatch({ op: "rename", path: "/ok", to: bad }),
+      Error,
+      "newlines",
+    );
+  }
 });
 
 Deno.test("scp progress: meter lines, split chunks, units, done and stalled", () => {
@@ -356,6 +375,16 @@ Deno.test("download naming", () => {
   assertEquals(remoteBaseName("dir/sub/"), "sub");
   assertEquals(remoteBaseName("/"), "download");
   assertEquals(remoteBaseName("~"), "download");
+  // C7 / H11: Windows backslashes, traversal segments, drive letters, and control chars.
+  assertEquals(remoteBaseName("..\\..\\evil.exe"), "evil.exe");
+  assertEquals(remoteBaseName("dir\\sub\\"), "sub");
+  assertEquals(remoteBaseName("/foo/.."), "download");
+  assertEquals(remoteBaseName("/foo/."), "download");
+  assertEquals(remoteBaseName("..\\.."), "download");
+  assertEquals(remoteBaseName("C:\\Users\\victim\\..\\.."), "download");
+  assertEquals(remoteBaseName("C:evil.exe"), "Cevil.exe");
+  assertEquals(remoteBaseName("file:stream"), "filestream");
+  assertEquals(remoteBaseName("a\r\nb\x00.txt"), "ab.txt");
   const taken = new Set(["a.txt", "a (1).txt", "b", ".hidden", "arch.tar.gz"]);
   const exists = (n: string) => taken.has(n);
   assertEquals(uniqueName("new.txt", exists), "new.txt");

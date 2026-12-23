@@ -283,7 +283,7 @@ export function ApiClientBody(props: ApiClientBodyProps) {
         ? (snapshot.multipartFields ?? []).map((f) => ({
           ...f,
           key: interpolateEnv(f.key, envVars),
-          value: interpolateEnv(f.value, envVars),
+          value: f.kind === "file" ? f.value : interpolateEnv(f.value, envVars),
         }))
         : undefined;
       if (response) {
@@ -500,9 +500,12 @@ export function ApiClientBody(props: ApiClientBodyProps) {
             value={row.kind}
             onChange={(e) => {
               const copy = [...fields];
+              const nextKind = e.currentTarget.value as "text" | "file";
               copy[idx] = {
-                ...row,
-                kind: e.currentTarget.value as "text" | "file",
+                key: row.key,
+                value: nextKind === row.kind ? row.value : "",
+                kind: nextKind,
+                enabled: row.enabled,
               };
               onChange(copy);
             }}
@@ -512,11 +515,21 @@ export function ApiClientBody(props: ApiClientBodyProps) {
           </select>
           <input
             type="text"
-            placeholder={row.kind === "file" ? "/path/to/file" : "value"}
+            readOnly={row.kind === "file" && !!props.backend.pickFile}
+            placeholder={row.kind === "file"
+              ? (props.backend.pickFile
+                ? "Click Browse… to choose a file"
+                : "/path/to/file")
+              : "value"}
             value={row.value}
             onInput={(e) => {
               const copy = [...fields];
-              copy[idx] = { ...row, value: e.currentTarget.value };
+              copy[idx] = {
+                key: row.key,
+                value: e.currentTarget.value,
+                kind: row.kind,
+                enabled: row.enabled,
+              };
               onChange(copy);
             }}
           />
@@ -526,9 +539,15 @@ export function ApiClientBody(props: ApiClientBodyProps) {
               class="editor-btn"
               onClick={async () => {
                 const picked = await props.backend.pickFile?.();
-                if (picked?.path) {
+                if (picked) {
                   const copy = [...fields];
-                  copy[idx] = { ...row, value: picked.path };
+                  copy[idx] = {
+                    ...row,
+                    value: picked.path ?? picked.name,
+                    ...(picked.handle !== undefined
+                      ? { fileHandle: picked.handle }
+                      : {}),
+                  };
                   onChange(copy);
                 }
               }}

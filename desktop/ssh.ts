@@ -36,7 +36,7 @@
 
 import { defineDesktopExtension, DesktopCapError } from "denext/desktop";
 import { expandGlob } from "@std/fs";
-import { join } from "@std/path";
+import { join, resolve } from "@std/path";
 import {
   emptyInput,
   type Issue,
@@ -477,9 +477,16 @@ const downloadInput = objectSchema<SshDownloadArgs>((v, issues) => {
   if (localDir !== undefined) {
     absolutePath(localDir, "localDir", undefined, issues);
   }
+  const remotePath = str(v, "remotePath", issues, MAX_PATH);
+  if (remotePath && /[\r\n\0]/.test(remotePath)) {
+    issues.push({
+      message: "remotePath must not contain newlines or NUL bytes",
+      path: ["remotePath"],
+    });
+  }
   return {
     target: target(v, issues),
-    remotePath: str(v, "remotePath", issues, MAX_PATH),
+    remotePath,
     localDir,
   };
 });
@@ -501,10 +508,17 @@ const fileOpInput = objectSchema<SshFileOpArgs>((v, issues) => {
   }
   const to = configValue(v, "to", issues);
   const mode = configValue(v, "mode", issues);
+  const path = str(v, "path", issues, MAX_PATH);
+  if (path && /[\r\n\0]/.test(path)) {
+    issues.push({
+      message: "path must not contain newlines or NUL bytes",
+      path: ["path"],
+    });
+  }
   return {
     target: target(v, issues),
     op: op ?? "mkdir",
-    path: str(v, "path", issues, MAX_PATH),
+    path,
     ...(to ? { to } : {}),
     ...(v.isDir === true ? { isDir: true } : {}),
     ...(mode ? { mode } : {}),
@@ -928,21 +942,40 @@ export class SshService {
     req: SshDownloadArgs,
     owner = "main",
   ): Promise<SshTransferStarted> {
+    if (/[\r\n\0]/.test(req.remotePath)) {
+      throw new DesktopCapError(
+        "validation",
+        "remotePath must not contain newlines or NUL bytes",
+      );
+    }
     const dir = req.localDir ?? join(this.#home, "Downloads");
     try {
       if (!(await Deno.stat(dir)).isDirectory) throw new Error();
     } catch {
       throw notFound("download folder");
     }
+    const realDir = resolve(await Deno.realPath(dir).catch(() => dir));
     const name = uniqueName(remoteBaseName(req.remotePath), (candidate) => {
       try {
-        Deno.lstatSync(join(dir, candidate));
+        Deno.lstatSync(join(realDir, candidate));
         return true;
       } catch {
         return false;
       }
     });
-    const localPath = join(dir, name);
+    const localPath = resolve(join(realDir, name));
+    const dirPrefix = realDir.endsWith("/") || realDir.endsWith("\\")
+      ? realDir
+      : `${realDir}${this.#windows ? "\\" : "/"}`;
+    const cmpLocal = this.#windows ? localPath.toLowerCase() : localPath;
+    const cmpDir = this.#windows ? realDir.toLowerCase() : realDir;
+    const cmpPrefix = this.#windows ? dirPrefix.toLowerCase() : dirPrefix;
+    if (cmpLocal === cmpDir || !cmpLocal.startsWith(cmpPrefix)) {
+      throw new DesktopCapError(
+        "validation",
+        "download path escapes target directory",
+      );
+    }
     const args = scpArgv(req.target, this.#conn, {
       kind: "download",
       remotePath: req.remotePath,

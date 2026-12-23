@@ -19,7 +19,9 @@ export interface ApiClientBackend {
   pickFile?(opts?: {
     types?: string[];
     readText?: boolean;
-  }): Promise<{ name: string; path?: string; text?: string } | null>;
+  }): Promise<
+    { name: string; path?: string; text?: string; handle?: unknown } | null
+  >;
   saveText?(
     text: string,
     suggestedName: string,

@@ -370,3 +370,115 @@ Deno.test("api-client pro: JSONPath, assertions, variable chaining, cookies, tim
     ["same:a", "del:b", "add:x", "same:c"],
   );
 });
+
+Deno.test("C6 api-client security: --form-string prevents @/< exfiltration, file fields require picked handle, headers/protos restricted", async () => {
+  const seenArgs: string[][] = [];
+  const enc = new TextEncoder();
+  const svc = new ApiClientService({
+    findCurl: () => Promise.resolve("/usr/bin/curl"),
+    exec: (_curl, args) => {
+      seenArgs.push(args);
+      return Promise.resolve({
+        success: true,
+        code: 0,
+        stdout: enc.encode("HTTP/1.1 200 OK\r\n\r\nok"),
+        stderr: new Uint8Array(),
+      });
+    },
+  });
+
+  // 1. Text multipart fields MUST use --form-string (never -F) so @/etc/passwd or ;type= cannot read files or inject directives.
+  const textRes = await svc.send({
+    method: "POST",
+    url: "https://api.example.com/upload",
+    headers: {
+      "X-Valid-Header": "ok",
+      "Bad Header": "dropped",
+      "X-Injected: evil": "dropped",
+      "X-CrLf": "bad\r\nX-Evil: 1",
+    },
+    multipartFields: [
+      { key: "note", value: "@/etc/passwd", kind: "text", enabled: true },
+      {
+        key: "tmpl",
+        value: "</etc/hosts;type=text/html",
+        kind: "text",
+        enabled: true,
+      },
+    ],
+  });
+  assertEquals(textRes.ok, true);
+  const args1 = seenArgs[0];
+  assertEquals(args1.includes("-F"), false, "text fields must never use -F");
+  assert(args1.includes("--form-string"));
+  assert(args1.includes("note=@/etc/passwd"));
+  assert(args1.includes("tmpl=</etc/hosts;type=text/html"));
+  // Protocol and redirect restrictions enforced.
+  const protoIdx = args1.indexOf("--proto");
+  assertEquals(args1[protoIdx + 1], "=http,https");
+  const redirIdx = args1.indexOf("--proto-redir");
+  assertEquals(args1[redirIdx + 1], "=http,https");
+  // Only valid RFC 7230 headers without CRLF passed.
+  const hFlags = args1.flatMap((a, i) => a === "-H" ? [args1[i + 1]] : []);
+  assertEquals(hFlags, ["X-Valid-Header: ok"]);
+
+  // 2. Field key containing `=` or newline is rejected.
+  const badKey = await svc.send({
+    method: "POST",
+    url: "https://api.example.com/upload",
+    headers: {},
+    multipartFields: [
+      { key: "a=b", value: "x", kind: "text", enabled: true },
+    ],
+  });
+  assertEquals(badKey.ok, false);
+  assertMatch(badKey.error ?? "", /forbidden characters/i);
+
+  // 3. File multipart field WITHOUT a verified OS file-picker handle is refused (prevents arbitrary host file exfiltration).
+  const unpicked = await svc.send({
+    method: "POST",
+    url: "https://api.example.com/upload",
+    headers: {},
+    multipartFields: [
+      { key: "avatar", value: "/etc/passwd", kind: "file", enabled: true },
+    ],
+  });
+  assertEquals(unpicked.ok, false);
+  assertMatch(unpicked.error ?? "", /file picker/i);
+  assertEquals(
+    seenArgs.length,
+    1,
+    "curl must not be spawned for unpicked file",
+  );
+
+  // 4. File multipart field WITH verified handle resolves via pickedPath and quotes filename for curl -F.
+  const pickedRes = await svc.send(
+    {
+      method: "POST",
+      url: "https://api.example.com/upload",
+      headers: {},
+      multipartFields: [
+        {
+          key: "doc",
+          value: "ignored-raw-path",
+          kind: "file",
+          enabled: true,
+          fileHandle: { id: "tok-1" },
+        },
+      ],
+    },
+    {
+      resolvePickedPath: (h) => {
+        assertEquals(h, { id: "tok-1" });
+        return '/Users/me/report;type=evil"1.pdf';
+      },
+    },
+  );
+  assertEquals(pickedRes.ok, true);
+  const fIdx = seenArgs[1].indexOf("-F");
+  assert(fIdx >= 0);
+  assertEquals(
+    seenArgs[1][fIdx + 1],
+    'doc=@"/Users/me/report;type=evil\\"1.pdf"',
+  );
+});

@@ -28,6 +28,7 @@ import {
   acpToolResult,
   acpToolShape,
   isAgentMode,
+  MAX_ACP_READ_BYTES,
   mergeAcpTool,
 } from "../lib/agent/acp.ts";
 import { DemoAcpAdapter, FakeAcpAgent } from "../lib/agent/acp-demo.ts";
@@ -1107,7 +1108,30 @@ Deno.test("acp: the agent's file requests are answered from the client's files",
       return Promise.resolve();
     },
   };
-  const { client, written, events } = bare({ fs });
+  const approvals: PermissionRequest[] = [];
+  const { client, written, events } = bare({
+    fs,
+    approve: (req) => {
+      approvals.push(req);
+      return Promise.resolve("allow");
+    },
+  });
+  // Open a session scoped to /p so cwd containment is active.
+  const opening = client.open({ cwd: "/p" });
+  client.line(JSON.stringify({
+    jsonrpc: "2.0",
+    id: written[0].id,
+    result: { protocolVersion: 1, agentCapabilities: {} },
+  }));
+  await tick();
+  client.line(JSON.stringify({
+    jsonrpc: "2.0",
+    id: written[1].id,
+    result: { sessionId: "s" },
+  }));
+  await opening;
+  written.length = 0;
+
   const ask = (id: number | string, method: string, params: Json) =>
     client.line(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
   ask(1, "fs/read_text_file", { sessionId: "s", path: "/p/a.txt" });
@@ -1136,6 +1160,10 @@ Deno.test("acp: the agent's file requests are answered from the client's files",
   assertEquals(byId.get(2)?.result, { content: "two" });
   assertEquals(byId.get(3)?.result, {});
   assertEquals(files.get("/p/b.txt"), "new");
+  assertEquals(approvals, [{
+    toolName: "Write",
+    input: { file_path: "/p/b.txt" },
+  }]);
   assertEquals((byId.get(4)?.error as Json).code, -32602);
   assertEquals((byId.get(5)?.error as Json).code, -32603);
   assertEquals(byId.get("six")?.error, {
@@ -1154,6 +1182,226 @@ Deno.test("acp: the agent's file requests are answered from the client's files",
   }));
   await tick();
   assertEquals((none.written[0].error as Json).code, -32601);
+});
+
+Deno.test("C4 acp fs security: sandbox disables fs, cwd/symlink escape rejected, read cap & write permissions enforced", async () => {
+  const root = await Deno.makeTempDir({ prefix: "qutty-acp-sec-" });
+  const cwd = `${root}/work`;
+  const outside = `${root}/outside`;
+  await Deno.mkdir(cwd, { recursive: true });
+  await Deno.mkdir(outside, { recursive: true });
+  await Deno.writeTextFile(`${cwd}/ok.txt`, "inside");
+  await Deno.writeTextFile(`${outside}/secret.txt`, "top-secret");
+  await Deno.symlink(`${outside}/secret.txt`, `${cwd}/link-file.txt`);
+  await Deno.symlink(outside, `${cwd}/link-dir`);
+
+  const realFs: AcpFs = {
+    realPath: (p) => Deno.realPath(p),
+    read: (p) => Deno.readTextFile(p),
+    write: (p, c) => Deno.writeTextFile(p, c),
+  };
+
+  try {
+    // 1. Sandbox mode: does NOT advertise fs capabilities and rejects fs/* requests.
+    const sb = wired("allow", { fs: realFs });
+    await sb.client.open({ cwd, sandbox: true });
+    assertEquals(
+      (sb.agent.requests[0].params.clientCapabilities as Json).fs,
+      { readTextFile: false, writeTextFile: false },
+    );
+    const sbBare = bare({
+      fs: realFs,
+      approve: () => Promise.resolve("allow"),
+    });
+    const sbOpen = sbBare.client.open({ cwd, sandbox: true });
+    sbBare.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: sbBare.written[0].id,
+      result: { protocolVersion: 1, agentCapabilities: {} },
+    }));
+    await tick();
+    sbBare.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: sbBare.written[1].id,
+      result: { sessionId: "s-sb" },
+    }));
+    await sbOpen;
+    sbBare.written.length = 0;
+    sbBare.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 10,
+      method: "fs/read_text_file",
+      params: { path: `${cwd}/ok.txt` },
+    }));
+    sbBare.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 11,
+      method: "fs/write_text_file",
+      params: { path: `${cwd}/nope.txt`, content: "x" },
+    }));
+    await tick();
+    assertEquals((sbBare.written[0].error as Json).code, -32601);
+    assertEquals((sbBare.written[1].error as Json).code, -32601);
+
+    // 2. Non-sandboxed session: symlink escape, .. escape, prefix escape, and >2 MiB read rejected.
+    const decision: PermissionDecision = "deny";
+    let approveCalls = 0;
+    const sec = bare({
+      fs: realFs,
+      approve: () => {
+        approveCalls++;
+        return Promise.resolve(decision);
+      },
+    });
+    const openDefault = sec.client.open({ cwd, permissionMode: "default" });
+    sec.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: sec.written[0].id,
+      result: { protocolVersion: 1, agentCapabilities: {} },
+    }));
+    await tick();
+    sec.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: sec.written[1].id,
+      result: { sessionId: "s-sec" },
+    }));
+    await openDefault;
+    sec.written.length = 0;
+
+    const send = (id: number, method: string, params: Json) =>
+      sec.client.line(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+
+    // Escape attempts
+    send(1, "fs/read_text_file", { path: `${cwd}/../outside/secret.txt` });
+    send(2, "fs/read_text_file", { path: `${cwd}/link-file.txt` });
+    send(3, "fs/read_text_file", { path: `${outside}/secret.txt` });
+    send(4, "fs/write_text_file", {
+      path: `${cwd}/link-dir/new-pwn.txt`,
+      content: "evil",
+    });
+    // In-cwd write denied in default mode when hooks.approve returns "deny"
+    send(5, "fs/write_text_file", {
+      path: `${cwd}/denied.txt`,
+      content: "nope",
+    });
+    await tick();
+    await tick();
+    const byId = new Map(sec.written.map((w) => [w.id, w]));
+    for (const id of [1, 2, 3, 4, 5]) {
+      assert(byId.get(id)?.error, `expected request ${id} to be rejected`);
+    }
+    assertEquals(approveCalls, 1, "only the in-cwd write asked hooks.approve");
+    await assertRejects(() => Deno.stat(`${outside}/new-pwn.txt`));
+    await assertRejects(() => Deno.stat(`${cwd}/denied.txt`));
+
+    // Oversized read (> 2 MiB) rejected.
+    const bigFs: AcpFs = {
+      ...realFs,
+      read: () => Promise.resolve("a".repeat(MAX_ACP_READ_BYTES + 1)),
+    };
+    const big = bare({ fs: bigFs });
+    const openBig = big.client.open({ cwd });
+    big.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: big.written[0].id,
+      result: { protocolVersion: 1, agentCapabilities: {} },
+    }));
+    await tick();
+    big.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: big.written[1].id,
+      result: { sessionId: "s-big" },
+    }));
+    await openBig;
+    big.written.length = 0;
+    big.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 20,
+      method: "fs/read_text_file",
+      params: { path: `${cwd}/ok.txt` },
+    }));
+    await tick();
+    assert(big.written[0].error, "oversized file must be rejected");
+
+    // 3. Plan mode: refuses writes without prompting.
+    let planAsked = 0;
+    const plan = bare({
+      fs: realFs,
+      approve: () => {
+        planAsked++;
+        return Promise.resolve("allow");
+      },
+    });
+    const openPlan = plan.client.open({ cwd, permissionMode: "plan" });
+    plan.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: plan.written[0].id,
+      result: { protocolVersion: 1, agentCapabilities: {} },
+    }));
+    await tick();
+    plan.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: plan.written[1].id,
+      result: { sessionId: "s-plan" },
+    }));
+    await openPlan;
+    plan.written.length = 0;
+    plan.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 30,
+      method: "fs/write_text_file",
+      params: { path: `${cwd}/plan-write.txt`, content: "blocked" },
+    }));
+    await tick();
+    assert(plan.written[0].error, "plan mode must refuse writes");
+    assertEquals(planAsked, 0);
+
+    // 4. acceptEdits mode: auto-allows inside cwd without prompting, still rejects outside cwd.
+    let autoAsked = 0;
+    const auto = bare({
+      fs: realFs,
+      approve: () => {
+        autoAsked++;
+        return Promise.resolve("deny");
+      },
+    });
+    const openAuto = auto.client.open({ cwd, permissionMode: "acceptEdits" });
+    auto.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: auto.written[0].id,
+      result: { protocolVersion: 1, agentCapabilities: {} },
+    }));
+    await tick();
+    auto.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: auto.written[1].id,
+      result: { sessionId: "s-auto" },
+    }));
+    await openAuto;
+    auto.written.length = 0;
+    auto.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 40,
+      method: "fs/write_text_file",
+      params: { path: `${cwd}/auto.txt`, content: "ok-auto" },
+    }));
+    auto.client.line(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 41,
+      method: "fs/write_text_file",
+      params: { path: `${outside}/escaped.txt`, content: "nope" },
+    }));
+    await tick();
+    await tick();
+    const autoById = new Map(auto.written.map((w) => [w.id, w]));
+    assertEquals(autoById.get(40)?.result, {});
+    assert(autoById.get(41)?.error, "acceptEdits must still block escapes");
+    assertEquals(autoAsked, 0);
+    assertEquals(await Deno.readTextFile(`${cwd}/auto.txt`), "ok-auto");
+    await assertRejects(() => Deno.stat(`${outside}/escaped.txt`));
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
 });
 
 Deno.test("acp: a question about a call not seen yet starts its row; one without a call is refused", async () => {

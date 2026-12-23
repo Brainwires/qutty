@@ -30,7 +30,14 @@ import type {
   AgentSessionSpec,
   AgentSink,
 } from "../lib/agent/adapter.ts";
-import { ACP_READY, AcpClient, type AcpFs } from "../lib/agent/acp.ts";
+import {
+  ACP_READY,
+  AcpClient,
+  type AcpFs,
+  MAX_ACP_READ_BYTES,
+} from "../lib/agent/acp.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
+import { parentDir } from "../lib/os-path.ts";
 import type { PastSession } from "../lib/agent/past-sessions.ts";
 import type { TestedCli } from "../lib/agent/cli-version.ts";
 import type { AcpLaunchSpec } from "../lib/agent/acp-registry.ts";
@@ -132,10 +139,30 @@ export function acpHubServer(
   };
 }
 
-/** The real file system for an agent's `fs/read_text_file` and `fs/write_text_file`. */
+const encoder = new TextEncoder();
+
+/**
+ * The real file system for an agent's `fs/read_text_file` and `fs/write_text_file`.
+ * Uses `Deno.realPath` for canonical containment checks, enforces a read byte cap before
+ * buffering, and writes via `writeFileAtomic` (libc/kernel32) so packaged builds without
+ * `--allow-write` can write approved in-workspace files cleanly.
+ */
 const acpFs: AcpFs = {
-  read: (path) => Deno.readTextFile(path),
-  write: (path, content) => Deno.writeTextFile(path, content),
+  realPath: (path) => Deno.realPath(path),
+  read: async (path, maxBytes = MAX_ACP_READ_BYTES) => {
+    const st = await Deno.stat(path);
+    if (!st.isFile) throw new Error("path is not a regular file");
+    if (st.size > maxBytes) {
+      throw new Error(`file exceeds ${maxBytes} byte read limit`);
+    }
+    return await Deno.readTextFile(path);
+  },
+  write: (path, content) => {
+    const dir = parentDir(path);
+    if (dir) ensureDir(dir, 0o755);
+    writeFileAtomic(path, encoder.encode(content), 0o644);
+    return Promise.resolve();
+  },
 };
 
 export interface AcpAgentOptions {
@@ -221,6 +248,7 @@ export class AcpAgentAdapter implements AgentAdapter {
         { event: () => {} },
         { approve: () => Promise.resolve("deny") },
         (client) => client.listSessions(cwd),
+        false,
       );
     } finally {
       this.stop();
@@ -234,6 +262,7 @@ export class AcpAgentAdapter implements AgentAdapter {
     sink: AgentSink,
     hooks: AgentHooks,
     run: (client: AcpClient) => Promise<T>,
+    allowFs = !this.#opts.noFs && !spec.sandbox,
   ): Promise<T> {
     const { profile } = this.#opts;
     let ready: () => void = () => {};
@@ -257,7 +286,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       },
       hooks,
       label: profile.label,
-      ...(this.#opts.noFs ? {} : { fs: acpFs }),
+      ...(allowFs ? { fs: acpFs } : {}),
       mcpServers: this.#opts.hubMcp
         ? [acpHubServer(this.#opts.hubMcp, this.#opts.env)]
         : [],

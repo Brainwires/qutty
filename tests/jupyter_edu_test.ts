@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertMatch } from "@std/assert";
 import {
+  buildJupyterHtmlSrcDoc,
   buildSshJupyterTunnelCommand,
   createEmptyNotebook,
   extractJupyterLaunchUrl,
@@ -308,7 +309,7 @@ Deno.test("LaTeX math parser and Markdown math splitter handle equations safely"
   assert(nodes.some((n) => n.kind === "sup"));
 });
 
-Deno.test("sanitizeHtmlOutput preserves Pandas tables and strips XSS payloads", () => {
+Deno.test("sanitizeHtmlOutput preserves Pandas tables and strips XSS payloads", async () => {
   const dirty =
     '<table class="dataframe"><tr><td onclick="alert(1)">42</td></tr></table>' +
     '<script>evil()</script><iframe src="https://x"></iframe>' +
@@ -320,6 +321,64 @@ Deno.test("sanitizeHtmlOutput preserves Pandas tables and strips XSS payloads", 
   assertEquals(clean.includes("<iframe"), false);
   assertEquals(clean.includes("onclick"), false);
   assertEquals(clean.includes("javascript:"), false);
+
+  // C3 bypass regressions: nested tags, style/svg/math/foreignObject/form/meta/base/link,
+  // slash- and quote-delimited event handlers, unquoted and entity-encoded dangerous URLs.
+  const bypasses = [
+    "<scr<script>ipt>alert(1)</script>",
+    "<style>body{background:url(javascript:alert(1))}</style>",
+    "<svg><script>alert(1)</script></svg>",
+    "<math><mtext><img src=x onerror=alert(1)></mtext></math>",
+    "<foreignObject><body onload=alert(1)></body></foreignObject>",
+    '<form action="https://evil.test"><input name="x"></form>',
+    '<meta http-equiv="refresh" content="0;url=https://evil.test">',
+    '<base href="https://evil.test/">',
+    '<link rel="stylesheet" href="https://evil.test/x.css">',
+    "<img/onerror=alert(1)>",
+    '<a href="https://ok.example"onclick="alert(1)">ok</a>',
+    "<div title='x'onmouseover=alert(1)>hi</div>",
+    "<a href=javascript:alert(1)>unquoted</a>",
+    '<a href="&#x6a;avascript:alert(1)">hex-entity</a>',
+    '<a href="&#106;avascript:alert(1)">dec-entity</a>',
+    '<a href="java&#x09;script:alert(1)">tab-entity</a>',
+    '<a href="vbscript:msgbox(1)">vbs</a>',
+    '<a href="data:text/html,<script>alert(1)</script>">data-html</a>',
+    '<img src="data:image/svg+xml,<svg onload=alert(1)>">',
+  ];
+  for (const payload of bypasses) {
+    const out = sanitizeHtmlOutput(payload).toLowerCase();
+    assertEquals(out.includes("<script"), false, payload);
+    assertEquals(out.includes("<style"), false, payload);
+    assertEquals(out.includes("<svg"), false, payload);
+    assertEquals(out.includes("<math"), false, payload);
+    assertEquals(out.includes("<foreignobject"), false, payload);
+    assertEquals(out.includes("<form"), false, payload);
+    assertEquals(out.includes("<meta"), false, payload);
+    assertEquals(out.includes("<base"), false, payload);
+    assertEquals(out.includes("<link"), false, payload);
+    assertEquals(/on[a-z]+\s*=/.test(out), false, payload);
+    assertEquals(out.includes("javascript:"), false, payload);
+    assertEquals(out.includes("vbscript:"), false, payload);
+    assertEquals(out.includes("data:text/html"), false, payload);
+    assertEquals(out.includes("data:image/svg+xml"), false, payload);
+  }
+
+  // buildJupyterHtmlSrcDoc wraps sanitized output in a styled document.
+  const doc = buildJupyterHtmlSrcDoc(
+    "<table><tr><td>ok</td></tr></table><script>x()</script>",
+  );
+  assert(doc.includes("color-scheme: light dark"));
+  assert(doc.includes("<table><tr><td>ok</td></tr></table>"));
+  assertEquals(doc.includes("<script"), false);
+
+  // app/jupyter-outputs.tsx must render text/html inside <iframe sandbox=""> with no dangerouslySetInnerHTML.
+  const outSrc = await Deno.readTextFile(
+    new URL("../app/jupyter-outputs.tsx", import.meta.url),
+  );
+  assertEquals(outSrc.includes("dangerouslySetInnerHTML"), false);
+  assert(outSrc.includes('sandbox=""'));
+  assertEquals(outSrc.includes("allow-scripts"), false);
+  assertEquals(outSrc.includes("allow-same-origin"), false);
 });
 
 Deno.test("extractNotebookToc builds outline and skips fenced code blocks", () => {

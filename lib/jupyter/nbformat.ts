@@ -698,30 +698,113 @@ export function extractNotebookToc(
   return items;
 }
 
+/** Decode common HTML character references for URL-scheme inspection. */
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff
+        ? String.fromCodePoint(cp)
+        : "";
+    })
+    .replace(/&#(\d+);?/g, (_, dec: string) => {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff
+        ? String.fromCodePoint(cp)
+        : "";
+    })
+    .replace(/&colon;/gi, ":")
+    .replace(/&tab;/gi, "\t")
+    .replace(/&newline;/gi, "\n");
+}
+
+function isDangerousHtmlUrl(rawValue: string): boolean {
+  // Strip ASCII control characters and whitespace after entity decoding so obfuscations
+  // like `&#x6a;avascript:` or `java\nscript:` are caught reliably.
+  const normalized = decodeHtmlEntities(rawValue).replace(
+    // deno-lint-ignore no-control-regex
+    /[\x00-\x20\x7f]+/g,
+    "",
+  ).toLowerCase();
+  return /^(?:javascript:|vbscript:|data:(?:text\/html|image\/svg\+xml|application\/xhtml))/
+    .test(normalized);
+}
+
+const CONTAINER_TAG_RE =
+  /<\s*(script|style|iframe|object|embed|applet|svg|math|foreignobject|form|noscript|template)\b[^>]*>[\s\S]*?<\s*\/\s*\1(?:\s+[^>]*)?>/gi;
+const SINGLE_TAG_RE =
+  /<\s*\/?\s*(script|style|iframe|object|embed|applet|svg|math|foreignobject|form|meta|base|link|noscript|template|input|button|textarea|select)\b[^>]*\/?>/gi;
+
 /**
  * Sanitize untrusted `text/html` notebook outputs (such as Pandas DataFrames, SymPy tables, or
- * styled HTML) so they render cleanly in Qutty without script execution or external resource
- * hijacking.
+ * styled HTML) as defense-in-depth alongside strictly sandboxed `<iframe sandbox="">` rendering.
  */
 export function sanitizeHtmlOutput(raw: string): string {
-  return raw
-    // Strip dangerous container tags and their contents.
-    .replace(
-      /<\s*(script|iframe|object|embed|applet|form|meta|link|base|noscript)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
-      "",
-    )
-    .replace(
-      /<\s*(script|iframe|object|embed|applet|form|meta|link|base|input|button|textarea|select)\b[^>]*\/?>/gi,
-      "",
-    )
-    // Strip inline event handlers (onclick=..., onload=..., etc.).
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    // Neutralize javascript:/vbscript:/data:text/html URLs in href/src/xlink:href.
-    .replace(
-      /\b(href|src|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi,
-      '$1="#"',
-    )
-    // Remove @import or expression() inside <style> blocks (Pandas uses <style scoped>).
+  let s = raw;
+  // Loop tag and event-handler stripping to a fixed point so nested tags like
+  // `<scr<script>ipt>` or adjacent handlers cannot re-assemble dangerous markup.
+  for (let i = 0; i < 10; i++) {
+    const next = s
+      .replace(CONTAINER_TAG_RE, "")
+      .replace(SINGLE_TAG_RE, "")
+      // Strip inline event handlers even after `/`, `"`, or `'` delimiters.
+      .replace(
+        /(["'])on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+        "$1",
+      )
+      .replace(
+        /[\s/]+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+        " ",
+      )
+      // Strip `srcdoc` attributes as defense-in-depth.
+      .replace(
+        /(["'])srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+        "$1",
+      )
+      .replace(
+        /[\s/]+srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+        " ",
+      );
+    if (next === s) break;
+    s = next;
+  }
+
+  // Neutralize quoted, unquoted, and entity-encoded javascript:/vbscript:/data: HTML/SVG URLs.
+  s = s.replace(
+    /\b(href|src|xlink:href|action|formaction|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (match, attr: string, dq?: string, sq?: string, uq?: string) => {
+      const val = dq ?? sq ?? uq ?? "";
+      return isDangerousHtmlUrl(val) ? `${attr}="#"` : match;
+    },
+  );
+
+  // Remove residual CSS injection primitives if any inline style attribute contains them.
+  return s
     .replace(/@import\b[^;]+;?/gi, "")
     .replace(/expression\s*\([^)]*\)/gi, "");
+}
+
+/**
+ * Wrap sanitized notebook `text/html` output in a standalone HTML document for rendering inside
+ * a strictly sandboxed `<iframe sandbox="">` (no scripts, no same-origin access).
+ */
+export function buildJupyterHtmlSrcDoc(rawHtml: string): string {
+  const safe = sanitizeHtmlOutput(rawHtml);
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; font-size: 12px; }
+  body { margin: 0; padding: 6px 8px; background: transparent; color: CanvasText; overflow: auto; }
+  table { border-collapse: collapse; width: auto; max-width: 100%; font-size: 12px; }
+  th, td { border: 1px solid rgba(128, 128, 128, 0.35); padding: 4px 8px; text-align: left; }
+  thead th { background: rgba(128, 128, 128, 0.12); font-weight: 600; }
+  a { color: LinkText; }
+  img { max-width: 100%; height: auto; }
+</style>
+</head>
+<body>${safe}</body>
+</html>`;
 }

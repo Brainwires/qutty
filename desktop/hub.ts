@@ -588,6 +588,12 @@ export interface HubServiceOptions {
    * desktop/agent-notify.ts). Runs with every window closed too.
    */
   tilesChanged?: (tiles: readonly TileInfo[]) => void;
+  /** Optional MCP policy checker (tests). Default: `sharedMcpAuditStore().checkHubTool`. */
+  checkMcpPolicy?: (
+    toolName: string,
+    args: Record<string, unknown>,
+    mutating: boolean,
+  ) => { allowed: boolean; reason?: string };
 }
 
 /** The hub: sockets, MCP sessions, mirrors and the {@linkcode HubCore}. */
@@ -645,6 +651,11 @@ export class HubService {
   #windows: WindowsIntegration | undefined;
   /** Write raw text/bytes into a tile (terminal PTY or Coding agent tile). */
   #writeToTile: (id: string, text: string) => Promise<void>;
+  #checkMcpPolicy: (
+    toolName: string,
+    args: Record<string, unknown>,
+    mutating: boolean,
+  ) => { allowed: boolean; reason?: string };
 
   constructor(opts: HubServiceOptions) {
     this.paths = hubPaths(opts.home);
@@ -737,11 +748,14 @@ export class HubService {
       fetch: fetchToolHost(toolDeps),
       rag: sharedRagStore(),
     });
+    this.#checkMcpPolicy = opts.checkMcpPolicy ??
+      ((toolName, args, mutating) =>
+        sharedMcpAuditStore().checkHubTool(toolName, args, mutating));
     const handler = createHubHandler(this.core, toolRegistry, {
       companionTools: () => this.companion.tools,
       agentWebControl: () => this.agentWebControl,
       checkMcpPolicy: (toolName, args, mutating) =>
-        sharedMcpAuditStore().checkHubTool(toolName, args, mutating),
+        this.#checkMcpPolicy(toolName, args, mutating),
       audit: (call) => this.companion.record(call),
       agents: {
         has: (id) => this.agents.has(id),
@@ -1012,7 +1026,7 @@ export class HubService {
   ): { env: Record<string, string>; args: string[] } {
     const { port } = this.tcpEndpoint(sandbox.alsoOn);
     const token = newToken();
-    this.#tokens.set(token, { role: "tile", tileId: id });
+    this.#tokens.set(token, { role: "tile", tileId: id, sandbox: true });
     this.#mirrors.set(id, new ScreenMirror(info.cols, info.rows));
     this.core.addTile({
       id,
@@ -1190,7 +1204,7 @@ export class HubService {
         },
         abortOnEof: true,
         firstLineTimeoutMs: HOOK_LINE_MS,
-        firstLine: (line) => this.#firstLine(line, identity),
+        firstLine: (line) => this.#firstLine(line, identity, kind),
       });
       await session.done;
     } catch (e) {
@@ -1201,10 +1215,32 @@ export class HubService {
     }
   }
 
-  /** A connection's first line: `{"qutty":"hook",…}` and `{"qutty":"say",…}` are answered here. */
+  /**
+   * Whether a connection or tile is sandboxed / untrusted for host-control lines (`ctl`, `prompt`).
+   * Any tile marked `sandbox: true` (on its identity or registry entry) or arriving over TCP is
+   * denied host-control commands so a compromised Docker sandbox cannot escape to the host.
+   */
+  #isSandboxedConnection(
+    identity: HubIdentity,
+    transport?: "unix" | "tcp",
+  ): boolean {
+    if (identity.role !== "tile") return false;
+    if (identity.sandbox === true) return true;
+    if (this.core.registry.get(identity.tileId)?.sandbox === true) return true;
+    return transport === "tcp";
+  }
+
+  /**
+   * A connection's first line: `{"qutty":"hook",…}`, `{"qutty":"say",…}`, etc. are answered here.
+   *
+   * Architectural note: local non-sandboxed `qutty-ctl` (CLI / AppleScript / Shortcuts) continues
+   * to use the local per-tile Unix socket for backwards compatibility; sandboxed tiles and all TCP
+   * connections are strictly denied `ctl` and `prompt` lines.
+   */
   async #firstLine(
     line: string,
     identity: HubIdentity,
+    transport: "unix" | "tcp" = "unix",
   ): Promise<FirstLineDecision> {
     if (identity.role !== "tile") return { action: "mcp" };
     const open = parseOpenLine(line);
@@ -1258,6 +1294,46 @@ export class HubService {
     }
     const promptReq = parsePromptLine(line);
     if (promptReq) {
+      if (this.#isSandboxedConnection(identity, transport)) {
+        this.companion.record({
+          tool: "prompt_agent",
+          by: identity.tileId,
+          args: { tile: promptReq.tile },
+          ok: false,
+          error: "Forbidden from sandboxed tile",
+        });
+        return {
+          action: "close",
+          reply: JSON.stringify({
+            ok: false,
+            error: "Forbidden from sandboxed tile",
+          }),
+        };
+      }
+      const policy = this.#checkMcpPolicy(
+        "prompt_agent",
+        {
+          tile: promptReq.tile,
+          text: promptReq.text,
+          wait: promptReq.wait,
+        },
+        true,
+      );
+      if (!policy.allowed) {
+        const reason = policy.reason ??
+          'Tool "prompt_agent" blocked by policy.';
+        this.companion.record({
+          tool: "prompt_agent",
+          by: identity.tileId,
+          args: { tile: promptReq.tile },
+          ok: false,
+          error: reason,
+        });
+        return {
+          action: "close",
+          reply: JSON.stringify({ ok: false, error: reason }),
+        };
+      }
       const tool = AGENT_TOOLS.find((t) => t.name === "prompt_agent");
       try {
         if (!tool) throw new HubError("prompt_agent unavailable");
@@ -1284,6 +1360,22 @@ export class HubService {
     }
     const ctl = parseCtlLine(line);
     if (ctl) {
+      if (this.#isSandboxedConnection(identity, transport)) {
+        this.companion.record({
+          tool: `ctl:${ctl.op}`,
+          by: identity.tileId,
+          args: { op: ctl.op },
+          ok: false,
+          error: "Forbidden from sandboxed tile",
+        });
+        return {
+          action: "close",
+          reply: JSON.stringify({
+            ok: false,
+            error: "Forbidden from sandboxed tile",
+          }),
+        };
+      }
       const reply = await this.handleCtl(ctl, identity.tileId);
       return { action: "close", reply: JSON.stringify(reply) };
     }
@@ -1316,11 +1408,50 @@ export class HubService {
     return { action: "mcp" };
   }
 
-  /** Handle a `qutty-ctl` automation command (AppleScript / Shortcuts / CLI, #36). */
+  /**
+   * Handle a `qutty-ctl` automation command (AppleScript / Shortcuts / CLI, #36).
+   * Strictly denied for sandboxed tiles and checked against MCP policy for mutating operations.
+   */
   async handleCtl(
     cmd: CtlCommand,
     fromTileId: string,
   ): Promise<Record<string, unknown>> {
+    if (this.core.registry.get(fromTileId)?.sandbox === true) {
+      this.companion.record({
+        tool: `ctl:${cmd.op}`,
+        by: fromTileId,
+        args: { op: cmd.op },
+        ok: false,
+        error: "Forbidden from sandboxed tile",
+      });
+      return { ok: false, error: "Forbidden from sandboxed tile" };
+    }
+    const ctlPolicyTool: Partial<Record<CtlCommand["op"], string>> = {
+      "new-tile": "spawn_tile",
+      "input": "write_tile",
+      "send-key": "write_tile",
+      "close-tile": "close_tile",
+    };
+    const mappedTool = ctlPolicyTool[cmd.op];
+    if (mappedTool) {
+      const decision = this.#checkMcpPolicy(
+        mappedTool,
+        cmd as unknown as Record<string, unknown>,
+        true,
+      );
+      if (!decision.allowed) {
+        const reason = decision.reason ??
+          `Command "${cmd.op}" blocked by policy.`;
+        this.companion.record({
+          tool: `ctl:${cmd.op}`,
+          by: fromTileId,
+          args: { op: cmd.op },
+          ok: false,
+          error: reason,
+        });
+        return { ok: false, error: reason };
+      }
+    }
     try {
       switch (cmd.op) {
         case "list-tiles":
@@ -1481,10 +1612,17 @@ export class HubService {
         await transport.close();
         continue;
       }
+      const rawIdentity = info.identity as HubIdentity;
+      const identity: HubIdentity = rawIdentity.role === "tile" &&
+          (rawIdentity.sandbox === true ||
+            this.core.registry.get(rawIdentity.tileId)?.sandbox === true ||
+            !this.#localTcp)
+        ? { ...rawIdentity, sandbox: true }
+        : rawIdentity;
       void this.#serveTransport(
         conn,
         transport,
-        info.identity as HubIdentity,
+        identity,
         "tcp",
       );
     }

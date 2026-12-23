@@ -124,6 +124,38 @@ Deno.test("HubService.handleCtl: lists tiles, sends input/keys, opens URLs, and 
         "pty-1",
       );
       assertEquals(badUrl.ok, false);
+
+      // C1: Sandboxed tiles are strictly denied all ctl commands and the attempt is audited.
+      hub.core.registry.add({ id: "pty-sb", cwd: "/work", sandbox: true });
+      const sbNew = await hub.handleCtl(
+        { op: "new-tile", command: "id" },
+        "pty-sb",
+      );
+      assertEquals(sbNew, {
+        ok: false,
+        error: "Forbidden from sandboxed tile",
+      });
+      const sbInput = await hub.handleCtl(
+        { op: "input", tile: "pty-1", text: "rm -rf /", submit: true },
+        "pty-sb",
+      );
+      assertEquals(sbInput, {
+        ok: false,
+        error: "Forbidden from sandboxed tile",
+      });
+      const sbList = await hub.handleCtl({ op: "list-tiles" }, "pty-sb");
+      assertEquals(sbList, {
+        ok: false,
+        error: "Forbidden from sandboxed tile",
+      });
+      // No writes were delivered to pty-1 from the sandboxed tile.
+      assertEquals(writes.length, 2);
+      assert(
+        hub.companion.audit.recent().some((e) =>
+          e.by === "pty-sb" && e.ok === false &&
+          e.error === "Forbidden from sandboxed tile"
+        ),
+      );
     } finally {
       await hub.stop();
     }
@@ -131,5 +163,48 @@ Deno.test("HubService.handleCtl: lists tiles, sends input/keys, opens URLs, and 
     try {
       Deno.removeSync(dir, { recursive: true });
     } catch { /* hub.stop() already cleans socketDir */ }
+  }
+});
+
+Deno.test("HubService.handleCtl: enforces MCP security policy on mutating ctl commands", async () => {
+  const dir = Deno.makeTempDirSync({ prefix: "qutty-ctl-policy-" });
+  try {
+    const writes: { id: string; text: string }[] = [];
+    const hub = new HubService({
+      home: dir,
+      socketDir: dir,
+      localTransport: "tcp",
+      write: (id, text) => {
+        writes.push({ id, text });
+        return Promise.resolve();
+      },
+      emit: () => {},
+      checkMcpPolicy: (toolName, _args, mutating) =>
+        mutating
+          ? { allowed: false, reason: `Read-only mode blocked ${toolName}` }
+          : { allowed: true },
+    });
+    try {
+      hub.core.registry.add({ id: "pty-1", cwd: "/tmp" });
+      // Read-only list-tiles is still allowed.
+      assertEquals(
+        (await hub.handleCtl({ op: "list-tiles" }, "pty-1")).ok,
+        true,
+      );
+      // Mutating input / send-key / new-tile / close-tile are blocked by policy.
+      const blocked = await hub.handleCtl(
+        { op: "input", tile: "pty-1", text: "echo hi", submit: true },
+        "pty-1",
+      );
+      assertEquals(blocked.ok, false);
+      assertStringIncludes(String(blocked.error), "Read-only mode blocked");
+      assertEquals(writes, []);
+    } finally {
+      await hub.stop();
+    }
+  } finally {
+    try {
+      Deno.removeSync(dir, { recursive: true });
+    } catch { /* cleaned by hub.stop() */ }
   }
 });
