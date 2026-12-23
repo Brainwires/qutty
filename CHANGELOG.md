@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.0.0-beta.6 — 2026-12-23
+
+- **Built-in Editor — Full Native VS Code Parity (#230, #231):**
+  - Expanded zero-bloat native syntax highlighting to **32+ language families /
+    95+ extensions**, filename & shebang detection (`Dockerfile`, `Makefile`,
+    `Cargo.toml`, `#!/usr/bin/env ...`), embedded HTML `<script>`/`<style>` and
+    Markdown fenced code blocks, rainbow bracket pair colorization
+    (`.tok-br-0/1/2`, `.tok-br-err`), and LSP semantic token overlay.
+  - Added full `.editorconfig` support (glob matcher, `root = true` directory
+    traversal, indent/EOL/trailing-whitespace enforcement) with live status-bar
+    Spaces/Tabs · LF/CRLF indicators, Language Mode Picker, `[()]` Rainbow
+    toggle, and **`Fmt Sel`** selection formatting.
+  - Upgraded formatting with an **18+ CLI formatter fallback chain**
+    (project-aware `biome`, `prettier`, `deno fmt`, `rustfmt`, `gofmt`,
+    `ruff`/`black`, `clang-format`, `shfmt`, `taplo`, `zig`, `swift-format`,
+    `ktfmt`, `terraform`, `nixfmt`, `rubocop`, `stylua`, `dart`, `mix`,
+    `sql-formatter`, `xmllint`) plus LSP document & range formatting and 8
+    additional LSP server candidates.
+- **Native `File` Menu & OS Markdown / Document File-Open Fix (#232):**
+  - Added a top-level native **`File`** menu (**New File**, **Open File…** `⌘O`
+    on macOS, **Open Folder…**, **Save** `⌘S` on macOS, **Save As…**, and
+    **Print…**), editable `Untitled` Editor buffers, native OS Open/Save panels,
+    and matching Command Palette commands.
+  - Fixed cold-start workspace restore racing with OS-opened documents (waiting
+    for `session.booted` before draining `onOpenFile` / `dockCommands`).
+  - Added direct `Deno.desktop` `openfile` / `openurl` and cold-start
+    `launchUrls` / `launchFiles` listeners plus macOS local-hostname `file://`
+    URL support (`*.local`, `*.lan`, single-label hosts, `#L10-L20` line
+    fragments) so Cmd-clicking `file://` links from iTerm2 and other apps opens
+    reliably alongside `open <path>` and Finder.
+- **README Overhaul (#229):**
+  - Refreshed `README.md` with hero showcase, 8-card visual tour, comparison
+    table, `qutty` CLI guide, and updated GitHub repository metadata/topics.
+
 ## 1.0.0-beta.5 — 2026-12-22
 
 - **Remote `ptyd` Live Process Takeover, Watch Mode & `tmux`/`screen` Fallback
