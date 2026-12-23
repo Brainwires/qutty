@@ -1,5 +1,7 @@
 // Built-in VS Code-style editor tile types, language/mode detection, and sanitizers.
 
+import { languageDisplayName } from "./syntax.ts";
+
 export type EditorMode =
   | "code"
   | "markdown-preview"
@@ -60,39 +62,6 @@ const BINARY_EXTS = new Set([
   "otf",
 ]);
 
-const LANG_BY_EXT: Readonly<Record<string, string>> = {
-  ts: "TypeScript",
-  tsx: "TypeScript JSX",
-  js: "JavaScript",
-  jsx: "JavaScript JSX",
-  mjs: "JavaScript",
-  rs: "Rust",
-  json: "JSON",
-  jsonc: "JSONC",
-  md: "Markdown",
-  mdx: "MDX",
-  markdown: "Markdown",
-  css: "CSS",
-  scss: "SCSS",
-  html: "HTML",
-  htm: "HTML",
-  toml: "TOML",
-  yml: "YAML",
-  yaml: "YAML",
-  sh: "Shell",
-  bash: "Bash",
-  zsh: "Zsh",
-  ps1: "PowerShell",
-  cmd: "Batch",
-  py: "Python",
-  go: "Go",
-  c: "C",
-  h: "C Header",
-  cpp: "C++",
-  sql: "SQL",
-  proto: "Protobuf",
-};
-
 function extOf(path: string): string {
   const base = path.slice(
     Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1,
@@ -128,9 +97,13 @@ export function detectDefaultMode(
   return "code";
 }
 
-export function detectLanguage(path: string | undefined): string {
-  if (!path) return "Plain Text";
-  return LANG_BY_EXT[extOf(path)] ?? "Plain Text";
+export function detectLanguage(
+  path: string | undefined,
+  content?: string,
+  override?: string,
+): string {
+  if (!path && !override && !content) return "Plain Text";
+  return languageDisplayName(path, content, override);
 }
 
 export function sanitizeEditorTile(raw: unknown): EditorTile | undefined {

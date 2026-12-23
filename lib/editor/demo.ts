@@ -5,7 +5,8 @@ import {
   type EditorFileData,
   isBinaryBytes,
 } from "./types.ts";
-import { findInText } from "./syntax.ts";
+import { findInText, type SemanticTokenSpan } from "./syntax.ts";
+import type { EditorConfigRules } from "./editorconfig.ts";
 import {
   applyReplaceInText,
   matchesGlobList,
@@ -65,11 +66,35 @@ export interface EditorBackend {
     opts?: ProjectSearchOptions,
   ): Promise<ProjectReplaceApplyResult>;
   editorFormat?(path: string, text: string): Promise<EditorFormatResult>;
+  editorConfig?(path: string): Promise<EditorConfigRules>;
   editorLspSync?(
     root: string,
     path: string,
     text: string,
   ): Promise<LspSyncResult>;
+  editorLspFormat?(
+    root: string,
+    path: string,
+    text: string,
+    tabSize?: number,
+    insertSpaces?: boolean,
+  ): Promise<EditorFormatResult | null>;
+  editorLspRangeFormat?(
+    root: string,
+    path: string,
+    text: string,
+    startLine: number,
+    startCol: number,
+    endLine: number,
+    endCol: number,
+    tabSize?: number,
+    insertSpaces?: boolean,
+  ): Promise<EditorFormatResult | null>;
+  editorLspSemanticTokens?(
+    root: string,
+    path: string,
+    text: string,
+  ): Promise<SemanticTokenSpan[]>;
   editorLspHover?(
     root: string,
     path: string,
@@ -427,6 +452,18 @@ export function createDemoEditor(): EditorBackend {
         b.score - a.score || a.sym.name.localeCompare(b.sym.name)
       );
       return Promise.resolve(scored.map((x) => x.sym));
+    },
+    editorConfig() {
+      return Promise.resolve({ matchedFiles: [] });
+    },
+    editorLspFormat() {
+      return Promise.resolve(null);
+    },
+    editorLspRangeFormat() {
+      return Promise.resolve(null);
+    },
+    editorLspSemanticTokens() {
+      return Promise.resolve([]);
     },
   };
 }
