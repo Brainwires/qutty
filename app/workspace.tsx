@@ -426,7 +426,7 @@ import { useSysStats } from "./use-sysstats.ts";
 import { useReactions } from "./use-reactions.ts";
 import { HOT_LINE, maySayHot, thresholds } from "../lib/sysstats.ts";
 import { anyAlertOn } from "../lib/voice/alerts.ts";
-import { flatEntries, plusLabel } from "../lib/launcher.ts";
+import { activeTileKind, flatEntries, plusLabel } from "../lib/launcher.ts";
 import { companionPlace } from "../lib/companion/settings.ts";
 import { useFloatingCompanion } from "./use-floating-companion.ts";
 import { useCompanionDock } from "./use-companion-dock.ts";
@@ -2646,11 +2646,115 @@ function WorkspaceView() {
   const talkKeysRef = useRef({ pttKey, dictateKey });
   talkKeysRef.current = { pttKey, dictateKey };
 
+  /**
+   * Context-aware `+` / ⌘T action: respects an explicit Settings → `+` opens pin (`launcher.plus`),
+   * otherwise opens a new tile matching the currently active tile (e.g. a new Web Browser tile when
+   * focused on a Web Browser tile, a new Editor tile when focused on an Editor, etc.).
+   */
+  const openPlusTile = useCallback(() => {
+    if (launcher.plus) {
+      launcher.openPlus();
+      return;
+    }
+    const cur = stateRef.current;
+    const tile = cur.focusedId
+      ? cur.terminals.find((t) => t.id === cur.focusedId)
+      : undefined;
+    switch (activeTileKind(tile)) {
+      case "web":
+        void openWebTile(newWebTileUrl(cur.settings.links));
+        return;
+      case "chat":
+        openChat();
+        return;
+      case "editor":
+        openEditorTile({
+          mode: "code",
+          untitled: true,
+          ...(tile?.editor?.root ? { root: tile.editor.root } : {}),
+        });
+        return;
+      case "scm":
+        scmTiles.openForFocused();
+        return;
+      case "fleet":
+        openFleetTile({ tab: "overview" });
+        return;
+      case "denext":
+        openDenextTile({
+          ...(tile?.denext?.cwd ? { cwd: tile.denext.cwd } : {}),
+          tab: "routes",
+        });
+        return;
+      case "tests":
+        openTestsTile({
+          ...(tile?.tests?.cwd ? { cwd: tile.tests.cwd } : {}),
+          tab: "tests",
+        });
+        return;
+      case "api":
+        openApiTile({ mode: tile?.api?.mode ?? "rest" });
+        return;
+      case "db":
+        openDbTile({ engine: tile?.db?.engine ?? "sqlite" });
+        return;
+      case "containers":
+        openContainersTile({ tab: tile?.containers?.tab ?? "containers" });
+        return;
+      case "jupyter":
+        openJupyterTile({
+          tab: tile?.jupyter?.tab ?? "notebook",
+          ...(tile?.jupyter?.cwd ? { cwd: tile.jupyter.cwd } : {}),
+        });
+        return;
+      case "playground":
+        openPlaygroundTile({
+          tab: tile?.playground?.tab ?? "editor",
+          ...(tile?.playground?.cwd ? { cwd: tile.playground.cwd } : {}),
+        });
+        return;
+      case "rmd":
+        setRmdOpen(true);
+        return;
+      case "vnc":
+        setRemoteDialogTab("vnc");
+        return;
+      case "rdp":
+        setRemoteDialogTab("rdp");
+        return;
+      case "ssh":
+        if (tile?.ssh) {
+          openTile(tile.ssh);
+          return;
+        }
+        launcher.openPlus();
+        return;
+      default:
+        launcher.openPlus();
+        return;
+    }
+  }, [
+    launcher,
+    openWebTile,
+    openChat,
+    openEditorTile,
+    scmTiles,
+    openFleetTile,
+    openDenextTile,
+    openTestsTile,
+    openApiTile,
+    openDbTile,
+    openContainersTile,
+    openJupyterTile,
+    openPlaygroundTile,
+    openTile,
+  ]);
+
   const runCommand = useCallback((cmd: KeyCommand) => {
     const now = Date.now();
     switch (cmd.kind) {
       case "newTerminal":
-        return newTerminal();
+        return openPlusTile();
       case "closeFocused": {
         const id = stateRef.current.focusedId;
         if (id) closeTerminal(id);
@@ -2682,7 +2786,7 @@ function WorkspaceView() {
         setSessionSwitcherMode((v) => v ? false : "switch");
         return;
     }
-  }, [newTerminal, closeTerminal, run, tileZoom.runZoom]);
+  }, [openPlusTile, closeTerminal, run, tileZoom.runZoom]);
 
   // Boot: environment, persisted settings, the terminal manager, the first terminal.
   useEffect(() => {
@@ -4134,7 +4238,7 @@ function WorkspaceView() {
       ? managerRef.current?.backend.session.dockCommands
       : undefined,
     handlers: {
-      newTerminal: () => runCommand({ kind: "newTerminal" }),
+      newTerminal,
       agentChat: () => agentTiles.openLaunch("claude"),
       codexChat: () => agentTiles.openLaunch("codex"),
       agentTerminal: launcher.launchAgent,
@@ -5290,10 +5394,15 @@ function WorkspaceView() {
         settingsOpen={settingsOpen}
         onFocus={focusTerminal}
         onClose={closeTerminal}
-        onNew={newTerminal}
+        onNew={openPlusTile}
         launch={{
           sections: launcher.sections,
-          plusTitle: plusLabel(launcher.plus),
+          plusTitle: plusLabel(
+            launcher.plus,
+            state.focusedId
+              ? state.terminals.find((t) => t.id === state.focusedId)
+              : undefined,
+          ),
           plusEntryId: launcher.plus?.id,
           onLaunch: launcher.launchFromMenu,
           ...(launcher.sandboxChoice
