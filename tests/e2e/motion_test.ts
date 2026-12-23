@@ -35,15 +35,30 @@ function sampleFocusChange(
         )!;
         const start = tile.getBoundingClientRect().width;
         const durations = getComputedStyle(tile).transitionDuration;
-        document.querySelector(
+        const titleEl = document.querySelector<HTMLElement>(
           `[data-testid=tile][data-id="${to}"] [data-testid=tile-title]`,
-        )!
-          .dispatchEvent(
-            new PointerEvent("pointerdown", {
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
+        )!;
+        const r = titleEl.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        titleEl.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: cx,
+            clientY: cy,
+          }),
+        );
+        titleEl.dispatchEvent(
+          new PointerEvent("pointerup", {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: cx,
+            clientY: cy,
+          }),
+        );
         const samples: number[] = [];
         let mid: number | null = null;
         const t0 = performance.now();
