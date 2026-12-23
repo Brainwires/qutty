@@ -10,6 +10,7 @@
 //    bounded audit logs to `~/.config/qutty/mcp-audit.json`.
 
 import { joinLike, parentDir } from "../lib/os-path.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
 import type { EnvMcpServer } from "../lib/agent/env-mcp.ts";
 import {
   appendMcpAuditEntry,
@@ -32,6 +33,7 @@ interface ManagedMcpState {
 
 const CODEX_BEGIN = "# BEGIN QUTTY MANAGED MCP SERVERS";
 const CODEX_END = "# END QUTTY MANAGED MCP SERVERS";
+const enc = new TextEncoder();
 
 function resolveHomeDir(homeDir?: string): string {
   if (homeDir?.trim()) return homeDir.trim();
@@ -206,8 +208,8 @@ function syncCodexHarness(opts: {
       : (stripped ? `${stripped}\n` : "");
 
     const dir = parentDir(opts.path);
-    if (dir) Deno.mkdirSync(dir, { recursive: true });
-    Deno.writeTextFileSync(opts.path, next);
+    if (dir) ensureDir(dir, 0o700);
+    writeFileAtomic(opts.path, enc.encode(next), 0o600);
 
     const enabledNames = new Set(opts.servers.map((s) => s.name));
     let removed = 0;

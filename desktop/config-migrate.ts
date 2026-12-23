@@ -203,26 +203,12 @@ export async function applyTerminalConfigMigration(
   try {
     const sep = IS_WINDOWS ? "\\" : "/";
     const dir = configPath.slice(0, configPath.lastIndexOf(sep));
-    if (IS_WINDOWS) {
-      if (dir) await Deno.mkdir(dir, { recursive: true });
-      if (existed) {
-        backupPath = `${configPath}.bak`;
-        await Deno.writeTextFile(backupPath, existingContent);
-      }
-      await Deno.writeTextFile(configPath, nextContent);
-    } else {
-      const parts = dir.split("/").filter(Boolean);
-      let cur = dir.startsWith("/") ? "" : ".";
-      for (const part of parts) {
-        cur = `${cur}/${part}`;
-        ensureDir(cur, 0o755);
-      }
-      if (existed) {
-        backupPath = `${configPath}.bak`;
-        writeFileAtomic(backupPath, enc.encode(existingContent), 0o644);
-      }
-      writeFileAtomic(configPath, enc.encode(nextContent), 0o644);
+    if (dir) ensureDir(dir, 0o755);
+    if (existed) {
+      backupPath = `${configPath}.bak`;
+      writeFileAtomic(backupPath, enc.encode(existingContent), 0o644);
     }
+    writeFileAtomic(configPath, enc.encode(nextContent), 0o644);
     return {
       ok: true,
       configPath,

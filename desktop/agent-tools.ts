@@ -12,6 +12,7 @@
 import { defineDesktopExtension } from "denext/desktop";
 import { objectSchema, optBool, optInt, str } from "./schema.ts";
 import { resolveProgram } from "./pty.ts";
+import { removeFile } from "./os/remove.ts";
 import { isAbsolutePath, joinLike } from "../lib/os-path.ts";
 import {
   detectVerifyGates,
@@ -260,12 +261,7 @@ async function removeFileViaCmd(path: string): Promise<void> {
   try {
     if (Deno.build.os === "windows") {
       const winPath = path.replace(/\//g, "\\");
-      try {
-        await Deno.remove(winPath);
-        return;
-      } catch {
-        // Fall through to cmd del if Deno.remove fails (e.g. read-only attribute).
-      }
+      if (removeFile(winPath)) return;
       await new Deno.Command("cmd", {
         args: ["/c", "del", "/f", "/q", winPath],
         stdin: "null",
@@ -273,6 +269,7 @@ async function removeFileViaCmd(path: string): Promise<void> {
         stderr: "null",
       }).output();
     } else {
+      if (removeFile(path)) return;
       await new Deno.Command("/bin/rm", {
         args: ["-f", "--", path],
         stdin: "null",
@@ -958,6 +955,10 @@ export default defineDesktopExtension({
   events: ["tileApiCall"],
   setup: (host) => {
     sharedTileApiServer().onCall((req) => host.emit("tileApiCall", req));
+    host.onWindowClosed((info) => {
+      sharedTileApiServer().removeWindow(info.id);
+    });
+    service.scheduler.startIfEnabled();
   },
   methods: {
     agentToolsDiscover: {
@@ -1194,9 +1195,9 @@ export default defineDesktopExtension({
     },
     tileApiPublish: {
       input: tileApiPublishInput,
-      handler: (args: unknown): { ok: true } => {
+      handler: (args: unknown, ctx): { ok: true } => {
         const a = args as { windowId: string; tiles: LiveTileSnapshot[] };
-        sharedTileApiServer().publishTiles(a.windowId, a.tiles);
+        sharedTileApiServer().publishTiles(ctx.windowId ?? a.windowId, a.tiles);
         return { ok: true };
       },
     },

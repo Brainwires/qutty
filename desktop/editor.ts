@@ -7,7 +7,8 @@
 
 import { defineDesktopExtension } from "denext/desktop";
 import { objectSchema, str } from "./schema.ts";
-import { writeFileAtomic } from "./libc.ts";
+import { ensureDir, renamePath, writeFileAtomic } from "./libc.ts";
+import { removeTree } from "./os/remove.ts";
 import { resolveProgram } from "./pty.ts";
 import { isAbsolutePath, joinLike } from "../lib/os-path.ts";
 import {
@@ -157,20 +158,22 @@ export class EditorService {
 
   async createDir(path: string): Promise<{ path: string }> {
     assertSafePath(path);
-    await Deno.mkdir(path, { recursive: true });
+    ensureDir(path, 0o755);
+    const st = await Deno.stat(path);
+    if (!st.isDirectory) throw new Error(`Not a directory: ${path}`);
     return { path };
   }
 
-  async rename(from: string, to: string): Promise<{ path: string }> {
+  rename(from: string, to: string): Promise<{ path: string }> {
     assertSafePath(from);
     assertSafePath(to);
-    await Deno.rename(from, to);
-    return { path: to };
+    renamePath(from, to);
+    return Promise.resolve({ path: to });
   }
 
   async remove(path: string): Promise<{ ok: true }> {
     assertSafePath(path);
-    await Deno.remove(path, { recursive: true });
+    await removeTree(path);
     return { ok: true };
   }
 

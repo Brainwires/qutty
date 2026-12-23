@@ -8,6 +8,7 @@ import { envGet } from "./agent-claude.ts";
 import { pipedLaunch } from "../lib/agent/spawn.ts";
 import { joinLike } from "../lib/os-path.ts";
 import { tempDir } from "./os/env.ts";
+import { writeFileAtomic } from "./libc.ts";
 import { removeFile } from "./os/remove.ts";
 import {
   type AgentAdapter,
@@ -186,7 +187,7 @@ export class AiderAgentAdapter implements AgentAdapter {
         `qutty-aider-img-${crypto.randomUUID()}.${ext}`,
       );
       try {
-        await Deno.writeFile(file, decodeBase64(att.data));
+        writeFileAtomic(file, decodeBase64(att.data), 0o600);
         this.#tempFiles.push(file);
         readFiles.push(file);
       } catch { /* ignore unreadable attachment */ }

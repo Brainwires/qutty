@@ -16,7 +16,9 @@ import {
   resolveSkillTargets,
   type SkillHarnessId,
 } from "../lib/agent/qutty-skill.ts";
+import { parentDir } from "../lib/os-path.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
+import { removeFile } from "./os/remove.ts";
 
 const IS_WINDOWS = Deno.build.os === "windows";
 const enc = new TextEncoder();
@@ -46,16 +48,6 @@ async function readTextIfExists(path: string): Promise<string | undefined> {
     return await Deno.readTextFile(path);
   } catch {
     return undefined;
-  }
-}
-
-function ensureParentsPosix(filePath: string): void {
-  const parts = filePath.split("/").filter(Boolean);
-  parts.pop(); // drop filename
-  let cur = filePath.startsWith("/") ? "" : ".";
-  for (const part of parts) {
-    cur = `${cur}/${part}`;
-    ensureDir(cur, 0o755);
   }
 }
 
@@ -125,15 +117,9 @@ export async function installQuttySkill(
   }
 
   for (const target of chosen) {
-    if (IS_WINDOWS) {
-      const sep = target.skillPath.lastIndexOf("\\");
-      const dir = sep > 0 ? target.skillPath.slice(0, sep) : ".";
-      await Deno.mkdir(dir, { recursive: true });
-      await Deno.writeTextFile(target.skillPath, content);
-    } else {
-      ensureParentsPosix(target.skillPath);
-      writeFileAtomic(target.skillPath, enc.encode(content), 0o644);
-    }
+    const dir = parentDir(target.skillPath);
+    if (dir) ensureDir(dir, 0o755);
+    writeFileAtomic(target.skillPath, enc.encode(content), 0o644);
   }
 
   return await getQuttySkillStatus(home);
@@ -149,9 +135,7 @@ export async function uninstallQuttySkill(
     s.id === harness
   );
   if (target) {
-    try {
-      await Deno.remove(target.skillPath);
-    } catch { /* already absent */ }
+    removeFile(target.skillPath);
   }
   return await getQuttySkillStatus(home);
 }

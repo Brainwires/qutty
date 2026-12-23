@@ -20,11 +20,31 @@ import {
   type TileApiKind,
   validateTileCall,
 } from "../lib/workspace/tile-api.ts";
-import { privateUserDir } from "./hub-socket.ts";
+import {
+  type FdConnection,
+  FdReactor,
+  FdUnixListener,
+  getuid,
+  peerUid,
+  privateUserDir,
+  unlinkPath,
+} from "./hub-socket.ts";
 
 const CALL_TIMEOUT_MS = 5_000;
+const MAX_LINE_BYTES = 64 * 1024;
 const enc = new TextEncoder();
-const dec = new TextDecoder();
+
+async function writeAll(
+  conn: Pick<FdConnection, "write">,
+  bytes: Uint8Array,
+): Promise<void> {
+  let off = 0;
+  while (off < bytes.length) {
+    const n = await conn.write(bytes.subarray(off));
+    if (n <= 0) throw new Error("short write on tile-api socket");
+    off += n;
+  }
+}
 
 export interface TileApiDispatchHook {
   (req: TileApiCallRequest): void;
@@ -41,7 +61,9 @@ export class TileApiServer {
     }
   >();
   readonly #listeners = new Set<TileApiDispatchHook>();
-  #listener: Deno.Listener | null = null;
+  readonly #reactor = new FdReactor();
+  readonly #connections = new Set<FdConnection>();
+  #listener: FdUnixListener | null = null;
   #socketPath: string | null = null;
   #callSeq = 0;
 
@@ -54,6 +76,11 @@ export class TileApiServer {
   /** Update the live tile list published by a workspace window. */
   publishTiles(windowId: string, tiles: readonly LiveTileSnapshot[]): void {
     this.#tilesByWindow.set(windowId || "main", tiles);
+  }
+
+  /** Remove a closed workspace window's published tiles from the live registry. */
+  removeWindow(windowKey: string): void {
+    this.#tilesByWindow.delete(windowKey || "main");
   }
 
   /** Return all live tiles across open windows. */
@@ -76,13 +103,17 @@ export class TileApiServer {
 
   /** Execute one structured Tile API request (used by both IPC transport and unit tests). */
   async handleRequest(req: TileApiIpcRequest): Promise<TileApiIpcResponse> {
+    if (!req || typeof req !== "object" || Array.isArray(req)) {
+      return { id: "err", ok: false, error: "Invalid request object" };
+    }
+    const id = typeof req.id === "string" ? req.id : "err";
     switch (req.op) {
       case "tile.list":
-        return { id: req.id, ok: true, data: this.listTiles() };
+        return { id, ok: true, data: this.listTiles() };
 
       case "schema.list":
         return {
-          id: req.id,
+          id,
           ok: true,
           data: Object.values(TILE_API_SCHEMAS).map((s) => ({
             kind: s.kind,
@@ -97,12 +128,12 @@ export class TileApiServer {
         const schema = TILE_API_SCHEMAS[req.kind as TileApiKind];
         if (!schema) {
           return {
-            id: req.id,
+            id,
             ok: false,
             error: `Unknown tile kind "${req.kind}"`,
           };
         }
-        return { id: req.id, ok: true, data: schema };
+        return { id, ok: true, data: schema };
       }
 
       case "tile.inspect": {
@@ -111,36 +142,36 @@ export class TileApiServer {
           // If the caller passed a tile kind (e.g. `qutty tile inspect terminal`), return schema.
           const schema = TILE_API_SCHEMAS[req.tileId as TileApiKind];
           if (schema) {
-            return { id: req.id, ok: true, data: { schema } };
+            return { id, ok: true, data: { schema } };
           }
           return {
-            id: req.id,
+            id,
             ok: false,
             error: `Tile "${req.tileId}" not found`,
           };
         }
-        return { id: req.id, ok: true, data: inspectTileSchema(tile) };
+        return { id, ok: true, data: inspectTileSchema(tile) };
       }
 
       case "tile.call": {
         const tile = this.listTiles().find((t) => t.id === req.tileId);
         if (!tile) {
           return {
-            id: req.id,
+            id,
             ok: false,
             error: `Tile "${req.tileId}" not found`,
           };
         }
         const check = validateTileCall(tile, req.method, req.params);
         if (!check.ok) {
-          return { id: req.id, ok: false, error: check.error };
+          return { id, ok: false, error: check.error };
         }
         if (req.method === "snapshot") {
-          return { id: req.id, ok: true, data: tile };
+          return { id, ok: true, data: tile };
         }
         if (req.method === "process" && tile.kind === "terminal") {
           return {
-            id: req.id,
+            id,
             ok: true,
             data: {
               id: tile.id,
@@ -152,11 +183,11 @@ export class TileApiServer {
           };
         }
         if (req.method === "url" && tile.kind === "web") {
-          return { id: req.id, ok: true, data: { url: tile.url ?? null } };
+          return { id, ok: true, data: { url: tile.url ?? null } };
         }
         if (req.method === "status" && tile.kind === "agent") {
           return {
-            id: req.id,
+            id,
             ok: true,
             data: {
               agent: tile.agent ?? null,
@@ -167,7 +198,7 @@ export class TileApiServer {
         }
         if (this.#listeners.size === 0) {
           return {
-            id: req.id,
+            id,
             ok: false,
             error:
               "No active Qutty workspace window is attached to handle calls.",
@@ -193,16 +224,23 @@ export class TileApiServer {
           for (const hook of this.#listeners) hook(payload);
         });
         return {
-          id: req.id,
+          id,
           ok: result.ok,
           ...(result.data !== undefined ? { data: result.data } : {}),
           ...(result.error ? { error: result.error } : {}),
         };
       }
+
+      default:
+        return {
+          id,
+          ok: false,
+          error: "Unknown op",
+        };
     }
   }
 
-  /** Start listening on the per-user local Unix socket (POSIX) so `qutty` CLI can connect. */
+  /** Start listening on the per-user local Unix socket (POSIX, via libc FFI) so `qutty` CLI can connect. */
   async start(customSocketPath?: string): Promise<string | null> {
     if (this.#listener) return this.#socketPath;
     if (Deno.build.os === "windows") return null;
@@ -210,43 +248,40 @@ export class TileApiServer {
       const sockPath = customSocketPath ||
         Deno.env.get("QUTTY_API_SOCK")?.trim() ||
         `${await privateUserDir()}/api-1.sock`;
-      try {
-        await Deno.remove(sockPath);
-      } catch { /* stale socket may not exist */ }
-      const listener = Deno.listen({
-        transport: "unix",
-        path: sockPath,
-      });
-      try {
-        await Deno.chmod(sockPath, 0o600);
-      } catch { /* best-effort */ }
+      const expectedUid = getuid();
+      const listener = FdUnixListener.listen(
+        sockPath,
+        this.#reactor,
+        (conn) => {
+          const uid = peerUid(conn.fd);
+          if (uid === undefined || uid !== expectedUid) {
+            void conn.close();
+            return;
+          }
+          void this.#serveConn(conn);
+        },
+      );
       this.#listener = listener;
       this.#socketPath = sockPath;
-      void this.#acceptLoop(listener);
       return sockPath;
     } catch {
       return null;
     }
   }
 
-  async #acceptLoop(listener: Deno.Listener): Promise<void> {
+  async #serveConn(conn: FdConnection): Promise<void> {
+    this.#connections.add(conn);
+    const reader = conn.readable.getReader();
+    const dec = new TextDecoder();
     try {
-      for await (const conn of listener) {
-        void this.#serveConn(conn);
-      }
-    } catch { /* listener closed */ }
-  }
-
-  async #serveConn(conn: Deno.Conn): Promise<void> {
-    try {
-      const buf = new Uint8Array(64 * 1024);
       let carry = "";
       while (true) {
-        const n = await conn.read(buf);
-        if (n === null) break;
-        carry += dec.decode(buf.subarray(0, n), { stream: true });
+        const { value, done } = await reader.read();
+        if (done) break;
+        carry += dec.decode(value, { stream: true });
         let nl = carry.indexOf("\n");
         while (nl >= 0) {
+          if (nl > MAX_LINE_BYTES) return;
           const line = carry.slice(0, nl).trim();
           carry = carry.slice(nl + 1);
           if (line) {
@@ -261,16 +296,21 @@ export class TileApiServer {
                 error: e instanceof Error ? e.message : String(e),
               };
             }
-            await conn.write(enc.encode(JSON.stringify(resp) + "\n"));
+            await writeAll(conn, enc.encode(JSON.stringify(resp) + "\n"));
           }
           nl = carry.indexOf("\n");
         }
+        if (carry.length > MAX_LINE_BYTES) return;
       }
     } catch {
       /* peer disconnected */
     } finally {
+      this.#connections.delete(conn);
       try {
-        conn.close();
+        reader.releaseLock();
+      } catch { /* ignore */ }
+      try {
+        await conn.close();
       } catch { /* ignore */ }
     }
   }
@@ -280,12 +320,20 @@ export class TileApiServer {
       this.#listener?.close();
     } catch { /* ignore */ }
     this.#listener = null;
+    for (const conn of this.#connections) {
+      void conn.close();
+    }
+    this.#connections.clear();
     if (this.#socketPath) {
       try {
-        Deno.removeSync(this.#socketPath);
+        unlinkPath(this.#socketPath);
       } catch { /* ignore */ }
       this.#socketPath = null;
     }
+    for (const pending of this.#pendingCalls.values()) {
+      clearTimeout(pending.timer);
+    }
+    this.#pendingCalls.clear();
   }
 }
 

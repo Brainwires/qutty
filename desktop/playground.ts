@@ -22,7 +22,6 @@ import {
 
 const dec = new TextDecoder();
 const enc = new TextEncoder();
-const IS_WINDOWS = Deno.build.os === "windows";
 const MAX_SRC_BYTES = 512 * 1024;
 
 interface ManagedLiveCodes {
@@ -32,14 +31,11 @@ interface ManagedLiveCodes {
 }
 
 function writeTextSafe(path: string, content: string): Promise<void> {
-  const bytes = enc.encode(content);
-  if (IS_WINDOWS) return Deno.writeFile(path, bytes);
-  writeFileAtomic(path, bytes, 0o644);
+  writeFileAtomic(path, enc.encode(content), 0o644);
   return Promise.resolve();
 }
 
 function ensureDirSafe(dir: string): Promise<void> {
-  if (IS_WINDOWS) return Deno.mkdir(dir, { recursive: true });
   ensureDir(dir, 0o755);
   return Promise.resolve();
 }

@@ -24,6 +24,9 @@ import { emptyInput, objectSchema, str } from "./schema.ts";
 import { resolveProgram } from "./pty.ts";
 import { type CommandRunner, helperRunner } from "./ollama.ts";
 import { openCommand } from "./links.ts";
+import { ensureDir, writeFileAtomic } from "./libc.ts";
+import { makeDir } from "./hub-socket.ts";
+import { removeFile, removeTree } from "./os/remove.ts";
 import { shellOpen } from "./os/win32.ts";
 import { type HostOs, hostOs } from "./os/env.ts";
 import { buildLook, isLookFileName } from "../lib/companion/look-build.ts";
@@ -62,6 +65,7 @@ const MAX_FILE = Math.max(
   LOOK_LIMITS.cssBytes,
   LOOK_LIMITS.manifestBytes,
 );
+const enc = new TextEncoder();
 
 /** A look folder's files (only `wanted` names, when given), each checked before it is read. */
 async function readFolderFiles(
@@ -200,14 +204,16 @@ export class LookStore {
 
   /** Copy the starter look into a new folder (`my-look`, `my-look-2`, …); its path. */
   async create(): Promise<string> {
-    await Deno.mkdir(this.dir, { recursive: true });
+    ensureDir(this.dir, 0o755);
     const taken = new Set<string>();
     for await (const entry of Deno.readDir(this.dir)) taken.add(entry.name);
     const id = starterFolderName(taken);
     const folder = join(this.dir, id);
-    await Deno.mkdir(folder);
+    if (!makeDir(folder, 0o755)) {
+      throw new Error(`Look folder already exists: ${folder}`);
+    }
     for (const [name, text] of Object.entries(starterFiles(id))) {
-      await Deno.writeTextFile(join(folder, name), text, { createNew: true });
+      writeFileAtomic(join(folder, name), enc.encode(text), 0o644);
     }
     return folder;
   }
@@ -215,11 +221,11 @@ export class LookStore {
   /** Open `path` (the looks folder by default, made first) in the file manager. */
   async open(path: string = this.dir): Promise<void> {
     if (this.#os === "windows") {
-      await Deno.mkdir(this.dir, { recursive: true });
+      ensureDir(this.dir, 0o755);
       return this.#shellOpen(path);
     }
     if (!this.#runner) throw new Error("opening folders is not available");
-    await Deno.mkdir(this.dir, { recursive: true });
+    ensureDir(this.dir, 0o755);
     const [program, ...args] = openCommand(this.#os, "open", path);
     const exe = program.startsWith("/")
       ? program
@@ -264,9 +270,9 @@ export class LookStore {
       };
     }
 
-    await Deno.mkdir(this.dir, { recursive: true });
+    ensureDir(this.dir, 0o755);
     const folder = join(this.dir, id);
-    await Deno.mkdir(folder, { recursive: true });
+    ensureDir(folder, 0o755);
 
     // Remove stale look/studio files that are no longer part of this look.
     try {
@@ -275,13 +281,13 @@ export class LookStore {
           entry.isFile && isAllowedPackFileName(entry.name) &&
           !files.has(entry.name)
         ) {
-          await Deno.remove(join(folder, entry.name)).catch(() => {});
+          removeFile(join(folder, entry.name));
         }
       }
     } catch { /* ignore */ }
 
     for (const [name, bytes] of files) {
-      await Deno.writeFile(join(folder, name), bytes);
+      writeFileAtomic(join(folder, name), bytes, 0o644);
     }
     return { look: built.look };
   }
@@ -300,7 +306,7 @@ export class LookStore {
       if (!info.isDirectory) {
         return { ok: false, error: `Look "${id}" is not a folder` };
       }
-      await Deno.remove(target, { recursive: true });
+      await removeTree(target);
       return { ok: true };
     } catch (e) {
       if (e instanceof Deno.errors.NotFound) {
@@ -353,7 +359,7 @@ export class LookStore {
     if (!initial.ok) return { error: initial.error };
 
     let finalId = initial.look.id;
-    await Deno.mkdir(this.dir, { recursive: true });
+    ensureDir(this.dir, 0o755);
     const taken = new Set<string>();
     try {
       for await (const entry of Deno.readDir(this.dir)) taken.add(entry.name);
