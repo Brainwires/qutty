@@ -55,15 +55,30 @@ export function offsetAtLineCol(
 }
 
 /** Single-line comment prefix for a file path (falls back to `//`). */
-function commentPrefixFor(path: string | undefined): string {
-  switch (languageFamily(path)) {
+function commentPrefixFor(
+  path: string | undefined,
+  override?: string,
+): string {
+  switch (languageFamily(path, undefined, override)) {
     case "python":
     case "shell":
     case "yaml":
     case "toml":
+    case "ruby":
+    case "elixir":
+    case "dockerfile":
+    case "makefile":
+    case "nix":
+    case "hcl":
+    case "ini":
+    case "nginx":
+    case "graphql":
       return "#";
     case "sql":
+    case "lua":
       return "--";
+    case "latex":
+      return "%";
     default:
       return "//";
   }

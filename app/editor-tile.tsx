@@ -28,10 +28,16 @@ import {
   setHexByte,
 } from "../lib/editor/hex.ts";
 import {
+  EDITOR_LANGUAGES,
   findInText,
   type FindOptions,
   highlightCodeHtml,
+  type SemanticTokenSpan,
 } from "../lib/editor/syntax.ts";
+import {
+  type EditorConfigRules,
+  indentUnitFromRules,
+} from "../lib/editor/editorconfig.ts";
 import {
   autoIndentNewline,
   autoPairDelimiter,
@@ -62,7 +68,10 @@ import {
   projectFoldedText,
   reconcileFoldedEdit,
 } from "../lib/editor/folding.ts";
-import { formatFallback } from "../lib/editor/format.ts";
+import {
+  formatFallback,
+  formatSelectionFallback,
+} from "../lib/editor/format.ts";
 import type {
   LspCompletionItem,
   LspDiagnostic,
@@ -257,11 +266,21 @@ export function EditorTileBody(props: EditorTileProps) {
   // Language Server Protocol (LSP): live diagnostics, Problems panel, hover & completions
   const [lspServer, setLspServer] = useState<string | null>(null);
   const [lspDiagnostics, setLspDiagnostics] = useState<LspDiagnostic[]>([]);
+  const [lspSemanticTokens, setLspSemanticTokens] = useState<
+    SemanticTokenSpan[]
+  >([]);
   const [problemsOpen, setProblemsOpen] = useState(false);
   const [lspHover, setLspHover] = useState<LspHoverResult | null>(null);
   const [lspCompletions, setLspCompletions] = useState<
     LspCompletionItem[] | null
   >(null);
+  const [langOverrideByPath, setLangOverrideByPath] = useState<
+    Record<string, string>
+  >({});
+  const [rainbowBrackets, setRainbowBrackets] = useState(true);
+  const [editorConfig, setEditorConfig] = useState<EditorConfigRules | null>(
+    null,
+  );
 
   // Hex state
   const [hexOffset, setHexOffset] = useState(0);
@@ -491,12 +510,32 @@ export function EditorTileBody(props: EditorTileProps) {
 
   const formatTextForPath = useCallback(
     async (path: string, content: string) => {
+      const root = workspaceRoot || dirPath || parentDir(path) || "/";
+      const tabSize = editorConfig?.indentSize ?? editorConfig?.tabWidth ?? 2;
+      const insertSpaces = editorConfig?.indentStyle !== "tab";
       if (backend.editorFormat) {
-        return await backend.editorFormat(path, content);
+        const cliRes = await backend.editorFormat(path, content);
+        if (
+          cliRes.formatter !== "builtin-whitespace" &&
+          cliRes.formatter !== "editorconfig"
+        ) {
+          return cliRes;
+        }
+        if (backend.editorLspFormat) {
+          const lspRes = await backend.editorLspFormat(
+            root,
+            path,
+            content,
+            tabSize,
+            insertSpaces,
+          ).catch(() => null);
+          if (lspRes) return lspRes;
+        }
+        return cliRes;
       }
-      return formatFallback(content, path);
+      return formatFallback(content, path, editorConfig);
     },
-    [backend],
+    [backend, dirPath, editorConfig, workspaceRoot],
   );
 
   const formatActiveFile = useCallback(async () => {
@@ -527,6 +566,71 @@ export function EditorTileBody(props: EditorTileProps) {
       setFormatting(false);
     }
   }, [activeTab, formatTextForPath, formatting, updateActiveTab]);
+
+  const formatSelection = useCallback(async () => {
+    if (
+      !activeTab || activeTab.binary || activeTab.mode !== "code" || formatting
+    ) {
+      return;
+    }
+    const el = textareaRef.current;
+    if (!el || el.selectionStart === el.selectionEnd) {
+      await formatActiveFile();
+      return;
+    }
+    setFormatting(true);
+    setError(null);
+    try {
+      const s = el.selectionStart;
+      const e = el.selectionEnd;
+      const startPos = lineColAtOffset(activeTab.text, s);
+      const endPos = lineColAtOffset(activeTab.text, e);
+      const root = workspaceRoot || dirPath || parentDir(activeTab.path) || "/";
+      const tabSize = editorConfig?.indentSize ?? editorConfig?.tabWidth ?? 2;
+      const insertSpaces = editorConfig?.indentStyle !== "tab";
+      let res = backend.editorLspRangeFormat
+        ? await backend.editorLspRangeFormat(
+          root,
+          activeTab.path,
+          activeTab.text,
+          startPos.line,
+          startPos.col,
+          endPos.line,
+          endPos.col,
+          tabSize,
+          insertSpaces,
+        ).catch(() => null)
+        : null;
+      if (!res) {
+        res = formatSelectionFallback(
+          activeTab.text,
+          s,
+          e,
+          activeTab.path,
+          editorConfig,
+        );
+      }
+      if (res.changed) {
+        updateActiveTab((t) => ({ ...t, text: res!.formatted, dirty: true }));
+        setNotice(`Formatted selection (${res.formatter})`);
+      } else {
+        setNotice(`Selection already formatted (${res.formatter})`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFormatting(false);
+    }
+  }, [
+    activeTab,
+    backend,
+    dirPath,
+    editorConfig,
+    formatActiveFile,
+    formatting,
+    updateActiveTab,
+    workspaceRoot,
+  ]);
 
   const saveFile = useCallback(
     async (forceOverwrite = false) => {
@@ -697,10 +801,28 @@ export function EditorTileBody(props: EditorTileProps) {
     }
   };
 
-  // Live debounced LSP document sync for real diagnostics
+  // Load `.editorconfig` rules whenever the active file path changes
+  useEffect(() => {
+    if (!backend.editorConfig || !activePath || binary) {
+      setEditorConfig(null);
+      return;
+    }
+    let alive = true;
+    void backend.editorConfig(activePath).then((rules) => {
+      if (alive) setEditorConfig(rules);
+    }).catch(() => {
+      if (alive) setEditorConfig(null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [activePath, backend, binary]);
+
+  // Live debounced LSP document sync for real diagnostics & semantic tokens
   useEffect(() => {
     if (!backend.editorLspSync || !activePath || binary || mode !== "code") {
       setLspDiagnostics([]);
+      setLspSemanticTokens([]);
       setLspServer(null);
       return;
     }
@@ -712,9 +834,19 @@ export function EditorTileBody(props: EditorTileProps) {
         if (res.available) {
           setLspServer(res.serverLabel ?? "LSP");
           setLspDiagnostics(res.diagnostics);
+          if (backend.editorLspSemanticTokens) {
+            void backend.editorLspSemanticTokens(root, activePath, text)
+              .then((toks) => {
+                if (alive) setLspSemanticTokens(toks);
+              })
+              .catch(() => {
+                if (alive) setLspSemanticTokens([]);
+              });
+          }
         } else {
           setLspServer(null);
           setLspDiagnostics([]);
+          setLspSemanticTokens([]);
         }
       }, () => {
         if (!alive) return;
@@ -1325,7 +1457,15 @@ export function EditorTileBody(props: EditorTileProps) {
 
     if (e.key === "Tab") {
       e.preventDefault();
-      applyProjectedEditResult(indentSelection(val, start, end, e.shiftKey));
+      applyProjectedEditResult(
+        indentSelection(
+          val,
+          start,
+          end,
+          e.shiftKey,
+          indentUnitFromRules(editorConfig),
+        ),
+      );
       return;
     }
     if (mod && e.key === "/") {
@@ -1485,6 +1625,10 @@ export function EditorTileBody(props: EditorTileProps) {
     [activeFoldedSet.size, applyEditResult, onProjectedEdit],
   );
 
+  const activeLangOverride = activePath
+    ? langOverrideByPath[activePath]
+    : undefined;
+
   const highlightedHtml = useMemo(
     () =>
       mode === "code"
@@ -1493,6 +1637,13 @@ export function EditorTileBody(props: EditorTileProps) {
           activePath,
           activeFoldedSet.size === 0 ? findMatches : [],
           activeFoldedSet.size === 0 ? clampedMatchIdx : -1,
+          {
+            languageOverride: activeLangOverride,
+            rainbowBrackets,
+            semanticTokens: activeFoldedSet.size === 0
+              ? lspSemanticTokens
+              : undefined,
+          },
         )
         : "",
     [
@@ -1502,6 +1653,9 @@ export function EditorTileBody(props: EditorTileProps) {
       activeFoldedSet.size,
       findMatches,
       clampedMatchIdx,
+      activeLangOverride,
+      rainbowBrackets,
+      lspSemanticTokens,
     ],
   );
 
@@ -1632,7 +1786,7 @@ export function EditorTileBody(props: EditorTileProps) {
     );
   };
 
-  const lang = detectLanguage(activePath);
+  const lang = detectLanguage(activePath, text, activeLangOverride);
   const onPathSubmit = (e: { preventDefault(): void }) => {
     e.preventDefault();
     void openFile(pathInput);
@@ -1805,6 +1959,16 @@ export function EditorTileBody(props: EditorTileProps) {
               data-testid="editor-format-btn"
             >
               {formatting ? "Fmt…" : "Fmt"}
+            </button>
+            <button
+              type="button"
+              class="editor-btn"
+              disabled={formatting}
+              onClick={() => void formatSelection()}
+              title="Format selected range (LSP rangeFormatting or built-in)"
+              data-testid="editor-format-sel-btn"
+            >
+              Fmt Sel
             </button>
             <button
               type="button"
@@ -3286,7 +3450,31 @@ export function EditorTileBody(props: EditorTileProps) {
       </div>
 
       <div class="editor-statusbar">
-        <span>{activePath ? lang : "No file"}</span>
+        {activePath && mode === "code"
+          ? (
+            <select
+              class="editor-status-select"
+              data-testid="editor-lang-select"
+              aria-label="Language mode"
+              title="Select syntax highlighting language"
+              value={activeLangOverride ?? ""}
+              onChange={(e) => {
+                const v = (e.target as HTMLSelectElement).value;
+                setLangOverrideByPath((prev) => {
+                  const next = { ...prev };
+                  if (!v) delete next[activePath];
+                  else next[activePath] = v;
+                  return next;
+                });
+              }}
+            >
+              <option value="">{detectLanguage(activePath, text)}</option>
+              {EDITOR_LANGUAGES.map((l) => (
+                <option key={l.id} value={l.id}>{l.label}</option>
+              ))}
+            </select>
+          )
+          : <span>{activePath ? lang : "No file"}</span>}
         <span>{formatSize(bytes.length)}</span>
         <span>
           {binary
@@ -3295,6 +3483,33 @@ export function EditorTileBody(props: EditorTileProps) {
         </span>
         {mode === "code" && (
           <>
+            <span
+              class="editor-status-meta"
+              title={editorConfig?.matchedFiles.length
+                ? `From .editorconfig: ${editorConfig.matchedFiles.join(", ")}`
+                : "Default indentation & line endings"}
+              data-testid="editor-indent-indicator"
+            >
+              {editorConfig?.indentStyle === "tab"
+                ? `Tabs: ${
+                  editorConfig.tabWidth ?? editorConfig.indentSize ?? 4
+                }`
+                : `Spaces: ${editorConfig?.indentSize ?? 2}`}
+              {" · "}
+              {(editorConfig?.endOfLine ??
+                (text.includes("\r\n") ? "crlf" : "lf"))
+                .toUpperCase()}
+              {editorConfig?.matchedFiles.length ? " (.editorconfig)" : ""}
+            </span>
+            <button
+              type="button"
+              class={`editor-status-btn${rainbowBrackets ? " is-on" : ""}`}
+              onClick={() => setRainbowBrackets((v) => !v)}
+              title="Toggle rainbow bracket pair colorization"
+              data-testid="editor-rainbow-toggle"
+            >
+              [()]
+            </button>
             <button
               type="button"
               class="editor-status-btn"

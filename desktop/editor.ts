@@ -26,10 +26,16 @@ import {
   splitGlobs,
 } from "../lib/editor/replace.ts";
 import {
-  detectFormatterCommand,
+  detectFormatterCommands,
   type EditorFormatResult,
   formatFallback,
 } from "../lib/editor/format.ts";
+import {
+  applyEditorConfigWhitespace,
+  type EditorConfigFileInput,
+  type EditorConfigRules,
+  resolveEditorConfig,
+} from "../lib/editor/editorconfig.ts";
 import {
   classifyReferenceLine,
   type EditorReference,
@@ -453,38 +459,136 @@ export class EditorService {
   }
 
   /**
-   * Format an in-memory buffer using the detected language CLI formatter (`deno fmt`,
-   * `rustfmt`, `gofmt`, `ruff format`) with a deterministic built-in fallback.
+   * Walk upward from `filePath` collecting `.editorconfig` files (stopping at `root = true` or
+   * filesystem root) and resolve effective indentation/EOL rules for that buffer.
+   */
+  async readEditorConfig(filePath: string): Promise<EditorConfigRules> {
+    if (!isAbsolutePath(filePath)) return { matchedFiles: [] };
+    const configs: EditorConfigFileInput[] = [];
+    let dir = filePath.slice(
+      0,
+      Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\")),
+    );
+    for (let depth = 0; depth < 24 && dir; depth++) {
+      const cfgPath = joinLike(dir, ".editorconfig");
+      try {
+        const st = await Deno.stat(cfgPath);
+        if (st.isFile && st.size <= 64 * 1024) {
+          const content = await Deno.readTextFile(cfgPath);
+          configs.push({ dir, path: cfgPath, content });
+          if (/^\s*root\s*=\s*true\b/im.test(content)) break;
+        }
+      } catch { /* no .editorconfig at this level */ }
+      const parent = dir.slice(
+        0,
+        Math.max(dir.lastIndexOf("/"), dir.lastIndexOf("\\")),
+      );
+      if (!parent || parent === dir) break;
+      dir = parent;
+    }
+    return resolveEditorConfig(configs, filePath);
+  }
+
+  /** Detect whether the nearest project root configures Biome or Prettier. */
+  async #detectFormatterPrefs(
+    filePath: string,
+  ): Promise<{ preferBiome: boolean; preferPrettier: boolean }> {
+    let preferBiome = false;
+    let preferPrettier = false;
+    if (!isAbsolutePath(filePath)) return { preferBiome, preferPrettier };
+    let dir = filePath.slice(
+      0,
+      Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\")),
+    );
+    const exists = async (p: string) => {
+      try {
+        return (await Deno.stat(p)).isFile;
+      } catch {
+        return false;
+      }
+    };
+    for (let depth = 0; depth < 12 && dir; depth++) {
+      if (
+        await exists(joinLike(dir, "biome.json")) ||
+        await exists(joinLike(dir, "biome.jsonc"))
+      ) {
+        preferBiome = true;
+        break;
+      }
+      if (
+        await exists(joinLike(dir, ".prettierrc")) ||
+        await exists(joinLike(dir, ".prettierrc.json")) ||
+        await exists(joinLike(dir, ".prettierrc.js")) ||
+        await exists(joinLike(dir, ".prettierrc.cjs")) ||
+        await exists(joinLike(dir, ".prettierrc.mjs")) ||
+        await exists(joinLike(dir, "prettier.config.js")) ||
+        await exists(joinLike(dir, "prettier.config.mjs"))
+      ) {
+        preferPrettier = true;
+        break;
+      }
+      if (
+        await exists(joinLike(dir, "deno.json")) ||
+        await exists(joinLike(dir, "deno.jsonc"))
+      ) {
+        break;
+      }
+      const parent = dir.slice(
+        0,
+        Math.max(dir.lastIndexOf("/"), dir.lastIndexOf("\\")),
+      );
+      if (!parent || parent === dir) break;
+      dir = parent;
+    }
+    return { preferBiome, preferPrettier };
+  }
+
+  /**
+   * Format an in-memory buffer using the prioritized language CLI formatter chain
+   * (honoring `biome.json`, `.prettierrc`, `deno.json`, and `.editorconfig`), falling back
+   * cleanly to deterministic built-in formatting.
    */
   async format(path: string, text: string): Promise<EditorFormatResult> {
-    const cmd = detectFormatterCommand(path);
-    if (cmd) {
+    const [editorConfig, prefs] = await Promise.all([
+      this.readEditorConfig(path).catch(() => ({ matchedFiles: [] })),
+      this.#detectFormatterPrefs(path).catch(() => ({
+        preferBiome: false,
+        preferPrettier: false,
+      })),
+    ]);
+    const commands = detectFormatterCommands(path, {
+      ...prefs,
+      editorConfig,
+    });
+    for (const cmd of commands) {
       const bin = await resolveProgram(cmd.program);
-      if (bin) {
-        try {
-          const child = new Deno.Command(bin, {
-            args: cmd.args,
-            stdin: "piped",
-            stdout: "piped",
-            stderr: "piped",
-            signal: AbortSignal.timeout(8_000),
-          }).spawn();
-          const writer = child.stdin.getWriter();
-          await writer.write(enc.encode(text));
-          await writer.close();
-          const out = await child.output();
-          if (out.success) {
-            const formatted = dec.decode(out.stdout);
-            return {
-              formatted,
-              changed: formatted !== text,
-              formatter: cmd.label,
-            };
+      if (!bin) continue;
+      try {
+        const child = new Deno.Command(bin, {
+          args: cmd.args,
+          stdin: "piped",
+          stdout: "piped",
+          stderr: "piped",
+          signal: AbortSignal.timeout(8_000),
+        }).spawn();
+        const writer = child.stdin.getWriter();
+        await writer.write(enc.encode(text));
+        await writer.close();
+        const out = await child.output();
+        if (out.success) {
+          let formatted = dec.decode(out.stdout);
+          if (editorConfig.matchedFiles.length > 0) {
+            formatted = applyEditorConfigWhitespace(formatted, editorConfig);
           }
-        } catch { /* fall back to built-in formatter */ }
-      }
+          return {
+            formatted,
+            changed: formatted !== text,
+            formatter: cmd.label,
+          };
+        }
+      } catch { /* try next formatter in chain */ }
     }
-    return formatFallback(text, path);
+    return formatFallback(text, path, editorConfig);
   }
 
   /**
@@ -859,6 +963,13 @@ export default defineDesktopExtension({
         const a = args as { path: string; text: string };
         return service.format(a.path, a.text);
       },
+    },
+    editorConfig: {
+      input: objectSchema<{ path: string }>((v, issues) => ({
+        path: str(v, "path", issues, 4096),
+      })),
+      handler: (args: unknown): Promise<EditorConfigRules> =>
+        service.readEditorConfig((args as { path: string }).path),
     },
     editorFindReferences: {
       input: refsInput,
