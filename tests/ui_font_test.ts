@@ -56,10 +56,10 @@ Deno.test("chat text size: Medium by default, persisted, sanitized; set through 
 
 Deno.test("font: the curated list and defaults", () => {
   assertEquals(FONT_OPTIONS.map((f) => f.label), [
+    "JetBrains Mono",
     "SF Mono",
     "Menlo",
     "Monaco",
-    "JetBrains Mono",
     "Fira Code",
     "Cascadia Code",
     "Source Code Pro",
@@ -74,9 +74,9 @@ Deno.test("font: the curated list and defaults", () => {
   ]);
   assertEquals(FONT_IDS.at(-1), "custom");
   assertEquals(new Set(FONT_IDS).size, FONT_IDS.length, "ids are unique");
-  assertEquals(DEFAULT_SETTINGS.fontFamily, "sf-mono");
+  assertEquals(DEFAULT_SETTINGS.fontFamily, "jetbrains-mono");
   assertEquals(DEFAULT_SETTINGS.fontSize, 13);
-  assertEquals(DEFAULT_SETTINGS.lineHeight, 1.15);
+  assertEquals(DEFAULT_SETTINGS.lineHeight, 1.25);
   assertEquals(DEFAULT_SETTINGS.fontWeight, "normal");
   assertEquals(DEFAULT_SETTINGS.fontFamilyCustom, "");
 });
@@ -94,15 +94,19 @@ Deno.test("fontStack: the family then monospace, custom quoted, fallbacks", () =
     '"Evil serif body x", monospace',
     "a custom name cannot break out of its quotes",
   );
-  assertEquals(s("custom", "   "), s("sf-mono"), "empty custom → default");
-  assertEquals(s("nope"), s("sf-mono"), "unknown id → default");
+  assertEquals(
+    s("custom", "   "),
+    s("jetbrains-mono"),
+    "empty custom → default",
+  );
+  assertEquals(s("nope"), s("jetbrains-mono"), "unknown id → default");
   for (const id of FONT_IDS) {
     assert(s(id, "X").endsWith(", monospace"), `${id} ends in monospace`);
   }
   assertEquals(terminalFontOptions(DEFAULT_FONT_SETTINGS), {
-    fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
+    fontFamily: '"JetBrains Mono", monospace',
     fontSize: 13,
-    lineHeight: 1.15,
+    lineHeight: 1.25,
     fontWeight: "normal",
     fontLigatures: false,
     fontFeatures: "",
@@ -148,9 +152,12 @@ Deno.test("sanitizeFont / sanitizeSettings: bad family, custom, clamping, missin
   const b = DEFAULT_FONT_SETTINGS;
   assertEquals(
     sanitizeFont(b, { fontFamily: "comic-sans" }).fontFamily,
-    "sf-mono",
+    "jetbrains-mono",
   );
-  assertEquals(sanitizeFont(b, { fontFamily: 7 }).fontFamily, "sf-mono");
+  assertEquals(
+    sanitizeFont(b, { fontFamily: 7 }).fontFamily,
+    "jetbrains-mono",
+  );
   assertEquals(sanitizeFont(b, { fontFamily: "hack" }).fontFamily, "hack");
   const custom = sanitizeFont(b, {
     fontFamily: "custom",
@@ -180,9 +187,9 @@ Deno.test("sanitizeFont / sanitizeSettings: bad family, custom, clamping, missin
     barPosition: "left",
     barOrder: "mru",
   });
-  assertEquals(old.fontFamily, "sf-mono");
+  assertEquals(old.fontFamily, "jetbrains-mono");
   assertEquals(old.fontSize, 13);
-  assertEquals(old.lineHeight, 1.15);
+  assertEquals(old.lineHeight, 1.25);
   assertEquals(old.fontWeight, "normal");
   assertEquals(old.fontFamilyCustom, "");
   assertEquals(old.barPosition, "left");
@@ -194,10 +201,10 @@ Deno.test("sanitizeFont / sanitizeSettings: bad family, custom, clamping, missin
     lineHeight: "tall",
     fontWeight: "900",
   });
-  assertEquals(junk.fontFamily, "sf-mono");
+  assertEquals(junk.fontFamily, "jetbrains-mono");
   assertEquals(junk.fontFamilyCustom, "");
   assertEquals(junk.fontSize, 32);
-  assertEquals(junk.lineHeight, 1.15);
+  assertEquals(junk.lineHeight, 1.25);
   assertEquals(junk.fontWeight, "normal");
 });
 
@@ -217,7 +224,7 @@ Deno.test("store: setFont clamps the size; no-ops keep identity", () => {
     type: "setFont",
     patch: { fontFamily: "bogus", lineHeight: 1.4 },
   });
-  assertEquals(s.settings.fontFamily, "sf-mono");
+  assertEquals(s.settings.fontFamily, "jetbrains-mono");
   assertEquals(s.settings.lineHeight, 1.4);
   assertEquals(stepFontSize(13, -1), 12);
   assertEquals(stepFontSize(9, -1), 9);
@@ -253,7 +260,7 @@ Deno.test("detection: canvas widths decide when document.fonts.check is unreliab
   assertEquals(installed.hack, false);
   assertEquals(installed["sf-mono"], false);
   const order = sortByInstalled(installed).map((f) => f.id);
-  assertEquals(order.slice(0, 2), ["menlo", "jetbrains-mono"]);
+  assertEquals(order.slice(0, 2), ["jetbrains-mono", "menlo"]);
   assertEquals(order.length, FONT_OPTIONS.length);
 
   // A trustworthy `check` (it rejects a made-up family) is used directly.

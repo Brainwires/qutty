@@ -1,3 +1,26 @@
+/* Bundled variable fonts (SIL OFL 1.1): Inter for UI chrome, JetBrains Mono for terminals & code. */
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Variable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Italic-Variable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: italic;
+  font-display: swap;
+}
+
 /* Qutty — app chrome. The colour tokens below are the default Sea Glass theme; every theme
    (and the matching xterm colours) lives in lib/workspace/themes.ts, which sets these same
    properties on <html> when a theme is applied. A unit test keeps this block equal to Sea Glass,
@@ -31,8 +54,8 @@
   --text-2-rgb: 142, 153, 168;
   --panel-rgb: 21, 27, 35;
   --shadow-rgb: 0, 0, 0;
-  --mono: "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Monaco, "Cascadia Code", Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", "Fira Code", Menlo, Monaco, "Cascadia Code", Consolas, monospace;
+  --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --tile-ms: 260ms;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   /* One UI scale for the app's chrome (Settings → Appearance → Interface size, times the system
@@ -207,7 +230,7 @@ kbd {
   border-radius: calc(6px * var(--ui-scale));
   background: rgba(var(--hi-rgb), 0.04);
   color: var(--text);
-  font: 500 calc(11.5px * var(--ui-scale))/1 var(--mono);
+  font: 500 calc(11.5px * var(--ui-scale))/1 var(--sans);
   white-space: nowrap;
   max-width: calc(220px * var(--ui-scale));
   overflow: hidden;
@@ -451,7 +474,7 @@ button.ws-tile-bar-pill:hover {
   padding: 0 calc(8px * var(--ui-scale)) 0 calc(11px * var(--ui-scale));
   background: var(--head);
   border-bottom: 1px solid var(--line);
-  font: 500 calc(13px * var(--ui-scale))/1.2 var(--mono);
+  font: 500 calc(13px * var(--ui-scale))/1.2 var(--sans);
   color: var(--text-2);
   cursor: default;
 }
@@ -797,10 +820,10 @@ button.ws-tile-bar-pill:hover {
   padding-bottom: calc(2px * var(--ui-scale));
 }
 .bar-pattern-label {
-  font: calc(11px * var(--ui-scale))/1 var(--mono);
+  font: 500 calc(11.5px * var(--ui-scale))/1 var(--sans);
 }
 .bar-more {
-  font: calc(11px * var(--ui-scale))/1 var(--mono);
+  font: 500 calc(11px * var(--ui-scale))/1 var(--sans);
   color: var(--amber);
 }
 /* Always on Top is on (app/switcher-bar.tsx): a quiet pin, accent-tinted; a click turns it off. */
@@ -894,7 +917,7 @@ button.ws-tile-bar-pill:hover {
   border-radius: calc(6px * var(--ui-scale));
   border: 1px solid transparent;
   color: var(--text-2);
-  font: calc(12.5px * var(--ui-scale))/1.1 var(--mono);
+  font: 500 calc(12.5px * var(--ui-scale))/1.15 var(--sans);
   cursor: pointer;
   background: transparent;
   transition: transform var(--tile-ms) var(--ease), background 120ms ease, color
@@ -6608,7 +6631,7 @@ html:has(.floating-popup-menu) body {
   border: 0;
   background: transparent;
   color: var(--text);
-  font: calc(12.5px * var(--ui-scale))/1.2 var(--mono);
+  font: calc(12.5px * var(--ui-scale))/1.2 var(--sans);
 }
 .web-address:focus {
   outline: none;
@@ -6625,7 +6648,7 @@ html:has(.floating-popup-menu) body {
   overflow: hidden;
   white-space: pre;
   pointer-events: none;
-  font: calc(12.5px * var(--ui-scale))/1.2 var(--mono);
+  font: calc(12.5px * var(--ui-scale))/1.2 var(--sans);
   text-overflow: ellipsis;
 }
 .web-address-dim {
