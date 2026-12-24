@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.0-beta.9 — 2026-12-24
+
+- **Live Video Playback Under Web Context Menus (#244):**
+  - Web tile `PopupMenu`s (right-clicking a YouTube video, browser toolbar
+    menus, navigation history dropdowns, and bookmark context menus) now render
+    in a reusable transparent, frameless native OS child window (`/popup-menu`,
+    managed by `desktop/popup-menu.ts`) floating directly above live native
+    WebViews without calling `useHtmlOverlay()` or `setOccluded(true)`.
+  - Videos, WebGL canvases, and live web pages keep playing smoothly underneath
+    open context menus instead of freezing on a static snapshot.
+  - Preserves active theme, skin tokens, `--ui-scale`, keyboard navigation,
+    submenus, and automatic HTML portal fallback for browser/demo mode and
+    bookmark drag menus.
+
 ## 1.0.0-beta.8 — 2026-12-24
 
 - **Full Multi-Machine Remote Tile Control & E2EE/HTTP Hardening (#239):**
