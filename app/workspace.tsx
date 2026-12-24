@@ -486,7 +486,7 @@ import { HistoryDialog } from "./history-dialog.tsx";
 import { DownloadsDialog } from "./downloads-dialog.tsx";
 import { ExtensionsDialog } from "./extensions-dialog.tsx";
 import { useDownloads } from "./use-downloads.ts";
-import type { OpenWhere } from "./bookmarks-bar.tsx";
+import { BookmarksBar, type OpenWhere } from "./bookmarks-bar.tsx";
 import { focusAgentTile } from "./agent-tile.tsx";
 import { focusScmTile } from "./scm-tile.tsx";
 import { useScmTiles } from "./use-scm-tiles.ts";
@@ -1567,7 +1567,6 @@ function WorkspaceView() {
     search: webSearch,
     ...(desktop ? { newPrivateWindow: openPrivateWindow } : {}),
     privateWindow: privateWindow !== undefined,
-    bookmarksBar: state.settings.links.bookmarksBar,
     httpsOnly: state.settings.links.httpsOnly,
     safeBrowsing: state.settings.links.safeBrowsing,
     sharedZoom: tileZoom.web.sharedZoom,
@@ -1612,7 +1611,6 @@ function WorkspaceView() {
     openEditorTile,
     openScreenshotAnnotator,
     state.settings.links.home,
-    state.settings.links.bookmarksBar,
     state.settings.links.httpsOnly,
     state.settings.links.safeBrowsing,
     webSearch,
@@ -1624,15 +1622,15 @@ function WorkspaceView() {
   ]);
   // The bookmark manager and History (opened from the bookmarks bar, the star and the `+` menu).
   const webDialog = useWebDialog();
-  /** Open `url` from a browser dialog: in the focused web tile, a new one, or the browser. */
+  /** Open `url` from the bookmarks bar or a browser dialog: focused web tile, new tile, or browser. */
   const openFromDialog = useCallback((url: string, where: OpenWhere) => {
     if (where === "browser") return linksRef.current.openInBrowser(url);
     const id = stateRef.current.focusedId;
-    if (
-      where === "here" && id && isWebTile(stateRef.current.terminals, id) &&
-      navigateWebTile(id, url)
-    ) return focusWebTile(id);
-    openWebTile(url);
+    const focusedWeb = id !== null && isWebTile(stateRef.current.terminals, id);
+    if (where === "here" && focusedWeb && navigateWebTile(id, url)) {
+      return focusWebTile(id);
+    }
+    openWebTile(url, focusedWeb ? id : undefined);
   }, [openWebTile]);
   // The keys a native web view hands back while its page has the keyboard: the workspace's
   // shortcuts and the talk keys.
@@ -5730,6 +5728,15 @@ function WorkspaceView() {
           data-tile-kind={activeToolbarTile?.kind ?? undefined}
           hidden={!activeToolbarTile}
         />
+        {state.settings.links.bookmarksBar &&
+          state.terminals.some((t) => Boolean(t.web)) && (
+          <div
+            class="workspace-bookmarks-bar"
+            data-testid="workspace-bookmarks-bar"
+          >
+            <BookmarksBar open={openFromDialog} />
+          </div>
+        )}
         <div
           class="cluster"
           ref={clusterRef}
