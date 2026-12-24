@@ -49,7 +49,6 @@ import { permissionsLabel } from "../lib/web/site-permissions.ts";
 import { formatExtensionPermissions } from "../lib/web/extensions.ts";
 import { formatNowPlaying, hasActiveMedia } from "../lib/web/media.ts";
 import { BookmarkPopover } from "./bookmark-popover.tsx";
-import { BookmarksBar } from "./bookmarks-bar.tsx";
 import { SiteSettingsPopover } from "./site-settings-popover.tsx";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import { type Anchor, type MenuEntry, PopupMenu } from "./web-menu.tsx";
@@ -938,9 +937,9 @@ export function WorkspaceBrowserToolbar(props: { view: WebTileView }) {
 }
 
 /**
- * Under a web tile's header: the loading bar, optional bookmarks bar, permission bar, find bar,
- * download bar, and contextual page notices (navigation buttons and the URL bar live at the top
- * of the workspace in {@linkcode WorkspaceBrowserToolbar}).
+ * Under a web tile's header: the loading bar, permission bar, find bar, download bar, and
+ * contextual page notices (navigation buttons, URL bar, and bookmarks bar live at the top of
+ * the workspace in {@linkcode WorkspaceBrowserToolbar} and `.workspace-bookmarks-bar`).
  */
 export function WebChrome(props: { view: WebTileView }) {
   const { view } = props;
@@ -952,7 +951,6 @@ export function WebChrome(props: { view: WebTileView }) {
         data-load={view.embeddable ? view.load : "complete"}
         aria-hidden="true"
       />
-      {view.showBar && <BookmarksBar open={view.openUrl} />}
       {view.login && <LoginBar login={view.login} />}
       {view.unresponsive && !view.crashed && <UnresponsiveBar view={view} />}
       {view.mediaState && (view.mediaState.title || view.mediaState.pip) && (

@@ -254,8 +254,6 @@ export interface WebTileHooks {
   newPrivateWindow?(): void;
   /** This window is private (lib/web/private.ts): its tiles record nothing. */
   privateWindow?: boolean;
-  /** Settings → Links → "Show bookmarks bar" (default on). */
-  bookmarksBar?: boolean;
   /** Settings → Browser → "HTTPS-Only Mode" (default off). */
   httpsOnly?: boolean;
   /** Settings → Browser → Phishing & malware protection (default on; local hash prefixes). */
@@ -341,8 +339,6 @@ export interface WebTileView {
   login: { label: string; system(): void } | undefined;
   /** Open `url` here (the tile takes the focus), in a new web tile, or in the default browser. */
   openUrl(url: string, where: OpenWhere): void;
-  /** Whether the bookmarks bar shows. */
-  showBar: boolean;
   /** The page's zoom (1: 100%). */
   zoom: number;
   zoomBy(dir: 1 | -1): void;
@@ -2104,7 +2100,6 @@ export function useWebTile(
       navigate(to);
       if (!focusRef.current.focused) focusRef.current.onFocus(id);
     },
-    showBar: hooks?.bookmarksBar !== false,
     zoom,
     zoomBy,
     zoomReset,

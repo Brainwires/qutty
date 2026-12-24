@@ -22,14 +22,14 @@ import {
   withPages,
 } from "./web_helpers.ts";
 
-/** The titles on web tile `id`'s bookmarks bar. */
-const barTitles = (app: App, id: string) =>
+/** The titles on the workspace bookmarks bar. */
+const barTitles = (app: App, _id?: string) =>
   app.eval(
     (sel: string) =>
       [...document.querySelectorAll(sel)].map((el) =>
         el.querySelector(".bm-title")!.textContent
       ),
-    `${tileSel(id)} [data-testid=bm-item]`,
+    `[data-testid=workspace-bookmarks-bar] [data-testid=bm-item]`,
   );
 
 /** Add a browser profile named `name` in Settings → Links & web → Profiles; its id. */
@@ -109,7 +109,16 @@ suite("web browser", (test) => {
     await withPages(async (pages) => {
       const { web, url: a } = await openPageA(app, pages);
       assertEquals(await barTitles(app, web), [], "an empty bar");
-      assert(await app.exists(`${tileSel(web)} [data-testid=bm-empty]`));
+      assert(
+        await app.exists(
+          "[data-testid=workspace-bookmarks-bar] [data-testid=bm-empty]",
+        ),
+      );
+      assertEquals(
+        await app.exists(`${tileSel(web)} [data-testid=bm-bar]`),
+        false,
+        "bookmarks bar lives at the top of the workspace, not inside the tile",
+      );
       assertEquals(
         await app.attr(
           `${webBarSel(web)} [data-testid=web-star]`,
@@ -147,7 +156,9 @@ suite("web browser", (test) => {
         ),
         "false",
       );
-      await app.click(`${tileSel(web)} [data-testid=bm-item]`);
+      await app.click(
+        "[data-testid=workspace-bookmarks-bar] [data-testid=bm-item]",
+      );
       await waitFor(
         async () => (await frameSrc(app, web)) === a,
         5000,
@@ -240,8 +251,12 @@ suite("web browser", (test) => {
 
   test("Settings → Links → Show bookmarks bar hides the bar", async (app) => {
     await withPages(async (pages) => {
-      const { web } = await openPageA(app, pages);
-      assert(await app.exists(`${tileSel(web)} [data-testid=bm-bar]`));
+      await openPageA(app, pages);
+      assert(
+        await app.exists(
+          "[data-testid=workspace-bookmarks-bar] [data-testid=bm-bar]",
+        ),
+      );
       await app.openSettings("links");
       await app.eval(() =>
         document.querySelector<HTMLInputElement>(
@@ -255,7 +270,7 @@ suite("web browser", (test) => {
       );
       await app.closeSettings();
       assertEquals(
-        await app.exists(`${tileSel(web)} [data-testid=bm-bar]`),
+        await app.exists("[data-testid=workspace-bookmarks-bar]"),
         false,
       );
     });

@@ -156,6 +156,15 @@ kbd {
 .workspace-toolbar[hidden] {
   display: none;
 }
+.workspace-bookmarks-bar {
+  flex: none;
+  background: var(--head);
+  border-bottom: 1px solid var(--line);
+}
+.workspace-bookmarks-bar .bm-bar {
+  height: calc(26px * var(--ui-scale));
+  padding: 0 calc(10px * var(--ui-scale));
+}
 .workspace-web-bar-inner {
   display: flex;
   flex-direction: column;
