@@ -1239,7 +1239,7 @@ Deno.test("C4 acp fs security: sandbox disables fs, cwd/symlink escape rejected,
       method: "fs/write_text_file",
       params: { path: `${cwd}/nope.txt`, content: "x" },
     }));
-    await tick();
+    await waitUntil(() => sbBare.written.length >= 2, 5000, "sandbox replies");
     assertEquals((sbBare.written[0].error as Json).code, -32601);
     assertEquals((sbBare.written[1].error as Json).code, -32601);
 
@@ -1284,8 +1284,7 @@ Deno.test("C4 acp fs security: sandbox disables fs, cwd/symlink escape rejected,
       path: `${cwd}/denied.txt`,
       content: "nope",
     });
-    await tick();
-    await tick();
+    await waitUntil(() => sec.written.length >= 5, 5000, "escape replies");
     const byId = new Map(sec.written.map((w) => [w.id, w]));
     for (const id of [1, 2, 3, 4, 5]) {
       assert(byId.get(id)?.error, `expected request ${id} to be rejected`);
@@ -1320,7 +1319,7 @@ Deno.test("C4 acp fs security: sandbox disables fs, cwd/symlink escape rejected,
       method: "fs/read_text_file",
       params: { path: `${cwd}/ok.txt` },
     }));
-    await tick();
+    await waitUntil(() => big.written.length >= 1, 5000, "oversized reply");
     assert(big.written[0].error, "oversized file must be rejected");
 
     // 3. Plan mode: refuses writes without prompting.
@@ -1352,7 +1351,7 @@ Deno.test("C4 acp fs security: sandbox disables fs, cwd/symlink escape rejected,
       method: "fs/write_text_file",
       params: { path: `${cwd}/plan-write.txt`, content: "blocked" },
     }));
-    await tick();
+    await waitUntil(() => plan.written.length >= 1, 5000, "plan reply");
     assert(plan.written[0].error, "plan mode must refuse writes");
     assertEquals(planAsked, 0);
 
@@ -1391,8 +1390,11 @@ Deno.test("C4 acp fs security: sandbox disables fs, cwd/symlink escape rejected,
       method: "fs/write_text_file",
       params: { path: `${outside}/escaped.txt`, content: "nope" },
     }));
-    await tick();
-    await tick();
+    await waitUntil(
+      () => auto.written.length >= 2,
+      5000,
+      "acceptEdits replies",
+    );
     const autoById = new Map(auto.written.map((w) => [w.id, w]));
     assertEquals(autoById.get(40)?.result, {});
     assert(autoById.get(41)?.error, "acceptEdits must still block escapes");

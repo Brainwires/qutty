@@ -491,3 +491,85 @@ export function defaultApiEnvs(): ApiEnv[] {
     },
   ];
 }
+
+const SENSITIVE_HEADER_RE =
+  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token|x-secret-key)$/i;
+const SECRET_ENV_VAR_RE =
+  /(?:token|secret|password|passwd|pwd|api[_-]?key|auth|bearer|credential|private[_-]?key|cookie)/i;
+const SECRET_QUERY_PARAM_RE =
+  /^(?:token|access_token|api_key|apikey|key|secret|password|auth|sig|signature)$/i;
+
+/** Redact sensitive URL credentials and secret query parameters before persisting. */
+function redactUrlSecrets(raw: string): string {
+  try {
+    const u = new URL(raw);
+    let changed = false;
+    if (u.username || u.password) {
+      u.username = "";
+      u.password = "";
+      changed = true;
+    }
+    for (const key of [...u.searchParams.keys()]) {
+      if (SECRET_QUERY_PARAM_RE.test(key)) {
+        u.searchParams.set(key, "");
+        changed = true;
+      }
+    }
+    return changed ? u.href : raw;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Return a copy of `req` safe for `localStorage`: strips `auth.token`, `auth.password`,
+ * sensitive header values (`Authorization`, `Cookie`, `X-API-Key`, `Proxy-Authorization`, etc.),
+ * and secret query/URL credentials. In-memory React state retains full session values.
+ */
+export function redactApiRequestForStorage(
+  req: ApiRequestSpec,
+): ApiRequestSpec {
+  return {
+    ...req,
+    url: redactUrlSecrets(req.url),
+    headers: req.headers.map((h) =>
+      SENSITIVE_HEADER_RE.test(h.key.trim()) ? { ...h, value: "" } : h
+    ),
+    params: req.params.map((p) =>
+      SECRET_QUERY_PARAM_RE.test(p.key.trim()) ? { ...p, value: "" } : p
+    ),
+    ...(req.auth
+      ? {
+        auth: {
+          ...req.auth,
+          ...(req.auth.token !== undefined ? { token: "" } : {}),
+          ...(req.auth.password !== undefined ? { password: "" } : {}),
+        },
+      }
+      : {}),
+  };
+}
+
+/**
+ * Return a copy of `env` safe for `localStorage`: clears values for secret-named variables
+ * (`TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `AUTH`, etc.) while keeping non-secret config vars.
+ */
+export function redactApiEnvForStorage(env: ApiEnv): ApiEnv {
+  return {
+    ...env,
+    vars: env.vars.map((v) =>
+      SECRET_ENV_VAR_RE.test(v.key.trim()) ? { ...v, value: "" } : v
+    ),
+  };
+}
+
+/** Return history entries with all request auth tokens, sensitive headers, and URL secrets redacted. */
+export function redactApiHistoryForStorage<
+  T extends { url: string; request: ApiRequestSpec },
+>(entries: readonly T[]): T[] {
+  return entries.map((e) => ({
+    ...e,
+    url: redactUrlSecrets(e.url),
+    request: redactApiRequestForStorage(e.request),
+  }));
+}

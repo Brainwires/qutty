@@ -1165,7 +1165,7 @@ export interface HubHandlerOptions {
     toolName: string,
     args: Record<string, unknown>,
     mutating: boolean,
-  ) => { allowed: boolean; reason?: string };
+  ) => { allowed: boolean; requiresConfirmation?: boolean; reason?: string };
 }
 
 /** Why a call the companion's settings refuse was refused (the model reads it). */
@@ -1293,6 +1293,22 @@ export function createHubHandler(
         audit(name, who, args, false, "refused: turned off in Settings", true);
         return fail(disabledToolMessage(name));
       }
+      // `spawn_tile(kind: "web")` delegates to `open_web`: enforce the `open_web` toggle too.
+      if (
+        who.role === "companion" && opts.companionTools &&
+        name === "spawn_tile" && args.kind === "web" &&
+        !toolOn(opts.companionTools(), "open_web")
+      ) {
+        audit(
+          name,
+          who,
+          args,
+          false,
+          "refused: open_web turned off in Settings",
+          true,
+        );
+        return fail(disabledToolMessage("open_web"));
+      }
       if (who.role === "tile" && opts.checkMcpPolicy) {
         const mutating = TOOL_HINTS[name]?.readOnlyHint !== true;
         const decision = opts.checkMcpPolicy(name, args, mutating);
@@ -1306,6 +1322,28 @@ export function createHubHandler(
             true,
           );
           return fail(decision.reason ?? `Tool "${name}" blocked by policy.`);
+        }
+        if (decision.requiresConfirmation) {
+          const { answer } = core.ask(
+            who,
+            `Allow MCP tool "${name}"?`,
+            ["Allow", "Deny"],
+            { wait: true, signal: ctx.signal },
+          );
+          const choice = answer ? await answer : null;
+          if (choice !== "Allow") {
+            audit(
+              name,
+              who,
+              args,
+              false,
+              "denied: MCP security policy confirmation required",
+              true,
+            );
+            return fail(
+              `Tool "${name}" requires user confirmation and was denied.`,
+            );
+          }
         }
       }
       try {

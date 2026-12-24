@@ -16,6 +16,7 @@ export interface DbConnectionInput {
   username?: string;
   password?: string;
   ssl?: boolean;
+  readOnly?: boolean;
 }
 
 export interface DbListTablesResult {

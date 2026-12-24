@@ -99,6 +99,25 @@ export const FLEET_RELEASES_URL =
 
 const SAFE_TAG_RE = /^v?[0-9A-Za-z._-]+$/;
 const SAFE_BIN_PATH_RE = /^[A-Za-z0-9_./:\\ -]+$/;
+const SAFE_FLEET_ASSET_URL_RE =
+  /^https:\/\/github\.com\/Brainwires\/fleet\/releases\/download\/[A-Za-z0-9._/-]+$/;
+const SAFE_ASSET_NAME_RE = /^[A-Za-z0-9._-]+$/;
+
+function isSafeFleetDownloadUrl(url: string | undefined): url is string {
+  return typeof url === "string" &&
+    SAFE_FLEET_ASSET_URL_RE.test(url) &&
+    !url.includes("..");
+}
+
+function isSafeAssetName(name: string | undefined): name is string {
+  return typeof name === "string" &&
+    SAFE_ASSET_NAME_RE.test(name) &&
+    !name.includes("..");
+}
+
+function shSingleQuote(s: string): string {
+  return `'${s.replaceAll("'", "'\\''")}'`;
+}
 
 /**
  * Compare two versions supporting standard semver (`0.8.44`, `v4.28.0`) AND Denext runtime
@@ -225,8 +244,11 @@ export function pickFleetReleaseAsset(
   os: UpdateOs,
   arch: string,
 ): { assetName?: string; assetUrl?: string; checksumsUrl?: string } {
-  const checksumsUrl = assets.find((a) => a.name === "SHA256SUMS")
+  const rawChecksumsUrl = assets.find((a) => a.name === "SHA256SUMS")
     ?.browser_download_url;
+  const checksumsUrl = isSafeFleetDownloadUrl(rawChecksumsUrl)
+    ? rawChecksumsUrl
+    : undefined;
   const isArm = arch === "aarch64" || arch === "arm64";
   const want = os === "darwin"
     ? (isArm
@@ -238,15 +260,15 @@ export function pickFleetReleaseAsset(
 
   for (const name of want) {
     const found = assets.find((a) => a.name === name);
-    if (found && found.browser_download_url.startsWith("https://")) {
+    if (found && isSafeFleetDownloadUrl(found.browser_download_url)) {
       return {
         assetName: found.name,
         assetUrl: found.browser_download_url,
-        ...(checksumsUrl?.startsWith("https://") ? { checksumsUrl } : {}),
+        ...(checksumsUrl ? { checksumsUrl } : {}),
       };
     }
   }
-  return checksumsUrl?.startsWith("https://") ? { checksumsUrl } : {};
+  return checksumsUrl ? { checksumsUrl } : {};
 }
 
 /** Compute the total count of actionable updates in a snapshot. */
@@ -291,15 +313,21 @@ export function buildUpdateActionPlan(
   }
 
   if (kind === "upgrade-denext-runtime") {
-    const bin = snap.denext.binaryPath &&
-        SAFE_BIN_PATH_RE.test(snap.denext.binaryPath)
-      ? `"${snap.denext.binaryPath}"`
-      : "denext";
+    const hasSafeBin = Boolean(
+      snap.denext.binaryPath && SAFE_BIN_PATH_RE.test(snap.denext.binaryPath),
+    );
+    const command = os === "windows"
+      ? (hasSafeBin
+        ? `& "${snap.denext.binaryPath}" runtime upgrade`
+        : "denext runtime upgrade")
+      : (hasSafeBin
+        ? `"${snap.denext.binaryPath}" runtime upgrade`
+        : "denext runtime upgrade");
     return {
       kind,
       label: "Upgrade Denext Runtime",
       shell: os === "windows" ? "powershell" : "sh",
-      command: `${bin} runtime upgrade`,
+      command,
       fallbackUrl: DENEXT_RELEASES_URL,
     };
   }
@@ -324,8 +352,19 @@ export function buildUpdateActionPlan(
     const tag = snap.fleet.latestTag;
     const assetUrl = snap.fleet.assetUrl;
     const assetName = snap.fleet.assetName;
+    const checksumsUrl = snap.fleet.checksumsUrl;
+    // Refuse unverified binary installs: require both a validated GitHub release asset URL
+    // and a validated SHA256SUMS URL from Brainwires/fleet.
     if (
-      os === "darwin" && assetUrl && assetName?.endsWith(".dmg") &&
+      !isSafeFleetDownloadUrl(assetUrl) ||
+      !isSafeFleetDownloadUrl(checksumsUrl) ||
+      !isSafeAssetName(assetName)
+    ) {
+      return null;
+    }
+    const grepPat = shSingleQuote(`  ${assetName.replaceAll(".", "\\.")}$`);
+    if (
+      os === "darwin" && assetName.endsWith(".dmg") &&
       tag && SAFE_TAG_RE.test(tag)
     ) {
       const destDir = snap.fleet.installedPath?.startsWith("/Applications/")
@@ -333,19 +372,18 @@ export function buildUpdateActionPlan(
         : "$HOME/Applications";
       const cmd = [
         'tmp="$(mktemp -d)"',
-        `curl -fsSL -o "$tmp/${assetName}" "${assetUrl}"`,
-        ...(snap.fleet.checksumsUrl
-          ? [
-            `curl -fsSL -o "$tmp/SHA256SUMS" "${snap.fleet.checksumsUrl}"`,
-            `(cd "$tmp" && grep "  ${assetName}$" SHA256SUMS | shasum -a 256 -c -)`,
-          ]
-          : []),
-        `mnt="$tmp/mnt"; mkdir -p "$mnt"`,
+        `curl -fsSL -o "$tmp/${assetName}" ${shSingleQuote(assetUrl)}`,
+        `curl -fsSL -o "$tmp/SHA256SUMS" ${shSingleQuote(checksumsUrl)}`,
+        `(cd "$tmp" && grep ${grepPat} SHA256SUMS | shasum -a 256 -c -)`,
+        `mnt="$tmp/mnt"`,
+        `mkdir -p "$mnt"`,
         `hdiutil attach "$tmp/${assetName}" -mountpoint "$mnt" -nobrowse -quiet`,
+        `cp -R "$mnt/Fleet.app" "$tmp/Fleet.app"`,
+        `{ hdiutil detach "$mnt" -quiet || true; }`,
+        `codesign --verify --deep --strict "$tmp/Fleet.app"`,
         `mkdir -p "${destDir}"`,
         `rm -rf "${destDir}/Fleet.app"`,
-        `cp -R "$mnt/Fleet.app" "${destDir}/Fleet.app"`,
-        `hdiutil detach "$mnt" -quiet || true`,
+        `mv "$tmp/Fleet.app" "${destDir}/Fleet.app"`,
         `rm -rf "$tmp"`,
         `open "${destDir}/Fleet.app"`,
       ].join(" && ");
@@ -357,16 +395,12 @@ export function buildUpdateActionPlan(
         fallbackUrl: snap.fleet.releaseUrl,
       };
     }
-    if (os === "linux" && assetUrl && assetName?.endsWith(".deb")) {
+    if (os === "linux" && assetName.endsWith(".deb")) {
       const cmd = [
         'tmp="$(mktemp -d)"',
-        `curl -fsSL -o "$tmp/${assetName}" "${assetUrl}"`,
-        ...(snap.fleet.checksumsUrl
-          ? [
-            `curl -fsSL -o "$tmp/SHA256SUMS" "${snap.fleet.checksumsUrl}"`,
-            `(cd "$tmp" && grep "  ${assetName}$" SHA256SUMS | sha256sum -c -)`,
-          ]
-          : []),
+        `curl -fsSL -o "$tmp/${assetName}" ${shSingleQuote(assetUrl)}`,
+        `curl -fsSL -o "$tmp/SHA256SUMS" ${shSingleQuote(checksumsUrl)}`,
+        `(cd "$tmp" && grep ${grepPat} SHA256SUMS | sha256sum -c -)`,
         `sudo apt install -y "$tmp/${assetName}"`,
         `rm -rf "$tmp"`,
       ].join(" && ");

@@ -12,8 +12,11 @@ import {
   cryptoRandomInt,
   DEFAULT_LENGTH,
   generatePassword,
+  isSafePasswordPattern,
   MAX_LENGTH,
+  MAX_PATTERN_LENGTH,
 } from "../lib/passwords/generator.ts";
+import { autofillEventFromHook } from "../lib/passwords/hook.ts";
 
 const classes = (p: string) => ({
   lower: /[a-z]/.test(p),
@@ -107,4 +110,63 @@ Deno.test("cryptoRandomInt: in range, and refuses an empty one", () => {
     threw = true;
   }
   assert(threw);
+});
+
+Deno.test("isSafePasswordPattern rejects ReDoS & overly long patterns before compilation", () => {
+  // Legitimate password patterns pass
+  assert(isSafePasswordPattern("[A-Za-z0-9]+"));
+  assert(isSafePasswordPattern("[0-9]{6}"));
+  assert(isSafePasswordPattern("(?=.*\\d)(?=.*[A-Z]).{10,}"));
+  assert(isSafePasswordPattern("^[a-zA-Z0-9_.-]{8,32}$"));
+
+  // Catastrophic backtracking / nested quantifiers / alternation under repetition / backrefs
+  const hostile = [
+    "(a+)+$",
+    "(a*)*$",
+    "([a-zA-Z]+)*",
+    "(a|aa)+",
+    "(a|a?)+",
+    "((a{1,5}){1,5})+",
+    "(a)\\1+",
+    "a{1,999999}",
+    "a".repeat(MAX_PATTERN_LENGTH + 1),
+    "((((((((((a))))))))))",
+    ".*.*.*.*a",
+  ];
+  for (const pat of hostile) {
+    assert(!isSafePasswordPattern(pat), `expected unsafe: ${pat}`);
+    const t0 = performance.now();
+    const out = generatePassword({ pattern: pat });
+    const elapsed = performance.now() - t0;
+    assert(out !== null && out.length === DEFAULT_LENGTH);
+    assert(elapsed < 50, `hostile pattern took too long: ${elapsed}ms`);
+  }
+
+  // Hook caps incoming pattern strictly at MAX_PATTERN_LENGTH
+  const ev = autofillEventFromHook({
+    id: 1,
+    webviewId: "w1",
+    windowId: "win1",
+    frame: {
+      origin: "https://example.com",
+      topOrigin: "https://example.com",
+      sameOriginWithAncestors: true,
+    },
+    kind: "form-found",
+    forms: [
+      {
+        formId: "f1",
+        fields: [
+          {
+            id: "pw",
+            type: "password",
+            autocomplete: "new-password",
+            pattern: "a".repeat(MAX_PATTERN_LENGTH + 50),
+          },
+        ],
+      },
+    ],
+  });
+  assert(ev.kind === "form-found");
+  assertEquals(ev.forms[0]?.fields[0]?.pattern, undefined);
 });

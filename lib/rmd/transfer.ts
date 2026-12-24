@@ -27,6 +27,28 @@ import {
 const FILE_CHUNK_SIZE = 16 * 1024;
 /** Safety cap for inbound in-memory file transfers (128 MiB). */
 const MAX_INBOUND_FILE_BYTES = 128 * 1024 * 1024;
+/** Safety cap for concurrent active inbound file transfers. */
+const MAX_CONCURRENT_INBOUND = 4;
+/** Safety cap for combined in-memory bytes across all active inbound transfers (128 MiB). */
+const MAX_TOTAL_INBOUND_BYTES = MAX_INBOUND_FILE_BYTES;
+
+/** Sanitize a peer-supplied download filename to a safe basename without path or control chars. */
+export function sanitizeTransferFilename(raw: string | undefined): string {
+  if (!raw) return "download";
+  // Extract basename across both POSIX and Windows separators.
+  const norm = raw.replaceAll("\\", "/");
+  const base = norm.slice(norm.lastIndexOf("/") + 1);
+  // Strip ASCII control chars, bidi overrides, and unsafe filename characters.
+  const cleaned = base
+    // deno-lint-ignore no-control-regex
+    .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/[<>:"|?*]/g, "_")
+    .trim()
+    .replace(/^\.+/, "")
+    .slice(0, 200);
+  if (!cleaned || cleaned === "." || cleaned === "..") return "download";
+  return cleaned;
+}
 
 // --- Digital Zoom & Pan Math ----------------------------------------------------------------
 
@@ -344,19 +366,43 @@ export class RmdFileTransferManager {
     }
   }
 
+  /** Total bytes currently reserved/buffered across all active inbound transfers. */
+  #totalInboundBytes(): number {
+    let total = 0;
+    for (const inc of this.#inbound.values()) {
+      total += Math.max(inc.size, inc.received);
+    }
+    return total;
+  }
+
   /** Handle inbound `FileOffer` from the remote host. */
   handleOffer(offer: FileOfferMsg): void {
     const size = Number(offer.size);
-    if (!offer.transferId || size < 0 || size > MAX_INBOUND_FILE_BYTES) {
+    if (
+      !offer.transferId || !Number.isFinite(size) || size < 0 ||
+      size > MAX_INBOUND_FILE_BYTES
+    ) {
       this.#send(encodeFileCancel({
         transferId: offer.transferId,
         reason: "file size exceeds viewer limit",
       }));
       return;
     }
+    if (
+      this.#inbound.has(offer.transferId) ||
+      this.#inbound.size >= MAX_CONCURRENT_INBOUND ||
+      this.#totalInboundBytes() + size > MAX_TOTAL_INBOUND_BYTES
+    ) {
+      this.#send(encodeFileCancel({
+        transferId: offer.transferId,
+        reason: "too many concurrent transfers or total size limit exceeded",
+      }));
+      return;
+    }
+    const safeName = sanitizeTransferFilename(offer.name);
     this.#inbound.set(offer.transferId, {
       id: offer.transferId,
-      name: offer.name || "download",
+      name: safeName,
       mime: offer.mime || "application/octet-stream",
       size,
       received: 0,
@@ -365,7 +411,7 @@ export class RmdFileTransferManager {
     this.#setState(offer.transferId, {
       id: offer.transferId,
       direction: "download",
-      name: offer.name || "download",
+      name: safeName,
       size,
       transferred: 0,
       status: "transferring",
@@ -377,12 +423,18 @@ export class RmdFileTransferManager {
   handleChunk(chunk: FileChunkMsg): void {
     const inc = this.#inbound.get(chunk.transferId);
     if (!inc) return;
-    if (inc.received + chunk.data.length > MAX_INBOUND_FILE_BYTES) {
+    const nextReceived = inc.received + chunk.data.length;
+    const totalOther = this.#totalInboundBytes() -
+      Math.max(inc.size, inc.received);
+    if (
+      nextReceived > MAX_INBOUND_FILE_BYTES ||
+      totalOther + Math.max(inc.size, nextReceived) > MAX_TOTAL_INBOUND_BYTES
+    ) {
       this.cancel(inc.id, "exceeded limit");
       return;
     }
     inc.chunks.push(chunk.data);
-    inc.received += chunk.data.length;
+    inc.received = nextReceived;
     this.#setState(inc.id, {
       id: inc.id,
       direction: "download",
@@ -406,26 +458,37 @@ export class RmdFileTransferManager {
     if (!inc) return;
     this.#inbound.delete(complete.transferId);
 
+    if (complete.sha256.length !== 32) {
+      this.#setState(inc.id, {
+        id: inc.id,
+        direction: "download",
+        name: inc.name,
+        size: inc.size,
+        transferred: inc.received,
+        status: "error",
+        error: "Missing or invalid SHA-256 digest",
+      });
+      return;
+    }
+
     const data = new Uint8Array(inc.received);
     let off = 0;
     for (const part of inc.chunks) {
       data.set(part, off);
       off += part.length;
     }
-    if (complete.sha256.length === 32) {
-      const actual = await sha256Bytes(data);
-      if (!bytesEqual(actual, complete.sha256)) {
-        this.#setState(inc.id, {
-          id: inc.id,
-          direction: "download",
-          name: inc.name,
-          size: inc.size,
-          transferred: inc.received,
-          status: "error",
-          error: "SHA-256 integrity check failed",
-        });
-        return;
-      }
+    const actual = await sha256Bytes(data);
+    if (!bytesEqual(actual, complete.sha256)) {
+      this.#setState(inc.id, {
+        id: inc.id,
+        direction: "download",
+        name: inc.name,
+        size: inc.size,
+        transferred: inc.received,
+        status: "error",
+        error: "SHA-256 integrity check failed",
+      });
+      return;
     }
     this.#setState(inc.id, {
       id: inc.id,

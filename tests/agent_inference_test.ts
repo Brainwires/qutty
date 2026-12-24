@@ -26,6 +26,7 @@ import {
   type CodingHost,
   codingSystemPrompt,
   InferenceAgentAdapter,
+  MAX_READ_BYTES,
   needsApproval,
   resolvePath,
 } from "../lib/agent/inference-agent.ts";
@@ -466,4 +467,47 @@ Deno.test("inference agent: a preset's role and allowed tools; an edit keeps the
   );
   const edit = toolRows(s.transcript().rows).find((r) => r.name === "Edit");
   assertEquals(edit?.detail?.original, "hello from a file\nsecond line\n");
+});
+
+Deno.test("H23: inference agent requires approval outside cwd, refuses outside Write in plan mode, and caps Read at 2 MiB", async () => {
+  const s = session([
+    {
+      call: [
+        ["Read", { file_path: "/etc/passwd" }],
+        ["Read", { file_path: "big.txt" }],
+      ],
+    },
+    { say: "Done." },
+  ], { mode: "acceptEdits", answer: "deny" });
+  s.host.files.set("/etc/passwd", "root:x:0:0");
+  s.host.files.set("/p/big.txt", "A".repeat(MAX_READ_BYTES + 100));
+  await s.start;
+  await s.adapter.send({ text: "read files" });
+  await waitUntil(() => s.turns() === 1);
+  // Outside-cwd Read must ask approval (even in acceptEdits mode) and honor deny
+  assertEquals(
+    s.asked.map((a) => `${a.toolName}:${a.input.file_path}`),
+    ["Read:/etc/passwd"],
+  );
+  const reads = toolRows(s.transcript().rows).filter((r) => r.name === "Read");
+  assert(reads[0]?.status === "error" || reads[0]?.status === "denied");
+  assert(reads[0]?.result?.includes("denied"));
+  // > 2 MiB Read inside cwd refused
+  assertEquals(reads[1]?.status, "error");
+  assert(reads[1]?.result?.includes("2 MiB"));
+
+  // In plan mode, Write outside cwd is refused without calling approve
+  const plan = session([
+    { call: [["Write", { file_path: "/tmp/outside.txt", content: "x" }]] },
+    { say: "Done." },
+  ], { mode: "plan" });
+  await plan.start;
+  await plan.adapter.send({ text: "write outside" });
+  await waitUntil(() => plan.turns() === 1);
+  assertEquals(plan.asked.length, 0);
+  const writes = toolRows(plan.transcript().rows).filter((r) =>
+    r.name === "Write"
+  );
+  assert(writes[0]?.status === "error" || writes[0]?.status === "denied");
+  assertEquals(plan.host.files.has("/tmp/outside.txt"), false);
 });

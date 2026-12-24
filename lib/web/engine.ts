@@ -803,6 +803,9 @@ class IframeView implements WebViewHandle {
   navigate(url: string): Promise<void> {
     const parsed = parseWebUrl(url);
     if (!parsed) return Promise.reject(new Error("not an http(s) URL"));
+    if (!canEmbedInFrame(parsed.href, appOrigin())) {
+      return Promise.reject(new Error("URL cannot be embedded in an iframe"));
+    }
     const next = pushUrl(this.#history, parsed.href);
     // The same URL again is a reload.
     return next === this.#history ? this.reload() : this.#go(next);
@@ -960,7 +963,13 @@ export const IframeEngine: WebEngine = {
     isolatedProcess: false,
   },
   canEmbed: (url) => canEmbedInFrame(url, appOrigin()),
-  mount: (host, url) => Promise.resolve(new IframeView(host, url)),
+  mount: (host, url) => {
+    const parsed = parseWebUrl(url);
+    if (!parsed || !canEmbedInFrame(parsed.href, appOrigin())) {
+      return Promise.reject(new Error("URL cannot be embedded in an iframe"));
+    }
+    return Promise.resolve(new IframeView(host, parsed.href));
+  },
 };
 
 /** The native engine, once {@linkcode detectWebEngine} found the runtime hosts web views. */

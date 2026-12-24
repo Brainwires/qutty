@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "denext";
 import type { RemoteBackend } from "../lib/remote/demo.ts";
-import type { RdpTile } from "../lib/remote/store.ts";
+import { normalizeRdpWebUrl, type RdpTile } from "../lib/remote/store.ts";
 import { generateRdpFile } from "../lib/remote/rdp.ts";
 import {
   buildRdpClientCoreData,
@@ -34,7 +34,11 @@ export function RdpBody(props: {
   const [probing, setProbing] = useState(true);
   const [width, setWidth] = useState(props.tile.width);
   const [height, setHeight] = useState(props.tile.height);
-  const [clipboard, setClipboard] = useState(props.tile.clipboard);
+  const [clipboard, setClipboard] = useState(props.tile.clipboard === true);
+  const safeWebUrl = useMemo(
+    () => normalizeRdpWebUrl(props.tile.webUrl),
+    [props.tile.webUrl],
+  );
   const [driveRedirect, setDriveRedirect] = useState(props.tile.driveRedirect);
   const [fullscreen, setFullscreen] = useState(props.tile.fullscreen);
   const [ignoreCert, setIgnoreCert] = useState(props.tile.ignoreCert);
@@ -272,13 +276,17 @@ export function RdpBody(props: {
       </div>
 
       <div class="rmd-viewport rdp-viewport">
-        {props.tile.webUrl
+        {safeWebUrl
           ? (
             <iframe
               class="rdp-web-frame"
-              src={props.tile.webUrl}
+              src={safeWebUrl}
               title={`RDP ${props.tile.name}`}
-              allow="clipboard-read; clipboard-write; fullscreen"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-downloads"
+              referrerPolicy="no-referrer"
+              allow={clipboard
+                ? "clipboard-read; clipboard-write; fullscreen"
+                : "fullscreen"}
             />
           )
           : (

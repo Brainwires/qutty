@@ -39,12 +39,19 @@ import type {
   PermissionMode,
   ToolDetail,
 } from "./adapter.ts";
-import { normalizeAgentPath } from "./paths.ts";
+import { isStrictlyUnder, normalizeAgentPath, samePath } from "./paths.ts";
+
+/** Largest file `Read` will load into memory (2 MiB). */
+export const MAX_READ_BYTES = 2 * 1024 * 1024;
 
 /** What the tools do to the machine (the desktop: Deno's file system and a shell). */
 export interface CodingHost {
   readFile(path: string): Promise<string>;
   writeFile(path: string, text: string): Promise<void>;
+  /** Optional canonical path resolver (e.g. `Deno.realPath`); falls back to normalized path. */
+  realPath?(path: string): Promise<string | null>;
+  /** Optional file stat for pre-read size capping. */
+  stat?(path: string): Promise<{ size: number } | null>;
   /** Run `command` in a shell in `cwd`; killed when `signal` aborts. */
   run(
     command: string,
@@ -118,15 +125,16 @@ export function codingSystemPrompt(cwd: string): string {
 export function needsApproval(
   tool: string,
   mode: PermissionMode | undefined,
+  outsideCwd = false,
 ): boolean | "refuse" {
-  if (tool === "Read") return false;
+  if (tool === "Read") return outsideCwd;
   switch (mode) {
     case "bypassPermissions":
-      return false;
+      return outsideCwd;
     case "plan":
       return "refuse";
     case "acceptEdits":
-      return tool === "Bash";
+      return tool === "Bash" || outsideCwd;
     default:
       return true;
   }
@@ -351,15 +359,20 @@ export class InferenceAgentAdapter implements AgentAdapter {
     if (!CODING_TOOLS.some((t) => t.name === name)) {
       return done({ text: `No such tool: ${name}`, isError: true });
     }
-    const need = needsApproval(name, this.#spec?.permissionMode);
+    const outsideCwd = await this.#isOutsideCwd(name, args);
+    const need = needsApproval(name, this.#spec?.permissionMode, outsideCwd);
     if (need === "refuse") {
       return done({
         text: `Plan mode: ${name} is not allowed (looking only).`,
         isError: true,
       });
     }
-    // A preset's allowed tools (plain names here: `Bash`, `Edit`) go ahead without asking.
-    if (need && !this.#spec?.allowedTools?.includes(name)) {
+    // A preset's allowed tools (plain names here: `Bash`, `Edit`) go ahead without asking,
+    // EXCEPT when a file path resolves outside canonical `cwd`, which always asks `hooks.approve`.
+    if (
+      need &&
+      (outsideCwd || !this.#spec?.allowedTools?.includes(name))
+    ) {
       const decision = await this.#hooks!.approve({
         toolName: name,
         input: args,
@@ -383,6 +396,41 @@ export class InferenceAgentAdapter implements AgentAdapter {
     }
   }
 
+  /** Whether a Read/Write/Edit file_path resolves outside canonical `cwd`. */
+  async #isOutsideCwd(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (name !== "Read" && name !== "Write" && name !== "Edit") return false;
+    if (typeof args.file_path !== "string" || !args.file_path) return false;
+    const rawCwd = this.#spec?.cwd ?? "/";
+    const normCwd = normalizeAgentPath(rawCwd);
+    const resolved = normalizeAgentPath(args.file_path, rawCwd);
+    if (!normCwd || !resolved) return true;
+    if (!samePath(resolved, normCwd) && !isStrictlyUnder(resolved, normCwd)) {
+      return true;
+    }
+    const host = this.#opts.host;
+    if (host.realPath) {
+      const [realCwd, realTarget] = await Promise.all([
+        host.realPath(normCwd).catch(() => null),
+        host.realPath(resolved).catch(() => null),
+      ]);
+      const effCwd = realCwd
+        ? (normalizeAgentPath(realCwd) ?? normCwd)
+        : normCwd;
+      const effTarget = realTarget
+        ? (normalizeAgentPath(realTarget) ?? resolved)
+        : resolved;
+      if (
+        !samePath(effTarget, effCwd) && !isStrictlyUnder(effTarget, effCwd)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async #run(
     name: string,
     args: Record<string, unknown>,
@@ -398,7 +446,25 @@ export class InferenceAgentAdapter implements AgentAdapter {
     };
     switch (name) {
       case "Read": {
-        const text = await host.readFile(pathArg());
+        const path = pathArg();
+        if (host.stat) {
+          const info = await host.stat(path).catch(() => null);
+          if (info && info.size > MAX_READ_BYTES) {
+            throw new Error(
+              `File exceeds ${
+                Math.round(MAX_READ_BYTES / (1024 * 1024))
+              } MiB Read limit`,
+            );
+          }
+        }
+        const text = await host.readFile(path);
+        if (new TextEncoder().encode(text).byteLength > MAX_READ_BYTES) {
+          throw new Error(
+            `File exceeds ${
+              Math.round(MAX_READ_BYTES / (1024 * 1024))
+            } MiB Read limit`,
+          );
+        }
         const lines = text.replace(/\n$/, "").split("\n");
         return {
           text: clip(lines.map((l, i) => `${i + 1}\t${l}`).join("\n")),

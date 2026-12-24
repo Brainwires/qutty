@@ -63,13 +63,13 @@ function SyntaxText(
   if (!props.enabled || props.lang === "plain" || !props.text) {
     return <>{props.text}</>;
   }
-  const tokens = tokenizeCode(props.text, props.lang);
+  const tokens = tokenizeCode(props.text, undefined, props.lang);
   return (
     <>
       {tokens.map((t, i) =>
         t.kind === "plain"
           ? t.text
-          : <span class={`ed-tok-${t.kind}`} key={i}>{t.text}</span>
+          : <span class={`tok-${t.kind}`} key={i}>{t.text}</span>
       )}
     </>
   );

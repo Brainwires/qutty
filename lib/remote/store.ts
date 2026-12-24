@@ -106,13 +106,27 @@ function normalizeWsUrl(raw: string | undefined): string | undefined {
   }
 }
 
-function normalizeHttpUrl(raw: string | undefined): string | undefined {
+function currentAppOrigin(): string | undefined {
+  try {
+    const origin = globalThis.location?.origin;
+    return origin && origin !== "null" ? origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Normalize an HTML5 RDP gateway URL, rejecting non-http(s) schemes and Qutty's own origin. */
+export function normalizeRdpWebUrl(
+  raw: string | undefined,
+  appOrigin: string | undefined = currentAppOrigin(),
+): string | undefined {
   if (!raw) return undefined;
   const s = raw.trim();
   if (!s) return undefined;
   try {
     const u = new URL(s);
     if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+    if (appOrigin && u.origin === appOrigin) return undefined;
     return u.href;
   } catch {
     return undefined;
@@ -178,7 +192,7 @@ export function sanitizeRdpConnection(raw: unknown): RdpConnection | undefined {
   const username = cleanStr(r.username, 128);
   const domain = cleanStr(r.domain, 128);
   const gateway = cleanStr(r.gateway, 253);
-  const webUrl = normalizeHttpUrl(
+  const webUrl = normalizeRdpWebUrl(
     typeof r.webUrl === "string" ? r.webUrl : undefined,
   );
   const notes = cleanStr(r.notes, 512);
@@ -270,7 +284,7 @@ export function sanitizeRdpTile(raw: unknown): RdpTile | undefined {
   const username = cleanStr(r.username, 128);
   const domain = cleanStr(r.domain, 128);
   const gateway = cleanStr(r.gateway, 253);
-  const webUrl = normalizeHttpUrl(
+  const webUrl = normalizeRdpWebUrl(
     typeof r.webUrl === "string" ? r.webUrl : undefined,
   );
   const width = Math.max(

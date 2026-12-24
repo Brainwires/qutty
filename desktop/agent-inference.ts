@@ -27,7 +27,9 @@ import {
 import {
   type CodingHost,
   InferenceAgentAdapter,
+  MAX_READ_BYTES,
 } from "../lib/agent/inference-agent.ts";
+import { joinLike } from "../lib/os-path.ts";
 import type { AgentAdapter, AgentSessionSpec } from "../lib/agent/adapter.ts";
 import { ollamaHasModel } from "./companion-brain.ts";
 import { writeFileAtomic } from "./libc.ts";
@@ -120,9 +122,48 @@ async function runWindows(
   }
 }
 
+async function canonicalizeDesktopPath(target: string): Promise<string | null> {
+  try {
+    return await Deno.realPath(target);
+  } catch {
+    const tail: string[] = [];
+    let cur = target;
+    while (cur) {
+      const idx = Math.max(cur.lastIndexOf("/"), cur.lastIndexOf("\\"));
+      if (idx <= 0) break;
+      tail.unshift(cur.slice(idx + 1));
+      cur = cur.slice(0, idx);
+      try {
+        const real = await Deno.realPath(cur);
+        return tail.reduce((acc, seg) => joinLike(acc, seg), real);
+      } catch { /* keep walking up */ }
+    }
+    return null;
+  }
+}
+
 /** The desktop's {@linkcode CodingHost}. */
 export const desktopCodingHost: CodingHost = {
-  readFile: (path) => Deno.readTextFile(path),
+  async readFile(path) {
+    const st = await Deno.stat(path);
+    if (st.size > MAX_READ_BYTES) {
+      throw new Error(
+        `File exceeds ${
+          Math.round(MAX_READ_BYTES / (1024 * 1024))
+        } MiB Read limit`,
+      );
+    }
+    return await Deno.readTextFile(path);
+  },
+  realPath: canonicalizeDesktopPath,
+  async stat(path) {
+    try {
+      const st = await Deno.stat(path);
+      return { size: st.size };
+    } catch {
+      return null;
+    }
+  },
   async writeFile(path, text) {
     const mode = await Deno.stat(path).then(
       (s) => (s.mode ?? 0o644) & 0o777,

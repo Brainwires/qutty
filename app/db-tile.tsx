@@ -133,6 +133,7 @@ function buildConnectionInput(
     ...(conn.database ? { database: conn.database } : {}),
     ...(conn.username ? { username: conn.username } : {}),
     ...(conn.ssl !== undefined ? { ssl: conn.ssl } : {}),
+    ...(conn.readOnly ? { readOnly: true } : {}),
     ...(sessionPassword ? { password: sessionPassword } : {}),
   };
 }
@@ -628,7 +629,7 @@ export function DbTileBody(props: DbTileBodyProps) {
       if (!activeConn || running) return;
       const trimmed = queryText.trim();
       if (!trimmed) return;
-      if (activeConn.readOnly && isMutatingSql(trimmed)) {
+      if (activeConn.readOnly && isMutatingSql(trimmed, activeConn.engine)) {
         setResult({
           ok: false,
           columns: [],
@@ -759,7 +760,10 @@ export function DbTileBody(props: DbTileBodyProps) {
       return;
     }
     if (!activeConn || running) return;
-    if (activeConn.readOnly && stmts.some((s) => isMutatingSql(s.sql))) {
+    if (
+      activeConn.readOnly &&
+      stmts.some((s) => isMutatingSql(s.sql, activeConn.engine))
+    ) {
       setNotice("Blocked: Read-Only Safe Mode prevents mutating script.");
       return;
     }

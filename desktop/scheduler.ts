@@ -9,11 +9,13 @@
 // - Provides 1-click macOS `launchd` LaunchAgent plist and Linux `systemd --user`
 //   service+timer unit generation and installation.
 
-import { joinLike, parentDir } from "../lib/os-path.ts";
+import { isAbsolutePath, joinLike, parentDir } from "../lib/os-path.ts";
+import { isModelName } from "../lib/agent/claude-stream.ts";
 import {
   appendScheduleHistory,
   dueScheduledTasks,
   EMPTY_SCHEDULES_STATE,
+  parseCronExpr,
   parseSchedulesState,
   type ScheduledAgentTask,
   type ScheduleRunRecord,
@@ -44,6 +46,93 @@ export type HeadlessTaskRunner = (
   task: ScheduledAgentTask,
 ) => Promise<HeadlessTaskExecResult>;
 
+const ALLOWED_SCHEDULER_HARNESSES = new Set<string>([
+  "claude",
+  "codex",
+  "antigravity",
+  "gemini",
+  "opencode",
+  "goose",
+  "aider",
+  "ollama",
+]);
+
+function isSafeScheduleCwd(cwd: string): boolean {
+  const trimmed = cwd.trim();
+  if (!trimmed || trimmed.includes("\0") || /[\r\n]/.test(trimmed)) {
+    return false;
+  }
+  if (trimmed === ".") return true;
+  if (/^\\\\/.test(trimmed)) return false;
+  return isAbsolutePath(trimmed);
+}
+
+function sanitizeSchedulesState(state: SchedulesState): SchedulesState {
+  const tasks = (Array.isArray(state.tasks) ? state.tasks : [])
+    .slice(0, 50)
+    .filter((t): t is ScheduledAgentTask => {
+      if (!t || typeof t !== "object") return false;
+      if (typeof t.id !== "string" || !t.id.trim()) return false;
+      if (typeof t.name !== "string") return false;
+      if (typeof t.cron !== "string" || !parseCronExpr(t.cron)) return false;
+      if (
+        typeof t.prompt !== "string" || !t.prompt.trim() ||
+        t.prompt.includes("\0")
+      ) {
+        return false;
+      }
+      if (typeof t.cwd !== "string" || !isSafeScheduleCwd(t.cwd)) return false;
+      if (
+        typeof t.harness !== "string" ||
+        !ALLOWED_SCHEDULER_HARNESSES.has(t.harness)
+      ) {
+        return false;
+      }
+      if (t.model !== undefined) {
+        if (typeof t.model !== "string") return false;
+        const m = t.model.trim();
+        if (m && !isModelName(m)) return false;
+      }
+      return true;
+    })
+    .map((t) => ({
+      ...t,
+      name: t.name.trim().slice(0, 80) || "Scheduled Task",
+      cron: t.cron.trim(),
+      cwd: t.cwd.trim(),
+      prompt: t.prompt.trim().slice(0, 16_000),
+      ...(t.model?.trim() ? { model: t.model.trim() } : { model: undefined }),
+      ...(t.autoApprove === true ? { autoApprove: true } : {}),
+      enabled: Boolean(t.enabled),
+    }));
+
+  const workflows = (Array.isArray(state.workflows) ? state.workflows : [])
+    .slice(0, 32)
+    .filter((w) => {
+      if (!w || typeof w !== "object") return false;
+      if (typeof w.id !== "string" || !w.id.trim()) return false;
+      if (typeof w.cwd !== "string" || !isSafeScheduleCwd(w.cwd)) return false;
+      if (
+        typeof w.harness !== "string" ||
+        !ALLOWED_SCHEDULER_HARNESSES.has(w.harness)
+      ) {
+        return false;
+      }
+      if (w.model !== undefined) {
+        if (typeof w.model !== "string") return false;
+        const m = w.model.trim();
+        if (m && !isModelName(m)) return false;
+      }
+      return Array.isArray(w.steps);
+    });
+
+  const history = (Array.isArray(state.history) ? state.history : []).slice(
+    0,
+    100,
+  );
+  return { tasks, workflows, history };
+}
+
 /**
  * Map a scheduled task's harness to its official non-interactive CLI invocation.
  * Zero X/Grok support; strictly official user-installed CLI entrypoints.
@@ -51,16 +140,26 @@ export type HeadlessTaskRunner = (
 export function buildHeadlessHarnessCommand(
   task: ScheduledAgentTask,
 ): { program: string; args: string[] } {
+  if (!ALLOWED_SCHEDULER_HARNESSES.has(task.harness)) {
+    throw new Error(`Unsupported scheduled harness: ${String(task.harness)}`);
+  }
   const prompt = task.prompt.trim();
+  if (!prompt || prompt.includes("\0")) {
+    throw new Error("Scheduled task prompt is empty or contains NUL bytes.");
+  }
   const model = task.model?.trim();
+  if (model && !isModelName(model)) {
+    throw new Error(`Invalid scheduled model name: ${model}`);
+  }
   switch (task.harness) {
     case "claude":
       return {
         program: "claude",
         args: [
           "-p",
-          prompt,
           ...(model ? ["--model", model] : []),
+          "--",
+          prompt,
         ],
       };
     case "codex":
@@ -69,6 +168,7 @@ export function buildHeadlessHarnessCommand(
         args: [
           "exec",
           ...(model ? ["-m", model] : []),
+          "--",
           prompt,
         ],
       };
@@ -77,8 +177,9 @@ export function buildHeadlessHarnessCommand(
         program: "agy",
         args: [
           "-p",
-          prompt,
           ...(model ? ["--model", model] : []),
+          "--",
+          prompt,
         ],
       };
     case "gemini":
@@ -96,6 +197,7 @@ export function buildHeadlessHarnessCommand(
         args: [
           "run",
           ...(model ? ["--model", model] : []),
+          "--",
           prompt,
         ],
       };
@@ -110,27 +212,38 @@ export function buildHeadlessHarnessCommand(
         args: [
           "--message",
           prompt,
-          "--yes",
+          ...(task.autoApprove === true ? ["--yes"] : []),
           ...(model ? ["--model", model] : []),
         ],
       };
     case "ollama":
       return {
         program: "ollama",
-        args: ["run", model || "qwen2.5-coder", prompt],
+        args: ["run", model || "qwen2.5-coder", "--", prompt],
       };
     default:
-      return {
-        program: "claude",
-        args: ["-p", prompt],
-      };
+      throw new Error(`Unsupported scheduled harness: ${String(task.harness)}`);
   }
 }
 
 async function defaultHeadlessRunner(
   task: ScheduledAgentTask,
 ): Promise<HeadlessTaskExecResult> {
-  const cmd = buildHeadlessHarnessCommand(task);
+  if (!isSafeScheduleCwd(task.cwd)) {
+    return {
+      ok: false,
+      summary: `Invalid working directory "${task.cwd}".`,
+    };
+  }
+  let cmd: { program: string; args: string[] };
+  try {
+    cmd = buildHeadlessHarnessCommand(task);
+  } catch (err) {
+    return {
+      ok: false,
+      summary: err instanceof Error ? err.message : String(err),
+    };
+  }
   const bin = await resolveProgram(cmd.program);
   if (!bin) {
     return {
@@ -179,7 +292,9 @@ export class DiskScheduleStore {
 
   load(): SchedulesState {
     try {
-      return parseSchedulesState(Deno.readTextFileSync(this.filePath));
+      return sanitizeSchedulesState(
+        parseSchedulesState(Deno.readTextFileSync(this.filePath)),
+      );
     } catch {
       return EMPTY_SCHEDULES_STATE;
     }
@@ -215,18 +330,19 @@ export class QuttyBackgroundScheduler {
   }
 
   saveState(next: SchedulesState): SchedulesState {
+    const validated = sanitizeSchedulesState(next);
     // Merge history by id so background runs recorded while the modal was open are never lost.
     const seen = new Set<string>();
     const mergedHistory: ScheduleRunRecord[] = [];
-    for (const r of [...next.history, ...this.#state.history]) {
+    for (const r of [...validated.history, ...this.#state.history]) {
       if (seen.has(r.id)) continue;
       seen.add(r.id);
       mergedHistory.push(r);
     }
     mergedHistory.sort((a, b) => b.startedAt - a.startedAt);
     this.#state = {
-      tasks: next.tasks.slice(0, 50),
-      workflows: next.workflows.slice(0, 32),
+      tasks: validated.tasks.slice(0, 50),
+      workflows: validated.workflows.slice(0, 32),
       history: mergedHistory.slice(0, 100),
     };
     this.store.save(this.#state);

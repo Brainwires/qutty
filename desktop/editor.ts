@@ -78,12 +78,92 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-function assertSafePath(path: string): void {
-  if (!isAbsolutePath(path)) throw new Error("Path must be absolute");
-  const clean = path.replace(/[\\/]+$/, "");
-  if (!clean || /^[A-Za-z]:$/.test(clean)) {
+export function assertSafePath(path: string): void {
+  if (!isAbsolutePath(path) || path.includes("\0")) {
+    throw new Error("Path must be absolute");
+  }
+  const rawSegs = path.split(/[\\/]+/);
+  if (rawSegs.some((seg) => seg === "..")) {
+    throw new Error("Path must not contain '..' segments");
+  }
+  const normSegs = rawSegs.filter((s) => s !== "" && s !== ".");
+  if (
+    normSegs.length === 0 ||
+    (normSegs.length === 1 && /^[A-Za-z]:$/.test(normSegs[0]))
+  ) {
     throw new Error("Refusing to operate on filesystem root");
   }
+}
+
+async function canonicalizePath(target: string): Promise<string> {
+  try {
+    return await Deno.realPath(target);
+  } catch {
+    // Walk up to the nearest existing ancestor and resolve symlinks there.
+    const tail: string[] = [];
+    let cur = target;
+    while (cur) {
+      const idx = Math.max(cur.lastIndexOf("/"), cur.lastIndexOf("\\"));
+      if (idx <= 0) break;
+      tail.unshift(cur.slice(idx + 1));
+      cur = cur.slice(0, idx);
+      try {
+        const real = await Deno.realPath(cur);
+        return tail.reduce((acc, seg) => joinLike(acc, seg), real);
+      } catch { /* keep walking up */ }
+    }
+    return target;
+  }
+}
+
+function isWithinCanonicalRoot(candidate: string, root: string): boolean {
+  const norm = (p: string) => {
+    const s = p.replaceAll("\\", "/").replace(/\/+$/, "");
+    return Deno.build.os === "windows" ? s.toLowerCase() : s;
+  };
+  const c = norm(candidate);
+  const r = norm(root);
+  if (!r) return false;
+  return c === r || c.startsWith(`${r}/`);
+}
+
+async function readBoundedBytes(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  onLimit?: () => void,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  const reader = stream.getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remain = maxBytes - total;
+        if (remain > 0) chunks.push(value.subarray(0, remain));
+        truncated = true;
+        onLimit?.();
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    /* stream closed after kill/timeout */
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    merged.set(c, off);
+    off += c.byteLength;
+  }
+  return { bytes: merged, truncated };
 }
 
 export class EditorService {
@@ -423,31 +503,32 @@ export class EditorService {
         errors: [],
       };
     }
-    const cleanRoot = root.replace(/[\\/]+$/, "");
+    const canonicalRoot = await canonicalizePath(root);
     let filesUpdated = 0;
     let totalReplacements = 0;
     const updatedPaths: string[] = [];
     const errors: { path: string; message: string }[] = [];
 
     for (const filePath of paths.slice(0, 200)) {
-      if (
-        !isAbsolutePath(filePath) ||
-        !(filePath === cleanRoot || filePath.startsWith(`${cleanRoot}/`) ||
-          filePath.startsWith(`${cleanRoot}\\`))
-      ) {
+      if (!isAbsolutePath(filePath) || filePath.includes("\0")) {
         errors.push({ path: filePath, message: "Path is outside workspace" });
         continue;
       }
       try {
-        const st = await Deno.stat(filePath);
+        const canonicalFile = await canonicalizePath(filePath);
+        if (!isWithinCanonicalRoot(canonicalFile, canonicalRoot)) {
+          errors.push({ path: filePath, message: "Path is outside workspace" });
+          continue;
+        }
+        const st = await Deno.stat(canonicalFile);
         if (!st.isFile || st.size > MAX_FILE_BYTES) continue;
-        const bytes = await Deno.readFile(filePath);
-        if (isBinaryBytes(bytes, filePath)) continue;
+        const bytes = await Deno.readFile(canonicalFile);
+        if (isBinaryBytes(bytes, canonicalFile)) continue;
         const text = dec.decode(bytes);
         const res = applyReplaceInText(text, query, replacement, opts, 0);
         if (res.count === 0 || res.nextText === text) continue;
         const mode = st.mode !== null ? st.mode & 0o777 : 0o644;
-        writeFileAtomic(filePath, enc.encode(res.nextText), mode);
+        writeFileAtomic(canonicalFile, enc.encode(res.nextText), mode);
         filesUpdated++;
         totalReplacements += res.count;
         updatedPaths.push(filePath);
@@ -552,6 +633,9 @@ export class EditorService {
    * cleanly to deterministic built-in formatting.
    */
   async format(path: string, text: string): Promise<EditorFormatResult> {
+    if (!path || path.trimStart().startsWith("-") || path.includes("\0")) {
+      throw new Error("Invalid file path for formatting");
+    }
     const [editorConfig, prefs] = await Promise.all([
       this.readEditorConfig(path).catch(() => ({ matchedFiles: [] })),
       this.#detectFormatterPrefs(path).catch(() => ({
@@ -574,12 +658,27 @@ export class EditorService {
           stderr: "piped",
           signal: AbortSignal.timeout(8_000),
         }).spawn();
-        const writer = child.stdin.getWriter();
-        await writer.write(enc.encode(text));
-        await writer.close();
-        const out = await child.output();
-        if (out.success) {
-          let formatted = dec.decode(out.stdout);
+        const killChild = () => {
+          try {
+            child.kill();
+          } catch { /* process already exited */ }
+        };
+        // Write stdin concurrently while draining stdout/stderr to avoid >64 KB pipe deadlocks.
+        const writeStdin = (async () => {
+          const writer = child.stdin.getWriter();
+          try {
+            await writer.write(enc.encode(text));
+            await writer.close();
+          } catch { /* child closed stdin early */ }
+        })();
+        const [stdoutRes, _stderrRes, status] = await Promise.all([
+          readBoundedBytes(child.stdout, MAX_FILE_BYTES * 2, killChild),
+          readBoundedBytes(child.stderr, 256 * 1024),
+          child.status,
+          writeStdin,
+        ]);
+        if (status.success && !stdoutRes.truncated) {
+          let formatted = dec.decode(stdoutRes.bytes);
           if (editorConfig.matchedFiles.length > 0) {
             formatted = applyEditorConfigWhitespace(formatted, editorConfig);
           }

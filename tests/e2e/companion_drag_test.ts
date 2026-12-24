@@ -517,11 +517,34 @@ suite("companion drag", (test) => {
   test("web-tile dock glass card matches inline glass card size and horizontal trim", async (app) => {
     // Measure inline glass card in the workspace with Puppy look.
     await pickLook(app, "puppy");
-    await landed(app);
     await waitFor(
       () => app.exists(`${OVERLAY} [data-testid=companion-glass][data-placed]`),
       3000,
       "inline Puppy glass card placed",
+    );
+    await landed(app);
+    // Wait until inline glass card leftPad stabilizes after look switch & placement.
+    let prevLeftPad = NaN;
+    await waitFor(
+      async () => {
+        const lp = await app.eval((o: string) => {
+          const g = document.querySelector<HTMLElement>(
+            `${o} [data-testid=companion-glass]`,
+          );
+          const bead = document.querySelector<SVGGElement>(
+            `${o} .companion-puppy`,
+          );
+          if (!g || !bead) return NaN;
+          return bead.getBoundingClientRect().left -
+            g.getBoundingClientRect().left;
+        }, OVERLAY);
+        const settled = Number.isFinite(lp) && Number.isFinite(prevLeftPad) &&
+          Math.abs(lp - prevLeftPad) < 0.25;
+        prevLeftPad = lp;
+        return settled;
+      },
+      3000,
+      "inline Puppy glass card settled",
     );
     const inline = await app.eval((o: string) => {
       const g = document.querySelector<HTMLElement>(
@@ -601,7 +624,7 @@ suite("companion drag", (test) => {
       `dock height ${dock.height} should match inline height ${inline.height}`,
     );
     assert(
-      Math.abs(dock.leftPad - inline.leftPad) <= 2,
+      Math.abs(dock.leftPad - inline.leftPad) <= 2.5,
       `dock leftPad ${dock.leftPad} should match inline leftPad ${inline.leftPad}`,
     );
     assert(

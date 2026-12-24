@@ -236,11 +236,23 @@ class VoiceService {
   /** The library, opened on first use. */
   lib(): AudioLib {
     if (this.#lib) return this.#lib;
+    const rawBundled = bundledLibraryPath(AUDIO_LIB_NAME);
+    let bundledExists = false;
+    if (rawBundled) {
+      try {
+        Deno.statSync(rawBundled);
+        bundledExists = true;
+      } catch {
+        bundledExists = false;
+      }
+    }
     const searched = audioLibCandidates({
       os: Deno.build.os,
-      env: Deno.env.get("QUTTY_AUDIO_LIB") || undefined,
-      bundled: bundledLibraryPath(AUDIO_LIB_NAME),
-      appSupportDir: this.#appSupportDir,
+      env: bundledExists
+        ? undefined
+        : Deno.env.get("QUTTY_AUDIO_LIB") || undefined,
+      bundled: bundledExists ? rawBundled : null,
+      appSupportDir: bundledExists ? undefined : this.#appSupportDir,
     });
     const errors: string[] = [];
     for (const path of searched) {

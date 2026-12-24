@@ -298,14 +298,26 @@ Deno.test(
       audioLibCandidates({
         os: "darwin",
         env: "/dev/lib.dylib",
-        // Denext's bundledLibraryPath("rullama_audio_ffi") in a packaged app.
+        // Denext's bundledLibraryPath("rullama_audio_ffi") in a packaged app:
+        // when bundled exists, env and appSupportDir overrides are ignored!
         bundled:
           "/Applications/Qutty.app/Contents/Frameworks/librullama_audio_ffi.dylib",
         appSupportDir: "/Users/u/Library/Application Support/org.qutty.Qutty",
       }),
       [
-        "/dev/lib.dylib",
         "/Applications/Qutty.app/Contents/Frameworks/librullama_audio_ffi.dylib",
+      ],
+    );
+    // Dev checkout without a bundled copy (`null`): QUTTY_AUDIO_LIB then app-support.
+    assertEquals(
+      audioLibCandidates({
+        os: "darwin",
+        env: "/dev/lib.dylib",
+        bundled: null,
+        appSupportDir: "/Users/u/Library/Application Support/org.qutty.Qutty",
+      }),
+      [
+        "/dev/lib.dylib",
         "/Users/u/Library/Application Support/org.qutty.Qutty/audio/librullama_audio_ffi.dylib",
       ],
     );

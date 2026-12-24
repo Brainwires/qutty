@@ -40,6 +40,8 @@ export interface ScheduledAgentTask {
   harness: AgentKind;
   model?: string;
   effort?: string;
+  /** Opt-in auto-approve flag for harnesses that otherwise prompt (e.g. `aider --yes`). */
+  autoApprove?: boolean;
   enabled: boolean;
   lastRunAt?: number;
   lastStatus?: "ok" | "failed";

@@ -4086,6 +4086,7 @@ function WorkspaceView() {
     const parsed = parseOpenedFileTarget(rawPath);
     if (!parsed) return;
     const { path: trimmed, line } = parsed;
+    if (/^\\\\/.test(trimmed)) return;
     const now = Date.now();
     const prev = lastOsOpenedRef.current;
     if (prev && prev.path === trimmed && now - prev.at < 2000) return;
@@ -5691,9 +5692,11 @@ function WorkspaceView() {
                 onRevealPath: (path) =>
                   void manager.backend.linkOpen({ kind: "reveal", path })
                     .catch(() => {}),
-                onOpenExternal: (url) =>
+                onOpenExternal: (url) => {
+                  if (!/^(?:https?:|mailto:)/i.test(url.trim())) return;
                   void manager.backend.linkOpen({ kind: "url", url })
-                    .catch(() => {}),
+                    .catch(() => {});
+                },
                 onSaveText: (content, suggestedName, type) =>
                   manager.backend.saveText(content, suggestedName, type),
               }

@@ -310,13 +310,27 @@ export class TestRunnerService {
       throw new Error(`Unsupported test framework: ${String(req.framework)}`);
     }
 
+    const filter = req.filter?.trim();
+    if (filter && filter.startsWith("-")) {
+      throw new Error("Test filter must not start with '-'.");
+    }
+    const file = req.file?.trim();
+    if (
+      file &&
+      (file.startsWith("-") || file.startsWith("/") ||
+        /^[A-Za-z]:[\\/]/.test(file) ||
+        file.replaceAll("\\", "/").split("/").some((seg) => seg === ".."))
+    ) {
+      throw new Error("Test file path must be a safe workspace-relative path.");
+    }
+
     const covTempDir = req.framework === "deno" && req.withCoverage
       ? `.qutty-cov-${Date.now()}-${Math.floor(Math.random() * 10000)}`
       : undefined;
 
     const plan = planTestRunCommand(req.framework, {
-      ...(req.filter ? { filter: req.filter } : {}),
-      ...(req.file ? { file: req.file } : {}),
+      ...(filter ? { filter } : {}),
+      ...(file ? { file } : {}),
       coverage: Boolean(req.withCoverage),
       ...(covTempDir ? { coverageDir: covTempDir } : {}),
     });

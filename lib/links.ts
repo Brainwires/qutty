@@ -113,7 +113,11 @@ export function isOpenableUrl(text: string): boolean {
     case "file:":
       return url.pathname.startsWith("/") && url.pathname.length > 1;
     case "mailto:":
-      return /^[^@\s/]+@[^@\s/]+$/.test(decodeURIComponent(url.pathname));
+      try {
+        return /^[^@\s/]+@[^@\s/]+$/.test(decodeURIComponent(url.pathname));
+      } catch {
+        return false;
+      }
     default:
       return false;
   }

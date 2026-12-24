@@ -64,13 +64,45 @@ export function defaultMcpSecurityPolicy(serverId: string): McpSecurityPolicy {
   };
 }
 
-/** Simple cross-platform glob matcher (`*`, `**`, `?`). */
+/** Normalize `.` / `..` segments and path separators so traversal cannot bypass glob rules. */
+function normalizePolicyPath(raw: string): string {
+  const trimmed = raw.trim().replaceAll("\\", "/");
+  if (!trimmed) return "";
+  const isAbs = trimmed.startsWith("/");
+  const driveMatch = /^([A-Za-z]:)(?:\/(.*))?$/.exec(trimmed);
+  const prefix = driveMatch ? driveMatch[1] : isAbs ? "/" : "";
+  const rest = driveMatch
+    ? (driveMatch[2] ?? "")
+    : isAbs
+    ? trimmed.slice(1)
+    : trimmed;
+  const parts: string[] = [];
+  for (const seg of rest.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length > 0 && parts[parts.length - 1] !== "..") {
+        parts.pop();
+      } else if (!isAbs && !driveMatch) {
+        parts.push("..");
+      }
+    } else {
+      parts.push(seg);
+    }
+  }
+  if (driveMatch) {
+    return parts.length ? `${prefix}/${parts.join("/")}` : `${prefix}/`;
+  }
+  if (isAbs) return `/${parts.join("/")}`;
+  return parts.join("/");
+}
+
+/** Simple cross-platform glob matcher (`*`, `**`, `?`) with `.` / `..` normalization. */
 export function matchSecurityGlob(
   pattern: string,
   targetPath: string,
 ): boolean {
   const normPattern = pattern.trim().replaceAll("\\", "/");
-  const normTarget = targetPath.trim().replaceAll("\\", "/");
+  const normTarget = normalizePolicyPath(targetPath);
   if (!normPattern || !normTarget) return false;
   let re = "^";
   for (let i = 0; i < normPattern.length; i++) {

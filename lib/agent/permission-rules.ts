@@ -66,35 +66,136 @@ const EDIT_TOOLS = new Set([
 ]);
 
 /**
- * Commands whose second word is a subcommand: a prefix rule takes both (`npm test:*`), so
- * "always" on `npm test` is not "always" on `npm publish`.
+ * Explicit allowlist of read/build/test subcommands that may be generalized into a prefix rule
+ * (`npm test:*`, `git diff:*`, `cargo test:*`). Dangerous/arbitrary-execution subcommands such as
+ * `deno eval`, `docker run`, `kubectl exec`, `npm exec`, `uv run`, `gh api`, and `git config`
+ * intentionally fall back to exact command rules (`{ kind: "command" }`).
  */
-const SUBCOMMAND_TOOLS = new Set([
-  "bun",
-  "bundle",
-  "cargo",
-  "composer",
-  "deno",
-  "docker",
-  "dotnet",
-  "gh",
-  "git",
-  "go",
-  "gradle",
-  "kubectl",
-  "make",
-  "mix",
-  "mvn",
-  "npm",
-  "pip",
-  "pnpm",
-  "poetry",
-  "rake",
-  "swift",
-  "uv",
-  "xcodebuild",
-  "yarn",
-]);
+const SAFE_PREFIX_SUBCOMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  bun: new Set(["test", "build"]),
+  bundle: new Set(["check", "list", "info", "outdated"]),
+  cargo: new Set([
+    "test",
+    "check",
+    "build",
+    "clippy",
+    "fmt",
+    "doc",
+    "bench",
+    "tree",
+    "metadata",
+    "search",
+    "verify-project",
+  ]),
+  composer: new Set(["validate", "show", "outdated", "status", "audit"]),
+  deno: new Set([
+    "test",
+    "check",
+    "lint",
+    "fmt",
+    "doc",
+    "info",
+    "bench",
+    "coverage",
+    "types",
+  ]),
+  docker: new Set([
+    "ps",
+    "images",
+    "logs",
+    "inspect",
+    "stats",
+    "top",
+    "version",
+    "info",
+    "build",
+  ]),
+  dotnet: new Set(["test", "build", "format", "list"]),
+  gh: new Set(["status", "search"]),
+  git: new Set([
+    "status",
+    "diff",
+    "log",
+    "show",
+    "branch",
+    "tag",
+    "rev-parse",
+    "ls-files",
+    "blame",
+    "shortlog",
+    "describe",
+    "grep",
+    "fetch",
+  ]),
+  go: new Set(["test", "build", "vet", "fmt", "doc", "list", "version", "env"]),
+  gradle: new Set([
+    "test",
+    "build",
+    "check",
+    "compileJava",
+    "tasks",
+    "dependencies",
+  ]),
+  kubectl: new Set([
+    "get",
+    "describe",
+    "logs",
+    "top",
+    "explain",
+    "version",
+    "cluster-info",
+    "api-resources",
+  ]),
+  make: new Set(["test", "check", "build", "lint", "fmt"]),
+  mix: new Set(["test", "compile", "format"]),
+  mvn: new Set(["test", "compile", "verify", "validate", "package"]),
+  npm: new Set([
+    "test",
+    "t",
+    "tst",
+    "build",
+    "lint",
+    "check",
+    "typecheck",
+    "ls",
+    "list",
+    "outdated",
+    "audit",
+    "view",
+    "info",
+    "search",
+    "why",
+  ]),
+  pip: new Set(["list", "show", "check", "freeze"]),
+  pnpm: new Set([
+    "test",
+    "build",
+    "lint",
+    "check",
+    "typecheck",
+    "ls",
+    "list",
+    "outdated",
+    "audit",
+    "why",
+  ]),
+  poetry: new Set(["check", "show", "version", "about"]),
+  rake: new Set(["test", "spec", "lint", "build"]),
+  swift: new Set(["test", "build"]),
+  uv: new Set(["tree", "version"]),
+  xcodebuild: new Set(["test", "build", "analyze"]),
+  yarn: new Set([
+    "test",
+    "build",
+    "lint",
+    "check",
+    "typecheck",
+    "list",
+    "info",
+    "why",
+    "audit",
+  ]),
+};
 
 /** The OS whose shells a command may reach (`Deno.build.os` spelling; only `windows` differs). */
 export type RuleOs = "darwin" | "linux" | "windows";
@@ -162,13 +263,23 @@ export function normalizePath(path: string, cwd?: string): string | undefined {
   return normalizeAgentPath(path, cwd, true);
 }
 
-/** The file a request edits (`file_path` / `notebook_path`), absolute and normalized. */
-function editPath(
+/** The file path(s) a request edits (`file_path` / `notebook_path`, plus `to` for `Move`). */
+function editPaths(
   req: PermissionRequest,
   cwd: string | undefined,
-): string | undefined {
+): string[] | undefined {
   const raw = req.input.file_path ?? req.input.notebook_path;
-  return typeof raw === "string" ? normalizePath(raw, cwd) : undefined;
+  const primary = typeof raw === "string" ? normalizePath(raw, cwd) : undefined;
+  if (!primary) return undefined;
+  if (req.toolName === "Move") {
+    const destRaw = req.input.to;
+    const dest = typeof destRaw === "string"
+      ? normalizePath(destRaw, cwd)
+      : undefined;
+    if (!dest) return undefined;
+    return [primary, dest];
+  }
+  return [primary];
 }
 
 /** The Bash command of a request. */
@@ -190,18 +301,31 @@ export function alwaysRule(
     if (raw === undefined || !isPlainCommand(raw, os)) return undefined;
     const command = normalizeCommand(raw);
     const words = command.split(" ");
-    if (
-      words.length >= 2 && SUBCOMMAND_TOOLS.has(words[0]) &&
-      /^[A-Za-z0-9][\w:.-]*$/.test(words[1])
-    ) {
+    const allowedSubs = words.length >= 2
+      ? SAFE_PREFIX_SUBCOMMANDS[words[0]]
+      : undefined;
+    if (allowedSubs?.has(words[1])) {
       return { kind: "prefix", prefix: `${words[0]} ${words[1]}` };
     }
     return { kind: "command", command };
   }
   if (EDIT_TOOLS.has(req.toolName)) {
-    const path = editPath(req, cwd);
-    if (!path) return undefined;
+    const paths = editPaths(req, cwd);
+    if (!paths) return undefined;
     const root = cwd ? normalizePath(cwd) : undefined;
+    if (paths.length === 2) {
+      // Move affects both source and destination: only offer a folder rule when both live under
+      // the same folder strictly inside `cwd`.
+      const dir = parentOf(paths[0]);
+      if (
+        root && isStrictlyUnder(dir, root) &&
+        isStrictlyUnder(paths[0], dir) && isStrictlyUnder(paths[1], dir)
+      ) {
+        return { kind: "folder", dir };
+      }
+      return undefined;
+    }
+    const path = paths[0];
     const dir = parentOf(path);
     if (root && isStrictlyUnder(dir, root)) return { kind: "folder", dir };
     return { kind: "file", path };
@@ -232,11 +356,13 @@ export function ruleMatches(
     case "file":
     case "folder": {
       if (!EDIT_TOOLS.has(req.toolName)) return false;
-      const path = editPath(req, cwd);
-      if (!path) return false;
-      return rule.kind === "file"
-        ? samePath(path, rule.path)
-        : isStrictlyUnder(path, rule.dir);
+      const paths = editPaths(req, cwd);
+      if (!paths) return false;
+      return paths.every((p) =>
+        rule.kind === "file"
+          ? samePath(p, rule.path)
+          : isStrictlyUnder(p, rule.dir)
+      );
     }
   }
 }

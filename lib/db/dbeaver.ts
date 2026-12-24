@@ -13,101 +13,17 @@
  */
 
 import type { DbCellValue, DbEngine, DbTableInfo } from "./format.ts";
-import { type DbTableFilter, quoteDbIdent } from "./pro.ts";
+import {
+  type DbTableFilter,
+  escapeSqlString,
+  quoteDbIdent,
+  splitSqlStatements,
+  sqlLiteral,
+} from "./pro.ts";
 
 // ---- SQL Statement Splitter & Cursor Extractor ----------------------------------------------
 
-export interface SqlStatementSpan {
-  sql: string;
-  start: number;
-  end: number;
-}
-
-/**
- * Split a SQL script into individual statements, accurately ignoring semicolons inside
- * single-quoted strings, double-quoted identifiers, backtick identifiers, `--` line comments,
- * and `/* ... *\/` block comments.
- */
-export function splitSqlStatements(script: string): SqlStatementSpan[] {
-  const spans: SqlStatementSpan[] = [];
-  let start = 0;
-  let i = 0;
-  let quote: "'" | '"' | "`" | null = null;
-  let inLineComment = false;
-  let inBlockComment = false;
-
-  const pushSpan = (end: number) => {
-    const raw = script.slice(start, end);
-    const trimmed = raw.trim();
-    if (trimmed) {
-      const lead = raw.indexOf(trimmed);
-      spans.push({
-        sql: trimmed,
-        start: start + lead,
-        end: start + lead + trimmed.length,
-      });
-    }
-  };
-
-  while (i < script.length) {
-    const ch = script[i];
-    const next = script[i + 1];
-
-    if (inLineComment) {
-      if (ch === "\n") inLineComment = false;
-      i++;
-      continue;
-    }
-    if (inBlockComment) {
-      if (ch === "*" && next === "/") {
-        inBlockComment = false;
-        i += 2;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) {
-        if (next === quote) {
-          i += 2;
-          continue;
-        }
-        quote = null;
-      } else if (ch === "\\" && quote === "'" && next !== undefined) {
-        i += 2;
-        continue;
-      }
-      i++;
-      continue;
-    }
-
-    if (ch === "-" && next === "-") {
-      inLineComment = true;
-      i += 2;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      inBlockComment = true;
-      i += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === "`") {
-      quote = ch;
-      i++;
-      continue;
-    }
-    if (ch === ";") {
-      pushSpan(i);
-      start = i + 1;
-      i++;
-      continue;
-    }
-    i++;
-  }
-  pushSpan(script.length);
-  return spans;
-}
+export { splitSqlStatements };
 
 /** Return the SQL statement enclosing `cursorOffset` (or the nearest preceding statement). */
 export function statementAtCursor(
@@ -616,19 +532,12 @@ export function computeColumnStats(
 
 // ---- Multi-Filter Browse SQL & Quick Copy Helpers -------------------------------------------
 
-function sqlLit(v: DbCellValue): string {
-  if (v === null || v === undefined) return "NULL";
-  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "NULL";
-  if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
-  return `'${String(v).replaceAll("'", "''")}'`;
-}
-
 function singleFilterClause(f: DbTableFilter, engine: DbEngine): string {
   const col = quoteDbIdent(f.column.trim(), engine);
   if (f.op === "is-null") return `${col} IS NULL`;
   if (f.op === "not-null") return `${col} IS NOT NULL`;
   if (f.op === "contains") {
-    const esc = f.value.replaceAll("'", "''");
+    const esc = escapeSqlString(f.value, engine);
     return engine === "postgres" || engine === "duckdb"
       ? `CAST(${col} AS TEXT) ILIKE '%${esc}%'`
       : `${col} LIKE '%${esc}%'`;
@@ -643,7 +552,7 @@ function singleFilterClause(f: DbTableFilter, engine: DbEngine): string {
   const trimmed = f.value.trim();
   const rhs = trimmed !== "" && /^-?\d+(\.\d+)?$/.test(trimmed)
     ? trimmed
-    : sqlLit(f.value);
+    : sqlLiteral(f.value, engine);
   return `${col} ${opSql} ${rhs}`;
 }
 
@@ -708,7 +617,7 @@ export function formatColumnAsSqlIn(
   for (const r of rows) {
     const v = r[colIdx];
     if (v === null || v === undefined) continue;
-    const lit = sqlLit(v);
+    const lit = sqlLiteral(v, engine);
     if (seen.has(lit)) continue;
     seen.add(lit);
     lits.push(lit);
@@ -861,7 +770,9 @@ export function buildImportSql(opts: {
     ", ",
   );
   for (const r of opts.rows) {
-    const vals = opts.columns.map((_, idx) => sqlLit(r[idx] ?? null)).join(
+    const vals = opts.columns.map((_, idx) =>
+      sqlLiteral(r[idx] ?? null, opts.engine)
+    ).join(
       ", ",
     );
     stmts.push(`INSERT INTO ${target} (${colList}) VALUES (${vals});`);
