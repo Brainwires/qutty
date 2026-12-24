@@ -140,14 +140,14 @@ suite("tile window controls", (test) => {
     await patternIs(app, "monocle");
     assertEquals(await app.focusedId(), a);
     await app.settle();
-    // In monocle (tabs) mode the tab chip already shows the title, so the tile's own title text
-    // is hidden while the header remains a double-click target to restore.
-    assertEquals(
-      await app.eval(
+    // Maximized / monocle tiles keep their header title visible (especially useful for long web
+    // page titles that truncate in tab chips) while the header stays a double-click restore target.
+    assert(
+      (await app.eval(
         (sel: string) => getComputedStyle(document.querySelector(sel)!).color,
         `${tileSel(a)} [data-testid=tile-title]`,
-      ),
-      "rgba(0, 0, 0, 0)",
+      )) !== "rgba(0, 0, 0, 0)",
+      "title stays visible in monocle",
     );
     await doubleClick(app, `${tileSel(a)} [data-testid=tile-title]`);
     await patternIs(app, "cascade");
