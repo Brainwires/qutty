@@ -589,7 +589,7 @@ suite("agent tile", (test) => {
     );
     const address = await app.eval(
       (sel: string) => document.querySelector<HTMLInputElement>(sel)!.value,
-      `${tileSel(web)} [data-testid=web-address]`,
+      `[data-testid=workspace-web-bar][data-tile-id="${web}"] [data-testid=web-address]`,
     );
     assert(address.includes("/demo-login/claude"), address);
     assert(await app.exists(`${tileSel(web)} [data-testid=web-login]`));
