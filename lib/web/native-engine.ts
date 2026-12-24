@@ -99,6 +99,12 @@ import {
   type WebViewPrivacyPolicyOptions,
 } from "denext/desktop/window";
 import { registerNativeWebView } from "./popup-menu-window.ts";
+import {
+  PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT,
+  PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT,
+  parseContextMenuVerdict,
+  usesPageFirstContextMenuShim,
+} from "./context-menu-shim.ts";
 import type {
   WebCaptureOptions,
   WebCdpSession,
@@ -213,6 +219,7 @@ export type NativeCapabilities =
   & Partial<
     Pick<
       WebViewCapabilities,
+      | "engines"
       | "zoom"
       | "find"
       | "print"
@@ -547,6 +554,8 @@ class NativeView implements WebViewHandle {
    */
   #hidingFocused = false;
   #z: number | undefined;
+  /** Monotonic sequence for async WKWebView page-first context-menu checks. */
+  #ctxSeq = 0;
   /** The downloads still going (until their `done`). */
   readonly #downloads = new Map<number, WebViewDownloadItem>();
   /** The permission requests waiting for the tile's answer. */
@@ -569,18 +578,29 @@ class NativeView implements WebViewHandle {
     this.#shared = shared;
     this.#offs.push(
       raw.on("title", (e) => this.#emit("title", { title: e.title })),
-      raw.on("url", (e) =>
+      raw.on("url", (e) => {
+        if (usesPageFirstContextMenuShim(this.#shared.caps)) {
+          this.#ensureContextMenuShim();
+        }
         this.#emit("url", {
           url: e.url,
           canGoBack: e.canGoBack,
           canGoForward: e.canGoForward,
-        })),
-      raw.on("load", (e) =>
+        });
+      }),
+      raw.on("load", (e) => {
+        if (
+          usesPageFirstContextMenuShim(this.#shared.caps) &&
+          (e.state === "interactive" || e.state === "complete")
+        ) {
+          this.#ensureContextMenuShim();
+        }
         this.#emit("load", {
           state: e.state,
           url: e.url,
           ...(e.error ? { error: e.error } : {}),
-        })),
+        });
+      }),
       raw.on(
         "focus-change",
         (e) => this.#onFocus(e.focused === true, e.reason),
@@ -620,17 +640,26 @@ class NativeView implements WebViewHandle {
           matches: e.matches,
           activeMatch: e.activeMatch,
         })),
-      raw.on("context-menu", (e) =>
-        this.#emit("context-menu", {
+      raw.on("context-menu", (e) => {
+        const payload = {
           x: e.x,
           y: e.y,
           isEditable: e.isEditable === true,
           ...(e.linkUrl ? { linkUrl: e.linkUrl } : {}),
           ...(e.imageUrl ? { imageUrl: e.imageUrl } : {}),
           ...(e.selectionText ? { selectionText: e.selectionText } : {}),
-        })),
+        };
+        if (usesPageFirstContextMenuShim(this.#shared.caps)) {
+          void this.#onPageFirstContextMenu(payload);
+          return;
+        }
+        this.#emit("context-menu", payload);
+      }),
       raw.on("closed", () => this.#finish()),
     );
+    if (usesPageFirstContextMenuShim(shared.caps)) {
+      this.#ensureContextMenuShim();
+    }
     if (shared.caps.downloadEvents) {
       this.#offs.push(
         raw.on("will-download", (item) => this.#onDownload(item)),
@@ -1217,6 +1246,40 @@ class NativeView implements WebViewHandle {
     });
   }
 
+  /** Install the isolated-world bubble-phase context-menu shim on WKWebView (idempotent). */
+  #ensureContextMenuShim(): void {
+    if (this.#closed) return;
+    void this.#raw.evaluate(PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT).catch(
+      () => {},
+    );
+  }
+
+  /**
+   * On macOS WKWebView (`contextMenu: "native"` + isolated-world bubble shim), check whether the
+   * page itself handled `contextmenu` (e.g. YouTube 1st right-click, Google Docs, Figma) before
+   * opening Qutty's browser context menu.
+   */
+  async #onPageFirstContextMenu(
+    payload: WebViewEventMap["context-menu"],
+  ): Promise<void> {
+    const seq = ++this.#ctxSeq;
+    try {
+      const raw = await this.#raw.evaluate(
+        PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT,
+      );
+      if (this.#closed || seq !== this.#ctxSeq) return;
+      const verdict = parseContextMenuVerdict(raw);
+      if (!verdict.installed) {
+        this.#ensureContextMenuShim();
+      }
+      if (verdict.handled) return;
+      this.#emit("context-menu", payload);
+    } catch {
+      if (this.#closed || seq !== this.#ctxSeq) return;
+      this.#emit("context-menu", payload);
+    }
+  }
+
   /** The view is gone (its `close()`, or its window closed): `closed` once, then nothing. */
   #finish(): void {
     if (this.#closed) return;
@@ -1410,8 +1473,17 @@ export function createNativeEngine(
         // The tile follows downloads and answers permission prompts where the runtime lets it.
         downloads: caps.downloadEvents ? "app" : "ask",
         permissions: caps.permissionRequests ? "app" : "deny",
-        // The tile draws the page's context menu (link, selection, navigation, Inspect).
-        ...(caps.contextMenu ? { contextMenu: "app" as const } : {}),
+        // On WKWebView, open with `contextMenu: "native"` + Qutty's isolated-world bubble shim so
+        // pages like YouTube get the 1st right-click cleanly (and double right-click opens Qutty's
+        // browser menu). Elsewhere (CEF/WebView2/WebKitGTK), `contextMenu: "app"` already fires
+        // after DOM `contextmenu` handlers finish.
+        ...(caps.contextMenu
+          ? {
+            contextMenu: usesPageFirstContextMenuShim(caps)
+              ? ("native" as const)
+              : ("app" as const),
+          }
+          : {}),
         ...(caps.forwardKeys ? { forwardKeys: keys } : {}),
         // macOS WKWebView: the standard WebKit browser identity (lib/web/user-agent.ts).
         ...(ua ? { userAgent: ua } : {}),
