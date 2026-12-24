@@ -166,6 +166,8 @@ jobs:
           notary-issuer: ${{ secrets.NOTARY_ISSUER }}
 
       - name: Package (sign, notarize, staple)
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
         run: deno task desktop:package
 
       - name: Verify and name the artifacts
@@ -271,6 +273,8 @@ jobs:
           regenerate-profile: ${{ inputs.regenerate_profile }}
 
       - name: Package (sign, notarize, staple)
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
         run: deno task desktop:package
 
       - name: Verify the signature, the profile and the notarization
@@ -474,7 +478,19 @@ jobs:
           deno run --allow-ffi --allow-read scripts/check-audio-lib.ts "$LIB"
 
       - name: Package (AppImage, .deb, tarball)
-        run: deno task desktop:package:linux --format tar.gz,deb,appimage
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
+        run: |
+          set -eu
+          # Packaging with desktop.update.ui requires a sequenced out/_denext/ota.json floor.
+          # Tag builds sign with DENEXT_OTA_SIGNING_KEY; dry-run PR builds without secrets use an ephemeral key.
+          if [ -z "${DENEXT_OTA_SIGNING_KEY}" ]; then
+            DRY_KEY="$RUNNER_TEMP/dryrun-ota.key"
+            deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota keygen "$DRY_KEY" --force >/dev/null
+            export DENEXT_OTA_SIGNING_KEY="$(cat "$DRY_KEY")"
+            rm -f "$DRY_KEY" "$DRY_KEY.pub"
+          fi
+          deno task desktop:package:linux --format tar.gz,deb,appimage
 
       - name: Check the packages and run the PTY self-test from each
         env:
@@ -896,7 +912,9 @@ jobs:
               update-meta/*.json
           fi
           # Keep the Desktop UI OTA feed in sync & monotonic with each tagged release.
-          deno task export
+          # Run the plain export (without DENEXT_OTA_SIGNING_KEY in env) first so we can stamp the
+          # explicit monotonic sequence and release notes once via `denext ota manifest`.
+          DENEXT_OTA_SIGNING_KEY="" deno task export
           PREV_UI_SEQ=0
           if [ -f "$PAGES/ui/_denext/ota.json" ]; then
             PREV_UI_SEQ="$(deno eval 'try { const j = JSON.parse(Deno.readTextFileSync(Deno.args[0])); console.log(Number(j.sequence) || 0); } catch { console.log(0); }' "$PAGES/ui/_denext/ota.json")"
@@ -907,8 +925,7 @@ jobs:
             --app-id org.qutty.Qutty \
             --sequence "$NEXT_SEQ" \
             --expires-in 90 \
-            --notes "Qutty ${VERSION}" \
-            --sign
+            --notes "Qutty ${VERSION}"
           rm -rf "$PAGES/ui"
           mkdir -p "$PAGES/ui"
           cp -R out/. "$PAGES/ui/"

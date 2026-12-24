@@ -71,12 +71,11 @@ jobs:
               deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota manifest "$PAGES/ui" \
                 --app-id org.qutty.Qutty \
                 --sequence "$NEXT_SEQ" \
-                --expires-in 90 \
-                --sign
+                --expires-in 90
             fi
             MSG="updates: refresh manifest signatures (90d)"
           else
-            deno task export
+            DENEXT_OTA_SIGNING_KEY="" deno task export
             PREV_SEQ=0
             if [ -f "$PAGES/ui/_denext/ota.json" ]; then
               PREV_SEQ="$(deno eval 'try { const j = JSON.parse(Deno.readTextFileSync(Deno.args[0])); console.log(Number(j.sequence) || 0); } catch { console.log(0); }' "$PAGES/ui/_denext/ota.json")"
@@ -90,8 +89,7 @@ jobs:
               --app-id org.qutty.Qutty \
               --sequence "$NEXT_SEQ" \
               --expires-in 90 \
-              "${EXTRA[@]}" \
-              --sign
+              "${EXTRA[@]}"
             rm -rf "$PAGES/ui"
             mkdir -p "$PAGES/ui"
             cp -R out/. "$PAGES/ui/"
