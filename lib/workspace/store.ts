@@ -706,7 +706,7 @@ export type WorkspaceAction =
 export const DEFAULT_SETTINGS: Settings = {
   layout: { ...DEFAULT_LAYOUT_OPTIONS },
   barPosition: "top",
-  barOrder: "mru",
+  barOrder: "created",
   inactiveTiles: "resize",
   focusToMain: true,
   theme: DEFAULT_THEME_ID,
@@ -2278,6 +2278,14 @@ function reduceCore(
 /** The localStorage key; bump the suffix when the shape changes incompatibly. */
 export const SETTINGS_STORAGE_KEY = "qutty.settings.v1";
 
+/**
+ * Persisted JSON marker (not part of {@linkcode Settings}): pre-beta.11 builds defaulted
+ * `barOrder` to `"mru"` and wrote it whenever any setting was saved. Any stored blob without this
+ * marker upgrades `"mru"` → `"created"` once; an explicit `"mru"` saved afterwards carries the
+ * marker and is preserved across restarts.
+ */
+const BAR_ORDER_MIGRATED_FIELD = "_barOrderV2";
+
 /** A minimal storage interface (localStorage, or a stub in tests). */
 export interface SettingsStorage {
   getItem(key: string): string | null;
@@ -2303,9 +2311,14 @@ export function loadSettings(
     const raw = storage?.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === "object"
-      ? (parsed as Partial<Settings>)
-      : null;
+    if (!parsed || typeof parsed !== "object") return null;
+    const rec = { ...(parsed as Record<string, unknown>) };
+    const migrated = rec[BAR_ORDER_MIGRATED_FIELD] === true;
+    delete rec[BAR_ORDER_MIGRATED_FIELD];
+    if (rec.barOrder === "mru" && !migrated) {
+      rec.barOrder = "created";
+    }
+    return rec as Partial<Settings>;
   } catch {
     return null;
   }
@@ -2318,7 +2331,10 @@ export function saveSettings(
 ): boolean {
   try {
     if (!storage) return false;
-    storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({ ...settings, [BAR_ORDER_MIGRATED_FIELD]: true }),
+    );
     return true;
   } catch {
     return false;

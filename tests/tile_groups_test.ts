@@ -250,20 +250,22 @@ Deno.test("groups: a tile arriving from another window joins its group or a new 
 
 Deno.test("groups: the bar keeps a group's chips together, where its first member is", () => {
   let s = run([{ type: "groupCreate", id: G, ids: ["a", "c"] }], four());
-  // MRU: d c b a → c's group comes where c is, with a right after it.
+  // Creation order (default): a b c d → a's group puts c right after a.
   assertEquals(s.mru, ["d", "c", "b", "a"]);
-  assertEquals(barOrderIds(s), ["d", "c", "a", "b"]);
-  assertEquals(
-    barItems(s.mru, s.terminals, s.groups).map((i) =>
-      i.kind === "tile" ? i.id : `${i.group.id}:${i.members.join(",")}`
-    ),
-    ["d", `${G}:c,a`, "b"],
-  );
-  s = reduce(s, { type: "setBarOrder", order: "created" });
   assertEquals(barOrderIds(s), ["a", "c", "b", "d"]);
   // ⌘N follows the bar: the second chip is c.
   s = reduce(s, { type: "focusOrdinal", ordinal: 2, now: 9 });
   assertEquals(s.focusedId, "c");
+  // MRU order: c d b a → c's group comes where c is, with a right after it.
+  s = reduce(s, { type: "setBarOrder", order: "mru" });
+  assertEquals(s.mru, ["c", "d", "b", "a"]);
+  assertEquals(barOrderIds(s), ["c", "a", "d", "b"]);
+  assertEquals(
+    barItems(s.mru, s.terminals, s.groups).map((i) =>
+      i.kind === "tile" ? i.id : `${i.group.id}:${i.members.join(",")}`
+    ),
+    [`${G}:c,a`, "d", "b"],
+  );
 });
 
 Deno.test("groups: mergeMru puts restored tiles back after what they followed", () => {

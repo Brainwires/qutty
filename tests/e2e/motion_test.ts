@@ -353,6 +353,8 @@ suite("motion", (test) => {
     // The strip scrolls back toward the focused chip after a keyboard focus change; a press held
     // through that scroll is released over something else, which fires no click. The chip acts
     // on the press, as a browser tab does, and the terminal keeps the keyboard.
+    await app.setBarOrder("mru");
+    await app.closeSettings();
     for (let i = 1; i < 16; i++) await app.newTerminal("shortcut");
     for (let k = 0; k < 4; k++) {
       await app.settle();
@@ -390,6 +392,8 @@ suite("motion", (test) => {
     // next looks still, then slides away before the press arrives; `pressDelayMs` stands in for a
     // loaded runner's round trip. Without `click`'s guard the press lands on the neighbouring chip
     // (often on its close button) and the chip aimed at is never focused.
+    await app.setBarOrder("mru");
+    await app.closeSettings();
     for (let i = 1; i < 16; i++) await app.newTerminal("shortcut");
     for (let k = 0; k < 12; k++) {
       app.pressDelayMs = 0;
@@ -434,6 +438,8 @@ suite("motion", (test) => {
     // focused chip first (MRU order). Its smooth scroll is stopped where it is, over a few
     // frames (as a reorder or a resize under way could leave it): the bar aims again once the
     // strip settles, and the chip ends up in view.
+    await app.setBarOrder("mru");
+    await app.closeSettings();
     for (let i = 1; i < 16; i++) await app.newTerminal("shortcut");
     const inView = (id: string) =>
       app.eval((id: string) => {
@@ -489,6 +495,8 @@ suite("motion", (test) => {
   // ---- Stress -------------------------------------------------------------------------------
 
   test("stress: 16 terminals, 50 random focus actions, layout consistent with MRU", async (app) => {
+    await app.setBarOrder("mru");
+    await app.closeSettings();
     for (let i = 1; i < 16; i++) await app.newTerminal("shortcut");
     assertEquals((await app.chips()).length, 16);
     let mru = await app.mru();
@@ -573,6 +581,8 @@ suite("motion", (test) => {
     // viewport, a scroll of the strip in between (revealChip's smooth scroll, or the user's)
     // read as every chip having moved, and positions kept from the last reorder went stale as
     // chip titles (and widths) changed, so every chip glided.
+    await app.setBarOrder("mru");
+    await app.closeSettings();
     for (let i = 1; i < 16; i++) await app.newTerminal("shortcut");
     await app.settle();
     const before = await app.mru();

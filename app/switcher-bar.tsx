@@ -479,6 +479,8 @@ export function SwitcherBar(props: SwitcherBarProps) {
   // reveal stood down 7px into its scroll and the chip stayed out of view).
   const reveal = useRef({
     want: false,
+    /** Set when the user or an external script scrolled the strip since the last focus change. */
+    userScrolled: false,
     aim: null as number | null,
     /** The strip's position at the last scroll event or aim. */
     at: 0,
@@ -559,7 +561,17 @@ export function SwitcherBar(props: SwitcherBarProps) {
   };
   useEffect(() => () => cancelAnimationFrame(stallFrame.current), []);
   useEffect(() => {
-    reveal.current = { want: true, aim: null, at: 0, from: NaN };
+    if (stallFrame.current) {
+      cancelAnimationFrame(stallFrame.current);
+      stallFrame.current = 0;
+    }
+    reveal.current = {
+      want: true,
+      userScrolled: false,
+      aim: null,
+      at: 0,
+      from: NaN,
+    };
     revealFocused();
   }, [focusedId, orderKey]);
 
@@ -595,20 +607,36 @@ export function SwitcherBar(props: SwitcherBarProps) {
     };
     const settle = () => schedule();
     const moving = () => {
-      // A scroll away from the aim, past where the reveal started, is someone else's: the reveal
-      // stands down.
+      // A scroll while no reveal is active, or away from the aim past where the reveal started,
+      // is someone else's: the reveal stands down until the next focus change.
       const r = reveal.current;
       const pos = scrollPos(list, verticalRef.current);
-      if (
-        r.want && r.aim !== null &&
+      if (!r.want) {
+        r.userScrolled = true;
+      } else if (
+        r.aim !== null &&
         Math.abs(pos - r.aim) >
           Math.max(Math.abs(r.at - r.aim), Math.abs(r.from - r.aim)) + 1
-      ) r.want = false;
+      ) {
+        r.want = false;
+        r.userScrolled = true;
+      }
       r.at = pos;
       schedule();
     };
     schedule();
-    const ro = new ResizeObserver(settle);
+    // When a chip's title arrives and widens chips to the left (common in creation order), keep
+    // the focused chip in view unless the user has manually scrolled the strip away.
+    const onResize = () => {
+      const r = reveal.current;
+      if (!r.userScrolled && !r.want) {
+        r.want = true;
+        r.aim = null;
+        r.from = NaN;
+      }
+      settle();
+    };
+    const ro = new ResizeObserver(onResize);
     ro.observe(list);
     // A chip changing width (its title arrives) moves the ones after it without resizing the list.
     for (const el of chipEls.current.values()) ro.observe(el);
@@ -619,7 +647,10 @@ export function SwitcherBar(props: SwitcherBarProps) {
     list.addEventListener("transitionend", settle);
     list.addEventListener("animationend", settle);
     // The user scrolling the strip: the focused chip need not come back into view.
-    const userScroll = () => void (reveal.current.want = false);
+    const userScroll = () => {
+      reveal.current.want = false;
+      reveal.current.userScrolled = true;
+    };
     list.addEventListener("wheel", userScroll, { passive: true });
     list.addEventListener("pointerdown", userScroll);
     return () => {

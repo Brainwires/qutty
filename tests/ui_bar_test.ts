@@ -27,18 +27,11 @@ const five = (): WorkspaceState =>
 
 const BOUNDS = { x: 0, y: 0, w: 1600, h: 1000 };
 
-Deno.test("bar orders by MRU or by creation; ordinals follow the bar order", () => {
+Deno.test("bar orders by creation (default) or MRU; ordinals follow the bar order", () => {
   let s = five(); // mru e d c b a
   s = reduce(s, { type: "focus", id: "b", now: 10 }); // mru b e d c a
   const all = new Set(["a", "b", "c", "d", "e"]);
   let chips = barChips(s, all);
-  assertEquals(chips.map((c) => c.id), ["b", "e", "d", "c", "a"]);
-  assertEquals(chips.map((c) => c.ordinal), [1, 2, 3, 4, 5]);
-  assertEquals(chips.map((c) => c.rank), [0, 1, 2, 3, 4]);
-  assertEquals(chips.map((c) => c.focused), [true, false, false, false, false]);
-
-  s = reduce(s, { type: "setBarOrder", order: "created" });
-  chips = barChips(s, all);
   assertEquals(chips.map((c) => c.id), ["a", "b", "c", "d", "e"]);
   assertEquals(chips.map((c) => c.ordinal), [1, 2, 3, 4, 5]);
   assertEquals(chips.map((c) => c.rank), [4, 0, 3, 2, 1], "rank is still MRU");
@@ -48,6 +41,13 @@ Deno.test("bar orders by MRU or by creation; ordinals follow the bar order", () 
     reduce(s, { type: "focusOrdinal", ordinal: 3, now: 11 }).focusedId,
     "c",
   );
+
+  s = reduce(s, { type: "setBarOrder", order: "mru" });
+  chips = barChips(s, all);
+  assertEquals(chips.map((c) => c.id), ["b", "e", "d", "c", "a"]);
+  assertEquals(chips.map((c) => c.ordinal), [1, 2, 3, 4, 5]);
+  assertEquals(chips.map((c) => c.rank), [0, 1, 2, 3, 4]);
+  assertEquals(chips.map((c) => c.focused), [true, false, false, false, false]);
 });
 
 Deno.test("tiled vs overflow chips follow the layout's maxVisible", () => {
@@ -60,15 +60,15 @@ Deno.test("tiled vs overflow chips follow the layout's maxVisible", () => {
   const visible = visibleIdSet(layout);
   const chips = barChips(s, visible);
   assertEquals(chips.map((c) => [c.id, c.tiled]), [
-    ["e", true],
-    ["d", true],
-    ["c", true],
-    ["b", false],
     ["a", false],
+    ["b", false],
+    ["c", true],
+    ["d", true],
+    ["e", true],
   ]);
   const { tiled, overflow } = splitChips(chips);
-  assertEquals(tiled.map((c) => c.id), ["e", "d", "c"]);
-  assertEquals(overflow.map((c) => c.id), ["b", "a"]);
+  assertEquals(tiled.map((c) => c.id), ["c", "d", "e"]);
+  assertEquals(overflow.map((c) => c.id), ["a", "b"]);
 });
 
 Deno.test("focusing an overflow terminal tiles it and pushes the oldest tiled one out", () => {
@@ -99,12 +99,12 @@ Deno.test("monocle tiles only the focused terminal; everything else is overflow"
   assertEquals(layout.tiles.map((t) => t.id), ["e"]);
   const { tiled, overflow } = splitChips(barChips(s, visibleIdSet(layout)));
   assertEquals(tiled.map((c) => c.id), ["e"]);
-  assertEquals(overflow.map((c) => c.id), ["d", "c", "b", "a"]);
+  assertEquals(overflow.map((c) => c.id), ["a", "b", "c", "d"]);
 });
 
 Deno.test("chips skip ids the store no longer knows and an empty workspace has none", () => {
   assertEquals(barChips(initialState(), new Set()), []);
-  const s = five();
+  const s = reduce(five(), { type: "setBarOrder", order: "mru" });
   const broken = { ...s, mru: ["zz", ...s.mru] };
   assertEquals(barChips(broken, new Set()).map((c) => c.id), [
     "e",

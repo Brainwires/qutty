@@ -27,6 +27,9 @@ suite("keyboard", (test) => {
 
   test("Mod+1..9 focuses by bar ordinal (recently used order)", async (app) => {
     await app.ensureTerminals(5);
+    await app.setBarOrder("mru");
+    await app.closeSettings();
+    await app.focusTerminalInput((await app.focusedId())!);
     for (const k of [2, 4, 3, 5]) {
       const want = (await app.chips()).find((c) => c.ordinal === k)!.id;
       await app.shortcut(`Digit${k}`);

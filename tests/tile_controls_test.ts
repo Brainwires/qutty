@@ -88,9 +88,9 @@ Deno.test("minimize: the last shown tile too (nothing focused, every chip in the
   assertEquals(computeLayout([], BOUNDS, s.settings.layout).tiles, []);
   const chips = barChips(s, new Set());
   assertEquals(chips.map((c) => [c.id, c.minimized, c.tiled]), [
-    ["c", true, false],
-    ["b", true, false],
     ["a", true, false],
+    ["b", true, false],
+    ["c", true, false],
   ]);
   // A new tile is shown and focused.
   const t = reduce(s, { type: "add", id: "d", now: 7 });
@@ -104,7 +104,7 @@ Deno.test("restore: a minimized tile comes back tiled and focused (chip click, f
     const action of [
       { type: "restoreTile", id: "a", now: 5 },
       { type: "focus", id: "a", now: 5 },
-      { type: "focusOrdinal", ordinal: 3, now: 5 }, // bar order (MRU): c b a
+      { type: "focusOrdinal", ordinal: 1, now: 5 }, // bar order (created): a b c
     ] satisfies WorkspaceAction[]
   ) {
     const r = reduce(s, action);
