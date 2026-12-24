@@ -18,6 +18,7 @@ import {
   openPageA,
   printUrl,
   shows,
+  webBarSel,
   withPages,
 } from "./web_helpers.ts";
 
@@ -28,7 +29,7 @@ const barTitles = (app: App, id: string) =>
       [...document.querySelectorAll(sel)].map((el) =>
         el.querySelector(".bm-title")!.textContent
       ),
-    `${tileSel(id)} [data-testid=bm-item]`,
+    `${webBarSel(id)} [data-testid=bm-item]`,
   );
 
 /** Add a browser profile named `name` in Settings → Links & web → Profiles; its id. */
@@ -55,7 +56,7 @@ async function addProfile(app: App, name: string): Promise<string> {
 
 /** Star the page web tile `id` shows, name the bookmark `name`, and press Enter. */
 async function star(app: App, id: string, name: string): Promise<void> {
-  await app.click(`${tileSel(id)} [data-testid=web-star]`);
+  await app.click(`${webBarSel(id)} [data-testid=web-star]`);
   await waitFor(
     () => app.exists("[data-testid=bm-popover][data-mode=star]"),
     3000,
@@ -108,10 +109,10 @@ suite("web browser", (test) => {
     await withPages(async (pages) => {
       const { web, url: a } = await openPageA(app, pages);
       assertEquals(await barTitles(app, web), [], "an empty bar");
-      assert(await app.exists(`${tileSel(web)} [data-testid=bm-empty]`));
+      assert(await app.exists(`${webBarSel(web)} [data-testid=bm-empty]`));
       assertEquals(
         await app.attr(
-          `${tileSel(web)} [data-testid=web-star]`,
+          `${webBarSel(web)} [data-testid=web-star]`,
           "aria-pressed",
         ),
         "false",
@@ -120,7 +121,7 @@ suite("web browser", (test) => {
       assertEquals(await barTitles(app, web), ["Page A"]);
       assertEquals(
         await app.attr(
-          `${tileSel(web)} [data-testid=web-star]`,
+          `${webBarSel(web)} [data-testid=web-star]`,
           "aria-pressed",
         ),
         "true",
@@ -141,12 +142,12 @@ suite("web browser", (test) => {
       await shows(app, pages, web, b);
       assertEquals(
         await app.attr(
-          `${tileSel(web)} [data-testid=web-star]`,
+          `${webBarSel(web)} [data-testid=web-star]`,
           "aria-pressed",
         ),
         "false",
       );
-      await app.click(`${tileSel(web)} [data-testid=bm-item]`);
+      await app.click(`${webBarSel(web)} [data-testid=bm-item]`);
       await waitFor(
         async () => (await frameSrc(app, web)) === a,
         5000,
@@ -155,7 +156,7 @@ suite("web browser", (test) => {
       // Http: the address field says it is not secure.
       assertEquals(
         await app.attr(
-          `${tileSel(web)} [data-testid=web-security]`,
+          `${webBarSel(web)} [data-testid=web-security]`,
           "data-secure",
         ),
         "false",
@@ -240,7 +241,7 @@ suite("web browser", (test) => {
   test("Settings → Links → Show bookmarks bar hides the bar", async (app) => {
     await withPages(async (pages) => {
       const { web } = await openPageA(app, pages);
-      assert(await app.exists(`${tileSel(web)} [data-testid=bm-bar]`));
+      assert(await app.exists(`${webBarSel(web)} [data-testid=bm-bar]`));
       await app.openSettings("links");
       await app.eval(() =>
         document.querySelector<HTMLInputElement>(
@@ -254,7 +255,7 @@ suite("web browser", (test) => {
       );
       await app.closeSettings();
       assertEquals(
-        await app.exists(`${tileSel(web)} [data-testid=bm-bar]`),
+        await app.exists(`${webBarSel(web)} [data-testid=bm-bar]`),
         false,
       );
     });
@@ -295,7 +296,7 @@ suite("web browser", (test) => {
       // ⌘=: the page zooms (the pill), the terminals' font stays.
       const font = (await app.settings()).fontSize;
       assertEquals(
-        await app.exists(`${tileSel(web)} [data-testid=web-zoom]`),
+        await app.exists(`${webBarSel(web)} [data-testid=web-zoom]`),
         false,
       );
       await focusBody(app, web);
@@ -304,7 +305,7 @@ suite("web browser", (test) => {
         async () =>
           (await app.eval(
             (sel: string) => document.querySelector(sel)?.textContent ?? null,
-            `${tileSel(web)} [data-testid=web-zoom]`,
+            `${webBarSel(web)} [data-testid=web-zoom]`,
           )) === "110%",
         2000,
         "the zoom pill",
@@ -324,7 +325,7 @@ suite("web browser", (test) => {
       await app.shortcut("Digit0");
       await waitFor(
         async () =>
-          !(await app.exists(`${tileSel(web)} [data-testid=web-zoom]`)),
+          !(await app.exists(`${webBarSel(web)} [data-testid=web-zoom]`)),
         2000,
         "100%",
       );
@@ -343,7 +344,7 @@ suite("web browser", (test) => {
       );
       assertEquals((await app.settings()).fontSize, font);
       assertEquals(
-        await app.exists(`${tileSel(web)} [data-testid=web-zoom]`),
+        await app.exists(`${webBarSel(web)} [data-testid=web-zoom]`),
         false,
         "the page stays at 100%",
       );
@@ -354,7 +355,7 @@ suite("web browser", (test) => {
     await withPages(async (pages) => {
       const { web, a, b } = await openAThenB(app, pages);
 
-      await app.click(`${tileSel(web)} [data-testid=web-address]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-address]`);
       await waitFor(
         async () => (await activeTestid(app)) === "web-address",
         2000,
@@ -394,7 +395,7 @@ suite("web browser", (test) => {
       assertEquals(await app.exists("[data-testid=web-suggest]"), false);
 
       // Escape closes the list and keeps the text; a second Escape leaves the field.
-      await app.click(`${tileSel(web)} [data-testid=web-address]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-address]`);
       await app.page.keyboard.type("local");
       await waitFor(
         () => app.exists("[data-testid=web-suggest]"),
@@ -436,7 +437,7 @@ suite("web browser", (test) => {
       );
       await app.closeSettings();
 
-      await app.click(`${tileSel(web)} [data-testid=web-address]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-address]`);
       await waitFor(
         async () => (await activeTestid(app)) === "web-address",
         2000,
@@ -471,7 +472,7 @@ suite("web browser", (test) => {
       assertEquals(
         await app.eval(
           (s: string) => document.querySelector<HTMLInputElement>(s)!.value,
-          `${tileSel(web)} [data-testid=web-address]`,
+          `${webBarSel(web)} [data-testid=web-address]`,
         ),
         want,
       );
@@ -483,7 +484,7 @@ suite("web browser", (test) => {
       const { web, a, b } = await openAThenB(app, pages);
       await star(app, web, "Page B");
       // Home is the start page by default.
-      await app.click(`${tileSel(web)} [data-testid=web-home]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-home]`);
       await waitFor(
         () => app.exists(`${tileSel(web)} [data-testid=start-page]`),
         3000,
@@ -497,7 +498,7 @@ suite("web browser", (test) => {
       assertEquals(
         await app.eval(
           (s: string) => document.querySelector<HTMLInputElement>(s)!.value,
-          `${tileSel(web)} [data-testid=web-address]`,
+          `${webBarSel(web)} [data-testid=web-address]`,
         ),
         "",
       );
@@ -541,7 +542,7 @@ suite("web browser", (test) => {
   test("History lists the visits by day; × forgets one", async (app) => {
     await withPages(async (pages) => {
       const { web, a, b } = await openAThenB(app, pages);
-      await app.click(`${tileSel(web)} [data-testid=web-tools]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-tools]`);
       await waitFor(
         () => app.exists("[data-testid=web-tools-menu]"),
         2000,
@@ -766,7 +767,7 @@ suite("web browser", (test) => {
     await withPages(async (pages) => {
       const { web } = await openPageA(app, pages);
       // Clicking the security button opens the Site Settings popover.
-      await app.click(`${tileSel(web)} [data-testid=web-security]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-security]`);
       await waitFor(
         () => app.exists("[data-testid=site-popover]"),
         3000,
@@ -831,7 +832,7 @@ suite("web browser", (test) => {
       const host = u.host; // e.g. localhost:54321
 
       // Type a short prefix of the host ("loc"): input autocompletes host with suffix selected.
-      await app.click(`${tileSel(web)} [data-testid=web-address]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-address]`);
       await waitFor(
         async () => (await activeTestid(app)) === "web-address",
         2000,
@@ -843,14 +844,14 @@ suite("web browser", (test) => {
           await app.eval((sel: string) => {
             const el = document.querySelector<HTMLInputElement>(sel);
             return el?.value ?? "";
-          }, `${tileSel(web)} [data-testid=web-address]`) === host,
+          }, `${webBarSel(web)} [data-testid=web-address]`) === host,
         2000,
         "inline host completion",
       );
       const sel = await app.eval((s: string) => {
         const el = document.querySelector<HTMLInputElement>(s)!;
         return [el.selectionStart, el.selectionEnd];
-      }, `${tileSel(web)} [data-testid=web-address]`);
+      }, `${webBarSel(web)} [data-testid=web-address]`);
       assertEquals(sel, [3, host.length]);
 
       // Backspace clears the selected completion without immediately re-completing.
@@ -860,7 +861,7 @@ suite("web browser", (test) => {
           await app.eval(
             (s: string) =>
               document.querySelector<HTMLInputElement>(s)?.value ?? "",
-            `${tileSel(web)} [data-testid=web-address]`,
+            `${webBarSel(web)} [data-testid=web-address]`,
           ) === "loc",
         2000,
         "completion cleared on Backspace",
@@ -881,7 +882,7 @@ suite("web browser", (test) => {
           completed = await app.eval(
             (s: string) =>
               document.querySelector<HTMLInputElement>(s)?.value ?? "",
-            `${tileSel(web)} [data-testid=web-address]`,
+            `${webBarSel(web)} [data-testid=web-address]`,
           );
           return completed === `${host}/a` || completed === `${host}/b`;
         },
@@ -892,7 +893,7 @@ suite("web browser", (test) => {
       const accepted = await app.eval((s: string) => {
         const el = document.querySelector<HTMLInputElement>(s)!;
         return [el.selectionStart, el.selectionEnd, el.value.length];
-      }, `${tileSel(web)} [data-testid=web-address]`);
+      }, `${webBarSel(web)} [data-testid=web-address]`);
       assertEquals(accepted[0], accepted[2]);
       assertEquals(accepted[1], accepted[2]);
       await app.press("Enter");
@@ -949,7 +950,7 @@ suite("web browser", (test) => {
         "essay complete",
       );
       // Click the Reader button in the address bar.
-      await app.click(`${tileSel(web)} [data-testid=web-reader-btn]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-reader-btn]`);
       await waitFor(
         () =>
           app.exists(
@@ -960,7 +961,7 @@ suite("web browser", (test) => {
       );
       assertEquals(
         await app.attr(
-          `${tileSel(web)} [data-testid=web-reader-btn]`,
+          `${webBarSel(web)} [data-testid=web-reader-btn]`,
           "aria-pressed",
         ),
         "true",
@@ -1010,7 +1011,7 @@ suite("web browser", (test) => {
       );
       assertEquals(
         await app.attr(
-          `${tileSel(web)} [data-testid=web-reader-btn]`,
+          `${webBarSel(web)} [data-testid=web-reader-btn]`,
           "aria-pressed",
         ),
         "false",
@@ -1044,7 +1045,7 @@ suite("web browser", (test) => {
           await app.eval(
             (s: string) =>
               document.querySelector<HTMLInputElement>(s)?.value ?? "",
-            `${tileSel(web)} [data-testid=web-address]`,
+            `${webBarSel(web)} [data-testid=web-address]`,
           ) === "https://example.com/secure-check",
         3000,
         "upgraded to https",

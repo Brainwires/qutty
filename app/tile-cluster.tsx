@@ -51,6 +51,7 @@
 // web view shows its snapshot while tiles move, so no tile passes under a page.
 
 import { type ReactNode, useEffect, useRef, useState } from "denext";
+import { createPortal } from "denext/client";
 import { type LayoutTile, rankScale, type Rect } from "../lib/layout/mod.ts";
 import { TerminalShaderCanvas } from "./terminal-shader-canvas.tsx";
 import { KittyGraphicsOverlay } from "./kitty-graphics-overlay.tsx";
@@ -82,7 +83,7 @@ import {
 } from "../lib/workspace/activity.ts";
 import { isTintId } from "../lib/workspace/themes.ts";
 import { useWebTile, WebBody, type WebTileHooks } from "./web-tile.tsx";
-import { WebChrome, WebToolbar } from "./web-chrome.tsx";
+import { WebChrome, WorkspaceBrowserToolbar } from "./web-chrome.tsx";
 import { isActualSize } from "../lib/workspace/tile-zoom.ts";
 import { zoomLabel } from "../lib/web/zoom.ts";
 import { useHtmlOverlay, useTileMotion } from "./use-html-overlay.ts";
@@ -133,6 +134,10 @@ interface TileExtras {
   broadcastIds?: ReadonlySet<string>;
   /** What web tiles (an entry with `web`) drive their page through (app/web-tile.tsx). */
   web?: WebTileHooks;
+  /** Workspace-level top container where the active web tile portals its nav + URL + bookmarks bar. */
+  browserToolbarHost?: HTMLElement | null;
+  /** Visible web tile id currently driving the workspace-level browser toolbar. */
+  activeWebTileId?: string | null;
   /** What agent tiles (an entry with `chat`) are drawn with (app/agent-tile.tsx). */
   agent?: AgentTileHooks;
   /** What Source Control tiles (an entry with `scm`) are drawn with (app/scm-tile.tsx). */
@@ -347,6 +352,8 @@ export function TileCluster(props: TileClusterProps) {
           renderOverlay={props.renderOverlay}
           broadcastIds={props.broadcastIds}
           web={props.web}
+          browserToolbarHost={props.browserToolbarHost}
+          activeWebTileId={props.activeWebTileId}
           agent={props.agent}
           scm={props.scm}
           rmd={props.rmd}
@@ -919,7 +926,6 @@ function TerminalTile(props: TerminalTileProps) {
           >
             {props.title}
           </span>
-          {web && <WebToolbar view={web} />}
           {agent && <AgentHead entry={entry} hooks={agent} />}
           <span class="tile-meta" data-part="tile-meta">
             {props.renderHeadActions?.(entry)}
@@ -1027,6 +1033,11 @@ function TerminalTile(props: TerminalTileProps) {
         {web
           ? (
             <>
+              {id === props.activeWebTileId && props.browserToolbarHost &&
+                createPortal(
+                  <WorkspaceBrowserToolbar view={web} />,
+                  props.browserToolbarHost,
+                )}
               <WebChrome view={web} />
               <WebBody view={web} />
             </>

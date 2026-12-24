@@ -390,8 +390,8 @@ function BlockingShield(props: { view: WebTileView }) {
   );
 }
 
-/** The toolbar in a web tile's header. */
-export function WebToolbar(props: { view: WebTileView }) {
+/** The browser navigation toolbar (Back / Forward / Reload / Home / URL pill / actions). */
+function WebToolbar(props: { view: WebTileView }) {
   const { view } = props;
   const isDefaultBrowser = useIsDefaultBrowser();
   const loading = view.load === "loading";
@@ -919,8 +919,29 @@ function Suggestions(props: {
 }
 
 /**
- * Under the header: the loading bar, the bookmarks bar, the permission bar, the find bar, the
- * download bar, the page's menu.
+ * Workspace-level browser toolbar (rendered above the tile stage whenever a web tile is visible):
+ * fixed-position navigation buttons, URL bar, and optional shared bookmarks bar so dynamic page
+ * titles in tile headers never shift controls left or right.
+ */
+export function WorkspaceBrowserToolbar(props: { view: WebTileView }) {
+  const { view } = props;
+  return (
+    <div
+      class="workspace-web-bar-inner"
+      data-testid="workspace-web-bar-inner"
+    >
+      <div class="workspace-web-nav-row">
+        <WebToolbar view={view} />
+      </div>
+      {view.showBar && <BookmarksBar open={view.openUrl} />}
+    </div>
+  );
+}
+
+/**
+ * Under a web tile's header: the loading bar, permission bar, find bar, download bar, and
+ * contextual page notices (the navigation toolbar and bookmarks bar live at the top of the
+ * workspace in {@linkcode WorkspaceBrowserToolbar}).
  */
 export function WebChrome(props: { view: WebTileView }) {
   const { view } = props;
@@ -932,7 +953,6 @@ export function WebChrome(props: { view: WebTileView }) {
         data-load={view.embeddable ? view.load : "complete"}
         aria-hidden="true"
       />
-      {view.showBar && <BookmarksBar open={view.openUrl} />}
       {view.login && <LoginBar login={view.login} />}
       {view.unresponsive && !view.crashed && <UnresponsiveBar view={view} />}
       {view.mediaState && (view.mediaState.title || view.mediaState.pip) && (

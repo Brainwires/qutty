@@ -615,10 +615,11 @@ export function navigateWebTile(id: string, url: string): boolean {
 
 /** The address field of web tile `id`, focused with its text selected (⌘L). */
 function focusAddressOf(id: string): void {
+  const esc = CSS.escape(id);
   const field = document.querySelector<HTMLInputElement>(
-    `[data-testid="tile"][data-id="${
-      CSS.escape(id)
-    }"] [data-testid="web-address"]`,
+    `[data-testid="workspace-web-bar"][data-tile-id="${esc}"] [data-testid="web-address"]`,
+  ) ?? document.querySelector<HTMLInputElement>(
+    `[data-testid="tile"][data-id="${esc}"] [data-testid="web-address"]`,
   );
   field?.focus();
   field?.select();
@@ -641,11 +642,19 @@ export function focusWebTile(id: string): void {
 }
 
 /** Move the keyboard from a control in a web tile's header to the tile's body. */
-export function focusBodyOf(el: Element): void {
-  const tile = el.closest<HTMLElement>("[data-testid=tile]");
+export function focusBodyOf(el: Element, tileId?: string): void {
+  const barId = el.closest<HTMLElement>("[data-testid=workspace-web-bar]")
+    ?.dataset.tileId;
+  const resolvedId = tileId ?? barId;
+  const tile = el.closest<HTMLElement>("[data-testid=tile]") ??
+    (resolvedId
+      ? document.querySelector<HTMLElement>(
+        `[data-testid=tile][data-id="${CSS.escape(resolvedId)}"]`,
+      )
+      : null);
   tile?.querySelector<HTMLElement>("[data-testid=web-body]")
     ?.focus({ preventScroll: true });
-  const id = tile?.dataset.id;
+  const id = tile?.dataset.id ?? resolvedId;
   if (id) pageFocus.get(id)?.();
 }
 
