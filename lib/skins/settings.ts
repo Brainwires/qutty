@@ -28,6 +28,8 @@ import {
 /** "skin": whatever the skin says (Qutty's own: buttons right, title left). */
 export type FrameButtonsSetting = "skin" | FrameButtons;
 export type FrameTitleSetting = "skin" | FrameTitle;
+/** Window header button style: Qutty's default glyphs, or macOS-style traffic-light circles. */
+export type FrameStyleSetting = "default" | "macos";
 
 export const FRAME_BUTTONS_SETTINGS: readonly FrameButtonsSetting[] = [
   "skin",
@@ -37,6 +39,10 @@ export const FRAME_TITLE_SETTINGS: readonly FrameTitleSetting[] = [
   "skin",
   ...FRAME_TITLES,
 ];
+const FRAME_STYLE_SETTINGS: readonly FrameStyleSetting[] = [
+  "default",
+  "macos",
+];
 
 export interface SkinSettings {
   /** The skin's id: a built-in or a user skin (one that is gone falls back to Qutty's look). */
@@ -45,6 +51,8 @@ export interface SkinSettings {
   colors: boolean;
   frameButtons: FrameButtonsSetting;
   frameTitle: FrameTitleSetting;
+  /** Optional macOS-style tile window header (traffic-light circle buttons on the left). */
+  frameStyle: FrameStyleSetting;
 }
 
 export const DEFAULT_SKIN: SkinSettings = {
@@ -52,6 +60,7 @@ export const DEFAULT_SKIN: SkinSettings = {
   colors: true,
   frameButtons: "skin",
   frameTitle: "skin",
+  frameStyle: "default",
 };
 
 /** `raw` (from storage or a patch) onto `base`, each field checked. */
@@ -71,6 +80,9 @@ export function sanitizeSkinSettings(
   if (FRAME_TITLE_SETTINGS.includes(r.frameTitle as FrameTitleSetting)) {
     out.frameTitle = r.frameTitle as FrameTitleSetting;
   }
+  if (FRAME_STYLE_SETTINGS.includes(r.frameStyle as FrameStyleSetting)) {
+    out.frameStyle = r.frameStyle as FrameStyleSetting;
+  }
   return out;
 }
 
@@ -80,6 +92,8 @@ export interface ResolvedFrame {
   title: FrameTitle;
   /** Left to right. */
   buttonOrder: readonly FrameButton[];
+  /** Visual button style (`default` or `macos` traffic-light circles). */
+  style: FrameStyleSetting;
 }
 
 /** The order of the window buttons on a side when the skin names none: Close is outermost. */
@@ -91,24 +105,32 @@ function defaultOrder(side: FrameButtons): readonly FrameButton[] {
 
 /**
  * The frame to draw: the user's choice over the skin's default over Qutty's (buttons right, title
- * left). The skin's button order holds for the side the skin chose; on the other side (the user
- * moved the buttons) the order is that side's usual one.
+ * left). When `frameStyle` is `"macos"`, defaults to left-side Close/Minimize/Maximize circles
+ * and centered title unless explicitly overridden.
  */
 export function resolveFrame(
   skin: SkinFrame | undefined,
-  settings: Pick<SkinSettings, "frameButtons" | "frameTitle">,
+  settings:
+    & Pick<SkinSettings, "frameButtons" | "frameTitle">
+    & Partial<Pick<SkinSettings, "frameStyle">>,
 ): ResolvedFrame {
+  const style: FrameStyleSetting = settings.frameStyle ?? "default";
   const skinSide = skin?.buttons ?? "right";
+  const defaultSide: FrameButtons = style === "macos" ? "left" : skinSide;
   const buttons = settings.frameButtons === "skin"
-    ? skinSide
+    ? defaultSide
     : settings.frameButtons;
+  const defaultTitle: FrameTitle = style === "macos"
+    ? "center"
+    : skin?.title ?? "left";
   const title = settings.frameTitle === "skin"
-    ? skin?.title ?? "left"
+    ? defaultTitle
     : settings.frameTitle;
-  const buttonOrder = skin?.buttonOrder && buttons === skinSide
+  const buttonOrder = style !== "macos" && skin?.buttonOrder &&
+      buttons === skinSide
     ? skin.buttonOrder
     : defaultOrder(buttons);
-  return { buttons, title, buttonOrder };
+  return { buttons, title, buttonOrder, style };
 }
 
 /** What `applySkin` needs from the document element (a stub in tests). */
@@ -129,6 +151,7 @@ export function applySkin(
   el.setAttribute("data-skin", id);
   el.setAttribute("data-frame-buttons", frame.buttons);
   el.setAttribute("data-frame-title", frame.title);
+  el.setAttribute("data-frame-style", frame.style);
   for (const b of FRAME_BUTTON_IDS) {
     el.style.setProperty(
       `--frame-order-${b}`,
