@@ -1,5 +1,63 @@
 # Changelog
 
+## 1.0.0-beta.8 — 2026-12-24
+
+- **Full Multi-Machine Remote Tile Control & E2EE/HTTP Hardening (#239):**
+  - Added full remote tile control across paired Qutty machines: remote tile
+    spawning (`terminal`, `coding`, `web`, `editor`), live tile snapshots &
+    Server-Sent Events (`GET /api/hub/tiles/:id/stream`), real remote actions
+    (`focus`, `close`, `minimize`, `maximize`, `interrupt`, `write`, `approve`,
+    `deny`), remote `TileApiServer` bridge (`POST /api/hub/tiles/api`),
+    end-to-end encrypted (`AES-256-GCM`) RPC tunneling over `qutty-remote-relay`
+    via `RelayRpcClient`, and an upgraded Remote Fleet UI
+    (`app/remote-modal.tsx`) with SAS confirmation, status badges, live output
+    inspector, and one-click approvals.
+  - Replaced public-key relay secret derivation with a random 256-bit
+    `relaySecret` and HMAC-derived `roomId`; enforced strict `Host`/`Origin`
+    DNS-rebinding & CSRF checks, constant-time token checks, brute-force ticket
+    lockout, Ed25519 challenge signing & desktop SAS confirmation, 1 MiB body
+    caps, strict `SyncedWorkspaceBundle` validation, strict IPv4 parsing, and
+    room/connection/idle/byte-length limits in `qutty-remote-relay`.
+- **Comprehensive Security Audit — Critical & High Fixes (#236, #237, #238,
+  #240):**
+  - **Sandbox & Hub Isolation (#236):** Blocked `ctl`/`prompt` and web tools
+    from Docker-sandboxed/TCP tiles, moved `companion-mcp.json` into the `0o300`
+    `companion/` directory under a random UUID name, and enforced canonical
+    `cwd` containment, 2 MiB read caps, and `permissionMode` write approvals on
+    ACP `fs/*` requests.
+  - **XSS & Injection Elimination (#236, #240):** Replaced
+    `dangerouslySetInnerHTML` in `McpResultCard` SVG
+    (`<img src="data:image/svg+xml,...">`) and Jupyter `text/html` outputs
+    (sandboxed `<iframe sandbox="" srcDoc>`); switched API Client text multipart
+    fields to `--form-string` and required verified OS file-picker handles;
+    blocked newline injection in `sftpQuote` & RMD `curlQuote`; fixed Windows
+    SSH download path traversal; hardened Database Explorer (MySQL escaping,
+    engine-level read-only, single-statement `EXPLAIN`, CLI flags), Test Runner
+    CLI args, Software Updater URLs & macOS `codesign` verification, Editor
+    `replaceApply`/formatter pipe deadlock,
+    `file://`/symlink/UNC/RDP/WYSIWYG/IframeEngine guards, RAG credential
+    filtering, Password Generator ReDoS guard, RMD pre-auth control frame drop,
+    MCP policy `requiresConfirmation`/glob normalization, Agent
+    `Move`/subcommand permission rules, and packaged bundled voice library
+    trust.
+  - **Packaged-Build Permissions, Atomic IO, Scheduler, Tile API & Wake Daemon
+    (#237):** Migrated all production `desktop/` writes/removals to FFI helpers
+    with `netListen: ["0.0.0.0"]` and a static regression guard test; hardened
+    POSIX `writeFileAtomic` (`open(O_EXCL | O_NOFOLLOW)` + `fchmod` + random
+    suffix) and shell auto-inject dir; fixed OS Scheduler
+    `--qutty-scheduler-tick` relaunch loop & boot auto-start; upgraded
+    `TileApiServer` to `FdUnixListener` + `peerUid` + line caps; fixed Wake
+    Daemon `org.qutty.Qutty` path lookup & signal-0 liveness; fixed SCM diff
+    syntax highlighting (#240).
+  - **CI/CD Supply Chain, Mobile Biometrics & Denext OTA (#238):** Isolated
+    release signing secrets from `pull_request` jobs, pinned all GitHub Actions
+    to 40-char commit SHAs, locked `DENEXT_CLI`, verified Android SDK & Gradle
+    SHA-256s, refreshed `mobile/package-lock.json` (`tar@8.2.0`, clearing all 18
+    Dependabot alerts), enforced fail-closed Mobile Biometric Lock with Denext
+    native secure storage & per-platform OTA manifests, and hardened Android
+    manifest/FileProvider, macOS installer, Windows zip, and `qutty.org` nginx
+    headers.
+
 ## 1.0.0-beta.7 — 2026-12-23
 
 - **Mouse-Up Focus Transfer & Cross-Tile Drag Stability (#235):**
