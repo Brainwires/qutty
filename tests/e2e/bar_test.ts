@@ -163,6 +163,7 @@ suite("bar", (test) => {
     async (app) => {
       for (let i = 1; i < 16; i++) await app.newTerminal("shortcut");
       assertEquals((await app.chips()).length, 16);
+      await app.waitForChipTitles();
       const newest = (await app.focusedId())!;
       await waitFor(
         async () => !(await clippedChipIds(app)).includes(newest),
@@ -182,7 +183,8 @@ suite("bar", (test) => {
           const label = await app.eval(() =>
             document.querySelector("[data-testid=bar-more]")?.textContent ?? ""
           );
-          return clipped.length > 0 && label === `+${clipped.length}`;
+          return clipped.length > 0 && !clipped.includes(newest) &&
+            label === `+${clipped.length}`;
         },
         3000,
         "+N to equal the clipped chip count",
