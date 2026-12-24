@@ -120,6 +120,13 @@ def denext_build(platform, options, env = {})
   artifact
 end
 
+# Auto-detect PEM vs base64 for App Store Connect API key content (e.g. NOTARY_KEY_P8 is base64).
+def asc_key_is_base64?(content)
+  return false if content.lstrip.start_with?("-----BEGIN")
+  explicit = env_value("APP_STORE_CONNECT_API_KEY_IS_KEY_CONTENT_BASE64")
+  explicit.nil? ? true : truthy(explicit)
+end
+
 # fastlane's App Store Connect API key from the environment (nil without one: an Apple ID login).
 def asc_api_key
   return @asc_api_key if defined?(@asc_api_key)
@@ -134,7 +141,7 @@ def asc_api_key
       key_id: id,
       issuer_id: issuer,
       key_content: content,
-      is_key_content_base64: truthy(ENV["APP_STORE_CONNECT_API_KEY_IS_KEY_CONTENT_BASE64"])
+      is_key_content_base64: asc_key_is_base64?(content)
     )
   end
 end
@@ -154,7 +161,7 @@ def denext_ios_env
     dir = Dir.mktmpdir("denext-asc-")
     at_exit { FileUtils.remove_entry(dir, true) }
     path = File.join(dir, "AuthKey_#{id}.p8")
-    content = Base64.decode64(content) if truthy(ENV["APP_STORE_CONNECT_API_KEY_IS_KEY_CONTENT_BASE64"])
+    content = Base64.decode64(content) if asc_key_is_base64?(content)
     File.write(path, content, perm: 0o600)
   end
   env["DENEXT_ASC_KEY_PATH"] = path if path

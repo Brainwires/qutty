@@ -42,16 +42,30 @@ runs:
         NOTARY_ISSUER: ${{ inputs.notary-issuer }}
       run: |
         set -eu
+        umask 077
+        trap 'rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"' EXIT
         KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
         KC_PASS="$(openssl rand -base64 24)"
+
+        # Save the runner's original default keychain and search list so cleanup restores them
+        # cleanly (important for persistent self-hosted macOS runners).
+        security default-keychain -d user \
+          | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//' \
+          > "$RUNNER_TEMP/orig-default-keychain.txt" || true
+        security list-keychains -d user \
+          | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//' \
+          > "$RUNNER_TEMP/orig-keychains.txt" || true
+
         security create-keychain -p "$KC_PASS" "$KEYCHAIN"
         security set-keychain-settings -lut 21600 "$KEYCHAIN"
         security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
         # Default + first in the search list, so codesign and notarytool's keychain profile find it.
         security default-keychain -s "$KEYCHAIN"
-        # The existing keychains, one argument each (word splitting intended).
-        # shellcheck disable=SC2046
-        security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+        ORIG_KCS=()
+        while IFS= read -r kc; do
+          [ -n "$kc" ] && ORIG_KCS+=("$kc")
+        done < "$RUNNER_TEMP/orig-keychains.txt"
+        security list-keychains -d user -s "$KEYCHAIN" "${ORIG_KCS[@]}"
 
         # The Developer ID G2 intermediate that issued our certificate. GitHub's images ship it;
         # a plain macOS install (a self-hosted runner) may only have G1, and then the identity

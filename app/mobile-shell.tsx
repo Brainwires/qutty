@@ -6,16 +6,24 @@
 // `qutty-relay` WebRTC/WebSocket bridge, surfaces live agent "Needs You" prompts, quick-launches
 // SSH/VNC/RTCI hosts, and lets tablet/foldable users switch into the full tiling workspace.
 
-import { useEffect, useMemo, useState } from "denext";
+import { useEffect, useMemo, useRef, useState } from "denext";
 import {
   applyMobileOtaUpdate,
+  deleteMobilePeerSecret,
   detectMobilePlatform,
   initMobileShellRuntime,
   inspectMobileOta,
+  isValidMobilePeerEndpoint,
+  loadMobilePeerSecret,
   mobileHaptic,
   type MobileOtaInfo,
+  onMobileAppStateChange,
   parseQuttyDeepLink,
   type QuttyMobileDeepLink,
+  redactPeerEndpoint,
+  sanitizePeersForStorage,
+  saveMobilePeerSecret,
+  setMobilePrivacyScreen,
   verifyMobileBiometric,
 } from "../lib/mobile/runtime.ts";
 import {
@@ -27,7 +35,6 @@ import {
   summarizeFleetPeers,
   upsertMachinePeer,
 } from "../lib/remote/hub-sync.ts";
-import { isValidRelayUrl } from "../lib/remote/webrtc-signaling.ts";
 
 type MobileTab = "fleet" | "inbox" | "remote" | "companion" | "settings";
 
@@ -42,11 +49,14 @@ export interface MobileShellProps {
 export function MobileShell(props: MobileShellProps) {
   const platform = useMemo(() => detectMobilePlatform(), []);
   const [tab, setTab] = useState<MobileTab>("fleet");
-  const [peers, setPeers] = useState<RemoteMachinePeer[]>(() =>
-    loadMachinePeers()
-  );
+  const [peers, setPeers] = useState<RemoteMachinePeer[]>(() => {
+    const raw = loadMachinePeers();
+    const { peers: sanitized } = sanitizePeersForStorage(raw);
+    return sanitized;
+  });
   const [pairName, setPairName] = useState("");
   const [pairEndpoint, setPairEndpoint] = useState("");
+  const [pendingPairSecret, setPendingPairSecret] = useState("");
   const [pairNotice, setPairNotice] = useState("");
   const [deepLinkNotice, setDeepLinkNotice] = useState("");
   const [otaUrl, setOtaUrl] = useState(() => {
@@ -66,14 +76,31 @@ export function MobileShell(props: MobileShellProps) {
       return false;
     }
   });
+  const [locked, setLocked] = useState(() => {
+    try {
+      return localStorage.getItem(BIOMETRIC_LOCK_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [biometricNotice, setBiometricNotice] = useState("");
+
+  const tabRef = useRef<MobileTab>(tab);
+  tabRef.current = tab;
+  const biometricLockRef = useRef(biometricLock);
+  biometricLockRef.current = biometricLock;
 
   const handleIncomingDeepLink = (link: QuttyMobileDeepLink) => {
     if (link.kind === "pair" && link.relayUrl) {
-      setPairEndpoint(link.relayUrl);
+      const { sanitized, secret: embeddedSecret } = redactPeerEndpoint(
+        link.relayUrl,
+      );
+      setPairEndpoint(sanitized);
+      setPendingPairSecret(link.secret ?? embeddedSecret ?? "");
       setPairName(link.host || "Paired Workstation");
       setTab("fleet");
       setDeepLinkNotice(
-        `Ready to pair via ${link.relayUrl}${
+        `Ready to pair via ${sanitized}${
           link.roomId ? ` (room ${link.roomId})` : ""
         }`,
       );
@@ -94,23 +121,56 @@ export function MobileShell(props: MobileShellProps) {
           ? `Focused agent tile ${link.tileId}`
           : "Opened agent inbox",
       );
+      return;
     }
+    setDeepLinkNotice("Ignored untrusted or invalid deep link.");
   };
 
+  const deepLinkHandlerRef = useRef(handleIncomingDeepLink);
+  deepLinkHandlerRef.current = handleIncomingDeepLink;
+
+  // Initialize native mobile bars, OTA, deep links, back button, and app resume locking once.
   useEffect(() => {
-    const cleanup = initMobileShellRuntime({
-      onDeepLinkUrl: handleIncomingDeepLink,
+    // Migrate any legacy plaintext credentials in localStorage into Denext's native secure store.
+    const raw = loadMachinePeers();
+    const { peers: sanitized, extractedSecrets } = sanitizePeersForStorage(raw);
+    if (extractedSecrets.length > 0) {
+      saveMachinePeers(sanitized);
+      for (const item of extractedSecrets) {
+        void saveMobilePeerSecret(item.peerId, item.secret, {
+          requireBiometric: biometricLockRef.current,
+        });
+      }
+    }
+
+    const cleanupShell = initMobileShellRuntime({
+      onDeepLinkUrl: (link) => deepLinkHandlerRef.current(link),
       onAndroidBack: () => {
-        if (tab !== "fleet") {
+        if (tabRef.current !== "fleet") {
           setTab("fleet");
           return true;
         }
         return false;
       },
     });
+    const cleanupLifecycle = onMobileAppStateChange({
+      onBackground: () => {
+        if (biometricLockRef.current) setLocked(true);
+      },
+      onResume: () => {
+        if (biometricLockRef.current) setLocked(true);
+      },
+    });
     void inspectMobileOta().then(setOta);
-    return cleanup;
-  }, [tab]);
+    return () => {
+      cleanupShell();
+      cleanupLifecycle();
+    };
+  }, []);
+
+  useEffect(() => {
+    setMobilePrivacyScreen(biometricLock);
+  }, [biometricLock]);
 
   const summary = useMemo(() => summarizeFleetPeers(peers), [peers]);
   const leader = useMemo(() => peers.find((p) => p.isLeader) ?? peers[0], [
@@ -118,8 +178,9 @@ export function MobileShell(props: MobileShellProps) {
   ]);
 
   const updatePeers = (next: RemoteMachinePeer[]) => {
-    setPeers(next);
-    saveMachinePeers(next);
+    const { peers: sanitized } = sanitizePeersForStorage(next);
+    setPeers(sanitized);
+    saveMachinePeers(sanitized);
   };
 
   const addPeer = () => {
@@ -130,37 +191,113 @@ export function MobileShell(props: MobileShellProps) {
       );
       return;
     }
-    if (endpoint.startsWith("qutty://")) {
-      handleIncomingDeepLink(parseQuttyDeepLink(endpoint));
+    if (endpoint.startsWith("qutty://") || endpoint.startsWith("https://")) {
+      const parsed = parseQuttyDeepLink(endpoint);
+      if (parsed.kind === "unknown") {
+        setPairNotice(
+          "Only qutty:// links or https://qutty.org universal links with valid relay URLs are accepted.",
+        );
+        return;
+      }
+      handleIncomingDeepLink(parsed);
       return;
     }
-    if (!isValidRelayUrl(endpoint) && !endpoint.includes(".")) {
+    if (!isValidMobilePeerEndpoint(endpoint)) {
       setPairNotice(
-        "Use a wss:// relay URL, LAN ws:// address, or a .ts.net / hostname.",
+        "Use a wss:// relay URL, LAN ws:// address, or a valid hostname (e.g. host.ts.net).",
       );
       return;
     }
-    const transport = endpoint.includes(".ts.net")
+    const { sanitized: cleanEndpoint, secret: inlineSecret } =
+      redactPeerEndpoint(endpoint);
+    const peerSecret = pendingPairSecret || inlineSecret;
+    const transport = cleanEndpoint.includes(".ts.net")
       ? "tailscale"
-      : endpoint.startsWith("wss://")
+      : cleanEndpoint.startsWith("wss://")
       ? "webrtc-rtci"
       : "lan";
     const next = upsertMachinePeer(peers, {
       name: pairName.trim() || "Workstation",
       os: "macos",
-      endpoint,
+      endpoint: cleanEndpoint,
       transport,
       online: true,
       isLeader: peers.length === 0,
       tiles: [],
     });
+    const createdPeer = next[next.length - 1];
     updatePeers(next);
+    if (peerSecret && createdPeer) {
+      void saveMobilePeerSecret(createdPeer.id, peerSecret, {
+        requireBiometric: biometricLock,
+      });
+    }
     setPairName("");
     setPairEndpoint("");
+    setPendingPairSecret("");
     setPairNotice(
-      "Workstation paired — multiplexed through your Personal Leader Hub.",
+      peerSecret
+        ? "Workstation paired — credentials stored in device secure keychain."
+        : "Workstation paired — multiplexed through your Personal Leader Hub.",
     );
     mobileHaptic("success");
+  };
+
+  const removePeer = (peerId: string) => {
+    updatePeers(removeMachinePeer(peers, peerId));
+    void deleteMobilePeerSecret(peerId);
+  };
+
+  const unlockApp = async () => {
+    setBiometricNotice("");
+    const ok = await verifyMobileBiometric("Unlock Qutty Mobile workspace");
+    if (!ok) {
+      setBiometricNotice(
+        platform === "web"
+          ? "Biometrics are unavailable in web preview. Open Qutty Mobile on iOS or Android."
+          : "Biometric authentication failed or was cancelled.",
+      );
+      return;
+    }
+    setLocked(false);
+    mobileHaptic("success");
+  };
+
+  const openProtectedWorkspace = async (reason: string, peerId?: string) => {
+    if (biometricLock) {
+      if (peerId && platform !== "web") {
+        const secretRes = await loadMobilePeerSecret(peerId, reason);
+        if (secretRes.status === "denied") {
+          setLocked(true);
+          setBiometricNotice(
+            "Biometric verification is required to unlock workstation credentials.",
+          );
+          return;
+        }
+        if (secretRes.status === "missing") {
+          const ok = await verifyMobileBiometric(reason);
+          if (!ok) {
+            setLocked(true);
+            setBiometricNotice(
+              "Biometric verification is required to open remote sessions.",
+            );
+            return;
+          }
+        }
+      } else {
+        const ok = await verifyMobileBiometric(reason);
+        if (!ok) {
+          setLocked(true);
+          setBiometricNotice(
+            "Biometric verification is required to open remote sessions.",
+          );
+          return;
+        }
+      }
+      setLocked(false);
+    }
+    mobileHaptic("light");
+    props.onOpenFullWorkspace();
   };
 
   const switchTab = (next: MobileTab) => {
@@ -209,14 +346,22 @@ export function MobileShell(props: MobileShellProps) {
   };
 
   const toggleBiometric = async () => {
-    if (!biometricLock) {
-      const ok = await verifyMobileBiometric(
-        "Protect paired Qutty workstations and remote keys",
+    setBiometricNotice("");
+    const reason = biometricLock
+      ? "Verify your identity to disable Qutty Mobile biometric lock"
+      : "Protect paired Qutty workstations and remote keys";
+    const ok = await verifyMobileBiometric(reason);
+    if (!ok) {
+      setBiometricNotice(
+        platform === "web"
+          ? "Biometric lock requires the native iOS or Android app."
+          : "Biometric authentication is required to change this setting.",
       );
-      if (!ok) return;
+      return;
     }
     const next = !biometricLock;
     setBiometricLock(next);
+    if (!next) setLocked(false);
     try {
       localStorage.setItem(BIOMETRIC_LOCK_KEY, next ? "1" : "0");
     } catch { /* ignore */ }
@@ -232,6 +377,52 @@ export function MobileShell(props: MobileShellProps) {
       ),
     [peers],
   );
+
+  if (biometricLock && locked) {
+    return (
+      <div
+        class="qm-shell"
+        data-testid="qutty-mobile-shell"
+        data-platform={platform}
+        data-locked="true"
+      >
+        <header class="qm-header">
+          <div class="qm-brand">
+            <span class="qm-brand-dot" aria-hidden="true" />
+            <div>
+              <h1 class="qm-title">Qutty Mobile</h1>
+              <p class="qm-sub">Biometric Lock Active</p>
+            </div>
+          </div>
+        </header>
+        <main class="qm-main">
+          <section class="qm-section" data-testid="qm-lock-screen">
+            <div class="qm-card">
+              <div class="qm-card-head">
+                <h2>Workspace Locked</h2>
+                <span class="qm-pill">Biometric Gate</span>
+              </div>
+              <p class="qm-hint">
+                Verify with Face ID, Touch ID, or Android Biometrics to access
+                paired workstations, agent sessions, and remote keys.
+              </p>
+              <button
+                type="button"
+                class="qm-btn-primary"
+                data-testid="qm-unlock-btn"
+                onClick={() => void unlockApp()}
+              >
+                Unlock with Biometrics
+              </button>
+              {biometricNotice && (
+                <p class="qm-note" role="alert">{biometricNotice}</p>
+              )}
+            </div>
+          </section>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -255,10 +446,10 @@ export function MobileShell(props: MobileShellProps) {
           type="button"
           class="qm-btn-ghost"
           data-testid="qm-open-desktop-workspace"
-          onClick={() => {
-            mobileHaptic("light");
-            props.onOpenFullWorkspace();
-          }}
+          onClick={() =>
+            void openProtectedWorkspace(
+              "Verify to open full Qutty workspace",
+            )}
         >
           Full Workspace
         </button>
@@ -371,7 +562,11 @@ export function MobileShell(props: MobileShellProps) {
                       <button
                         type="button"
                         class="qm-btn-primary"
-                        onClick={props.onOpenFullWorkspace}
+                        onClick={() =>
+                          void openProtectedWorkspace(
+                            `Verify to open ${peer.name} tiles`,
+                            peer.id,
+                          )}
                       >
                         Open Tiles ({peer.tiles.length})
                       </button>
@@ -379,7 +574,7 @@ export function MobileShell(props: MobileShellProps) {
                         type="button"
                         class="qm-btn-ghost"
                         onClick={() =>
-                          updatePeers(removeMachinePeer(peers, peer.id))}
+                          removePeer(peer.id)}
                       >
                         Remove
                       </button>
@@ -417,7 +612,11 @@ export function MobileShell(props: MobileShellProps) {
                         <button
                           type="button"
                           class="qm-btn-primary"
-                          onClick={props.onOpenFullWorkspace}
+                          onClick={() =>
+                            void openProtectedWorkspace(
+                              `Verify to open ${tile.title} on ${peer.name}`,
+                              peer.id,
+                            )}
                         >
                           Open
                         </button>
@@ -443,7 +642,10 @@ export function MobileShell(props: MobileShellProps) {
               <button
                 type="button"
                 class="qm-btn-primary"
-                onClick={props.onOpenFullWorkspace}
+                onClick={() =>
+                  void openProtectedWorkspace(
+                    "Verify to open remote connections",
+                  )}
               >
                 Open Full Remote Workspace
               </button>
@@ -466,7 +668,10 @@ export function MobileShell(props: MobileShellProps) {
               <button
                 type="button"
                 class="qm-btn-primary"
-                onClick={props.onOpenFullWorkspace}
+                onClick={() =>
+                  void openProtectedWorkspace(
+                    "Verify to launch AI Companion workspace",
+                  )}
               >
                 Launch Companion Workspace
               </button>
@@ -540,6 +745,9 @@ export function MobileShell(props: MobileShellProps) {
                 Require Face ID, Touch ID, or Android Biometrics before opening
                 paired workstation sessions or SSH credentials.
               </p>
+              {biometricNotice && (
+                <p class="qm-note" role="alert">{biometricNotice}</p>
+              )}
             </div>
           </section>
         )}

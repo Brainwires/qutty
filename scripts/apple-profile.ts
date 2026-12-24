@@ -479,10 +479,12 @@ export function profileFactsOf(plist: PlistValue) {
 /** The decoded profile's facts (`security cms -D`, read by {@linkcode parsePlist}). */
 async function profileFacts(profile: string, dir: string) {
   const plist = join(dir, "qutty-profile.plist");
-  await tool("security", ["cms", "-D", "-i", profile, "-o", plist]);
-  const facts = profileFactsOf(parsePlist(await Deno.readTextFile(plist)));
-  await Deno.remove(plist);
-  return facts;
+  try {
+    await tool("security", ["cms", "-D", "-i", profile, "-o", plist]);
+    return profileFactsOf(parsePlist(await Deno.readTextFile(plist)));
+  } finally {
+    await Deno.remove(plist).catch(() => {});
+  }
 }
 
 async function main(): Promise<void> {

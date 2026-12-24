@@ -79,7 +79,7 @@ async function build(forPackaging: boolean): Promise<string> {
     }
     console.log(`Building rullama-audio-ffi in ${dir} …`);
     const { code } = await new Deno.Command("cargo", {
-      args: ["build", "-p", "rullama-audio-ffi", "--release"],
+      args: ["build", "-p", "rullama-audio-ffi", "--release", "--locked"],
       cwd: dir,
       env: buildEnv(forPackaging, Deno.env.toObject()),
       stdout: "inherit",

@@ -3,5 +3,5 @@
     <string name="app_name">Qutty</string>
     <string name="title_activity_main">Qutty</string>
     <string name="package_name">org.qutty.Qutty</string>
-    <string name="custom_url_scheme">org.qutty.Qutty</string>
+    <string name="custom_url_scheme">qutty</string>
 </resources>

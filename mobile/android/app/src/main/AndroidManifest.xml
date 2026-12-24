@@ -5,7 +5,8 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <application
         android:enableOnBackInvokedCallback="true"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -48,7 +49,8 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
-        <meta-data android:name="dev.denext.native.FINGERPRINT" android:value="c75255d8efc276fac5659a65b39bf659f4043e18063d871bdab4744ecdea808d" />
+        <meta-data android:name="dev.denext.native.FINGERPRINT" android:value="ac1c2a517a2f1c468b179b33998d9cfaf33d30a2eecce8ee7ad4f0dc618cdefe" />
+        <meta-data android:name="dev.denext.ota.ORIGINS" android:value="https://qutty.org" />
     </application>
 
     <!-- Permissions -->

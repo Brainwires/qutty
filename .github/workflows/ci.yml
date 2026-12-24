@@ -89,8 +89,8 @@ jobs:
     # A hang fails in minutes, not at GitHub's 6 h job limit.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
@@ -128,8 +128,8 @@ jobs:
     runs-on: ${{ (matrix.pick == 'test_windows' && inputs.windows_runner) || fromJSON(needs.runners.outputs.plan || '{}')[matrix.pick] || matrix.os }}
     timeout-minutes: ${{ matrix.timeout || 20 }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
@@ -144,10 +144,10 @@ jobs:
       # against a test hub (tests/relay_test.ts and the TCP + token suites).
       - name: Rust toolchain (qutty-relay)
         if: runner.os == 'Windows'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Cache the relay's build
         if: runner.os == 'Windows'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: tools/qutty-relay
       - name: Build qutty-relay
@@ -179,14 +179,14 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
       - name: Rust toolchain (rustup, MSVC)
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: tools/qutty-relay
       - name: The recipe's prerequisites
@@ -234,8 +234,8 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
       - name: Clone Rullama next to Qutty
@@ -244,8 +244,8 @@ jobs:
           git clone https://github.com/Brainwires/rullama-framework.git ..\rullama-framework
           git -C ..\rullama-framework checkout 30458c1cd77e7252407f8aba03e7b0c8094d843d
       # rustup; Rullama's rust-toolchain.toml picks (and installs) its own Rust.
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: ../rullama-framework -> target
           key: rullama-audio-ffi-windows
@@ -266,8 +266,8 @@ jobs:
     runs-on: ${{ inputs.e2e_runner || fromJSON(needs.runners.outputs.plan || '{}').e2e || 'macos-15' }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
@@ -283,7 +283,7 @@ jobs:
           E2E_CPU_THROTTLE: ${{ inputs.cpu_throttle }}
       - name: Upload screenshots on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-screenshots
           path: tests/e2e/__screenshots__/
@@ -304,8 +304,8 @@ jobs:
     env:
       WINDOWS_E2E_SKIP: keyboard,launcher,motion,scaled_tiles,scm,tile_order,web_browser
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
@@ -326,7 +326,7 @@ jobs:
           E2E_REPEAT: ${{ inputs.repeat }}
       - name: Upload screenshots on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-screenshots-windows
           path: tests/e2e/__screenshots__/
@@ -395,11 +395,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Where the record goes
         shell: bash
         run: echo "QUTTY_WEB_TRAP_OUT=$RUNNER_TEMP/web-trap/${{ matrix.engine }}.json" >> "$GITHUB_ENV"
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
@@ -441,7 +441,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1 -Tests webtrap
       - name: Upload the record
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web-trap-${{ matrix.engine }}
           path: ${{ runner.temp }}/web-trap/
@@ -455,8 +455,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
@@ -478,7 +478,7 @@ jobs:
           exit $ok
       - name: Upload the records
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web-trap-chrome
           path: ${{ runner.temp }}/web-trap/
@@ -493,12 +493,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: web-trap-*
           path: web-trap
@@ -507,7 +507,7 @@ jobs:
           ls -la web-trap
           deno run --allow-read scripts/web-trap-report.ts web-trap/*.json > web-trap/report.md
           cat web-trap/report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web-trap-report
           path: web-trap/
@@ -524,8 +524,8 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
@@ -566,8 +566,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: ${{ env.DENO_VERSION }}
           cache: true
