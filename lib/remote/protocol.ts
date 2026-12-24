@@ -29,6 +29,17 @@ export interface PairedDevice {
   pairedAt: number;
   lastSeenAt: number;
   revoked?: boolean;
+  verifiedSignature?: boolean;
+}
+
+export interface PendingPairingDevice {
+  id: string;
+  name: string;
+  publicKeyB64: string;
+  sasCode: string;
+  scope: RemotePermissionScope;
+  requestedAt: number;
+  verifiedSignature: boolean;
 }
 
 export interface RemoteAuditEntry {
@@ -84,6 +95,9 @@ export interface PairingTicket {
   pairingUri: string;
   expiresAt: number;
   defaultScope: RemotePermissionScope;
+  relayUrl?: string;
+  relayRoomId?: string;
+  relaySecret?: string;
 }
 
 export interface RemoteHostStatus {
@@ -92,6 +106,7 @@ export interface RemoteHostStatus {
   pwaUrl?: string;
   hostPubB64?: string;
   devices: PairedDevice[];
+  pendingDevices?: PendingPairingDevice[];
   audit: RemoteAuditEntry[];
   activeTicket?: PairingTicket;
   relayConnected?: boolean;
@@ -124,18 +139,38 @@ export function checkScopePermission(
   return SCOPE_RANK[scope] >= SCOPE_RANK[ACTION_MIN_SCOPE[action]];
 }
 
+/** Parse a strict 4-octet IPv4 literal (`0..255`, no leading-zero ambiguity or hostname suffix). */
+export function parseStrictIpv4(
+  host: string,
+): [number, number, number, number] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const parts = [m[1], m[2], m[3], m[4]];
+  const octets: number[] = [];
+  for (const p of parts) {
+    if (p.length > 1 && p.startsWith("0")) return null;
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    octets.push(n);
+  }
+  return [octets[0], octets[1], octets[2], octets[3]];
+}
+
+const PRIVATE_DOMAIN_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:local|ts\.net|internal)$/;
+
 /** Check whether a host/IP belongs to localhost, RFC1918 LAN, or Tailscale CGNAT (100.64.0.0/10). */
 export function isPrivateOrTailscaleHost(hostname: string): boolean {
   const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (
-    h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "0.0.0.0" ||
-    h.endsWith(".local") || h.endsWith(".ts.net") || h.endsWith(".internal")
-  ) {
+  if (!h || h === "0.0.0.0" || h === "::") return false;
+  if (h === "localhost" || h === "::1" || PRIVATE_DOMAIN_RE.test(h)) {
     return true;
   }
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (!m) return false;
-  const [a, b] = [Number(m[1]), Number(m[2])];
+  const ip = parseStrictIpv4(h);
+  if (!ip) return false;
+  const [a, b] = ip;
+  if (a === 0) return false;
+  if (a === 127) return true;
   if (a === 10) return true;
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
@@ -229,12 +264,79 @@ export async function generateDeviceIdentity(): Promise<{
   }
 }
 
-/** Build a deep-link pairing URI that opens the Mobile PWA pre-filled with token & SAS code. */
+/** Sign the pairing challenge `(token + ":" + sasCode)` using a device private key. */
+export async function signPairingChallenge(opts: {
+  privateKey: CryptoKey;
+  algorithm: "Ed25519" | "ECDSA";
+  token: string;
+  sasCode: string;
+}): Promise<string> {
+  const payload = new TextEncoder().encode(`${opts.token}:${opts.sasCode}`);
+  const alg = opts.algorithm === "Ed25519"
+    ? { name: "Ed25519" }
+    : { name: "ECDSA", hash: "SHA-256" };
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(alg, opts.privateKey, payload),
+  );
+  return bytesToBase64Url(sig);
+}
+
+/** Verify a client device's Ed25519 (or ECDSA P-256) signature over `(token + ":" + sasCode)`. */
+export async function verifyPairingSignature(opts: {
+  publicKeyB64: string;
+  signatureB64: string;
+  token: string;
+  sasCode: string;
+  algorithm?: "Ed25519" | "ECDSA";
+}): Promise<boolean> {
+  try {
+    const rawPub = base64UrlToBytes(opts.publicKeyB64);
+    const sig = base64UrlToBytes(opts.signatureB64);
+    const payload = new TextEncoder().encode(`${opts.token}:${opts.sasCode}`);
+    const algName = opts.algorithm ??
+      (rawPub.length === 32 ? "Ed25519" : "ECDSA");
+    if (algName === "Ed25519") {
+      const pubKey = await crypto.subtle.importKey(
+        "raw",
+        rawPub as Uint8Array<ArrayBuffer>,
+        { name: "Ed25519" },
+        false,
+        ["verify"],
+      );
+      return await crypto.subtle.verify(
+        { name: "Ed25519" },
+        pubKey,
+        sig as Uint8Array<ArrayBuffer>,
+        payload,
+      );
+    }
+    const pubKey = await crypto.subtle.importKey(
+      "raw",
+      rawPub as Uint8Array<ArrayBuffer>,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+    return await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      pubKey,
+      sig as Uint8Array<ArrayBuffer>,
+      payload,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Build a deep-link pairing URI with credentials in the URL fragment (`#token=...`) so secrets never leak in logs or Referer headers. */
 export function buildPairingUri(opts: {
   hostUrl: string;
   token: string;
   hostPubB64: string;
   sasCode: string;
+  relayUrl?: string;
+  relayRoomId?: string;
+  relaySecret?: string;
 }): string {
   const base = opts.hostUrl.replace(/\/+$/, "");
   const params = new URLSearchParams({
@@ -242,7 +344,10 @@ export function buildPairingUri(opts: {
     pub: opts.hostPubB64,
     sas: opts.sasCode,
   });
-  return `${base}/remote?${params.toString()}`;
+  if (opts.relayUrl?.trim()) params.set("relay", opts.relayUrl.trim());
+  if (opts.relayRoomId?.trim()) params.set("room", opts.relayRoomId.trim());
+  if (opts.relaySecret?.trim()) params.set("secret", opts.relaySecret.trim());
+  return `${base}/remote#${params.toString()}`;
 }
 
 export function parsePairingUri(uri: string): {
@@ -250,18 +355,32 @@ export function parsePairingUri(uri: string): {
   token: string;
   hostPubB64: string;
   sasCode: string;
+  relayUrl?: string;
+  relayRoomId?: string;
+  relaySecret?: string;
 } | null {
   try {
     const u = new URL(uri.trim());
-    const token = u.searchParams.get("token");
-    const pub = u.searchParams.get("pub");
-    const sas = u.searchParams.get("sas");
+    const hashParams = u.hash.length > 1
+      ? new URLSearchParams(u.hash.slice(1))
+      : null;
+    const get = (k: string) =>
+      hashParams?.get(k) || u.searchParams.get(k) || "";
+    const token = get("token");
+    const pub = get("pub");
+    const sas = get("sas");
     if (!token || !pub || !sas || !/^\d{6}$/.test(sas)) return null;
+    const relayUrl = get("relay");
+    const relayRoomId = get("room");
+    const relaySecret = get("secret");
     return {
       hostUrl: `${u.protocol}//${u.host}`,
       token,
       hostPubB64: pub,
       sasCode: sas,
+      ...(relayUrl ? { relayUrl } : {}),
+      ...(relayRoomId ? { relayRoomId } : {}),
+      ...(relaySecret ? { relaySecret } : {}),
     };
   } catch {
     return null;

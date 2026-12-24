@@ -23,12 +23,87 @@ const LEADER_PEERS_STORAGE_KEY = "qutty.remote.leaderPeers.v1";
 
 export type PeerTransportKind = "lan" | "tailscale" | "webrtc-rtci";
 
+export interface RemotePendingApproval {
+  requestId: string;
+  toolName: string;
+  summary: string;
+  input?: Record<string, unknown>;
+}
+
 export interface RemotePeerTileSummary {
   id: string;
   title: string;
   kind: "terminal" | "coding" | "web" | "editor" | "other";
   status: "working" | "needs" | "review" | "idle";
   detail?: string;
+  harness?: string;
+  cwd?: string;
+  url?: string;
+  pendingApproval?: RemotePendingApproval;
+  lastLines?: string[];
+}
+
+export interface RemoteTileChatEntry {
+  id: string;
+  role: "user" | "assistant" | "tool" | "permission" | "notice" | "error";
+  text: string;
+  at?: number;
+  toolName?: string;
+  status?: string;
+  requestId?: string;
+}
+
+export interface RemoteTileSnapshot {
+  id: string;
+  title: string;
+  kind: "terminal" | "coding" | "web" | "editor" | "other";
+  status: "working" | "needs" | "review" | "idle";
+  harness?: string;
+  model?: string;
+  cwd?: string;
+  url?: string;
+  lines?: string[];
+  messages?: RemoteTileChatEntry[];
+  diffs?: string[];
+  pendingApprovals?: RemotePendingApproval[];
+  updatedAt: number;
+}
+
+export interface RemoteSpawnTileRequest {
+  kind: "terminal" | "coding" | "web" | "editor";
+  cwd?: string;
+  harness?: string;
+  model?: string;
+  command?: string;
+  profile?: string;
+  url?: string;
+  filePath?: string;
+}
+
+export type RemoteTileActionKind =
+  | "focus"
+  | "close"
+  | "minimize"
+  | "maximize"
+  | "interrupt"
+  | "write"
+  | "approve"
+  | "deny";
+
+export interface RemoteTileActionRequest {
+  tileId: string;
+  action: RemoteTileActionKind;
+  text?: string;
+  requestId?: string;
+  always?: boolean;
+  note?: string;
+}
+
+export interface RemoteTileApiRequest {
+  op: "list" | "inspect" | "call";
+  tileId?: string;
+  method?: string;
+  params?: Record<string, unknown>;
 }
 
 export interface RemoteMachinePeer {
@@ -44,6 +119,10 @@ export interface RemoteMachinePeer {
   /** Optional SSH alias or rtci-access device ID for 1-click desktop-to-desktop tile mount. */
   sshAlias?: string;
   rtciDeviceId?: string;
+  /** Optional E2EE relay transport details when controlling over an internet relay. */
+  relayUrl?: string;
+  relayRoomId?: string;
+  relaySecret?: string;
 }
 
 export interface SyncedWorkspaceBundle {
@@ -57,6 +136,111 @@ export interface SyncedWorkspaceBundle {
   triagePrefs?: TileTriagePrefs;
   schedules?: SchedulesState;
   voiceConv?: VoiceConversationConfig;
+}
+
+const ALLOWED_BUNDLE_KEYS = new Set([
+  "v",
+  "revision",
+  "updatedAt",
+  "leaderId",
+  "leaderName",
+  "spaces",
+  "envRegistry",
+  "triagePrefs",
+  "schedules",
+  "voiceConv",
+]);
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+/** Strictly validate and sanitize a `SyncedWorkspaceBundle` received over HTTP or relay. */
+export function parseSyncedWorkspaceBundle(
+  raw: unknown,
+): SyncedWorkspaceBundle | null {
+  if (!isPlainRecord(raw)) return null;
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_BUNDLE_KEYS.has(key)) return null;
+  }
+  if (raw.v !== 1) return null;
+  if (
+    typeof raw.revision !== "number" || !Number.isInteger(raw.revision) ||
+    raw.revision < 0 || raw.revision > 1_000_000_000
+  ) {
+    return null;
+  }
+  if (
+    typeof raw.updatedAt !== "number" || !Number.isFinite(raw.updatedAt) ||
+    raw.updatedAt < 0
+  ) {
+    return null;
+  }
+  if (
+    typeof raw.leaderId !== "string" || !raw.leaderId.trim() ||
+    raw.leaderId.length > 128
+  ) {
+    return null;
+  }
+  if (
+    typeof raw.leaderName !== "string" || !raw.leaderName.trim() ||
+    raw.leaderName.length > 128
+  ) {
+    return null;
+  }
+  if (raw.spaces !== undefined) {
+    if (
+      !isPlainRecord(raw.spaces) || !Array.isArray(raw.spaces.spaces) ||
+      (raw.spaces.activeSpaceId !== null &&
+        typeof raw.spaces.activeSpaceId !== "string")
+    ) {
+      return null;
+    }
+  }
+  if (raw.envRegistry !== undefined && !isPlainRecord(raw.envRegistry)) {
+    return null;
+  }
+  if (raw.triagePrefs !== undefined) {
+    if (
+      !isPlainRecord(raw.triagePrefs) ||
+      !Array.isArray(raw.triagePrefs.mutedTiles) ||
+      !isPlainRecord(raw.triagePrefs.snoozedUntil)
+    ) {
+      return null;
+    }
+  }
+  if (raw.schedules !== undefined) {
+    if (!isPlainRecord(raw.schedules) || !Array.isArray(raw.schedules.tasks)) {
+      return null;
+    }
+  }
+  if (raw.voiceConv !== undefined && !isPlainRecord(raw.voiceConv)) {
+    return null;
+  }
+  return {
+    v: 1,
+    revision: raw.revision,
+    updatedAt: raw.updatedAt,
+    leaderId: raw.leaderId.trim(),
+    leaderName: raw.leaderName.trim(),
+    ...(raw.spaces !== undefined
+      ? { spaces: raw.spaces as unknown as SpacesState }
+      : {}),
+    ...(raw.envRegistry !== undefined
+      ? { envRegistry: raw.envRegistry as unknown as EnvironmentRegistry }
+      : {}),
+    ...(raw.triagePrefs !== undefined
+      ? { triagePrefs: raw.triagePrefs as unknown as TileTriagePrefs }
+      : {}),
+    ...(raw.schedules !== undefined
+      ? { schedules: raw.schedules as unknown as SchedulesState }
+      : {}),
+    ...(raw.voiceConv !== undefined
+      ? { voiceConv: raw.voiceConv as unknown as VoiceConversationConfig }
+      : {}),
+  };
 }
 
 /**

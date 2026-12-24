@@ -17,12 +17,18 @@ import {
   promotePeerToLeader,
   type RemoteMachinePeer,
   type RemotePeerTileSummary,
+  type RemoteSpawnTileRequest,
+  type RemoteTileActionKind,
+  type RemoteTileSnapshot,
   removeMachinePeer,
   summarizeFleetPeers,
   type SyncedWorkspaceBundle,
   upsertMachinePeer,
 } from "../lib/remote/hub-sync.ts";
-import type { AgentToolsClient } from "../lib/agent/tools-client.ts";
+import type {
+  AgentToolsClient,
+  RemoteRelayTransport,
+} from "../lib/agent/tools-client.ts";
 import type { RemoteTakeoverClient } from "../lib/pty-client.ts";
 import type { PtydAttachMode } from "../lib/ptyd/protocol.ts";
 import type { RemoteHostSession } from "../lib/ptyd/remote-takeover.ts";
@@ -82,11 +88,56 @@ export function RemoteModal(props: {
   const [inspectedTiles, setInspectedTiles] = useState<RemotePeerTileSummary[]>(
     [],
   );
+  const [selectedTileId, setSelectedTileId] = useState<string | null>(null);
+  const [tileSnapshot, setTileSnapshot] = useState<RemoteTileSnapshot | null>(
+    null,
+  );
   const [remotePromptText, setRemotePromptText] = useState("");
+  const [spawnKind, setSpawnKind] = useState<"terminal" | "coding" | "web">(
+    "coding",
+  );
+  const [spawnHarness, setSpawnHarness] = useState("claude");
+  const [spawnCwd, setSpawnCwd] = useState("");
+  const [spawnUrl, setSpawnUrl] = useState("");
+  const [peerRelayUrl, setPeerRelayUrl] = useState("");
+  const [peerRelayRoom, setPeerRelayRoom] = useState("");
+  const [peerRelaySecret, setPeerRelaySecret] = useState("");
 
   useEffect(() => {
     void props.agentTools?.remoteHostStatus?.().then(setStatus, () => {});
   }, [props.agentTools]);
+
+  // Poll host status while waiting for mobile SAS pairing confirmations.
+  useEffect(() => {
+    if (
+      !status?.running ||
+      (!status.activeTicket && !(status.pendingDevices?.length))
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      void props.agentTools?.remoteHostStatus?.().then(setStatus, () => {});
+    }, 2_000);
+    return () => clearInterval(timer);
+  }, [
+    props.agentTools,
+    status?.running,
+    Boolean(status?.activeTicket),
+    status?.pendingDevices?.length ?? 0,
+  ]);
+
+  const relayForPeer = (
+    peer: RemoteMachinePeer,
+  ): RemoteRelayTransport | undefined => {
+    if (peer.relayUrl && peer.relayRoomId && peer.relaySecret) {
+      return {
+        relayUrl: peer.relayUrl,
+        roomId: peer.relayRoomId,
+        relaySecret: peer.relaySecret,
+      };
+    }
+    return undefined;
+  };
 
   const startHost = async () => {
     if (!props.agentTools?.remoteHostStart) return;
@@ -134,6 +185,30 @@ export function RemoteModal(props: {
     if (!props.agentTools?.remoteHostRevokeDevice) return;
     const st = await props.agentTools.remoteHostRevokeDevice(deviceId);
     setStatus(st);
+  };
+
+  const confirmPending = async (deviceId: string) => {
+    if (!props.agentTools?.remoteHostConfirmDevice) return;
+    setBusy(true);
+    try {
+      const st = await props.agentTools.remoteHostConfirmDevice(deviceId);
+      setStatus(st);
+      setNotice("Confirmed device SAS pairing ✓");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rejectPending = async (deviceId: string) => {
+    if (!props.agentTools?.remoteHostRejectDevice) return;
+    setBusy(true);
+    try {
+      const st = await props.agentTools.remoteHostRejectDevice(deviceId);
+      setStatus(st);
+      setNotice("Rejected pending pairing request.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const connectRelayNow = async () => {
@@ -186,10 +261,12 @@ export function RemoteModal(props: {
     setBusy(true);
     setNotice(null);
     try {
+      const relay = relayForPeer(peer);
       const res = await props.agentTools.remoteListPeerTiles({
         peerUrl: peer.endpoint,
         bearerToken,
         allowLanHttp: draft.allowLanHttp,
+        ...(relay ? { relay } : {}),
       });
       if (!res.ok) {
         setNotice(res.error ?? "Could not fetch peer tiles.");
@@ -197,6 +274,13 @@ export function RemoteModal(props: {
       }
       setInspectedPeerId(peer.id);
       setInspectedTiles(res.tiles ?? []);
+      if (
+        selectedTileId &&
+        !(res.tiles ?? []).some((t) => t.id === selectedTileId)
+      ) {
+        setSelectedTileId(null);
+        setTileSnapshot(null);
+      }
       setNotice(
         `Loaded ${(res.tiles ?? []).length} tiles from ${
           res.machineName ?? peer.name
@@ -207,40 +291,166 @@ export function RemoteModal(props: {
     }
   };
 
-  const promptPeerTile = async (peer: RemoteMachinePeer, tileId: string) => {
-    if (
-      !props.agentTools?.remoteSendPeerPrompt || !remotePromptText.trim()
-    ) return;
+  const loadTileSnapshot = async (peer: RemoteMachinePeer, tileId: string) => {
+    if (!props.agentTools?.remotePeerTileSnapshot) return;
+    setSelectedTileId(tileId);
+    setBusy(true);
+    try {
+      const relay = relayForPeer(peer);
+      const res = await props.agentTools.remotePeerTileSnapshot({
+        peerUrl: peer.endpoint,
+        bearerToken,
+        tileId,
+        allowLanHttp: draft.allowLanHttp,
+        ...(relay ? { relay } : {}),
+      });
+      if (!res.ok || !res.snapshot) {
+        setNotice(res.error ?? "Could not fetch tile snapshot.");
+        return;
+      }
+      setTileSnapshot(res.snapshot);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runPeerTileAction = async (
+    peer: RemoteMachinePeer,
+    tileId: string,
+    action: RemoteTileActionKind,
+    extra?: { text?: string; requestId?: string; always?: boolean },
+  ) => {
+    if (!props.agentTools?.remotePeerTileAction) return;
+    setBusy(true);
+    try {
+      const relay = relayForPeer(peer);
+      const res = await props.agentTools.remotePeerTileAction({
+        peerUrl: peer.endpoint,
+        bearerToken,
+        request: { tileId, action, ...extra },
+        allowLanHttp: draft.allowLanHttp,
+        ...(relay ? { relay } : {}),
+      });
+      if (res.ok) {
+        setNotice(`Executed '${action}' on ${peer.name} / ${tileId} ✓`);
+        if (action === "close") {
+          setSelectedTileId(null);
+          setTileSnapshot(null);
+        }
+        await inspectPeerTiles(peer);
+        if (action !== "close" && selectedTileId === tileId) {
+          await loadTileSnapshot(peer, tileId);
+        }
+      } else {
+        setNotice(res.error ?? `Action '${action}' failed.`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const spawnRemoteTile = async (peer: RemoteMachinePeer) => {
+    if (!props.agentTools?.remoteSpawnPeerTile) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const req: RemoteSpawnTileRequest = {
+        kind: spawnKind,
+        ...(spawnKind === "coding"
+          ? {
+            harness: spawnHarness,
+            ...(spawnCwd.trim() ? { cwd: spawnCwd.trim() } : {}),
+          }
+          : {}),
+        ...(spawnKind === "terminal" && spawnCwd.trim()
+          ? { cwd: spawnCwd.trim() }
+          : {}),
+        ...(spawnKind === "web" && spawnUrl.trim()
+          ? { url: spawnUrl.trim() }
+          : {}),
+      };
+      const relay = relayForPeer(peer);
+      const res = await props.agentTools.remoteSpawnPeerTile({
+        peerUrl: peer.endpoint,
+        bearerToken,
+        request: req,
+        allowLanHttp: draft.allowLanHttp,
+        ...(relay ? { relay } : {}),
+      });
+      if (res.ok) {
+        setNotice(
+          `Spawned ${spawnKind} tile${
+            res.tileId ? ` (${res.tileId})` : ""
+          } on ${peer.name} ✓`,
+        );
+        await inspectPeerTiles(peer);
+      } else {
+        setNotice(res.error ?? "Failed to spawn remote tile.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const promptPeerTile = async (
+    peer: RemoteMachinePeer,
+    tile: RemotePeerTileSummary,
+  ) => {
+    if (!remotePromptText.trim()) return;
+    if (tile.kind !== "coding" && props.agentTools?.remotePeerTileAction) {
+      await runPeerTileAction(peer, tile.id, "write", {
+        text: `${remotePromptText}\r`,
+      });
+      setRemotePromptText("");
+      return;
+    }
+    if (!props.agentTools?.remoteSendPeerPrompt) return;
+    const relay = relayForPeer(peer);
     const res = await props.agentTools.remoteSendPeerPrompt({
       peerUrl: peer.endpoint,
       bearerToken,
-      tileId,
+      tileId: tile.id,
       text: remotePromptText,
       allowLanHttp: draft.allowLanHttp,
+      ...(relay ? { relay } : {}),
     });
     if (res.ok) {
-      setNotice(`Sent prompt to ${peer.name} / ${tileId} ✓`);
+      setNotice(`Sent prompt to ${peer.name} / ${tile.id} ✓`);
       setRemotePromptText("");
+      if (selectedTileId === tile.id) {
+        await loadTileSnapshot(peer, tile.id);
+      }
     } else {
       setNotice(res.error ?? "Failed to send remote prompt.");
     }
   };
 
   const addPeer = () => {
-    if (!peerName.trim() || !peerEndpoint.trim()) return;
+    if (
+      !peerName.trim() ||
+      (!peerEndpoint.trim() && peerTransport !== "webrtc-rtci")
+    ) return;
     props.onChangePeers(upsertMachinePeer(props.peers, {
       name: peerName,
       os: "macos",
-      endpoint: peerEndpoint,
+      endpoint: peerEndpoint.trim() || peerRelayUrl.trim(),
       transport: peerTransport,
       online: true,
       isLeader: props.peers.length === 0,
       tiles: [],
       ...(peerSsh.trim() ? { sshAlias: peerSsh.trim() } : {}),
+      ...(peerRelayUrl.trim() ? { relayUrl: peerRelayUrl.trim() } : {}),
+      ...(peerRelayRoom.trim() ? { relayRoomId: peerRelayRoom.trim() } : {}),
+      ...(peerRelaySecret.trim()
+        ? { relaySecret: peerRelaySecret.trim() }
+        : {}),
     }));
     setPeerName("");
     setPeerEndpoint("");
     setPeerSsh("");
+    setPeerRelayUrl("");
+    setPeerRelayRoom("");
+    setPeerRelaySecret("");
   };
 
   const relayValid = !draft.relayUrl.trim() || isValidRelayUrl(draft.relayUrl);
@@ -476,6 +686,50 @@ export function RemoteModal(props: {
                 }}
               />
             </div>
+
+            {status?.pendingDevices && status.pendingDevices.length > 0 && (
+              <div
+                class="agent-inbox-card"
+                data-testid="remote-pending-sas-card"
+              >
+                <strong>
+                  Pending SAS Confirmation ({status.pendingDevices.length})
+                </strong>
+                <div class="agent-dim">
+                  Verify the 6-digit SAS code matches the pairing device before
+                  approving access.
+                </div>
+                {status.pendingDevices.map((pd) => (
+                  <div class="agent-env-row" key={pd.id}>
+                    <strong>{pd.name}</strong>
+                    <span class="agent-env-badge">SAS: {pd.sasCode}</span>
+                    <span class="agent-env-badge">{pd.scope}</span>
+                    {pd.verifiedSignature && (
+                      <span class="agent-env-badge is-ok">Ed25519 ✓</span>
+                    )}
+                    <span class="agent-changes-spacer" />
+                    <button
+                      type="button"
+                      class="btn-primary agent-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void confirmPending(pd.id)}
+                    >
+                      Confirm SAS
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-quiet agent-btn is-danger"
+                      disabled={busy}
+                      onClick={() =>
+                        void rejectPending(pd.id)}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {status && status.devices.length > 0 && (
               <div class="agent-env-list">
@@ -721,6 +975,37 @@ export function RemoteModal(props: {
                 Add Machine
               </button>
             </div>
+            {peerTransport === "webrtc-rtci" && (
+              <div class="agent-env-form">
+                <input
+                  type="url"
+                  placeholder="E2EE Relay URL (wss://relay…)"
+                  value={peerRelayUrl}
+                  onInput={(e) =>
+                    setPeerRelayUrl(
+                      (e.currentTarget as HTMLInputElement).value,
+                    )}
+                />
+                <input
+                  type="text"
+                  placeholder="Relay Room ID"
+                  value={peerRelayRoom}
+                  onInput={(e) =>
+                    setPeerRelayRoom(
+                      (e.currentTarget as HTMLInputElement).value,
+                    )}
+                />
+                <input
+                  type="password"
+                  placeholder="Relay E2EE Secret"
+                  value={peerRelaySecret}
+                  onInput={(e) =>
+                    setPeerRelaySecret(
+                      (e.currentTarget as HTMLInputElement).value,
+                    )}
+                />
+              </div>
+            )}
 
             <div class="agent-env-list">
               {props.peers.map((p) => (
@@ -873,49 +1158,331 @@ export function RemoteModal(props: {
               );
             })()}
 
-            {inspectedPeerId && (
-              <div class="agent-inbox-card" data-testid="remote-peer-tiles">
-                <strong>
-                  Live Peer Tiles ({inspectedTiles.length})
-                </strong>
-                {inspectedTiles.length === 0 && (
-                  <div class="agent-dim">No active tiles on this peer.</div>
-                )}
-                <div class="agent-env-form">
-                  <input
-                    type="text"
-                    placeholder="Quick prompt to send to a remote tile…"
-                    value={remotePromptText}
-                    onInput={(e) =>
-                      setRemotePromptText(
-                        (e.currentTarget as HTMLInputElement).value,
+            {inspectedPeerId && (() => {
+              const peer = props.peers.find((p) => p.id === inspectedPeerId);
+              if (!peer) return null;
+              const statusLabel = (s: RemotePeerTileSummary["status"]) =>
+                s === "working"
+                  ? "Running"
+                  : s === "needs"
+                  ? "Waiting for Approval"
+                  : s === "review"
+                  ? "Review"
+                  : "Idle";
+              const selectedTile = inspectedTiles.find((t) =>
+                t.id === selectedTileId
+              );
+              const pendingApprovals = tileSnapshot?.pendingApprovals?.length
+                ? tileSnapshot.pendingApprovals
+                : selectedTile?.pendingApproval
+                ? [selectedTile.pendingApproval]
+                : [];
+              return (
+                <div class="agent-inbox-card" data-testid="remote-peer-tiles">
+                  <div class="agent-inbox-card-top">
+                    <strong>
+                      {peer.name} · Remote Tiles ({inspectedTiles.length})
+                    </strong>
+                    <span class="agent-changes-spacer" />
+                    <button
+                      type="button"
+                      class="btn-quiet agent-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void inspectPeerTiles(peer)}
+                    >
+                      Refresh
+                    </button>
+                  </div>
+
+                  {props.agentTools?.remoteSpawnPeerTile && (
+                    <div
+                      class="agent-env-form"
+                      data-testid="remote-spawn-tile-form"
+                    >
+                      <select
+                        value={spawnKind}
+                        onChange={(e) =>
+                          setSpawnKind(
+                            (e.currentTarget as HTMLSelectElement).value as
+                              | "terminal"
+                              | "coding"
+                              | "web",
+                          )}
+                      >
+                        <option value="coding">Coding Agent</option>
+                        <option value="terminal">Terminal</option>
+                        <option value="web">Web Tile</option>
+                      </select>
+                      {spawnKind === "coding" && (
+                        <select
+                          value={spawnHarness}
+                          onChange={(e) =>
+                            setSpawnHarness(
+                              (e.currentTarget as HTMLSelectElement).value,
+                            )}
+                        >
+                          <option value="claude">Claude Code</option>
+                          <option value="codex">Codex</option>
+                          <option value="acp">ACP Agent</option>
+                          <option value="ollama">Ollama</option>
+                        </select>
                       )}
-                  />
-                </div>
-                {inspectedTiles.map((t) => {
-                  const peer = props.peers.find((p) =>
-                    p.id === inspectedPeerId
-                  );
-                  return (
+                      {spawnKind !== "web"
+                        ? (
+                          <input
+                            type="text"
+                            placeholder="Remote folder (optional, e.g. ~/src/app)"
+                            value={spawnCwd}
+                            onInput={(e) =>
+                              setSpawnCwd(
+                                (e.currentTarget as HTMLInputElement).value,
+                              )}
+                          />
+                        )
+                        : (
+                          <input
+                            type="url"
+                            placeholder="URL (https://…)"
+                            value={spawnUrl}
+                            onInput={(e) =>
+                              setSpawnUrl(
+                                (e.currentTarget as HTMLInputElement).value,
+                              )}
+                          />
+                        )}
+                      <button
+                        type="button"
+                        class="btn-primary agent-btn"
+                        disabled={busy}
+                        onClick={() => void spawnRemoteTile(peer)}
+                      >
+                        + Spawn Tile
+                      </button>
+                    </div>
+                  )}
+
+                  {inspectedTiles.length === 0 && (
+                    <div class="agent-dim">No active tiles on this peer.</div>
+                  )}
+
+                  {inspectedTiles.map((t) => (
                     <div class="agent-env-row" key={t.id}>
                       <strong>{t.title}</strong>
-                      <span class="agent-env-badge">{t.status}</span>
+                      <span class="agent-env-badge">{t.kind}</span>
+                      <span
+                        class={`agent-env-badge${
+                          t.status === "working" ? " is-ok" : ""
+                        }`}
+                      >
+                        {statusLabel(t.status)}
+                      </span>
+                      {t.harness && <span class="agent-dim">{t.harness}</span>}
                       <span class="agent-changes-spacer" />
-                      {peer && (
+                      {t.pendingApproval && (
+                        <>
+                          <button
+                            type="button"
+                            class="btn-primary agent-btn"
+                            disabled={busy}
+                            onClick={() =>
+                              void runPeerTileAction(peer, t.id, "approve", {
+                                requestId: t.pendingApproval!.requestId,
+                              })}
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            class="agent-link-btn is-danger"
+                            disabled={busy}
+                            onClick={() =>
+                              void runPeerTileAction(peer, t.id, "deny", {
+                                requestId: t.pendingApproval!.requestId,
+                              })}
+                          >
+                            Deny
+                          </button>
+                        </>
+                      )}
+                      {props.agentTools?.remotePeerTileSnapshot && (
                         <button
                           type="button"
                           class="agent-link-btn"
-                          disabled={!remotePromptText.trim()}
-                          onClick={() => void promptPeerTile(peer, t.id)}
+                          onClick={() => void loadTileSnapshot(peer, t.id)}
                         >
-                          Send Prompt
+                          {selectedTileId === t.id ? "Inspecting" : "Inspect"}
                         </button>
                       )}
+                      {props.agentTools?.remotePeerTileAction && (
+                        <>
+                          <button
+                            type="button"
+                            class="agent-link-btn"
+                            onClick={() =>
+                              void runPeerTileAction(peer, t.id, "focus")}
+                          >
+                            Focus
+                          </button>
+                          <button
+                            type="button"
+                            class="agent-link-btn"
+                            onClick={() =>
+                              void runPeerTileAction(peer, t.id, "interrupt")}
+                          >
+                            Interrupt
+                          </button>
+                          <button
+                            type="button"
+                            class="agent-link-btn is-danger"
+                            onClick={() =>
+                              void runPeerTileAction(peer, t.id, "close")}
+                          >
+                            Close
+                          </button>
+                        </>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                  ))}
+
+                  {selectedTileId && tileSnapshot && (
+                    <div
+                      class="agent-inbox-card"
+                      data-testid="remote-tile-inspector"
+                    >
+                      <div class="agent-inbox-card-top">
+                        <strong>
+                          Live Inspector · {tileSnapshot.title} (
+                          {tileSnapshot.kind})
+                        </strong>
+                        {tileSnapshot.cwd && (
+                          <code class="agent-dim">{tileSnapshot.cwd}</code>
+                        )}
+                        <span class="agent-changes-spacer" />
+                        <button
+                          type="button"
+                          class="btn-quiet agent-btn"
+                          disabled={busy}
+                          onClick={() =>
+                            void loadTileSnapshot(peer, selectedTileId)}
+                        >
+                          Refresh Snapshot
+                        </button>
+                      </div>
+
+                      {pendingApprovals.map((pa) => (
+                        <div class="agent-env-row" key={pa.requestId}>
+                          <strong>Approval Needed: {pa.toolName}</strong>
+                          <code class="agent-dim">{pa.summary}</code>
+                          <span class="agent-changes-spacer" />
+                          <button
+                            type="button"
+                            class="btn-primary agent-btn"
+                            disabled={busy}
+                            onClick={() =>
+                              void runPeerTileAction(
+                                peer,
+                                selectedTileId,
+                                "approve",
+                                { requestId: pa.requestId },
+                              )}
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-quiet agent-btn"
+                            disabled={busy}
+                            onClick={() =>
+                              void runPeerTileAction(
+                                peer,
+                                selectedTileId,
+                                "approve",
+                                { requestId: pa.requestId, always: true },
+                              )}
+                          >
+                            Always
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-quiet agent-btn is-danger"
+                            disabled={busy}
+                            onClick={() =>
+                              void runPeerTileAction(
+                                peer,
+                                selectedTileId,
+                                "deny",
+                                { requestId: pa.requestId },
+                              )}
+                          >
+                            Deny
+                          </button>
+                        </div>
+                      ))}
+
+                      {tileSnapshot.url && (
+                        <div class="agent-dim">URL: {tileSnapshot.url}</div>
+                      )}
+                      {tileSnapshot.diffs && tileSnapshot.diffs.length > 0 && (
+                        <div class="agent-dim">
+                          Edited files: {tileSnapshot.diffs.join(", ")}
+                        </div>
+                      )}
+                      {tileSnapshot.messages &&
+                          tileSnapshot.messages.length > 0
+                        ? (
+                          <div class="agent-env-list">
+                            {tileSnapshot.messages.slice(-8).map((m) => (
+                              <div class="agent-dim" key={m.id}>
+                                <strong>[{m.role}]</strong> {m.text}
+                              </div>
+                            ))}
+                          </div>
+                        )
+                        : tileSnapshot.lines && tileSnapshot.lines.length > 0
+                        ? (
+                          <code class="agent-dim">
+                            {tileSnapshot.lines.slice(-12).join("\n")}
+                          </code>
+                        )
+                        : (
+                          <div class="agent-dim">
+                            No recent output captured yet.
+                          </div>
+                        )}
+
+                      <div class="agent-env-form">
+                        <input
+                          type="text"
+                          placeholder={tileSnapshot.kind === "coding"
+                            ? "Send prompt to remote Coding agent…"
+                            : "Send input line to remote terminal (full scope)…"}
+                          value={remotePromptText}
+                          onInput={(e) =>
+                            setRemotePromptText(
+                              (e.currentTarget as HTMLInputElement).value,
+                            )}
+                        />
+                        <button
+                          type="button"
+                          class="btn-primary agent-btn"
+                          disabled={busy || !remotePromptText.trim()}
+                          onClick={() => {
+                            if (selectedTile) {
+                              void promptPeerTile(peer, selectedTile);
+                            }
+                          }}
+                        >
+                          {tileSnapshot.kind === "coding"
+                            ? "Send Prompt"
+                            : "Send Input"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div class="agent-env-form">
               <input

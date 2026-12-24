@@ -185,6 +185,15 @@ import {
 import { sharedRagStore } from "./rag.ts";
 import { sharedMcpAuditStore } from "./mcp-sync.ts";
 import { setRemoteHubBridge } from "./qutty-remote.ts";
+import { sharedTileApiServer } from "./tile-api.ts";
+import type {
+  RemotePeerTileSummary,
+  RemotePendingApproval,
+  RemoteSpawnTileRequest,
+  RemoteTileActionRequest,
+  RemoteTileChatEntry,
+  RemoteTileSnapshot,
+} from "../lib/remote/hub-sync.ts";
 import {
   claudeHooksSettings,
   claudeMcpConfig,
@@ -787,18 +796,7 @@ export class HubService {
     this.#appSupportDir = opts.appSupportDir;
     this.#loadSharedContext();
     setRemoteHubBridge({
-      listTiles: () =>
-        this.core.snapshot().tiles.map((t) => ({
-          id: t.id,
-          title: t.name || t.id,
-          kind: this.agents.has(t.id) ? "coding" : "terminal",
-          status: t.status === "waiting"
-            ? "needs"
-            : t.status === "busy"
-            ? "working"
-            : "idle",
-          ...(t.harness ? { detail: t.harness } : {}),
-        })),
+      listTiles: () => this.#remoteListTiles(),
       sendPrompt: async (tileId, text) => {
         if (this.agents.has(tileId)) {
           return this.agents.send(tileId, { text });
@@ -809,6 +807,20 @@ export class HubService {
         } catch {
           return false;
         }
+      },
+      getTileSnapshot: (tileId) => this.#remoteTileSnapshot(tileId),
+      spawnTile: (req) => this.#remoteSpawnTile(req),
+      tileAction: (req) => this.#remoteTileAction(req),
+      callTileApi: (op, args) => this.#remoteCallTileApi(op, args),
+      subscribeTileUpdates: (cb) => {
+        const unsubAgents = this.agents.onUpdate((id) => cb(id));
+        const unsubEvents = this.core.events.subscribe((ev) => {
+          cb("tileId" in ev ? ev.tileId : undefined);
+        });
+        return () => {
+          unsubAgents();
+          unsubEvents();
+        };
       },
     });
     this.#foreground = opts.foreground ??
@@ -830,6 +842,416 @@ export class HubService {
     }, (id) => this.#manifests.sources.get(id));
     void this.refreshIntegration();
     void this.reloadDetection();
+  }
+
+  #remotePendingApprovals(tileId: string): RemotePendingApproval[] {
+    const snap = this.agents.snapshot(tileId);
+    if (!snap || snap.transcript.asking.length === 0) return [];
+    const askingSet = new Set(snap.transcript.asking);
+    const out: RemotePendingApproval[] = [];
+    for (const row of snap.transcript.rows) {
+      if (row.type === "permission" && askingSet.has(row.id)) {
+        let summary = row.toolName;
+        try {
+          const argStr = JSON.stringify(row.input);
+          if (argStr && argStr !== "{}") {
+            summary = `${row.toolName}(${argStr.slice(0, 140)})`;
+          }
+        } catch { /* ignore */ }
+        out.push({
+          requestId: row.id,
+          toolName: row.toolName,
+          summary,
+          input: row.input,
+        });
+      }
+    }
+    return out;
+  }
+
+  #remoteListTiles(): RemotePeerTileSummary[] {
+    const out: RemotePeerTileSummary[] = [];
+    const seen = new Set<string>();
+    for (const t of this.core.snapshot().tiles) {
+      seen.add(t.id);
+      const isCoding = this.agents.has(t.id);
+      const kind: RemotePeerTileSummary["kind"] = t.kind === "web"
+        ? "web"
+        : isCoding
+        ? "coding"
+        : "terminal";
+      const agentSnap = isCoding ? this.agents.snapshot(t.id) : undefined;
+      const pending = isCoding
+        ? this.#remotePendingApprovals(t.id)[0]
+        : undefined;
+      const lastLines = isCoding
+        ? this.agents.screen(t.id, 6)?.filter((l) => l.trim().length > 0).slice(
+          -4,
+        )
+        : undefined;
+      const harness = t.harness ?? agentSnap?.spec.agent;
+      const cwd = t.cwd ?? agentSnap?.spec.cwd;
+      out.push({
+        id: t.id,
+        title: t.label || t.name || t.id,
+        kind,
+        status: t.status === "waiting"
+          ? "needs"
+          : t.status === "busy"
+          ? "working"
+          : "idle",
+        ...(t.note || harness ? { detail: t.note ?? harness } : {}),
+        ...(harness ? { harness } : {}),
+        ...(cwd ? { cwd } : {}),
+        ...(t.url ? { url: t.url } : {}),
+        ...(pending ? { pendingApproval: pending } : {}),
+        ...(lastLines && lastLines.length > 0 ? { lastLines } : {}),
+      });
+    }
+    for (const live of sharedTileApiServer().listTiles()) {
+      if (seen.has(live.id)) continue;
+      seen.add(live.id);
+      const kind: RemotePeerTileSummary["kind"] = live.kind === "agent"
+        ? "coding"
+        : live.kind === "web"
+        ? "web"
+        : live.kind === "editor"
+        ? "editor"
+        : live.kind === "terminal"
+        ? "terminal"
+        : "other";
+      out.push({
+        id: live.id,
+        title: live.title || live.id,
+        kind,
+        status: live.agentStatus === "waiting"
+          ? "needs"
+          : live.agentStatus === "busy"
+          ? "working"
+          : "idle",
+        ...(live.agent ? { harness: live.agent, detail: live.agent } : {}),
+        ...(live.cwd ? { cwd: live.cwd } : {}),
+        ...(live.url ? { url: live.url } : {}),
+      });
+    }
+    return out;
+  }
+
+  async #remoteTileSnapshot(
+    tileId: string,
+  ): Promise<RemoteTileSnapshot | null> {
+    const tile = this.core.registry.get(tileId) ??
+      this.core.registry.resolve(tileId);
+    if (tile) {
+      const status: RemoteTileSnapshot["status"] = tile.status === "waiting"
+        ? "needs"
+        : tile.status === "busy"
+        ? "working"
+        : "idle";
+      if (this.agents.has(tile.id)) {
+        const agentSnap = this.agents.snapshot(tile.id);
+        const messages: RemoteTileChatEntry[] = [];
+        const diffs = new Set<string>();
+        for (const row of (agentSnap?.transcript.rows ?? []).slice(-40)) {
+          if (row.type === "user") {
+            messages.push({
+              id: row.id,
+              role: "user",
+              text: row.text.slice(0, 1200),
+              at: row.at,
+            });
+          } else if (row.type === "text") {
+            messages.push({
+              id: row.id,
+              role: "assistant",
+              text: row.text.slice(0, 1600),
+              at: row.at,
+            });
+          } else if (row.type === "tool") {
+            const p = row.input && typeof row.input.file_path === "string"
+              ? row.input.file_path
+              : row.input && typeof row.input.path === "string"
+              ? row.input.path
+              : undefined;
+            if (
+              p &&
+              /edit|write|patch|create|modify/i.test(row.name)
+            ) {
+              diffs.add(p);
+            }
+            messages.push({
+              id: row.id,
+              role: "tool",
+              toolName: row.name,
+              status: row.status,
+              text: (row.result ?? row.name).slice(0, 400),
+              at: row.at,
+            });
+          } else if (row.type === "permission") {
+            messages.push({
+              id: row.id,
+              role: "permission",
+              toolName: row.toolName,
+              requestId: row.id,
+              status: row.decision ?? "pending",
+              text: `${row.toolName}: ${
+                JSON.stringify(row.input ?? {}).slice(0, 240)
+              }`,
+              at: row.at,
+            });
+          } else if (row.type === "error") {
+            messages.push({
+              id: row.id,
+              role: "error",
+              text: row.text.slice(0, 600),
+              at: row.at,
+            });
+          } else if (row.type === "notice") {
+            messages.push({
+              id: row.id,
+              role: "notice",
+              text: row.text.slice(0, 400),
+              at: row.at,
+            });
+          }
+        }
+        const pendingApprovals = this.#remotePendingApprovals(tile.id);
+        const lines = this.agents.screen(tile.id, 80);
+        return {
+          id: tile.id,
+          title: tile.label || tile.name || tile.id,
+          kind: "coding",
+          status,
+          ...(tile.harness || agentSnap?.spec.agent
+            ? { harness: tile.harness ?? agentSnap?.spec.agent }
+            : {}),
+          ...(agentSnap?.transcript.model ?? agentSnap?.spec.model
+            ? { model: agentSnap?.transcript.model ?? agentSnap?.spec.model }
+            : {}),
+          ...(tile.cwd ?? agentSnap?.spec.cwd
+            ? { cwd: tile.cwd ?? agentSnap?.spec.cwd }
+            : {}),
+          ...(lines ? { lines } : {}),
+          messages,
+          ...(diffs.size > 0 ? { diffs: [...diffs] } : {}),
+          pendingApprovals,
+          updatedAt: Date.now(),
+        };
+      }
+      if (tile.kind === "web") {
+        return {
+          id: tile.id,
+          title: tile.label || tile.name || tile.id,
+          kind: "web",
+          status,
+          ...(tile.url ? { url: tile.url } : {}),
+          updatedAt: Date.now(),
+        };
+      }
+      let lines: string[] = [];
+      const mirror = this.#mirrors.get(tile.id);
+      if (mirror) {
+        try {
+          const page = await mirror.scrollback({ lines: 120 });
+          lines = page.lines.map((l) => l.text);
+        } catch {
+          try {
+            lines = await mirror.screen();
+          } catch { /* ignore */ }
+        }
+      }
+      return {
+        id: tile.id,
+        title: tile.label || tile.name || tile.id,
+        kind: "terminal",
+        status,
+        ...(tile.harness ? { harness: tile.harness } : {}),
+        ...(tile.cwd ? { cwd: tile.cwd } : {}),
+        lines,
+        updatedAt: Date.now(),
+      };
+    }
+    const live = sharedTileApiServer().listTiles().find((t) => t.id === tileId);
+    if (!live) return null;
+    return {
+      id: live.id,
+      title: live.title || live.id,
+      kind: live.kind === "agent"
+        ? "coding"
+        : live.kind === "web"
+        ? "web"
+        : live.kind === "editor"
+        ? "editor"
+        : live.kind === "terminal"
+        ? "terminal"
+        : "other",
+      status: live.agentStatus === "waiting"
+        ? "needs"
+        : live.agentStatus === "busy"
+        ? "working"
+        : "idle",
+      ...(live.agent ? { harness: live.agent } : {}),
+      ...(live.cwd ? { cwd: live.cwd } : {}),
+      ...(live.url ? { url: live.url } : {}),
+      updatedAt: Date.now(),
+    };
+  }
+
+  async #remoteSpawnTile(
+    req: RemoteSpawnTileRequest,
+  ): Promise<{ ok: boolean; tileId?: string; error?: string }> {
+    try {
+      if (req.kind === "coding") {
+        const res = await this.core.control({
+          kind: "coding",
+          folder: req.cwd?.trim() || homeDir() || this.paths.dir,
+          ...(req.harness ? { agent: req.harness as AgentKind } : {}),
+          ...(req.model ? { model: req.model } : {}),
+        });
+        return { ok: true, ...(res.tileId ? { tileId: res.tileId } : {}) };
+      }
+      if (req.kind === "web") {
+        const res = await this.core.webControl({
+          kind: "web",
+          op: { op: "open", ...(req.url ? { url: req.url } : {}) },
+        });
+        return res.ok
+          ? { ok: true, ...(res.tileId ? { tileId: res.tileId } : {}) }
+          : { ok: false, error: res.error };
+      }
+      const command = req.kind === "editor" && req.filePath
+        ? `${Deno.env.get("EDITOR") || "vi"} ${JSON.stringify(req.filePath)}`
+        : req.command;
+      const res = await this.core.control({
+        kind: "spawn",
+        ...(command ? { command } : {}),
+        ...(req.profile ? { profile: req.profile } : {}),
+      });
+      return { ok: true, ...(res.tileId ? { tileId: res.tileId } : {}) };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async #remoteTileAction(
+    req: RemoteTileActionRequest,
+  ): Promise<{ ok: boolean; error?: string }> {
+    try {
+      switch (req.action) {
+        case "focus":
+          await this.core.control({ kind: "focus", tileId: req.tileId });
+          return { ok: true };
+        case "close":
+          try {
+            await this.core.control({ kind: "close", tileId: req.tileId });
+          } catch (err) {
+            if (this.agents.has(req.tileId)) {
+              this.agents.stop(req.tileId);
+              return { ok: true };
+            }
+            throw err;
+          }
+          return { ok: true };
+        case "minimize":
+        case "maximize": {
+          const resp = await sharedTileApiServer().handleRequest({
+            id: `remote-${Date.now()}`,
+            op: "tile.call",
+            tileId: req.tileId,
+            method: req.action,
+          });
+          return resp.ok ? { ok: true } : {
+            ok: false,
+            error: resp.error ?? `Action '${req.action}' failed.`,
+          };
+        }
+        case "interrupt":
+          if (this.agents.has(req.tileId)) {
+            const stopped = await this.agents.interrupt(req.tileId);
+            return stopped
+              ? { ok: true }
+              : { ok: false, error: "No active turn to interrupt." };
+          }
+          await this.core.writeTile(req.tileId, "\x03");
+          return { ok: true };
+        case "write":
+          if (!req.text) {
+            return { ok: false, error: "text is required for write action." };
+          }
+          await this.core.writeTile(req.tileId, req.text);
+          return { ok: true };
+        case "approve":
+        case "deny": {
+          if (this.agents.has(req.tileId)) {
+            const snap = this.agents.snapshot(req.tileId);
+            const requestId = req.requestId || snap?.transcript.asking[0];
+            if (!requestId) {
+              return {
+                ok: false,
+                error: "No pending permission request on this tile.",
+              };
+            }
+            const decision = req.action === "approve"
+              ? (req.always ? "always" : "allow")
+              : "deny";
+            const ok = this.agents.answer(
+              req.tileId,
+              requestId,
+              decision,
+              req.note ? { message: req.note } : undefined,
+            );
+            return ok ? { ok: true } : {
+              ok: false,
+              error: "Permission request not found or resolved.",
+            };
+          }
+          const ask = this.core.openAsks().find((a) => a.from === req.tileId);
+          if (ask) {
+            const ok = this.core.answer(
+              ask.id,
+              req.action === "approve" ? ask.actions[0] ?? "OK" : null,
+            );
+            return ok
+              ? { ok: true }
+              : { ok: false, error: "Ask request could not be answered." };
+          }
+          return { ok: false, error: "No pending approval for this tile." };
+        }
+      }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async #remoteCallTileApi(
+    op: "list" | "inspect" | "call",
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const id = `remote-api-${Date.now()}`;
+    const server = sharedTileApiServer();
+    const resp = op === "list"
+      ? await server.handleRequest({ id, op: "tile.list" })
+      : op === "inspect"
+      ? await server.handleRequest({
+        id,
+        op: "tile.inspect",
+        tileId: typeof args.tileId === "string" ? args.tileId : "",
+      })
+      : await server.handleRequest({
+        id,
+        op: "tile.call",
+        tileId: typeof args.tileId === "string" ? args.tileId : "",
+        method: typeof args.method === "string" ? args.method : "",
+        ...(args.params && typeof args.params === "object" &&
+            !Array.isArray(args.params)
+          ? { params: args.params as Record<string, unknown> }
+          : {}),
+      });
+    return {
+      ok: resp.ok,
+      ...(resp.data !== undefined ? { data: resp.data } : {}),
+      ...(resp.error ? { error: resp.error } : {}),
+    };
   }
 
   #sharedContextPath(): string | undefined {

@@ -29,6 +29,10 @@ import type {
 } from "../remote/protocol.ts";
 import type {
   RemotePeerTileSummary,
+  RemoteSpawnTileRequest,
+  RemoteTileActionRequest,
+  RemoteTileApiRequest,
+  RemoteTileSnapshot,
   SyncedWorkspaceBundle,
 } from "../remote/hub-sync.ts";
 import type { EnvMcpServer } from "./env-mcp.ts";
@@ -113,10 +117,28 @@ export interface LeaderSyncResult {
   error?: string;
 }
 
+export interface RemoteRelayTransport {
+  relayUrl: string;
+  roomId: string;
+  relaySecret: string;
+}
+
 export interface PeerTilesResult {
   ok: boolean;
   machineName?: string;
   tiles?: RemotePeerTileSummary[];
+  error?: string;
+}
+
+export interface PeerTileSnapshotResult {
+  ok: boolean;
+  snapshot?: RemoteTileSnapshot;
+  error?: string;
+}
+
+export interface PeerTileApiResult {
+  ok: boolean;
+  data?: unknown;
   error?: string;
 }
 
@@ -174,6 +196,8 @@ export interface AgentToolsClient {
     publicHostUrl?: string,
   ): Promise<PairingTicket>;
   remoteHostRevokeDevice?(deviceId: string): Promise<RemoteHostStatus>;
+  remoteHostConfirmDevice?(deviceId: string): Promise<RemoteHostStatus>;
+  remoteHostRejectDevice?(deviceId: string): Promise<RemoteHostStatus>;
   remoteHostConnectRelay?(opts: {
     relayUrl: string;
     roomId?: string;
@@ -187,11 +211,13 @@ export interface AgentToolsClient {
     bearerToken: string;
     localBundle: SyncedWorkspaceBundle;
     allowLanHttp?: boolean;
+    relay?: RemoteRelayTransport;
   }): Promise<LeaderSyncResult>;
   remoteListPeerTiles?(opts: {
     peerUrl: string;
     bearerToken: string;
     allowLanHttp?: boolean;
+    relay?: RemoteRelayTransport;
   }): Promise<PeerTilesResult>;
   remoteSendPeerPrompt?(opts: {
     peerUrl: string;
@@ -199,7 +225,36 @@ export interface AgentToolsClient {
     tileId: string;
     text: string;
     allowLanHttp?: boolean;
+    relay?: RemoteRelayTransport;
   }): Promise<{ ok: boolean; error?: string }>;
+  remoteSpawnPeerTile?(opts: {
+    peerUrl: string;
+    bearerToken: string;
+    request: RemoteSpawnTileRequest;
+    allowLanHttp?: boolean;
+    relay?: RemoteRelayTransport;
+  }): Promise<{ ok: boolean; tileId?: string; error?: string }>;
+  remotePeerTileAction?(opts: {
+    peerUrl: string;
+    bearerToken: string;
+    request: RemoteTileActionRequest;
+    allowLanHttp?: boolean;
+    relay?: RemoteRelayTransport;
+  }): Promise<{ ok: boolean; error?: string }>;
+  remotePeerTileSnapshot?(opts: {
+    peerUrl: string;
+    bearerToken: string;
+    tileId: string;
+    allowLanHttp?: boolean;
+    relay?: RemoteRelayTransport;
+  }): Promise<PeerTileSnapshotResult>;
+  remotePeerTileApi?(opts: {
+    peerUrl: string;
+    bearerToken: string;
+    request: RemoteTileApiRequest;
+    allowLanHttp?: boolean;
+    relay?: RemoteRelayTransport;
+  }): Promise<PeerTileApiResult>;
   ragList?(workspace?: string): Promise<{
     documents: RagDocument[];
     stats: RagStatsSummary;
@@ -460,13 +515,29 @@ export function createDemoAgentTools(): AgentToolsClient {
         hostUrl: "http://127.0.0.1:4789",
         hostPubB64: "demo-pub",
         pairingUri:
-          "http://127.0.0.1:4789/remote?token=demo-token&pub=demo-pub&sas=123456",
+          "http://127.0.0.1:4789/remote#token=demo-token&pub=demo-pub&sas=123456",
         expiresAt: Date.now() + 300_000,
         defaultScope: scope,
       });
     },
     remoteHostRevokeDevice() {
       return Promise.resolve({ running: false, devices: [], audit: [] });
+    },
+    remoteHostConfirmDevice() {
+      return Promise.resolve({
+        running: true,
+        devices: [],
+        pendingDevices: [],
+        audit: [],
+      });
+    },
+    remoteHostRejectDevice() {
+      return Promise.resolve({
+        running: true,
+        devices: [],
+        pendingDevices: [],
+        audit: [],
+      });
     },
     remoteHostConnectRelay(opts) {
       return Promise.resolve({
@@ -496,6 +567,31 @@ export function createDemoAgentTools(): AgentToolsClient {
     },
     remoteSendPeerPrompt() {
       return Promise.resolve({ ok: true });
+    },
+    remoteSpawnPeerTile(opts) {
+      return Promise.resolve({
+        ok: true,
+        tileId: `demo-${opts.request.kind}-${Date.now().toString(36)}`,
+      });
+    },
+    remotePeerTileAction() {
+      return Promise.resolve({ ok: true });
+    },
+    remotePeerTileSnapshot(opts) {
+      return Promise.resolve({
+        ok: true,
+        snapshot: {
+          id: opts.tileId,
+          title: opts.tileId,
+          kind: "terminal",
+          status: "idle",
+          lines: ["[demo] remote tile snapshot"],
+          updatedAt: Date.now(),
+        },
+      });
+    },
+    remotePeerTileApi() {
+      return Promise.resolve({ ok: true, data: [] });
     },
     ragList(workspace) {
       const documents = workspace
