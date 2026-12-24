@@ -492,6 +492,7 @@ import { focusScmTile } from "./scm-tile.tsx";
 import { useScmTiles } from "./use-scm-tiles.ts";
 import { WorktreeBadge } from "./worktree-badge.tsx";
 import type { LinkMenuItem } from "./link-menu.tsx";
+import { formatUpdateBadge, useAppUpdater } from "./use-app-updater.ts";
 import { useUiScale } from "./use-ui-scale.ts";
 import { type AgentTilesView, useAgentTiles } from "./use-agent-tiles.tsx";
 import { AgentsMenu } from "./agents-panel.tsx";
@@ -609,6 +610,7 @@ function WorkspaceView() {
   const [fleetSnap, setFleetSnap] = useState<FleetSnapshotView | null>(null);
   const [updatesSnap, setUpdatesSnap] = useState<UpdatesSnapshot | null>(null);
   const [updatesChecking, setUpdatesChecking] = useState(false);
+  const appUpdater = useAppUpdater(desktop);
   const [remoteProbes, setRemoteProbes] = useState<
     Record<string, RemoteMachineProbe>
   >({});
@@ -5275,10 +5277,11 @@ function WorkspaceView() {
         id: "updates-check-all",
         title: "Updates: Check Qutty, Denext & Fleet Versions",
         category: "Settings",
-        keywords: "update upgrade version check qutty denext runtime fleet",
+        keywords: "update upgrade version check qutty denext runtime fleet ota",
         run: () => {
           openSettings("general");
           checkUpdates(true);
+          void appUpdater.check(true);
         },
       },
       {
@@ -5306,8 +5309,17 @@ function WorkspaceView() {
         id: "updates-upgrade-qutty",
         title: "Qutty: Upgrade Qutty",
         category: "Settings",
-        keywords: "upgrade update qutty brew release",
-        run: () => void runUpdateAction("upgrade-qutty"),
+        keywords: "upgrade update qutty brew release ota",
+        run: () => {
+          if (appUpdater.restartRequired) {
+            appUpdater.restart();
+          } else if (appUpdater.available) {
+            openSettings("general");
+            void appUpdater.install();
+          } else {
+            void runUpdateAction("upgrade-qutty");
+          }
+        },
       },
       {
         id: "tile-move-slot-next",
@@ -5635,17 +5647,43 @@ function WorkspaceView() {
                 </span>
               </button>
             )}
-            {updatesSnap && updatesSnap.pendingCount > 0 && (
+            {(appUpdater.restartRequired || appUpdater.busy ||
+              appUpdater.available ||
+              (updatesSnap && updatesSnap.pendingCount > 0)) && (
               <button
                 type="button"
-                class="bar-btn bar-updates"
+                class={`bar-btn bar-updates${
+                  appUpdater.restartRequired
+                    ? " is-restart"
+                    : appUpdater.busy
+                    ? " is-busy"
+                    : ""
+                }`}
                 data-testid="bar-updates"
                 onClick={() => openSettings("general")}
-                title={`${updatesSnap.pendingCount} update${
-                  updatesSnap.pendingCount === 1 ? "" : "s"
-                } available for Qutty / Denext / Fleet`}
+                title={appUpdater.restartRequired
+                  ? "UI update installed — click to restart Qutty"
+                  : appUpdater.busy
+                  ? "Downloading & verifying Qutty update…"
+                  : appUpdater.available
+                  ? `Qutty ${
+                    formatUpdateBadge(appUpdater.available)
+                  } ready — click to update in-app`
+                  : `${updatesSnap?.pendingCount ?? 0} update${
+                    (updatesSnap?.pendingCount ?? 0) === 1 ? "" : "s"
+                  } available for Qutty / Denext / Fleet`}
               >
-                ↑ {updatesSnap.pendingCount}
+                {appUpdater.restartRequired
+                  ? "↻ Restart"
+                  : appUpdater.busy
+                  ? `↓ ${
+                    typeof appUpdater.progress?.percent === "number"
+                      ? `${Math.round(appUpdater.progress.percent)}%`
+                      : "…"
+                  }`
+                  : appUpdater.available
+                  ? `↑ ${formatUpdateBadge(appUpdater.available)}`
+                  : `↑ ${updatesSnap?.pendingCount ?? 0}`}
               </button>
             )}
             {state.worktree && <WorktreeBadge mark={state.worktree} />}
@@ -6779,6 +6817,7 @@ function WorkspaceView() {
           updates={{
             snapshot: updatesSnap,
             checking: updatesChecking,
+            appUpdater,
             onCheck: (force) => checkUpdates(force),
             onRunAction: (kind) => void runUpdateAction(kind),
             onOpenUrl: (url) => {

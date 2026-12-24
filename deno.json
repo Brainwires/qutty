@@ -62,6 +62,7 @@
     "denext/desktop/client": "jsr:@denext/denext@^4.32.1/desktop/client",
     "denext/desktop/window": "jsr:@denext/denext@^4.32.1/desktop/window",
     "denext/desktop/app": "jsr:@denext/denext@^4.32.1/desktop/app",
+    "denext/updates": "jsr:@denext/denext@^4.32.1/updates",
     "denext/mobile": "jsr:@denext/denext@^4.32.1/mobile",
     "@astral/astral": "jsr:@astral/astral@~0.5.3",
     "@std/assert": "jsr:@std/assert@^1.0.0",

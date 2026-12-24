@@ -130,7 +130,22 @@
       },
       "secureStore": true,
       "notifications": true,
-      "dialogs": true
+      "dialogs": true,
+      "updates": true
+    },
+    "update": {
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAElBRb+NOLWRKoR3j+8Nu+jYmiug/sRujnhqB0NrzMo+eNQxp+AI9ao73iwU1nO3x8Y4YUbqBO3EwB8asP6gV3Jw==",
+      "manifestUrl": "https://updates.qutty.org/app-update.json",
+      "hosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
+      "autoConfirm": true,
+      "ui": {
+        "feedUrl": "https://updates.qutty.org/ui",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAElBRb+NOLWRKoR3j+8Nu+jYmiug/sRujnhqB0NrzMo+eNQxp+AI9ao73iwU1nO3x8Y4YUbqBO3EwB8asP6gV3Jw=="
+      }
     },
     "sidecars": [
       {

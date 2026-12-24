@@ -1,6 +1,12 @@
 import type { DenextConfig } from "denext/server";
 import { blocklistsPlugin } from "./lib/blocking/plugin.ts";
 import { ALL_ASSOCIATED_MIME_TYPES } from "./lib/file-associations.ts";
+import {
+  QUTTY_APP_UPDATE_MANIFEST_URL,
+  QUTTY_UI_OTA_FEED_URL,
+  QUTTY_UPDATE_ARCHIVE_HOSTS,
+  QUTTY_UPDATE_PUBLIC_KEY,
+} from "./lib/updates/config.ts";
 
 export default {
   // The bundled content-blocking lists (resources/blocklists/), served at /blocklists/ for the web
@@ -262,6 +268,21 @@ export default {
       // a Coding tile's "Export conversation…" (`saveFile` from denext/mobile, lib/pty-client.ts
       // `saveText`): the runtime writes the file the user picked.
       dialogs: true,
+      // Signed in-app updates & Desktop UI OTA overlays (`denext/updates` + `desktop.update`).
+      updates: true,
+    },
+    // Signed full-app auto-updater (`app-update.json` + GitHub Release archives) and fast signed
+    // Desktop UI OTA overlays (`https://updates.qutty.org/ui/_denext/ota.json`). Every manifest
+    // must be signed by Qutty's ECDSA P-256 key; rollback is automatic if a new version fails boot.
+    update: {
+      publicKey: QUTTY_UPDATE_PUBLIC_KEY,
+      manifestUrl: QUTTY_APP_UPDATE_MANIFEST_URL,
+      hosts: [...QUTTY_UPDATE_ARCHIVE_HOSTS],
+      autoConfirm: true,
+      ui: {
+        feedUrl: QUTTY_UI_OTA_FEED_URL,
+        publicKey: QUTTY_UPDATE_PUBLIC_KEY,
+      },
     },
     // The PTY daemon's starter (desktop/ptyd-sidecar.ts): at each launch, unless a daemon of this
     // protocol version answers, it starts `qutty-ptyd` (desktop/ptyd.ts) as a headless child of
