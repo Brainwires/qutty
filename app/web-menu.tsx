@@ -1,7 +1,14 @@
 // The web tiles' menus (a bookmarks folder's dropdown and the bar's overflow, the right-click
 // menus of the bar, the page, Back and Forward): a menu at a point or under an element, with
-// nested submenus. It registers as an HTML overlay (app/use-html-overlay.ts), so a native web
-// view shows its snapshot while it is open.
+// nested submenus.
+//
+// When a native WebView (`drawsAboveHtml: true`) is live on desktop and the menu does not need
+// cross-DOM pointer drags (`onItemPointerDown`), the menu renders in a reusable transparent,
+// frameless OS child window (`/popup-menu`, managed by `desktop/popup-menu.ts`) directly ABOVE
+// the live WebView — without calling `useHtmlOverlay()`, so native video playback (e.g. YouTube)
+// continues smoothly without freezing on a static snapshot. Everywhere else (browser/demo mode,
+// E2E tests, bookmark drag menus, or runtimes without transparent child windows) it portals to
+// `document.body` and registers an HTML overlay as before.
 //
 // Keyboard (WAI-ARIA menu): ↑/↓ move (wrapping), Home/End jump, Enter or Space picks, → opens a
 // submenu and ← or Escape closes it, Escape on the top menu or Tab closes it all. A click outside
@@ -15,10 +22,19 @@ import {
   useState,
 } from "denext";
 import { createPortal } from "denext/client";
+import { windowCapabilities } from "denext/desktop/window";
 import { moveIndex } from "../lib/launcher.ts";
+import { dockSupport } from "../lib/companion/dock.ts";
+import { getPtyBackend } from "../lib/pty-client.ts";
 import { type MenuAnchor, placePopupMenu } from "../lib/web/menu-position.ts";
+import {
+  captureMenuThemeSnapshot,
+  hasLiveNativeWebView,
+  type SerializedMenuIcon,
+  serializeMenuEntries,
+} from "../lib/web/popup-menu-window.ts";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
-import { WebIcon } from "./web-icons.tsx";
+import { WebIcon, type WebIconName } from "./web-icons.tsx";
 
 /** How an item was picked. */
 export interface PickHow {
@@ -68,6 +84,51 @@ export interface PopupMenuProps {
 
 const ITEM = "[role=menuitem]";
 
+/** Monotonic menu open sequence id (prevents stale close/dismiss races). */
+let nextPopupOpenId = 0;
+
+/** Cached runtime support for transparent frameless floating windows. */
+let cachedFloatingCaps: { ok: boolean; childWindow: boolean } | null = null;
+let floatingCapsPromise:
+  | Promise<{ ok: boolean; childWindow: boolean }>
+  | null = null;
+
+function loadFloatingCaps(): Promise<{ ok: boolean; childWindow: boolean }> {
+  if (cachedFloatingCaps) return Promise.resolve(cachedFloatingCaps);
+  if (floatingCapsPromise) return floatingCapsPromise;
+  floatingCapsPromise = windowCapabilities().then(
+    (caps) => {
+      const sup = dockSupport(caps);
+      cachedFloatingCaps = sup.ok
+        ? { ok: true, childWindow: sup.childWindow === true }
+        : { ok: false, childWindow: false };
+      return cachedFloatingCaps;
+    },
+    () => {
+      cachedFloatingCaps = { ok: false, childWindow: false };
+      return cachedFloatingCaps;
+    },
+  );
+  return floatingCapsPromise;
+}
+
+/** Extract a serializable `<WebIcon>` descriptor from a ReactNode icon when present. */
+function extractWebIcon(icon: unknown): SerializedMenuIcon | undefined {
+  if (!icon || typeof icon !== "object") return undefined;
+  const el = icon as { type?: unknown; props?: Record<string, unknown> };
+  if (el.type !== WebIcon || !el.props || typeof el.props.name !== "string") {
+    return undefined;
+  }
+  const size = typeof el.props.size === "number" ? el.props.size : undefined;
+  const filled = el.props.filled === true ? true : undefined;
+  return {
+    kind: "web-icon",
+    name: el.props.name,
+    ...(size !== undefined ? { size } : {}),
+    ...(filled !== undefined ? { filled } : {}),
+  };
+}
+
 /** Where a menu of `size` goes: below (or above) its anchor, or at its point, inside the window. */
 function place(
   at: PopupMenuProps["at"],
@@ -81,20 +142,152 @@ function place(
 }
 
 export function PopupMenu(props: PopupMenuProps) {
-  useHtmlOverlay();
+  const [fallbackHtml, setFallbackHtml] = useState(false);
+  const backend = typeof window !== "undefined" ? getPtyBackend() : null;
+  const useFloating = !fallbackHtml &&
+    !props.onItemPointerDown &&
+    backend?.kind === "desktop" &&
+    hasLiveNativeWebView() &&
+    (cachedFloatingCaps === null || cachedFloatingCaps.ok);
+
+  // When floating in a native child window above the live WebView, do NOT register an HTML
+  // overlay — otherwise every native WebView calls `setOccluded(true)` and freezes video playback.
+  useHtmlOverlay(!useFloating);
+
+  const closeRef = useRef(props.onClose);
+  closeRef.current = props.onClose;
+  const itemContextRef = useRef(props.onItemContext);
+  itemContextRef.current = props.onItemContext;
+
+  const serialized = useFloating
+    ? serializeMenuEntries<PickHow>(props.entries, extractWebIcon)
+    : null;
+  const actionsRef = useRef<Map<string, (how: PickHow) => void>>(new Map());
+  if (serialized) actionsRef.current = serialized.actions;
+
+  const contentKey = serialized
+    ? JSON.stringify({
+      at: props.at,
+      label: props.label,
+      testid: props.testid,
+      entries: serialized.entries,
+      hasItemContext: Boolean(props.onItemContext),
+    })
+    : "";
+
+  const serializedRef = useRef(serialized);
+  serializedRef.current = serialized;
+  const propsRef = useRef(props);
+  propsRef.current = props;
+
+  useEffect(() => {
+    if (!useFloating || !backend) return;
+    const snap = serializedRef.current;
+    if (!snap) return;
+    let alive = true;
+    const openId = ++nextPopupOpenId;
+
+    const offResult = backend.onPopupMenuResult((res) => {
+      if (!alive || res.openId !== openId) return;
+      if (res.kind === "pick") {
+        const fn = actionsRef.current.get(res.actionKey);
+        closeRef.current();
+        fn?.({ newTile: res.newTile });
+      } else if (res.kind === "close") {
+        closeRef.current();
+      } else if (res.kind === "item-context") {
+        itemContextRef.current?.(res.id, res.at);
+      }
+    });
+
+    void loadFloatingCaps().then((caps) => {
+      if (!alive) return;
+      if (!caps.ok) {
+        setFallbackHtml(true);
+        return;
+      }
+      const p = propsRef.current;
+      const cur = serializedRef.current;
+      if (!cur) return;
+      return backend.popupMenuOpen({
+        openId,
+        at: p.at,
+        entries: cur.entries,
+        label: p.label,
+        ...(p.testid !== undefined ? { testid: p.testid } : {}),
+        viewport: {
+          width: Math.max(1, Math.round(globalThis.innerWidth || 1000)),
+          height: Math.max(1, Math.round(globalThis.innerHeight || 800)),
+        },
+        ...(caps.childWindow ? { child: true } : {}),
+        ...(p.onItemContext ? { hasItemContext: true } : {}),
+        theme: captureMenuThemeSnapshot(),
+      }).then((ack) => {
+        if (!alive) return;
+        if (!ack.supported) setFallbackHtml(true);
+      });
+    }).catch(() => {
+      if (alive) setFallbackHtml(true);
+    });
+
+    return () => {
+      alive = false;
+      offResult();
+      backend.popupMenuClose(openId).catch(() => {});
+    };
+  }, [useFloating, backend, contentKey]);
+
+  if (useFloating) return null;
+
+  const layer = (
+    <PopupMenuLevels
+      at={props.at}
+      entries={props.entries}
+      label={props.label}
+      testid={props.testid}
+      onClose={props.onClose}
+      onItemContext={props.onItemContext}
+      onItemPointerDown={props.onItemPointerDown}
+    />
+  );
+  // Portal to `document.body` so ancestor `.tile` transforms (`will-change: transform`,
+  // `translate3d`) and `overflow: hidden` never hijack `position: fixed` or clip the menu.
+  const host = typeof document !== "undefined" ? document.body : null;
+  return host ? createPortal(layer, host) : layer;
+}
+
+/**
+ * Shared menu level stack rendered both in the workspace HTML portal (fallback / demo / drag)
+ * and inside the floating `/popup-menu` child window (app/popup-menu/popup-menu-window.tsx).
+ */
+export function PopupMenuLevels(props: {
+  at: PopupMenuProps["at"];
+  entries: MenuEntry[];
+  label: string;
+  testid?: string;
+  onClose(): void;
+  onItemContext?: PopupMenuProps["onItemContext"];
+  onItemPointerDown?: PopupMenuProps["onItemPointerDown"];
+  /** When false, caller handles outside-click dismissal (e.g. floating window backdrop). */
+  dismissOnOutsidePointer?: boolean;
+  /** When false, picking an item invokes `entry.run` without calling `onClose` first. */
+  closeOnPick?: boolean;
+}) {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef(props.onClose);
   closeRef.current = props.onClose;
   // The open submenus: for each level below the top, the item it hangs from and its rect.
   const [open, setOpen] = useState<{ id: string; at: Anchor }[]>([]);
 
+  const listenOutside = props.dismissOnOutsidePointer !== false;
   useEffect(() => {
+    if (!listenOutside) return;
     const onDown = (e: PointerEvent) => {
       if (!layerRef.current?.contains(e.target as Node)) closeRef.current();
     };
     globalThis.addEventListener("pointerdown", onDown, true);
     return () => globalThis.removeEventListener("pointerdown", onDown, true);
-  }, []);
+  }, [listenOutside]);
 
   const levels: { entries: MenuEntry[]; at: PopupMenuProps["at"] }[] = [
     { entries: props.entries, at: props.at },
@@ -107,7 +300,7 @@ export function PopupMenu(props: PopupMenuProps) {
     levels.push({ entries: parent.entries(), at: o.at });
   }
 
-  const layer = (
+  return (
     <div class="web-menu-layer" ref={layerRef}>
       {levels.map((level, depth) => (
         <MenuLevel
@@ -134,16 +327,13 @@ export function PopupMenu(props: PopupMenuProps) {
           }}
           onCloseBelow={() => setOpen((was) => was.slice(0, depth))}
           onCloseAll={props.onClose}
+          closeOnPick={props.closeOnPick}
           onItemContext={props.onItemContext}
           onItemPointerDown={props.onItemPointerDown}
         />
       ))}
     </div>
   );
-  // Portal to `document.body` so ancestor `.tile` transforms (`will-change: transform`,
-  // `translate3d`) and `overflow: hidden` never hijack `position: fixed` or clip the menu.
-  const host = typeof document !== "undefined" ? document.body : null;
-  return host ? createPortal(layer, host) : layer;
 }
 
 /**
@@ -179,6 +369,7 @@ function MenuLevel(props: {
   /** Close the submenus below this level. */
   onCloseBelow(): void;
   onCloseAll(): void;
+  closeOnPick?: boolean;
   onItemContext?: PopupMenuProps["onItemContext"];
   onItemPointerDown?: PopupMenuProps["onItemPointerDown"];
 }) {
@@ -299,14 +490,14 @@ function MenuLevel(props: {
               // The middle button (no click event comes for it everywhere).
               if (e.button !== 1 || sub) return;
               e.preventDefault();
-              props.onCloseAll();
+              if (props.closeOnPick !== false) props.onCloseAll();
               entry.run({ newTile: true });
             }}
             onClick={(e) => {
               if (sub) {
                 return openSub(e.currentTarget as HTMLElement, entry.id, true);
               }
-              props.onCloseAll();
+              if (props.closeOnPick !== false) props.onCloseAll();
               entry.run({ newTile: e.metaKey || e.ctrlKey });
             }}
           >
@@ -324,5 +515,19 @@ function MenuLevel(props: {
         );
       })}
     </div>
+  );
+}
+
+/** Reconstruct a `<WebIcon>` ReactNode from a serialized icon descriptor. */
+export function renderSerializedMenuIcon(
+  icon: SerializedMenuIcon | undefined,
+): ReactNode {
+  if (!icon || icon.kind !== "web-icon") return undefined;
+  return (
+    <WebIcon
+      name={icon.name as WebIconName}
+      size={icon.size}
+      filled={icon.filled}
+    />
   );
 }

@@ -315,6 +315,16 @@ export function withBackendSpy(
     companionDockFocus: () => backend.companionDockFocus(),
     companionDockDrop: (grab) => backend.companionDockDrop(grab),
     onCompanionDockDrop: (cb) => backend.onCompanionDockDrop(cb),
+    popupMenuOpen: (request) => backend.popupMenuOpen(request),
+    popupMenuClose: (openId) => backend.popupMenuClose(openId),
+    popupMenuReady: () => backend.popupMenuReady(),
+    popupMenuPick: (openId, actionKey, id, newTile) =>
+      backend.popupMenuPick(openId, actionKey, id, newTile),
+    popupMenuDismiss: (openId) => backend.popupMenuDismiss(openId),
+    popupMenuItemContext: (openId, id, at) =>
+      backend.popupMenuItemContext(openId, id, at),
+    onPopupMenuState: (cb) => backend.onPopupMenuState(cb),
+    onPopupMenuResult: (cb) => backend.onPopupMenuResult(cb),
     looks: backend.looks,
     rmd: backend.rmd,
     remote: backend.remote,

@@ -127,6 +127,13 @@ import type {
   CompanionDockState,
   DockPoint,
 } from "./companion/dock.ts";
+import type {
+  PopupMenuOpenAck,
+  PopupMenuOpenRequest,
+  PopupMenuPoint,
+  PopupMenuResult,
+  PopupMenuWindowState,
+} from "./web/popup-menu-window.ts";
 import type { CompanionKeyService } from "./companion/keys.ts";
 import type { LooksBackend } from "./companion/looks.ts";
 import { createDemoLooks, type DemoLooks } from "./companion/looks-demo.ts";
@@ -737,6 +744,31 @@ export interface PtyBackend {
    * the nearest corner of the tile area (app/companion/companion-overlay.tsx).
    */
   onCompanionDockDrop(cb: (at: DockPoint) => void): () => void;
+  /** Open a floating native popup menu over this workspace window (desktop only). */
+  popupMenuOpen(request: PopupMenuOpenRequest): Promise<PopupMenuOpenAck>;
+  /** Close this workspace window's floating popup menu if `openId` matches. */
+  popupMenuClose(openId?: number): Promise<void>;
+  /** Called by `/popup-menu` on mount to signal readiness and fetch initial state. */
+  popupMenuReady(): Promise<PopupMenuWindowState | null>;
+  /** Called by `/popup-menu` when the user selects an item. */
+  popupMenuPick(
+    openId: number,
+    actionKey: string,
+    id: string,
+    newTile: boolean,
+  ): Promise<boolean>;
+  /** Called by `/popup-menu` when dismissed (Escape / Tab / outside click). */
+  popupMenuDismiss(openId?: number): Promise<boolean>;
+  /** Called by `/popup-menu` on right-clicking a menu item. */
+  popupMenuItemContext(
+    openId: number,
+    id: string,
+    at: PopupMenuPoint,
+  ): Promise<boolean>;
+  /** State updates received by `/popup-menu`. */
+  onPopupMenuState(cb: (state: PopupMenuWindowState) => void): () => void;
+  /** Selection/dismissal results received by the parent workspace window. */
+  onPopupMenuResult(cb: (result: PopupMenuResult) => void): () => void;
   /**
    * The companion's looks (Settings → Companion → Look): the user's look folders
    * (desktop/companion-looks.ts; the demo's, in memory: lib/companion/looks-demo.ts).
@@ -1641,6 +1673,28 @@ export function createDesktopBackend(
     },
     onCompanionDockDrop: (cb) =>
       onDesktopEvent<DockPoint>("hub", "companionDockDrop", cb),
+    async popupMenuOpen(request) {
+      return await hub.popupMenuOpen(request);
+    },
+    async popupMenuClose(openId) {
+      await hub.popupMenuClose(openId === undefined ? {} : { openId });
+    },
+    async popupMenuReady() {
+      return await hub.popupMenuReady({});
+    },
+    async popupMenuPick(openId, actionKey, id, newTile) {
+      return await hub.popupMenuPick({ openId, actionKey, id, newTile });
+    },
+    async popupMenuDismiss(openId) {
+      return await hub.popupMenuDismiss(openId === undefined ? {} : { openId });
+    },
+    async popupMenuItemContext(openId, id, at) {
+      return await hub.popupMenuItemContext({ openId, id, at });
+    },
+    onPopupMenuState: (cb) =>
+      onDesktopEvent<PopupMenuWindowState>("hub", "popupMenuState", cb),
+    onPopupMenuResult: (cb) =>
+      onDesktopEvent<PopupMenuResult>("hub", "popupMenuResult", cb),
     looks: {
       list: () => looks.list({}),
       get: (id) => looks.get({ id }),
@@ -3325,6 +3379,15 @@ export function createDemoBackend(): PtyBackend {
       return Promise.resolve(false);
     },
     onCompanionDockDrop: (cb) => dockDrops.on(cb),
+    popupMenuOpen: (request) =>
+      Promise.resolve({ supported: false, openId: request.openId }),
+    popupMenuClose: () => Promise.resolve(),
+    popupMenuReady: () => Promise.resolve(null),
+    popupMenuPick: () => Promise.resolve(false),
+    popupMenuDismiss: () => Promise.resolve(false),
+    popupMenuItemContext: () => Promise.resolve(false),
+    onPopupMenuState: () => () => {},
+    onPopupMenuResult: () => () => {},
     looks: demoLooks,
     rmd: createDemoRmd(),
     remote: createDemoRemote(),

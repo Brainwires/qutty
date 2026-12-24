@@ -5399,8 +5399,17 @@ kbd {
 html[data-floating],
 html[data-floating] body,
 html:has(.floating-companion),
-html:has(.floating-companion) body {
+html:has(.floating-companion) body,
+html[data-floating-menu],
+html[data-floating-menu] body,
+html:has(.floating-popup-menu),
+html:has(.floating-popup-menu) body {
   background: transparent !important;
+}
+.floating-popup-menu {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
 }
 .floating-companion {
   position: fixed;

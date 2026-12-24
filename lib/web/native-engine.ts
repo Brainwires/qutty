@@ -98,6 +98,7 @@ import {
   type WebViewPermissionRequest,
   type WebViewPrivacyPolicyOptions,
 } from "denext/desktop/window";
+import { registerNativeWebView } from "./popup-menu-window.ts";
 import type {
   WebCaptureOptions,
   WebCdpSession,
@@ -1428,12 +1429,16 @@ export function createNativeEngine(
       });
       const view = new NativeView(raw, host, shared);
       live.add(view);
+      const unregisterLive = registerNativeWebView();
       // The keys were set while the view was being created (the first tiles of a restored
       // workspace mount before the workspace names its shortcuts).
       if (caps.forwardKeys && shared.forwardKeys !== keys) {
         view.setForwardKeys(shared.forwardKeys);
       }
-      view.on("closed", () => live.delete(view));
+      view.on("closed", () => {
+        live.delete(view);
+        unregisterLive();
+      });
       return view;
     },
   };
