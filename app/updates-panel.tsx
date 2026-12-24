@@ -8,17 +8,19 @@ import {
   type UpdateActionKind,
   type UpdatesSnapshot,
 } from "../lib/updates/types.ts";
+import { type AppUpdaterView, formatUpdateBadge } from "./use-app-updater.ts";
 
 export interface UpdatesPanelProps {
   snapshot: UpdatesSnapshot | null;
   checking: boolean;
+  appUpdater?: AppUpdaterView;
   onCheck(force: boolean): void;
   onRunAction(kind: UpdateActionKind): void;
   onOpenUrl(url: string): void;
 }
 
 export function UpdatesPanel(props: UpdatesPanelProps) {
-  const { snapshot, checking } = props;
+  const { snapshot, checking, appUpdater } = props;
   const [requested, setRequested] = useState(false);
 
   useEffect(() => {
@@ -30,6 +32,16 @@ export function UpdatesPanel(props: UpdatesPanelProps) {
 
   const canRun = (kind: UpdateActionKind) =>
     snapshot ? buildUpdateActionPlan(kind, snapshot) !== null : false;
+  const isChecking = checking || Boolean(appUpdater?.checking);
+  const signedUpdate = appUpdater?.available ?? null;
+  const quttyHasUpdate = Boolean(
+    appUpdater?.restartRequired || signedUpdate ||
+      snapshot?.qutty.updateAvailable,
+  );
+  const progress = appUpdater?.progress ?? null;
+  const progressPct = typeof progress?.percent === "number"
+    ? Math.max(0, Math.min(100, Math.round(progress.percent)))
+    : null;
 
   return (
     <div class="updates-panel" data-testid="updates-panel">
@@ -47,10 +59,13 @@ export function UpdatesPanel(props: UpdatesPanelProps) {
           type="button"
           class="btn-quiet"
           data-testid="updates-check-btn"
-          disabled={checking}
-          onClick={() => props.onCheck(true)}
+          disabled={isChecking || Boolean(appUpdater?.busy)}
+          onClick={() => {
+            props.onCheck(true);
+            void appUpdater?.check(true);
+          }}
         >
-          {checking ? "Checking…" : "Check for Updates"}
+          {isChecking ? "Checking…" : "Check for Updates"}
         </button>
       </div>
 
@@ -64,10 +79,16 @@ export function UpdatesPanel(props: UpdatesPanelProps) {
               <strong>Qutty</strong>
               <span
                 class={`updates-badge ${
-                  snapshot.qutty.updateAvailable ? "is-update" : "is-ok"
+                  quttyHasUpdate ? "is-update" : "is-ok"
                 }`}
               >
-                {snapshot.qutty.updateAvailable
+                {appUpdater?.restartRequired
+                  ? "Restart to finish update"
+                  : signedUpdate
+                  ? `${signedUpdate.target === "ui" ? "OTA" : "Update"}: ${
+                    formatUpdateBadge(signedUpdate)
+                  }`
+                  : snapshot.qutty.updateAvailable
                   ? `Update: v${snapshot.qutty.latestVersion}`
                   : "Up to date"}
               </span>
@@ -80,8 +101,87 @@ export function UpdatesPanel(props: UpdatesPanelProps) {
                 </>
               )}
             </div>
+            {signedUpdate && (
+              <div class="updates-subrow" data-testid="updates-signed-info">
+                <span>
+                  <strong>
+                    {signedUpdate.target === "ui"
+                      ? "Fast UI Over-the-Air Update"
+                      : "Signed In-App Update"}
+                  </strong>
+                  {" · "}
+                  <code>{formatUpdateBadge(signedUpdate)}</code>
+                </span>
+                <span class="field-hint">
+                  {signedUpdate.target === "ui"
+                    ? "Verified P-256 UI overlay — installs in seconds without redownloading the app."
+                    : "Verified P-256 & notarized build — downloads, verifies, swaps in place, and relaunches."}
+                </span>
+                {signedUpdate.notes && (
+                  <p class="updates-notes">{signedUpdate.notes}</p>
+                )}
+              </div>
+            )}
+            {appUpdater?.busy && progress && (
+              <div class="updates-progress" data-testid="updates-progress">
+                <div class="updates-progress-label">
+                  <span>
+                    {progress.stage === "downloading"
+                      ? "Downloading & verifying…"
+                      : progress.stage === "applying"
+                      ? "Installing & preparing relaunch…"
+                      : progress.stage === "ready"
+                      ? "Verified — applying…"
+                      : "Checking signed feed…"}
+                  </span>
+                  {progressPct !== null && <span>{progressPct}%</span>}
+                </div>
+                <div class="updates-progress-track">
+                  <div
+                    class="updates-progress-fill"
+                    style={{
+                      width: `${
+                        progressPct ??
+                          (progress.stage === "applying" ? 100 : 25)
+                      }%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+            {appUpdater?.error && (
+              <div class="updates-error" data-testid="updates-error">
+                {appUpdater.error}
+              </div>
+            )}
             <div class="updates-actions">
-              {snapshot.qutty.updateAvailable && canRun("upgrade-qutty") && (
+              {appUpdater?.restartRequired && (
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-testid="updates-restart-qutty"
+                  onClick={() => appUpdater.restart()}
+                >
+                  Quit to Apply Update
+                </button>
+              )}
+              {!appUpdater?.restartRequired && signedUpdate && (
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-testid="updates-apply-signed"
+                  disabled={appUpdater?.busy}
+                  onClick={() => void appUpdater?.install()}
+                >
+                  {appUpdater?.busy
+                    ? "Updating…"
+                    : signedUpdate.target === "ui"
+                    ? "Install UI Update"
+                    : "Update & Relaunch"}
+                </button>
+              )}
+              {!signedUpdate && !appUpdater?.restartRequired &&
+                snapshot.qutty.updateAvailable && canRun("upgrade-qutty") && (
                 <button
                   type="button"
                   class="btn-primary"

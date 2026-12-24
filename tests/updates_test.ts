@@ -246,3 +246,124 @@ Deno.test("H12 + M26: updater rejects shell-metacharacter URLs, requires checksu
     '& "C:\\Users\\dev\\.denext\\bin\\denext.exe" runtime upgrade',
   );
 });
+
+Deno.test("signed app-update manifest merge, monotonic sequence, and ECDSA P-256 verification", async () => {
+  const {
+    mergeAndSignAppUpdates,
+    QUTTY_APP_UPDATE_MANIFEST_URL,
+    QUTTY_UI_OTA_FEED_URL,
+    QUTTY_UPDATE_PUBLIC_KEY,
+    signAppUpdateEnvelope,
+    verifyAppUpdateEnvelope,
+  } = await import("../lib/updates/config.ts");
+  const { formatUpdateBadge, pickPrimaryUpdate } = await import(
+    "../app/use-app-updater.ts"
+  );
+  const toB64 = (buf: ArrayBuffer) =>
+    btoa(String.fromCharCode(...new Uint8Array(buf)));
+
+  assert(
+    QUTTY_APP_UPDATE_MANIFEST_URL.startsWith("https://updates.qutty.org/"),
+  );
+  assert(QUTTY_UI_OTA_FEED_URL.startsWith("https://updates.qutty.org/"));
+  assert(QUTTY_UPDATE_PUBLIC_KEY.length > 60);
+
+  // Generate an ephemeral P-256 keypair to test signing, merging, and tamper rejection.
+  const kp = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const privBase64 = toB64(
+    await crypto.subtle.exportKey("pkcs8", kp.privateKey),
+  );
+  const pubBase64 = toB64(await crypto.subtle.exportKey("spki", kp.publicKey));
+
+  const armPayload = {
+    schema: 1 as const,
+    app: "org.qutty.Qutty",
+    version: "1.0.0-beta.12",
+    platforms: {
+      "aarch64-apple-darwin-webview": {
+        url:
+          "https://github.com/Brainwires/qutty/releases/download/v1.0.0-beta.12/arm.tar.gz",
+        sha256: "a".repeat(64),
+        size: 1234,
+        kind: "bundle" as const,
+      },
+    },
+    publishedAt: "2026-12-24T00:00:00.000Z",
+    expiresAt: "2027-03-24T00:00:00.000Z",
+    sequence: 100,
+  };
+  const x64Payload = {
+    ...armPayload,
+    platforms: {
+      "x86_64-apple-darwin-webview": {
+        url:
+          "https://github.com/Brainwires/qutty/releases/download/v1.0.0-beta.12/x64.tar.gz",
+        sha256: "b".repeat(64),
+        size: 5678,
+        kind: "bundle" as const,
+      },
+    },
+    sequence: 105,
+  };
+
+  const armEnv = await signAppUpdateEnvelope(armPayload, privBase64);
+  const verifiedArm = await verifyAppUpdateEnvelope(armEnv, pubBase64);
+  assertEquals(verifiedArm.version, "1.0.0-beta.12");
+
+  const merged = await mergeAndSignAppUpdates({
+    partials: [armPayload, x64Payload],
+    privateKeyPem: privBase64,
+    publicKey: pubBase64,
+    previousSequence: 200,
+    releaseNotes: "In-app updater + UI OTA",
+    expiresInDays: 90,
+    now: new Date("2026-12-24T12:00:00.000Z"),
+  });
+  assertEquals(
+    Object.keys(merged.payload.platforms).sort(),
+    ["aarch64-apple-darwin-webview", "x86_64-apple-darwin-webview"],
+  );
+  assert(merged.payload.sequence > 200);
+  assertEquals(merged.payload.releaseNotes, "In-app updater + UI OTA");
+  const verifiedMerged = await verifyAppUpdateEnvelope(
+    merged.envelope,
+    pubBase64,
+  );
+  assertEquals(verifiedMerged.sequence, merged.payload.sequence);
+
+  // Tampered payload fails verification.
+  let threw = false;
+  try {
+    await verifyAppUpdateEnvelope(
+      {
+        ...merged.envelope,
+        signed: merged.envelope.signed.replace("beta.12", "beta.99"),
+      },
+      pubBase64,
+    );
+  } catch {
+    threw = true;
+  }
+  assert(threw, "tampered envelope must be rejected");
+
+  // UI helper selection prefers full app over UI overlay.
+  const uiUp = {
+    target: "ui" as const,
+    version: "abcdef123456",
+    required: false,
+    notes: null,
+  };
+  const appUp = {
+    target: "app" as const,
+    version: "1.0.0-beta.12",
+    required: false,
+    notes: "Hi",
+  };
+  assertEquals(pickPrimaryUpdate([uiUp, appUp]), appUp);
+  assertEquals(formatUpdateBadge(appUp), "v1.0.0-beta.12");
+  assertEquals(formatUpdateBadge(uiUp), "UI update (abcdef12)");
+});

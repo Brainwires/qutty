@@ -35,10 +35,11 @@ import {
   summarizeFleetPeers,
   upsertMachinePeer,
 } from "../lib/remote/hub-sync.ts";
+import { QUTTY_MOBILE_OTA_FEED_URL } from "../lib/updates/config.ts";
 
 type MobileTab = "fleet" | "inbox" | "remote" | "companion" | "settings";
 
-const DEFAULT_OTA_BASE_URL = "https://qutty.org/ota/mobile";
+const DEFAULT_OTA_BASE_URL = QUTTY_MOBILE_OTA_FEED_URL;
 const OTA_URL_KEY = "qutty.mobile.otaUrl.v1";
 const BIOMETRIC_LOCK_KEY = "qutty.mobile.biometricLock.v1";
 

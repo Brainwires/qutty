@@ -209,6 +209,12 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File scripts\windows-selftests.ps1
       - name: deno task desktop:package:windows --no-sign --format zip
         run: |
+          # Packaging with desktop.update.ui requires a sequenced out/_denext/ota.json floor.
+          # CI builds are unsigned dry runs, so generate a throwaway P-256 key for the export.
+          $otaKey = Join-Path $env:RUNNER_TEMP "ci-ota.key"
+          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota keygen "$otaKey" --force | Out-Null
+          $env:DENEXT_OTA_SIGNING_KEY = Get-Content -Raw "$otaKey"
+          Remove-Item -Force "$otaKey","$otaKey.pub" -ErrorAction SilentlyContinue
           deno task desktop:package:windows --no-sign --format zip
           Get-ChildItem dist | Select-Object Name, Length
           Get-Item dist/Qutty-x64/Qutty-x64.exe, dist/Qutty-x64/qutty-relay.exe, dist/Qutty-x64-windows.zip | Select-Object FullName, Length

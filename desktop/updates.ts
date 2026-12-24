@@ -36,6 +36,8 @@ const CACHE_TTL_MS = 30 * 60_000;
 interface GitHubRelease {
   tag_name?: string;
   html_url?: string;
+  draft?: boolean;
+  prerelease?: boolean;
   assets?: { name: string; browser_download_url: string }[];
 }
 
@@ -180,6 +182,8 @@ export class UpdatesHostService {
       return this.#cache;
     }
 
+    const installedQutty = String(denoJson.version ?? "0.0.0");
+    const isPrereleaseBuild = installedQutty.includes("-");
     const os: UpdateOs = this.#os;
     const [
       quttyRel,
@@ -190,9 +194,29 @@ export class UpdatesHostService {
       localFleet,
       brewBin,
     ] = await Promise.all([
-      this.#fetchJson<GitHubRelease>(
-        "https://api.github.com/repos/Brainwires/qutty/releases/latest",
-      ),
+      isPrereleaseBuild
+        ? this.#fetchJson<GitHubRelease[]>(
+          "https://api.github.com/repos/Brainwires/qutty/releases?per_page=10",
+        ).then((list) => {
+          if (!Array.isArray(list)) return null;
+          let best: GitHubRelease | null = null;
+          for (const rel of list) {
+            if (rel.draft || !rel.tag_name) continue;
+            if (
+              !best ||
+              compareVersion(
+                  best.tag_name!.replace(/^v/i, ""),
+                  rel.tag_name.replace(/^v/i, ""),
+                ) < 0
+            ) {
+              best = rel;
+            }
+          }
+          return best;
+        })
+        : this.#fetchJson<GitHubRelease>(
+          "https://api.github.com/repos/Brainwires/qutty/releases/latest",
+        ),
       this.#fetchJson<GitHubRelease>(
         "https://api.github.com/repos/Brainwires/denext/releases/latest",
       ),
@@ -219,7 +243,6 @@ export class UpdatesHostService {
     }
 
     // Qutty status
-    const installedQutty = String(denoJson.version ?? "0.0.0");
     const latestQutty = quttyRel?.tag_name?.replace(/^v/i, "");
     const qutty: QuttyUpdateStatus = {
       installedVersion: installedQutty,
@@ -348,7 +371,7 @@ const checkInput = objectSchema<{ force?: boolean }>((v, issues) => ({
 }));
 
 export default defineDesktopExtension({
-  name: "updates",
+  name: "brainwires-updates",
   setup: () => {
     service = new UpdatesHostService({ runner: helperRunner() });
   },

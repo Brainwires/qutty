@@ -166,6 +166,8 @@ jobs:
           notary-issuer: ${{ secrets.NOTARY_ISSUER }}
 
       - name: Package (sign, notarize, staple)
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
         run: deno task desktop:package
 
       - name: Verify and name the artifacts
@@ -190,11 +192,38 @@ jobs:
           cp "dist/Qutty.dmg" "release/Qutty-${VERSION}-${ARCH}.dmg"
           (cd release && shasum -a 256 "Qutty-${VERSION}-${ARCH}.dmg" > "Qutty-${VERSION}-${ARCH}.dmg.sha256")
 
+      - name: Build signed full-app update archive (macOS)
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          if [ -z "${DENEXT_OTA_SIGNING_KEY}" ]; then
+            echo "::notice::DENEXT_OTA_SIGNING_KEY not set; skipping signed full-app update archive."
+            exit 0
+          fi
+          mkdir -p update-part
+          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli desktop publish-update \
+            --artifact "dist/Qutty.app" \
+            --url-base "https://github.com/Brainwires/qutty/releases/download/v${VERSION}" \
+            --app-version "${VERSION}" \
+            --expires-in 90 \
+            --out update-part
+          cp update-part/*.tar.gz release/
+          cp update-part/app-update.json "update-part/app-update-macos-${ARCH}.json"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: qutty-${{ matrix.arch }}
           path: release/
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: update-meta-macos-${{ matrix.arch }}
+          path: update-part/app-update-macos-${{ matrix.arch }}.json
+          if-no-files-found: ignore
 
       - name: Remove the signing keychain and temp secrets
         if: always()
@@ -244,6 +273,8 @@ jobs:
           regenerate-profile: ${{ inputs.regenerate_profile }}
 
       - name: Package (sign, notarize, staple)
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
         run: deno task desktop:package
 
       - name: Verify the signature, the profile and the notarization
@@ -447,7 +478,19 @@ jobs:
           deno run --allow-ffi --allow-read scripts/check-audio-lib.ts "$LIB"
 
       - name: Package (AppImage, .deb, tarball)
-        run: deno task desktop:package:linux --format tar.gz,deb,appimage
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
+        run: |
+          set -eu
+          # Packaging with desktop.update.ui requires a sequenced out/_denext/ota.json floor.
+          # Tag builds sign with DENEXT_OTA_SIGNING_KEY; dry-run PR builds without secrets use an ephemeral key.
+          if [ -z "${DENEXT_OTA_SIGNING_KEY}" ]; then
+            DRY_KEY="$RUNNER_TEMP/dryrun-ota.key"
+            deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota keygen "$DRY_KEY" --force >/dev/null
+            export DENEXT_OTA_SIGNING_KEY="$(cat "$DRY_KEY")"
+            rm -f "$DRY_KEY" "$DRY_KEY.pub"
+          fi
+          deno task desktop:package:linux --format tar.gz,deb,appimage
 
       - name: Check the packages and run the PTY self-test from each
         env:
@@ -538,6 +581,29 @@ jobs:
           for f in *; do sha256sum "$f" > "$f.sha256"; done
           ls -la
 
+      - name: Build signed full-app update archive (Linux AppImage)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          LABEL: ${{ matrix.label }}
+        run: |
+          set -eu
+          if [ -z "${DENEXT_OTA_SIGNING_KEY}" ]; then
+            echo "::notice::DENEXT_OTA_SIGNING_KEY not set; skipping signed Linux update archive."
+            exit 0
+          fi
+          mkdir -p update-part
+          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli desktop publish-update \
+            --artifact "dist/Qutty-${LABEL}.AppImage" \
+            --url-base "https://github.com/Brainwires/qutty/releases/download/v${VERSION}" \
+            --app-version "${VERSION}" \
+            --expires-in 90 \
+            --out update-part
+          cp update-part/*.tar.gz release/
+          cp update-part/app-update.json "update-part/app-update-linux-${ARCH}.json"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: qutty-linux-${{ matrix.arch }}
@@ -545,6 +611,14 @@ jobs:
           if-no-files-found: error
           # A dry run's packages are for inspection only.
           retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: update-meta-linux-${{ matrix.arch }}
+          path: update-part/app-update-linux-${{ matrix.arch }}.json
+          if-no-files-found: ignore
+          retention-days: 90
 
   # Best-effort iOS mobile release (TestFlight for pre-releases, App Store for stable tags).
   # Uses GitHub's `macos-15` (which preinstalls full Xcode + iOS SDK) until full Xcode.app is
@@ -772,9 +846,19 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: qutty-*
           path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: update-meta-*
+          path: update-meta
           merge-multiple: true
       - name: Publish the release
         env:
@@ -785,11 +869,6 @@ jobs:
           if [ "$LINUX" != success ]; then
             echo "::warning::The Linux packages failed ($LINUX); publishing the macOS apps alone. Re-run the failed Linux job to add them."
           fi
-          # A re-run (after a failed Linux job): the release exists, so add the files to it.
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release/* --clobber
-            exit 0
-          fi
           VERSION="${GITHUB_REF_NAME#v}"
           # This version's CHANGELOG.md section, up to the next "## " heading.
           awk -v v="$VERSION" '
@@ -798,7 +877,62 @@ jobs:
             on { print }
           ' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "Qutty ${VERSION}" > notes.md
-          PRE=""
-          case "$VERSION" in *-*) PRE="--prerelease" ;; *) PRE="--latest" ;; esac
-          gh release create "$GITHUB_REF_NAME" release/* $PRE \
-            --title "Qutty ${VERSION}" --notes-file notes.md
+          # A re-run (after a failed Linux job): the release exists, so add the files to it.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            PRE=""
+            case "$VERSION" in *-*) PRE="--prerelease" ;; *) PRE="--latest" ;; esac
+            gh release create "$GITHUB_REF_NAME" release/* $PRE \
+              --title "Qutty ${VERSION}" --notes-file notes.md
+          fi
+
+      - name: Publish signed app-update.json & Desktop UI OTA to updates.qutty.org (gh-pages)
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ -z "${DENEXT_OTA_SIGNING_KEY}" ]; then
+            echo "::notice::DENEXT_OTA_SIGNING_KEY not set; skipping updates.qutty.org publish."
+            exit 0
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          PAGES="$RUNNER_TEMP/gh-pages"
+          rm -rf "$PAGES"
+          git clone --depth 1 --branch gh-pages "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$PAGES"
+          printf 'updates.qutty.org\n' > "$PAGES/CNAME"
+          touch "$PAGES/.nojekyll"
+          if ls update-meta/*.json >/dev/null 2>&1; then
+            deno run --allow-read --allow-write --allow-env scripts/merge-app-updates.ts \
+              --out "$PAGES/app-update.json" \
+              --previous "$PAGES/app-update.json" \
+              --notes-file notes.md \
+              --expires-in 90 \
+              update-meta/*.json
+          fi
+          # Keep the Desktop UI OTA feed in sync & monotonic with each tagged release.
+          # Run the plain export (without DENEXT_OTA_SIGNING_KEY in env) first so we can stamp the
+          # explicit monotonic sequence and release notes once via `denext ota manifest`.
+          DENEXT_OTA_SIGNING_KEY="" deno task export
+          PREV_UI_SEQ=0
+          if [ -f "$PAGES/ui/_denext/ota.json" ]; then
+            PREV_UI_SEQ="$(deno eval 'try { const j = JSON.parse(Deno.readTextFileSync(Deno.args[0])); console.log(Number(j.sequence) || 0); } catch { console.log(0); }' "$PAGES/ui/_denext/ota.json")"
+          fi
+          NOW_SEQ="$(date +%s)"
+          NEXT_SEQ=$(( NOW_SEQ > PREV_UI_SEQ ? NOW_SEQ : PREV_UI_SEQ + 1 ))
+          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota manifest out \
+            --app-id org.qutty.Qutty \
+            --sequence "$NEXT_SEQ" \
+            --expires-in 90 \
+            --notes "Qutty ${VERSION}"
+          rm -rf "$PAGES/ui"
+          mkdir -p "$PAGES/ui"
+          cp -R out/. "$PAGES/ui/"
+          cd "$PAGES"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git -c user.name="Qutty Release Bot" -c user.email="155631428+Brainwires@users.noreply.github.com" \
+              commit -m "updates: publish signed v${VERSION} manifests"
+            git push origin gh-pages
+          fi

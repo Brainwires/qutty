@@ -1118,7 +1118,9 @@ export function createDesktopBackend(
   const fleet = desktopExtension<typeof fleetExtension>("fleet");
   const editor = desktopExtension<typeof editorExtension>("editor");
   const lsp = desktopExtension<typeof lspExtension>("lsp");
-  const updates = desktopExtension<typeof updatesExtension>("updates");
+  const updates = desktopExtension<typeof updatesExtension>(
+    "brainwires-updates",
+  );
   const agentTools = desktopExtension<typeof agentToolsExtension>("agentTools");
   const denext = desktopExtension<typeof denextExtension>("denext");
   const testRunner = desktopExtension<typeof testRunnerExtension>(

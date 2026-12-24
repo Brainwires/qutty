@@ -1,0 +1,106 @@
+name: Desktop UI OTA & Manifest Re-Sign
+
+# Fast (~30s) signed Desktop UI Over-the-Air (OTA) update publisher for pure UI/CSS/React fixes
+# (no DMG rebuild or Apple notarization required), plus a weekly schedule that re-signs
+# `app-update.json` and `ui/_denext/ota.json` on `updates.qutty.org` (gh-pages) before expiry.
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Release notes shown in Qutty's in-app update prompt"
+        type: string
+        default: ""
+      required:
+        description: "Mark this UI OTA update as required"
+        type: boolean
+        default: false
+      resign_only:
+        description: "Only re-sign existing manifests with a fresh 90-day expiry (do not export a new UI)"
+        type: boolean
+        default: false
+  schedule:
+    # Every Monday at 06:00 UTC: refresh manifest signatures so installed apps never hit expiry.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: write
+
+env:
+  DENO_VERSION: 2.9.8
+
+jobs:
+  publish_ota:
+    name: Publish Desktop UI OTA
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+        with:
+          deno-version: ${{ env.DENO_VERSION }}
+          cache: true
+
+      - name: Publish signed UI OTA and/or re-sign manifests on gh-pages
+        env:
+          DENEXT_OTA_SIGNING_KEY: ${{ secrets.DENEXT_OTA_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes || '' }}
+          REQUIRED: ${{ inputs.required && '1' || '0' }}
+          RESIGN_ONLY: ${{ (github.event_name == 'schedule' || inputs.resign_only) && '1' || '0' }}
+        run: |
+          set -eu
+          if [ -z "${DENEXT_OTA_SIGNING_KEY}" ]; then
+            echo "::error::DENEXT_OTA_SIGNING_KEY secret is not configured"
+            exit 1
+          fi
+          PAGES="$RUNNER_TEMP/gh-pages"
+          rm -rf "$PAGES"
+          git clone --depth 1 --branch gh-pages "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$PAGES"
+          printf 'updates.qutty.org\n' > "$PAGES/CNAME"
+          touch "$PAGES/.nojekyll"
+
+          if [ "$RESIGN_ONLY" = "1" ]; then
+            if [ -f "$PAGES/app-update.json" ]; then
+              deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli desktop publish-update \
+                --resign --expires-in 90 --out "$PAGES"
+            fi
+            if [ -f "$PAGES/ui/_denext/ota.json" ]; then
+              PREV_SEQ="$(deno eval 'try { const j = JSON.parse(Deno.readTextFileSync(Deno.args[0])); console.log(Number(j.sequence) || 0); } catch { console.log(0); }' "$PAGES/ui/_denext/ota.json")"
+              NOW_SEQ="$(date +%s)"
+              NEXT_SEQ=$(( NOW_SEQ > PREV_SEQ ? NOW_SEQ : PREV_SEQ + 1 ))
+              deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota manifest "$PAGES/ui" \
+                --app-id org.qutty.Qutty \
+                --sequence "$NEXT_SEQ" \
+                --expires-in 90
+            fi
+            MSG="updates: refresh manifest signatures (90d)"
+          else
+            DENEXT_OTA_SIGNING_KEY="" deno task export
+            PREV_SEQ=0
+            if [ -f "$PAGES/ui/_denext/ota.json" ]; then
+              PREV_SEQ="$(deno eval 'try { const j = JSON.parse(Deno.readTextFileSync(Deno.args[0])); console.log(Number(j.sequence) || 0); } catch { console.log(0); }' "$PAGES/ui/_denext/ota.json")"
+            fi
+            NOW_SEQ="$(date +%s)"
+            NEXT_SEQ=$(( NOW_SEQ > PREV_SEQ ? NOW_SEQ : PREV_SEQ + 1 ))
+            EXTRA=()
+            if [ -n "$NOTES" ]; then EXTRA+=(--notes "$NOTES"); fi
+            if [ "$REQUIRED" = "1" ]; then EXTRA+=(--required); fi
+            deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota manifest out \
+              --app-id org.qutty.Qutty \
+              --sequence "$NEXT_SEQ" \
+              --expires-in 90 \
+              "${EXTRA[@]}"
+            rm -rf "$PAGES/ui"
+            mkdir -p "$PAGES/ui"
+            cp -R out/. "$PAGES/ui/"
+            SHORT_SHA="${GITHUB_SHA::7}"
+            MSG="ota: publish signed Desktop UI overlay (${SHORT_SHA})"
+          fi
+
+          cd "$PAGES"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git -c user.name="Qutty Release Bot" -c user.email="155631428+Brainwires@users.noreply.github.com" \
+              commit -m "$MSG"
+            git push origin gh-pages
+          fi

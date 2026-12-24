@@ -155,7 +155,7 @@ Deno.test("desktop: kind, extension name, and no bridge traffic at creation", ()
     "fleet",
     "editor",
     "lsp",
-    "updates",
+    "brainwires-updates",
     "agentTools",
     "denext",
     "test-runner",
