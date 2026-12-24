@@ -82,7 +82,7 @@ suite("settings", (test) => {
     await app.openSettings("layout");
     await app.click("[data-testid=setting-pattern][data-pattern=rows]");
     await app.settingsTab("general");
-    await app.click("[data-testid=setting-bar-order][data-value=created]");
+    await app.click("[data-testid=setting-bar-order][data-value=mru]");
     assert(await panelOpen(app), "still open after inside clicks");
   });
 
@@ -455,7 +455,7 @@ suite("settings", (test) => {
     await app.setSlider("maxVisible", 4);
     await app.setSlider("gap", 10);
     await app.setBarPosition("left");
-    await app.setBarOrder("created");
+    await app.setBarOrder("mru");
     await app.closeSettings();
     await app.reload();
     assertEquals(await app.pattern(), "rows");
@@ -470,7 +470,7 @@ suite("settings", (test) => {
         "[data-testid=setting-bar-order][aria-checked=true]",
         "data-value",
       ),
-      "created",
+      "mru",
     );
     assertEquals(
       await app.attr(
@@ -542,7 +542,7 @@ suite("settings", (test) => {
     assertEquals(s.layout.decay, 0.3);
     assertEquals(s.layout.maxVisible, DEFAULT_LAYOUT_OPTIONS.maxVisible);
     assertEquals(s.barPosition, "top");
-    assertEquals(s.barOrder, "mru");
+    assertEquals(s.barOrder, "created");
     await app.assertLayoutMatches();
   });
 

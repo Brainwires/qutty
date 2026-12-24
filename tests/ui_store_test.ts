@@ -89,17 +89,19 @@ Deno.test("focusPrevious jumps to mru[1]; focusOrdinal follows the bar order", (
   let s = three();
   s = reduce(s, { type: "focusPrevious", now: 5 });
   assertEquals(s.focusedId, "b");
-  // Bar in MRU order: b, c, a → ordinal 3 is "a".
-  assertEquals(barOrderIds(s), ["b", "c", "a"]);
-  s = reduce(s, { type: "focusOrdinal", ordinal: 3, now: 6 });
-  assertEquals(s.focusedId, "a");
-  // Creation order: a, b, c → ordinal 2 is "b".
-  s = reduce(s, { type: "setBarOrder", order: "created" });
+  // Default creation order: a, b, c → ordinal 3 is "c", ordinal 2 is "b".
   assertEquals(barOrderIds(s), ["a", "b", "c"]);
+  s = reduce(s, { type: "focusOrdinal", ordinal: 3, now: 6 });
+  assertEquals(s.focusedId, "c");
   s = reduce(s, { type: "focusOrdinal", ordinal: 2, now: 7 });
   assertEquals(s.focusedId, "b");
+  // Bar in MRU order: b, c, a → ordinal 3 is "a".
+  s = reduce(s, { type: "setBarOrder", order: "mru" });
+  assertEquals(barOrderIds(s), ["b", "c", "a"]);
+  s = reduce(s, { type: "focusOrdinal", ordinal: 3, now: 8 });
+  assertEquals(s.focusedId, "a");
   assertStrictEquals(
-    reduce(s, { type: "focusOrdinal", ordinal: 9, now: 8 }),
+    reduce(s, { type: "focusOrdinal", ordinal: 9, now: 9 }),
     s,
   );
 });
@@ -203,13 +205,13 @@ Deno.test("settings sanitise untrusted input and round-trip through storage", ()
   const junk = sanitizeSettings({
     layout: { decay: "x", maxVisible: 99, pattern: "grid" },
     barPosition: "diagonal",
-    barOrder: "created",
+    barOrder: "mru",
   });
   assertEquals(junk.layout.decay, DEFAULT_SETTINGS.layout.decay);
   assertEquals(junk.layout.maxVisible, 16);
   assertEquals(junk.layout.pattern, "grid");
   assertEquals(junk.barPosition, "top");
-  assertEquals(junk.barOrder, "created");
+  assertEquals(junk.barOrder, "mru");
   assertEquals(sanitizeSettings(null), DEFAULT_SETTINGS);
 
   const { mem, storage } = memoryStorage();
@@ -217,6 +219,12 @@ Deno.test("settings sanitise untrusted input and round-trip through storage", ()
   assert(saveSettings({ ...DEFAULT_SETTINGS, barPosition: "left" }, storage));
   assert(mem.has(SETTINGS_STORAGE_KEY));
   assertEquals(loadSettings(storage)?.barPosition, "left");
+  // Pre-beta.11 persisted settings with default `"mru"` migrate once to `"created"`, while an
+  // explicit `"mru"` saved via `saveSettings` round-trips intact.
+  mem.set(SETTINGS_STORAGE_KEY, JSON.stringify({ barOrder: "mru" }));
+  assertEquals(loadSettings(storage)?.barOrder, "created");
+  assert(saveSettings({ ...DEFAULT_SETTINGS, barOrder: "mru" }, storage));
+  assertEquals(loadSettings(storage)?.barOrder, "mru");
   mem.set(SETTINGS_STORAGE_KEY, "{not json");
   assertEquals(loadSettings(storage), null);
   const throwing = {

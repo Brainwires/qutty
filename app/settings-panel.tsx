@@ -554,7 +554,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
           <div class="field">
             <span class="field-label">Bar order</span>
             <div class="segmented" role="radiogroup" aria-label="Bar order">
-              {(["mru", "created"] as BarOrder[]).map((o) => (
+              {(["created", "mru"] as BarOrder[]).map((o) => (
                 <button
                   type="button"
                   key={o}

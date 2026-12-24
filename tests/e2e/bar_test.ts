@@ -1,6 +1,7 @@
 // The switcher bar: its own "+N" overflow, its four edges, and its two orders.
 
 import { assert, assertEquals } from "@std/assert";
+import { MDI_ITEM_IDS } from "../../lib/workspace/mdi-menu.ts";
 import { BAR_POSITIONS } from "../../lib/workspace/store.ts";
 import { type App, type BoxRect, suite, waitFor } from "./harness.ts";
 
@@ -162,6 +163,12 @@ suite("bar", (test) => {
     async (app) => {
       for (let i = 1; i < 16; i++) await app.newTerminal("shortcut");
       assertEquals((await app.chips()).length, 16);
+      const newest = (await app.focusedId())!;
+      await waitFor(
+        async () => !(await clippedChipIds(app)).includes(newest),
+        3000,
+        "newest chip scrolled into view",
+      );
       await waitChipsStill(app);
       await waitFor(
         () => app.exists("[data-testid=bar-more]"),
@@ -202,7 +209,12 @@ suite("bar", (test) => {
       assert(!(await app.exists("[data-testid=overflow-menu]")), "menu closes");
       await waitFor(() => app.xtermHasFocus(pick), 3000, "keyboard focus");
       await app.assertLayoutMatches();
-      // The focused chip is in view (MRU order puts it first).
+      // The focused chip scrolls into view.
+      await waitFor(
+        async () => !(await clippedChipIds(app)).includes(pick),
+        3000,
+        "focused chip scrolled into view",
+      );
       await waitChipsStill(app);
       assert(!(await clippedChipIds(app)).includes(pick));
     },
@@ -274,6 +286,8 @@ suite("bar", (test) => {
 
   test("order: recently used follows MRU after focus changes", async (app) => {
     const ids = await app.ensureTerminals(4);
+    await app.setBarOrder("mru");
+    await app.closeSettings();
     for (const id of [ids[1], ids[3], ids[0]]) {
       await app.focusChip(id);
       const domOrder = (await app.chips()).map((c) => c.id);
@@ -284,15 +298,31 @@ suite("bar", (test) => {
     assertEquals(ordinals, [1, 2, 3, 4]);
   });
 
-  test("order: opened keeps creation order whatever is focused", async (app) => {
+  test("order: opened is the default and keeps creation order whatever is focused", async (app) => {
     const ids = await app.ensureTerminals(4);
-    await app.setBarOrder("created");
-    await app.closeSettings();
+    assertEquals((await app.settings()).barOrder, "created");
     for (const id of [ids[2], ids[0], ids[3]]) {
+      await app.focusChip(id);
+      assertEquals((await app.chips()).map((c) => c.id), ids);
+    }
+    // Same in Free-form mode: switching active tiles never reorders the tabs.
+    await app.click("[data-testid=bar-pattern]");
+    await app.click(
+      `[data-testid=pattern-menu] [data-item="${MDI_ITEM_IDS.viewFreeform}"]`,
+    );
+    await waitFor(
+      async () =>
+        (await app.attr("[data-testid=app]", "data-view")) === "freeform",
+      2000,
+      "freeform view",
+    );
+    for (const id of [ids[0], ids[2], ids[1]]) {
       await app.focusChip(id);
       assertEquals((await app.chips()).map((c) => c.id), ids);
     }
     await app.setBarOrder("mru");
     assertEquals((await app.chips()).map((c) => c.id), await app.mru());
+    await app.setBarOrder("created");
+    assertEquals((await app.chips()).map((c) => c.id), ids);
   });
 });
