@@ -497,14 +497,6 @@ button.ws-tile-bar-pill:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* While shown alone as a tab (monocle or maximized), the tab chip already displays the title:
-   hide the redundant title text on the tile while keeping the flex spacer / double-click target. */
-.tile:not(.is-agent)[data-maximized="true"] .tile-title {
-  color: transparent;
-  text-shadow: none;
-  user-select: none;
-  -webkit-user-select: none;
-}
 .tile-meta {
   display: flex;
   align-items: center;

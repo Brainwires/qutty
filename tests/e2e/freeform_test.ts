@@ -205,6 +205,15 @@ suite("free-form view", (test) => {
       3000,
       "b maximized on the first click",
     );
+    // Maximized tiles keep their title visible in the header.
+    const titleColor = await app.eval(
+      (sel: string) => getComputedStyle(document.querySelector(sel)!).color,
+      `${tileSel(b)} [data-testid=tile-title]`,
+    );
+    assert(
+      titleColor !== "rgba(0, 0, 0, 0)" && titleColor !== "transparent",
+      `maximized tile title should remain visible (got ${titleColor})`,
+    );
     await app.slowClick(`${tileSel(b)} [data-testid=tile-restore]`);
     await waitFor(
       async () => !(await app.exists(`${tileSel(b)}[data-maximized=true]`)),
