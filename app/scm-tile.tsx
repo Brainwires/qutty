@@ -20,6 +20,7 @@
 // Data and refreshes: app/use-scm.ts (file watch, focus, own actions, agents' turns; no timer).
 
 import { type ReactNode, useEffect, useRef, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { TerminalEntry } from "../lib/workspace/store.ts";
 import type { KeyPlatform } from "../lib/workspace/keys.ts";
 import { trashName } from "../lib/os-labels.ts";
@@ -124,6 +125,8 @@ export function ScmBody(props: {
   entry: TerminalEntry;
   hooks: ScmTileHooks;
   focused: boolean;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const { entry, hooks } = props;
   const tile = entry.scm ?? { root: null };
@@ -171,6 +174,8 @@ export function ScmBody(props: {
             hooks={hooks}
             view={view}
             onChoose={() => setChoosing(true)}
+            toolbarHost={props.toolbarHost}
+            toolbarActive={props.toolbarActive}
           />
         )}
     </div>
@@ -372,6 +377,8 @@ function Panel(props: {
   hooks: ScmTileHooks;
   view: ScmView;
   onChoose(): void;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const { root, hooks, view } = props;
   const { client } = hooks;
@@ -768,92 +775,99 @@ function Panel(props: {
 
   return (
     <div class={`scm-panel${target ? " has-diff" : ""}`}>
-      <div class="scm-head">
-        <span class="scm-repo" title={root} data-testid="scm-repo">
-          {repoName(root)}
-        </span>
-        <div class="menu-anchor">
-          <button
-            type="button"
-            class="scm-branch"
-            data-testid="scm-branch"
-            aria-expanded={menu === "branch"}
-            title="Switch or create a branch"
-            onClick={() => setMenu(menu === "branch" ? null : "branch")}
-          >
-            <span aria-hidden="true">⎇</span> {branch?.head ??
-              (branch?.oid ? `detached at ${branch.oid.slice(0, 7)}` : "…")}
-          </button>
-          {menu === "branch" && (
-            <BranchMenu
-              view={view}
-              filter={filter}
-              onFilter={setFilter}
-              onPick={(name) => checkout(name)}
-              onCreate={(name) => checkout(name, true)}
-              onMerge={(branch) => {
-                setMenu(null);
-                void view.act(() => client.mergeBranch({ root, branch }));
-              }}
-              onRebase={(branch) => {
-                setMenu(null);
-                ask({
-                  text: (
-                    <>
-                      Rebase current branch onto <b>{branch}</b>?
-                    </>
-                  ),
-                  label: "Rebase",
-                  run: () =>
-                    void view.act(() => client.rebaseBranch({ root, branch })),
-                });
-              }}
-              onClose={() => setMenu(null)}
-            />
-          )}
-        </div>
-        {branch?.upstream && (
-          <span
-            class="scm-ab"
-            data-testid="scm-ab"
-            title={`Against ${branch.upstream}: ahead ${branch.ahead}, behind ${branch.behind}`}
-          >
-            ↑{branch.ahead} ↓{branch.behind}
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="scm-head">
+          <span class="scm-repo" title={root} data-testid="scm-repo">
+            {repoName(root)}
           </span>
-        )}
-        <span class="scm-spacer" />
-        {(["fetch", "pull", "push", "sync"] as const).map((op) => (
+          <div class="menu-anchor">
+            <button
+              type="button"
+              class="scm-branch"
+              data-testid="scm-branch"
+              aria-expanded={menu === "branch"}
+              title="Switch or create a branch"
+              onClick={() => setMenu(menu === "branch" ? null : "branch")}
+            >
+              <span aria-hidden="true">⎇</span> {branch?.head ??
+                (branch?.oid ? `detached at ${branch.oid.slice(0, 7)}` : "…")}
+            </button>
+            {menu === "branch" && (
+              <BranchMenu
+                view={view}
+                filter={filter}
+                onFilter={setFilter}
+                onPick={(name) => checkout(name)}
+                onCreate={(name) => checkout(name, true)}
+                onMerge={(branch) => {
+                  setMenu(null);
+                  void view.act(() => client.mergeBranch({ root, branch }));
+                }}
+                onRebase={(branch) => {
+                  setMenu(null);
+                  ask({
+                    text: (
+                      <>
+                        Rebase current branch onto <b>{branch}</b>?
+                      </>
+                    ),
+                    label: "Rebase",
+                    run: () =>
+                      void view.act(() =>
+                        client.rebaseBranch({ root, branch })
+                      ),
+                  });
+                }}
+                onClose={() => setMenu(null)}
+              />
+            )}
+          </div>
+          {branch?.upstream && (
+            <span
+              class="scm-ab"
+              data-testid="scm-ab"
+              title={`Against ${branch.upstream}: ahead ${branch.ahead}, behind ${branch.behind}`}
+            >
+              ↑{branch.ahead} ↓{branch.behind}
+            </span>
+          )}
+          <span class="scm-spacer" />
+          {(["fetch", "pull", "push", "sync"] as const).map((op) => (
+            <button
+              type="button"
+              key={op}
+              class="scm-tool"
+              data-testid={`scm-${op}`}
+              disabled={busy}
+              title={op === "sync"
+                ? "Pull, then push"
+                : `${op[0].toUpperCase()}${op.slice(1)}`}
+              onClick={() => void view.remote(op)}
+            >
+              {op === "fetch"
+                ? "Fetch"
+                : op === "pull"
+                ? "Pull"
+                : op === "push"
+                ? "Push"
+                : "Sync"}
+            </button>
+          ))}
           <button
             type="button"
-            key={op}
             class="scm-tool"
-            data-testid={`scm-${op}`}
-            disabled={busy}
-            title={op === "sync"
-              ? "Pull, then push"
-              : `${op[0].toUpperCase()}${op.slice(1)}`}
-            onClick={() => void view.remote(op)}
+            data-testid="scm-refresh"
+            title="Refresh"
+            aria-label="Refresh"
+            onClick={() => void view.refresh()}
           >
-            {op === "fetch"
-              ? "Fetch"
-              : op === "pull"
-              ? "Pull"
-              : op === "push"
-              ? "Push"
-              : "Sync"}
+            ⟳
           </button>
-        ))}
-        <button
-          type="button"
-          class="scm-tool"
-          data-testid="scm-refresh"
-          title="Refresh"
-          aria-label="Refresh"
-          onClick={() => void view.refresh()}
-        >
-          ⟳
-        </button>
-      </div>
+        </div>
+      </TileToolbarPortal>
       <div class="scm-subhead">
         <label
           class="scm-check"
@@ -863,10 +877,9 @@ function Panel(props: {
             type="checkbox"
             data-testid="scm-follow"
             checked={props.follow}
-            onChange={(e) =>
-              hooks.setTile(props.id, {
-                follow: (e.target as HTMLInputElement).checked,
-              })}
+            onChange={(e) => hooks.setTile(props.id, {
+              follow: (e.target as HTMLInputElement).checked,
+            })}
           />
           Follow focused terminal
         </label>
@@ -1293,13 +1306,11 @@ function Panel(props: {
             <StashForm
               busy={busy}
               onStash={(m, untracked) =>
-                void view.act(() =>
-                  client.stashPush({
-                    root,
-                    message: m,
-                    ...(untracked ? { untracked } : {}),
-                  })
-                )}
+                void view.act(() => client.stashPush({
+                  root,
+                  message: m,
+                  ...(untracked ? { untracked } : {}),
+                }))}
             />
             <StashList
               stashes={view.data.stashes}

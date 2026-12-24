@@ -7,6 +7,7 @@
 // (Windows App, FreeRDP, mstsc.exe, Remmina) directly from the tile.
 
 import { useCallback, useEffect, useMemo, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { RemoteBackend } from "../lib/remote/demo.ts";
 import { normalizeRdpWebUrl, type RdpTile } from "../lib/remote/store.ts";
 import { generateRdpFile } from "../lib/remote/rdp.ts";
@@ -29,6 +30,8 @@ export function RdpBody(props: {
   tile: RdpTile;
   focused: boolean;
   hooks: RdpTileHooks;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const [probe, setProbe] = useState<RdpProbeResult | null>(null);
   const [probing, setProbing] = useState(true);
@@ -191,89 +194,94 @@ export function RdpBody(props: {
 
   return (
     <div class="rmd-tile-body" data-testid="rdp-tile-body">
-      <div class="rmd-tile-toolbar">
-        <span class={`rmd-status-dot rmd-phase-${phaseClass}`} />
-        <span class="rmd-status-text" data-testid="rdp-status-text">
-          {statusLabel}
-        </span>
-        {probe?.negotiation && (
-          <span
-            class="remote-pill"
-            data-testid="rdp-proto-pill"
-            title="Negotiated MS-RDPBCGR security protocol"
-          >
-            {probe.negotiation.protocolName}
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="rmd-tile-toolbar">
+          <span class={`rmd-status-dot rmd-phase-${phaseClass}`} />
+          <span class="rmd-status-text" data-testid="rdp-status-text">
+            {statusLabel}
           </span>
-        )}
-        {probe?.hasSavedPassword && (
-          <span class="remote-pill" title="Credentials stored in OS Keychain">
-            keychain
-          </span>
-        )}
-        <span class="rmd-toolbar-spacer" />
-        <select
-          class="rmd-toolbar-btn"
-          aria-label="RDP resolution"
-          value={presetVal}
-          onChange={(e) => {
-            const v = (e.currentTarget as HTMLSelectElement).value;
-            const found = PRESETS.find((p) => `${p.w}x${p.h}` === v);
-            if (found) {
-              setWidth(found.w);
-              setHeight(found.h);
-            }
-          }}
-        >
-          {PRESETS.map((p) => (
-            <option key={p.label} value={`${p.w}x${p.h}`}>
-              {p.label}
-            </option>
-          ))}
-          {presetVal === "custom" && (
-            <option value="custom">{width}×{height}</option>
+          {probe?.negotiation && (
+            <span
+              class="remote-pill"
+              data-testid="rdp-proto-pill"
+              title="Negotiated MS-RDPBCGR security protocol"
+            >
+              {probe.negotiation.protocolName}
+            </span>
           )}
-        </select>
-        <button
-          type="button"
-          class={`rmd-toolbar-btn${clipboard ? " is-active" : ""}`}
-          title="Toggle cliprdr clipboard redirection"
-          onClick={() => setClipboard((c) => !c)}
-        >
-          Clip
-        </button>
-        <button
-          type="button"
-          class={`rmd-toolbar-btn${driveRedirect ? " is-active" : ""}`}
-          title="Toggle rdpdr local drive sharing"
-          onClick={() => setDriveRedirect((d) => !d)}
-        >
-          Drives
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          disabled={probing}
-          onClick={() => void runProbe()}
-        >
-          Re-probe
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          onClick={downloadRdp}
-        >
-          .rdp
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn is-active"
-          data-testid="rdp-tile-launch"
-          disabled={launching}
-          onClick={() => void launchNative()}
-        >
-          {launching ? "Launching…" : "Launch Session"}
-        </button>
-      </div>
+          {probe?.hasSavedPassword && (
+            <span class="remote-pill" title="Credentials stored in OS Keychain">
+              keychain
+            </span>
+          )}
+          <span class="rmd-toolbar-spacer" />
+          <select
+            class="rmd-toolbar-btn"
+            aria-label="RDP resolution"
+            value={presetVal}
+            onChange={(e) => {
+              const v = (e.currentTarget as HTMLSelectElement).value;
+              const found = PRESETS.find((p) => `${p.w}x${p.h}` === v);
+              if (found) {
+                setWidth(found.w);
+                setHeight(found.h);
+              }
+            }}
+          >
+            {PRESETS.map((p) => (
+              <option key={p.label} value={`${p.w}x${p.h}`}>
+                {p.label}
+              </option>
+            ))}
+            {presetVal === "custom" && (
+              <option value="custom">{width}×{height}</option>
+            )}
+          </select>
+          <button
+            type="button"
+            class={`rmd-toolbar-btn${clipboard ? " is-active" : ""}`}
+            title="Toggle cliprdr clipboard redirection"
+            onClick={() => setClipboard((c) => !c)}
+          >
+            Clip
+          </button>
+          <button
+            type="button"
+            class={`rmd-toolbar-btn${driveRedirect ? " is-active" : ""}`}
+            title="Toggle rdpdr local drive sharing"
+            onClick={() => setDriveRedirect((d) => !d)}
+          >
+            Drives
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            disabled={probing}
+            onClick={() => void runProbe()}
+          >
+            Re-probe
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            onClick={downloadRdp}
+          >
+            .rdp
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn is-active"
+            data-testid="rdp-tile-launch"
+            disabled={launching}
+            onClick={() => void launchNative()}
+          >
+            {launching ? "Launching…" : "Launch Session"}
+          </button>
+        </div>
+      </TileToolbarPortal>
 
       <div class="rmd-viewport rdp-viewport">
         {safeWebUrl

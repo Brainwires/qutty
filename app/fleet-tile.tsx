@@ -1,6 +1,7 @@
 // Built-in Fleet CI & Runner Pool Dashboard tile rendered inside Qutty's TileCluster.
 
 import { useCallback, useEffect, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { FleetBackend } from "../lib/fleet/demo.ts";
 import {
   FLEET_PROJECT_URL,
@@ -22,6 +23,8 @@ const POLL_MS = 5000;
 export function FleetBody(props: {
   tile: FleetTile;
   hooks: FleetTileHooks;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const [tab, setTab] = useState<FleetTileTab>(props.tile.tab ?? "overview");
   const [snap, setSnap] = useState<FleetSnapshotView | null>(null);
@@ -98,53 +101,58 @@ export function FleetBody(props: {
 
   return (
     <div class="fleet-tile-body" data-testid="fleet-tile-body">
-      <div class="rmd-tile-toolbar">
-        <span
-          class={`rmd-status-dot fleet-sev-${
-            snap?.summary.severity ?? "unknown"
-          }`}
-        />
-        <span class="rmd-status-text">
-          {snap?.available
-            ? `Fleet: ${snap.summary.running} running · ${snap.summary.queued} queued${
-              snap.stale ? " (stale)" : ""
-            }`
-            : "Fleet not detected locally"}
-        </span>
-        {snap?.rateRemaining !== undefined && (
-          <span class="remote-pill" title="GitHub REST API budget remaining">
-            API {snap.rateRemaining}/{snap.rateLimit ?? 5000}
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="rmd-tile-toolbar">
+          <span
+            class={`rmd-status-dot fleet-sev-${
+              snap?.summary.severity ?? "unknown"
+            }`}
+          />
+          <span class="rmd-status-text">
+            {snap?.available
+              ? `Fleet: ${snap.summary.running} running · ${snap.summary.queued} queued${
+                snap.stale ? " (stale)" : ""
+              }`
+              : "Fleet not detected locally"}
           </span>
-        )}
-        <span class="rmd-toolbar-spacer" />
-        <input
-          type="text"
-          class="fleet-filter-input"
-          placeholder="Filter repo…"
-          value={repoFilter}
-          onInput={(e) =>
-            setRepoFilter((e.currentTarget as HTMLInputElement).value)}
-        />
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          onClick={() => void refresh()}
-        >
-          Refresh
-        </button>
-        {snap?.fleetAppInstalled && (
+          {snap?.rateRemaining !== undefined && (
+            <span class="remote-pill" title="GitHub REST API budget remaining">
+              API {snap.rateRemaining}/{snap.rateLimit ?? 5000}
+            </span>
+          )}
+          <span class="rmd-toolbar-spacer" />
+          <input
+            type="text"
+            class="fleet-filter-input"
+            placeholder="Filter repo…"
+            value={repoFilter}
+            onInput={(e) =>
+              setRepoFilter((e.currentTarget as HTMLInputElement).value)}
+          />
           <button
             type="button"
             class="rmd-toolbar-btn"
-            onClick={() =>
-              void props.hooks.fleet.fleetOpenApp().catch((e) =>
-                setError(e instanceof Error ? e.message : String(e))
-              )}
+            onClick={() => void refresh()}
           >
-            Fleet App
+            Refresh
           </button>
-        )}
-      </div>
+          {snap?.fleetAppInstalled && (
+            <button
+              type="button"
+              class="rmd-toolbar-btn"
+              onClick={() =>
+                void props.hooks.fleet.fleetOpenApp().catch((e) =>
+                  setError(e instanceof Error ? e.message : String(e))
+                )}
+            >
+              Fleet App
+            </button>
+          )}
+        </div>
+      </TileToolbarPortal>
 
       <div class="fleet-subtabs" role="tablist">
         {(

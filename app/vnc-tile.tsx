@@ -6,6 +6,7 @@
 // X11 keysym keyboard events.
 
 import { useCallback, useEffect, useRef, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { RemoteBackend } from "../lib/remote/demo.ts";
 import type { VncTile } from "../lib/remote/store.ts";
 import {
@@ -65,6 +66,8 @@ export function VncBody(props: {
   tile: VncTile;
   focused: boolean;
   hooks: VncTileHooks;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -382,105 +385,117 @@ export function VncBody(props: {
 
   return (
     <div class="rmd-tile-body" data-testid="vnc-tile-body">
-      <div class="rmd-tile-toolbar">
-        <span
-          class={`rmd-status-dot rmd-phase-${
-            phase === "error" ? "disconnected" : phase
-          }`}
-        />
-        <span class="rmd-status-text" data-testid="vnc-status-text">
-          {status}
-        </span>
-        {tlsLabel && (
-          <span class="remote-pill" title={tlsLabel} data-testid="vnc-tls-pill">
-            TLS
-          </span>
-        )}
-        {activeEnc && (
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="rmd-tile-toolbar">
           <span
-            class="remote-pill"
-            title={`Active RFB encoding: ${activeEnc}`}
-            data-testid="vnc-enc-pill"
-          >
-            {activeEnc}
+            class={`rmd-status-dot rmd-phase-${
+              phase === "error" ? "disconnected" : phase
+            }`}
+          />
+          <span class="rmd-status-text" data-testid="vnc-status-text">
+            {status}
           </span>
-        )}
-        <span class="rmd-toolbar-spacer" />
-        <select
-          class="rmd-toolbar-btn"
-          aria-label="VNC quality profile"
-          data-testid="vnc-quality-select"
-          value={quality}
-          onChange={(e) => {
-            const next = (e.currentTarget as HTMLSelectElement)
-              .value as VncQualityProfile;
-            setQuality(next);
-            rfbRef.current?.setQualityProfile(next);
-          }}
-        >
-          <option value="auto">Auto (Tight/ZRLE)</option>
-          <option value="high">High Quality</option>
-          <option value="low">Low Bandwidth</option>
-          <option value="raw">Raw</option>
-        </select>
-        <button
-          type="button"
-          class={`rmd-toolbar-btn${scaleMode === "actual" ? " is-active" : ""}`}
-          title="Toggle Fit vs 1:1 native pixel scaling"
-          onClick={() => setScaleMode((m) => (m === "fit" ? "actual" : "fit"))}
-        >
-          {scaleMode === "fit" ? "Fit" : "1:1"}
-        </button>
-        <button
-          type="button"
-          class={`rmd-toolbar-btn${viewOnly ? " is-active" : ""}`}
-          onClick={() => setViewOnly((v) => !v)}
-        >
-          {viewOnly ? "View only" : "Control"}
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          title="Send Ctrl+Alt+Delete to remote host"
-          disabled={phase !== "connected" || viewOnly}
-          onClick={() => rfbRef.current?.sendCtrlAltDel()}
-        >
-          Ctrl+Alt+Del
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          title="Send local clipboard text to host"
-          disabled={phase !== "connected"}
-          onClick={sendClipboard}
-        >
-          Send clip
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          onClick={() => setConnectSeq((n) => n + 1)}
-        >
-          Reconnect
-        </button>
-        {props.tile.host && (
+          {tlsLabel && (
+            <span
+              class="remote-pill"
+              title={tlsLabel}
+              data-testid="vnc-tls-pill"
+            >
+              TLS
+            </span>
+          )}
+          {activeEnc && (
+            <span
+              class="remote-pill"
+              title={`Active RFB encoding: ${activeEnc}`}
+              data-testid="vnc-enc-pill"
+            >
+              {activeEnc}
+            </span>
+          )}
+          <span class="rmd-toolbar-spacer" />
+          <select
+            class="rmd-toolbar-btn"
+            aria-label="VNC quality profile"
+            data-testid="vnc-quality-select"
+            value={quality}
+            onChange={(e) => {
+              const next = (e.currentTarget as HTMLSelectElement)
+                .value as VncQualityProfile;
+              setQuality(next);
+              rfbRef.current?.setQualityProfile(next);
+            }}
+          >
+            <option value="auto">Auto (Tight/ZRLE)</option>
+            <option value="high">High Quality</option>
+            <option value="low">Low Bandwidth</option>
+            <option value="raw">Raw</option>
+          </select>
+          <button
+            type="button"
+            class={`rmd-toolbar-btn${
+              scaleMode === "actual" ? " is-active" : ""
+            }`}
+            title="Toggle Fit vs 1:1 native pixel scaling"
+            onClick={() =>
+              setScaleMode((m) => (m === "fit" ? "actual" : "fit"))}
+          >
+            {scaleMode === "fit" ? "Fit" : "1:1"}
+          </button>
+          <button
+            type="button"
+            class={`rmd-toolbar-btn${viewOnly ? " is-active" : ""}`}
+            onClick={() => setViewOnly((v) => !v)}
+          >
+            {viewOnly ? "View only" : "Control"}
+          </button>
           <button
             type="button"
             class="rmd-toolbar-btn"
-            title="Open in macOS Screen Sharing / OS VNC viewer"
-            onClick={() =>
-              void props.hooks.remote.remoteLaunchVncExternal({
-                host: props.tile.host,
-                port: props.tile.port,
-                ...(props.tile.username
-                  ? { username: props.tile.username }
-                  : {}),
-              }).catch(() => {})}
+            title="Send Ctrl+Alt+Delete to remote host"
+            disabled={phase !== "connected" || viewOnly}
+            onClick={() => rfbRef.current?.sendCtrlAltDel()}
           >
-            System Viewer
+            Ctrl+Alt+Del
           </button>
-        )}
-      </div>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            title="Send local clipboard text to host"
+            disabled={phase !== "connected"}
+            onClick={sendClipboard}
+          >
+            Send clip
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            onClick={() => setConnectSeq((n) => n + 1)}
+          >
+            Reconnect
+          </button>
+          {props.tile.host && (
+            <button
+              type="button"
+              class="rmd-toolbar-btn"
+              title="Open in macOS Screen Sharing / OS VNC viewer"
+              onClick={() =>
+                void props.hooks.remote.remoteLaunchVncExternal({
+                  host: props.tile.host,
+                  port: props.tile.port,
+                  ...(props.tile.username
+                    ? { username: props.tile.username }
+                    : {}),
+                }).catch(() => {})}
+            >
+              System Viewer
+            </button>
+          )}
+        </div>
+      </TileToolbarPortal>
 
       <div
         class="rmd-viewport"

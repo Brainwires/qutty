@@ -65,14 +65,18 @@ export async function shows(
   );
 }
 
+/** The workspace-level contextual toolbar bound to web tile `id`. */
+export const webBarSel = (id: string) =>
+  `[data-testid=workspace-toolbar][data-tile-id="${id}"]`;
+
 /** Type `text` into web tile `id`'s address field and press Enter. */
 export async function goTo(app: App, id: string, text: string): Promise<void> {
-  await app.click(`${tileSel(id)} [data-testid=web-address]`);
+  await app.click(`${webBarSel(id)} [data-testid=web-address]`);
   await waitFor(
     () =>
       app.eval(
         (sel: string) => document.activeElement === document.querySelector(sel),
-        `${tileSel(id)} [data-testid=web-address]`,
+        `${webBarSel(id)} [data-testid=web-address]`,
       ),
     2000,
     "the address field focused",

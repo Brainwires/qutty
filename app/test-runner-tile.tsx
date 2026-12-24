@@ -1,6 +1,7 @@
 // Built-in Integrated Test Runner & Visual Coverage tile rendered inside Qutty's TileCluster.
 
 import { useCallback, useEffect, useMemo, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { TestRunnerBackend } from "../lib/testing/demo.ts";
 import {
   ALL_FRAMEWORKS,
@@ -68,6 +69,8 @@ export function TestRunnerBody(props: {
   id: string;
   tile: TestRunnerTile;
   hooks: TestRunnerTileHooks;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const [tab, setTab] = useState<TestRunnerTab>(props.tile.tab ?? "tests");
   const [cwdInput, setCwdInput] = useState(props.tile.cwd ?? "");
@@ -239,132 +242,137 @@ export function TestRunnerBody(props: {
 
   return (
     <div class="tests-tile-body" data-testid="tests-tile-body">
-      <div class="tests-toolbar">
-        <form
-          class="tests-cwd-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            applyCwd(cwdInput);
-          }}
-        >
-          <input
-            type="text"
-            class="tests-cwd-input"
-            data-testid="tests-cwd-input"
-            placeholder="/path/to/project"
-            value={cwdInput}
-            onInput={(e) =>
-              setCwdInput((e.currentTarget as HTMLInputElement).value)}
-          />
-          <button type="submit" class="tests-btn">
-            Load
-          </button>
-          {props.hooks.pickFolder && (
-            <button
-              type="button"
-              class="tests-btn"
-              data-testid="tests-browse-btn"
-              disabled={picking}
-              onClick={() => void browseFolder()}
-            >
-              {picking ? "…" : "Browse…"}
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="tests-toolbar">
+          <form
+            class="tests-cwd-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              applyCwd(cwdInput);
+            }}
+          >
+            <input
+              type="text"
+              class="tests-cwd-input"
+              data-testid="tests-cwd-input"
+              placeholder="/path/to/project"
+              value={cwdInput}
+              onInput={(e) =>
+                setCwdInput((e.currentTarget as HTMLInputElement).value)}
+            />
+            <button type="submit" class="tests-btn">
+              Load
             </button>
-          )}
-        </form>
-
-        <div
-          class="tests-fw-pills"
-          role="group"
-          aria-label="Test framework"
-          data-testid="tests-framework-pills"
-        >
-          {ALL_FRAMEWORKS.map((fw) => {
-            const detected = discovery?.detected.includes(fw) ?? false;
-            return (
+            {props.hooks.pickFolder && (
               <button
-                key={fw}
                 type="button"
-                class={`tests-fw-pill${framework === fw ? " is-active" : ""}${
-                  detected ? " is-detected" : ""
-                }`}
-                title={detected
-                  ? `${FRAMEWORK_LABELS[fw]} (detected in project)`
-                  : `Switch runner to ${FRAMEWORK_LABELS[fw]}`}
-                onClick={() => selectFramework(fw)}
+                class="tests-btn"
+                data-testid="tests-browse-btn"
+                disabled={picking}
+                onClick={() => void browseFolder()}
               >
-                {FRAMEWORK_LABELS[fw]}
+                {picking ? "…" : "Browse…"}
               </button>
-            );
-          })}
+            )}
+          </form>
+
+          <div
+            class="tests-fw-pills"
+            role="group"
+            aria-label="Test framework"
+            data-testid="tests-framework-pills"
+          >
+            {ALL_FRAMEWORKS.map((fw) => {
+              const detected = discovery?.detected.includes(fw) ?? false;
+              return (
+                <button
+                  key={fw}
+                  type="button"
+                  class={`tests-fw-pill${framework === fw ? " is-active" : ""}${
+                    detected ? " is-detected" : ""
+                  }`}
+                  title={detected
+                    ? `${FRAMEWORK_LABELS[fw]} (detected in project)`
+                    : `Switch runner to ${FRAMEWORK_LABELS[fw]}`}
+                  onClick={() => selectFramework(fw)}
+                >
+                  {FRAMEWORK_LABELS[fw]}
+                </button>
+              );
+            })}
+          </div>
+
+          <span class="tests-spacer" />
+
+          <button
+            type="button"
+            class="tests-btn"
+            disabled={!projectCwd || discovering}
+            onClick={() => void discover(projectCwd)}
+          >
+            {discovering ? "Scanning…" : "Refresh"}
+          </button>
         </div>
 
-        <span class="tests-spacer" />
-
-        <button
-          type="button"
-          class="tests-btn"
-          disabled={!projectCwd || discovering}
-          onClick={() => void discover(projectCwd)}
-        >
-          {discovering ? "Scanning…" : "Refresh"}
-        </button>
-      </div>
-
-      <div class="tests-controls">
-        <input
-          type="text"
-          class="tests-filter-input"
-          data-testid="tests-filter-input"
-          placeholder="Filter tests by name or file…"
-          value={filterText}
-          onInput={(e) =>
-            setFilterText((e.currentTarget as HTMLInputElement).value)}
-        />
-        <button
-          type="button"
-          class="tests-btn tests-btn-primary"
-          data-testid="tests-run-all"
-          disabled={!projectCwd || runningLabel !== null}
-          onClick={() =>
-            void executeTests({
-              label: "Running all tests…",
-              ...(filterText.trim() ? { filter: filterText.trim() } : {}),
-            })}
-        >
-          {runningLabel ? runningLabel : "Run All"}
-        </button>
-        <button
-          type="button"
-          class="tests-btn"
-          data-testid="tests-run-failed"
-          disabled={!projectCwd || runningLabel !== null ||
-            failedNames.length === 0}
-          title={failedNames.length > 0
-            ? `Re-run ${failedNames.length} failed test(s)`
-            : "No failed tests to re-run"}
-          onClick={() => {
-            const failFilter = buildFailedFilter(framework, failedNames);
-            void executeTests({
-              label: "Re-running failed…",
-              ...(failFilter ? { filter: failFilter } : {}),
-            });
-          }}
-        >
-          Run Failed{failedNames.length > 0 ? ` (${failedNames.length})` : ""}
-        </button>
-        <button
-          type="button"
-          class={`tests-btn tests-cov-toggle${
-            withCoverage ? " is-active" : ""
-          }`}
-          data-testid="tests-coverage-toggle"
-          aria-pressed={withCoverage}
-          title="Collect line coverage (LCOV) during test runs"
-          onClick={() => setWithCoverage((v) => !v)}
-        >
-          {withCoverage ? "Coverage: On" : "With Coverage"}
-        </button>
-      </div>
+        <div class="tests-controls">
+          <input
+            type="text"
+            class="tests-filter-input"
+            data-testid="tests-filter-input"
+            placeholder="Filter tests by name or file…"
+            value={filterText}
+            onInput={(e) =>
+              setFilterText((e.currentTarget as HTMLInputElement).value)}
+          />
+          <button
+            type="button"
+            class="tests-btn tests-btn-primary"
+            data-testid="tests-run-all"
+            disabled={!projectCwd || runningLabel !== null}
+            onClick={() =>
+              void executeTests({
+                label: "Running all tests…",
+                ...(filterText.trim() ? { filter: filterText.trim() } : {}),
+              })}
+          >
+            {runningLabel ? runningLabel : "Run All"}
+          </button>
+          <button
+            type="button"
+            class="tests-btn"
+            data-testid="tests-run-failed"
+            disabled={!projectCwd || runningLabel !== null ||
+              failedNames.length === 0}
+            title={failedNames.length > 0
+              ? `Re-run ${failedNames.length} failed test(s)`
+              : "No failed tests to re-run"}
+            onClick={() => {
+              const failFilter = buildFailedFilter(framework, failedNames);
+              void executeTests({
+                label: "Re-running failed…",
+                ...(failFilter ? { filter: failFilter } : {}),
+              });
+            }}
+          >
+            Run Failed{failedNames.length > 0 ? ` (${failedNames.length})` : ""}
+          </button>
+          <button
+            type="button"
+            class={`tests-btn tests-cov-toggle${
+              withCoverage ? " is-active" : ""
+            }`}
+            data-testid="tests-coverage-toggle"
+            aria-pressed={withCoverage}
+            title="Collect line coverage (LCOV) during test runs"
+            onClick={() => setWithCoverage((v) => !v)}
+          >
+            {withCoverage ? "Coverage: On" : "With Coverage"}
+          </button>
+        </div>
+      </TileToolbarPortal>
 
       <div class="tests-summary-bar" data-testid="tests-summary-bar">
         <span class="tests-stat is-passed">

@@ -1,6 +1,7 @@
 // Built-in Database Explorer Tile (SQLite, PostgreSQL & MySQL — TablePlus/DataGrip replacement).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { DbBackend, DbConnectionInput } from "../lib/db/demo.ts";
 import {
   DB_CONNECTIONS_STORAGE_KEY,
@@ -65,6 +66,8 @@ export interface DbTileBodyProps {
   tile: DbTile;
   backend: DbBackend;
   onTileChange?(patch: Partial<DbTile>): void;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }
 
 interface SortState {
@@ -1285,122 +1288,127 @@ export function DbTileBody(props: DbTileBodyProps) {
             )}
           </div>
 
-          <div class="db-toolbar">
-            <span class={`db-engine-pill is-${activeConn.engine}`}>
-              {engineLabel(activeConn.engine)}
-            </span>
-            {envBadge && (
-              <span class={`db-env-pill is-${activeConn.envTag}`}>
-                {envBadge}
+          <TileToolbarPortal
+            host={props.toolbarHost}
+            active={props.toolbarActive}
+          >
+            <div class="db-toolbar">
+              <span class={`db-engine-pill is-${activeConn.engine}`}>
+                {engineLabel(activeConn.engine)}
               </span>
-            )}
-            {activeConn.readOnly && (
-              <span class="db-ro-pill" title="Read-Only Safe Mode active">
-                READ-ONLY
+              {envBadge && (
+                <span class={`db-env-pill is-${activeConn.envTag}`}>
+                  {envBadge}
+                </span>
+              )}
+              {activeConn.readOnly && (
+                <span class="db-ro-pill" title="Read-Only Safe Mode active">
+                  READ-ONLY
+                </span>
+              )}
+              <span
+                class="db-conn-label"
+                title={activeConn.filePath ?? activeConn.host}
+              >
+                {activeConn.name}
               </span>
-            )}
-            <span
-              class="db-conn-label"
-              title={activeConn.filePath ?? activeConn.host}
-            >
-              {activeConn.name}
-            </span>
 
-            {history.length > 0 && (
-              <select
-                class="db-select db-history-select"
-                aria-label="Query history"
-                value=""
-                onChange={(e) => {
-                  const picked = e.currentTarget.value;
-                  if (picked) setSql(picked);
+              {history.length > 0 && (
+                <select
+                  class="db-select db-history-select"
+                  aria-label="Query history"
+                  value=""
+                  onChange={(e) => {
+                    const picked = e.currentTarget.value;
+                    if (picked) setSql(picked);
+                  }}
+                >
+                  <option value="">History ({history.length})</option>
+                  {history.map((q, idx) => (
+                    <option key={idx} value={q}>
+                      {q.replace(/\s+/g, " ").slice(0, 64)}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <div class="db-toolbar-spacer" />
+
+              {mutating && (
+                <span
+                  class="db-mutating-pill"
+                  data-testid="db-mutating-warning"
+                  title="Query contains a mutating keyword (DROP, DELETE, TRUNCATE, UPDATE, or ALTER)"
+                >
+                  Mutating SQL
+                </span>
+              )}
+
+              <button
+                type="button"
+                class="editor-btn"
+                title="Format SQL"
+                onClick={() => setSql(formatSql(sql))}
+              >
+                Format
+              </button>
+              <button
+                type="button"
+                class="editor-btn"
+                title="Save current SQL snippet"
+                onClick={saveCurrentQuery}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                class="editor-btn"
+                disabled={running || !sql.trim()}
+                title="Run EXPLAIN query plan"
+                onClick={() => {
+                  const planSql = buildExplainSql(sql, activeConn.engine);
+                  if (planSql) {
+                    setViewMode("data");
+                    void runSql(planSql, { skipHistory: true });
+                  }
                 }}
               >
-                <option value="">History ({history.length})</option>
-                {history.map((q, idx) => (
-                  <option key={idx} value={q}>
-                    {q.replace(/\s+/g, " ").slice(0, 64)}
-                  </option>
-                ))}
-              </select>
-            )}
+                Explain
+              </button>
 
-            <div class="db-toolbar-spacer" />
-
-            {mutating && (
-              <span
-                class="db-mutating-pill"
-                data-testid="db-mutating-warning"
-                title="Query contains a mutating keyword (DROP, DELETE, TRUNCATE, UPDATE, or ALTER)"
+              <select
+                class="db-select"
+                aria-label="Max rows"
+                value={String(maxRows)}
+                onChange={(e) => setMaxRows(Number(e.currentTarget.value))}
               >
-                Mutating SQL
-              </span>
-            )}
+                <option value="100">Max 100</option>
+                <option value="500">Max 500</option>
+                <option value="1000">Max 1,000</option>
+                <option value="5000">Max 5,000</option>
+              </select>
 
-            <button
-              type="button"
-              class="editor-btn"
-              title="Format SQL"
-              onClick={() => setSql(formatSql(sql))}
-            >
-              Format
-            </button>
-            <button
-              type="button"
-              class="editor-btn"
-              title="Save current SQL snippet"
-              onClick={saveCurrentQuery}
-            >
-              Save
-            </button>
-            <button
-              type="button"
-              class="editor-btn"
-              disabled={running || !sql.trim()}
-              title="Run EXPLAIN query plan"
-              onClick={() => {
-                const planSql = buildExplainSql(sql, activeConn.engine);
-                if (planSql) {
-                  setViewMode("data");
-                  void runSql(planSql, { skipHistory: true });
-                }
-              }}
-            >
-              Explain
-            </button>
-
-            <select
-              class="db-select"
-              aria-label="Max rows"
-              value={String(maxRows)}
-              onChange={(e) => setMaxRows(Number(e.currentTarget.value))}
-            >
-              <option value="100">Max 100</option>
-              <option value="500">Max 500</option>
-              <option value="1000">Max 1,000</option>
-              <option value="5000">Max 5,000</option>
-            </select>
-
-            <button
-              type="button"
-              class="editor-btn"
-              disabled={running || !sql.trim()}
-              title="Run entire multi-statement script (Cmd+Shift+Enter / Ctrl+Shift+Enter)"
-              onClick={() => void runFullScript()}
-            >
-              Run Script
-            </button>
-            <button
-              type="button"
-              class="editor-btn is-primary db-run-btn"
-              data-testid="db-run-query"
-              disabled={running || !sql.trim()}
-              title="Run statement at cursor or selection (Cmd+Enter / Ctrl+Enter)"
-              onClick={runCurrentStatement}
-            >
-              {running ? "Running…" : "▶ Run"}
-            </button>
-          </div>
+              <button
+                type="button"
+                class="editor-btn"
+                disabled={running || !sql.trim()}
+                title="Run entire multi-statement script (Cmd+Shift+Enter / Ctrl+Shift+Enter)"
+                onClick={() => void runFullScript()}
+              >
+                Run Script
+              </button>
+              <button
+                type="button"
+                class="editor-btn is-primary db-run-btn"
+                data-testid="db-run-query"
+                disabled={running || !sql.trim()}
+                title="Run statement at cursor or selection (Cmd+Enter / Ctrl+Enter)"
+                onClick={runCurrentStatement}
+              >
+                {running ? "Running…" : "▶ Run"}
+              </button>
+            </div>
+          </TileToolbarPortal>
 
           <div class="db-sql-wrap">
             <textarea

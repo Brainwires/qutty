@@ -4,6 +4,7 @@
 // host-password save, live FPS/RTT/codec stats HUD, and automatic reconnect.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { RmdBackend } from "../lib/rmd/demo.ts";
 import { consoleUrlFor, type RmdTile } from "../lib/rmd/client.ts";
 import { codeToHid, domButtonToProto, modifierMask } from "../lib/rmd/input.ts";
@@ -49,6 +50,8 @@ export function RmdBody(props: {
   tile: RmdTile;
   focused: boolean;
   hooks: RmdTileHooks;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -202,150 +205,155 @@ export function RmdBody(props: {
 
   return (
     <div class="rmd-tile-body" data-testid="rmd-tile-body">
-      <div class="rmd-tile-toolbar">
-        <span class={`rmd-status-dot rmd-phase-${state.phase}`} />
-        <span class="rmd-status-text" data-testid="rmd-status-text">
-          {state.status}
-        </span>
-        {statsText && (
-          <span
-            class="rmd-relay-note"
-            data-testid="rmd-stats-hud"
-            title="Live stream metrics"
-          >
-            {statsText}
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="rmd-tile-toolbar">
+          <span class={`rmd-status-dot rmd-phase-${state.phase}`} />
+          <span class="rmd-status-text" data-testid="rmd-status-text">
+            {state.status}
           </span>
-        )}
-        {state.relayNote && (
-          <span class="rmd-relay-note" title={state.relayNote}>
-            STUN
-          </span>
-        )}
-        <span class="rmd-toolbar-spacer" />
-        {state.displays.length > 1 && (
-          <select
-            class="rmd-toolbar-select"
-            aria-label="Remote display"
-            onChange={(e) =>
-              sessionRef.current?.selectDisplay(
-                Number((e.currentTarget as HTMLSelectElement).value),
-              )}
+          {statsText && (
+            <span
+              class="rmd-relay-note"
+              data-testid="rmd-stats-hud"
+              title="Live stream metrics"
+            >
+              {statsText}
+            </span>
+          )}
+          {state.relayNote && (
+            <span class="rmd-relay-note" title={state.relayNote}>
+              STUN
+            </span>
+          )}
+          <span class="rmd-toolbar-spacer" />
+          {state.displays.length > 1 && (
+            <select
+              class="rmd-toolbar-select"
+              aria-label="Remote display"
+              onChange={(e) =>
+                sessionRef.current?.selectDisplay(
+                  Number((e.currentTarget as HTMLSelectElement).value),
+                )}
+            >
+              {state.displays.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name || `Display ${d.id}`} ({d.width}×{d.height})
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            class={`rmd-toolbar-btn${!state.audioMuted ? " is-active" : ""}`}
+            title={state.audioMuted ? "Unmute host audio" : "Mute host audio"}
+            data-testid="rmd-audio-btn"
+            onClick={() => sessionRef.current?.setAudioMuted(!state.audioMuted)}
           >
-            {state.displays.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name || `Display ${d.id}`} ({d.width}×{d.height})
-              </option>
-            ))}
-          </select>
-        )}
-        <button
-          type="button"
-          class={`rmd-toolbar-btn${!state.audioMuted ? " is-active" : ""}`}
-          title={state.audioMuted ? "Unmute host audio" : "Mute host audio"}
-          data-testid="rmd-audio-btn"
-          onClick={() => sessionRef.current?.setAudioMuted(!state.audioMuted)}
-        >
-          {state.audioMuted ? "🔇 Audio" : "🔊 Audio"}
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          title="Zoom out"
-          disabled={zoomScale <= 1}
-          onClick={() => adjustZoom(-0.5)}
-        >
-          −
-        </button>
-        <button
-          type="button"
-          class={`rmd-toolbar-btn${zoomScale > 1 ? " is-active" : ""}`}
-          title="Reset zoom to 100%"
-          onClick={() => {
-            setZoomScale(1);
-            setPan({ x: 0.5, y: 0.5 });
-          }}
-        >
-          {Math.round(zoomScale * 100)}%
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          title="Zoom in (enables crisp viewport tiles)"
-          disabled={zoomScale >= 4}
-          onClick={() => adjustZoom(0.5)}
-        >
-          +
-        </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          style={{ display: "none" }}
-          onChange={(e) => {
-            void uploadFiles(e.currentTarget.files);
-            e.currentTarget.value = "";
-          }}
-        />
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          title="Send file(s) to host over E2E data channel (or drag & drop onto screen)"
-          data-testid="rmd-upload-btn"
-          disabled={state.phase !== "connected"}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          ↑ File
-        </button>
-        <button
-          type="button"
-          class={`rmd-toolbar-btn${state.autoClipboard ? " is-active" : ""}`}
-          title="Toggle automatic bidirectional clipboard sync"
-          onClick={() =>
-            sessionRef.current?.setAutoClipboard(!state.autoClipboard)}
-        >
-          {state.autoClipboard ? "Clip: Auto" : "Clip: Off"}
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          title="Send local clipboard text to host now"
-          onClick={sendClipboard}
-        >
-          Send clip
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          title="Send Ctrl+Alt+Del to remote host"
-          disabled={state.phase !== "connected" || state.viewOnly}
-          onClick={() => sessionRef.current?.sendSpecialCombo("ctrl-alt-del")}
-        >
-          Ctrl+Alt+Del
-        </button>
-        <button
-          type="button"
-          class={`rmd-toolbar-btn${state.viewOnly ? " is-active" : ""}`}
-          onClick={() => sessionRef.current?.setViewOnly(!state.viewOnly)}
-        >
-          {state.viewOnly ? "View only" : "Control"}
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          onClick={() => setConnectSeq((n) => n + 1)}
-        >
-          Reconnect
-        </button>
-        <button
-          type="button"
-          class="rmd-toolbar-btn"
-          title="Open web console in a Qutty web tile"
-          onClick={() =>
-            props.hooks.onOpenConsole(consoleUrlFor(props.tile.serverUrl))}
-        >
-          Console
-        </button>
-      </div>
+            {state.audioMuted ? "🔇 Audio" : "🔊 Audio"}
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            title="Zoom out"
+            disabled={zoomScale <= 1}
+            onClick={() => adjustZoom(-0.5)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            class={`rmd-toolbar-btn${zoomScale > 1 ? " is-active" : ""}`}
+            title="Reset zoom to 100%"
+            onClick={() => {
+              setZoomScale(1);
+              setPan({ x: 0.5, y: 0.5 });
+            }}
+          >
+            {Math.round(zoomScale * 100)}%
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            title="Zoom in (enables crisp viewport tiles)"
+            disabled={zoomScale >= 4}
+            onClick={() => adjustZoom(0.5)}
+          >
+            +
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => {
+              void uploadFiles(e.currentTarget.files);
+              e.currentTarget.value = "";
+            }}
+          />
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            title="Send file(s) to host over E2E data channel (or drag & drop onto screen)"
+            data-testid="rmd-upload-btn"
+            disabled={state.phase !== "connected"}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            ↑ File
+          </button>
+          <button
+            type="button"
+            class={`rmd-toolbar-btn${state.autoClipboard ? " is-active" : ""}`}
+            title="Toggle automatic bidirectional clipboard sync"
+            onClick={() =>
+              sessionRef.current?.setAutoClipboard(!state.autoClipboard)}
+          >
+            {state.autoClipboard ? "Clip: Auto" : "Clip: Off"}
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            title="Send local clipboard text to host now"
+            onClick={sendClipboard}
+          >
+            Send clip
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            title="Send Ctrl+Alt+Del to remote host"
+            disabled={state.phase !== "connected" || state.viewOnly}
+            onClick={() => sessionRef.current?.sendSpecialCombo("ctrl-alt-del")}
+          >
+            Ctrl+Alt+Del
+          </button>
+          <button
+            type="button"
+            class={`rmd-toolbar-btn${state.viewOnly ? " is-active" : ""}`}
+            onClick={() => sessionRef.current?.setViewOnly(!state.viewOnly)}
+          >
+            {state.viewOnly ? "View only" : "Control"}
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            onClick={() => setConnectSeq((n) => n + 1)}
+          >
+            Reconnect
+          </button>
+          <button
+            type="button"
+            class="rmd-toolbar-btn"
+            title="Open web console in a Qutty web tile"
+            onClick={() =>
+              props.hooks.onOpenConsole(consoleUrlFor(props.tile.serverUrl))}
+          >
+            Console
+          </button>
+        </div>
+      </TileToolbarPortal>
 
       {state.transfers.length > 0 && (
         <div

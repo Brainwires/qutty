@@ -17,6 +17,7 @@ import {
   useRef,
   useState,
 } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { JupyterBackend } from "../lib/jupyter/demo.ts";
 import {
   buildNotebookPrintHtml,
@@ -64,6 +65,8 @@ export function JupyterTileBody(props: {
   id: string;
   tile: JupyterTile;
   hooks: JupyterTileHooks;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const { id, tile, hooks } = props;
   const tab: JupyterTab = tile.tab ?? "notebook";
@@ -668,91 +671,96 @@ export function JupyterTileBody(props: {
       tabIndex={-1}
       onKeyDown={handleNotebookKeyDown}
     >
-      <div class="jup-bar">
-        <div class="jup-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "notebook"}
-            class={`jup-tab${tab === "notebook" ? " is-active" : ""}`}
-            data-testid="jup-tab-notebook"
-            onClick={() => setTab("notebook")}
-          >
-            Notebook (.ipynb)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "servers"}
-            class={`jup-tab${tab === "servers" ? " is-active" : ""}`}
-            data-testid="jup-tab-servers"
-            onClick={() => setTab("servers")}
-          >
-            JupyterLab &amp; Hub ({discovery?.servers.length ?? 0})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "ssh"}
-            class={`jup-tab${tab === "ssh" ? " is-active" : ""}`}
-            data-testid="jup-tab-ssh"
-            onClick={() => setTab("ssh")}
-          >
-            Remote GPU (SSH)
-          </button>
-        </div>
-        <div class="jup-bar-right">
-          <span
-            class={`jup-kernel-pill is-${kernelState}`}
-            data-testid="jup-kernel-status"
-            title={`Stateful kernel session (${doc.kernelDisplayName})`}
-          >
-            <span class="jup-kernel-dot" aria-hidden="true" />
-            {kernelState === "busy" ? "Busy" : "Idle"}
-          </span>
-          {discovery && discovery.kernels.length > 0 && (
-            <select
-              class="jup-select"
-              data-testid="jup-kernel-select"
-              aria-label="Jupyter kernel"
-              value={doc.kernelName}
-              onChange={(e) => {
-                const name = (e.currentTarget as HTMLSelectElement).value;
-                const k = discovery.kernels.find((x) => x.name === name);
-                if (k) {
-                  setDoc((cur) => ({
-                    ...cur,
-                    kernelName: k.name,
-                    kernelDisplayName: k.displayName,
-                    language: k.language,
-                  }));
-                  void restartKernel();
-                  setDirty(true);
-                }
-              }}
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="jup-bar">
+          <div class="jup-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "notebook"}
+              class={`jup-tab${tab === "notebook" ? " is-active" : ""}`}
+              data-testid="jup-tab-notebook"
+              onClick={() => setTab("notebook")}
             >
-              {discovery.kernels.map((k) => (
-                <option key={k.name} value={k.name}>
-                  {k.displayName} ({k.language})
-                </option>
-              ))}
-            </select>
-          )}
-          <button
-            type="button"
-            class={`btn-quiet jup-refresh-btn${busy ? " is-spinning" : ""}`}
-            data-testid="jup-refresh"
-            disabled={busy}
-            title={busy
-              ? "Scanning kernels & servers…"
-              : "Refresh kernels, servers & notebooks"}
-            aria-label="Refresh kernels, servers and notebooks"
-            onClick={() => void refresh()}
-          >
-            <span class="jup-refresh-icon" aria-hidden="true">↻</span>
-          </button>
+              Notebook (.ipynb)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "servers"}
+              class={`jup-tab${tab === "servers" ? " is-active" : ""}`}
+              data-testid="jup-tab-servers"
+              onClick={() => setTab("servers")}
+            >
+              JupyterLab &amp; Hub ({discovery?.servers.length ?? 0})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "ssh"}
+              class={`jup-tab${tab === "ssh" ? " is-active" : ""}`}
+              data-testid="jup-tab-ssh"
+              onClick={() => setTab("ssh")}
+            >
+              Remote GPU (SSH)
+            </button>
+          </div>
+          <div class="jup-bar-right">
+            <span
+              class={`jup-kernel-pill is-${kernelState}`}
+              data-testid="jup-kernel-status"
+              title={`Stateful kernel session (${doc.kernelDisplayName})`}
+            >
+              <span class="jup-kernel-dot" aria-hidden="true" />
+              {kernelState === "busy" ? "Busy" : "Idle"}
+            </span>
+            {discovery && discovery.kernels.length > 0 && (
+              <select
+                class="jup-select"
+                data-testid="jup-kernel-select"
+                aria-label="Jupyter kernel"
+                value={doc.kernelName}
+                onChange={(e) => {
+                  const name = (e.currentTarget as HTMLSelectElement).value;
+                  const k = discovery.kernels.find((x) => x.name === name);
+                  if (k) {
+                    setDoc((cur) => ({
+                      ...cur,
+                      kernelName: k.name,
+                      kernelDisplayName: k.displayName,
+                      language: k.language,
+                    }));
+                    void restartKernel();
+                    setDirty(true);
+                  }
+                }}
+              >
+                {discovery.kernels.map((k) => (
+                  <option key={k.name} value={k.name}>
+                    {k.displayName} ({k.language})
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              class={`btn-quiet jup-refresh-btn${busy ? " is-spinning" : ""}`}
+              data-testid="jup-refresh"
+              disabled={busy}
+              title={busy
+                ? "Scanning kernels & servers…"
+                : "Refresh kernels, servers & notebooks"}
+              aria-label="Refresh kernels, servers and notebooks"
+              onClick={() => void refresh()}
+            >
+              <span class="jup-refresh-icon" aria-hidden="true">↻</span>
+            </button>
+          </div>
         </div>
-      </div>
+      </TileToolbarPortal>
 
       {error && (
         <div class="jup-banner is-error" role="alert" data-testid="jup-error">

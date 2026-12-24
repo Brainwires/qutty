@@ -361,6 +361,11 @@ import { hasUnseenContextualTour } from "../lib/tour/steps.ts";
 import { useDockCommands } from "./use-dock-commands.ts";
 import { WorkspacesMenu } from "./workspaces-menu.tsx";
 import { TileCluster } from "./tile-cluster.tsx";
+import { selectFocusedToolbarTile } from "../lib/workspace/tile-toolbar.ts";
+import type {
+  AgentToolbarHooks,
+  TerminalToolbarHooks,
+} from "./tile-toolbar.tsx";
 import { SwitcherBar } from "./switcher-bar.tsx";
 import { SettingsPanel } from "./settings-panel.tsx";
 import {
@@ -536,6 +541,7 @@ function WorkspaceView() {
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [stripEl, setStripEl] = useState<HTMLDivElement | null>(null);
   const [barEl, setBarEl] = useState<HTMLElement | null>(null);
+  const [toolbarEl, setToolbarEl] = useState<HTMLDivElement | null>(null);
 
   const [bounds, setBounds] = useState<Rect>({ x: 0, y: 0, w: 0, h: 0 });
   const [ready, setReady] = useState(false);
@@ -3519,6 +3525,95 @@ function WorkspaceView() {
   // The shown tiles, for callbacks made before the view (broadcast's default members).
   const viewRef = useRef(view);
   viewRef.current = view;
+  const visibleTileIds = useMemo(
+    () => new Set(view.tiles.map((t) => t.id)),
+    [view.tiles],
+  );
+  const activeToolbarTile = selectFocusedToolbarTile(
+    state.terminals,
+    focusedId,
+    visibleTileIds,
+  );
+  const terminalToolbarHooks = useMemo<TerminalToolbarHooks>(() => ({
+    cwdOf: (id) => {
+      const dir = tileCwds[id];
+      if (!dir) return undefined;
+      return {
+        cwd: dir.cwd,
+        ...(dir.home ? { home: dir.home } : {}),
+        label: proxyFolderName(dir.cwd, dir.home),
+      };
+    },
+    revealPath: (path) => links.revealPath(path),
+    findOpen: (id) => Boolean(termFindOpen[id]),
+    onToggleFind: (id) =>
+      setTermFindOpen((cur) => ({ ...cur, [id]: !cur[id] })),
+    onClear: (id) => managerRef.current?.clear(id),
+    onSplitRight: () => splitFocusedPane("horizontal"),
+    onSplitDown: () => splitFocusedPane("vertical"),
+    broadcastOn: broadcast.on,
+    onToggleBroadcast: broadcast.toggle,
+    inspectorOpen,
+    onToggleInspector: () => setInspectorOpen((v) => !v),
+    zoomOf: tileZoom.zoomOf,
+    onZoomIn: () => tileZoom.runZoom({ kind: "zoom", dir: 1 }),
+    onZoomOut: () => tileZoom.runZoom({ kind: "zoom", dir: -1 }),
+    onZoomReset: tileZoom.resetZoom,
+    onSshFiles: (id) => ssh.browse(id),
+    onSshForwards: (id) => setForwardsFor(id),
+    onSshReconnect: (id) => void managerRef.current?.restart(id),
+    onOpenCoding: (cwd) => {
+      if (cwd) void agentTiles.openCoding({ folder: cwd });
+      else agentsRef.current?.openLaunch();
+    },
+    onOpenEditor: (cwd) =>
+      openEditorTile({ mode: "code", ...(cwd ? { root: cwd } : {}) }),
+    onOpenScm: () => scmTiles.openForFocused(),
+  }), [
+    tileCwds,
+    links,
+    termFindOpen,
+    splitFocusedPane,
+    broadcast.on,
+    broadcast.toggle,
+    inspectorOpen,
+    tileZoom.zoomOf,
+    tileZoom.runZoom,
+    tileZoom.resetZoom,
+    ssh,
+    agentTiles,
+    openEditorTile,
+    scmTiles,
+  ]);
+  const agentToolbarHooks = useMemo<AgentToolbarHooks>(() => ({
+    revealPath: (path) => links.revealPath(path),
+    onModel: (id) => {
+      const btn = document.querySelector<HTMLButtonElement>(
+        `[data-testid="tile"][data-id="${
+          CSS.escape(id)
+        }"] [data-testid="agent-model"]`,
+      );
+      btn?.click();
+    },
+    onOpenSessions: () => setSessionSwitcherMode("switch"),
+    onNewAgent: (cwd) => {
+      if (cwd) void agentTiles.openCoding({ folder: cwd });
+      else agentsRef.current?.openLaunch();
+    },
+    onOpenTerminal: (cwd) => openTile(cwd ? { kind: "shell", cwd } : undefined),
+    onOpenEditor: (cwd) =>
+      openEditorTile({ mode: "code", ...(cwd ? { root: cwd } : {}) }),
+    onOpenScm: () => scmTiles.openForFocused(),
+    onOpenTests: (cwd) =>
+      openTestsTile({ tab: "tests", ...(cwd ? { cwd } : {}) }),
+  }), [
+    links,
+    agentTiles,
+    openTile,
+    openEditorTile,
+    scmTiles,
+    openTestsTile,
+  ]);
   const tileMove = useTileMove({
     manager: ready ? managerRef.current : null,
     moves: ready ? managerRef.current?.backend.session.moves : undefined,
@@ -5609,554 +5704,579 @@ function WorkspaceView() {
           updateSpaces((s) => assignTileToSpace(s, focusedId, spaceId));
         }}
       />
-      <div
-        class="cluster"
-        ref={clusterRef}
-        data-testid="cluster"
-        data-part="cluster"
-      >
-        {manager && (
-          <TileCluster
-            manager={manager}
-            terminals={state.terminals}
-            activity={activity}
-            progress={uxCfg.progressBarEnabled ? tileProgress : undefined}
-            kittyPlacements={kittyPlacements}
-            glslShader={glslCfg}
-            accentHex={theme.chrome["--accent"]}
-            bgImage={uxCfg.bgImageUrl
-              ? {
-                url: uxCfg.bgImageUrl,
-                opacity: uxCfg.bgImageOpacity,
-                fit: uxCfg.bgImageFit,
-              }
-              : undefined}
-            tileTitle={settings.tileTitle}
-            tiles={view.tiles}
-            freeform={view.freeform}
-            focusedId={focusedId}
-            decay={settings.layout.decay}
-            now={now}
-            reducedMotion={reducedMotion}
-            scaleInactive={settings.inactiveTiles === "scale" &&
-              !view.freeform}
-            headH={ui.metrics.headH}
-            onSwap={keep && !view.freeform
-              ? (a, b) => {
-                if (splitTree) {
-                  setSplitTree((cur) => (cur ? swapPanes(cur, a, b) : null));
+      <div class="workspace-stage">
+        <div
+          class="workspace-toolbar"
+          ref={setToolbarEl}
+          data-testid="workspace-toolbar"
+          data-tile-id={activeToolbarTile?.id ?? undefined}
+          data-tile-kind={activeToolbarTile?.kind ?? undefined}
+          hidden={!activeToolbarTile}
+        />
+        <div
+          class="cluster"
+          ref={clusterRef}
+          data-testid="cluster"
+          data-part="cluster"
+        >
+          {manager && (
+            <TileCluster
+              manager={manager}
+              terminals={state.terminals}
+              activity={activity}
+              progress={uxCfg.progressBarEnabled ? tileProgress : undefined}
+              kittyPlacements={kittyPlacements}
+              glslShader={glslCfg}
+              accentHex={theme.chrome["--accent"]}
+              bgImage={uxCfg.bgImageUrl
+                ? {
+                  url: uxCfg.bgImageUrl,
+                  opacity: uxCfg.bgImageOpacity,
+                  fit: uxCfg.bgImageFit,
                 }
-                run({ type: "swapTiles", a, b });
-              }
-              : undefined}
-            gutters={splitGutters}
-            onGutterResize={handleGutterResize}
-            onGutterReset={handleGutterReset}
-            onFocus={focusTerminal}
-            onClose={closeTerminal}
-            maximizedId={maximizedId(state)}
-            onMinimize={(id) => tileControl("minimize", id)}
-            onMaximize={(id) => tileControl("maximize", id)}
-            onRestore={(id) => tileControl("restoreTile", id)}
-            onHeadDoubleClick={headDoubleClick}
-            zoomOf={tileZoom.zoomOf}
-            onZoomReset={tileZoom.resetZoom}
-            windowDrag={tileMove.drag}
-            onHeadMenu={openHeadMenu}
-            dropTargetId={ssh.dropTarget}
-            agentOf={hubTileOf}
-            web={webHooks}
-            agent={agentTiles.hooks}
-            scm={scmTiles.hooks}
-            rmd={manager
-              ? {
-                rmd: manager.backend.rmd,
-                onOpenConsole: (url) => openWebTile(url),
-              }
-              : undefined}
-            vnc={manager ? { remote: manager.backend.remote } : undefined}
-            rdp={manager ? { remote: manager.backend.remote } : undefined}
-            fleet={manager
-              ? {
-                fleet: manager.backend.fleet,
-                onOpenWebUrl: (url) => openWebTile(url),
-                onInstallFleet: () => void runUpdateAction("install-fleet"),
-              }
-              : undefined}
-            editor={manager
-              ? {
-                backend: manager.backend.editor,
-                onChange: (id, patch) =>
-                  run({ type: "updateEditor", id, patch }),
-                onQuoteToAgent: quoteToAgent,
-                onRevealPath: (path) =>
-                  void manager.backend.linkOpen({ kind: "reveal", path })
-                    .catch(() => {}),
-                onOpenExternal: (url) => {
-                  if (!/^(?:https?:|mailto:)/i.test(url.trim())) return;
-                  void manager.backend.linkOpen({ kind: "url", url })
-                    .catch(() => {});
-                },
-                onSaveText: (content, suggestedName, type) =>
-                  manager.backend.saveText(content, suggestedName, type),
-              }
-              : undefined}
-            denext={manager
-              ? {
-                backend: manager.backend.denext,
-                ...(manager.backend.kind === "desktop"
-                  ? { pickFolder: () => manager.backend.pickFolder() }
-                  : {}),
-                onChange: (id, patch) =>
-                  run({ type: "updateDenext", id, patch }),
-                onOpenFile: (path, root) =>
-                  openEditorTile({
-                    path,
-                    ...(root ? { root } : {}),
-                    mode: "code",
-                  }),
-                onOpenTerminal: (cwd, command) => {
-                  const tid = openTile({ kind: "shell", cwd });
-                  if (tid && command) {
-                    setTimeout(
-                      () => manager.writeText(tid, `${command}\n`),
-                      250,
-                    );
+                : undefined}
+              tileTitle={settings.tileTitle}
+              tiles={view.tiles}
+              freeform={view.freeform}
+              focusedId={focusedId}
+              decay={settings.layout.decay}
+              now={now}
+              reducedMotion={reducedMotion}
+              scaleInactive={settings.inactiveTiles === "scale" &&
+                !view.freeform}
+              headH={ui.metrics.headH}
+              onSwap={keep && !view.freeform
+                ? (a, b) => {
+                  if (splitTree) {
+                    setSplitTree((cur) => (cur ? swapPanes(cur, a, b) : null));
                   }
-                },
-                onOpenUrl: (url) => openWebTile(url),
-              }
-              : undefined}
-            tests={manager
-              ? {
-                backend: manager.backend.testRunner,
-                ...(manager.backend.kind === "desktop"
-                  ? { pickFolder: () => manager.backend.pickFolder() }
-                  : {}),
-                onChange: (id, patch) =>
-                  run({ type: "updateTests", id, patch }),
-                onOpenFile: (path, root, line) =>
-                  openEditorTile({
-                    path,
-                    ...(root ? { root } : {}),
-                    ...(line ? { line } : {}),
-                    mode: "code",
-                  }),
-              }
-              : undefined}
-            api={manager
-              ? {
-                backend: manager.backend.apiClient,
-                onChange: (id, patch) => run({ type: "updateApi", id, patch }),
-              }
-              : undefined}
-            db={manager
-              ? {
-                backend: manager.backend.db,
-                onChange: (id, patch) => run({ type: "updateDb", id, patch }),
-              }
-              : undefined}
-            containers={manager
-              ? {
-                backend: manager.backend.containers,
-                onChange: (id, patch) =>
-                  run({ type: "updateContainers", id, patch }),
-                onOpenUrl: (url) => openWebTile(url),
-                onOpenTerminal: (program, args, title) =>
-                  void openTile({
-                    kind: "agent",
-                    program,
-                    name: program,
-                    label: title,
-                    args,
-                    sandbox: false,
-                  }),
-              }
-              : undefined}
-            jupyter={manager
-              ? {
-                backend: manager.backend.jupyter,
-                pickFile: () =>
-                  manager.backend.pickFile?.({ types: ["ipynb"] }).then(
-                    (f) => f?.path ?? null,
-                  ) ?? Promise.resolve(null),
-                saveText: (name, content) =>
-                  manager.backend.saveText?.(
-                    name,
-                    content,
-                    "application/json",
-                  ).then((ok) => (ok ? name : null)) ??
-                    Promise.resolve(null),
-                onOpenWebUrl: (url) => void openWebTile(url),
-                onOpenTerminal: (cwd, command) => {
-                  const tid = openTile({
-                    kind: "shell",
-                    ...(cwd ? { cwd } : {}),
-                  });
-                  if (tid && command) {
-                    setTimeout(
-                      () => manager.writeText(tid, `${command}\r`),
-                      350,
-                    );
-                  }
-                },
-                onAskAi: (prompt, cwd) => {
-                  const folder = cwd || ".";
-                  void agentsRef.current?.openCoding({ folder }).then((res) => {
-                    if (res.ok) {
-                      void manager.backend.agentSend(res.hubId, {
-                        text: prompt,
-                      }).catch(() => {});
-                    } else {
+                  run({ type: "swapTiles", a, b });
+                }
+                : undefined}
+              gutters={splitGutters}
+              onGutterResize={handleGutterResize}
+              onGutterReset={handleGutterReset}
+              onFocus={focusTerminal}
+              onClose={closeTerminal}
+              maximizedId={maximizedId(state)}
+              onMinimize={(id) => tileControl("minimize", id)}
+              onMaximize={(id) => tileControl("maximize", id)}
+              onRestore={(id) => tileControl("restoreTile", id)}
+              onHeadDoubleClick={headDoubleClick}
+              zoomOf={tileZoom.zoomOf}
+              onZoomReset={tileZoom.resetZoom}
+              windowDrag={tileMove.drag}
+              onHeadMenu={openHeadMenu}
+              dropTargetId={ssh.dropTarget}
+              agentOf={hubTileOf}
+              web={webHooks}
+              toolbarHost={toolbarEl}
+              activeToolbarTileId={activeToolbarTile?.id ?? null}
+              terminalToolbar={terminalToolbarHooks}
+              agentToolbar={agentToolbarHooks}
+              agent={agentTiles.hooks}
+              scm={scmTiles.hooks}
+              rmd={manager
+                ? {
+                  rmd: manager.backend.rmd,
+                  onOpenConsole: (url) => openWebTile(url),
+                }
+                : undefined}
+              vnc={manager ? { remote: manager.backend.remote } : undefined}
+              rdp={manager ? { remote: manager.backend.remote } : undefined}
+              fleet={manager
+                ? {
+                  fleet: manager.backend.fleet,
+                  onOpenWebUrl: (url) => openWebTile(url),
+                  onInstallFleet: () => void runUpdateAction("install-fleet"),
+                }
+                : undefined}
+              editor={manager
+                ? {
+                  backend: manager.backend.editor,
+                  onChange: (id, patch) =>
+                    run({ type: "updateEditor", id, patch }),
+                  onQuoteToAgent: quoteToAgent,
+                  onRevealPath: (path) =>
+                    void manager.backend.linkOpen({ kind: "reveal", path })
+                      .catch(() => {}),
+                  onOpenExternal: (url) => {
+                    if (!/^(?:https?:|mailto:)/i.test(url.trim())) return;
+                    void manager.backend.linkOpen({ kind: "url", url })
+                      .catch(() => {});
+                  },
+                  onSaveText: (content, suggestedName, type) =>
+                    manager.backend.saveText(content, suggestedName, type),
+                }
+                : undefined}
+              denext={manager
+                ? {
+                  backend: manager.backend.denext,
+                  ...(manager.backend.kind === "desktop"
+                    ? { pickFolder: () => manager.backend.pickFolder() }
+                    : {}),
+                  onChange: (id, patch) =>
+                    run({ type: "updateDenext", id, patch }),
+                  onOpenFile: (path, root) =>
+                    openEditorTile({
+                      path,
+                      ...(root ? { root } : {}),
+                      mode: "code",
+                    }),
+                  onOpenTerminal: (cwd, command) => {
+                    const tid = openTile({ kind: "shell", cwd });
+                    if (tid && command) {
+                      setTimeout(
+                        () => manager.writeText(tid, `${command}\n`),
+                        250,
+                      );
+                    }
+                  },
+                  onOpenUrl: (url) => openWebTile(url),
+                }
+                : undefined}
+              tests={manager
+                ? {
+                  backend: manager.backend.testRunner,
+                  ...(manager.backend.kind === "desktop"
+                    ? { pickFolder: () => manager.backend.pickFolder() }
+                    : {}),
+                  onChange: (id, patch) =>
+                    run({ type: "updateTests", id, patch }),
+                  onOpenFile: (path, root, line) =>
+                    openEditorTile({
+                      path,
+                      ...(root ? { root } : {}),
+                      ...(line ? { line } : {}),
+                      mode: "code",
+                    }),
+                }
+                : undefined}
+              api={manager
+                ? {
+                  backend: manager.backend.apiClient,
+                  onChange: (id, patch) =>
+                    run({ type: "updateApi", id, patch }),
+                }
+                : undefined}
+              db={manager
+                ? {
+                  backend: manager.backend.db,
+                  onChange: (id, patch) => run({ type: "updateDb", id, patch }),
+                }
+                : undefined}
+              containers={manager
+                ? {
+                  backend: manager.backend.containers,
+                  onChange: (id, patch) =>
+                    run({ type: "updateContainers", id, patch }),
+                  onOpenUrl: (url) => openWebTile(url),
+                  onOpenTerminal: (program, args, title) =>
+                    void openTile({
+                      kind: "agent",
+                      program,
+                      name: program,
+                      label: title,
+                      args,
+                      sandbox: false,
+                    }),
+                }
+                : undefined}
+              jupyter={manager
+                ? {
+                  backend: manager.backend.jupyter,
+                  pickFile: () =>
+                    manager.backend.pickFile?.({ types: ["ipynb"] }).then(
+                      (f) => f?.path ?? null,
+                    ) ?? Promise.resolve(null),
+                  saveText: (name, content) =>
+                    manager.backend.saveText?.(
+                      name,
+                      content,
+                      "application/json",
+                    ).then((ok) => (ok ? name : null)) ??
+                      Promise.resolve(null),
+                  onOpenWebUrl: (url) => void openWebTile(url),
+                  onOpenTerminal: (cwd, command) => {
+                    const tid = openTile({
+                      kind: "shell",
+                      ...(cwd ? { cwd } : {}),
+                    });
+                    if (tid && command) {
+                      setTimeout(
+                        () => manager.writeText(tid, `${command}\r`),
+                        350,
+                      );
+                    }
+                  },
+                  onAskAi: (prompt, cwd) => {
+                    const folder = cwd || ".";
+                    void agentsRef.current?.openCoding({ folder }).then(
+                      (res) => {
+                        if (res.ok) {
+                          void manager.backend.agentSend(res.hubId, {
+                            text: prompt,
+                          }).catch(() => {});
+                        } else {
+                          void globalThis.navigator?.clipboard?.writeText(
+                            prompt,
+                          )
+                            .catch(() => {});
+                        }
+                      },
+                    ).catch(() => {
                       void globalThis.navigator?.clipboard?.writeText(prompt)
                         .catch(() => {});
+                    });
+                  },
+                  onChange: (id, patch) =>
+                    run({ type: "updateJupyter", id, patch }),
+                }
+                : undefined}
+              playground={manager
+                ? {
+                  backend: manager.backend.playground,
+                  pickFolder: () =>
+                    manager.backend.pickFolder?.().then((f) => f ?? null) ??
+                      Promise.resolve(null),
+                  saveText: (name, content) =>
+                    manager.backend.saveText?.(
+                      name,
+                      content,
+                      "text/html",
+                    ).then((ok) => (ok ? name : null)) ??
+                      Promise.resolve(null),
+                  onOpenWebUrl: (url) => void openWebTile(url),
+                  onOpenTerminal: (cwd, command) => {
+                    const tid = openTile({
+                      kind: "shell",
+                      ...(cwd ? { cwd } : {}),
+                    });
+                    if (tid && command) {
+                      setTimeout(
+                        () => manager.writeText(tid, `${command}\r`),
+                        350,
+                      );
                     }
-                  }).catch(() => {
-                    void globalThis.navigator?.clipboard?.writeText(prompt)
-                      .catch(() => {});
-                  });
-                },
-                onChange: (id, patch) =>
-                  run({ type: "updateJupyter", id, patch }),
-              }
-              : undefined}
-            playground={manager
-              ? {
-                backend: manager.backend.playground,
-                pickFolder: () =>
-                  manager.backend.pickFolder?.().then((f) => f ?? null) ??
-                    Promise.resolve(null),
-                saveText: (name, content) =>
-                  manager.backend.saveText?.(
-                    name,
-                    content,
-                    "text/html",
-                  ).then((ok) => (ok ? name : null)) ??
-                    Promise.resolve(null),
-                onOpenWebUrl: (url) => void openWebTile(url),
-                onOpenTerminal: (cwd, command) => {
-                  const tid = openTile({
-                    kind: "shell",
-                    ...(cwd ? { cwd } : {}),
-                  });
-                  if (tid && command) {
-                    setTimeout(
-                      () => manager.writeText(tid, `${command}\r`),
-                      350,
-                    );
-                  }
-                },
-                onOpenEditor: (path) => openEditorTile({ path, mode: "code" }),
-                onAskAi: (prompt, cwd) => {
-                  const folder = cwd || ".";
-                  void agentsRef.current?.openCoding({ folder }).then((res) => {
-                    if (res.ok) {
-                      void manager.backend.agentSend(res.hubId, {
-                        text: prompt,
-                      }).catch(() => {});
-                    } else {
+                  },
+                  onOpenEditor: (path) =>
+                    openEditorTile({ path, mode: "code" }),
+                  onAskAi: (prompt, cwd) => {
+                    const folder = cwd || ".";
+                    void agentsRef.current?.openCoding({ folder }).then(
+                      (res) => {
+                        if (res.ok) {
+                          void manager.backend.agentSend(res.hubId, {
+                            text: prompt,
+                          }).catch(() => {});
+                        } else {
+                          void globalThis.navigator?.clipboard?.writeText(
+                            prompt,
+                          )
+                            .catch(() => {});
+                        }
+                      },
+                    ).catch(() => {
                       void globalThis.navigator?.clipboard?.writeText(prompt)
                         .catch(() => {});
-                    }
-                  }).catch(() => {
-                    void globalThis.navigator?.clipboard?.writeText(prompt)
-                      .catch(() => {});
-                  });
-                },
-                onChange: (id, patch) =>
-                  run({ type: "updatePlayground", id, patch }),
-              }
-              : undefined}
-            renderHeadActions={(entry) => {
-              const dir = !entry.ssh && !entry.web && !entry.chat &&
-                  !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
-                  !entry.fleet &&
-                  !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.api && !entry.db && !entry.containers &&
-                  !entry.jupyter && !entry.playground && !entry.sandbox
-                ? tileCwds[entry.id]
-                : undefined;
-              return (
-                <>
-                  {dir && (
-                    <button
-                      type="button"
-                      class="tile-proxy-dir"
-                      data-testid="tile-proxy-dir"
-                      data-keep-focus
-                      title={`Reveal ${dir.cwd} in ${
-                        platform === "mac" ? "Finder" : "file manager"
-                      }`}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        links.revealPath(dir.cwd);
-                      }}
-                    >
-                      {proxyFolderName(dir.cwd, dir.home)}
-                    </button>
-                  )}
-                  {entry.ssh && (
-                    <SshHeadActions
-                      entry={entry}
-                      onDownload={() => ssh.browse(entry.id)}
-                      onForwards={() => setForwardsFor(entry.id)}
-                    />
-                  )}
-                </>
-              );
-            }}
-            renderHeadLead={(entry) => (
-              <>
-                {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
-                  !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
-                  !entry.editor && !entry.denext && !entry.tests &&
-                  !entry.api && !entry.db && !entry.containers &&
-                  !entry.jupyter && !entry.playground && (
-                  <BroadcastCheck
-                    checked={broadcast.members.has(entry.id)}
-                    ssh={entry.ssh !== undefined}
-                    onChange={(on) => broadcast.setChecked(entry.id, on)}
-                  />
-                )}
-                {secureTiles.has(entry.id) && (
-                  <span
-                    class="tile-badge tile-badge-secure"
-                    data-testid="tile-secure-badge"
-                    title="Password prompt detected — sensitive keystrokes are redacted in the I/O inspector"
-                  >
-                    SECURE
-                  </span>
-                )}
-                {entry.id === focusedId && dictating(voice.state) && (
-                  <DictatingBadge
-                    state={voice.state}
-                    level={voice.level}
-                    engineKind={voice.speechEngineKind}
-                    locale={voice.speechLocale}
-                  />
-                )}
-              </>
-            )}
-            broadcastIds={broadcast.on ? broadcast.members : undefined}
-            renderOverlay={(entry, focused) => {
-              const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
-                !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
-                !entry.denext && !entry.tests && !entry.api && !entry.db &&
-                !entry.containers && !entry.jupyter && !entry.playground;
-              const sendPromptToAgent = (prompt: string) => {
-                const target = [...stateRef.current.terminals].reverse().find(
-                  (t) => t.chat,
+                    });
+                  },
+                  onChange: (id, patch) =>
+                    run({ type: "updatePlayground", id, patch }),
+                }
+                : undefined}
+              renderHeadActions={(entry) => {
+                const dir = !entry.ssh && !entry.web && !entry.chat &&
+                    !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
+                    !entry.fleet &&
+                    !entry.editor && !entry.denext && !entry.tests &&
+                    !entry.api && !entry.db && !entry.containers &&
+                    !entry.jupyter && !entry.playground && !entry.sandbox
+                  ? tileCwds[entry.id]
+                  : undefined;
+                return (
+                  <>
+                    {dir && (
+                      <button
+                        type="button"
+                        class="tile-proxy-dir"
+                        data-testid="tile-proxy-dir"
+                        data-keep-focus
+                        title={`Reveal ${dir.cwd} in ${
+                          platform === "mac" ? "Finder" : "file manager"
+                        }`}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          links.revealPath(dir.cwd);
+                        }}
+                      >
+                        {proxyFolderName(dir.cwd, dir.home)}
+                      </button>
+                    )}
+                    {entry.ssh && (
+                      <SshHeadActions
+                        entry={entry}
+                        onDownload={() => ssh.browse(entry.id)}
+                        onForwards={() => setForwardsFor(entry.id)}
+                      />
+                    )}
+                  </>
                 );
-                if (target && agentsRef.current?.store) {
-                  run({ type: "focus", id: target.id, now: Date.now() });
-                  agentsRef.current.store.insert(target.id, prompt);
-                } else {
-                  void globalThis.navigator?.clipboard?.writeText(prompt).catch(
-                    () => {},
-                  );
-                }
-              };
-              return (
+              }}
+              renderHeadLead={(entry) => (
                 <>
-                  {entry.ssh && (
-                    <SshTileOverlay
-                      entry={entry}
-                      focused={focused}
-                      onReconnect={() => void manager.restart(entry.id)}
-                      onClose={() => closeTerminal(entry.id)}
-                      {...ssh.tile(entry.id)}
+                  {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
+                    !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
+                    !entry.editor && !entry.denext && !entry.tests &&
+                    !entry.api && !entry.db && !entry.containers &&
+                    !entry.jupyter && !entry.playground && (
+                    <BroadcastCheck
+                      checked={broadcast.members.has(entry.id)}
+                      ssh={entry.ssh !== undefined}
+                      onChange={(on) => broadcast.setChecked(entry.id, on)}
                     />
                   )}
-                  {isPlainTerm && (
-                    <TerminalOverlay
-                      tileId={entry.id}
-                      title={entry.title}
-                      manager={manager}
-                      findOpen={Boolean(termFindOpen[entry.id])}
-                      blocksOpen={Boolean(termBlocksOpen[entry.id])}
-                      onCloseFind={() =>
-                        setTermFindOpen((cur) => ({
-                          ...cur,
-                          [entry.id]: false,
-                        }))}
-                      onToggleBlocks={(open) =>
-                        setTermBlocksOpen((cur) => ({
-                          ...cur,
-                          [entry.id]: open,
-                        }))}
-                      onSendToAgent={sendPromptToAgent}
+                  {secureTiles.has(entry.id) && (
+                    <span
+                      class="tile-badge tile-badge-secure"
+                      data-testid="tile-secure-badge"
+                      title="Password prompt detected — sensitive keystrokes are redacted in the I/O inspector"
+                    >
+                      SECURE
+                    </span>
+                  )}
+                  {entry.id === focusedId && dictating(voice.state) && (
+                    <DictatingBadge
+                      state={voice.state}
+                      level={voice.level}
+                      engineKind={voice.speechEngineKind}
+                      locale={voice.speechLocale}
                     />
                   )}
                 </>
-              );
-            }}
-          />
-        )}
-        {tileMove.hover && (
-          <WindowDrop
-            hover={tileMove.hover}
-            view={state.view}
-            keepsPlaces={keep}
-            tiles={view.tiles}
-            bounds={bounds}
-            cluster={clusterRef.current}
-          />
-        )}
-        {manager && (
-          <DictationHud
-            state={voice.state}
-            engineKind={voice.speechEngineKind}
-            locale={voice.speechLocale}
-            locales={voice.speechLocales}
-            onDeviceOnly={voice.onDeviceOnly}
-            transcript={voice.liveTranscript}
-            onLocaleChange={voice.setSpeechLocale}
-          />
-        )}
-        {manager && (!companionShown || docked) && (
-          <DictationNote
-            state={voice.state}
-            voice={voice.voice}
-            onOpenVoiceSettings={() => openSettings("voice")}
-            onDismiss={voice.cancel}
-          />
-        )}
-        {dictatePromptOpen && (
-          <DictationFirstUseModal
-            shortcutLabel={shortcutLabel(dictateKey, platform)}
-            onEnable={() => {
-              run({ type: "setVoice", patch: { dictateConfirmed: true } });
-              setDictatePromptOpen(false);
-            }}
-            onDisable={() => {
-              run({
-                type: "setVoice",
-                patch: { dictateKey: "off", dictateConfirmed: false },
-              });
-              setDictatePromptOpen(false);
-            }}
-            onCancel={() => setDictatePromptOpen(false)}
-          />
-        )}
-        {manager && companionShown && (
-          <CompanionOverlay
-            backend={manager.backend}
-            name={settings.companion.name}
-            corner={settings.companion.corner}
-            brain={settings.companion.brain}
-            lively={settings.companion.lively}
-            look={settings.companion.look}
-            glass={settings.companion.blurOverWeb}
-            reducedMotion={reducedMotion}
-            docked={docked}
-            osPointer={!docked &&
-                state.terminals.some((t) => t.web !== undefined)
-              ? "web"
-              : false}
-            avoidWeb={dock.avoidWeb}
-            onSpot={dock.onSpot}
-            onDockBack={dock.putBack}
-            onRefocus={refocus}
-            onCorner={(corner) =>
-              run({ type: "setCompanion", patch: { corner } })}
-            onMinimize={() => {
-              setCompanionDragBar({ dragging: false, over: false });
-              run({ type: "setCompanion", patch: { minimized: true } });
-            }}
-            onDragBar={setCompanionDragBar}
-            voice={voice}
-            pttLabel={pttAvailable(
-                resolvePttKey(settings.voice.pttKey, platform),
-                platform,
-              )
-              ? shortcutLabel(
-                resolvePttKey(settings.voice.pttKey, platform),
-                platform,
-              )
-              : ""}
-            hot={hotWanted && sys.hot}
-            onHotShown={onHotShown}
-            reactions={{
-              nightSleepy: settings.companion.nightSleepy,
-              nightFrom: settings.companion.nightFrom,
-              nightTo: settings.companion.nightTo,
-              bubble: settings.companion.reactBubble,
-            }}
-            thinkAgents={settings.companion.thinkAgents}
-            {...(reactions.reaction ? { reaction: reactions.reaction } : {})}
-            onReactionShown={reactions.onShown}
-            onOpenSettings={() =>
-              openSettings("companion", "setting-companion-brain")}
-            onOpenVoiceSettings={() => openSettings("voice")}
-            {...(ambientHere && !docked
-              ? {
-                ambient: {
-                  quoteOfDay: settings.companion.quoteOfDay,
-                  encourage: settings.companion.encourage,
-                  every: settings.companion.encourageEvery,
-                },
-              }
-              : {})}
-            speakBubbles={settings.voice.voiceMode && speaker}
-            voiceMode={{
-              on: settings.voice.voiceMode,
-              toggle: () =>
+              )}
+              broadcastIds={broadcast.on ? broadcast.members : undefined}
+              renderOverlay={(entry, focused) => {
+                const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
+                  !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
+                  !entry.denext && !entry.tests && !entry.api && !entry.db &&
+                  !entry.containers && !entry.jupyter && !entry.playground;
+                const sendPromptToAgent = (prompt: string) => {
+                  const target = [...stateRef.current.terminals].reverse().find(
+                    (t) => t.chat,
+                  );
+                  if (target && agentsRef.current?.store) {
+                    run({ type: "focus", id: target.id, now: Date.now() });
+                    agentsRef.current.store.insert(target.id, prompt);
+                  } else {
+                    void globalThis.navigator?.clipboard?.writeText(prompt)
+                      .catch(
+                        () => {},
+                      );
+                  }
+                };
+                return (
+                  <>
+                    {entry.ssh && (
+                      <SshTileOverlay
+                        entry={entry}
+                        focused={focused}
+                        onReconnect={() => void manager.restart(entry.id)}
+                        onClose={() => closeTerminal(entry.id)}
+                        {...ssh.tile(entry.id)}
+                      />
+                    )}
+                    {isPlainTerm && (
+                      <TerminalOverlay
+                        tileId={entry.id}
+                        title={entry.title}
+                        manager={manager}
+                        findOpen={Boolean(termFindOpen[entry.id])}
+                        blocksOpen={Boolean(termBlocksOpen[entry.id])}
+                        onCloseFind={() =>
+                          setTermFindOpen((cur) => ({
+                            ...cur,
+                            [entry.id]: false,
+                          }))}
+                        onToggleBlocks={(open) =>
+                          setTermBlocksOpen((cur) => ({
+                            ...cur,
+                            [entry.id]: open,
+                          }))}
+                        onSendToAgent={sendPromptToAgent}
+                      />
+                    )}
+                  </>
+                );
+              }}
+            />
+          )}
+          {tileMove.hover && (
+            <WindowDrop
+              hover={tileMove.hover}
+              view={state.view}
+              keepsPlaces={keep}
+              tiles={view.tiles}
+              bounds={bounds}
+              cluster={clusterRef.current}
+            />
+          )}
+          {manager && (
+            <DictationHud
+              state={voice.state}
+              engineKind={voice.speechEngineKind}
+              locale={voice.speechLocale}
+              locales={voice.speechLocales}
+              onDeviceOnly={voice.onDeviceOnly}
+              transcript={voice.liveTranscript}
+              onLocaleChange={voice.setSpeechLocale}
+            />
+          )}
+          {manager && (!companionShown || docked) && (
+            <DictationNote
+              state={voice.state}
+              voice={voice.voice}
+              onOpenVoiceSettings={() => openSettings("voice")}
+              onDismiss={voice.cancel}
+            />
+          )}
+          {dictatePromptOpen && (
+            <DictationFirstUseModal
+              shortcutLabel={shortcutLabel(dictateKey, platform)}
+              onEnable={() => {
+                run({ type: "setVoice", patch: { dictateConfirmed: true } });
+                setDictatePromptOpen(false);
+              }}
+              onDisable={() => {
                 run({
                   type: "setVoice",
-                  patch: { voiceMode: !settings.voice.voiceMode },
-                }),
-            }}
-          />
-        )}
-        {shellsLost}
-        {broadcast.on && (
-          <BroadcastBanner
-            state={broadcast.state}
-            nonSsh={broadcast.nonSsh}
-            sshTiles={broadcast.sshTiles()}
-            onSelect={broadcast.select}
-            held={broadcast.held}
-            shortcut={shortcutLabel("Mod+Shift+I", platform)}
-            onStop={broadcast.toggle}
-            onPaste={broadcast.resolvePaste}
-          />
-        )}
-        {ready && session.booted &&
-          (state.terminals.length === 0 || focusedId === null) && (
-          <StartHub
-            platform={platform}
-            canWeb={webEngine !== null}
-            layouts={layouts.menu}
-            onNewTerminal={newTerminal}
-            onNewCoding={() => openChat()}
-            onNewWeb={() =>
-              void openWebTile(
-                newWebTileUrl(stateRef.current.settings.links),
-              )}
-            onNewEditor={() => openEditorTile({ mode: "code" })}
-            onNewScm={() => scmTiles.openForFocused()}
-            onOpenSsh={() => runCommand({ kind: "openConnections" })}
-            onOpenVnc={() => setRemoteDialogTab("vnc")}
-            onOpenRdp={() => setRemoteDialogTab("rdp")}
-            onOpenRtci={() => setRmdOpen(true)}
-            onNewFleet={() => openFleetTile({ tab: "overview" })}
-            onNewDenext={() => openDenextTile({ tab: "routes" })}
-            onNewTests={() => openTestsTile({ tab: "tests" })}
-            onNewApi={() => openApiTile({ mode: "rest" })}
-            onNewDb={() => openDbTile({ engine: "sqlite" })}
-            onNewContainers={() => openContainersTile({ tab: "containers" })}
-            onNewJupyter={() => openJupyterTile({ tab: "notebook" })}
-            onNewPlayground={() => openPlaygroundTile({ tab: "editor" })}
-            onLaunchCoursePack={(pack: CourseStarterPack) =>
-              launchProjectTemplate(pack.template)}
-            onOpenLayout={(id) => layouts.open(id)}
-            onOpenSessions={() => setSessionSwitcherMode("switch")}
-            onOpenStartupSettings={() =>
-              openSettings("general", "setting-startup-mode")}
-            onOpenFirstRun={() => setFirstRunOpen(true)}
-          />
-        )}
+                  patch: { dictateKey: "off", dictateConfirmed: false },
+                });
+                setDictatePromptOpen(false);
+              }}
+              onCancel={() => setDictatePromptOpen(false)}
+            />
+          )}
+          {manager && companionShown && (
+            <CompanionOverlay
+              backend={manager.backend}
+              name={settings.companion.name}
+              corner={settings.companion.corner}
+              brain={settings.companion.brain}
+              lively={settings.companion.lively}
+              look={settings.companion.look}
+              glass={settings.companion.blurOverWeb}
+              reducedMotion={reducedMotion}
+              docked={docked}
+              osPointer={!docked &&
+                  state.terminals.some((t) => t.web !== undefined)
+                ? "web"
+                : false}
+              avoidWeb={dock.avoidWeb}
+              onSpot={dock.onSpot}
+              onDockBack={dock.putBack}
+              onRefocus={refocus}
+              onCorner={(corner) =>
+                run({ type: "setCompanion", patch: { corner } })}
+              onMinimize={() => {
+                setCompanionDragBar({ dragging: false, over: false });
+                run({ type: "setCompanion", patch: { minimized: true } });
+              }}
+              onDragBar={setCompanionDragBar}
+              voice={voice}
+              pttLabel={pttAvailable(
+                  resolvePttKey(settings.voice.pttKey, platform),
+                  platform,
+                )
+                ? shortcutLabel(
+                  resolvePttKey(settings.voice.pttKey, platform),
+                  platform,
+                )
+                : ""}
+              hot={hotWanted && sys.hot}
+              onHotShown={onHotShown}
+              reactions={{
+                nightSleepy: settings.companion.nightSleepy,
+                nightFrom: settings.companion.nightFrom,
+                nightTo: settings.companion.nightTo,
+                bubble: settings.companion.reactBubble,
+              }}
+              thinkAgents={settings.companion.thinkAgents}
+              {...(reactions.reaction ? { reaction: reactions.reaction } : {})}
+              onReactionShown={reactions.onShown}
+              onOpenSettings={() =>
+                openSettings("companion", "setting-companion-brain")}
+              onOpenVoiceSettings={() => openSettings("voice")}
+              {...(ambientHere && !docked
+                ? {
+                  ambient: {
+                    quoteOfDay: settings.companion.quoteOfDay,
+                    encourage: settings.companion.encourage,
+                    every: settings.companion.encourageEvery,
+                  },
+                }
+                : {})}
+              speakBubbles={settings.voice.voiceMode && speaker}
+              voiceMode={{
+                on: settings.voice.voiceMode,
+                toggle: () =>
+                  run({
+                    type: "setVoice",
+                    patch: { voiceMode: !settings.voice.voiceMode },
+                  }),
+              }}
+            />
+          )}
+          {shellsLost}
+          {broadcast.on && (
+            <BroadcastBanner
+              state={broadcast.state}
+              nonSsh={broadcast.nonSsh}
+              sshTiles={broadcast.sshTiles()}
+              onSelect={broadcast.select}
+              held={broadcast.held}
+              shortcut={shortcutLabel("Mod+Shift+I", platform)}
+              onStop={broadcast.toggle}
+              onPaste={broadcast.resolvePaste}
+            />
+          )}
+          {ready && session.booted &&
+            (state.terminals.length === 0 || focusedId === null) && (
+            <StartHub
+              platform={platform}
+              canWeb={webEngine !== null}
+              layouts={layouts.menu}
+              onNewTerminal={newTerminal}
+              onNewCoding={() => openChat()}
+              onNewWeb={() =>
+                void openWebTile(
+                  newWebTileUrl(stateRef.current.settings.links),
+                )}
+              onNewEditor={() => openEditorTile({ mode: "code" })}
+              onNewScm={() => scmTiles.openForFocused()}
+              onOpenSsh={() => runCommand({ kind: "openConnections" })}
+              onOpenVnc={() => setRemoteDialogTab("vnc")}
+              onOpenRdp={() => setRemoteDialogTab("rdp")}
+              onOpenRtci={() => setRmdOpen(true)}
+              onNewFleet={() => openFleetTile({ tab: "overview" })}
+              onNewDenext={() => openDenextTile({ tab: "routes" })}
+              onNewTests={() => openTestsTile({ tab: "tests" })}
+              onNewApi={() => openApiTile({ mode: "rest" })}
+              onNewDb={() => openDbTile({ engine: "sqlite" })}
+              onNewContainers={() => openContainersTile({ tab: "containers" })}
+              onNewJupyter={() => openJupyterTile({ tab: "notebook" })}
+              onNewPlayground={() => openPlaygroundTile({ tab: "editor" })}
+              onLaunchCoursePack={(pack: CourseStarterPack) =>
+                launchProjectTemplate(pack.template)}
+              onOpenLayout={(id) => layouts.open(id)}
+              onOpenSessions={() => setSessionSwitcherMode("switch")}
+              onOpenStartupSettings={() =>
+                openSettings("general", "setting-startup-mode")}
+              onOpenFirstRun={() => setFirstRunOpen(true)}
+            />
+          )}
+        </div>
       </div>
       {leaderHud && (
         <div

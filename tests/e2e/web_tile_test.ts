@@ -25,6 +25,7 @@ import {
   openPageA,
   printUrl,
   shows,
+  webBarSel,
   withPages,
 } from "./web_helpers.ts";
 
@@ -41,7 +42,7 @@ async function browserOpened(app: App, urls: string[]): Promise<void> {
 const disabled = (app: App, id: string, testid: string) =>
   app.eval(
     (sel: string) => document.querySelector<HTMLButtonElement>(sel)!.disabled,
-    `${tileSel(id)} [data-testid=${testid}]`,
+    `${webBarSel(id)} [data-testid=${testid}]`,
   );
 
 suite("web tiles", (test) => {
@@ -108,16 +109,16 @@ suite("web tiles", (test) => {
       assertEquals(
         await app.eval(
           (sel: string) => document.querySelector<HTMLInputElement>(sel)!.value,
-          `${tileSel(web)} [data-testid=web-address]`,
+          `${webBarSel(web)} [data-testid=web-address]`,
         ),
         b,
       );
       assert(!(await disabled(app, web, "web-back")));
 
-      await app.click(`${tileSel(web)} [data-testid=web-back]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-back]`);
       await waitFor(async () => (await frameSrc(app, web)) === a, 3000, "back");
       assert(!(await disabled(app, web, "web-forward")));
-      await app.click(`${tileSel(web)} [data-testid=web-forward]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-forward]`);
       await waitFor(
         async () => (await frameSrc(app, web)) === b,
         3000,
@@ -126,7 +127,7 @@ suite("web tiles", (test) => {
       await shows(app, pages, web, b);
 
       const served = pages.hits.filter((p) => p === "/b").length;
-      await app.click(`${tileSel(web)} [data-testid=web-reload]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-reload]`);
       await waitFor(
         () => pages.hits.filter((p) => p === "/b").length === served + 1,
         3000,
@@ -136,23 +137,23 @@ suite("web tiles", (test) => {
       // A slow page shows Stop while it loads; Stop ends the load.
       await goTo(app, web, `${pages.origin}/slow?ms=4000`);
       await waitFor(
-        () => app.exists(`${tileSel(web)} [data-testid=web-stop]`),
+        () => app.exists(`${webBarSel(web)} [data-testid=web-stop]`),
         3000,
         "Stop while loading",
       );
-      await app.click(`${tileSel(web)} [data-testid=web-stop]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-stop]`);
       await waitFor(
-        () => app.exists(`${tileSel(web)} [data-testid=web-reload]`),
+        () => app.exists(`${webBarSel(web)} [data-testid=web-reload]`),
         3000,
         "Reload again",
       );
 
-      await app.click(`${tileSel(web)} [data-testid=web-external]`);
+      await app.click(`${webBarSel(web)} [data-testid=web-external]`);
       await browserOpened(app, [`${pages.origin}/slow?ms=4000`]);
     });
   });
 
-  test("an unfocused web tile's toolbar acts on the first click (the tile does not move away)", async (app) => {
+  test("contextual workspace toolbar switches with the focused tile and acts on the first click", async (app) => {
     await withPages(async (pages) => {
       const { term, web, url } = await openPageA(app, pages);
       await app.focusChip(term);
@@ -161,10 +162,24 @@ suite("web tiles", (test) => {
         3000,
         "terminal focused",
       );
+      // Focusing a terminal swaps the contextual top bar to the Terminal toolbar.
+      await waitFor(
+        () =>
+          app.exists(
+            `[data-testid=workspace-toolbar][data-tile-id="${term}"][data-tile-kind=terminal] [data-testid=terminal-toolbar]`,
+          ),
+        3000,
+        "terminal contextual toolbar",
+      );
+      // Returning to the web tile swaps the bar back to the Web toolbar, and Reload acts on the first click.
+      await app.focusChip(web);
+      await waitFor(
+        () => app.exists(`${webBarSel(web)} [data-testid=web-reload]`),
+        3000,
+        "web contextual toolbar",
+      );
       const served = pages.hits.filter((p) => p === "/a").length;
-      // Held like a real click: a press that focused the tile first would move it before the
-      // release, and the click would miss Reload.
-      await app.slowClick(`${tileSel(web)} [data-testid=web-reload]`);
+      await app.slowClick(`${webBarSel(web)} [data-testid=web-reload]`);
       await waitFor(
         () => pages.hits.filter((p) => p === "/a").length === served + 1,
         3000,
@@ -331,7 +346,7 @@ suite("web tiles", (test) => {
       const { web } = await openPageA(app, pages);
       await app.settle();
       const r =
-        (await app.rectOf(`${tileSel(web)} [data-testid=web-address]`))!;
+        (await app.rectOf(`${webBarSel(web)} [data-testid=web-address]`))!;
       await app.page.mouse.click(r.x + r.width / 2, r.y + r.height / 2, {
         count: 2,
       });
@@ -374,7 +389,7 @@ suite("web tiles", (test) => {
   test("Open in default browser disappears when Qutty is the default browser", async (app) => {
     await withPages(async (pages) => {
       const { web } = await openPageA(app, pages);
-      const extSel = `${tileSel(web)} [data-testid=web-external]`;
+      const extSel = `${webBarSel(web)} [data-testid=web-external]`;
       assert(await app.exists(extSel), "shown while not the default browser");
       try {
         await app.eval(() => {

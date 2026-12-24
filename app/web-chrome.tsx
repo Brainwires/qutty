@@ -390,8 +390,8 @@ function BlockingShield(props: { view: WebTileView }) {
   );
 }
 
-/** The toolbar in a web tile's header. */
-export function WebToolbar(props: { view: WebTileView }) {
+/** The browser navigation toolbar (Back / Forward / Reload / Home / URL pill / actions). */
+function WebToolbar(props: { view: WebTileView }) {
   const { view } = props;
   const isDefaultBrowser = useIsDefaultBrowser();
   const loading = view.load === "loading";
@@ -919,8 +919,28 @@ function Suggestions(props: {
 }
 
 /**
- * Under the header: the loading bar, the bookmarks bar, the permission bar, the find bar, the
- * download bar, the page's menu.
+ * Workspace-level browser toolbar (rendered above the tile stage whenever a web tile is focused):
+ * fixed-position navigation buttons and URL bar so dynamic page titles in tile headers never shift
+ * controls left or right, keeping an exact single-row height across every tile kind.
+ */
+export function WorkspaceBrowserToolbar(props: { view: WebTileView }) {
+  const { view } = props;
+  return (
+    <div
+      class="workspace-web-bar-inner"
+      data-testid="workspace-web-bar-inner"
+    >
+      <div class="workspace-web-nav-row">
+        <WebToolbar view={view} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Under a web tile's header: the loading bar, optional bookmarks bar, permission bar, find bar,
+ * download bar, and contextual page notices (navigation buttons and the URL bar live at the top
+ * of the workspace in {@linkcode WorkspaceBrowserToolbar}).
  */
 export function WebChrome(props: { view: WebTileView }) {
   const { view } = props;

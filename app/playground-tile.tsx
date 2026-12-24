@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
 } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import { highlightCodeHtml } from "../lib/editor/syntax.ts";
 import type { PlaygroundBackend } from "../lib/playground/demo.ts";
 import {
@@ -152,6 +153,8 @@ export function PlaygroundTileBody(props: {
   id: string;
   tile: PlaygroundTile;
   hooks: PlaygroundTileHooks;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const { id, tile, hooks } = props;
   const tab: PlaygroundTab = tile.tab ?? "editor";
@@ -446,75 +449,80 @@ export function PlaygroundTileBody(props: {
 
   return (
     <div class="pg-tile" data-testid="playground-tile">
-      <div class="pg-bar">
-        <div class="jup-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "editor"}
-            class={`jup-tab${tab === "editor" ? " is-active" : ""}`}
-            data-testid="pg-tab-editor"
-            onClick={() => setTab("editor")}
-          >
-            Local Playground
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "livecodes"}
-            class={`jup-tab${tab === "livecodes" ? " is-active" : ""}`}
-            data-testid="pg-tab-livecodes"
-            onClick={() => setTab("livecodes")}
-          >
-            LiveCodes &amp; External ({envInfo?.servers.length ?? 0})
-          </button>
-        </div>
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="pg-bar">
+          <div class="jup-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "editor"}
+              class={`jup-tab${tab === "editor" ? " is-active" : ""}`}
+              data-testid="pg-tab-editor"
+              onClick={() => setTab("editor")}
+            >
+              Local Playground
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "livecodes"}
+              class={`jup-tab${tab === "livecodes" ? " is-active" : ""}`}
+              data-testid="pg-tab-livecodes"
+              onClick={() => setTab("livecodes")}
+            >
+              LiveCodes &amp; External ({envInfo?.servers.length ?? 0})
+            </button>
+          </div>
 
-        <div class="jup-bar-right">
-          {tab === "editor" && (
-            <>
-              <select
-                class="jup-select"
-                data-testid="pg-template-select"
-                aria-label="Playground template"
-                value={templateId}
-                onChange={(e) =>
-                  applyTemplate((e.currentTarget as HTMLSelectElement).value)}
-              >
-                {PLAYGROUND_TEMPLATES.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({t.category})
-                  </option>
-                ))}
-              </select>
-              <select
-                class="jup-select"
-                data-testid="pg-mode-select"
-                aria-label="Script language"
-                value={scriptMode}
-                onChange={(e) =>
-                  setScriptMode(
-                    (e.currentTarget as HTMLSelectElement)
-                      .value as PlaygroundScriptMode,
-                  )}
-              >
-                <option value="js">JS</option>
-                <option value="ts">TypeScript</option>
-                <option value="jsx">JSX (Offline)</option>
-              </select>
-              <button
-                type="button"
-                class="btn-quiet jup-btn-accent"
-                data-testid="pg-run"
-                title="Reload preview (⌘/Ctrl+Enter)"
-                onClick={triggerRun}
-              >
-                ▶ Run
-              </button>
-            </>
-          )}
+          <div class="jup-bar-right">
+            {tab === "editor" && (
+              <>
+                <select
+                  class="jup-select"
+                  data-testid="pg-template-select"
+                  aria-label="Playground template"
+                  value={templateId}
+                  onChange={(e) =>
+                    applyTemplate((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  {PLAYGROUND_TEMPLATES.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.category})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  class="jup-select"
+                  data-testid="pg-mode-select"
+                  aria-label="Script language"
+                  value={scriptMode}
+                  onChange={(e) =>
+                    setScriptMode(
+                      (e.currentTarget as HTMLSelectElement)
+                        .value as PlaygroundScriptMode,
+                    )}
+                >
+                  <option value="js">JS</option>
+                  <option value="ts">TypeScript</option>
+                  <option value="jsx">JSX (Offline)</option>
+                </select>
+                <button
+                  type="button"
+                  class="btn-quiet jup-btn-accent"
+                  data-testid="pg-run"
+                  title="Reload preview (⌘/Ctrl+Enter)"
+                  onClick={triggerRun}
+                >
+                  ▶ Run
+                </button>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      </TileToolbarPortal>
 
       {error && (
         <div class="jup-banner is-error" role="alert" data-testid="pg-error">
