@@ -196,8 +196,9 @@ export function useSkins(
       resolveFrame(active.frame, {
         frameButtons: settings.frameButtons,
         frameTitle: settings.frameTitle,
+        frameStyle: settings.frameStyle,
       }),
-    [active, settings.frameButtons, settings.frameTitle],
+    [active, settings.frameButtons, settings.frameTitle, settings.frameStyle],
   );
 
   // Before the paint, like the theme: the attributes and the stylesheet change together.

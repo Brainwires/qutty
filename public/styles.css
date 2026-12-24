@@ -11892,6 +11892,83 @@ textarea.agent-input::placeholder {
   text-align: right;
 }
 
+/* Optional macOS-style tile window headers (`data-frame-style="macos"`): styled red/yellow/green
+   traffic-light circles on the left (dimmed on unfocused tiles, lit with dark glyphs on hover). */
+:root[data-frame-style="macos"] .tile-buttons {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: calc(7px * var(--ui-scale));
+}
+:root[data-frame-style="macos"] .tile.is-agent .tile-buttons {
+  gap: calc(7px * var(--ui-scale));
+}
+:root[data-frame-style="macos"] .tile-buttons > [data-part="tile-button"] {
+  width: calc(12px * var(--ui-scale));
+  height: calc(12px * var(--ui-scale));
+  padding: 0;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  opacity: 1;
+  color: transparent;
+  font-size: calc(10px * var(--ui-scale));
+  font-weight: 700;
+  line-height: 1;
+  background: rgba(var(--hi-rgb), 0.16);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.24);
+  transition: background 120ms ease, color 120ms ease, transform 90ms ease;
+}
+:root[data-frame-style="macos"][data-scheme="light"] .tile-buttons > [data-part="tile-button"] {
+  background: rgba(0, 0, 0, 0.14);
+}
+:root[data-frame-style="macos"] .tile-buttons > .tile-ctl svg {
+  width: 7px;
+  height: 7px;
+  stroke-width: 1.75;
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+:root[data-frame-style="macos"] .tile.is-focused .tile-buttons > [data-button="close"],
+:root[data-frame-style="macos"] .tile-buttons:hover > [data-button="close"],
+:root[data-frame-style="macos"] .tile-buttons:focus-within > [data-button="close"] {
+  background: #ff5f57;
+}
+:root[data-frame-style="macos"] .tile.is-focused .tile-buttons > [data-button="minimize"],
+:root[data-frame-style="macos"] .tile-buttons:hover > [data-button="minimize"],
+:root[data-frame-style="macos"] .tile-buttons:focus-within > [data-button="minimize"] {
+  background: #febc2e;
+}
+:root[data-frame-style="macos"] .tile.is-focused .tile-buttons > [data-button="maximize"],
+:root[data-frame-style="macos"] .tile.is-focused .tile-buttons > [data-button="restore"],
+:root[data-frame-style="macos"] .tile-buttons:hover > [data-button="maximize"],
+:root[data-frame-style="macos"] .tile-buttons:hover > [data-button="restore"],
+:root[data-frame-style="macos"] .tile-buttons:focus-within > [data-button="maximize"],
+:root[data-frame-style="macos"] .tile-buttons:focus-within > [data-button="restore"] {
+  background: #28c840;
+}
+:root[data-frame-style="macos"] .tile-buttons:hover > [data-part="tile-button"],
+:root[data-frame-style="macos"] .tile-buttons:focus-within > [data-part="tile-button"] {
+  color: rgba(38, 12, 6, 0.78);
+}
+:root[data-frame-style="macos"] .tile-buttons:hover > .tile-ctl svg,
+:root[data-frame-style="macos"] .tile-buttons:focus-within > .tile-ctl svg {
+  opacity: 1;
+}
+:root[data-frame-style="macos"] .tile-buttons > [data-button="close"]:active {
+  background: #e0443e;
+  transform: scale(0.94);
+}
+:root[data-frame-style="macos"] .tile-buttons > [data-button="minimize"]:active {
+  background: #d89e24;
+  transform: scale(0.94);
+}
+:root[data-frame-style="macos"] .tile-buttons > [data-button="maximize"]:active,
+:root[data-frame-style="macos"] .tile-buttons > [data-button="restore"]:active {
+  background: #1aab29;
+  transform: scale(0.94);
+}
+
 /* Settings → Appearance → Skin (app/skin-settings.tsx). */
 .skin-picker {
   margin-bottom: calc(6px * var(--ui-scale));

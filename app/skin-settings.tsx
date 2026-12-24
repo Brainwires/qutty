@@ -118,6 +118,7 @@ export function SkinSettingsSection(props: {
   const skinFrame = resolveFrame(skins.active.frame, {
     frameButtons: "skin",
     frameTitle: "skin",
+    frameStyle: settings.frameStyle,
   });
   const act = (what: () => Promise<string>) => {
     setNote("");
@@ -191,6 +192,26 @@ export function SkinSettingsSection(props: {
         {skinHasColors(skins.active)
           ? "Off: the skin keeps its shapes and takes the theme chosen above."
           : "This skin brings no colours: it takes the theme chosen above."}
+      </span>
+      <label class="field field-check">
+        <input
+          type="checkbox"
+          data-testid="setting-frame-macos"
+          checked={settings.frameStyle === "macos"}
+          onChange={(e) =>
+            props.onSkin({
+              frameStyle: (e.target as HTMLInputElement).checked
+                ? "macos"
+                : "default",
+            })}
+        />
+        <span class="field-label">
+          macOS-style window headers (traffic-light buttons)
+        </span>
+      </label>
+      <span class="field-hint">
+        Draws each tile's Close, Minimize and Maximize controls as styled red,
+        yellow and green circles on the left of the header.
       </span>
       <label class="field">
         <span class="field-label">Frame buttons</span>

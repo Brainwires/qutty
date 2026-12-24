@@ -372,6 +372,67 @@ suite("skins", (test) => {
     );
   });
 
+  test("frame: macOS-style window headers put traffic-light circles on the left", async (app) => {
+    await app.ensureTerminals(2);
+    await app.openSettings("appearance");
+    await app.click("[data-testid=setting-frame-macos]");
+    await waitFor(
+      async () =>
+        await app.eval(() =>
+          document.documentElement.getAttribute("data-frame-style")
+        ) === "macos",
+      2000,
+      "macos frame style enabled",
+    );
+    await app.closeSettings();
+    await app.settle();
+    const f = await focusedFrame(app);
+    // Close (red), Minimize (yellow), Maximize (green) on the left ahead of the title.
+    assert(f.close < f.minimize && f.minimize < f.maximize);
+    assert(f.maximize < f.titleX);
+    assertEquals(f.titleAlign, "center");
+    // Buttons are styled as circular traffic lights on the focused tile (wait past 120ms fade).
+    const dots = await waitFor(
+      async () => {
+        const res = await app.eval(() => {
+          const tile = document.querySelector(
+            "[data-testid=tile][data-focused=true]",
+          )!;
+          return (["close", "minimize", "maximize"] as const).map((b) => {
+            const el = tile.querySelector<HTMLElement>(`[data-button="${b}"]`)!;
+            const cs = getComputedStyle(el);
+            return {
+              b,
+              radius: cs.borderTopLeftRadius,
+              w: Math.round(el.getBoundingClientRect().width),
+              h: Math.round(el.getBoundingClientRect().height),
+              bg: cs.backgroundColor,
+            };
+          });
+        });
+        return res[0].bg === "rgb(255, 95, 87)" &&
+            res[1].bg === "rgb(254, 188, 46)" &&
+            res[2].bg === "rgb(40, 200, 64)"
+          ? res
+          : null;
+      },
+      2000,
+      "traffic-light colours settled",
+    );
+    for (const d of dots) {
+      assertEquals(d.w, d.h, `${d.b} is circular (${d.w}x${d.h})`);
+      assert(d.radius === "50%" || parseFloat(d.radius) >= d.w / 2, d.radius);
+    }
+    // Persisted across reload.
+    await app.reload();
+    assertEquals(
+      await app.eval(() =>
+        document.documentElement.getAttribute("data-frame-style")
+      ),
+      "macos",
+    );
+  });
+
   test("skins: Start from Classic copies it as a user skin that looks the same", async (app) => {
     await app.openSettings("appearance");
     await waitFor(

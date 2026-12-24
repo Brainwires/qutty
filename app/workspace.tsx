@@ -5374,6 +5374,22 @@ function WorkspaceView() {
       category: "Theme",
       run: () => run({ type: "setThemeAuto", on: !state.settings.themeAuto }),
     });
+    cmds.push({
+      id: "frame-macos-toggle",
+      title: state.settings.skin.frameStyle === "macos"
+        ? "Window Headers: Switch to Default Tile Buttons"
+        : "Window Headers: Enable macOS-Style Traffic-Light Buttons",
+      category: "Theme",
+      run: () =>
+        run({
+          type: "setSkin",
+          patch: {
+            frameStyle: state.settings.skin.frameStyle === "macos"
+              ? "default"
+              : "macos",
+          },
+        }),
+    });
     for (const t of THEMES) {
       cmds.push({
         id: `theme:${t.id}`,
@@ -5391,6 +5407,7 @@ function WorkspaceView() {
     state.view,
     state.settings.layout.pattern,
     state.settings.themeAuto,
+    state.settings.skin.frameStyle,
     hudEnabled,
     webEngine,
     openScreenshotAnnotator,

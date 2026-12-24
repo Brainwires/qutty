@@ -449,12 +449,14 @@ Deno.test("skin settings: sanitized field by field", () => {
       colors: false,
       frameButtons: "left",
       frameTitle: "center",
+      frameStyle: "macos",
     }),
     {
       id: "classic",
       colors: false,
       frameButtons: "left",
       frameTitle: "center",
+      frameStyle: "macos",
     },
   );
   // Junk falls back field by field; an id that is not an id is Qutty's own look.
@@ -464,6 +466,7 @@ Deno.test("skin settings: sanitized field by field", () => {
       colors: "yes",
       frameButtons: "top",
       frameTitle: 7,
+      frameStyle: "neon",
       extra: true,
     }),
     DEFAULT_SKIN,
@@ -504,6 +507,7 @@ Deno.test("skin settings: in the workspace store", () => {
     colors: true,
     frameButtons: "left",
     frameTitle: "center",
+    frameStyle: "default",
   });
   // No change, same state; junk changes nothing.
   assertEquals(
@@ -532,7 +536,29 @@ Deno.test("frame: the user's choice over the skin's default over Qutty's", () =>
     buttons: "right",
     title: "left",
     buttonOrder: ["minimize", "maximize", "close"],
+    style: "default",
   });
+  // macOS-style window headers: buttons left in red/yellow/green order, title centered.
+  assertEquals(resolveFrame(undefined, { ...follow, frameStyle: "macos" }), {
+    buttons: "left",
+    title: "center",
+    buttonOrder: ["close", "minimize", "maximize"],
+    style: "macos",
+  });
+  // macOS-style still respects explicit side/title overrides.
+  assertEquals(
+    resolveFrame(undefined, {
+      frameButtons: "right",
+      frameTitle: "left",
+      frameStyle: "macos",
+    }),
+    {
+      buttons: "right",
+      title: "left",
+      buttonOrder: ["minimize", "maximize", "close"],
+      style: "macos",
+    },
+  );
   // The skin's defaults.
   const skin = {
     buttons: "left",
@@ -545,6 +571,7 @@ Deno.test("frame: the user's choice over the skin's default over Qutty's", () =>
       buttons: "left",
       title: "center",
       buttonOrder: ["close", "maximize", "minimize"],
+      style: "default",
     },
   );
   // The user's options win, each on its own.
@@ -557,6 +584,7 @@ Deno.test("frame: the user's choice over the skin's default over Qutty's", () =>
       buttons: "left",
       title: "right",
       buttonOrder: ["close", "minimize", "maximize"],
+      style: "default",
     },
   );
   // Moved to the other side, the buttons take that side's usual order, not the skin's.
@@ -569,6 +597,7 @@ Deno.test("frame: the user's choice over the skin's default over Qutty's", () =>
       buttons: "right",
       title: "center",
       buttonOrder: ["minimize", "maximize", "close"],
+      style: "default",
     },
   );
   // Chosen explicitly on the skin's own side, the skin's order holds.
@@ -592,11 +621,13 @@ Deno.test("applySkin: data-skin, the frame attributes and the buttons' order on 
     buttons: "left",
     title: "center",
     buttonOrder: ["close", "minimize", "maximize"],
+    style: "macos",
   });
   assertEquals(attrs, {
     "data-skin": "classic",
     "data-frame-buttons": "left",
     "data-frame-title": "center",
+    "data-frame-style": "macos",
   });
   assertEquals(props, {
     "--frame-order-close": "1",
