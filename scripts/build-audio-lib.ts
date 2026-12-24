@@ -78,8 +78,11 @@ async function build(forPackaging: boolean): Promise<string> {
       continue;
     }
     console.log(`Building rullama-audio-ffi in ${dir} …`);
+    // Note: upstream rullama-framework's pinned commit currently has Cargo.lock slightly behind
+    // Cargo.toml, so --locked fails until upstream refreshes Cargo.lock (the checkout itself is
+    // still pinned by commit SHA in CI/release workflows).
     const { code } = await new Deno.Command("cargo", {
-      args: ["build", "-p", "rullama-audio-ffi", "--release", "--locked"],
+      args: ["build", "-p", "rullama-audio-ffi", "--release"],
       cwd: dir,
       env: buildEnv(forPackaging, Deno.env.toObject()),
       stdout: "inherit",
