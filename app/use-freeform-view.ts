@@ -106,7 +106,12 @@ export function useFreeformView(opts: {
     const seed = Object.fromEntries(
       layoutRef.current.tiles.map((t) => [t.id, t.rect]),
     );
-    run({ type: "setView", view, ...(view === "freeform" ? { seed } : {}) });
+    run({
+      type: "setView",
+      view,
+      remember: true,
+      ...(view === "freeform" ? { seed } : {}),
+    });
   }, [run]);
 
   const command = useCallback((c: MdiCommand) => {

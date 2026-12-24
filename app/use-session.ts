@@ -188,6 +188,7 @@ export function useSession(opts: {
   const maximizedRef = useRef<boolean | undefined>(undefined);
   const [frameTick, setFrameTick] = useState(0);
   const cwdAskedRef = useRef(0);
+  const lastSavedStrategyRef = useRef<string | null>(null);
 
   /** A new workspace starts in the view Settings → Layout picks for new workspaces. */
   const startView = useCallback(() => {
@@ -334,10 +335,22 @@ export function useSession(opts: {
     };
   }, [manager, apply, startView]);
 
-  // Save the snapshot as the workspace changes (and flush it when the page goes away).
+  // Save the workspace's layout strategy immediately so a quick restart never reloads a stale
+  // per-workspace layout over the user's newly selected view or tiling pattern.
   const { terminals, mru, order, previousPattern, view, freeform, groups } =
     opts.state;
   const layout = opts.state.settings.layout;
+  useEffect(() => {
+    if (!manager || !workspace || optsRef.current.record === false) return;
+    if (!manager.backend.session.multiWindow) return;
+    saveWorkspaceLayout(workspace.id, {
+      layout,
+      previousPattern,
+      view,
+    }, storage());
+  }, [manager, workspace, layout, previousPattern, view]);
+
+  // Save the snapshot as the workspace changes (and flush it when the page goes away).
   useEffect(() => {
     if (!manager || !workspace) return;
     const save = () => {
@@ -383,6 +396,11 @@ export function useSession(opts: {
     const onVisibility = () => {
       if (globalThis.document?.visibilityState === "hidden") save();
     };
+    const strategyKey = `${view}|${layout.pattern}|${previousPattern ?? ""}`;
+    const strategyChanged = lastSavedStrategyRef.current !== null &&
+      lastSavedStrategyRef.current !== strategyKey;
+    lastSavedStrategyRef.current = strategyKey;
+    if (strategyChanged) save();
     const timer = setTimeout(refresh, SAVE_DEBOUNCE_MS);
     globalThis.addEventListener("pagehide", save);
     globalThis.addEventListener("beforeunload", save);

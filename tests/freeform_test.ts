@@ -351,7 +351,27 @@ Deno.test("view: tiled by default; per workspace; the default for new ones is a 
   assertEquals(sanitizeSettings({ defaultView: "junk" }).defaultView, "tiled");
   const v = reduce(s, { type: "setView", view: "freeform" });
   assertEquals(v.view, "freeform");
+  assertEquals(v.settings.defaultView, "tiled");
   assertStrictEquals(reduce(v, { type: "setView", view: "freeform" }), v);
+  // Explicit user switch (`remember: true`) also persists `settings.defaultView` across restarts.
+  const remembered = reduce(s, {
+    type: "setView",
+    view: "freeform",
+    remember: true,
+  });
+  assertEquals(remembered.view, "freeform");
+  assertEquals(remembered.settings.defaultView, "freeform");
+  assertStrictEquals(
+    reduce(remembered, { type: "setView", view: "freeform", remember: true }),
+    remembered,
+  );
+  const backTiled = reduce(remembered, {
+    type: "setView",
+    view: "tiled",
+    remember: true,
+  });
+  assertEquals(backTiled.view, "tiled");
+  assertEquals(backTiled.settings.defaultView, "tiled");
 });
 
 Deno.test("view: switching seeds missing rects from the tiled ones and keeps stored rects", () => {

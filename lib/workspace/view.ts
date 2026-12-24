@@ -30,9 +30,16 @@ export type ArrangeHow = "cascade" | "rows" | "columns";
 export type ViewAction =
   /**
    * Show the workspace tiled or free-form. `seed`: the tiles' current tiled rects, which become
-   * the free-form rects of the tiles that have none yet (so the switch does not jump).
+   * the free-form rects of the tiles that have none yet (so the switch does not jump). When
+   * `remember` is true (an explicit user switch), also updates `settings.defaultView` so the
+   * chosen layout strategy persists across restarts.
    */
-  | { type: "setView"; view: ViewMode; seed?: Record<string, Rect> }
+  | {
+    type: "setView";
+    view: ViewMode;
+    seed?: Record<string, Rect>;
+    remember?: boolean;
+  }
   /** Settings → Layout: the view new workspaces start in. */
   | { type: "setDefaultView"; view: ViewMode }
   /** A free-form tile moved or resized (the end of a drag). */
@@ -113,8 +120,14 @@ export function reduceView(
       const freeform = view === "freeform" && action.seed
         ? seedRects(state.freeform, action.seed)
         : state.freeform;
-      if (view === state.view && freeform === state.freeform) return state;
-      return { ...state, view, freeform };
+      const settings = action.remember && state.settings.defaultView !== view
+        ? { ...state.settings, defaultView: view }
+        : state.settings;
+      if (
+        view === state.view && freeform === state.freeform &&
+        settings === state.settings
+      ) return state;
+      return { ...state, view, freeform, settings };
     }
     case "setDefaultView": {
       const defaultView = sanitizeViewMode(action.view);

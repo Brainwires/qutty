@@ -466,4 +466,42 @@ suite("free-form view", (test) => {
     );
     assertEquals(await view(app), "tiled");
   });
+
+  test("selected layout strategy (Free-form and tiled pattern) persists across full page reload", async (app) => {
+    await app.ensureTerminals(1);
+    await freeform(app);
+    await waitFor(
+      async () => (await app.settings()).defaultView === "freeform",
+      3000,
+      "freeform persisted as defaultView",
+    );
+    // Full browser reload (fresh startup without remounting an in-memory session).
+    await app.reload();
+    await waitFor(
+      async () => (await view(app)) === "freeform",
+      4000,
+      "free-form persisted across reload",
+    );
+    // Switching back to Tiled and picking a non-default pattern also persists across reload.
+    await menuItem(app, MDI_ITEM_IDS.viewTiled);
+    await waitFor(
+      async () => (await view(app)) === "tiled",
+      3000,
+      "tiled restored",
+    );
+    await app.click("[data-testid=bar-pattern]");
+    await app.click('[data-testid=pattern-item][data-pattern="spiral"]');
+    await waitFor(
+      async () => (await app.settings()).layout.pattern === "spiral",
+      3000,
+      "spiral saved",
+    );
+    await app.reload();
+    await waitFor(
+      async () =>
+        (await view(app)) === "tiled" && (await app.pattern()) === "spiral",
+      4000,
+      "tiled + spiral persisted across reload",
+    );
+  });
 });
