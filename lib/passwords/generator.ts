@@ -30,7 +30,7 @@ export const MAX_LENGTH = 128;
 /** Longest HTML `pattern` attribute accepted before compilation (ReDoS guard). */
 export const MAX_PATTERN_LENGTH = 128;
 /** Maximum CPU time spent testing generated candidates against a page's `pattern` (ms). */
-const PATTERN_BUDGET_MS = 25;
+const PATTERN_BUDGET_MS = 250;
 /** Maximum group nesting depth permitted in a password `pattern`. */
 const MAX_PATTERN_DEPTH = 8;
 /** Maximum unbounded quantifiers (`*`, `+`, `{m,}`) outside lookarounds in one pattern. */

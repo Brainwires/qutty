@@ -219,7 +219,10 @@ export async function openLocalFile(
   if (!info?.isFile) return false;
   // Refuse binary executables, installers, and shared libraries (scripts with +x are fine to edit
   // in Qutty's code editor, since Qutty NEVER executes them — it only reads bytes into the editor).
-  const normalizedName = trimmed.replace(/:.*$/, "").replace(/[. ]+$/, "");
+  const baseName = trimmed.slice(
+    Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1,
+  );
+  const normalizedName = baseName.replace(/:.*$/, "").replace(/[. ]+$/, "");
   if (
     /\.(app|dmg|pkg|mpkg|exe|msi|com|scr|dll|so|dylib)$/i.test(normalizedName)
   ) {
