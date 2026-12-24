@@ -371,7 +371,7 @@ const checkInput = objectSchema<{ force?: boolean }>((v, issues) => ({
 }));
 
 export default defineDesktopExtension({
-  name: "updates",
+  name: "brainwires-updates",
   setup: () => {
     service = new UpdatesHostService({ runner: helperRunner() });
   },
