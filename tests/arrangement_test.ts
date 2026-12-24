@@ -345,10 +345,10 @@ Deno.test("arrangement: the window is captured as fractions of the area", () => 
 
 Deno.test("arrangement: the free-form view draws a layout's fractions until a tile moves", () => {
   const ff0 = setFracs(
-    { rects: {}, z: [], maximized: "t9" },
+    { rects: {}, z: [], maximized: ["t9"] },
     { t1: { x: 0, y: 0, w: 0.5, h: 0.7 }, t2: { x: 0, y: 0.7, w: 1, h: 0.3 } },
   );
-  assertEquals(ff0.maximized, null);
+  assertEquals(ff0.maximized, []);
   const small = { x: 0, y: 0, w: 1000, h: 600 };
   const big = { x: 0, y: 0, w: 2000, h: 1200 };
   const a = placeFreeform(ff0, ["t1", "t2"], small, MIN, 6);
@@ -383,7 +383,7 @@ Deno.test("arrangement: the free-form view draws a layout's fractions until a ti
     {
       rects: {},
       z: [],
-      maximized: null,
+      maximized: [],
       fracs: { t1: { x: 0, y: 0, w: 1, h: 1 } },
     },
   );

@@ -1035,16 +1035,34 @@ export function shownFocus(
  * view, filling the area (MDI maximize) in the free-form view.
  */
 export function isMaximized(state: WorkspaceState, id: string): boolean {
-  if (state.view === "freeform") return state.freeform.maximized === id;
+  if (state.view === "freeform") return state.freeform.maximized.includes(id);
   return state.settings.layout.pattern === "monocle" && state.focusedId === id;
 }
 
-/** The maximized tile (see {@linkcode isMaximized}), else `null`. */
+/**
+ * The maximized tile targeted by global menu actions (Window → Maximize/Restore Tile), else `null`.
+ * In free-form mode, prefers the focused tile when it is maximized, otherwise the most recently
+ * maximized tile.
+ */
 export function maximizedId(state: WorkspaceState): string | null {
-  const id = state.view === "freeform"
-    ? state.freeform.maximized
-    : state.focusedId;
+  if (state.view === "freeform") {
+    if (
+      state.focusedId !== null &&
+      state.freeform.maximized.includes(state.focusedId)
+    ) {
+      return state.focusedId;
+    }
+    return state.freeform.maximized.at(-1) ?? null;
+  }
+  const id = state.focusedId;
   return id !== null && isMaximized(state, id) ? id : null;
+}
+
+/** Every currently maximized tile id (multiple tiles can be maximized in free-form mode). */
+export function maximizedIds(state: WorkspaceState): ReadonlySet<string> {
+  if (state.view === "freeform") return new Set(state.freeform.maximized);
+  const id = maximizedId(state);
+  return id !== null ? new Set([id]) : new Set();
 }
 
 /** A free-form tile's minimum size: the layout's minimum tile size. */
