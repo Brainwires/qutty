@@ -1,4 +1,4 @@
-FROM denoland/deno:2.9.8
+FROM denoland/deno:2.9.9
 WORKDIR /app
 COPY server.ts /app/server.ts
 ENV PORT=8789
