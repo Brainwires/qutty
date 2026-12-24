@@ -448,7 +448,7 @@ export function snapshotOf(
     freeform: {
       rects: { ...state.freeform.rects },
       z: [...state.freeform.z],
-      maximized: state.freeform.maximized,
+      maximized: [...state.freeform.maximized],
       ...(state.freeform.fracs ? { fracs: { ...state.freeform.fracs } } : {}),
     },
     ...(state.worktree ? { worktree: { ...state.worktree } } : {}),

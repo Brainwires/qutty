@@ -268,10 +268,25 @@ Deno.test("seedRects / placeFreeform: tiled rects seed missing tiles; new ones c
     q.rects.a,
     clampRect({ x: 900, y: 550, w: 300, h: 200 }, shrunk, MIN),
   );
-  // Maximized: the whole area (inset by the gap).
-  const m = placeFreeform({ ...ff, maximized: "a" }, ["a", "b"], AREA, MIN, 6);
+  // Maximized: the whole area (inset by the gap), independently per tile.
+  const m = placeFreeform(
+    { ...ff, maximized: ["a"] },
+    ["a", "b"],
+    AREA,
+    MIN,
+    6,
+  );
   assertEquals(m.rects.a, maximizedRect(AREA, 6));
   assertEquals(m.rects.a, { x: 6, y: 6, w: 988, h: 588 });
+  const both = placeFreeform(
+    { ...ff, maximized: ["a", "b"] },
+    ["a", "b"],
+    AREA,
+    MIN,
+    6,
+  );
+  assertEquals(both.rects.a, { x: 6, y: 6, w: 988, h: 588 });
+  assertEquals(both.rects.b, { x: 6, y: 6, w: 988, h: 588 });
 });
 
 Deno.test("sanitizeFreeform / dropTile / sanitizeViewMode", () => {
@@ -289,12 +304,25 @@ Deno.test("sanitizeFreeform / dropTile / sanitizeViewMode", () => {
     {
       rects: { a: { x: 1, y: 2, w: 300, h: 200 } },
       z: ["b", "a"],
-      maximized: null,
+      maximized: [],
     },
   );
+  // Legacy single-string `maximized` upgrades to an array, and arrays deduplicate/filter.
+  assertEquals(
+    sanitizeFreeform({ rects: {}, z: [], maximized: "a" }, ids).maximized,
+    ["a"],
+  );
+  assertEquals(
+    sanitizeFreeform(
+      { rects: {}, z: [], maximized: ["a", "gone", "b", "a"] },
+      ids,
+    )
+      .maximized,
+    ["a", "b"],
+  );
   assertEquals(sanitizeFreeform("junk", ids), EMPTY_FREEFORM);
-  const ff = { rects: { a: AREA }, z: ["a", "b"], maximized: "a" };
-  assertEquals(dropTile(ff, "a"), { rects: {}, z: ["b"], maximized: null });
+  const ff = { rects: { a: AREA }, z: ["a", "b"], maximized: ["a", "b"] };
+  assertEquals(dropTile(ff, "a"), { rects: {}, z: ["b"], maximized: ["b"] });
   assertStrictEquals(dropTile(ff, "zz"), ff);
   assertEquals(sanitizeViewMode("freeform"), "freeform");
   assertEquals(sanitizeViewMode("mdi"), "tiled");
@@ -372,11 +400,11 @@ Deno.test("z-order: focus raises (a click, the bar, a shortcut); close drops the
   assertEquals(s.freeform.z.at(-1), s.focusedId);
 });
 
-Deno.test("free-form Maximize fills the area for one tile; Restore returns it; no pattern change", () => {
+Deno.test("free-form Maximize tracks each tile independently; Restore returns only that tile; no pattern change", () => {
   const s = freeThree();
   const pattern = s.settings.layout.pattern;
   const m = reduce(s, { type: "maximize", id: "a", now: 4 });
-  assertEquals(m.freeform.maximized, "a");
+  assertEquals(m.freeform.maximized, ["a"]);
   assertEquals(m.focusedId, "a");
   assertEquals(m.freeform.z.at(-1), "a", "on top, the others behind");
   assertEquals(m.settings.layout.pattern, pattern, "not monocle");
@@ -385,22 +413,35 @@ Deno.test("free-form Maximize fills the area for one tile; Restore returns it; n
   assertEquals(maximizedId(m), "a");
   // Focusing another tile raises it over the maximized one, which stays maximized.
   const f = reduce(m, { type: "focus", id: "b", now: 5 });
-  assertEquals(f.freeform.maximized, "a");
+  assertEquals(f.freeform.maximized, ["a"]);
   assertEquals(f.freeform.z.at(-1), "b");
+  // Maximizing a second tile keeps the first tile maximized too; switching back preserves both.
+  const both = reduce(f, { type: "maximize", id: "b", now: 6 });
+  assertEquals(both.freeform.maximized, ["a", "b"]);
+  assert(isMaximized(both, "a") && isMaximized(both, "b"));
+  assertEquals(maximizedId(both), "b");
+  const backToA = reduce(both, { type: "focus", id: "a", now: 7 });
+  assert(isMaximized(backToA, "a") && isMaximized(backToA, "b"));
+  assertEquals(maximizedId(backToA), "a");
+  assertEquals(backToA.freeform.z.at(-1), "a");
+  // Restoring `a` un-maximizes only `a`, leaving `b` maximized.
+  const restoreA = reduce(backToA, { type: "restoreTile", id: "a", now: 8 });
+  assertEquals(restoreA.freeform.maximized, ["b"]);
+  assert(!isMaximized(restoreA, "a") && isMaximized(restoreA, "b"));
   const r = reduce(m, { type: "restoreTile", id: "a", now: 6 });
-  assertEquals(r.freeform.maximized, null);
+  assertEquals(r.freeform.maximized, []);
   assertEquals(r.settings.layout.pattern, pattern);
   assertEquals(maximizedId(r), null);
   // Mod+Enter in free-form: maximize / restore the focused tile.
   const t = reduce(s, { type: "toggleMonocle" });
   assertEquals([t.freeform.maximized, t.settings.layout.pattern], [
-    "c",
+    ["c"],
     pattern,
   ]);
-  assertEquals(reduce(t, { type: "toggleMonocle" }).freeform.maximized, null);
-  // Arranging ends a maximize.
-  const a = reduce(m, { type: "arrange", how: "cascade", bounds: AREA });
-  assertEquals(a.freeform.maximized, null);
+  assertEquals(reduce(t, { type: "toggleMonocle" }).freeform.maximized, []);
+  // Arranging ends maximize on all tiles.
+  const a = reduce(both, { type: "arrange", how: "cascade", bounds: AREA });
+  assertEquals(a.freeform.maximized, []);
 });
 
 Deno.test("free-form Minimize goes to a chip; restoring brings the rect back, not maximized", () => {
@@ -413,7 +454,7 @@ Deno.test("free-form Minimize goes to a chip; restoring brings the rect back, no
   s = reduce(s, { type: "maximize", id: "c", now: 4 });
   s = reduce(s, { type: "minimize", id: "c", now: 5 });
   assertEquals(s.terminals.find((t) => t.id === "c")!.minimized, true);
-  assertEquals(s.freeform.maximized, null);
+  assertEquals(s.freeform.maximized, []);
   assertEquals(s.focusedId, "b");
   assertEquals(s.freeform.z.at(-1), "b");
   s = reduce(s, { type: "focus", id: "c", now: 6 });
@@ -429,7 +470,7 @@ Deno.test("tiled view: #60's Maximize (monocle) and Restore are unchanged", () =
   ]);
   const m = reduce(s, { type: "maximize", id: "a", now: 3 });
   assertEquals(m.settings.layout.pattern, "monocle");
-  assertEquals(m.freeform.maximized, null);
+  assertEquals(m.freeform.maximized, []);
   assert(isMaximized(m, "a"));
   const r = reduce(m, { type: "restoreTile", id: "a", now: 4 });
   assertEquals(r.settings.layout.pattern, "cascade");
@@ -480,6 +521,7 @@ Deno.test("snapshot: the view and the free-form geometry round-trip; an old one 
     id: "a",
     rect: { x: 5, y: 6, w: 300, h: 200 },
   });
+  s = reduce(s, { type: "maximize", id: "a", now: 3 });
   s = reduce(s, { type: "maximize", id: "b", now: 4 });
   const snap = snapshotOf(s, 3, () => ({
     ptyId: null,
@@ -499,7 +541,7 @@ Deno.test("snapshot: the view and the free-form geometry round-trip; an old one 
   });
   assertEquals(back.view, "freeform");
   assertEquals(back.freeform.rects.a, { x: 5, y: 6, w: 300, h: 200 });
-  assertEquals(back.freeform.maximized, "b");
+  assertEquals(back.freeform.maximized, ["a", "b"]);
   assertEquals(back.freeform.z.at(-1), back.focusedId);
   // A snapshot from before the free-form view: tiled, no geometry.
   const { view: _v, freeform: _f, ...old } = snap;

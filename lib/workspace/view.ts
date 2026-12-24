@@ -97,7 +97,7 @@ function arrange(
     withoutFracs({
       ...state.freeform,
       rects: { ...state.freeform.rects, ...rects },
-      maximized: null,
+      maximized: [],
     }, back),
   );
 }

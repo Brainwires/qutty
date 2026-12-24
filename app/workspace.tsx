@@ -320,7 +320,7 @@ import {
   initialState,
   isMaximized,
   loadSettings,
-  maximizedId,
+  maximizedIds,
   reduce,
   runningShellCount,
   saveSettings,
@@ -5758,7 +5758,7 @@ function WorkspaceView() {
               onGutterReset={handleGutterReset}
               onFocus={focusTerminal}
               onClose={closeTerminal}
-              maximizedId={maximizedId(state)}
+              maximizedIds={maximizedIds(state)}
               onMinimize={(id) => tileControl("minimize", id)}
               onMaximize={(id) => tileControl("maximize", id)}
               onRestore={(id) => tileControl("restoreTile", id)}

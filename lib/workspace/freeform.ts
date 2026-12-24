@@ -1,8 +1,8 @@
 /**
  * The free-form (MDI) view's geometry: each tile is an internal window with its own rect inside
- * the workspace area, a back-to-front z-order, and at most one tile maximized (filling the area,
- * the others behind it). The tiled view (lib/layout/mod.ts) ignores all of it, and switching back
- * and forth keeps every tile's free-form rect.
+ * the workspace area, a back-to-front z-order, and independent maximized state per tile (each
+ * maximized tile fills the area, stacked in z-order). The tiled view (lib/layout/mod.ts) ignores
+ * all of it, and switching back and forth keeps every tile's free-form rect.
  *
  * Rects are stored as the user left them, in px relative to the area; what is drawn is clamped to
  * the area at render time ({@linkcode placeFreeform}), so a window made smaller and then bigger
@@ -40,8 +40,8 @@ export interface FreeformState {
   rects: Record<string, Rect>;
   /** Back to front: the last id is drawn on top. */
   z: string[];
-  /** The tile maximized over the whole area (MDI maximize), else `null`. */
-  maximized: string | null;
+  /** Tiles currently maximized over the whole area (MDI maximize). */
+  maximized: string[];
   /**
    * Tiles placed by a saved layout (lib/workspace/arrangement.ts): their rects as shares of the
    * area, drawn scaled to it (over `rects`) until the tile is moved or resized.
@@ -53,7 +53,7 @@ export interface FreeformState {
 export const EMPTY_FREEFORM: FreeformState = {
   rects: {},
   z: [],
-  maximized: null,
+  maximized: [],
 };
 
 /** A tile's minimum size (the layout options' `minTileW` × `minTileH`). */
@@ -422,13 +422,13 @@ export function setFracs(
     if (r) clean[id] = r;
   }
   if (Object.keys(clean).length === 0) return ff;
-  return { ...ff, fracs: { ...ff.fracs, ...clean }, maximized: null };
+  return { ...ff, fracs: { ...ff.fracs, ...clean }, maximized: [] };
 }
 
 /** `ff` without tile `id` (it closed). */
 export function dropTile(ff: FreeformState, id: string): FreeformState {
   if (
-    !ff.rects[id] && !ff.z.includes(id) && ff.maximized !== id &&
+    !ff.rects[id] && !ff.z.includes(id) && !ff.maximized.includes(id) &&
     ff.fracs?.[id] === undefined
   ) return ff;
   const { [id]: _gone, ...rects } = ff.rects;
@@ -436,18 +436,22 @@ export function dropTile(ff: FreeformState, id: string): FreeformState {
     ...ff,
     rects,
     z: ff.z.filter((x) => x !== id),
-    maximized: ff.maximized === id ? null : ff.maximized,
+    maximized: ff.maximized.filter((x) => x !== id),
   }, [id]);
 }
 
-/** `ff` with tile `id` maximized (`on`) or not. */
+/** `ff` with tile `id` maximized (`on`) or not, leaving other tiles' maximized state untouched. */
 export function setMaximized(
   ff: FreeformState,
   id: string,
   on: boolean,
 ): FreeformState {
-  const maximized = on ? id : ff.maximized === id ? null : ff.maximized;
-  return maximized === ff.maximized ? ff : { ...ff, maximized };
+  const has = ff.maximized.includes(id);
+  if (on === has) return ff;
+  const maximized = on
+    ? [...ff.maximized, id]
+    : ff.maximized.filter((x) => x !== id);
+  return { ...ff, maximized };
 }
 
 /** The area a maximized tile fills: the whole area, inset by the layout's gap. */
@@ -496,8 +500,11 @@ export function placeFreeform(
     rects[id] = r;
     below = r;
   }
-  if (ff.maximized && set.has(ff.maximized)) {
-    rects[ff.maximized] = maximizedRect(bounds, gap);
+  if (ff.maximized.length > 0) {
+    const full = maximizedRect(bounds, gap);
+    for (const id of ff.maximized) {
+      if (set.has(id)) rects[id] = full;
+    }
   }
   return { rects, order, placed };
 }
@@ -526,9 +533,17 @@ export function sanitizeFreeform(
   const z = Array.isArray(v.z)
     ? [...new Set(v.z.filter((id): id is string => ids.has(id as string)))]
     : [];
-  const maximized = typeof v.maximized === "string" && ids.has(v.maximized)
-    ? v.maximized
-    : null;
+  const maximized = Array.isArray(v.maximized)
+    ? [
+      ...new Set(
+        v.maximized.filter((id): id is string =>
+          typeof id === "string" && ids.has(id)
+        ),
+      ),
+    ]
+    : typeof v.maximized === "string" && ids.has(v.maximized)
+    ? [v.maximized]
+    : [];
   const fracs: Record<string, FracRect> = {};
   const rawFracs = typeof v.fracs === "object" && v.fracs !== null
     ? v.fracs as Record<string, unknown>

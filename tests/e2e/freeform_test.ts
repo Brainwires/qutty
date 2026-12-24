@@ -308,9 +308,36 @@ suite("free-form view", (test) => {
       "maximized by Mod+Enter",
     );
     assertEquals(await app.pattern(), pattern);
+    // Maximizing a second tile keeps the first tile maximized when switching back and forth.
+    await app.focusChip(b);
+    await waitFor(async () => (await app.focusedId()) === b, 3000, "b focused");
+    await app.click(`${tileSel(b)} [data-testid=tile-maximize]`);
+    await waitFor(
+      () => app.exists(`${tileSel(b)}[data-maximized=true]`),
+      3000,
+      "b maximized",
+    );
+    const fullRect = {
+      x: gap,
+      y: gap,
+      w: area.w - 2 * gap,
+      h: area.h - 2 * gap,
+    };
+    await becomes(app, b, fullRect, "b fills area");
+    await app.focusChip(a);
+    await waitFor(async () => (await app.focusedId()) === a, 3000, "a focused");
+    assert(
+      await app.exists(`${tileSel(a)}[data-maximized=true]`),
+      "a stays maximized after switching back",
+    );
+    await becomes(app, a, fullRect, "a still fills area");
     await app.shortcut("Enter");
     await app.settle();
-    await becomes(app, a, ra, "restored by Mod+Enter");
+    await becomes(app, a, ra, "a restored by Mod+Enter");
+    assert(
+      await app.exists(`${tileSel(b)}[data-maximized=true]`),
+      "b stays maximized when a restores",
+    );
   });
 
   test("arrange: rows, columns and cascade; greyed in the tiled view", async (app) => {

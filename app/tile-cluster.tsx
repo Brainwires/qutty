@@ -238,8 +238,8 @@ export interface TileClusterProps extends TileExtras {
   onSwap?: (a: string, b: string) => void;
   onFocus(id: string): void;
   onClose(id: string): void;
-  /** The maximized tile (monocle, or free-form maximize): its header offers Restore. */
-  maximizedId: string | null;
+  /** Currently maximized tile ids (monocle, or per-tile free-form maximize): each offers Restore. */
+  maximizedIds: ReadonlySet<string>;
   onMinimize(id: string): void;
   onMaximize(id: string): void;
   onRestore(id: string): void;
@@ -350,7 +350,7 @@ export function TileCluster(props: TileClusterProps) {
           headH={props.headH}
           onFocus={props.onFocus}
           onClose={props.onClose}
-          maximized={entry.id === props.maximizedId}
+          maximized={props.maximizedIds.has(entry.id)}
           onMinimize={props.onMinimize}
           onMaximize={props.onMaximize}
           onRestore={props.onRestore}
