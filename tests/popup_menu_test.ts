@@ -73,4 +73,10 @@ Deno.test("styles.css: .menu-item uses primary --text foreground and .menu.web-m
     webMenuBlock.includes("100vh"),
     ".menu.web-menu should bound max-height to the viewport",
   );
+  const floatingMenuBlock =
+    /\.floating-popup-menu\s+\.menu\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert(
+    /box-shadow:\s*none\s*;/.test(floatingMenuBlock),
+    "floating OS popup menus must disable CSS box-shadow so macOS WindowServer does not draw an outer alpha-contour halo",
+  );
 });

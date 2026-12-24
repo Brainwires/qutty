@@ -1214,7 +1214,7 @@ button.ws-tile-bar-pill:hover {
   padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale));
   border-radius: calc(5px * var(--ui-scale));
   color: var(--text);
-  font: calc(11.5px * var(--ui-scale))/1 var(--mono);
+  font: calc(12px * var(--ui-scale))/1.15 var(--sans);
   cursor: pointer;
   text-align: left;
 }
@@ -5559,6 +5559,14 @@ html:has(.floating-popup-menu) body {
   position: fixed;
   inset: 0;
   overflow: hidden;
+}
+/* Inside the transparent `/popup-menu` OS child window, macOS WindowServer traces the outer
+   alpha contour of soft CSS box-shadows with a dark 1px border halo; disable the CSS shadow and
+   entry animation so the native OS window shadow hugs the exact menu box cleanly. */
+html[data-floating-menu] .menu,
+.floating-popup-menu .menu {
+  box-shadow: none;
+  animation: none;
 }
 .floating-companion {
   position: fixed;
