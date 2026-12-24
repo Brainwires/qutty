@@ -35,7 +35,11 @@ export function usePopoverPosition(
   return pos;
 }
 
-/** Close a popover when a pointer press lands outside `ref` (and outside optional `ignoreRef`). */
+/**
+ * Close a popover when a pointer press lands outside `ref` (and outside optional `ignoreRef`)
+ * or when Escape is pressed anywhere in the window (including after a button inside the popover
+ * unmounts on click and drops focus to `document.body`).
+ */
 export function useOutsidePointerClose(
   ref: { current: HTMLElement | null },
   onCloseRef: { current: () => void },
@@ -48,8 +52,18 @@ export function useOutsidePointerClose(
       if (target && ignoreRef?.current?.contains(target)) return;
       onCloseRef.current();
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      onCloseRef.current();
+    };
     globalThis.addEventListener("pointerdown", onDown, true);
-    return () => globalThis.removeEventListener("pointerdown", onDown, true);
+    globalThis.addEventListener("keydown", onKey, true);
+    return () => {
+      globalThis.removeEventListener("pointerdown", onDown, true);
+      globalThis.removeEventListener("keydown", onKey, true);
+    };
   }, []);
 }
 
