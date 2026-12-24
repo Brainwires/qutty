@@ -126,11 +126,12 @@ export function audioLibTarget(
 
 /**
  * Where the library is looked for, in order:
- * 1. `QUTTY_AUDIO_LIB` (a developer's build);
- * 2. the app's bundled copy (`desktop.bundle.libraries`: Denext's `bundledLibraryPath`, in
- *    `Contents/Frameworks/` of a macOS bundle, `lib/` beside a Linux binary, beside the Windows
- *    `.exe`, or the project's `native/<target>/` file under `denext desktop run`);
- * 3. `<app support>/audio/`, where `deno task audio:lib` installs a local build.
+ * 1. The app's signed bundled copy (`desktop.bundle.libraries`: Denext's `bundledLibraryPath`).
+ *    When present (packaged release builds), ONLY the bundled library is trusted — `QUTTY_AUDIO_LIB`
+ *    and writable `<app support>/audio/` overrides are ignored so untrusted code cannot hijack
+ *    `Deno.dlopen`.
+ * 2. In development checkouts without a bundled copy: `QUTTY_AUDIO_LIB`, then
+ *    `<app support>/audio/`, where `deno task audio:lib` installs a local build.
  */
 export function audioLibCandidates(opts: {
   os: typeof Deno.build.os;
@@ -139,10 +140,10 @@ export function audioLibCandidates(opts: {
   bundled?: string | null;
   appSupportDir?: string;
 }): string[] {
+  if (opts.bundled) return [opts.bundled];
   const file = audioLibFile(opts.os);
   const out: string[] = [];
   if (opts.env) out.push(opts.env);
-  if (opts.bundled) out.push(opts.bundled);
   if (opts.appSupportDir) out.push(`${opts.appSupportDir}/audio/${file}`);
   return [...new Set(out)];
 }

@@ -57,6 +57,7 @@ import {
   resolvePath,
 } from "../lib/links.ts";
 import { homeDir } from "./os/env.ts";
+import { fileUrlToLocalPath } from "./open-file.ts";
 import { safariVersion } from "./web-ua.ts";
 import { FileAssociationsService } from "./file-associations.ts";
 import {
@@ -133,6 +134,16 @@ async function realStat(path: string) {
   }
 }
 
+type RealPathFn = (path: string) => Promise<string | null>;
+
+async function defaultRealPath(path: string): Promise<string | null> {
+  try {
+    return await Deno.realPath(path);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The argv that opens a URL or a path, or reveals a path, on macOS or Linux. Pure; the path is one
  * argument. (Windows runs nothing: {@linkcode WindowsShell}.)
@@ -167,6 +178,7 @@ export function openCommand(
 export class LinkService {
   #runner: CommandRunner;
   #stat: StatFn;
+  #realPath: RealPathFn;
   #find: (name: string) => Promise<string | undefined>;
   #os: Os;
   #home: string | undefined;
@@ -175,6 +187,7 @@ export class LinkService {
   constructor(opts: {
     runner: CommandRunner;
     stat?: StatFn;
+    realPath?: RealPathFn;
     find?: (name: string) => Promise<string | undefined>;
     os?: Os;
     home?: string;
@@ -183,6 +196,7 @@ export class LinkService {
   }) {
     this.#runner = opts.runner;
     this.#stat = opts.stat ?? realStat;
+    this.#realPath = opts.realPath ?? defaultRealPath;
     this.#find = opts.find ?? ((name) => findProgram(name));
     this.#os = opts.os ?? hostOs;
     this.#home = opts.home ?? homeDir();
@@ -217,14 +231,33 @@ export class LinkService {
   async open(req: LinkOpenRequest): Promise<void> {
     if (req.kind === "url") {
       if (!isOpenableUrl(req.url)) throw new Error("not a URL Qutty opens");
+      const parsed = new URL(req.url);
+      // Never pass raw `file://` URLs directly to the OS opener (which would bypass `runsOnOpen()`
+      // and allow remote SMB/UNC hostnames): decode strictly local `file://` URLs and route them
+      // through the `kind: "open"` handler so symlink + executable guards apply.
+      if (parsed.protocol === "file:") {
+        const localPath = fileUrlToLocalPath(req.url, this.#os);
+        if (!localPath) throw new Error("not a URL Qutty opens");
+        return await this.open({ kind: "open", path: localPath });
+      }
+      if (
+        parsed.protocol !== "http:" &&
+        parsed.protocol !== "https:" &&
+        parsed.protocol !== "mailto:"
+      ) {
+        throw new Error("not a URL Qutty opens");
+      }
       // The normalized href: what was checked is what is opened.
-      const href = new URL(req.url).href;
+      const href = parsed.href;
       if (this.#os === "windows") return this.#shell.open(href);
       return await this.#run(openCommand(this.#os, "url", href));
     }
     const path = this.#resolvePath(req.path, undefined);
     if (!path || !isAbsolutePath(req.path)) {
       throw new Error("the path must be absolute");
+    }
+    if (/^\\\\/.test(path)) {
+      throw new Error("refusing to open remote UNC path");
     }
     const s = await this.#stat(path);
     if (!s) throw new Error(`${path} does not exist`);
@@ -237,8 +270,10 @@ export class LinkService {
         QUICKLOOK_TIMEOUT_MS,
       );
     }
+    const real = req.kind === "open" ? await this.#realPath(path) : null;
     const reveal = req.kind === "reveal" || s.isDirectory ||
-      runsOnOpen(path, s.mode);
+      runsOnOpen(path, s.mode) ||
+      (real !== null && runsOnOpen(real, s.mode));
     if (this.#os === "windows") {
       return reveal ? this.#shell.reveal(path) : this.#shell.open(path);
     }

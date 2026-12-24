@@ -260,3 +260,92 @@ Deno.test("Bash per OS: the broker remembers by its OS; the host's OS is detecte
     "linux",
   );
 });
+
+Deno.test("H26: Move verifies both source and destination; dangerous subcommands never get wildcard prefix rules", () => {
+  const srcRule = alwaysRule(edit(`${CWD}/src/a.ts`), CWD)!;
+  assertEquals(srcRule, { kind: "folder", dir: `${CWD}/src` });
+
+  // Move inside the same folder matches; moving out of src/ to /etc/ does NOT match
+  assert(
+    ruleMatches(
+      srcRule,
+      {
+        toolName: "Move",
+        input: { file_path: `${CWD}/src/a.ts`, to: `${CWD}/src/b.ts` },
+      },
+      CWD,
+    ),
+  );
+  assert(
+    !ruleMatches(
+      srcRule,
+      {
+        toolName: "Move",
+        input: { file_path: `${CWD}/src/a.ts`, to: "/etc/cron.d/evil" },
+      },
+      CWD,
+    ),
+  );
+  assert(
+    !ruleMatches(
+      srcRule,
+      {
+        toolName: "Move",
+        input: { file_path: `${CWD}/src/a.ts` },
+      },
+      CWD,
+    ),
+  );
+  // Cross-folder Move is not auto-scoped by alwaysRule
+  assertEquals(
+    alwaysRule(
+      {
+        toolName: "Move",
+        input: { file_path: `${CWD}/src/a.ts`, to: "/tmp/out.ts" },
+      },
+      CWD,
+    ),
+    undefined,
+  );
+  assertEquals(
+    alwaysRule(
+      {
+        toolName: "Move",
+        input: { file_path: `${CWD}/src/a.ts`, to: `${CWD}/src/b.ts` },
+      },
+      CWD,
+    ),
+    { kind: "folder", dir: `${CWD}/src` },
+  );
+
+  // Dangerous subcommands must NOT produce wildcard prefix rules
+  const dangerous = [
+    "deno eval 1+1",
+    "docker run alpine echo hi",
+    "kubectl exec pod -- ls",
+    "npm exec cowsay hi",
+    "uv run script.py",
+    "gh api user",
+    "git config user.name foo",
+    "cargo run",
+    "deno run app.ts",
+  ];
+  for (const cmd of dangerous) {
+    assertEquals(
+      alwaysRule(bash(cmd), CWD),
+      { kind: "command", command: cmd },
+      `expected exact command rule for: ${cmd}`,
+    );
+  }
+  // Safe read/build/test subcommands still produce prefix rules
+  for (
+    const [cmd, prefix] of [
+      ["deno test tests/a.ts", "deno test"],
+      ["cargo test --lib", "cargo test"],
+      ["kubectl get pods", "kubectl get"],
+      ["docker ps -a", "docker ps"],
+    ]
+  ) {
+    assertEquals(alwaysRule(bash(cmd), CWD), { kind: "prefix", prefix });
+  }
+});

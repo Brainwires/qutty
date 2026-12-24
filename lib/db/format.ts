@@ -338,10 +338,12 @@ export function buildTablePreviewSql(
 }
 
 /**
- * Strip SQL comments (`-- ...`, `/* ... *\/`) and string literals (`'...'`)
- * so keyword detection does not trigger on comments or quoted text.
+ * Strip SQL comments (`-- ...`, `# ...` in MySQL, `/* ... *\/` excluding MySQL `/*!...*\/`
+ * executable comments) and string literals (`'...'` and Postgres `$tag$...$tag$`) so keyword
+ * detection does not trigger on comments or quoted text while resisting parser-differential
+ * bypasses.
  */
-function stripSqlCommentsAndLiterals(sql: string): string {
+function stripSqlCommentsAndLiterals(sql: string, mysqlMode: boolean): string {
   let out = "";
   let i = 0;
   while (i < sql.length) {
@@ -354,19 +356,52 @@ function stripSqlCommentsAndLiterals(sql: string): string {
       out += " ";
       continue;
     }
-    // Block comment /* ... */
+    // MySQL single-line comment #
+    if (mysqlMode && ch === "#") {
+      i++;
+      while (i < sql.length && sql[i] !== "\n") i++;
+      out += " ";
+      continue;
+    }
+    // Block comment /* ... */ (keep MySQL executable /*! ... */ comment contents visible!)
     if (ch === "/" && next === "*") {
+      if (sql[i + 2] === "!") {
+        // Expose executable conditional comment payload as SQL tokens.
+        i += 3;
+        while (i < sql.length && sql[i] >= "0" && sql[i] <= "9") i++;
+        out += " ";
+        continue;
+      }
       i += 2;
       while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
       i += 2;
       out += " ";
       continue;
     }
-    // Single-quoted string literal '...' (with '' escape)
+    // Closing delimiter of an unwrapped MySQL /*! ... */ comment
+    if (ch === "*" && next === "/") {
+      i += 2;
+      out += " ";
+      continue;
+    }
+    // Postgres / DuckDB dollar-quoted string literal $tag$...$tag$ (including $$...$$)
+    if (ch === "$") {
+      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+      if (m) {
+        const tag = m[0];
+        const end = sql.indexOf(tag, i + tag.length);
+        i = end >= 0 ? end + tag.length : sql.length;
+        out += " ";
+        continue;
+      }
+    }
+    // Single-quoted string literal '...' (with '' escape, and \' / \\ in MySQL mode)
     if (ch === "'") {
       i++;
       while (i < sql.length) {
-        if (sql[i] === "'" && sql[i + 1] === "'") {
+        if (mysqlMode && sql[i] === "\\" && i + 1 < sql.length) {
+          i += 2;
+        } else if (sql[i] === "'" && sql[i + 1] === "'") {
           i += 2;
         } else if (sql[i] === "'") {
           i++;
@@ -384,13 +419,22 @@ function stripSqlCommentsAndLiterals(sql: string): string {
   return out;
 }
 
-const MUTATING_SQL_RE = /\b(DROP|DELETE|TRUNCATE|UPDATE|ALTER)\b/i;
+const MUTATING_SQL_RE =
+  /\b(DROP|DELETE|TRUNCATE|UPDATE|ALTER|INSERT|REPLACE|MERGE|CREATE|ATTACH|DETACH|PRAGMA|COPY|GRANT|REVOKE|CALL|EXEC|EXECUTE|LOAD|IMPORT|VACUUM)\b/i;
 
 /**
  * Returns true if the SQL statement contains a potentially destructive / mutating keyword
- * (`DROP`, `DELETE`, `TRUNCATE`, `UPDATE`, `ALTER`) outside comments and string literals.
+ * outside comments and string literals. When `engine` is omitted, checks both standard SQL
+ * and MySQL lexing modes so dialect-specific escape/comment tricks cannot bypass detection.
  */
-export function isMutatingSql(sql: string): boolean {
+export function isMutatingSql(sql: string, engine?: DbEngine): boolean {
   if (!sql.trim()) return false;
-  return MUTATING_SQL_RE.test(stripSqlCommentsAndLiterals(sql));
+  if (engine === "mysql") {
+    return MUTATING_SQL_RE.test(stripSqlCommentsAndLiterals(sql, true));
+  }
+  if (engine !== undefined) {
+    return MUTATING_SQL_RE.test(stripSqlCommentsAndLiterals(sql, false));
+  }
+  return MUTATING_SQL_RE.test(stripSqlCommentsAndLiterals(sql, false)) ||
+    MUTATING_SQL_RE.test(stripSqlCommentsAndLiterals(sql, true));
 }

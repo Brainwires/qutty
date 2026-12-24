@@ -290,3 +290,24 @@ export function wysiwygHtmlToMarkdown(html: string): string {
   );
   return s.replace(/\n{3,}/g, "\n\n").trim();
 }
+
+/**
+ * Sanitize untrusted clipboard/drag HTML or plain text before inserting into the WYSIWYG
+ * `contentEditable` DOM: strips `<script>`/`<style>` blocks, normalizes through
+ * `wysiwygHtmlToMarkdown`, and re-renders strictly through `markdownToSafeHtml`.
+ */
+export function sanitizeWysiwygClipboard(
+  html: string,
+  plainText: string,
+): { markdown: string; safeHtml: string } {
+  const stripped = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
+  const markdown = stripped.trim()
+    ? wysiwygHtmlToMarkdown(stripped)
+    : plainText;
+  return {
+    markdown,
+    safeHtml: markdown ? markdownToSafeHtml(markdown) : "",
+  };
+}

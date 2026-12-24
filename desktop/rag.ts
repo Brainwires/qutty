@@ -65,6 +65,37 @@ function inferMimeType(filePath: string): string {
   return "text/plain";
 }
 
+const SENSITIVE_DIR_SEGMENTS = new Set([".ssh", ".aws", ".gnupg", ".kube"]);
+const SENSITIVE_FILENAMES = new Set([
+  ".env",
+  "companion-mcp.json",
+  "passwords.json",
+  "passkeys.json",
+  ".netrc",
+  ".npmrc",
+  ".pypirc",
+  ".git-credentials",
+]);
+
+/** Return true if `path` points to a sensitive credential directory or secret file. */
+export function isSensitiveCredentialPath(path: string): boolean {
+  const norm = path.replaceAll("\\", "/").replace(/\/+/g, "/").toLowerCase();
+  const segments = norm.split("/").filter(Boolean);
+  for (const seg of segments) {
+    if (SENSITIVE_DIR_SEGMENTS.has(seg)) return true;
+  }
+  const base = segments.at(-1) ?? "";
+  if (
+    SENSITIVE_FILENAMES.has(base) ||
+    base.startsWith(".env.") ||
+    /^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.|$)/.test(base) ||
+    /\.(?:pem|key|p12|pfx)$/.test(base)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function basenameOf(path: string): string {
   const norm = path.replaceAll("\\", "/").replace(/\/+$/, "");
   const idx = norm.lastIndexOf("/");
@@ -137,9 +168,22 @@ export class DiskPrivateRagStore implements RagToolHost {
     }
   > {
     const trimmed = filePath.trim();
-    if (!trimmed) return { ok: false, error: "File path is empty." };
+    if (!trimmed || trimmed.includes("\0")) {
+      return { ok: false, error: "File path is empty." };
+    }
     try {
-      const stat = await Deno.stat(trimmed);
+      const canonical = await Deno.realPath(trimmed);
+      if (
+        isSensitiveCredentialPath(trimmed) ||
+        isSensitiveCredentialPath(canonical)
+      ) {
+        return {
+          ok: false,
+          error:
+            "Refusing to import sensitive credential file into Private RAG.",
+        };
+      }
+      const stat = await Deno.stat(canonical);
       if (!stat.isFile) return { ok: false, error: "Path is not a file." };
       if (stat.size > MAX_IMPORT_BYTES) {
         return {
@@ -149,15 +193,15 @@ export class DiskPrivateRagStore implements RagToolHost {
           } MiB Private RAG limit.`,
         };
       }
-      const bytes = await Deno.readFile(trimmed);
+      const bytes = await Deno.readFile(canonical);
       const content = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-      const title = basenameOf(trimmed) || trimmed;
+      const title = basenameOf(canonical) || canonical;
       const { doc, stats } = this.addDoc({
         title,
         content,
-        source: trimmed,
+        source: canonical,
         ...(workspace?.trim() ? { workspace: workspace.trim() } : {}),
-        mimeType: inferMimeType(trimmed),
+        mimeType: inferMimeType(canonical),
       });
       return { ok: true, doc, stats };
     } catch (err) {

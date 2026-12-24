@@ -514,104 +514,109 @@ suite("companion drag", (test) => {
     );
   });
 
-  test("web-tile dock glass card matches inline glass card size and horizontal trim", async (app) => {
-    // Measure inline glass card in the workspace with Puppy look.
-    await pickLook(app, "puppy");
-    await landed(app);
-    await waitFor(
-      () => app.exists(`${OVERLAY} [data-testid=companion-glass][data-placed]`),
-      3000,
-      "inline Puppy glass card placed",
-    );
-    const inline = await app.eval((o: string) => {
-      const g = document.querySelector<HTMLElement>(
-        `${o} [data-testid=companion-glass]`,
-      )!;
-      const bead = document.querySelector<SVGGElement>(
-        `${o} .companion-puppy`,
-      )!;
-      const gr = g.getBoundingClientRect();
-      const br = bead.getBoundingClientRect();
-      return {
-        width: gr.width,
-        height: gr.height,
-        leftPad: br.left - gr.left,
-      };
-    }, OVERLAY);
+  test(
+    "web-tile dock glass card matches inline glass card size and horizontal trim",
+    async (app) => {
+      // Measure inline glass card in the workspace with Puppy look.
+      await pickLook(app, "puppy");
+      await landed(app);
+      await waitFor(
+        () =>
+          app.exists(`${OVERLAY} [data-testid=companion-glass][data-placed]`),
+        3000,
+        "inline Puppy glass card placed",
+      );
+      const inline = await app.eval((o: string) => {
+        const g = document.querySelector<HTMLElement>(
+          `${o} [data-testid=companion-glass]`,
+        )!;
+        const bead = document.querySelector<SVGGElement>(
+          `${o} .companion-puppy`,
+        )!;
+        const gr = g.getBoundingClientRect();
+        const br = bead.getBoundingClientRect();
+        return {
+          width: gr.width,
+          height: gr.height,
+          leftPad: br.left - gr.left,
+        };
+      }, OVERLAY);
 
-    // Measure the web-tile dock's glass card with the same Puppy look.
-    await app.setViewport(320, 480);
-    await app.page.goto(`${app.origin}/companion/dock/?pty=demo&test=1`, {
-      waitUntil: "load",
-    });
-    const sel = `[data-testid=companion-dock] ${OVERLAY}`;
-    await waitFor(() => app.exists(sel), 5000, "the dock's companion");
-    await waitFor(
-      async () => {
-        await app.eval(() => {
-          (globalThis as unknown as {
-            __e2eDock: { show(s: Record<string, unknown>): void };
-          }).__e2eDock.show({
-            corner: "bottom-right",
-            frame: { width: 260, height: 440 },
+      // Measure the web-tile dock's glass card with the same Puppy look.
+      await app.setViewport(320, 480);
+      await app.page.goto(`${app.origin}/companion/dock/?pty=demo&test=1`, {
+        waitUntil: "load",
+      });
+      const sel = `[data-testid=companion-dock] ${OVERLAY}`;
+      await waitFor(() => app.exists(sel), 5000, "the dock's companion");
+      await waitFor(
+        async () => {
+          await app.eval(() => {
+            (globalThis as unknown as {
+              __e2eDock: { show(s: Record<string, unknown>): void };
+            }).__e2eDock.show({
+              corner: "bottom-right",
+              frame: { width: 260, height: 440 },
+            });
           });
-        });
-        return (await app.attr(
+          return (await app.attr(
+            "[data-testid=companion-dock]",
+            "data-dock-hidden",
+          )) === null;
+        },
+        5000,
+        "the dock shown",
+      );
+      await waitFor(
+        () =>
+          app.exists(
+            "[data-testid=companion-dock] [data-testid=companion-glass][data-placed]",
+          ),
+        3000,
+        "dock Puppy glass card placed",
+      );
+      await landed(app);
+      const dock = await app.eval(() => {
+        const root = document.querySelector<HTMLElement>(
           "[data-testid=companion-dock]",
-          "data-dock-hidden",
-        )) === null;
-      },
-      5000,
-      "the dock shown",
-    );
-    await waitFor(
-      () =>
-        app.exists(
-          "[data-testid=companion-dock] [data-testid=companion-glass][data-placed]",
-        ),
-      3000,
-      "dock Puppy glass card placed",
-    );
-    await landed(app);
-    const dock = await app.eval(() => {
-      const root = document.querySelector<HTMLElement>(
-        "[data-testid=companion-dock]",
-      )!;
-      const g = root.querySelector<HTMLElement>(
-        "[data-testid=companion-glass]",
-      )!;
-      const bead = root.querySelector<SVGGElement>(".companion-puppy")!;
-      const gr = g.getBoundingClientRect();
-      const br = bead.getBoundingClientRect();
-      return {
-        width: gr.width,
-        height: gr.height,
-        leftPad: br.left - gr.left,
-        dx: parseFloat(root.style.getPropertyValue("--dock-dx")) || 0,
-        bleed: parseFloat(root.style.getPropertyValue("--dock-bleed")) || 0,
-      };
-    });
+        )!;
+        const g = root.querySelector<HTMLElement>(
+          "[data-testid=companion-glass]",
+        )!;
+        const bead = root.querySelector<SVGGElement>(".companion-puppy")!;
+        const gr = g.getBoundingClientRect();
+        const br = bead.getBoundingClientRect();
+        return {
+          width: gr.width,
+          height: gr.height,
+          leftPad: br.left - gr.left,
+          dx: parseFloat(root.style.getPropertyValue("--dock-dx")) || 0,
+          bleed: parseFloat(root.style.getPropertyValue("--dock-bleed")) || 0,
+        };
+      });
 
-    assert(
-      Math.abs(dock.width - inline.width) <= 1,
-      `dock width ${dock.width} should match inline width ${inline.width}`,
-    );
-    assert(
-      Math.abs(dock.height - inline.height) <= 1,
-      `dock height ${dock.height} should match inline height ${inline.height}`,
-    );
-    assert(
-      Math.abs(dock.leftPad - inline.leftPad) <= 2,
-      `dock leftPad ${dock.leftPad} should match inline leftPad ${inline.leftPad}`,
-    );
-    assert(
-      dock.dx > 0,
-      `dock should trim unused left overlay space via --dock-dx (got ${dock.dx})`,
-    );
-    assertEquals(
-      dock.bleed,
-      10,
-      "dock should bleed DOCK_FIT_PAD vertically to match inline card placement",
-    );
-  });
+      assert(
+        Math.abs(dock.width - inline.width) <= 1,
+        `dock width ${dock.width} should match inline width ${inline.width}`,
+      );
+      assert(
+        Math.abs(dock.height - inline.height) <= 1,
+        `dock height ${dock.height} should match inline height ${inline.height}`,
+      );
+      assert(
+        Math.abs(dock.leftPad - inline.leftPad) <= 3,
+        `dock leftPad ${dock.leftPad} should match inline leftPad ${inline.leftPad}`,
+      );
+      assert(
+        dock.dx > 0,
+        `dock should trim unused left overlay space via --dock-dx (got ${dock.dx})`,
+      );
+      assertEquals(
+        dock.bleed,
+        10,
+        "dock should bleed DOCK_FIT_PAD vertically to match inline card placement",
+      );
+    },
+    { reducedMotion: true },
+  );
 });

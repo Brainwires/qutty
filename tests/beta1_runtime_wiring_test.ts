@@ -481,7 +481,7 @@ Deno.test("Headless background cron scheduler ticks, persists history, and gener
       enabled: true,
     });
     assertEquals(cmdClaude.program, "claude");
-    assertEquals(cmdClaude.args, ["-p", "Check CI", "--model", "sonnet"]);
+    assertEquals(cmdClaude.args, ["-p", "--model", "sonnet", "--", "Check CI"]);
 
     const cmdCodex = buildHeadlessHarnessCommand({
       id: "t2",
@@ -493,7 +493,7 @@ Deno.test("Headless background cron scheduler ticks, persists history, and gener
       enabled: true,
     });
     assertEquals(cmdCodex.program, "codex");
-    assertEquals(cmdCodex.args, ["exec", "Lint repo"]);
+    assertEquals(cmdCodex.args, ["exec", "--", "Lint repo"]);
 
     const schedFile = joinLike(dir, "schedules.json");
     const executed: string[] = [];

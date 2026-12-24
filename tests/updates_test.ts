@@ -163,4 +163,86 @@ Deno.test("buildUpdateActionPlan builds safe verified commands for Qutty, Denext
   const fleetPlan = buildUpdateActionPlan("install-fleet", snap);
   assert(fleetPlan?.command.includes("Fleet-arm64-macos.dmg"));
   assert(fleetPlan?.command.includes("shasum -a 256 -c"));
+  assert(fleetPlan?.command.includes("codesign --verify --deep --strict"));
+  assert(
+    fleetPlan?.command.includes('{ hdiutil detach "$mnt" -quiet || true; }'),
+  );
+});
+
+Deno.test("H12 + M26: updater rejects shell-metacharacter URLs, requires checksums, and quotes Windows PowerShell", () => {
+  // Reject non-Brainwires and shell-metacharacter URLs in pickFleetReleaseAsset
+  const malicious = [
+    {
+      name: "Fleet-arm64-macos.dmg",
+      browser_download_url:
+        "https://github.com/Brainwires/fleet/releases/download/v1/$(touch /tmp/pwn).dmg",
+    },
+    {
+      name: "Fleet-arm64-macos.dmg",
+      browser_download_url: "https://evil.example/Fleet-arm64-macos.dmg",
+    },
+    {
+      name: "SHA256SUMS",
+      browser_download_url:
+        "https://github.com/Brainwires/fleet/releases/download/v1/SHA256SUMS;id",
+    },
+  ];
+  assertEquals(pickFleetReleaseAsset(malicious, "darwin", "aarch64"), {});
+
+  // Missing checksumsUrl refuses Fleet install plan
+  const noChecksumsSnap: UpdatesSnapshot = {
+    checkedAt: 1,
+    os: "darwin",
+    arch: "aarch64",
+    qutty: {
+      installedVersion: "0.8.43",
+      latestVersion: "0.8.43",
+      updateAvailable: false,
+      releaseUrl: QUTTY_RELEASES_URL,
+      viaHomebrew: false,
+      hasBrew: false,
+    },
+    denext: {
+      installed: true,
+      binaryPath: "C:\\Users\\dev\\.denext\\bin\\denext.exe",
+      installedVersion: "4.28.0",
+      latestVersion: "4.28.0",
+      updateAvailable: false,
+      runtime: { revoked: false, upgradeAvailable: true },
+      releaseUrl: DENEXT_RELEASES_URL,
+    },
+    fleet: {
+      installed: false,
+      latestVersion: "0.2.3",
+      latestTag: "v0.2.3",
+      updateAvailable: false,
+      releaseUrl: FLEET_RELEASES_URL,
+      assetName: "Fleet-arm64-macos.dmg",
+      assetUrl:
+        "https://github.com/Brainwires/fleet/releases/download/v0.2.3/Fleet-arm64-macos.dmg",
+    },
+    pendingCount: 1,
+  };
+  assertEquals(buildUpdateActionPlan("install-fleet", noChecksumsSnap), null);
+
+  // Tampered assetUrl with shell metacharacters also refuses Fleet install plan
+  const injectedSnap: UpdatesSnapshot = {
+    ...noChecksumsSnap,
+    fleet: {
+      ...noChecksumsSnap.fleet,
+      assetUrl:
+        "https://github.com/Brainwires/fleet/releases/download/v0.2.3/Fleet$(id).dmg",
+      checksumsUrl:
+        "https://github.com/Brainwires/fleet/releases/download/v0.2.3/SHA256SUMS",
+    },
+  };
+  assertEquals(buildUpdateActionPlan("install-fleet", injectedSnap), null);
+
+  // Windows PowerShell upgrade-denext-runtime uses `& "..."` call operator
+  const winSnap: UpdatesSnapshot = { ...noChecksumsSnap, os: "windows" };
+  const winRt = buildUpdateActionPlan("upgrade-denext-runtime", winSnap);
+  assertEquals(
+    winRt?.command,
+    '& "C:\\Users\\dev\\.denext\\bin\\denext.exe" runtime upgrade',
+  );
 });

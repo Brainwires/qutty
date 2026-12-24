@@ -536,6 +536,7 @@ export class RmdViewerSession {
         return;
       }
       if (frame.payload?.kind === "signal" && frame.payload.msg) {
+        if (frame.from !== this.#hostId) return;
         const msg = frame.payload.msg;
         this.#signalChain = this.#signalChain.then(() =>
           this.#handleSignal(msg)
@@ -677,6 +678,14 @@ export class RmdViewerSession {
     if (env.protocolMajor !== PROTOCOL_MAJOR) {
       this.#refuse(
         `Incompatible protocol major (host=${env.protocolMajor}, viewer=${PROTOCOL_MAJOR})`,
+      );
+      return;
+    }
+    if (
+      !this.#hostVerified && env.kind !== "helloAck" && env.kind !== "bye"
+    ) {
+      this.#refuse(
+        `Unexpected control message "${env.kind}" before host verification`,
       );
       return;
     }

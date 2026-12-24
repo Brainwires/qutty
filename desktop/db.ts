@@ -20,6 +20,7 @@ import {
   type DbQueryResult,
   type DbTableInfo,
   isDbEngine,
+  isMutatingSql,
   parseDelimitedTabularOutput,
   parseSqliteJsonOutput,
 } from "../lib/db/format.ts";
@@ -159,7 +160,16 @@ function cliNameForEngine(engine: DbEngine): string {
   return "mysql";
 }
 
-function buildCliSpec(conn: DbConnectionInput): {
+function isUnsafeCliOperand(value: string): boolean {
+  return value.startsWith("-") || /[\0\r\n]/.test(value);
+}
+
+function isUnsafeDbName(value: string): boolean {
+  return isUnsafeCliOperand(value) || value.includes("://") ||
+    value.includes("=") || /\s/.test(value);
+}
+
+export function buildCliSpec(conn: DbConnectionInput): {
   args: string[];
   env?: Record<string, string>;
   error?: string;
@@ -169,19 +179,54 @@ function buildCliSpec(conn: DbConnectionInput): {
     if (!filePath) {
       return { args: [], error: "SQLite connection requires a filePath." };
     }
+    if (isUnsafeCliOperand(filePath)) {
+      return { args: [], error: "Invalid SQLite filePath." };
+    }
     return {
-      args: ["-safe", "-bail", "-json", "--", filePath],
+      args: [
+        "-safe",
+        "-bail",
+        "-json",
+        ...(conn.readOnly ? ["-readonly"] : []),
+        "--",
+        filePath,
+      ],
     };
   }
 
   if (conn.engine === "duckdb") {
     const filePath = conn.filePath?.trim() || ":memory:";
+    if (isUnsafeCliOperand(filePath)) {
+      return { args: [], error: "Invalid DuckDB filePath." };
+    }
     return {
-      args: ["-json", filePath],
+      args: [
+        "-safe",
+        "-json",
+        ...(conn.readOnly ? ["-readonly"] : []),
+        "--",
+        filePath,
+      ],
     };
   }
 
   if (conn.engine === "postgres") {
+    if (conn.host && (isUnsafeCliOperand(conn.host) || /\s/.test(conn.host))) {
+      return { args: [], error: "Invalid PostgreSQL host." };
+    }
+    if (
+      conn.username &&
+      (isUnsafeCliOperand(conn.username) || /\s/.test(conn.username))
+    ) {
+      return { args: [], error: "Invalid PostgreSQL username." };
+    }
+    if (conn.database && isUnsafeDbName(conn.database)) {
+      return {
+        args: [],
+        error:
+          "Invalid PostgreSQL database name (must not start with '-' or contain '://', '=', or whitespace).",
+      };
+    }
     const args = [
       "-X",
       "-v",
@@ -201,16 +246,33 @@ function buildCliSpec(conn: DbConnectionInput): {
     const env: Record<string, string> = { PGCONNECT_TIMEOUT: "10" };
     if (conn.password) env.PGPASSWORD = conn.password;
     if (conn.ssl) env.PGSSLMODE = "require";
+    if (conn.readOnly) env.PGOPTIONS = "-c default_transaction_read_only=on";
     return { args, env };
   }
 
   // MySQL
+  if (conn.host && (isUnsafeCliOperand(conn.host) || /\s/.test(conn.host))) {
+    return { args: [], error: "Invalid MySQL host." };
+  }
+  if (
+    conn.username &&
+    (isUnsafeCliOperand(conn.username) || /\s/.test(conn.username))
+  ) {
+    return { args: [], error: "Invalid MySQL username." };
+  }
+  if (conn.database && isUnsafeDbName(conn.database)) {
+    return {
+      args: [],
+      error:
+        "Invalid MySQL database name (must not start with '-' or contain '://', '=', or whitespace).",
+    };
+  }
   const args = ["--batch", "--connect-timeout=10"];
   if (conn.host) args.push("-h", conn.host);
   if (conn.port !== undefined) args.push("-P", String(conn.port));
   if (conn.username) args.push("-u", conn.username);
   if (conn.ssl) args.push("--ssl-mode=REQUIRED");
-  if (conn.database) args.push(conn.database);
+  if (conn.database) args.push("--", conn.database);
   const env: Record<string, string> = {};
   if (conn.password) env.MYSQL_PWD = conn.password;
   return { args, ...(Object.keys(env).length > 0 ? { env } : {}) };
@@ -456,6 +518,17 @@ export class DbService {
       };
     }
 
+    if (req.readOnly && isMutatingSql(sql, req.engine)) {
+      return {
+        ok: false,
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        durationMs: 0,
+        error: "Blocked by Read-Only mode.",
+      };
+    }
+
     const spec = buildCliSpec(req);
     if (spec.error) {
       return {
@@ -485,7 +558,10 @@ export class DbService {
       1,
       Math.min(10_000, Math.floor(req.maxRows ?? DEFAULT_MAX_ROWS)),
     );
-    const stdin = sql.endsWith("\n") ? sql : `${sql}\n`;
+    const baseSql = sql.endsWith("\n") ? sql : `${sql}\n`;
+    const stdin = req.engine === "mysql" && req.readOnly
+      ? `SET SESSION TRANSACTION READ ONLY;\n${baseSql}`
+      : baseSql;
 
     try {
       const res = await runCliCommand(program, spec.args, {
@@ -573,6 +649,7 @@ function parseConnectionFields(
   const username = optStr(v, "username", issues, 256);
   const password = optStr(v, "password", issues, 1024);
   const ssl = optBool(v, "ssl", issues);
+  const readOnly = optBool(v, "readOnly", issues);
   return {
     engine,
     ...(filePath ? { filePath } : {}),
@@ -582,6 +659,7 @@ function parseConnectionFields(
     ...(username ? { username } : {}),
     ...(password ? { password } : {}),
     ...(ssl !== undefined ? { ssl } : {}),
+    ...(readOnly !== undefined ? { readOnly } : {}),
   };
 }
 

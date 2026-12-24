@@ -12,7 +12,6 @@ import type { OpenWebLinkDeps } from "./open-url.ts";
 import { openUrlTarget } from "./open-url.ts";
 import { resolvePath } from "../lib/links.ts";
 import { homeDir, type HostOs, hostOs } from "./os/env.ts";
-import { runsOnOpen } from "./links.ts";
 
 function envLocalHostnames(): readonly string[] {
   const out: string[] = [];
@@ -68,16 +67,18 @@ export function fileUrlToLocalPath(
     return null;
   }
   if (u.protocol !== "file:") return null;
-  // Ignore remote UNC / non-local hostnames except localhost / this machine's hostname.
+  // Refuse remote UNC / non-local hostnames on ALL platforms (including Windows, preventing
+  // NTLM credential leaks via `\\attacker\share`).
   if (!isLocalFileHostname(u.hostname, os, localHostnames)) {
-    if (os === "windows") {
-      return `\\\\${u.hostname}${
-        decodeURIComponent(u.pathname).replaceAll("/", "\\")
-      }`;
-    }
     return null;
   }
-  const decoded = decodeURIComponent(u.pathname);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(u.pathname);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes("\0")) return null;
   if (os === "windows") {
     // Strip leading slash before drive letter `/C:/foo` → `C:\foo`.
     const trimmed = /^\/[a-zA-Z]:/.test(decoded) ? decoded.slice(1) : decoded;
@@ -212,16 +213,15 @@ export async function openLocalFile(
   deps: OpenWebLinkDeps & { stat?: OpenFileStatFn },
 ): Promise<boolean> {
   const trimmed = path.trim();
-  if (!trimmed) return false;
+  if (!trimmed || trimmed.includes("\0") || /^\\\\/.test(trimmed)) return false;
   const stat = deps.stat ?? realFileStat;
   const info = await stat(trimmed);
   if (!info?.isFile) return false;
-  // Refuse executables / installers (scripts with +x are fine to edit in Qutty's code editor,
-  // since Qutty NEVER executes them — it only reads bytes into the editor!). Check binary
-  // executables/installers by extension only when mode is ignored.
+  // Refuse binary executables, installers, and shared libraries (scripts with +x are fine to edit
+  // in Qutty's code editor, since Qutty NEVER executes them — it only reads bytes into the editor).
+  const normalizedName = trimmed.replace(/:.*$/, "").replace(/[. ]+$/, "");
   if (
-    runsOnOpen(trimmed, null) &&
-    /\.(app|dmg|pkg|mpkg|exe|msi|com|scr|dll|so|dylib)$/i.test(trimmed)
+    /\.(app|dmg|pkg|mpkg|exe|msi|com|scr|dll|so|dylib)$/i.test(normalizedName)
   ) {
     return false;
   }

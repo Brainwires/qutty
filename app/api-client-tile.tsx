@@ -30,6 +30,9 @@ import {
   HTTP_METHODS,
   type HttpMethod,
   interpolateEnv,
+  redactApiEnvForStorage,
+  redactApiHistoryForStorage,
+  redactApiRequestForStorage,
   serializeDotHttp,
 } from "../lib/api-client/store.ts";
 import {
@@ -130,7 +133,7 @@ export function ApiClientBody(props: ApiClientBodyProps) {
     try {
       globalThis.localStorage?.setItem(
         API_COLLECTION_STORAGE_KEY,
-        JSON.stringify(requests),
+        JSON.stringify(requests.map(redactApiRequestForStorage)),
       );
     } catch { /* ignore */ }
   }, [requests]);
@@ -139,7 +142,7 @@ export function ApiClientBody(props: ApiClientBodyProps) {
     try {
       globalThis.localStorage?.setItem(
         API_ENVS_STORAGE_KEY,
-        JSON.stringify(envs),
+        JSON.stringify(envs.map(redactApiEnvForStorage)),
       );
     } catch { /* ignore */ }
   }, [envs]);
@@ -148,7 +151,7 @@ export function ApiClientBody(props: ApiClientBodyProps) {
     try {
       globalThis.localStorage?.setItem(
         API_HISTORY_STORAGE_KEY,
-        JSON.stringify(history.slice(0, 50)),
+        JSON.stringify(redactApiHistoryForStorage(history.slice(0, 50))),
       );
     } catch { /* ignore */ }
   }, [history]);

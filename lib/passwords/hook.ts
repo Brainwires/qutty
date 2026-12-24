@@ -31,6 +31,7 @@
  */
 
 import type { EngineFrame } from "../passkeys/engine-origin.ts";
+import { MAX_PATTERN_LENGTH } from "./generator.ts";
 
 /** A fillable input of a login form, as the hook describes it. Never its value. */
 export interface AutofillField {
@@ -158,7 +159,7 @@ function field(raw: unknown): AutofillField {
   };
   const min = optLength(raw.minLength);
   const max = optLength(raw.maxLength);
-  const pattern = optString(raw.pattern, 1024);
+  const pattern = optString(raw.pattern, MAX_PATTERN_LENGTH);
   if (min !== undefined) out.minLength = min;
   if (max !== undefined) out.maxLength = max;
   if (pattern) out.pattern = pattern;

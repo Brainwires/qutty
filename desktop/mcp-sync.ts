@@ -33,7 +33,45 @@ interface ManagedMcpState {
 
 const CODEX_BEGIN = "# BEGIN QUTTY MANAGED MCP SERVERS";
 const CODEX_END = "# END QUTTY MANAGED MCP SERVERS";
+const FORBIDDEN_SERVER_NAMES = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+const SAFE_SERVER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const enc = new TextEncoder();
+
+function isValidServerName(name: unknown): name is string {
+  return typeof name === "string" &&
+    SAFE_SERVER_NAME_RE.test(name) &&
+    !FORBIDDEN_SERVER_NAMES.has(name);
+}
+
+function isValidEnvMcpServer(s: EnvMcpServer): boolean {
+  if (!s || typeof s !== "object") return false;
+  if (!isValidServerName(s.name)) return false;
+  if (
+    typeof s.commandOrUrl !== "string" || !s.commandOrUrl.trim() ||
+    /[\0\r\n]/.test(s.commandOrUrl)
+  ) {
+    return false;
+  }
+  if (s.transport === "http") {
+    try {
+      const u = new URL(s.commandOrUrl.trim());
+      if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    } catch {
+      return false;
+    }
+  } else if (s.transport !== "stdio") {
+    return false;
+  }
+  if (!Array.isArray(s.args)) return false;
+  for (const arg of s.args) {
+    if (typeof arg !== "string" || /[\0\r\n]/.test(arg)) return false;
+  }
+  return true;
+}
 
 function resolveHomeDir(homeDir?: string): string {
   if (homeDir?.trim()) return homeDir.trim();
@@ -55,11 +93,29 @@ function readManagedNames(statePath: string): string[] {
       Deno.readTextFileSync(statePath),
     ) as Partial<ManagedMcpState>;
     return Array.isArray(parsed.names)
-      ? parsed.names.filter((n): n is string => typeof n === "string")
+      ? parsed.names.filter(isValidServerName)
       : [];
   } catch {
     return [];
   }
+}
+
+function parseCodexUnmanagedTables(toml: string): Set<string> {
+  const names = new Set<string>();
+  const re = /^\s*\[\s*mcp_servers\.([^\]]+)\s*\]/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(toml)) !== null) {
+    const rawKey = m[1].trim();
+    if (rawKey.startsWith('"') && rawKey.endsWith('"')) {
+      try {
+        const parsed = JSON.parse(rawKey);
+        if (typeof parsed === "string") names.add(parsed);
+      } catch { /* ignore malformed quoted key */ }
+    } else {
+      names.add(rawKey);
+    }
+  }
+  return names;
 }
 
 function sanitizeTomlKey(name: string): string {
@@ -94,6 +150,8 @@ function syncJsonHarness(opts: {
   servers: readonly EnvMcpServer[];
   prevManaged: ReadonlySet<string>;
   onlyExisting: boolean;
+  managedOut: Set<string>;
+  collidedOut: Set<string>;
 }): HarnessSyncResult {
   const exists = fileExists(opts.path);
   const parentExists = fileExists(parentDir(opts.path));
@@ -118,16 +176,27 @@ function syncJsonHarness(opts: {
         }
       }
     }
-    const existingMap =
+    const existingMap: Record<string, unknown> = Object.create(null);
+    if (
       root[opts.rootKey] && typeof root[opts.rootKey] === "object" &&
-        !Array.isArray(root[opts.rootKey])
-        ? { ...(root[opts.rootKey] as Record<string, unknown>) }
-        : {};
+      !Array.isArray(root[opts.rootKey])
+    ) {
+      for (
+        const [k, v] of Object.entries(
+          root[opts.rootKey] as Record<string, unknown>,
+        )
+      ) {
+        if (!FORBIDDEN_SERVER_NAMES.has(k)) existingMap[k] = v;
+      }
+    }
 
     const enabledByName = new Map(opts.servers.map((s) => [s.name, s]));
     let removed = 0;
     for (const prev of opts.prevManaged) {
-      if (!enabledByName.has(prev) && prev in existingMap) {
+      if (
+        !enabledByName.has(prev) &&
+        Object.prototype.hasOwnProperty.call(existingMap, prev)
+      ) {
         delete existingMap[prev];
         removed++;
       }
@@ -135,6 +204,14 @@ function syncJsonHarness(opts: {
 
     let addedOrUpdated = 0;
     for (const s of opts.servers) {
+      // Never overwrite an unmanaged user-authored MCP entry silently.
+      if (
+        Object.prototype.hasOwnProperty.call(existingMap, s.name) &&
+        !opts.prevManaged.has(s.name)
+      ) {
+        opts.collidedOut.add(s.name);
+        continue;
+      }
       if (opts.harness === "opencode") {
         existingMap[s.name] = s.transport === "http"
           ? { type: "remote", url: s.commandOrUrl, enabled: true }
@@ -151,10 +228,11 @@ function syncJsonHarness(opts: {
             ...(s.args.length > 0 ? { args: [...s.args] } : {}),
           };
       }
+      opts.managedOut.add(s.name);
       addedOrUpdated++;
     }
 
-    root[opts.rootKey] = existingMap;
+    root[opts.rootKey] = { ...existingMap };
     writeJsonAtomicSync(opts.path, root);
     return {
       harness: opts.harness,
@@ -180,6 +258,8 @@ function syncCodexHarness(opts: {
   servers: readonly EnvMcpServer[];
   prevManaged: ReadonlySet<string>;
   onlyExisting: boolean;
+  managedOut: Set<string>;
+  collidedOut: Set<string>;
 }): HarnessSyncResult {
   const exists = fileExists(opts.path);
   const parentExists = fileExists(parentDir(opts.path));
@@ -202,7 +282,17 @@ function syncCodexHarness(opts: {
       "g",
     );
     const stripped = existing.replace(blockRe, "\n").trimEnd();
-    const block = renderCodexManagedBlock(opts.servers);
+    const unmanagedTables = parseCodexUnmanagedTables(stripped);
+    const toWrite: EnvMcpServer[] = [];
+    for (const s of opts.servers) {
+      if (unmanagedTables.has(s.name)) {
+        opts.collidedOut.add(s.name);
+        continue;
+      }
+      toWrite.push(s);
+      opts.managedOut.add(s.name);
+    }
+    const block = renderCodexManagedBlock(toWrite);
     const next = block
       ? (stripped ? `${stripped}\n\n${block}\n` : `${block}\n`)
       : (stripped ? `${stripped}\n` : "");
@@ -211,7 +301,7 @@ function syncCodexHarness(opts: {
     if (dir) ensureDir(dir, 0o700);
     writeFileAtomic(opts.path, enc.encode(next), 0o600);
 
-    const enabledNames = new Set(opts.servers.map((s) => s.name));
+    const enabledNames = new Set(toWrite.map((s) => s.name));
     let removed = 0;
     for (const prev of opts.prevManaged) {
       if (!enabledNames.has(prev)) removed++;
@@ -220,7 +310,7 @@ function syncCodexHarness(opts: {
       harness: "codex",
       path: opts.path,
       status: "synced",
-      addedOrUpdated: opts.servers.length,
+      addedOrUpdated: toWrite.length,
       removed,
     };
   } catch (err) {
@@ -251,8 +341,10 @@ export function syncEnvMcpToHarnesses(
   const statePath = opts?.managedStatePath ??
     joinLike(defaultQuttyConfigDir(), "managed-mcp.json");
   const onlyExisting = opts?.onlyExisting ?? true;
-  const enabled = servers.filter((s) => s.enabled);
+  const enabled = servers.filter((s) => s.enabled && isValidEnvMcpServer(s));
   const prevManaged = new Set(readManagedNames(statePath));
+  const managedOut = new Set<string>();
+  const collidedOut = new Set<string>();
 
   const harnesses: HarnessSyncResult[] = [
     syncJsonHarness({
@@ -262,6 +354,8 @@ export function syncEnvMcpToHarnesses(
       servers: enabled,
       prevManaged,
       onlyExisting,
+      managedOut,
+      collidedOut,
     }),
     syncJsonHarness({
       harness: "gemini",
@@ -270,6 +364,8 @@ export function syncEnvMcpToHarnesses(
       servers: enabled,
       prevManaged,
       onlyExisting,
+      managedOut,
+      collidedOut,
     }),
     syncJsonHarness({
       harness: "opencode",
@@ -278,20 +374,26 @@ export function syncEnvMcpToHarnesses(
       servers: enabled,
       prevManaged,
       onlyExisting,
+      managedOut,
+      collidedOut,
     }),
     syncCodexHarness({
       path: joinLike(home, ".codex/config.toml"),
       servers: enabled,
       prevManaged,
       onlyExisting,
+      managedOut,
+      collidedOut,
     }),
   ];
 
+  // Record only servers that Qutty actually wrote and did not collide with unmanaged user entries.
+  const persistedManaged = [...managedOut].filter((n) => !collidedOut.has(n));
   try {
     writeJsonAtomicSync(
       statePath,
       {
-        names: enabled.map((s) => s.name),
+        names: persistedManaged,
         updatedAt: Date.now(),
       } satisfies ManagedMcpState,
     );
@@ -402,25 +504,48 @@ export class DiskMcpAuditStore {
     const cutoff = nowMs - 60_000;
     this.#recentCalls = this.#recentCalls.filter((t) => t >= cutoff);
 
-    const pathArg = typeof args.path === "string"
-      ? args.path
-      : typeof args.source === "string"
-      ? args.source
-      : typeof args.folder === "string"
-      ? args.folder
+    const pathCandidates: string[] = [];
+    for (const key of ["path", "file_path", "cwd", "source", "folder"]) {
+      const v = args[key];
+      if (typeof v === "string" && v.trim()) pathCandidates.push(v);
+    }
+
+    const fileSizeBytes = typeof args.fileSizeBytes === "number" &&
+        Number.isFinite(args.fileSizeBytes)
+      ? args.fileSizeBytes
+      : typeof args.content === "string"
+      ? enc.encode(args.content).byteLength
+      : typeof args.text === "string"
+      ? enc.encode(args.text).byteLength
       : undefined;
 
-    const decision = evaluateMcpSecurityPolicy(
-      this.#hubPolicy,
-      {
-        serverId: "qutty-hub",
-        toolName,
-        mutating,
-        ...(pathArg ? { path: pathArg } : {}),
-        nowMs,
-      },
-      this.#recentCalls,
-    );
+    let decision: McpPolicyDecision = { allowed: true };
+    let auditPath: string | undefined = pathCandidates[0];
+    const pathsToCheck = pathCandidates.length > 0
+      ? pathCandidates
+      : [undefined];
+    for (const p of pathsToCheck) {
+      const d = evaluateMcpSecurityPolicy(
+        this.#hubPolicy,
+        {
+          serverId: "qutty-hub",
+          toolName,
+          mutating,
+          ...(p ? { path: p } : {}),
+          ...(fileSizeBytes !== undefined ? { fileSizeBytes } : {}),
+          nowMs,
+        },
+        this.#recentCalls,
+      );
+      if (!d.allowed) {
+        decision = d;
+        auditPath = p;
+        break;
+      }
+      if (d.requiresConfirmation) {
+        decision = { allowed: true, requiresConfirmation: true };
+      }
+    }
 
     if (decision.allowed) {
       this.#recentCalls.push(nowMs);
@@ -435,7 +560,7 @@ export class DiskMcpAuditStore {
           ? { requiresConfirmation: true }
           : {}),
         ...(decision.reason ? { reason: decision.reason } : {}),
-        ...(pathArg ? { path: pathArg } : {}),
+        ...(auditPath ? { path: auditPath } : {}),
       });
     }
     return decision;

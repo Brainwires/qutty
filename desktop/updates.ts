@@ -227,7 +227,9 @@ export class UpdatesHostService {
       updateAvailable: Boolean(
         latestQutty && compareVersion(installedQutty, latestQutty) < 0,
       ),
-      releaseUrl: quttyRel?.html_url?.startsWith("https://")
+      releaseUrl: quttyRel?.html_url?.startsWith(
+          "https://github.com/Brainwires/qutty/",
+        )
         ? quttyRel.html_url
         : QUTTY_RELEASES_URL,
       viaHomebrew,
@@ -277,7 +279,9 @@ export class UpdatesHostService {
           compareVersion(denextInstalledVer, latestDenextCli) < 0,
       ),
       runtime,
-      releaseUrl: denextRel?.html_url?.startsWith("https://")
+      releaseUrl: denextRel?.html_url?.startsWith(
+          "https://github.com/Brainwires/denext/",
+        )
         ? denextRel.html_url
         : DENEXT_RELEASES_URL,
     };
@@ -304,7 +308,9 @@ export class UpdatesHostService {
         localFleet.installed && localFleet.installedVersion && latestFleetVer &&
           compareVersion(localFleet.installedVersion, latestFleetVer) < 0,
       ),
-      releaseUrl: fleetRel?.html_url?.startsWith("https://")
+      releaseUrl: fleetRel?.html_url?.startsWith(
+          "https://github.com/Brainwires/fleet/",
+        )
         ? fleetRel.html_url
         : FLEET_RELEASES_URL,
       ...asset,

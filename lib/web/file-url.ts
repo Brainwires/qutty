@@ -29,7 +29,7 @@ const HTML_FILE_EXTS = new Set([
   ".svg",
 ]);
 
-/** Shallow directories that must never be granted directory-wide read access. */
+/** Shallow directories that must never be granted directory-wide read access (lowercase). */
 const FORBIDDEN_READ_ACCESS_DIRS = new Set([
   "/",
   "/etc",
@@ -43,14 +43,14 @@ const FORBIDDEN_READ_ACCESS_DIRS = new Set([
   "/bin",
   "/sbin",
   "/opt",
-  "/System",
-  "/Library",
-  "/Applications",
-  "/Users",
+  "/system",
+  "/library",
+  "/applications",
+  "/users",
   "/home",
   "/root",
   "/mnt",
-  "/Volumes",
+  "/volumes",
 ]);
 
 /** Lowercase extension of `pathname` (including the dot), or empty string. */
@@ -158,23 +158,26 @@ export function readAccessUrlForFile(raw: string): string | null {
   if (slash <= 0) return cleanFileUrl;
   const parentEncoded = url.pathname.slice(0, slash);
   const parentDecoded = decodeURIComponent(parentEncoded);
+  // Collapse repeated slashes and lowercase so `/TMP`, `//tmp/`, `/USERS/alice`, or
+  // `/Users//alice` cannot bypass the forbidden/home directory guard on case-insensitive FSes.
+  const parentNorm = parentDecoded.replace(/\/+/g, "/").replace(/\/+$/, "") ||
+    "/";
+  const parentLower = parentNorm.toLowerCase();
 
   // Check Windows drive root (`C:`) or `C:/Users` shallow directories.
-  if (/^\/[A-Za-z]:$/i.test(parentDecoded)) return cleanFileUrl;
+  if (/^\/[a-z]:$/.test(parentLower)) return cleanFileUrl;
   if (
-    /^\/[A-Za-z]:\/(?:Users|Windows|Program Files(?: \(x86\))?)$/i.test(
-      parentDecoded,
-    )
+    /^\/[a-z]:\/(?:users|windows|program files(?: \(x86\))?)$/.test(parentLower)
   ) {
     return cleanFileUrl;
   }
-  if (FORBIDDEN_READ_ACCESS_DIRS.has(parentDecoded)) return cleanFileUrl;
+  if (FORBIDDEN_READ_ACCESS_DIRS.has(parentLower)) return cleanFileUrl;
   // Also refuse direct home directories (`/Users/alice`, `/home/alice`) from granting access to
   // the entire home folder if an HTML file sits right at `~/foo.html`.
-  if (/^\/(?:Users|home)\/[^/]+$/.test(parentDecoded)) return cleanFileUrl;
-  if (/^\/[A-Za-z]:\/Users\/[^/]+$/i.test(parentDecoded)) return cleanFileUrl;
+  if (/^\/(?:users|home)\/[^/]+$/.test(parentLower)) return cleanFileUrl;
+  if (/^\/[a-z]:\/users\/[^/]+$/.test(parentLower)) return cleanFileUrl;
 
-  return `file://${parentEncoded}/`;
+  return `file://${parentEncoded.replace(/\/+/g, "/").replace(/\/+$/, "")}/`;
 }
 
 /** Short display label for a local HTML `file://` URL (its filename, e.g. `index.html`). */

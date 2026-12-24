@@ -52,10 +52,11 @@ export const DB_SAVED_QUERIES_STORAGE_KEY = "qutty.db.savedQueries.v1";
 // ---- Identifier & literal escaping -----------------------------------------------------------
 
 export function quoteDbIdent(ident: string, engine: DbEngine): string {
+  const clean = ident.replaceAll("\0", "");
   if (engine === "mysql") {
-    return `\`${ident.replaceAll("`", "``")}\``;
+    return `\`${clean.replaceAll("`", "``")}\``;
   }
-  return `"${ident.replaceAll('"', '""')}"`;
+  return `"${clean.replaceAll('"', '""')}"`;
 }
 
 function qualifiedTableName(
@@ -68,13 +69,139 @@ function qualifiedTableName(
     : quoteDbIdent(table, engine);
 }
 
-function sqlLiteral(value: DbCellValue): string {
+/** Escape a SQL string value for `engine` (strips NUL; escapes `\` as `\\` on MySQL; `'` as `''`). */
+export function escapeSqlString(value: string, engine: DbEngine): string {
+  let clean = value.replaceAll("\0", "");
+  if (engine === "mysql") {
+    clean = clean.replaceAll("\\", "\\\\");
+  }
+  return clean.replaceAll("'", "''");
+}
+
+/** Render a typed SQL literal safely for `engine`. */
+export function sqlLiteral(value: DbCellValue, engine: DbEngine): string {
   if (value === null || value === undefined) return "NULL";
   if (typeof value === "number") {
     return Number.isFinite(value) ? String(value) : "NULL";
   }
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
-  return `'${String(value).replaceAll("'", "''")}'`;
+  return `'${escapeSqlString(String(value), engine)}'`;
+}
+
+export interface SqlStatementSpan {
+  sql: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Split a SQL script into individual statements, accurately ignoring semicolons inside
+ * single-quoted strings, double-quoted identifiers, backtick identifiers, Postgres `$tag$...$tag$`
+ * literals, `--` / `#` line comments, and `/* ... *\/` block comments.
+ */
+export function splitSqlStatements(script: string): SqlStatementSpan[] {
+  const spans: SqlStatementSpan[] = [];
+  let start = 0;
+  let i = 0;
+  let quote: "'" | '"' | "`" | null = null;
+  let dollarTag: string | null = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  const pushSpan = (end: number) => {
+    const raw = script.slice(start, end);
+    const trimmed = raw.trim();
+    if (trimmed) {
+      const lead = raw.indexOf(trimmed);
+      spans.push({
+        sql: trimmed,
+        start: start + lead,
+        end: start + lead + trimmed.length,
+      });
+    }
+  };
+
+  while (i < script.length) {
+    const ch = script[i];
+    const next = script[i + 1];
+
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (dollarTag) {
+      if (script.startsWith(dollarTag, i)) {
+        i += dollarTag.length;
+        dollarTag = null;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        if (next === quote) {
+          i += 2;
+          continue;
+        }
+        quote = null;
+      } else if (ch === "\\" && quote === "'" && next !== undefined) {
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === "-" && next === "-") {
+      inLineComment = true;
+      i += 2;
+      continue;
+    }
+    // MySQL `#` line comment (avoid breaking Postgres JSONB `#>` / `#-` operators).
+    if (ch === "#" && next !== ">" && next !== "-") {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "$") {
+      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(script.slice(i));
+      if (m) {
+        dollarTag = m[0];
+        i += dollarTag.length;
+        continue;
+      }
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === ";") {
+      pushSpan(i);
+      start = i + 1;
+      i++;
+      continue;
+    }
+    i++;
+  }
+  pushSpan(script.length);
+  return spans;
 }
 
 // ---- Connection URL parser -------------------------------------------------------------------
@@ -181,7 +308,7 @@ function buildFilterWhere(
   if (filter.op === "not-null") return ` WHERE ${col} IS NOT NULL`;
   const val = filter.value;
   if (filter.op === "contains") {
-    const escaped = val.replaceAll("'", "''");
+    const escaped = escapeSqlString(val, engine);
     if (engine === "postgres") {
       return ` WHERE CAST(${col} AS TEXT) ILIKE '%${escaped}%'`;
     }
@@ -198,7 +325,7 @@ function buildFilterWhere(
   const rhs = val.trim() !== "" && !Number.isNaN(num) &&
       /^-?\d+(\.\d+)?$/.test(val.trim())
     ? val.trim()
-    : sqlLiteral(val);
+    : sqlLiteral(val, engine);
   return ` WHERE ${col} ${opSql} ${rhs}`;
 }
 
@@ -240,7 +367,7 @@ export function buildTableDdlSql(
   engine: DbEngine,
   schema?: string,
 ): string {
-  const esc = table.replaceAll("'", "''");
+  const esc = escapeSqlString(table, engine);
   if (engine === "sqlite") {
     return `SELECT type, name, sql FROM sqlite_master WHERE tbl_name = '${esc}' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 0 ELSE 1 END, name;`;
   }
@@ -250,12 +377,15 @@ export function buildTableDdlSql(
   if (engine === "duckdb") {
     return `SELECT table_name AS name, sql FROM duckdb_tables() WHERE table_name = '${esc}';`;
   }
-  const sch = (schema || "public").replaceAll("'", "''");
+  const sch = escapeSqlString(schema || "public", engine);
   return `SELECT indexname AS name, indexdef AS sql FROM pg_indexes WHERE schemaname = '${sch}' AND tablename = '${esc}' ORDER BY indexname;`;
 }
 
 export function buildExplainSql(sql: string, engine: DbEngine): string {
-  const clean = sql.trim().replace(/;+\s*$/, "");
+  const stmts = splitSqlStatements(sql);
+  // Restrict EXPLAIN strictly to a single statement so trailing statements cannot be smuggled.
+  if (stmts.length !== 1) return "";
+  const clean = stmts[0].sql.trim().replace(/;+\s*$/, "");
   if (!clean) return "";
   if (/^explain\b/i.test(clean)) return `${clean};`;
   if (engine === "sqlite") return `EXPLAIN QUERY PLAN ${clean};`;
@@ -276,13 +406,15 @@ export function buildUpdateRowSql(opts: {
   if (opts.pkColumns.length === 0 || opts.changes.length === 0) return null;
   const target = qualifiedTableName(opts.table, opts.engine, opts.schema);
   const sets = opts.changes.map((c) =>
-    `${quoteDbIdent(c.column, opts.engine)} = ${sqlLiteral(c.value)}`
+    `${quoteDbIdent(c.column, opts.engine)} = ${
+      sqlLiteral(c.value, opts.engine)
+    }`
   );
   const wheres = opts.pkColumns.map((pk, i) => {
     const val = opts.pkValues[i];
     return val === null || val === undefined
       ? `${quoteDbIdent(pk, opts.engine)} IS NULL`
-      : `${quoteDbIdent(pk, opts.engine)} = ${sqlLiteral(val)}`;
+      : `${quoteDbIdent(pk, opts.engine)} = ${sqlLiteral(val, opts.engine)}`;
   });
   return `UPDATE ${target} SET ${sets.join(", ")} WHERE ${
     wheres.join(" AND ")
@@ -298,7 +430,7 @@ export function buildInsertRowSql(opts: {
   if (opts.values.length === 0) return null;
   const target = qualifiedTableName(opts.table, opts.engine, opts.schema);
   const cols = opts.values.map((v) => quoteDbIdent(v.column, opts.engine));
-  const vals = opts.values.map((v) => sqlLiteral(v.value));
+  const vals = opts.values.map((v) => sqlLiteral(v.value, opts.engine));
   return `INSERT INTO ${target} (${cols.join(", ")}) VALUES (${
     vals.join(", ")
   });`;
@@ -317,7 +449,7 @@ export function buildDeleteRowSql(opts: {
     const val = opts.pkValues[i];
     return val === null || val === undefined
       ? `${quoteDbIdent(pk, opts.engine)} IS NULL`
-      : `${quoteDbIdent(pk, opts.engine)} = ${sqlLiteral(val)}`;
+      : `${quoteDbIdent(pk, opts.engine)} = ${sqlLiteral(val, opts.engine)}`;
   });
   return `DELETE FROM ${target} WHERE ${wheres.join(" AND ")};`;
 }
@@ -433,7 +565,8 @@ export function exportRowsAsSqlInserts(
   const cols = columns.map((c) => quoteDbIdent(c, engine)).join(", ");
   return rows
     .map((row) => {
-      const vals = columns.map((_, i) => sqlLiteral(row[i] ?? null)).join(", ");
+      const vals = columns.map((_, i) => sqlLiteral(row[i] ?? null, engine))
+        .join(", ");
       return `INSERT INTO ${target} (${cols}) VALUES (${vals});`;
     })
     .join("\n") + "\n";

@@ -90,11 +90,21 @@ export function stripMarkdownForSpeech(
   return `${cleaned.slice(0, maxChars).trimEnd()}…`;
 }
 
-/** Validate a custom STT URL (must be http(s):// — supports LAN/localhost Whisper servers!). */
+function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" ||
+    h === "[::1]" || h.endsWith(".localhost");
+}
+
+/** Validate a custom STT URL: requires `https://` for any non-loopback host (`http://` allowed on loopback only). */
 export function isValidSttEndpointUrl(url: string): boolean {
   try {
     const parsed = new URL(url.trim());
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    if (parsed.protocol === "https:") return parsed.hostname !== "";
+    if (parsed.protocol === "http:") {
+      return isLoopbackHostname(parsed.hostname);
+    }
+    return false;
   } catch {
     return false;
   }
@@ -112,7 +122,8 @@ export async function transcribeWithCustomStt(
   if (!isValidSttEndpointUrl(cfg.customSttUrl)) {
     return {
       ok: false,
-      error: "Custom STT endpoint URL must start with http:// or https://.",
+      error:
+        "Custom STT endpoint URL must use https:// (or http:// on localhost/127.0.0.1).",
     };
   }
   const form = new FormData();
@@ -183,9 +194,11 @@ export function parseVoiceConversation(
 
 export function loadVoiceConversation(): VoiceConversationConfig {
   try {
-    return parseVoiceConversation(
+    const parsed = parseVoiceConversation(
       globalThis.localStorage?.getItem(VOICE_CONV_STORAGE_KEY),
     );
+    // Never load plaintext STT API keys from localStorage (keep API keys in-memory only).
+    return { ...parsed, customSttApiKey: "" };
   } catch {
     return DEFAULT_VOICE_CONVERSATION;
   }
@@ -193,9 +206,11 @@ export function loadVoiceConversation(): VoiceConversationConfig {
 
 export function saveVoiceConversation(cfg: VoiceConversationConfig): void {
   try {
+    // Strip customSttApiKey before persisting so plaintext secrets never hit localStorage.
+    const safeCfg: VoiceConversationConfig = { ...cfg, customSttApiKey: "" };
     globalThis.localStorage?.setItem(
       VOICE_CONV_STORAGE_KEY,
-      JSON.stringify(cfg),
+      JSON.stringify(safeCfg),
     );
   } catch { /* storage blocked */ }
 }

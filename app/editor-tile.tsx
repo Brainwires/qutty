@@ -19,6 +19,7 @@ import {
 } from "../lib/editor/types.ts";
 import {
   markdownToSafeHtml,
+  sanitizeWysiwygClipboard,
   wysiwygHtmlToMarkdown,
 } from "../lib/editor/markdown-wysiwyg.ts";
 import {
@@ -3363,6 +3364,36 @@ export function EditorTileBody(props: EditorTileProps) {
                     onTextEdit(
                       wysiwygHtmlToMarkdown(e.currentTarget.innerHTML),
                     );
+                  }}
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const dt = (e as unknown as ClipboardEvent).clipboardData;
+                    if (!dt) return;
+                    const { safeHtml } = sanitizeWysiwygClipboard(
+                      dt.getData("text/html"),
+                      dt.getData("text/plain"),
+                    );
+                    if (safeHtml) {
+                      document.execCommand("insertHTML", false, safeHtml);
+                      onTextEdit(
+                        wysiwygHtmlToMarkdown(e.currentTarget.innerHTML),
+                      );
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const dt = (e as unknown as DragEvent).dataTransfer;
+                    if (!dt) return;
+                    const { safeHtml } = sanitizeWysiwygClipboard(
+                      dt.getData("text/html"),
+                      dt.getData("text/plain"),
+                    );
+                    if (safeHtml) {
+                      document.execCommand("insertHTML", false, safeHtml);
+                      onTextEdit(
+                        wysiwygHtmlToMarkdown(e.currentTarget.innerHTML),
+                      );
+                    }
                   }}
                   aria-label="Markdown WYSIWYG editor"
                 />

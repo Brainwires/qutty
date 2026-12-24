@@ -442,8 +442,7 @@ Deno.test("planTestRunCommand builds safe commands for each framework", () => {
     "test",
     "-A",
     "--coverage=.cov",
-    "--filter",
-    "adds",
+    "--filter=adds",
     "tests/math_test.ts",
   ]);
   assertEquals(denoPlan.lcovCommand, {
@@ -456,13 +455,21 @@ Deno.test("planTestRunCommand builds safe commands for each framework", () => {
     coverage: true,
   });
   assertEquals(vitestPlan.program, "npx");
-  assertEquals(vitestPlan.args, ["vitest", "run", "--coverage", "-t", "calc"]);
+  assertEquals(vitestPlan.args, [
+    "--no-install",
+    "vitest",
+    "run",
+    "--coverage",
+    "-t",
+    "calc",
+  ]);
 
   const jestPlan = planTestRunCommand("jest", {
     file: "../escape.test.ts",
     coverage: true,
   });
   assertEquals(jestPlan.args, [
+    "--no-install",
     "jest",
     "--coverage",
     "--coverageReporters=lcov",
@@ -473,7 +480,13 @@ Deno.test("planTestRunCommand builds safe commands for each framework", () => {
     filter: "smoke",
   });
   assertEquals(cargoPlan.program, "cargo");
-  assertEquals(cargoPlan.args, ["test", "--test", "integration", "smoke"]);
+  assertEquals(cargoPlan.args, [
+    "test",
+    "--test",
+    "integration",
+    "--",
+    "smoke",
+  ]);
 
   const pytestPlan = planTestRunCommand("pytest", {
     filter: "test_add",
@@ -487,6 +500,7 @@ Deno.test("planTestRunCommand builds safe commands for each framework", () => {
     "--cov-report=lcov:coverage/lcov.info",
     "-k",
     "test_add",
+    "--",
     "tests/test_calc.py",
   ]);
 });

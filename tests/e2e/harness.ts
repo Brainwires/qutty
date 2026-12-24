@@ -548,9 +548,16 @@ export class App {
 
   /** Wait for the app to be interactive (and, unless `expectEmpty`, its first terminal at a prompt). */
   async waitReady(opts?: { expectEmpty?: boolean }): Promise<void> {
+    const isWin = Deno.build.os === "windows";
+    const hooksTimeout = isWin
+      ? Math.max(10_000, Math.ceil(30_000 / TIMEOUT_SCALE))
+      : 10_000;
+    const readyTimeout = isWin
+      ? Math.max(10_000, Math.ceil(30_000 / TIMEOUT_SCALE))
+      : 5000;
     await waitFor(
       () => this.eval(() => !!(globalThis as { __e2e?: unknown }).__e2e),
-      10_000,
+      hooksTimeout,
       "the e2e hooks",
     );
     this.platform = await this.eval(() =>
@@ -561,10 +568,10 @@ export class App {
     if (opts?.expectEmpty) return;
     const id = await waitFor(
       () => this.focusedId(),
-      5000,
+      readyTimeout,
       "a focused terminal",
     );
-    await this.waitForPrompt(id);
+    await this.waitForPrompt(id, readyTimeout);
   }
 
   async reload(opts?: { expectEmpty?: boolean }): Promise<void> {

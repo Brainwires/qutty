@@ -1306,10 +1306,12 @@ export function coverageTier(pct: number): "high" | "medium" | "low" {
   return "low";
 }
 
+const RUST_TEST_TARGET_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+
 function sanitizeRelativeFileArg(file?: string): string | undefined {
   if (!file) return undefined;
   const clean = file.trim().replace(/\\/g, "/");
-  if (!clean || clean.includes("\0")) return undefined;
+  if (!clean || clean.includes("\0") || clean.startsWith("-")) return undefined;
   if (clean.startsWith("/") || /^[A-Za-z]:\//.test(clean)) return undefined;
   if (clean.split("/").some((seg) => seg === "..")) return undefined;
   return clean;
@@ -1318,7 +1320,12 @@ function sanitizeRelativeFileArg(file?: string): string | undefined {
 function sanitizeFilterArg(filter?: string): string | undefined {
   if (!filter) return undefined;
   const clean = filter.trim();
-  if (!clean || clean.includes("\0") || clean.length > 256) return undefined;
+  if (
+    !clean || clean.includes("\0") || clean.length > 256 ||
+    clean.startsWith("-")
+  ) {
+    return undefined;
+  }
   return clean;
 }
 
@@ -1346,9 +1353,11 @@ export function planTestRunCommand(
         args.push(`--coverage=${coverageDir}`);
       }
       if (filter) {
-        args.push("--filter", filter);
+        args.push(`--filter=${filter}`);
       }
       if (file) {
+        // `deno test` treats `--` as script-arg separator (Deno.args), not file separator;
+        // `sanitizeRelativeFileArg` already rejects leading `-`, absolute paths, and `..`.
         args.push(file);
       }
       return {
@@ -1368,10 +1377,10 @@ export function planTestRunCommand(
     }
 
     case "vitest": {
-      const args = ["vitest", "run"];
+      const args = ["--no-install", "vitest", "run"];
       if (coverage) args.push("--coverage");
       if (filter) args.push("-t", filter);
-      if (file) args.push(file);
+      if (file) args.push("--", file);
       return {
         program: "npx",
         args,
@@ -1380,12 +1389,12 @@ export function planTestRunCommand(
     }
 
     case "jest": {
-      const args = ["jest"];
+      const args = ["--no-install", "jest"];
       if (coverage) {
         args.push("--coverage", "--coverageReporters=lcov");
       }
       if (filter) args.push("-t", filter);
-      if (file) args.push(file);
+      if (file) args.push("--", file);
       return {
         program: "npx",
         args,
@@ -1397,11 +1406,11 @@ export function planTestRunCommand(
       const args = ["test"];
       if (file) {
         const testTarget = /^tests\/([^/]+)\.rs$/.exec(file);
-        if (testTarget) {
+        if (testTarget && RUST_TEST_TARGET_RE.test(testTarget[1])) {
           args.push("--test", testTarget[1]);
         }
       }
-      if (filter) args.push(filter);
+      if (filter) args.push("--", filter);
       return {
         program: "cargo",
         args,
@@ -1415,7 +1424,7 @@ export function planTestRunCommand(
         args.push("--cov=.", "--cov-report=lcov:coverage/lcov.info");
       }
       if (filter) args.push("-k", filter);
-      if (file) args.push(file);
+      if (file) args.push("--", file);
       return {
         program: "pytest",
         args,
