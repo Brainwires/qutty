@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.0-beta.11 — 2026-12-24
+
+- **Bundled JetBrains Mono + Inter Defaults & Clean Floating Menus (#251):**
+  - Bundled variable WOFF2 **JetBrains Mono** (normal + italic) and **Inter**
+    (SIL OFL 1.1) in `public/fonts/`; defaulted terminal/code fonts to JetBrains
+    Mono (`13px`, `1.25` line-height) and switched UI chrome (tile headers, tab
+    chips, context menus, layout picker, toolbar pills, URL bar) from monospace
+    to Inter sans-serif.
+  - Fixed macOS WindowServer tracing a dark 1px rounded halo around floating
+    `/popup-menu` OS child windows by removing redundant CSS `box-shadow` and
+    entrance animations on floating popups.
+- **Stable Tab Bar Order by Default (#252):**
+  - Defaulted `barOrder` to `"created"` (stable opened order) so switching
+    active tiles no longer reorders tabs in Free-form or Tiled layouts, with a
+    one-time upgrade migration from pre-`beta.11` saved `"mru"` defaults (while
+    keeping `"recently used"` as an opt-in in **Settings → General → Bar
+    order**).
+  - Fixed switcher-bar auto-reveal in creation order so sibling chips widening
+    when titles arrive no longer push the active rightmost chip out of view
+    unless you manually scrolled the strip.
+- **Top Workspace Bookmarks Toolbar (#253):**
+  - Moved `<BookmarksBar>` out of individual web tiles into a full-width
+    `.workspace-bookmarks-bar` strip directly beneath the top URL bar whenever
+    **Show bookmarks bar** is enabled and a web tile is open, keeping vertical
+    workspace height stable across focus changes.
+- **Persistent Layout Strategy Across Restarts (#250):**
+  - Selecting `Free-form` / `Tiled` view or a tiling pattern now updates
+    `defaultView` and flushes workspace layout & session state immediately so
+    your chosen layout strategy survives restarts reliably.
+
 ## 1.0.0-beta.10 — 2026-12-24
 
 - **Unified Contextual Workspace Toolbars (#247):**
