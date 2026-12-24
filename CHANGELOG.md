@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.0-beta.12 — 2026-12-24
+
+- **Signed In-App Auto-Updater & Desktop UI OTA (`updates.qutty.org`) (#255):**
+  - Enabled Denext's signed desktop updater (`desktop.capabilities.updates`) and
+    Desktop UI OTA overlays backed by Qutty's ECDSA P-256 signing key and
+    `https://updates.qutty.org` (`app-update.json` for full-app signed binary
+    updates with GitHub Release archives, plus `/ui/_denext/ota.json` for fast
+    UI-only OTA overlays without rebuilding DMGs/AppImages).
+  - Added background update checks, live download progress, release notes,
+    one-click **Update & Relaunch** / **Install UI Update** / **Quit to Apply
+    Update** controls in **Settings → General → Updates** and the top-bar update
+    pill, plus prerelease detection in the fallback GitHub check.
+  - Added automated release manifest signing & publishing in `release.yml`, a
+    fast ~30-second Desktop UI OTA workflow (`ota-ui.yml`) with weekly manifest
+    re-signing, and aligned Mobile OTA's default feed to
+    `https://updates.qutty.org/mobile`.
+- **Keep Tile Titles Visible When Maximized (#254):**
+  - Removed the legacy rule hiding `.tile-title` on maximized tiles so Free-form
+    maximized tiles (and monocle tiles) keep their full page/program title
+    visible in the tile header.
+
 ## 1.0.0-beta.11 — 2026-12-24
 
 - **Bundled JetBrains Mono + Inter Defaults & Clean Floating Menus (#251):**
