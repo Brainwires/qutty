@@ -919,9 +919,9 @@ function Suggestions(props: {
 }
 
 /**
- * Workspace-level browser toolbar (rendered above the tile stage whenever a web tile is visible):
- * fixed-position navigation buttons, URL bar, and optional shared bookmarks bar so dynamic page
- * titles in tile headers never shift controls left or right.
+ * Workspace-level browser toolbar (rendered above the tile stage whenever a web tile is focused):
+ * fixed-position navigation buttons and URL bar so dynamic page titles in tile headers never shift
+ * controls left or right, keeping an exact single-row height across every tile kind.
  */
 export function WorkspaceBrowserToolbar(props: { view: WebTileView }) {
   const { view } = props;
@@ -933,15 +933,14 @@ export function WorkspaceBrowserToolbar(props: { view: WebTileView }) {
       <div class="workspace-web-nav-row">
         <WebToolbar view={view} />
       </div>
-      {view.showBar && <BookmarksBar open={view.openUrl} />}
     </div>
   );
 }
 
 /**
- * Under a web tile's header: the loading bar, permission bar, find bar, download bar, and
- * contextual page notices (the navigation toolbar and bookmarks bar live at the top of the
- * workspace in {@linkcode WorkspaceBrowserToolbar}).
+ * Under a web tile's header: the loading bar, optional bookmarks bar, permission bar, find bar,
+ * download bar, and contextual page notices (navigation buttons and the URL bar live at the top
+ * of the workspace in {@linkcode WorkspaceBrowserToolbar}).
  */
 export function WebChrome(props: { view: WebTileView }) {
   const { view } = props;
@@ -953,6 +952,7 @@ export function WebChrome(props: { view: WebTileView }) {
         data-load={view.embeddable ? view.load : "complete"}
         aria-hidden="true"
       />
+      {view.showBar && <BookmarksBar open={view.openUrl} />}
       {view.login && <LoginBar login={view.login} />}
       {view.unresponsive && !view.crashed && <UnresponsiveBar view={view} />}
       {view.mediaState && (view.mediaState.title || view.mediaState.pip) && (

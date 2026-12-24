@@ -163,12 +163,9 @@ kbd {
 .workspace-web-nav-row {
   display: flex;
   align-items: center;
-  min-height: calc(34px * var(--ui-scale));
-  padding: calc(4px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  height: calc(34px * var(--ui-scale));
+  padding: 0 calc(10px * var(--ui-scale));
   gap: calc(6px * var(--ui-scale));
-}
-.workspace-toolbar .bm-bar {
-  border-top: 1px solid var(--line);
 }
 /* Normalized spacing when any tile's own toolbar portals into the shared top bar. */
 .workspace-toolbar > .editor-toolbar,
@@ -191,8 +188,8 @@ kbd {
   display: flex;
   align-items: center;
   gap: calc(4px * var(--ui-scale));
-  min-height: calc(34px * var(--ui-scale));
-  padding: calc(4px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  height: calc(34px * var(--ui-scale));
+  padding: 0 calc(10px * var(--ui-scale));
   overflow-x: auto;
   scrollbar-width: none;
 }
