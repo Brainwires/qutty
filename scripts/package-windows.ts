@@ -217,17 +217,33 @@ async function msi(
   });
 }
 
+const SAFE_BUNDLE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
 /** Zip a bundle directory for distribution (prefers `zip`, falls back to bsdtar). */
 async function zipBundle(
   name: string,
   arch: "x86_64" | "arm64",
   dir: string,
 ): Promise<string> {
+  if (!SAFE_BUNDLE_NAME.test(name)) {
+    throw new Error(`Invalid Windows bundle name: ${JSON.stringify(name)}`);
+  }
   const zip = `dist/${name}-${LABELS[arch]}-windows.zip`;
   await Deno.remove(zip).catch(() => {});
   const rel = dir.replace(/^dist\//, "");
+  if (!SAFE_BUNDLE_NAME.test(rel)) {
+    throw new Error(
+      `Invalid Windows bundle directory: ${JSON.stringify(rel)}`,
+    );
+  }
   if (await has("zip")) {
-    await run(["sh", "-c", `cd dist && zip -r "${rel}-windows.zip" "${rel}"`]);
+    const { code } = await new Deno.Command("zip", {
+      args: ["-r", `${rel}-windows.zip`, rel],
+      cwd: "dist",
+      stdout: "inherit",
+      stderr: "inherit",
+    }).output();
+    if (code !== 0) throw new Error(`zip failed (exit ${code})`);
   } else {
     // bsdtar (default on Windows 10+/macOS) writes zip from the .zip suffix via -a.
     await run(["tar", "-a", "-c", "-f", zip, "-C", "dist", rel]);

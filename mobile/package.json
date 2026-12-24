@@ -22,5 +22,8 @@
     "@capacitor/share": "8.0.2",
     "@capacitor/splash-screen": "8.0.2",
     "@capgo/capacitor-printer": "8.1.4"
+  },
+  "overrides": {
+    "tar": "^8.2.0"
   }
 }

@@ -7,3 +7,23 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /mobile
+    schedule:
+      interval: weekly
+  - package-ecosystem: gradle
+    directory: /mobile/android
+    schedule:
+      interval: weekly
+  - package-ecosystem: bundler
+    directory: /mobile
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: /tools/qutty-relay
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /tools/qutty-remote-relay
+    schedule:
+      interval: weekly

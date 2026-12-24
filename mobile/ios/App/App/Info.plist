@@ -80,6 +80,8 @@
 		</dict>
 	</array>
 	<key>DenextNativeFingerprint</key>
-	<string>c75255d8efc276fac5659a65b39bf659f4043e18063d871bdab4744ecdea808d</string>
+	<string>ac1c2a517a2f1c468b179b33998d9cfaf33d30a2eecce8ee7ad4f0dc618cdefe</string>
+	<key>DenextOtaOrigins</key>
+	<string>https://qutty.org</string>
 </dict>
 </plist>

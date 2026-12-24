@@ -23,10 +23,17 @@ fi
 # 2. Sync the export (files gone from out/ are removed there too).
 rsync -az --delete out/ "$HOST:qutty.org/"
 
-# 3. The nginx config, then a reload of the container. scp rewrites the file in place, so the
-#    container's single-file bind mount keeps seeing it (a rename, as rsync does, would not).
+# 3. Back up the current nginx config, install the new one in place (scp rewrites the file in
+#    place so the container's single-file bind mount keeps seeing the same inode), validate with
+#    `nginx -t`, and roll back automatically if validation fails before reloading.
+ssh "$HOST" 'if [ -f ~/qutty.org.nginx.conf ]; then cp -p ~/qutty.org.nginx.conf ~/qutty.org.nginx.conf.bak; fi'
 scp -q deploy/nginx.conf "$HOST:qutty.org.nginx.conf"
-ssh "$HOST" docker exec qutty-site nginx -s reload
+if ! ssh "$HOST" docker exec qutty-site nginx -t; then
+  echo "deploy: nginx -t failed; rolling back qutty.org.nginx.conf on $HOST" >&2
+  ssh "$HOST" 'if [ -f ~/qutty.org.nginx.conf.bak ]; then cp -p ~/qutty.org.nginx.conf.bak ~/qutty.org.nginx.conf && rm -f ~/qutty.org.nginx.conf.bak; fi'
+  exit 1
+fi
+ssh "$HOST" 'docker exec qutty-site nginx -s reload && rm -f ~/qutty.org.nginx.conf.bak'
 
 # 4. The site answers 200.
 status="$(ssh "$HOST" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5710/)"
