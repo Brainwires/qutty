@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.0-beta.10 — 2026-12-24
+
+- **Unified Contextual Workspace Toolbars (#247):**
+  - Moved web browser navigation (`Back`, `Forward`, `Reload`, `Home`, URL bar,
+    site settings, star, reader mode, tools) and every workbench / remote tile's
+    primary top bar into a single fixed-height contextual strip
+    (`.workspace-toolbar`) right below the tab bar that automatically follows
+    the currently focused tile across all 17 tile kinds (`web`, `terminal`,
+    `ssh`, `agent`, `editor`, `scm`, `containers`, `db`, `api`, `tests`,
+    `jupyter`, `playground`, `denext`, `fleet`, `rmd`, `vnc`, `rdp`).
+  - Dynamic page titles remain in tile headers without shifting navigation
+    buttons or resizing the workspace stage; also fixed global `Escape`
+    dismissal for `SiteSettingsPopover` and `BookmarkPopover`.
+- **Page-First Right-Click & Chrome-Style YouTube Context Menus (#245):**
+  - On macOS `WKWebView`, web pages (YouTube, Google Docs, Figma, Notion) now
+    receive the first right-click before Qutty's context menu; right-clicking a
+    second time while YouTube's custom menu is open closes YouTube's menu and
+    shows Qutty's browser context menu, matching Chrome.
+- **Free-Form Per-Tile Maximize State (#248):**
+  - Free-form mode now tracks each tile's maximized state independently
+    (`FreeformState.maximized: string[]`, backward-compatible with existing
+    saved snapshots), so maximizing a second tile no longer un-maximizes the
+    first when switching between tiles.
+- **Optional macOS-Style Tile Window Headers (#249):**
+  - Added an optional **macOS-style window headers** toggle in **Settings →
+    Appearance → Skin** and the Command Palette (`data-frame-style="macos"`),
+    placing Close / Minimize / Maximize on the left as scaled red, yellow, and
+    green traffic-light circles (dimmed on unfocused tiles, lighting up with
+    glyphs on hover) with centered tile titles by default.
+
 ## 1.0.0-beta.9 — 2026-12-24
 
 - **Live Video Playback Under Web Context Menus (#244):**
