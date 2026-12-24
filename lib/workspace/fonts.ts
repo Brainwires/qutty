@@ -27,6 +27,12 @@ export const CUSTOM_FONT_ID = "custom";
 /** The curated families, in picker order (before installed-first sorting). */
 export const FONT_OPTIONS: readonly FontOption[] = [
   {
+    id: "jetbrains-mono",
+    label: "JetBrains Mono",
+    css: '"JetBrains Mono"',
+    probe: ['"JetBrains Mono"'],
+  },
+  {
     id: "sf-mono",
     label: "SF Mono",
     css: 'ui-monospace, "SF Mono", Menlo',
@@ -35,7 +41,6 @@ export const FONT_OPTIONS: readonly FontOption[] = [
   { id: "menlo", label: "Menlo", css: "Menlo", probe: ["Menlo"] },
   { id: "monaco", label: "Monaco", css: "Monaco", probe: ["Monaco"] },
   ...[
-    ["jetbrains-mono", "JetBrains Mono"],
     ["fira-code", "Fira Code"],
     ["cascadia-code", "Cascadia Code"],
     ["source-code-pro", "Source Code Pro"],
@@ -95,10 +100,10 @@ export interface FontSettings {
 }
 
 export const DEFAULT_FONT_SETTINGS: FontSettings = {
-  fontFamily: "sf-mono",
+  fontFamily: "jetbrains-mono",
   fontFamilyCustom: "",
   fontSize: 13,
-  lineHeight: 1.15,
+  lineHeight: 1.25,
   fontWeight: "normal",
   fontLigatures: false,
   fontFeatures: "",

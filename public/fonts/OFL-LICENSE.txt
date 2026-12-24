@@ -1,0 +1,11 @@
+Bundled Font Licenses (SIL Open Font License 1.1)
+
+1. Inter (Inter-Variable.woff2)
+   Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+   Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+
+2. JetBrains Mono (JetBrainsMono-Variable.woff2, JetBrainsMono-Italic-Variable.woff2)
+   Copyright 2020 JetBrains s.r.o. (https://github.com/JetBrains/JetBrainsMono)
+   Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+
+Full text of the SIL Open Font License 1.1: https://openfontlicense.org/

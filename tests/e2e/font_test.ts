@@ -357,7 +357,7 @@ suite("font", (test) => {
     await waitFor(
       async () => {
         const saved = await app.settings();
-        return saved.fontFamily === "sf-mono" && saved.fontSize === 32;
+        return saved.fontFamily === "jetbrains-mono" && saved.fontSize === 32;
       },
       2000,
       "a sanitised value written back",
