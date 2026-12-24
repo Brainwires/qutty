@@ -1804,12 +1804,20 @@ export function createDesktopBackend(
         }),
       remoteHostRevokeDevice: (deviceId) =>
         agentTools.remoteHostRevokeDevice({ deviceId }),
+      remoteHostConfirmDevice: (deviceId) =>
+        agentTools.remoteHostConfirmDevice({ deviceId }),
+      remoteHostRejectDevice: (deviceId) =>
+        agentTools.remoteHostRejectDevice({ deviceId }),
       remoteHostConnectRelay: (opts) => agentTools.remoteHostConnectRelay(opts),
       remoteUpdateLeaderBundle: (bundle) =>
         agentTools.remoteUpdateLeaderBundle({ bundle }),
       remoteSyncLeader: (opts) => agentTools.remoteSyncLeader(opts),
       remoteListPeerTiles: (opts) => agentTools.remoteListPeerTiles(opts),
       remoteSendPeerPrompt: (opts) => agentTools.remoteSendPeerPrompt(opts),
+      remoteSpawnPeerTile: (opts) => agentTools.remoteSpawnPeerTile(opts),
+      remotePeerTileAction: (opts) => agentTools.remotePeerTileAction(opts),
+      remotePeerTileSnapshot: (opts) => agentTools.remotePeerTileSnapshot(opts),
+      remotePeerTileApi: (opts) => agentTools.remotePeerTileApi(opts),
       ragList: (workspace) =>
         agentTools.ragList(workspace ? { workspace } : {}),
       ragAdd: (input) => agentTools.ragAdd(input),

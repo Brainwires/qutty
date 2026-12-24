@@ -10,9 +10,20 @@
  * @module
  */
 
-import { base64UrlToBytes, bytesToBase64Url } from "./protocol.ts";
+import {
+  base64UrlToBytes,
+  bytesToBase64Url,
+  isPrivateOrTailscaleHost,
+} from "./protocol.ts";
 
-export type SignalingKind = "offer" | "answer" | "ice" | "bye" | "ping";
+export type SignalingKind =
+  | "offer"
+  | "answer"
+  | "ice"
+  | "bye"
+  | "ping"
+  | "rpc_req"
+  | "rpc_res";
 
 export interface EncryptedSignalingEnvelope {
   v: 1;
@@ -25,21 +36,39 @@ export interface EncryptedSignalingEnvelope {
   sentAt: number;
 }
 
-/** Validate a signaling relay WebSocket URL (`wss://` everywhere, or `ws://` on LAN/localhost). */
+/** Validate a signaling relay WebSocket URL (`wss://` everywhere, or `ws://` on private LAN/Tailscale/localhost). */
 export function isValidRelayUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl.trim());
     if (u.protocol === "wss:") return true;
     if (u.protocol === "ws:") {
-      const h = u.hostname.toLowerCase();
-      return h === "localhost" || h === "127.0.0.1" ||
-        h.startsWith("192.168.") ||
-        h.startsWith("10.") || h.endsWith(".local") || h.endsWith(".ts.net");
+      return isPrivateOrTailscaleHost(u.hostname);
     }
     return false;
   } catch {
     return false;
   }
+}
+
+/** Generate a cryptographically random 256-bit (32-byte) base64url relay E2EE secret. */
+export function generateRelaySecret(): string {
+  return bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+/** Derive an opaque room identifier via `HMAC-SHA256(relaySecret, "qutty-remote-room-v1")`. */
+export async function deriveRelayRoomId(relaySecret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(relaySecret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, enc.encode("qutty-remote-room-v1")),
+  );
+  return `qutty-${bytesToBase64Url(mac).slice(0, 24)}`;
 }
 
 /** Derive an AES-256-GCM key from the shared pairing secret + room id via HKDF-SHA256. */

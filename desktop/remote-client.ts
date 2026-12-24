@@ -1,17 +1,31 @@
-// HTTP client helpers for Qutty Remote Phase 3 Personal Leader Hub sync and
-// live desktop-to-desktop machine fleet tile inspection & prompting.
+// HTTP + E2EE Relay RPC client helpers for Qutty Remote Phase 3 Personal Leader Hub
+// sync and full multi-machine desktop-to-desktop remote tile control.
 //
-// Strictly honors `isValidRemoteHostUrl` (allows LAN/Tailscale http:// and
-// public https://, rejects plain http:// on public hosts).
+// Strictly honors `isValidRemoteHostUrl` (allows LAN/Tailscale http:// and public https://,
+// rejects plain http:// on public hosts) and `isValidRelayUrl` for E2EE WebSocket relay tunneling.
 
 import { isValidRemoteHostUrl } from "../lib/remote/protocol.ts";
+import {
+  decryptRemoteEnvelope,
+  deriveRemoteSessionKey,
+  type EncryptedSignalingEnvelope,
+  encryptRemoteEnvelope,
+  isValidRelayUrl,
+} from "../lib/remote/webrtc-signaling.ts";
 import type {
   RemotePeerTileSummary,
+  RemoteSpawnTileRequest,
+  RemoteTileActionRequest,
+  RemoteTileApiRequest,
+  RemoteTileSnapshot,
   SyncedWorkspaceBundle,
 } from "../lib/remote/hub-sync.ts";
 import type {
   LeaderSyncResult,
+  PeerTileApiResult,
+  PeerTileSnapshotResult,
   PeerTilesResult,
+  RemoteRelayTransport,
 } from "../lib/agent/tools-client.ts";
 
 function normalizeEndpoint(rawUrl: string): string {
@@ -28,6 +42,258 @@ function authHeaders(bearerToken: string): Record<string, string> {
   return headers;
 }
 
+interface RelayRpcResponseEnvelope {
+  reqId: string;
+  status: number;
+  body: unknown;
+}
+
+/**
+ * End-to-end encrypted WebSocket relay RPC client.
+ * Tunnels `GET`/`POST` JSON requests inside AES-256-GCM `"rpc_req"` envelopes and matches
+ * encrypted `"rpc_res"` replies so remote tile control works across NATs without port forwarding.
+ */
+export class RelayRpcClient {
+  readonly #relayUrl: string;
+  readonly #roomId: string;
+  readonly #relaySecret: string;
+  readonly #peerId: string;
+  readonly #timeoutMs: number;
+  #ws: WebSocket | null = null;
+  #key: CryptoKey | null = null;
+  #pending = new Map<
+    string,
+    {
+      resolve: (res: { status: number; body: Record<string, unknown> }) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  constructor(
+    opts: RemoteRelayTransport & {
+      peerId?: string;
+      timeoutMs?: number;
+    },
+  ) {
+    this.#relayUrl = opts.relayUrl.trim();
+    this.#roomId = opts.roomId.trim();
+    this.#relaySecret = opts.relaySecret.trim();
+    this.#peerId = opts.peerId?.trim() ||
+      `peer-${crypto.randomUUID().slice(0, 8)}`;
+    this.#timeoutMs = opts.timeoutMs ?? 12_000;
+  }
+
+  async connect(): Promise<void> {
+    if (this.#ws && this.#ws.readyState === WebSocket.OPEN && this.#key) return;
+    if (!isValidRelayUrl(this.#relayUrl)) {
+      throw new Error(
+        "Invalid relay URL (must be wss:// or private LAN/Tailscale ws://).",
+      );
+    }
+    if (!this.#roomId || !this.#relaySecret) {
+      throw new Error("relay roomId and relaySecret are required.");
+    }
+    this.#key = await deriveRemoteSessionKey(this.#relaySecret, this.#roomId);
+    const u = new URL(this.#relayUrl);
+    u.searchParams.set("room", this.#roomId);
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const done = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) reject(err);
+        else resolve();
+      };
+      const timer = setTimeout(
+        () => done(new Error("Relay connection timed out.")),
+        Math.min(this.#timeoutMs, 8_000),
+      );
+      try {
+        const ws = new WebSocket(u.toString());
+        this.#ws = ws;
+        ws.onopen = () => done();
+        ws.onmessage = (ev) => {
+          if (typeof ev.data !== "string" || !this.#key) return;
+          void this.#handleIncoming(ev.data, this.#key);
+        };
+        ws.onerror = () => done(new Error("Relay WebSocket error."));
+        ws.onclose = () => {
+          if (this.#ws === ws) this.#ws = null;
+          for (const [id, p] of this.#pending) {
+            clearTimeout(p.timer);
+            p.reject(new Error("Relay connection closed."));
+            this.#pending.delete(id);
+          }
+          done(new Error("Relay connection closed before open."));
+        };
+      } catch (e) {
+        done(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  }
+
+  async #handleIncoming(raw: string, key: CryptoKey): Promise<void> {
+    try {
+      const env = JSON.parse(raw) as EncryptedSignalingEnvelope;
+      if (
+        env?.v !== 1 || env.roomId !== this.#roomId || env.kind !== "rpc_res"
+      ) {
+        return;
+      }
+      if (env.toPeerId && env.toPeerId !== this.#peerId) return;
+      const payload = await decryptRemoteEnvelope<RelayRpcResponseEnvelope>(
+        env,
+        key,
+      );
+      const pending = this.#pending.get(payload.reqId);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      this.#pending.delete(payload.reqId);
+      const bodyObj = payload.body && typeof payload.body === "object"
+        ? payload.body as Record<string, unknown>
+        : {};
+      pending.resolve({ status: payload.status, body: bodyObj });
+    } catch {
+      // Ignore undecryptable or foreign envelopes.
+    }
+  }
+
+  async request(opts: {
+    method: "GET" | "POST";
+    path: string;
+    bearerToken: string;
+    body?: unknown;
+  }): Promise<{ status: number; body: Record<string, unknown> }> {
+    await this.connect();
+    if (!this.#ws || this.#ws.readyState !== WebSocket.OPEN || !this.#key) {
+      throw new Error("Relay is not connected.");
+    }
+    const reqId = `rpc-${crypto.randomUUID().slice(0, 12)}`;
+    const env = await encryptRemoteEnvelope({
+      key: this.#key,
+      roomId: this.#roomId,
+      fromPeerId: this.#peerId,
+      kind: "rpc_req",
+      payload: {
+        reqId,
+        method: opts.method,
+        path: opts.path,
+        bearerToken: opts.bearerToken,
+        ...(opts.body !== undefined ? { body: opts.body } : {}),
+      },
+    });
+    return await new Promise<{ status: number; body: Record<string, unknown> }>(
+      (resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.#pending.delete(reqId);
+          reject(new Error(`Relay RPC timed out (${opts.path})`));
+        }, this.#timeoutMs);
+        this.#pending.set(reqId, { resolve, reject, timer });
+        try {
+          this.#ws!.send(JSON.stringify(env));
+        } catch (e) {
+          clearTimeout(timer);
+          this.#pending.delete(reqId);
+          reject(e instanceof Error ? e : new Error(String(e)));
+        }
+      },
+    );
+  }
+
+  close(): void {
+    for (const [, p] of this.#pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error("Relay client closed."));
+    }
+    this.#pending.clear();
+    const ws = this.#ws;
+    this.#ws = null;
+    this.#key = null;
+    if (ws) {
+      try {
+        ws.close();
+      } catch { /* ignore */ }
+    }
+  }
+}
+
+interface PeerTransportOpts {
+  peerUrl: string;
+  bearerToken: string;
+  allowLanHttp?: boolean;
+  fetchImpl?: typeof fetch;
+  relay?: RemoteRelayTransport;
+}
+
+async function peerJsonRequest(opts: {
+  url: string;
+  path: string;
+  method: "GET" | "POST";
+  bearerToken: string;
+  body?: unknown;
+  allowLanHttp?: boolean;
+  fetchImpl?: typeof fetch;
+  relay?: RemoteRelayTransport;
+  timeoutMs?: number;
+}): Promise<
+  { ok: true; status: number; body: Record<string, unknown> } | {
+    ok: false;
+    error: string;
+  }
+> {
+  if (opts.relay?.relayUrl?.trim()) {
+    const client = new RelayRpcClient({
+      ...opts.relay,
+      timeoutMs: opts.timeoutMs ?? 12_000,
+    });
+    try {
+      const res = await client.request({
+        method: opts.method,
+        path: opts.path,
+        bearerToken: opts.bearerToken,
+        ...(opts.body !== undefined ? { body: opts.body } : {}),
+      });
+      return { ok: true, status: res.status, body: res.body };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      client.close();
+    }
+  }
+  const base = normalizeEndpoint(opts.url);
+  if (!isValidRemoteHostUrl(base, opts.allowLanHttp ?? true)) {
+    return {
+      ok: false,
+      error:
+        "Invalid peer URL (must be https:// or a private LAN/Tailscale http:// host).",
+    };
+  }
+  const doFetch = opts.fetchImpl ?? fetch;
+  try {
+    const res = await doFetch(`${base}${opts.path}`, {
+      method: opts.method,
+      headers: authHeaders(opts.bearerToken),
+      ...(opts.method === "POST" && opts.body !== undefined
+        ? { body: JSON.stringify(opts.body) }
+        : {}),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
+    });
+    const body = await res.json().catch(() => ({})) as Record<string, unknown>;
+    return { ok: true, status: res.status, body };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 /** Synchronize a local workspace bundle against a Personal Leader Hub (`POST /api/hub/sync`). */
 export async function syncWithLeaderHub(opts: {
   leaderUrl: string;
@@ -35,126 +301,188 @@ export async function syncWithLeaderHub(opts: {
   localBundle: SyncedWorkspaceBundle;
   allowLanHttp?: boolean;
   fetchImpl?: typeof fetch;
+  relay?: RemoteRelayTransport;
 }): Promise<LeaderSyncResult> {
-  const base = normalizeEndpoint(opts.leaderUrl);
-  if (!isValidRemoteHostUrl(base, opts.allowLanHttp ?? true)) {
+  const res = await peerJsonRequest({
+    url: opts.leaderUrl,
+    path: "/api/hub/sync",
+    method: "POST",
+    bearerToken: opts.bearerToken,
+    body: { bundle: opts.localBundle },
+    allowLanHttp: opts.allowLanHttp,
+    fetchImpl: opts.fetchImpl,
+    relay: opts.relay,
+  });
+  if (!res.ok) return { ok: false, error: res.error };
+  if (res.status < 200 || res.status >= 300 || res.body.ok !== true) {
     return {
       ok: false,
-      error:
-        "Invalid Leader Hub URL (must be https:// or a private LAN/Tailscale http:// host).",
+      error: typeof res.body.error === "string"
+        ? res.body.error
+        : `Leader sync failed (HTTP ${res.status})`,
     };
   }
-  const doFetch = opts.fetchImpl ?? fetch;
-  try {
-    const res = await doFetch(`${base}/api/hub/sync`, {
-      method: "POST",
-      headers: authHeaders(opts.bearerToken),
-      body: JSON.stringify({ bundle: opts.localBundle }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const body = await res.json().catch(() => ({})) as Record<string, unknown>;
-    if (!res.ok || body.ok !== true) {
-      return {
-        ok: false,
-        error: typeof body.error === "string"
-          ? body.error
-          : `Leader sync failed (HTTP ${res.status})`,
-      };
-    }
-    return {
-      ok: true,
-      bundle: body.bundle as SyncedWorkspaceBundle,
-      ...(body.winner === "local" || body.winner === "incoming"
-        ? { winner: body.winner }
-        : {}),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
+  return {
+    ok: true,
+    bundle: res.body.bundle as SyncedWorkspaceBundle,
+    ...(res.body.winner === "local" || res.body.winner === "incoming"
+      ? { winner: res.body.winner }
+      : {}),
+  };
 }
 
 /** Fetch live tile summaries from a paired peer machine (`GET /api/hub/tiles`). */
-export async function fetchPeerTiles(opts: {
-  peerUrl: string;
-  bearerToken: string;
-  allowLanHttp?: boolean;
-  fetchImpl?: typeof fetch;
-}): Promise<PeerTilesResult> {
-  const base = normalizeEndpoint(opts.peerUrl);
-  if (!isValidRemoteHostUrl(base, opts.allowLanHttp ?? true)) {
-    return { ok: false, error: "Invalid peer URL." };
-  }
-  const doFetch = opts.fetchImpl ?? fetch;
-  try {
-    const res = await doFetch(`${base}/api/hub/tiles`, {
-      method: "GET",
-      headers: authHeaders(opts.bearerToken),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const body = await res.json().catch(() => ({})) as Record<string, unknown>;
-    if (!res.ok || body.ok !== true) {
-      return {
-        ok: false,
-        error: typeof body.error === "string"
-          ? body.error
-          : `Peer tiles request failed (HTTP ${res.status})`,
-      };
-    }
-    return {
-      ok: true,
-      machineName: typeof body.machineName === "string"
-        ? body.machineName
-        : undefined,
-      tiles: Array.isArray(body.tiles)
-        ? body.tiles as RemotePeerTileSummary[]
-        : [],
-    };
-  } catch (err) {
+export async function fetchPeerTiles(
+  opts: PeerTransportOpts,
+): Promise<PeerTilesResult> {
+  const res = await peerJsonRequest({
+    url: opts.peerUrl,
+    path: "/api/hub/tiles",
+    method: "GET",
+    bearerToken: opts.bearerToken,
+    allowLanHttp: opts.allowLanHttp,
+    fetchImpl: opts.fetchImpl,
+    relay: opts.relay,
+    timeoutMs: 10_000,
+  });
+  if (!res.ok) return { ok: false, error: res.error };
+  if (res.status < 200 || res.status >= 300 || res.body.ok !== true) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: typeof res.body.error === "string"
+        ? res.body.error
+        : `Peer tiles request failed (HTTP ${res.status})`,
     };
   }
+  return {
+    ok: true,
+    machineName: typeof res.body.machineName === "string"
+      ? res.body.machineName
+      : undefined,
+    tiles: Array.isArray(res.body.tiles)
+      ? res.body.tiles as RemotePeerTileSummary[]
+      : [],
+  };
+}
+
+async function peerActionPost(
+  opts: PeerTransportOpts,
+  path: string,
+  body: unknown,
+  label: string,
+): Promise<
+  { ok: true; body: Record<string, unknown> } | {
+    ok: false;
+    error: string;
+  }
+> {
+  const res = await peerJsonRequest({
+    url: opts.peerUrl,
+    path,
+    method: "POST",
+    bearerToken: opts.bearerToken,
+    body,
+    allowLanHttp: opts.allowLanHttp,
+    fetchImpl: opts.fetchImpl,
+    relay: opts.relay,
+  });
+  if (!res.ok) return { ok: false, error: res.error };
+  if (res.status < 200 || res.status >= 300 || res.body.ok !== true) {
+    return {
+      ok: false,
+      error: typeof res.body.error === "string"
+        ? res.body.error
+        : `${label} failed (HTTP ${res.status})`,
+    };
+  }
+  return { ok: true, body: res.body };
 }
 
 /** Send a prompt to a tile on a paired peer machine (`POST /api/hub/tiles/prompt`). */
-export async function sendPeerTilePrompt(opts: {
-  peerUrl: string;
-  bearerToken: string;
-  tileId: string;
-  text: string;
-  allowLanHttp?: boolean;
-  fetchImpl?: typeof fetch;
-}): Promise<{ ok: boolean; error?: string }> {
-  const base = normalizeEndpoint(opts.peerUrl);
-  if (!isValidRemoteHostUrl(base, opts.allowLanHttp ?? true)) {
-    return { ok: false, error: "Invalid peer URL." };
-  }
-  const doFetch = opts.fetchImpl ?? fetch;
-  try {
-    const res = await doFetch(`${base}/api/hub/tiles/prompt`, {
-      method: "POST",
-      headers: authHeaders(opts.bearerToken),
-      body: JSON.stringify({ tileId: opts.tileId, text: opts.text }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const body = await res.json().catch(() => ({})) as Record<string, unknown>;
-    if (!res.ok || body.ok !== true) {
-      return {
-        ok: false,
-        error: typeof body.error === "string"
-          ? body.error
-          : `Remote prompt failed (HTTP ${res.status})`,
-      };
-    }
-    return { ok: true };
-  } catch (err) {
+export async function sendPeerTilePrompt(
+  opts: PeerTransportOpts & { tileId: string; text: string },
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await peerActionPost(
+    opts,
+    "/api/hub/tiles/prompt",
+    { tileId: opts.tileId, text: opts.text },
+    "Remote prompt",
+  );
+  return res.ok ? { ok: true } : res;
+}
+
+/** Spawn a new tile on a paired peer machine (`POST /api/hub/tiles/spawn`, requires `full` scope). */
+export async function spawnPeerTile(
+  opts: PeerTransportOpts & { request: RemoteSpawnTileRequest },
+): Promise<{ ok: boolean; tileId?: string; error?: string }> {
+  const res = await peerActionPost(
+    opts,
+    "/api/hub/tiles/spawn",
+    opts.request,
+    "Remote spawn",
+  );
+  if (!res.ok) return res;
+  return {
+    ok: true,
+    ...(typeof res.body.tileId === "string" ? { tileId: res.body.tileId } : {}),
+  };
+}
+
+/** Execute a control action on a remote tile (`POST /api/hub/tiles/action`). */
+export async function sendPeerTileAction(
+  opts: PeerTransportOpts & { request: RemoteTileActionRequest },
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await peerActionPost(
+    opts,
+    "/api/hub/tiles/action",
+    opts.request,
+    "Remote tile action",
+  );
+  return res.ok ? { ok: true } : res;
+}
+
+/** Fetch a detailed live snapshot of a remote tile (`GET /api/hub/tiles/:id/snapshot`). */
+export async function fetchPeerTileSnapshot(
+  opts: PeerTransportOpts & { tileId: string },
+): Promise<PeerTileSnapshotResult> {
+  const res = await peerJsonRequest({
+    url: opts.peerUrl,
+    path: `/api/hub/tiles/${encodeURIComponent(opts.tileId)}/snapshot`,
+    method: "GET",
+    bearerToken: opts.bearerToken,
+    allowLanHttp: opts.allowLanHttp,
+    fetchImpl: opts.fetchImpl,
+    relay: opts.relay,
+    timeoutMs: 10_000,
+  });
+  if (!res.ok) return { ok: false, error: res.error };
+  if (res.status < 200 || res.status >= 300 || res.body.ok !== true) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: typeof res.body.error === "string"
+        ? res.body.error
+        : `Tile snapshot failed (HTTP ${res.status})`,
     };
   }
+  return {
+    ok: true,
+    snapshot: res.body.snapshot as RemoteTileSnapshot,
+  };
+}
+
+/** Inspect or invoke a remote machine's Tile API (`POST /api/hub/tiles/api`, requires `full` scope). */
+export async function callPeerTileApi(
+  opts: PeerTransportOpts & { request: RemoteTileApiRequest },
+): Promise<PeerTileApiResult> {
+  const res = await peerActionPost(
+    opts,
+    "/api/hub/tiles/api",
+    opts.request,
+    "Remote Tile API",
+  );
+  if (!res.ok) return res;
+  return {
+    ok: true,
+    ...(res.body.data !== undefined ? { data: res.body.data } : {}),
+  };
 }

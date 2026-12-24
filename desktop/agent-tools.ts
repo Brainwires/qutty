@@ -31,8 +31,12 @@ import {
 import { isValidOpReference } from "../lib/scm/forges.ts";
 import { QuttyRemoteHost } from "./qutty-remote.ts";
 import {
+  callPeerTileApi,
   fetchPeerTiles,
+  fetchPeerTileSnapshot,
+  sendPeerTileAction,
   sendPeerTilePrompt,
+  spawnPeerTile,
   syncWithLeaderHub,
 } from "./remote-client.ts";
 import { sharedRagStore } from "./rag.ts";
@@ -71,7 +75,12 @@ import type {
   RemoteHostStatus,
   RemotePermissionScope,
 } from "../lib/remote/protocol.ts";
-import type { SyncedWorkspaceBundle } from "../lib/remote/hub-sync.ts";
+import type {
+  RemoteSpawnTileRequest,
+  RemoteTileActionRequest,
+  RemoteTileApiRequest,
+  SyncedWorkspaceBundle,
+} from "../lib/remote/hub-sync.ts";
 import type { EnvMcpServer } from "../lib/agent/env-mcp.ts";
 import type {
   McpAuditEntry,
@@ -94,8 +103,11 @@ import type {
   LeaderSyncResult,
   McpHarnessSyncReport,
   OsDaemonStatus,
+  PeerTileApiResult,
+  PeerTileSnapshotResult,
   PeerTilesResult,
   RagStatsSummary,
+  RemoteRelayTransport,
 } from "../lib/agent/tools-client.ts";
 
 const MAX_READ_BYTES = 128 * 1024;
@@ -283,7 +295,7 @@ async function removeFileViaCmd(path: string): Promise<void> {
 export class AgentToolsService {
   #checkpoints = new Map<string, TurnGitCheckpoint[]>();
   #keepAwakeChild: Deno.ChildProcess | null = null;
-  readonly remoteHost = new QuttyRemoteHost();
+  readonly remoteHost = new QuttyRemoteHost({ requireSasConfirmation: true });
   readonly scheduler = new QuttyBackgroundScheduler();
 
   async discover(cwd: string): Promise<AgentProjectTools> {
@@ -791,31 +803,59 @@ const remoteBundleInput = objectSchema<{ bundle: SyncedWorkspaceBundle }>(
   },
 );
 
+function parseOptionalRelay(
+  raw: unknown,
+): RemoteRelayTransport | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const relayUrl = typeof r.relayUrl === "string" ? r.relayUrl.trim() : "";
+  const roomId = typeof r.roomId === "string" ? r.roomId.trim() : "";
+  const relaySecret = typeof r.relaySecret === "string"
+    ? r.relaySecret.trim()
+    : "";
+  if (!relayUrl || !roomId || !relaySecret) return undefined;
+  return {
+    relayUrl: relayUrl.slice(0, 512),
+    roomId: roomId.slice(0, 128),
+    relaySecret: relaySecret.slice(0, 256),
+  };
+}
+
 const remoteSyncLeaderInput = objectSchema<{
   leaderUrl: string;
   bearerToken: string;
   localBundle: SyncedWorkspaceBundle;
   allowLanHttp?: boolean;
-}>((v, issues) => ({
-  leaderUrl: str(v, "leaderUrl", issues, 512),
-  bearerToken: typeof v.bearerToken === "string"
-    ? v.bearerToken.slice(0, 256)
-    : "",
-  localBundle: v.localBundle as SyncedWorkspaceBundle,
-  allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
-}));
+  relay?: RemoteRelayTransport;
+}>((v, issues) => {
+  const relay = parseOptionalRelay(v.relay);
+  return {
+    leaderUrl: str(v, "leaderUrl", issues, 512),
+    bearerToken: typeof v.bearerToken === "string"
+      ? v.bearerToken.slice(0, 256)
+      : "",
+    localBundle: v.localBundle as SyncedWorkspaceBundle,
+    allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+    ...(relay ? { relay } : {}),
+  };
+});
 
 const remotePeerTilesInput = objectSchema<{
   peerUrl: string;
   bearerToken: string;
   allowLanHttp?: boolean;
-}>((v, issues) => ({
-  peerUrl: str(v, "peerUrl", issues, 512),
-  bearerToken: typeof v.bearerToken === "string"
-    ? v.bearerToken.slice(0, 256)
-    : "",
-  allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
-}));
+  relay?: RemoteRelayTransport;
+}>((v, issues) => {
+  const relay = parseOptionalRelay(v.relay);
+  return {
+    peerUrl: typeof v.peerUrl === "string" ? v.peerUrl.slice(0, 512) : "",
+    bearerToken: typeof v.bearerToken === "string"
+      ? v.bearerToken.slice(0, 256)
+      : "",
+    allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+    ...(relay ? { relay } : {}),
+  };
+});
 
 const remotePeerPromptInput = objectSchema<{
   peerUrl: string;
@@ -823,15 +863,174 @@ const remotePeerPromptInput = objectSchema<{
   tileId: string;
   text: string;
   allowLanHttp?: boolean;
-}>((v, issues) => ({
-  peerUrl: str(v, "peerUrl", issues, 512),
-  bearerToken: typeof v.bearerToken === "string"
-    ? v.bearerToken.slice(0, 256)
-    : "",
-  tileId: str(v, "tileId", issues, 128),
-  text: str(v, "text", issues, 16_000),
-  allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
-}));
+  relay?: RemoteRelayTransport;
+}>((v, issues) => {
+  const relay = parseOptionalRelay(v.relay);
+  return {
+    peerUrl: typeof v.peerUrl === "string" ? v.peerUrl.slice(0, 512) : "",
+    bearerToken: typeof v.bearerToken === "string"
+      ? v.bearerToken.slice(0, 256)
+      : "",
+    tileId: str(v, "tileId", issues, 128),
+    text: str(v, "text", issues, 16_000),
+    allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+    ...(relay ? { relay } : {}),
+  };
+});
+
+const remotePeerSpawnInput = objectSchema<{
+  peerUrl: string;
+  bearerToken: string;
+  request: RemoteSpawnTileRequest;
+  allowLanHttp?: boolean;
+  relay?: RemoteRelayTransport;
+}>((v, issues) => {
+  const relay = parseOptionalRelay(v.relay);
+  const reqObj =
+    (v.request && typeof v.request === "object" ? v.request : {}) as Record<
+      string,
+      unknown
+    >;
+  const kind = reqObj.kind === "coding" || reqObj.kind === "web" ||
+      reqObj.kind === "editor"
+    ? reqObj.kind
+    : "terminal";
+  return {
+    peerUrl: typeof v.peerUrl === "string" ? v.peerUrl.slice(0, 512) : "",
+    bearerToken: typeof v.bearerToken === "string"
+      ? v.bearerToken.slice(0, 256)
+      : "",
+    request: {
+      kind,
+      ...(typeof reqObj.cwd === "string" && reqObj.cwd.trim()
+        ? { cwd: reqObj.cwd.trim().slice(0, 1024) }
+        : {}),
+      ...(typeof reqObj.harness === "string" && reqObj.harness.trim()
+        ? { harness: reqObj.harness.trim().slice(0, 64) }
+        : {}),
+      ...(typeof reqObj.model === "string" && reqObj.model.trim()
+        ? { model: reqObj.model.trim().slice(0, 128) }
+        : {}),
+      ...(typeof reqObj.command === "string" && reqObj.command.trim()
+        ? { command: reqObj.command.slice(0, 4096) }
+        : {}),
+      ...(typeof reqObj.profile === "string" && reqObj.profile.trim()
+        ? { profile: reqObj.profile.trim().slice(0, 128) }
+        : {}),
+      ...(typeof reqObj.url === "string" && reqObj.url.trim()
+        ? { url: reqObj.url.trim().slice(0, 2048) }
+        : {}),
+      ...(typeof reqObj.filePath === "string" && reqObj.filePath.trim()
+        ? { filePath: reqObj.filePath.trim().slice(0, 1024) }
+        : {}),
+    },
+    allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+    ...(relay ? { relay } : {}),
+  };
+});
+
+const remotePeerActionInput = objectSchema<{
+  peerUrl: string;
+  bearerToken: string;
+  request: RemoteTileActionRequest;
+  allowLanHttp?: boolean;
+  relay?: RemoteRelayTransport;
+}>((v, issues) => {
+  const relay = parseOptionalRelay(v.relay);
+  const reqObj =
+    (v.request && typeof v.request === "object" ? v.request : {}) as Record<
+      string,
+      unknown
+    >;
+  const tileId = typeof reqObj.tileId === "string" ? reqObj.tileId.trim() : "";
+  const action = typeof reqObj.action === "string" ? reqObj.action.trim() : "";
+  if (!tileId) {
+    issues.push({ path: ["request", "tileId"], message: "required" });
+  }
+  if (!action) {
+    issues.push({ path: ["request", "action"], message: "required" });
+  }
+  return {
+    peerUrl: typeof v.peerUrl === "string" ? v.peerUrl.slice(0, 512) : "",
+    bearerToken: typeof v.bearerToken === "string"
+      ? v.bearerToken.slice(0, 256)
+      : "",
+    request: {
+      tileId: tileId.slice(0, 128),
+      action: action as RemoteTileActionRequest["action"],
+      ...(typeof reqObj.text === "string"
+        ? { text: reqObj.text.slice(0, 32_768) }
+        : {}),
+      ...(typeof reqObj.requestId === "string" && reqObj.requestId.trim()
+        ? { requestId: reqObj.requestId.trim().slice(0, 128) }
+        : {}),
+      ...(reqObj.always === true ? { always: true } : {}),
+      ...(typeof reqObj.note === "string" && reqObj.note.trim()
+        ? { note: reqObj.note.trim().slice(0, 512) }
+        : {}),
+    },
+    allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+    ...(relay ? { relay } : {}),
+  };
+});
+
+const remotePeerSnapshotInput = objectSchema<{
+  peerUrl: string;
+  bearerToken: string;
+  tileId: string;
+  allowLanHttp?: boolean;
+  relay?: RemoteRelayTransport;
+}>((v, issues) => {
+  const relay = parseOptionalRelay(v.relay);
+  return {
+    peerUrl: typeof v.peerUrl === "string" ? v.peerUrl.slice(0, 512) : "",
+    bearerToken: typeof v.bearerToken === "string"
+      ? v.bearerToken.slice(0, 256)
+      : "",
+    tileId: str(v, "tileId", issues, 128),
+    allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+    ...(relay ? { relay } : {}),
+  };
+});
+
+const remotePeerTileApiInput = objectSchema<{
+  peerUrl: string;
+  bearerToken: string;
+  request: RemoteTileApiRequest;
+  allowLanHttp?: boolean;
+  relay?: RemoteRelayTransport;
+}>((v, issues) => {
+  const relay = parseOptionalRelay(v.relay);
+  const reqObj =
+    (v.request && typeof v.request === "object" ? v.request : {}) as Record<
+      string,
+      unknown
+    >;
+  const op = reqObj.op === "inspect" || reqObj.op === "call"
+    ? reqObj.op
+    : "list";
+  return {
+    peerUrl: typeof v.peerUrl === "string" ? v.peerUrl.slice(0, 512) : "",
+    bearerToken: typeof v.bearerToken === "string"
+      ? v.bearerToken.slice(0, 256)
+      : "",
+    request: {
+      op,
+      ...(typeof reqObj.tileId === "string" && reqObj.tileId.trim()
+        ? { tileId: reqObj.tileId.trim().slice(0, 128) }
+        : {}),
+      ...(typeof reqObj.method === "string" && reqObj.method.trim()
+        ? { method: reqObj.method.trim().slice(0, 128) }
+        : {}),
+      ...(reqObj.params && typeof reqObj.params === "object" &&
+          !Array.isArray(reqObj.params)
+        ? { params: reqObj.params as Record<string, unknown> }
+        : {}),
+    },
+    allowLanHttp: optBool(v, "allowLanHttp", issues) ?? true,
+    ...(relay ? { relay } : {}),
+  };
+});
 
 const ragListInput = objectSchema<{ workspace?: string }>((v) => ({
   ...(typeof v.workspace === "string" && v.workspace.trim()
@@ -1036,6 +1235,20 @@ export default defineDesktopExtension({
           (args as { deviceId: string }).deviceId,
         ),
     },
+    remoteHostConfirmDevice: {
+      input: remoteRevokeInput,
+      handler: (args: unknown): RemoteHostStatus =>
+        service.remoteHost.confirmPendingDevice(
+          (args as { deviceId: string }).deviceId,
+        ),
+    },
+    remoteHostRejectDevice: {
+      input: remoteRevokeInput,
+      handler: (args: unknown): RemoteHostStatus =>
+        service.remoteHost.rejectPendingDevice(
+          (args as { deviceId: string }).deviceId,
+        ),
+    },
     remoteHostConnectRelay: {
       input: remoteConnectRelayInput,
       handler: (args: unknown): Promise<RemoteHostStatus> =>
@@ -1065,6 +1278,7 @@ export default defineDesktopExtension({
             bearerToken: string;
             localBundle: SyncedWorkspaceBundle;
             allowLanHttp?: boolean;
+            relay?: RemoteRelayTransport;
           },
         ),
     },
@@ -1076,6 +1290,7 @@ export default defineDesktopExtension({
             peerUrl: string;
             bearerToken: string;
             allowLanHttp?: boolean;
+            relay?: RemoteRelayTransport;
           },
         ),
     },
@@ -1089,6 +1304,61 @@ export default defineDesktopExtension({
             tileId: string;
             text: string;
             allowLanHttp?: boolean;
+            relay?: RemoteRelayTransport;
+          },
+        ),
+    },
+    remoteSpawnPeerTile: {
+      input: remotePeerSpawnInput,
+      handler: (
+        args: unknown,
+      ): Promise<{ ok: boolean; tileId?: string; error?: string }> =>
+        spawnPeerTile(
+          args as {
+            peerUrl: string;
+            bearerToken: string;
+            request: RemoteSpawnTileRequest;
+            allowLanHttp?: boolean;
+            relay?: RemoteRelayTransport;
+          },
+        ),
+    },
+    remotePeerTileAction: {
+      input: remotePeerActionInput,
+      handler: (args: unknown): Promise<{ ok: boolean; error?: string }> =>
+        sendPeerTileAction(
+          args as {
+            peerUrl: string;
+            bearerToken: string;
+            request: RemoteTileActionRequest;
+            allowLanHttp?: boolean;
+            relay?: RemoteRelayTransport;
+          },
+        ),
+    },
+    remotePeerTileSnapshot: {
+      input: remotePeerSnapshotInput,
+      handler: (args: unknown): Promise<PeerTileSnapshotResult> =>
+        fetchPeerTileSnapshot(
+          args as {
+            peerUrl: string;
+            bearerToken: string;
+            tileId: string;
+            allowLanHttp?: boolean;
+            relay?: RemoteRelayTransport;
+          },
+        ),
+    },
+    remotePeerTileApi: {
+      input: remotePeerTileApiInput,
+      handler: (args: unknown): Promise<PeerTileApiResult> =>
+        callPeerTileApi(
+          args as {
+            peerUrl: string;
+            bearerToken: string;
+            request: RemoteTileApiRequest;
+            allowLanHttp?: boolean;
+            relay?: RemoteRelayTransport;
           },
         ),
     },
