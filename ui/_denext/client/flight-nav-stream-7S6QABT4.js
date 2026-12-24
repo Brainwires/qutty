@@ -1,0 +1,5 @@
+import"./chunk-4C666HHU.js";async function g(p,w){let y=p.body.pipeThrough(new TextDecoderStream).getReader(),c=new Map,l=e=>{let t=c.get(e);if(!t){let n,o,s=new Promise((m,h)=>(n=m,o=h));s.catch(()=>{}),c.set(e,t={promise:s,resolve:n,reject:o})}return t},a=e=>{if(Array.isArray(e))return e.map(a);if(e===null||typeof e!="object")return e;let t=e;if(t.$==="vh"&&typeof t.r=="string")return l(t.r).promise;let n={};for(let o in t)o!=="__proto__"&&(n[o]=a(t[o]));return n},u=async e=>{if(e.trim()==="")return;let{v:t,x:n}=JSON.parse(e),s=(await w({$:"h",t:"i",p:{v:a(n)},c:[]})).props.v;s?.__dnxAwaitError===!0?l(t).reject(new Error(s.message)):l(t).resolve(s)},r="",f=!1,d=async()=>{let e=await y.read();e.done?f=!0:r+=e.value};for(;!f&&!r.includes(`
+`);)await d();let i=r.indexOf(`
+`),v=i<0?r:r.slice(0,i);return r=i<0?"":r.slice(i+1),(async()=>{try{for(;;){for(let e=r.indexOf(`
+`);e>=0;e=r.indexOf(`
+`)){let t=r.slice(0,e);r=r.slice(e+1),await u(t)}if(f)break;await d()}await u(r)}catch{}for(let e of c.values())e.reject(new Error("denext: a deferred value of this navigation never arrived"))})(),{body:v,fill:a}}export{g as openNavStream};

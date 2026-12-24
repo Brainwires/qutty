@@ -1,0 +1,1 @@
+import{a,b,c,d,e,f,g,h,i,j,k,l}from"./chunk-SEBIDZMJ.js";import"./chunk-4C666HHU.js";export{b as EVENTS_PATH,d as MAX_RPC_BODY_BYTES,a as RPC_PATH,c as TOKEN_HEADER,g as desktopError,i as desktopRpc,h as hasDesktopBridge,f as isDesktopBridgeError,j as onDesktopStreamOpen,l as resetDesktopBridgeForTesting,e as setDesktopStreamTimingForTesting,k as subscribeDesktopEvent};

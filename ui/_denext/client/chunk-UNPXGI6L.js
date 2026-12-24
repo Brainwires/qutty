@@ -1,0 +1,1 @@
+var o=null;function s(){return o}var e=[];function a(){if(e.length===0)return e;let t=e;return e=[],t}var r=0;function f(){return String(r++)}var i=null;function T(t){i=t}function R(t){l=u.__dnxRoot=t}var p=null;function b(t){p=t}var l=null,u=globalThis;export{s as a,a as b,f as c,i as d,T as e,R as f,p as g,b as h,l as i,u as j};
