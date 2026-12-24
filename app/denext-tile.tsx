@@ -1,6 +1,7 @@
 // Built-in Denext IDE workbench tile rendered inside Qutty's TileCluster.
 
 import { useCallback, useEffect, useMemo, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { DenextBackend } from "../lib/denext/demo.ts";
 import {
   type DenextProjectSummary,
@@ -56,6 +57,8 @@ export function DenextBody(props: {
   id: string;
   tile: DenextTile;
   hooks: DenextTileHooks;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const [tab, setTab] = useState<DenextTileTab>(props.tile.tab ?? "routes");
   const [cwdInput, setCwdInput] = useState(props.tile.cwd ?? "");
@@ -158,68 +161,73 @@ export function DenextBody(props: {
 
   return (
     <div class="denext-tile-body" data-testid="denext-tile-body">
-      <div class="denext-toolbar">
-        <form
-          class="denext-cwd-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            applyCwd(cwdInput);
-          }}
-        >
-          <input
-            type="text"
-            class="denext-cwd-input"
-            data-testid="denext-cwd-input"
-            placeholder="/path/to/denext-app"
-            value={cwdInput}
-            onInput={(e) =>
-              setCwdInput((e.currentTarget as HTMLInputElement).value)}
-          />
-          <button type="submit" class="denext-btn">
-            Load
-          </button>
-          {props.hooks.pickFolder && (
-            <button
-              type="button"
-              class="denext-btn"
-              data-testid="denext-browse-btn"
-              disabled={picking}
-              onClick={() => void browseFolder()}
-            >
-              {picking ? "…" : "Browse…"}
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="denext-toolbar">
+          <form
+            class="denext-cwd-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              applyCwd(cwdInput);
+            }}
+          >
+            <input
+              type="text"
+              class="denext-cwd-input"
+              data-testid="denext-cwd-input"
+              placeholder="/path/to/denext-app"
+              value={cwdInput}
+              onInput={(e) =>
+                setCwdInput((e.currentTarget as HTMLInputElement).value)}
+            />
+            <button type="submit" class="denext-btn">
+              Load
             </button>
+            {props.hooks.pickFolder && (
+              <button
+                type="button"
+                class="denext-btn"
+                data-testid="denext-browse-btn"
+                disabled={picking}
+                onClick={() => void browseFolder()}
+              >
+                {picking ? "…" : "Browse…"}
+              </button>
+            )}
+          </form>
+
+          {summary?.config.denextVersion && (
+            <span
+              class="denext-pill denext-pill-version"
+              data-testid="denext-version-pill"
+              title="Detected Denext package version"
+            >
+              Denext {summary.config.denextVersion}
+            </span>
           )}
-        </form>
+          {summary?.config.runtimeVersion && (
+            <span
+              class="denext-pill"
+              title="Pinned Denext desktop runtime version"
+            >
+              RT {summary.config.runtimeVersion}
+            </span>
+          )}
 
-        {summary?.config.denextVersion && (
-          <span
-            class="denext-pill denext-pill-version"
-            data-testid="denext-version-pill"
-            title="Detected Denext package version"
+          <span class="denext-spacer" />
+
+          <button
+            type="button"
+            class="denext-btn"
+            disabled={!projectCwd || loading}
+            onClick={() => void inspect(projectCwd)}
           >
-            Denext {summary.config.denextVersion}
-          </span>
-        )}
-        {summary?.config.runtimeVersion && (
-          <span
-            class="denext-pill"
-            title="Pinned Denext desktop runtime version"
-          >
-            RT {summary.config.runtimeVersion}
-          </span>
-        )}
-
-        <span class="denext-spacer" />
-
-        <button
-          type="button"
-          class="denext-btn"
-          disabled={!projectCwd || loading}
-          onClick={() => void inspect(projectCwd)}
-        >
-          {loading ? "Scanning…" : "Refresh"}
-        </button>
-      </div>
+            {loading ? "Scanning…" : "Refresh"}
+          </button>
+        </div>
+      </TileToolbarPortal>
 
       {summary?.detected && (
         <div class="denext-quickbar" data-testid="denext-quickbar">

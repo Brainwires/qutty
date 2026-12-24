@@ -8,6 +8,7 @@ import { assert, assertEquals } from "@std/assert";
 import { type App, suite, waitFor } from "./harness.ts";
 
 const TILE = "[data-testid=tile][data-scm-tile=true]";
+const TOOLBAR = "[data-testid=workspace-toolbar][data-tile-kind=scm]";
 const file = (group: string, path: string) =>
   `${TILE} [data-testid=scm-file][data-group="${group}"][data-path="${path}"]`;
 
@@ -63,7 +64,7 @@ suite("source control", (test) => {
     assertEquals(
       await app.eval(() =>
         document.querySelector(
-          "[data-testid=tile][data-scm-tile=true] [data-testid=scm-repo]",
+          "[data-testid=workspace-toolbar][data-tile-kind=scm] [data-testid=scm-repo]",
         )?.textContent
       ),
       "qutty-demo",
@@ -79,7 +80,10 @@ suite("source control", (test) => {
     );
     assertEquals((await subjects(app))[0], "Merge branch 'feature/greet'");
     assert(
-      (await app.attr(`${TILE} [data-testid=scm-branch]`, "aria-expanded")) ===
+      (await app.attr(
+        `${TOOLBAR} [data-testid=scm-branch]`,
+        "aria-expanded",
+      )) ===
         "false",
     );
   });

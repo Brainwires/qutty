@@ -1,6 +1,7 @@
 // Built-in API Client Tile (REST, GraphQL & WebSocket — Postman/Insomnia/Bruno replacement).
 
 import { useEffect, useMemo, useRef, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { ApiClientBackend } from "../lib/api-client/demo.ts";
 import {
   type ApiAssertionResult,
@@ -53,6 +54,8 @@ export interface ApiClientBodyProps {
   tile: ApiClientTile;
   backend: ApiClientBackend;
   onTileChange?(patch: Partial<ApiClientTile>): void;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }
 
 function loadSaved<T>(key: string, fallback: () => T): T {
@@ -895,67 +898,74 @@ export function ApiClientBody(props: ApiClientBodyProps) {
       </aside>
 
       <div class="api-main">
-        <div class="api-url-bar">
-          <select
-            class="api-select"
-            value={activeReq.mode}
-            onChange={(e) =>
-              updateActive({ mode: e.currentTarget.value as ApiRequestMode })}
-            aria-label="Protocol mode"
-          >
-            <option value="rest">REST</option>
-            <option value="graphql">GraphQL</option>
-            <option value="websocket">WebSocket</option>
-          </select>
-          {activeReq.mode === "rest" && (
+        <TileToolbarPortal
+          host={props.toolbarHost}
+          active={props.toolbarActive}
+        >
+          <div class="api-url-bar">
             <select
               class="api-select"
-              value={activeReq.method}
+              value={activeReq.mode}
               onChange={(e) =>
-                updateActive({ method: e.currentTarget.value as HttpMethod })}
-              aria-label="HTTP method"
+                updateActive({ mode: e.currentTarget.value as ApiRequestMode })}
+              aria-label="Protocol mode"
             >
-              {HTTP_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+              <option value="rest">REST</option>
+              <option value="graphql">GraphQL</option>
+              <option value="websocket">WebSocket</option>
             </select>
-          )}
-          <input
-            type="text"
-            class="api-url-input"
-            value={activeReq.url}
-            placeholder={activeReq.mode === "websocket"
-              ? "ws://127.0.0.1:3000/ws"
-              : "https://api.example.com/v1/items"}
-            onInput={(e) => updateActive({ url: e.currentTarget.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void sendRequest();
-            }}
-            data-testid="api-url-input"
-          />
-          <button
-            type="button"
-            class="btn-primary api-send-btn"
-            disabled={sending}
-            onClick={() => void sendRequest()}
-            data-testid="api-send-btn"
-          >
-            {activeReq.mode === "websocket"
-              ? wsState === "open" ? "Disconnect" : "Connect"
-              : sending
-              ? "Sending…"
-              : "Send"}
-          </button>
-          {activeReq.mode !== "websocket" && (
+            {activeReq.mode === "rest" && (
+              <select
+                class="api-select"
+                value={activeReq.method}
+                onChange={(e) =>
+                  updateActive({ method: e.currentTarget.value as HttpMethod })}
+                aria-label="HTTP method"
+              >
+                {HTTP_METHODS.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            )}
+            <input
+              type="text"
+              class="api-url-input"
+              value={activeReq.url}
+              placeholder={activeReq.mode === "websocket"
+                ? "ws://127.0.0.1:3000/ws"
+                : "https://api.example.com/v1/items"}
+              onInput={(e) => updateActive({ url: e.currentTarget.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void sendRequest();
+              }}
+              data-testid="api-url-input"
+            />
             <button
               type="button"
-              class={`editor-btn${showCodegen ? " is-active" : ""}`}
-              onClick={() => setShowCodegen((v) => !v)}
-              title="Generate curl, fetch, Python, Go, or HTTPie code snippets"
-              data-testid="api-codegen-btn"
+              class="btn-primary api-send-btn"
+              disabled={sending}
+              onClick={() => void sendRequest()}
+              data-testid="api-send-btn"
             >
-              Code
+              {activeReq.mode === "websocket"
+                ? wsState === "open" ? "Disconnect" : "Connect"
+                : sending
+                ? "Sending…"
+                : "Send"}
             </button>
-          )}
-        </div>
+            {activeReq.mode !== "websocket" && (
+              <button
+                type="button"
+                class={`editor-btn${showCodegen ? " is-active" : ""}`}
+                onClick={() => setShowCodegen((v) => !v)}
+                title="Generate curl, fetch, Python, Go, or HTTPie code snippets"
+                data-testid="api-codegen-btn"
+              >
+                Code
+              </button>
+            )}
+          </div>
+        </TileToolbarPortal>
 
         <div class="api-name-row">
           <input

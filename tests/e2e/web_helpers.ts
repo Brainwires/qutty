@@ -65,9 +65,9 @@ export async function shows(
   );
 }
 
-/** The workspace-level browser toolbar bound to web tile `id`. */
+/** The workspace-level contextual toolbar bound to web tile `id`. */
 export const webBarSel = (id: string) =>
-  `[data-testid=workspace-web-bar][data-tile-id="${id}"]`;
+  `[data-testid=workspace-toolbar][data-tile-id="${id}"]`;
 
 /** Type `text` into web tile `id`'s address field and press Enter. */
 export async function goTo(app: App, id: string, text: string): Promise<void> {

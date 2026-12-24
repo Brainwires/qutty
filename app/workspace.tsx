@@ -361,7 +361,11 @@ import { hasUnseenContextualTour } from "../lib/tour/steps.ts";
 import { useDockCommands } from "./use-dock-commands.ts";
 import { WorkspacesMenu } from "./workspaces-menu.tsx";
 import { TileCluster } from "./tile-cluster.tsx";
-import { selectActiveBrowserTileId } from "../lib/web/browser-toolbar.ts";
+import { selectFocusedToolbarTile } from "../lib/workspace/tile-toolbar.ts";
+import type {
+  AgentToolbarHooks,
+  TerminalToolbarHooks,
+} from "./tile-toolbar.tsx";
 import { SwitcherBar } from "./switcher-bar.tsx";
 import { SettingsPanel } from "./settings-panel.tsx";
 import {
@@ -537,10 +541,7 @@ function WorkspaceView() {
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [stripEl, setStripEl] = useState<HTMLDivElement | null>(null);
   const [barEl, setBarEl] = useState<HTMLElement | null>(null);
-  const [browserToolbarEl, setBrowserToolbarEl] = useState<
-    HTMLDivElement | null
-  >(null);
-  const lastActiveWebRef = useRef<string | null>(null);
+  const [toolbarEl, setToolbarEl] = useState<HTMLDivElement | null>(null);
 
   const [bounds, setBounds] = useState<Rect>({ x: 0, y: 0, w: 0, h: 0 });
   const [ready, setReady] = useState(false);
@@ -3528,15 +3529,91 @@ function WorkspaceView() {
     () => new Set(view.tiles.map((t) => t.id)),
     [view.tiles],
   );
-  const activeWebTileId = selectActiveBrowserTileId(
+  const activeToolbarTile = selectFocusedToolbarTile(
     state.terminals,
     focusedId,
     visibleTileIds,
-    lastActiveWebRef.current,
   );
-  if (activeWebTileId !== null) {
-    lastActiveWebRef.current = activeWebTileId;
-  }
+  const terminalToolbarHooks = useMemo<TerminalToolbarHooks>(() => ({
+    cwdOf: (id) => {
+      const dir = tileCwds[id];
+      if (!dir) return undefined;
+      return {
+        cwd: dir.cwd,
+        ...(dir.home ? { home: dir.home } : {}),
+        label: proxyFolderName(dir.cwd, dir.home),
+      };
+    },
+    revealPath: (path) => links.revealPath(path),
+    findOpen: (id) => Boolean(termFindOpen[id]),
+    onToggleFind: (id) =>
+      setTermFindOpen((cur) => ({ ...cur, [id]: !cur[id] })),
+    onClear: (id) => managerRef.current?.clear(id),
+    onSplitRight: () => splitFocusedPane("horizontal"),
+    onSplitDown: () => splitFocusedPane("vertical"),
+    broadcastOn: broadcast.on,
+    onToggleBroadcast: broadcast.toggle,
+    inspectorOpen,
+    onToggleInspector: () => setInspectorOpen((v) => !v),
+    zoomOf: tileZoom.zoomOf,
+    onZoomIn: () => tileZoom.runZoom({ kind: "zoom", dir: 1 }),
+    onZoomOut: () => tileZoom.runZoom({ kind: "zoom", dir: -1 }),
+    onZoomReset: tileZoom.resetZoom,
+    onSshFiles: (id) => ssh.browse(id),
+    onSshForwards: (id) => setForwardsFor(id),
+    onSshReconnect: (id) => void managerRef.current?.restart(id),
+    onOpenCoding: (cwd) => {
+      if (cwd) void agentTiles.openCoding({ folder: cwd });
+      else agentsRef.current?.openLaunch();
+    },
+    onOpenEditor: (cwd) =>
+      openEditorTile({ mode: "code", ...(cwd ? { root: cwd } : {}) }),
+    onOpenScm: () => scmTiles.openForFocused(),
+  }), [
+    tileCwds,
+    links,
+    termFindOpen,
+    splitFocusedPane,
+    broadcast.on,
+    broadcast.toggle,
+    inspectorOpen,
+    tileZoom.zoomOf,
+    tileZoom.runZoom,
+    tileZoom.resetZoom,
+    ssh,
+    agentTiles,
+    openEditorTile,
+    scmTiles,
+  ]);
+  const agentToolbarHooks = useMemo<AgentToolbarHooks>(() => ({
+    revealPath: (path) => links.revealPath(path),
+    onModel: (id) => {
+      const btn = document.querySelector<HTMLButtonElement>(
+        `[data-testid="tile"][data-id="${
+          CSS.escape(id)
+        }"] [data-testid="agent-model"]`,
+      );
+      btn?.click();
+    },
+    onOpenSessions: () => setSessionSwitcherMode("switch"),
+    onNewAgent: (cwd) => {
+      if (cwd) void agentTiles.openCoding({ folder: cwd });
+      else agentsRef.current?.openLaunch();
+    },
+    onOpenTerminal: (cwd) => openTile(cwd ? { kind: "shell", cwd } : undefined),
+    onOpenEditor: (cwd) =>
+      openEditorTile({ mode: "code", ...(cwd ? { root: cwd } : {}) }),
+    onOpenScm: () => scmTiles.openForFocused(),
+    onOpenTests: (cwd) =>
+      openTestsTile({ tab: "tests", ...(cwd ? { cwd } : {}) }),
+  }), [
+    links,
+    agentTiles,
+    openTile,
+    openEditorTile,
+    scmTiles,
+    openTestsTile,
+  ]);
   const tileMove = useTileMove({
     manager: ready ? managerRef.current : null,
     moves: ready ? managerRef.current?.backend.session.moves : undefined,
@@ -5629,11 +5706,12 @@ function WorkspaceView() {
       />
       <div class="workspace-stage">
         <div
-          class="workspace-web-bar"
-          ref={setBrowserToolbarEl}
-          data-testid="workspace-web-bar"
-          data-tile-id={activeWebTileId ?? undefined}
-          hidden={!activeWebTileId}
+          class="workspace-toolbar"
+          ref={setToolbarEl}
+          data-testid="workspace-toolbar"
+          data-tile-id={activeToolbarTile?.id ?? undefined}
+          data-tile-kind={activeToolbarTile?.kind ?? undefined}
+          hidden={!activeToolbarTile}
         />
         <div
           class="cluster"
@@ -5692,8 +5770,10 @@ function WorkspaceView() {
               dropTargetId={ssh.dropTarget}
               agentOf={hubTileOf}
               web={webHooks}
-              browserToolbarHost={browserToolbarEl}
-              activeWebTileId={activeWebTileId}
+              toolbarHost={toolbarEl}
+              activeToolbarTileId={activeToolbarTile?.id ?? null}
+              terminalToolbar={terminalToolbarHooks}
+              agentToolbar={agentToolbarHooks}
               agent={agentTiles.hooks}
               scm={scmTiles.hooks}
               rmd={manager

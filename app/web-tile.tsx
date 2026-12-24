@@ -617,7 +617,7 @@ export function navigateWebTile(id: string, url: string): boolean {
 function focusAddressOf(id: string): void {
   const esc = CSS.escape(id);
   const field = document.querySelector<HTMLInputElement>(
-    `[data-testid="workspace-web-bar"][data-tile-id="${esc}"] [data-testid="web-address"]`,
+    `[data-testid="workspace-toolbar"][data-tile-id="${esc}"] [data-testid="web-address"]`,
   ) ?? document.querySelector<HTMLInputElement>(
     `[data-testid="tile"][data-id="${esc}"] [data-testid="web-address"]`,
   );
@@ -643,7 +643,7 @@ export function focusWebTile(id: string): void {
 
 /** Move the keyboard from a control in a web tile's header to the tile's body. */
 export function focusBodyOf(el: Element, tileId?: string): void {
-  const barId = el.closest<HTMLElement>("[data-testid=workspace-web-bar]")
+  const barId = el.closest<HTMLElement>("[data-testid=workspace-toolbar]")
     ?.dataset.tileId;
   const resolvedId = tileId ?? barId;
   const tile = el.closest<HTMLElement>("[data-testid=tile]") ??

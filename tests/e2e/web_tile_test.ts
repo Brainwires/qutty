@@ -153,7 +153,7 @@ suite("web tiles", (test) => {
     });
   });
 
-  test("an unfocused web tile's toolbar acts on the first click (the tile does not move away)", async (app) => {
+  test("contextual workspace toolbar switches with the focused tile and acts on the first click", async (app) => {
     await withPages(async (pages) => {
       const { term, web, url } = await openPageA(app, pages);
       await app.focusChip(term);
@@ -162,9 +162,23 @@ suite("web tiles", (test) => {
         3000,
         "terminal focused",
       );
+      // Focusing a terminal swaps the contextual top bar to the Terminal toolbar.
+      await waitFor(
+        () =>
+          app.exists(
+            `[data-testid=workspace-toolbar][data-tile-id="${term}"][data-tile-kind=terminal] [data-testid=terminal-toolbar]`,
+          ),
+        3000,
+        "terminal contextual toolbar",
+      );
+      // Returning to the web tile swaps the bar back to the Web toolbar, and Reload acts on the first click.
+      await app.focusChip(web);
+      await waitFor(
+        () => app.exists(`${webBarSel(web)} [data-testid=web-reload]`),
+        3000,
+        "web contextual toolbar",
+      );
       const served = pages.hits.filter((p) => p === "/a").length;
-      // Held like a real click: a press that focused the tile first would move it before the
-      // release, and the click would miss Reload.
       await app.slowClick(`${webBarSel(web)} [data-testid=web-reload]`);
       await waitFor(
         () => pages.hits.filter((p) => p === "/a").length === served + 1,

@@ -8,6 +8,7 @@
 // - Markdown Preview (split live preview), Markdown WYSIWYG, and Hex View / Byte Editor
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import {
   detectDefaultMode,
@@ -148,6 +149,10 @@ export interface EditorTileProps {
     suggestedName: string,
     type: string,
   ): Promise<{ name: string; path?: string } | null>;
+  /** Shared workspace contextual toolbar container. */
+  toolbarHost?: HTMLElement | null;
+  /** Whether this tile is currently driving the workspace contextual toolbar. */
+  toolbarActive?: boolean;
 }
 
 interface EditorTab {
@@ -1993,251 +1998,258 @@ export function EditorTileBody(props: EditorTileProps) {
       data-testid="editor-tile"
       onKeyDown={onKeyDown}
     >
-      <div class="editor-toolbar">
-        <button
-          type="button"
-          class={`editor-btn${
-            explorerOpen && sidebarTab === "files" ? " is-active" : ""
-          }`}
-          onClick={() => {
-            if (explorerOpen && sidebarTab === "files") setExplorerOpen(false);
-            else {
-              setExplorerOpen(true);
-              setSidebarTab("files");
-              if (entries.length === 0) void loadDir(dirPath);
-            }
-          }}
-          title="Toggle file explorer"
-        >
-          Files
-        </button>
-
-        <button
-          type="button"
-          class={`editor-btn${
-            explorerOpen && sidebarTab === "search" ? " is-active" : ""
-          }`}
-          onClick={() => {
-            if (explorerOpen && sidebarTab === "search") setExplorerOpen(false);
-            else {
-              setExplorerOpen(true);
-              setSidebarTab("search");
-            }
-          }}
-          title="Find in Files (Cmd/Ctrl+Shift+F)"
-          data-testid="editor-project-search-btn"
-        >
-          Search
-        </button>
-
-        <form class="editor-path-form" onSubmit={onPathSubmit}>
-          <input
-            type="text"
-            class="editor-path-input"
-            value={pathInput}
-            placeholder="/path/to/file.ts"
-            onInput={(e) => setPathInput(e.currentTarget.value)}
-            aria-label="File path"
-          />
-          <button type="submit" class="editor-btn" disabled={loading}>
-            Open
+      <TileToolbarPortal
+        host={props.toolbarHost}
+        active={props.toolbarActive}
+      >
+        <div class="editor-toolbar">
+          <button
+            type="button"
+            class={`editor-btn${
+              explorerOpen && sidebarTab === "files" ? " is-active" : ""
+            }`}
+            onClick={() => {
+              if (explorerOpen && sidebarTab === "files") {
+                setExplorerOpen(false);
+              } else {
+                setExplorerOpen(true);
+                setSidebarTab("files");
+                if (entries.length === 0) void loadDir(dirPath);
+              }
+            }}
+            title="Toggle file explorer"
+          >
+            Files
           </button>
-        </form>
 
-        <button
-          type="button"
-          class="editor-btn"
-          onClick={() => void openOverlay("quick-open")}
-          title="Quick Open file (Cmd/Ctrl+P)"
-          data-testid="editor-quick-open-btn"
-        >
-          ⌘P
-        </button>
+          <button
+            type="button"
+            class={`editor-btn${
+              explorerOpen && sidebarTab === "search" ? " is-active" : ""
+            }`}
+            onClick={() => {
+              if (explorerOpen && sidebarTab === "search") {
+                setExplorerOpen(false);
+              } else {
+                setExplorerOpen(true);
+                setSidebarTab("search");
+              }
+            }}
+            title="Find in Files (Cmd/Ctrl+Shift+F)"
+            data-testid="editor-project-search-btn"
+          >
+            Search
+          </button>
 
-        {mode === "code" && activePath && (
-          <>
-            <button
-              type="button"
-              class="editor-btn"
-              onClick={() => void triggerFindReferences(undefined, true)}
-              title="Go to Definition of symbol under cursor (F12)"
-              data-testid="editor-goto-def-btn"
-            >
-              Def
+          <form class="editor-path-form" onSubmit={onPathSubmit}>
+            <input
+              type="text"
+              class="editor-path-input"
+              value={pathInput}
+              placeholder="/path/to/file.ts"
+              onInput={(e) => setPathInput(e.currentTarget.value)}
+              aria-label="File path"
+            />
+            <button type="submit" class="editor-btn" disabled={loading}>
+              Open
             </button>
-            <button
-              type="button"
-              class={`editor-btn${refsPanel ? " is-active" : ""}`}
-              onClick={() => void triggerFindReferences(undefined, false)}
-              title="Find All References of symbol under cursor (Shift+F12)"
-              data-testid="editor-find-refs-btn"
-            >
-              Refs
-            </button>
-            <button
-              type="button"
-              class="editor-btn"
-              onClick={() => void openOverlay("symbols-file")}
-              title="Go to Symbol in file (Cmd/Ctrl+Shift+O)"
-              data-testid="editor-symbols-btn"
-            >
-              @Sym
-            </button>
-            <button
-              type="button"
-              class={`editor-btn${lspHover ? " is-active" : ""}`}
-              onClick={() => void triggerLspHover()}
-              title="LSP Hover type & docs (Cmd/Ctrl+K)"
-              data-testid="editor-lsp-hover-btn"
-            >
-              Hover
-            </button>
-            <button
-              type="button"
-              class={`editor-btn${lspCompletions ? " is-active" : ""}`}
-              onClick={() => void triggerLspComplete()}
-              title="LSP Autocomplete (Ctrl+Space)"
-              data-testid="editor-lsp-complete-btn"
-            >
-              Cmp
-            </button>
-            <button
-              type="button"
-              class="editor-btn"
-              disabled={formatting}
-              onClick={() => void formatActiveFile()}
-              title="Format document (Shift+Alt+F)"
-              data-testid="editor-format-btn"
-            >
-              {formatting ? "Fmt…" : "Fmt"}
-            </button>
-            <button
-              type="button"
-              class="editor-btn"
-              disabled={formatting}
-              onClick={() => void formatSelection()}
-              title="Format selected range (LSP rangeFormatting or built-in)"
-              data-testid="editor-format-sel-btn"
-            >
-              Fmt Sel
-            </button>
-            <button
-              type="button"
-              class={`editor-btn${splitPath ? " is-active" : ""}`}
-              onClick={toggleSplitBuffer}
-              title="Toggle split editor buffer (Cmd/Ctrl+\)"
-              data-testid="editor-split-btn"
-            >
-              Split
-            </button>
-            {foldRanges.length > 0 && (
+          </form>
+
+          <button
+            type="button"
+            class="editor-btn"
+            onClick={() => void openOverlay("quick-open")}
+            title="Quick Open file (Cmd/Ctrl+P)"
+            data-testid="editor-quick-open-btn"
+          >
+            ⌘P
+          </button>
+
+          {mode === "code" && activePath && (
+            <>
               <button
                 type="button"
-                class={`editor-btn${
-                  activeFoldedSet.size > 0 ? " is-active" : ""
-                }`}
-                onClick={activeFoldedSet.size > 0 ? unfoldAll : foldAll}
-                title={activeFoldedSet.size > 0
-                  ? "Unfold all blocks"
-                  : "Fold all blocks"}
-                data-testid="editor-fold-toggle-btn"
+                class="editor-btn"
+                onClick={() => void triggerFindReferences(undefined, true)}
+                title="Go to Definition of symbol under cursor (F12)"
+                data-testid="editor-goto-def-btn"
               >
-                {activeFoldedSet.size > 0 ? "Unfold" : "Fold"}
+                Def
               </button>
-            )}
-          </>
-        )}
+              <button
+                type="button"
+                class={`editor-btn${refsPanel ? " is-active" : ""}`}
+                onClick={() => void triggerFindReferences(undefined, false)}
+                title="Find All References of symbol under cursor (Shift+F12)"
+                data-testid="editor-find-refs-btn"
+              >
+                Refs
+              </button>
+              <button
+                type="button"
+                class="editor-btn"
+                onClick={() => void openOverlay("symbols-file")}
+                title="Go to Symbol in file (Cmd/Ctrl+Shift+O)"
+                data-testid="editor-symbols-btn"
+              >
+                @Sym
+              </button>
+              <button
+                type="button"
+                class={`editor-btn${lspHover ? " is-active" : ""}`}
+                onClick={() => void triggerLspHover()}
+                title="LSP Hover type & docs (Cmd/Ctrl+K)"
+                data-testid="editor-lsp-hover-btn"
+              >
+                Hover
+              </button>
+              <button
+                type="button"
+                class={`editor-btn${lspCompletions ? " is-active" : ""}`}
+                onClick={() => void triggerLspComplete()}
+                title="LSP Autocomplete (Ctrl+Space)"
+                data-testid="editor-lsp-complete-btn"
+              >
+                Cmp
+              </button>
+              <button
+                type="button"
+                class="editor-btn"
+                disabled={formatting}
+                onClick={() => void formatActiveFile()}
+                title="Format document (Shift+Alt+F)"
+                data-testid="editor-format-btn"
+              >
+                {formatting ? "Fmt…" : "Fmt"}
+              </button>
+              <button
+                type="button"
+                class="editor-btn"
+                disabled={formatting}
+                onClick={() => void formatSelection()}
+                title="Format selected range (LSP rangeFormatting or built-in)"
+                data-testid="editor-format-sel-btn"
+              >
+                Fmt Sel
+              </button>
+              <button
+                type="button"
+                class={`editor-btn${splitPath ? " is-active" : ""}`}
+                onClick={toggleSplitBuffer}
+                title="Toggle split editor buffer (Cmd/Ctrl+\)"
+                data-testid="editor-split-btn"
+              >
+                Split
+              </button>
+              {foldRanges.length > 0 && (
+                <button
+                  type="button"
+                  class={`editor-btn${
+                    activeFoldedSet.size > 0 ? " is-active" : ""
+                  }`}
+                  onClick={activeFoldedSet.size > 0 ? unfoldAll : foldAll}
+                  title={activeFoldedSet.size > 0
+                    ? "Unfold all blocks"
+                    : "Fold all blocks"}
+                  data-testid="editor-fold-toggle-btn"
+                >
+                  {activeFoldedSet.size > 0 ? "Unfold" : "Fold"}
+                </button>
+              )}
+            </>
+          )}
 
-        <div class="editor-modes" role="tablist" aria-label="Editor mode">
+          <div class="editor-modes" role="tablist" aria-label="Editor mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "code"}
+              class={`editor-mode-btn${mode === "code" ? " is-active" : ""}`}
+              onClick={() => switchMode("code")}
+              disabled={binary}
+            >
+              Code
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "markdown-preview"}
+              class={`editor-mode-btn${
+                mode === "markdown-preview" ? " is-active" : ""
+              }`}
+              onClick={() => switchMode("markdown-preview")}
+              disabled={binary}
+            >
+              MD Preview
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "markdown-wysiwyg"}
+              class={`editor-mode-btn${
+                mode === "markdown-wysiwyg" ? " is-active" : ""
+              }`}
+              onClick={() => switchMode("markdown-wysiwyg")}
+              disabled={binary}
+            >
+              MD WYSIWYG
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "hex"}
+              class={`editor-mode-btn${mode === "hex" ? " is-active" : ""}`}
+              onClick={() => switchMode("hex")}
+            >
+              Hex
+            </button>
+          </div>
+
           <button
             type="button"
-            role="tab"
-            aria-selected={mode === "code"}
-            class={`editor-mode-btn${mode === "code" ? " is-active" : ""}`}
-            onClick={() => switchMode("code")}
-            disabled={binary}
+            class="editor-btn"
+            disabled={!activePath && !text}
+            onClick={printActiveDocument}
+            title="Print or Save as PDF (Cmd/Ctrl+Shift+P, or Cmd/Ctrl+P in Preview)"
+            data-testid="editor-print-btn"
           >
-            Code
+            Print
           </button>
+
+          <ShareMenuButton
+            buttonClass="editor-btn"
+            testid="editor-share-btn"
+            getPayload={() => {
+              const title = activePath ? baseName(activePath) : "Document";
+              return {
+                title,
+                text: binary ? activePath : text,
+                html: buildPrintHtml(),
+                ...(activePath ? { filePath: activePath } : {}),
+                fileName: exportHtmlFileName(title),
+              };
+            }}
+            onPrint={printActiveDocument}
+            onRevealPath={props.onRevealPath}
+            onOpenExternal={props.onOpenExternal}
+            onNotice={setNotice}
+          />
+
           <button
             type="button"
-            role="tab"
-            aria-selected={mode === "markdown-preview"}
-            class={`editor-mode-btn${
-              mode === "markdown-preview" ? " is-active" : ""
-            }`}
-            onClick={() => switchMode("markdown-preview")}
-            disabled={binary}
+            class="editor-btn editor-save-btn"
+            disabled={!activeTab || (!dirty && !activeTab.untitled) || saving}
+            onClick={() => void saveFile()}
+            title="Save file (Cmd/Ctrl+S)"
           >
-            MD Preview
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "markdown-wysiwyg"}
-            class={`editor-mode-btn${
-              mode === "markdown-wysiwyg" ? " is-active" : ""
-            }`}
-            onClick={() => switchMode("markdown-wysiwyg")}
-            disabled={binary}
-          >
-            MD WYSIWYG
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "hex"}
-            class={`editor-mode-btn${mode === "hex" ? " is-active" : ""}`}
-            onClick={() => switchMode("hex")}
-          >
-            Hex
+            {saving
+              ? "Saving…"
+              : dirty || activeTab?.untitled
+              ? "● Save"
+              : "Saved"}
           </button>
         </div>
-
-        <button
-          type="button"
-          class="editor-btn"
-          disabled={!activePath && !text}
-          onClick={printActiveDocument}
-          title="Print or Save as PDF (Cmd/Ctrl+Shift+P, or Cmd/Ctrl+P in Preview)"
-          data-testid="editor-print-btn"
-        >
-          Print
-        </button>
-
-        <ShareMenuButton
-          buttonClass="editor-btn"
-          testid="editor-share-btn"
-          getPayload={() => {
-            const title = activePath ? baseName(activePath) : "Document";
-            return {
-              title,
-              text: binary ? activePath : text,
-              html: buildPrintHtml(),
-              ...(activePath ? { filePath: activePath } : {}),
-              fileName: exportHtmlFileName(title),
-            };
-          }}
-          onPrint={printActiveDocument}
-          onRevealPath={props.onRevealPath}
-          onOpenExternal={props.onOpenExternal}
-          onNotice={setNotice}
-        />
-
-        <button
-          type="button"
-          class="editor-btn editor-save-btn"
-          disabled={!activeTab || (!dirty && !activeTab.untitled) || saving}
-          onClick={() => void saveFile()}
-          title="Save file (Cmd/Ctrl+S)"
-        >
-          {saving
-            ? "Saving…"
-            : dirty || activeTab?.untitled
-            ? "● Save"
-            : "Saved"}
-        </button>
-      </div>
+      </TileToolbarPortal>
 
       {/* Multi-tab open files strip */}
       {tabs.length > 0 && (

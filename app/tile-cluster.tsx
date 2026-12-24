@@ -51,7 +51,13 @@
 // web view shows its snapshot while tiles move, so no tile passes under a page.
 
 import { type ReactNode, useEffect, useRef, useState } from "denext";
-import { createPortal } from "denext/client";
+import {
+  type AgentToolbarHooks,
+  AgentWorkspaceToolbar,
+  type TerminalToolbarHooks,
+  TerminalWorkspaceToolbar,
+  TileToolbarPortal,
+} from "./tile-toolbar.tsx";
 import { type LayoutTile, rankScale, type Rect } from "../lib/layout/mod.ts";
 import { TerminalShaderCanvas } from "./terminal-shader-canvas.tsx";
 import { KittyGraphicsOverlay } from "./kitty-graphics-overlay.tsx";
@@ -134,10 +140,14 @@ interface TileExtras {
   broadcastIds?: ReadonlySet<string>;
   /** What web tiles (an entry with `web`) drive their page through (app/web-tile.tsx). */
   web?: WebTileHooks;
-  /** Workspace-level top container where the active web tile portals its nav + URL + bookmarks bar. */
-  browserToolbarHost?: HTMLElement | null;
-  /** Visible web tile id currently driving the workspace-level browser toolbar. */
-  activeWebTileId?: string | null;
+  /** Shared workspace-level contextual toolbar container above the tile stage. */
+  toolbarHost?: HTMLElement | null;
+  /** The focused visible tile id currently driving the workspace contextual toolbar. */
+  activeToolbarTileId?: string | null;
+  /** Callbacks for Terminal & SSH contextual workspace toolbars. */
+  terminalToolbar?: TerminalToolbarHooks;
+  /** Callbacks for Coding Agent contextual workspace toolbars. */
+  agentToolbar?: AgentToolbarHooks;
   /** What agent tiles (an entry with `chat`) are drawn with (app/agent-tile.tsx). */
   agent?: AgentTileHooks;
   /** What Source Control tiles (an entry with `scm`) are drawn with (app/scm-tile.tsx). */
@@ -352,8 +362,10 @@ export function TileCluster(props: TileClusterProps) {
           renderOverlay={props.renderOverlay}
           broadcastIds={props.broadcastIds}
           web={props.web}
-          browserToolbarHost={props.browserToolbarHost}
-          activeWebTileId={props.activeWebTileId}
+          toolbarHost={props.toolbarHost}
+          activeToolbarTileId={props.activeToolbarTileId}
+          terminalToolbar={props.terminalToolbar}
+          agentToolbar={props.agentToolbar}
           agent={props.agent}
           scm={props.scm}
           rmd={props.rmd}
@@ -1030,119 +1042,208 @@ function TerminalTile(props: TerminalTileProps) {
             </span>
           )}
         </header>
-        {web
-          ? (
-            <>
-              {id === props.activeWebTileId && props.browserToolbarHost &&
-                createPortal(
-                  <WorkspaceBrowserToolbar view={web} />,
-                  props.browserToolbarHost,
+        {(() => {
+          const toolbarActive = id === props.activeToolbarTileId;
+          const toolbarHost = props.toolbarHost;
+          if (web) {
+            return (
+              <>
+                <TileToolbarPortal host={toolbarHost} active={toolbarActive}>
+                  <WorkspaceBrowserToolbar view={web} />
+                </TileToolbarPortal>
+                <WebChrome view={web} />
+                <WebBody view={web} />
+              </>
+            );
+          }
+          if (agent) {
+            return (
+              <>
+                {props.agentToolbar && (
+                  <TileToolbarPortal host={toolbarHost} active={toolbarActive}>
+                    <AgentWorkspaceToolbar
+                      entry={entry}
+                      hooks={props.agentToolbar}
+                    />
+                  </TileToolbarPortal>
                 )}
-              <WebChrome view={web} />
-              <WebBody view={web} />
-            </>
-          )
-          : agent
-          ? (
-            <AgentBody
-              entry={entry}
-              hooks={agent}
-              focused={focused}
-              maximized={props.maximized}
-              onMaximize={() => props.onMaximize(id)}
-              onRestore={() => props.onRestore(id)}
-            />
-          )
-          : scm
-          ? <ScmBody entry={entry} hooks={scm} focused={focused} />
-          : rmd
-          ? <RmdBody tile={rmd.tile} hooks={rmd.hooks} focused={focused} />
-          : vnc
-          ? <VncBody tile={vnc.tile} hooks={vnc.hooks} focused={focused} />
-          : rdp
-          ? <RdpBody tile={rdp.tile} hooks={rdp.hooks} focused={focused} />
-          : fleet
-          ? <FleetBody tile={fleet.tile} hooks={fleet.hooks} />
-          : editor
-          ? (
-            <EditorTileBody
-              tileId={id}
-              tile={editor.tile}
-              backend={editor.hooks.backend}
-              {...(props.scm?.client ? { scm: props.scm.client } : {})}
-              {...(editor.hooks.onQuoteToAgent
-                ? { onQuoteToAgent: editor.hooks.onQuoteToAgent }
-                : {})}
-              {...(editor.hooks.onRevealPath
-                ? { onRevealPath: editor.hooks.onRevealPath }
-                : {})}
-              {...(editor.hooks.onOpenExternal
-                ? { onOpenExternal: editor.hooks.onOpenExternal }
-                : {})}
-              {...(editor.hooks.onSaveText
-                ? { onSaveText: editor.hooks.onSaveText }
-                : {})}
-              onTileChange={(patch) => editor.hooks.onChange(id, patch)}
-            />
-          )
-          : denext
-          ? (
-            <DenextBody
-              id={id}
-              tile={denext.tile}
-              hooks={denext.hooks}
-            />
-          )
-          : tests
-          ? (
-            <TestRunnerBody
-              id={id}
-              tile={tests.tile}
-              hooks={tests.hooks}
-            />
-          )
-          : api
-          ? (
-            <ApiClientBody
-              tile={api.tile}
-              backend={api.backend}
-              onTileChange={(patch) => api.onChange?.(id, patch)}
-            />
-          )
-          : db
-          ? (
-            <DbTileBody
-              tile={db.tile}
-              backend={db.backend}
-              onTileChange={(patch) => db.onChange?.(id, patch)}
-            />
-          )
-          : containers
-          ? (
-            <ContainersBody
-              id={id}
-              tile={containers.tile}
-              hooks={containers.hooks}
-            />
-          )
-          : jupyter
-          ? (
-            <JupyterTileBody
-              id={id}
-              tile={jupyter.tile}
-              hooks={jupyter.hooks}
-            />
-          )
-          : playground
-          ? (
-            <PlaygroundTileBody
-              id={id}
-              tile={playground.tile}
-              hooks={playground.hooks}
-            />
-          )
-          : (
+                <AgentBody
+                  entry={entry}
+                  hooks={agent}
+                  focused={focused}
+                  maximized={props.maximized}
+                  onMaximize={() => props.onMaximize(id)}
+                  onRestore={() => props.onRestore(id)}
+                />
+              </>
+            );
+          }
+          if (scm) {
+            return (
+              <ScmBody
+                entry={entry}
+                hooks={scm}
+                focused={focused}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (rmd) {
+            return (
+              <RmdBody
+                tile={rmd.tile}
+                hooks={rmd.hooks}
+                focused={focused}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (vnc) {
+            return (
+              <VncBody
+                tile={vnc.tile}
+                hooks={vnc.hooks}
+                focused={focused}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (rdp) {
+            return (
+              <RdpBody
+                tile={rdp.tile}
+                hooks={rdp.hooks}
+                focused={focused}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (fleet) {
+            return (
+              <FleetBody
+                tile={fleet.tile}
+                hooks={fleet.hooks}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (editor) {
+            return (
+              <EditorTileBody
+                tileId={id}
+                tile={editor.tile}
+                backend={editor.hooks.backend}
+                {...(props.scm?.client ? { scm: props.scm.client } : {})}
+                {...(editor.hooks.onQuoteToAgent
+                  ? { onQuoteToAgent: editor.hooks.onQuoteToAgent }
+                  : {})}
+                {...(editor.hooks.onRevealPath
+                  ? { onRevealPath: editor.hooks.onRevealPath }
+                  : {})}
+                {...(editor.hooks.onOpenExternal
+                  ? { onOpenExternal: editor.hooks.onOpenExternal }
+                  : {})}
+                {...(editor.hooks.onSaveText
+                  ? { onSaveText: editor.hooks.onSaveText }
+                  : {})}
+                onTileChange={(patch) => editor.hooks.onChange(id, patch)}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (denext) {
+            return (
+              <DenextBody
+                id={id}
+                tile={denext.tile}
+                hooks={denext.hooks}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (tests) {
+            return (
+              <TestRunnerBody
+                id={id}
+                tile={tests.tile}
+                hooks={tests.hooks}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (api) {
+            return (
+              <ApiClientBody
+                tile={api.tile}
+                backend={api.backend}
+                onTileChange={(patch) => api.onChange?.(id, patch)}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (db) {
+            return (
+              <DbTileBody
+                tile={db.tile}
+                backend={db.backend}
+                onTileChange={(patch) => db.onChange?.(id, patch)}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (containers) {
+            return (
+              <ContainersBody
+                id={id}
+                tile={containers.tile}
+                hooks={containers.hooks}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (jupyter) {
+            return (
+              <JupyterTileBody
+                id={id}
+                tile={jupyter.tile}
+                hooks={jupyter.hooks}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (playground) {
+            return (
+              <PlaygroundTileBody
+                id={id}
+                tile={playground.tile}
+                hooks={playground.hooks}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          return (
             <>
+              {props.terminalToolbar && (
+                <TileToolbarPortal host={toolbarHost} active={toolbarActive}>
+                  <TerminalWorkspaceToolbar
+                    entry={entry}
+                    hooks={props.terminalToolbar}
+                  />
+                </TileToolbarPortal>
+              )}
               {props.bgImage && (
                 <div
                   class="tile-bg-image"
@@ -1185,7 +1286,8 @@ function TerminalTile(props: TerminalTileProps) {
                 />
               )}
             </>
-          )}
+          );
+        })()}
         {full && (
           // Hidden (CSS) rather than unmounted once focused: the pointerdown that focuses the
           // tile re-renders it, and the mousedown that follows must still land here so its

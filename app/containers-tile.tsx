@@ -5,6 +5,7 @@
 // and Podman.
 
 import { useCallback, useEffect, useMemo, useState } from "denext";
+import { TileToolbarPortal } from "./tile-toolbar.tsx";
 import type { ContainersBackend } from "../lib/containers/demo.ts";
 import {
   type ComposeActionKind,
@@ -61,6 +62,8 @@ export function ContainersBody(props: {
   id: string;
   tile: ContainersTile;
   hooks: ContainersTileHooks;
+  toolbarHost?: HTMLElement | null;
+  toolbarActive?: boolean;
 }) {
   const { backend, onChange, onOpenTerminal, onOpenUrl } = props.hooks;
   const [tab, setTab] = useState<ContainersTab>(
@@ -465,32 +468,37 @@ export function ContainersBody(props: {
         </aside>
 
         <div class="ctr-main">
-          <header class="ctr-topbar">
-            <h2 class="ctr-view-title">{activeNav.label}</h2>
-            <input
-              type="text"
-              class="ctr-filter"
-              placeholder={`Search ${activeNav.label.toLowerCase()}…`}
-              value={filter}
-              onInput={(e) => setFilter(e.currentTarget.value)}
-            />
-            <button
-              type="button"
-              class={`editor-btn${liveRefresh ? " is-primary" : ""}`}
-              title="Toggle 5s auto-refresh"
-              onClick={() => setLiveRefresh((v) => !v)}
-            >
-              {liveRefresh ? "● Live" : "Auto"}
-            </button>
-            <button
-              type="button"
-              class="editor-btn"
-              disabled={loading}
-              onClick={() => void refresh()}
-            >
-              {loading ? "…" : "↻ Refresh"}
-            </button>
-          </header>
+          <TileToolbarPortal
+            host={props.toolbarHost}
+            active={props.toolbarActive}
+          >
+            <header class="ctr-topbar">
+              <h2 class="ctr-view-title">{activeNav.label}</h2>
+              <input
+                type="text"
+                class="ctr-filter"
+                placeholder={`Search ${activeNav.label.toLowerCase()}…`}
+                value={filter}
+                onInput={(e) => setFilter(e.currentTarget.value)}
+              />
+              <button
+                type="button"
+                class={`editor-btn${liveRefresh ? " is-primary" : ""}`}
+                title="Toggle 5s auto-refresh"
+                onClick={() => setLiveRefresh((v) => !v)}
+              >
+                {liveRefresh ? "● Live" : "Auto"}
+              </button>
+              <button
+                type="button"
+                class="editor-btn"
+                disabled={loading}
+                onClick={() => void refresh()}
+              >
+                {loading ? "…" : "↻ Refresh"}
+              </button>
+            </header>
+          </TileToolbarPortal>
 
           {error && <div class="ctr-banner is-error">{error}</div>}
           {notice && <div class="ctr-banner is-ok">{notice}</div>}

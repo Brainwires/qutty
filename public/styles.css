@@ -148,12 +148,12 @@ kbd {
   min-width: 0;
   min-height: 0;
 }
-.workspace-web-bar {
+.workspace-toolbar {
   flex: none;
   background: var(--head);
   border-bottom: 1px solid var(--line);
 }
-.workspace-web-bar[hidden] {
+.workspace-toolbar[hidden] {
   display: none;
 }
 .workspace-web-bar-inner {
@@ -167,8 +167,108 @@ kbd {
   padding: calc(4px * var(--ui-scale)) calc(10px * var(--ui-scale));
   gap: calc(6px * var(--ui-scale));
 }
-.workspace-web-bar .bm-bar {
+.workspace-toolbar .bm-bar {
   border-top: 1px solid var(--line);
+}
+/* Normalized spacing when any tile's own toolbar portals into the shared top bar. */
+.workspace-toolbar > .editor-toolbar,
+.workspace-toolbar > .scm-head,
+.workspace-toolbar > .tests-toolbar,
+.workspace-toolbar > .denext-toolbar,
+.workspace-toolbar > .jup-bar,
+.workspace-toolbar > .pg-bar,
+.workspace-toolbar > .rmd-tile-toolbar,
+.workspace-toolbar > .db-toolbar,
+.workspace-toolbar > .api-url-bar,
+.workspace-toolbar > .ctr-topbar {
+  border-bottom: 0;
+  min-height: calc(34px * var(--ui-scale));
+  padding-left: calc(10px * var(--ui-scale));
+  padding-right: calc(10px * var(--ui-scale));
+}
+/* Contextual toolbar for Terminal, SSH, and Coding Agent tiles. */
+.ws-tile-bar {
+  display: flex;
+  align-items: center;
+  gap: calc(4px * var(--ui-scale));
+  min-height: calc(34px * var(--ui-scale));
+  padding: calc(4px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ws-tile-bar::-webkit-scrollbar {
+  display: none;
+}
+.ws-tile-bar-pill {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: calc(24px * var(--ui-scale));
+  padding: 0 calc(8px * var(--ui-scale));
+  border: 1px solid var(--line-2);
+  border-radius: calc(6px * var(--ui-scale));
+  background: rgba(var(--hi-rgb), 0.04);
+  color: var(--text);
+  font: 500 calc(11.5px * var(--ui-scale))/1 var(--mono);
+  white-space: nowrap;
+  max-width: calc(220px * var(--ui-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+button.ws-tile-bar-pill {
+  cursor: pointer;
+}
+button.ws-tile-bar-pill:hover {
+  background: rgba(var(--hi-rgb), 0.09);
+  border-color: var(--accent);
+}
+.ws-tile-bar-pill.is-accent {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2));
+  color: var(--accent);
+}
+.ws-tile-bar-btn {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(24px * var(--ui-scale));
+  padding: 0 calc(8px * var(--ui-scale));
+  border: 1px solid transparent;
+  border-radius: calc(5px * var(--ui-scale));
+  background: transparent;
+  color: var(--text-2);
+  font: 500 calc(11.5px * var(--ui-scale))/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.ws-tile-bar-btn:hover:not(:disabled) {
+  background: rgba(var(--hi-rgb), 0.08);
+  color: var(--text);
+}
+.ws-tile-bar-btn.is-active {
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.4);
+  color: var(--accent);
+}
+.ws-tile-bar-sep {
+  flex: none;
+  width: 1px;
+  height: calc(14px * var(--ui-scale));
+  margin: 0 calc(2px * var(--ui-scale));
+  background: var(--line-2);
+}
+.ws-tile-bar-spacer {
+  flex: 1;
+  min-width: calc(8px * var(--ui-scale));
+}
+.ws-tile-bar-group {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2px * var(--ui-scale));
 }
 .cluster {
   flex: 1;
