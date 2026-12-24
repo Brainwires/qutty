@@ -20,6 +20,7 @@
 // (tests/companion_floating_test.ts).
 
 import { companionDocks } from "./companion-dock.ts";
+import { popupMenuWindows } from "./popup-menu.ts";
 import {
   type CompanionWindowRequest,
   type CompanionWindowState,
@@ -215,5 +216,6 @@ export const companionWindow: CompanionWindow =
  * (desktop/companion-dock.ts): not a window of the app's own.
  */
 export function isCompanionWindow(id: string): boolean {
-  return companionWindow.is(id) || companionDocks.isDock(id);
+  return companionWindow.is(id) || companionDocks.isDock(id) ||
+    popupMenuWindows.owns(id);
 }

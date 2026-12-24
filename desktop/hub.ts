@@ -122,6 +122,14 @@ import {
   isCompanionWindow,
 } from "./companion-window.ts";
 import { companionDocks } from "./companion-dock.ts";
+import { popupMenuWindows } from "./popup-menu.ts";
+import {
+  type PopupMenuOpenAck,
+  popupMenuOpenFrom,
+  type PopupMenuOpenRequest,
+  type PopupMenuPoint,
+  type PopupMenuWindowState,
+} from "../lib/web/popup-menu-window.ts";
 import { appRuntimeWindow, focusAppWindow } from "./windows.ts";
 import {
   type CompanionWindowRequest,
@@ -2430,11 +2438,26 @@ async function start(host: DesktopExtensionHost): Promise<void> {
       host.emit("companionDockDrop", at, { window: parent }),
     level: (parent) => companionOpenLevel(parent),
   });
+  // Floating native popup-menu child windows over web tiles (keeps video playing without occlusion).
+  popupMenuWindows.install({
+    open: (options) =>
+      host.openWindow(
+        options as unknown as Parameters<typeof host.openWindow>[0],
+      ),
+    parent: (id) => appRuntimeWindow(id),
+    emitState: (state, window) =>
+      host.emit("popupMenuState", state, { window }),
+    emitResult: (result, window) =>
+      host.emit("popupMenuResult", result, { window }),
+    focusParent: (parent) => focusAppWindow(parent),
+    level: (parent) => companionOpenLevel(parent),
+  });
   // Whether a workspace window is pinned, for the companion's windows (every window hears it).
   emitPin = (state) => host.emit("companionPin", state);
-  // A workspace window that closed takes its dock, and its pin.
+  // A workspace window that closed takes its dock, its popup menu, and its pin.
   host.onWindowClosed((info) => {
     companionDocks.close(info.id);
+    popupMenuWindows.dispose(info.id);
     if (pinnedWindows.delete(info.id)) emitPin?.(pinState());
   });
   await installHubFiles(hub.paths);
@@ -2743,6 +2766,79 @@ const dockDropInput = objectSchema<DockPoint>((v, issues) => {
   return at;
 });
 
+const popupMenuOpenInput = objectSchema<PopupMenuOpenRequest>((v, issues) => {
+  const req = popupMenuOpenFrom(v);
+  if (typeof req === "string") {
+    issues.push({ message: req });
+    return {
+      openId: 1,
+      at: { x: 0, y: 0 },
+      entries: [],
+      label: "",
+      viewport: { width: 1, height: 1 },
+    };
+  }
+  return req;
+});
+
+const popupMenuCloseInput = objectSchema<{ openId?: number }>((v, issues) => {
+  if (v.openId === undefined) return {};
+  if (
+    typeof v.openId !== "number" || !Number.isInteger(v.openId) || v.openId < 1
+  ) {
+    issues.push({
+      message: "openId must be a positive integer",
+      path: ["openId"],
+    });
+    return {};
+  }
+  return { openId: v.openId };
+});
+
+const popupMenuPickInput = objectSchema<
+  { openId: number; actionKey: string; id: string; newTile: boolean }
+>((v, issues) => {
+  const openId = typeof v.openId === "number" && Number.isInteger(v.openId) &&
+      v.openId >= 1
+    ? v.openId
+    : (issues.push({
+      message: "openId must be a positive integer",
+      path: ["openId"],
+    }),
+      1);
+  return {
+    openId,
+    actionKey: str(v, "actionKey", issues, 64),
+    id: str(v, "id", issues, 128),
+    newTile: v.newTile === true,
+  };
+});
+
+const popupMenuItemContextInput = objectSchema<
+  { openId: number; id: string; at: PopupMenuPoint }
+>((v, issues) => {
+  const openId = typeof v.openId === "number" && Number.isInteger(v.openId) &&
+      v.openId >= 1
+    ? v.openId
+    : (issues.push({
+      message: "openId must be a positive integer",
+      path: ["openId"],
+    }),
+      1);
+  const rawAt = v.at as Record<string, unknown> | null | undefined;
+  const x = typeof rawAt?.x === "number" && Number.isFinite(rawAt.x)
+    ? rawAt.x
+    : (issues.push({ message: "at.x must be finite", path: ["at", "x"] }), 0);
+  const y = typeof rawAt?.y === "number" && Number.isFinite(rawAt.y)
+    ? rawAt.y
+    : (issues.push({ message: "at.y must be finite", path: ["at", "y"] }), 0);
+  return {
+    openId,
+    id: str(v, "id", issues, 128),
+    at: { x, y },
+  };
+});
+
 const keySetInput = objectSchema<{ key: string }>((v, issues) => ({
   key: str(v, "key", issues, API_KEY_MAX + 64),
 }));
@@ -2786,6 +2882,8 @@ export default defineDesktopExtension({
     "companionWindow",
     "companionDock",
     "companionDockDrop",
+    "popupMenuState",
+    "popupMenuResult",
     "open",
   ],
   setup: (host) => {
@@ -3032,6 +3130,68 @@ export default defineDesktopExtension({
       input: dockDropInput,
       handler: (args: unknown, ctx): boolean =>
         companionDocks.drop(ctx.windowId, args as DockPoint),
+    },
+    /** Open a web popup menu in this workspace window's floating child window. */
+    popupMenuOpen: {
+      input: popupMenuOpenInput,
+      handler: (args: unknown, ctx): PopupMenuOpenAck =>
+        popupMenuWindows.open(
+          ctx.windowId ?? "main",
+          args as PopupMenuOpenRequest,
+        ),
+    },
+    /** Close this workspace window's floating popup menu if `openId` matches. */
+    popupMenuClose: {
+      input: popupMenuCloseInput,
+      handler: (args: unknown, ctx): void => {
+        const { openId } = args as { openId?: number };
+        popupMenuWindows.close(ctx.windowId ?? "main", openId);
+      },
+    },
+    /** Called by `/popup-menu` when loaded; returns its current state (`null`: not a popup window). */
+    popupMenuReady: {
+      input: emptyInput,
+      handler: (_args: unknown, ctx): PopupMenuWindowState | null =>
+        popupMenuWindows.ready(ctx.windowId),
+    },
+    /** Called by `/popup-menu` when the user picks an item. */
+    popupMenuPick: {
+      input: popupMenuPickInput,
+      handler: (args: unknown, ctx): boolean => {
+        const { openId, actionKey, id, newTile } = args as {
+          openId: number;
+          actionKey: string;
+          id: string;
+          newTile: boolean;
+        };
+        return popupMenuWindows.pick(
+          ctx.windowId,
+          openId,
+          actionKey,
+          id,
+          newTile,
+        );
+      },
+    },
+    /** Called by `/popup-menu` on Escape, Tab, or clicking outside the menu. */
+    popupMenuDismiss: {
+      input: popupMenuCloseInput,
+      handler: (args: unknown, ctx): boolean => {
+        const { openId } = args as { openId?: number };
+        return popupMenuWindows.dismiss(ctx.windowId, openId);
+      },
+    },
+    /** Called by `/popup-menu` when the user right-clicks a menu item. */
+    popupMenuItemContext: {
+      input: popupMenuItemContextInput,
+      handler: (args: unknown, ctx): boolean => {
+        const { openId, id, at } = args as {
+          openId: number;
+          id: string;
+          at: PopupMenuPoint;
+        };
+        return popupMenuWindows.itemContext(ctx.windowId, openId, id, at);
+      },
     },
     /**
      * This workspace window is set Always on Top, or not (app/workspace.tsx, as it changes): the

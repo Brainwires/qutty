@@ -4,6 +4,7 @@
     "app/page.tsx",
     "app/companion/page.tsx",
     "app/companion/dock/page.tsx",
+    "app/popup-menu/page.tsx",
     "app/layout.tsx",
     "desktop.ts",
     "desktop/*.ts",
