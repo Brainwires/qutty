@@ -1,14 +1,16 @@
 # Qutty TLA+ Async Concurrency Specifications (`formal/tla/`)
 
-Concise TLA+ specifications modeling the three highest-risk asynchronous concurrency kernels in Qutty, designed for exhaustive bounded model checking with [TLC](https://lamport.azurewebsites.net/tla/tla.html).
+Concise TLA+ specifications modeling the three highest-risk asynchronous
+concurrency kernels in Qutty, designed for exhaustive bounded model checking
+with [TLC](https://lamport.azurewebsites.net/tla/tla.html).
 
 ## Specifications & Safety Invariants
 
-| Spec | Qutty Source | Key Safety Invariants |
-|---|---|---|
-| [`NativeViewLifecycle.tla`](NativeViewLifecycle.tla) | `lib/web/native-engine.ts` | `ClosedNeverResurrectsShown` (closed view never re-shows native layer even if `setVisible(true)` was in flight), `ClosedNeverLeaksSnapshot` (mid-capture `close()` never leaves or mounts a snapshot `<img>`), `NoZombieFocusAfterClose`, `FocusRequiresShown` |
-| [`PtyDaemonProtocol.tla`](PtyDaemonProtocol.tla) | `desktop/kept-shells.ts`, `desktop/ptyd.ts`, `desktop/ptyd-client.ts` | `ReplayBeforeLiveOrder` (strict monotonic delivery of replay before live output during `adopt`), `NoPrematureProbeIdleExit` (silent sidecar probes before `startChecked` never kill the daemon), `NoIdleExitWhileActive`, `CleanExitClearsLiveFile`, `KeptShellRequiresRunningDaemon` |
-| [`FdReactorSafety.tla`](FdReactorSafety.tla) | `desktop/hub-socket.ts` | `NoDoubleClose` (`libc().close(fd)` invoked at most once per fd generation), `NoCloseWhileWriteInFlight` (no `close()` while nonblocking FFI `send()` is running on Deno's thread pool), `NoCloseWhileInPollRound` (deferred `#closeAfterPoll` prevents ABA fd reuse mid-round), `WatchedAlwaysOpen`, `ClosedHasZeroInflight` |
+| Spec                                                 | Qutty Source                                                          | Key Safety Invariants                                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`NativeViewLifecycle.tla`](NativeViewLifecycle.tla) | `lib/web/native-engine.ts`                                            | `ClosedNeverResurrectsShown` (closed view never re-shows native layer even if `setVisible(true)` was in flight), `ClosedNeverLeaksSnapshot` (mid-capture `close()` never leaves or mounts a snapshot `<img>`), `NoZombieFocusAfterClose`, `FocusRequiresShown`                                                                |
+| [`PtyDaemonProtocol.tla`](PtyDaemonProtocol.tla)     | `desktop/kept-shells.ts`, `desktop/ptyd.ts`, `desktop/ptyd-client.ts` | `ReplayBeforeLiveOrder` (strict monotonic delivery of replay before live output during `adopt`), `NoPrematureProbeIdleExit` (silent sidecar probes before `startChecked` never kill the daemon), `NoIdleExitWhileActive`, `CleanExitClearsLiveFile`, `KeptShellRequiresRunningDaemon`                                         |
+| [`FdReactorSafety.tla`](FdReactorSafety.tla)         | `desktop/hub-socket.ts`                                               | `NoDoubleClose` (`libc().close(fd)` invoked at most once per fd generation), `NoCloseWhileWriteInFlight` (no `close()` while nonblocking FFI `send()` is running on Deno's thread pool), `NoCloseWhileInPollRound` (deferred `#closeAfterPoll` prevents ABA fd reuse mid-round), `WatchedAlwaysOpen`, `ClosedHasZeroInflight` |
 
 ## Running TLC Locally
 
