@@ -105,6 +105,10 @@ import {
   parseContextMenuVerdict,
   usesPageFirstContextMenuShim,
 } from "./context-menu-shim.ts";
+import {
+  usesWkWebViewCompatShim,
+  WKWEBVIEW_COMPAT_INSTALL_SCRIPT,
+} from "./wkwebview-compat.ts";
 import type {
   WebCaptureOptions,
   WebCdpSession,
@@ -582,6 +586,9 @@ class NativeView implements WebViewHandle {
         if (usesPageFirstContextMenuShim(this.#shared.caps)) {
           this.#ensureContextMenuShim();
         }
+        if (usesWkWebViewCompatShim(this.#shared.caps)) {
+          this.#ensureWkWebViewCompat();
+        }
         this.#emit("url", {
           url: e.url,
           canGoBack: e.canGoBack,
@@ -589,11 +596,13 @@ class NativeView implements WebViewHandle {
         });
       }),
       raw.on("load", (e) => {
-        if (
-          usesPageFirstContextMenuShim(this.#shared.caps) &&
-          (e.state === "interactive" || e.state === "complete")
-        ) {
-          this.#ensureContextMenuShim();
+        if (e.state === "interactive" || e.state === "complete") {
+          if (usesPageFirstContextMenuShim(this.#shared.caps)) {
+            this.#ensureContextMenuShim();
+          }
+          if (usesWkWebViewCompatShim(this.#shared.caps)) {
+            this.#ensureWkWebViewCompat();
+          }
         }
         this.#emit("load", {
           state: e.state,
@@ -659,6 +668,9 @@ class NativeView implements WebViewHandle {
     );
     if (usesPageFirstContextMenuShim(shared.caps)) {
       this.#ensureContextMenuShim();
+    }
+    if (usesWkWebViewCompatShim(shared.caps)) {
+      this.#ensureWkWebViewCompat();
     }
     if (shared.caps.downloadEvents) {
       this.#offs.push(
@@ -1252,6 +1264,12 @@ class NativeView implements WebViewHandle {
     void this.#raw.evaluate(PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT).catch(
       () => {},
     );
+  }
+
+  /** Install the isolated-world WKWebView CSS compatibility shim (idempotent). */
+  #ensureWkWebViewCompat(): void {
+    if (this.#closed) return;
+    void this.#raw.evaluate(WKWEBVIEW_COMPAT_INSTALL_SCRIPT).catch(() => {});
   }
 
   /**
