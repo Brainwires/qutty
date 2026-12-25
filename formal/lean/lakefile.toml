@@ -1,0 +1,6 @@
+name = "qutty_formal"
+version = "1.0.0"
+defaultTargets = ["QuttyFormal"]
+
+[[lean_lib]]
+name = "QuttyFormal"
