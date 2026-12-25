@@ -739,6 +739,23 @@ const STORAGE_SNAPSHOT_EXPR = `(() => {
   });
 })()`;
 
+type CdpTransport =
+  | { kind: "disconnected" }
+  | {
+    kind: "connecting";
+    ws: CdpWebSocketLike;
+    promise: Promise<void>;
+    abort: (err: Error) => void;
+  }
+  | { kind: "connected"; ws: CdpWebSocketLike };
+
+function detachSocket(ws: CdpWebSocketLike): void {
+  ws.onopen = null;
+  ws.onmessage = null;
+  ws.onerror = null;
+  ws.onclose = null;
+}
+
 /**
  * Create a live Chrome DevTools Protocol JSON-RPC client over `WebSocket` targeting `wsUrl`.
  */
@@ -748,7 +765,7 @@ export function createCdpClient(
 ): CdpInspectorClient {
   const store = new CdpEventStore("live");
   const rpcTimeoutMs = options.rpcTimeoutMs ?? 8_000;
-  let socket: CdpWebSocketLike | null = null;
+  let transport: CdpTransport = { kind: "disconnected" };
   let nextId = 1;
   const pending = new Map<
     number,
@@ -771,9 +788,13 @@ export function createCdpClient(
     method: string,
     params: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> => {
-    if (!socket || socket.readyState !== WS_OPEN) {
+    if (
+      transport.kind === "disconnected" ||
+      transport.ws.readyState !== WS_OPEN
+    ) {
       return Promise.reject(new Error("CDP WebSocket is not connected"));
     }
+    const activeWs = transport.ws;
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -782,7 +803,7 @@ export function createCdpClient(
       }, rpcTimeoutMs);
       pending.set(id, { resolve, reject, timer });
       try {
-        socket!.send(JSON.stringify({ id, method, params }));
+        activeWs.send(JSON.stringify({ id, method, params }));
       } catch (err) {
         clearTimeout(timer);
         pending.delete(id);
@@ -926,73 +947,112 @@ export function createCdpClient(
   };
 
   const connect = (): Promise<void> => {
-    if (socket && socket.readyState === WS_OPEN) return Promise.resolve();
+    if (transport.kind === "connecting") return transport.promise;
+    if (transport.kind === "connected") {
+      if (transport.ws.readyState === WS_OPEN) return Promise.resolve();
+      detachSocket(transport.ws);
+      transport = { kind: "disconnected" };
+    }
     store.setState("connecting");
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      try {
-        socket = options.socketFactory
-          ? options.socketFactory(wsUrl)
-          : (new WebSocket(wsUrl) as unknown as CdpWebSocketLike);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        store.setState("error", msg);
-        reject(err);
-        return;
-      }
-      const ws = socket;
-      ws.onopen = () => {
-        store.setState("connected");
-        void Promise.allSettled([
-          sendCommand("Network.enable"),
-          sendCommand("Runtime.enable"),
-          sendCommand("Log.enable"),
-          sendCommand("DOMStorage.enable"),
-        ]).then(() => refreshStorage()).finally(() => {
-          if (!settled) {
-            settled = true;
-            resolve();
-          }
-        });
-      };
-      ws.onmessage = (ev) => handleMessage(ev.data);
-      ws.onerror = () => {
-        const err = new Error("CDP WebSocket connection error");
-        store.setState("error", err.message);
-        rejectAllPending(err.message);
-        if (!settled) {
-          settled = true;
-          reject(err);
-        }
-      };
-      ws.onclose = () => {
-        rejectAllPending("CDP WebSocket closed");
-        if (socket === ws) socket = null;
-        store.setState("disconnected");
-        if (!settled) {
-          settled = true;
-          reject(new Error("CDP WebSocket closed before connecting"));
-        }
-      };
-    });
-  };
+    let ws: CdpWebSocketLike;
+    try {
+      ws = options.socketFactory
+        ? options.socketFactory(wsUrl)
+        : (new WebSocket(wsUrl) as unknown as CdpWebSocketLike);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      store.setState("error", msg);
+      return Promise.reject(err);
+    }
 
-  const disconnect = () => {
-    rejectAllPending("CDP client disconnected");
-    const ws = socket;
-    socket = null;
-    if (ws) {
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onerror = null;
-      ws.onclose = null;
+    let settled = false;
+    let resolveConnect!: () => void;
+    let rejectConnect!: (err: Error) => void;
+    const promise = new Promise<void>((resolve, reject) => {
+      resolveConnect = resolve;
+      rejectConnect = reject;
+    });
+    const finishOk = () => {
+      if (settled) return;
+      settled = true;
+      resolveConnect();
+    };
+    const abort = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      rejectConnect(err);
+    };
+
+    transport = { kind: "connecting", ws, promise, abort };
+
+    ws.onopen = () => {
+      if (transport.kind !== "connecting" || transport.ws !== ws) return;
+      store.setState("connected");
+      void Promise.allSettled([
+        sendCommand("Network.enable"),
+        sendCommand("Runtime.enable"),
+        sendCommand("Log.enable"),
+        sendCommand("DOMStorage.enable"),
+      ]).then(() => {
+        if (transport.kind !== "connecting" || transport.ws !== ws) return;
+        return refreshStorage();
+      }).finally(() => {
+        if (transport.kind === "connecting" && transport.ws === ws) {
+          transport = { kind: "connected", ws };
+          finishOk();
+        }
+      });
+    };
+    ws.onmessage = (ev) => {
+      if (transport.kind === "disconnected" || transport.ws !== ws) return;
+      handleMessage(ev.data);
+    };
+    ws.onerror = () => {
+      if (transport.kind === "disconnected" || transport.ws !== ws) return;
+      const prev = transport;
+      transport = { kind: "disconnected" };
+      detachSocket(ws);
       try {
         ws.close();
       } catch {
         // Ignore close errors.
       }
+      const err = new Error("CDP WebSocket connection error");
+      rejectAllPending(err.message);
+      store.setState("error", err.message);
+      if (prev.kind === "connecting") prev.abort(err);
+    };
+    ws.onclose = () => {
+      if (transport.kind === "disconnected" || transport.ws !== ws) return;
+      const prev = transport;
+      transport = { kind: "disconnected" };
+      detachSocket(ws);
+      rejectAllPending("CDP WebSocket closed");
+      store.setState("disconnected");
+      if (prev.kind === "connecting") {
+        prev.abort(new Error("CDP WebSocket closed before connecting"));
+      }
+    };
+
+    return promise;
+  };
+
+  const disconnect = () => {
+    const prev = transport;
+    transport = { kind: "disconnected" };
+    rejectAllPending("CDP client disconnected");
+    if (prev.kind !== "disconnected") {
+      detachSocket(prev.ws);
+      try {
+        prev.ws.close();
+      } catch {
+        // Ignore close errors.
+      }
     }
     store.setState("disconnected");
+    if (prev.kind === "connecting") {
+      prev.abort(new Error("CDP client disconnected"));
+    }
   };
 
   return {

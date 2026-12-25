@@ -152,35 +152,50 @@ export function dockWindowOptions(
   };
 }
 
+/** Lifecycle of a dock's auxiliary OS window. */
+type WindowLifecycle =
+  | { kind: "closed" }
+  | {
+    kind: "opening";
+    win: OpenedDock;
+    attached: boolean;
+    winOffs: (() => void)[];
+  }
+  | {
+    kind: "ready";
+    win: OpenedDock;
+    attached: boolean;
+    winOffs: (() => void)[];
+  };
+
+/** Keyboard focus and brief parent↔dock handoff hold state. */
+type FocusHandoff =
+  | { kind: "idle"; parentKey: boolean; dockKey: boolean }
+  | {
+    kind: "holding";
+    parentKey: boolean;
+    dockKey: boolean;
+    timer: ReturnType<typeof setTimeout>;
+  };
+
+/** Glass-card window-fit state. */
+type FitState =
+  | { kind: "unfitted" }
+  | { kind: "fitted"; extent: DockFitExtent | null; pad: number };
+
 /** One workspace window's dock. */
 interface Dock {
   readonly parent: string;
   rect: DockRect;
   corner: CompanionCorner;
   /** Caller requested native OS child-window attachment (`openWindow({ parent })`). */
-  child: boolean;
-  /** The current dock window is attached as a native OS child window of `parent`. */
-  attached: boolean;
-  win: OpenedDock | undefined;
-  ready: boolean;
-  /** The workspace window is the one in use (it has the focus). */
-  parentKey: boolean;
-  /** The dock has the keyboard (its chat box). */
-  dockKey: boolean;
-  /** Focus is transferring between parent and dock: keep shown across the brief blur→focus gap. */
-  focusing: boolean;
-  focusTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly child: boolean;
   minimized: boolean;
-  /** Its page draws its glass card: the window is fitted to what it shows. */
-  fit: boolean;
-  /** What the page shows while shown (`null`: hidden, or not measured since it showed). */
-  extent: DockFitExtent | null;
-  /** The room the fitted window has round the card (its shadow). */
-  pad: number;
-  /** Stop following the workspace window and the dock's window. */
+  lifecycle: WindowLifecycle;
+  focus: FocusHandoff;
+  fit: FitState;
+  /** Stop following the workspace window. */
   offs: (() => void)[];
-  /** Stop following the dock's window only (it is opened again on a full-screen switch). */
-  winOffs: (() => void)[];
   /** What was told last, and to whom (a focus change that changes nothing is not told). */
   told: string;
 }
@@ -198,13 +213,15 @@ export class CompanionDocks {
   /** What workspace window `parent` and its dock follow. */
   state(parent: string): CompanionDockState {
     const d = this.#docks.get(parent);
+    const attached = d !== undefined && d.lifecycle.kind !== "closed" &&
+      d.lifecycle.attached;
     return {
       parent,
-      ready: d?.ready === true,
+      ready: d?.lifecycle.kind === "ready",
       shown: d !== undefined && shownOf(d),
       corner: d?.corner ?? "bottom-right",
       frame: d ? sizeOf(d.rect) : null,
-      ...(d?.attached ? { attached: true } : {}),
+      ...(attached ? { attached: true } : {}),
     };
   }
 
@@ -216,7 +233,9 @@ export class CompanionDocks {
   /** The workspace window dock `id` belongs to. */
   parentOf(id: string): string | undefined {
     for (const d of this.#docks.values()) {
-      if (d.win?.id === id) return d.parent;
+      if (d.lifecycle.kind !== "closed" && d.lifecycle.win.id === id) {
+        return d.parent;
+      }
     }
     return undefined;
   }
@@ -224,7 +243,7 @@ export class CompanionDocks {
   /** The dock that shows workspace window `parent`'s companion: its id once its page is ready. */
   dockOf(parent: string): string | undefined {
     const d = this.#docks.get(parent);
-    return d?.ready ? d.win?.id : undefined;
+    return d?.lifecycle.kind === "ready" ? d.lifecycle.win.id : undefined;
   }
 
   /** Workspace window `parent` asks for its dock open (moved to the place given) or closed. */
@@ -252,19 +271,15 @@ export class CompanionDocks {
       rect: request.rect,
       corner: request.corner,
       child: request.child === true,
-      attached: false,
-      win: undefined,
-      ready: false,
-      parentKey: deps.active() === parent,
-      dockKey: false,
-      focusing: false,
-      focusTimer: undefined,
       minimized: false,
-      fit: false,
-      extent: null,
-      pad: 0,
+      lifecycle: { kind: "closed" },
+      focus: {
+        kind: "idle",
+        parentKey: deps.active() === parent,
+        dockKey: false,
+      },
+      fit: { kind: "unfitted" },
       offs: [],
-      winOffs: [],
       told: "",
     };
     this.#docks.set(parent, dock);
@@ -272,19 +287,25 @@ export class CompanionDocks {
       parentWin.addEventListener(type, fn);
       dock.offs.push(() => parentWin.removeEventListener(type, fn));
     };
-    const set = (patch: Partial<Dock>) => {
-      Object.assign(dock, patch);
-      this.#changed(dock);
-    };
     on("move", () => this.#place(dock));
     on("resize", () => this.#place(dock));
     on("focus", () => {
       this.#clearFocusHold(dock);
-      set({ parentKey: true });
+      dock.focus = { ...dock.focus, parentKey: true };
+      this.#changed(dock);
     });
-    on("blur", () => set({ parentKey: false }));
-    on("minimize", () => set({ minimized: true }));
-    on("restore", () => set({ minimized: false }));
+    on("blur", () => {
+      dock.focus = { ...dock.focus, parentKey: false };
+      this.#changed(dock);
+    });
+    on("minimize", () => {
+      dock.minimized = true;
+      this.#changed(dock);
+    });
+    on("restore", () => {
+      dock.minimized = false;
+      this.#changed(dock);
+    });
     // A window that enters or leaves full screen is on another Space now: a new dock, there.
     on("enterfullscreen", () => this.#reopen(dock));
     on("leavefullscreen", () => this.#reopen(dock));
@@ -296,9 +317,14 @@ export class CompanionDocks {
   ready(windowId: string | undefined): CompanionDockState | null {
     const parent = windowId === undefined ? undefined : this.parentOf(windowId);
     const d = parent === undefined ? undefined : this.#docks.get(parent);
-    if (!d) return null;
-    if (!d.ready) {
-      d.ready = true;
+    if (!d || d.lifecycle.kind === "closed") return null;
+    if (d.lifecycle.kind === "opening") {
+      d.lifecycle = {
+        kind: "ready",
+        win: d.lifecycle.win,
+        attached: d.lifecycle.attached,
+        winOffs: d.lifecycle.winOffs,
+      };
       this.#changed(d);
     }
     return this.state(d.parent);
@@ -313,9 +339,13 @@ export class CompanionDocks {
     const parent = windowId === undefined ? undefined : this.parentOf(windowId);
     const d = parent === undefined ? undefined : this.#docks.get(parent);
     if (!d) return false;
-    d.fit = request.fit;
-    d.extent = request.fit && shownOf(d) ? request.extent ?? null : null;
-    d.pad = request.fit ? request.pad ?? 0 : 0;
+    d.fit = request.fit
+      ? {
+        kind: "fitted",
+        extent: shownOf(d) ? request.extent ?? null : null,
+        pad: request.pad ?? 0,
+      }
+      : { kind: "unfitted" };
     this.#place(d);
     return true;
   }
@@ -327,8 +357,8 @@ export class CompanionDocks {
   drop(windowId: string | undefined, grab: DockPoint): boolean {
     const parent = windowId === undefined ? undefined : this.parentOf(windowId);
     const d = parent === undefined ? undefined : this.#docks.get(parent);
-    if (!d) return false;
-    const at = innerOf(runtimeWindow(d.win?.window));
+    if (!d || d.lifecycle.kind === "closed") return false;
+    const at = innerOf(runtimeWindow(d.lifecycle.win.window));
     const inner = innerOf(runtimeWindow(this.#deps?.parent(d.parent)));
     if (!at || !inner) {
       this.#place(d);
@@ -349,12 +379,13 @@ export class CompanionDocks {
   focus(windowId: string | undefined): boolean {
     const parent = windowId === undefined ? undefined : this.parentOf(windowId);
     const d = parent === undefined ? undefined : this.#docks.get(parent);
-    if (!d || !d.win) return false;
+    if (!d || d.lifecycle.kind === "closed") return false;
+    const win = d.lifecycle.win;
     this.#holdFocus(d);
     this.#changed(d);
-    if (typeof d.win.focus === "function") {
+    if (typeof win.focus === "function") {
       try {
-        d.win.focus();
+        win.focus();
         return true;
       } catch (e) {
         console.error("companion: could not focus its dock", e);
@@ -382,9 +413,8 @@ export class CompanionDocks {
     if (!d) return;
     this.#docks.delete(parent);
     this.#clearFocusHold(d);
-    for (const off of d.offs) off();
+    for (const off of d.offs.splice(0)) off();
     this.#closeWindow(d);
-    d.ready = false;
     this.#changed(d);
   }
 
@@ -393,18 +423,16 @@ export class CompanionDocks {
     const deps = this.#deps;
     if (!deps) return;
     let win: OpenedDock;
+    let attached = false;
     // A new page: no card until it draws one.
-    d.fit = false;
-    d.extent = null;
-    d.pad = 0;
-    d.attached = false;
+    d.fit = { kind: "unfitted" };
     const bounds = this.#bounds(d);
     const level = deps.level?.(d.parent) ?? "status";
     try {
       if (d.child) {
         try {
           win = deps.open(dockWindowOptions(bounds, level, d.parent));
-          d.attached = true;
+          attached = true;
         } catch {
           // Runtime or compositor refused native child-window attachment: fall back cleanly.
           win = deps.open(dockWindowOptions(bounds, level));
@@ -418,27 +446,29 @@ export class CompanionDocks {
       this.close(d.parent);
       return;
     }
-    d.win = win;
-    d.ready = false;
-    d.dockKey = false;
-    d.winOffs.push(win.onClosed(() => {
+    const winOffs: (() => void)[] = [];
+    d.lifecycle = { kind: "opening", win, attached, winOffs };
+    d.focus = { ...d.focus, dockKey: false };
+    winOffs.push(win.onClosed(() => {
       // Closed from elsewhere (the app quitting): forget the dock.
-      if (d.win === win) this.close(d.parent);
+      if (d.lifecycle.kind !== "closed" && d.lifecycle.win === win) {
+        this.close(d.parent);
+      }
     }));
     const rt = runtimeWindow(win.window);
     if (rt) {
       const focus = () => {
         this.#clearFocusHold(d);
-        d.dockKey = true;
+        d.focus = { ...d.focus, dockKey: true };
         this.#changed(d);
       };
       const blur = () => {
-        d.dockKey = false;
+        d.focus = { ...d.focus, dockKey: false };
         this.#changed(d);
       };
       rt.addEventListener("focus", focus);
       rt.addEventListener("blur", blur);
-      d.winOffs.push(() => {
+      winOffs.push(() => {
         rt.removeEventListener("focus", focus);
         rt.removeEventListener("blur", blur);
       });
@@ -447,31 +477,44 @@ export class CompanionDocks {
 
   /** Keep `d` shown briefly while OS focus moves between its parent and dock windows. */
   #holdFocus(d: Dock, ms = 300): void {
-    d.focusing = true;
-    clearTimeout(d.focusTimer);
-    d.focusTimer = setTimeout(() => {
-      d.focusTimer = undefined;
-      if (!d.focusing) return;
-      d.focusing = false;
+    if (d.focus.kind === "holding") clearTimeout(d.focus.timer);
+    const timer = setTimeout(() => {
+      if (d.focus.kind !== "holding" || d.focus.timer !== timer) return;
+      d.focus = {
+        kind: "idle",
+        parentKey: d.focus.parentKey,
+        dockKey: d.focus.dockKey,
+      };
       if (this.#docks.get(d.parent) === d) this.#changed(d);
     }, ms);
+    d.focus = {
+      kind: "holding",
+      parentKey: d.focus.parentKey,
+      dockKey: d.focus.dockKey,
+      timer,
+    };
   }
 
   /** End any pending focus-transfer hold on `d`. */
   #clearFocusHold(d: Dock): void {
-    clearTimeout(d.focusTimer);
-    d.focusTimer = undefined;
-    d.focusing = false;
+    if (d.focus.kind !== "holding") return;
+    clearTimeout(d.focus.timer);
+    d.focus = {
+      kind: "idle",
+      parentKey: d.focus.parentKey,
+      dockKey: d.focus.dockKey,
+    };
   }
 
   /** Close `d`'s window (its dock stays, to be opened again or forgotten). */
   #closeWindow(d: Dock): void {
     this.#clearFocusHold(d);
-    for (const off of d.winOffs.splice(0)) off();
-    const win = d.win;
-    d.win = undefined;
+    if (d.lifecycle.kind === "closed") return;
+    const { win, winOffs } = d.lifecycle;
+    d.lifecycle = { kind: "closed" };
+    for (const off of winOffs.splice(0)) off();
     try {
-      win?.close();
+      win.close();
     } catch (e) {
       console.error("companion: could not close its dock", e);
     }
@@ -481,7 +524,6 @@ export class CompanionDocks {
   #reopen(d: Dock): void {
     if (this.#docks.get(d.parent) !== d) return;
     this.#closeWindow(d);
-    d.ready = false;
     this.#changed(d);
     this.#open(d);
   }
@@ -489,16 +531,17 @@ export class CompanionDocks {
   /** Where `d`'s window goes on screen (`null`: the workspace window can't say). */
   #bounds(d: Dock): DockRect | null {
     const inner = innerOf(runtimeWindow(this.#deps?.parent(d.parent)));
-    const rect = d.fit
-      ? dockFitRect(d.rect, d.corner, d.extent, d.pad)
+    const rect = d.fit.kind === "fitted"
+      ? dockFitRect(d.rect, d.corner, d.fit.extent, d.fit.pad)
       : d.rect;
     return inner ? dockScreenBounds(inner, rect) : null;
   }
 
   /** Move `d`'s window over its workspace window's companion. */
   #place(d: Dock): void {
+    if (d.lifecycle.kind === "closed") return;
     const bounds = this.#bounds(d);
-    const rt = d.win ? runtimeWindow(d.win.window) : undefined;
+    const rt = runtimeWindow(d.lifecycle.win.window);
     if (!bounds || !rt?.setBounds) return;
     try {
       rt.setBounds(bounds);
@@ -509,19 +552,24 @@ export class CompanionDocks {
 
   #changed(d: Dock): void {
     // Hidden while fitted: cut to nothing at once (it grows again when the page measures).
-    if (d.fit && d.extent && !shownOf(d)) {
-      d.extent = null;
+    if (d.fit.kind === "fitted" && d.fit.extent !== null && !shownOf(d)) {
+      d.fit = { kind: "fitted", extent: null, pad: d.fit.pad };
       this.#place(d);
     }
-    const to = [d.parent, ...(d.win ? [d.win.id] : [])];
+    const winId = d.lifecycle.kind === "closed"
+      ? undefined
+      : d.lifecycle.win.id;
+    const to = [d.parent, ...(winId ? [winId] : [])];
     const live = this.#docks.get(d.parent) === d;
+    const attached = live && d.lifecycle.kind !== "closed" &&
+      d.lifecycle.attached;
     const state: CompanionDockState = {
       parent: d.parent,
-      ready: d.ready && live,
+      ready: live && d.lifecycle.kind === "ready",
       shown: live && shownOf(d),
       corner: d.corner,
       frame: live ? sizeOf(d.rect) : null,
-      ...(live && d.attached ? { attached: true } : {}),
+      ...(attached ? { attached: true } : {}),
     };
     const told = JSON.stringify([state, to]);
     if (told === d.told) return;
@@ -537,9 +585,9 @@ export class CompanionDocks {
  * floating over other apps or flickering on brief focus loss.
  */
 function shownOf(d: Dock): boolean {
-  if (!d.ready || d.minimized) return false;
-  if (d.attached) return true;
-  return d.parentKey || d.dockKey || d.focusing;
+  if (d.lifecycle.kind !== "ready" || d.minimized) return false;
+  if (d.lifecycle.attached) return true;
+  return d.focus.kind === "holding" || d.focus.parentKey || d.focus.dockKey;
 }
 
 /** A rectangle's size. */
