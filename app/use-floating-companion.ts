@@ -63,6 +63,36 @@ async function openPosition(): Promise<FloatPosition | null> {
   return main ? cornerPosition(main.workArea) : null;
 }
 
+/**
+ * Synchronize the floating companion window's open/closed state with cancellation across the async
+ * `resolvePosition()` lookup so toggling Floating off mid-lookup cannot re-open the window.
+ */
+export function syncFloatingCompanionWindow(opts: {
+  backend: Pick<PtyBackend, "companionWindow">;
+  wants: boolean;
+  allSpaces: boolean;
+  resolvePosition?: () => Promise<FloatPosition | null>;
+  onError?: (err: unknown) => void;
+}): () => void {
+  let live = true;
+  const resolvePos = opts.resolvePosition ?? openPosition;
+  (opts.wants ? resolvePos() : Promise.resolve(null)).then((position) => {
+    if (!live) return;
+    return opts.backend.companionWindow({
+      open: opts.wants,
+      allSpaces: opts.allSpaces,
+      ...(position ? { position } : {}),
+    });
+  }).catch((e) => {
+    if (!live) return;
+    if (opts.onError) opts.onError(e);
+    else console.warn("companion: could not open or close its window", e);
+  });
+  return () => {
+    live = false;
+  };
+}
+
 export function useFloatingCompanion(
   opts: UseFloatingCompanionOptions,
 ): FloatingCompanion {
@@ -110,15 +140,11 @@ export function useFloatingCompanion(
   const wants = support !== null && wantsFloatingWindow(mode, support.ok);
   useEffect(() => {
     if (!backend || !active || support === null) return;
-    (wants ? openPosition() : Promise.resolve(null)).then((position) =>
-      backend.companionWindow({
-        open: wants,
-        allSpaces,
-        ...(position ? { position } : {}),
-      })
-    ).catch((e) =>
-      console.warn("companion: could not open or close its window", e)
-    );
+    return syncFloatingCompanionWindow({
+      backend,
+      wants,
+      allSpaces,
+    });
   }, [backend, active, support, wants]);
 
   return { support, showing: wants && showing };

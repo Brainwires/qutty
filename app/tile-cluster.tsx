@@ -251,13 +251,108 @@ export interface TileClusterProps extends TileExtras {
   onGutterReset?(id: string): void;
 }
 
+/** Whether a tile currently requires an HTML overlay so native web views show their snapshot. */
+export function tileNeedsHtmlOverlay(opts: {
+  nativeWeb: boolean;
+  sliding: boolean;
+  freeformDragging: boolean;
+  swapDragging: boolean;
+  phase: Phase;
+}): boolean {
+  return opts.nativeWeb &&
+    (opts.sliding || opts.freeformDragging || opts.swapDragging ||
+      opts.phase === "entering" || opts.phase === "leaving");
+}
+
+/**
+ * Start a split-gutter resize drag filtered to `pointerId`, with automatic cleanup on `pointerup`,
+ * `pointercancel`, `blur`, `lostpointercapture`, or explicit teardown (unmount).
+ */
+export function startSplitGutterDrag(opts: {
+  gutter: SplitGutter;
+  pointerId: number;
+  origin: { left: number; top: number };
+  element: Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
+    setPointerCapture?(pointerId: number): void;
+    releasePointerCapture?(pointerId: number): void;
+  };
+  winTarget?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
+  onResize: (id: string, ratio: number) => void;
+  onEnd: () => void;
+}): () => void {
+  const winTarget = opts.winTarget ?? globalThis;
+  const { gutter, pointerId, origin, element } = opts;
+  let ended = false;
+
+  try {
+    element.setPointerCapture?.(pointerId);
+  } catch { /* ignore */ }
+
+  const onMove = (e: Event) => {
+    const ev = e as PointerEvent;
+    if (ended || ev.pointerId !== pointerId) return;
+    const pos = gutter.axis === "horizontal"
+      ? ev.clientX - origin.left
+      : ev.clientY - origin.top;
+    opts.onResize(gutter.id, ratioFromPointer(gutter, pos));
+  };
+
+  const stop = () => {
+    if (ended) return;
+    ended = true;
+    winTarget.removeEventListener("pointermove", onMove, true);
+    winTarget.removeEventListener("pointerup", onPointerEnd, true);
+    winTarget.removeEventListener("pointercancel", onPointerEnd, true);
+    winTarget.removeEventListener("blur", onBlur);
+    element.removeEventListener("lostpointercapture", onLostCapture);
+    try {
+      element.releasePointerCapture?.(pointerId);
+    } catch { /* ignore */ }
+    opts.onEnd();
+  };
+
+  const onPointerEnd = (e: Event) => {
+    const ev = e as PointerEvent;
+    if (ev.pointerId !== pointerId) return;
+    stop();
+  };
+
+  const onBlur = () => stop();
+
+  const onLostCapture = (e: Event) => {
+    const ev = e as PointerEvent;
+    if (ev.pointerId !== pointerId) return;
+    stop();
+  };
+
+  winTarget.addEventListener("pointermove", onMove, true);
+  winTarget.addEventListener("pointerup", onPointerEnd, true);
+  winTarget.addEventListener("pointercancel", onPointerEnd, true);
+  winTarget.addEventListener("blur", onBlur);
+  element.addEventListener("lostpointercapture", onLostCapture);
+
+  return stop;
+}
+
 /** Interactive drag-to-resize split gutters rendered over tile gaps. */
 function SplitGutters(props: {
   gutters: readonly SplitGutter[];
+  nativeWeb: boolean;
   onResize(id: string, ratio: number): void;
   onReset?(id: string): void;
 }) {
   const [activeId, setActiveId] = useState<string | null>(null);
+  const stopDragRef = useRef<(() => void) | null>(null);
+  const onResizeRef = useRef(props.onResize);
+  onResizeRef.current = props.onResize;
+
+  // Native web views draw above HTML: while dragging a gutter they must show snapshots.
+  useHtmlOverlay(props.nativeWeb && activeId !== null);
+
+  useEffect(() => () => {
+    stopDragRef.current?.();
+  }, []);
+
   return (
     <>
       {props.gutters.map((g) => (
@@ -291,22 +386,20 @@ function SplitGutters(props: {
             const host = el.parentElement;
             if (!host) return;
             const origin = host.getBoundingClientRect();
+            stopDragRef.current?.();
             setActiveId(g.id);
-            const onMove = (ev: PointerEvent) => {
-              const pos = g.axis === "horizontal"
-                ? ev.clientX - origin.left
-                : ev.clientY - origin.top;
-              props.onResize(g.id, ratioFromPointer(g, pos));
-            };
-            const onUp = () => {
-              setActiveId(null);
-              globalThis.removeEventListener("pointermove", onMove, true);
-              globalThis.removeEventListener("pointerup", onUp, true);
-              globalThis.removeEventListener("pointercancel", onUp, true);
-            };
-            globalThis.addEventListener("pointermove", onMove, true);
-            globalThis.addEventListener("pointerup", onUp, true);
-            globalThis.addEventListener("pointercancel", onUp, true);
+            const stop = startSplitGutterDrag({
+              gutter: g,
+              pointerId: (e as unknown as PointerEvent).pointerId,
+              origin,
+              element: el,
+              onResize: (id, ratio) => onResizeRef.current(id, ratio),
+              onEnd: () => {
+                if (stopDragRef.current === stop) stopDragRef.current = null;
+                setActiveId(null);
+              },
+            });
+            stopDragRef.current = stop;
           }}
         />
       ))}
@@ -394,6 +487,7 @@ export function TileCluster(props: TileClusterProps) {
       {props.gutters && props.gutters.length > 0 && props.onGutterResize && (
         <SplitGutters
           gutters={props.gutters}
+          nativeWeb={props.web?.engine?.capabilities.drawsAboveHtml === true}
           onResize={props.onGutterResize}
           onReset={props.onGutterReset}
         />
@@ -516,9 +610,13 @@ function TerminalTile(props: TerminalTileProps) {
   const nativeWeb = props.web?.engine?.capabilities.drawsAboveHtml === true;
   const sliding = useTileMotion(rootRef, nativeWeb);
   useHtmlOverlay(
-    nativeWeb &&
-      (sliding || drag.live !== null || phase === "entering" ||
-        phase === "leaving"),
+    tileNeedsHtmlOverlay({
+      nativeWeb,
+      sliding,
+      freeformDragging: drag.live !== null,
+      swapDragging: lifted !== null,
+      phase,
+    }),
   );
 
   // Phase machine driven by visibility.

@@ -1957,11 +1957,6 @@ function WorkspaceView() {
   >(undefined);
   const [discoveredHosts, setDiscoveredHosts] = useState<DiscoveredHost[]>([]);
   const [discoveringHosts, setDiscoveringHosts] = useState(false);
-  const modalOpen = ssh.dialog !== null || ssh.browseFor !== null ||
-    ollamaOpen || forwardsFor !== null || windowClose.asking ||
-    webDialog !== null || installer.dialog !== null || savingLayout ||
-    groupDialog !== null || helpOpen || firstRunOpen || companionStudioOpen ||
-    remoteTakeoverOpen || sessionSwitcherMode !== false;
   // The close question takes Escape: the settings popover (which would swallow it) goes.
   useEffect(() => {
     if (windowClose.asking) setSettingsOpen(false);
@@ -2201,6 +2196,39 @@ function WorkspaceView() {
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const [issueLauncherOpen, setIssueLauncherOpen] = useState(false);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+  const modalOpen = hasAnyModalOpen({
+    sshDialog: ssh.dialog !== null,
+    sshBrowseFor: ssh.browseFor !== null,
+    ollamaOpen,
+    forwardsFor: forwardsFor !== null,
+    windowCloseAsking: windowClose.asking,
+    webDialog: webDialog !== null,
+    installerDialog: installer.dialog !== null,
+    savingLayout,
+    groupDialog: groupDialog !== null,
+    helpOpen,
+    firstRunOpen,
+    companionStudioOpen,
+    remoteTakeoverOpen,
+    sessionSwitcherOpen: sessionSwitcherMode !== false,
+    settingsOpen,
+    paletteOpen,
+    globalSearchOpen,
+    rmdOpen,
+    taskManagerOpen,
+    arenaOpen,
+    backupOpen,
+    remoteDialogOpen: remoteDialogTab !== null,
+    annotatorOpen: annotator !== null,
+    dictatePromptOpen,
+    envModalOpen,
+    inboxOpen,
+    workflowsOpen,
+    voiceModeOpen,
+    issueLauncherOpen,
+    remoteModalOpen,
+    agentLaunchDialog: Boolean(agentTiles.dialog),
+  });
   const [remoteConfig, setRemoteConfig] = useState<RemoteHostConfig>(() =>
     loadRemoteHostConfig()
   );
@@ -2773,6 +2801,7 @@ function WorkspaceView() {
       case "focusPrevious":
         return run({ type: "focusPrevious", now });
       case "cyclePattern":
+        setSplitTree(null);
         return run({ type: "cyclePattern" });
       case "cycleBarPosition":
         return run({ type: "cycleBarPosition" });
@@ -3084,16 +3113,23 @@ function WorkspaceView() {
     return () => ro.disconnect();
   }, []);
 
+  // Keep KeySequenceMatcher stable across modal/settings toggles so an active leader chord
+  // is not dropped while `leaderHud` is showing; rebuild only when platform or keybinds change.
+  const seqMatcherRef = useRef<KeySequenceMatcher | null>(null);
+  useEffect(() => {
+    seqMatcherRef.current = new KeySequenceMatcher(
+      userKeybindsStore.get(),
+      platform,
+    );
+    return userKeybindsStore.subscribe((list) => {
+      seqMatcherRef.current = new KeySequenceMatcher(list, platform);
+    });
+  }, [platform]);
+
   // Keyboard: shortcuts are intercepted at the window (capture) before xterm sees them; xterm's
   // own handler declines the same keys so they bubble here.
   useEffect(() => {
     if (!ready) return;
-    const seqMatcher = {
-      cur: new KeySequenceMatcher(userKeybindsStore.get(), platform),
-    };
-    const offBinds = userKeybindsStore.subscribe((list) => {
-      seqMatcher.cur = new KeySequenceMatcher(list, platform);
-    });
     const runUserBind = (bind: UserKeybind) => {
       for (const step of resolveKeybindSteps(bind)) {
         const fid = stateRef.current.focusedId;
@@ -3198,18 +3234,19 @@ function WorkspaceView() {
         closeSettings();
         return;
       }
-      if (!modalOpen && !settingsOpen && seqMatcher.cur.hasBindings) {
+      const matcher = seqMatcherRef.current;
+      if (!modalOpen && matcher?.hasBindings) {
         const target = e.target as HTMLElement | null;
         const inField = !!target &&
           (target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
             target.tagName === "SELECT" || target.isContentEditable) &&
           !target.classList.contains("xterm-helper-textarea");
         if (!inField) {
-          const res = seqMatcher.cur.feed(e);
+          const res = matcher.feed(e);
           if (res.kind === "pending") {
             setLeaderHud({
               prefix: res.prefix,
-              hints: seqMatcher.cur.pendingHints(),
+              hints: matcher.pendingHints(),
             });
             clearTimeout(leaderHudTimerRef.current);
             leaderHudTimerRef.current = setTimeout(
@@ -3243,7 +3280,7 @@ function WorkspaceView() {
       ) return;
       // Plain/SSH terminal tile Scrollback Find: Cmd+F on macOS, Ctrl+Shift+F on Linux/Windows.
       if (
-        !modalOpen && !settingsOpen && e.code === "KeyF" && !e.altKey &&
+        !modalOpen && e.code === "KeyF" && !e.altKey &&
         (platform === "mac"
           ? e.metaKey && !e.ctrlKey && !e.shiftKey
           : e.ctrlKey && e.shiftKey && !e.metaKey)
@@ -3266,7 +3303,7 @@ function WorkspaceView() {
       }
       // Undo close tab / tile: Cmd+Shift+T (macOS), Ctrl+Shift+T (Linux), Ctrl+Alt+Shift+T (Windows).
       if (
-        !modalOpen && !settingsOpen && e.code === "KeyT" && e.shiftKey &&
+        !modalOpen && e.code === "KeyT" && e.shiftKey &&
         ((platform === "mac" && e.metaKey && !e.ctrlKey && !e.altKey) ||
           (platform === "other" && e.ctrlKey && !e.metaKey && !e.altKey) ||
           (platform === "win" && e.ctrlKey && e.altKey && !e.metaKey)) &&
@@ -3311,7 +3348,6 @@ function WorkspaceView() {
     globalThis.addEventListener("keyup", onKeyUp, true);
     globalThis.addEventListener("blur", onBlur);
     return () => {
-      offBinds();
       globalThis.removeEventListener("keydown", onKeyDown, true);
       globalThis.removeEventListener("keyup", onKeyUp, true);
       globalThis.removeEventListener("blur", onBlur);
@@ -7331,4 +7367,54 @@ function isAgentTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.chat !== undefined);
+}
+
+/** Snapshot of every modal/drawer open flag in `WorkspaceView`. */
+export interface ModalOpenState {
+  sshDialog: boolean;
+  sshBrowseFor: boolean;
+  ollamaOpen: boolean;
+  forwardsFor: boolean;
+  windowCloseAsking: boolean;
+  webDialog: boolean;
+  installerDialog: boolean;
+  savingLayout: boolean;
+  groupDialog: boolean;
+  helpOpen: boolean;
+  firstRunOpen: boolean;
+  companionStudioOpen: boolean;
+  remoteTakeoverOpen: boolean;
+  sessionSwitcherOpen: boolean;
+  settingsOpen: boolean;
+  paletteOpen: boolean;
+  globalSearchOpen: boolean;
+  rmdOpen: boolean;
+  taskManagerOpen: boolean;
+  arenaOpen: boolean;
+  backupOpen: boolean;
+  remoteDialogOpen: boolean;
+  annotatorOpen: boolean;
+  dictatePromptOpen: boolean;
+  envModalOpen: boolean;
+  inboxOpen: boolean;
+  workflowsOpen: boolean;
+  voiceModeOpen: boolean;
+  issueLauncherOpen: boolean;
+  remoteModalOpen: boolean;
+  agentLaunchDialog: boolean;
+}
+
+/** Whether any modal dialog or drawer currently owns keyboard focus in the workspace. */
+export function hasAnyModalOpen(s: ModalOpenState): boolean {
+  return (
+    s.sshDialog || s.sshBrowseFor || s.ollamaOpen || s.forwardsFor ||
+    s.windowCloseAsking || s.webDialog || s.installerDialog ||
+    s.savingLayout || s.groupDialog || s.helpOpen || s.firstRunOpen ||
+    s.companionStudioOpen || s.remoteTakeoverOpen || s.sessionSwitcherOpen ||
+    s.settingsOpen || s.paletteOpen || s.globalSearchOpen || s.rmdOpen ||
+    s.taskManagerOpen || s.arenaOpen || s.backupOpen || s.remoteDialogOpen ||
+    s.annotatorOpen || s.dictatePromptOpen || s.envModalOpen || s.inboxOpen ||
+    s.workflowsOpen || s.voiceModeOpen || s.issueLauncherOpen ||
+    s.remoteModalOpen || s.agentLaunchDialog
+  );
 }

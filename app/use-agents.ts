@@ -313,6 +313,7 @@ export class AgentStore {
       this.#events.named(tileId, snap.name);
       for (const u of this.#early.splice(0)) this.#update(u);
     } catch (e) {
+      if (!this.#tiles.has(tileId)) return;
       this.#set(tileId, {
         review: false,
         failed: e instanceof Error ? e.message : String(e),

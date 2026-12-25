@@ -412,6 +412,59 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
 }
 
 /**
+ * Attach capture-phase hold-key listeners to `target`, reading `getBeforePress()` lazily on
+ * keydown so re-renders with fresh `beforePress` closures never tear down listeners or cancel
+ * a currently held key.
+ */
+export function attachHoldKeyListeners(opts: {
+  controller: Pick<VoiceController, "press" | "release" | "cancel">;
+  key: PttKey;
+  platform: KeyPlatform;
+  dictate: boolean;
+  getBeforePress: () => (() => boolean) | undefined;
+  target?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
+}): () => void {
+  const { controller, key, platform, dictate, getBeforePress } = opts;
+  const target = opts.target ?? globalThis;
+  let downAt: number | undefined;
+  const onKeyDown = (e: Event) => {
+    const ke = e as KeyboardEvent;
+    if (!isPushToTalk(ke, key, platform)) return;
+    ke.preventDefault();
+    ke.stopPropagation();
+    if (ke.repeat || downAt !== undefined) return;
+    const before = getBeforePress();
+    if (before && !before()) return;
+    downAt = Date.now();
+    void controller.press(dictate ? { dictate } : {});
+  };
+  const end = () => {
+    if (downAt === undefined) return;
+    const held = Date.now() - downAt;
+    downAt = undefined;
+    void controller.release(held);
+  };
+  const onKeyUp = (e: Event) => {
+    const ke = e as KeyboardEvent;
+    if (downAt === undefined || !isPushToTalkRelease(ke, key, platform)) {
+      return;
+    }
+    ke.preventDefault();
+    ke.stopPropagation();
+    end();
+  };
+  target.addEventListener("keydown", onKeyDown, true);
+  target.addEventListener("keyup", onKeyUp, true);
+  target.addEventListener("blur", end);
+  return () => {
+    target.removeEventListener("keydown", onKeyDown, true);
+    target.removeEventListener("keyup", onKeyUp, true);
+    target.removeEventListener("blur", end);
+    if (downAt !== undefined) void controller.cancel();
+  };
+}
+
+/**
  * Hold `key` to talk: down presses the controller (`dictate`: a one-shot dictation), up (its key,
  * Shift or the modifier let go, or the window losing focus) releases it after the time held.
  */
@@ -423,40 +476,16 @@ function useHoldKey(
   dictate: boolean,
   beforePress?: () => boolean,
 ): void {
+  const beforePressRef = useRef(beforePress);
+  beforePressRef.current = beforePress;
   useEffect(() => {
     if (!controller || !active) return;
-    let downAt: number | undefined;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!isPushToTalk(e, key, platform)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.repeat || downAt !== undefined) return;
-      if (beforePress && !beforePress()) return;
-      downAt = Date.now();
-      void controller.press(dictate ? { dictate } : {});
-    };
-    const end = () => {
-      if (downAt === undefined) return;
-      const held = Date.now() - downAt;
-      downAt = undefined;
-      void controller.release(held);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (downAt === undefined || !isPushToTalkRelease(e, key, platform)) {
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      end();
-    };
-    globalThis.addEventListener("keydown", onKeyDown, true);
-    globalThis.addEventListener("keyup", onKeyUp, true);
-    globalThis.addEventListener("blur", end);
-    return () => {
-      globalThis.removeEventListener("keydown", onKeyDown, true);
-      globalThis.removeEventListener("keyup", onKeyUp, true);
-      globalThis.removeEventListener("blur", end);
-      if (downAt !== undefined) void controller.cancel();
-    };
-  }, [controller, key, platform, active, dictate, beforePress]);
+    return attachHoldKeyListeners({
+      controller,
+      key,
+      platform,
+      dictate,
+      getBeforePress: () => beforePressRef.current,
+    });
+  }, [controller, key, platform, active, dictate]);
 }

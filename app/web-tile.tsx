@@ -745,7 +745,15 @@ function useWebTabSleep(opts: {
 
   const sleepTab = useCallback(() => {
     const cur = optsRef.current;
-    if (!cur.isWeb || cur.local || !cur.url || sleepingRef.current) return;
+    if (
+      !canSleepWebTab({
+        isWeb: cur.isWeb,
+        local: cur.local,
+        url: cur.url,
+        focused: cur.focused,
+        alreadySleeping: sleepingRef.current !== null,
+      })
+    ) return;
     const origin = faviconOrigin(cur.url);
     const favicon = origin ? faviconStore.get()[origin] : undefined;
     const rss = cur.processInfo?.memoryBytes;
@@ -1073,10 +1081,21 @@ export function useWebTile(
   coveredRef.current = covered;
   const zRef = useRef(layout.z);
   zRef.current = layout.z;
-  /** The page should have the keyboard (native): the tile is focused, shown, and no cycle runs. */
-  const wantsPage = native && focused && shown && !readerOpen &&
-    httpsWarning === null && certError === null && crashed === null &&
-    restarting === null && sleeping === null && hooks?.cycling !== true;
+  /** The page should have the keyboard (native): the tile is focused, shown, uncovered, and no cycle runs. */
+  const wantsPage = computeWebWantsPage({
+    native,
+    focused,
+    shown,
+    readerOpen,
+    httpsWarning: httpsWarning !== null,
+    safeBrowsingWarning: safeBrowsingWarning !== null,
+    certError: certError !== null,
+    crashed: crashed !== null,
+    restarting: restarting !== null,
+    sleeping: sleeping !== null,
+    covered,
+    cycling: hooks?.cycling === true,
+  });
   const wantsPageRef = useRef(wantsPage);
   wantsPageRef.current = wantsPage;
   const popupAt = useRef(0);
@@ -1562,6 +1581,12 @@ export function useWebTile(
   const navigate = useCallback((input: string): boolean => {
     wakeTab();
     closeReader();
+    if (restartTimerRef.current !== null) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    setRestarting(null);
+    setCrashLoop(null);
     setHttpsWarning(null);
     setCertError(null);
     setCrashed(null);
@@ -2199,7 +2224,11 @@ export function useWebTile(
       setUnresponsive(false);
       const v = viewRef.current;
       if (v?.terminate && engine?.capabilities.processLifecycle) {
-        void v.terminate().catch(() => reloadCrashed());
+        manualKillRef.current = true;
+        void v.terminate().catch(() => {
+          manualKillRef.current = false;
+          reloadCrashed();
+        });
       } else {
         reloadCrashed();
       }
@@ -2811,4 +2840,37 @@ function CrashRecoveryCard(props: { view: WebTileView }) {
       </div>
     </div>
   );
+}
+
+/** Whether a web tile is eligible to be put to sleep (never while actively focused). */
+export function canSleepWebTab(opts: {
+  isWeb: boolean;
+  local: boolean;
+  url: string;
+  focused: boolean;
+  alreadySleeping: boolean;
+}): boolean {
+  return opts.isWeb && !opts.local && Boolean(opts.url) && !opts.focused &&
+    !opts.alreadySleeping;
+}
+
+/** Whether a native web view should own keyboard focus (never when covered or showing Safe Browsing). */
+export function computeWebWantsPage(opts: {
+  native: boolean;
+  focused: boolean;
+  shown: boolean;
+  readerOpen: boolean;
+  httpsWarning: boolean;
+  safeBrowsingWarning: boolean;
+  certError: boolean;
+  crashed: boolean;
+  restarting: boolean;
+  sleeping: boolean;
+  covered: boolean;
+  cycling: boolean;
+}): boolean {
+  return opts.native && opts.focused && opts.shown && !opts.readerOpen &&
+    !opts.httpsWarning && !opts.safeBrowsingWarning && !opts.certError &&
+    !opts.crashed && !opts.restarting && !opts.sleeping && !opts.covered &&
+    !opts.cycling;
 }

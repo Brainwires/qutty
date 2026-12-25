@@ -7,6 +7,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "denext";
 import type { VoiceApi } from "./use-voice.ts";
+import type { VoiceBackend } from "../lib/voice/client.ts";
 import {
   buildWakeTrainingPrompts,
   DEFAULT_WAKE_CONFIG,
@@ -35,6 +36,48 @@ const SENSITIVITIES: readonly {
   { id: "relaxed", label: "Relaxed", hint: "Forgiving" },
 ];
 
+/**
+ * Tracks an in-progress wake-word microphone check so unmounting (or switching backends) always
+ * calls `sttStop()` if recording is active or finishes starting after unmount.
+ */
+export class WakeMicSession {
+  #active = false;
+  #disposed = false;
+  readonly #backend: Pick<VoiceBackend, "sttStart" | "sttStop">;
+
+  constructor(backend: Pick<VoiceBackend, "sttStart" | "sttStop">) {
+    this.#backend = backend;
+  }
+
+  get active(): boolean {
+    return this.#active;
+  }
+
+  async start(): Promise<boolean> {
+    if (this.#disposed || this.#active) return false;
+    await this.#backend.sttStart("local");
+    if (this.#disposed) {
+      void this.#backend.sttStop().catch(() => {});
+      return false;
+    }
+    this.#active = true;
+    return true;
+  }
+
+  async stop(): Promise<string> {
+    this.#active = false;
+    return await this.#backend.sttStop();
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    if (this.#active) {
+      this.#active = false;
+      void this.#backend.sttStop().catch(() => {});
+    }
+  }
+}
+
 export function WakeWordSetupCard(props: WakeWordSetupCardProps) {
   const backend = props.voice?.voice;
   const [snapshot, setSnapshot] = useState<WakeWordStateSnapshot | null>(null);
@@ -58,6 +101,20 @@ export function WakeWordSetupCard(props: WakeWordSetupCardProps) {
   const [simInput, setSimInput] = useState("");
   const onSnapshotRef = useRef(props.onSnapshotChange);
   onSnapshotRef.current = props.onSnapshotChange;
+  const micSessionRef = useRef<WakeMicSession | null>(null);
+
+  useEffect(() => {
+    if (!backend) {
+      micSessionRef.current = null;
+      return;
+    }
+    const session = new WakeMicSession(backend);
+    micSessionRef.current = session;
+    return () => {
+      session.dispose();
+      if (micSessionRef.current === session) micSessionRef.current = null;
+    };
+  }, [backend]);
 
   const applySnapshot = (next: WakeWordStateSnapshot) => {
     setSnapshot(next);
@@ -201,30 +258,35 @@ export function WakeWordSetupCard(props: WakeWordSetupCardProps) {
   };
 
   const toggleVoicePractice = async () => {
-    if (!backend) return;
+    const session = micSessionRef.current;
+    if (!backend || !session) return;
     setStatusError("");
     if (!recording) {
       try {
-        await backend.sttStart("local");
-        setRecording(true);
+        const started = await session.start();
+        if (started && micSessionRef.current === session) setRecording(true);
       } catch (e) {
-        setStatusError(
-          e instanceof Error
-            ? e.message
-            : "Could not access microphone. Make sure the offline speech model is downloaded.",
-        );
+        if (micSessionRef.current === session) {
+          setStatusError(
+            e instanceof Error
+              ? e.message
+              : "Could not access microphone. Make sure the offline speech model is downloaded.",
+          );
+        }
       }
       return;
     }
     setRecording(false);
     setTranscribing(true);
     try {
-      const text = await backend.sttStop();
-      evaluateTranscript(text);
+      const text = await session.stop();
+      if (micSessionRef.current === session) evaluateTranscript(text);
     } catch (e) {
-      setStatusError(e instanceof Error ? e.message : String(e));
+      if (micSessionRef.current === session) {
+        setStatusError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setTranscribing(false);
+      if (micSessionRef.current === session) setTranscribing(false);
     }
   };
 
