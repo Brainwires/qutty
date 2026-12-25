@@ -307,16 +307,27 @@ export class PasskeyService {
         // Autofill: wait for a pick, then confirm that account. A cancelled confirmation leaves
         // the autofill waiting, as dismissing a browser's does.
         while (!signal.aborted) {
-          const picked = await new Promise<string>((resolve) => {
+          const picked = await new Promise<string | null>((resolve) => {
+            if (signal.aborted) {
+              resolve(null);
+              return;
+            }
+            const finish = (value: string | null) => {
+              signal.removeEventListener("abort", onAbort);
+              ceremony.pick = undefined;
+              resolve(value);
+            };
+            const onAbort = () => finish(null);
+            signal.addEventListener("abort", onAbort, { once: true });
             ceremony.pick = (id) => {
               if (!prompt.accounts.some((a) => a.credentialId === id)) {
                 return false;
               }
-              resolve(id);
+              finish(id);
               return true;
             };
           });
-          ceremony.pick = undefined;
+          if (picked === null || signal.aborted) return "cancel";
           const answer = await this.#prompter.chooseAccount({
             ...prompt,
             accounts: prompt.accounts.filter((a) => a.credentialId === picked),

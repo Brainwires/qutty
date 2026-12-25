@@ -314,7 +314,7 @@ const POLL_MS = 100;
  */
 export class FdReactor {
   #watch = new Map<number, (revents: number) => void>();
-  #closeAfterPoll: number[] = [];
+  #closeAfterPoll = new Set<number>();
   /** A `poll` is in flight (a new fd needs a poke to be polled at once). */
   #polling = false;
   /** A round is in progress (polling, or handing out its revents): its fds must stay open. */
@@ -352,7 +352,7 @@ export class FdReactor {
   /** Stop watching `fd` and close it (after the round in flight, so the fd is never reused under it). */
   close(fd: number): void {
     this.#watch.delete(fd);
-    if (this.#inRound) this.#closeAfterPoll.push(fd);
+    if (this.#inRound) this.#closeAfterPoll.add(fd);
     else libc().close(fd);
   }
 
@@ -390,7 +390,11 @@ export class FdReactor {
           if (r > 0) this.#dispatch(round, view, wake?.read);
         } finally {
           this.#inRound = false;
-          for (const fd of this.#closeAfterPoll.splice(0)) c.close(fd);
+          if (this.#closeAfterPoll.size > 0) {
+            const toClose = [...this.#closeAfterPoll];
+            this.#closeAfterPoll.clear();
+            for (const fd of toClose) c.close(fd);
+          }
         }
       }
     } finally {
@@ -460,11 +464,12 @@ export class FdConnection implements HubConnection {
   readonly readable: ReadableStream<Uint8Array>;
   #reactor: FdReactor;
   #controller!: ReadableStreamDefaultController<Uint8Array>;
-  /** The send in flight (the fd is closed only after it). */
-  #inflight: Promise<unknown> = Promise.resolve();
+  /** All sends currently in flight (the fd is closed only after every one settles). */
+  #inflight = new Set<Promise<void>>();
   /** No more input (EOF, error or closed). */
   #ended = false;
   #shutdown = false;
+  #closing?: Promise<void>;
 
   constructor(fd: number, reactor: FdReactor) {
     this.fd = fd;
@@ -529,18 +534,27 @@ export class FdConnection implements HubConnection {
       if (n <= 0) throw new Error("connection lost");
       return n;
     });
-    this.#inflight = sent.catch(() => {});
+    const tracked: Promise<void> = sent.then(
+      () => {},
+      () => {},
+    ).finally(() => {
+      this.#inflight.delete(tracked);
+    });
+    this.#inflight.add(tracked);
     return sent;
   }
 
-  /** Close the connection (idempotent): input ends, the fd is closed after the send in flight. */
-  async close(): Promise<void> {
-    if (this.#shutdown) return;
+  /** Close the connection (idempotent): input ends, the fd is closed after all sends in flight. */
+  close(): Promise<void> {
+    if (this.#closing) return this.#closing;
     this.#shutdown = true;
     this.#endInput();
-    await this.#inflight;
-    libc().shutdown(this.fd, SHUT_RDWR);
-    this.#reactor.close(this.fd);
+    this.#closing = (async () => {
+      await Promise.all([...this.#inflight]);
+      libc().shutdown(this.fd, SHUT_RDWR);
+      this.#reactor.close(this.fd);
+    })();
+    return this.#closing;
   }
 }
 

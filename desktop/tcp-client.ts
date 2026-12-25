@@ -80,65 +80,110 @@ function cstr(s: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-class PosixTcpConn implements RawTcpConn {
+export interface PosixTcpLib {
+  poll(
+    pfd: Uint8Array<ArrayBuffer>,
+    nfds: number,
+    timeout: number,
+  ): Promise<number>;
+  recv(
+    fd: number,
+    buf: Uint8Array<ArrayBuffer>,
+    len: bigint,
+    flags: number,
+  ): Promise<bigint | number>;
+  send(
+    fd: number,
+    buf: Uint8Array<ArrayBuffer>,
+    len: bigint,
+    flags: number,
+  ): Promise<bigint | number>;
+  shutdown(fd: number, how: number): number;
+  close(fd: number): number;
+}
+
+export class PosixTcpConn implements RawTcpConn {
   #fd: number;
+  #lib: PosixTcpLib;
   #closed = false;
+  #fdClosed = false;
+  #activeOps = 0;
   #buf = new Uint8Array(65536);
 
-  constructor(fd: number) {
+  constructor(fd: number, lib?: PosixTcpLib) {
     this.#fd = fd;
+    this.#lib = lib ?? libc();
+  }
+
+  #maybeCloseFd(): void {
+    if (!this.#closed || this.#fdClosed || this.#activeOps > 0) return;
+    this.#fdClosed = true;
+    try {
+      this.#lib.close(this.#fd);
+    } catch { /* closing */ }
   }
 
   async read(): Promise<Uint8Array | null> {
     if (this.#closed) return null;
-    const lib = libc();
-    const pfd = new Uint8Array(8);
-    const dv = new DataView(pfd.buffer);
-    dv.setInt32(0, this.#fd, true);
-    dv.setInt16(4, POLLIN, true);
-    while (!this.#closed) {
-      dv.setInt16(6, 0, true);
-      const pr = await lib.poll(pfd, 1, 250);
-      if (this.#closed) return null;
-      if (pr < 0) return null;
-      if (pr === 0) continue;
-      const revents = dv.getInt16(6, true);
-      if (revents & (POLLERR | POLLNVAL)) return null;
-      const n = Number(
-        await lib.recv(this.#fd, this.#buf, BigInt(this.#buf.length), 0),
-      );
-      if (n > 0) return this.#buf.slice(0, n);
-      if (n === 0) return null;
-      if (revents & POLLHUP) return null;
+    this.#activeOps++;
+    try {
+      const lib = this.#lib;
+      const pfd = new Uint8Array(8);
+      const dv = new DataView(pfd.buffer);
+      dv.setInt32(0, this.#fd, true);
+      dv.setInt16(4, POLLIN, true);
+      while (!this.#closed) {
+        dv.setInt16(6, 0, true);
+        const pr = await lib.poll(pfd, 1, 250);
+        if (this.#closed) return null;
+        if (pr < 0) return null;
+        if (pr === 0) continue;
+        const revents = dv.getInt16(6, true);
+        if (revents & (POLLERR | POLLNVAL)) return null;
+        const n = Number(
+          await lib.recv(this.#fd, this.#buf, BigInt(this.#buf.length), 0),
+        );
+        if (this.#closed) return null;
+        if (n > 0) return this.#buf.slice(0, n);
+        if (n === 0) return null;
+        if (revents & POLLHUP) return null;
+        return null;
+      }
       return null;
+    } finally {
+      this.#activeOps--;
+      this.#maybeCloseFd();
     }
-    return null;
   }
 
   async write(bytes: Uint8Array): Promise<void> {
     if (this.#closed || bytes.length === 0) return;
-    const lib = libc();
-    let off = 0;
-    while (off < bytes.length && !this.#closed) {
-      const slice = bytes.subarray(off).slice();
-      const n = Number(
-        await lib.send(this.#fd, slice, BigInt(slice.length), MSG_NOSIGNAL),
-      );
-      if (n <= 0) throw new Error("TCP write failed");
-      off += n;
+    this.#activeOps++;
+    try {
+      const lib = this.#lib;
+      let off = 0;
+      while (off < bytes.length && !this.#closed) {
+        const slice = bytes.subarray(off).slice();
+        const n = Number(
+          await lib.send(this.#fd, slice, BigInt(slice.length), MSG_NOSIGNAL),
+        );
+        if (this.#closed) return;
+        if (n <= 0) throw new Error("TCP write failed");
+        off += n;
+      }
+    } finally {
+      this.#activeOps--;
+      this.#maybeCloseFd();
     }
   }
 
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    const lib = libc();
     try {
-      lib.shutdown(this.#fd, SHUT_RDWR);
+      this.#lib.shutdown(this.#fd, SHUT_RDWR);
     } catch { /* closing */ }
-    try {
-      lib.close(this.#fd);
-    } catch { /* closing */ }
+    this.#maybeCloseFd();
   }
 }
 
@@ -146,6 +191,7 @@ class DenoStreamConn implements RawTcpConn {
   #conn: Deno.Conn;
   #buf = new Uint8Array(65536);
   #closed = false;
+  #upgrading = false;
   #canStartTls: boolean;
 
   constructor(conn: Deno.Conn, canStartTls = false) {
@@ -154,9 +200,10 @@ class DenoStreamConn implements RawTcpConn {
   }
 
   async read(): Promise<Uint8Array | null> {
-    if (this.#closed) return null;
+    if (this.#closed || this.#upgrading) return null;
     try {
       const n = await this.#conn.read(this.#buf);
+      if (this.#closed || this.#upgrading) return null;
       return n === null ? null : this.#buf.slice(0, n);
     } catch {
       return null;
@@ -164,17 +211,21 @@ class DenoStreamConn implements RawTcpConn {
   }
 
   async write(bytes: Uint8Array): Promise<void> {
-    if (this.#closed) return;
+    if (this.#closed || this.#upgrading) return;
     let off = 0;
-    while (off < bytes.length) {
+    while (off < bytes.length && !this.#closed && !this.#upgrading) {
       off += await this.#conn.write(bytes.subarray(off));
     }
   }
 
   async startTls(hostname: string): Promise<RawTcpConn> {
-    if (!this.#canStartTls) {
+    if (this.#closed) {
+      throw new Error("Connection is closed");
+    }
+    if (!this.#canStartTls || this.#upgrading) {
       throw new Error("Connection is already wrapped in TLS");
     }
+    this.#upgrading = true;
     const tlsConn = await Deno.startTls(this.#conn as Deno.TcpConn, {
       hostname,
     });

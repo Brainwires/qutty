@@ -79,7 +79,7 @@ export class RemoteService {
     opts?: { preferTlsCapable?: boolean },
   ) => Promise<RawTcpConn>;
   #emit: (ev: VncStreamEvent) => void;
-  #sessions = new Map<string, RawTcpConn>();
+  #sessions = new Map<string, { conn: RawTcpConn; upgrading: boolean }>();
   #seq = 0;
 
   constructor(opts: {
@@ -510,47 +510,90 @@ export class RemoteService {
       preferTlsCapable: args.tls === true,
     });
     const sessionId = `vnc-${Date.now()}-${++this.#seq}`;
-    this.#sessions.set(sessionId, conn);
+    const session = { conn, upgrading: false };
+    this.#sessions.set(sessionId, session);
 
     let hasSavedPassword = false;
-    if (args.connectionId) {
-      const pw = await this.#secrets?.get(`vnc:${args.connectionId}`).catch(
-        () => undefined,
-      );
-      hasSavedPassword = Boolean(pw);
-      // Update lastConnectedAt
-      const cur = this.#read();
-      const entry = cur.vnc.find((c) => c.id === args.connectionId);
-      if (entry) {
-        entry.lastConnectedAt = Date.now();
-        this.#write(cur);
+    try {
+      if (args.connectionId) {
+        const pw = await this.#secrets?.get(`vnc:${args.connectionId}`).catch(
+          () => undefined,
+        );
+        if (this.#sessions.get(sessionId) !== session) {
+          conn.close();
+          throw new Error("VNC session disconnected");
+        }
+        hasSavedPassword = Boolean(pw);
+        // Update lastConnectedAt
+        const cur = this.#read();
+        const entry = cur.vnc.find((c) => c.id === args.connectionId);
+        if (entry) {
+          entry.lastConnectedAt = Date.now();
+          this.#write(cur);
+        }
       }
+    } catch (e) {
+      if (this.#sessions.get(sessionId) === session) {
+        this.#sessions.delete(sessionId);
+      }
+      conn.close();
+      throw e;
     }
 
-    this.#pumpVnc(sessionId, conn);
+    if (this.#sessions.get(sessionId) !== session) {
+      conn.close();
+      throw new Error("VNC session disconnected");
+    }
+
+    this.#pumpVnc(sessionId, session, conn);
     return { sessionId, hasSavedPassword };
   }
 
-  #pumpVnc(sessionId: string, conn: RawTcpConn): void {
+  #pumpVnc(
+    sessionId: string,
+    session: { conn: RawTcpConn; upgrading: boolean },
+    conn: RawTcpConn,
+  ): void {
     // Pump incoming RFB bytes to the page as base64 chunks
     void (async () => {
+      let handedOff = false;
       try {
-        while (this.#sessions.get(sessionId) === conn) {
+        while (
+          this.#sessions.get(sessionId) === session &&
+          session.conn === conn &&
+          !session.upgrading
+        ) {
           const chunk = await conn.read();
+          if (
+            this.#sessions.get(sessionId) !== session ||
+            session.conn !== conn ||
+            session.upgrading
+          ) {
+            handedOff = session.upgrading || session.conn !== conn;
+            break;
+          }
           if (!chunk) break;
-          if (this.#sessions.get(sessionId) !== conn) break;
           this.#emit({
             sessionId,
             kind: "data",
             dataBase64: bytesToBase64(chunk),
           });
         }
-        if (this.#sessions.get(sessionId) === conn) {
+        if (
+          !handedOff &&
+          this.#sessions.get(sessionId) === session &&
+          session.conn === conn &&
+          !session.upgrading
+        ) {
           this.#sessions.delete(sessionId);
           this.#emit({ sessionId, kind: "close" });
+        } else if (session.upgrading || session.conn !== conn) {
+          handedOff = true;
         }
       } catch (e) {
-        if (this.#sessions.get(sessionId) === conn) {
+        if (session.upgrading || session.conn !== conn) {
+          handedOff = true;
+        } else if (this.#sessions.get(sessionId) === session) {
           this.#sessions.delete(sessionId);
           this.#emit({
             sessionId,
@@ -559,9 +602,7 @@ export class RemoteService {
           });
         }
       } finally {
-        if (this.#sessions.get(sessionId) !== conn) {
-          // Swapped to upgraded TLS conn; do not close the underlying upgraded socket.
-        } else {
+        if (!handedOff) {
           conn.close();
         }
       }
@@ -572,30 +613,57 @@ export class RemoteService {
     sessionId: string,
     host: string,
   ): Promise<{ ok: boolean }> {
-    const conn = this.#sessions.get(sessionId);
-    if (!conn) throw new Error("VNC session not found");
+    const session = this.#sessions.get(sessionId);
+    if (!session) throw new Error("VNC session not found");
+    if (session.upgrading) {
+      throw new Error("VNC TLS upgrade already in progress");
+    }
+    const conn = session.conn;
     if (!conn.startTls) {
       throw new Error(
         "TLS upgrade requires a TLS-capable TCP socket (enable TLS on the connection or use wss:// WebSocket VNC)",
       );
     }
-    const tlsConn = await conn.startTls(host);
-    this.#sessions.set(sessionId, tlsConn);
-    this.#pumpVnc(sessionId, tlsConn);
+    // Pause the old pump loop synchronously so it never starts another read or closes `conn` mid-upgrade.
+    session.upgrading = true;
+    let tlsConn: RawTcpConn;
+    try {
+      tlsConn = await conn.startTls(host);
+    } catch (e) {
+      if (
+        this.#sessions.get(sessionId) === session &&
+        session.conn === conn
+      ) {
+        this.#sessions.delete(sessionId);
+        conn.close();
+      }
+      throw e;
+    }
+    // Re-check session identity after await (vncDisconnect may have run mid-upgrade).
+    if (
+      this.#sessions.get(sessionId) !== session ||
+      session.conn !== conn
+    ) {
+      tlsConn.close();
+      throw new Error("VNC session disconnected during TLS upgrade");
+    }
+    session.conn = tlsConn;
+    session.upgrading = false;
+    this.#pumpVnc(sessionId, session, tlsConn);
     return { ok: true };
   }
 
   async vncSend(sessionId: string, dataBase64: string): Promise<void> {
-    const conn = this.#sessions.get(sessionId);
-    if (!conn) return;
-    await conn.write(base64ToBytes(dataBase64));
+    const session = this.#sessions.get(sessionId);
+    if (!session || session.upgrading) return;
+    await session.conn.write(base64ToBytes(dataBase64));
   }
 
   vncDisconnect(sessionId: string): void {
-    const conn = this.#sessions.get(sessionId);
-    if (!conn) return;
+    const session = this.#sessions.get(sessionId);
+    if (!session) return;
     this.#sessions.delete(sessionId);
-    conn.close();
+    session.conn.close();
   }
 }
 

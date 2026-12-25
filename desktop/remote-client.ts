@@ -61,6 +61,8 @@ export class RelayRpcClient {
   readonly #timeoutMs: number;
   #ws: WebSocket | null = null;
   #key: CryptoKey | null = null;
+  #connecting: Promise<void> | null = null;
+  #connectEpoch = 0;
   #pending = new Map<
     string,
     {
@@ -84,8 +86,20 @@ export class RelayRpcClient {
     this.#timeoutMs = opts.timeoutMs ?? 12_000;
   }
 
-  async connect(): Promise<void> {
-    if (this.#ws && this.#ws.readyState === WebSocket.OPEN && this.#key) return;
+  connect(): Promise<void> {
+    if (this.#ws && this.#ws.readyState === WebSocket.OPEN && this.#key) {
+      return Promise.resolve();
+    }
+    if (this.#connecting) return this.#connecting;
+    const epoch = ++this.#connectEpoch;
+    const run = this.#doConnect(epoch).finally(() => {
+      if (this.#connecting === run) this.#connecting = null;
+    });
+    this.#connecting = run;
+    return run;
+  }
+
+  async #doConnect(epoch: number): Promise<void> {
     if (!isValidRelayUrl(this.#relayUrl)) {
       throw new Error(
         "Invalid relay URL (must be wss:// or private LAN/Tailscale ws://).",
@@ -94,12 +108,17 @@ export class RelayRpcClient {
     if (!this.#roomId || !this.#relaySecret) {
       throw new Error("relay roomId and relaySecret are required.");
     }
-    this.#key = await deriveRemoteSessionKey(this.#relaySecret, this.#roomId);
+    const key = await deriveRemoteSessionKey(this.#relaySecret, this.#roomId);
+    if (this.#connectEpoch !== epoch) {
+      throw new Error("Relay client closed.");
+    }
+    this.#key = key;
     const u = new URL(this.#relayUrl);
     u.searchParams.set("room", this.#roomId);
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      let ws: WebSocket | null = null;
       const done = (err?: Error) => {
         if (settled) return;
         settled = true;
@@ -107,26 +126,52 @@ export class RelayRpcClient {
         if (err) reject(err);
         else resolve();
       };
-      const timer = setTimeout(
-        () => done(new Error("Relay connection timed out.")),
-        Math.min(this.#timeoutMs, 8_000),
-      );
+      const failCurrent = (reason: string) => {
+        if (this.#ws !== ws) return;
+        this.#ws = null;
+        for (const [id, p] of this.#pending) {
+          clearTimeout(p.timer);
+          p.reject(new Error(reason));
+          this.#pending.delete(id);
+        }
+      };
+      const timer = setTimeout(() => {
+        if (ws) {
+          if (this.#ws === ws) this.#ws = null;
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          try {
+            ws.close();
+          } catch { /* ignore */ }
+        }
+        done(new Error("Relay connection timed out."));
+      }, Math.min(this.#timeoutMs, 8_000));
       try {
-        const ws = new WebSocket(u.toString());
+        ws = new WebSocket(u.toString());
         this.#ws = ws;
-        ws.onopen = () => done();
+        ws.onopen = () => {
+          if (settled || this.#connectEpoch !== epoch || this.#ws !== ws) {
+            try {
+              ws?.close();
+            } catch { /* ignore */ }
+            done(new Error("Relay connection superseded."));
+            return;
+          }
+          done();
+        };
         ws.onmessage = (ev) => {
+          if (this.#ws !== ws) return;
           if (typeof ev.data !== "string" || !this.#key) return;
           void this.#handleIncoming(ev.data, this.#key);
         };
-        ws.onerror = () => done(new Error("Relay WebSocket error."));
+        ws.onerror = () => {
+          failCurrent("Relay WebSocket error.");
+          done(new Error("Relay WebSocket error."));
+        };
         ws.onclose = () => {
-          if (this.#ws === ws) this.#ws = null;
-          for (const [id, p] of this.#pending) {
-            clearTimeout(p.timer);
-            p.reject(new Error("Relay connection closed."));
-            this.#pending.delete(id);
-          }
+          failCurrent("Relay connection closed.");
           done(new Error("Relay connection closed before open."));
         };
       } catch (e) {
@@ -204,6 +249,8 @@ export class RelayRpcClient {
   }
 
   close(): void {
+    this.#connectEpoch++;
+    this.#connecting = null;
     for (const [, p] of this.#pending) {
       clearTimeout(p.timer);
       p.reject(new Error("Relay client closed."));
