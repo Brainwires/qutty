@@ -75,7 +75,7 @@ function createFakePageEnv() {
   const capture: ((e: FakeContextEvent) => void)[] = [];
   const bubble: ((e: FakeContextEvent) => void)[] = [];
   const ytMenu = {
-    style: { display: "none" },
+    style: { display: "none", opacity: "1" },
     escapeCount: 0,
     getBoundingClientRect() {
       return this.style.display === "none"
@@ -106,7 +106,7 @@ function createFakePageEnv() {
   const fakeGetComputedStyle = (el: typeof ytMenu) => ({
     display: el.style.display,
     visibility: "visible",
-    opacity: "1",
+    opacity: el.style.opacity,
   });
   class FakeKeyboardEvent {
     key: string;
@@ -224,7 +224,9 @@ Deno.test("WKWebView bubble shim: 2nd right-click directly on open YouTube menu 
   );
 
   // 2nd right-click where page still calls preventDefault() (and even stopPropagation()) while
-  // YouTube's menu remained visible -> shim dismisses YouTube's menu and yields to Qutty's menu.
+  // YouTube's menu remained visible (including modern ytp-delhi-modern-contextmenu with opacity: 0
+  // on the outer wrapper) -> shim dismisses YouTube's menu and yields to Qutty's menu.
+  ytMenu.style.opacity = "0";
   dispatchRightClick((e) => {
     e.preventDefault();
     e.stopPropagation();

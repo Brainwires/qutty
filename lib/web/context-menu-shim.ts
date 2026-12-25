@@ -69,7 +69,7 @@ export const PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT: string = `(() => {
   const isVisible = (el) => {
     if (!el) return false;
     const cs = getComputedStyle(el);
-    if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") {
+    if (cs.display === "none" || cs.visibility === "hidden") {
       return false;
     }
     const r = el.getBoundingClientRect();

@@ -162,7 +162,7 @@ export function UpdatesPanel(props: UpdatesPanelProps) {
                   data-testid="updates-restart-qutty"
                   onClick={() => appUpdater.restart()}
                 >
-                  Quit to Apply Update
+                  Restart to Apply Update
                 </button>
               )}
               {!appUpdater?.restartRequired && signedUpdate && (
@@ -176,7 +176,7 @@ export function UpdatesPanel(props: UpdatesPanelProps) {
                   {appUpdater?.busy
                     ? "Updating…"
                     : signedUpdate.target === "ui"
-                    ? "Install UI Update"
+                    ? "Update & Restart"
                     : "Update & Relaunch"}
                 </button>
               )}
