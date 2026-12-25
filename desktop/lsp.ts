@@ -327,9 +327,29 @@ export class LspServerProcess {
         try {
           await this.#writer.close();
         } catch { /* ignore */ }
+        // Give the server a short grace window to read the `exit` notification
+        // and terminate cleanly before escalating to SIGTERM.
+        let exited = false;
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
         try {
-          this.#child.kill("SIGTERM");
-        } catch { /* ignore */ }
+          await Promise.race([
+            this.#child.status.then(() => {
+              exited = true;
+            }, () => {
+              exited = true;
+            }),
+            new Promise<void>((resolve) => {
+              graceTimer = setTimeout(resolve, 500);
+            }),
+          ]);
+        } finally {
+          if (graceTimer !== undefined) clearTimeout(graceTimer);
+        }
+        if (!exited) {
+          try {
+            this.#child.kill("SIGTERM");
+          } catch { /* ignore */ }
+        }
         this.#rejectAll(new Error("LSP server shut down"));
         this.#resolveAllDiagWaiters();
       }
