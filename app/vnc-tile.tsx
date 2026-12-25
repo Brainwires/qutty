@@ -62,6 +62,58 @@ function canvasPoint(
 
 type VncPhase = "connecting" | "password" | "connected" | "error";
 
+export interface VncTcpEvent {
+  readonly sessionId: string;
+  readonly kind: "data" | "error" | "close";
+  readonly dataBase64?: string;
+  readonly message?: string;
+}
+
+/**
+ * Buffers `onRemoteVnc` events arriving before `remoteVncConnect` resolves its `sessionId`
+ * (such as the server's initial RFB `ServerVersion` bytes), then flushes matching queued events
+ * in FIFO order once `bind(sessionId)` is called.
+ */
+export class VncTcpEventBuffer {
+  #sessionId: string | undefined;
+  #pending: VncTcpEvent[] = [];
+  #closed = false;
+  readonly #onEvent: (ev: VncTcpEvent) => void;
+
+  constructor(onEvent: (ev: VncTcpEvent) => void) {
+    this.#onEvent = onEvent;
+  }
+
+  push(ev: VncTcpEvent): void {
+    if (this.#closed) return;
+    if (this.#sessionId === undefined) {
+      this.#pending.push(ev);
+      if (this.#pending.length > 512) this.#pending.shift();
+      return;
+    }
+    if (ev.sessionId === this.#sessionId) {
+      this.#onEvent(ev);
+    }
+  }
+
+  bind(sessionId: string): void {
+    if (this.#closed) return;
+    this.#sessionId = sessionId;
+    const queued = this.#pending.splice(0);
+    for (const ev of queued) {
+      if (this.#closed) return;
+      if (ev.sessionId === sessionId) {
+        this.#onEvent(ev);
+      }
+    }
+  }
+
+  dispose(): void {
+    this.#closed = true;
+    this.#pending.length = 0;
+  }
+}
+
 export function VncBody(props: {
   tile: VncTile;
   focused: boolean;
@@ -98,6 +150,7 @@ export function VncBody(props: {
     let tcpSessionId: string | undefined;
     let ws: WebSocket | undefined;
     let unsubTcp: (() => void) | undefined;
+    let tcpBuffer: VncTcpEventBuffer | undefined;
 
     setPhase("connecting");
     setError(null);
@@ -276,8 +329,8 @@ export function VncBody(props: {
       }
 
       try {
-        unsubTcp = props.hooks.remote.onRemoteVnc((ev) => {
-          if (!alive || !tcpSessionId || ev.sessionId !== tcpSessionId) return;
+        tcpBuffer = new VncTcpEventBuffer((ev) => {
+          if (!alive) return;
           if (ev.kind === "data" && ev.dataBase64) {
             rfb.feed(base64ToBytes(ev.dataBase64));
           } else if (ev.kind === "error") {
@@ -290,6 +343,9 @@ export function VncBody(props: {
             setStatus("Disconnected");
           }
         });
+        unsubTcp = props.hooks.remote.onRemoteVnc((ev) => {
+          tcpBuffer?.push(ev);
+        });
         const connected = await props.hooks.remote.remoteVncConnect({
           host: props.tile.host,
           port: props.tile.port,
@@ -299,12 +355,15 @@ export function VncBody(props: {
           ...(props.tile.tls ? { tls: true } : {}),
         });
         if (!alive) {
+          tcpBuffer.dispose();
           void props.hooks.remote.remoteVncDisconnect(connected.sessionId)
             .catch(() => {});
           return;
         }
         tcpSessionId = connected.sessionId;
+        tcpBuffer.bind(connected.sessionId);
       } catch (e) {
+        tcpBuffer?.dispose();
         if (!alive) return;
         setPhase("error");
         setError(e instanceof Error ? e.message : String(e));
@@ -315,6 +374,7 @@ export function VncBody(props: {
     return () => {
       alive = false;
       rfbRef.current = null;
+      tcpBuffer?.dispose();
       unsubTcp?.();
       try {
         ws?.close();

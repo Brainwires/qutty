@@ -327,6 +327,7 @@ export function EditorTileBody(props: EditorTileProps) {
   >(
     null,
   );
+  const openSeqRef = useRef(0);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.path === activePath),
@@ -394,6 +395,7 @@ export function EditorTileBody(props: EditorTileProps) {
     ) => {
       const trimmed = filePath.trim();
       if (!trimmed) return;
+      const seq = ++openSeqRef.current;
       const existing = tabs.find((t) => t.path === trimmed);
       if (existing && !opts?.forceReload) {
         setActivePath(existing.path);
@@ -426,6 +428,7 @@ export function EditorTileBody(props: EditorTileProps) {
       setStaleConflict(null);
       try {
         const data = await backend.editorRead(trimmed);
+        if (seq !== openSeqRef.current) return;
         const rawBytes = base64ToBytes(data.base64);
         const nextMode = opts?.forcedMode ??
           detectDefaultMode(data.path, data.binary);
@@ -468,9 +471,10 @@ export function EditorTileBody(props: EditorTileProps) {
           };
         }
       } catch (e) {
+        if (seq !== openSeqRef.current) return;
         setError(e instanceof Error ? e.message : String(e));
       } finally {
-        setLoading(false);
+        if (seq === openSeqRef.current) setLoading(false);
       }
     },
     [backend, loadDir, onTileChange, tabs],
@@ -485,6 +489,7 @@ export function EditorTileBody(props: EditorTileProps) {
   }, [activePath, activeTab, jumpToOffset]);
 
   const newUntitledTab = useCallback(() => {
+    openSeqRef.current++;
     const id = `untitled:${++untitledSeqRef.current}`;
     const nextTab: EditorTab = {
       path: id,
@@ -596,18 +601,22 @@ export function EditorTileBody(props: EditorTileProps) {
     ) {
       return;
     }
+    const targetPath = activeTab.path;
+    const targetText = activeTab.text;
     setFormatting(true);
     setError(null);
     try {
-      const res = await formatTextForPath(activeTab.path, activeTab.text);
+      const res = await formatTextForPath(targetPath, targetText);
       if (res.changed) {
         setFoldedByPath((prev) => {
-          if (!prev[activeTab.path]?.length) return prev;
+          if (!prev[targetPath]?.length) return prev;
           const copy = { ...prev };
-          delete copy[activeTab.path];
+          delete copy[targetPath];
           return copy;
         });
-        updateActiveTab((t) => ({ ...t, text: res.formatted, dirty: true }));
+        setTabs((prev) =>
+          applyFormattedTextToTab(prev, targetPath, res.formatted)
+        );
         setNotice(`Formatted (${res.formatter})`);
       } else {
         setNotice(`Already formatted (${res.formatter})`);
@@ -617,7 +626,7 @@ export function EditorTileBody(props: EditorTileProps) {
     } finally {
       setFormatting(false);
     }
-  }, [activeTab, formatTextForPath, formatting, updateActiveTab]);
+  }, [activeTab, formatTextForPath, formatting]);
 
   const formatSelection = useCallback(async () => {
     if (
@@ -630,21 +639,23 @@ export function EditorTileBody(props: EditorTileProps) {
       await formatActiveFile();
       return;
     }
+    const targetPath = activeTab.path;
+    const targetText = activeTab.text;
     setFormatting(true);
     setError(null);
     try {
       const s = el.selectionStart;
       const e = el.selectionEnd;
-      const startPos = lineColAtOffset(activeTab.text, s);
-      const endPos = lineColAtOffset(activeTab.text, e);
-      const root = workspaceRoot || dirPath || parentDir(activeTab.path) || "/";
+      const startPos = lineColAtOffset(targetText, s);
+      const endPos = lineColAtOffset(targetText, e);
+      const root = workspaceRoot || dirPath || parentDir(targetPath) || "/";
       const tabSize = editorConfig?.indentSize ?? editorConfig?.tabWidth ?? 2;
       const insertSpaces = editorConfig?.indentStyle !== "tab";
       let res = backend.editorLspRangeFormat
         ? await backend.editorLspRangeFormat(
           root,
-          activeTab.path,
-          activeTab.text,
+          targetPath,
+          targetText,
           startPos.line,
           startPos.col,
           endPos.line,
@@ -655,15 +666,17 @@ export function EditorTileBody(props: EditorTileProps) {
         : null;
       if (!res) {
         res = formatSelectionFallback(
-          activeTab.text,
+          targetText,
           s,
           e,
-          activeTab.path,
+          targetPath,
           editorConfig,
         );
       }
       if (res.changed) {
-        updateActiveTab((t) => ({ ...t, text: res!.formatted, dirty: true }));
+        setTabs((prev) =>
+          applyFormattedTextToTab(prev, targetPath, res!.formatted)
+        );
         setNotice(`Formatted selection (${res.formatter})`);
       } else {
         setNotice(`Selection already formatted (${res.formatter})`);
@@ -680,7 +693,6 @@ export function EditorTileBody(props: EditorTileProps) {
     editorConfig,
     formatActiveFile,
     formatting,
-    updateActiveTab,
     workspaceRoot,
   ]);
 
@@ -2269,6 +2281,7 @@ export function EditorTileBody(props: EditorTileProps) {
                   class="editor-tab-btn"
                   title={tab.path}
                   onClick={() => {
+                    openSeqRef.current++;
                     setActivePath(tab.path);
                     setPathInput(tab.untitled ? "" : tab.path);
                     onTileChange?.({
@@ -3231,6 +3244,7 @@ export function EditorTileBody(props: EditorTileProps) {
                         class="editor-btn"
                         title="Swap primary and split buffers"
                         onClick={() => {
+                          openSeqRef.current++;
                           const prevActive = activePath;
                           setActivePath(splitTab.path);
                           setPathInput(splitTab.path);
@@ -3818,5 +3832,21 @@ export function EditorTileBody(props: EditorTileProps) {
         {notice && <span class="editor-status-notice">{notice}</span>}
       </div>
     </div>
+  );
+}
+
+/**
+ * Apply formatted text only to the tab matching `targetPath` (leaving any newly focused tab
+ * untouched if the user switched tabs while async formatting was in flight).
+ */
+export function applyFormattedTextToTab<
+  T extends { path: string; text: string; dirty: boolean },
+>(
+  tabs: readonly T[],
+  targetPath: string,
+  formatted: string,
+): T[] {
+  return tabs.map((t) =>
+    t.path === targetPath ? { ...t, text: formatted, dirty: true } : t
   );
 }

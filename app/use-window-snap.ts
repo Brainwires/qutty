@@ -99,6 +99,10 @@ export function useWindowSnap(
   sessionRef.current = session;
   const scaleRef = useRef<number>(legacyScale());
   const nubDraggingRef = useRef(false);
+  const nubCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    nubCleanupRef.current?.();
+  }, []);
 
   // Calibrate screen-coordinate scale once (Denext 4.32+ reports `dipGeometry: true` => scale 1).
   useEffect(() => {
@@ -250,130 +254,17 @@ export function useWindowSnap(
     if (!desktop) return;
     const els = [el0, el1].filter((e): e is HTMLElement => e !== null);
     if (els.length === 0) return;
-
-    interface ActiveDrag {
-      id: number;
-      startScreenX: number;
-      startScreenY: number;
-      startClientX: number;
-      startClientY: number;
-      startPointer: SnapPoint | null;
-      originBounds: SnapRect | null;
-      screens: SnapScreen[];
-      moved: boolean;
-      zone: SnapZone | null;
-      screen: SnapScreen | null;
-    }
-
-    let drag: ActiveDrag | null = null;
-
-    const onDown = (e: Event) => {
-      const ev = e as PointerEvent;
-      if (ev.button !== 0) return;
-      const target = ev.target as { closest?: (s: string) => unknown } | null;
-      if (target?.closest?.(NO_DRAG_SELECTOR)) return;
-
-      const cur: ActiveDrag = {
-        id: ev.pointerId,
-        startScreenX: ev.screenX,
-        startScreenY: ev.screenY,
-        startClientX: ev.clientX,
-        startClientY: ev.clientY,
-        startPointer: null,
-        originBounds: null,
-        screens: [],
-        moved: false,
-        zone: null,
-        screen: null,
-      };
-      drag = cur;
-
-      void Promise.all([
-        getScreens().catch(() => [] as SnapScreen[]),
-        getWindowState().catch(() => null),
-        getPointer().catch(() => null),
-      ]).then(([screens, state, ptr]) => {
-        if (drag !== cur) return;
-        cur.screens = screens;
-        cur.originBounds = state?.bounds ?? null;
-        if (ptr && Number.isFinite(ptr.x) && Number.isFinite(ptr.y)) {
-          cur.startPointer = { x: ptr.x, y: ptr.y };
-        } else if (cur.originBounds) {
-          cur.startPointer = {
-            x: cur.originBounds.x + cur.startClientX,
-            y: cur.originBounds.y + cur.startClientY,
-          };
-        }
-      });
-    };
-
-    const onMove = (e: Event) => {
-      const ev = e as PointerEvent;
-      const cur = drag;
-      if (!cur || ev.pointerId !== cur.id) return;
-      const scale = scaleRef.current;
-      const dx = (ev.screenX - cur.startScreenX) * scale;
-      const dy = (ev.screenY - cur.startScreenY) * scale;
-      if (!cur.moved && Math.hypot(dx, dy) >= 8) cur.moved = true;
-      if (!cur.moved || !cur.startPointer || cur.screens.length === 0) return;
-
-      const pt: SnapPoint = {
-        x: cur.startPointer.x + dx,
-        y: cur.startPointer.y + dy,
-      };
-      const screen = findScreenForPoint(cur.screens, pt);
-      const zone = screen ? detectSnapZone(pt, screen) : null;
-      cur.screen = screen;
-      if (zone !== cur.zone) {
-        cur.zone = zone;
-        setDragZone(zone);
-      }
-    };
-
-    const finishDrag = (e: Event, cancelled: boolean) => {
-      const ev = e as PointerEvent;
-      const cur = drag;
-      if (!cur || ev.pointerId !== cur.id) return;
-      drag = null;
-      setDragZone(null);
-      if (cancelled || !cur.moved) return;
-
-      if (cur.zone && cur.screen) {
-        const target = computeSnapBounds(cur.zone, cur.screen);
-        const origin = cur.originBounds;
-        // Let Denext's `makeWindowDraggable` flush its final in-flight `setWindowPosition`
-        // before committing the snapped frame so it cannot overwrite our bounds.
-        setTimeout(() => {
-          void applySnapBounds(target, origin, false).catch(() => {});
-        }, 36);
-      } else {
-        // Normal reposition finished: notify siblings so any previously paired nub updates.
-        setTimeout(() => {
-          void sessionRef.current?.notifyMoved().catch(() => {});
-          scheduleRefreshPair(50);
-        }, 70);
-      }
-    };
-
-    const onUp = (e: Event) => finishDrag(e, false);
-    const onCancel = (e: Event) => finishDrag(e, true);
-
-    for (const el of els) {
-      el.addEventListener("pointerdown", onDown, true);
-      el.addEventListener("pointermove", onMove, true);
-      el.addEventListener("pointerup", onUp, true);
-      el.addEventListener("pointercancel", onCancel, true);
-    }
-    return () => {
-      for (const el of els) {
-        el.removeEventListener("pointerdown", onDown, true);
-        el.removeEventListener("pointermove", onMove, true);
-        el.removeEventListener("pointerup", onUp, true);
-        el.removeEventListener("pointercancel", onCancel, true);
-      }
-      drag = null;
-      setDragZone(null);
-    };
+    return attachTitlebarSnapDrag({
+      elements: els,
+      getScale: () => scaleRef.current,
+      getScreens,
+      getWindowState,
+      getPointer,
+      setDragZone,
+      applySnapBounds,
+      notifyMoved: () => sessionRef.current?.notifyMoved(),
+      scheduleRefreshPair,
+    });
   }, [desktop, el0, el1, applySnapBounds, scheduleRefreshPair]);
 
   // Global keyboard shortcuts: Ctrl+Alt+←/→/↑/↓/⌫ (plus ⌃⌥C on macOS).
@@ -398,84 +289,27 @@ export function useWindowSnap(
 
     ev.preventDefault();
     ev.stopPropagation();
+    nubCleanupRef.current?.();
 
     const target = ev.currentTarget as HTMLElement | null;
-    try {
-      target?.setPointerCapture(ev.pointerId);
-    } catch { /* ignore */ }
-
-    nubDraggingRef.current = true;
-    const startScreenX = ev.screenX;
-    const scale = scaleRef.current;
-    setDragRatio(startSplit.ratio);
-
-    const selfIdPromise = currentWindowId().catch(() => null);
-    let selfId: string | null = null;
-    void selfIdPromise.then((id) => {
-      selfId = id;
+    const cleanup = beginNubDragSession({
+      pointerId: ev.pointerId,
+      startScreenX: ev.screenX,
+      scale: scaleRef.current,
+      startSplit,
+      target,
+      getSelfId: currentWindowId,
+      sess,
+      setNubDragging: (on) => {
+        nubDraggingRef.current = on;
+      },
+      setDragRatio,
+      scheduleRefreshPair,
+      onDone: () => {
+        if (nubCleanupRef.current === cleanup) nubCleanupRef.current = null;
+      },
     });
-
-    let inFlight = false;
-    let pending: { left: SnapRect; right: SnapRect } | null = null;
-
-    const flush = () => {
-      if (inFlight || !pending || !selfId) return;
-      const next = pending;
-      pending = null;
-      inFlight = true;
-      const leftId = startSplit.mySide === "left"
-        ? selfId
-        : startSplit.partnerId;
-      const rightId = startSplit.mySide === "right"
-        ? selfId
-        : startSplit.partnerId;
-      sess.resizePair({
-        leftId,
-        left: next.left,
-        rightId,
-        right: next.right,
-      }).catch(() => {}).finally(() => {
-        inFlight = false;
-        flush();
-      });
-    };
-
-    const onMove = (me: PointerEvent) => {
-      if (me.pointerId !== ev.pointerId) return;
-      const dx = (me.screenX - startScreenX) * scale;
-      const res = computePairedResizeBounds(
-        startSplit,
-        startSplit.splitX + dx,
-      );
-      setDragRatio(res.ratio);
-      pending = { left: res.left, right: res.right };
-      if (!selfId) {
-        void selfIdPromise.then((id) => {
-          selfId = id;
-          flush();
-        });
-      } else {
-        flush();
-      }
-    };
-
-    const onEnd = (ue: PointerEvent) => {
-      if (ue.pointerId !== ev.pointerId) return;
-      globalThis.removeEventListener("pointermove", onMove, true);
-      globalThis.removeEventListener("pointerup", onEnd, true);
-      globalThis.removeEventListener("pointercancel", onEnd, true);
-      try {
-        target?.releasePointerCapture(ev.pointerId);
-      } catch { /* ignore */ }
-      nubDraggingRef.current = false;
-      setDragRatio(null);
-      void sess.notifyMoved().catch(() => {});
-      scheduleRefreshPair(80);
-    };
-
-    globalThis.addEventListener("pointermove", onMove, true);
-    globalThis.addEventListener("pointerup", onEnd, true);
-    globalThis.addEventListener("pointercancel", onEnd, true);
+    nubCleanupRef.current = cleanup;
   }, [desktop, scheduleRefreshPair]);
 
   const equalizeSplit = useCallback(async () => {
@@ -507,4 +341,323 @@ export function useWindowSnap(
     startNubDrag,
     equalizeSplit,
   };
+}
+
+/** Minimal pointer-event target surface for titlebar & nub drag controllers. */
+interface PointerTargetLike {
+  addEventListener(
+    type: string,
+    listener: EventListener,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: EventListener,
+    options?: boolean | EventListenerOptions,
+  ): void;
+  setPointerCapture?(pointerId: number): void;
+  releasePointerCapture?(pointerId: number): void;
+}
+
+/**
+ * Attach titlebar edge-snap drag listeners with full cleanup on `blur`, `lostpointercapture`,
+ * `pointercancel`, unmount, and cancellation of pending post-release timers when a new drag starts
+ * or the controller tears down.
+ */
+export function attachTitlebarSnapDrag(opts: {
+  elements: readonly PointerTargetLike[];
+  winTarget?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
+  getScale: () => number;
+  getScreens: () => Promise<readonly SnapScreen[]>;
+  getWindowState: () => Promise<{ bounds?: SnapRect | null } | null>;
+  getPointer: () => Promise<{ x: number; y: number } | null>;
+  setDragZone: (zone: SnapZone | null) => void;
+  applySnapBounds: (
+    target: SnapRect,
+    saveOrigin?: SnapRect | null,
+    clearRestore?: boolean,
+  ) => Promise<void>;
+  notifyMoved: () => Promise<void> | undefined;
+  scheduleRefreshPair: (delayMs?: number) => void;
+}): () => void {
+  const winTarget = opts.winTarget ?? globalThis;
+
+  interface ActiveDrag {
+    id: number;
+    startScreenX: number;
+    startScreenY: number;
+    startClientX: number;
+    startClientY: number;
+    startPointer: SnapPoint | null;
+    originBounds: SnapRect | null;
+    screens: SnapScreen[];
+    moved: boolean;
+    zone: SnapZone | null;
+    screen: SnapScreen | null;
+  }
+
+  let live = true;
+  let drag: ActiveDrag | null = null;
+  let postReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const cancelPostReleaseTimer = () => {
+    if (postReleaseTimer !== undefined) {
+      clearTimeout(postReleaseTimer);
+      postReleaseTimer = undefined;
+    }
+  };
+
+  const cancelActiveDrag = () => {
+    if (!drag) return;
+    drag = null;
+    opts.setDragZone(null);
+  };
+
+  const onDown = (e: Event) => {
+    const ev = e as PointerEvent;
+    if (ev.button !== 0) return;
+    const target = ev.target as { closest?: (s: string) => unknown } | null;
+    if (target?.closest?.(NO_DRAG_SELECTOR)) return;
+
+    // A new drag supersedes any pending post-release snap/notify timer from the prior drag.
+    cancelPostReleaseTimer();
+
+    const cur: ActiveDrag = {
+      id: ev.pointerId,
+      startScreenX: ev.screenX,
+      startScreenY: ev.screenY,
+      startClientX: ev.clientX,
+      startClientY: ev.clientY,
+      startPointer: null,
+      originBounds: null,
+      screens: [],
+      moved: false,
+      zone: null,
+      screen: null,
+    };
+    drag = cur;
+
+    void Promise.all([
+      opts.getScreens().catch(() => [] as SnapScreen[]),
+      opts.getWindowState().catch(() => null),
+      opts.getPointer().catch(() => null),
+    ]).then(([screens, state, ptr]) => {
+      if (!live || drag !== cur) return;
+      cur.screens = [...screens];
+      cur.originBounds = state?.bounds ?? null;
+      if (ptr && Number.isFinite(ptr.x) && Number.isFinite(ptr.y)) {
+        cur.startPointer = { x: ptr.x, y: ptr.y };
+      } else if (cur.originBounds) {
+        cur.startPointer = {
+          x: cur.originBounds.x + cur.startClientX,
+          y: cur.originBounds.y + cur.startClientY,
+        };
+      }
+    });
+  };
+
+  const onMove = (e: Event) => {
+    const ev = e as PointerEvent;
+    const cur = drag;
+    if (!cur || ev.pointerId !== cur.id) return;
+    const scale = opts.getScale();
+    const dx = (ev.screenX - cur.startScreenX) * scale;
+    const dy = (ev.screenY - cur.startScreenY) * scale;
+    if (!cur.moved && Math.hypot(dx, dy) >= 8) cur.moved = true;
+    if (!cur.moved || !cur.startPointer || cur.screens.length === 0) return;
+
+    const pt: SnapPoint = {
+      x: cur.startPointer.x + dx,
+      y: cur.startPointer.y + dy,
+    };
+    const screen = findScreenForPoint(cur.screens, pt);
+    const zone = screen ? detectSnapZone(pt, screen) : null;
+    cur.screen = screen;
+    if (zone !== cur.zone) {
+      cur.zone = zone;
+      opts.setDragZone(zone);
+    }
+  };
+
+  const finishDrag = (e: Event, cancelled: boolean) => {
+    const ev = e as PointerEvent;
+    const cur = drag;
+    if (!cur || ev.pointerId !== cur.id) return;
+    drag = null;
+    opts.setDragZone(null);
+    if (cancelled || !cur.moved) return;
+
+    cancelPostReleaseTimer();
+    if (cur.zone && cur.screen) {
+      const target = computeSnapBounds(cur.zone, cur.screen);
+      const origin = cur.originBounds;
+      // Let Denext's `makeWindowDraggable` flush its final in-flight `setWindowPosition`
+      // before committing the snapped frame so it cannot overwrite our bounds.
+      postReleaseTimer = setTimeout(() => {
+        postReleaseTimer = undefined;
+        if (!live) return;
+        void opts.applySnapBounds(target, origin, false).catch(() => {});
+      }, 36);
+    } else {
+      // Normal reposition finished: notify siblings so any previously paired nub updates.
+      postReleaseTimer = setTimeout(() => {
+        postReleaseTimer = undefined;
+        if (!live) return;
+        void opts.notifyMoved()?.catch(() => {});
+        opts.scheduleRefreshPair(50);
+      }, 70);
+    }
+  };
+
+  const onUp = (e: Event) => finishDrag(e, false);
+  const onCancel = (e: Event) => finishDrag(e, true);
+  const onLostCapture = (e: Event) => finishDrag(e, true);
+  const onBlur = () => cancelActiveDrag();
+
+  for (const el of opts.elements) {
+    el.addEventListener("pointerdown", onDown, true);
+    el.addEventListener("pointermove", onMove, true);
+    el.addEventListener("pointerup", onUp, true);
+    el.addEventListener("pointercancel", onCancel, true);
+    el.addEventListener("lostpointercapture", onLostCapture);
+  }
+  winTarget.addEventListener("blur", onBlur);
+
+  return () => {
+    live = false;
+    cancelPostReleaseTimer();
+    for (const el of opts.elements) {
+      el.removeEventListener("pointerdown", onDown, true);
+      el.removeEventListener("pointermove", onMove, true);
+      el.removeEventListener("pointerup", onUp, true);
+      el.removeEventListener("pointercancel", onCancel, true);
+      el.removeEventListener("lostpointercapture", onLostCapture);
+    }
+    winTarget.removeEventListener("blur", onBlur);
+    drag = null;
+    opts.setDragZone(null);
+  };
+}
+
+/**
+ * Drive one paired-window split nub drag session, cleaning up on `pointerup`, `pointercancel`,
+ * `blur`, `lostpointercapture`, or explicit teardown (unmount), and clearing `pending` so no
+ * `resizePair` RPC can fire after drag end.
+ */
+export function beginNubDragSession(opts: {
+  pointerId: number;
+  startScreenX: number;
+  scale: number;
+  startSplit: PairedSplit;
+  target: PointerTargetLike | null;
+  winTarget?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
+  getSelfId: () => Promise<string>;
+  sess: Pick<WindowSnapSession, "resizePair" | "notifyMoved">;
+  setNubDragging: (dragging: boolean) => void;
+  setDragRatio: (ratio: number | null) => void;
+  scheduleRefreshPair: (delayMs?: number) => void;
+  onDone?: () => void;
+}): () => void {
+  const winTarget = opts.winTarget ?? globalThis;
+  const { pointerId, startScreenX, scale, startSplit, target, sess } = opts;
+
+  try {
+    target?.setPointerCapture?.(pointerId);
+  } catch { /* ignore */ }
+
+  opts.setNubDragging(true);
+  opts.setDragRatio(startSplit.ratio);
+
+  const selfIdPromise = opts.getSelfId().catch(() => null);
+  let selfId: string | null = null;
+  void selfIdPromise.then((id) => {
+    selfId = id;
+  });
+
+  let ended = false;
+  let inFlight = false;
+  let pending: { left: SnapRect; right: SnapRect } | null = null;
+
+  const flush = () => {
+    if (ended || inFlight || !pending || !selfId) return;
+    const next = pending;
+    pending = null;
+    inFlight = true;
+    const leftId = startSplit.mySide === "left" ? selfId : startSplit.partnerId;
+    const rightId = startSplit.mySide === "right"
+      ? selfId
+      : startSplit.partnerId;
+    sess.resizePair({
+      leftId,
+      left: next.left,
+      rightId,
+      right: next.right,
+    }).catch(() => {}).finally(() => {
+      inFlight = false;
+      flush();
+    });
+  };
+
+  const finish = (notify: boolean) => {
+    if (ended) return;
+    ended = true;
+    pending = null;
+    winTarget.removeEventListener("pointermove", onMove, true);
+    winTarget.removeEventListener("pointerup", onPointerEnd, true);
+    winTarget.removeEventListener("pointercancel", onPointerEnd, true);
+    winTarget.removeEventListener("blur", onBlur);
+    target?.removeEventListener("lostpointercapture", onLostCapture);
+    try {
+      target?.releasePointerCapture?.(pointerId);
+    } catch { /* ignore */ }
+    opts.setNubDragging(false);
+    opts.setDragRatio(null);
+    opts.onDone?.();
+    if (notify) {
+      void sess.notifyMoved().catch(() => {});
+      opts.scheduleRefreshPair(80);
+    }
+  };
+
+  const onMove = (e: Event) => {
+    const me = e as PointerEvent;
+    if (ended || me.pointerId !== pointerId) return;
+    const dx = (me.screenX - startScreenX) * scale;
+    const res = computePairedResizeBounds(
+      startSplit,
+      startSplit.splitX + dx,
+    );
+    opts.setDragRatio(res.ratio);
+    pending = { left: res.left, right: res.right };
+    if (!selfId) {
+      void selfIdPromise.then((id) => {
+        selfId = id;
+        flush();
+      });
+    } else {
+      flush();
+    }
+  };
+
+  const onPointerEnd = (e: Event) => {
+    const ue = e as PointerEvent;
+    if (ue.pointerId !== pointerId) return;
+    finish(true);
+  };
+
+  const onBlur = () => finish(true);
+
+  const onLostCapture = (e: Event) => {
+    const le = e as PointerEvent;
+    if (le.pointerId !== pointerId) return;
+    finish(true);
+  };
+
+  winTarget.addEventListener("pointermove", onMove, true);
+  winTarget.addEventListener("pointerup", onPointerEnd, true);
+  winTarget.addEventListener("pointercancel", onPointerEnd, true);
+  winTarget.addEventListener("blur", onBlur);
+  target?.addEventListener("lostpointercapture", onLostCapture);
+
+  return () => finish(false);
 }

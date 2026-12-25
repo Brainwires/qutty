@@ -50,6 +50,32 @@ export type StartDrag = (
   el: HTMLElement | null,
 ) => void;
 
+/** Whether free-form dragging is currently permitted (both enabled and in free-form view). */
+export function canFreeformDrag(
+  enabled: boolean,
+  ff: FreeformTiles | undefined,
+): boolean {
+  return enabled && ff !== undefined;
+}
+
+/**
+ * Cancel an active free-form drag (and notify any hovered cross-window target) when dragging
+ * becomes unavailable mid-drag.
+ */
+export function cancelActiveFreeformDrag(opts: {
+  enabled: boolean;
+  ff: FreeformTiles | undefined;
+  stop: (() => void) | null;
+  cross?: Pick<WindowDrag, "cancel">;
+  clearLive: () => void;
+}): boolean {
+  if (canFreeformDrag(opts.enabled, opts.ff) || !opts.stop) return false;
+  opts.cross?.cancel();
+  opts.stop();
+  opts.clearLive();
+  return true;
+}
+
 export function useFreeformDrag(opts: {
   id: string;
   /** The tile's rect as drawn. */
@@ -71,6 +97,17 @@ export function useFreeformDrag(opts: {
     if (stopRef.current) optsRef.current.cross?.cancel();
     stopRef.current?.();
   }, []);
+  // Disabled or switched out of free-form mid-drag (maximized, hidden, or view changed): cancel.
+  const dragAllowed = canFreeformDrag(opts.enabled, opts.ff);
+  useEffect(() => {
+    cancelActiveFreeformDrag({
+      enabled: opts.enabled,
+      ff: opts.ff,
+      stop: stopRef.current,
+      cross: optsRef.current.cross,
+      clearLive: () => setLive(null),
+    });
+  }, [dragAllowed]);
 
   const start = useCallback<StartDrag>((e, edge, el) => {
     const o = optsRef.current;
