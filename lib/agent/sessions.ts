@@ -183,6 +183,7 @@ interface Session {
   seq: number;
   adapter?: AgentAdapter;
   starting?: Promise<boolean>;
+  startingAdapter?: AgentAdapter;
   broker: PermissionBroker;
   queue: AgentMessage[];
   /** The queue waits for the user (an interrupt kept it). */
@@ -487,8 +488,10 @@ export class AgentSessions {
     });
     this.#deps.hub?.setStatus(s.id, "busy");
     if (!await this.#ensure(s)) return;
+    if (s.stopped || !s.adapter) return;
+    const adapter = s.adapter;
     try {
-      await s.adapter!.send(message);
+      await adapter.send(message);
     } catch (e) {
       this.#fail(s, e);
     }
@@ -496,8 +499,9 @@ export class AgentSessions {
 
   /** Start the adapter if it is not running; false when it could not start. */
   #ensure(s: Session): Promise<boolean> {
-    if (s.adapter) return Promise.resolve(true);
+    if (s.stopped) return Promise.resolve(false);
     if (s.starting) return s.starting;
+    if (s.adapter) return Promise.resolve(true);
     const spec: AgentSessionSpec = {
       ...s.spec,
       // A session that ran before (this process crashed, the model changed) goes on from there.
@@ -506,25 +510,40 @@ export class AgentSessions {
     };
     s.history = false;
     const adapter = this.#deps.createAdapter(spec, { id: s.id, env: s.env });
-    s.adapter = adapter;
-    s.starting = adapter.start(spec, {
+    s.startingAdapter = adapter;
+    const startPromise = adapter.start(spec, {
       event: (e) => {
-        if (s.adapter === adapter && !s.stopped) this.#adapterEvent(s, e);
+        if (
+          (s.adapter === adapter || s.startingAdapter === adapter) &&
+          !s.stopped
+        ) {
+          this.#adapterEvent(s, e);
+        }
       },
     }, {
       approve: (req) => this.#ask(s, req).then((a) => a.decision),
       ask: (req) => this.#ask(s, req),
     }).then(
-      () => true,
+      () => {
+        if (s.stopped || s.startingAdapter !== adapter) {
+          adapter.stop();
+          return false;
+        }
+        s.startingAdapter = undefined;
+        s.adapter = adapter;
+        return true;
+      },
       (e) => {
+        if (s.startingAdapter === adapter) s.startingAdapter = undefined;
         if (s.adapter === adapter) s.adapter = undefined;
         this.#fail(s, e);
         return false;
       },
     ).finally(() => {
-      s.starting = undefined;
+      if (s.starting === startPromise) s.starting = undefined;
     });
-    return s.starting;
+    s.starting = startPromise;
+    return startPromise;
   }
 
   #fail(s: Session, e: unknown): void {
@@ -878,9 +897,14 @@ export class AgentSessions {
   #stopAdapter(s: Session): void {
     s.broker.withdrawAll();
     const adapter = s.adapter;
+    const startingAdapter = s.startingAdapter;
     s.adapter = undefined;
+    s.startingAdapter = undefined;
     s.starting = undefined;
     adapter?.stop();
+    if (startingAdapter && startingAdapter !== adapter) {
+      startingAdapter.stop();
+    }
   }
 
   /** Subscribe to session transcript updates (returns an unsubscribe callback). */

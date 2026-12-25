@@ -40,7 +40,7 @@ interface PendingReq {
   timer: ReturnType<typeof setTimeout>;
 }
 
-class LspServerProcess {
+export class LspServerProcess {
   readonly label: string;
   #child: Deno.ChildProcess;
   #writer: WritableStreamDefaultWriter<Uint8Array>;
@@ -53,6 +53,8 @@ class LspServerProcess {
   #supportsSemanticTokens = false;
   #supportsFormatting = false;
   #supportsRangeFormatting = false;
+  #shuttingDown = false;
+  #shutdownPromise: Promise<void> | null = null;
   #closed = false;
 
   constructor(
@@ -73,7 +75,7 @@ class LspServerProcess {
   }
 
   get closed(): boolean {
-    return this.#closed;
+    return this.#closed || this.#shuttingDown;
   }
 
   async initialize(root: string): Promise<void> {
@@ -138,6 +140,11 @@ class LspServerProcess {
   ): Promise<LspDiagnostic[]> {
     const uri = pathToFileUri(path);
     const existing = this.#docs.get(uri);
+    if (existing && existing.text === text) {
+      return this.#diagnostics.get(uri) ?? [];
+    }
+
+    let cancelWait!: () => void;
     const waitDiag = new Promise<void>((resolve) => {
       const list = this.#diagWaiters.get(uri) ?? [];
       let done = false;
@@ -145,27 +152,37 @@ class LspServerProcess {
         if (done) return;
         done = true;
         clearTimeout(t);
+        const cur = this.#diagWaiters.get(uri);
+        if (cur) {
+          const idx = cur.indexOf(finish);
+          if (idx >= 0) cur.splice(idx, 1);
+          if (cur.length === 0) this.#diagWaiters.delete(uri);
+        }
         resolve();
       };
+      cancelWait = finish;
       const t = setTimeout(finish, 260);
       list.push(finish);
       this.#diagWaiters.set(uri, list);
     });
 
-    if (!existing) {
-      this.#docs.set(uri, { version: 1, text });
-      await this.notify("textDocument/didOpen", {
-        textDocument: { uri, languageId, version: 1, text },
-      });
-    } else if (existing.text !== text) {
-      const version = existing.version + 1;
-      this.#docs.set(uri, { version, text });
-      await this.notify("textDocument/didChange", {
-        textDocument: { uri, version },
-        contentChanges: [{ text }],
-      });
-    } else {
-      return this.#diagnostics.get(uri) ?? [];
+    try {
+      if (!existing) {
+        this.#docs.set(uri, { version: 1, text });
+        await this.notify("textDocument/didOpen", {
+          textDocument: { uri, languageId, version: 1, text },
+        });
+      } else {
+        const version = existing.version + 1;
+        this.#docs.set(uri, { version, text });
+        await this.notify("textDocument/didChange", {
+          textDocument: { uri, version },
+          contentChanges: [{ text }],
+        });
+      }
+    } catch (err) {
+      cancelWait();
+      throw err;
     }
 
     await waitDiag;
@@ -297,25 +314,33 @@ class LspServerProcess {
     return decodeLspSemanticTokens(text, res.data, this.#semanticLegend);
   }
 
-  async shutdown(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
-    try {
-      await this.request("shutdown", null).catch(() => {});
-      await this.notify("exit", null).catch(() => {});
-    } finally {
+  shutdown(): Promise<void> {
+    if (this.#shutdownPromise) return this.#shutdownPromise;
+    if (this.#closed) return Promise.resolve();
+    this.#shuttingDown = true;
+    this.#shutdownPromise = (async () => {
       try {
-        await this.#writer.close();
-      } catch { /* ignore */ }
-      try {
-        this.#child.kill("SIGTERM");
-      } catch { /* ignore */ }
-      this.#rejectAll(new Error("LSP server shut down"));
-    }
+        await this.request("shutdown", null).catch(() => {});
+        await this.notify("exit", null).catch(() => {});
+      } finally {
+        this.#closed = true;
+        try {
+          await this.#writer.close();
+        } catch { /* ignore */ }
+        try {
+          this.#child.kill("SIGTERM");
+        } catch { /* ignore */ }
+        this.#rejectAll(new Error("LSP server shut down"));
+        this.#resolveAllDiagWaiters();
+      }
+    })();
+    return this.#shutdownPromise;
   }
 
   request(method: string, params: unknown): Promise<unknown> {
-    if (this.#closed) return Promise.reject(new Error("LSP server closed"));
+    if (this.#closed || (this.#shuttingDown && method !== "shutdown")) {
+      return Promise.reject(new Error("LSP server closed"));
+    }
     const id = this.#nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -332,7 +357,9 @@ class LspServerProcess {
   }
 
   notify(method: string, params: unknown): Promise<void> {
-    if (this.#closed) return Promise.resolve();
+    if (this.#closed || (this.#shuttingDown && method !== "exit")) {
+      return Promise.resolve();
+    }
     return this.#write({ jsonrpc: "2.0", method, params });
   }
 
@@ -358,6 +385,7 @@ class LspServerProcess {
       this.#closed = true;
       reader.releaseLock();
       this.#rejectAll(new Error("LSP server exited"));
+      this.#resolveAllDiagWaiters();
     }
   }
 
@@ -412,10 +440,37 @@ class LspServerProcess {
     }
     this.#pending.clear();
   }
+
+  #resolveAllDiagWaiters(): void {
+    const all = [...this.#diagWaiters.values()].flat();
+    this.#diagWaiters.clear();
+    for (const w of all) w();
+  }
+}
+
+export interface LspServiceOptions {
+  resolveProgram?: (program: string) => Promise<string | undefined>;
+  spawnServer?: (
+    spec: LspServerCandidate,
+    bin: string,
+    root: string,
+  ) => LspServerProcess;
 }
 
 export class LspService {
   #sessions = new Map<string, Promise<LspServerProcess | null>>();
+  #resolveProgram: (program: string) => Promise<string | undefined>;
+  #spawnServer: (
+    spec: LspServerCandidate,
+    bin: string,
+    root: string,
+  ) => LspServerProcess;
+
+  constructor(opts?: LspServiceOptions) {
+    this.#resolveProgram = opts?.resolveProgram ?? resolveProgram;
+    this.#spawnServer = opts?.spawnServer ??
+      ((spec, bin, root) => new LspServerProcess(spec, bin, root));
+  }
 
   async #getSession(
     root: string,
@@ -425,42 +480,47 @@ export class LspService {
     const candidates = detectLspCandidates(path);
     if (candidates.length === 0) return null;
 
-    let chosen: { spec: LspServerCandidate; bin: string } | null = null;
-    for (const spec of candidates) {
-      const bin = await resolveProgram(spec.program);
-      if (bin) {
-        chosen = { spec, bin };
-        break;
-      }
-    }
-    if (!chosen) return null;
+    const languageId = candidates[0].languageId;
+    const key = `${root}::${candidates.map((c) => c.id).join(",")}`;
 
-    const key = `${root}::${chosen.spec.id}`;
-    const existing = this.#sessions.get(key);
-    if (existing) {
-      const proc = await existing;
+    while (true) {
+      let pending = this.#sessions.get(key);
+      if (!pending) {
+        // Store the creation Promise synchronously before awaiting resolveProgram
+        // so concurrent callers share a single spawn and never leak duplicate servers.
+        const startPromise = (async (): Promise<LspServerProcess | null> => {
+          let chosen: { spec: LspServerCandidate; bin: string } | null = null;
+          for (const spec of candidates) {
+            const bin = await this.#resolveProgram(spec.program);
+            if (bin) {
+              chosen = { spec, bin };
+              break;
+            }
+          }
+          if (!chosen) return null;
+          let proc: LspServerProcess | null = null;
+          try {
+            proc = this.#spawnServer(chosen.spec, chosen.bin, root);
+            await proc.initialize(root);
+            return proc;
+          } catch {
+            if (proc) await proc.shutdown().catch(() => {});
+            return null;
+          }
+        })();
+        this.#sessions.set(key, startPromise);
+        pending = startPromise;
+      }
+
+      const proc = await pending;
       if (proc && !proc.closed) {
-        return { proc, languageId: chosen.spec.languageId };
+        return { proc, languageId };
       }
-      this.#sessions.delete(key);
-    }
-
-    const startPromise = (async (): Promise<LspServerProcess | null> => {
-      try {
-        const proc = new LspServerProcess(chosen.spec, chosen.bin, root);
-        await proc.initialize(root);
-        return proc;
-      } catch {
-        return null;
+      if (this.#sessions.get(key) === pending) {
+        this.#sessions.delete(key);
       }
-    })();
-    this.#sessions.set(key, startPromise);
-    const proc = await startPromise;
-    if (!proc) {
-      this.#sessions.delete(key);
-      return null;
+      if (!proc) return null;
     }
-    return { proc, languageId: chosen.spec.languageId };
   }
 
   async sync(root: string, path: string, text: string): Promise<LspSyncResult> {

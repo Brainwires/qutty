@@ -198,6 +198,8 @@ export class RmdViewerSession {
   #remoteDescriptionSet = false;
   #pendingCandidates: string[] = [];
   #signalChain: Promise<void> = Promise.resolve();
+  #controlChain: Promise<void> | null = null;
+  #sessionEpoch = 0;
   #offerTimer: ReturnType<typeof setTimeout> | undefined;
   #statsTimer: ReturnType<typeof setInterval> | undefined;
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -283,9 +285,13 @@ export class RmdViewerSession {
 
   async #pollWebRtcStats(): Promise<void> {
     const pc = this.#pc;
+    const epoch = this.#sessionEpoch;
     if (!pc || this.#closed) return;
     try {
       const report = await pc.getStats();
+      if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+        return;
+      }
       let fps: number | undefined;
       let width: number | undefined;
       let height: number | undefined;
@@ -329,7 +335,7 @@ export class RmdViewerSession {
   #scheduleReconnect(reason: string): void {
     if (
       this.#closed || !this.#state.autoReconnect || !this.#wasConnected ||
-      this.#reconnectAttempts >= 4
+      this.#reconnectAttempts >= 4 || this.#reconnectTimer !== undefined
     ) {
       return;
     }
@@ -338,36 +344,63 @@ export class RmdViewerSession {
       10_000,
       1_500 * Math.pow(2, this.#reconnectAttempts - 1),
     );
+    const epoch = this.#sessionEpoch;
     this.#update({
       phase: "connecting",
       status: `Reconnecting in ${Math.round(delayMs / 1000)}s (${reason})…`,
     });
     this.#reconnectTimer = setTimeout(() => {
-      if (this.#closed) return;
+      this.#reconnectTimer = undefined;
+      if (this.#closed || this.#sessionEpoch !== epoch) return;
       this.#teardownConnections();
       void this.start();
     }, delayMs);
   }
 
   #teardownConnections(): void {
-    try {
-      this.#dc?.close();
-    } catch { /* closing */ }
-    try {
-      this.#pc?.close();
-    } catch { /* closing */ }
-    try {
-      this.#ws?.close();
-    } catch { /* closing */ }
+    this.#sessionEpoch++;
+    this.#signalChain = Promise.resolve();
+    this.#controlChain = null;
+    const dc = this.#dc;
+    const pc = this.#pc;
+    const ws = this.#ws;
     this.#dc = null;
     this.#pc = null;
     this.#ws = null;
+    if (dc) {
+      try {
+        dc.onopen = null;
+        dc.onmessage = null;
+        dc.close();
+      } catch { /* closing */ }
+    }
+    if (pc) {
+      try {
+        pc.ontrack = null;
+        pc.onicecandidate = null;
+        pc.ondatachannel = null;
+        pc.onconnectionstatechange = null;
+        pc.oniceconnectionstatechange = null;
+        pc.close();
+      } catch { /* closing */ }
+    }
+    if (ws) {
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      } catch { /* closing */ }
+    }
     this.#mediaStream = null;
     this.#tileAssembler.reset();
     this.#clearCrispTile();
   }
 
   async start(): Promise<void> {
+    this.#teardownConnections();
+    const epoch = this.#sessionEpoch;
     this.#closed = false;
     this.#hostVerified = false;
     this.#triedSavedPassword = false;
@@ -375,6 +408,7 @@ export class RmdViewerSession {
     this.#remoteDescriptionSet = false;
     this.#pendingCandidates = [];
     this.#signalChain = Promise.resolve();
+    this.#controlChain = null;
     this.#clearTimers();
     this.#update({
       phase: "connecting",
@@ -395,13 +429,14 @@ export class RmdViewerSession {
     } catch {
       relayNote = "Using fallback STUN";
     }
-    if (this.#closed) return;
+    if (this.#closed || this.#sessionEpoch !== epoch) return;
 
     let ticket: string;
     try {
       const res = await this.#transport.mintWsTicket(this.#serverUrl);
       ticket = res.ticket;
     } catch (e) {
+      if (this.#closed || this.#sessionEpoch !== epoch) return;
       this.#update({
         phase: "disconnected",
         status: "Signaling ticket failed",
@@ -409,7 +444,7 @@ export class RmdViewerSession {
       });
       return;
     }
-    if (this.#closed) return;
+    if (this.#closed || this.#sessionEpoch !== epoch) return;
 
     this.#update({
       phase: "connecting",
@@ -433,6 +468,9 @@ export class RmdViewerSession {
     this.#pc = pc;
 
     pc.ontrack = (ev) => {
+      if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+        return;
+      }
       if (ev.streams[0]) {
         this.#mediaStream = ev.streams[0];
       } else {
@@ -445,17 +483,30 @@ export class RmdViewerSession {
     };
 
     pc.onicecandidate = (ev) => {
+      if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+        return;
+      }
       if (ev.candidate && ev.candidate.candidate) {
         this.#sendSignal({ type: "candidate", data: ev.candidate.candidate });
       }
     };
 
     pc.ondatachannel = (ev) => {
-      this.#wireDataChannel(ev.channel);
+      if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+        return;
+      }
+      this.#wireDataChannel(ev.channel, epoch);
     };
 
+    let peerFailed = false;
     const failPeer = () => {
-      if (this.#closed || this.#state.phase === "refused") return;
+      if (
+        peerFailed || this.#closed || this.#pc !== pc ||
+        this.#sessionEpoch !== epoch || this.#state.phase === "refused"
+      ) {
+        return;
+      }
+      peerFailed = true;
       this.#clearTimers();
       if (
         this.#wasConnected && this.#state.autoReconnect &&
@@ -472,7 +523,9 @@ export class RmdViewerSession {
     };
 
     pc.onconnectionstatechange = () => {
-      if (this.#closed) return;
+      if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+        return;
+      }
       if (pc.connectionState === "failed") {
         failPeer();
       } else if (pc.connectionState === "disconnected") {
@@ -481,7 +534,9 @@ export class RmdViewerSession {
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (this.#closed) return;
+      if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+        return;
+      }
       if (pc.iceConnectionState === "failed") failPeer();
     };
 
@@ -500,7 +555,9 @@ export class RmdViewerSession {
     this.#ws = ws;
 
     ws.onopen = () => {
-      if (this.#closed) return;
+      if (this.#closed || this.#ws !== ws || this.#sessionEpoch !== epoch) {
+        return;
+      }
       this.#update({ status: "Waiting for host offer…" });
       ws.send(JSON.stringify({
         to: this.#hostId,
@@ -508,7 +565,12 @@ export class RmdViewerSession {
       }));
       if (this.#offerTimer !== undefined) clearTimeout(this.#offerTimer);
       this.#offerTimer = setTimeout(() => {
-        if (this.#closed || this.#remoteDescriptionSet) return;
+        if (
+          this.#closed || this.#ws !== ws || this.#sessionEpoch !== epoch ||
+          this.#remoteDescriptionSet
+        ) {
+          return;
+        }
         this.#update({
           phase: "disconnected",
           status: "Host did not respond",
@@ -519,7 +581,12 @@ export class RmdViewerSession {
     };
 
     ws.onmessage = (ev) => {
-      if (this.#closed || typeof ev.data !== "string") return;
+      if (
+        this.#closed || this.#ws !== ws || this.#sessionEpoch !== epoch ||
+        typeof ev.data !== "string"
+      ) {
+        return;
+      }
       let frame: RelayInbound;
       try {
         frame = JSON.parse(ev.data) as RelayInbound;
@@ -539,25 +606,30 @@ export class RmdViewerSession {
         if (frame.from !== this.#hostId) return;
         const msg = frame.payload.msg;
         this.#signalChain = this.#signalChain.then(() =>
-          this.#handleSignal(msg)
+          this.#handleSignal(msg, epoch, pc)
         );
       }
     };
 
     ws.onerror = () => {
-      if (!this.#closed && this.#state.phase !== "connected") {
-        this.#clearTimers();
-        this.#update({
-          phase: "disconnected",
-          status: "Signaling socket error",
-          error: "Could not reach the rendezvous WebSocket",
-        });
+      if (
+        this.#closed || this.#ws !== ws || this.#sessionEpoch !== epoch ||
+        this.#state.phase === "connected"
+      ) {
+        return;
       }
+      this.#clearTimers();
+      this.#update({
+        phase: "disconnected",
+        status: "Signaling socket error",
+        error: "Could not reach the rendezvous WebSocket",
+      });
     };
 
     ws.onclose = (ev) => {
       if (
-        this.#closed || this.#state.phase === "connected" ||
+        this.#closed || this.#ws !== ws || this.#sessionEpoch !== epoch ||
+        this.#state.phase === "connected" ||
         this.#state.phase === "refused" || this.#state.phase === "disconnected"
       ) {
         return;
@@ -592,9 +664,17 @@ export class RmdViewerSession {
     }).catch(() => {});
   }
 
-  async #handleSignal(msg: { type?: string; data?: string }): Promise<void> {
-    const pc = this.#pc;
-    if (!pc || this.#closed || !msg.data) return;
+  async #handleSignal(
+    msg: { type?: string; data?: string },
+    epoch: number,
+    pc: RTCPeerConnection,
+  ): Promise<void> {
+    if (
+      this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch ||
+      !msg.data
+    ) {
+      return;
+    }
     try {
       if (msg.type === "offer") {
         if (pc.connectionState === "connected") return;
@@ -606,18 +686,36 @@ export class RmdViewerSession {
         this.#remoteDescriptionSet = false;
         const offerSdp = unwrapSdp(msg.data);
         await pc.setRemoteDescription({ type: "offer", sdp: offerSdp });
+        if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+          return;
+        }
         this.#remoteDescriptionSet = true;
         for (const cand of this.#pendingCandidates.splice(0)) {
-          if (this.#closed) return;
+          if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+            return;
+          }
           await this.#addCandidate(pc, cand);
         }
+        if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+          return;
+        }
         const answer = await pc.createAnswer();
+        if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+          return;
+        }
         await pc.setLocalDescription(answer);
+        if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+          return;
+        }
         const answerSdp = pc.localDescription?.sdp ?? answer.sdp ?? "";
         const hostFp = fingerprintFromSdp(offerSdp);
         const viewerFp = fingerprintFromSdp(answerSdp);
         if (hostFp && viewerFp) {
-          this.#binding = await sessionBinding(viewerFp, hostFp);
+          const binding = await sessionBinding(viewerFp, hostFp);
+          if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+            return;
+          }
+          this.#binding = binding;
         }
         this.#sendSignal({
           type: "answer",
@@ -632,6 +730,9 @@ export class RmdViewerSession {
         }
       }
     } catch (e) {
+      if (this.#closed || this.#pc !== pc || this.#sessionEpoch !== epoch) {
+        return;
+      }
       this.#update({
         phase: "disconnected",
         status: "Signaling error",
@@ -640,12 +741,18 @@ export class RmdViewerSession {
     }
   }
 
-  #wireDataChannel(dc: RTCDataChannel): void {
+  #wireDataChannel(dc: RTCDataChannel, epoch: number): void {
+    if (this.#closed || this.#sessionEpoch !== epoch) return;
     this.#dc = dc;
     dc.binaryType = "arraybuffer";
     let helloSent = false;
     const sendInitialHello = () => {
-      if (this.#closed || helloSent) return;
+      if (
+        this.#closed || this.#dc !== dc || this.#sessionEpoch !== epoch ||
+        helloSent
+      ) {
+        return;
+      }
       helloSent = true;
       this.#update({
         phase: "verifying",
@@ -658,9 +765,19 @@ export class RmdViewerSession {
     };
     dc.onopen = sendInitialHello;
     dc.onmessage = (ev) => {
-      if (this.#closed) return;
+      if (this.#closed || this.#dc !== dc || this.#sessionEpoch !== epoch) {
+        return;
+      }
       if (ev.data instanceof ArrayBuffer) {
-        void this.#handleControl(new Uint8Array(ev.data));
+        const bytes = new Uint8Array(ev.data);
+        const run = () => this.#handleControl(bytes, epoch, dc);
+        const prev = this.#controlChain;
+        const next: Promise<void> = (prev ? prev.then(run, run) : run())
+          .catch(() => {})
+          .finally(() => {
+            if (this.#controlChain === next) this.#controlChain = null;
+          });
+        this.#controlChain = next;
       }
     };
     if (dc.readyState === "open") {
@@ -668,7 +785,12 @@ export class RmdViewerSession {
     }
   }
 
-  async #handleControl(bytes: Uint8Array): Promise<void> {
+  async #handleControl(
+    bytes: Uint8Array,
+    epoch: number,
+    dc: RTCDataChannel,
+  ): Promise<void> {
+    if (this.#closed || this.#dc !== dc || this.#sessionEpoch !== epoch) return;
     let env;
     try {
       env = decodeEnvelope(bytes);
@@ -697,6 +819,9 @@ export class RmdViewerSession {
           expectedDeviceId: this.#hostId,
           pinnedPublicKeyHex: loadHostPin(this.#hostId),
         });
+        if (this.#closed || this.#dc !== dc || this.#sessionEpoch !== epoch) {
+          return;
+        }
         if (!verdict.ok) {
           this.#refuse(verdict.reason);
           return;
@@ -713,7 +838,12 @@ export class RmdViewerSession {
               this.#serverUrl,
               this.#hostId,
             ).catch(() => null);
-            if (saved && !this.#closed) {
+            if (
+              this.#closed || this.#dc !== dc || this.#sessionEpoch !== epoch
+            ) {
+              return;
+            }
+            if (saved) {
               this.submitPassword(saved);
               return;
             }
@@ -861,9 +991,14 @@ export class RmdViewerSession {
     }
   }
 
+  #isConnected(): boolean {
+    return !this.#closed && this.#hostVerified &&
+      this.#state.phase === "connected";
+  }
+
   /** Submit the host's connection password (only allowed after Ed25519 host verification passed). */
   submitPassword(password: string): void {
-    if (!this.#hostVerified || !password) return;
+    if (this.#closed || !this.#hostVerified || !password) return;
     this.#update({ phase: "verifying", status: "Authenticating…" });
     this.#sendBytes(encodeHello({
       deviceName: "Qutty",
@@ -873,7 +1008,7 @@ export class RmdViewerSession {
   }
 
   sendMouseMove(x: number, y: number): void {
-    if (!this.#hostVerified || this.#state.viewOnly) return;
+    if (!this.#isConnected() || this.#state.viewOnly) return;
     this.#sendBytes(encodeMouseMove(x, y));
   }
 
@@ -883,23 +1018,23 @@ export class RmdViewerSession {
     x: number,
     y: number,
   ): void {
-    if (!this.#hostVerified || this.#state.viewOnly) return;
+    if (!this.#isConnected() || this.#state.viewOnly) return;
     this.#sendBytes(encodeMouseButton(button, pressed, x, y));
   }
 
   sendMouseScroll(dx: number, dy: number): void {
-    if (!this.#hostVerified || this.#state.viewOnly) return;
+    if (!this.#isConnected() || this.#state.viewOnly) return;
     this.#sendBytes(encodeMouseScroll(dx, dy));
   }
 
   sendKey(hidUsage: number, pressed: boolean, modifiers: number): void {
-    if (!this.#hostVerified || this.#state.viewOnly) return;
+    if (!this.#isConnected() || this.#state.viewOnly) return;
     this.#sendBytes(encodeKeyEvent(hidUsage, pressed, modifiers));
   }
 
   /** Send a system key chord (e.g. Ctrl+Alt+Del or Alt+Tab) to the remote host. */
   sendSpecialCombo(combo: "ctrl-alt-del" | "alt-tab"): void {
-    if (!this.#hostVerified || this.#state.viewOnly) return;
+    if (!this.#isConnected() || this.#state.viewOnly) return;
     if (combo === "ctrl-alt-del") {
       const hid = codeToHid("Delete") ?? 0x4c;
       const mod = modifierMask({
@@ -924,13 +1059,13 @@ export class RmdViewerSession {
   }
 
   selectDisplay(id: number): void {
-    if (!this.#hostVerified) return;
+    if (!this.#isConnected()) return;
     this.#sendBytes(encodeSelectDisplay(id));
   }
 
   setViewOnly(enabled: boolean): void {
     this.#update({ viewOnly: enabled });
-    if (this.#hostVerified) this.#sendBytes(encodeViewOnly(enabled));
+    if (this.#isConnected()) this.#sendBytes(encodeViewOnly(enabled));
   }
 
   setAudioMuted(muted: boolean): void {
@@ -953,7 +1088,7 @@ export class RmdViewerSession {
     maxWidth = 1600,
     maxHeight = 1200,
   ): void {
-    if (!this.#hostVerified) return;
+    if (!this.#isConnected()) return;
     this.#sendBytes(encodeSetZoom(rect));
     this.#viewportSeq += 1n;
     this.#sendBytes(encodeViewportHint({
@@ -973,7 +1108,7 @@ export class RmdViewerSession {
     mime?: string;
     data: Uint8Array;
   }): Promise<string | undefined> {
-    if (!this.#hostVerified) return undefined;
+    if (!this.#isConnected()) return undefined;
     return await this.#transfers.startUpload(file);
   }
 
@@ -982,7 +1117,7 @@ export class RmdViewerSession {
   }
 
   sendClipboardText(text: string): void {
-    if (!this.#hostVerified || !text) return;
+    if (!this.#isConnected() || !text) return;
     const hash = fnv1a64(enc.encode(text));
     if (hash === this.#lastRecvClipHash) return;
     this.#lastSentClipHash = hash;

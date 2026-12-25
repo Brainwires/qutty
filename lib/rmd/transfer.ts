@@ -206,7 +206,7 @@ export interface RmdFileTransferState {
   name: string;
   size: number;
   transferred: number;
-  status: "transferring" | "done" | "error" | "cancelled";
+  status: "transferring" | "verifying" | "done" | "error" | "cancelled";
   error?: string;
 }
 
@@ -227,6 +227,8 @@ interface InboundTransfer {
   size: number;
   received: number;
   chunks: Uint8Array[];
+  verifying: boolean;
+  cancelled: boolean;
 }
 
 async function sha256Bytes(data: Uint8Array): Promise<Uint8Array> {
@@ -252,6 +254,7 @@ export class RmdFileTransferManager {
     mime: string;
     data: Uint8Array;
   }) => void;
+  #sha256: (data: Uint8Array) => Promise<Uint8Array>;
   #outbound = new Map<string, OutboundTransfer>();
   #inbound = new Map<string, InboundTransfer>();
   #states = new Map<string, RmdFileTransferState>();
@@ -264,10 +267,12 @@ export class RmdFileTransferManager {
       mime: string;
       data: Uint8Array;
     }) => void;
+    sha256?: (data: Uint8Array) => Promise<Uint8Array>;
   }) {
     this.#send = opts.send;
     this.#onChange = opts.onChange;
     this.#onDownloadComplete = opts.onDownloadComplete;
+    this.#sha256 = opts.sha256 ?? sha256Bytes;
   }
 
   #emit(): void {
@@ -290,7 +295,7 @@ export class RmdFileTransferManager {
     data: Uint8Array;
   }): Promise<string> {
     const id = crypto.randomUUID();
-    const sha256 = await sha256Bytes(file.data);
+    const sha256 = await this.#sha256(file.data);
     const out: OutboundTransfer = {
       id,
       name: file.name,
@@ -407,6 +412,8 @@ export class RmdFileTransferManager {
       size,
       received: 0,
       chunks: [],
+      verifying: false,
+      cancelled: false,
     });
     this.#setState(offer.transferId, {
       id: offer.transferId,
@@ -422,7 +429,7 @@ export class RmdFileTransferManager {
   /** Handle inbound `FileChunk` from the remote host. */
   handleChunk(chunk: FileChunkMsg): void {
     const inc = this.#inbound.get(chunk.transferId);
-    if (!inc) return;
+    if (!inc || inc.verifying || inc.cancelled) return;
     const nextReceived = inc.received + chunk.data.length;
     const totalOther = this.#totalInboundBytes() -
       Math.max(inc.size, inc.received);
@@ -455,10 +462,10 @@ export class RmdFileTransferManager {
   /** Handle inbound `FileComplete`: assemble & verify full 32-byte SHA-256. */
   async handleComplete(complete: FileCompleteMsg): Promise<void> {
     const inc = this.#inbound.get(complete.transferId);
-    if (!inc) return;
-    this.#inbound.delete(complete.transferId);
+    if (!inc || inc.verifying || inc.cancelled) return;
 
     if (complete.sha256.length !== 32) {
+      this.#inbound.delete(complete.transferId);
       this.#setState(inc.id, {
         id: inc.id,
         direction: "download",
@@ -471,13 +478,31 @@ export class RmdFileTransferManager {
       return;
     }
 
+    inc.verifying = true;
+    this.#setState(inc.id, {
+      id: inc.id,
+      direction: "download",
+      name: inc.name,
+      size: inc.size,
+      transferred: inc.received,
+      status: "verifying",
+    });
+
     const data = new Uint8Array(inc.received);
     let off = 0;
     for (const part of inc.chunks) {
       data.set(part, off);
       off += part.length;
     }
-    const actual = await sha256Bytes(data);
+    inc.chunks = [];
+    const actual = await this.#sha256(data);
+
+    // Abort cleanly if cancelled mid-hash: never overwrite "cancelled" or invoke onDownloadComplete.
+    if (inc.cancelled || this.#inbound.get(complete.transferId) !== inc) {
+      return;
+    }
+    this.#inbound.delete(complete.transferId);
+
     if (!bytesEqual(actual, complete.sha256)) {
       this.#setState(inc.id, {
         id: inc.id,
@@ -508,7 +533,11 @@ export class RmdFileTransferManager {
       out.cancelled = true;
       this.#outbound.delete(cancel.transferId);
     }
-    this.#inbound.delete(cancel.transferId);
+    const inc = this.#inbound.get(cancel.transferId);
+    if (inc) {
+      inc.cancelled = true;
+      this.#inbound.delete(cancel.transferId);
+    }
     const prev = this.#states.get(cancel.transferId);
     if (prev) {
       this.#setState(cancel.transferId, {
@@ -526,7 +555,11 @@ export class RmdFileTransferManager {
       out.cancelled = true;
       this.#outbound.delete(transferId);
     }
-    this.#inbound.delete(transferId);
+    const inc = this.#inbound.get(transferId);
+    if (inc) {
+      inc.cancelled = true;
+      this.#inbound.delete(transferId);
+    }
     this.#send(encodeFileCancel({ transferId, reason }));
     const prev = this.#states.get(transferId);
     if (prev) {

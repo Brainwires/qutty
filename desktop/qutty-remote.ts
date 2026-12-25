@@ -372,6 +372,8 @@ export interface QuttyRemoteHostOptions {
   allowedHosts?: readonly string[];
   /** Poll interval for SSE tile streams (default 750ms). */
   ssePollMs?: number;
+  /** Connect timeout for outbound relay WebSocket connections (default 5000ms). */
+  relayConnectTimeoutMs?: number;
 }
 
 export class QuttyRemoteHost {
@@ -383,6 +385,7 @@ export class QuttyRemoteHost {
   #sessions = new Map<string, IssuedSession>();
   #audit: RemoteAuditEntry[] = [];
   #ticket: PairingTicket | null = null;
+  #verifyingTicket: PairingTicket | null = null;
   #ticketFailedAttempts = 0;
   #listenUrl: string | undefined;
   #relayWs: WebSocket | null = null;
@@ -391,12 +394,15 @@ export class QuttyRemoteHost {
   #relaySecret: string | undefined;
   #relayError: string | undefined;
   #relayKey: CryptoKey | null = null;
+  #relayEpoch = 0;
+  #relayConnectInFlight: Promise<RemoteHostStatus> | null = null;
   #leaderBundle: SyncedWorkspaceBundle | null = null;
   readonly #bundlePath: string;
   readonly #bridgeOverride?: RemoteHubBridge;
   readonly #requireSasConfirmation: boolean;
   readonly #allowedHosts: Set<string>;
   readonly #ssePollMs: number;
+  readonly #relayConnectTimeoutMs: number;
 
   constructor(opts?: QuttyRemoteHostOptions) {
     this.#bundlePath = opts?.bundlePath ??
@@ -409,6 +415,10 @@ export class QuttyRemoteHost {
       ),
     );
     this.#ssePollMs = Math.max(25, opts?.ssePollMs ?? DEFAULT_SSE_POLL_MS);
+    this.#relayConnectTimeoutMs = Math.max(
+      25,
+      opts?.relayConnectTimeoutMs ?? 5_000,
+    );
     this.#leaderBundle = this.#loadBundle();
   }
 
@@ -502,20 +512,44 @@ export class QuttyRemoteHost {
     return { bundle: merged, winner };
   }
 
-  async connectRelay(opts: {
+  connectRelay(opts: {
     relayUrl: string;
     roomId?: string;
     sharedSecret?: string;
   }): Promise<RemoteHostStatus> {
+    if (this.#relayConnectInFlight) {
+      return this.#relayConnectInFlight;
+    }
     this.disconnectRelay();
+    const epoch = ++this.#relayEpoch;
+    const run = this.#doConnectRelay(opts, epoch).finally(() => {
+      if (this.#relayConnectInFlight === run) {
+        this.#relayConnectInFlight = null;
+      }
+    });
+    this.#relayConnectInFlight = run;
+    return run;
+  }
+
+  async #doConnectRelay(
+    opts: {
+      relayUrl: string;
+      roomId?: string;
+      sharedSecret?: string;
+    },
+    epoch: number,
+  ): Promise<RemoteHostStatus> {
     const raw = opts.relayUrl.trim();
     if (!raw || !isValidRelayUrl(raw)) {
-      this.#relayError =
-        "Invalid relay URL (must be wss:// or private LAN/Tailscale ws://).";
+      if (this.#relayEpoch === epoch) {
+        this.#relayError =
+          "Invalid relay URL (must be wss:// or private LAN/Tailscale ws://).";
+      }
       return this.status();
     }
     if (!this.#hostPubB64) {
       const id = await generateDeviceIdentity();
+      if (this.#relayEpoch !== epoch) return this.status();
       this.#hostPubB64 = id.publicKeyB64;
     }
     // H7: Always use a real cryptographically random 256-bit secret; NEVER fall back to host public key!
@@ -525,7 +559,10 @@ export class QuttyRemoteHost {
     const roomId = opts.roomId?.trim()
       ? opts.roomId.trim().slice(0, 64)
       : await deriveRelayRoomId(secret);
-    this.#relayKey = await deriveRemoteSessionKey(secret, roomId);
+    if (this.#relayEpoch !== epoch) return this.status();
+    const relayKey = await deriveRemoteSessionKey(secret, roomId);
+    if (this.#relayEpoch !== epoch) return this.status();
+    this.#relayKey = relayKey;
     this.#relayRoomId = roomId;
     this.#relayError = undefined;
 
@@ -534,47 +571,78 @@ export class QuttyRemoteHost {
 
     await new Promise<void>((resolve) => {
       let settled = false;
+      let ws: WebSocket | null = null;
       const done = () => {
         if (!settled) {
           settled = true;
+          clearTimeout(timer);
           resolve();
         }
       };
       const timer = setTimeout(() => {
-        this.#relayError = "Relay connection timed out.";
+        if (this.#relayEpoch === epoch) {
+          this.#relayConnected = false;
+          this.#relayError = "Relay connection timed out.";
+          if (this.#relayWs === ws) this.#relayWs = null;
+        }
+        if (ws) {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          try {
+            ws.close();
+          } catch { /* ignore */ }
+        }
         done();
-      }, 5_000);
+      }, this.#relayConnectTimeoutMs);
       try {
-        const ws = new WebSocket(u.toString());
-        this.#relayWs = ws;
-        ws.onopen = () => {
-          clearTimeout(timer);
+        const socket = new WebSocket(u.toString());
+        ws = socket;
+        this.#relayWs = socket;
+        socket.onopen = () => {
+          if (
+            settled || this.#relayEpoch !== epoch || this.#relayWs !== socket
+          ) {
+            try {
+              socket.close();
+            } catch { /* ignore */ }
+            done();
+            return;
+          }
           this.#relayConnected = true;
           this.#relayError = undefined;
           done();
         };
-        ws.onmessage = (ev) => {
+        socket.onmessage = (ev) => {
+          if (this.#relayWs !== socket || this.#relayEpoch !== epoch) return;
           if (typeof ev.data !== "string" || !this.#relayKey) return;
-          void this.#handleRelayMessage(ev.data, ws, roomId, this.#relayKey);
+          void this.#handleRelayMessage(
+            ev.data,
+            socket,
+            roomId,
+            this.#relayKey,
+          );
         };
-        ws.onerror = () => {
-          clearTimeout(timer);
-          this.#relayConnected = false;
-          this.#relayError = "Relay WebSocket error.";
+        socket.onerror = () => {
+          if (this.#relayWs === socket && this.#relayEpoch === epoch) {
+            this.#relayConnected = false;
+            this.#relayError = "Relay WebSocket error.";
+          }
           done();
         };
-        ws.onclose = () => {
-          clearTimeout(timer);
-          if (this.#relayWs === ws) {
+        socket.onclose = () => {
+          if (this.#relayWs === socket) {
             this.#relayWs = null;
             this.#relayConnected = false;
           }
           done();
         };
       } catch (err) {
-        clearTimeout(timer);
-        this.#relayConnected = false;
-        this.#relayError = err instanceof Error ? err.message : String(err);
+        if (this.#relayEpoch === epoch) {
+          this.#relayConnected = false;
+          this.#relayError = err instanceof Error ? err.message : String(err);
+        }
         done();
       }
     });
@@ -682,6 +750,8 @@ export class QuttyRemoteHost {
   }
 
   disconnectRelay(): void {
+    this.#relayEpoch++;
+    this.#relayConnectInFlight = null;
     const ws = this.#relayWs;
     this.#relayWs = null;
     this.#relayConnected = false;
@@ -739,6 +809,7 @@ export class QuttyRemoteHost {
     this.#server = null;
     this.#listenUrl = undefined;
     this.#ticket = null;
+    this.#verifyingTicket = null;
     this.#ticketFailedAttempts = 0;
     this.#relaySecret = undefined;
     this.#relayRoomId = undefined;
@@ -788,6 +859,7 @@ export class QuttyRemoteHost {
       ...(this.#relaySecret ? { relaySecret: this.#relaySecret } : {}),
     };
     this.#ticket = ticket;
+    this.#verifyingTicket = null;
     this.#ticketFailedAttempts = 0;
     return ticket;
   }
@@ -1080,29 +1152,43 @@ export class QuttyRemoteHost {
         ? "Ed25519"
         : undefined;
 
+      const ticket = this.#ticket;
       if (
-        !this.#ticket || this.#ticket.expiresAt <= Date.now() ||
-        !constantTimeEqual(this.#ticket.token, token) || !publicKeyB64
+        !ticket || this.#verifyingTicket === ticket ||
+        ticket.expiresAt <= Date.now() ||
+        !constantTimeEqual(ticket.token, token) || !publicKeyB64
       ) {
         return this.#recordPairFailure(name, "invalid/expired ticket");
       }
 
       let verifiedSignature = false;
       if (signatureB64) {
-        verifiedSignature = await verifyPairingSignature({
-          publicKeyB64,
-          signatureB64,
-          token: this.#ticket.token,
-          sasCode: this.#ticket.sasCode,
-          ...(algorithm ? { algorithm } : {}),
-        });
+        // Reserve this single-use ticket synchronously before async crypto verification
+        // so concurrent requests cannot race the single-use check (TOCTOU).
+        this.#verifyingTicket = ticket;
+        try {
+          verifiedSignature = await verifyPairingSignature({
+            publicKeyB64,
+            signatureB64,
+            token: ticket.token,
+            sasCode: ticket.sasCode,
+            ...(algorithm ? { algorithm } : {}),
+          });
+        } finally {
+          if (this.#verifyingTicket === ticket) {
+            this.#verifyingTicket = null;
+          }
+        }
+        if (this.#ticket !== ticket || ticket.expiresAt <= Date.now()) {
+          return this.#recordPairFailure(name, "invalid/expired ticket");
+        }
         if (!verifiedSignature) {
           return this.#recordPairFailure(name, "invalid Ed25519 signature");
         }
       }
 
-      const scope = this.#ticket.defaultScope;
-      const sasCode = this.#ticket.sasCode;
+      const scope = ticket.defaultScope;
+      const sasCode = ticket.sasCode;
       // Single-use pairing ticket: invalidate immediately after valid pairing request.
       this.#ticket = null;
       this.#ticketFailedAttempts = 0;

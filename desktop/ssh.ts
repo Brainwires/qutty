@@ -602,6 +602,16 @@ export interface SshServiceOptions {
   program?: (name: "ssh" | "scp" | "sftp") => Promise<string>;
   /** Windows: whether the ssh-agent service runs (default: `sc.exe query ssh-agent`). */
   agentRunning?: () => Promise<boolean>;
+  /** Optional PTY host factory (tests inject a deterministic fake PTY). */
+  ptyFactory?: (
+    onEvent: (
+      event: "data" | "exit",
+      data: PtyDataEvent | PtyExitEvent,
+    ) => void,
+  ) => Pick<
+    PtyHost,
+    "spawn" | "write" | "kill" | "killOwnedBy" | "killAllNow" | "dispose"
+  >;
 }
 
 /** The system OpenSSH program, else the one on `PATH`, else the bare name. */
@@ -664,7 +674,10 @@ export class SshService {
   readonly #appSupportDir?: string;
   readonly #conn: SshConnectionOptions;
   #emit: SshEmit;
-  readonly #pty: PtyHost;
+  readonly #pty: Pick<
+    PtyHost,
+    "spawn" | "write" | "kill" | "killOwnedBy" | "killAllNow" | "dispose"
+  >;
   readonly #transfers = new Map<string, Transfer>();
   readonly #byPty = new Map<string, Transfer | Capture>();
   /** The forwards added through the panel, per connection (`targetLabel`), while its master lives. */
@@ -690,7 +703,9 @@ export class SshService {
     this.#program = opts.program ??
       (this.#windows ? defaultWindowsProgram : (name) => Promise.resolve(name));
     this.#agentRunning = opts.agentRunning ?? windowsAgentRunning;
-    this.#pty = new PtyHost((event, data) => this.#onPty(event, data));
+    this.#pty = opts.ptyFactory
+      ? opts.ptyFactory((event, data) => this.#onPty(event, data))
+      : new PtyHost((event, data) => this.#onPty(event, data));
   }
 
   /** Replace the event sink (the extension re-binds to the latest handler's `ctx.emit`). */
@@ -995,22 +1010,42 @@ export class SshService {
     if (this.#windows) {
       return await this.#startPipedTransfer(id, kind, args, owner, fileCount);
     }
-    const spawned = await this.#spawn("scp", args, owner);
-    const t: Transfer = {
-      id,
-      ptyId: spawned.id,
-      kind,
-      owner,
-      seq: 0,
-      tail: "",
-      text: "",
-      percent: 0,
-      filesDone: 0,
-      fileCount,
-      cancelled: false,
-    };
-    this.#transfers.set(id, t);
-    this.#byPty.set(spawned.id, t);
+    let registered = false;
+    const spawned = await this.#spawn("scp", args, owner, (ptyId) => {
+      registered = true;
+      const t: Transfer = {
+        id,
+        ptyId,
+        kind,
+        owner,
+        seq: 0,
+        tail: "",
+        text: "",
+        percent: 0,
+        filesDone: 0,
+        fileCount,
+        cancelled: false,
+      };
+      this.#transfers.set(id, t);
+      this.#byPty.set(ptyId, t);
+    });
+    if (!registered) {
+      const t: Transfer = {
+        id,
+        ptyId: spawned.id,
+        kind,
+        owner,
+        seq: 0,
+        tail: "",
+        text: "",
+        percent: 0,
+        filesDone: 0,
+        fileCount,
+        cancelled: false,
+      };
+      this.#transfers.set(id, t);
+      this.#byPty.set(spawned.id, t);
+    }
     return id;
   }
 
@@ -1167,23 +1202,37 @@ export class SshService {
       const text = `${new TextDecoder().decode(r.stdout)}${r.stderr}`;
       return { exitCode: r.code, text: text.slice(-o.max) };
     }
-    const spawned = await this.#spawn(program, args, owner);
     return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#byPty.delete(spawned.id);
-        this.#pty.kill(spawned.id);
-        reject(new DesktopCapError("timeout", `${o.what} took too long`));
-      }, o.timeoutMs);
-      this.#byPty.set(spawned.id, {
-        ptyId: spawned.id,
-        text: "",
-        max: o.max,
-        resolve,
-        timer,
-      });
-      if (o.stdin !== undefined) {
-        this.#pty.write(spawned.id, o.stdin).catch(() => {});
-      }
+      let cap: Capture | undefined;
+      const register = (ptyId: string) => {
+        if (cap) return;
+        const timer = setTimeout(() => {
+          this.#byPty.delete(ptyId);
+          this.#pty.kill(ptyId);
+          reject(new DesktopCapError("timeout", `${o.what} took too long`));
+        }, o.timeoutMs);
+        cap = {
+          ptyId,
+          text: "",
+          max: o.max,
+          resolve,
+          timer,
+        };
+        this.#byPty.set(ptyId, cap);
+        if (o.stdin !== undefined) {
+          this.#pty.write(ptyId, o.stdin).catch(() => {});
+        }
+      };
+      void this.#spawn(program, args, owner, register).then(
+        (spawned) => register(spawned.id),
+        (err) => {
+          if (cap) {
+            clearTimeout(cap.timer);
+            this.#byPty.delete(cap.ptyId);
+          }
+          reject(err);
+        },
+      );
     });
   }
 
@@ -1639,11 +1688,16 @@ export class SshService {
     }
   }
 
-  async #spawn(program: string, args: string[], owner: string) {
+  async #spawn(
+    program: string,
+    args: string[],
+    owner: string,
+    onCreated?: (id: string) => void,
+  ) {
     try {
       return await this.#pty.spawn(
         { cols: 160, rows: 24, program, args, cwd: this.#home },
-        { owner },
+        { owner, ...(onCreated ? { onCreated } : {}) },
       );
     } catch (err) {
       if (err instanceof DesktopCapError) throw err;
@@ -1731,8 +1785,19 @@ export class SshService {
     this.#pty.killOwnedBy(owner);
   }
 
+  #clearPendingCaptures(): void {
+    for (const [ptyId, target] of [...this.#byPty]) {
+      if ("timer" in target) {
+        clearTimeout(target.timer);
+        this.#byPty.delete(ptyId);
+        target.resolve({ exitCode: null, text: target.text });
+      }
+    }
+  }
+
   /** Synchronous teardown for process exit. */
   killAllNow(): void {
+    this.#clearPendingCaptures();
     for (const h of this.#piped.keys()) h.kill();
     this.#pty.killAllNow();
   }
@@ -1744,6 +1809,7 @@ export class SshService {
     for (const h of piped) h.kill();
     await Promise.all(piped.map((h) => h.done.catch(() => {})));
     await this.#pty.dispose(timeoutMs);
+    this.#clearPendingCaptures();
   }
 }
 
