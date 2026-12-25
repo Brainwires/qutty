@@ -12,7 +12,21 @@ import {
   checkForUpdates,
   type UpdateProgress,
 } from "denext/updates";
+import { desktopExtension } from "denext/desktop/client";
 import { quitApp } from "denext/desktop/window";
+import type updatesExtension from "../desktop/updates.ts";
+
+/** Ask the desktop backend to arm a detached post-exit relaunch helper (best-effort). */
+async function armBackendRelaunch(): Promise<boolean> {
+  try {
+    const res = await desktopExtension<typeof updatesExtension>(
+      "brainwires-updates",
+    ).relaunch({});
+    return res?.relaunching === true;
+  } catch {
+    return false;
+  }
+}
 
 const STARTUP_CHECK_DELAY_MS = 12_000;
 const PERIODIC_CHECK_MS = 6 * 60 * 60 * 1000;
@@ -114,8 +128,14 @@ export function useAppUpdater(desktop: boolean): AppUpdaterView {
         setProgress(p);
       });
       if (result.restartRequired) {
-        setRestartRequired(true);
         setAvailable(null);
+        // Seamless auto-restart for UI OTA overlays when the backend supports detached relaunch.
+        const armed = await armBackendRelaunch();
+        if (armed) {
+          void quitApp();
+          return;
+        }
+        setRestartRequired(true);
       } else if (result.applied.length > 0) {
         setAvailable(null);
       }
@@ -132,7 +152,9 @@ export function useAppUpdater(desktop: boolean): AppUpdaterView {
 
   const restart = useCallback(() => {
     if (!desktop) return;
-    void quitApp();
+    void armBackendRelaunch().finally(() => {
+      void quitApp();
+    });
   }, [desktop]);
 
   // Quiet background check shortly after launch and every 6 hours.

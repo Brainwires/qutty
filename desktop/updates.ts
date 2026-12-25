@@ -33,6 +33,77 @@ import {
 
 const CACHE_TTL_MS = 30 * 60_000;
 
+/** Resolved detached command used to relaunch Qutty once the current process exits. */
+export interface RelaunchSpec {
+  readonly cmd: string;
+  readonly args: readonly string[];
+}
+
+/**
+ * Compute the platform-specific detached relaunch command for the running Qutty executable.
+ * Returns `null` for bare `deno` dev invocations so development runs never spawn a stray REPL.
+ */
+export function resolveRelaunchSpec(
+  os: HostOs,
+  execPath: string,
+  env: Record<string, string | undefined>,
+  pid: number,
+): RelaunchSpec | null {
+  const trimmed = execPath.trim();
+  if (!trimmed || !Number.isInteger(pid) || pid <= 0) return null;
+  const base = trimmed.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (base === "deno" || base === "deno.exe") return null;
+
+  if (os === "darwin") {
+    const appMatch = /^(.*\.app)\/Contents\/MacOS\/[^/]+$/i.exec(trimmed);
+    if (appMatch) {
+      return {
+        cmd: "/bin/sh",
+        args: [
+          "-c",
+          'i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.2; exec /usr/bin/open "$2"',
+          "_",
+          String(pid),
+          appMatch[1],
+        ],
+      };
+    }
+    return {
+      cmd: "/bin/sh",
+      args: [
+        "-c",
+        'i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.2; exec "$2"',
+        "_",
+        String(pid),
+        trimmed,
+      ],
+    };
+  }
+
+  if (os === "linux") {
+    const target = env.APPIMAGE?.trim() || trimmed;
+    return {
+      cmd: "/bin/sh",
+      args: [
+        "-c",
+        'i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.2; nohup "$2" >/dev/null 2>&1 </dev/null &',
+        "_",
+        String(pid),
+        target,
+      ],
+    };
+  }
+
+  const safeTarget = trimmed.replace(/"/g, "");
+  return {
+    cmd: "cmd.exe",
+    args: [
+      "/c",
+      `ping -n 2 127.0.0.1 >nul & start "" "${safeTarget}"`,
+    ],
+  };
+}
+
 interface GitHubRelease {
   tag_name?: string;
   html_url?: string;
@@ -355,6 +426,32 @@ export class UpdatesHostService {
     this.#cache = snap;
     return snap;
   }
+
+  /**
+   * Arm a detached OS helper that waits for this Qutty process to exit and immediately relaunches
+   * it (used so Desktop UI OTA overlays restart automatically instead of merely quitting).
+   */
+  relaunch(): { ok: boolean; relaunching: boolean } {
+    try {
+      const spec = resolveRelaunchSpec(
+        this.#os,
+        Deno.execPath(),
+        { APPIMAGE: Deno.env.get("APPIMAGE") },
+        Deno.pid,
+      );
+      if (!spec) return { ok: false, relaunching: false };
+      const child = new Deno.Command(spec.cmd, {
+        args: [...spec.args],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).spawn();
+      child.unref();
+      return { ok: true, relaunching: true };
+    } catch {
+      return { ok: false, relaunching: false };
+    }
+  }
 }
 
 let service: UpdatesHostService | undefined;
@@ -370,6 +467,8 @@ const checkInput = objectSchema<{ force?: boolean }>((v, issues) => ({
   force: optBool(v, "force", issues),
 }));
 
+const emptyInput = objectSchema<Record<string, never>>(() => ({}));
+
 export default defineDesktopExtension({
   name: "brainwires-updates",
   setup: () => {
@@ -381,6 +480,12 @@ export default defineDesktopExtension({
       timeoutMs: 25_000,
       handler: (args: unknown): Promise<UpdatesSnapshot> =>
         requireService().check((args as { force?: boolean }).force === true),
+    },
+    relaunch: {
+      input: emptyInput,
+      timeoutMs: 5_000,
+      handler: (): { ok: boolean; relaunching: boolean } =>
+        requireService().relaunch(),
     },
   },
 });

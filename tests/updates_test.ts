@@ -367,3 +367,62 @@ Deno.test("signed app-update manifest merge, monotonic sequence, and ECDSA P-256
   assertEquals(formatUpdateBadge(appUp), "v1.0.0-beta.12");
   assertEquals(formatUpdateBadge(uiUp), "UI update (abcdef12)");
 });
+
+Deno.test("resolveRelaunchSpec builds safe detached relaunch commands per OS and skips dev deno", async () => {
+  const { resolveRelaunchSpec } = await import("../desktop/updates.ts");
+
+  // Bare deno dev invocations must not spawn a stray deno process.
+  assertEquals(
+    resolveRelaunchSpec("darwin", "/opt/homebrew/bin/deno", {}, 123),
+    null,
+  );
+  assertEquals(
+    resolveRelaunchSpec("windows", "C:\\deno\\deno.exe", {}, 123),
+    null,
+  );
+  assertEquals(resolveRelaunchSpec("darwin", "", {}, 123), null);
+  assertEquals(
+    resolveRelaunchSpec(
+      "darwin",
+      "/Applications/Qutty.app/Contents/MacOS/laufey_webview",
+      {},
+      0,
+    ),
+    null,
+  );
+
+  // macOS .app bundle resolves to /usr/bin/open on the .app bundle path.
+  const mac = resolveRelaunchSpec(
+    "darwin",
+    "/Applications/Qutty.app/Contents/MacOS/laufey_webview",
+    {},
+    4242,
+  );
+  assert(mac !== null);
+  assertEquals(mac.cmd, "/bin/sh");
+  assertEquals(mac.args[3], "4242");
+  assertEquals(mac.args[4], "/Applications/Qutty.app");
+
+  // Linux AppImage prefers APPIMAGE over mounted tmp execPath.
+  const linuxAppImage = resolveRelaunchSpec(
+    "linux",
+    "/tmp/.mount_QuttyXYZ/usr/bin/laufey_webview",
+    { APPIMAGE: "/home/user/Apps/Qutty.AppImage" },
+    777,
+  );
+  assert(linuxAppImage !== null);
+  assertEquals(linuxAppImage.cmd, "/bin/sh");
+  assertEquals(linuxAppImage.args[3], "777");
+  assertEquals(linuxAppImage.args[4], "/home/user/Apps/Qutty.AppImage");
+
+  // Windows uses cmd.exe start on the packaged executable.
+  const win = resolveRelaunchSpec(
+    "windows",
+    "C:\\Program Files\\Qutty\\Qutty.exe",
+    {},
+    999,
+  );
+  assert(win !== null);
+  assertEquals(win.cmd, "cmd.exe");
+  assert(win.args[1].includes("C:\\Program Files\\Qutty\\Qutty.exe"));
+});
