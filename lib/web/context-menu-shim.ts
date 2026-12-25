@@ -11,22 +11,30 @@
  *   that calls `e.preventDefault()` BEFORE page handlers run and unconditionally emits
  *   `context-menu`.
  *
+ * Why state lives on `document.documentElement.dataset` (not `window`):
+ * - Laufey's macOS `Evaluate()` obtains `[WKContentWorld worldWithName:@"laufey-webview"]` per
+ *   call without retaining the world across calls; once ARC releases the temporary world, WebKit
+ *   resets that world's `window` global while keeping DOM-attached event listeners and DOM
+ *   attributes intact. Storing the install flag and per-click state on
+ *   `document.documentElement.dataset` survives across ephemeral `WKContentWorld` evaluations.
+ *
  * Fix:
  * - On `WKWebView` (when `caps.contextMenu && caps.evaluate`), Qutty opens the view with
  *   `contextMenu: "native"` so Laufey's capture listener still reports pointer/link/media metadata
  *   WITHOUT calling `e.preventDefault()` before the page sees the event.
- * - Qutty installs a tiny idempotent listener pair in WebKit's persistent isolated `WKContentWorld`
- *   (`evaluate`):
- *   1. Capture phase: records whether a YouTube `.ytp-popup.ytp-contextmenu` was already open.
+ * - Qutty installs a tiny idempotent listener pair via `evaluate`:
+ *   1. Capture phase: records whether a YouTube `.ytp-popup.ytp-contextmenu` was already open
+ *      (without checking `opacity === "0"`, since YouTube's `ytp-delhi-modern-contextmenu` outer
+ *      wrapper can have `opacity: 0` while its inner panel is visible).
  *   2. Bubble phase (after all page listeners):
- *      - If the page did NOT call `e.preventDefault()` (normal page, OR YouTube 2nd right-click
- *        after YouTube closed its own menu): calls `e.preventDefault()` here to suppress
- *        WKWebView's built-in macOS menu, and reports `handled: false` so Qutty opens its own
- *        floating browser menu.
+ *      - If the page did NOT call `e.preventDefault()` (normal page, OR YouTube 2nd right-click):
+ *        dismisses any YouTube menu that stayed open (e.g. 2nd right-click directly on the menu),
+ *        calls `e.preventDefault()` here to suppress WKWebView's built-in macOS menu, and records
+ *        `handled: false` so Qutty opens its own floating browser menu.
  *      - If the page called `e.preventDefault()` AND YouTube's menu was ALREADY open and is still
- *        visible (e.g. right-clicking directly on YouTube's menu): closes YouTube's menu and
- *        reports `handled: false` so Qutty opens its browser menu.
- *      - Otherwise (e.g. YouTube 1st right-click, Google Docs, Figma, Notion): reports
+ *        visible: closes YouTube's menu and records `handled: false` so Qutty opens its browser
+ *        menu.
+ *      - Otherwise (e.g. YouTube 1st right-click, Google Docs, Figma, Notion): records
  *        `handled: true` so Qutty suppresses its menu and lets the page's custom menu stay open.
  *
  * Client-safe, pure strings & helpers, no runtime APIs.
@@ -58,14 +66,7 @@ export interface PageFirstContextMenuVerdict {
   handled: boolean;
 }
 
-/**
- * Classic synchronous script (compatible with WebKit's CSP-bypassing `evaluateJavaScript`
- * fallback in the isolated `laufey-webview` content world) that installs the capture + bubble
- * `contextmenu` listeners once per `window`.
- */
-export const PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT: string = `(() => {
-  if (window.__quttyCtxInstalled) return true;
-  window.__quttyCtxInstalled = true;
+const YT_MENU_HELPERS = `
   const isVisible = (el) => {
     if (!el) return false;
     const cs = getComputedStyle(el);
@@ -96,36 +97,59 @@ export const PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT: string = `(() => {
       if (isVisible(el)) el.style.display = "none";
     } catch (_) {}
   };
+`;
+
+/**
+ * Classic synchronous script (compatible with WebKit's CSP-bypassing `evaluateJavaScript`
+ * fallback in the isolated `laufey-webview` content world) that installs the capture + bubble
+ * `contextmenu` listeners once per document, storing state on `document.documentElement.dataset`
+ * so it persists even if WebKit releases and recreates the `WKContentWorld` between evaluations.
+ */
+export const PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT: string = `(() => {
+  const root = document.documentElement;
+  if (!root) return false;
+  if (root.dataset.quttyCtxInstalled === "1") return true;
+  root.dataset.quttyCtxInstalled = "1";
+${YT_MENU_HELPERS}
+  const writeState = (s) => {
+    try {
+      const r = document.documentElement;
+      if (r) r.dataset.quttyCtxState = JSON.stringify(s);
+    } catch (_) {}
+  };
   const state = {
     seq: 0,
     bubbled: false,
     prevented: false,
     ytWasOpen: false,
   };
-  window.__quttyCtxState = state;
-  window.__quttyCtxFindYt = findOpenYtMenu;
-  window.__quttyCtxDismissYt = dismissYtMenu;
+  writeState(state);
   window.addEventListener("contextmenu", (e) => {
     if (!e.isTrusted) return;
     state.seq++;
     state.bubbled = false;
     state.prevented = false;
     state.ytWasOpen = findOpenYtMenu() !== null;
+    writeState(state);
   }, true);
   window.addEventListener("contextmenu", (e) => {
     if (!e.isTrusted) return;
     state.bubbled = true;
+    const ytOpen = state.ytWasOpen ? findOpenYtMenu() : null;
     if (e.defaultPrevented) {
-      const ytOpen = state.ytWasOpen ? findOpenYtMenu() : null;
       if (ytOpen) {
         dismissYtMenu(ytOpen);
         state.prevented = false;
+        writeState(state);
         return;
       }
       state.prevented = true;
+      writeState(state);
     } else {
+      if (ytOpen) dismissYtMenu(ytOpen);
       state.prevented = false;
       e.preventDefault();
+      writeState(state);
     }
   }, false);
   return true;
@@ -133,17 +157,26 @@ export const PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT: string = `(() => {
 
 /**
  * Classic synchronous script queried right after a `context-menu` IPC event arrives from
- * `WKWebView` to learn whether the page handled the right-click itself.
+ * `WKWebView` to learn whether the page handled the right-click itself. Self-contained so it
+ * works even when evaluated in a freshly recreated `WKContentWorld`.
  */
 export const PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT: string = `(() => {
-  const s = window.__quttyCtxState;
-  if (!window.__quttyCtxInstalled || !s) {
+  const root = document.documentElement;
+  if (!root || root.dataset.quttyCtxInstalled !== "1") {
     return { installed: false, handled: true };
   }
-  if (!s.bubbled && s.ytWasOpen && typeof window.__quttyCtxFindYt === "function") {
-    const ytOpen = window.__quttyCtxFindYt();
-    if (ytOpen && typeof window.__quttyCtxDismissYt === "function") {
-      window.__quttyCtxDismissYt(ytOpen);
+  let s = null;
+  try {
+    s = root.dataset.quttyCtxState ? JSON.parse(root.dataset.quttyCtxState) : null;
+  } catch (_) {}
+  if (!s) {
+    return { installed: false, handled: true };
+  }
+${YT_MENU_HELPERS}
+  if (!s.bubbled && s.ytWasOpen) {
+    const ytOpen = findOpenYtMenu();
+    if (ytOpen) {
+      dismissYtMenu(ytOpen);
       return { installed: true, handled: false };
     }
   }

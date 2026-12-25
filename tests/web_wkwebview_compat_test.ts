@@ -108,6 +108,7 @@ Deno.test("WKWEBVIEW_COMPAT_INSTALL_SCRIPT falls back to adoptedStyleSheets unde
       this.css = text;
     }
   }
+  const dataset: Record<string, string> = {};
   const doc = {
     getElementById() {
       return null;
@@ -130,7 +131,7 @@ Deno.test("WKWEBVIEW_COMPAT_INSTALL_SCRIPT falls back to adoptedStyleSheets unde
         appended.push(node);
       },
     },
-    documentElement: null,
+    documentElement: { dataset },
     adoptedStyleSheets: [] as FakeSheet[],
   };
   const win: Record<string, unknown> = {};
@@ -146,7 +147,7 @@ Deno.test("WKWEBVIEW_COMPAT_INSTALL_SCRIPT falls back to adoptedStyleSheets unde
   assertEquals(appended[0].removed, true);
   assertEquals(doc.adoptedStyleSheets.length, 1);
   assertEquals(doc.adoptedStyleSheets[0].css, WKWEBVIEW_COMPAT_CSS);
-  assertEquals(win.__quttyWkCompatAdopted, true);
+  assertEquals(dataset.quttyWkCompatAdopted, "1");
 
   // Second invocation is a no-op once adopted.
   assertEquals(run(), true);

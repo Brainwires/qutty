@@ -98,7 +98,9 @@ function createFakePageEnv() {
       else bubble.push(fn);
     },
   };
+  const dataset: Record<string, string> = {};
   const fakeDocument = {
+    documentElement: { dataset },
     querySelectorAll(sel: string) {
       return sel === ".ytp-popup.ytp-contextmenu" ? [ytMenu] : [];
     },
@@ -115,7 +117,7 @@ function createFakePageEnv() {
     }
   }
 
-  const evalInPage = (src: string): unknown => {
+  const evalInPage = (src: string, freshWindow = false): unknown => {
     const fn = new Function(
       "window",
       "document",
@@ -123,8 +125,13 @@ function createFakePageEnv() {
       "KeyboardEvent",
       `return (${src});`,
     );
+    // Simulate WKWebView's ephemeral WKContentWorld when freshWindow is true:
+    // DOM listeners and document.documentElement.dataset persist, while `window` globals reset.
+    const win = freshWindow
+      ? { addEventListener: fakeWindow.addEventListener }
+      : fakeWindow;
     return fn(
-      fakeWindow,
+      win,
       fakeDocument,
       fakeGetComputedStyle,
       FakeKeyboardEvent,
@@ -231,8 +238,11 @@ Deno.test("WKWebView bubble shim: 2nd right-click directly on open YouTube menu 
     e.preventDefault();
     e.stopPropagation();
   });
+  // Query from a freshly recreated WKContentWorld (simulating Laufey's unretained worldWithName).
   assertEquals(
-    parseContextMenuVerdict(evalInPage(PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT)),
+    parseContextMenuVerdict(
+      evalInPage(PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT, true),
+    ),
     { installed: true, handled: false },
   );
   assertEquals(ytMenu.escapeCount, 1);

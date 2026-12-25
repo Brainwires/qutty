@@ -80,8 +80,9 @@ export const WKWEBVIEW_COMPAT_CSS: string = [
 export const WKWEBVIEW_COMPAT_INSTALL_SCRIPT: string = `(() => {
   const ID = ${JSON.stringify(WKWEBVIEW_COMPAT_STYLE_ID)};
   const CSS = ${JSON.stringify(WKWEBVIEW_COMPAT_CSS)};
-  if (document.getElementById(ID) || window.__quttyWkCompatAdopted) return true;
-  const host = document.head || document.documentElement;
+  const root = document.documentElement;
+  if (document.getElementById(ID) || root?.dataset?.quttyWkCompatAdopted === "1") return true;
+  const host = document.head || root;
   if (!host) return false;
   try {
     const s = document.createElement("style");
@@ -96,7 +97,7 @@ export const WKWEBVIEW_COMPAT_INSTALL_SCRIPT: string = `(() => {
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(CSS);
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-      window.__quttyWkCompatAdopted = true;
+      if (root?.dataset) root.dataset.quttyWkCompatAdopted = "1";
       return true;
     }
   } catch (_) {}
