@@ -213,18 +213,24 @@ function setMinimizedMany(
     ),
   );
   if (change.size === 0) return state;
-  const terminals = state.terminals.map((t) => {
+  const terminals: TerminalEntry[] = state.terminals.map((t) => {
     if (!change.has(t.id)) return t;
     if (on) return { ...t, minimized: true as const };
     const { minimized: _m, ...rest } = t;
     return rest;
   });
+  const stillMin = new Set(
+    terminals.filter((t) => t.minimized).map((t) => t.id),
+  );
   const mru = on
     ? [
       ...state.mru.filter((x) => !change.has(x)),
       ...state.mru.filter((x) => change.has(x)),
     ]
-    : state.mru;
+    : [
+      ...state.mru.filter((x) => !stillMin.has(x)),
+      ...state.mru.filter((x) => stillMin.has(x)),
+    ];
   let freeform = state.freeform;
   if (on) {
     for (const id of change) freeform = setMaximized(freeform, id, false);
@@ -323,8 +329,16 @@ function expandGroup(state: WorkspaceState, id: string): WorkspaceState {
   const members = new Set(groupMembers(state, id));
   const restored = (g.hidden ?? []).filter((m) => members.has(m));
   const shown = setMinimizedMany(state, restored, false);
+  const min = new Set(
+    shown.terminals.filter((t) => t.minimized).map((t) => t.id),
+  );
+  const shownOnly = shown.mru.filter((x) => !min.has(x));
+  const minOnly = shown.mru.filter((x) => min.has(x));
   const keepFirst = state.focusedId !== null;
-  const mru = mergeMru(shown.mru, restored, g.mru ?? [], keepFirst);
+  const mru = [
+    ...mergeMru(shownOnly, restored, g.mru ?? [], keepFirst),
+    ...minOnly,
+  ];
   const { collapsed: _c, hidden: _h, mru: _m, ...open } = g;
   return {
     ...shown,

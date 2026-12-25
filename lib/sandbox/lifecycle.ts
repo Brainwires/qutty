@@ -151,6 +151,9 @@ export class SandboxController {
   #facts: SandboxFacts;
   #settings: SandboxSettings = { ...DEFAULT_SANDBOX };
   #status: SandboxStatus;
+  /** Serializes all async lifecycle mutations so phases are never overwritten out of order. */
+  #opChain: Promise<void> = Promise.resolve();
+  /** Active in-flight `ensure()` shared by concurrent callers until a stop/restart/reset occurs. */
   #ensuring: Promise<SandboxReady> | undefined;
   #keepalive: KeepaliveHandle | undefined;
   #bridge: string[] | undefined;
@@ -247,6 +250,16 @@ export class SandboxController {
     this.#onChange(this.status());
   }
 
+  get #isOff(): boolean {
+    return this.#settings.mode === "off";
+  }
+
+  #enqueue<T>(op: () => Promise<T>): Promise<T> {
+    const run = this.#opChain.then(op, op);
+    this.#opChain = run.then(() => {}, () => {});
+    return run;
+  }
+
   /** New settings from the page. A running container keeps running (stale if they differ). */
   configure(settings: SandboxSettings): SandboxStatus {
     const before = this.#settings;
@@ -257,7 +270,7 @@ export class SandboxController {
       this.#set({ phase: "off" }, true);
     } else if (phase === "off") {
       this.#set({ phase: "stopped" }, true);
-      void this.check();
+      void this.#enqueue(() => this.#checkRaw(true));
     } else if (phase === "running") {
       this.#set({ stale: this.#isStale() });
     } else this.#set({});
@@ -268,12 +281,18 @@ export class SandboxController {
   #created: string | undefined;
 
   /** Whether docker can be used: sets `unavailable` (with why) or leaves the phase. */
-  async check(): Promise<boolean> {
-    if (this.#facts.windows) return await this.#checkWindows();
+  check(): Promise<boolean> {
+    return this.#enqueue(() => this.#checkRaw(false));
+  }
+
+  async #checkRaw(background: boolean): Promise<boolean> {
+    if (background && this.#settings.mode === "off") return false;
+    if (this.#facts.windows) return await this.#checkWindows(background);
     let r: { code: number; out: string };
     try {
       r = await this.#docker.run(VERSION_ARGS, { timeoutMs: 15_000 });
     } catch (e) {
+      if (background && this.#settings.mode === "off") return false;
       this.#set({
         phase: "unavailable",
         message: `Docker is not installed (${
@@ -282,6 +301,7 @@ export class SandboxController {
       }, true);
       return false;
     }
+    if (background && this.#settings.mode === "off") return false;
     const version = r.out.split("\n").map((l) => l.trim()).find((l) =>
       /^\d+\.\d+/.test(l)
     );
@@ -314,9 +334,10 @@ export class SandboxController {
    * Windows: `docker info` says whether Docker Desktop is installed, running, and running Linux
    * containers (lib/sandbox/windows.ts `windowsDockerState`).
    */
-  async #checkWindows(): Promise<boolean> {
+  async #checkWindows(background: boolean): Promise<boolean> {
     const r = await this.#docker.run(WINDOWS_INFO_ARGS, { timeoutMs: 15_000 })
       .catch(() => undefined);
+    if (background && this.#settings.mode === "off") return false;
     const state = windowsDockerState(r);
     if (!state.ok) {
       this.#set({ phase: "unavailable", message: state.message }, true);
@@ -333,15 +354,24 @@ export class SandboxController {
         new Error("the sandbox is off (Settings → Sandbox)"),
       );
     }
-    this.#ensuring ??= this.#ensure().finally(() => {
-      this.#ensuring = undefined;
-    });
+    if (!this.#ensuring) {
+      const run = this.#enqueue(() => this.#ensureRaw()).finally(() => {
+        if (this.#ensuring === run) this.#ensuring = undefined;
+      });
+      this.#ensuring = run;
+    }
     return this.#ensuring;
   }
 
-  async #ensure(): Promise<SandboxReady> {
+  async #ensureRaw(): Promise<SandboxReady> {
+    if (this.#isOff) {
+      throw new Error("the sandbox is off (Settings → Sandbox)");
+    }
     try {
-      if (!(await this.check())) throw new Error(this.#status.message);
+      if (!(await this.#checkRaw(false))) throw new Error(this.#status.message);
+      if (this.#isOff) {
+        throw new Error("the sandbox is off (Settings → Sandbox)");
+      }
       await this.#askWslUser();
       const spec = this.#spec();
       const hash = specHash(spec);
@@ -362,6 +392,10 @@ export class SandboxController {
       // How the running container was made (a stale one keeps its own user until Restart).
       const user = state.user || undefined;
       await this.#setupUser(user, state.startedAt);
+      if (this.#isOff) {
+        await this.#stopRaw();
+        throw new Error("the sandbox is off (Settings → Sandbox)");
+      }
       this.#created = state.config;
       this.#applyKeep();
       this.#set({
@@ -378,7 +412,7 @@ export class SandboxController {
       };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      if (this.#status.phase !== "unavailable") {
+      if (this.#status.phase !== "unavailable" && !this.#isOff) {
         this.#set({ phase: "error", message }, true);
       }
       throw new Error(message);
@@ -497,14 +531,18 @@ export class SandboxController {
   }
 
   /** Stop the container (its tiles end). */
-  async stop(): Promise<SandboxStatus> {
-    await this.#ensuring?.catch(() => {});
+  stop(): Promise<SandboxStatus> {
+    this.#ensuring = undefined;
+    return this.#enqueue(() => this.#stopRaw());
+  }
+
+  async #stopRaw(): Promise<SandboxStatus> {
     this.#keepalive?.release();
     this.#keepalive = undefined;
     this.#created = undefined;
     await this.#docker.run(["stop", "-t", "2", this.name], {
       timeoutMs: RUN_MS,
-    });
+    }).catch(() => {});
     this.#set(
       { phase: this.#settings.mode === "off" ? "off" : "stopped" },
       true,
@@ -513,13 +551,22 @@ export class SandboxController {
   }
 
   /** Stop and start again; with changed settings the container is created anew. */
-  async restart(): Promise<SandboxStatus> {
-    const stale = this.#status.stale === true;
-    await this.stop();
+  restart(): Promise<SandboxStatus> {
+    this.#ensuring = undefined;
+    return this.#enqueue(() => this.#restartRaw());
+  }
+
+  async #restartRaw(): Promise<SandboxStatus> {
+    const stale = this.#status.stale === true ||
+      (this.#created !== undefined && this.#isStale());
+    await this.#stopRaw();
     if (stale) {
-      await this.#docker.run(["rm", "-f", this.name], { timeoutMs: RUN_MS });
+      await this.#docker.run(["rm", "-f", this.name], { timeoutMs: RUN_MS })
+        .catch(() => {});
     }
-    await this.ensure().catch(() => {});
+    if (this.#settings.mode !== "off") {
+      await this.#ensureRaw().catch(() => {});
+    }
     return this.status();
   }
 
@@ -527,13 +574,30 @@ export class SandboxController {
    * Remove the container and the home volume (agent logins and tools installed in `$HOME` go
    * with it). Fails while another window's sandbox still uses the volume.
    */
-  async resetVolume(): Promise<SandboxStatus> {
-    await this.stop();
-    await this.#docker.run(["rm", "-f", this.name], { timeoutMs: RUN_MS });
+  resetVolume(): Promise<SandboxStatus> {
+    this.#ensuring = undefined;
+    return this.#enqueue(() => this.#resetVolumeRaw());
+  }
+
+  async #resetVolumeRaw(): Promise<SandboxStatus> {
+    await this.#stopRaw();
+    await this.#docker.run(["rm", "-f", this.name], { timeoutMs: RUN_MS })
+      .catch(() => {});
     const volume = this.#facts.volume ?? HOME_VOLUME;
-    const r = await this.#docker.run(["volume", "rm", volume], {
-      timeoutMs: RUN_MS,
-    });
+    let r: { code: number; out: string };
+    try {
+      r = await this.#docker.run(["volume", "rm", volume], {
+        timeoutMs: RUN_MS,
+      });
+    } catch (e) {
+      this.#set({
+        phase: "error",
+        message: `docker volume rm: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      });
+      return this.status();
+    }
     if (r.code !== 0 && !/no such volume/i.test(r.out)) {
       this.#set({
         phase: "error",

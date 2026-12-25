@@ -92,13 +92,34 @@ export interface ModelStoreOptions {
   pollMs?: number;
 }
 
+/** Internal phase state machine for {@linkcode ModelStore}. */
+type ModelPhase =
+  | { kind: "missing" }
+  | { kind: "checking"; token: number; verified: boolean }
+  | {
+    kind: "downloading";
+    token: number;
+    job: DownloadJob;
+    part: string;
+    received: number;
+    total: number;
+  }
+  | {
+    kind: "verifying";
+    token: number;
+    source: "download" | "check";
+    path: string;
+  }
+  | { kind: "ready" }
+  | { kind: "error"; error: string };
+
 /** The model's file, its download and its check. */
 export class ModelStore {
   readonly model: WhisperModel;
   #opts: ModelStoreOptions;
   #state: ModelState = { state: "missing" };
-  #job: DownloadJob | undefined;
-  #verified = false;
+  #phase: ModelPhase = { kind: "missing" };
+  #token = 0;
 
   constructor(opts: ModelStoreOptions) {
     this.#opts = opts;
@@ -113,6 +134,14 @@ export class ModelStore {
     return this.#state;
   }
 
+  get #busy(): boolean {
+    return (
+      this.#phase.kind === "checking" ||
+      this.#phase.kind === "downloading" ||
+      this.#phase.kind === "verifying"
+    );
+  }
+
   #set(state: ModelState): void {
     this.#state = state;
     this.#opts.onState?.(state);
@@ -123,33 +152,50 @@ export class ModelStore {
    * with the right size; a file that fails is removed.
    */
   async check(): Promise<ModelState> {
-    if (this.#job) return this.#state;
+    if (this.#busy) return this.#state;
+    const token = ++this.#token;
+    const alreadyVerified = this.#phase.kind === "ready";
+    this.#phase = { kind: "checking", token, verified: alreadyVerified };
     const size = await this.#opts.files.size(this.path);
+    if (this.#phase.kind !== "checking" || this.#phase.token !== token) {
+      return this.#state;
+    }
     if (size === undefined) {
-      this.#verified = false;
+      this.#phase = { kind: "missing" };
       this.#set({ state: "missing" });
-    } else if (this.#verified) {
+    } else if (alreadyVerified) {
+      this.#phase = { kind: "ready" };
       this.#set({ state: "ready" });
-    } else {
-      await this.#verify(this.path);
+    } else if (await this.#verify(this.path, token, "check")) {
+      this.#phase = { kind: "ready" };
+      this.#set({ state: "ready" });
     }
     return this.#state;
   }
 
-  /** Download the model (a no-op while one runs). Resolves with the final state. */
+  /** Download the model (a no-op while one runs or verifies). Resolves with the final state. */
   async download(): Promise<ModelState> {
-    if (this.#job) return this.#state;
+    if (this.#busy) return this.#state;
     const { files } = this.#opts;
     const part = `${this.path}.part`;
     files.ensureDir(this.#opts.appSupportDir);
     files.ensureDir(modelDir(this.#opts.appSupportDir));
     const total = this.model.sizeBytes;
-    this.#set({ state: "downloading", received: 0, total });
+    const token = ++this.#token;
     const job = this.#opts.fetch(this.model.url, part);
-    this.#job = job;
+    this.#phase = {
+      kind: "downloading",
+      token,
+      job,
+      part,
+      received: 0,
+      total,
+    };
+    this.#set({ state: "downloading", received: 0, total });
     const timer = setInterval(async () => {
       const received = await files.size(part).catch(() => undefined) ?? 0;
-      if (this.#job === job) {
+      if (this.#phase.kind === "downloading" && this.#phase.token === token) {
+        this.#phase = { ...this.#phase, received };
         this.#set({ state: "downloading", received, total });
       }
     }, this.#opts.pollMs ?? 250);
@@ -161,49 +207,78 @@ export class ModelStore {
     } finally {
       clearInterval(timer);
     }
-    const cancelled = this.#job !== job;
-    this.#job = undefined;
-    if (cancelled) return this.#state;
-    if (!result.ok) {
-      tryRemove(files, part);
-      this.#set({ state: "error", error: result.error ?? "download failed" });
+    if (this.#phase.kind !== "downloading" || this.#phase.token !== token) {
+      if (!this.#busy) tryRemove(files, part);
       return this.#state;
     }
-    if (await this.#verify(part)) {
+    if (!result.ok) {
+      tryRemove(files, part);
+      const error = result.error ?? "download failed";
+      this.#phase = { kind: "error", error };
+      this.#set({ state: "error", error });
+      return this.#state;
+    }
+    if (await this.#verify(part, token, "download")) {
       files.rename(part, this.path);
+      this.#phase = { kind: "ready" };
       this.#set({ state: "ready" });
     }
     return this.#state;
   }
 
-  /** Stop a download in flight; its partial file is removed. */
+  /** Stop a download (or its verification) in flight; its partial file is removed. */
   cancel(): void {
-    const job = this.#job;
-    if (!job) return;
-    this.#job = undefined;
-    job.cancel();
-    tryRemove(this.#opts.files, `${this.path}.part`);
-    this.#set({ state: "missing" });
+    if (this.#phase.kind === "downloading") {
+      const { job, part } = this.#phase;
+      this.#phase = { kind: "missing" };
+      job.cancel();
+      tryRemove(this.#opts.files, part);
+      this.#set({ state: "missing" });
+      return;
+    }
+    if (
+      this.#phase.kind === "verifying" && this.#phase.source === "download"
+    ) {
+      const { path } = this.#phase;
+      this.#phase = { kind: "missing" };
+      tryRemove(this.#opts.files, path);
+      this.#set({ state: "missing" });
+    }
   }
 
   /** Check `path`'s size and SHA-256; a bad file is removed and the state says why. */
-  async #verify(path: string): Promise<boolean> {
+  async #verify(
+    path: string,
+    token: number,
+    source: "download" | "check",
+  ): Promise<boolean> {
     const { files } = this.#opts;
+    this.#phase = { kind: "verifying", token, source, path };
     this.#set({ state: "verifying" });
     const size = await files.size(path);
-    const error = size !== this.model.sizeBytes
-      ? `the download has ${size ?? 0} bytes, not ${this.model.sizeBytes}`
-      : (await files.sha256(path)) !== this.model.sha256
-      ? "the download's checksum does not match"
-      : undefined;
+    if (this.#phase.kind !== "verifying" || this.#phase.token !== token) {
+      return false;
+    }
+    let error: string | undefined;
+    if (size !== this.model.sizeBytes) {
+      error = `the download has ${
+        size ?? 0
+      } bytes, not ${this.model.sizeBytes}`;
+    } else {
+      const digest = await files.sha256(path);
+      if (this.#phase.kind !== "verifying" || this.#phase.token !== token) {
+        return false;
+      }
+      if (digest !== this.model.sha256) {
+        error = "the download's checksum does not match";
+      }
+    }
     if (error) {
       tryRemove(files, path);
-      this.#verified = false;
+      this.#phase = { kind: "error", error };
       this.#set({ state: "error", error });
       return false;
     }
-    this.#verified = true;
-    this.#set({ state: "ready" });
     return true;
   }
 }

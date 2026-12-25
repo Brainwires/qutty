@@ -104,13 +104,16 @@ export interface VoiceControllerOptions {
   onState(state: VoiceState): void;
 }
 
+/** What to do as soon as an in-flight engine `start()` completes. */
+type StartingAction = "none" | "latch" | "stop";
+
 /** The push-to-talk controller. */
 export class VoiceController {
   #opts: VoiceControllerOptions;
   #state: VoiceState = IDLE_VOICE;
   #engine: SttEngine | undefined;
-  /** Released while still starting: stop as soon as it listens. */
-  #releaseAfterStart = false;
+  /** Pending release intent received while `phase === "starting"`. */
+  #startingAction: StartingAction = "none";
   /** Bumped by cancel: a start or stop in flight from before is ignored. */
   #generation = 0;
   /** The capture in progress is a one-shot dictation (the hold-to-dictate key). */
@@ -127,6 +130,12 @@ export class VoiceController {
   #set(patch: Partial<VoiceState>): void {
     this.#state = { ...this.#state, ...patch };
     this.#opts.onState(this.#state);
+  }
+
+  #takeStartingAction(): StartingAction {
+    const action = this.#startingAction;
+    this.#startingAction = "none";
+    return action;
   }
 
   /** Whether the engine is busy (starting, listening or transcribing). */
@@ -146,7 +155,7 @@ export class VoiceController {
     if (this.active) return;
     this.#opts.bargeIn();
     const generation = ++this.#generation;
-    this.#releaseAfterStart = false;
+    this.#startingAction = "none";
     const engine = this.#opts.engine();
     this.#engine = engine;
     this.#oneShot = opts.dictate === true;
@@ -161,6 +170,7 @@ export class VoiceController {
     });
     try {
       const probe = await engine.probe();
+      if (generation !== this.#generation) return;
       if (!probe.ok) throw new Error(probe.reason);
       await engine.start();
     } catch (e) {
@@ -171,8 +181,9 @@ export class VoiceController {
       await engine.cancel().catch(() => {});
       return;
     }
-    this.#set({ phase: "listening" });
-    if (this.#releaseAfterStart) await this.release(Infinity);
+    const pending = this.#takeStartingAction();
+    this.#set({ phase: "listening", latched: pending === "latch" });
+    if (pending === "stop") await this.release(Infinity);
   }
 
   /**
@@ -182,8 +193,15 @@ export class VoiceController {
   async release(heldMs: number): Promise<void> {
     const phase = this.#state.phase;
     if (phase === "starting") {
-      if (heldMs < LATCH_MS) this.#set({ latched: true });
-      else this.#releaseAfterStart = true;
+      if (heldMs < LATCH_MS) {
+        if (this.#startingAction === "none") {
+          this.#startingAction = "latch";
+          this.#set({ latched: true });
+        }
+      } else {
+        this.#startingAction = "stop";
+        if (this.#state.latched) this.#set({ latched: false });
+      }
       return;
     }
     if (phase !== "listening") return;
@@ -208,6 +226,7 @@ export class VoiceController {
   /** Stop listening and drop the audio, or drop the transcript under review. */
   async cancel(): Promise<void> {
     this.#generation++;
+    this.#startingAction = "none";
     this.#oneShot = false;
     const engine = this.#engine;
     const wasActive = this.active;
@@ -294,6 +313,7 @@ export class VoiceController {
 
   #fail(e: unknown): void {
     this.#engine = undefined;
+    this.#startingAction = "none";
     this.#oneShot = false;
     this.#set({
       ...IDLE_VOICE,

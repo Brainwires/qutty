@@ -526,6 +526,56 @@ interface Shared {
 
 type Listeners = { [K in keyof WebViewEventMap]?: Set<(ev: never) => void> };
 
+/** NativeView's open/closing/closed lifecycle. */
+type NativeViewLifecycle =
+  | { kind: "open" }
+  | { kind: "closing"; promise: Promise<void> }
+  | { kind: "closed" };
+
+/** Attachment measurement state for the native layer. */
+type PlacementState =
+  | { kind: "measuring"; placed: boolean }
+  | { kind: "ready"; placed: boolean };
+
+/** Snapshot-swap occlusion state. */
+type OcclusionState =
+  | { kind: "clear" }
+  | { kind: "occluded" }
+  | { kind: "remeasuring" };
+
+/** Native layer presentation and snapshot state. */
+interface PresentationState {
+  visible: boolean;
+  occlusion: OcclusionState;
+  placement: PlacementState;
+  surface: "hidden" | "shown";
+  shot: Snapshot | null;
+}
+
+/**
+ * Keyboard focus state of a native view.
+ * - `unfocused`: page does not have the keyboard and does not want it.
+ * - `want-focus`: page should take the keyboard once shown (either `focus()` was called or the
+ *   view was hidden while focused).
+ * - `focused`: page currently holds the keyboard.
+ * - `hiding-focused`: on an engine without `blur` (and so without focus reasons), the view is
+ *   being hidden while focused, so the focus loss that follows is our own.
+ * - `blurring`: `blur()` was called while focused; awaiting the runtime's `focus-change(false)`.
+ */
+type FocusState =
+  | { kind: "unfocused" }
+  | { kind: "want-focus" }
+  | { kind: "focused" }
+  | { kind: "hiding-focused" }
+  | { kind: "blurring" };
+
+/** Keyboard handoff state shared across the native engine's views (engines without `blur`). */
+type KeyboardHandoff =
+  | { kind: "page" }
+  | { kind: "view" }
+  | { kind: "pending-page" }
+  | { kind: "owed-page" };
+
 /** One native web view on a tile's element. */
 class NativeView implements WebViewHandle {
   readonly #raw: RawWebView;
@@ -534,29 +584,16 @@ class NativeView implements WebViewHandle {
   readonly #listeners: Listeners = {};
   readonly #offs: (() => void)[] = [];
   #attachment: ViewAttachment | null = null;
-  #closed = false;
-  /** What the attachment wants: the element is displayed and in view. */
-  #placed = false;
-  /** `setVisible`. */
-  #visible = true;
-  #occluded = false;
-  /** The occlusion cleared: the element is measured again before the view shows. */
-  #remeasure = false;
-  /** A fresh attachment has not measured yet (the snapshot stays meanwhile). */
-  #measuring = false;
-  /** Whether the native view is showing. */
-  #shown = false;
-  #shot: Snapshot | null = null;
+  #lifecycle: NativeViewLifecycle = { kind: "open" };
+  #presentation: PresentationState = {
+    visible: true,
+    occlusion: { kind: "clear" },
+    placement: { kind: "ready", placed: false },
+    surface: "hidden",
+    shot: null,
+  };
   #chain: Promise<void> = Promise.resolve();
-  /** The page has the keyboard. */
-  #focused = false;
-  /** The page should have the keyboard when the view shows. */
-  #wantFocus = false;
-  /**
-   * An engine without `blur` (and so without focus reasons): the view is being hidden with the
-   * keyboard, so the focus loss that follows is the engine's.
-   */
-  #hidingFocused = false;
+  #focus: FocusState = { kind: "unfocused" };
   #z: number | undefined;
   /** Monotonic sequence for async WKWebView page-first context-menu checks. */
   #ctxSeq = 0;
@@ -569,6 +606,10 @@ class NativeView implements WebViewHandle {
     Pick<DenextWebView, "close" | "on">,
     () => void
   >();
+
+  get #isClosed(): boolean {
+    return this.#lifecycle.kind !== "open";
+  }
 
   /** The runtime's id for the view (Denext's `WebViewHandle.id`): content blocking applies by it. */
   get nativeId(): string | undefined {
@@ -745,10 +786,10 @@ class NativeView implements WebViewHandle {
 
   /** A download the runtime handed over: the save panel decides it, the tile follows it. */
   #onDownload(item: WebViewDownloadItem): void {
-    if (this.#closed) return;
+    if (this.#isClosed) return;
     this.#downloads.set(item.id, item);
     const report = (patch: Partial<WebDownload> = {}) => {
-      if (!this.#closed) {
+      if (!this.#isClosed) {
         this.#emit("download", { ...downloadOf(item), ...patch });
       }
     };
@@ -773,7 +814,7 @@ class NativeView implements WebViewHandle {
 
   /** A page's permission request: the tile answers it (`answerPermission`), or nobody does. */
   #onPermission(req: WebViewPermissionRequest): Promise<boolean> {
-    if (this.#closed || !this.#listeners["permission-request"]?.size) {
+    if (this.#isClosed || !this.#listeners["permission-request"]?.size) {
       return Promise.resolve(false);
     }
     return new Promise<boolean>((resolve) => {
@@ -822,7 +863,7 @@ class NativeView implements WebViewHandle {
     action: "pause" | "resume" | "cancel",
   ): Promise<void> {
     const item = this.#downloads.get(id);
-    if (this.#closed || !item) return Promise.resolve();
+    if (this.#isClosed || !item) return Promise.resolve();
     if (action === "cancel") return item.cancel();
     if (!this.#shared.caps.downloadPause) {
       return Promise.reject(new Error("this runtime cannot pause downloads"));
@@ -837,29 +878,34 @@ class NativeView implements WebViewHandle {
   }
 
   #onFocus(focused: boolean, reason?: "hidden" | "blur"): void {
-    if (this.#closed) return;
-    this.#focused = focused;
+    if (this.#isClosed) return;
     if (focused) {
-      this.#wantFocus = true;
+      this.#focus = { kind: "focused" };
       this.#shared.takeKeyboard();
-    } else if (reason === "hidden" || this.#hidingFocused) {
+    } else if (
+      this.#focus.kind === "hiding-focused" ||
+      (reason === "hidden" &&
+        (this.#focus.kind === "focused" || this.#focus.kind === "want-focus"))
+    ) {
       // Hidden (under a snapshot, parked), it takes the keyboard back when it shows again.
-      this.#hidingFocused = false;
+      this.#focus = { kind: "want-focus" };
     } else {
-      this.#wantFocus = false;
+      this.#focus = { kind: "unfocused" };
     }
     this.#emit("focus-change", { focused });
   }
 
   /** A fresh attachment: it measures the element and sets the bounds on the next frame. */
-  #attach(): void {
+  #attach(resetPlaced = false): void {
     this.#attachment?.detach();
-    this.#measuring = true;
+    this.#presentation.placement = {
+      kind: "measuring",
+      placed: resetPlaced ? false : this.#presentation.placement.placed,
+    };
     this.#attachment = this.#shared.views.attach({
       setBounds: (b) => this.#raw.setBounds(b),
       setVisible: (visible) => {
-        this.#placed = visible;
-        this.#measuring = false;
+        this.#presentation.placement = { kind: "ready", placed: visible };
         return this.#sync();
       },
       on: (event, fn) => this.#raw.on(event, fn),
@@ -867,43 +913,64 @@ class NativeView implements WebViewHandle {
   }
 
   #wanted(): boolean {
-    return this.#placed && this.#visible && !this.#occluded;
+    return (
+      this.#presentation.placement.placed &&
+      this.#presentation.visible &&
+      this.#presentation.occlusion.kind !== "occluded"
+    );
   }
 
   /** Bring the native view in line with what is wanted, after whatever step is running. */
   #sync(): Promise<void> {
+    if (this.#isClosed) return this.#chain;
     this.#chain = this.#chain.then(() => this.#step()).catch((err) => {
-      if (!this.#closed) console.warn("web tile: the view did not follow", err);
+      if (!this.#isClosed) {
+        console.warn("web tile: the view did not follow", err);
+      }
     });
     return this.#chain;
   }
 
   async #step(): Promise<void> {
-    if (this.#closed) return;
-    if (this.#remeasure && !this.#occluded) {
-      this.#remeasure = false;
+    if (this.#isClosed) return;
+    if (this.#presentation.occlusion.kind === "remeasuring") {
+      this.#presentation.occlusion = { kind: "clear" };
       // Hidden: it shows only once the new attachment has put it where the element is now.
-      if (!this.#shown) this.#placed = false;
-      this.#attach();
+      this.#attach(this.#presentation.surface === "hidden");
     }
-    if (this.#wanted() && !this.#shown) {
+    if (this.#wanted() && this.#presentation.surface === "hidden") {
       await this.#raw.setVisible(true);
-      this.#shown = true;
-      this.#hidingFocused = false;
-      if (this.#wantFocus && !this.#focused && !this.#closed) {
+      this.#presentation.surface = "shown";
+      if (this.#focus.kind === "hiding-focused") {
+        this.#focus = { kind: "focused" };
+      }
+      if (this.#focus.kind === "want-focus" && !this.#isClosed) {
         await this.#raw.focus().catch(() => {});
       }
-    } else if (!this.#wanted() && this.#shown) {
-      if (this.#occluded && this.#shared.caps.capture) await this.#snapshot();
+    } else if (!this.#wanted() && this.#presentation.surface === "shown") {
+      if (
+        this.#presentation.occlusion.kind === "occluded" &&
+        this.#shared.caps.capture
+      ) {
+        await this.#snapshot();
+      }
       // It may have cleared while the page was captured: then the view just stays.
-      if (!this.#closed && !this.#wanted()) {
+      if (!this.#isClosed && !this.#wanted()) {
         // Focus reasons come with the view's `blur` (the same runtime feature).
-        this.#hidingFocused = !this.#shared.caps.blur && this.#focused;
+        if (!this.#shared.caps.blur && this.#focus.kind === "focused") {
+          this.#focus = { kind: "hiding-focused" };
+        }
         await this.#raw.setVisible(false);
-        this.#shown = false;
+        this.#presentation.surface = "hidden";
       }
     }
-    if (!this.#occluded && !this.#measuring) this.#dropShot();
+    if (
+      this.#isClosed ||
+      (this.#presentation.occlusion.kind !== "occluded" &&
+        this.#presentation.placement.kind !== "measuring")
+    ) {
+      this.#dropShot();
+    }
   }
 
   /** Put a picture of the page in the element and let it paint. */
@@ -915,17 +982,22 @@ class NativeView implements WebViewHandle {
         quality: 85,
         scale: views.scale(),
       });
-      if (this.#closed || !this.#occluded) return;
+      if (this.#isClosed || this.#presentation.occlusion.kind !== "occluded") {
+        return;
+      }
       const shot = views.snapshot(blob, {
         width: this.#host.clientWidth,
         height: this.#host.clientHeight,
       });
       await shot.ready;
-      if (this.#closed || !this.#occluded) return shot.dispose();
+      if (this.#isClosed || this.#presentation.occlusion.kind !== "occluded") {
+        return shot.dispose();
+      }
       this.#dropShot();
-      this.#shot = shot;
+      this.#presentation.shot = shot;
       this.#host.append(shot.element);
       await views.frame();
+      if (this.#isClosed) this.#dropShot();
     } catch (err) {
       // No picture: the view still hides, so the HTML above it shows.
       console.warn("web tile: no snapshot of the page", err);
@@ -933,8 +1005,8 @@ class NativeView implements WebViewHandle {
   }
 
   #dropShot(): void {
-    this.#shot?.dispose();
-    this.#shot = null;
+    this.#presentation.shot?.dispose();
+    this.#presentation.shot = null;
   }
 
   navigate(url: string): Promise<void> {
@@ -970,19 +1042,21 @@ class NativeView implements WebViewHandle {
   }
 
   setVisible(visible: boolean): Promise<void> {
-    this.#visible = visible;
+    this.#presentation.visible = visible;
     return this.#sync();
   }
 
   setOccluded(occluded: boolean): Promise<void> {
-    if (occluded === this.#occluded) return this.#chain;
-    this.#occluded = occluded;
-    if (!occluded) this.#remeasure = true;
+    const isOccluded = this.#presentation.occlusion.kind === "occluded";
+    if (occluded === isOccluded) return this.#chain;
+    this.#presentation.occlusion = occluded
+      ? { kind: "occluded" }
+      : { kind: "remeasuring" };
     return this.#sync();
   }
 
   setZOrder(z: number): Promise<void> {
-    if (this.#closed || !this.#shared.caps.zOrder || z === this.#z) {
+    if (this.#isClosed || !this.#shared.caps.zOrder || z === this.#z) {
       return Promise.resolve();
     }
     this.#z = z;
@@ -991,28 +1065,56 @@ class NativeView implements WebViewHandle {
 
   relayout(): void {
     // Occluded: the end of the occlusion measures.
-    if (!this.#closed && !this.#occluded) this.#attachment?.relayout();
+    if (
+      !this.#isClosed && this.#presentation.occlusion.kind !== "occluded"
+    ) {
+      this.#attachment?.relayout();
+    }
   }
 
   focus(): Promise<void> {
-    if (this.#closed) return Promise.resolve();
-    this.#wantFocus = true;
+    if (this.#isClosed) return Promise.resolve();
     this.#shared.takeKeyboard();
+    if (
+      this.#focus.kind === "focused" || this.#focus.kind === "hiding-focused"
+    ) {
+      return Promise.resolve();
+    }
+    if (this.#focus.kind === "blurring") {
+      this.#focus = { kind: "focused" };
+      return Promise.resolve();
+    }
+    this.#focus = { kind: "want-focus" };
     // Hidden: it takes the keyboard when it shows.
-    if (!this.#shown || this.#focused) return Promise.resolve();
+    if (this.#presentation.surface !== "shown") return Promise.resolve();
     return this.#raw.focus().catch(() => {});
   }
 
   blur(): Promise<void> {
-    this.#wantFocus = false;
-    if (!this.#focused || this.#closed) return Promise.resolve();
-    if (this.#shared.caps.blur) return this.#raw.blur().catch(() => {});
-    this.#shared.releaseKeyboard();
-    return Promise.resolve();
+    if (this.#isClosed) {
+      if (this.#focus.kind === "want-focus") {
+        this.#focus = { kind: "unfocused" };
+      }
+      return Promise.resolve();
+    }
+    switch (this.#focus.kind) {
+      case "unfocused":
+        return Promise.resolve();
+      case "want-focus":
+        this.#focus = { kind: "unfocused" };
+        return Promise.resolve();
+      case "focused":
+      case "hiding-focused":
+      case "blurring":
+        this.#focus = { kind: "blurring" };
+        if (this.#shared.caps.blur) return this.#raw.blur().catch(() => {});
+        this.#shared.releaseKeyboard();
+        return Promise.resolve();
+    }
   }
 
   async insertText(text: string): Promise<boolean> {
-    if (this.#closed || !this.#shared.caps.evaluate) return false;
+    if (this.#isClosed || !this.#shared.caps.evaluate) return false;
     try {
       return await this.#raw.evaluate<unknown>(insertTextScript(text)) === true;
     } catch {
@@ -1022,7 +1124,7 @@ class NativeView implements WebViewHandle {
   }
 
   evaluate(script: string): Promise<unknown> {
-    if (this.#closed) return Promise.reject(new Error("the view is closed"));
+    if (this.#isClosed) return Promise.reject(new Error("the view is closed"));
     if (!this.#shared.caps.evaluate) {
       return Promise.reject(new Error("this runtime cannot evaluate"));
     }
@@ -1030,7 +1132,7 @@ class NativeView implements WebViewHandle {
   }
 
   capture(opts: WebCaptureOptions): Promise<Blob> {
-    if (this.#closed) return Promise.reject(new Error("the view is closed"));
+    if (this.#isClosed) return Promise.reject(new Error("the view is closed"));
     if (!this.#shared.caps.capture) {
       return Promise.reject(new Error("this runtime cannot capture"));
     }
@@ -1049,29 +1151,29 @@ class NativeView implements WebViewHandle {
   }
 
   setZoom(factor: number): Promise<void> {
-    if (this.#closed) return Promise.resolve();
+    if (this.#isClosed) return Promise.resolve();
     return this.#raw.setZoom(Math.min(5, Math.max(0.25, factor)));
   }
 
   getZoom(): Promise<number> {
-    return this.#closed ? Promise.resolve(1) : this.#raw.getZoom();
+    return this.#isClosed ? Promise.resolve(1) : this.#raw.getZoom();
   }
 
   find(text: string, opts?: { forward?: boolean }): Promise<void> {
-    if (this.#closed) return Promise.resolve();
+    if (this.#isClosed) return Promise.resolve();
     return this.#raw.find(text, opts);
   }
 
   stopFind(): Promise<void> {
-    return this.#closed ? Promise.resolve() : this.#raw.stopFind();
+    return this.#isClosed ? Promise.resolve() : this.#raw.stopFind();
   }
 
   print(): Promise<void> {
-    return this.#closed ? Promise.resolve() : this.#raw.print();
+    return this.#isClosed ? Promise.resolve() : this.#raw.print();
   }
 
   async openDevTools(opts?: { mode?: "native" | "cdp" }): Promise<void> {
-    if (this.#closed) return;
+    if (this.#isClosed) return;
     if (this.#shared.caps.inspectable && this.#raw.setInspectable) {
       await this.#raw.setInspectable(true).catch(() => {});
     }
@@ -1081,7 +1183,7 @@ class NativeView implements WebViewHandle {
 
   setMuted(muted: boolean): Promise<void> {
     if (
-      this.#closed || !this.#shared.caps.mediaControls || !this.#raw.setMuted
+      this.#isClosed || !this.#shared.caps.mediaControls || !this.#raw.setMuted
     ) {
       return Promise.resolve();
     }
@@ -1090,7 +1192,7 @@ class NativeView implements WebViewHandle {
 
   isMuted(): Promise<boolean> {
     if (
-      this.#closed || !this.#shared.caps.mediaControls || !this.#raw.isMuted
+      this.#isClosed || !this.#shared.caps.mediaControls || !this.#raw.isMuted
     ) {
       return Promise.resolve(false);
     }
@@ -1099,7 +1201,7 @@ class NativeView implements WebViewHandle {
 
   togglePictureInPicture(): Promise<boolean> {
     if (
-      this.#closed || !this.#shared.caps.pictureInPicture ||
+      this.#isClosed || !this.#shared.caps.pictureInPicture ||
       !this.#raw.togglePictureInPicture
     ) {
       return Promise.resolve(false);
@@ -1108,7 +1210,7 @@ class NativeView implements WebViewHandle {
   }
 
   mediaState(): Promise<WebMediaState> {
-    if (this.#closed || !this.#raw.mediaState) {
+    if (this.#isClosed || !this.#raw.mediaState) {
       return Promise.resolve({
         playing: false,
         audible: false,
@@ -1120,7 +1222,7 @@ class NativeView implements WebViewHandle {
   }
 
   enableCdp(): Promise<WebCdpSession> {
-    if (this.#closed) return Promise.reject(new Error("the view is closed"));
+    if (this.#isClosed) return Promise.reject(new Error("the view is closed"));
     if (!this.#shared.caps.cdp || !this.#raw.enableCdp) {
       return Promise.reject(
         new Error("CDP DevTools requires Denext 4.31+ with allowCdp enabled"),
@@ -1130,13 +1232,13 @@ class NativeView implements WebViewHandle {
   }
 
   disableCdp(): Promise<void> {
-    if (this.#closed || !this.#raw.disableCdp) return Promise.resolve();
+    if (this.#isClosed || !this.#raw.disableCdp) return Promise.resolve();
     return this.#raw.disableCdp();
   }
 
   setSuspended(suspended: boolean): Promise<void> {
     if (
-      this.#closed || !this.#shared.caps.suspend || !this.#raw.setSuspended
+      this.#isClosed || !this.#shared.caps.suspend || !this.#raw.setSuspended
     ) {
       return Promise.resolve();
     }
@@ -1145,7 +1247,7 @@ class NativeView implements WebViewHandle {
 
   isSuspended(): Promise<boolean> {
     if (
-      this.#closed || !this.#shared.caps.suspend || !this.#raw.isSuspended
+      this.#isClosed || !this.#shared.caps.suspend || !this.#raw.isSuspended
     ) {
       return Promise.resolve(false);
     }
@@ -1154,7 +1256,7 @@ class NativeView implements WebViewHandle {
 
   setNowPlaying(metadata: WebNowPlaying | null): Promise<void> {
     if (
-      this.#closed ||
+      this.#isClosed ||
       (!this.#shared.caps.mediaSession && !this.#shared.caps.mediaControls) ||
       !this.#raw.setNowPlaying
     ) {
@@ -1164,7 +1266,9 @@ class NativeView implements WebViewHandle {
   }
 
   securityInfo(): Promise<WebSecurityInfo> {
-    if (this.#closed || !this.#shared.caps.tlsInfo || !this.#raw.securityInfo) {
+    if (
+      this.#isClosed || !this.#shared.caps.tlsInfo || !this.#raw.securityInfo
+    ) {
       return Promise.resolve({ state: "unknown" });
     }
     return this.#raw.securityInfo();
@@ -1172,7 +1276,7 @@ class NativeView implements WebViewHandle {
 
   respondToCertificateError(id: number, allow: boolean): Promise<void> {
     if (
-      this.#closed || !this.#shared.caps.certError ||
+      this.#isClosed || !this.#shared.caps.certError ||
       !this.#raw.respondToCertificateError
     ) {
       return Promise.resolve();
@@ -1182,7 +1286,7 @@ class NativeView implements WebViewHandle {
 
   terminate(): Promise<void> {
     if (
-      this.#closed || !this.#shared.caps.processLifecycle ||
+      this.#isClosed || !this.#shared.caps.processLifecycle ||
       !this.#raw.terminate
     ) {
       return Promise.resolve();
@@ -1192,7 +1296,7 @@ class NativeView implements WebViewHandle {
 
   processInfo(): Promise<WebProcessInfo> {
     if (
-      this.#closed || !this.#shared.caps.processInfo || !this.#raw.processInfo
+      this.#isClosed || !this.#shared.caps.processInfo || !this.#raw.processInfo
     ) {
       return Promise.resolve({});
     }
@@ -1201,7 +1305,7 @@ class NativeView implements WebViewHandle {
 
   setInspectable(inspectable: boolean): Promise<void> {
     if (
-      this.#closed || !this.#shared.caps.inspectable ||
+      this.#isClosed || !this.#shared.caps.inspectable ||
       !this.#raw.setInspectable
     ) {
       return Promise.resolve();
@@ -1210,7 +1314,7 @@ class NativeView implements WebViewHandle {
   }
 
   printToPdf(opts?: WebPdfOptions): Promise<Uint8Array> {
-    if (this.#closed) return Promise.reject(new Error("the view is closed"));
+    if (this.#isClosed) return Promise.reject(new Error("the view is closed"));
     if (!this.#shared.caps.printToPdf || !this.#raw.printToPdf) {
       return Promise.reject(new Error("this runtime cannot export PDF"));
     }
@@ -1218,7 +1322,7 @@ class NativeView implements WebViewHandle {
   }
 
   setForwardKeys(keys: string[]): void {
-    if (this.#closed) return;
+    if (this.#isClosed) return;
     void this.#raw.setForwardKeys(keys).catch((err) =>
       console.warn("web tile: forward keys refused", err)
     );
@@ -1237,7 +1341,7 @@ class NativeView implements WebViewHandle {
 
   /** Track a popup window opened by this view (or one of its popups) so it closes with it. */
   #trackPopup(popup: Pick<DenextWebView, "close" | "on">): void {
-    if (this.#closed) {
+    if (this.#isClosed) {
       void popup.close().catch(() => {});
       return;
     }
@@ -1260,7 +1364,7 @@ class NativeView implements WebViewHandle {
 
   /** Install the isolated-world bubble-phase context-menu shim on WKWebView (idempotent). */
   #ensureContextMenuShim(): void {
-    if (this.#closed) return;
+    if (this.#isClosed) return;
     void this.#raw.evaluate(PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT).catch(
       () => {},
     );
@@ -1268,7 +1372,7 @@ class NativeView implements WebViewHandle {
 
   /** Install the isolated-world WKWebView CSS compatibility shim (idempotent). */
   #ensureWkWebViewCompat(): void {
-    if (this.#closed) return;
+    if (this.#isClosed) return;
     void this.#raw.evaluate(WKWEBVIEW_COMPAT_INSTALL_SCRIPT).catch(() => {});
   }
 
@@ -1285,7 +1389,7 @@ class NativeView implements WebViewHandle {
       const raw = await this.#raw.evaluate(
         PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT,
       );
-      if (this.#closed || seq !== this.#ctxSeq) return;
+      if (this.#isClosed || seq !== this.#ctxSeq) return;
       const verdict = parseContextMenuVerdict(raw);
       if (!verdict.installed) {
         this.#ensureContextMenuShim();
@@ -1293,18 +1397,20 @@ class NativeView implements WebViewHandle {
       if (verdict.handled) return;
       this.#emit("context-menu", payload);
     } catch {
-      if (this.#closed || seq !== this.#ctxSeq) return;
+      if (this.#isClosed || seq !== this.#ctxSeq) return;
       this.#emit("context-menu", payload);
     }
   }
 
   /** The view is gone (its `close()`, or its window closed): `closed` once, then nothing. */
   #finish(): void {
-    if (this.#closed) return;
-    this.#closed = true;
+    if (this.#lifecycle.kind === "closed") return;
+    this.#lifecycle = { kind: "closed" };
+    this.#presentation.surface = "hidden";
+    this.#focus = { kind: "unfocused" };
     this.#attachment?.detach();
     this.#attachment = null;
-    for (const off of this.#offs) off();
+    for (const off of this.#offs.splice(0)) off();
     for (const [popup, off] of this.#popups) {
       off();
       void popup.close().catch(() => {});
@@ -1321,10 +1427,19 @@ class NativeView implements WebViewHandle {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
-    await this.#raw.close().catch(() => {});
-    this.#finish();
+  close(): Promise<void> {
+    if (this.#lifecycle.kind === "closed") return Promise.resolve();
+    if (this.#lifecycle.kind === "closing") return this.#lifecycle.promise;
+    const promise = this.#chain
+      .catch(() => {})
+      .then(async () => {
+        if (this.#lifecycle.kind === "closed") return;
+        await this.#raw.close().catch(() => {});
+        this.#finish();
+      });
+    this.#lifecycle = { kind: "closing", promise };
+    this.#chain = promise;
+    return promise;
   }
 }
 
@@ -1347,38 +1462,54 @@ export function createNativeEngine(
     userAgent ??= (views.userAgent?.() ?? Promise.resolve(undefined)).catch(
       () => undefined,
     );
-  let toPage = false;
   // Handing the keyboard to the page brings the window to the front, so it waits while another
   // app is in front (a tile may lose the focus then: an agent's tile closing) and is done when
   // the window is the active one again.
-  let active = true;
-  let owed = false;
+  let windowActive = true;
+  let keyboard: KeyboardHandoff = { kind: "page" };
   const giveToPage = () => void views.focusPage().catch(() => {});
   views.onWindowActive((now) => {
-    active = now;
-    if (!now || !owed) return;
-    owed = false;
+    windowActive = now;
+    if (!now || keyboard.kind !== "owed-page") return;
+    keyboard = { kind: "page" };
     giveToPage();
   });
+  const applyPrivacyPolicy = (policy: WebPrivacyPolicy): Promise<void> => {
+    if (
+      !views.setPrivacyPolicy ||
+      (!caps.thirdPartyCookies && !caps.gpcJs && !caps.gpcHeader)
+    ) return Promise.resolve();
+    return views.setPrivacyPolicy({
+      partition,
+      ...(caps.thirdPartyCookies
+        ? { blockThirdPartyCookies: policy.blockThirdPartyCookies }
+        : {}),
+      ...(caps.gpcJs || caps.gpcHeader
+        ? { globalPrivacyControl: policy.globalPrivacyControl }
+        : {}),
+    });
+  };
   const shared: Shared = {
     views,
     caps,
     forwardKeys: [],
     privacyPolicy: null,
     releaseKeyboard() {
-      if (toPage) return;
-      toPage = true;
+      if (keyboard.kind === "pending-page") return;
+      keyboard = { kind: "pending-page" };
       // After this turn: a tile that takes the focus in the same render asks for it first.
       queueMicrotask(() => {
-        if (!toPage) return;
-        toPage = false;
-        if (active) giveToPage();
-        else owed = true;
+        if (keyboard.kind !== "pending-page") return;
+        if (windowActive) {
+          keyboard = { kind: "page" };
+          giveToPage();
+        } else {
+          keyboard = { kind: "owed-page" };
+        }
       });
     },
     takeKeyboard() {
-      toPage = false;
-      owed = false;
+      keyboard = { kind: "view" };
     },
   };
   return {
@@ -1453,19 +1584,7 @@ export function createNativeEngine(
     },
     async setPrivacyPolicy(policy) {
       shared.privacyPolicy = { ...policy };
-      if (
-        !views.setPrivacyPolicy ||
-        (!caps.thirdPartyCookies && !caps.gpcJs && !caps.gpcHeader)
-      ) return;
-      await views.setPrivacyPolicy({
-        partition,
-        ...(caps.thirdPartyCookies
-          ? { blockThirdPartyCookies: policy.blockThirdPartyCookies }
-          : {}),
-        ...(caps.gpcJs || caps.gpcHeader
-          ? { globalPrivacyControl: policy.globalPrivacyControl }
-          : {}),
-      });
+      await applyPrivacyPolicy(shared.privacyPolicy);
     },
     async mount(host, url) {
       const keys = shared.forwardKeys;
@@ -1524,6 +1643,12 @@ export function createNativeEngine(
       // workspace mount before the workspace names its shortcuts).
       if (caps.forwardKeys && shared.forwardKeys !== keys) {
         view.setForwardKeys(shared.forwardKeys);
+      }
+      // Privacy policy changed while `views.create()` was in flight: re-sync the partition policy.
+      if (
+        shared.privacyPolicy !== policy && shared.privacyPolicy !== null
+      ) {
+        void applyPrivacyPolicy(shared.privacyPolicy).catch(() => {});
       }
       view.on("closed", () => {
         live.delete(view);

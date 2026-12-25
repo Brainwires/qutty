@@ -112,18 +112,46 @@ export function popupMenuWindowOptions(
   };
 }
 
+type SlotPhase =
+  | {
+    kind: "opening";
+    win: OpenedPopupMenu;
+    attached: boolean;
+    pendingOpen: boolean;
+    openId: number;
+    state: PopupMenuWindowState;
+    armedAt: number;
+    winOffs: (() => void)[];
+  }
+  | {
+    kind: "open";
+    win: OpenedPopupMenu;
+    attached: boolean;
+    openId: number;
+    state: PopupMenuWindowState;
+    armedAt: number;
+    winOffs: (() => void)[];
+  }
+  | {
+    kind: "parked";
+    win: OpenedPopupMenu;
+    attached: boolean;
+    openId: number;
+    state: PopupMenuWindowState;
+    winOffs: (() => void)[];
+  }
+  | { kind: "closed" };
+
 interface Slot {
   readonly parent: string;
-  win: OpenedPopupMenu | undefined;
-  ready: boolean;
-  attached: boolean;
   child: boolean;
-  open: boolean;
-  openId: number;
-  state: PopupMenuWindowState;
-  armedAt: number;
+  phase: SlotPhase;
   parentOffs: (() => void)[];
-  winOffs: (() => void)[];
+}
+
+function isMenuOpen(phase: SlotPhase): boolean {
+  return phase.kind === "open" ||
+    (phase.kind === "opening" && phase.pendingOpen);
 }
 
 /** Manager for per-workspace floating popup-menu child windows. */
@@ -143,7 +171,7 @@ export class PopupMenuWindows {
   /** The parent workspace window that owns popup-menu child window `id`. */
   parentOf(id: string): string | undefined {
     for (const s of this.#slots.values()) {
-      if (s.win?.id === id) return s.parent;
+      if (s.phase.kind !== "closed" && s.phase.win.id === id) return s.parent;
     }
     return undefined;
   }
@@ -182,16 +210,9 @@ export class PopupMenuWindows {
     if (!slot) {
       slot = {
         parent,
-        win: undefined,
-        ready: false,
-        attached: false,
         child: req.child === true,
-        open: false,
-        openId: req.openId,
-        state: nextState,
-        armedAt: 0,
+        phase: { kind: "closed" },
         parentOffs: [],
-        winOffs: [],
       };
       this.#slots.set(parent, slot);
       this.#attachParentListeners(slot, parentWin);
@@ -199,23 +220,35 @@ export class PopupMenuWindows {
       slot.child = req.child === true;
     }
 
-    slot.open = true;
-    slot.openId = req.openId;
-    slot.state = nextState;
-    slot.armedAt = this.#now();
-
-    if (!slot.win) {
-      if (!this.#openWindow(slot, bounds)) {
+    const armedAt = this.#now();
+    if (slot.phase.kind === "closed") {
+      if (!this.#openWindow(slot, bounds, req.openId, nextState, armedAt)) {
         this.dispose(parent);
         return { supported: false, openId: req.openId };
       }
-    } else {
+    } else if (slot.phase.kind === "opening") {
+      slot.phase = {
+        ...slot.phase,
+        pendingOpen: true,
+        openId: req.openId,
+        state: nextState,
+        armedAt,
+      };
       this.#setWindowBounds(slot, bounds);
+    } else {
+      slot.phase = {
+        kind: "open",
+        win: slot.phase.win,
+        attached: slot.phase.attached,
+        openId: req.openId,
+        state: nextState,
+        armedAt,
+        winOffs: slot.phase.winOffs,
+      };
+      this.#setWindowBounds(slot, bounds);
+      deps.emitState(nextState, slot.phase.win.id);
     }
 
-    if (slot.ready && slot.win) {
-      deps.emitState(nextState, slot.win.id);
-    }
     this.#focusPopup(slot);
     return { supported: true, openId: req.openId };
   }
@@ -224,15 +257,37 @@ export class PopupMenuWindows {
   ready(windowId: string | undefined): PopupMenuWindowState | null {
     const parent = windowId === undefined ? undefined : this.parentOf(windowId);
     const slot = parent === undefined ? undefined : this.#slots.get(parent);
-    if (!slot || !slot.win) return null;
-    slot.ready = true;
-    if (slot.open) {
-      slot.armedAt = this.#now();
+    if (!slot || slot.phase.kind === "closed") return null;
+    if (slot.phase.kind === "opening") {
+      if (slot.phase.pendingOpen) {
+        slot.phase = {
+          kind: "open",
+          win: slot.phase.win,
+          attached: slot.phase.attached,
+          openId: slot.phase.openId,
+          state: slot.phase.state,
+          armedAt: this.#now(),
+          winOffs: slot.phase.winOffs,
+        };
+        this.#focusPopup(slot);
+      } else {
+        slot.phase = {
+          kind: "parked",
+          win: slot.phase.win,
+          attached: slot.phase.attached,
+          openId: slot.phase.openId,
+          state: slot.phase.state,
+          winOffs: slot.phase.winOffs,
+        };
+        this.#parkWindow(slot);
+      }
+    } else if (slot.phase.kind === "open") {
+      slot.phase = { ...slot.phase, armedAt: this.#now() };
       this.#focusPopup(slot);
     } else {
       this.#parkWindow(slot);
     }
-    return slot.state;
+    return slot.phase.state;
   }
 
   /** Called by `/popup-menu` when the user picks an item. */
@@ -245,7 +300,10 @@ export class PopupMenuWindows {
   ): boolean {
     const parent = windowId === undefined ? undefined : this.parentOf(windowId);
     const slot = parent === undefined ? undefined : this.#slots.get(parent);
-    if (!slot || !slot.open || slot.openId !== openId) return false;
+    if (
+      !slot || !isMenuOpen(slot.phase) || slot.phase.kind === "closed" ||
+      slot.phase.openId !== openId
+    ) return false;
     this.#hideSlot(slot, true);
     this.#deps?.emitResult(
       { openId, kind: "pick", actionKey, id, newTile },
@@ -263,7 +321,10 @@ export class PopupMenuWindows {
   ): boolean {
     const parent = windowId === undefined ? undefined : this.parentOf(windowId);
     const slot = parent === undefined ? undefined : this.#slots.get(parent);
-    if (!slot || !slot.open || slot.openId !== openId) return false;
+    if (
+      !slot || !isMenuOpen(slot.phase) || slot.phase.kind === "closed" ||
+      slot.phase.openId !== openId
+    ) return false;
     this.#deps?.emitResult(
       { openId, kind: "item-context", id, at },
       slot.parent,
@@ -275,8 +336,10 @@ export class PopupMenuWindows {
   dismiss(windowId: string | undefined, openId?: number): boolean {
     const parent = windowId === undefined ? undefined : this.parentOf(windowId);
     const slot = parent === undefined ? undefined : this.#slots.get(parent);
-    if (!slot || !slot.open) return false;
-    if (openId !== undefined && slot.openId !== openId) return false;
+    if (!slot || !isMenuOpen(slot.phase) || slot.phase.kind === "closed") {
+      return false;
+    }
+    if (openId !== undefined && slot.phase.openId !== openId) return false;
     this.#dismissSlot(slot, true);
     return true;
   }
@@ -284,8 +347,10 @@ export class PopupMenuWindows {
   /** Called by the parent workspace window when `<PopupMenu>` unmounts. */
   close(parent: string, openId?: number): void {
     const slot = this.#slots.get(parent);
-    if (!slot || !slot.open) return;
-    if (openId !== undefined && slot.openId !== openId) return;
+    if (!slot || !isMenuOpen(slot.phase) || slot.phase.kind === "closed") {
+      return;
+    }
+    if (openId !== undefined && slot.phase.openId !== openId) return;
     this.#hideSlot(slot, true);
   }
 
@@ -293,19 +358,19 @@ export class PopupMenuWindows {
   dispose(parent: string): void {
     const slot = this.#slots.get(parent);
     if (!slot) return;
-    const wasOpen = slot.open;
-    const prevId = slot.openId;
+    const prev = slot.phase;
+    const wasOpen = isMenuOpen(prev);
+    const prevId = prev.kind === "closed" ? 0 : prev.openId;
     this.#slots.delete(parent);
-    slot.open = false;
-    slot.ready = false;
+    slot.phase = { kind: "closed" };
     for (const off of slot.parentOffs.splice(0)) off();
-    for (const off of slot.winOffs.splice(0)) off();
-    const win = slot.win;
-    slot.win = undefined;
-    try {
-      win?.close();
-    } catch (e) {
-      console.error("popup-menu: could not close window", e);
+    if (prev.kind !== "closed") {
+      for (const off of prev.winOffs.splice(0)) off();
+      try {
+        prev.win.close();
+      } catch (e) {
+        console.error("popup-menu: could not close window", e);
+      }
     }
     if (wasOpen) {
       this.#deps?.emitResult({ openId: prevId, kind: "close" }, parent);
@@ -322,13 +387,13 @@ export class PopupMenuWindows {
       slot.parentOffs.push(() => parentWin.removeEventListener(type, fn));
     };
     on("move", () => {
-      if (slot.open) this.#dismissSlot(slot, false);
+      if (isMenuOpen(slot.phase)) this.#dismissSlot(slot, false);
     });
     on("resize", () => {
-      if (slot.open) this.#dismissSlot(slot, false);
+      if (isMenuOpen(slot.phase)) this.#dismissSlot(slot, false);
     });
     on("minimize", () => {
-      if (slot.open) this.#dismissSlot(slot, false);
+      if (isMenuOpen(slot.phase)) this.#dismissSlot(slot, false);
     });
     // Full-screen transitions move the workspace window to a new macOS Space; close the cached
     // child window so the next right-click opens a fresh one on the new Space.
@@ -339,17 +404,20 @@ export class PopupMenuWindows {
   #openWindow(
     slot: Slot,
     bounds: { x: number; y: number; width: number; height: number },
+    openId: number,
+    state: PopupMenuWindowState,
+    armedAt: number,
   ): boolean {
     const deps = this.#deps;
     if (!deps) return false;
     const level = deps.level?.(slot.parent) ?? "status";
-    slot.attached = false;
+    let attached = false;
     let win: OpenedPopupMenu;
     try {
       if (slot.child) {
         try {
           win = deps.open(popupMenuWindowOptions(bounds, level, slot.parent));
-          slot.attached = true;
+          attached = true;
         } catch {
           win = deps.open(popupMenuWindowOptions(bounds, level));
         }
@@ -360,16 +428,28 @@ export class PopupMenuWindows {
       console.error("popup-menu: could not open window", e);
       return false;
     }
-    slot.win = win;
-    slot.ready = false;
-    slot.winOffs.push(win.onClosed(() => {
-      if (slot.win === win) {
-        const wasOpen = slot.open;
-        const prevId = slot.openId;
-        slot.win = undefined;
-        slot.ready = false;
-        slot.open = false;
-        for (const off of slot.winOffs.splice(0)) off();
+    const winOffs: (() => void)[] = [];
+    slot.phase = {
+      kind: "opening",
+      win,
+      attached,
+      pendingOpen: true,
+      openId,
+      state,
+      armedAt,
+      winOffs,
+    };
+    winOffs.push(win.onClosed(() => {
+      if (slot.phase.kind !== "closed" && slot.phase.win === win) {
+        const prev = slot.phase;
+        const wasOpen = isMenuOpen(prev);
+        const prevId = prev.openId;
+        slot.phase = { kind: "closed" };
+        if (this.#slots.get(slot.parent) === slot) {
+          this.#slots.delete(slot.parent);
+        }
+        for (const off of slot.parentOffs.splice(0)) off();
+        for (const off of prev.winOffs.splice(0)) off();
         if (wasOpen) {
           this.#deps?.emitResult(
             { openId: prevId, kind: "close" },
@@ -381,19 +461,23 @@ export class PopupMenuWindows {
     const rt = runtimeWindow(win.window);
     if (rt) {
       const onBlur = () => {
-        if (!slot.open) return;
-        if (this.#now() - slot.armedAt < POPUP_MENU_BLUR_GRACE_MS) return;
+        if (
+          !isMenuOpen(slot.phase) ||
+          (slot.phase.kind !== "open" && slot.phase.kind !== "opening")
+        ) return;
+        if (this.#now() - slot.phase.armedAt < POPUP_MENU_BLUR_GRACE_MS) return;
         this.#dismissSlot(slot, false);
       };
       rt.addEventListener("blur", onBlur);
-      slot.winOffs.push(() => rt.removeEventListener("blur", onBlur));
+      winOffs.push(() => rt.removeEventListener("blur", onBlur));
     }
     return true;
   }
 
   #focusPopup(slot: Slot): void {
-    const win = slot.win;
-    if (!win || typeof win.focus !== "function") return;
+    if (slot.phase.kind === "closed") return;
+    const win = slot.phase.win;
+    if (typeof win.focus !== "function") return;
     try {
       win.focus();
     } catch (e) {
@@ -405,7 +489,8 @@ export class PopupMenuWindows {
     slot: Slot,
     bounds: { x: number; y: number; width: number; height: number },
   ): void {
-    const rt = slot.win ? runtimeWindow(slot.win.window) : undefined;
+    if (slot.phase.kind === "closed") return;
+    const rt = runtimeWindow(slot.phase.win.window);
     if (!rt?.setBounds) return;
     try {
       rt.setBounds(bounds);
@@ -426,11 +511,24 @@ export class PopupMenuWindows {
   }
 
   #hideSlot(slot: Slot, refocusParent: boolean): void {
-    slot.open = false;
-    const closed: PopupMenuWindowState = { open: false, openId: slot.openId };
-    slot.state = closed;
-    if (slot.ready && slot.win) {
-      this.#deps?.emitState(closed, slot.win.id);
+    if (slot.phase.kind === "closed") return;
+    const closed: PopupMenuWindowState = {
+      open: false,
+      openId: slot.phase.openId,
+    };
+    if (slot.phase.kind === "open") {
+      const winId = slot.phase.win.id;
+      slot.phase = {
+        kind: "parked",
+        win: slot.phase.win,
+        attached: slot.phase.attached,
+        openId: slot.phase.openId,
+        state: closed,
+        winOffs: slot.phase.winOffs,
+      };
+      this.#deps?.emitState(closed, winId);
+    } else if (slot.phase.kind === "opening") {
+      slot.phase = { ...slot.phase, pendingOpen: false, state: closed };
     }
     this.#parkWindow(slot);
     if (refocusParent) {
@@ -439,7 +537,8 @@ export class PopupMenuWindows {
   }
 
   #dismissSlot(slot: Slot, refocusParent: boolean): void {
-    const openId = slot.openId;
+    if (slot.phase.kind === "closed") return;
+    const openId = slot.phase.openId;
     this.#hideSlot(slot, refocusParent);
     this.#deps?.emitResult({ openId, kind: "close" }, slot.parent);
   }

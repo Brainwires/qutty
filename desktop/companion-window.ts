@@ -99,13 +99,17 @@ export function companionWindowOptions(
   };
 }
 
+/** Lifecycle state of the floating companion window. */
+type CompanionWindowPhase =
+  | { kind: "closed" }
+  | { kind: "opening"; win: OpenedWindow; offClosed: () => void }
+  | { kind: "ready"; win: OpenedWindow; offClosed: () => void }
+  | { kind: "error"; error: string };
+
 /** The floating companion's window: see the module comment. */
 export class CompanionWindow {
   #deps: CompanionWindowDeps | undefined;
-  #window: OpenedWindow | undefined;
-  #ready = false;
-  #error: string | undefined;
-  #offClosed: (() => void) | undefined;
+  #phase: CompanionWindowPhase = { kind: "closed" };
 
   /** Act through `deps` (the hub extension's host). */
   install(deps: CompanionWindowDeps): void {
@@ -114,21 +118,28 @@ export class CompanionWindow {
 
   /** What the workspace windows follow. */
   state(): CompanionWindowState {
-    return {
-      open: this.#window !== undefined,
-      ready: this.#window !== undefined && this.#ready,
-      ...(this.#error !== undefined ? { error: this.#error } : {}),
-    };
+    switch (this.#phase.kind) {
+      case "closed":
+        return { open: false, ready: false };
+      case "opening":
+        return { open: true, ready: false };
+      case "ready":
+        return { open: true, ready: true };
+      case "error":
+        return { open: false, ready: false, error: this.#phase.error };
+    }
   }
 
   /** Whether window `id` is the floating companion's. */
   is(id: string | undefined): boolean {
-    return id !== undefined && this.#window?.id === id;
+    return id !== undefined &&
+      (this.#phase.kind === "opening" || this.#phase.kind === "ready") &&
+      this.#phase.win.id === id;
   }
 
   /** The window the companion's bubbles and questions go to: its id once its page is ready. */
   target(): string | undefined {
-    return this.#ready ? this.#window?.id : undefined;
+    return this.#phase.kind === "ready" ? this.#phase.win.id : undefined;
   }
 
   /** A workspace window asks for the window open (again: a no-op) or closed. */
@@ -137,22 +148,30 @@ export class CompanionWindow {
       this.close();
       return this.state();
     }
-    if (this.#window) return this.state();
+    if (this.#phase.kind === "opening" || this.#phase.kind === "ready") {
+      return this.state();
+    }
     const deps = this.#deps;
     if (!deps) {
-      this.#error = "the hub is not running";
+      this.#phase = { kind: "error", error: "the hub is not running" };
       return this.#changed();
     }
     try {
       const win = deps.open(
         companionWindowOptions(request, deps.level?.() ?? "status"),
       );
-      this.#window = win;
-      this.#ready = false;
-      this.#error = undefined;
-      this.#offClosed = win.onClosed(() => this.#gone(win));
+      const opening: Extract<CompanionWindowPhase, { kind: "opening" }> = {
+        kind: "opening",
+        win,
+        offClosed: () => {},
+      };
+      this.#phase = opening;
+      opening.offClosed = win.onClosed(() => this.#gone(win));
     } catch (e) {
-      this.#error = e instanceof Error ? e.message : String(e);
+      this.#phase = {
+        kind: "error",
+        error: e instanceof Error ? e.message : String(e),
+      };
     }
     return this.#changed();
   }
@@ -160,8 +179,12 @@ export class CompanionWindow {
   /** The page of window `windowId` loaded: when it is the companion's, it gets the bubbles now. */
   ready(windowId: string | undefined): boolean {
     if (!this.is(windowId)) return false;
-    if (!this.#ready) {
-      this.#ready = true;
+    if (this.#phase.kind === "opening") {
+      this.#phase = {
+        kind: "ready",
+        win: this.#phase.win,
+        offClosed: this.#phase.offClosed,
+      };
       this.#changed();
     }
     return true;
@@ -169,8 +192,8 @@ export class CompanionWindow {
 
   /** Close the window (In window, Off). */
   close(): void {
-    const win = this.#window;
-    if (!win) return;
+    if (this.#phase.kind !== "opening" && this.#phase.kind !== "ready") return;
+    const win = this.#phase.win;
     this.#gone(win);
     try {
       win.close();
@@ -181,11 +204,13 @@ export class CompanionWindow {
 
   /** Window `win` closed (or is being closed): forget it. */
   #gone(win: OpenedWindow): void {
-    if (this.#window !== win) return;
-    this.#offClosed?.();
-    this.#offClosed = undefined;
-    this.#window = undefined;
-    this.#ready = false;
+    if (
+      (this.#phase.kind !== "opening" && this.#phase.kind !== "ready") ||
+      this.#phase.win !== win
+    ) return;
+    const offClosed = this.#phase.offClosed;
+    this.#phase = { kind: "closed" };
+    offClosed();
     this.#changed();
   }
 

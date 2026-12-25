@@ -110,6 +110,7 @@ export const PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT: string = `(() => {
   if (!root) return false;
   if (root.dataset.quttyCtxInstalled === "1") return true;
   root.dataset.quttyCtxInstalled = "1";
+  root.dataset.quttyCtxConsumedSeq = "0";
 ${YT_MENU_HELPERS}
   const writeState = (s) => {
     try {
@@ -172,6 +173,14 @@ export const PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT: string = `(() => {
   if (!s) {
     return { installed: false, handled: true };
   }
+  const seq = typeof s.seq === "number" ? s.seq : 0;
+  const consumed = Number(root.dataset.quttyCtxConsumedSeq || "0");
+  if (seq <= 0 || seq <= consumed) {
+    return { installed: true, handled: false };
+  }
+  try {
+    root.dataset.quttyCtxConsumedSeq = String(seq);
+  } catch (_) {}
 ${YT_MENU_HELPERS}
   if (!s.bubbled && s.ytWasOpen) {
     const ytOpen = findOpenYtMenu();

@@ -263,6 +263,35 @@ Deno.test("WKWebView bubble shim: custom-menu apps (Google Docs/Figma) keep thei
   );
 });
 
+Deno.test("WKWebView bubble shim: quttyCtxConsumedSeq prevents stale verdict from being misread on subsequent query", () => {
+  const { evalInPage, dispatchRightClick } = createFakePageEnv();
+  evalInPage(PAGE_FIRST_CONTEXT_MENU_INSTALL_SCRIPT);
+
+  // Before any top-level right-click (e.g. click inside cross-origin subframe): do not misread seq=0 as handled.
+  assertEquals(
+    parseContextMenuVerdict(evalInPage(PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT)),
+    { installed: true, handled: false },
+  );
+
+  // 1st click handled by custom-menu page -> consumed seq=1, handled=true.
+  dispatchRightClick((e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  assertEquals(
+    parseContextMenuVerdict(evalInPage(PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT)),
+    { installed: true, handled: true },
+  );
+
+  // Re-querying without a fresh right-click must NOT misread the stale seq=1 handled=true verdict.
+  assertEquals(
+    parseContextMenuVerdict(
+      evalInPage(PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT, true),
+    ),
+    { installed: true, handled: false },
+  );
+});
+
 Deno.test("NativeEngine uses contextMenu:'native' + bubble query on WKWebView and 'app' on CEF", async () => {
   const makeHarness = (caps: NativeCapabilities) => {
     const createdOpts: CreateWebViewOptions[] = [];
