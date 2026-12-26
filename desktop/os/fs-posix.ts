@@ -32,6 +32,7 @@ const SYMBOLS = {
   unlink: { parameters: ["buffer"], result: "i32" },
   mkdir: { parameters: ["buffer", MODE_T], result: "i32" },
   rename: { parameters: ["buffer", "buffer"], result: "i32" },
+  symlink: { parameters: ["buffer", "buffer"], result: "i32" },
 } as const;
 
 const LIBC_PATH = IS_DARWIN ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
@@ -125,5 +126,25 @@ export function writeFileAtomic(
 export function renamePath(from: string, to: string): void {
   if (libc().rename(cstr(from), cstr(to)) !== 0) {
     throw new Error(`cannot move ${from} to ${to} (errno ${errno()})`);
+  }
+}
+
+/** `symlink(target, linkPath)` without requiring `--allow-write`. */
+export function symlinkPath(
+  target: string,
+  linkPath: string,
+  _isDir?: boolean,
+): void {
+  if (libc().symlink(cstr(target), cstr(linkPath)) !== 0) {
+    throw new Error(
+      `cannot symlink ${linkPath} -> ${target} (errno ${errno()})`,
+    );
+  }
+}
+
+/** `unlink(path)` without requiring `--allow-write` (removes a file or symlink only). */
+export function unlinkPath(path: string): void {
+  if (libc().unlink(cstr(path)) !== 0) {
+    throw new Error(`cannot unlink ${path} (errno ${errno()})`);
   }
 }

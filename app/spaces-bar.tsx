@@ -8,6 +8,7 @@ import {
   spaceOfTile,
   type SpacesState,
 } from "../lib/workspace/spaces.ts";
+import { isTaskSpace } from "../lib/workspace/task-space.ts";
 
 export function SpacesBar(props: {
   spaces: SpacesState;
@@ -15,6 +16,7 @@ export function SpacesBar(props: {
   focusedTileId: string | null;
   onSelect(spaceId: string | null): void;
   onCreate(name: string, icon: string, color: string): void;
+  onNewTaskSpace?(): void;
   onDelete(spaceId: string): void;
   onAssignFocused(spaceId: string | null): void;
 }) {
@@ -66,6 +68,12 @@ export function SpacesBar(props: {
       </button>
       {props.spaces.spaces.map((sp) => {
         const active = props.spaces.activeSpaceId === sp.id;
+        const worktreeBacked = isTaskSpace(sp);
+        const pillTitle = worktreeBacked
+          ? `Worktree ${sp.branch} (${sp.worktreePath})${
+            sp.portOffset !== undefined ? ` • offset +${sp.portOffset}` : ""
+          }`
+          : undefined;
         return (
           <span
             class={`space-pill-wrap${active ? " is-active" : ""}`}
@@ -75,9 +83,12 @@ export function SpacesBar(props: {
               type="button"
               role="tab"
               aria-selected={active}
-              class={`space-pill${active ? " is-active" : ""}`}
+              class={`space-pill${active ? " is-active" : ""}${
+                worktreeBacked ? " is-worktree" : ""
+              }`}
               data-testid="space-pill"
               data-space-id={sp.id}
+              title={pillTitle}
               style={{ "--space-color": sp.color } as Record<string, string>}
               onClick={() => props.onSelect(sp.id)}
             >
@@ -85,13 +96,25 @@ export function SpacesBar(props: {
                 {sp.icon}
               </span>
               <span>{sp.name}</span>
+              {worktreeBacked && (
+                <span
+                  class="space-pill-branch"
+                  data-testid="space-pill-worktree-badge"
+                >
+                  ⑂ {sp.branch}
+                </span>
+              )}
               <span class="space-pill-count">{sp.tileIds.length}</span>
             </button>
             <button
               type="button"
               class="space-pill-del"
-              aria-label={`Delete space ${sp.name}`}
-              title={`Delete space ${sp.name} (tiles stay open)`}
+              aria-label={worktreeBacked
+                ? `Close task space ${sp.name}`
+                : `Delete space ${sp.name}`}
+              title={worktreeBacked
+                ? `Close task space ${sp.name} & tear down worktree…`
+                : `Delete space ${sp.name} (tiles stay open)`}
               onClick={() => props.onDelete(sp.id)}
             >
               ×
@@ -147,15 +170,28 @@ export function SpacesBar(props: {
           </span>
         )
         : (
-          <button
-            type="button"
-            class="space-pill is-add"
-            data-testid="space-add"
-            title="Create a new Workspace Space"
-            onClick={() => setCreating(true)}
-          >
-            + Space
-          </button>
+          <>
+            <button
+              type="button"
+              class="space-pill is-add"
+              data-testid="space-add"
+              title="Create a new Workspace Space"
+              onClick={() => setCreating(true)}
+            >
+              + Space
+            </button>
+            {props.onNewTaskSpace && (
+              <button
+                type="button"
+                class="space-pill is-add is-task-space"
+                data-testid="space-add-task"
+                title="Create a new Worktree-Backed Task Space (git worktree + qutty.yaml)"
+                onClick={props.onNewTaskSpace}
+              >
+                + ⑂ Task Space
+              </button>
+            )}
+          </>
         )}
       {props.focusedTileId && props.spaces.spaces.length > 0 && (
         <span class="space-assign-wrap">

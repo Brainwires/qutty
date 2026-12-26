@@ -185,6 +185,12 @@ export interface PtySpawnArgs {
   loginBrowser?: boolean;
   /** Whether to auto-inject zero-config OSC 133/7 shell integration hooks (default `true`). */
   shellAutoInject?: boolean;
+  /** Strictly allowlisted Task Space port/worktree environment (`QUTTY_PORT_OFFSET`, `QUTTY_WORKTREE_ID`, `PORT`). */
+  taskSpaceEnv?: {
+    QUTTY_PORT_OFFSET: string;
+    QUTTY_WORKTREE_ID: string;
+    PORT: string;
+  };
 }
 
 /** `spawn` result. */
@@ -244,6 +250,44 @@ const MAX_ARGS = 256;
 
 const spawnInput = objectSchema<PtySpawnArgs>((v, issues) => {
   const args = optStrList(v, "args", issues, MAX_ARGS);
+  let taskSpaceEnv: PtySpawnArgs["taskSpaceEnv"];
+  if (v.taskSpaceEnv !== undefined) {
+    if (
+      typeof v.taskSpaceEnv !== "object" || v.taskSpaceEnv === null ||
+      Array.isArray(v.taskSpaceEnv)
+    ) {
+      issues.push({
+        message: "taskSpaceEnv must be an object",
+        path: ["taskSpaceEnv"],
+      });
+    } else {
+      const e = v.taskSpaceEnv as Record<string, unknown>;
+      const offset = typeof e.QUTTY_PORT_OFFSET === "string" &&
+          /^\d{1,5}$/.test(e.QUTTY_PORT_OFFSET)
+        ? e.QUTTY_PORT_OFFSET
+        : null;
+      const wtId = typeof e.QUTTY_WORKTREE_ID === "string" &&
+          /^[A-Za-z0-9._-]{1,64}$/.test(e.QUTTY_WORKTREE_ID)
+        ? e.QUTTY_WORKTREE_ID
+        : null;
+      const port = typeof e.PORT === "string" && /^\d{1,5}$/.test(e.PORT)
+        ? e.PORT
+        : null;
+      if (!offset || !wtId || !port) {
+        issues.push({
+          message:
+            "taskSpaceEnv requires valid QUTTY_PORT_OFFSET, QUTTY_WORKTREE_ID, and PORT",
+          path: ["taskSpaceEnv"],
+        });
+      } else {
+        taskSpaceEnv = {
+          QUTTY_PORT_OFFSET: offset,
+          QUTTY_WORKTREE_ID: wtId,
+          PORT: port,
+        };
+      }
+    }
+  }
   return {
     cols: dim(v, "cols", issues),
     rows: dim(v, "rows", issues),
@@ -264,6 +308,7 @@ const spawnInput = objectSchema<PtySpawnArgs>((v, issues) => {
     ...(typeof v.shellAutoInject === "boolean"
       ? { shellAutoInject: v.shellAutoInject }
       : {}),
+    ...(taskSpaceEnv ? { taskSpaceEnv } : {}),
   };
 });
 
@@ -1077,6 +1122,13 @@ export class PtyHost {
           ...(args.loginBrowser && !sandboxed ? { loginBrowser: true } : {}),
         }))
       : undefined;
+    if (args.taskSpaceEnv) {
+      env = mergeEnv(env, {
+        QUTTY_PORT_OFFSET: args.taskSpaceEnv.QUTTY_PORT_OFFSET,
+        QUTTY_WORKTREE_ID: args.taskSpaceEnv.QUTTY_WORKTREE_ID,
+        PORT: args.taskSpaceEnv.PORT,
+      });
+    }
     env = mergeEnv(env, extra?.env ?? {});
     // A WSL tile hands the hub's variables into its distro (lib/hub/wsl.ts).
     if (wsl !== undefined) {

@@ -12,6 +12,14 @@
 
 import { parseDiff } from "./parse.ts";
 import { resolveConflictText } from "./conflicts.ts";
+import { branchSlug } from "./worktrees.ts";
+import {
+  buildTaskSpaceEnv,
+  computeRepoConfigTrustHash,
+  DEFAULT_QUTTY_REPO_CONFIG,
+  interpolatePreviewUrl,
+  type TaskSpaceTileKind,
+} from "../workspace/task-space.ts";
 import type {
   CommitFile,
   DiffFile,
@@ -789,6 +797,72 @@ export function createDemoScm(): ScmClient {
           ? { ok: true }
           : fail("Review body is required."),
       ),
+    taskSpaceInspect: async (req) => {
+      const defaultTiles: TaskSpaceTileKind[] = [
+        "coding",
+        "terminal",
+        "scm",
+        "web",
+      ];
+      const config = {
+        ...DEFAULT_QUTTY_REPO_CONFIG,
+        sharedSymlinks: ["node_modules"],
+        sharedCopies: [".env.local"],
+        setup: ["deno task check"],
+        devCommand: "deno task dev",
+        previewUrl: "http://localhost:${port}",
+        defaultTiles,
+      };
+      const trustHash = await computeRepoConfigTrustHash(config);
+      const needsApproval = req.trustedHashes?.[req.repoRoot] !== trustHash;
+      return await later({
+        exists: true,
+        repoRoot: req.repoRoot,
+        config,
+        errors: [],
+        warnings: [],
+        trustHash,
+        hasCommands: true,
+        needsApproval,
+      });
+    },
+    taskSpaceProvision: async (req) => {
+      const wtPath = req.worktreePath ??
+        `${req.repoRoot}/.qutty-worktrees/${branchSlug(req.branch)}`;
+      const env = buildTaskSpaceEnv({
+        portOffset: req.portOffset,
+        worktreeId: req.worktreeId,
+      });
+      const previewUrl = interpolatePreviewUrl("http://localhost:${port}", {
+        port: Number(env.PORT),
+        portOffset: req.portOffset,
+        worktreeId: req.worktreeId,
+      });
+      return await later({
+        ok: true,
+        repoRoot: req.repoRoot,
+        worktreePath: wtPath,
+        branch: req.branch,
+        worktreeId: req.worktreeId,
+        portOffset: req.portOffset,
+        env,
+        previewUrl,
+        setupCommands: req.approveCommands ? ["deno task check"] : [],
+        ...(req.approveCommands ? { devCommand: "deno task dev" } : {}),
+        commandsApproved: Boolean(req.approveCommands),
+        symlinkedPaths: ["node_modules"],
+        copiedPaths: [".env.local"],
+        sharedComposeServices: [],
+        defaultTiles: ["coding", "terminal", "scm", "web"],
+        warnings: [],
+      });
+    },
+    taskSpaceTeardown: () =>
+      later({
+        ok: true,
+        worktreeRemoved: true,
+        branchDeleted: false,
+      }),
     watch: () => later(() => {}),
     onChanged: (cb) => {
       changed.add(cb);

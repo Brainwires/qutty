@@ -35,6 +35,12 @@ export interface ShellProfile {
   sandbox?: boolean;
   /** Where it starts (default: the home folder); Source Control's worktrees set it. */
   cwd?: string;
+  /** Strictly allowlisted Task Space port/worktree environment (`QUTTY_PORT_OFFSET`, `QUTTY_WORKTREE_ID`, `PORT`). */
+  taskSpaceEnv?: {
+    QUTTY_PORT_OFFSET: string;
+    QUTTY_WORKTREE_ID: string;
+    PORT: string;
+  };
 }
 
 /**

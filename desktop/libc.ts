@@ -43,3 +43,17 @@ export function writeFileAtomic(
 export function renamePath(from: string, to: string): void {
   fs.renamePath(from, to);
 }
+
+/** Create a symbolic link at `linkPath` pointing to `target` (no `--allow-write` needed). */
+export function symlinkPath(
+  target: string,
+  linkPath: string,
+  isDir?: boolean,
+): void {
+  fs.symlinkPath(target, linkPath, isDir);
+}
+
+/** Remove a single file or symbolic link (no `--allow-write` needed; never follows symlinks). */
+export function unlinkPath(path: string): void {
+  fs.unlinkPath(path);
+}
