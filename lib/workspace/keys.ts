@@ -227,7 +227,8 @@ export type WebKeyCommand =
   | { kind: "zoom"; dir: 1 | -1 }
   | { kind: "zoomReset" }
   | { kind: "print" }
-  | { kind: "devTools" };
+  | { kind: "devTools" }
+  | { kind: "designMode" };
 
 /**
  * The browser command for a keydown, or `null`:
@@ -268,6 +269,7 @@ export function webCommandForKey(
   if (e.shiftKey) {
     if (code === "KeyR") return { kind: "reload", ignoreCache: true };
     if (code === "KeyG") return { kind: "findNext", dir: -1 };
+    if (code === "KeyE") return { kind: "designMode" };
     if (platform !== "mac" && code === "KeyI") return { kind: "devTools" };
     return null;
   }
