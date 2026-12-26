@@ -27033,7 +27033,7 @@ td.ctr-ops {
   border-radius: 50%;
   background: #ef4444;
   color: #fff;
-  font-size: 7px;
+  font-size: calc(7px * var(--ui-scale, 1));
   font-weight: 700;
   margin-right: 3px;
   flex-shrink: 0;
