@@ -162,6 +162,24 @@ import {
   saveMultibufferAtomic,
 } from "../lib/editor/multibuffer.ts";
 import { MultibufferView } from "./multibuffer-view.tsx";
+import { PopupMenu } from "./web-menu.tsx";
+import {
+  buildTextareaClipboardCallbacks,
+  buildTextContextMenuEntries,
+  tryNativeTextareaInsert,
+} from "./text-context-menu.ts";
+import {
+  applyTextTransform,
+  TEXT_TRANSFORMS,
+  type TextTransformId,
+} from "../lib/text-transforms.ts";
+import {
+  buildWritingToolInstruction,
+  cleanWritingToolResult,
+  replaceTextRange,
+  WRITING_TOOLS,
+  type WritingToolKind,
+} from "../lib/editor/writing-tools.ts";
 import {
   isDisconnectError,
   parseRemoteSshUri,
@@ -460,6 +478,7 @@ export function EditorTileBody(props: EditorTileProps) {
 
   // DOM refs
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const mdSourceRef = useRef<HTMLTextAreaElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
   const ghostRef = useRef<HTMLPreElement | null>(null);
   const mcOverlayRef = useRef<HTMLPreElement | null>(null);
@@ -469,7 +488,23 @@ export function EditorTileBody(props: EditorTileProps) {
   const docVersionRef = useRef(0);
   const activeInlineReqRef = useRef<number | null>(null);
   const activeGhostReqRef = useRef<number | null>(null);
+  const writingToolReqRef = useRef<number | null>(null);
   const ghostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const [contextMenu, setContextMenu] = useState<
+    {
+      x: number;
+      y: number;
+      start: number;
+      end: number;
+      selectedText: string;
+      source: "code" | "markdown-preview";
+    } | null
+  >(null);
+  const [writingToolBusy, setWritingToolBusy] = useState<
+    WritingToolKind | null
+  >(null);
   const aiUndoRef = useRef<
     Array<{
       path: string;
@@ -1989,6 +2024,12 @@ export function EditorTileBody(props: EditorTileProps) {
     docVersionRef.current++;
     dismissGhostPrediction();
     cancelInlineAiEdit();
+    setContextMenu(null);
+    if (writingToolReqRef.current !== null) {
+      void backend.editorAiCancel?.(writingToolReqRef.current).catch(() => {});
+      writingToolReqRef.current = null;
+      setWritingToolBusy(null);
+    }
   }, [activePath, mode, binary, aiSensitive]);
 
   useEffect(() => {
@@ -2008,6 +2049,12 @@ export function EditorTileBody(props: EditorTileProps) {
           () => {},
         );
         activeInlineReqRef.current = null;
+      }
+      if (writingToolReqRef.current !== null) {
+        void backend.editorAiCancel?.(writingToolReqRef.current).catch(
+          () => {},
+        );
+        writingToolReqRef.current = null;
       }
     };
   }, [backend]);
@@ -2929,6 +2976,302 @@ export function EditorTileBody(props: EditorTileProps) {
     },
     [activeFoldedSet.size, applyEditResult, onProjectedEdit],
   );
+
+  const applySelectionReplacement = useCallback(
+    (
+      start: number,
+      end: number,
+      replacement: string,
+      source: "code" | "markdown-preview",
+    ) => {
+      const el = source === "markdown-preview"
+        ? mdSourceRef.current
+        : textareaRef.current;
+      const hasFolds = source === "code" && activeFoldedSet.size > 0;
+      if (hasFolds) {
+        const replaced = replaceTextRange(
+          foldProjection.projectedText,
+          start,
+          end,
+          replacement,
+        );
+        onProjectedEdit(replaced.text);
+        if (el) {
+          queueMicrotask(() => {
+            el.focus();
+            el.setSelectionRange(replaced.start, replaced.end);
+            syncCursor(el);
+          });
+        }
+        return;
+      }
+
+      const prevText = text;
+      const replaced = replaceTextRange(prevText, start, end, replacement);
+      if (
+        el &&
+        tryNativeTextareaInsert(el, start, end, replacement, replaced.text)
+      ) {
+        docVersionRef.current++;
+        const lc = lineColAtOffset(replaced.text, replaced.start);
+        updateActiveTab((t) => ({
+          ...t,
+          text: replaced.text,
+          dirty: true,
+          cursorLine: lc.line,
+          cursorCol: lc.col,
+        }));
+        queueMicrotask(() => {
+          el.setSelectionRange(replaced.start, replaced.end);
+          syncCursor(el);
+        });
+        return;
+      }
+
+      aiUndoRef.current.push({
+        path: activePath,
+        prevText,
+        afterText: replaced.text,
+        selectionStart: start,
+        selectionEnd: end,
+      });
+      if (aiUndoRef.current.length > 50) aiUndoRef.current.shift();
+      applyEditResult({
+        text: replaced.text,
+        selectionStart: replaced.start,
+        selectionEnd: replaced.end,
+      });
+      if (source === "markdown-preview" && el) {
+        queueMicrotask(() => {
+          el.focus();
+          el.setSelectionRange(replaced.start, replaced.end);
+        });
+      }
+    },
+    [
+      activeFoldedSet.size,
+      activePath,
+      applyEditResult,
+      foldProjection.projectedText,
+      onProjectedEdit,
+      syncCursor,
+      text,
+      updateActiveTab,
+    ],
+  );
+
+  const runSelectionTransform = useCallback(
+    (
+      id: TextTransformId,
+      start: number,
+      end: number,
+      selectedText: string,
+      source: "code" | "markdown-preview",
+    ) => {
+      const res = applyTextTransform(id, selectedText);
+      const label = TEXT_TRANSFORMS.find((t) => t.id === id)?.label ?? id;
+      if (!res.ok) {
+        setNotice(`${label} failed: ${res.error}`);
+        const el = source === "markdown-preview"
+          ? mdSourceRef.current
+          : textareaRef.current;
+        if (el) {
+          queueMicrotask(() => {
+            el.focus();
+            el.setSelectionRange(start, end);
+          });
+        }
+        return;
+      }
+      applySelectionReplacement(start, end, res.output, source);
+      setNotice(`${label} applied (⌘Z to undo)`);
+    },
+    [applySelectionReplacement],
+  );
+
+  const runWritingTool = useCallback(
+    (
+      kind: WritingToolKind,
+      start: number,
+      end: number,
+      selectedText: string,
+      source: "code" | "markdown-preview",
+    ) => {
+      if (writingToolBusy !== null || !selectedText) return;
+      if (aiSensitive) {
+        setNotice(AI_PAUSED_SENSITIVE_NOTICE);
+        return;
+      }
+      if (
+        editorAiSettings.provider === "off" ||
+        !editorAiSettings.inlineEditEnabled
+      ) {
+        setNotice("Editor AI is off — enable it in Settings → Editor");
+        return;
+      }
+      if (!backend.editorAiInlineEdit) {
+        setNotice("Writing tool failed: Editor AI backend is unavailable");
+        return;
+      }
+      const toolLabel = WRITING_TOOLS.find((w) => w.kind === kind)?.label ??
+        kind;
+      const reqId = ++aiReqSeqRef.current;
+      writingToolReqRef.current = reqId;
+      const targetPath = activePath;
+      const expectedVersion = docVersionRef.current;
+      const fullContent = source === "code" && activeFoldedSet.size > 0
+        ? foldProjection.projectedText
+        : text;
+      setWritingToolBusy(kind);
+      setNotice(`${toolLabel}…`);
+      void backend.editorAiInlineEdit({
+        requestId: reqId,
+        path: activePath || "untitled",
+        language: currentLang,
+        before: fullContent.slice(0, start),
+        selection: selectedText,
+        after: fullContent.slice(end),
+        instruction: buildWritingToolInstruction(kind, "editor"),
+        provider: editorAiSettings.provider,
+        ...(editorAiSettings.provider === "ollama" &&
+            editorAiSettings.ollamaModel
+          ? { model: editorAiSettings.ollamaModel }
+          : {}),
+      }).then(
+        (res) => {
+          if (writingToolReqRef.current === reqId) {
+            writingToolReqRef.current = null;
+            setWritingToolBusy(null);
+          }
+          if (res.cancelled) return;
+          if (
+            activePathRef.current !== targetPath ||
+            docVersionRef.current !== expectedVersion
+          ) {
+            setNotice("Skipped writing tool result (buffer changed)");
+            return;
+          }
+          const cleaned = cleanWritingToolResult(
+            res.rawText || res.text,
+            selectedText,
+          );
+          if (!cleaned) {
+            setNotice(`${toolLabel} returned no changes`);
+            return;
+          }
+          applySelectionReplacement(start, end, cleaned, source);
+          setNotice(`${toolLabel} applied (⌘Z to undo)`);
+        },
+        (err) => {
+          if (writingToolReqRef.current === reqId) {
+            writingToolReqRef.current = null;
+            setWritingToolBusy(null);
+          }
+          setNotice(
+            `${toolLabel} failed: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        },
+      );
+    },
+    [
+      activeFoldedSet.size,
+      activePath,
+      aiSensitive,
+      applySelectionReplacement,
+      backend,
+      currentLang,
+      editorAiSettings.inlineEditEnabled,
+      editorAiSettings.ollamaModel,
+      editorAiSettings.provider,
+      foldProjection.projectedText,
+      text,
+      writingToolBusy,
+    ],
+  );
+
+  const openEditorContextMenu = useCallback(
+    (
+      e: {
+        preventDefault(): void;
+        clientX: number;
+        clientY: number;
+        currentTarget: HTMLTextAreaElement;
+      },
+      source: "code" | "markdown-preview",
+    ) => {
+      e.preventDefault();
+      const el = e.currentTarget;
+      const start = Math.min(el.selectionStart, el.selectionEnd);
+      const end = Math.max(el.selectionStart, el.selectionEnd);
+      const selectedText = el.value.slice(start, end);
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        start,
+        end,
+        selectedText,
+        source,
+      });
+    },
+    [],
+  );
+
+  const editorContextMenuEntries = useMemo(() => {
+    if (!contextMenu) return [];
+    const { start, end, selectedText, source } = contextMenu;
+    const getEl = () =>
+      source === "markdown-preview" ? mdSourceRef.current : textareaRef.current;
+    const aiDisabledReason = aiSensitive
+      ? AI_PAUSED_SENSITIVE_NOTICE
+      : editorAiSettings.provider === "off" ||
+          !editorAiSettings.inlineEditEnabled
+      ? "Editor AI is off — enable it in Settings → Editor"
+      : !backend.editorAiInlineEdit
+      ? "Editor AI backend is unavailable"
+      : null;
+    const aiHint = writingToolBusy !== null
+      ? "Running…"
+      : aiSensitive
+      ? "Paused"
+      : aiDisabledReason
+      ? "AI Off"
+      : undefined;
+    return buildTextContextMenuEntries({
+      selectedText,
+      hasText: text.length > 0,
+      aiDisabledReason,
+      ...(aiHint ? { aiHint } : {}),
+      writingBusy: writingToolBusy !== null,
+      ...buildTextareaClipboardCallbacks({
+        getEl,
+        start,
+        end,
+        selectedText,
+        onReplace: (s, e, rep) => applySelectionReplacement(s, e, rep, source),
+        onPasteUnavailable: () =>
+          setNotice("Clipboard paste unavailable — use ⌘V / Ctrl+V"),
+        onAfterSelectAll: syncCursor,
+      }),
+      onWritingTool: (kind) =>
+        runWritingTool(kind, start, end, selectedText, source),
+      onTransform: (id) =>
+        runSelectionTransform(id, start, end, selectedText, source),
+    });
+  }, [
+    aiSensitive,
+    applySelectionReplacement,
+    backend.editorAiInlineEdit,
+    contextMenu,
+    editorAiSettings.inlineEditEnabled,
+    editorAiSettings.provider,
+    runSelectionTransform,
+    runWritingTool,
+    syncCursor,
+    text.length,
+    writingToolBusy,
+  ]);
 
   const activeLangOverride = activePath
     ? langOverrideByPath[activePath]
@@ -4659,6 +5002,7 @@ export function EditorTileBody(props: EditorTileProps) {
                           dismissGhostPrediction();
                         }
                       }}
+                      onContextMenu={(e) => openEditorContextMenu(e, "code")}
                       onKeyDown={onCodeKeyDown}
                       aria-label="Code editor"
                     />
@@ -5035,10 +5379,13 @@ export function EditorTileBody(props: EditorTileProps) {
             ? (
               <div class="editor-md-split">
                 <textarea
+                  ref={mdSourceRef}
                   class="editor-textarea editor-md-source"
                   value={text}
                   spellcheck={false}
                   onInput={(e) => onTextEdit(e.currentTarget.value)}
+                  onContextMenu={(e) =>
+                    openEditorContextMenu(e, "markdown-preview")}
                   onKeyDown={onCodeKeyDown}
                   aria-label="Markdown source"
                 />
@@ -5617,6 +5964,15 @@ export function EditorTileBody(props: EditorTileProps) {
         )}
         {notice && <span class="editor-status-notice">{notice}</span>}
       </div>
+      {contextMenu && (
+        <PopupMenu
+          at={{ x: contextMenu.x, y: contextMenu.y }}
+          entries={editorContextMenuEntries}
+          label="Editor context menu"
+          testid="editor-context-menu"
+          onClose={() => setContextMenu(null)}
+        />
+      )}
     </div>
   );
 }

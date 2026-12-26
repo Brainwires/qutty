@@ -12250,6 +12250,23 @@ textarea.agent-input::placeholder {
   border-radius: 0 calc(6px * var(--ui-scale)) calc(6px * var(--ui-scale)) 0;
   border-left-width: 0;
 }
+.scm-commit-tools {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  min-height: calc(18px * var(--ui-scale));
+}
+.scm-commit-proofread {
+  flex-shrink: 0;
+  font-size: calc(11px * var(--ui-scale));
+}
+.scm-commit-notice {
+  font-size: calc(11px * var(--ui-scale));
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .scm-menu {
   right: 0;
   top: calc(100% + calc(4px * var(--ui-scale)));

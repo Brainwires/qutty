@@ -41,6 +41,10 @@ import {
 } from "../lib/agent/tile.ts";
 import type { ScmTileHooks } from "./scm-tile.tsx";
 import type { AgentTilesView } from "./use-agent-tiles.tsx";
+import {
+  buildWritingToolInstruction,
+  cleanWritingToolResult,
+} from "../lib/editor/writing-tools.ts";
 
 /** The worktree this page's window was opened for (its URL's `?worktree=`), read once. */
 function openedForWorktree(): WorktreeMark | undefined {
@@ -197,6 +201,29 @@ export function useScmTiles(o: {
       openFile: (path) => openInEditor(path),
       ...(openInBuiltinEditor ? { openInBuiltinEditor } : {}),
       ...(onQuoteToAgent ? { onQuoteToAgent } : {}),
+      ...(backend.editor?.editorAiInlineEdit &&
+          state.settings.editorAi.provider !== "off" &&
+          state.settings.editorAi.inlineEditEnabled
+        ? {
+          writingTool: async (kind, input) => {
+            const ai = state.settings.editorAi;
+            const res = await backend.editor.editorAiInlineEdit!({
+              path: "COMMIT_EDITMSG",
+              language: "gitcommit",
+              before: "",
+              selection: input,
+              after: "",
+              instruction: buildWritingToolInstruction(kind, "commit"),
+              provider: ai.provider,
+              ...(ai.provider === "ollama" && ai.ollamaModel
+                ? { model: ai.ollamaModel }
+                : {}),
+            });
+            if (res.cancelled) return input;
+            return cleanWritingToolResult(res.rawText || res.text, input);
+          },
+        }
+        : {}),
       pickFolder: () => backend.pickFolder(),
       reveal: (path) =>
         void backend.linkOpen({ kind: "reveal", path }).catch((e) =>
@@ -260,6 +287,7 @@ export function useScmTiles(o: {
     openWorktree,
     state.settings.scm.worktreeFolder,
     state.settings.acpProviders,
+    state.settings.editorAi,
   ]);
 
   return {
