@@ -324,6 +324,8 @@ export class TerminalManager {
   #theme: ITheme = { ...themeById(DEFAULT_THEME_ID).terminal };
   /** The broadcast members (two or more), or `null`: each tile gets its own input only. */
   #broadcast: ReadonlySet<string> | null = null;
+  /** Locked (read-only) terminal tile ids: user keyboard, paste, and broadcast writes are blocked. */
+  #locked = new Set<string>();
 
   constructor(backend: PtyBackend, events: TerminalManagerEvents) {
     this.#backend = backend;
@@ -795,6 +797,10 @@ export class TerminalManager {
       // paste. Either way it is bracketed and marked as a paste like any other.
       const platform = this.#events.platform ?? "mac";
       const clip = terminalClipboardKey(e, platform);
+      if (clip === "paste" && this.#locked.has(id)) {
+        e.preventDefault();
+        return false;
+      }
       if (clip === "paste" && platform === "win") return false;
       if (clip === "paste") {
         if (e.type === "keydown") this.#pasteClipboard(m);
@@ -838,6 +844,7 @@ export class TerminalManager {
       // that asked for the cursor position) finds the mark already taken.
       const origin = m.origin;
       m.origin = null;
+      if (this.#locked.has(id)) return;
       if (m.exited) {
         const enter = data === "\r" || data === "\n";
         if (enter && restartsOnEnter(m.profile)) void this.restart(id);
@@ -850,6 +857,7 @@ export class TerminalManager {
     });
     term.onBinary((data) => {
       // Legacy mouse reports: one byte per char, so they must not be UTF-8 encoded.
+      if (this.#locked.has(id)) return;
       if (m.ptyId && !m.exited) {
         void this.#backend.write(m.ptyId, data, { binary: true }).catch(
           () => {},
@@ -863,12 +871,42 @@ export class TerminalManager {
    * so it is bracketed when the program asked for it, and marked as a paste for broadcast.
    */
   #pasteClipboard(m: Managed): void {
+    if (this.#locked.has(m.id)) return;
     void globalThis.navigator?.clipboard?.readText().then((text) => {
-      if (!text || m.disposed) return;
+      if (!text || m.disposed || this.#locked.has(m.id)) return;
       m.origin = "paste";
       m.term.paste(text);
       m.origin = null;
     }, () => {});
+  }
+
+  /** Lock or unlock terminal `id` (read-only mode: blocks keyboard, paste, and broadcast writes). */
+  setLocked(id: string, locked: boolean): void {
+    if (locked) this.#locked.add(id);
+    else this.#locked.delete(id);
+  }
+
+  /** Whether terminal `id` is currently locked (read-only). */
+  isLocked(id: string): boolean {
+    return this.#locked.has(id);
+  }
+
+  /** Paste `text` into terminal `id` (respecting bracketed paste and broadcast); blocked when locked. */
+  paste(id: string, text: string): boolean {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed || !text || this.#locked.has(id)) return false;
+    if (m.term.element) {
+      m.origin = "paste";
+      m.term.paste(text);
+      m.origin = null;
+      return true;
+    }
+    this.#input(
+      m,
+      pasteFor(text, m.term.modes.bracketedPasteMode),
+      "paste",
+    );
+    return true;
   }
 
   /** The exit banner for `m` (lib/ssh-ui.ts), with the OS's close-tile key (⌘W, Ctrl+W, …). */
@@ -1010,6 +1048,7 @@ export class TerminalManager {
    * members too (a big paste is held for confirmation instead).
    */
   #input(m: Managed, data: string, origin: InputOrigin): void {
+    if (this.#locked.has(m.id)) return;
     const others = this.#othersFor(m.id, data, origin);
     if (
       others.length > 0 && origin === "paste" && pasteNeedsConfirm(data) &&
@@ -1045,13 +1084,15 @@ export class TerminalManager {
     }
   }
 
-  /** Terminal `id` when it has a running PTY to write to. */
+  /** Terminal `id` when it has a running, unlocked PTY to write to. */
   #writable(id: string): Managed | undefined {
+    if (this.#locked.has(id)) return undefined;
     const t = this.#terms.get(id);
     return t && !t.disposed && !t.exited && t.ptyId ? t : undefined;
   }
 
   #write(m: Managed, data: string): void {
+    if (this.#locked.has(m.id)) return;
     if (m.ptyId && !m.exited) {
       this.#events.onInput?.(m.id, data);
       void this.#backend.write(m.ptyId, data).catch(() => {});
@@ -1159,11 +1200,49 @@ export class TerminalManager {
     };
   }
 
-  /** Clear terminal `id`'s scrollback and viewport (Ghostty `clear_screen` keybind). */
-  clear(id: string): void {
+  /** Return the currently selected text in terminal `id` (empty string when none). */
+  getSelection(id: string): string {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return "";
+    return m.term.getSelection();
+  }
+
+  /**
+   * Extract scrollback + viewport text from terminal `id`'s active buffer, joining wrapped rows
+   * and trimming trailing blank lines.
+   */
+  getBufferText(id: string, maxLines?: number): string {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return "";
+    const buf = m.term.buffer.active;
+    if (buf.length <= 0) return "";
+    const end = buf.length - 1;
+    const start = maxLines !== undefined && maxLines > 0
+      ? Math.max(0, end - Math.trunc(maxLines) + 1)
+      : 0;
+    return extractSpanText((line) => buf.getLine(line), start, end).replace(
+      /(?:\r?\n[ \t]*)+$/,
+      "",
+    );
+  }
+
+  /** Select the entire scrollback + viewport buffer in terminal `id`. */
+  selectAll(id: string): void {
+    const m = this.#terms.get(id);
+    if (!m || m.disposed) return;
+    m.term.selectAll();
+  }
+
+  /** Clear terminal `id`'s scrollback and viewport buffer. */
+  clearBuffer(id: string): void {
     const m = this.#terms.get(id);
     if (!m || m.disposed) return;
     m.term.clear();
+  }
+
+  /** Clear terminal `id`'s scrollback and viewport (Ghostty `clear_screen` keybind). */
+  clear(id: string): void {
+    this.clearBuffer(id);
   }
 
   /**
@@ -1526,9 +1605,9 @@ export class TerminalManager {
    * Start a fresh PTY in an exited terminal. A shell's screen is cleared first; an SSH tile
    * (Reconnect) keeps what the last session printed above a separator.
    */
-  async restart(id: string): Promise<void> {
+  async restart(id: string, force = false): Promise<void> {
     const m = this.#terms.get(id);
-    if (!m || m.disposed || m.spawning || !m.exited) return;
+    if (!m || m.disposed || m.spawning || (!m.exited && !force)) return;
     for (const u of m.unsubs.splice(0)) u();
     // The ended PTY is released (the backend keeps an ended one for a reattach until then).
     if (m.ptyId) void this.#backend.kill(m.ptyId).catch(() => {});
@@ -1705,6 +1784,7 @@ export class TerminalManager {
     if (!m) return;
     m.disposed = true;
     this.#terms.delete(id);
+    this.#locked.delete(id);
     m.syncOutput.dispose();
     m.writeBatcher.dispose();
     m.kittyKeys.reset();

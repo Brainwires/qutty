@@ -207,6 +207,8 @@ interface TileExtras {
   windowDrag?: WindowDrag;
   /** A right click on tile `id`'s header, at (`x`, `y`): its menu. */
   onHeadMenu?(id: string, x: number, y: number): void;
+  /** A right click inside terminal tile `id`'s body, at (`x`, `y`): its selection-aware context menu. */
+  onTerminalContextMenu?(id: string, x: number, y: number): void;
   /**
    * The zoom a terminal or agent tile shows (lib/workspace/tile-zoom.ts; absent: 100%). A web
    * tile's page zoom is its own (the zoom pill in its address field).
@@ -485,6 +487,7 @@ export function TileCluster(props: TileClusterProps) {
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
+          onTerminalContextMenu={props.onTerminalContextMenu}
           zoomOf={props.zoomOf}
           onZoomReset={props.onZoomReset}
           swapDrag={swap.drag}
@@ -792,6 +795,7 @@ function TerminalTile(props: TerminalTileProps) {
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
+  if (entry.locked) classes.push("is-locked");
   // A sandboxed tile wears the green tint plus a hatched header (SANDBOX_TINT).
   const tint = isTintId(entry.ssh?.tint)
     ? entry.ssh.tint
@@ -823,6 +827,7 @@ function TerminalTile(props: TerminalTileProps) {
       data-phase={phase}
       data-focused={focused ? "true" : "false"}
       data-exited={entry.exited ? "true" : "false"}
+      data-locked={entry.locked ? "true" : undefined}
       data-ssh={entry.ssh ? "true" : undefined}
       data-web={web ? "true" : undefined}
       data-agent-tile={agent ? "true" : undefined}
@@ -1046,6 +1051,15 @@ function TerminalTile(props: TerminalTileProps) {
               title="Runs in the window's shared Docker sandbox"
             >
               SANDBOX
+            </span>
+          )}
+          {entry.locked && (
+            <span
+              class="tile-badge tile-badge-locked"
+              data-testid="tile-locked-badge"
+              title="Pane locked (read-only) — keyboard, paste & broadcast input blocked"
+            >
+              🔒
             </span>
           )}
           <AgentBadge tile={props.agentOf?.(id)} />
@@ -1409,6 +1423,12 @@ function TerminalTile(props: TerminalTileProps) {
                 data-part="tile-body"
                 data-testid="tile-body"
                 ref={hostRef}
+                onContextMenu={(e) => {
+                  if (!props.onTerminalContextMenu) return;
+                  e.preventDefault();
+                  const me = e as unknown as MouseEvent;
+                  props.onTerminalContextMenu(id, me.clientX, me.clientY);
+                }}
                 style={full
                   ? scaledBodyStyle(full, rect, focused, props.headH)
                   : undefined}

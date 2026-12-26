@@ -15,14 +15,24 @@ export interface LinkMenuItem {
   label: string;
   /** A check box item: a check mark beside it when `true`. */
   checked?: boolean;
+  /** Disabled item (not clickable, skipped by keyboard navigation). */
+  disabled?: boolean;
+  /** Destructive item styling (e.g. Close). */
+  danger?: boolean;
+  /** Render a visual separator immediately before this item. */
+  separatorBefore?: boolean;
+  /** Optional override for this item's `data-testid`. */
+  testId?: string;
+  /** Optional nested submenu items (revealed on hover or click). */
+  submenu?: LinkMenuItem[];
   run(): void;
 }
 
 export interface LinkMenuProps {
   x: number;
   y: number;
-  /** The link, shortened, as the menu's title. */
-  title: string;
+  /** The link, shortened, as the menu's title (omitted when empty). */
+  title?: string;
   items: LinkMenuItem[];
   onClose(): void;
   /** The menu's test id (default `link-menu`; its items' is `<testId>-item`). */
@@ -31,10 +41,12 @@ export interface LinkMenuProps {
 
 export function LinkMenu(props: LinkMenuProps) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const [openSub, setOpenSub] = useState<string | null>(null);
   useHtmlOverlay();
 
   useEffect(() => {
-    ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    ref.current?.querySelector<HTMLElement>("[role=menuitem]:not([disabled])")
+      ?.focus();
     const onDown = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) props.onClose();
     };
@@ -62,7 +74,9 @@ export function LinkMenu(props: LinkMenuProps) {
 
   const onKey = (e: { key: string; preventDefault(): void }) => {
     const items = [
-      ...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? []),
+      ...(ref.current?.querySelectorAll<HTMLElement>(
+        "[role=menuitem]:not([disabled])",
+      ) ?? []),
     ];
     const at = items.indexOf(document.activeElement as HTMLElement);
     if (e.key === "Escape") props.onClose();
@@ -86,29 +100,76 @@ export function LinkMenu(props: LinkMenuProps) {
       }}
       onKeyDown={onKey}
     >
-      <div class="link-menu-title" title={props.title}>{props.title}</div>
-      {props.items.map((item) => (
-        <button
-          type="button"
-          role="menuitem"
-          class="menu-item"
-          key={item.action}
-          data-testid={`${props.testId ?? "link-menu"}-item`}
-          data-action={item.action}
-          aria-checked={item.checked}
-          onClick={() => {
-            props.onClose();
-            item.run();
-          }}
-        >
-          {item.checked !== undefined && (
-            <span class="menu-check" aria-hidden="true">
-              {item.checked ? "✓" : ""}
-            </span>
-          )}
-          <span class="menu-label">{item.label}</span>
-        </button>
-      ))}
+      {props.title && (
+        <div class="link-menu-title" title={props.title}>{props.title}</div>
+      )}
+      {props.items.map((item) => {
+        const hasSub = Boolean(item.submenu && item.submenu.length > 0);
+        const subOpen = hasSub && openSub === item.action;
+        return (
+          <div
+            key={item.action}
+            class="link-menu-entry"
+            onPointerEnter={() => setOpenSub(hasSub ? item.action : null)}
+          >
+            {item.separatorBefore && <div class="menu-sep" role="separator" />}
+            <button
+              type="button"
+              role="menuitem"
+              class={`menu-item${item.danger ? " is-danger" : ""}`}
+              data-testid={item.testId ?? `${props.testId ?? "link-menu"}-item`}
+              data-action={item.action}
+              disabled={item.disabled === true}
+              aria-disabled={item.disabled === true ? "true" : undefined}
+              aria-checked={item.checked}
+              aria-haspopup={hasSub ? "menu" : undefined}
+              aria-expanded={hasSub ? subOpen : undefined}
+              onClick={() => {
+                if (item.disabled) return;
+                if (hasSub) {
+                  setOpenSub((
+                    cur,
+                  ) => (cur === item.action ? null : item.action));
+                  return;
+                }
+                props.onClose();
+                item.run();
+              }}
+            >
+              {item.checked !== undefined && (
+                <span class="menu-check" aria-hidden="true">
+                  {item.checked ? "✓" : ""}
+                </span>
+              )}
+              <span class="menu-label">{item.label}</span>
+              {hasSub && <span class="menu-caret" aria-hidden="true">▸</span>}
+            </button>
+            {subOpen && item.submenu && (
+              <div class="link-menu-sub" role="menu">
+                {item.submenu.map((sub) => (
+                  <button
+                    key={sub.action}
+                    type="button"
+                    role="menuitem"
+                    class={`menu-item${sub.danger ? " is-danger" : ""}`}
+                    data-testid={sub.testId ??
+                      `${props.testId ?? "link-menu"}-item`}
+                    data-action={sub.action}
+                    disabled={sub.disabled === true}
+                    onClick={() => {
+                      if (sub.disabled) return;
+                      props.onClose();
+                      sub.run();
+                    }}
+                  >
+                    <span class="menu-label">{sub.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
   const host = typeof document !== "undefined" ? document.body : null;

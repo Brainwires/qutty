@@ -55,6 +55,23 @@ import type {
 import { type ScmView, useScm } from "./use-scm.ts";
 import type { WorktreeMark } from "../lib/scm/worktrees.ts";
 import { type DiffTarget, DiffView, type HunkAction } from "./scm-diff.tsx";
+import { PopupMenu } from "./web-menu.tsx";
+import {
+  buildTextareaClipboardCallbacks,
+  buildTextContextMenuEntries,
+  tryNativeTextareaInsert,
+} from "./text-context-menu.ts";
+import {
+  applyTextTransform,
+  TEXT_TRANSFORMS,
+  type TextTransformId,
+} from "../lib/text-transforms.ts";
+import {
+  cleanWritingToolResult,
+  replaceTextRange,
+  WRITING_TOOLS,
+  type WritingToolKind,
+} from "../lib/editor/writing-tools.ts";
 import {
   HistoryList,
   Section,
@@ -98,6 +115,8 @@ export interface ScmTileHooks {
   launchPrReview?: (root: string, prNumber: number, prompt: string) => void;
   /** Quote a diff hunk/selection into the active Coding tile composer. */
   onQuoteToAgent?: (quote: string) => void;
+  /** Run an AI writing tool (proofread / rewrite) on commit message text. */
+  writingTool?: (kind: WritingToolKind, text: string) => Promise<string>;
   /** Settings → Source Control → Worktree folder (empty: beside the repository). */
   worktreeFolder: string;
 }
@@ -387,6 +406,20 @@ function Panel(props: {
   const [message, setMessage] = useState("");
   const [amend, setAmend] = useState(false);
   const [menu, setMenu] = useState<"commit" | "branch" | null>(null);
+  const commitBoxRef = useRef<HTMLTextAreaElement | null>(null);
+  const messageRef = useRef(message);
+  messageRef.current = message;
+  const [commitContextMenu, setCommitContextMenu] = useState<
+    {
+      x: number;
+      y: number;
+      start: number;
+      end: number;
+      selectedText: string;
+    } | null
+  >(null);
+  const [writingBusy, setWritingBusy] = useState<WritingToolKind | null>(null);
+  const [commitNotice, setCommitNotice] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [target, setTarget] = useState<DiffTarget | null>(null);
   const [diff, setDiff] = useState<{ file: DiffFile | null; message?: string }>(
@@ -657,7 +690,107 @@ function Panel(props: {
     if (ok) {
       setMessage("");
       setAmend(false);
+      setCommitNotice(null);
     }
+  };
+
+  const applyCommitReplacement = (
+    start: number,
+    end: number,
+    replacement: string,
+  ) => {
+    const el = commitBoxRef.current;
+    const replaced = replaceTextRange(
+      messageRef.current,
+      start,
+      end,
+      replacement,
+    );
+    if (
+      el &&
+      tryNativeTextareaInsert(el, start, end, replacement, replaced.text)
+    ) {
+      setMessage(replaced.text);
+      queueMicrotask(() => {
+        el.setSelectionRange(replaced.start, replaced.end);
+      });
+      return;
+    }
+    setMessage(replaced.text);
+    if (el) {
+      queueMicrotask(() => {
+        el.focus();
+        el.setSelectionRange(replaced.start, replaced.end);
+      });
+    }
+  };
+
+  const runCommitWritingTool = async (
+    kind: WritingToolKind,
+    range?: { start: number; end: number },
+  ) => {
+    if (!hooks.writingTool || writingBusy !== null) return;
+    const current = messageRef.current;
+    const el = commitBoxRef.current;
+    let start = 0;
+    let end = current.length;
+    if (range && range.end > range.start) {
+      start = range.start;
+      end = range.end;
+    } else if (el && el.selectionEnd > el.selectionStart) {
+      start = el.selectionStart;
+      end = el.selectionEnd;
+    }
+    const targetText = current.slice(start, end);
+    if (!targetText.trim()) return;
+    const toolLabel = WRITING_TOOLS.find((w) => w.kind === kind)?.label ?? kind;
+    setWritingBusy(kind);
+    setCommitNotice(`${toolLabel}…`);
+    try {
+      const raw = await hooks.writingTool(kind, targetText);
+      if (messageRef.current !== current) {
+        setCommitNotice("Skipped writing tool result (message changed)");
+        return;
+      }
+      const cleaned = cleanWritingToolResult(raw, targetText);
+      if (!cleaned) {
+        setCommitNotice(`${toolLabel} returned no changes`);
+        return;
+      }
+      applyCommitReplacement(start, end, cleaned);
+      setCommitNotice(`${toolLabel} applied`);
+    } catch (err) {
+      setCommitNotice(
+        `${toolLabel} failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    } finally {
+      setWritingBusy(null);
+    }
+  };
+
+  const runCommitTransform = (
+    id: TextTransformId,
+    start: number,
+    end: number,
+    selectedText: string,
+  ) => {
+    const res = applyTextTransform(id, selectedText);
+    const label = TEXT_TRANSFORMS.find((t) => t.id === id)?.label ?? id;
+    if (!res.ok) {
+      setCommitNotice(`${label} failed: ${res.error}`);
+      const el = commitBoxRef.current;
+      if (el) {
+        queueMicrotask(() => {
+          el.focus();
+          el.setSelectionRange(start, end);
+        });
+      }
+      return;
+    }
+    applyCommitReplacement(start, end, res.output);
+    setCommitNotice(`${label} applied`);
   };
   const tryCommit = (mode: "staged" | "all") => {
     setMenu(null);
@@ -950,6 +1083,7 @@ function Panel(props: {
         <div class="scm-list" data-testid="scm-list">
           <div class="scm-commit-box">
             <textarea
+              ref={commitBoxRef}
               class="scm-message"
               data-testid="scm-message"
               data-commit-box
@@ -958,8 +1092,23 @@ function Panel(props: {
                 hooks.platform === "mac" ? "⌘↩" : "Ctrl+Enter"
               } to commit${branch?.head ? ` on "${branch.head}"` : ""})`}
               value={message}
-              onInput={(e) =>
-                setMessage((e.target as HTMLTextAreaElement).value)}
+              onInput={(e) => {
+                setMessage((e.target as HTMLTextAreaElement).value);
+                if (commitNotice) setCommitNotice(null);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                const el = e.currentTarget as HTMLTextAreaElement;
+                const start = Math.min(el.selectionStart, el.selectionEnd);
+                const end = Math.max(el.selectionStart, el.selectionEnd);
+                setCommitContextMenu({
+                  x: e.clientX,
+                  y: e.clientY,
+                  start,
+                  end,
+                  selectedText: el.value.slice(start, end),
+                });
+              }}
               onKeyDown={(e) => {
                 const mod = hooks.platform === "mac" ? e.metaKey : e.ctrlKey;
                 if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey) {
@@ -968,6 +1117,35 @@ function Panel(props: {
                 }
               }}
             />
+            {(hooks.writingTool || commitNotice) && (
+              <div class="scm-commit-tools">
+                {hooks.writingTool && (
+                  <button
+                    type="button"
+                    class="scm-link-btn scm-commit-proofread"
+                    data-testid="scm-proofread"
+                    disabled={busy || writingBusy !== null || !message.trim()}
+                    title="Proofread selected text (or full commit message) with AI"
+                    onClick={() => void runCommitWritingTool("proofread")}
+                  >
+                    {writingBusy === "proofread"
+                      ? "Proofreading…"
+                      : writingBusy !== null
+                      ? "Rewriting…"
+                      : "✦ Proofread"}
+                  </button>
+                )}
+                {commitNotice && (
+                  <span
+                    class="scm-commit-notice"
+                    data-testid="scm-commit-notice"
+                    role="status"
+                  >
+                    {commitNotice}
+                  </span>
+                )}
+              </div>
+            )}
             <div class="scm-commit-row">
               <button
                 type="button"
@@ -1306,11 +1484,13 @@ function Panel(props: {
             <StashForm
               busy={busy}
               onStash={(m, untracked) =>
-                void view.act(() => client.stashPush({
-                  root,
-                  message: m,
-                  ...(untracked ? { untracked } : {}),
-                }))}
+                void view.act(() =>
+                  client.stashPush({
+                    root,
+                    message: m,
+                    ...(untracked ? { untracked } : {}),
+                  })
+                )}
             />
             <StashList
               stashes={view.data.stashes}
@@ -1764,6 +1944,56 @@ function Panel(props: {
           />
         )}
       </div>
+      {commitContextMenu && (
+        <PopupMenu
+          at={{ x: commitContextMenu.x, y: commitContextMenu.y }}
+          entries={buildTextContextMenuEntries({
+            selectedText: commitContextMenu.selectedText,
+            hasText: message.length > 0,
+            allowWholeTextWriting: true,
+            aiDisabledReason: hooks.writingTool
+              ? null
+              : "Editor AI is off — enable it in Settings → Editor",
+            ...(writingBusy !== null
+              ? { aiHint: "Running…" }
+              : !hooks.writingTool
+              ? { aiHint: "AI Off" }
+              : {}),
+            writingBusy: writingBusy !== null,
+            ...buildTextareaClipboardCallbacks({
+              getEl: () => commitBoxRef.current,
+              start: commitContextMenu.start,
+              end: commitContextMenu.end,
+              selectedText: commitContextMenu.selectedText,
+              onReplace: applyCommitReplacement,
+              onPasteUnavailable: () =>
+                setCommitNotice(
+                  "Clipboard paste unavailable — use ⌘V / Ctrl+V",
+                ),
+            }),
+            onWritingTool: (kind) =>
+              void runCommitWritingTool(
+                kind,
+                commitContextMenu.selectedText.length > 0
+                  ? {
+                    start: commitContextMenu.start,
+                    end: commitContextMenu.end,
+                  }
+                  : undefined,
+              ),
+            onTransform: (id) =>
+              runCommitTransform(
+                id,
+                commitContextMenu.start,
+                commitContextMenu.end,
+                commitContextMenu.selectedText,
+              ),
+          })}
+          label="Commit message context menu"
+          testid="scm-commit-context-menu"
+          onClose={() => setCommitContextMenu(null)}
+        />
+      )}
     </div>
   );
 }
