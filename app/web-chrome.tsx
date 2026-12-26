@@ -1601,39 +1601,45 @@ function PageContextMenu(props: { view: WebTileView }) {
       );
     });
   }
-  sep();
-  item("back", "Back", view.back, !view.canGoBack);
-  item("forward", "Forward", view.forward, !view.canGoForward);
-  item("reload", "Reload", view.reload);
-  sep();
-  item("bookmark", "Bookmark this page…", () => view.setStarOpen(true));
-  if (view.can.find) item("find", "Find in Page…", view.openFind);
-  if (view.annotateScreenshot) {
-    item(
-      "annotate-screenshot",
-      "Annotate Screenshot…",
-      view.annotateScreenshot,
-    );
+  if (!m.video) {
+    sep();
+    item("back", "Back", view.back, !view.canGoBack);
+    item("forward", "Forward", view.forward, !view.canGoForward);
+    item("reload", "Reload", view.reload);
+    sep();
+    item("bookmark", "Bookmark this page…", () => view.setStarOpen(true));
+    if (view.can.find) item("find", "Find in Page…", view.openFind);
+    if (view.annotateScreenshot) {
+      item(
+        "annotate-screenshot",
+        "Annotate Screenshot…",
+        view.annotateScreenshot,
+      );
+    }
+    if (view.can.evaluate && view.embeddable) {
+      item(
+        "design-mode",
+        view.designMode.kind !== "off"
+          ? "Exit Design Mode"
+          : "Design Mode (Pick Element)",
+        view.toggleDesignMode,
+      );
+    }
+    if (view.can.printToPdf) {
+      item("save-pdf", "Save Page as PDF…", view.savePdf);
+    }
+    if (view.can.print) item("print", "Print…", view.print);
+    item("share-copy-md", "Copy Markdown Link", view.copyMarkdownLink);
+    item("share-email", "Email Link…", view.emailPage);
+    if (view.shareNative) item("share-native", "Share…", view.shareNative);
   }
-  if (view.can.evaluate && view.embeddable) {
-    item(
-      "design-mode",
-      view.designMode.kind !== "off"
-        ? "Exit Design Mode"
-        : "Design Mode (Pick Element)",
-      view.toggleDesignMode,
-    );
-  }
-  if (view.can.printToPdf) {
-    item("save-pdf", "Save Page as PDF…", view.savePdf);
-  }
-  if (view.can.print) item("print", "Print…", view.print);
-  item("share-copy-md", "Copy Markdown Link", view.copyMarkdownLink);
-  item("share-email", "Email Link…", view.emailPage);
-  if (view.shareNative) item("share-native", "Share…", view.shareNative);
   if (view.can.devTools) {
     sep();
     item("inspect", "Inspect Element", view.devTools);
+  }
+  // Never leave a trailing separator if e.g. devTools is hidden.
+  if (entries.length && entries[entries.length - 1].kind === "sep") {
+    entries.pop();
   }
   return (
     <PopupMenu

@@ -73,6 +73,10 @@ Deno.test("styles.css: .menu-item uses primary --text foreground and .menu.web-m
     webMenuBlock.includes("100vh"),
     ".menu.web-menu should bound max-height to the viewport",
   );
+  assert(
+    !webMenuBlock.includes("560px"),
+    ".menu.web-menu must not impose an arbitrary 560px cap that forces scrollbars on tall screens",
+  );
   const floatingMenuBlock =
     /\.floating-popup-menu\s+\.menu\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert(
