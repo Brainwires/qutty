@@ -175,13 +175,39 @@ qutty config migrate
 qutty config migrate --apply
 \`\`\`
 
-## 3. Remote Process Takeover & Tailscale Peers
+## 3. Universal Agent Status Protocol (\`OSC 7501\` & \`qutty-ctl status\`)
+
+Any custom agent, script, CI loop, SSH session, or Docker sandbox can report live status directly into Qutty's tile badge, Agents panel, Escalation Inbox, Dock badge, Companion reactions, and OS notifications without any adapter or socket wiring:
+
+\`\`\`bash
+# Using the installed qutty-ctl helper (writes to /dev/tty so it works inside subshells, SSH, and Docker)
+qutty-ctl status working "Indexing repository"
+qutty-ctl status blocked "Approve production deploy?"
+qutty-ctl status done "All 42 tests passed"
+qutty-ctl status idle
+
+# Or emit the raw OSC 7501 escape sequence directly from any language (BEL or ST terminator)
+printf '\\033]7501;working;Running migration\\007'
+printf '\\033]7501;blocked;Waiting for API token\\033\\\\'
+printf '\\033]7501;done;Migration complete\\007'
+printf '\\033]7501;idle\\007'
+\`\`\`
+
+Canonical states (case-insensitive):
+- \`working\` (aliases: \`busy\`, \`running\`) — marks the tile busy and shows the optional message (sanitized, up to 160 chars).
+- \`blocked\` (aliases: \`waiting\`, \`needs_input\`, \`needs-input\`, \`permission\`, \`input\`) — surfaces in the Agents panel, Escalation Inbox, Dock badge, and OS notifications.
+- \`done\` (aliases: \`complete\`, \`completed\`, \`finished\`) — marks the turn finished with attention and triggers Companion reactions.
+- \`idle\` (aliases: \`clear\`, \`reset\`) — clears explicit OSC status and returns to normal detection.
+
+Explicit \`OSC 7501\` status takes precedence over heuristic screen detection and automatically clears stale \`working\`/\`blocked\` states when the shell command finishes (\`OSC 133;D\`) or the PTY exits.
+
+## 4. Remote Process Takeover & Tailscale Peers
 
 - Qutty discovers Tailscale peers automatically (\`tailscale status --json\`) alongside \`~/.ssh/config\` aliases.
 - Users can take over or co-view live \`ptyd\`, \`tmux\`, and \`screen\` processes over OpenSSH \`-W\` Unix-socket tunneling without killing the remote process on detach.
 - Never bypass user permissions or run destructive commands on remote hosts without explicit confirmation.
 
-## 4. Refreshing This Skill
+## 5. Refreshing This Skill
 
 \`\`\`bash
 qutty skill setup

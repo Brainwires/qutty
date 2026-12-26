@@ -226,6 +226,7 @@ import {
 } from "../lib/agent/triage.ts";
 import {
   collectAttentionTiles,
+  mergeOscTerminalSummaries,
   nextAttentionTile,
 } from "../lib/agent/jump-bar.ts";
 import { GlobalTranscriptSearchModal } from "./agent-timeline.tsx";
@@ -2546,9 +2547,18 @@ function WorkspaceView() {
     return () => clearInterval(timer);
   }, []);
 
+  const allAgentSummaries = useMemo(
+    () =>
+      mergeOscTerminalSummaries(
+        agentTiles.summaries,
+        state.terminals,
+        hubTileOf,
+      ),
+    [agentTiles.summaries, state.terminals, hubTileOf],
+  );
   const rawAttentionTiles = useMemo(
-    () => collectAttentionTiles(agentTiles.summaries, state.focusedId),
-    [agentTiles.summaries, state.focusedId],
+    () => collectAttentionTiles(allAgentSummaries, state.focusedId),
+    [allAgentSummaries, state.focusedId],
   );
   const attentionTiles = useMemo(() => {
     const now = Date.now();
@@ -2560,7 +2570,7 @@ function WorkspaceView() {
 
   const escalationItems = useMemo<EscalationItem[]>(() => {
     const out: EscalationItem[] = [];
-    for (const s of agentTiles.summaries) {
+    for (const s of allAgentSummaries) {
       if (s.group !== "needs" && s.group !== "review") continue;
       const eid = `${s.id}:${s.group}:${s.detail}`;
       if (dismissedEscalations.has(eid)) continue;
@@ -2576,7 +2586,7 @@ function WorkspaceView() {
       });
     }
     return out;
-  }, [agentTiles.summaries, dismissedEscalations]);
+  }, [allAgentSummaries, dismissedEscalations]);
 
   const barState = useMemo(
     () =>
@@ -5896,7 +5906,7 @@ function WorkspaceView() {
             )}
             {state.worktree && <WorktreeBadge mark={state.worktree} />}
             <AgentsMenu
-              agents={agentTiles.summaries}
+              agents={allAgentSummaries}
               nameOf={(id) =>
                 state.terminals.find((t) => t.id === id)?.title ?? id}
               onFocus={focusTerminal}

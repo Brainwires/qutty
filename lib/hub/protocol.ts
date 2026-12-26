@@ -7,6 +7,11 @@
  * @module
  */
 
+import type {
+  OscAgentStatus,
+  OscAgentStatusState,
+} from "../terminal-protocols.ts";
+
 /** What a tile's agent is doing, as its hooks (or `set_status`) report it. */
 export type TileStatus = "busy" | "idle" | "waiting";
 
@@ -60,6 +65,11 @@ export interface TileInfo {
   sandbox?: boolean;
   /** How its last `set_status` went ("build failed"), until its status changes again. */
   note?: string;
+  /**
+   * Explicit status set via Universal `OSC 7501` (`working | blocked | done`), cleared on `idle`,
+   * `OSC 133;D`, or PTY exit.
+   */
+  oscStatus?: OscAgentStatusState;
   /** Messages waiting for this tile (not yet handed to it). */
   unread: number;
   /**
@@ -96,6 +106,8 @@ export interface AgentDetectionInfo {
   };
   /** A hook of the current agent has fired: the hooks own the status. */
   hooked: boolean;
+  /** Active explicit `OSC 7501` status overriding heuristic screen detection, if any. */
+  oscStatus?: OscAgentStatus;
   /** The hub status now. */
   status?: TileStatus;
   /** User manifests that were refused, and why. */

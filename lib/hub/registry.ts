@@ -14,6 +14,7 @@ import {
   type TileStatus,
   USER,
 } from "./protocol.ts";
+import type { OscAgentStatusState } from "../terminal-protocols.ts";
 import type { TileWorktree } from "../scm/worktree-info.ts";
 
 /** The longest name `set_name` accepts. */
@@ -175,23 +176,45 @@ export class Registry {
   }
 
   /**
-   * A new status; `note` (from `set_status`) says how it went, and any other change clears it. A
-   * resumed agent that gets busy is no longer "resumed".
+   * A new status; `note` (from `set_status` or `OSC 7501`) says how it went, and any other change
+   * clears it. A resumed agent that gets busy is no longer "resumed".
    */
-  setStatus(id: string, status: TileStatus, note?: string): void {
+  setStatus(
+    id: string,
+    status: TileStatus,
+    note?: string,
+    opts?: { attention?: boolean; oscStatus?: OscAgentStatusState | null },
+  ): void {
     const tile = this.#tiles.get(id);
-    if (!tile || (tile.status === status && tile.note === note)) return;
-    const was = tile.status;
+    if (!tile) return;
+    const nextOsc = opts?.oscStatus === undefined
+      ? tile.oscStatus
+      : opts.oscStatus === null
+      ? undefined
+      : opts.oscStatus;
+    const nextAttention = opts?.attention !== undefined
+      ? opts.attention
+      : status === "busy"
+      ? false
+      : tile.status === "busy" && status === "idle" && Boolean(tile.harness)
+      ? true
+      : tile.attention === true;
+    if (
+      tile.status === status &&
+      tile.note === note &&
+      (tile.attention === true) === nextAttention &&
+      tile.oscStatus === nextOsc
+    ) {
+      return;
+    }
     tile.status = status;
     if (note === undefined) delete tile.note;
     else tile.note = note;
-    if (status === "busy") {
-      delete tile.resumed;
-      delete tile.attention;
-    } else if (was === "busy" && status === "idle" && tile.harness) {
-      // An agent's turn finished: it waits at its prompt until the user looks.
-      tile.attention = true;
-    }
+    if (status === "busy") delete tile.resumed;
+    if (nextAttention) tile.attention = true;
+    else delete tile.attention;
+    if (nextOsc === undefined) delete tile.oscStatus;
+    else tile.oscStatus = nextOsc;
     this.#onChange();
   }
 
@@ -200,7 +223,14 @@ export class Registry {
    * has seen it (`false`: the page's `seen`).
    */
   setAttention(id: string, on: boolean): void {
-    this.#flag(id, "attention", on);
+    const tile = this.#tiles.get(id);
+    if (!tile) return;
+    const clearDoneOsc = !on && tile.oscStatus === "done";
+    if ((tile.attention === true) === on && !clearDoneOsc) return;
+    if (on) tile.attention = true;
+    else delete tile.attention;
+    if (clearDoneOsc) delete tile.oscStatus;
+    this.#onChange();
   }
 
   /** Mark the tile's agent as resumed after a restart, or not. */

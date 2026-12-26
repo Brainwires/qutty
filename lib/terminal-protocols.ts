@@ -17,6 +17,8 @@
  * @module
  */
 
+import { parseOsc133 } from "./shell-marks.ts";
+
 // ---------------------------------------------------------------------------------------------
 // Synchronized Output (DEC Private Mode 2026)
 // ---------------------------------------------------------------------------------------------
@@ -614,4 +616,375 @@ export function parseOsc52(data: string): Osc52Action | null {
 export function formatOsc52Reply(selection: string, text: string): string {
   const sel = /^[cps0-7]+$/.test(selection) ? selection : "c";
   return `\x1b]52;${sel};${encodeBase64Utf8(text)}\x1b\\`;
+}
+
+// ---- Universal OSC 7501 Agent Status Protocol (Herdr-compatible + Qutty extensions) ----------
+
+/** OSC code for universal agent status reporting (`ESC ] 7501 ; <state> [ ; <message> ] BEL|ST`). */
+export const OSC_AGENT_STATUS_CODE = 7501;
+
+/** Maximum sanitized message length kept for an `OSC 7501` status update. */
+export const OSC_AGENT_STATUS_MAX_MESSAGE = 160;
+
+/** Default bounded payload cap (chars) on an unterminated/oversized OSC 7501/133 sequence. */
+const DEFAULT_OSC_MAX_PAYLOAD = 2048;
+
+/** Canonical `OSC 7501` agent status states. */
+export type OscAgentStatusState = "working" | "blocked" | "done" | "idle";
+
+/** Parsed `OSC 7501` status payload. */
+export interface OscAgentStatus {
+  readonly state: OscAgentStatusState;
+  readonly message?: string;
+}
+
+/** Events extracted by {@linkcode OscAgentStatusParser} from a PTY output stream. */
+export type OscAgentStatusStreamEvent =
+  | { readonly kind: "status"; readonly status: OscAgentStatus }
+  | { readonly kind: "command_done"; readonly exitCode: number | null };
+
+/** Discriminated-union internal state of {@linkcode OscAgentStatusParser}. */
+export type OscAgentStatusParserState =
+  | { readonly kind: "ground" }
+  | { readonly kind: "esc" }
+  | { readonly kind: "osc_code"; readonly buf: string }
+  | {
+    readonly kind: "osc_payload";
+    readonly code: 7501 | 133;
+    readonly payload: string;
+    readonly sawEsc: boolean;
+  }
+  | {
+    readonly kind: "osc_overflow";
+    readonly code: 7501 | 133;
+    readonly sawEsc: boolean;
+  };
+
+/** Output of feeding a chunk into {@linkcode OscAgentStatusParser}. */
+export interface OscAgentStatusWriteResult {
+  /** Input text with `OSC 7501` sequences stripped and all other sequences (including `OSC 133`) preserved. */
+  readonly clean: string;
+  /** `OSC 7501` status updates and `OSC 133;D` command-done signals extracted from the chunk, in order. */
+  readonly events: readonly OscAgentStatusStreamEvent[];
+}
+
+const OSC_AGENT_STATUS_ALIASES: Readonly<Record<string, OscAgentStatusState>> =
+  {
+    working: "working",
+    busy: "working",
+    running: "working",
+    blocked: "blocked",
+    waiting: "blocked",
+    needs_input: "blocked",
+    "needs-input": "blocked",
+    permission: "blocked",
+    input: "blocked",
+    done: "done",
+    complete: "done",
+    completed: "done",
+    finished: "done",
+    idle: "idle",
+    clear: "idle",
+    reset: "idle",
+  };
+
+/** Normalize a raw `OSC 7501` state token (case-insensitive, trimmed) to its canonical state. */
+export function normalizeOscAgentStatusState(
+  raw: string,
+): OscAgentStatusState | null {
+  const key = raw.trim().toLowerCase();
+  if (!key || !Object.hasOwn(OSC_AGENT_STATUS_ALIASES, key)) return null;
+  return OSC_AGENT_STATUS_ALIASES[key];
+}
+
+/**
+ * Sanitize an optional `OSC 7501` status message: strips C0/DEL/C1 control characters
+ * (converting tabs/newlines into spaces), collapses runs of whitespace, trims, and caps length
+ * at `maxLen` without splitting surrogate pairs.
+ */
+export function sanitizeOscAgentStatusMessage(
+  raw: string,
+  maxLen = OSC_AGENT_STATUS_MAX_MESSAGE,
+): string | undefined {
+  let out = "";
+  let prevSpace = false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    if (c === 0x09 || c === 0x0a || c === 0x0d || c === 0x20) {
+      if (out.length > 0 && !prevSpace) {
+        out += " ";
+        prevSpace = true;
+      }
+      continue;
+    }
+    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) {
+      continue;
+    }
+    out += raw[i];
+    prevSpace = false;
+    if (out.length >= maxLen + 2) break;
+  }
+  let trimmed = out.trim();
+  if (trimmed.length > maxLen) {
+    trimmed = trimmed.slice(0, maxLen);
+    // Avoid leaving an unpaired trailing high surrogate.
+    const last = trimmed.charCodeAt(trimmed.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+      trimmed = trimmed.slice(0, -1);
+    }
+    trimmed = trimmed.trimEnd();
+  }
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** Parse an `OSC 7501` payload (the text after `7501;`): `<state>[;<message>]`. */
+export function parseOsc7501(data: string): OscAgentStatus | null {
+  if (!data) return null;
+  const sep = data.indexOf(";");
+  const rawState = sep >= 0 ? data.slice(0, sep) : data;
+  const state = normalizeOscAgentStatusState(rawState);
+  if (!state) return null;
+  const message = sep >= 0
+    ? sanitizeOscAgentStatusMessage(data.slice(sep + 1))
+    : undefined;
+  return message !== undefined ? { state, message } : { state };
+}
+
+/** Format a canonical `OSC 7501` escape sequence (`ESC ] 7501 ; <state> [ ; <msg> ] BEL`). */
+export function formatOsc7501(
+  state: string,
+  message?: string,
+): string | null {
+  const canonical = normalizeOscAgentStatusState(state);
+  if (!canonical) return null;
+  const msg = message !== undefined
+    ? sanitizeOscAgentStatusMessage(message)
+    : undefined;
+  return msg
+    ? `\x1b]${OSC_AGENT_STATUS_CODE};${canonical};${msg}\x07`
+    : `\x1b]${OSC_AGENT_STATUS_CODE};${canonical}\x07`;
+}
+
+/** Whether `digits` is a prefix of `"7501"` or `"133"`. */
+function isTrackedOscPrefix(digits: string): boolean {
+  return "7501".startsWith(digits) || "133".startsWith(digits);
+}
+
+/**
+ * Chunk-safe streaming parser for Universal `OSC 7501` Agent Status sequences and `OSC 133;D`
+ * shell command-finished marks.
+ *
+ * - Handles sequences split across arbitrary character or UTF-8 byte chunk boundaries.
+ * - Strips `OSC 7501` sequences from the returned `clean` string while preserving `OSC 133` and
+ *   all other escape sequences verbatim.
+ * - Bounds internal buffering on malformed/unterminated OSC payloads to `maxPayloadChars` so
+ *   pathological output cannot cause unbounded memory growth.
+ */
+export class OscAgentStatusParser {
+  #state: OscAgentStatusParserState = { kind: "ground" };
+  #maxPayloadChars: number;
+  #decoder = new TextDecoder("utf-8", { fatal: false });
+
+  constructor(opts?: { maxPayloadChars?: number }) {
+    this.#maxPayloadChars = Math.max(
+      16,
+      opts?.maxPayloadChars ?? DEFAULT_OSC_MAX_PAYLOAD,
+    );
+  }
+
+  /** Current discriminated-union parser state. */
+  get state(): OscAgentStatusParserState {
+    return this.#state;
+  }
+
+  /** Reset parser and UTF-8 streaming decoder state (e.g. on terminal reset). */
+  reset(): void {
+    this.#state = { kind: "ground" };
+    this.#decoder = new TextDecoder("utf-8", { fatal: false });
+  }
+
+  /** Feed raw UTF-8 bytes incrementally (handles multi-byte characters split across chunks). */
+  writeBytes(chunk: Uint8Array): OscAgentStatusWriteResult {
+    if (chunk.length === 0) return { clean: "", events: [] };
+    const text = this.#decoder.decode(chunk, { stream: true });
+    return text ? this.write(text) : { clean: "", events: [] };
+  }
+
+  /** Feed a PTY text chunk; returns stripped text and any extracted status/command-done events. */
+  write(chunk: string): OscAgentStatusWriteResult {
+    if (!chunk) return { clean: "", events: [] };
+    let clean = "";
+    const events: OscAgentStatusStreamEvent[] = [];
+    let i = 0;
+    const len = chunk.length;
+
+    while (i < len) {
+      const s = this.#state;
+      switch (s.kind) {
+        case "ground": {
+          const esc = chunk.indexOf("\x1b", i);
+          if (esc < 0) {
+            clean += chunk.slice(i);
+            return { clean, events };
+          }
+          if (esc > i) clean += chunk.slice(i, esc);
+          this.#state = { kind: "esc" };
+          i = esc + 1;
+          break;
+        }
+
+        case "esc": {
+          const ch = chunk[i++];
+          if (ch === "]") {
+            this.#state = { kind: "osc_code", buf: "" };
+          } else if (ch === "\x1b") {
+            clean += "\x1b";
+          } else {
+            clean += `\x1b${ch}`;
+            this.#state = { kind: "ground" };
+          }
+          break;
+        }
+
+        case "osc_code": {
+          const ch = chunk[i++];
+          if (ch >= "0" && ch <= "9") {
+            const nextBuf = s.buf + ch;
+            if (isTrackedOscPrefix(nextBuf)) {
+              this.#state = { kind: "osc_code", buf: nextBuf };
+            } else {
+              clean += `\x1b]${nextBuf}`;
+              this.#state = { kind: "ground" };
+            }
+          } else if (ch === ";") {
+            if (s.buf === "7501") {
+              this.#state = {
+                kind: "osc_payload",
+                code: 7501,
+                payload: "",
+                sawEsc: false,
+              };
+            } else if (s.buf === "133") {
+              clean += "\x1b]133;";
+              this.#state = {
+                kind: "osc_payload",
+                code: 133,
+                payload: "",
+                sawEsc: false,
+              };
+            } else {
+              clean += `\x1b]${s.buf};`;
+              this.#state = { kind: "ground" };
+            }
+          } else if (ch === "\x1b") {
+            clean += `\x1b]${s.buf}`;
+            this.#state = { kind: "esc" };
+          } else {
+            clean += `\x1b]${s.buf}${ch}`;
+            this.#state = { kind: "ground" };
+          }
+          break;
+        }
+
+        case "osc_payload": {
+          const ch = chunk[i++];
+          if (s.sawEsc) {
+            if (ch === "\\") {
+              if (s.code === 133) clean += "\x1b\\";
+              this.#finishPayload(s.code, s.payload, events);
+              this.#state = { kind: "ground" };
+            } else if (ch === "]") {
+              if (s.code === 133) clean += "\x1b";
+              this.#state = { kind: "osc_code", buf: "" };
+            } else if (ch === "\x1b") {
+              if (s.code === 133) clean += "\x1b";
+              this.#state = { kind: "esc" };
+            } else {
+              clean += `\x1b${ch}`;
+              this.#state = { kind: "ground" };
+            }
+            break;
+          }
+
+          if (ch === "\x07" || ch === "\x9c") {
+            if (s.code === 133) clean += ch;
+            this.#finishPayload(s.code, s.payload, events);
+            this.#state = { kind: "ground" };
+          } else if (ch === "\x1b") {
+            this.#state = { ...s, sawEsc: true };
+          } else if (ch === "\x18" || ch === "\x1a") {
+            if (s.code === 133) clean += ch;
+            this.#state = { kind: "ground" };
+          } else {
+            if (s.code === 133) clean += ch;
+            if (s.payload.length + 1 > this.#maxPayloadChars) {
+              // Bounded buffer cap hit: discard payload to prevent OOM.
+              this.#state = {
+                kind: "osc_overflow",
+                code: s.code,
+                sawEsc: false,
+              };
+            } else {
+              this.#state = { ...s, payload: s.payload + ch };
+            }
+          }
+          break;
+        }
+
+        case "osc_overflow": {
+          const ch = chunk[i++];
+          if (s.sawEsc) {
+            if (ch === "\\") {
+              if (s.code === 133) clean += "\x1b\\";
+              this.#state = { kind: "ground" };
+            } else if (ch === "]") {
+              if (s.code === 133) clean += "\x1b";
+              this.#state = { kind: "osc_code", buf: "" };
+            } else if (ch === "\x1b") {
+              if (s.code === 133) clean += "\x1b";
+              this.#state = { kind: "esc" };
+            } else {
+              clean += `\x1b${ch}`;
+              this.#state = { kind: "ground" };
+            }
+            break;
+          }
+
+          if (
+            ch === "\x07" || ch === "\x9c" || ch === "\x18" || ch === "\x1a"
+          ) {
+            if (s.code === 133) clean += ch;
+            this.#state = { kind: "ground" };
+          } else if (ch === "\x1b") {
+            this.#state = { ...s, sawEsc: true };
+          } else if (s.code === 7501 && (ch === "\n" || ch === "\r")) {
+            // Recover from an unterminated oversized OSC 7501 on line break.
+            clean += ch;
+            this.#state = { kind: "ground" };
+          } else if (s.code === 133) {
+            clean += ch;
+          }
+          break;
+        }
+      }
+    }
+
+    return { clean, events };
+  }
+
+  #finishPayload(
+    code: 7501 | 133,
+    payload: string,
+    events: OscAgentStatusStreamEvent[],
+  ): void {
+    if (code === 7501) {
+      const status = parseOsc7501(payload);
+      if (status) events.push({ kind: "status", status });
+      return;
+    }
+    const mark = parseOsc133(payload);
+    if (mark?.kind === "done") {
+      events.push({ kind: "command_done", exitCode: mark.exitCode });
+    }
+  }
 }

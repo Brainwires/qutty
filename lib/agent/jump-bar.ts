@@ -9,6 +9,9 @@
  */
 
 import type { AgentSummary } from "../../app/use-agents.ts";
+import { type AgentHarness, HARNESS_COLORS } from "./avatar.ts";
+import type { AgentGroup } from "./tile.ts";
+import type { TileInfo } from "../hub/protocol.ts";
 
 export type AttentionKind = "asking" | "finished";
 
@@ -62,4 +65,52 @@ export function nextAttentionTile(
   const idx = items.findIndex((i) => i.id === focusedId);
   if (idx < 0) return items[0];
   return items[(idx + 1) % items.length];
+}
+
+/**
+ * Merge non-chat terminal tiles reporting explicit Universal `OSC 7501` status into the
+ * workspace's agent summaries so custom scripts/agents surface in the Agents panel,
+ * Escalation Inbox, and Attention Jump Bar with zero adapter code.
+ */
+export function mergeOscTerminalSummaries(
+  codingSummaries: readonly AgentSummary[],
+  terminals: readonly { id: string; title: string; chat?: unknown }[],
+  hubTileOf: (id: string) => TileInfo | undefined,
+): AgentSummary[] {
+  const existing = new Set(codingSummaries.map((s) => s.id));
+  const extra: AgentSummary[] = [];
+  for (const t of terminals) {
+    if (t.chat || existing.has(t.id)) continue;
+    const hub = hubTileOf(t.id);
+    if (!hub || !hub.oscStatus) continue;
+    let group: AgentGroup;
+    let fallbackDetail: string;
+    if (hub.status === "waiting") {
+      group = "needs";
+      fallbackDetail = "needs input";
+    } else if (hub.status === "busy") {
+      group = "working";
+      fallbackDetail = "working";
+    } else if (hub.attention === true || hub.oscStatus === "done") {
+      group = "review";
+      fallbackDetail = "finished";
+    } else {
+      group = "idle";
+      fallbackDetail = "idle";
+    }
+    const harness: AgentHarness =
+      hub.harness && Object.hasOwn(HARNESS_COLORS, hub.harness)
+        ? hub.harness as AgentHarness
+        : "acp";
+    extra.push({
+      id: t.id,
+      name: t.title || hub.name,
+      group,
+      detail: hub.note || fallbackDetail,
+      harness,
+    });
+  }
+  return extra.length === 0
+    ? [...codingSummaries]
+    : [...codingSummaries, ...extra];
 }
