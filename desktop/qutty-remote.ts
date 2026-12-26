@@ -43,7 +43,22 @@ import {
   encryptRemoteEnvelope,
   generateRelaySecret,
   isValidRelayUrl,
+  ReplayGuard,
+  type RpcEventPayload,
+  type RtcIcePayload,
+  type RtcOfferPayload,
+  type RtcPeerConnectionCtor,
+  type SignalingKind,
+  verifyEnvelopeAuth,
+  WebRtcDataChannelSession,
 } from "../lib/remote/webrtc-signaling.ts";
+import {
+  type AgentPushAlert,
+  type CapacitorPushHook,
+  MobilePushDispatcher,
+  type PushDeviceSubscription,
+  type PushDispatchResult,
+} from "../lib/remote/push-alerts.ts";
 import { joinLike } from "../lib/os-path.ts";
 import { defaultQuttyConfigDir, writeJsonAtomicSync } from "./rag.ts";
 
@@ -374,6 +389,29 @@ export interface QuttyRemoteHostOptions {
   ssePollMs?: number;
   /** Connect timeout for outbound relay WebSocket connections (default 5000ms). */
   relayConnectTimeoutMs?: number;
+  /** Optional WebRTC `RTCPeerConnection` constructor override (for tests / custom runtimes). */
+  rtcPeerConnectionCtor?: RtcPeerConnectionCtor;
+  /** Optional custom ICE servers for WebRTC DataChannel signaling. */
+  iceServers?: RTCIceServer[];
+  /** Timeout for WebRTC ICE negotiation before falling back to E2EE relay tunnel. */
+  iceTimeoutMs?: number;
+  /** Optional fetch implementation for outbound push notifications (ntfy / Web Push). */
+  pushFetchImpl?: typeof fetch;
+  /** Optional Capacitor native push hook for APNs/FCM delivery. */
+  capacitorPushHook?: CapacitorPushHook;
+}
+
+interface ActiveRtcPeer {
+  peerId: string;
+  deviceId: string;
+  session: WebRtcDataChannelSession;
+}
+
+interface RelayEventSubscriber {
+  peerId: string;
+  deviceId: string;
+  /** `null` subscribes to all tiles; otherwise specific tile IDs. */
+  tileIds: Set<string> | null;
 }
 
 export class QuttyRemoteHost {
@@ -396,13 +434,23 @@ export class QuttyRemoteHost {
   #relayKey: CryptoKey | null = null;
   #relayEpoch = 0;
   #relayConnectInFlight: Promise<RemoteHostStatus> | null = null;
+  #relaySendSeq = 0;
+  #relayReplayGuard = new ReplayGuard();
+  #relayRxChain: Promise<void> = Promise.resolve();
+  #rtcPeers = new Map<string, ActiveRtcPeer>();
+  #relaySubscribers = new Map<string, RelayEventSubscriber>();
+  #bridgeUnsub: (() => void) | null = null;
   #leaderBundle: SyncedWorkspaceBundle | null = null;
+  readonly #pushDispatcher: MobilePushDispatcher;
   readonly #bundlePath: string;
   readonly #bridgeOverride?: RemoteHubBridge;
   readonly #requireSasConfirmation: boolean;
   readonly #allowedHosts: Set<string>;
   readonly #ssePollMs: number;
   readonly #relayConnectTimeoutMs: number;
+  readonly #rtcPeerConnectionCtor?: RtcPeerConnectionCtor;
+  readonly #iceServers?: RTCIceServer[];
+  readonly #iceTimeoutMs: number;
 
   constructor(opts?: QuttyRemoteHostOptions) {
     this.#bundlePath = opts?.bundlePath ??
@@ -419,6 +467,16 @@ export class QuttyRemoteHost {
       25,
       opts?.relayConnectTimeoutMs ?? 5_000,
     );
+    this.#rtcPeerConnectionCtor = opts?.rtcPeerConnectionCtor;
+    this.#iceServers = opts?.iceServers;
+    this.#iceTimeoutMs = opts?.iceTimeoutMs ?? 5_000;
+    this.#pushDispatcher = new MobilePushDispatcher({
+      fetchImpl: opts?.pushFetchImpl,
+      allowLanHttp: true,
+      capacitorHook: opts?.capacitorPushHook,
+      defaultNtfyUrl: () => this.#config?.ntfyWebhookUrl,
+      onRelayBroadcast: (alert) => this.#broadcastAlertEvent(alert),
+    });
     this.#leaderBundle = this.#loadBundle();
   }
 
@@ -612,17 +670,18 @@ export class QuttyRemoteHost {
           }
           this.#relayConnected = true;
           this.#relayError = undefined;
+          this.#ensureBridgeSubscription();
           done();
         };
         socket.onmessage = (ev) => {
           if (this.#relayWs !== socket || this.#relayEpoch !== epoch) return;
           if (typeof ev.data !== "string" || !this.#relayKey) return;
-          void this.#handleRelayMessage(
-            ev.data,
-            socket,
-            roomId,
-            this.#relayKey,
-          );
+          const raw = ev.data;
+          const key = this.#relayKey;
+          this.#relayRxChain = this.#relayRxChain.then(() => {
+            if (this.#relayWs !== socket || this.#relayEpoch !== epoch) return;
+            return this.#handleRelayMessage(raw, socket, roomId, key);
+          });
         };
         socket.onerror = () => {
           if (this.#relayWs === socket && this.#relayEpoch === epoch) {
@@ -649,25 +708,354 @@ export class QuttyRemoteHost {
     return this.status();
   }
 
+  #hostPeerId(): string {
+    return this.#hostPubB64.slice(0, 16) || "qutty-host";
+  }
+
+  #authBearerToken(candidate: string): PairedDevice | null {
+    const token = candidate.trim();
+    if (!token) return null;
+    let matched: IssuedSession | null = null;
+    // Constant-time scan over all active sessions to avoid timing oracles.
+    for (const [storedToken, sess] of this.#sessions) {
+      if (constantTimeEqual(storedToken, token)) {
+        matched = sess;
+      }
+    }
+    if (!matched) return null;
+    const dev = this.#devices.find((d) =>
+      d.id === matched.deviceId && !d.revoked
+    );
+    if (!dev) return null;
+    dev.lastSeenAt = Date.now();
+    return dev;
+  }
+
+  async #verifyRelayDevice(opts: {
+    env: EncryptedSignalingEnvelope;
+    bearerToken?: string;
+  }): Promise<
+    { ok: true; device: PairedDevice } | { ok: false; reason: string }
+  > {
+    const { env, bearerToken } = opts;
+    const byId = env.deviceId
+      ? this.#devices.find((d) => d.id === env.deviceId)
+      : env.devicePubB64
+      ? this.#devices.find((d) => d.publicKeyB64 === env.devicePubB64)
+      : undefined;
+
+    if (env.deviceId || env.devicePubB64) {
+      if (!byId) {
+        this.#recordAudit(
+          env.deviceId ?? "unknown",
+          env.fromPeerId,
+          "relay_device_unknown",
+          false,
+          "unregistered relay device",
+        );
+        return { ok: false, reason: "Unknown paired device." };
+      }
+      if (byId.revoked) {
+        this.#recordAudit(
+          byId.id,
+          byId.name,
+          "relay_revoked_rejected",
+          false,
+          "revoked device blocked over relay",
+        );
+        return { ok: false, reason: "Device has been revoked." };
+      }
+      if (env.sigB64) {
+        const validSig = await verifyEnvelopeAuth(env, byId.publicKeyB64);
+        if (!validSig) {
+          this.#recordAudit(
+            byId.id,
+            byId.name,
+            "relay_sig_invalid",
+            false,
+            "invalid Ed25519 envelope signature",
+          );
+          return { ok: false, reason: "Invalid device signature." };
+        }
+      }
+    }
+
+    if (bearerToken?.trim()) {
+      const fromToken = this.#authBearerToken(bearerToken);
+      if (!fromToken) {
+        this.#recordAudit(
+          byId?.id ?? env.deviceId ?? "unknown",
+          byId?.name ?? env.fromPeerId,
+          "relay_auth_rejected",
+          false,
+          "invalid or revoked bearer token over relay",
+        );
+        return { ok: false, reason: "Unauthorized or revoked device." };
+      }
+      if (byId && fromToken.id !== byId.id) {
+        this.#recordAudit(
+          byId.id,
+          byId.name,
+          "relay_device_mismatch",
+          false,
+          `token device ${fromToken.id} != envelope device ${byId.id}`,
+        );
+        return { ok: false, reason: "Device identity mismatch." };
+      }
+      return { ok: true, device: fromToken };
+    }
+
+    if (byId && env.sigB64) {
+      byId.lastSeenAt = Date.now();
+      return { ok: true, device: byId };
+    }
+
+    return { ok: false, reason: "Unauthorized" };
+  }
+
+  async #sendEncryptedToPeer(opts: {
+    toPeerId: string;
+    ws: WebSocket;
+    roomId: string;
+    key: CryptoKey;
+    kind: SignalingKind;
+    payload: unknown;
+    preferDataChannel?: boolean;
+  }): Promise<boolean> {
+    const reply = await encryptRemoteEnvelope({
+      key: opts.key,
+      roomId: opts.roomId,
+      fromPeerId: this.#hostPeerId(),
+      toPeerId: opts.toPeerId,
+      kind: opts.kind,
+      seq: ++this.#relaySendSeq,
+      dir: "h2c",
+      payload: opts.payload,
+    });
+    const raw = JSON.stringify(reply);
+    if (opts.preferDataChannel !== false) {
+      const rtc = this.#rtcPeers.get(opts.toPeerId);
+      if (rtc?.session.isOpen && rtc.session.send(raw)) {
+        return true;
+      }
+    }
+    if (opts.ws.readyState === WebSocket.OPEN) {
+      opts.ws.send(raw);
+      return true;
+    }
+    return false;
+  }
+
+  #ensureBridgeSubscription(): void {
+    if (this.#bridgeUnsub) return;
+    const bridge = this.#bridge();
+    if (!bridge?.subscribeTileUpdates) return;
+    this.#bridgeUnsub = bridge.subscribeTileUpdates((tileId) => {
+      void this.#broadcastTileUpdate(tileId);
+    });
+  }
+
+  #teardownBridgeSubscription(): void {
+    const unsub = this.#bridgeUnsub;
+    this.#bridgeUnsub = null;
+    if (unsub) {
+      try {
+        unsub();
+      } catch { /* ignore */ }
+    }
+  }
+
+  async #broadcastTileUpdate(tileId?: string): Promise<void> {
+    const ws = this.#relayWs;
+    const key = this.#relayKey;
+    const roomId = this.#relayRoomId;
+    if (!ws || !key || !roomId || this.#relaySubscribers.size === 0) return;
+    const bridge = this.#bridge();
+    if (!bridge) return;
+
+    const snapshot = tileId
+      ? await this.#getTileSnapshot(bridge, tileId)
+      : null;
+    const tiles = !tileId ? bridge.listTiles() : undefined;
+
+    for (const [peerId, sub] of [...this.#relaySubscribers]) {
+      const dev = this.#devices.find((d) =>
+        d.id === sub.deviceId && !d.revoked
+      );
+      if (!dev) {
+        this.#relaySubscribers.delete(peerId);
+        continue;
+      }
+      if (tileId && sub.tileIds !== null && !sub.tileIds.has(tileId)) {
+        continue;
+      }
+      if (tileId) {
+        if (!snapshot) {
+          const closedEv: RpcEventPayload = {
+            event: "tile_closed",
+            tileId,
+            at: Date.now(),
+          };
+          await this.#sendEncryptedToPeer({
+            toPeerId: peerId,
+            ws,
+            roomId,
+            key,
+            kind: "rpc-event",
+            payload: closedEv,
+          });
+          continue;
+        }
+        const snapEv: RpcEventPayload = {
+          event: "tile_snapshot",
+          tileId,
+          snapshot,
+          at: Date.now(),
+        };
+        await this.#sendEncryptedToPeer({
+          toPeerId: peerId,
+          ws,
+          roomId,
+          key,
+          kind: "rpc-event",
+          payload: snapEv,
+        });
+        if (snapshot.pendingApprovals && snapshot.pendingApprovals.length > 0) {
+          const permEv: RpcEventPayload = {
+            event: "permission_pending",
+            tileId,
+            snapshot,
+            permission: true,
+            at: Date.now(),
+          };
+          await this.#sendEncryptedToPeer({
+            toPeerId: peerId,
+            ws,
+            roomId,
+            key,
+            kind: "rpc-event",
+            payload: permEv,
+          });
+        }
+      } else if (tiles) {
+        const listEv: RpcEventPayload = {
+          event: "tiles_list",
+          tiles,
+          at: Date.now(),
+        };
+        await this.#sendEncryptedToPeer({
+          toPeerId: peerId,
+          ws,
+          roomId,
+          key,
+          kind: "rpc-event",
+          payload: listEv,
+        });
+      }
+    }
+  }
+
+  async #broadcastAlertEvent(alert: AgentPushAlert): Promise<void> {
+    const ws = this.#relayWs;
+    const key = this.#relayKey;
+    const roomId = this.#relayRoomId;
+    if (!ws || !key || !roomId || this.#relaySubscribers.size === 0) return;
+
+    const event: RpcEventPayload = {
+      event: "agent_status",
+      tileId: alert.tileId,
+      transition: alert.transition,
+      title: alert.title,
+      body: alert.body,
+      permission: alert.permission,
+      at: alert.at,
+    };
+
+    for (const [peerId, sub] of [...this.#relaySubscribers]) {
+      const dev = this.#devices.find((d) =>
+        d.id === sub.deviceId && !d.revoked
+      );
+      if (!dev) {
+        this.#relaySubscribers.delete(peerId);
+        continue;
+      }
+      await this.#sendEncryptedToPeer({
+        toPeerId: peerId,
+        ws,
+        roomId,
+        key,
+        kind: "rpc-event",
+        payload: event,
+      });
+    }
+  }
+
+  /** Dispatch a mobile push alert (agent `blocked` / `done` transition) to subscribed devices & live relay peers. */
+  pushAgentAlert(alert: AgentPushAlert): Promise<PushDispatchResult[]> {
+    return this.#pushDispatcher.dispatch({
+      ...alert,
+      machineName: alert.machineName ?? this.#config?.machineName ?? "Qutty",
+    });
+  }
+
+  /** Return all currently registered per-device push subscriptions. */
+  listPushSubscriptions(): PushDeviceSubscription[] {
+    return this.#pushDispatcher.listSubscriptions();
+  }
+
   async #handleRelayMessage(
     raw: string,
     ws: WebSocket,
     roomId: string,
     key: CryptoKey,
+    viaDataChannel = false,
   ): Promise<void> {
     try {
       const env = JSON.parse(raw) as EncryptedSignalingEnvelope;
       if (env?.v !== 1 || env.roomId !== roomId) return;
+      if (env.fromPeerId === this.#hostPeerId()) return;
+
+      // Replay protection for sequenced envelopes (direction must be client -> host).
+      if (env.seq !== undefined) {
+        if (env.dir && env.dir !== "c2h") {
+          this.#recordAudit(
+            env.deviceId ?? "unknown",
+            env.fromPeerId,
+            "relay_dir_rejected",
+            false,
+            `invalid direction ${env.dir}`,
+          );
+          return;
+        }
+        if (
+          !this.#relayReplayGuard.accept(
+            env.fromPeerId,
+            env.dir ?? "c2h",
+            env.seq,
+          )
+        ) {
+          this.#recordAudit(
+            env.deviceId ?? "unknown",
+            env.fromPeerId,
+            "relay_replay_rejected",
+            false,
+            `replayed/stale seq=${env.seq}`,
+          );
+          return;
+        }
+      }
+
       const payload = await decryptRemoteEnvelope<Record<string, unknown>>(
         env,
         key,
       );
+
       if (env.kind === "ping" && ws.readyState === WebSocket.OPEN) {
-        const reply = await encryptRemoteEnvelope({
-          key,
-          roomId,
-          fromPeerId: this.#hostPubB64.slice(0, 16) || "qutty-host",
+        await this.#sendEncryptedToPeer({
           toPeerId: env.fromPeerId,
+          ws,
+          roomId,
+          key,
           kind: "ping",
           payload: {
             pong: true,
@@ -676,10 +1064,106 @@ export class QuttyRemoteHost {
             tileCount: this.#listTiles().length,
           },
         });
-        ws.send(JSON.stringify(reply));
         return;
       }
-      if (env.kind === "rpc_req" && ws.readyState === WebSocket.OPEN) {
+
+      if (env.kind === "bye") {
+        const existing = this.#rtcPeers.get(env.fromPeerId);
+        if (existing) {
+          existing.session.close();
+          this.#rtcPeers.delete(env.fromPeerId);
+        }
+        this.#relaySubscribers.delete(env.fromPeerId);
+        this.#relayReplayGuard.resetPeer(env.fromPeerId);
+        return;
+      }
+
+      if (env.kind === "rtc-offer" || env.kind === "offer") {
+        const offer = payload as unknown as RtcOfferPayload;
+        const auth = await this.#verifyRelayDevice({
+          env,
+          bearerToken: typeof offer.bearerToken === "string"
+            ? offer.bearerToken
+            : undefined,
+        });
+        if (!auth.ok) {
+          await this.#sendEncryptedToPeer({
+            toPeerId: env.fromPeerId,
+            ws,
+            roomId,
+            key,
+            kind: "rtc-answer",
+            preferDataChannel: false,
+            payload: {
+              sessionId: offer.sessionId ?? "",
+              unavailable: true,
+              fallback: "relay-tunnel",
+              error: auth.reason,
+            },
+          });
+          return;
+        }
+        this.#rtcPeers.get(env.fromPeerId)?.session.close();
+        const session = new WebRtcDataChannelSession({
+          rtcPeerConnectionCtor: this.#rtcPeerConnectionCtor,
+          iceServers: this.#iceServers,
+          iceTimeoutMs: this.#iceTimeoutMs,
+          sendSignal: async (kind, sigPayload) => {
+            await this.#sendEncryptedToPeer({
+              toPeerId: env.fromPeerId,
+              ws,
+              roomId,
+              key,
+              kind,
+              preferDataChannel: false,
+              payload: sigPayload,
+            });
+          },
+          onMessage: (dcRaw) => {
+            if (this.#relayKey && this.#relayRoomId === roomId) {
+              this.#relayRxChain = this.#relayRxChain.then(() => {
+                if (this.#relayKey && this.#relayRoomId === roomId) {
+                  return this.#handleRelayMessage(dcRaw, ws, roomId, key, true);
+                }
+              });
+            }
+          },
+        });
+        this.#rtcPeers.set(env.fromPeerId, {
+          peerId: env.fromPeerId,
+          deviceId: auth.device.id,
+          session,
+        });
+        this.#recordAudit(
+          auth.device.id,
+          auth.device.name,
+          "relay_rtc_offer",
+          true,
+          `session=${offer.sessionId ?? ""}`,
+        );
+        await session.handleOffer(offer);
+        return;
+      }
+
+      if (env.kind === "rtc-ice" || env.kind === "ice") {
+        const rtc = this.#rtcPeers.get(env.fromPeerId);
+        if (!rtc) return;
+        const dev = this.#devices.find((d) =>
+          d.id === rtc.deviceId && !d.revoked
+        );
+        if (!dev) {
+          rtc.session.close();
+          this.#rtcPeers.delete(env.fromPeerId);
+          return;
+        }
+        await rtc.session.handleIce(payload as unknown as RtcIcePayload);
+        return;
+      }
+
+      if (env.kind === "rpc_req" || env.kind === "rpc-request") {
+        const replyKind: SignalingKind = env.kind === "rpc-request"
+          ? "rpc-response"
+          : "rpc_res";
         const reqId = typeof payload.reqId === "string" ? payload.reqId : "";
         const method = payload.method === "POST" ? "POST" : "GET";
         const path = typeof payload.path === "string" ? payload.path : "";
@@ -692,21 +1176,137 @@ export class QuttyRemoteHost {
           path.includes("..") || path.includes("://") ||
           path.endsWith("/stream")
         ) {
-          const bad = await encryptRemoteEnvelope({
-            key,
-            roomId,
-            fromPeerId: this.#hostPubB64.slice(0, 16) || "qutty-host",
+          await this.#sendEncryptedToPeer({
             toPeerId: env.fromPeerId,
-            kind: "rpc_res",
+            ws,
+            roomId,
+            key,
+            kind: replyKind,
             payload: {
               reqId,
               status: 400,
               body: { ok: false, error: "Invalid relay RPC request." },
             },
           });
-          ws.send(JSON.stringify(bad));
           return;
         }
+
+        // Verify paired device identity, Ed25519 signature (if present), and live revocation list
+        // for all authenticated API endpoints before dispatching!
+        const requiresAuth = path.startsWith("/api/") &&
+          path !== "/api/remote/pair" && path !== "/api/remote/pair/status";
+        let authedDevice: PairedDevice | null = null;
+        if (requiresAuth) {
+          const auth = await this.#verifyRelayDevice({ env, bearerToken });
+          if (!auth.ok) {
+            await this.#sendEncryptedToPeer({
+              toPeerId: env.fromPeerId,
+              ws,
+              roomId,
+              key,
+              kind: replyKind,
+              payload: {
+                reqId,
+                status: 401,
+                body: { ok: false, error: auth.reason },
+              },
+            });
+            return;
+          }
+          authedDevice = auth.device;
+        }
+
+        // Live E2EE rpc-event subscription endpoints over relay / WebRTC DataChannel.
+        if (
+          path === "/api/hub/tiles/subscribe" && method === "POST" &&
+          authedDevice
+        ) {
+          const bodyObj = payload.body && typeof payload.body === "object"
+            ? payload.body as Record<string, unknown>
+            : {};
+          const tileId = typeof bodyObj.tileId === "string" &&
+              bodyObj.tileId.trim()
+            ? bodyObj.tileId.trim()
+            : undefined;
+          let sub = this.#relaySubscribers.get(env.fromPeerId);
+          if (!sub) {
+            sub = {
+              peerId: env.fromPeerId,
+              deviceId: authedDevice.id,
+              tileIds: tileId ? new Set([tileId]) : null,
+            };
+            this.#relaySubscribers.set(env.fromPeerId, sub);
+          } else if (tileId && sub.tileIds !== null) {
+            sub.tileIds.add(tileId);
+          } else if (!tileId) {
+            sub.tileIds = null;
+          }
+          this.#ensureBridgeSubscription();
+          this.#recordAudit(
+            authedDevice.id,
+            authedDevice.name,
+            "relay_subscribe",
+            true,
+            tileId ? `tile=${tileId}` : "all-tiles",
+          );
+          await this.#sendEncryptedToPeer({
+            toPeerId: env.fromPeerId,
+            ws,
+            roomId,
+            key,
+            kind: replyKind,
+            payload: {
+              reqId,
+              status: 200,
+              body: {
+                ok: true,
+                subscribed: true,
+                ...(tileId ? { tileId } : {}),
+              },
+            },
+          });
+          // Immediately stream initial state over rpc-event.
+          await this.#broadcastTileUpdate(tileId);
+          return;
+        }
+
+        if (
+          path === "/api/hub/tiles/unsubscribe" && method === "POST" &&
+          authedDevice
+        ) {
+          const bodyObj = payload.body && typeof payload.body === "object"
+            ? payload.body as Record<string, unknown>
+            : {};
+          const tileId = typeof bodyObj.tileId === "string" &&
+              bodyObj.tileId.trim()
+            ? bodyObj.tileId.trim()
+            : undefined;
+          const sub = this.#relaySubscribers.get(env.fromPeerId);
+          if (sub) {
+            if (!tileId || sub.tileIds === null) {
+              this.#relaySubscribers.delete(env.fromPeerId);
+            } else {
+              sub.tileIds.delete(tileId);
+              if (sub.tileIds.size === 0) {
+                this.#relaySubscribers.delete(env.fromPeerId);
+              }
+            }
+          }
+          await this.#sendEncryptedToPeer({
+            toPeerId: env.fromPeerId,
+            ws,
+            roomId,
+            key,
+            kind: replyKind,
+            payload: {
+              reqId,
+              status: 200,
+              body: { ok: true, unsubscribed: true },
+            },
+          });
+          return;
+        }
+
         const headers: Record<string, string> = {
           host: "127.0.0.1",
           "content-type": "application/json",
@@ -728,21 +1328,19 @@ export class QuttyRemoteHost {
         } catch {
           resBody = { ok: res.ok };
         }
-        const reply = await encryptRemoteEnvelope({
-          key,
-          roomId,
-          fromPeerId: this.#hostPubB64.slice(0, 16) || "qutty-host",
+        await this.#sendEncryptedToPeer({
           toPeerId: env.fromPeerId,
-          kind: "rpc_res",
+          ws,
+          roomId,
+          key,
+          kind: replyKind,
+          preferDataChannel: viaDataChannel,
           payload: {
             reqId,
             status: res.status,
             body: resBody,
           },
         });
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(reply));
-        }
       }
     } catch {
       // Ignore undecryptable / foreign frames.
@@ -752,6 +1350,14 @@ export class QuttyRemoteHost {
   disconnectRelay(): void {
     this.#relayEpoch++;
     this.#relayConnectInFlight = null;
+    this.#relaySendSeq = 0;
+    this.#relayReplayGuard.clear();
+    this.#relaySubscribers.clear();
+    this.#teardownBridgeSubscription();
+    for (const rtc of this.#rtcPeers.values()) {
+      rtc.session.close();
+    }
+    this.#rtcPeers.clear();
     const ws = this.#relayWs;
     this.#relayWs = null;
     this.#relayConnected = false;
@@ -921,6 +1527,20 @@ export class QuttyRemoteHost {
     for (const [tok, sess] of this.#sessions) {
       if (sess.deviceId === deviceId) this.#sessions.delete(tok);
     }
+    // Revocation finality: immediately tear down active WebRTC DataChannels,
+    // relay event subscriptions, and push subscriptions for the revoked device.
+    for (const [peerId, rtc] of [...this.#rtcPeers]) {
+      if (rtc.deviceId === deviceId) {
+        rtc.session.close();
+        this.#rtcPeers.delete(peerId);
+      }
+    }
+    for (const [peerId, sub] of [...this.#relaySubscribers]) {
+      if (sub.deviceId === deviceId) {
+        this.#relaySubscribers.delete(peerId);
+      }
+    }
+    this.#pushDispatcher.removeSubscription(deviceId);
     this.#recordAudit(deviceId, deviceId, "revoke_device", true);
     return this.status();
   }
@@ -971,21 +1591,7 @@ export class QuttyRemoteHost {
     const auth = req.headers.get("authorization") ?? "";
     const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
     if (!m) return null;
-    const candidate = m[1];
-    let matched: IssuedSession | null = null;
-    // Constant-time scan over all active sessions to avoid timing oracles.
-    for (const [storedToken, sess] of this.#sessions) {
-      if (constantTimeEqual(storedToken, candidate)) {
-        matched = sess;
-      }
-    }
-    if (!matched) return null;
-    const dev = this.#devices.find((d) =>
-      d.id === matched.deviceId && !d.revoked
-    );
-    if (!dev) return null;
-    dev.lastSeenAt = Date.now();
-    return dev;
+    return this.#authBearerToken(m[1]);
   }
 
   #recordPairFailure(name: string, detail: string): Response {
@@ -1267,6 +1873,87 @@ export class QuttyRemoteHost {
         hostPubB64: this.#hostPubB64,
         ...this.#relayAuthExtras(),
       });
+    }
+
+    if (
+      url.pathname === "/api/remote/push/preferences" && req.method === "GET"
+    ) {
+      const dev = this.#authDevice(req);
+      if (!dev) {
+        return Response.json({ ok: false, error: "Unauthorized" }, {
+          status: 401,
+        });
+      }
+      return Response.json({
+        ok: true,
+        subscription: this.#pushDispatcher.getSubscription(dev.id) ?? null,
+      });
+    }
+
+    if (
+      url.pathname === "/api/remote/push/subscribe" && req.method === "POST"
+    ) {
+      const dev = this.#authDevice(req);
+      if (!dev) {
+        return Response.json({ ok: false, error: "Unauthorized" }, {
+          status: 401,
+        });
+      }
+      const parsed = await readJsonBody(req);
+      if (!parsed.ok) {
+        return Response.json({ ok: false, error: parsed.error }, {
+          status: parsed.status,
+        });
+      }
+      const b = parsed.data;
+      const keysObj = b.webPushKeys && typeof b.webPushKeys === "object"
+        ? b.webPushKeys as Record<string, unknown>
+        : undefined;
+      const sub = this.#pushDispatcher.upsertSubscription({
+        deviceId: dev.id,
+        deviceName: dev.name,
+        enabled: b.enabled !== false,
+        notifyOnBlocked: b.notifyOnBlocked !== false,
+        notifyOnDone: b.notifyOnDone !== false,
+        ...(typeof b.webPushEndpoint === "string" && b.webPushEndpoint.trim()
+          ? { webPushEndpoint: b.webPushEndpoint.trim() }
+          : {}),
+        ...(keysObj && typeof keysObj.p256dh === "string" &&
+            typeof keysObj.auth === "string"
+          ? {
+            webPushKeys: {
+              p256dh: keysObj.p256dh.slice(0, 256),
+              auth: keysObj.auth.slice(0, 256),
+            },
+          }
+          : {}),
+        ...(typeof b.ntfyUrl === "string" && b.ntfyUrl.trim()
+          ? { ntfyUrl: b.ntfyUrl.trim() }
+          : {}),
+        ...(typeof b.capacitorToken === "string" && b.capacitorToken.trim()
+          ? { capacitorToken: b.capacitorToken.trim() }
+          : {}),
+        ...(b.platform === "ios" || b.platform === "android" ||
+            b.platform === "web"
+          ? { platform: b.platform }
+          : {}),
+      });
+      this.#recordAudit(dev.id, dev.name, "push_subscribe", true);
+      return Response.json({ ok: true, subscription: sub });
+    }
+
+    if (
+      url.pathname === "/api/remote/push/unsubscribe" && req.method === "POST"
+    ) {
+      const dev = this.#authDevice(req);
+      if (!dev) {
+        return Response.json({ ok: false, error: "Unauthorized" }, {
+          status: 401,
+        });
+      }
+      this.#pushDispatcher.removeSubscription(dev.id);
+      this.#recordAudit(dev.id, dev.name, "push_unsubscribe", true);
+      return Response.json({ ok: true });
     }
 
     if (url.pathname === "/api/remote/status" && req.method === "GET") {

@@ -30,6 +30,7 @@ import {
 } from "../lib/scm/worktree-include.ts";
 import { isValidOpReference } from "../lib/scm/forges.ts";
 import { QuttyRemoteHost } from "./qutty-remote.ts";
+import { agentNotifier } from "./agent-notify.ts";
 import {
   callPeerTileApi,
   fetchPeerTiles,
@@ -297,6 +298,15 @@ export class AgentToolsService {
   #keepAwakeChild: Deno.ChildProcess | null = null;
   readonly remoteHost = new QuttyRemoteHost({ requireSasConfirmation: true });
   readonly scheduler = new QuttyBackgroundScheduler();
+
+  constructor() {
+    agentNotifier.onPushAlert((alert) => {
+      const st = this.remoteHost.status();
+      if (st.running || st.relayConnected) {
+        void this.remoteHost.pushAgentAlert(alert);
+      }
+    });
+  }
 
   async discover(cwd: string): Promise<AgentProjectTools> {
     if (!isAbsolutePath(cwd)) throw new Error("cwd must be absolute");
