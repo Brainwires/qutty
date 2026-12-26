@@ -276,6 +276,7 @@ function chipTooltip(
   tiled: boolean,
   rank: number,
   rt: WebTabRuntimeState | undefined,
+  locked = false,
 ): string {
   const state = minimized
     ? " (minimized: click to restore)"
@@ -283,6 +284,7 @@ function chipTooltip(
     ? ""
     : " (not tiled)";
   const extras: string[] = [];
+  if (locked) extras.push("🔒 Locked (read-only)");
   if (rt?.sleeping) {
     if (rt.sleeping.reason === "restored") {
       extras.push("↺ Restored (click to load)");
@@ -737,6 +739,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
     ];
     if (focused) cls.push("is-focused");
     if (t.exited) cls.push("is-exited");
+    if (t.locked) cls.push("is-locked");
     if (grouped) cls.push("is-grouped");
     if (isSleeping) cls.push("is-sleeping");
     if (isAudible) cls.push("is-audible");
@@ -760,6 +763,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
         data-minimized={minimized ? "true" : undefined}
         data-focused={focused ? "true" : "false"}
         data-exited={t.exited ? "true" : "false"}
+        data-locked={t.locked ? "true" : undefined}
         data-sleeping={isSleeping ? "true" : undefined}
         data-audio={isAudible ? "true" : undefined}
         data-activity={activityOf(id)}
@@ -768,7 +772,14 @@ export function SwitcherBar(props: SwitcherBarProps) {
         role="button"
         tabIndex={0}
         data-no-window-drag
-        title={chipTooltip(title, minimized, tiled, rank, rt)}
+        title={chipTooltip(
+          title,
+          minimized,
+          tiled,
+          rank,
+          rt,
+          t.locked === true,
+        )}
         // Focus on the press, as a browser tab does: the strip can move between press and
         // release (it scrolls to keep the focused chip in view), and a release over
         // something else fires no click. The close button acts on its own click instead.
@@ -837,6 +848,16 @@ export function SwitcherBar(props: SwitcherBarProps) {
             title={`Renderer memory: ${ramLabel}`}
           >
             {ramLabel}
+          </span>
+        )}
+        {t.locked && (
+          <span
+            class="chip-badge chip-badge-locked"
+            data-testid="chip-locked"
+            title="Pane locked (read-only)"
+            aria-label="Locked"
+          >
+            🔒
           </span>
         )}
         {props.broadcast.on && props.broadcast.members?.has(id) && (

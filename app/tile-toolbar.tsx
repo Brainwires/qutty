@@ -38,6 +38,8 @@ export interface TerminalToolbarHooks {
   onSplitDown(): void;
   broadcastOn: boolean;
   onToggleBroadcast(): void;
+  onToggleLock(id: string): void;
+  onOpenTriggers(): void;
   inspectorOpen: boolean;
   onToggleInspector(): void;
   zoomOf(entry: TerminalEntry): number;
@@ -148,6 +150,27 @@ export function TerminalWorkspaceToolbar(props: {
         onClick={hooks.onToggleBroadcast}
       >
         Broadcast
+      </button>
+      <button
+        type="button"
+        class={`ws-tile-bar-btn${entry.locked ? " is-active" : ""}`}
+        data-testid="terminal-toolbar-lock"
+        aria-pressed={entry.locked === true}
+        title={entry.locked
+          ? "Unlock terminal pane (re-enable input)"
+          : "Lock terminal pane (read-only mode)"}
+        onClick={() => hooks.onToggleLock(id)}
+      >
+        {entry.locked ? "🔒 Locked" : "Lock"}
+      </button>
+      <button
+        type="button"
+        class="ws-tile-bar-btn"
+        data-testid="terminal-toolbar-triggers"
+        title="Manage terminal output triggers"
+        onClick={hooks.onOpenTriggers}
+      >
+        Triggers
       </button>
       <button
         type="button"

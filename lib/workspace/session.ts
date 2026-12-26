@@ -531,6 +531,7 @@ function entryOf(v: unknown): TerminalEntry | undefined {
   // own overlay choice) and `process` (the foreground process the overlay went by).
   const {
     minimized: _m,
+    locked: _l,
     zoom: _z,
     guiOverlay: _g,
     process: _p,
@@ -554,6 +555,8 @@ function entryOf(v: unknown): TerminalEntry | undefined {
     activity: false,
     // A minimized tile comes back minimized (in the switcher bar, its shell running).
     ...(v.minimized === true ? { minimized: true } : {}),
+    // A locked terminal pane comes back locked (read-only).
+    ...(v.locked === true ? { locked: true } : {}),
   };
 }
 

@@ -359,6 +359,8 @@ export interface TerminalEntry extends TileSignals {
    * page's zoom is remembered per site).
    */
   zoom?: number;
+  /** Read-only / locked pane: blocks user keyboard input, pastes, and broadcast writes. */
+  locked?: boolean;
 }
 
 /** An agent tool a tile runs (lib/launcher.ts). */
@@ -625,6 +627,10 @@ export type WorkspaceAction =
     message?: string;
   }
   | { type: "restarted"; id: string; now: number }
+  /** Toggle read-only / locked mode on terminal tile `id`. */
+  | { type: "toggleLock"; id: string }
+  /** Explicitly lock or unlock terminal tile `id`. */
+  | { type: "setLocked"; id: string; locked: boolean }
   /** The `info` poll's title. */
   | { type: "title"; id: string; title: string }
   /** Settings → Agents: the app icon's badge of waiting agents on or off. */
@@ -1377,6 +1383,23 @@ function withSharedZoom(state: WorkspaceState, zoom: number): WorkspaceState {
     : { ...state, settings: { ...state.settings, sharedZoom } };
 }
 
+function setTileLocked(
+  state: WorkspaceState,
+  id: string,
+  locked: boolean,
+): WorkspaceState {
+  const entry = state.terminals.find((t) => t.id === id);
+  if (!entry || !isShellTile(entry)) return state;
+  if ((entry.locked === true) === locked) return state;
+  const terminals = state.terminals.map((t) => {
+    if (t.id !== id) return t;
+    if (locked) return { ...t, locked: true };
+    const { locked: _l, ...rest } = t;
+    return rest;
+  });
+  return { ...state, terminals };
+}
+
 /** Tile `id` at its own zoom `zoom` (100%: none stored); a web tile has none. */
 function withTileZoom(
   state: WorkspaceState,
@@ -1907,6 +1930,13 @@ function reduceCore(
         exitMessage: undefined,
         lastUsedAt: action.now,
       });
+    case "toggleLock": {
+      const entry = state.terminals.find((t) => t.id === action.id);
+      if (!entry) return state;
+      return setTileLocked(state, action.id, entry.locked !== true);
+    }
+    case "setLocked":
+      return setTileLocked(state, action.id, action.locked === true);
     case "title":
       // An SSH tile keeps its host label (the foreground process there is always `ssh`); a web
       // tile's title is its page's.
@@ -2349,8 +2379,12 @@ function reduceCore(
       // Its groups, checked against its tiles (a tile naming an unknown group leaves it).
       const grouped = sanitizeGroups(
         action.groups,
-        action.terminals.map(({ minimized, webDeferred: _wd, ...t }) =>
-          minimized === true ? { ...t, minimized: true } : t
+        action.terminals.map(
+          ({ minimized, locked, webDeferred: _wd, ...t }) => ({
+            ...t,
+            ...(minimized === true ? { minimized: true } : {}),
+            ...(locked === true && isShellTile(t) ? { locked: true } : {}),
+          }),
         ),
       );
       const baseTerminals = grouped.terminals;

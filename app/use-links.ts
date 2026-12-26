@@ -43,6 +43,14 @@ export interface UseLinksOptions {
   openWebTile(url: string): void;
   /** Download a remote path over SSH tile `id`'s connection. */
   download(id: string, remotePath: string): void;
+  /** Optional rich terminal context menu handler (receives detected-link items at top). */
+  onLinkContextMenu?(
+    id: string,
+    x: number,
+    y: number,
+    title: string,
+    items: LinkMenuItem[],
+  ): void;
   refocus(): void;
 }
 
@@ -233,7 +241,14 @@ export function useLinks(opts: UseLinksOptions) {
     async (id: string, raw: LinkHit, e: MouseEvent, how: "open" | "menu") => {
       const hit = await normalize(id, raw);
       if (!hit) return;
-      if (how === "menu") return showMenu(id, hit, e);
+      if (how === "menu") {
+        const handler = optsRef.current.onLinkContextMenu;
+        if (handler) {
+          handler(id, e.clientX, e.clientY, titleOf(hit), itemsFor(id, hit));
+          return;
+        }
+        return showMenu(id, hit, e);
+      }
       switch (hit.kind) {
         case "url":
           return openLink(hit.url);

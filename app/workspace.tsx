@@ -165,7 +165,12 @@ import type {
   TileApiKind,
 } from "../lib/workspace/tile-api.ts";
 import type { SshTarget } from "../lib/ssh-config.ts";
-import type { DiscoveredHost } from "../lib/ssh/termius.ts";
+import {
+  type CommandSnippet,
+  type DiscoveredHost,
+  loadSnippets,
+  saveSnippets,
+} from "../lib/ssh/termius.ts";
 import {
   loadRemoteHostConfig,
   type RemoteHostConfig,
@@ -340,6 +345,7 @@ import { useSkins } from "./use-skins.ts";
 import {
   initialState,
   isMaximized,
+  isShellTile,
   loadSettings,
   maximizedIds,
   reduce,
@@ -398,6 +404,24 @@ import { ConnectionsDialog } from "./connections-dialog.tsx";
 import { RemoteBrowser } from "./remote-browser.tsx";
 import { SshHeadActions, SshTileOverlay } from "./ssh-overlays.tsx";
 import { TerminalOverlay } from "./terminal-overlay.tsx";
+import { TriggersDialog } from "./triggers-dialog.tsx";
+import {
+  createTriggerEvalState,
+  escapeRegexLiteral,
+  evaluateTriggers,
+  formatTriggerForAgent,
+  loadTerminalTriggers,
+  onTerminalTriggers,
+  saveTerminalTriggers,
+  type TerminalTrigger,
+  type TriggerEvalState,
+  type TriggerMatchEvent,
+} from "../lib/terminal-triggers.ts";
+import {
+  applicableTransforms,
+  applyTextTransform,
+} from "../lib/text-transforms.ts";
+import type { EditorBackend } from "../lib/editor/demo.ts";
 import { formatBlockForAgent } from "../lib/terminal-find.ts";
 import { ForwardsDialog } from "./forwards-panel.tsx";
 import { useBroadcast } from "./use-broadcast.ts";
@@ -475,7 +499,12 @@ import {
   recordClosedTab,
   removeClosedTab,
 } from "../lib/web/closed-tabs.ts";
-import { HISTORY_PAGE, START_PAGE, type WebPage } from "../lib/web/url.ts";
+import {
+  fillSearchTemplate,
+  HISTORY_PAGE,
+  START_PAGE,
+  type WebPage,
+} from "../lib/web/url.ts";
 import {
   closedTabsStore,
   faviconStore,
@@ -689,8 +718,31 @@ function WorkspaceView() {
   );
   useEffect(() => () => clearTimeout(leaderHudTimerRef.current), []);
   const undoCloseRef = useRef(new UndoCloseStack());
+  const [triggers, setTriggers] = useState<TerminalTrigger[]>(() =>
+    loadTerminalTriggers()
+  );
+  const triggersRef = useRef(triggers);
+  triggersRef.current = triggers;
+  useEffect(() => onTerminalTriggers(setTriggers), []);
+  const triggerStateRef = useRef<TriggerEvalState>(createTriggerEvalState());
+  const [triggersDialog, setTriggersDialog] = useState<
+    { initialPattern?: string } | null
+  >(null);
+  const [terminalContextMenu, setTerminalContextMenu] = useState<
+    {
+      x: number;
+      y: number;
+      title?: string;
+      testId: string;
+      items: LinkMenuItem[];
+    } | null
+  >(null);
+  const scratchBuffersRef = useRef(
+    new Map<string, { text: string; mtimeMs: number }>(),
+  );
+  const scratchSeqRef = useRef(0);
   const [termToast, setTermToast] = useState<
-    { tileId: string; title: string; body: string } | null
+    { tileId: string; title: string; body: string; color?: string } | null
   >(null);
   const termToastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -1188,6 +1240,15 @@ function WorkspaceView() {
   const sshRef = useRef(ssh);
   sshRef.current = ssh;
 
+  const openTerminalContextMenuRef = useRef<
+    (
+      id: string,
+      x: number,
+      y: number,
+      link?: { title: string; items: LinkMenuItem[] },
+    ) => void
+  >(() => {});
+
   const links = useLinks({
     manager: managerRef.current,
     settings: state.settings.links,
@@ -1195,6 +1256,8 @@ function WorkspaceView() {
     openTile,
     openWebTile,
     download: (id, remotePath) => void sshRef.current.download(id, remotePath),
+    onLinkContextMenu: (id, x, y, title, items) =>
+      openTerminalContextMenuRef.current(id, x, y, { title, items }),
     refocus: () => {
       const id = stateRef.current.focusedId;
       if (id) focusKeyboard(id);
@@ -2848,6 +2911,82 @@ function WorkspaceView() {
     });
     setTimeout(() => store.insert(id, quote), 250);
   }, [run, tileCwds]);
+  const quoteToAgentRef = useRef(quoteToAgent);
+  quoteToAgentRef.current = quoteToAgent;
+
+  const handleTriggerHits = useCallback(
+    (tileId: string, hits: readonly TriggerMatchEvent[]) => {
+      const entry = stateRef.current.terminals.find((t) => t.id === tileId);
+      for (const hit of hits) {
+        const { trigger, matchText, line } = hit;
+        const snippet = line.length > 180 ? `${line.slice(0, 179)}…` : line;
+        switch (trigger.action) {
+          case "highlight": {
+            setTermToast({
+              tileId,
+              title: trigger.name,
+              body: snippet,
+              color: trigger.color ?? "#f59e0b",
+            });
+            clearTimeout(termToastTimerRef.current);
+            termToastTimerRef.current = setTimeout(
+              () => setTermToast(null),
+              6_000,
+            );
+            dispatch({ type: "activity", id: tileId });
+            dispatch({ type: "bell", id: tileId });
+            break;
+          }
+          case "notify": {
+            if (
+              typeof Notification !== "undefined" &&
+              Notification.permission === "granted"
+            ) {
+              try {
+                new Notification(trigger.name || "Terminal Trigger", {
+                  body: snippet,
+                });
+              } catch { /* ignore notification errors */ }
+            }
+            setTermToast({
+              tileId,
+              title: trigger.name || "Terminal Trigger",
+              body: snippet,
+            });
+            clearTimeout(termToastTimerRef.current);
+            termToastTimerRef.current = setTimeout(
+              () => setTermToast(null),
+              7_000,
+            );
+            dispatch({ type: "bell", id: tileId });
+            break;
+          }
+          case "command": {
+            const cmd = trigger.command?.trim();
+            if (cmd && !managerRef.current?.isLocked(tileId)) {
+              managerRef.current?.writeText(tileId, `${cmd}\r`);
+            }
+            break;
+          }
+          case "agent": {
+            quoteToAgentRef.current(
+              formatTriggerForAgent({
+                triggerName: trigger.name,
+                tileTitle: entry?.title,
+                line,
+                matchText,
+                prompt: trigger.prompt,
+              }),
+            );
+            break;
+          }
+        }
+      }
+    },
+    [],
+  );
+  const handleTriggerHitsRef = useRef(handleTriggerHits);
+  handleTriggerHitsRef.current = handleTriggerHits;
 
   // Source Control tiles (app/scm-tile.tsx) and worktree workspaces (lib/scm/worktrees.ts).
   const scmTiles = useScmTiles({
@@ -3145,6 +3284,17 @@ function WorkspaceView() {
         }
         if (inspectorOpenRef.current) {
           ioLogRef.current?.record(id, "out", data);
+        }
+        const activeTriggers = triggersRef.current;
+        if (activeTriggers.length > 0) {
+          const hits = evaluateTriggers(
+            data,
+            activeTriggers,
+            triggerStateRef.current,
+            Date.now(),
+            id,
+          );
+          if (hits.length > 0) handleTriggerHitsRef.current(id, hits);
         }
       },
       onInput: (id, data) => {
@@ -3753,20 +3903,304 @@ function WorkspaceView() {
     if (synced !== splitTree) setSplitTree(synced);
   }, [slots, focusedId, splitTree]);
 
-  const splitFocusedPane = useCallback((axis: SplitAxis) => {
-    const fid = stateRef.current.focusedId;
-    const newId = openTile();
-    if (!newId) return;
-    setSplitTree((cur) => {
-      const base = cur
-        ? syncSplitTree(cur, slots, fid)
-        : buildSplitTreeFromIds(slots);
-      if (!base) return buildSplitTreeFromIds([newId]);
-      const target = fid && slots.includes(fid) ? fid : slots[slots.length - 1];
-      return target ? splitPane(base, target, newId, axis, 0.5) : base;
-    });
-  }, [openTile, slots]);
+  const splitFocusedPane = useCallback(
+    (axis: SplitAxis, targetId?: string) => {
+      const fid = targetId ?? stateRef.current.focusedId;
+      const newId = openTile();
+      if (!newId) return;
+      setSplitTree((cur) => {
+        const base = cur
+          ? syncSplitTree(cur, slots, fid)
+          : buildSplitTreeFromIds(slots);
+        if (!base) return buildSplitTreeFromIds([newId]);
+        const target = fid && slots.includes(fid)
+          ? fid
+          : slots[slots.length - 1];
+        return target ? splitPane(base, target, newId, axis, 0.5) : base;
+      });
+    },
+    [openTile, slots],
+  );
   splitFocusedPaneRef.current = splitFocusedPane;
+
+  // Keep TerminalManager's per-pane lock set synchronized with workspace state.
+  useEffect(() => {
+    const mgr = managerRef.current;
+    if (!mgr) return;
+    for (const t of state.terminals) {
+      if (isShellTile(t)) mgr.setLocked(t.id, t.locked === true);
+    }
+  }, [ready, state.terminals]);
+
+  const toggleTileLock = useCallback((id: string) => {
+    const entry = stateRef.current.terminals.find((t) => t.id === id);
+    if (!entry || !isShellTile(entry)) return;
+    managerRef.current?.setLocked(id, entry.locked !== true);
+    run({ type: "toggleLock", id });
+  }, [run]);
+
+  const openTerminalBufferInEditor = useCallback(
+    (id: string, text: string, fromSelection: boolean) => {
+      const entry = stateRef.current.terminals.find((t) => t.id === id);
+      const slug = (entry?.title ?? id)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 32) || id;
+      const seq = ++scratchSeqRef.current;
+      const suffix = fromSelection ? "selection" : "buffer";
+      const path = `scratch://${slug}-${suffix}-${seq}.log`;
+      scratchBuffersRef.current.set(path, { text, mtimeMs: Date.now() });
+      openEditorTile({ path, mode: "code" });
+    },
+    [openEditorTile],
+  );
+
+  const openTerminalContextMenu = useCallback(
+    (
+      id: string,
+      x: number,
+      y: number,
+      link?: { title: string; items: LinkMenuItem[] },
+    ) => {
+      const mgr = managerRef.current;
+      const entry = stateRef.current.terminals.find((t) => t.id === id);
+      if (!mgr || !entry || !isShellTile(entry)) return;
+      const selection = mgr.getSelection(id);
+      const trimmedSel = selection.trim();
+      const hasSelection = trimmedSel.length > 0;
+      const isLocked = entry.locked === true || mgr.isLocked(id);
+      const items: LinkMenuItem[] = [];
+
+      if (link && link.items.length > 0) {
+        for (const li of link.items) {
+          items.push({ ...li, testId: "link-menu-item" });
+        }
+      }
+
+      if (hasSelection) {
+        items.push(
+          {
+            action: "term-copy",
+            label: "Copy",
+            testId: "terminal-menu-item",
+            ...(items.length > 0 ? { separatorBefore: true } : {}),
+            run: () => {
+              void globalThis.navigator?.clipboard?.writeText(selection).catch(
+                () => {},
+              );
+            },
+          },
+          {
+            action: "term-ask-agent",
+            label: "Ask Coding Agent about Selection",
+            testId: "terminal-menu-item",
+            run: () => {
+              const prompt = formatBlockForAgent({
+                title: entry.title,
+                output: selection,
+              });
+              quoteToAgentRef.current(prompt);
+            },
+          },
+          {
+            action: "term-search-web",
+            label: "Search Web for Selection",
+            testId: "terminal-menu-item",
+            run: () => {
+              const template = searchTemplate(stateRef.current.settings.links);
+              const query = trimmedSel.replace(/\s+/g, " ").slice(0, 400);
+              void openWebTile(fillSearchTemplate(template, query));
+            },
+          },
+          {
+            action: "term-save-snippet",
+            label: "Save Selection as Snippet",
+            testId: "terminal-menu-item",
+            run: () => {
+              const firstLine = trimmedSel.split(/\r?\n/)[0]?.trim() ??
+                "Terminal Snippet";
+              const title = firstLine.length > 48
+                ? `${firstLine.slice(0, 47)}…`
+                : firstLine;
+              const existing = loadSnippets();
+              const next: CommandSnippet[] = [
+                ...existing,
+                {
+                  id: `snip-${Date.now().toString(36)}`,
+                  title,
+                  command: trimmedSel,
+                  description: `Saved from ${entry.title}`,
+                  tags: ["terminal"],
+                  autoExecute: false,
+                },
+              ];
+              saveSnippets(next);
+              setTermToast({
+                tileId: id,
+                title: "Snippet saved",
+                body: `"${title}" added to Command Snippets`,
+              });
+              clearTimeout(termToastTimerRef.current);
+              termToastTimerRef.current = setTimeout(
+                () => setTermToast(null),
+                4_000,
+              );
+            },
+          },
+          {
+            action: "term-transform",
+            label: "Transform Selection (Copy)",
+            testId: "terminal-menu-item",
+            submenu: applicableTransforms(selection).map((tr) => ({
+              action: `term-transform-${tr.id}`,
+              label: tr.label,
+              testId: "terminal-menu-item",
+              run: () => {
+                const res = applyTextTransform(tr.id, selection);
+                if (res.ok) {
+                  void globalThis.navigator?.clipboard?.writeText(res.output)
+                    .catch(() => {});
+                  const preview = res.output.replace(/\s+/g, " ").trim();
+                  setTermToast({
+                    tileId: id,
+                    title: `Copied (${tr.label})`,
+                    body: preview.length > 72
+                      ? `${preview.slice(0, 71)}…`
+                      : preview,
+                  });
+                } else {
+                  setTermToast({
+                    tileId: id,
+                    title: `${tr.label} failed`,
+                    body: res.error,
+                  });
+                }
+                clearTimeout(termToastTimerRef.current);
+                termToastTimerRef.current = setTimeout(
+                  () => setTermToast(null),
+                  4_000,
+                );
+              },
+            })),
+            run: () => {},
+          },
+        );
+      }
+
+      items.push(
+        {
+          action: "term-paste",
+          label: "Paste",
+          testId: "terminal-menu-item",
+          disabled: isLocked,
+          ...(items.length > 0 ? { separatorBefore: true } : {}),
+          run: () => {
+            if (isLocked) return;
+            void globalThis.navigator?.clipboard?.readText().then((text) => {
+              if (text) mgr.paste(id, text);
+            }).catch(() => {});
+          },
+        },
+        {
+          action: "term-select-all",
+          label: "Select All",
+          testId: "terminal-menu-item",
+          run: () => mgr.selectAll(id),
+        },
+        {
+          action: "term-clear-buffer",
+          label: "Clear Buffer",
+          testId: "terminal-menu-item",
+          run: () => mgr.clearBuffer(id),
+        },
+        {
+          action: "term-open-editor",
+          label: "Open Buffer in Editor Tile",
+          testId: "terminal-menu-item",
+          separatorBefore: true,
+          run: () => {
+            const text = hasSelection ? selection : mgr.getBufferText(id);
+            openTerminalBufferInEditor(id, text, hasSelection);
+          },
+        },
+        {
+          action: "term-add-trigger",
+          label: "Add Trigger…",
+          testId: "terminal-menu-item",
+          run: () => {
+            const firstLine = trimmedSel
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .find((l) => l.length > 0);
+            const initialPattern = firstLine
+              ? escapeRegexLiteral(firstLine.slice(0, 200))
+              : undefined;
+            setTriggersDialog(
+              initialPattern ? { initialPattern } : {},
+            );
+          },
+        },
+        {
+          action: "term-toggle-broadcast",
+          label: "Toggle Broadcast Input",
+          testId: "terminal-menu-item",
+          separatorBefore: true,
+          checked: broadcastRef.current.on,
+          run: () => broadcastRef.current.toggle(),
+        },
+        {
+          action: "term-toggle-lock",
+          label: isLocked ? "Unlock Pane" : "Lock Pane",
+          testId: "terminal-menu-item",
+          checked: isLocked,
+          run: () => toggleTileLock(id),
+        },
+        {
+          action: "term-split-right",
+          label: "Split Right",
+          testId: "terminal-menu-item",
+          separatorBefore: true,
+          run: () => splitFocusedPane("horizontal", id),
+        },
+        {
+          action: "term-split-down",
+          label: "Split Down",
+          testId: "terminal-menu-item",
+          run: () => splitFocusedPane("vertical", id),
+        },
+        {
+          action: "term-restart",
+          label: "Restart",
+          testId: "terminal-menu-item",
+          separatorBefore: true,
+          run: () => void mgr.restart(id, true),
+        },
+        {
+          action: "term-close",
+          label: "Close",
+          testId: "terminal-menu-item",
+          danger: true,
+          run: () => closeRef.current(id),
+        },
+      );
+
+      setTerminalContextMenu({
+        x,
+        y,
+        ...(link ? { title: link.title } : {}),
+        testId: link ? "link-menu" : "terminal-context-menu",
+        items,
+      });
+    },
+    [
+      openTerminalBufferInEditor,
+      openWebTile,
+      splitFocusedPane,
+      toggleTileLock,
+    ],
+  );
+  openTerminalContextMenuRef.current = openTerminalContextMenu;
 
   const handleGutterResize = useCallback((gutterId: string, ratio: number) => {
     if (gutterId === "master") {
@@ -3832,6 +4266,8 @@ function WorkspaceView() {
     onSplitDown: () => splitFocusedPane("vertical"),
     broadcastOn: broadcast.on,
     onToggleBroadcast: broadcast.toggle,
+    onToggleLock: toggleTileLock,
+    onOpenTriggers: () => setTriggersDialog({}),
     inspectorOpen,
     onToggleInspector: () => setInspectorOpen((v) => !v),
     zoomOf: tileZoom.zoomOf,
@@ -3855,6 +4291,7 @@ function WorkspaceView() {
     splitFocusedPane,
     broadcast.on,
     broadcast.toggle,
+    toggleTileLock,
     inspectorOpen,
     tileZoom.zoomOf,
     tileZoom.runZoom,
@@ -4773,6 +5210,86 @@ function WorkspaceView() {
   const shellsLost = useShellsLost(ready ? managerRef.current : null, tileIds);
 
   const manager = managerRef.current;
+  const editorBackend = useMemo<EditorBackend | null>(() => {
+    if (!manager) return null;
+    const base = manager.backend.editor;
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const toB64 = (bytes: Uint8Array): string => {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      return btoa(bin);
+    };
+    const fromB64 = (b64: string): Uint8Array => {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    };
+    return {
+      ...base,
+      editorRead(path) {
+        const scratch = path.startsWith("scratch://")
+          ? scratchBuffersRef.current.get(path)
+          : undefined;
+        if (scratch) {
+          const bytes = enc.encode(scratch.text);
+          return Promise.resolve({
+            path,
+            size: bytes.length,
+            binary: false,
+            text: scratch.text,
+            base64: toB64(bytes),
+            mtimeMs: scratch.mtimeMs,
+          });
+        }
+        return base.editorRead(path);
+      },
+      ...(base.editorStat
+        ? {
+          editorStat(path: string) {
+            const scratch = path.startsWith("scratch://")
+              ? scratchBuffersRef.current.get(path)
+              : undefined;
+            if (scratch) {
+              return Promise.resolve({
+                exists: true,
+                size: enc.encode(scratch.text).length,
+                mtimeMs: scratch.mtimeMs,
+              });
+            }
+            return base.editorStat!(path);
+          },
+        }
+        : {}),
+      editorWrite(path, base64) {
+        if (path.startsWith("scratch://")) {
+          const bytes = fromB64(base64);
+          const mtimeMs = Date.now();
+          scratchBuffersRef.current.set(path, {
+            text: dec.decode(bytes),
+            mtimeMs,
+          });
+          return Promise.resolve({ size: bytes.length, mtimeMs });
+        }
+        return base.editorWrite(path, base64);
+      },
+      editorListDir(path) {
+        if (path.startsWith("scratch:")) {
+          return Promise.resolve(
+            [...scratchBuffersRef.current.keys()].map((p) => ({
+              name: p.slice("scratch://".length),
+              path: p,
+              isDir: false,
+            })),
+          );
+        }
+        return base.editorListDir(path);
+      },
+    };
+  }, [manager]);
   const showStrip = desktop && barPosition !== "top";
 
   const paletteCommands = useMemo((): PaletteCommand[] => {
@@ -5022,6 +5539,14 @@ function WorkspaceView() {
               setTermBlocksOpen((cur) => ({ ...cur, [fid]: !cur[fid] })),
           },
           {
+            id: "term-toggle-lock",
+            title: "Lock / Unlock Active Terminal Pane",
+            category: "Terminal",
+            keywords:
+              "lock unlock read-only readonly protect freeze input pane",
+            run: () => toggleTileLock(fid),
+          },
+          {
             id: "term-send-agent",
             title: "Send Terminal Output to Coding Tile",
             category: "Terminal",
@@ -5167,6 +5692,13 @@ function WorkspaceView() {
           run: () => void openScreenshotAnnotator(),
         }]
         : []),
+      {
+        id: "term-triggers",
+        title: "Terminal: Manage Output Triggers…",
+        category: "Terminal",
+        keywords: "triggers regex match highlight notify alert automate output",
+        run: () => setTriggersDialog({}),
+      },
       {
         id: "toggle-io-inspector",
         title: inspectorOpen
@@ -6202,6 +6734,7 @@ function WorkspaceView() {
               onZoomReset={tileZoom.resetZoom}
               windowDrag={tileMove.drag}
               onHeadMenu={openHeadMenu}
+              onTerminalContextMenu={openTerminalContextMenu}
               dropTargetId={ssh.dropTarget}
               agentOf={hubTileOf}
               web={webHooks}
@@ -6226,9 +6759,9 @@ function WorkspaceView() {
                   onInstallFleet: () => void runUpdateAction("install-fleet"),
                 }
                 : undefined}
-              editor={manager
+              editor={manager && editorBackend
                 ? {
-                  backend: manager.backend.editor,
+                  backend: editorBackend,
                   editorAi: settings.editorAi,
                   onUpdateEditorAi: (patch) =>
                     run({ type: "setEditorAi", patch }),
@@ -6776,6 +7309,9 @@ function WorkspaceView() {
           data-testid="term-toast"
           role="status"
           aria-live="polite"
+          style={termToast.color
+            ? { borderLeft: `4px solid ${termToast.color}` }
+            : undefined}
         >
           <span
             class="agent-toast-text"
@@ -7641,6 +8177,33 @@ function WorkspaceView() {
             setRemoteTakeoverOpen(true);
           }}
           onClose={ssh.closeDialog}
+        />
+      )}
+      {terminalContextMenu && (
+        <LinkMenu
+          x={terminalContextMenu.x}
+          y={terminalContextMenu.y}
+          title={terminalContextMenu.title}
+          items={terminalContextMenu.items}
+          testId={terminalContextMenu.testId}
+          onClose={() => {
+            setTerminalContextMenu(null);
+            refocus();
+          }}
+        />
+      )}
+      {triggersDialog && (
+        <TriggersDialog
+          triggers={triggers}
+          initialPattern={triggersDialog.initialPattern}
+          onSave={(next) => {
+            const saved = saveTerminalTriggers(next);
+            setTriggers(saved);
+          }}
+          onClose={() => {
+            setTriggersDialog(null);
+            refocus();
+          }}
         />
       )}
       {links.menu && (
