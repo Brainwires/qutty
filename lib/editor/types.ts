@@ -16,6 +16,8 @@ export interface EditorTile {
   line?: number;
   /** When true on an empty tile, immediately opens a blank untitled buffer ready to type. */
   untitled?: boolean;
+  /** Transient in-memory seed id to open an editable Multibuffer (not persisted). */
+  multibufferSeedId?: string;
 }
 
 export interface EditorFileData {

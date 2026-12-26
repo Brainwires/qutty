@@ -116,6 +116,45 @@ import {
   reduceGhostPrediction,
   reduceInlineEdit,
 } from "../lib/editor/ai-edit.ts";
+import {
+  addCursorAbove,
+  addCursorAtOffset,
+  addCursorBelow,
+  addNextOccurrence,
+  backspaceAtAll,
+  buildSelectionOverlaySegments,
+  collapseToPrimary,
+  createMultiCursorState,
+  type CursorMoveUnit,
+  type CursorSelection,
+  deleteForwardAtAll,
+  insertTextAtAll,
+  moveAllCursors,
+  moveLinesMulti,
+  type MultiCursorState,
+  pasteAtAll,
+  redoMulti,
+  selectAllOccurrences,
+  selectionRange,
+  undoMulti,
+} from "../lib/editor/multicursor.ts";
+import {
+  createVimState,
+  stepVim,
+  syncVimBuffer,
+  vimModeLabel,
+  type VimState,
+} from "../lib/editor/vim.ts";
+import {
+  buildMultibufferFromAgentChanges,
+  buildMultibufferFromSearchHits,
+  consumeMultibufferSeed,
+  multibufferDirtyCount,
+  type MultibufferDocument,
+  type MultibufferFileSnapshot,
+  saveMultibufferAtomic,
+} from "../lib/editor/multibuffer.ts";
+import { MultibufferView } from "./multibuffer-view.tsx";
 
 function parentDir(path: string): string {
   const clean = path.replace(/[\\/]+$/, "");
@@ -168,8 +207,10 @@ export interface EditorTileProps {
     suggestedName: string,
     type: string,
   ): Promise<{ name: string; path?: string } | null>;
-  /** Editor AI settings (provider, model, toggles, debounce). */
+  /** Editor AI settings (provider, model, toggles, debounce, Vim toggle). */
   editorAi?: EditorAiSettings;
+  /** Update persisted Editor AI / Engine settings (e.g. Vim mode status-bar toggle). */
+  onUpdateEditorAi?(patch: Partial<EditorAiSettings>): void;
   /** Open Settings → Editor so the user can configure AI provider & options. */
   onOpenAiSettings?(): void;
   /** Shared workspace contextual toolbar container. */
@@ -350,10 +391,33 @@ export function EditorTileBody(props: EditorTileProps) {
     INITIAL_GHOST_PREDICTION_STATE,
   );
 
+  // Next-Gen Editor Engine (#269): Multi-Cursor, opt-in Native Vim Mode & Editable Multibuffers
+  const [vimLocalOverride, setVimLocalOverride] = useState<boolean | null>(
+    null,
+  );
+  const vimEnabled = vimLocalOverride !== null
+    ? vimLocalOverride
+    : editorAiSettings.vimModeEnabled === true;
+  const [mcState, setMcState] = useState<MultiCursorState>(() =>
+    createMultiCursorState("", 0, 0)
+  );
+  const [vimState, setVimState] = useState<VimState>(() =>
+    createVimState("", 0)
+  );
+  const [multibuffer, setMultibuffer] = useState<MultibufferDocument | null>(
+    null,
+  );
+  const [multibufferActive, setMultibufferActive] = useState(false);
+  const [multibufferSaving, setMultibufferSaving] = useState(false);
+  const [multibufferConflicts, setMultibufferConflicts] = useState<
+    Array<{ filePath: string; reason: string }>
+  >([]);
+
   // DOM refs
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
   const ghostRef = useRef<HTMLPreElement | null>(null);
+  const mcOverlayRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLPreElement | null>(null);
   const inlinePromptInputRef = useRef<HTMLInputElement | null>(null);
   const aiReqSeqRef = useRef(0);
@@ -451,6 +515,7 @@ export function EditorTileBody(props: EditorTileProps) {
       const seq = ++openSeqRef.current;
       const existing = tabs.find((t) => t.path === trimmed);
       if (existing && !opts?.forceReload) {
+        setMultibufferActive(false);
         setActivePath(existing.path);
         setPathInput(existing.path);
         setStaleConflict(null);
@@ -505,6 +570,7 @@ export function EditorTileBody(props: EditorTileProps) {
           }
           return [...prev, nextTab];
         });
+        setMultibufferActive(false);
         setActivePath(data.path);
         setPathInput(data.path);
         setHexOffset(0);
@@ -589,6 +655,213 @@ export function EditorTileBody(props: EditorTileProps) {
       void loadDir(dirPath);
     }
   }, [tile.path, tile.mode, tile.line, tile.untitled]);
+
+  // Reset local Vim override whenever external Settings → Editor value changes.
+  useEffect(() => {
+    setVimLocalOverride(null);
+  }, [props.editorAi?.vimModeEnabled]);
+
+  // Reset multi-cursor and Vim modal states whenever switching active file or mode.
+  useEffect(() => {
+    setMcState(createMultiCursorState(text, 0, 0));
+    setVimState(createVimState(text, 0));
+  }, [activePath, mode]);
+
+  // Consume transient Multibuffer seed (e.g. "Open in Multibuffer" from Agent Changes).
+  useEffect(() => {
+    const seedId = tile.multibufferSeedId;
+    if (!seedId) return;
+    const seed = consumeMultibufferSeed(seedId);
+    onTileChange?.({ multibufferSeedId: undefined });
+    if (!seed || seed.changedFiles.length === 0) return;
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    setMultibufferConflicts([]);
+    void (async () => {
+      try {
+        const filesByPath: Record<string, MultibufferFileSnapshot> = {};
+        for (const f of seed.changedFiles) {
+          if (filesByPath[f.path]) continue;
+          try {
+            const data = await backend.editorRead(f.path);
+            if (!data.binary) {
+              filesByPath[f.path] = {
+                text: data.text ?? "",
+                mtimeMs: data.mtimeMs,
+              };
+            }
+          } catch { /* skip deleted/unreadable file */ }
+        }
+        if (!alive) return;
+        const doc = buildMultibufferFromAgentChanges(
+          seed.changedFiles,
+          filesByPath,
+          {
+            title: seed.title,
+            ...(seed.cwd ? { cwd: seed.cwd } : {}),
+          },
+        );
+        setMultibuffer(doc);
+        setMultibufferActive(true);
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [backend, onTileChange, tile.multibufferSeedId]);
+
+  const toggleVimMode = useCallback(() => {
+    const next = !vimEnabled;
+    setVimLocalOverride(next);
+    props.onUpdateEditorAi?.({ vimModeEnabled: next });
+    if (next) {
+      const el = textareaRef.current;
+      setVimState(createVimState(text, el?.selectionStart ?? 0));
+      setNotice("Vim mode enabled (NORMAL)");
+    } else {
+      setNotice("Vim mode disabled");
+    }
+  }, [props, text, vimEnabled]);
+
+  const openSearchHitsInMultibuffer = useCallback(async () => {
+    if (projectHits.length === 0) return;
+    setLoading(true);
+    setError(null);
+    setMultibufferConflicts([]);
+    try {
+      const uniquePaths = [...new Set(projectHits.map((h) => h.path))];
+      const filesByPath: Record<string, MultibufferFileSnapshot> = {};
+      for (const p of uniquePaths) {
+        try {
+          const data = await backend.editorRead(p);
+          if (!data.binary) {
+            filesByPath[p] = { text: data.text ?? "", mtimeMs: data.mtimeMs };
+          }
+        } catch { /* skip unreadable */ }
+      }
+      const doc = buildMultibufferFromSearchHits(projectHits, filesByPath, {
+        title: `Search: "${projectQuery.trim()}"`,
+        root: workspaceRoot || dirPath,
+      });
+      setMultibuffer(doc);
+      setMultibufferActive(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [backend, dirPath, projectHits, projectQuery, workspaceRoot]);
+
+  const saveMultibufferAll = useCallback(async () => {
+    if (!multibuffer || multibufferSaving) return;
+    setMultibufferSaving(true);
+    setError(null);
+    setMultibufferConflicts([]);
+    try {
+      const res = await saveMultibufferAtomic(multibuffer, {
+        read: async (filePath) => {
+          const data = await backend.editorRead(filePath);
+          return { text: data.text ?? "", mtimeMs: data.mtimeMs };
+        },
+        write: async (filePath, nextText) => {
+          const payload = enc.encode(nextText);
+          const written = await backend.editorWrite(
+            filePath,
+            bytesToBase64(payload),
+          );
+          return { mtimeMs: written.mtimeMs };
+        },
+      });
+      if (!res.ok) {
+        setMultibufferConflicts(res.conflicts);
+        if (res.errors.length > 0) {
+          setError(
+            res.errors.map((e) => `${baseName(e.filePath)}: ${e.message}`).join(
+              "; ",
+            ),
+          );
+        }
+        return;
+      }
+      setMultibuffer(res.nextDoc);
+      // Refresh any already-open file tabs that were updated on disk.
+      const savedSet = new Set(res.savedPaths);
+      for (const tab of tabs) {
+        if (!savedSet.has(tab.path)) continue;
+        try {
+          const fresh = await backend.editorRead(tab.path);
+          const rawBytes = base64ToBytes(fresh.base64);
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.path === tab.path
+                ? {
+                  ...t,
+                  text: fresh.text ?? "",
+                  bytes: rawBytes,
+                  dirty: false,
+                  mtimeMs: fresh.mtimeMs,
+                }
+                : t
+            )
+          );
+        } catch { /* ignore reload failure */ }
+      }
+      setNotice(
+        `Saved ${res.savedPaths.length} file${
+          res.savedPaths.length === 1 ? "" : "s"
+        } from Multibuffer`,
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMultibufferSaving(false);
+    }
+  }, [backend, multibuffer, multibufferSaving, tabs]);
+
+  const reloadMultibufferConflicts = useCallback(async () => {
+    if (!multibuffer || multibufferConflicts.length === 0) return;
+    const conflictPaths = new Set(multibufferConflicts.map((c) => c.filePath));
+    const filesByPath: Record<string, MultibufferFileSnapshot> = {};
+    for (const p of conflictPaths) {
+      try {
+        const data = await backend.editorRead(p);
+        if (!data.binary) {
+          filesByPath[p] = { text: data.text ?? "", mtimeMs: data.mtimeMs };
+        }
+      } catch { /* ignore */ }
+    }
+    const nextExcerpts = multibuffer.excerpts.map((ex) => {
+      const fresh = filesByPath[ex.filePath];
+      if (!fresh) return ex;
+      const lines = fresh.text.replace(/\r\n/g, "\n").split("\n");
+      const startLine = Math.min(ex.startLine, Math.max(1, lines.length));
+      const endLine = Math.min(ex.endLine, Math.max(startLine, lines.length));
+      const slice = lines.slice(startLine - 1, endLine);
+      const docRebuilt = buildMultibufferFromSearchHits(
+        [{ path: ex.filePath, line: startLine, col: 1, preview: "" }],
+        { [ex.filePath]: fresh },
+        { contextLines: 0 },
+      );
+      const nextHash = docRebuilt.excerpts[0]?.fileHash ?? ex.fileHash;
+      return {
+        ...ex,
+        startLine,
+        endLine,
+        originalLines: [...slice],
+        currentLines: [...slice],
+        fileHash: nextHash,
+        ...(fresh.mtimeMs !== undefined ? { fileMtimeMs: fresh.mtimeMs } : {}),
+      };
+    });
+    setMultibuffer({ ...multibuffer, excerpts: nextExcerpts });
+    setMultibufferConflicts([]);
+    setNotice("Reloaded conflicted files from disk");
+  }, [backend, multibuffer, multibufferConflicts]);
 
   // Populate WYSIWYG DOM when entering markdown-wysiwyg mode for a file.
   useEffect(() => {
@@ -989,6 +1262,10 @@ export function EditorTileBody(props: EditorTileProps) {
     if (ghostRef.current) {
       ghostRef.current.scrollTop = el.scrollTop;
       ghostRef.current.scrollLeft = el.scrollLeft;
+    }
+    if (mcOverlayRef.current) {
+      mcOverlayRef.current.scrollTop = el.scrollTop;
+      mcOverlayRef.current.scrollLeft = el.scrollLeft;
     }
     if (gutterRef.current) {
       gutterRef.current.scrollTop = el.scrollTop;
@@ -2010,6 +2287,9 @@ export function EditorTileBody(props: EditorTileProps) {
       } else if (ghostState.kind !== "idle") {
         e.preventDefault();
         dismissGhostPrediction();
+      } else if (mcState.selections.length > 1) {
+        e.preventDefault();
+        applyMultiCursor(collapseToPrimary(mcState));
       } else if (lspCompletions) {
         e.preventDefault();
         setLspCompletions(null);
@@ -2096,7 +2376,86 @@ export function EditorTileBody(props: EditorTileProps) {
     }
   };
 
-  // Code textarea ergonomics (Tab/Shift+Tab, Cmd+/, Enter auto-indent, bracket auto-pair, Alt+Up/Down)
+  const applyMultiCursor = useCallback(
+    (next: MultiCursorState) => {
+      setMcState(next);
+      if (next.text !== text) {
+        onTextEdit(next.text);
+      }
+      const primary = next.selections[next.primaryIndex] ?? next.selections[0];
+      if (primary) {
+        const r = selectionRange(primary);
+        const lc = lineColAtOffset(next.text, primary.head);
+        updateActiveTab((t) => ({
+          ...t,
+          ...(next.text !== t.text ? { text: next.text, dirty: true } : {}),
+          cursorLine: lc.line,
+          cursorCol: lc.col,
+        }));
+        const el = textareaRef.current;
+        if (el) {
+          queueMicrotask(() => {
+            el.setSelectionRange(r.start, r.end);
+          });
+        }
+      }
+    },
+    [onTextEdit, text, updateActiveTab],
+  );
+
+  const currentMultiCursor = (el: HTMLTextAreaElement): MultiCursorState => {
+    if (mcState.selections.length > 1 && mcState.text === el.value) {
+      return mcState;
+    }
+    return createMultiCursorState(el.value, el.selectionStart, el.selectionEnd);
+  };
+
+  const applyVimResult = useCallback(
+    (res: ReturnType<typeof stepVim>) => {
+      setVimState(res.state);
+      if (res.textChanged) {
+        onTextEdit(res.state.text);
+      }
+      const lc = lineColAtOffset(res.state.text, res.state.cursor);
+      updateActiveTab((t) => ({
+        ...t,
+        ...(res.textChanged ? { text: res.state.text, dirty: true } : {}),
+        cursorLine: lc.line,
+        cursorCol: lc.col,
+      }));
+      const el = textareaRef.current;
+      if (el) {
+        queueMicrotask(() => {
+          el.setSelectionRange(
+            res.state.selectionStart,
+            res.state.selectionEnd,
+          );
+        });
+      }
+      if (res.state.statusMessage) {
+        setNotice(res.state.statusMessage);
+      }
+      if (res.effect) {
+        if (res.effect.kind === "save") {
+          void saveFile();
+        } else if (res.effect.kind === "quit") {
+          if (activePath) closeTab(activePath);
+        } else if (res.effect.kind === "save-and-quit") {
+          const target = activePath;
+          void saveFile().then(() => {
+            if (target) closeTab(target, true);
+          });
+        } else if (res.effect.kind === "goto-line" && res.effect.line) {
+          jumpToOffset(res.effect.line, 1, res.state.text);
+        } else if (res.effect.kind === "message" && res.effect.message) {
+          setNotice(res.effect.message);
+        }
+      }
+    },
+    [activePath, closeTab, jumpToOffset, onTextEdit, saveFile, updateActiveTab],
+  );
+
+  // Code textarea ergonomics (Multi-cursor, Vim modal, Tab/Shift+Tab, Cmd+/, Enter auto-indent, bracket auto-pair, Alt+Up/Down)
   const onCodeKeyDown = (e: {
     key: string;
     metaKey: boolean;
@@ -2105,12 +2464,164 @@ export function EditorTileBody(props: EditorTileProps) {
     altKey: boolean;
     currentTarget: HTMLTextAreaElement;
     preventDefault(): void;
+    stopPropagation?(): void;
   }) => {
     const el = e.currentTarget;
     const val = el.value;
     const start = el.selectionStart;
     const end = el.selectionEnd;
     const mod = e.metaKey || e.ctrlKey;
+    const lower = e.key.toLowerCase();
+
+    // ---- Multi-cursor spawn chords (always active in Code mode when no folds active) ----
+    if (mode === "code" && !binary && activeFoldedSet.size === 0) {
+      if (mod && !e.shiftKey && !e.altKey && lower === "d") {
+        e.preventDefault();
+        dismissGhostPrediction();
+        applyMultiCursor(addNextOccurrence(currentMultiCursor(el)));
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && lower === "l") {
+        e.preventDefault();
+        dismissGhostPrediction();
+        applyMultiCursor(selectAllOccurrences(currentMultiCursor(el)));
+        return;
+      }
+      if (
+        e.altKey &&
+        mod &&
+        (e.key === "ArrowUp" || e.key === "ArrowDown")
+      ) {
+        e.preventDefault();
+        dismissGhostPrediction();
+        const base = currentMultiCursor(el);
+        applyMultiCursor(
+          e.key === "ArrowUp" ? addCursorAbove(base) : addCursorBelow(base),
+        );
+        return;
+      }
+    }
+
+    // ---- Active multi-cursor synchronized editing (> 1 cursor) ----
+    if (mcState.selections.length > 1 && activeFoldedSet.size === 0) {
+      const synced = mcState.text === val
+        ? mcState
+        : createMultiCursorState(val, start, end);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation?.();
+        applyMultiCursor(collapseToPrimary(synced));
+        return;
+      }
+      if (mod && !e.altKey && lower === "z") {
+        e.preventDefault();
+        applyMultiCursor(e.shiftKey ? redoMulti(synced) : undoMulti(synced));
+        return;
+      }
+      if (e.key === "Backspace") {
+        e.preventDefault();
+        applyMultiCursor(backspaceAtAll(synced));
+        return;
+      }
+      if (e.key === "Delete") {
+        e.preventDefault();
+        applyMultiCursor(deleteForwardAtAll(synced));
+        return;
+      }
+      if (e.key === "Enter" && !mod && !e.altKey) {
+        e.preventDefault();
+        applyMultiCursor(insertTextAtAll(synced, "\n"));
+        return;
+      }
+      if (e.key === "Tab" && !mod && !e.altKey) {
+        e.preventDefault();
+        applyMultiCursor(
+          insertTextAtAll(synced, indentUnitFromRules(editorConfig)),
+        );
+        return;
+      }
+      if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        applyMultiCursor(
+          moveLinesMulti(synced, e.key === "ArrowUp" ? -1 : 1),
+        );
+        return;
+      }
+      const moveMap: Record<string, CursorMoveUnit> = {
+        ArrowLeft: e.altKey ? "wordLeft" : "left",
+        ArrowRight: e.altKey ? "wordRight" : "right",
+        ArrowUp: "up",
+        ArrowDown: "down",
+        Home: "home",
+        End: "end",
+      };
+      const unit = moveMap[e.key];
+      if (unit && !mod) {
+        e.preventDefault();
+        applyMultiCursor(moveAllCursors(synced, unit, e.shiftKey));
+        return;
+      }
+      if (!mod && !e.altKey && e.key.length === 1) {
+        e.preventDefault();
+        applyMultiCursor(insertTextAtAll(synced, e.key));
+        return;
+      }
+    }
+
+    // ---- Opt-in Native Vim Modal Engine (yields whenever inline AI / Find / Overlay active) ----
+    if (
+      vimEnabled &&
+      mode === "code" &&
+      !binary &&
+      activeFoldedSet.size === 0 &&
+      inlineEdit.kind === "idle" &&
+      !findOpen &&
+      !overlay
+    ) {
+      const syncedVim = vimState.text === val
+        ? vimState
+        : syncVimBuffer(vimState, val, start);
+      if (syncedVim.mode.kind === "insert") {
+        if (e.key === "Escape" || (e.ctrlKey && e.key === "[")) {
+          e.preventDefault();
+          e.stopPropagation?.();
+          dismissGhostPrediction();
+          const res = stepVim(syncedVim, {
+            key: e.key,
+            ctrlKey: e.ctrlKey,
+            metaKey: e.metaKey,
+            altKey: e.altKey,
+            shiftKey: e.shiftKey,
+          });
+          applyVimResult(res);
+          return;
+        }
+        // In Insert mode, all other keys pass through to normal editor ergonomics + Tab prediction!
+      } else if (!e.metaKey && !e.altKey) {
+        // Yield Ctrl+Space (LSP complete) and Ctrl+S/K/F/P/G/O/T (app shortcuts on Linux/Win)
+        const appCtrlChord = e.ctrlKey &&
+          (e.key === " " ||
+            ["s", "k", "f", "p", "g", "o", "t", "d", "l", "\\"].includes(
+              lower,
+            ));
+        if (!appCtrlChord) {
+          const res = stepVim(syncedVim, {
+            key: e.key,
+            ctrlKey: e.ctrlKey,
+            metaKey: e.metaKey,
+            altKey: e.altKey,
+            shiftKey: e.shiftKey,
+          });
+          if (res.handled) {
+            e.preventDefault();
+            if (e.key === "Escape") e.stopPropagation?.();
+            dismissGhostPrediction();
+            applyVimResult(res);
+            return;
+          }
+        }
+      }
+    }
 
     if (
       e.key === "Tab" &&
@@ -2350,6 +2861,64 @@ export function EditorTileBody(props: EditorTileProps) {
   const activeLangOverride = activePath
     ? langOverrideByPath[activePath]
     : undefined;
+
+  const mcOverlaySegments = useMemo(() => {
+    if (mode !== "code" || binary || activeFoldedSet.size > 0) return [];
+    if (mcState.selections.length > 1 && mcState.text === text) {
+      return buildSelectionOverlaySegments(
+        text,
+        mcState.selections,
+        mcState.primaryIndex,
+      );
+    }
+    if (vimEnabled && vimState.mode.kind !== "insert") {
+      if (
+        vimState.mode.kind === "visual-block" &&
+        vimState.blockSelections &&
+        vimState.blockSelections.length > 0
+      ) {
+        const sels: CursorSelection[] = vimState.blockSelections.map((b) => ({
+          anchor: b.start,
+          head: b.end,
+        }));
+        return buildSelectionOverlaySegments(text, sels, 0);
+      }
+      if (
+        vimState.mode.kind === "visual" ||
+        vimState.mode.kind === "visual-line"
+      ) {
+        return buildSelectionOverlaySegments(
+          text,
+          [{ anchor: vimState.selectionStart, head: vimState.selectionEnd }],
+          0,
+        );
+      }
+      // Normal / command mode block cursor highlight
+      const c = Math.max(0, Math.min(vimState.cursor, text.length));
+      const ch = text[c];
+      const blockEnd = ch && ch !== "\n" ? c + 1 : c;
+      return buildSelectionOverlaySegments(
+        text,
+        [{ anchor: c, head: blockEnd }],
+        0,
+      );
+    }
+    return [];
+  }, [
+    activeFoldedSet.size,
+    binary,
+    mcState.primaryIndex,
+    mcState.selections,
+    mcState.text,
+    mode,
+    text,
+    vimEnabled,
+    vimState.blockSelections,
+    vimState.cursor,
+    vimState.mode.kind,
+    vimState.selectionEnd,
+    vimState.selectionStart,
+  ]);
 
   const highlightedHtml = useMemo(
     () =>
@@ -2832,10 +3401,10 @@ export function EditorTileBody(props: EditorTileProps) {
       </TileToolbarPortal>
 
       {/* Multi-tab open files strip */}
-      {tabs.length > 0 && (
+      {(tabs.length > 0 || multibuffer) && (
         <div class="editor-tabs" role="tablist" aria-label="Open files">
           {tabs.map((tab) => {
-            const active = tab.path === activePath;
+            const active = !multibufferActive && tab.path === activePath;
             return (
               <div
                 key={tab.path}
@@ -2850,6 +3419,7 @@ export function EditorTileBody(props: EditorTileProps) {
                   title={tab.path}
                   onClick={() => {
                     openSeqRef.current++;
+                    setMultibufferActive(false);
                     setActivePath(tab.path);
                     setPathInput(tab.untitled ? "" : tab.path);
                     onTileChange?.({
@@ -2873,6 +3443,41 @@ export function EditorTileBody(props: EditorTileProps) {
               </div>
             );
           })}
+          {multibuffer && (
+            <div
+              key={multibuffer.id}
+              class={`editor-tab editor-tab-mb${
+                multibufferActive ? " is-active" : ""
+              }`}
+              role="tab"
+              aria-selected={multibufferActive}
+              data-testid="editor-multibuffer-tab"
+            >
+              <button
+                type="button"
+                class="editor-tab-btn"
+                title={multibuffer.title}
+                onClick={() => setMultibufferActive(true)}
+              >
+                {multibufferDirtyCount(multibuffer) > 0 && (
+                  <span class="editor-tab-dot">●</span>
+                )}
+                ⊞ {multibuffer.title}
+              </button>
+              <button
+                type="button"
+                class="editor-tab-close"
+                aria-label="Close Multibuffer"
+                onClick={() => {
+                  setMultibuffer(null);
+                  setMultibufferActive(false);
+                  setMultibufferConflicts([]);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -3545,8 +4150,21 @@ export function EditorTileBody(props: EditorTileProps) {
                     : (
                       <>
                         <div class="editor-search-count">
-                          {projectHits.length}{" "}
-                          result{projectHits.length === 1 ? "" : "s"}
+                          <span>
+                            {projectHits.length}{" "}
+                            result{projectHits.length === 1 ? "" : "s"}
+                          </span>
+                          {projectHits.length > 0 && (
+                            <button
+                              type="button"
+                              class="editor-btn"
+                              onClick={() => void openSearchHitsInMultibuffer()}
+                              title="Open all search hits in one editable Multibuffer"
+                              data-testid="editor-open-multibuffer-btn"
+                            >
+                              Open in Multibuffer
+                            </button>
+                          )}
                         </div>
                         <ul class="editor-tree">
                           {projectHits.map((hit, idx) => (
@@ -3581,7 +4199,31 @@ export function EditorTileBody(props: EditorTileProps) {
         )}
 
         <div class="editor-main">
-          {!activePath && !loading
+          {multibuffer && multibufferActive
+            ? (
+              <MultibufferView
+                doc={multibuffer}
+                workspaceRoot={workspaceRoot || dirPath}
+                saving={multibufferSaving}
+                conflicts={multibufferConflicts}
+                onChangeDoc={(next) => {
+                  setMultibuffer(next);
+                  setMultibufferConflicts([]);
+                }}
+                onSaveAll={() => void saveMultibufferAll()}
+                onReloadConflicts={() => void reloadMultibufferConflicts()}
+                onOpenFile={(filePath, line) => {
+                  setMultibufferActive(false);
+                  void openFile(filePath, { forcedMode: "code", line, col: 1 });
+                }}
+                onClose={() => {
+                  setMultibuffer(null);
+                  setMultibufferActive(false);
+                  setMultibufferConflicts([]);
+                }}
+              />
+            )
+            : !activePath && !loading
             ? (
               <div class="editor-empty">
                 <p>
@@ -3666,6 +4308,48 @@ export function EditorTileBody(props: EditorTileProps) {
                       // highlightCodeHtml strictly escapes all raw source text.
                       dangerouslySetInnerHTML={{ __html: highlightedHtml }}
                     />
+                    {mcOverlaySegments.length > 0 && (
+                      <pre
+                        ref={mcOverlayRef}
+                        class={`editor-multicursor-layer${
+                          vimEnabled &&
+                            mcState.selections.length <= 1 &&
+                            vimState.mode.kind === "normal"
+                            ? " is-vim-block"
+                            : ""
+                        }`}
+                        aria-hidden="true"
+                        data-testid="editor-multicursor-layer"
+                      >
+                        {mcOverlaySegments.map((seg, idx) =>
+                          seg.kind === "plain"
+                            ? (
+                              <span key={idx} class="editor-mc-plain">
+                                {seg.text}
+                              </span>
+                            )
+                            : seg.kind === "selection"
+                            ? (
+                              <mark
+                                key={idx}
+                                class={`editor-mc-sel${
+                                  seg.primary ? " is-primary" : ""
+                                }`}
+                              >
+                                {seg.text}
+                              </mark>
+                            )
+                            : (
+                              <span
+                                key={idx}
+                                class={`editor-mc-caret${
+                                  seg.primary ? " is-primary" : ""
+                                }`}
+                              />
+                            )
+                        )}
+                      </pre>
+                    )}
                     {ghostState.kind === "showing" &&
                       activeFoldedSet.size === 0 && (
                       <pre
@@ -3699,6 +4383,20 @@ export function EditorTileBody(props: EditorTileProps) {
                         const hasSel = el.selectionStart !== el.selectionEnd;
                         onProjectedEdit(nextVal);
                         syncCursor(el);
+                        if (mcState.selections.length > 1) {
+                          setMcState(
+                            createMultiCursorState(
+                              nextVal,
+                              el.selectionStart,
+                              el.selectionEnd,
+                            ),
+                          );
+                        }
+                        if (vimEnabled) {
+                          setVimState((prev) =>
+                            syncVimBuffer(prev, nextVal, caret)
+                          );
+                        }
                         if (hasSel) {
                           dismissGhostPrediction();
                         } else {
@@ -3711,16 +4409,56 @@ export function EditorTileBody(props: EditorTileProps) {
                       }}
                       onScroll={(e) => syncScroll(e.currentTarget)}
                       onClick={(e) => {
-                        syncCursor(e.currentTarget);
+                        const el = e.currentTarget;
+                        if (
+                          e.altKey && mode === "code" && !binary &&
+                          activeFoldedSet.size === 0
+                        ) {
+                          e.preventDefault();
+                          dismissGhostPrediction();
+                          applyMultiCursor(
+                            addCursorAtOffset(
+                              currentMultiCursor(el),
+                              el.selectionStart,
+                            ),
+                          );
+                          return;
+                        }
+                        if (mcState.selections.length > 1) {
+                          setMcState(
+                            createMultiCursorState(
+                              el.value,
+                              el.selectionStart,
+                              el.selectionEnd,
+                            ),
+                          );
+                        }
+                        if (vimEnabled) {
+                          setVimState((prev) =>
+                            syncVimBuffer(prev, el.value, el.selectionStart)
+                          );
+                        }
+                        syncCursor(el);
                         if (
                           ghostState.kind !== "idle" &&
-                          (e.currentTarget.selectionStart !==
-                              ghostState.cursorOffset ||
-                            e.currentTarget.selectionEnd !==
-                              e.currentTarget.selectionStart)
+                          (el.selectionStart !== ghostState.cursorOffset ||
+                            el.selectionEnd !== el.selectionStart)
                         ) {
                           dismissGhostPrediction();
                         }
+                      }}
+                      onPaste={(e) => {
+                        if (
+                          mcState.selections.length <= 1 ||
+                          activeFoldedSet.size > 0
+                        ) return;
+                        const dt = (e as unknown as ClipboardEvent)
+                          .clipboardData;
+                        const clip = dt?.getData("text/plain");
+                        if (clip === undefined) return;
+                        e.preventDefault();
+                        dismissGhostPrediction();
+                        applyMultiCursor(pasteAtAll(mcState, clip));
                       }}
                       onKeyUp={(e) => {
                         syncCursor(e.currentTarget);
@@ -4466,6 +5204,29 @@ export function EditorTileBody(props: EditorTileProps) {
         </div>
       </div>
 
+      {vimEnabled && mode === "code" && !binary &&
+        vimState.mode.kind === "command" && (
+        <div
+          class="editor-vim-cmdbar"
+          role="region"
+          aria-label="Vim command line"
+          data-testid="editor-vim-cmdbar"
+        >
+          <span class="editor-vim-cmd-prefix">
+            {vimState.mode.buffer.startsWith("/") ? "/" : ":"}
+          </span>
+          <span class="editor-vim-cmd-text" data-testid="editor-vim-cmd-text">
+            {vimState.mode.buffer.startsWith("/")
+              ? vimState.mode.buffer.slice(1)
+              : vimState.mode.buffer}
+          </span>
+          <span class="editor-vim-cmd-caret" />
+          <span class="editor-vim-cmd-hint">
+            Enter to execute · Esc to cancel
+          </span>
+        </div>
+      )}
+
       <div class="editor-statusbar">
         {activePath && mode === "code"
           ? (
@@ -4498,6 +5259,32 @@ export function EditorTileBody(props: EditorTileProps) {
             ? "Binary"
             : `Ln ${cursorLine}, Col ${cursorCol} · ${lineCount} lines`}
         </span>
+        {mode === "code" && mcState.selections.length > 1 && (
+          <button
+            type="button"
+            class="editor-status-btn editor-cursors-pill is-on"
+            onClick={() => applyMultiCursor(collapseToPrimary(mcState))}
+            title="Active multi-cursors (click or press Esc to collapse to primary)"
+            data-testid="editor-cursors-pill"
+          >
+            {mcState.selections.length} cursors
+          </button>
+        )}
+        {mode === "code" && !binary && (
+          <button
+            type="button"
+            class={`editor-status-btn editor-vim-pill${
+              vimEnabled ? ` is-on is-vim-${vimState.mode.kind}` : ""
+            }`}
+            onClick={toggleVimMode}
+            title={vimEnabled
+              ? "Click to disable Vim mode (or configure in Settings → Editor)"
+              : "Click to enable Native Vim modal editing"}
+            data-testid="editor-vim-pill"
+          >
+            {vimEnabled ? vimModeLabel(vimState.mode) : "Vim: Off"}
+          </button>
+        )}
         {mode === "code" && (
           <>
             <span

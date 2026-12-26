@@ -191,6 +191,49 @@ export function EditorSettingsSection(props: EditorSettingsProps) {
           </span>
         </div>
       </SettingsGroup>
+
+      <SettingsGroup title="Editor Engine" testid="editor-engine-section">
+        <label class="field field-check">
+          <input
+            type="checkbox"
+            data-testid="setting-editor-vim-mode"
+            checked={settings.vimModeEnabled === true}
+            onChange={(e) =>
+              onChange({
+                vimModeEnabled: (e.target as HTMLInputElement).checked,
+              })}
+          />
+          <span class="field-label">
+            Native Vim modal editing (<code>NORMAL</code> / <code>INSERT</code>
+            {" "}
+            / <code>VISUAL</code> / <code>:ex</code>)
+          </span>
+        </label>
+        <span class="field-hint">
+          Enables Vim motions (<code>h/j/k/l</code>, <code>w/b/e</code>,{" "}
+          <code>gg/G</code>, <code>f/t</code>,{" "}
+          <code>%</code>), operators &amp; text objects (<code>ciw</code>,{" "}
+          <code>da&quot;</code>, <code>di&#123;</code>,{" "}
+          <code>dd/yy/p</code>), dot-repeat (
+          <code>.</code>), and Ex commands (<code>:w</code>, <code>:q</code>,
+          {" "}
+          <code>:%s/pat/rep/g</code>). Always yields gracefully to{" "}
+          <code>Cmd/Ctrl+K</code> inline AI edit, Find, and Quick Open.
+        </span>
+
+        <div class="field">
+          <span class="field-label">Multi-cursor &amp; Multibuffers</span>
+          <span class="field-hint">
+            Always available in Code view and Editable Multibuffers:{" "}
+            <code>Cmd/Ctrl+D</code> add next occurrence,{" "}
+            <code>Cmd/Ctrl+Shift+L</code> select all occurrences,{" "}
+            <code>Alt+Click</code> add/toggle cursor,{" "}
+            <code>Alt+Cmd/Ctrl+↑/↓</code> column cursors, and <code>Esc</code>
+            {" "}
+            to collapse to primary cursor.
+          </span>
+        </div>
+      </SettingsGroup>
     </div>
   );
 }

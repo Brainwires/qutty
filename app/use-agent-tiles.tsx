@@ -195,6 +195,7 @@ export function useAgentTiles(o: {
   speech?: AgentTileHooks["speech"];
   capture?: AgentTileHooks["capture"];
   openInEditor?: AgentTileHooks["openInEditor"];
+  openChangesInMultibuffer?: AgentTileHooks["openChangesInMultibuffer"];
   openArtifactInPlayground?: AgentTileHooks["openArtifactInPlayground"];
   readTerminalContext?: AgentTileHooks["readTerminalContext"];
   /** An agent finished a turn (Source Control tiles refresh). */
@@ -585,6 +586,9 @@ export function useAgentTiles(o: {
         }, 200);
       },
       ...(o.openInEditor ? { openInEditor: o.openInEditor } : {}),
+      ...(o.openChangesInMultibuffer
+        ? { openChangesInMultibuffer: o.openChangesInMultibuffer }
+        : {}),
       ...(o.openArtifactInPlayground
         ? { openArtifactInPlayground: o.openArtifactInPlayground }
         : {}),
@@ -632,6 +636,7 @@ export function useAgentTiles(o: {
     o.speech,
     o.capture,
     o.openInEditor,
+    o.openChangesInMultibuffer,
     o.readTerminalContext,
   ]);
 

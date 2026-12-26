@@ -164,7 +164,11 @@ import {
   ruleText,
 } from "../lib/agent/permission-rules.ts";
 import { shortTokens } from "../lib/agent/claude-stream.ts";
-import { sessionChanges, shortPath } from "../lib/agent/changes.ts";
+import {
+  type ChangedFile,
+  sessionChanges,
+  shortPath,
+} from "../lib/agent/changes.ts";
 import type { AgentPreset } from "../lib/agent/presets.ts";
 import { Markdown } from "./markdown.tsx";
 import {
@@ -270,6 +274,8 @@ export interface AgentTileHooks {
   loginOs?: LoginOs;
   /** Open a file at a line in the editor Settings → Links picks (the Changes tab). */
   openInEditor?: (path: string, line?: number) => void;
+  /** Open all changed files' hunks in a single editable Multibuffer editor tab. */
+  openChangesInMultibuffer?: (files: ChangedFile[], cwd?: string) => void;
   /** The tile's name changed in its header. */
   rename(tileId: string, name: string): Promise<void>;
   close(tileId: string): void;
@@ -1651,6 +1657,9 @@ export function AgentBody(
               },
               ...(hooks.openInEditor
                 ? { openInEditor: hooks.openInEditor }
+                : {}),
+              ...(hooks.openChangesInMultibuffer
+                ? { openInMultibuffer: hooks.openChangesInMultibuffer }
                 : {}),
             }}
           />

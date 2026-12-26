@@ -301,6 +301,7 @@ import {
 import type { RdpTile, VncTile } from "../lib/remote/store.ts";
 import type { FleetSnapshotView, FleetTile } from "../lib/fleet/types.ts";
 import type { EditorMode, EditorTile } from "../lib/editor/types.ts";
+import { registerMultibufferSeed } from "../lib/editor/multibuffer.ts";
 import type { DenextTile } from "../lib/denext/project.ts";
 import type { TestRunnerTile } from "../lib/testing/discovery.ts";
 import type { ApiClientTile } from "../lib/api-client/store.ts";
@@ -839,6 +840,7 @@ function WorkspaceView() {
         root?: string;
         line?: number;
         untitled?: boolean;
+        multibufferSeedId?: string;
       } = {},
     ) => {
       const focused = stateRef.current.focusedId;
@@ -848,6 +850,9 @@ function WorkspaceView() {
         ...(opts.mode ? { mode: opts.mode } : {}),
         ...(opts.line ? { line: opts.line } : {}),
         ...(opts.untitled ? { untitled: true } : {}),
+        ...(opts.multibufferSeedId
+          ? { multibufferSeedId: opts.multibufferSeedId }
+          : {}),
         ...(opts.root
           ? { root: opts.root }
           : focusedCwd
@@ -2237,6 +2242,20 @@ function WorkspaceView() {
     speech,
     ...(capture ? { capture } : {}),
     openInEditor,
+    openChangesInMultibuffer: (changedFiles, changesCwd) => {
+      const multibufferSeedId = registerMultibufferSeed({
+        title: `Agent Changes (${changedFiles.length} ${
+          changedFiles.length === 1 ? "file" : "files"
+        })`,
+        ...(changesCwd ? { cwd: changesCwd } : {}),
+        changedFiles,
+      });
+      openEditorTile({
+        mode: "code",
+        ...(changesCwd ? { root: changesCwd } : {}),
+        multibufferSeedId,
+      });
+    },
     openArtifactInPlayground: (artifact) =>
       openPlaygroundTile(artifactToPlaygroundPatch(artifact)),
     readTerminalContext: () => {
@@ -5991,6 +6010,8 @@ function WorkspaceView() {
                 ? {
                   backend: manager.backend.editor,
                   editorAi: settings.editorAi,
+                  onUpdateEditorAi: (patch) =>
+                    run({ type: "setEditorAi", patch }),
                   onOpenAiSettings: () => openSettings("editor"),
                   onChange: (id, patch) =>
                     run({ type: "updateEditor", id, patch }),
