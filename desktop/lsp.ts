@@ -7,7 +7,16 @@
 import { defineDesktopExtension } from "denext/desktop";
 import { objectSchema, optBool, optInt, str } from "./schema.ts";
 import { resolveProgram } from "./pty.ts";
-import { isAbsolutePath } from "../lib/os-path.ts";
+import {
+  defaultHostTransports,
+  type HostStdioProcess,
+  type HostTransportRegistry,
+} from "./host-transport.ts";
+import {
+  formatRemoteSshUri,
+  isAbsoluteOrRemotePath,
+  parseRemoteSshUri,
+} from "../lib/ssh/workspace-host.ts";
 import {
   applyLspTextEdits,
   decodeLspSemanticTokens,
@@ -40,9 +49,17 @@ interface PendingReq {
   timer: ReturnType<typeof setTimeout>;
 }
 
+export interface LspServerProcessOptions {
+  /** Optional custom stdio process (e.g. forwarded over SSH). */
+  stdio?: HostStdioProcess;
+  /** When set, translate `ssh://<remoteHost>/...` <-> `file:///...` URIs transparently. */
+  remoteHost?: string;
+}
+
 export class LspServerProcess {
   readonly label: string;
-  #child: Deno.ChildProcess;
+  #proc: HostStdioProcess;
+  #remoteHost?: string;
   #writer: WritableStreamDefaultWriter<Uint8Array>;
   #nextId = 1;
   #pending = new Map<number, PendingReq>();
@@ -61,17 +78,55 @@ export class LspServerProcess {
     spec: LspServerCandidate,
     bin: string,
     cwd: string,
+    opts?: LspServerProcessOptions,
   ) {
-    this.label = spec.label;
-    this.#child = new Deno.Command(bin, {
-      args: spec.args,
-      cwd,
-      stdin: "piped",
-      stdout: "piped",
-      stderr: "null",
-    }).spawn();
-    this.#writer = this.#child.stdin.getWriter();
+    this.label = opts?.remoteHost
+      ? `${spec.label} (${opts.remoteHost})`
+      : spec.label;
+    this.#remoteHost = opts?.remoteHost;
+    if (opts?.stdio) {
+      this.#proc = opts.stdio;
+    } else {
+      const child = new Deno.Command(bin, {
+        args: spec.args,
+        cwd,
+        stdin: "piped",
+        stdout: "piped",
+        stderr: "null",
+      }).spawn();
+      this.#proc = {
+        stdin: child.stdin,
+        stdout: child.stdout,
+        status: child.status.then((s) => ({
+          success: s.success,
+          code: s.code,
+        })),
+        kill: (signal?: Deno.Signal) => {
+          try {
+            child.kill(signal);
+          } catch { /* exited */ }
+        },
+      };
+    }
+    this.#writer = this.#proc.stdin.getWriter();
     void this.#readLoop();
+  }
+
+  #toServerUri(path: string): string {
+    if (this.#remoteHost) {
+      const parsed = parseRemoteSshUri(path);
+      if (parsed && parsed.host === this.#remoteHost) {
+        return pathToFileUri(parsed.remotePath);
+      }
+    }
+    return pathToFileUri(path);
+  }
+
+  #fromServerPath(path: string): string {
+    if (this.#remoteHost && path.startsWith("/")) {
+      return formatRemoteSshUri(this.#remoteHost, path);
+    }
+    return path;
   }
 
   get closed(): boolean {
@@ -79,13 +134,15 @@ export class LspServerProcess {
   }
 
   async initialize(root: string): Promise<void> {
-    const rootUri = pathToFileUri(root);
+    const rootUri = this.#toServerUri(root);
+    const rootName = parseRemoteSshUri(root)?.remotePath.split("/").pop() ||
+      root.split(/[\\/]/).pop() || "workspace";
     const initRes = await this.request("initialize", {
-      processId: Deno.pid,
+      processId: this.#remoteHost ? null : Deno.pid,
       rootUri,
       workspaceFolders: [{
         uri: rootUri,
-        name: root.split(/[\\/]/).pop() || "workspace",
+        name: rootName,
       }],
       capabilities: {
         textDocument: {
@@ -138,7 +195,7 @@ export class LspServerProcess {
     languageId: string,
     text: string,
   ): Promise<LspDiagnostic[]> {
-    const uri = pathToFileUri(path);
+    const uri = this.#toServerUri(path);
     const existing = this.#docs.get(uri);
     if (existing && existing.text === text) {
       return this.#diagnostics.get(uri) ?? [];
@@ -195,7 +252,7 @@ export class LspServerProcess {
     col: number,
   ): Promise<LspHoverResult | null> {
     const res = await this.request("textDocument/hover", {
-      textDocument: { uri: pathToFileUri(path) },
+      textDocument: { uri: this.#toServerUri(path) },
       position: {
         line: Math.max(0, line - 1),
         character: Math.max(0, col - 1),
@@ -210,7 +267,7 @@ export class LspServerProcess {
     col: number,
   ): Promise<LspCompletionItem[]> {
     const res = await this.request("textDocument/completion", {
-      textDocument: { uri: pathToFileUri(path) },
+      textDocument: { uri: this.#toServerUri(path) },
       position: {
         line: Math.max(0, line - 1),
         character: Math.max(0, col - 1),
@@ -225,13 +282,16 @@ export class LspServerProcess {
     col: number,
   ): Promise<LspLocation[]> {
     const res = await this.request("textDocument/definition", {
-      textDocument: { uri: pathToFileUri(path) },
+      textDocument: { uri: this.#toServerUri(path) },
       position: {
         line: Math.max(0, line - 1),
         character: Math.max(0, col - 1),
       },
     });
-    return normalizeLspLocations(res);
+    return normalizeLspLocations(res).map((loc) => ({
+      ...loc,
+      path: this.#fromServerPath(loc.path),
+    }));
   }
 
   async formatDocument(
@@ -242,7 +302,7 @@ export class LspServerProcess {
   ): Promise<EditorFormatResult | null> {
     if (!this.#supportsFormatting) return null;
     const res = await this.request("textDocument/formatting", {
-      textDocument: { uri: pathToFileUri(path) },
+      textDocument: { uri: this.#toServerUri(path) },
       options: { tabSize, insertSpaces },
     });
     const edits = normalizeLspTextEdits(res);
@@ -273,7 +333,7 @@ export class LspServerProcess {
   ): Promise<EditorFormatResult | null> {
     if (!this.#supportsRangeFormatting) return null;
     const res = await this.request("textDocument/rangeFormatting", {
-      textDocument: { uri: pathToFileUri(path) },
+      textDocument: { uri: this.#toServerUri(path) },
       range: {
         start: {
           line: Math.max(0, startLine - 1),
@@ -308,7 +368,7 @@ export class LspServerProcess {
   ): Promise<SemanticTokenSpan[]> {
     if (!this.#supportsSemanticTokens) return [];
     const res = await this.request("textDocument/semanticTokens/full", {
-      textDocument: { uri: pathToFileUri(path) },
+      textDocument: { uri: this.#toServerUri(path) },
     }) as { data?: number[] } | null;
     if (!res || !Array.isArray(res.data)) return [];
     return decodeLspSemanticTokens(text, res.data, this.#semanticLegend);
@@ -333,7 +393,7 @@ export class LspServerProcess {
         let graceTimer: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([
-            this.#child.status.then(() => {
+            this.#proc.status.then(() => {
               exited = true;
             }, () => {
               exited = true;
@@ -347,7 +407,7 @@ export class LspServerProcess {
         }
         if (!exited) {
           try {
-            this.#child.kill("SIGTERM");
+            this.#proc.kill("SIGTERM");
           } catch { /* ignore */ }
         }
         this.#rejectAll(new Error("LSP server shut down"));
@@ -388,7 +448,7 @@ export class LspServerProcess {
   }
 
   async #readLoop(): Promise<void> {
-    const reader = this.#child.stdout.getReader();
+    const reader = this.#proc.stdout.getReader();
     const decoder = new LspFrameDecoder();
     try {
       while (true) {
@@ -434,7 +494,7 @@ export class LspServerProcess {
         const normalized = normalizeLspDiagnostics(
           params.uri,
           params.diagnostics,
-        );
+        ).map((d) => ({ ...d, path: this.#fromServerPath(d.path) }));
         this.#diagnostics.set(params.uri, normalized);
         const waiters = this.#diagWaiters.get(params.uri);
         if (waiters) {
@@ -475,6 +535,7 @@ export interface LspServiceOptions {
     bin: string,
     root: string,
   ) => LspServerProcess;
+  transports?: HostTransportRegistry;
 }
 
 export class LspService {
@@ -485,19 +546,33 @@ export class LspService {
     bin: string,
     root: string,
   ) => LspServerProcess;
+  #transports: HostTransportRegistry;
 
   constructor(opts?: LspServiceOptions) {
     this.#resolveProgram = opts?.resolveProgram ?? resolveProgram;
     this.#spawnServer = opts?.spawnServer ??
       ((spec, bin, root) => new LspServerProcess(spec, bin, root));
+    this.#transports = opts?.transports ?? defaultHostTransports;
   }
 
   async #getSession(
     root: string,
     path: string,
   ): Promise<{ proc: LspServerProcess; languageId: string } | null> {
-    if (!isAbsolutePath(root) || !isAbsolutePath(path)) return null;
-    const candidates = detectLspCandidates(path);
+    if (!isAbsoluteOrRemotePath(root) || !isAbsoluteOrRemotePath(path)) {
+      return null;
+    }
+    const remoteRoot = parseRemoteSshUri(root);
+    const remotePath = parseRemoteSshUri(path);
+    if (
+      (remoteRoot !== null) !== (remotePath !== null) ||
+      (remoteRoot && remotePath && remoteRoot.host !== remotePath.host)
+    ) {
+      return null;
+    }
+    const candidates = detectLspCandidates(
+      remotePath ? remotePath.remotePath : path,
+    );
     if (candidates.length === 0) return null;
 
     const languageId = candidates[0].languageId;
@@ -509,6 +584,27 @@ export class LspService {
         // Store the creation Promise synchronously before awaiting resolveProgram
         // so concurrent callers share a single spawn and never leak duplicate servers.
         const startPromise = (async (): Promise<LspServerProcess | null> => {
+          if (remoteRoot) {
+            const transport = this.#transports.ssh(remoteRoot.host);
+            for (const spec of candidates) {
+              let proc: LspServerProcess | null = null;
+              try {
+                const spawned = await transport.spawnLsp(root, spec);
+                if (!spawned) continue;
+                proc = new LspServerProcess(
+                  spec,
+                  spawned.remoteBin,
+                  remoteRoot.remotePath,
+                  { stdio: spawned.proc, remoteHost: remoteRoot.host },
+                );
+                await proc.initialize(root);
+                return proc;
+              } catch {
+                if (proc) await proc.shutdown().catch(() => {});
+              }
+            }
+            return null;
+          }
           let chosen: { spec: LspServerCandidate; bin: string } | null = null;
           for (const spec of candidates) {
             const bin = await this.#resolveProgram(spec.program);

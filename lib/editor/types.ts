@@ -1,6 +1,7 @@
 // Built-in VS Code-style editor tile types, language/mode detection, and sanitizers.
 
 import { languageDisplayName } from "./syntax.ts";
+import { parseRemoteSshUri } from "../ssh/workspace-host.ts";
 
 export type EditorMode =
   | "code"
@@ -134,9 +135,23 @@ export function sanitizeEditorTile(raw: unknown): EditorTile | undefined {
 }
 
 export function editorTitle(tile: EditorTile): string {
-  if (!tile.path) return "Editor";
-  const sep = Math.max(tile.path.lastIndexOf("/"), tile.path.lastIndexOf("\\"));
-  return sep >= 0 ? tile.path.slice(sep + 1) || tile.path : tile.path;
+  if (tile.path) {
+    const remote = parseRemoteSshUri(tile.path);
+    if (remote) {
+      const base = remote.remotePath.split("/").pop() || remote.remotePath;
+      return `${base} (${remote.host})`;
+    }
+    const sep = Math.max(
+      tile.path.lastIndexOf("/"),
+      tile.path.lastIndexOf("\\"),
+    );
+    return sep >= 0 ? tile.path.slice(sep + 1) || tile.path : tile.path;
+  }
+  if (tile.root) {
+    const remote = parseRemoteSshUri(tile.root);
+    if (remote) return `Editor (${remote.host})`;
+  }
+  return "Editor";
 }
 
 /**

@@ -26,6 +26,11 @@ import type { RemoteMachineProbe } from "./remote-machines.ts";
 import type { SshKeyEntry, SshKeyType } from "./ssh/keys.ts";
 import type { DiscoveredHost, KnownHostEntry } from "./ssh/termius.ts";
 import {
+  INITIAL_REMOTE_HOST_PHASE,
+  type RemoteHostCapabilities,
+  type RemoteHostPhase,
+} from "./ssh/workspace-host.ts";
+import {
   remoteBaseName,
   remoteOperandPath,
   sshArgv,
@@ -144,6 +149,7 @@ export function createDemoSsh(emit: (event: SshTransferEvent) => void) {
   const find = (alias: string) => hosts.find((h) => h.aliases.includes(alias));
   /** The connections that were opened (their "master" is up), with the forwards added on them. */
   const masters = new Map<string, SshForward[]>();
+  const workspacePhases = new Map<string, RemoteHostPhase>();
   const status = (label: string): SshForwardStatus => {
     const active = masters.get(label);
     return { master: active !== undefined, active: [...(active ?? [])] };
@@ -413,6 +419,60 @@ export function createDemoSsh(emit: (event: SshTransferEvent) => void) {
           { name: "notes.md", kind: "file", size: 1024 },
         ],
       });
+    },
+    sshWorkspaceConnect(host: string): Promise<RemoteHostPhase> {
+      const capabilities: RemoteHostCapabilities = {
+        rg: true,
+        git: true,
+        python3: true,
+        node: true,
+        deno: true,
+        lspServers: ["deno", "rust-analyzer", "typescript-language-server"],
+      };
+      const phase: RemoteHostPhase = {
+        kind: "connected",
+        host,
+        remoteHome: "/home/demo",
+        capabilities,
+        connectedAt: Date.now(),
+      };
+      workspacePhases.set(host, phase);
+      if (!masters.has(host)) masters.set(host, []);
+      return Promise.resolve(phase);
+    },
+    sshWorkspaceDisconnect(host: string): Promise<RemoteHostPhase> {
+      workspacePhases.set(host, INITIAL_REMOTE_HOST_PHASE);
+      return Promise.resolve(INITIAL_REMOTE_HOST_PHASE);
+    },
+    sshWorkspaceProbe(host: string): Promise<{
+      phase: RemoteHostPhase;
+      remoteHome: string;
+      capabilities: RemoteHostCapabilities;
+    }> {
+      const capabilities: RemoteHostCapabilities = {
+        rg: true,
+        git: true,
+        python3: true,
+        node: true,
+        deno: true,
+        lspServers: ["deno", "rust-analyzer"],
+      };
+      const phase: RemoteHostPhase = {
+        kind: "connected",
+        host,
+        remoteHome: "/home/demo",
+        capabilities,
+        connectedAt: Date.now(),
+      };
+      workspacePhases.set(host, phase);
+      return Promise.resolve({
+        phase,
+        remoteHome: "/home/demo",
+        capabilities,
+      });
+    },
+    sshWorkspaceHosts(): Promise<Record<string, RemoteHostPhase>> {
+      return Promise.resolve(Object.fromEntries(workspacePhases));
     },
     /** Like ssh: no master, no forward; a privileged port is refused the way bind(2) would be. */
     sshForwardAdd(args: SshForwardArgs): Promise<SshForwardStatus> {

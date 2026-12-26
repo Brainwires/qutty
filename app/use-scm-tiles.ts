@@ -267,6 +267,7 @@ export function useScmTiles(o: {
     openedFor,
     openFor,
     openForFocused,
+    openScm,
     /** An agent finished a turn: Source Control tiles refresh. */
     agentTurnEnded: () => setTick((n) => n + 1),
   };

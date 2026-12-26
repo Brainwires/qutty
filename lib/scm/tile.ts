@@ -7,7 +7,10 @@
  */
 
 import type { ScmChange, ScmGroup } from "./types.ts";
-import { isAbsolutePath } from "../os-path.ts";
+import {
+  isAbsoluteOrRemotePath,
+  parseRemoteSshUri,
+} from "../ssh/workspace-host.ts";
 
 /** What a Source Control tile keeps. */
 export interface ScmTile {
@@ -25,7 +28,7 @@ const MAX_PATH = 4096;
 export function sanitizeScmTile(v: unknown): ScmTile | undefined {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
   const r = v as Record<string, unknown>;
-  const root = typeof r.root === "string" && isAbsolutePath(r.root) &&
+  const root = typeof r.root === "string" && isAbsoluteOrRemotePath(r.root) &&
       r.root.length <= MAX_PATH && !r.root.includes("\0")
     ? r.root
     : null;
@@ -37,8 +40,13 @@ export function sanitizeScmTile(v: unknown): ScmTile | undefined {
   };
 }
 
-/** A folder's last name (`/src/qutty` → `qutty`, `C:\src\qutty` → `qutty`). */
+/** A folder's last name (`/src/qutty` → `qutty`, `ssh://dev/src/qutty` → `qutty (dev)`). */
 export function repoName(root: string): string {
+  const remote = parseRemoteSshUri(root);
+  if (remote) {
+    const base = remote.remotePath.replace(/\/+$/, "").split("/").pop() || "/";
+    return `${base} (${remote.host})`;
+  }
   return root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || root;
 }
 

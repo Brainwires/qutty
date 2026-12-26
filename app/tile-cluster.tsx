@@ -176,6 +176,7 @@ interface TileExtras {
       suggestedName: string,
       type: string,
     ): Promise<{ name: string; path?: string } | null>;
+    onReconnectRemoteHost?(host: string): Promise<void>;
   };
   /** What built-in Denext IDE tiles (an entry with `denext`) are drawn with (app/denext-tile.tsx). */
   denext?: DenextTileHooks;
@@ -1261,6 +1262,11 @@ function TerminalTile(props: TerminalTileProps) {
                   : {})}
                 {...(editor.hooks.onSaveText
                   ? { onSaveText: editor.hooks.onSaveText }
+                  : {})}
+                {...(editor.hooks.onReconnectRemoteHost
+                  ? {
+                    onReconnectRemoteHost: editor.hooks.onReconnectRemoteHost,
+                  }
                   : {})}
                 onTileChange={(patch) => editor.hooks.onChange(id, patch)}
                 toolbarHost={toolbarHost}

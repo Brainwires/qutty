@@ -199,6 +199,10 @@ import { createDemoInstalls, type DemoInstallRun } from "./install-demo.ts";
 import { baseName } from "./ssh-ui.ts";
 import type { SshKeyEntry, SshKeyType } from "./ssh/keys.ts";
 import type { DiscoveredHost, KnownHostEntry } from "./ssh/termius.ts";
+import type {
+  RemoteHostCapabilities,
+  RemoteHostPhase,
+} from "./ssh/workspace-host.ts";
 import {
   type AgentRestartPatch,
   AgentSessions,
@@ -567,6 +571,18 @@ export interface PtyBackend {
   sshSerialPorts?(): Promise<string[]>;
   /** List a local directory for Dual-Pane SFTP transfers. */
   sshLocalList?(path?: string): Promise<SshListing>;
+  /** Connect to a Remote SSH Workspace Host and probe remote capabilities (#267). */
+  sshWorkspaceConnect?(host: string): Promise<RemoteHostPhase>;
+  /** Disconnect a Remote SSH Workspace Host ControlMaster (#267). */
+  sshWorkspaceDisconnect?(host: string): Promise<RemoteHostPhase>;
+  /** Probe a Remote SSH Workspace Host's tools & LSP servers (#267). */
+  sshWorkspaceProbe?(host: string): Promise<{
+    phase: RemoteHostPhase;
+    remoteHome: string;
+    capabilities: RemoteHostCapabilities;
+  }>;
+  /** Live connection phases for all tracked Remote SSH Workspace Hosts (#267). */
+  sshWorkspaceHosts?(): Promise<Record<string, RemoteHostPhase>>;
   /** Progress and completion of every transfer. Subscribe before starting one. */
   onTransfer(cb: (event: SshTransferEvent) => void): () => void;
 
@@ -1499,6 +1515,18 @@ export function createDesktopBackend(
     },
     async sshLocalList(path) {
       return await ssh.sshLocalList(path !== undefined ? { path } : {});
+    },
+    async sshWorkspaceConnect(host) {
+      return await ssh.sshWorkspaceConnect({ host });
+    },
+    async sshWorkspaceDisconnect(host) {
+      return await ssh.sshWorkspaceDisconnect({ host });
+    },
+    async sshWorkspaceProbe(host) {
+      return await ssh.sshWorkspaceProbe({ host });
+    },
+    async sshWorkspaceHosts() {
+      return await ssh.sshWorkspaceHosts({});
     },
     async sshForwardAdd(args) {
       return await ssh.sshForwardAdd(args);
@@ -3332,6 +3360,10 @@ export function createDemoBackend(): PtyBackend {
     sshDiscoverHosts: () => ssh.sshDiscoverHosts(),
     sshSerialPorts: () => ssh.sshSerialPorts(),
     sshLocalList: (path) => ssh.sshLocalList(path),
+    sshWorkspaceConnect: (host) => ssh.sshWorkspaceConnect(host),
+    sshWorkspaceDisconnect: (host) => ssh.sshWorkspaceDisconnect(host),
+    sshWorkspaceProbe: (host) => ssh.sshWorkspaceProbe(host),
+    sshWorkspaceHosts: () => ssh.sshWorkspaceHosts(),
     sshForwardAdd: (args) => ssh.sshForwardAdd(args),
     sshForwardCancel: (args) => ssh.sshForwardCancel(args),
     sshSaveForwards: (args) => ssh.sshSaveForwards(args),
