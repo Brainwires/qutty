@@ -96,6 +96,13 @@ import {
   TILE_EDITOR_ACTION_EVENT,
   TILE_PRINT_EVENT,
 } from "../lib/document/print-share.ts";
+import {
+  breakpointsForFile,
+  type DebugBreakpoint,
+  debugBreakpointBus,
+  type DebugStoppedLocation,
+  normalizeBreakpointPath,
+} from "../lib/debug/breakpoints.ts";
 import { ShareMenuButton } from "./share-menu.tsx";
 import {
   acceptFullPrediction,
@@ -391,6 +398,23 @@ export function EditorTileBody(props: EditorTileProps) {
   const [editorConfig, setEditorConfig] = useState<EditorConfigRules | null>(
     null,
   );
+  const [debugBreakpoints, setDebugBreakpoints] = useState<
+    readonly DebugBreakpoint[]
+  >(() => debugBreakpointBus.getBreakpoints());
+  const [debugStopped, setDebugStopped] = useState<DebugStoppedLocation | null>(
+    () => debugBreakpointBus.getStoppedLocation(),
+  );
+
+  useEffect(() => {
+    const unsubBp = debugBreakpointBus.subscribeBreakpoints((list) =>
+      setDebugBreakpoints([...list])
+    );
+    const unsubStop = debugBreakpointBus.subscribeStopped(setDebugStopped);
+    return () => {
+      unsubBp();
+      unsubStop();
+    };
+  }, []);
 
   // Hex state
   const [hexOffset, setHexOffset] = useState(0);
@@ -4363,51 +4387,100 @@ export function EditorTileBody(props: EditorTileProps) {
                   <pre
                     ref={gutterRef}
                     class="editor-gutter"
-                    aria-hidden="true"
                   >
-                    {foldProjection.lines.map((pl) => {
-                      const n = pl.line;
-                      const gm = gitGutter[n];
-                      const bl = blameOn ? blameByLine[n] : undefined;
-                      const diag = diagByLine[n];
-                      const hasFold = foldRangeByStart.has(n);
-                      const isFolded = !!pl.folded;
-                      return (
-                        <span
-                          key={n}
-                          class={`editor-gutter-ln${
-                            n === cursorLine ? " is-active" : ""
-                          }${gm ? ` is-git-${gm}` : ""}${
-                            diag ? ` is-diag-${diag.severity}` : ""
-                          }${isFolded ? " is-folded" : ""}`}
-                          title={diag
-                            ? `[${diag.severity.toUpperCase()}] ${diag.message}`
-                            : bl
-                            ? `${bl.oid.slice(0, 7)} · ${bl.author} (${
-                              formatBlameAge(bl.authorTime)
-                            }): ${bl.summary}`
-                            : isFolded
-                            ? `${pl.folded!.hiddenCount} lines folded — click ▸ to expand`
-                            : undefined}
-                        >
-                          {hasFold
-                            ? (
-                              <button
-                                type="button"
-                                class="editor-fold-btn"
-                                onClick={() => toggleFoldAt(n)}
-                                aria-label={isFolded
-                                  ? `Unfold line ${n}`
-                                  : `Fold line ${n}`}
+                    {(() => {
+                      const fileBps = activePath && !isUntitledPath(activePath)
+                        ? breakpointsForFile(debugBreakpoints, activePath)
+                        : [];
+                      const bpByLine = new Map<number, DebugBreakpoint>();
+                      for (const bp of fileBps) bpByLine.set(bp.line, bp);
+                      const stoppedLine =
+                        activePath && !isUntitledPath(activePath) &&
+                          debugStopped &&
+                          normalizeBreakpointPath(debugStopped.filePath) ===
+                            normalizeBreakpointPath(activePath)
+                          ? debugStopped.line
+                          : null;
+                      return foldProjection.lines.map((pl) => {
+                        const n = pl.line;
+                        const gm = gitGutter[n];
+                        const bl = blameOn ? blameByLine[n] : undefined;
+                        const diag = diagByLine[n];
+                        const hasFold = foldRangeByStart.has(n);
+                        const isFolded = !!pl.folded;
+                        const bp = bpByLine.get(n);
+                        const isDebugLine = stoppedLine === n;
+                        return (
+                          <span
+                            key={n}
+                            class={`editor-gutter-ln${
+                              n === cursorLine ? " is-active" : ""
+                            }${gm ? ` is-git-${gm}` : ""}${
+                              diag ? ` is-diag-${diag.severity}` : ""
+                            }${isFolded ? " is-folded" : ""}${
+                              bp
+                                ? bp.enabled
+                                  ? " is-bp"
+                                  : " is-bp-disabled"
+                                : ""
+                            }${isDebugLine ? " is-debug-line" : ""}`}
+                            title={bp
+                              ? bp.condition
+                                ? `Conditional breakpoint (${bp.condition}) — click to remove`
+                                : bp.logMessage
+                                ? `Logpoint (${bp.logMessage}) — click to remove`
+                                : "Breakpoint — click to remove"
+                              : isDebugLine
+                              ? "Current debugger execution line"
+                              : diag
+                              ? `[${diag.severity.toUpperCase()}] ${diag.message}`
+                              : bl
+                              ? `${bl.oid.slice(0, 7)} · ${bl.author} (${
+                                formatBlameAge(bl.authorTime)
+                              }): ${bl.summary}`
+                              : isFolded
+                              ? `${pl.folded!.hiddenCount} lines folded — click ▸ to expand`
+                              : "Click line number to toggle breakpoint"}
+                            onClick={() => {
+                              if (activePath && !isUntitledPath(activePath)) {
+                                debugBreakpointBus.toggle(activePath, n);
+                              }
+                            }}
+                          >
+                            {bp && (
+                              <span
+                                class={`editor-bp-dot${
+                                  bp.condition || bp.logMessage
+                                    ? " is-bp-cond"
+                                    : ""
+                                }`}
+                                data-testid={`editor-bp-${n}`}
                               >
-                                {isFolded ? "▸" : "▾"}
-                              </button>
-                            )
-                            : <span class="editor-fold-spacer" />}
-                          <span>{n}</span>
-                        </span>
-                      );
-                    })}
+                                {bp.condition ? "?" : bp.logMessage ? "◆" : ""}
+                              </span>
+                            )}
+                            {hasFold
+                              ? (
+                                <button
+                                  type="button"
+                                  class="editor-fold-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleFoldAt(n);
+                                  }}
+                                  aria-label={isFolded
+                                    ? `Unfold line ${n}`
+                                    : `Fold line ${n}`}
+                                >
+                                  {isFolded ? "▸" : "▾"}
+                                </button>
+                              )
+                              : <span class="editor-fold-spacer" />}
+                            <span>{n}</span>
+                          </span>
+                        );
+                      });
+                    })()}
                   </pre>
                   <div class="editor-stage">
                     <pre

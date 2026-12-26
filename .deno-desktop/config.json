@@ -119,7 +119,8 @@
         "./desktop/db.ts",
         "./desktop/containers.ts",
         "./desktop/jupyter.ts",
-        "./desktop/playground.ts"
+        "./desktop/playground.ts",
+        "./desktop/debug.ts"
       ],
       "systemStats": true,
       "microphone": {

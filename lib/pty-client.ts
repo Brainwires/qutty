@@ -191,6 +191,12 @@ import {
   type PlaygroundBackend,
 } from "./playground/demo.ts";
 import type playgroundExtension from "../desktop/playground.ts";
+import {
+  createDemoDebugBackend,
+  type DebugBackend,
+  type DebugServiceEvent,
+} from "./debug/client.ts";
+import type debugExtension from "../desktop/debug.ts";
 import type { KeyPresence } from "./secrets/api-keys.ts";
 import type { Launchables } from "./launcher.ts";
 import type { InstallLogEntry } from "./install.ts";
@@ -824,6 +830,8 @@ export interface PtyBackend {
   readonly jupyter: JupyterBackend;
   /** Built-in Local Web Playground & LiveCodes backend (desktop/playground.ts; demo: lib/playground/demo.ts). */
   readonly playground: PlaygroundBackend;
+  /** Built-in DAP Debugger backend (desktop/debug.ts; demo: lib/debug/client.ts). */
+  readonly debug: DebugBackend;
 
   // --- Agent tiles (lib/agent/sessions.ts, in the hub) ----------------------------------------
 
@@ -1154,6 +1162,7 @@ export function createDesktopBackend(
   const containers = desktopExtension<typeof containersExtension>("containers");
   const jupyter = desktopExtension<typeof jupyterExtension>("jupyter");
   const playground = desktopExtension<typeof playgroundExtension>("playground");
+  const debug = desktopExtension<typeof debugExtension>("debug");
   const stats = deps.system ?? system;
   const badgeDeps = deps.badge ?? { setBadge, appCapabilities };
   const permissionDeps = deps.permission ??
@@ -2033,6 +2042,60 @@ export function createDesktopBackend(
       exportFolder: (opts) => playground.exportFolder(opts),
       startLiveCodes: (opts) => playground.startLiveCodes(opts),
       stopLiveCodes: (id) => playground.stopLiveCodes({ id }),
+    },
+    debug: {
+      debugLoadConfigs: (cwd, activeFile) =>
+        debug.debugLoadConfigs({
+          cwd,
+          ...(activeFile ? { activeFile } : {}),
+        }),
+      debugStart: (req) => debug.debugStart(req),
+      debugStop: (tileId) => debug.debugStop({ tileId }),
+      debugSetBreakpoints: (tileId, filePath, breakpoints) =>
+        debug.debugSetBreakpoints({
+          tileId,
+          filePath,
+          breakpoints: [...breakpoints],
+        }),
+      debugContinue: (tileId, threadId) =>
+        debug.debugContinue({
+          tileId,
+          ...(threadId !== undefined ? { threadId } : {}),
+        }),
+      debugPause: (tileId, threadId) =>
+        debug.debugPause({
+          tileId,
+          ...(threadId !== undefined ? { threadId } : {}),
+        }),
+      debugNext: (tileId, threadId) =>
+        debug.debugNext({
+          tileId,
+          ...(threadId !== undefined ? { threadId } : {}),
+        }),
+      debugStepIn: (tileId, threadId) =>
+        debug.debugStepIn({
+          tileId,
+          ...(threadId !== undefined ? { threadId } : {}),
+        }),
+      debugStepOut: (tileId, threadId) =>
+        debug.debugStepOut({
+          tileId,
+          ...(threadId !== undefined ? { threadId } : {}),
+        }),
+      debugThreads: (tileId) => debug.debugThreads({ tileId }),
+      debugStackTrace: (tileId, threadId) =>
+        debug.debugStackTrace({ tileId, threadId }),
+      debugScopes: (tileId, frameId) => debug.debugScopes({ tileId, frameId }),
+      debugVariables: (tileId, variablesReference) =>
+        debug.debugVariables({ tileId, variablesReference }),
+      debugEvaluate: (tileId, expression, frameId, context) =>
+        debug.debugEvaluate({
+          tileId,
+          expression,
+          ...(frameId !== undefined ? { frameId } : {}),
+          ...(context ? { context } : {}),
+        }),
+      onEvent: (cb) => onDesktopEvent<DebugServiceEvent>("debug", "event", cb),
     },
     async agentStart(req) {
       return await hub.agentStart(req) as AgentSnapshot;
@@ -3449,6 +3512,7 @@ export function createDemoBackend(): PtyBackend {
     containers: createDemoContainers(),
     jupyter: createDemoJupyterBackend(),
     playground: createDemoPlaygroundBackend(),
+    debug: createDemoDebugBackend(),
     agentStart: async (req) => {
       // A Coding tile that moved here from another page attaches to its session there (still
       // running); when that one ended, it opens here as a reloaded tile would.

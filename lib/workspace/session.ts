@@ -76,6 +76,11 @@ import {
   playgroundTitle,
   sanitizePlaygroundTile,
 } from "../playground/templates.ts";
+import {
+  type DebugTile,
+  debugTitle,
+  sanitizeDebugTile,
+} from "../debug/launch-config.ts";
 import { type WorktreeMark, worktreeMarkOf } from "../scm/worktrees.ts";
 import { type Row, sanitizeRows, savedRows } from "../agent/transcript.ts";
 import { sanitizeOrder } from "./tile-order.ts";
@@ -182,6 +187,11 @@ export interface PlaygroundTileSnapshot {
   playground: PlaygroundTile;
 }
 
+/** A Built-in DAP Debugger tile (no PTY). */
+export interface DebugTileSnapshot {
+  debug: DebugTile;
+}
+
 /** One tile as saved: every Qutty tile type is preserved across detach and full exit. */
 export type TileSnapshot =
   | TerminalTileSnapshot
@@ -199,7 +209,8 @@ export type TileSnapshot =
   | DbTileSnapshot
   | ContainersTileSnapshot
   | JupyterTileSnapshot
-  | PlaygroundTileSnapshot;
+  | PlaygroundTileSnapshot
+  | DebugTileSnapshot;
 
 /** What the page saves of its workspace. */
 export interface WorkspaceSnapshot {
@@ -344,6 +355,12 @@ export interface RestoredPlaygroundTile {
   playground: PlaygroundTile;
 }
 
+/** One Built-in DAP Debugger tile to rebuild. */
+export interface RestoredDebugTile {
+  id: string;
+  debug: DebugTile;
+}
+
 /** One tile to rebuild. */
 export type RestoredTile =
   | RestoredTerminalTile
@@ -361,7 +378,8 @@ export type RestoredTile =
   | RestoredDbTile
   | RestoredContainersTile
   | RestoredJupyterTile
-  | RestoredPlaygroundTile;
+  | RestoredPlaygroundTile
+  | RestoredDebugTile;
 
 /** How to rebuild a workspace. */
 export interface RestorePlan {
@@ -430,6 +448,8 @@ export function snapshotOf(
       ? { jupyter: { ...t.jupyter } }
       : t.playground
       ? { playground: { ...t.playground } }
+      : t.debug
+      ? { debug: { ...t.debug } }
       : tile(t.id);
     if (s) tiles[t.id] = s;
   }
@@ -578,6 +598,8 @@ function tileSnapshotOf(t: unknown): TileSnapshot | undefined {
     ? undefined
     : sanitizePlaygroundTile(t.playground);
   if (playground) return { playground };
+  const debug = t.debug === undefined ? undefined : sanitizeDebugTile(t.debug);
+  if (debug) return { debug };
   const profile = profileOf(t.profile);
   if (!profile) return undefined;
   return {
@@ -1091,6 +1113,39 @@ export function planRestore(
       tiles.push({ id: entry.id, playground: tile.playground });
       continue;
     }
+    if ("debug" in tile) {
+      const {
+        ssh: _s,
+        agent: _a,
+        sandbox: _b,
+        exitMessage: _m,
+        chat: _c,
+        web: _w,
+        scm: _scm,
+        editor: _ed,
+        rmd: _rmd,
+        vnc: _vnc,
+        rdp: _rdp,
+        fleet: _fl,
+        denext: _dx,
+        tests: _ts,
+        api: _api,
+        db: _db,
+        containers: _ct,
+        jupyter: _jp,
+        playground: _pg,
+        ...rest
+      } = entry;
+      terminals.push({
+        ...rest,
+        debug: tile.debug,
+        title: debugTitle(tile.debug),
+        exited: false,
+        exitCode: null,
+      });
+      tiles.push({ id: entry.id, debug: tile.debug });
+      continue;
+    }
     const pty = tile.ptyId !== null ? byId.get(tile.ptyId) : undefined;
     if (pty) claimed.add(pty.id);
     const exit = pty ? pty.exit : undefined;
@@ -1255,7 +1310,8 @@ export function relaunchSnapshot(
       "web" in tile || "scm" in tile || "editor" in tile || "rmd" in tile ||
       "vnc" in tile || "rdp" in tile || "fleet" in tile || "denext" in tile ||
       "tests" in tile || "api" in tile || "db" in tile ||
-      "containers" in tile || "jupyter" in tile || "playground" in tile
+      "containers" in tile || "jupyter" in tile || "playground" in tile ||
+      "debug" in tile
     ) {
       tiles[id] = tile;
     } else {
@@ -1393,6 +1449,8 @@ export function movedTileOf(raw: unknown): MovedTile | undefined {
       ? { ...rest, jupyter: tile.jupyter }
       : "playground" in tile
       ? { ...rest, playground: tile.playground }
+      : "debug" in tile
+      ? { ...rest, debug: tile.debug }
       : rest,
     tile,
     ...size,

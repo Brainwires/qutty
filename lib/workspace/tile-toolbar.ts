@@ -22,6 +22,7 @@ export type WorkspaceTileKind =
   | "tests"
   | "jupyter"
   | "playground"
+  | "debug"
   | "denext"
   | "fleet"
   | "rmd"
@@ -43,6 +44,7 @@ export interface ToolbarTileProbe {
   readonly tests?: unknown;
   readonly jupyter?: unknown;
   readonly playground?: unknown;
+  readonly debug?: unknown;
   readonly denext?: unknown;
   readonly fleet?: unknown;
   readonly rmd?: unknown;
@@ -64,6 +66,7 @@ export function workspaceTileKindOf(
   if (entry.tests !== undefined) return "tests";
   if (entry.jupyter !== undefined) return "jupyter";
   if (entry.playground !== undefined) return "playground";
+  if (entry.debug !== undefined) return "debug";
   if (entry.denext !== undefined) return "denext";
   if (entry.fleet !== undefined) return "fleet";
   if (entry.rmd !== undefined) return "rmd";

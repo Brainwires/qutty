@@ -880,6 +880,7 @@ export type ActiveTileKind =
   | "containers"
   | "jupyter"
   | "playground"
+  | "debug"
   | "rmd"
   | "vnc"
   | "rdp";
@@ -898,6 +899,7 @@ export interface ActiveTileSample {
   containers?: unknown;
   jupyter?: unknown;
   playground?: unknown;
+  debug?: unknown;
   rmd?: unknown;
   vnc?: unknown;
   rdp?: unknown;
@@ -921,6 +923,7 @@ export function activeTileKind(
   if (tile.containers !== undefined) return "containers";
   if (tile.jupyter !== undefined) return "jupyter";
   if (tile.playground !== undefined) return "playground";
+  if (tile.debug !== undefined) return "debug";
   if (tile.rmd !== undefined) return "rmd";
   if (tile.vnc !== undefined) return "vnc";
   if (tile.rdp !== undefined) return "rdp";
@@ -968,6 +971,8 @@ export function plusLabel(
       return "New Jupyter notebook";
     case "playground":
       return "New playground";
+    case "debug":
+      return "New debugger";
     case "rmd":
       return "New ReachMyDevice";
     case "vnc":

@@ -133,6 +133,7 @@ export interface SwitcherBarProps {
     | "onContainers"
     | "onJupyter"
     | "onPlayground"
+    | "onDebug"
     | "installHost"
   >;
   /** The picker opened (the workspace refreshes its entries). */
@@ -1091,6 +1092,14 @@ export function SwitcherBar(props: SwitcherBarProps) {
               onPlayground: () => {
                 setMenu("none");
                 props.launch.onPlayground?.();
+              },
+            }
+            : {})}
+          {...(props.launch.onDebug
+            ? {
+              onDebug: () => {
+                setMenu("none");
+                props.launch.onDebug?.();
               },
             }
             : {})}

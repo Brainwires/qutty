@@ -20,6 +20,7 @@ Deno.test("workspaceTileKindOf classifies every tile kind", () => {
     [{ id: "10", tests: {} }, "tests"],
     [{ id: "11", jupyter: {} }, "jupyter"],
     [{ id: "12", playground: {} }, "playground"],
+    [{ id: "18", debug: {} }, "debug"],
     [{ id: "13", denext: {} }, "denext"],
     [{ id: "14", fleet: {} }, "fleet"],
     [{ id: "15", rmd: {} }, "rmd"],

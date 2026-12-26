@@ -47,6 +47,11 @@ export type QuttyTemplateTile =
     kind: "playground";
     tab?: "editor" | "livecodes";
     templateId?: string;
+  }
+  | {
+    kind: "debug";
+    cwd?: string;
+    configName?: string;
   };
 
 export interface QuttyProjectTemplate {
@@ -251,6 +256,16 @@ export function parseProjectTemplate(
         });
         break;
       }
+      case "debug": {
+        const cwd = safeStr(t.cwd, 512);
+        const configName = safeStr(t.configName, 128);
+        tiles.push({
+          kind: "debug",
+          ...(cwd ? { cwd } : {}),
+          ...(configName ? { configName } : {}),
+        });
+        break;
+      }
     }
   }
 
@@ -341,6 +356,12 @@ export function buildProjectTemplate(
         ...(t.playground.templateId
           ? { templateId: t.playground.templateId }
           : {}),
+      });
+    } else if (t.debug) {
+      tiles.push({
+        kind: "debug",
+        ...(t.debug.cwd ? { cwd: t.debug.cwd } : {}),
+        ...(t.debug.configName ? { configName: t.debug.configName } : {}),
       });
     } else if (!t.rmd && !t.vnc && !t.ssh) {
       tiles.push({ kind: "terminal", title: t.title });
