@@ -1518,13 +1518,17 @@ function WindowControls(props: {
 /** The tint every sandboxed tile wears. */
 const SANDBOX_TINT = "green";
 
-/** An agent tile's hub name, status and unread count (nothing for a tile without a harness). */
+/** An agent tile's hub name, status and unread count (or a terminal reporting OSC 7501 status). */
 function AgentBadge(props: { tile: TileInfo | undefined }) {
   const tile = props.tile;
-  if (!tile?.harness) return null;
+  if (!tile || (!tile.harness && !tile.oscStatus)) return null;
   const unread = tile.unread > 0
     ? `, ${tile.unread} unread message${tile.unread === 1 ? "" : "s"}`
     : "";
+  const sourceLabel = tile.harness ?? "osc";
+  const statusLabel = tile.oscStatus === "done" && tile.status === "idle"
+    ? "done"
+    : tile.status;
   return (
     <span
       class="tile-agent"
@@ -1532,15 +1536,17 @@ function AgentBadge(props: { tile: TileInfo | undefined }) {
       data-status={tile.status}
       data-unread={String(tile.unread)}
       data-session={tile.session ?? ""}
-      title={`${tile.name} (${tile.harness}${
+      title={`${tile.name} (${sourceLabel}${
         tile.model ? ` · ${tile.model}` : ""
       }${
         tile.session ? ` · session ${tile.session.slice(0, 8)}` : ""
-      }): ${tile.status}${unread}`}
+      }): ${statusLabel}${tile.note ? ` — ${tile.note}` : ""}${unread}`}
     >
       <span class="tile-agent-dot" aria-hidden="true" />
       <span class="tile-agent-name">{tile.name}</span>
-      <span class="tile-agent-status">{tile.status}</span>
+      <span class="tile-agent-status">
+        {tile.note && tile.oscStatus ? tile.note : statusLabel}
+      </span>
       {tile.unread > 0 && (
         <span class="tile-agent-unread" data-testid="tile-agent-unread">
           {tile.unread}

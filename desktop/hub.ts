@@ -178,6 +178,7 @@ import {
 } from "../lib/secrets/api-keys.ts";
 import type { AuditEntry, CompanionStatus } from "../lib/companion/protocol.ts";
 import { ScreenMirror } from "../lib/hub/mirror.ts";
+import { OscAgentStatusParser } from "../lib/terminal-protocols.ts";
 import {
   formatEventLine,
   type HubEventType,
@@ -394,8 +395,12 @@ export async function installHubFiles(paths: HubPaths): Promise<void> {
   ensureDir(paths.bin, 0o755);
   const windows = isWindowsHub(paths);
   if (windows) {
-    // The qutty-relay executable as `qutty-mcp.exe` and `qutty-hook.exe`.
-    const relay = installRelay([paths.mcp, paths.hook]);
+    // The qutty-relay executable as `qutty-mcp.exe`, `qutty-hook.exe`, and `qutty-ctl.exe`.
+    const relay = installRelay([
+      paths.mcp,
+      paths.hook,
+      joinLike(paths.bin, "qutty-ctl.exe"),
+    ]);
     if (!relay.ok) console.error(`hub: ${relay.reason}`);
     else if (relay.kept) {
       console.warn(`hub: kept the relay in use: ${relay.kept.join("; ")}`);
@@ -634,6 +639,8 @@ export class HubService {
   #listeners = new Map<string, FdUnixListener>();
   #conns = new Map<string, Set<HubConnection>>();
   #mirrors = new Map<string, ScreenMirror>();
+  /** Per-tile streaming parser for Universal `OSC 7501` agent status and `OSC 133;D` marks. */
+  #oscParsers = new Map<string, OscAgentStatusParser>();
   #installed: { claude?: boolean; codex?: boolean } = {};
   #companionListener: FdUnixListener | undefined;
   #tilesQueued = false;
@@ -1419,6 +1426,7 @@ export class HubService {
       ? { BROWSER: browser }
       : {};
     this.#mirrors.set(id, new ScreenMirror(info.cols, info.rows));
+    this.#oscParsers.set(id, new OscAgentStatusParser());
     this.core.addTile({
       id,
       cwd: info.cwd,
@@ -1458,6 +1466,7 @@ export class HubService {
     const token = newToken();
     this.#tokens.set(token, { role: "tile", tileId: id, sandbox: true });
     this.#mirrors.set(id, new ScreenMirror(info.cols, info.rows));
+    this.#oscParsers.set(id, new OscAgentStatusParser());
     this.core.addTile({
       id,
       cwd: info.cwd,
@@ -1477,9 +1486,28 @@ export class HubService {
   }
 
   data(id: string, text: string): void {
-    this.#mirrors.get(id)?.write(text);
-    this.core.recordOutput(id, text);
-    this.detector.data(id);
+    let parser = this.#oscParsers.get(id);
+    if (!parser) {
+      parser = new OscAgentStatusParser();
+      this.#oscParsers.set(id, parser);
+    }
+    const { clean, events } = parser.write(text);
+    for (const ev of events) {
+      if (ev.kind === "status") {
+        if (this.core.applyOscStatus(id, ev.status)) {
+          this.detector.oscStatus(id, ev.status);
+        }
+      } else if (ev.kind === "command_done") {
+        if (this.core.handleOscCommandDone(id)) {
+          this.detector.clearOscStatus(id);
+        }
+      }
+    }
+    if (clean) {
+      this.#mirrors.get(id)?.write(clean);
+      this.core.recordOutput(id, clean);
+      this.detector.data(id);
+    }
   }
 
   resized(id: string, cols: number, rows: number): void {
@@ -1496,6 +1524,7 @@ export class HubService {
     this.#conns.delete(id);
     this.#mirrors.get(id)?.dispose();
     this.#mirrors.delete(id);
+    this.#oscParsers.delete(id);
     this.detector.forget(id);
     this.#shellTalks.delete(id);
     this.core.removeTile(id);

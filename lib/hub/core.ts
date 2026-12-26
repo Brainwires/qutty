@@ -40,6 +40,7 @@ import {
   type SharedContextEntry,
   SharedContextStore,
 } from "../agent/interoperable-context.ts";
+import type { OscAgentStatus } from "../terminal-protocols.ts";
 
 /** The longest message text. */
 const MAX_TEXT = 32 * 1024;
@@ -186,6 +187,7 @@ export class HubCore {
   #asks = new Map<string, OpenAsk>();
   #nextAsk = 0;
   #seenTiles = new Map<string, TileInfo>();
+  #oscStatus = new Map<string, OscAgentStatus>();
 
   constructor(env: HubEnv) {
     this.#env = env;
@@ -259,6 +261,7 @@ export class HubCore {
 
   /** A tile closed: forget it, its mailbox and its open questions. */
   removeTile(id: string): void {
+    this.#oscStatus.delete(id);
     this.registry.remove(id);
     this.mailboxes.drop(id);
     for (const [askId, ask] of this.#asks) {
@@ -266,6 +269,80 @@ export class HubCore {
         this.answer(askId, null);
       }
     }
+  }
+
+  // --- Universal OSC 7501 Agent Status -------------------------------------------------------
+
+  /** Active explicit `OSC 7501` status for tile `tileId`, if any. */
+  oscStatus(tileId: string): OscAgentStatus | undefined {
+    return this.#oscStatus.get(tileId);
+  }
+
+  /**
+   * Apply a parsed Universal `OSC 7501` status update for tile `tileId`:
+   * - `working` -> `busy` (clears attention)
+   * - `blocked` -> `waiting` (records waitDetail message for OS notifications)
+   * - `done`    -> `idle` + `attention` (records finished detail for OS notifications / inbox)
+   * - `idle`    -> clears explicit OSC status override, note, and attention
+   */
+  applyOscStatus(tileId: string, status: OscAgentStatus): boolean {
+    const tile = this.registry.get(tileId);
+    if (!tile || tile.kind === "web") return false;
+    switch (status.state) {
+      case "working":
+        this.#oscStatus.set(tileId, status);
+        this.registry.setStatus(tileId, "busy", status.message, {
+          oscStatus: "working",
+        });
+        return true;
+      case "blocked":
+        this.#oscStatus.set(tileId, status);
+        if (status.message) {
+          this.#env.waitDetail?.(tileId, { kind: "ask", text: status.message });
+        }
+        this.registry.setStatus(tileId, "waiting", status.message, {
+          oscStatus: "blocked",
+        });
+        return true;
+      case "done":
+        this.#oscStatus.set(tileId, status);
+        this.#env.waitDetail?.(tileId, {
+          kind: "finished",
+          ...(status.message ? { reply: status.message } : {}),
+        });
+        this.registry.setStatus(tileId, "idle", status.message, {
+          attention: true,
+          oscStatus: "done",
+        });
+        return true;
+      case "idle":
+        this.#oscStatus.delete(tileId);
+        this.registry.setStatus(tileId, "idle", undefined, {
+          attention: false,
+          oscStatus: null,
+        });
+        return true;
+    }
+  }
+
+  /**
+   * Handle `OSC 133;D` (shell command finished) for tile `tileId`: any active `working` or
+   * `blocked` explicit `OSC 7501` status transitions cleanly to `idle` so stale badges never
+   * stick after a script exits or is interrupted. An explicit `done` status keeps its `attention`
+   * and `note` until the user looks at the tile, while releasing OSC override ownership for
+   * subsequent commands. Returns `true` when any explicit OSC status ownership was released.
+   */
+  handleOscCommandDone(tileId: string): boolean {
+    const cur = this.#oscStatus.get(tileId);
+    if (!cur) return false;
+    this.#oscStatus.delete(tileId);
+    if (cur.state === "working" || cur.state === "blocked") {
+      this.registry.setStatus(tileId, "idle", undefined, {
+        attention: false,
+        oscStatus: null,
+      });
+    }
+    return true;
   }
 
   /** The tile behind a tile identity (throws when it is gone). */

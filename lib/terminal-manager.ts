@@ -120,6 +120,7 @@ import {
   formatOscColorReply,
   formatThemeModeReply,
   KittyKeyboardState,
+  OSC_AGENT_STATUS_CODE,
   parseOsc52,
   parseOsc777,
   parseOsc9,
@@ -751,6 +752,10 @@ export class TerminalManager {
       else if (m.profile.kind !== "ssh") m.localCwd = parseOsc7(data)?.path;
       return true;
     });
+    // OSC 7501 (`ESC ] 7501 ; <state> [ ; <message> ] BEL|ST`): universal agent status protocol.
+    // The backend hub parses OSC 7501 directly from the PTY stream; consume it here so xterm.js
+    // never renders raw bytes or warns on unknown OSC codes.
+    term.parser.registerOscHandler(OSC_AGENT_STATUS_CODE, () => true);
     // OSC 133 (`ESC ] 133 ; A|B|C|D;exit BEL`): the shell's prompt and command marks, so the
     // workspace hears when a command ends, how, and how long it ran (the companion's reactions),
     // and the user can jump between prompts or select a command's output.

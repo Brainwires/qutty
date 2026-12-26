@@ -10,6 +10,8 @@
 //! - `qutty-hook say <text...> [--wait] [...]`: the companion's `say` (see resources/bin/qutty-hook).
 //! - `qutty-hook send [seconds]`: one line from stdin to the hub, every line back (the shell agent's
 //!   client inside WSL, resources/bin/qutty-agent).
+//! - `qutty-ctl status [--stdout] <working|blocked|done|idle> [message...]`: emit a Universal
+//!   `OSC 7501` Agent Status escape sequence to the controlling terminal (or stdout).
 //!
 //! Under any other name the first argument says which: `qutty-relay mcp`, `qutty-relay hook claude`.
 //!
@@ -385,6 +387,100 @@ fn hook(args: &[String]) -> ! {
 }
 
 // -------------------------------------------------------------------------------------------
+// qutty-ctl (Universal OSC 7501 status helper)
+// -------------------------------------------------------------------------------------------
+
+fn normalize_osc_state(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "working" | "busy" | "running" => Some("working"),
+        "blocked" | "waiting" | "needs_input" | "needs-input" | "permission" | "input" => {
+            Some("blocked")
+        }
+        "done" | "complete" | "completed" | "finished" => Some("done"),
+        "idle" | "clear" | "reset" => Some("idle"),
+        _ => None,
+    }
+}
+
+fn sanitize_osc_message(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        let code = ch as u32;
+        if ch == '\t' || ch == '\n' || ch == '\r' || ch == ' ' {
+            if !out.is_empty() && !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if code < 0x20 || code == 0x7f || (0x80..=0x9f).contains(&code) {
+            continue;
+        }
+        out.push(ch);
+        prev_space = false;
+        if out.chars().count() >= 160 {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn ctl_status(args: &[String]) -> ! {
+    let mut idx = 0;
+    let mut to_stdout = false;
+    if args.first().map(String::as_str) == Some("--stdout") {
+        to_stdout = true;
+        idx = 1;
+    }
+    let Some(raw_state) = args.get(idx) else {
+        eprintln!("usage: qutty-ctl status [--stdout] <working|blocked|done|idle> [message...]");
+        exit(2);
+    };
+    let Some(canonical) = normalize_osc_state(raw_state) else {
+        eprintln!(
+            "qutty-ctl status: unknown state '{raw_state}' (expected working|blocked|done|idle)"
+        );
+        exit(2);
+    };
+    let msg = if args.len() > idx + 1 {
+        sanitize_osc_message(&args[idx + 1..].join(" "))
+    } else {
+        String::new()
+    };
+    let seq = if msg.is_empty() {
+        format!("\x1b]7501;{canonical}\x07")
+    } else {
+        format!("\x1b]7501;{canonical};{msg}\x07")
+    };
+    if !to_stdout {
+        #[cfg(unix)]
+        if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
+            let _ = tty.write_all(seq.as_bytes()).and_then(|_| tty.flush());
+            exit(0);
+        }
+        #[cfg(windows)]
+        if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+            let _ = tty.write_all(seq.as_bytes()).and_then(|_| tty.flush());
+            exit(0);
+        }
+    }
+    let mut stdout = io::stdout().lock();
+    let _ = stdout.write_all(seq.as_bytes()).and_then(|_| stdout.flush());
+    exit(0)
+}
+
+fn ctl(args: &[String]) -> ! {
+    match args.first().map(String::as_str) {
+        Some("status") => ctl_status(&args[1..]),
+        _ => {
+            eprintln!("usage: qutty-ctl status [--stdout] <working|blocked|done|idle> [message...]");
+            exit(2);
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------
 // main
 // -------------------------------------------------------------------------------------------
 
@@ -406,14 +502,17 @@ fn main() {
     match name.as_str() {
         "qutty-mcp" => mcp(),
         "qutty-hook" => hook(&args),
+        "qutty-ctl" => ctl(&args),
         _ => match args.first().map(String::as_str) {
             Some("mcp") => mcp(),
             Some("hook") => hook(&args[1..]),
+            Some("ctl") => ctl(&args[1..]),
             _ => {
                 eprintln!(
                     "usage: qutty-relay mcp | qutty-relay hook [harness] | qutty-relay hook say <text...>\n\
                      \x20      | qutty-relay hook send [seconds] (one line from stdin, every line back)\n\
-                     (installed as qutty-mcp.exe and qutty-hook.exe, it picks the mode from its name)"
+                     \x20      | qutty-relay ctl status [--stdout] <working|blocked|done|idle> [message...]\n\
+                     (installed as qutty-mcp.exe, qutty-hook.exe, and qutty-ctl.exe, it picks the mode from its name)"
                 );
                 exit(2);
             }

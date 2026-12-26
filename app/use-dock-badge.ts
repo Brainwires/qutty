@@ -121,7 +121,7 @@ export function useDockBadge(
     if (tiles === null) return;
     const next = new Map<string, "idle" | "done" | "needsYou">();
     for (const t of tiles) {
-      if (t.kind === "web" || !t.harness) continue;
+      if (t.kind === "web" || (!t.harness && !t.oscStatus)) continue;
       const state: "idle" | "done" | "needsYou" = t.status === "waiting"
         ? "needsYou"
         : t.attention === true
@@ -132,8 +132,8 @@ export function useDockBadge(
       if (prevStateRef.current !== null && state !== "idle" && prev !== state) {
         onAlertRef.current?.({
           tileId: t.id,
-          agent: t.harness,
-          title: t.label || t.name || t.harness,
+          agent: t.harness ?? "osc",
+          title: t.label || t.name || t.harness || "terminal",
           kind: state,
         });
       }
@@ -157,7 +157,8 @@ export function useDockBadge(
 
   // The first use: an agent runs and notifications are on. macOS prompts only when it never asked
   // (Denext shares one prompt between the windows); a refusal is left be (Settings shows a hint).
-  const agentRuns = tiles?.some((t) => t.kind !== "web" && t.harness) ?? false;
+  const agentRuns =
+    tiles?.some((t) => t.kind !== "web" && (t.harness || t.oscStatus)) ?? false;
   const asked = useRef(false);
   useEffect(() => {
     if (!manager || !notify || !agentRuns || asked.current) return;

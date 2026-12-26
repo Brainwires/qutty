@@ -10,6 +10,7 @@
 #   qutty-ctl input [--submit] <tile> <text...>
 #   qutty-ctl send-key <tile> <enter|tab|escape|up|down|left|right|ctrl-c|ctrl-d|ctrl-l|ctrl-z>
 #   qutty-ctl open-url <https://...>
+#   qutty-ctl status [--stdout] <working|blocked|done|idle> [message...]
 #   qutty-ctl applescript
 
 set -euo pipefail
@@ -132,6 +133,46 @@ case "$cmd" in
     [ -n "${1:-}" ] || { echo "usage: qutty-ctl open-url <url>" >&2; exit 2; }
     send_ctl "{\"qutty\":\"ctl\",\"op\":\"open-url\",\"url\":$(json_str "$1")}"
     ;;
+  status)
+    to_stdout="false"
+    if [ "${1:-}" = "--stdout" ]; then
+      to_stdout="true"
+      shift
+    fi
+    raw_state="${1:-}"
+    if [ -z "$raw_state" ]; then
+      echo "usage: qutty-ctl status [--stdout] <working|blocked|done|idle> [message...]" >&2
+      exit 2
+    fi
+    shift || true
+    norm_state="$(printf '%s' "$raw_state" | LC_ALL=C tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    case "$norm_state" in
+      working|busy|running) canonical="working" ;;
+      blocked|waiting|needs_input|needs-input|permission|input) canonical="blocked" ;;
+      done|complete|completed|finished) canonical="done" ;;
+      idle|clear|reset) canonical="idle" ;;
+      *)
+        echo "qutty-ctl status: unknown state '$raw_state' (expected working|blocked|done|idle)" >&2
+        exit 2
+        ;;
+    esac
+    msg=""
+    if [ $# -gt 0 ]; then
+      msg="$(printf '%s' "$*" | LC_ALL=C tr '\t\r\n' '   ' | LC_ALL=C tr -d '\000-\037\177' | sed 's/  */ /g;s/^ //;s/ $//')"
+      msg="${msg:0:160}"
+      msg="${msg% }"
+    fi
+    if [ -n "$msg" ]; then
+      seq="$(printf '\033]7501;%s;%s\007' "$canonical" "$msg")"
+    else
+      seq="$(printf '\033]7501;%s\007' "$canonical")"
+    fi
+    if [ "$to_stdout" = "false" ] && { : >/dev/tty; } 2>/dev/null; then
+      printf '%s' "$seq" >/dev/tty
+    else
+      printf '%s' "$seq"
+    fi
+    ;;
   applescript)
     cat <<'EOF'
 -- Qutty automation via AppleScript / macOS Shortcuts
@@ -141,7 +182,7 @@ do shell script "$HOME/.qutty/bin/qutty-ctl input --submit t1 'echo hello from A
 EOF
     ;;
   *)
-    echo "usage: qutty-ctl <list-tiles|new-tile|focus-tile|close-tile|input|send-key|open-url|applescript>" >&2
+    echo "usage: qutty-ctl <list-tiles|new-tile|focus-tile|close-tile|input|send-key|open-url|status|applescript>" >&2
     exit 2
     ;;
 esac

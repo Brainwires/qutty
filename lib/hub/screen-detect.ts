@@ -32,6 +32,7 @@ import {
   type ScreenVerdict,
 } from "../agent/detect/manifest.ts";
 import type { AgentDetectionInfo, TileStatus } from "./protocol.ts";
+import type { OscAgentStatus } from "../terminal-protocols.ts";
 import { isShellProcess } from "../workspace/harness.ts";
 
 /** The longest a tile's output waits before its screen is read again. */
@@ -74,6 +75,8 @@ interface TileState {
   /** The detector set the registry's harness (from the process), so it may clear it. */
   ownsHarness: boolean;
   hooked: boolean;
+  /** Explicit `OSC 7501` status takes strict precedence over screen-regex heuristics. */
+  oscStatus?: OscAgentStatus;
   /** The status was last set from the screen (the screen may change it back). */
   ownsStatus: boolean;
   verdict?: ScreenVerdict;
@@ -165,10 +168,33 @@ export class ScreenDetector {
     }
   }
 
+  /**
+   * An explicit `OSC 7501` status arrived in tile `id`: it takes strict precedence over
+   * heuristic screen-regex detection until `idle` (or {@linkcode clearOscStatus}) clears it.
+   */
+  oscStatus(id: string, status: OscAgentStatus): void {
+    const s = this.#state(id);
+    if (status.state === "idle") {
+      s.oscStatus = undefined;
+      s.ownsStatus = false;
+      return;
+    }
+    s.oscStatus = status;
+    s.ownsStatus = false;
+    s.cancel?.();
+    s.cancel = undefined;
+  }
+
+  /** Clear any active explicit `OSC 7501` precedence override on tile `id` (e.g. on `OSC 133;D`). */
+  clearOscStatus(id: string): void {
+    const s = this.#tiles.get(id);
+    if (s) s.oscStatus = undefined;
+  }
+
   /** Output arrived in tile `id`: read its screen soon (once per {@linkcode EVAL_EVERY_MS}). */
   data(id: string): void {
     const s = this.#tiles.get(id);
-    if (!s?.agent || s.cancel) return;
+    if (!s?.agent || s.cancel || s.oscStatus !== undefined) return;
     this.#schedule(id, s);
   }
 
@@ -201,6 +227,8 @@ export class ScreenDetector {
   }
 
   #apply(id: string, s: TileState, verdict: ScreenVerdict): void {
+    // Explicit OSC 7501 status always takes precedence over heuristic screen-regex detection.
+    if (s.oscStatus !== undefined) return;
     const tile = this.#deps.tile(id);
     if (!tile) return;
     const want = STATUS_OF[verdict.state];
@@ -253,6 +281,7 @@ export class ScreenDetector {
       ...(s?.via ? { via: s.via } : {}),
       ...(s?.verdict ? { verdict: s.verdict } : {}),
       hooked: s?.hooked ?? false,
+      ...(s?.oscStatus ? { oscStatus: s.oscStatus } : {}),
       ...(tile ? { status: tile.status } : {}),
     };
   }
