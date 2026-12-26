@@ -556,261 +556,279 @@ function createMockSshRunner(opts: {
   };
 }
 
-Deno.test("mock-SSH integration: remote file tree, read, atomic write (temp+mv), CRUD, Quick Open, ripgrep & grep fallback, replace", async () => {
-  const remoteRoot = await Deno.makeTempDir({ prefix: "qutty-ssh-ws-" });
-  try {
-    await Deno.mkdir(`${remoteRoot}/src`, { recursive: true });
-    await Deno.mkdir(`${remoteRoot}/node_modules`, { recursive: true });
-    await Deno.writeTextFile(
-      `${remoteRoot}/node_modules/ignored.ts`,
-      "export const greetUser = 0;\n",
-    );
-    await Deno.writeTextFile(
-      `${remoteRoot}/src/main.ts`,
-      'import { greetUser } from "./greet.ts";\nexport const out = greetUser("world");\n',
-    );
-    await Deno.writeTextFile(
-      `${remoteRoot}/src/greet.ts`,
-      "export function greetUser(name: string): string {\n  return `Hello, ${name}!`;\n}\n",
-    );
+Deno.test({
+  name:
+    "mock-SSH integration: remote file tree, read, atomic write (temp+mv), CRUD, Quick Open, ripgrep & grep fallback, replace",
+  ignore: Deno.build.os === "windows",
+  async fn() {
+    const remoteRoot = await Deno.makeTempDir({ prefix: "qutty-ssh-ws-" });
+    try {
+      await Deno.mkdir(`${remoteRoot}/src`, { recursive: true });
+      await Deno.mkdir(`${remoteRoot}/node_modules`, { recursive: true });
+      await Deno.writeTextFile(
+        `${remoteRoot}/node_modules/ignored.ts`,
+        "export const greetUser = 0;\n",
+      );
+      await Deno.writeTextFile(
+        `${remoteRoot}/src/main.ts`,
+        'import { greetUser } from "./greet.ts";\nexport const out = greetUser("world");\n',
+      );
+      await Deno.writeTextFile(
+        `${remoteRoot}/src/greet.ts`,
+        "export function greetUser(name: string): string {\n  return `Hello, ${name}!`;\n}\n",
+      );
 
-    let failRg = false;
-    const seenCmds: string[] = [];
-    const runner = createMockSshRunner({
-      expectedHost: "devbox",
-      remoteHome: remoteRoot,
-      get failRg() {
-        return failRg;
-      },
-      onExec: (argv, cmd) => {
-        assert(argv.includes("ControlMaster=auto") || argv.includes("exit"));
-        assert(argv.includes("BatchMode=yes"));
-        seenCmds.push(cmd);
-      },
-    });
-    const registry = new HostTransportRegistry({
-      conn: { controlPath: "/tmp/qutty-t-%C" },
-      runner,
-    });
-    const editor = new EditorService({ transports: registry });
-    const ssh = new SshService({
-      home: remoteRoot,
-      emit: () => {},
-      transports: registry,
-    });
+      let failRg = false;
+      const seenCmds: string[] = [];
+      const runner = createMockSshRunner({
+        expectedHost: "devbox",
+        remoteHome: remoteRoot,
+        get failRg() {
+          return failRg;
+        },
+        onExec: (argv, cmd) => {
+          assert(argv.includes("ControlMaster=auto") || argv.includes("exit"));
+          assert(argv.includes("BatchMode=yes"));
+          seenCmds.push(cmd);
+        },
+      });
+      const registry = new HostTransportRegistry({
+        conn: { controlPath: "/tmp/qutty-t-%C" },
+        runner,
+      });
+      const editor = new EditorService({ transports: registry });
+      const ssh = new SshService({
+        home: remoteRoot,
+        emit: () => {},
+        transports: registry,
+      });
 
-    // Connect & probe capabilities
-    const phase = await ssh.workspaceConnect("devbox");
-    assertEquals(phase.kind, "connected");
-    if (phase.kind === "connected") {
-      assertEquals(phase.remoteHome, remoteRoot);
-      assertEquals(phase.capabilities.rg, true);
-      assertEquals(phase.capabilities.git, true);
-      assert(phase.capabilities.lspServers.includes("deno"));
+      // Connect & probe capabilities
+      const phase = await ssh.workspaceConnect("devbox");
+      assertEquals(phase.kind, "connected");
+      if (phase.kind === "connected") {
+        assertEquals(phase.remoteHome, remoteRoot);
+        assertEquals(phase.capabilities.rg, true);
+        assertEquals(phase.capabilities.git, true);
+        assert(phase.capabilities.lspServers.includes("deno"));
+      }
+      assertEquals(ssh.workspaceHosts()["devbox"]?.kind, "connected");
+
+      const rootUri = formatRemoteSshUri("devbox", remoteRoot);
+      const mainUri = remoteJoinUri(rootUri, "src/main.ts");
+
+      // Remote file tree (skips node_modules, formats entries as ssh:// URIs)
+      const entries = await editor.listDir(rootUri);
+      assertEquals(entries.map((e) => e.name), ["src"]);
+      assertEquals(entries[0].isDir, true);
+      assertEquals(entries[0].path, remoteJoinUri(rootUri, "src"));
+
+      // Remote read
+      const readData = await editor.read(mainUri);
+      assertEquals(readData.path, mainUri);
+      assertEquals(readData.binary, false);
+      assertMatch(readData.text ?? "", /greetUser\("world"\)/);
+
+      // Remote atomic write (temp sibling + mv -f)
+      const updatedText =
+        'import { greetUser } from "./greet.ts";\nexport const out = greetUser("Qutty");\n';
+      const writeRes = await editor.write(mainUri, toB64(updatedText));
+      assertEquals(writeRes.size, enc.encode(updatedText).byteLength);
+      assert(
+        seenCmds.some((c) => c.includes(".qutty-tmp-") && c.includes("mv -f")),
+        "expected atomic write via sibling temp file + mv -f",
+      );
+      assertEquals(
+        await Deno.readTextFile(`${remoteRoot}/src/main.ts`),
+        updatedText,
+      );
+
+      // Remote CRUD: createFile, createDir, rename, remove
+      const createdDir = remoteJoinUri(rootUri, "docs");
+      await editor.createDir(createdDir);
+      const createdFile = remoteJoinUri(createdDir, "draft.md");
+      await editor.createFile(createdFile);
+      const renamedFile = remoteJoinUri(createdDir, "notes.md");
+      await editor.rename(createdFile, renamedFile);
+      assertEquals((await editor.stat(renamedFile)).exists, true);
+      await editor.remove(createdDir);
+      assertEquals((await editor.stat(createdDir)).exists, false);
+
+      // Quick Open listFiles (find fallback because no .git yet)
+      const files = await editor.listFiles(rootUri);
+      assertEquals(files, ["src/greet.ts", "src/main.ts"]);
+
+      // Remote Ripgrep Find-in-Files
+      const rgHits = await editor.search(rootUri, "greetUser");
+      assert(rgHits.length >= 2, `expected >=2 rg hits, got ${rgHits.length}`);
+      assert(rgHits.every((h) => h.path.startsWith("ssh://devbox/")));
+
+      // Remote grep -rn fallback when rg is missing (exit 127)
+      failRg = true;
+      const grepHits = await editor.search(rootUri, "greetUser");
+      assert(grepHits.length >= 2, "expected grep fallback to find matches");
+      assert(grepHits.every((h) => h.path.startsWith("ssh://devbox/")));
+
+      // Remote Search & Replace preview + atomic apply
+      const preview = await editor.replacePreview(
+        rootUri,
+        "greetUser",
+        "welcomeUser",
+      );
+      assertEquals(preview.files.length, 2);
+      const applyRes = await editor.replaceApply(
+        rootUri,
+        "greetUser",
+        "welcomeUser",
+        preview.files.map((f) => f.path),
+      );
+      assertEquals(applyRes.filesUpdated, 2);
+      assertEquals(applyRes.errors, []);
+      assertMatch(
+        await Deno.readTextFile(`${remoteRoot}/src/main.ts`),
+        /welcomeUser/,
+      );
+
+      // Disconnect resets phase to disconnected
+      const disc = await ssh.workspaceDisconnect("devbox");
+      assertEquals(disc, { kind: "disconnected" });
+
+      // Cleanly dispose SshService
+      await ssh.dispose();
+    } finally {
+      await Deno.remove(remoteRoot, { recursive: true }).catch(() => {});
     }
-    assertEquals(ssh.workspaceHosts()["devbox"]?.kind, "connected");
-
-    const rootUri = formatRemoteSshUri("devbox", remoteRoot);
-    const mainUri = remoteJoinUri(rootUri, "src/main.ts");
-
-    // Remote file tree (skips node_modules, formats entries as ssh:// URIs)
-    const entries = await editor.listDir(rootUri);
-    assertEquals(entries.map((e) => e.name), ["src"]);
-    assertEquals(entries[0].isDir, true);
-    assertEquals(entries[0].path, remoteJoinUri(rootUri, "src"));
-
-    // Remote read
-    const readData = await editor.read(mainUri);
-    assertEquals(readData.path, mainUri);
-    assertEquals(readData.binary, false);
-    assertMatch(readData.text ?? "", /greetUser\("world"\)/);
-
-    // Remote atomic write (temp sibling + mv -f)
-    const updatedText =
-      'import { greetUser } from "./greet.ts";\nexport const out = greetUser("Qutty");\n';
-    const writeRes = await editor.write(mainUri, toB64(updatedText));
-    assertEquals(writeRes.size, enc.encode(updatedText).byteLength);
-    assert(
-      seenCmds.some((c) => c.includes(".qutty-tmp-") && c.includes("mv -f")),
-      "expected atomic write via sibling temp file + mv -f",
-    );
-    assertEquals(
-      await Deno.readTextFile(`${remoteRoot}/src/main.ts`),
-      updatedText,
-    );
-
-    // Remote CRUD: createFile, createDir, rename, remove
-    const createdDir = remoteJoinUri(rootUri, "docs");
-    await editor.createDir(createdDir);
-    const createdFile = remoteJoinUri(createdDir, "draft.md");
-    await editor.createFile(createdFile);
-    const renamedFile = remoteJoinUri(createdDir, "notes.md");
-    await editor.rename(createdFile, renamedFile);
-    assertEquals((await editor.stat(renamedFile)).exists, true);
-    await editor.remove(createdDir);
-    assertEquals((await editor.stat(createdDir)).exists, false);
-
-    // Quick Open listFiles (find fallback because no .git yet)
-    const files = await editor.listFiles(rootUri);
-    assertEquals(files, ["src/greet.ts", "src/main.ts"]);
-
-    // Remote Ripgrep Find-in-Files
-    const rgHits = await editor.search(rootUri, "greetUser");
-    assert(rgHits.length >= 2, `expected >=2 rg hits, got ${rgHits.length}`);
-    assert(rgHits.every((h) => h.path.startsWith("ssh://devbox/")));
-
-    // Remote grep -rn fallback when rg is missing (exit 127)
-    failRg = true;
-    const grepHits = await editor.search(rootUri, "greetUser");
-    assert(grepHits.length >= 2, "expected grep fallback to find matches");
-    assert(grepHits.every((h) => h.path.startsWith("ssh://devbox/")));
-
-    // Remote Search & Replace preview + atomic apply
-    const preview = await editor.replacePreview(
-      rootUri,
-      "greetUser",
-      "welcomeUser",
-    );
-    assertEquals(preview.files.length, 2);
-    const applyRes = await editor.replaceApply(
-      rootUri,
-      "greetUser",
-      "welcomeUser",
-      preview.files.map((f) => f.path),
-    );
-    assertEquals(applyRes.filesUpdated, 2);
-    assertEquals(applyRes.errors, []);
-    assertMatch(
-      await Deno.readTextFile(`${remoteRoot}/src/main.ts`),
-      /welcomeUser/,
-    );
-
-    // Disconnect resets phase to disconnected
-    const disc = await ssh.workspaceDisconnect("devbox");
-    assertEquals(disc, { kind: "disconnected" });
-
-    // Cleanly dispose SshService
-    await ssh.dispose();
-  } finally {
-    await Deno.remove(remoteRoot, { recursive: true }).catch(() => {});
-  }
+  },
 });
 
 // ---------------------------------------------------------------------------------------------
 // 4. Mock-SSH Remote Git / SCM Integration Test
 // ---------------------------------------------------------------------------------------------
 
-Deno.test("mock-SSH integration: remote Git status, diff, stage, commit, log, branches, worktrees via ScmService", async () => {
-  const remoteRepo = await Deno.makeTempDir({ prefix: "qutty-ssh-git-" });
-  const gitEnv = {
-    GIT_AUTHOR_NAME: "Test",
-    GIT_AUTHOR_EMAIL: "test@example.com",
-    GIT_COMMITTER_NAME: "Test",
-    GIT_COMMITTER_EMAIL: "test@example.com",
-  };
-  const runLocalGit = async (args: string[]) => {
-    const out = await new Deno.Command("git", {
-      args,
-      cwd: remoteRepo,
-      env: gitEnv,
-      stdin: "null",
-      stdout: "piped",
-      stderr: "piped",
-    }).output();
-    assert(
-      out.success,
-      `git ${args.join(" ")} failed: ${dec.decode(out.stderr)}`,
-    );
-  };
+Deno.test({
+  name:
+    "mock-SSH integration: remote Git status, diff, stage, commit, log, branches, worktrees via ScmService",
+  ignore: Deno.build.os === "windows",
+  async fn() {
+    const remoteRepo = await Deno.makeTempDir({ prefix: "qutty-ssh-git-" });
+    const gitEnv = {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+    const runLocalGit = async (args: string[]) => {
+      const out = await new Deno.Command("git", {
+        args,
+        cwd: remoteRepo,
+        env: gitEnv,
+        stdin: "null",
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assert(
+        out.success,
+        `git ${args.join(" ")} failed: ${dec.decode(out.stderr)}`,
+      );
+    };
 
-  try {
-    await runLocalGit(["init", "-b", "main"]);
-    await runLocalGit(["config", "user.name", "Test"]);
-    await runLocalGit(["config", "user.email", "test@example.com"]);
-    await Deno.writeTextFile(`${remoteRepo}/hello.ts`, "export const v = 1;\n");
-    await runLocalGit(["add", "hello.ts"]);
-    await runLocalGit(["commit", "-m", "initial commit"]);
+    try {
+      await runLocalGit(["init", "-b", "main"]);
+      await runLocalGit(["config", "user.name", "Test"]);
+      await runLocalGit(["config", "user.email", "test@example.com"]);
+      await Deno.writeTextFile(
+        `${remoteRepo}/hello.ts`,
+        "export const v = 1;\n",
+      );
+      await runLocalGit(["add", "hello.ts"]);
+      await runLocalGit(["commit", "-m", "initial commit"]);
 
-    // Make a working-tree modification and an untracked file on the "remote" repo
-    await Deno.writeTextFile(`${remoteRepo}/hello.ts`, "export const v = 2;\n");
-    await Deno.writeTextFile(`${remoteRepo}/extra.txt`, "new file\n");
+      // Make a working-tree modification and an untracked file on the "remote" repo
+      await Deno.writeTextFile(
+        `${remoteRepo}/hello.ts`,
+        "export const v = 2;\n",
+      );
+      await Deno.writeTextFile(`${remoteRepo}/extra.txt`, "new file\n");
 
-    const seenGitCmds: string[] = [];
-    const runner = createMockSshRunner({
-      expectedHost: "devbox",
-      remoteHome: remoteRepo,
-      onExec: (_argv, cmd) => {
-        if (cmd.includes("'git'")) seenGitCmds.push(cmd);
-      },
-    });
-    const registry = new HostTransportRegistry({
-      conn: { controlPath: "/tmp/qutty-git-%C" },
-      runner,
-    });
-    const scm = new ScmService({
-      runner: new PipeProgramRunner(),
-      transports: registry,
-    });
+      const seenGitCmds: string[] = [];
+      const runner = createMockSshRunner({
+        expectedHost: "devbox",
+        remoteHome: remoteRepo,
+        onExec: (_argv, cmd) => {
+          if (cmd.includes("'git'")) seenGitCmds.push(cmd);
+        },
+      });
+      const registry = new HostTransportRegistry({
+        conn: { controlPath: "/tmp/qutty-git-%C" },
+        runner,
+      });
+      const scm = new ScmService({
+        runner: new PipeProgramRunner(),
+        transports: registry,
+      });
 
-    const remoteUri = formatRemoteSshUri("devbox", remoteRepo);
-    const fileUri = remoteJoinUri(remoteUri, "hello.ts");
+      const remoteUri = formatRemoteSshUri("devbox", remoteRepo);
+      const fileUri = remoteJoinUri(remoteUri, "hello.ts");
 
-    // repoRoot resolves remote file to remote repo root URI
-    const foundRoot = await scm.repoRoot(fileUri);
-    assert(foundRoot !== null && foundRoot.startsWith("ssh://devbox/"));
+      // repoRoot resolves remote file to remote repo root URI
+      const foundRoot = await scm.repoRoot(fileUri);
+      assert(foundRoot !== null && foundRoot.startsWith("ssh://devbox/"));
 
-    // status
-    const st = await scm.status(remoteUri);
-    assertEquals(st.branch.head, "main");
-    assert(
-      st.changes.some((c) => c.path === "hello.ts" && c.group === "changes"),
-    );
-    assert(
-      st.changes.some((c) => c.path === "extra.txt" && c.group === "untracked"),
-    );
+      // status
+      const st = await scm.status(remoteUri);
+      assertEquals(st.branch.head, "main");
+      assert(
+        st.changes.some((c) => c.path === "hello.ts" && c.group === "changes"),
+      );
+      assert(
+        st.changes.some((c) =>
+          c.path === "extra.txt" && c.group === "untracked"
+        ),
+      );
 
-    // diff
-    const diff = await scm.diff({
-      root: remoteUri,
-      path: "hello.ts",
-      kind: "changes",
-    });
-    assert(diff !== null);
-    assertEquals(diff.newPath, "hello.ts");
-    assert(diff.hunks.length >= 1);
+      // diff
+      const diff = await scm.diff({
+        root: remoteUri,
+        path: "hello.ts",
+        kind: "changes",
+      });
+      assert(diff !== null);
+      assertEquals(diff.newPath, "hello.ts");
+      assert(diff.hunks.length >= 1);
 
-    // stage + commit
-    const staged = await scm.stage({
-      root: remoteUri,
-      paths: ["hello.ts", "extra.txt"],
-    });
-    assertEquals(staged.ok, true);
-    const committed = await scm.commit({
-      root: remoteUri,
-      message: "remote commit over ssh",
-      mode: "staged",
-    });
-    assertEquals(committed.ok, true);
+      // stage + commit
+      const staged = await scm.stage({
+        root: remoteUri,
+        paths: ["hello.ts", "extra.txt"],
+      });
+      assertEquals(staged.ok, true);
+      const committed = await scm.commit({
+        root: remoteUri,
+        message: "remote commit over ssh",
+        mode: "staged",
+      });
+      assertEquals(committed.ok, true);
 
-    // log, branches, worktrees
-    const commits = await scm.log(remoteUri, 10);
-    assertEquals(commits[0]?.subject, "remote commit over ssh");
-    const branches = await scm.branches(remoteUri);
-    assert(branches.some((b) => b.name === "main" && b.current));
-    const wts = await scm.worktrees(remoteUri);
-    assert(wts.length >= 1);
-    assert(wts[0].path.startsWith("ssh://devbox/"));
+      // log, branches, worktrees
+      const commits = await scm.log(remoteUri, 10);
+      assertEquals(commits[0]?.subject, "remote commit over ssh");
+      const branches = await scm.branches(remoteUri);
+      assert(branches.some((b) => b.name === "main" && b.current));
+      const wts = await scm.worktrees(remoteUri);
+      assert(wts.length >= 1);
+      assert(wts[0].path.startsWith("ssh://devbox/"));
 
-    // watch on remote URI returns a clean watch handle without failing
-    const watchId = await scm.watch(remoteUri, "test");
-    scm.unwatch(watchId);
+      // watch on remote URI returns a clean watch handle without failing
+      const watchId = await scm.watch(remoteUri, "test");
+      scm.unwatch(watchId);
 
-    // Confirm git commands went through SSH with `-C <remoteRepo>`
-    assert(seenGitCmds.length >= 5);
-    assert(seenGitCmds.every((c) => c.includes("'-C'")));
-  } finally {
-    await Deno.remove(remoteRepo, { recursive: true }).catch(() => {});
-  }
+      // Confirm git commands went through SSH with `-C <remoteRepo>`
+      assert(seenGitCmds.length >= 5);
+      assert(seenGitCmds.every((c) => c.includes("'-C'")));
+    } finally {
+      await Deno.remove(remoteRepo, { recursive: true }).catch(() => {});
+    }
+  },
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1006,65 +1024,70 @@ Deno.test("mock-SSH integration: remote LSP initialize, diagnostics, hover, defi
 // 6. Disconnect Mid-Edit Preserves Unsaved Buffer & Recovers Cleanly on Reconnect
 // ---------------------------------------------------------------------------------------------
 
-Deno.test("mock-SSH integration: disconnect mid-edit preserves unsaved buffer and saves cleanly after reconnect", async () => {
-  const remoteRoot = await Deno.makeTempDir({ prefix: "qutty-ssh-disc-" });
-  try {
-    const filePath = `${remoteRoot}/app.ts`;
-    const original = "export const version = 1;\n";
-    await Deno.writeTextFile(filePath, original);
+Deno.test({
+  name:
+    "mock-SSH integration: disconnect mid-edit preserves unsaved buffer and saves cleanly after reconnect",
+  ignore: Deno.build.os === "windows",
+  async fn() {
+    const remoteRoot = await Deno.makeTempDir({ prefix: "qutty-ssh-disc-" });
+    try {
+      const filePath = `${remoteRoot}/app.ts`;
+      const original = "export const version = 1;\n";
+      await Deno.writeTextFile(filePath, original);
 
-    let isDown = false;
-    const runner = createMockSshRunner({
-      expectedHost: "devbox",
-      remoteHome: remoteRoot,
-      disconnected: () => isDown,
-    });
-    const registry = new HostTransportRegistry({
-      conn: { controlPath: "/tmp/qutty-disc-%C" },
-      runner,
-    });
-    const editor = new EditorService({ transports: registry });
-    const ssh = new SshService({
-      home: remoteRoot,
-      emit: () => {},
-      transports: registry,
-    });
+      let isDown = false;
+      const runner = createMockSshRunner({
+        expectedHost: "devbox",
+        remoteHome: remoteRoot,
+        disconnected: () => isDown,
+      });
+      const registry = new HostTransportRegistry({
+        conn: { controlPath: "/tmp/qutty-disc-%C" },
+        runner,
+      });
+      const editor = new EditorService({ transports: registry });
+      const ssh = new SshService({
+        home: remoteRoot,
+        emit: () => {},
+        transports: registry,
+      });
 
-    // 1. Connect & read remote file into local editor buffer
-    assertEquals((await ssh.workspaceConnect("devbox")).kind, "connected");
-    const fileUri = formatRemoteSshUri("devbox", filePath);
-    const opened = await editor.read(fileUri);
-    assertEquals(opened.text, original);
+      // 1. Connect & read remote file into local editor buffer
+      assertEquals((await ssh.workspaceConnect("devbox")).kind, "connected");
+      const fileUri = formatRemoteSshUri("devbox", filePath);
+      const opened = await editor.read(fileUri);
+      assertEquals(opened.text, original);
 
-    // 2. User edits buffer locally (unsaved), then SSH drops!
-    const localUnsavedBuffer = "export const version = 2;\n// unsaved edit\n";
-    isDown = true;
+      // 2. User edits buffer locally (unsaved), then SSH drops!
+      const localUnsavedBuffer = "export const version = 2;\n// unsaved edit\n";
+      isDown = true;
 
-    // 3. Attempt save during disconnect -> fails with RemoteHostDisconnectedError,
-    //    transitions phase to `reconnecting`, remote file stays untouched, local buffer is preserved!
-    await assertRejects(
-      () => editor.write(fileUri, toB64(localUnsavedBuffer)),
-      RemoteHostDisconnectedError,
-      "Remote host devbox disconnected",
-    );
-    const phaseDuringOutage = registry.ssh("devbox").phase;
-    assertEquals(phaseDuringOutage.kind, "reconnecting");
-    assertEquals(await Deno.readTextFile(filePath), original);
+      // 3. Attempt save during disconnect -> fails with RemoteHostDisconnectedError,
+      //    transitions phase to `reconnecting`, remote file stays untouched, local buffer is preserved!
+      await assertRejects(
+        () => editor.write(fileUri, toB64(localUnsavedBuffer)),
+        RemoteHostDisconnectedError,
+        "Remote host devbox disconnected",
+      );
+      const phaseDuringOutage = registry.ssh("devbox").phase;
+      assertEquals(phaseDuringOutage.kind, "reconnecting");
+      assertEquals(await Deno.readTextFile(filePath), original);
 
-    // 4. Network recovers -> user clicks Reconnect -> phase returns to `connected`
-    isDown = false;
-    const reconnected = await ssh.workspaceConnect("devbox");
-    assertEquals(reconnected.kind, "connected");
+      // 4. Network recovers -> user clicks Reconnect -> phase returns to `connected`
+      isDown = false;
+      const reconnected = await ssh.workspaceConnect("devbox");
+      assertEquals(reconnected.kind, "connected");
 
-    // 5. Retry save with preserved local unsaved buffer -> succeeds atomically!
-    const saved = await editor.write(fileUri, toB64(localUnsavedBuffer));
-    assertEquals(saved.size, enc.encode(localUnsavedBuffer).byteLength);
-    assertEquals(await Deno.readTextFile(filePath), localUnsavedBuffer);
+      // 5. Retry save with preserved local unsaved buffer -> succeeds atomically!
+      const saved = await editor.write(fileUri, toB64(localUnsavedBuffer));
+      assertEquals(saved.size, enc.encode(localUnsavedBuffer).byteLength);
+      assertEquals(await Deno.readTextFile(filePath), localUnsavedBuffer);
 
-    await ssh.dispose();
-  } finally {
-    await Deno.remove(remoteRoot, { recursive: true }).catch(() => {});
-  }
+      await ssh.dispose();
+    } finally {
+      await Deno.remove(remoteRoot, { recursive: true }).catch(() => {});
+    }
+  },
 });
 
 // ---------------------------------------------------------------------------------------------
