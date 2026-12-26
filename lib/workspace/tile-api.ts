@@ -28,6 +28,7 @@ export type TileApiKind =
   | "tests"
   | "jupyter"
   | "playground"
+  | "debug"
   | "denext"
   | "fleet"
   | "rmd"
@@ -277,6 +278,31 @@ export const TILE_API_SCHEMAS: Readonly<Record<TileApiKind, TileKindSchema>> = {
       description: "Rebuild and reload live preview",
     }],
     [{ name: "console", description: "Preview emitted console output" }],
+  ),
+  debug: schemaFor(
+    "debug",
+    "DAP Debugger",
+    "Built-in Debug Adapter Protocol (DAP) debugger with breakpoints, call stack, variables, watch & console REPL",
+    [
+      {
+        name: "start",
+        description: "Start or continue the active debug session",
+      },
+      { name: "stop", description: "Stop the active debug session" },
+      { name: "step_over", description: "Step over the current line (F10)" },
+      { name: "step_in", description: "Step into the current call (F11)" },
+      {
+        name: "step_out",
+        description: "Step out of the current frame (Shift+F11)",
+      },
+    ],
+    [
+      {
+        name: "stopped",
+        description: "Debug target paused at breakpoint or step",
+      },
+      { name: "terminated", description: "Debug session terminated" },
+    ],
   ),
   denext: schemaFor(
     "denext",

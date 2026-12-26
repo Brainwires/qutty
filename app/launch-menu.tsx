@@ -110,6 +110,8 @@ export interface LaunchMenuProps {
   onJupyter?(): void;
   /** Open built-in Local Web Playground & LiveCodes tile. */
   onPlayground?(): void;
+  /** Open built-in DAP Debugger tile. */
+  onDebug?(): void;
   /** The "Run in sandbox" toggle (absent while the sandbox is off). */
   sandbox?: { on: boolean; onToggle(): void };
   /**
@@ -767,6 +769,20 @@ export function LaunchMenu(props: LaunchMenuProps) {
             >
               <LaunchIcon kind="web" />
               <span class="menu-label">Web Playground (Local / LiveCodes)</span>
+            </button>
+          )}
+          {props.onDebug && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-debug"
+              title="Built-in Debug Adapter Protocol (DAP) Debugger (Deno, Node, Python, Rust/C++, Go)"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onDebug?.()}
+            >
+              <LaunchIcon kind="sandbox" />
+              <span class="menu-label">Debugger (DAP)</span>
             </button>
           )}
         </div>

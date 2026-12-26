@@ -315,6 +315,10 @@ import type { ContainersTile } from "../lib/containers/parse.ts";
 import type { JupyterTile } from "../lib/jupyter/nbformat.ts";
 import type { PlaygroundTile } from "../lib/playground/templates.ts";
 import {
+  buildTestDebugConfig,
+  type DebugTile,
+} from "../lib/debug/launch-config.ts";
+import {
   COURSE_STARTER_PACKS,
   type CourseStarterPack,
 } from "../lib/workspace/course-packs.ts";
@@ -786,7 +790,8 @@ function WorkspaceView() {
       !isApiTile(after.terminals, id) && !isDbTile(after.terminals, id) &&
       !isContainersTile(after.terminals, id) &&
       !isJupyterTile(after.terminals, id) &&
-      !isPlaygroundTile(after.terminals, id)
+      !isPlaygroundTile(after.terminals, id) &&
+      !isDebugTile(after.terminals, id)
     ) {
       managerRef.current?.focus(id);
     }
@@ -812,7 +817,8 @@ function WorkspaceView() {
       isDbTile(stateRef.current.terminals, id) ||
       isContainersTile(stateRef.current.terminals, id) ||
       isJupyterTile(stateRef.current.terminals, id) ||
-      isPlaygroundTile(stateRef.current.terminals, id)
+      isPlaygroundTile(stateRef.current.terminals, id) ||
+      isDebugTile(stateRef.current.terminals, id)
     ) {
       /* Non-PTY tiles manage their own internal focus */
     } else managerRef.current?.focus(id);
@@ -999,6 +1005,36 @@ function WorkspaceView() {
       };
       const id = `t${++seqRef.current}`;
       run({ type: "add", id, now: Date.now(), playground });
+      return id;
+    },
+    [run, tileCwds],
+  );
+
+  /** Open a built-in DAP Debugger tile (or focus/update existing when `reuse` is set). */
+  const openDebugTile = useCallback(
+    (opts: DebugTile = {}, reuse = false) => {
+      const focused = stateRef.current.focusedId;
+      const focusedCwd = (focused ? tileCwds[focused]?.cwd : undefined) ??
+        stateRef.current.worktree?.path;
+      const debug: DebugTile = {
+        ...(opts.cwd ?? focusedCwd ? { cwd: opts.cwd ?? focusedCwd } : {}),
+        ...(opts.configName ? { configName: opts.configName } : {}),
+        ...(opts.adapterId ? { adapterId: opts.adapterId } : {}),
+        ...(opts.program ? { program: opts.program } : {}),
+        ...(opts.args ? { args: opts.args } : {}),
+        ...(opts.activeFile ? { activeFile: opts.activeFile } : {}),
+        ...(opts.autoStart ? { autoStart: true } : {}),
+      };
+      if (reuse) {
+        const existing = stateRef.current.terminals.find((t) => t.debug);
+        if (existing) {
+          run({ type: "updateDebug", id: existing.id, patch: debug });
+          run({ type: "focus", id: existing.id, now: Date.now() });
+          return existing.id;
+        }
+      }
+      const id = `t${++seqRef.current}`;
+      run({ type: "add", id, now: Date.now(), debug });
       return id;
     },
     [run, tileCwds],
@@ -1290,6 +1326,8 @@ function WorkspaceView() {
       openJupyterTile(e.jupyter);
     } else if (e.playground) {
       openPlaygroundTile(e.playground);
+    } else if (e.debug) {
+      openDebugTile(e.debug);
     } else if (e.fleet) {
       openFleetTile(e.fleet);
     } else if (e.ssh) {
@@ -1312,6 +1350,7 @@ function WorkspaceView() {
     openContainersTile,
     openJupyterTile,
     openPlaygroundTile,
+    openDebugTile,
     openFleetTile,
     openTile,
   ]);
@@ -2274,7 +2313,7 @@ function WorkspaceView() {
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
         !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
         !t.editor && !t.denext && !t.tests && !t.api && !t.db &&
-        !t.containers && !t.jupyter && !t.playground
+        !t.containers && !t.jupyter && !t.playground && !t.debug
       );
       for (const term of terms) {
         const text = mgr.recentOutput(term.id, 150);
@@ -2858,6 +2897,11 @@ function WorkspaceView() {
           ...(tile?.playground?.cwd ? { cwd: tile.playground.cwd } : {}),
         });
         return;
+      case "debug":
+        openDebugTile({
+          ...(tile?.debug?.cwd ? { cwd: tile.debug.cwd } : {}),
+        });
+        return;
       case "rmd":
         setRmdOpen(true);
         return;
@@ -2892,6 +2936,7 @@ function WorkspaceView() {
     openContainersTile,
     openJupyterTile,
     openPlaygroundTile,
+    openDebugTile,
     openTile,
   ]);
 
@@ -3404,7 +3449,7 @@ function WorkspaceView() {
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
           !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
           !entry.tests && !entry.api && !entry.db && !entry.containers &&
-          !entry.jupyter && !entry.playground
+          !entry.jupyter && !entry.playground && !entry.debug
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -4113,6 +4158,8 @@ function WorkspaceView() {
         ? "jupyter"
         : t.playground
         ? "playground"
+        : t.debug
+        ? "debug"
         : t.denext
         ? "denext"
         : t.fleet
@@ -4483,6 +4530,11 @@ function WorkspaceView() {
             ...(tile.templateId ? { templateId: tile.templateId } : {}),
             ...(cwd ? { cwd } : {}),
           });
+        } else if (tile.kind === "debug") {
+          openDebugTile({
+            ...(tile.cwd ?? cwd ? { cwd: tile.cwd ?? cwd } : {}),
+            ...(tile.configName ? { configName: tile.configName } : {}),
+          });
         } else if (tile.kind === "agent") {
           void agentTiles.openCoding({
             folder: tile.cwd ?? cwd ?? ".",
@@ -4506,6 +4558,7 @@ function WorkspaceView() {
       openContainersTile,
       openJupyterTile,
       openPlaygroundTile,
+      openDebugTile,
       agentTiles,
     ],
   );
@@ -5168,6 +5221,14 @@ function WorkspaceView() {
           "playground codepen sandpack livecodes html css js ts jsx prototype web",
         run: () => openPlaygroundTile({ tab: "editor" }),
       },
+      {
+        id: "debug-open",
+        title: "Open Debugger",
+        category: "Terminal",
+        keywords:
+          "debug debugger dap breakpoints step call stack variables watch repl lldb debugpy dlv",
+        run: () => openDebugTile(),
+      },
       ...COURSE_STARTER_PACKS.map((pack): PaletteCommand => ({
         id: `course-pack:${pack.id}`,
         title: `Course Starter Pack: ${pack.name}`,
@@ -5779,6 +5840,7 @@ function WorkspaceView() {
           onContainers: () => openContainersTile({ tab: "containers" }),
           onJupyter: () => openJupyterTile({ tab: "notebook" }),
           onPlayground: () => openPlaygroundTile({ tab: "editor" }),
+          onDebug: () => openDebugTile(),
           ...(agentTiles.apiKey ? { apiKeyChat: true } : {}),
           agentPresets: state.settings.agentPresets,
           acpProviders: state.settings.acpProviders,
@@ -6136,6 +6198,18 @@ function WorkspaceView() {
                       ...(line ? { line } : {}),
                       mode: "code",
                     }),
+                  onDebugTest: (opts) => {
+                    const cfg = buildTestDebugConfig(opts);
+                    openDebugTile({
+                      cwd: opts.cwd,
+                      configName: cfg.name,
+                      adapterId: cfg.adapterId,
+                      program: cfg.program,
+                      ...(cfg.args ? { args: [...cfg.args] } : {}),
+                      activeFile: cfg.program,
+                      autoStart: true,
+                    }, true);
+                  },
                 }
                 : undefined}
               api={manager
@@ -6271,13 +6345,31 @@ function WorkspaceView() {
                     run({ type: "updatePlayground", id, patch }),
                 }
                 : undefined}
+              debug={manager
+                ? {
+                  backend: manager.backend.debug,
+                  ...(manager.backend.kind === "desktop"
+                    ? { pickFolder: () => manager.backend.pickFolder() }
+                    : {}),
+                  onChange: (id, patch) =>
+                    run({ type: "updateDebug", id, patch }),
+                  onOpenFile: (path, root, line) =>
+                    openEditorTile({
+                      path,
+                      ...(root ? { root } : {}),
+                      ...(line ? { line } : {}),
+                      mode: "code",
+                    }),
+                }
+                : undefined}
               renderHeadActions={(entry) => {
                 const dir = !entry.ssh && !entry.web && !entry.chat &&
                     !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
                     !entry.fleet &&
                     !entry.editor && !entry.denext && !entry.tests &&
                     !entry.api && !entry.db && !entry.containers &&
-                    !entry.jupyter && !entry.playground && !entry.sandbox
+                    !entry.jupyter && !entry.playground && !entry.debug &&
+                    !entry.sandbox
                   ? tileCwds[entry.id]
                   : undefined;
                 return (
@@ -6316,7 +6408,7 @@ function WorkspaceView() {
                     !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
                     !entry.editor && !entry.denext && !entry.tests &&
                     !entry.api && !entry.db && !entry.containers &&
-                    !entry.jupyter && !entry.playground && (
+                    !entry.jupyter && !entry.playground && !entry.debug && (
                     <BroadcastCheck
                       checked={broadcast.members.has(entry.id)}
                       ssh={entry.ssh !== undefined}
@@ -6347,7 +6439,8 @@ function WorkspaceView() {
                 const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
                   !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
                   !entry.denext && !entry.tests && !entry.api && !entry.db &&
-                  !entry.containers && !entry.jupyter && !entry.playground;
+                  !entry.containers && !entry.jupyter && !entry.playground &&
+                  !entry.debug;
                 const sendPromptToAgent = (prompt: string) => {
                   const target = [...stateRef.current.terminals].reverse().find(
                     (t) => t.chat,
@@ -6553,6 +6646,7 @@ function WorkspaceView() {
               onNewContainers={() => openContainersTile({ tab: "containers" })}
               onNewJupyter={() => openJupyterTile({ tab: "notebook" })}
               onNewPlayground={() => openPlaygroundTile({ tab: "editor" })}
+              onNewDebug={() => openDebugTile()}
               onLaunchCoursePack={(pack: CourseStarterPack) =>
                 launchProjectTemplate(pack.template)}
               onOpenLayout={(id) => layouts.open(id)}
@@ -7673,6 +7767,14 @@ function isPlaygroundTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.playground !== undefined);
+}
+
+/** Whether tile `id` is a built-in DAP Debugger tile (no terminal). */
+function isDebugTile(
+  terminals: readonly { id: string; debug?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.debug !== undefined);
 }
 
 /** Whether tile `id` is an agent tile (a chat, no terminal). */

@@ -43,8 +43,9 @@ Deno.test("tile-api: every tile kind exposes introspectable methods & events and
   const bad = validateTileCall(terminal, "navigate", { url: "https://x.com" });
   assertEquals(bad.ok, false);
 
-  // All 16 tile kinds registered
-  assertEquals(Object.keys(TILE_API_SCHEMAS).length, 16);
+  // All 17 tile kinds registered (including built-in DAP debugger)
+  assertEquals(Object.keys(TILE_API_SCHEMAS).length, 17);
+  assertEquals(TILE_API_SCHEMAS.debug.kind, "debug");
 });
 
 Deno.test("tile-api: TileApiServer serves list, inspect, built-in snapshot/process, and dispatches live calls", async () => {

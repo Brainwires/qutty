@@ -30,6 +30,12 @@ export interface TestRunnerTileHooks {
   pickFolder?(): Promise<string | null>;
   onChange(id: string, patch: Partial<TestRunnerTile>): void;
   onOpenFile(path: string, root?: string, line?: number): void;
+  onDebugTest?(opts: {
+    cwd: string;
+    framework: TestFramework;
+    file: string;
+    filter?: string;
+  }): void;
 }
 
 const STATUS_ICON: Readonly<Record<TestCaseStatus, string>> = {
@@ -554,6 +560,23 @@ export function TestRunnerBody(props: {
                                 >
                                   Run
                                 </button>
+                                {props.hooks.onDebugTest &&
+                                  group.file !== "(executed)" && projectCwd && (
+                                  <button
+                                    type="button"
+                                    class="tests-btn tests-btn-xs"
+                                    data-testid="tests-debug-file-btn"
+                                    title={`Debug ${group.file} in DAP Debugger`}
+                                    onClick={() =>
+                                      props.hooks.onDebugTest?.({
+                                        cwd: projectCwd,
+                                        framework,
+                                        file: group.file,
+                                      })}
+                                  >
+                                    Debug
+                                  </button>
+                                )}
                               </div>
                             </div>
 
@@ -606,6 +629,25 @@ export function TestRunnerBody(props: {
                                           <span class="tests-case-dur">
                                             {formatDuration(c.durationMs)}
                                           </span>
+                                        )}
+                                        {props.hooks.onDebugTest &&
+                                          group.file !== "(executed)" &&
+                                          projectCwd && (
+                                          <button
+                                            type="button"
+                                            class="tests-btn tests-btn-xs"
+                                            data-testid="tests-debug-case-btn"
+                                            title={`Debug "${c.name}" in DAP Debugger`}
+                                            onClick={() =>
+                                              props.hooks.onDebugTest?.({
+                                                cwd: projectCwd,
+                                                framework,
+                                                file: group.file,
+                                                filter: c.name,
+                                              })}
+                                          >
+                                            Debug
+                                          </button>
                                         )}
                                         {hasTrace && (
                                           <button

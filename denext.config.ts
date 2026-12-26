@@ -225,6 +225,8 @@ export default {
         "./desktop/jupyter.ts",
         // Built-in Local Web Playground & LiveCodes launcher (`desktop/playground.ts`).
         "./desktop/playground.ts",
+        // Built-in Debug Adapter Protocol (DAP) Debugger tile (`desktop/debug.ts`).
+        "./desktop/debug.ts",
       ],
       // The lite system monitor: CPU, GPU and memory figures for the bar meter and the companion's
       // hot face, from `system.stats()` (app/use-sysstats.ts asks only while one of them is on). It

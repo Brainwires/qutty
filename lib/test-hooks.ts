@@ -340,6 +340,7 @@ export function withBackendSpy(
     containers: backend.containers,
     jupyter: backend.jupyter,
     playground: backend.playground,
+    debug: backend.debug,
     agentStart: (req) => backend.agentStart(req),
     agentSend: (id, message) => backend.agentSend(id, message),
     agentInterrupt: (id) => backend.agentInterrupt(id),

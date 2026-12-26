@@ -119,6 +119,7 @@ import {
   PlaygroundTileBody,
   type PlaygroundTileHooks,
 } from "./playground-tile.tsx";
+import { DebugTileBody, type DebugTileHooks } from "./debug-tile.tsx";
 import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import type { EditorTile } from "../lib/editor/types.ts";
@@ -198,6 +199,8 @@ interface TileExtras {
   jupyter?: JupyterTileHooks;
   /** What built-in Playground tiles (an entry with `playground`) are drawn with (app/playground-tile.tsx). */
   playground?: PlaygroundTileHooks;
+  /** What built-in DAP Debugger tiles (an entry with `debug`) are drawn with (app/debug-tile.tsx). */
+  debug?: DebugTileHooks;
   /** The free-form view (absent: the tiled view). */
   freeform?: FreeformTiles;
   /** A header dragged out of the window may move its tile to another window. */
@@ -478,6 +481,7 @@ export function TileCluster(props: TileClusterProps) {
           containers={props.containers}
           jupyter={props.jupyter}
           playground={props.playground}
+          debug={props.debug}
           freeform={props.freeform}
           windowDrag={props.windowDrag}
           onHeadMenu={props.onHeadMenu}
@@ -749,10 +753,13 @@ function TerminalTile(props: TerminalTileProps) {
   const playground = entry.playground && props.playground
     ? { tile: entry.playground, hooks: props.playground }
     : undefined;
+  const debug = entry.debug && props.debug
+    ? { tile: entry.debug, hooks: props.debug }
+    : undefined;
   // The tile's zoom: a terminal's font (the terminal manager), an agent tile's content
   // (`--tile-zoom`, styles.css). A web tile's page zooms itself.
   const zoom = web || rmd || vnc || rdp || fleet || editor || denext || tests ||
-      api || db || containers || jupyter || playground
+      api || db || containers || jupyter || playground || debug
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -762,9 +769,9 @@ function TerminalTile(props: TerminalTileProps) {
     ...(agent ? { "--harness": HARNESS_COLORS[agentHarness(entry.chat)] } : {}),
     ...(zoomed ? { "--tile-zoom": String(zoom) } : {}),
   };
-  // A web, agent, scm, rmd, vnc, fleet, editor, denext, tests, api, containers, jupyter, or playground tile's body is never scaled: it has no terminal to keep at one size.
+  // A web, agent, scm, rmd, vnc, fleet, editor, denext, tests, api, containers, jupyter, playground, or debug tile's body is never scaled: it has no terminal to keep at one size.
   const full = web || agent || scm || rmd || vnc || fleet || editor || denext ||
-      tests || api || db || containers || jupyter || playground
+      tests || api || db || containers || jupyter || playground || debug
     ? null
     : props.full;
   const classes = ["tile", `is-${phase}`];
@@ -781,6 +788,7 @@ function TerminalTile(props: TerminalTileProps) {
   if (containers) classes.push("is-containers");
   if (jupyter) classes.push("is-jupyter");
   if (playground) classes.push("is-playground");
+  if (debug) classes.push("is-debug");
   if (full) classes.push("is-scaled");
   if (focused) classes.push("is-focused");
   if (entry.exited) classes.push("is-exited");
@@ -1021,6 +1029,14 @@ function TerminalTile(props: TerminalTileProps) {
               data-testid="tile-playground-badge"
             >
               PLAYGROUND
+            </span>
+          )}
+          {entry.debug && (
+            <span
+              class="tile-badge tile-badge-debug"
+              data-testid="tile-debug-badge"
+            >
+              DEBUG
             </span>
           )}
           {entry.sandbox && (
@@ -1346,6 +1362,17 @@ function TerminalTile(props: TerminalTileProps) {
                 id={id}
                 tile={playground.tile}
                 hooks={playground.hooks}
+                toolbarHost={toolbarHost}
+                toolbarActive={toolbarActive}
+              />
+            );
+          }
+          if (debug) {
+            return (
+              <DebugTileBody
+                id={id}
+                tile={debug.tile}
+                hooks={debug.hooks}
                 toolbarHost={toolbarHost}
                 toolbarActive={toolbarActive}
               />

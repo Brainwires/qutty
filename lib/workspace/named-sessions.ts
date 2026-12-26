@@ -226,6 +226,7 @@ export function summarizeSessionSnapshot(snapshot: WindowSnapshot): string {
   let containers = 0;
   let jupyter = 0;
   let playground = 0;
+  let debug = 0;
 
   for (const entry of snapshot.terminals) {
     const tile = snapshot.tiles[entry.id];
@@ -258,6 +259,8 @@ export function summarizeSessionSnapshot(snapshot: WindowSnapshot): string {
       jupyter++;
     } else if (entry.playground || (tile && "playground" in tile)) {
       playground++;
+    } else if (entry.debug || (tile && "debug" in tile)) {
+      debug++;
     } else {
       terminals++;
     }
@@ -278,6 +281,7 @@ export function summarizeSessionSnapshot(snapshot: WindowSnapshot): string {
   if (containers > 0) parts.push(plural(containers, "container"));
   if (jupyter > 0) parts.push(plural(jupyter, "jupyter", "jupyter"));
   if (playground > 0) parts.push(plural(playground, "playground"));
+  if (debug > 0) parts.push(plural(debug, "debugger"));
 
   return parts.length > 0 ? parts.join(" · ") : "Empty session";
 }

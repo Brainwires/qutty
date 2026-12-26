@@ -34,6 +34,7 @@ export interface StartHubProps {
   onNewContainers(): void;
   onNewJupyter(): void;
   onNewPlayground(): void;
+  onNewDebug(): void;
   onLaunchCoursePack?(pack: CourseStarterPack): void;
   onOpenLayout(id: string): void;
   onOpenSessions(): void;
@@ -269,6 +270,14 @@ export function StartHub(props: StartHubProps) {
               onClick={props.onNewPlayground}
             >
               Web Playground
+            </button>
+            <button
+              type="button"
+              class="start-hub-pill is-debug"
+              data-testid="empty-new-debug"
+              onClick={props.onNewDebug}
+            >
+              Debugger (DAP)
             </button>
           </div>
         </section>
