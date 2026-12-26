@@ -43,6 +43,9 @@ const PATHS = {
   extension: "M4 5.5h2.5a1.5 1.5 0 1 1 3 0H12v2.5a1.5 1.5 0 1 1 0 3V13H4V5.5z",
   /** Chrome DevTools / CDP inspector. */
   devtools: "M5.5 5.5 3 8l2.5 2.5M10.5 5.5 13 8l-2.5 2.5M9 4l-2 8",
+  /** Browser Design Mode element picker (frame with pointer arrow). */
+  design:
+    "M3 6V3.5A.5.5 0 0 1 3.5 3H6M10 3h2.5a.5.5 0 0 1 .5.5V6M3 10v2.5a.5.5 0 0 0 .5.5H6M8.5 8.5l4.5 1.8-1.9.7-.7 1.9z",
 } as const;
 
 export type WebIconName = keyof typeof PATHS;

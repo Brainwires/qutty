@@ -467,6 +467,10 @@ import {
   dataUrlToBase64,
   suggestedScreenshotFilename,
 } from "../lib/web/annotate.ts";
+import {
+  type DesignModeTarget,
+  suggestedDesignScreenshotFilename,
+} from "../lib/web/design-mode.ts";
 import { ScreenshotAnnotatorModal } from "./screenshot-annotator.tsx";
 import { StartHub } from "./start-hub.tsx";
 import { parseWebUrl } from "../lib/web/url.ts";
@@ -1552,6 +1556,69 @@ function WorkspaceView() {
     },
     [closeAnnotator],
   );
+  const designModeTargets = useMemo<DesignModeTarget[]>(() => {
+    const agents: DesignModeTarget[] = [];
+    const terms: DesignModeTarget[] = [];
+    for (const t of state.terminals) {
+      if (t.chat) {
+        agents.push({
+          id: t.id,
+          label: t.title || "Coding Agent",
+          kind: "agent",
+        });
+      } else if (
+        !t.web && !t.scm && !t.rmd && !t.vnc && !t.fleet && !t.editor &&
+        !t.denext && !t.tests && !t.api && !t.db && !t.containers &&
+        !t.jupyter && !t.playground
+      ) {
+        terms.push({
+          id: t.id,
+          label: t.title || "Terminal",
+          kind: "terminal",
+        });
+      }
+    }
+    return [...agents, ...terms];
+  }, [state.terminals]);
+  const sendDesignModeToTile = useCallback(
+    (
+      targetId: string,
+      prompt: string,
+      croppedDataUrl?: string,
+    ): boolean => {
+      const target = stateRef.current.terminals.find((t) => t.id === targetId);
+      if (!target) return false;
+      if (target.chat && agentsRef.current?.store) {
+        const store = agentsRef.current.store;
+        run({ type: "focus", id: target.id, now: Date.now() });
+        const deliver = (): boolean => {
+          if (croppedDataUrl) {
+            const attachment: AgentAttachment = {
+              name: suggestedDesignScreenshotFilename(),
+              kind: "image",
+              mediaType: "image/png",
+              data: dataUrlToBase64(croppedDataUrl),
+            };
+            return store.attach(target.id, attachment, prompt);
+          }
+          return store.insert(target.id, prompt);
+        };
+        if (!deliver() && typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            deliver();
+          });
+        }
+        return true;
+      }
+      if (managerRef.current?.has(target.id)) {
+        run({ type: "focus", id: target.id, now: Date.now() });
+        managerRef.current.writeText(target.id, prompt);
+        return true;
+      }
+      return false;
+    },
+    [],
+  );
   const webHooks = useMemo<WebTileHooks>(() => ({
     engine: webEngine,
     onPage: (id, page) => dispatch({ type: "webPage", id, page }),
@@ -1604,6 +1671,9 @@ function WorkspaceView() {
     ...(webEngine?.capabilities.capture
       ? { annotateScreenshot: (id: string) => void openScreenshotAnnotator(id) }
       : {}),
+    designModeTargets,
+    designModeMru: state.mru,
+    sendDesignModeToTile,
     platform,
   }), [
     webEngine,
@@ -1612,6 +1682,9 @@ function WorkspaceView() {
     openWebTile,
     openEditorTile,
     openScreenshotAnnotator,
+    designModeTargets,
+    state.mru,
+    sendDesignModeToTile,
     state.settings.links.home,
     state.settings.links.httpsOnly,
     state.settings.links.safeBrowsing,

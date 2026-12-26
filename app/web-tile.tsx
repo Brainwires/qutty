@@ -193,6 +193,17 @@ import {
   sanitizeFaviconUrl,
   withFavicon,
 } from "../lib/web/favicon.ts";
+import {
+  cropDataUrlToRect,
+  DESIGN_MODE_CLEANUP_SCRIPT,
+  DESIGN_MODE_INSTALL_SCRIPT,
+  DESIGN_MODE_OFF,
+  DESIGN_MODE_POLL_SCRIPT,
+  type DesignModeState,
+  type DesignModeTarget,
+  parseDesignModePollResult,
+  reduceDesignMode,
+} from "../lib/web/design-mode.ts";
 
 /** The origins whose favicon this window has asked a page for (each once). */
 const faviconAsked = new Set<string>();
@@ -281,6 +292,16 @@ export interface WebTileHooks {
   savePdf?(bytes: Uint8Array, suggestedName: string): Promise<boolean>;
   /** Capture a screenshot of web tile `id` and open the visual annotator modal. */
   annotateScreenshot?(id: string): void;
+  /** Open Coding/Agent and Terminal tiles available as Design Mode destinations. */
+  designModeTargets?: readonly DesignModeTarget[];
+  /** Workspace MRU tile order used to default Design Mode to the most recent Coding tile. */
+  designModeMru?: readonly string[];
+  /** Deliver a Design Mode prompt (and optional cropped element PNG data URL) to `targetId`. */
+  sendDesignModeToTile?(
+    targetId: string,
+    prompt: string,
+    croppedDataUrl?: string,
+  ): boolean;
 }
 
 /** Where a web tile is, as its frame knows it (app/tile-cluster.tsx). */
@@ -362,6 +383,7 @@ export interface WebTileView {
     extensions: boolean;
     capture: boolean;
     captureFullPage: boolean;
+    evaluate: boolean;
     cookies: boolean;
     suspend: boolean;
   };
@@ -371,6 +393,24 @@ export interface WebTileView {
   deleteCookie?: (cookie: WebCookieDescriptor) => Promise<number>;
   /** Capture this web tile's page and open the visual screenshot annotator. */
   annotateScreenshot?: () => void;
+  /** Browser Design Mode state machine (`off` | `picking` | `captured`). */
+  designMode: DesignModeState;
+  /** Toggle Design Mode on/off. */
+  toggleDesignMode(): void;
+  /** Cancel Design Mode (closing any picker overlay or captured popover). */
+  cancelDesignMode(): void;
+  /** Return from the captured popover to picking another element. */
+  repickDesignMode(): void;
+  /** Available target Coding/Agent and Terminal tiles for Design Mode handoff. */
+  designModeTargets: readonly DesignModeTarget[];
+  /** Workspace MRU tile IDs for selecting the default target tile. */
+  designModeMru: readonly string[];
+  /** Deliver a Design Mode prompt (and optional cropped PNG data URL) to `targetId`. */
+  sendDesignModeToTile?: (
+    targetId: string,
+    prompt: string,
+    croppedDataUrl?: string,
+  ) => boolean;
   /** Live media playback, mute, PiP, and MediaSession metadata (Browser Wave 2). */
   mediaState: WebMediaState | null;
   toggleMute(): void;
@@ -961,6 +1001,12 @@ export function useWebTile(
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const inspectorOpenRef = useRef(false);
   inspectorOpenRef.current = inspectorOpen;
+  const [designMode, setDesignMode] = useState<DesignModeState>(
+    DESIGN_MODE_OFF,
+  );
+  const designModeRef = useRef<DesignModeState>(DESIGN_MODE_OFF);
+  designModeRef.current = designMode;
+  const designCaptureSeqRef = useRef(0);
   const [extOverlay, setExtOverlay] = useState<ExtensionOverlayState>(
     EMPTY_EXTENSION_OVERLAY,
   );
@@ -1072,6 +1118,32 @@ export function useWebTile(
     sourceSeqRef.current++;
     if (sourceRef.current.status !== "off") setSource(SOURCE_OFF);
   }, []);
+  const cleanupDesignOverlay = useCallback(() => {
+    const v = viewRef.current;
+    if (v?.evaluate) {
+      void v.evaluate(DESIGN_MODE_CLEANUP_SCRIPT).catch(() => {});
+    }
+  }, []);
+  const cancelDesignMode = useCallback(() => {
+    designCaptureSeqRef.current++;
+    cleanupDesignOverlay();
+    setDesignMode((cur) => reduceDesignMode(cur, { type: "cancel" }));
+  }, [cleanupDesignOverlay]);
+  const toggleDesignMode = useCallback(() => {
+    if (!engine?.capabilities.evaluate || !viewRef.current?.evaluate) return;
+    if (designModeRef.current.kind !== "off") {
+      cancelDesignMode();
+      return;
+    }
+    closeReader();
+    designCaptureSeqRef.current++;
+    setDesignMode((cur) => reduceDesignMode(cur, { type: "start" }));
+  }, [engine, cancelDesignMode, closeReader]);
+  const repickDesignMode = useCallback(() => {
+    if (!engine?.capabilities.evaluate || !viewRef.current?.evaluate) return;
+    designCaptureSeqRef.current++;
+    setDesignMode((cur) => reduceDesignMode(cur, { type: "repick" }));
+  }, [engine]);
   const readerOpen = reader.status !== "off" || source.status !== "off";
   const covered = layout.occluded || readerOpen || httpsWarning !== null ||
     safeBrowsingWarning !== null || certError !== null || crashed !== null ||
@@ -1177,6 +1249,7 @@ export function useWebTile(
           report({ url: e.url });
           urlRef.current = e.url;
           closeReader();
+          if (designModeRef.current.kind !== "off") cancelDesignMode();
           const step = stepRef.current;
           stepRef.current = step === 0 ? 0 : step - Math.sign(step);
           setTrail((t) => followUrl(t, e.url, Math.sign(step)));
@@ -1581,6 +1654,7 @@ export function useWebTile(
   const navigate = useCallback((input: string): boolean => {
     wakeTab();
     closeReader();
+    if (designModeRef.current.kind !== "off") cancelDesignMode();
     if (restartTimerRef.current !== null) {
       clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
@@ -1721,6 +1795,7 @@ export function useWebTile(
     extensions: !!engine?.capabilities.extensions,
     capture: !!engine?.capabilities.capture,
     captureFullPage: !!engine?.capabilities.captureFullPage,
+    evaluate: !!engine?.capabilities.evaluate,
     cookies: !!engine?.capabilities.cookies && !!engine?.cookies,
     suspend: !!engine?.capabilities.suspend,
   };
@@ -1977,6 +2052,120 @@ export function useWebTile(
     terminateManual,
     refreshProcessInfo,
   ]);
+  // Design Mode picking lifecycle: inject hover/click picker, poll `documentElement.dataset`,
+  // capture & crop element screenshot on click, and clean up overlay on exit/navigation/unmount.
+  useEffect(() => {
+    const v = mountedView;
+    if (
+      designMode.kind !== "picking" || !v?.evaluate ||
+      !engine?.capabilities.evaluate
+    ) {
+      return;
+    }
+    let active = true;
+    let polling = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const seq = ++designCaptureSeqRef.current;
+
+    void v.evaluate(DESIGN_MODE_INSTALL_SCRIPT).catch(() => {
+      if (active) setDesignMode(DESIGN_MODE_OFF);
+    });
+
+    const stopPolling = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const pollOnce = async () => {
+      if (!active || polling || !v.evaluate) return;
+      polling = true;
+      try {
+        const raw = await v.evaluate(DESIGN_MODE_POLL_SCRIPT);
+        if (!active || designCaptureSeqRef.current !== seq) return;
+        const result = parseDesignModePollResult(raw);
+        if (result.kind === "pending") return;
+        stopPolling();
+        if (result.kind === "cancelled") {
+          void v.evaluate(DESIGN_MODE_CLEANUP_SCRIPT).catch(() => {});
+          setDesignMode((cur) => reduceDesignMode(cur, { type: "cancel" }));
+          return;
+        }
+        // Capture full viewport screenshot while the native view is still visible & unoccluded
+        // (the click handler already removed the highlight overlay synchronously).
+        let shotBlob: Blob | null = null;
+        if (engine.capabilities.capture && v.capture) {
+          try {
+            shotBlob = await Promise.race([
+              v.capture({ format: "png", scale: 1 }),
+              new Promise<null>((resolve) =>
+                setTimeout(() => resolve(null), 1500)
+              ),
+            ]);
+          } catch {
+            shotBlob = null;
+          }
+        }
+        if (!active || designCaptureSeqRef.current !== seq) return;
+        setDesignMode((cur) =>
+          reduceDesignMode(cur, { type: "captured", capture: result.capture })
+        );
+        if (shotBlob) {
+          const blobUrl = URL.createObjectURL(shotBlob);
+          try {
+            const cropped = await cropDataUrlToRect(
+              blobUrl,
+              result.capture.rect,
+            );
+            if (cropped && designCaptureSeqRef.current === seq) {
+              setDesignMode((cur) =>
+                reduceDesignMode(cur, {
+                  type: "updateScreenshot",
+                  croppedDataUrl: cropped,
+                })
+              );
+            }
+          } finally {
+            URL.revokeObjectURL(blobUrl);
+          }
+        }
+      } catch {
+        // Transient evaluate failure while page is navigating; next poll or url event resolves it.
+      } finally {
+        polling = false;
+      }
+    };
+
+    timer = setInterval(() => void pollOnce(), 120);
+
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelDesignMode();
+      }
+    };
+    globalThis.addEventListener("keydown", onWindowKeyDown, true);
+
+    return () => {
+      active = false;
+      stopPolling();
+      globalThis.removeEventListener("keydown", onWindowKeyDown, true);
+      void v.evaluate?.(DESIGN_MODE_CLEANUP_SCRIPT).catch(() => {});
+    };
+  }, [designMode.kind, mountedView, engine, cancelDesignMode]);
+
+  // Cancel Design Mode if the tile is hidden, closed, or enters sleep/crash.
+  useEffect(() => {
+    if (
+      designMode.kind !== "off" &&
+      (!mountedView || sleeping !== null || crashed !== null)
+    ) {
+      cancelDesignMode();
+    }
+  }, [designMode.kind, mountedView, sleeping, crashed, cancelDesignMode]);
+
   const reloadHard = () => void viewRef.current?.reload({ ignoreCache: true });
   const runCommand = (cmd: WebKeyCommand) => {
     const v = viewRef.current;
@@ -2035,6 +2224,10 @@ export function useWebTile(
       case "devTools":
         toChrome();
         toggleInspector();
+        return;
+      case "designMode":
+        toChrome();
+        toggleDesignMode();
         return;
     }
   };
@@ -2109,6 +2302,7 @@ export function useWebTile(
         return;
       }
       closeReader();
+      if (designModeRef.current.kind !== "off") cancelDesignMode();
       void viewRef.current?.reload();
     },
     stop: () => void viewRef.current?.stop(),
@@ -2251,6 +2445,15 @@ export function useWebTile(
       ? {
         annotateScreenshot: () => hooksRef.current?.annotateScreenshot?.(id),
       }
+      : {}),
+    designMode,
+    toggleDesignMode,
+    cancelDesignMode,
+    repickDesignMode,
+    designModeTargets: hooks?.designModeTargets ?? [],
+    designModeMru: hooks?.designModeMru ?? [],
+    ...(hooks?.sendDesignModeToTile
+      ? { sendDesignModeToTile: hooks.sendDesignModeToTile }
       : {}),
     find: { ...find, open: find.open && can.find },
     findFocus: findFocusTick.current,

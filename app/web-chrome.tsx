@@ -49,6 +49,7 @@ import { permissionsLabel } from "../lib/web/site-permissions.ts";
 import { formatExtensionPermissions } from "../lib/web/extensions.ts";
 import { formatNowPlaying, hasActiveMedia } from "../lib/web/media.ts";
 import { BookmarkPopover } from "./bookmark-popover.tsx";
+import { DesignModePopover } from "./design-mode-popover.tsx";
 import { SiteSettingsPopover } from "./site-settings-popover.tsx";
 import { useHtmlOverlay } from "./use-html-overlay.ts";
 import { type Anchor, type MenuEntry, PopupMenu } from "./web-menu.tsx";
@@ -245,6 +246,18 @@ function browserMenuEntries(
               "Annotate Screenshot…",
               "camera",
               view.annotateScreenshot,
+            ),
+          ]
+          : []),
+        ...(view.can.evaluate
+          ? [
+            item(
+              "design-mode",
+              view.designMode.kind !== "off"
+                ? "Exit Design Mode"
+                : "Design Mode (Pick Element)",
+              "design",
+              view.toggleDesignMode,
             ),
           ]
           : []),
@@ -474,6 +487,26 @@ function WebToolbar(props: { view: WebTileView }) {
           icon="extension"
           run={() => openWebDialog({ kind: "extensions" })}
         />
+      )}
+      {view.can.evaluate && view.embeddable && (
+        <button
+          type="button"
+          class={`web-btn${view.designMode.kind !== "off" ? " is-active" : ""}`}
+          data-testid="web-design-mode-btn"
+          aria-label={view.designMode.kind !== "off"
+            ? "Exit Design Mode"
+            : "Design Mode — Pick Element"}
+          aria-pressed={view.designMode.kind !== "off"}
+          title={view.designMode.kind !== "off"
+            ? "Exit Design Mode (⌘⇧E)"
+            : "Design Mode — Pick an element to send to Coding Agent (⌘⇧E)"}
+          onClick={(e) => {
+            e.stopPropagation();
+            view.toggleDesignMode();
+          }}
+        >
+          <WebIcon name="design" />
+        </button>
       )}
       <button
         type="button"
@@ -957,6 +990,10 @@ export function WebChrome(props: { view: WebTileView }) {
         <NowPlayingBar view={view} />
       )}
       {view.cdpSession && <CdpBar view={view} />}
+      {view.designMode.kind === "picking" && <DesignModeBar view={view} />}
+      {view.designMode.kind === "captured" && (
+        <DesignModePopover view={view} capture={view.designMode.capture} />
+      )}
       {view.extensionPrompt && (
         <ExtensionPermissionBar
           key={view.extensionPrompt.requestId}
@@ -1115,6 +1152,32 @@ function NowPlayingBar(props: { view: WebTileView }) {
           {st.pip ? "Exit PiP" : "PiP"}
         </button>
       )}
+    </div>
+  );
+}
+
+function DesignModeBar(props: { view: WebTileView }) {
+  const { view } = props;
+  return (
+    <div
+      class="web-permission web-design-bar"
+      role="status"
+      data-testid="web-design-bar"
+    >
+      <WebIcon name="design" size={12} />
+      <span class="web-permission-text">
+        <strong>Design Mode</strong>{" "}
+        — Hover any element and click to inspect &amp; send to Coding Agent ·
+        Press <kbd>Esc</kbd> to cancel.
+      </span>
+      <button
+        type="button"
+        class="web-bar-btn"
+        data-testid="web-design-cancel"
+        onClick={view.cancelDesignMode}
+      >
+        Cancel
+      </button>
     </div>
   );
 }
@@ -1443,6 +1506,15 @@ function PageContextMenu(props: { view: WebTileView }) {
       "annotate-screenshot",
       "Annotate Screenshot…",
       view.annotateScreenshot,
+    );
+  }
+  if (view.can.evaluate && view.embeddable) {
+    item(
+      "design-mode",
+      view.designMode.kind !== "off"
+        ? "Exit Design Mode"
+        : "Design Mode (Pick Element)",
+      view.toggleDesignMode,
     );
   }
   if (view.can.printToPdf) {
