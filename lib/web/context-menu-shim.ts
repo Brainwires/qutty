@@ -64,6 +64,10 @@ export function usesPageFirstContextMenuShim(
 export interface PageFirstContextMenuVerdict {
   installed: boolean;
   handled: boolean;
+  /** Exact DOM `MouseEvent.clientX` recorded on capture (CSS viewport pixels), when available. */
+  clientX?: number;
+  /** Exact DOM `MouseEvent.clientY` recorded on capture (CSS viewport pixels), when available. */
+  clientY?: number;
 }
 
 const YT_MENU_HELPERS = `
@@ -123,6 +127,8 @@ ${YT_MENU_HELPERS}
     bubbled: false,
     prevented: false,
     ytWasOpen: false,
+    clientX: null,
+    clientY: null,
   };
   writeState(state);
   window.addEventListener("contextmenu", (e) => {
@@ -131,6 +137,8 @@ ${YT_MENU_HELPERS}
     state.bubbled = false;
     state.prevented = false;
     state.ytWasOpen = findOpenYtMenu() !== null;
+    state.clientX = typeof e.clientX === "number" ? e.clientX : null;
+    state.clientY = typeof e.clientY === "number" ? e.clientY : null;
     writeState(state);
   }, true);
   window.addEventListener("contextmenu", (e) => {
@@ -182,14 +190,17 @@ export const PAGE_FIRST_CONTEXT_MENU_QUERY_SCRIPT: string = `(() => {
     root.dataset.quttyCtxConsumedSeq = String(seq);
   } catch (_) {}
 ${YT_MENU_HELPERS}
+  const coords = typeof s.clientX === "number" && typeof s.clientY === "number"
+    ? { clientX: s.clientX, clientY: s.clientY }
+    : {};
   if (!s.bubbled && s.ytWasOpen) {
     const ytOpen = findOpenYtMenu();
     if (ytOpen) {
       dismissYtMenu(ytOpen);
-      return { installed: true, handled: false };
+      return { installed: true, handled: false, ...coords };
     }
   }
-  return { installed: true, handled: !s.bubbled || s.prevented };
+  return { installed: true, handled: !s.bubbled || s.prevented, ...coords };
 })()`;
 
 /** Parse an untrusted `evaluate()` return value into a typed verdict. */
@@ -200,8 +211,17 @@ export function parseContextMenuVerdict(
     return { installed: false, handled: false };
   }
   const r = value as Record<string, unknown>;
+  const clientX = typeof r.clientX === "number" && Number.isFinite(r.clientX)
+    ? r.clientX
+    : undefined;
+  const clientY = typeof r.clientY === "number" && Number.isFinite(r.clientY)
+    ? r.clientY
+    : undefined;
   return {
     installed: r.installed === true,
     handled: r.handled === true,
+    ...(clientX !== undefined && clientY !== undefined
+      ? { clientX, clientY }
+      : {}),
   };
 }

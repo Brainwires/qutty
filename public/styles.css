@@ -7009,6 +7009,13 @@ html[data-floating-menu] .menu,
   color: var(--text-3);
   font: calc(10.5px * var(--ui-scale))/1 var(--mono);
 }
+.web-menu-check {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: calc(14px * var(--ui-scale));
+  color: var(--accent);
+}
 .web-menu-chevron {
   flex: none;
   color: var(--text-3);

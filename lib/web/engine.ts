@@ -67,6 +67,7 @@ import {
 } from "./history.ts";
 import type { WebDownload } from "./downloads.ts";
 import type { WebCertError, WebSecurityInfo } from "./security.ts";
+import type { WebContextMenuVideo } from "./video-context.ts";
 
 /** Reason a web tile's renderer process terminated (mirrors Denext `WebViewProcessTerminatedReason`). */
 export type WebProcessTerminatedReason =
@@ -305,6 +306,8 @@ export interface WebViewEventMap {
     imageUrl?: string;
     selectionText?: string;
     isEditable: boolean;
+    /** Present when a `<video>` element was hit-tested under the pointer. */
+    video?: WebContextMenuVideo;
   };
   /**
    * A step of a download (with `capabilities.downloads`): the engine has already asked where to

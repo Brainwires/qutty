@@ -1480,13 +1480,89 @@ function PageContextMenu(props: { view: WebTileView }) {
   const isDefaultBrowser = useIsDefaultBrowser();
   const m = view.pageMenu!;
   const entries: MenuEntry[] = [];
-  const item = (id: string, label: string, run: () => void, disabled = false) =>
-    entries.push({ kind: "item", id, label, run, disabled });
+  const item = (
+    id: string,
+    label: string,
+    run: () => void,
+    disabled = false,
+    checked?: boolean,
+  ) =>
+    entries.push({
+      kind: "item",
+      id,
+      label,
+      run,
+      disabled,
+      ...(typeof checked === "boolean" ? { checked } : {}),
+    });
   const sep = () => {
     if (entries.length && entries[entries.length - 1].kind !== "sep") {
       entries.push({ kind: "sep" });
     }
   };
+  if (m.video) {
+    const video = m.video;
+    const videoUrl = video.srcUrl && parseWebUrl(video.srcUrl)
+      ? video.srcUrl
+      : undefined;
+    const inPip = video.inPip || view.mediaState?.pip === true;
+    const canPip = video.canPip || view.can.pictureInPicture;
+    const canCaptureFrame = video.hasFrame &&
+      (view.can.evaluate || view.can.capture);
+    item(
+      "video-loop",
+      "Loop",
+      () => view.toggleVideoLoop(video),
+      !view.can.evaluate,
+      video.loop,
+    );
+    item(
+      "video-controls",
+      "Show All Controls",
+      () => view.toggleVideoControls(video),
+      !view.can.evaluate,
+      video.controls,
+    );
+    sep();
+    item(
+      "video-open-tile",
+      "Open Video in New Tile",
+      () => videoUrl && view.openUrl(videoUrl, "tile"),
+      !videoUrl,
+    );
+    item(
+      "video-save-frame",
+      "Save Video Frame As…",
+      () => view.saveVideoFrame(video),
+      !canCaptureFrame,
+    );
+    item(
+      "video-save",
+      "Save Video As…",
+      () => view.saveVideo(video),
+      !videoUrl,
+    );
+    item(
+      "video-copy-frame",
+      "Copy Video Frame",
+      () => view.copyVideoFrame(video),
+      !canCaptureFrame,
+    );
+    item(
+      "video-copy-address",
+      "Copy Video Address",
+      () => videoUrl && view.copy(videoUrl),
+      !videoUrl,
+    );
+    item(
+      "video-pip",
+      "Picture in Picture",
+      () => view.toggleVideoPip(video),
+      !canPip,
+      inPip,
+    );
+    sep();
+  }
   const link = m.linkUrl && parseWebUrl(m.linkUrl) ? m.linkUrl : undefined;
   if (link) {
     item(

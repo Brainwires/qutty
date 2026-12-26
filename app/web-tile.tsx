@@ -79,6 +79,17 @@ import { registerTabMedia, unregisterTabMedia } from "../lib/web/media.ts";
 import { isLocalHtmlFileUrl, localHtmlFilePath } from "../lib/web/file-url.ts";
 import { suggestedPdfFilename } from "../lib/web/pdf.ts";
 import {
+  buildVideoCaptureFrameScript,
+  buildVideoTogglePipScript,
+  buildVideoTogglePropScript,
+  buildVideoTriggerDownloadScript,
+  dataUrlToBase64Png,
+  parseVideoFrameCaptureResult,
+  suggestedVideoFilename,
+  suggestedVideoFrameFilename,
+  type WebContextMenuVideo,
+} from "../lib/web/video-context.ts";
+import {
   buildMailtoUrl,
   buildReaderPrintHtml,
   canNativeShare,
@@ -310,6 +321,10 @@ export interface WebTileHooks {
   openFileInEditor?(path: string): void;
   /** Save raw PDF bytes from `printToPdf()` via the OS save dialog. */
   savePdf?(bytes: Uint8Array, suggestedName: string): Promise<boolean>;
+  /** Save a base64-encoded PNG image (e.g. "Save Video Frame As…") via the OS save dialog. */
+  saveImage?(base64Png: string, suggestedName: string): Promise<boolean>;
+  /** Copy a base64-encoded PNG image (e.g. "Copy Video Frame") to the OS clipboard. */
+  copyImage?(base64Png: string): Promise<boolean>;
   /** Capture a screenshot of web tile `id` and open the visual annotator modal. */
   annotateScreenshot?(id: string): void;
   /** Open Coding/Agent and Terminal tiles available as Design Mode destinations. */
@@ -445,6 +460,13 @@ export interface WebTileView {
   mediaState: WebMediaState | null;
   toggleMute(): void;
   togglePip(): void;
+  /** Video context-menu actions (Chrome-parity controls for right-clicked `<video>` elements). */
+  toggleVideoLoop(video: WebContextMenuVideo): void;
+  toggleVideoControls(video: WebContextMenuVideo): void;
+  saveVideoFrame(video: WebContextMenuVideo): void;
+  copyVideoFrame(video: WebContextMenuVideo): void;
+  saveVideo(video: WebContextMenuVideo): void;
+  toggleVideoPip(video: WebContextMenuVideo): void;
   /** Active loopback CDP DevTools session (Browser Wave 3). */
   cdpSession: WebCdpSession | null;
   cdpLoading: boolean;
@@ -2108,6 +2130,150 @@ export function useWebTile(
       );
     }).catch(() => {});
   }, []);
+  const toggleVideoLoop = useCallback((video: WebContextMenuVideo) => {
+    const v = viewRef.current;
+    if (!v?.evaluate || !engine?.capabilities.evaluate) return;
+    void v.evaluate(
+      buildVideoTogglePropScript(video.token, video.index, "loop"),
+    ).catch((err) => console.warn("web tile: toggle video loop failed", err));
+  }, [engine]);
+  const toggleVideoControls = useCallback((video: WebContextMenuVideo) => {
+    const v = viewRef.current;
+    if (!v?.evaluate || !engine?.capabilities.evaluate) return;
+    void v.evaluate(
+      buildVideoTogglePropScript(video.token, video.index, "controls"),
+    ).catch((err) =>
+      console.warn("web tile: toggle video controls failed", err)
+    );
+  }, [engine]);
+  const captureVideoFrameDataUrl = useCallback(
+    async (video: WebContextMenuVideo): Promise<string | null> => {
+      const v = viewRef.current;
+      if (!v) return null;
+      let cropRect = video.rect;
+      if (v.evaluate && engine?.capabilities.evaluate) {
+        try {
+          const raw = await v.evaluate(
+            buildVideoCaptureFrameScript(video.token, video.index),
+          );
+          const res = parseVideoFrameCaptureResult(raw);
+          if (res.ok) return res.dataUrl;
+          if (res.rect) cropRect = res.rect;
+        } catch {
+          // Fall through to viewport capture + crop.
+        }
+      }
+      if (!v.capture || !engine?.capabilities.capture) return null;
+      try {
+        const shotBlob = await Promise.race([
+          v.capture({ format: "png", scale: 1 }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+        ]);
+        if (!shotBlob) return null;
+        const blobUrl = URL.createObjectURL(shotBlob);
+        try {
+          return await cropDataUrlToRect(blobUrl, cropRect);
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+      } catch {
+        return null;
+      }
+    },
+    [engine],
+  );
+  const saveVideoFrame = useCallback((video: WebContextMenuVideo) => {
+    const filename = suggestedVideoFrameFilename(
+      page?.title ?? "",
+      urlRef.current || target,
+      video.currentTime,
+    );
+    void captureVideoFrameDataUrl(video).then(async (dataUrl) => {
+      if (!dataUrl) return;
+      const base64 = dataUrlToBase64Png(dataUrl);
+      if (!base64) return;
+      const saver = hooksRef.current?.saveImage;
+      if (saver) {
+        await saver(base64, filename);
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = dataUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }).catch((err) => console.warn("web tile: Save Video Frame failed", err));
+  }, [captureVideoFrameDataUrl, page?.title, target]);
+  const copyVideoFrame = useCallback((video: WebContextMenuVideo) => {
+    void captureVideoFrameDataUrl(video).then(async (dataUrl) => {
+      if (!dataUrl) return;
+      const base64 = dataUrlToBase64Png(dataUrl);
+      if (!base64) return;
+      const copier = hooksRef.current?.copyImage;
+      if (copier) {
+        const ok = await copier(base64);
+        if (ok) return;
+      }
+      const clip = globalThis.navigator?.clipboard;
+      const ClipItem = globalThis.ClipboardItem;
+      if (!clip?.write || !ClipItem) return;
+      const bin = atob(base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      await clip.write([
+        new ClipItem({ "image/png": new Blob([bytes], { type: "image/png" }) }),
+      ]);
+    }).catch((err) => console.warn("web tile: Copy Video Frame failed", err));
+  }, [captureVideoFrameDataUrl]);
+  const saveVideo = useCallback((video: WebContextMenuVideo) => {
+    if (!video.srcUrl) return;
+    const v = viewRef.current;
+    if (!v?.evaluate || !engine?.capabilities.evaluate) return;
+    const filename = suggestedVideoFilename(video.srcUrl, page?.title ?? "");
+    void v.evaluate(buildVideoTriggerDownloadScript(video.srcUrl, filename))
+      .catch((err) => console.warn("web tile: Save Video failed", err));
+  }, [engine, page?.title]);
+  const toggleVideoPip = useCallback((video: WebContextMenuVideo) => {
+    const v = viewRef.current;
+    if (!v) return;
+    const wasInPip = video.inPip || mediaState?.pip === true;
+    const fallbackDomPip = () => {
+      if (!v.evaluate || !engine?.capabilities.evaluate) return;
+      void v.evaluate(buildVideoTogglePipScript(video.token, video.index))
+        .then((res) => {
+          if (typeof res === "boolean") {
+            setMediaState((cur) =>
+              cur ? { ...cur, pip: res } : {
+                playing: !video.paused,
+                audible: !video.muted,
+                muted: video.muted,
+                pip: res,
+              }
+            );
+          }
+        })
+        .catch(() => {});
+    };
+    if (v.togglePictureInPicture && engine?.capabilities.pictureInPicture) {
+      void v.togglePictureInPicture().then((pip) => {
+        if (!wasInPip && !pip) {
+          fallbackDomPip();
+          return;
+        }
+        setMediaState((cur) =>
+          cur ? { ...cur, pip } : {
+            playing: !video.paused,
+            audible: !video.muted,
+            muted: video.muted,
+            pip,
+          }
+        );
+      }).catch(() => fallbackDomPip());
+      return;
+    }
+    fallbackDomPip();
+  }, [engine, mediaState?.pip]);
   const openCdpDevTools = useCallback(() => {
     const v = viewRef.current;
     if (!v || hooks?.privateWindow) return;
@@ -2221,6 +2387,12 @@ export function useWebTile(
     mediaState,
     toggleMute,
     togglePip,
+    toggleVideoLoop,
+    toggleVideoControls,
+    saveVideoFrame,
+    copyVideoFrame,
+    saveVideo,
+    toggleVideoPip,
   ]);
   const savePdf = useCallback(() => {
     const v = viewRef.current;
@@ -2657,6 +2829,12 @@ export function useWebTile(
     mediaState,
     toggleMute,
     togglePip,
+    toggleVideoLoop,
+    toggleVideoControls,
+    saveVideoFrame,
+    copyVideoFrame,
+    saveVideo,
+    toggleVideoPip,
     cdpSession,
     cdpLoading,
     openCdpDevTools,

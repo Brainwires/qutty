@@ -46,6 +46,7 @@ function hydrateEntries(
       label: entry.label,
       icon: renderSerializedMenuIcon(entry.icon),
       hint: entry.hint,
+      checked: entry.checked,
       disabled: entry.disabled,
       danger: entry.danger,
       title: entry.title,

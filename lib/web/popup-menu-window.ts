@@ -60,6 +60,7 @@ export type SerializedMenuEntry =
     label: string;
     icon?: SerializedMenuIcon;
     hint?: string;
+    checked?: boolean;
     disabled?: boolean;
     danger?: boolean;
     title?: string;
@@ -145,6 +146,7 @@ export type SerializableMenuEntry<THow = { newTile: boolean }> =
     label: string;
     icon?: unknown;
     hint?: string;
+    checked?: boolean;
     disabled?: boolean;
     danger?: boolean;
     title?: string;
@@ -219,6 +221,9 @@ export function serializeMenuEntries<THow = { newTile: boolean }>(
           label: entry.label,
           ...(icon ? { icon } : {}),
           ...(entry.hint !== undefined ? { hint: entry.hint } : {}),
+          ...(typeof entry.checked === "boolean"
+            ? { checked: entry.checked }
+            : {}),
           ...(entry.disabled ? { disabled: true } : {}),
           ...(entry.danger ? { danger: true } : {}),
           ...(entry.title !== undefined ? { title: entry.title } : {}),
@@ -415,6 +420,7 @@ function parseEntries(
         label: r.label.slice(0, 300),
         ...(icon ? { icon } : {}),
         ...(typeof r.hint === "string" ? { hint: r.hint.slice(0, 80) } : {}),
+        ...(typeof r.checked === "boolean" ? { checked: r.checked } : {}),
         ...(r.disabled === true ? { disabled: true } : {}),
         ...(r.danger === true ? { danger: true } : {}),
         ...(typeof r.title === "string"

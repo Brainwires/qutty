@@ -559,7 +559,7 @@ import { formatUpdateBadge, useAppUpdater } from "./use-app-updater.ts";
 import { useUiScale } from "./use-ui-scale.ts";
 import { type AgentTilesView, useAgentTiles } from "./use-agent-tiles.tsx";
 import { AgentsMenu } from "./agents-panel.tsx";
-import { saveFile } from "denext/mobile";
+import { saveFile, writeClipboard } from "denext/mobile";
 import { localPathToFileUrl } from "../lib/web/file-url.ts";
 import { bytesToBase64 } from "../lib/web/pdf.ts";
 import {
@@ -1848,6 +1848,34 @@ function WorkspaceView() {
         encoding: "base64",
       });
       return saved !== null;
+    },
+    saveImage: async (base64Png, suggestedName) => {
+      const saved = await saveFile(base64Png, {
+        suggestedName,
+        types: ["image/png"],
+        encoding: "base64",
+      });
+      return saved !== null;
+    },
+    copyImage: async (base64Png) => {
+      try {
+        await writeClipboard({ image: base64Png });
+        return true;
+      } catch {
+        try {
+          const clip = globalThis.navigator?.clipboard;
+          const ClipItem = globalThis.ClipboardItem;
+          if (!clip?.write || !ClipItem) return false;
+          const bin = atob(base64Png);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const blob = new Blob([bytes], { type: "image/png" });
+          await clip.write([new ClipItem({ "image/png": blob })]);
+          return true;
+        } catch {
+          return false;
+        }
+      }
     },
     ...(webEngine?.capabilities.capture
       ? { annotateScreenshot: (id: string) => void openScreenshotAnnotator(id) }

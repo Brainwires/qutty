@@ -400,9 +400,11 @@ Deno.test("NativeEngine uses contextMenu:'native' + bubble query on WKWebView an
   await Promise.resolve();
   assertEquals(received.length, 0);
 
-  // 2nd right-click not handled by YouTube -> emitted to Qutty.
+  // 2nd right-click not handled by YouTube -> emitted to Qutty (after verdict + video hit-test).
   wk.setQueryResult({ installed: true, handled: false });
   wk.emitRaw("context-menu", { x: 100, y: 120, isEditable: false });
+  await Promise.resolve();
+  await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
   assertEquals(received, [{ x: 100, y: 120 }]);
@@ -436,6 +438,8 @@ Deno.test("NativeEngine uses contextMenu:'native' + bubble query on WKWebView an
   const cefReceived: { x: number; y: number }[] = [];
   cefView.on("context-menu", (e) => cefReceived.push({ x: e.x, y: e.y }));
   cef.emitRaw("context-menu", { x: 42, y: 84, isEditable: false });
+  await Promise.resolve();
+  await Promise.resolve();
   assertEquals(cefReceived, [{ x: 42, y: 84 }]);
   await cefView.close();
 });
