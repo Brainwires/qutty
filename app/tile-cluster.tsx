@@ -165,6 +165,7 @@ interface TileExtras {
   editor?: {
     backend: EditorBackend;
     editorAi?: EditorAiSettings;
+    onUpdateEditorAi?(patch: Partial<EditorAiSettings>): void;
     onOpenAiSettings?(): void;
     onChange(id: string, patch: Partial<EditorTile>): void;
     onQuoteToAgent?(quote: string): void;
@@ -1241,6 +1242,9 @@ function TerminalTile(props: TerminalTileProps) {
                 backend={editor.hooks.backend}
                 {...(editor.hooks.editorAi
                   ? { editorAi: editor.hooks.editorAi }
+                  : {})}
+                {...(editor.hooks.onUpdateEditorAi
+                  ? { onUpdateEditorAi: editor.hooks.onUpdateEditorAi }
                   : {})}
                 {...(editor.hooks.onOpenAiSettings
                   ? { onOpenAiSettings: editor.hooks.onOpenAiSettings }

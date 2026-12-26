@@ -34,6 +34,8 @@ export interface ChangesHooks {
   sendComment?: (text: string) => void;
   /** Open a file in the editor (absent: no editor to open with). */
   openInEditor?: (path: string, line?: number) => void;
+  /** Open all changed files' hunks in one unified editable Multibuffer. */
+  openInMultibuffer?: (files: ChangedFile[], cwd?: string) => void;
 }
 
 /** A diff line's class (`diff-add`, …) for its sign. */
@@ -390,6 +392,17 @@ export function ChangesView(
         >
           Syntax
         </button>
+        {hooks.openInMultibuffer && (
+          <button
+            type="button"
+            class="btn-quiet agent-btn"
+            data-testid="agent-changes-multibuffer"
+            title="Open all changed files' hunks in one unified editable Multibuffer"
+            onClick={() => hooks.openInMultibuffer!(files, props.cwd)}
+          >
+            Open in Multibuffer
+          </button>
+        )}
         <span class="agent-changes-spacer" />
         {hooks.sendComment && comments.length > 0 && (
           <button

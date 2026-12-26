@@ -147,6 +147,8 @@ export interface EditorAiSettings {
   predictionEnabled: boolean;
   ollamaModel: string;
   debounceMs: number;
+  /** Opt-in native Vim modal editing (default false / omitted). */
+  vimModeEnabled?: boolean;
 }
 
 export const EDITOR_AI_DEBOUNCE_RANGE = {
@@ -194,12 +196,16 @@ export function sanitizeEditorAiSettings(
     ? r.ollamaModel.trim().slice(0, 160)
     : base.ollamaModel;
   const debounceMs = clampDebounce(r.debounceMs, base.debounceMs);
+  const vimModeEnabled = typeof r.vimModeEnabled === "boolean"
+    ? r.vimModeEnabled
+    : base.vimModeEnabled === true;
   return {
     provider,
     inlineEditEnabled,
     predictionEnabled,
     ollamaModel,
     debounceMs,
+    ...(vimModeEnabled ? { vimModeEnabled: true } : {}),
   };
 }
 
