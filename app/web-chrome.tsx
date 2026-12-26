@@ -32,7 +32,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from "denext";
 import { addBookmark, bookmarksFor } from "../lib/web/bookmarks.ts";
 import { isLocalHtmlFileUrl } from "../lib/web/file-url.ts";
 import { securityBadgeOf } from "../lib/web/security.ts";
-import { hostLabel, parseWebUrl } from "../lib/web/url.ts";
+import {
+  APP_SCHEME,
+  HISTORY_PAGE,
+  hostLabel,
+  isAppPage,
+  parseWebUrl,
+} from "../lib/web/url.ts";
 import {
   addressSuggestions,
   inlineCompletion,
@@ -164,9 +170,15 @@ function browserMenuEntries(
       : []),
     item(
       "history",
-      "History…",
+      "History & Recently Closed…",
       "clock",
       () => openWebDialog({ kind: "history" }),
+    ),
+    item(
+      "full-history",
+      "Full History (app://history)",
+      "clock",
+      () => view.openUrl(HISTORY_PAGE, "tile"),
     ),
     item(
       "clear",
@@ -412,7 +424,9 @@ function WebToolbar(props: { view: WebTileView }) {
   >(null);
   const [toolsMenu, setToolsMenu] = useState<Anchor | null>(null);
   const addresses = useAddresses();
-  const list = navMenu?.dir === -1 ? view.backList : view.forwardList;
+  const navEntries = navMenu?.dir === -1
+    ? view.backEntries
+    : view.forwardEntries;
   return (
     <span
       class="web-toolbar"
@@ -572,11 +586,11 @@ function WebToolbar(props: { view: WebTileView }) {
           label={navMenu.dir === -1 ? "Back" : "Forward"}
           testid="web-nav-menu"
           entries={[
-            ...list.slice(0, 15).map((url, i): MenuEntry => ({
+            ...navEntries.slice(0, 15).map((entry, i): MenuEntry => ({
               kind: "item",
               id: `${i}`,
-              label: pageLabel(url),
-              title: url,
+              label: entry.title || pageLabel(entry.url),
+              title: entry.url,
               icon: <WebIcon name="page" size={12} />,
               run: () => view.goBy(navMenu.dir * (i + 1)),
             })),
@@ -584,8 +598,15 @@ function WebToolbar(props: { view: WebTileView }) {
             {
               kind: "item",
               id: "history",
-              label: "Show all history…",
+              label: "Show full history (app://history)",
               icon: <WebIcon name="clock" size={12} />,
+              run: () => view.openUrl(HISTORY_PAGE, "tile"),
+            },
+            {
+              kind: "item",
+              id: "recently-closed",
+              label: "Recently closed tabs…",
+              icon: <WebIcon name="page" size={12} />,
               run: () => openWebDialog({ kind: "history" }),
             },
           ]}
@@ -674,9 +695,10 @@ function AddressField(props: { view: WebTileView }) {
     }
   };
 
-  const showHost = !editing && parsed && draft === null;
-  const host = parsed?.host ?? "";
-  const hostAt = showHost ? url.indexOf(host) : -1;
+  const isApp = isAppPage(url);
+  const showHost = !editing && (parsed || isApp) && draft === null;
+  const host = parsed?.host ?? (isApp ? url.slice(APP_SCHEME.length) : "");
+  const hostAt = showHost && host ? url.indexOf(host) : -1;
 
   return (
     <span
@@ -695,17 +717,26 @@ function AddressField(props: { view: WebTileView }) {
               ? " is-mixed"
               : badge.kind === "local-file"
               ? " is-file"
+              : badge.kind === "app"
+              ? " is-app"
               : ""
           }${siteOpen ? " is-open" : ""}`}
           data-testid="web-security"
-          data-secure={badge.kind === "secure" ? "true" : "false"}
+          data-secure={badge.kind === "secure" || badge.kind === "app"
+            ? "true"
+            : "false"}
           data-security-state={badge.kind}
-          aria-label="Site settings"
-          aria-haspopup="dialog"
-          aria-expanded={siteOpen}
-          title={`${badge.title} — ${badge.detail} Click for site & certificate info`}
+          aria-label={badge.kind === "app"
+            ? "Qutty internal page"
+            : "Site settings"}
+          aria-haspopup={badge.kind === "app" ? undefined : "dialog"}
+          aria-expanded={badge.kind === "app" ? undefined : siteOpen}
+          title={badge.kind === "app"
+            ? `${badge.title} — ${badge.detail}`
+            : `${badge.title} — ${badge.detail} Click for site & certificate info`}
           onClick={(e) => {
             e.stopPropagation();
+            if (badge.kind === "app") return;
             if (!siteOpen) view.refreshProcessInfo();
             setSiteOpen((open) => !open);
           }}

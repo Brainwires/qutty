@@ -27,12 +27,15 @@ import {
   isLocalHtmlFileUrl,
   parseLocalHtmlFileUrl,
 } from "./file-url.ts";
+import { sanitizeWebHistory, type WebHistory } from "./history.ts";
 
 /** The page a web tile shows, as the workspace keeps and saves it. */
 export interface WebPage {
   url: string;
   /** The page's title, when the engine can read it. */
   title?: string;
+  /** Saved back/forward history stack for this web tile (restored on reopen/session restore). */
+  history?: WebHistory;
 }
 
 /** The longest URL a web tile keeps (a saved snapshot stays small). */
@@ -151,6 +154,8 @@ function isHostLike(host: string): boolean {
 
 function addressOf(text: string): string | null {
   if (/\s/.test(text)) return null;
+  const appUrl = normalizeAppUrl(text);
+  if (appUrl) return appUrl;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
     return parseWebUrl(text)?.href ?? parseLocalHtmlFileUrl(text)?.href ?? null;
   }
@@ -167,6 +172,8 @@ function addressOf(text: string): string | null {
 
 /** The header's label for a page whose title is unknown: its host (or filename for local HTML). */
 export function hostLabel(raw: string): string {
+  const appKind = parseAppPage(raw);
+  if (appKind) return appPageUrl(appKind);
   if (isLocalHtmlFileUrl(raw)) return fileUrlLabel(raw);
   return parseWebUrl(raw)?.host ?? raw.slice(0, 80);
 }
@@ -182,48 +189,164 @@ function isBlankPage(url: string | undefined): boolean {
   return url === BLANK_PAGE;
 }
 
+/** Universal, short protocol prefix for Qutty's built-in internal browser pages (`app://...`). */
+export const APP_SCHEME = "app://";
+
 /**
  * The Qutty start page (app/start-page.tsx): drawn by the tile itself from the app's own stores,
- * never loaded by an engine. Not an http(s) URL, so no page can navigate a tile to it, frame it
- * or script it: only the app's own Home button, new tiles and Settings reach it.
+ * never loaded by an engine. Not an http(s) URL, so no external page can navigate a tile to it,
+ * frame it, or script it.
  */
-export const START_PAGE = "qutty:start";
+export const START_PAGE = "app://start";
 
-/** Whether `url` is {@linkcode START_PAGE}. */
-export function isStartPage(url: string | undefined): boolean {
-  return url === START_PAGE;
+/** Legacy start-page identifier still accepted on read/migration. */
+export const LEGACY_START_PAGE = "qutty:start";
+
+/**
+ * The full chronological Browser History page (app/app-history-page.tsx): rendered locally inside
+ * a web tile at `app://history` (no `chrome://` scheme).
+ */
+export const HISTORY_PAGE = "app://history";
+
+/** Built-in in-tile `app://` page kinds. */
+export type AppPageKind = "start" | "history";
+
+/** Built-in `app://` dialog shortcuts supported from the address field. */
+export type AppDialogKind = "bookmarks" | "downloads" | "extensions";
+
+/** Catalog of canonical `app://` pages for address-bar suggestions & titles. */
+export const APP_PAGES: readonly {
+  readonly kind: AppPageKind;
+  readonly url: string;
+  readonly title: string;
+}[] = [
+  { kind: "history", url: HISTORY_PAGE, title: "History" },
+  { kind: "start", url: START_PAGE, title: "Start Page" },
+];
+
+/** Canonical `app://` URL for `kind`. */
+function appPageUrl(kind: AppPageKind): string {
+  return kind === "history" ? HISTORY_PAGE : START_PAGE;
 }
 
-/** Whether `url` is one of the pages a tile draws itself (the blank page, the start page). */
+/**
+ * Parse an internal `app://` page URL (also accepts legacy `qutty:start` and user-typed
+ * `chrome://history` / `qutty://history` / `chrome://newtab` aliases, always normalizing to
+ * canonical `app://` pages).
+ */
+export function parseAppPage(url: string | undefined): AppPageKind | null {
+  if (!url) return null;
+  const trimmed = url.trim().toLowerCase().replace(/\/+$/, "");
+  if (
+    trimmed === "app://start" ||
+    trimmed === "app://newtab" ||
+    trimmed === "qutty:start" ||
+    trimmed === "qutty://start" ||
+    trimmed === "chrome://newtab"
+  ) {
+    return "start";
+  }
+  if (
+    trimmed === "app://history" ||
+    trimmed === "qutty:history" ||
+    trimmed === "qutty://history" ||
+    trimmed === "chrome://history"
+  ) {
+    return "history";
+  }
+  return null;
+}
+
+/** Parse an `app://bookmarks`, `app://downloads`, or `app://extensions` address-bar shortcut. */
+export function parseAppDialogUrl(
+  url: string | undefined,
+): AppDialogKind | null {
+  if (!url) return null;
+  const trimmed = url.trim().toLowerCase().replace(/\/+$/, "");
+  const m = /^(?:app|qutty|chrome):\/\/(bookmarks|downloads|extensions)$/.exec(
+    trimmed,
+  );
+  return m ? (m[1] as AppDialogKind) : null;
+}
+
+/** Normalize an `app://` (or legacy `qutty:` / `chrome://`) internal URL to canonical `app://`. */
+export function normalizeAppUrl(raw: string): string | null {
+  const kind = parseAppPage(raw);
+  if (kind) return appPageUrl(kind);
+  const trimmed = raw.trim().toLowerCase().replace(/\/+$/, "");
+  if (trimmed === "app://blank") return BLANK_PAGE;
+  return null;
+}
+
+/** Whether `url` is a built-in `app://` internal page (`app://start`, `app://history`). */
+export function isAppPage(url: string | undefined): boolean {
+  return parseAppPage(url) !== null;
+}
+
+/** Whether `url` is {@linkcode START_PAGE} (or legacy `qutty:start`). */
+export function isStartPage(url: string | undefined): boolean {
+  return parseAppPage(url) === "start";
+}
+
+/** Whether `url` is {@linkcode HISTORY_PAGE} (`app://history`). */
+export function isHistoryPage(url: string | undefined): boolean {
+  return parseAppPage(url) === "history";
+}
+
+/** Whether `url` is one of the pages a tile draws itself (blank, `app://start`, `app://history`). */
 export function isLocalPage(url: string | undefined): boolean {
-  return isBlankPage(url) || isStartPage(url);
+  return isBlankPage(url) || isAppPage(url);
 }
 
 /** What a blank page's tile and chip are called. */
 const BLANK_TITLE = "New Tab";
 /** What the start page's tile and chip are called. */
 const START_TITLE = "Start Page";
+/** What the history page's tile and chip are called. */
+const HISTORY_TITLE = "History";
+
+/** Validate & normalize any URL a web tile or its back/forward history may hold. */
+export function sanitizeWebTileUrl(raw: string): string | null {
+  if (isBlankPage(raw)) return BLANK_PAGE;
+  const app = normalizeAppUrl(raw);
+  if (app) return app;
+  const web = parseWebUrl(raw);
+  if (web) return web.href;
+  const local = parseLocalHtmlFileUrl(raw);
+  if (local) return local.href;
+  return null;
+}
 
 /** A stored or reported page, checked: an http(s) URL, a local HTML `file://` URL, or a local page. */
 export function sanitizeWebPage(v: unknown): WebPage | undefined {
   if (!v || typeof v !== "object") return undefined;
   const r = v as Record<string, unknown>;
-  if (isBlankPage(r.url as string)) return { url: BLANK_PAGE };
-  if (isStartPage(r.url as string)) return { url: START_PAGE };
-  if (
-    typeof r.url !== "string" ||
-    (!parseWebUrl(r.url) && !parseLocalHtmlFileUrl(r.url))
-  ) return undefined;
+  if (typeof r.url !== "string") return undefined;
+  const history = sanitizeWebHistory(r.history, sanitizeWebTileUrl);
+  if (isBlankPage(r.url)) {
+    return { url: BLANK_PAGE, ...(history ? { history } : {}) };
+  }
+  const appKind = parseAppPage(r.url);
+  if (appKind) {
+    return { url: appPageUrl(appKind), ...(history ? { history } : {}) };
+  }
+  if (!parseWebUrl(r.url) && !parseLocalHtmlFileUrl(r.url)) return undefined;
   const title = typeof r.title === "string"
     // deno-lint-ignore no-control-regex -- control characters are what it strips
     ? r.title.replace(/[\0-\x1f]/g, " ").trim().slice(0, MAX_TITLE)
     : "";
-  return { url: r.url, ...(title ? { title } : {}) };
+  return {
+    url: r.url,
+    ...(title ? { title } : {}),
+    ...(history ? { history } : {}),
+  };
 }
 
 /** The header title of a web tile: the page's title, else its host. */
 export function webTitle(page: WebPage): string {
   if (isBlankPage(page.url)) return BLANK_TITLE;
-  if (isStartPage(page.url)) return START_TITLE;
+  const appKind = parseAppPage(page.url);
+  if (appKind === "start") return START_TITLE;
+  if (appKind === "history") return HISTORY_TITLE;
   return page.title || hostLabel(page.url);
 }

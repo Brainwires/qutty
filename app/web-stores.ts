@@ -45,6 +45,11 @@ import {
   VISITS_STORAGE_KEY,
 } from "../lib/web/visits.ts";
 import {
+  CLOSED_TABS_STORAGE_KEY,
+  type ClosedWebTabs,
+  sanitizeClosedTabs,
+} from "../lib/web/closed-tabs.ts";
+import {
   HIDDEN_SITES_STORAGE_KEY,
   type HiddenSites,
   sanitizeHiddenSites,
@@ -136,6 +141,11 @@ export const bookmarksStore: SyncedStore<Bookmarks> = perProfile(
 export const visitsStore: SyncedStore<Visits> = perProfile(
   VISITS_STORAGE_KEY,
   sanitizeVisits,
+);
+/** Recently closed web tiles with their full back/forward history stacks (lib/web/closed-tabs.ts). */
+export const closedTabsStore: SyncedStore<ClosedWebTabs> = perProfile(
+  CLOSED_TABS_STORAGE_KEY,
+  sanitizeClosedTabs,
 );
 export const zoomStore: SyncedStore<SiteZoom> = perProfile(
   ZOOM_STORAGE_KEY,

@@ -34,14 +34,30 @@ import {
   unclearedText,
 } from "../lib/web/clear-data.ts";
 import { denextWebViews } from "../lib/web/native-engine.ts";
-import { hostLabel } from "../lib/web/url.ts";
+import {
+  clearClosedTabs,
+  closedTabPageSummary,
+  type ClosedWebTab,
+  removeClosedTab,
+  searchClosedTabs,
+} from "../lib/web/closed-tabs.ts";
+import { monogram } from "../lib/web/bookmarks.ts";
+import { faviconFor } from "../lib/web/favicon.ts";
+import { HISTORY_PAGE, hostLabel } from "../lib/web/url.ts";
 import { Modal } from "./modal.tsx";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import { WebIcon } from "./web-icons.tsx";
-import { useSynced, visitsStore } from "./web-stores.ts";
+import {
+  closedTabsStore,
+  faviconStore,
+  useSynced,
+  visitsStore,
+} from "./web-stores.ts";
 
 export interface HistoryDialogProps {
   open(url: string, where: OpenWhere): void;
+  /** Restore a closed web tile with its entire saved back/forward history stack. */
+  restoreClosedTab?(tab: ClosedWebTab, jumpIndex?: number): void;
   onClose(): void;
   /** Open with "Clear browsing data…" showing. */
   clear?: boolean;
@@ -81,13 +97,22 @@ function useClearDataSupport(native: boolean): ClearDataSupport {
 
 export function HistoryDialog(props: HistoryDialogProps) {
   const visits = useSynced(visitsStore);
+  const closed = useSynced(closedTabsStore);
+  const icons = useSynced(faviconStore);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(-1);
   const [clearing, setClearing] = useState(props.clear === true);
+  const [expandedClosed, setExpandedClosed] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const listRef = useRef<HTMLDivElement | null>(null);
   // The day labels' "today", fixed while the dialog is open.
   const [opened] = useState(() => Date.now());
   const now = props.now ?? opened;
+  const closedRows = useMemo(
+    () => searchClosedTabs(closed, query),
+    [closed, query],
+  );
   const rows = useMemo(() => searchVisits(visits, query).slice(0, 500), [
     visits,
     query,
@@ -101,6 +126,30 @@ export function HistoryDialog(props: HistoryDialogProps) {
     if (!v) return;
     props.onClose();
     props.open(v.url, where);
+  };
+  const restoreTab = (tab: ClosedWebTab, jumpIndex?: number) => {
+    props.onClose();
+    if (props.restoreClosedTab) {
+      props.restoreClosedTab(tab, jumpIndex);
+      return;
+    }
+    const target = jumpIndex !== undefined
+      ? tab.entries[jumpIndex] ?? tab.entries[tab.index]
+      : tab.entries[tab.index];
+    closedTabsStore.set(removeClosedTab(closedTabsStore.get(), tab.id));
+    if (target) props.open(target.url, "tile");
+  };
+  const toggleExpand = (id: string) => {
+    setExpandedClosed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const openFullHistory = () => {
+    props.onClose();
+    props.open(HISTORY_PAGE, "tile");
   };
   const forget = (v: Visit) =>
     visitsStore.set(removeVisits(visitsStore.get(), [v.url]));
@@ -119,7 +168,7 @@ export function HistoryDialog(props: HistoryDialogProps) {
           <input
             type="search"
             data-testid="history-search"
-            placeholder="Search history"
+            placeholder="Search closed tabs & history"
             aria-label="Search history"
             spellcheck={false}
             autocomplete="off"
@@ -139,6 +188,11 @@ export function HistoryDialog(props: HistoryDialogProps) {
                 e.preventDefault();
                 setActive(0);
                 listRef.current?.focus();
+              } else if (
+                e.key === "Enter" && closedRows.length && !shown.length
+              ) {
+                e.preventDefault();
+                restoreTab(closedRows[0]);
               } else if (e.key === "Enter" && shown.length) {
                 e.preventDefault();
                 openAt(0, e.metaKey || e.ctrlKey ? "tile" : "here");
@@ -152,10 +206,19 @@ export function HistoryDialog(props: HistoryDialogProps) {
         </label>
         <button
           type="button"
+          class="btn-quiet"
+          data-testid="history-open-full"
+          title="Open the full chronological history log (app://history)"
+          onClick={openFullHistory}
+        >
+          Full history (app://history)
+        </button>
+        <button
+          type="button"
           class="btn-quiet is-danger"
           data-testid="history-clear-open"
           aria-expanded={clearing}
-          title="Clear History, and (with a runtime that can) cookies and the cache"
+          title="Clear History, Recently Closed Tabs, and (with a runtime that can) cookies and the cache"
           onClick={() => setClearing((c) => !c)}
         >
           Clear browsing data…
@@ -179,7 +242,7 @@ export function HistoryDialog(props: HistoryDialogProps) {
       <div
         class="history-list"
         role="listbox"
-        aria-label="Visited pages"
+        aria-label="Recently closed tabs and visited pages"
         data-testid="history-list"
         tabIndex={0}
         ref={listRef}
@@ -210,9 +273,160 @@ export function HistoryDialog(props: HistoryDialogProps) {
           });
         }}
       >
-        {shown.length === 0 && (
+        {closedRows.length > 0 && (
+          <div
+            class="history-closed-section"
+            data-testid="history-closed-section"
+            role="group"
+            aria-label="Recently closed web tiles"
+          >
+            <div class="history-day-label history-section-head">
+              <span>Recently closed tabs</span>
+              <span class="history-section-hint">
+                Click to restore full back/forward history
+              </span>
+            </div>
+            {closedRows.map((tab) => {
+              const expanded = expandedClosed.has(tab.id);
+              const icon = faviconFor(icons, tab.url);
+              const host = hostLabel(tab.url).replace(/^www\./i, "");
+              return (
+                <div
+                  key={tab.id}
+                  class="history-closed-group"
+                  data-testid="history-closed-tab"
+                  data-url={tab.url}
+                >
+                  <div
+                    class="history-row history-closed-row"
+                    title={`Restore ${tab.title} (${
+                      closedTabPageSummary(tab)
+                    })`}
+                    onClick={() => restoreTab(tab)}
+                  >
+                    <button
+                      type="button"
+                      class="history-closed-toggle"
+                      data-testid="history-closed-expand"
+                      aria-expanded={expanded}
+                      aria-label={expanded
+                        ? "Collapse tab history"
+                        : "Expand tab history"}
+                      title="Show pages in this closed tab's history"
+                      tabIndex={-1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleExpand(tab.id);
+                      }}
+                    >
+                      {expanded ? "▾" : "▸"}
+                    </button>
+                    <span class="history-when">{timeOf(tab.closedAt)}</span>
+                    {icon
+                      ? (
+                        <img
+                          class="history-favicon"
+                          src={icon}
+                          alt=""
+                          aria-hidden="true"
+                        />
+                      )
+                      : (
+                        <span
+                          class="history-favicon history-monogram"
+                          aria-hidden="true"
+                        >
+                          {monogram(tab.title, tab.url)}
+                        </span>
+                      )}
+                    <span class="history-title">
+                      {tab.title || host}
+                    </span>
+                    <span
+                      class="history-stack-badge"
+                      data-testid="history-closed-count"
+                    >
+                      {closedTabPageSummary(tab)}
+                    </span>
+                    <span class="bmm-url">{host}</span>
+                    <button
+                      type="button"
+                      class="history-remove"
+                      data-testid="history-closed-remove"
+                      aria-label={`Remove closed tab ${tab.title || host}`}
+                      title="Remove from Recently Closed"
+                      tabIndex={-1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closedTabsStore.set(
+                          removeClosedTab(closedTabsStore.get(), tab.id),
+                        );
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  {expanded && (
+                    <ol
+                      class="history-closed-trail"
+                      data-testid="history-closed-trail"
+                    >
+                      {tab.entries.map((entry, idx) => {
+                        const isCurrent = idx === tab.index;
+                        const entryHost = hostLabel(entry.url).replace(
+                          /^www\./i,
+                          "",
+                        );
+                        return (
+                          <li
+                            key={`${tab.id}-${idx}`}
+                            class={`history-closed-trail-item${
+                              isCurrent ? " is-current" : ""
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              class="history-closed-trail-btn"
+                              data-testid="history-closed-trail-entry"
+                              data-url={entry.url}
+                              title={`Restore tab at ${entry.url}`}
+                              onClick={() => restoreTab(tab, idx)}
+                            >
+                              <span class="history-trail-dot">
+                                {isCurrent ? "●" : "○"}
+                              </span>
+                              <span class="history-title">
+                                {entry.title || entryHost}
+                              </span>
+                              <span class="bmm-url">{entry.url}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {shown.length === 0 && closedRows.length === 0 && (
           <div class="bmm-empty" data-testid="history-empty">
-            {query ? "No visited page matches." : "No pages visited yet."}
+            {query
+              ? "No closed tab or visited page matches."
+              : "No closed tabs or visited pages yet."}
+          </div>
+        )}
+        {shown.length > 0 && closedRows.length > 0 && (
+          <div class="history-day-label history-section-head history-visits-divider">
+            <span>Recent visits</span>
+            <button
+              type="button"
+              class="history-inline-link"
+              onClick={openFullHistory}
+            >
+              Open full log in app://history →
+            </button>
           </div>
         )}
         {(() => {
@@ -279,7 +493,7 @@ export function HistoryDialog(props: HistoryDialogProps) {
 }
 
 /** "Clear browsing data…": a time range and what to clear. */
-function ClearDataPanel(props: {
+export function ClearDataPanel(props: {
   partition: string;
   native: boolean;
   onDone(): void;
@@ -299,6 +513,7 @@ function ClearDataPanel(props: {
     const now = Date.now();
     if (history) {
       visitsStore.set(clearVisits(visitsStore.get(), range, now));
+      closedTabsStore.set(clearClosedTabs(closedTabsStore.get(), range, now));
     }
     try {
       // The partition's data for the same range (the engine's history goes with History).
