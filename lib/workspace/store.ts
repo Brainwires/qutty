@@ -31,9 +31,11 @@ import {
 } from "./themes.ts";
 import {
   DEFAULT_SKIN,
+  defaultFrameStyleForPlatform,
   sanitizeSkinSettings,
   type SkinSettings,
 } from "../skins/settings.ts";
+import { detectPlatform, type KeyPlatform } from "./keys.ts";
 import type { SshProfile } from "../ssh-ui.ts";
 import { isEntryId, type PlusOpens, sanitizePlusOpens } from "../launcher.ts";
 import {
@@ -512,6 +514,8 @@ export interface WorkspaceState {
    * "⑂ branch", and new agent tiles start in its folder. Absent for an ordinary workspace.
    */
   worktree?: WorktreeMark;
+  /** Ephemeral host-window state: true while the OS window is maximized or fullscreen. */
+  windowExpanded?: boolean;
 }
 
 /** Everything the UI can do to the workspace. */
@@ -706,6 +710,7 @@ export type WorkspaceAction =
   /** This workspace was opened for a worktree (`null`: it is an ordinary one). */
   | { type: "setWorktree"; mark: WorktreeMark | null }
   | { type: "setWindowClose"; windowClose: WindowClose }
+  | { type: "setWindowExpanded"; expanded: boolean }
   | { type: "launched"; entryId: string }
   | { type: "setSettingsTab"; tab: SettingsTab }
   | { type: "setFont"; patch: Partial<FontSettings> }
@@ -1447,6 +1452,19 @@ function withSettings(
   return { ...state, settings, ...(seed ? { order: [...state.mru] } : {}) };
 }
 
+/** Whether a new Free-form tile should open maximized (host window expanded or active tile maximized). */
+function shouldMaximizeNewFreeformTile(
+  state: Pick<
+    WorkspaceState,
+    "view" | "focusedId" | "freeform" | "windowExpanded"
+  >,
+): boolean {
+  if (state.view !== "freeform") return false;
+  if (state.windowExpanded === true) return true;
+  return state.focusedId !== null &&
+    state.freeform.maximized.includes(state.focusedId);
+}
+
 /**
  * The pure state transition. Unknown ids and no-op changes return the same state object. The
  * focused tile always ends on top of the free-form z-order.
@@ -1608,6 +1626,9 @@ function reduceCore(
           action.id,
           ...state.order.slice(atO + 1),
         ];
+      const nextFreeform = shouldMaximizeNewFreeformTile(state)
+        ? setMaximized(state.freeform, action.id, true)
+        : state.freeform;
       const added: WorkspaceState = {
         ...state,
         terminals: nextTerminals,
@@ -1617,6 +1638,7 @@ function reduceCore(
         order: nextOrder,
         focusedId: keep ?? action.id,
         cycle: null,
+        freeform: nextFreeform,
       };
       const group = state.groups.find((g) => g.id === action.group);
       return group ? joinOrCreate(added, action.id, group) : added;
@@ -2313,6 +2335,10 @@ function reduceCore(
     case "setSharedZoom":
     case "setZoomTogether":
       return reduceZoom(state, action);
+    case "setWindowExpanded":
+      return (state.windowExpanded === true) === action.expanded
+        ? state
+        : { ...state, windowExpanded: action.expanded };
     case "hydrateSettings":
       return withSettings(
         state,
@@ -2390,6 +2416,13 @@ export const SETTINGS_STORAGE_KEY = "qutty.settings.v1";
  * marker and is preserved across restarts.
  */
 const BAR_ORDER_MIGRATED_FIELD = "_barOrderV2";
+/**
+ * Persisted JSON marker (not part of {@linkcode Settings}): pre-beta.17 builds defaulted
+ * `skin.frameStyle` to `"default"` on macOS. Any stored blob on macOS without this marker upgrades
+ * `"default"` → `"macos"` once; an explicit opt-out saved afterwards carries the marker and stays
+ * `"default"` across restarts.
+ */
+const MAC_FRAME_MIGRATED_FIELD = "_macFrameV1";
 
 /** A minimal storage interface (localStorage, or a stub in tests). */
 export interface SettingsStorage {
@@ -2411,6 +2444,7 @@ function defaultStorage(): SettingsStorage | undefined {
  */
 export function loadSettings(
   storage: SettingsStorage | null | undefined = defaultStorage(),
+  platform: KeyPlatform = detectPlatform(),
 ): Partial<Settings> | null {
   try {
     const raw = storage?.getItem(SETTINGS_STORAGE_KEY);
@@ -2422,6 +2456,25 @@ export function loadSettings(
     delete rec[BAR_ORDER_MIGRATED_FIELD];
     if (rec.barOrder === "mru" && !migrated) {
       rec.barOrder = "created";
+    }
+    const macFrameMigrated = rec[MAC_FRAME_MIGRATED_FIELD] === true;
+    delete rec[MAC_FRAME_MIGRATED_FIELD];
+    if (platform === "mac" && !macFrameMigrated) {
+      const skin = rec.skin;
+      if (skin && typeof skin === "object" && !Array.isArray(skin)) {
+        const skinRec = { ...(skin as Record<string, unknown>) };
+        if (
+          skinRec.frameStyle === undefined || skinRec.frameStyle === "default"
+        ) {
+          skinRec.frameStyle = defaultFrameStyleForPlatform(platform);
+          rec.skin = skinRec;
+        }
+      } else if (skin === undefined) {
+        rec.skin = {
+          ...DEFAULT_SKIN,
+          frameStyle: defaultFrameStyleForPlatform(platform),
+        };
+      }
     }
     return rec as Partial<Settings>;
   } catch {
@@ -2438,7 +2491,11 @@ export function saveSettings(
     if (!storage) return false;
     storage.setItem(
       SETTINGS_STORAGE_KEY,
-      JSON.stringify({ ...settings, [BAR_ORDER_MIGRATED_FIELD]: true }),
+      JSON.stringify({
+        ...settings,
+        [BAR_ORDER_MIGRATED_FIELD]: true,
+        [MAC_FRAME_MIGRATED_FIELD]: true,
+      }),
     );
     return true;
   } catch {

@@ -332,6 +332,10 @@ import {
 } from "../lib/updates/types.ts";
 import { useSystemDark } from "./use-system-dark.ts";
 import { effectiveTheme, withSkinFont } from "../lib/skins/skin.ts";
+import {
+  DEFAULT_SKIN,
+  defaultFrameStyleForPlatform,
+} from "../lib/skins/settings.ts";
 import { useSkins } from "./use-skins.ts";
 import {
   initialState,
@@ -1869,6 +1873,10 @@ function WorkspaceView() {
     },
   });
 
+  useEffect(() => {
+    dispatch({ type: "setWindowExpanded", expanded: session.windowExpanded });
+  }, [session.windowExpanded]);
+
   const profiles = useProfiles();
   const barProfile = privateWindow || isDefaultProfile(windowProfile)
     ? undefined
@@ -3056,8 +3064,20 @@ function WorkspaceView() {
     const onMq = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
     mq?.addEventListener?.("change", onMq);
 
-    const saved = loadSettings();
-    if (saved) dispatch({ type: "hydrateSettings", settings: saved });
+    const saved = loadSettings(undefined, plat);
+    if (saved) {
+      dispatch({ type: "hydrateSettings", settings: saved });
+    } else {
+      const defaultFrameStyle = defaultFrameStyleForPlatform(plat);
+      if (defaultFrameStyle !== DEFAULT_SKIN.frameStyle) {
+        dispatch({
+          type: "hydrateSettings",
+          settings: {
+            skin: { ...DEFAULT_SKIN, frameStyle: defaultFrameStyle },
+          },
+        });
+      }
+    }
     setHudEnabled(loadHudEnabled(globalThis.localStorage));
     // Another window changed the settings: follow (each window keeps its own layout).
     const onStorage = (e: StorageEvent) => {
