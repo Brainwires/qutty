@@ -122,6 +122,7 @@ import {
 import { EditorTileBody } from "./editor-tile.tsx";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import type { EditorTile } from "../lib/editor/types.ts";
+import type { EditorAiSettings } from "../lib/editor/ai-edit.ts";
 import { HARNESS_COLORS } from "../lib/agent/avatar.ts";
 import { shouldTransferFocusOnRelease } from "../lib/workspace/defer-focus.ts";
 import { agentHarness } from "../lib/agent/tile.ts";
@@ -163,6 +164,8 @@ interface TileExtras {
   /** What built-in Editor tiles (an entry with `editor`) are drawn with (app/editor-tile.tsx). */
   editor?: {
     backend: EditorBackend;
+    editorAi?: EditorAiSettings;
+    onOpenAiSettings?(): void;
     onChange(id: string, patch: Partial<EditorTile>): void;
     onQuoteToAgent?(quote: string): void;
     onRevealPath?(path: string): void;
@@ -1236,6 +1239,12 @@ function TerminalTile(props: TerminalTileProps) {
                 tileId={id}
                 tile={editor.tile}
                 backend={editor.hooks.backend}
+                {...(editor.hooks.editorAi
+                  ? { editorAi: editor.hooks.editorAi }
+                  : {})}
+                {...(editor.hooks.onOpenAiSettings
+                  ? { onOpenAiSettings: editor.hooks.onOpenAiSettings }
+                  : {})}
                 {...(props.scm?.client ? { scm: props.scm.client } : {})}
                 {...(editor.hooks.onQuoteToAgent
                   ? { onQuoteToAgent: editor.hooks.onQuoteToAgent }

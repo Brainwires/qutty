@@ -95,6 +95,11 @@ import {
   sanitizeEditorTile,
 } from "../editor/types.ts";
 import {
+  DEFAULT_EDITOR_AI_SETTINGS,
+  type EditorAiSettings,
+  sanitizeEditorAiSettings,
+} from "../editor/ai-edit.ts";
+import {
   type DenextTile,
   denextTitle,
   sanitizeDenextTile,
@@ -246,7 +251,8 @@ export type SettingsTab =
   | "companion"
   | "voice"
   | "monitor"
-  | "scm";
+  | "scm"
+  | "editor";
 /** Every Settings tab, top to bottom. */
 export const SETTINGS_TABS: readonly SettingsTab[] = [
   "general",
@@ -261,6 +267,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   "voice",
   "monitor",
   "scm",
+  "editor",
 ];
 /** Every pattern, in the order `cyclePattern` walks them. */
 export const PATTERNS: readonly LayoutPattern[] = Object.keys(
@@ -402,6 +409,8 @@ export interface Settings extends FontSettings {
   monitor: MonitorSettings;
   /** Settings → Source Control (where new worktrees go; lib/scm/worktrees.ts). */
   scm: ScmSettings;
+  /** Settings → Editor (inline Cmd+K edit & Tab ghost-text prediction; lib/editor/ai-edit.ts). */
+  editorAi: EditorAiSettings;
   /** Settings → Windows: what a window's close button does (lib/workspace/windows.ts). */
   windowClose: WindowClose;
   /** Settings → Tiles: the activity indicators (lib/workspace/activity.ts). */
@@ -676,6 +685,7 @@ export type WorkspaceAction =
   | { type: "setAcpProviders"; providers: unknown }
   | { type: "setMonitor"; patch: Partial<MonitorSettings> }
   | { type: "setScm"; patch: Partial<ScmSettings> }
+  | { type: "setEditorAi"; patch: Partial<EditorAiSettings> }
   /** This workspace was opened for a worktree (`null`: it is an ordinary one). */
   | { type: "setWorktree"; mark: WorktreeMark | null }
   | { type: "setWindowClose"; windowClose: WindowClose }
@@ -724,6 +734,7 @@ export const DEFAULT_SETTINGS: Settings = {
   links: { ...DEFAULT_LINKS },
   monitor: { ...DEFAULT_MONITOR },
   scm: { ...DEFAULT_SCM_SETTINGS },
+  editorAi: { ...DEFAULT_EDITOR_AI_SETTINGS },
   windowClose: DEFAULT_WINDOW_CLOSE,
   activity: { ...DEFAULT_ACTIVITY },
   tileTitle: "program",
@@ -773,6 +784,7 @@ function cloneSettings(s: Settings): Settings {
     links: { ...s.links },
     monitor: { ...s.monitor },
     scm: { ...s.scm },
+    editorAi: { ...s.editorAi },
     activity: { ...s.activity },
     toursSeen: [...s.toursSeen],
     agentPresets: s.agentPresets.map((p) => ({
@@ -935,6 +947,9 @@ export function sanitizeSettings(
     out.monitor = sanitizeMonitor(r.monitor, out.monitor);
   }
   if (r.scm !== undefined) out.scm = sanitizeScmSettings(r.scm, out.scm);
+  if (r.editorAi !== undefined) {
+    out.editorAi = sanitizeEditorAiSettings(r.editorAi, out.editorAi);
+  }
   if (r.windowClose !== undefined) {
     out.windowClose = sanitizeWindowClose(r.windowClose);
   }
@@ -2176,6 +2191,18 @@ function reduceCore(
         return state;
       }
       return { ...state, settings: { ...state.settings, scm } };
+    }
+    case "setEditorAi": {
+      const editorAi = sanitizeEditorAiSettings(
+        { ...state.settings.editorAi, ...action.patch },
+        state.settings.editorAi,
+      );
+      if (
+        JSON.stringify(editorAi) === JSON.stringify(state.settings.editorAi)
+      ) {
+        return state;
+      }
+      return { ...state, settings: { ...state.settings, editorAi } };
     }
     case "setWorktree": {
       const mark = sanitizeWorktreeMark(action.mark);

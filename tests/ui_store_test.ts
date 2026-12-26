@@ -291,6 +291,7 @@ Deno.test("settings: the theme and the Settings tab sanitise, reduce and persist
     "voice",
     "monitor",
     "scm",
+    "editor",
   ]);
 
   let s = initialState();

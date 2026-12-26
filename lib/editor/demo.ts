@@ -31,6 +31,15 @@ import {
   fuzzyScore,
   type ProjectSearchHit,
 } from "./symbols.ts";
+import {
+  AI_PAUSED_SENSITIVE_NOTICE,
+  type EditorAiChunkEvent,
+  type EditorAiInlineEditRequest,
+  type EditorAiInlineEditResult,
+  type EditorAiPredictRequest,
+  type EditorAiPredictResult,
+  isAiExcludedPath,
+} from "./ai-edit.ts";
 
 export interface EditorBackend {
   editorRead(path: string): Promise<EditorFileData>;
@@ -124,6 +133,14 @@ export interface EditorBackend {
     root: string,
     query: string,
   ): Promise<EditorSymbol[]>;
+  editorAiInlineEdit?(
+    req: EditorAiInlineEditRequest,
+  ): Promise<EditorAiInlineEditResult>;
+  editorAiPredict?(
+    req: EditorAiPredictRequest,
+  ): Promise<EditorAiPredictResult>;
+  editorAiCancel?(requestId: number): Promise<{ cancelled: boolean }>;
+  onEditorAiChunk?(cb: (ev: EditorAiChunkEvent) => void): () => void;
 }
 
 const enc = new TextEncoder();
@@ -464,6 +481,30 @@ export function createDemoEditor(): EditorBackend {
     },
     editorLspSemanticTokens() {
       return Promise.resolve([]);
+    },
+    editorAiInlineEdit(req) {
+      if (isAiExcludedPath(req.path)) {
+        return Promise.reject(new Error(AI_PAUSED_SENSITIVE_NOTICE));
+      }
+      const id = req.requestId ?? 1;
+      const base = req.selection || "// generated";
+      const out = `${base}\n// AI (${req.provider}): ${req.instruction.trim()}`;
+      return Promise.resolve({ requestId: id, text: out, rawText: out });
+    },
+    editorAiPredict(req) {
+      if (isAiExcludedPath(req.path) || req.provider === "off") {
+        return Promise.resolve({ requestId: req.requestId ?? 1, text: "" });
+      }
+      return Promise.resolve({
+        requestId: req.requestId ?? 1,
+        text: "",
+      });
+    },
+    editorAiCancel() {
+      return Promise.resolve({ cancelled: true });
+    },
+    onEditorAiChunk() {
+      return () => {};
     },
   };
 }

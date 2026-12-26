@@ -110,6 +110,8 @@ import { Modal } from "./modal.tsx";
 import { MonitorSettingsSection } from "./monitor-settings.tsx";
 import { ScmSettingsSection } from "./scm-settings.tsx";
 import type { ScmSettings } from "../lib/scm/worktrees.ts";
+import { EditorSettingsSection } from "./editor-settings.tsx";
+import type { EditorAiSettings } from "../lib/editor/ai-edit.ts";
 import { WindowSettingsSection } from "./window-settings.tsx";
 import { StartupSettingsSection } from "./startup-settings.tsx";
 import { TileSettingsSection } from "./tile-settings.tsx";
@@ -202,6 +204,8 @@ export interface SettingsPanelProps {
   onMonitor(patch: Partial<MonitorSettings>): void;
   /** Settings → Source Control. */
   onScm(patch: Partial<ScmSettings>): void;
+  /** Settings → Editor (Editor AI). */
+  onEditorAi(patch: Partial<EditorAiSettings>): void;
   /**
    * Settings → General → Windows: what the close button does. Left out where the window's close
    * is not held (the demo, an older runtime).
@@ -239,6 +243,7 @@ const TAB_LABELS: Record<SettingsTab, string> = {
   voice: "Voice",
   monitor: "System monitor",
   scm: "Source Control",
+  editor: "Editor",
 };
 
 /** Settings → Appearance → Chat text's choices. */
@@ -1152,6 +1157,13 @@ export function SettingsPanel(props: SettingsPanelProps) {
       </SettingsGroup>
     ),
     scm: <ScmSettingsSection settings={settings.scm} onChange={props.onScm} />,
+    editor: (
+      <EditorSettingsSection
+        settings={settings.editorAi}
+        {...(props.ollama ? { ollama: props.ollama.status } : {})}
+        onChange={props.onEditorAi}
+      />
+    ),
   };
 
   return (

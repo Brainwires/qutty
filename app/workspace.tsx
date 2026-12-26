@@ -5892,6 +5892,8 @@ function WorkspaceView() {
               editor={manager
                 ? {
                   backend: manager.backend.editor,
+                  editorAi: settings.editorAi,
+                  onOpenAiSettings: () => openSettings("editor"),
                   onChange: (id, patch) =>
                     run({ type: "updateEditor", id, patch }),
                   onQuoteToAgent: quoteToAgent,
@@ -6919,6 +6921,7 @@ function WorkspaceView() {
             run({ type: "setAcpProviders", providers })}
           onMonitor={(patch) => run({ type: "setMonitor", patch })}
           onScm={(patch) => run({ type: "setScm", patch })}
+          onEditorAi={(patch) => run({ type: "setEditorAi", patch })}
           {...(windowClose.guarded
             ? {
               onWindowClose: (choice: WindowClose) =>

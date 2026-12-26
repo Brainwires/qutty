@@ -149,6 +149,7 @@ import type remoteExtension from "../desktop/remote.ts";
 import { createDemoFleet, type FleetBackend } from "./fleet/demo.ts";
 import type fleetExtension from "../desktop/fleet.ts";
 import { createDemoEditor, type EditorBackend } from "./editor/demo.ts";
+import type { EditorAiChunkEvent } from "./editor/ai-edit.ts";
 import type editorExtension from "../desktop/editor.ts";
 import type lspExtension from "../desktop/lsp.ts";
 import { createDemoUpdates, type UpdatesBackend } from "./updates/demo.ts";
@@ -1837,6 +1838,11 @@ export function createDesktopBackend(
         editor.editorFindReferences({ root, symbol }),
       editorWorkspaceSymbols: (root, query) =>
         editor.editorWorkspaceSymbols({ root, query }),
+      editorAiInlineEdit: (req) => editor.editorAiInlineEdit(req),
+      editorAiPredict: (req) => editor.editorAiPredict(req),
+      editorAiCancel: (requestId) => editor.editorAiCancel({ requestId }),
+      onEditorAiChunk: (cb) =>
+        onDesktopEvent<EditorAiChunkEvent>("editor", "editorAiChunk", cb),
     },
     updates: {
       updatesCheck: (force) =>

@@ -97,6 +97,25 @@ import {
   TILE_PRINT_EVENT,
 } from "../lib/document/print-share.ts";
 import { ShareMenuButton } from "./share-menu.tsx";
+import {
+  acceptFullPrediction,
+  acceptNextWordPrediction,
+  AI_PAUSED_SENSITIVE_NOTICE,
+  applyInlineEditAcceptance,
+  buildFimContext,
+  computeInlineDiff,
+  type EditorAiSettings,
+  editorAiStatusLabel,
+  extractEditedCode,
+  type GhostPredictionState,
+  INITIAL_GHOST_PREDICTION_STATE,
+  INITIAL_INLINE_EDIT_STATE,
+  type InlineEditState,
+  isAiExcludedPath,
+  loadEditorAiSettings,
+  reduceGhostPrediction,
+  reduceInlineEdit,
+} from "../lib/editor/ai-edit.ts";
 
 function parentDir(path: string): string {
   const clean = path.replace(/[\\/]+$/, "");
@@ -149,6 +168,10 @@ export interface EditorTileProps {
     suggestedName: string,
     type: string,
   ): Promise<{ name: string; path?: string } | null>;
+  /** Editor AI settings (provider, model, toggles, debounce). */
+  editorAi?: EditorAiSettings;
+  /** Open Settings → Editor so the user can configure AI provider & options. */
+  onOpenAiSettings?(): void;
   /** Shared workspace contextual toolbar container. */
   toolbarHost?: HTMLElement | null;
   /** Whether this tile is currently driving the workspace contextual toolbar. */
@@ -313,10 +336,40 @@ export function EditorTileBody(props: EditorTileProps) {
   const [byteEdit, setByteEdit] = useState("");
   const [hexQuery, setHexQuery] = useState("");
 
+  // Editor AI: Inline Cmd+K selection edit & Tab next-edit ghost prediction
+  const editorAiSettings = useMemo(
+    () => props.editorAi ?? loadEditorAiSettings(),
+    [props.editorAi],
+  );
+  const [inlineEdit, setInlineEdit] = useState<InlineEditState>(
+    INITIAL_INLINE_EDIT_STATE,
+  );
+  const [inlinePrompt, setInlinePrompt] = useState("");
+  const [inlineAnchorLine, setInlineAnchorLine] = useState(1);
+  const [ghostState, setGhostState] = useState<GhostPredictionState>(
+    INITIAL_GHOST_PREDICTION_STATE,
+  );
+
   // DOM refs
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
+  const ghostRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLPreElement | null>(null);
+  const inlinePromptInputRef = useRef<HTMLInputElement | null>(null);
+  const aiReqSeqRef = useRef(0);
+  const docVersionRef = useRef(0);
+  const activeInlineReqRef = useRef<number | null>(null);
+  const activeGhostReqRef = useRef<number | null>(null);
+  const ghostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const aiUndoRef = useRef<
+    Array<{
+      path: string;
+      prevText: string;
+      afterText: string;
+      selectionStart: number;
+      selectionEnd: number;
+    }>
+  >([]);
   const splitTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const splitHighlightRef = useRef<HTMLPreElement | null>(null);
   const splitGutterRef = useRef<HTMLPreElement | null>(null);
@@ -892,6 +945,7 @@ export function EditorTileBody(props: EditorTileProps) {
   };
 
   const onTextEdit = useCallback((nextText: string) => {
+    docVersionRef.current++;
     updateActiveTab((t) => ({ ...t, text: nextText, dirty: true }));
     setNotice(null);
   }, [updateActiveTab]);
@@ -931,6 +985,10 @@ export function EditorTileBody(props: EditorTileProps) {
     if (highlightRef.current) {
       highlightRef.current.scrollTop = el.scrollTop;
       highlightRef.current.scrollLeft = el.scrollLeft;
+    }
+    if (ghostRef.current) {
+      ghostRef.current.scrollTop = el.scrollTop;
+      ghostRef.current.scrollLeft = el.scrollLeft;
     }
     if (gutterRef.current) {
       gutterRef.current.scrollTop = el.scrollTop;
@@ -1521,6 +1579,419 @@ export function EditorTileBody(props: EditorTileProps) {
     };
   }, [props.tileId, printActiveDocument, newUntitledTab, saveFile, saveFileAs]);
 
+  const aiSensitive = useMemo(() => isAiExcludedPath(activePath), [activePath]);
+  const aiStatus = useMemo(
+    () => editorAiStatusLabel(editorAiSettings, activePath),
+    [editorAiSettings, activePath],
+  );
+  const currentLang = detectLanguage(
+    activePath,
+    text,
+    activePath ? langOverrideByPath[activePath] : undefined,
+  );
+
+  // Subscribe to streaming inline-edit chunks from the desktop backend.
+  useEffect(() => {
+    if (!backend.onEditorAiChunk) return;
+    return backend.onEditorAiChunk((ev) => {
+      if (ev.delta) {
+        setInlineEdit((prev) =>
+          reduceInlineEdit(prev, {
+            type: "chunk",
+            requestId: ev.requestId,
+            delta: ev.delta,
+          })
+        );
+      }
+    });
+  }, [backend]);
+
+  const dismissGhostPrediction = useCallback(() => {
+    if (ghostTimerRef.current !== null) {
+      clearTimeout(ghostTimerRef.current);
+      ghostTimerRef.current = null;
+    }
+    if (activeGhostReqRef.current !== null) {
+      const reqId = activeGhostReqRef.current;
+      activeGhostReqRef.current = null;
+      void backend.editorAiCancel?.(reqId).catch(() => {});
+    }
+    setGhostState((prev) =>
+      prev.kind === "idle"
+        ? prev
+        : reduceGhostPrediction(prev, { type: "dismiss" })
+    );
+  }, [backend]);
+
+  const cancelInlineAiEdit = useCallback(() => {
+    if (activeInlineReqRef.current !== null) {
+      const reqId = activeInlineReqRef.current;
+      activeInlineReqRef.current = null;
+      void backend.editorAiCancel?.(reqId).catch(() => {});
+    }
+    setInlineEdit((prev) =>
+      prev.kind === "idle" ? prev : reduceInlineEdit(prev, { type: "reject" })
+    );
+    queueMicrotask(() => textareaRef.current?.focus());
+  }, [backend]);
+
+  // Cancel any in-flight AI work on unmount or when switching file / mode / sensitive file.
+  useEffect(() => {
+    docVersionRef.current++;
+    dismissGhostPrediction();
+    cancelInlineAiEdit();
+  }, [activePath, mode, binary, aiSensitive]);
+
+  useEffect(() => {
+    return () => {
+      if (ghostTimerRef.current !== null) {
+        clearTimeout(ghostTimerRef.current);
+        ghostTimerRef.current = null;
+      }
+      if (activeGhostReqRef.current !== null) {
+        void backend.editorAiCancel?.(activeGhostReqRef.current).catch(
+          () => {},
+        );
+        activeGhostReqRef.current = null;
+      }
+      if (activeInlineReqRef.current !== null) {
+        void backend.editorAiCancel?.(activeInlineReqRef.current).catch(
+          () => {},
+        );
+        activeInlineReqRef.current = null;
+      }
+    };
+  }, [backend]);
+
+  const applyUndoableRangeReplace = useCallback(
+    (start: number, end: number, replacement: string) => {
+      const el = textareaRef.current;
+      const hasFolds = (foldedByPath[activePath]?.length ?? 0) > 0;
+      const prevText = text;
+      const applied = applyInlineEditAcceptance(
+        prevText,
+        { start, end },
+        replacement,
+      );
+      if (el && !hasFolds) {
+        el.focus();
+        el.setSelectionRange(start, end);
+        let usedNative = false;
+        try {
+          usedNative = typeof document.execCommand === "function" &&
+            document.execCommand("insertText", false, replacement);
+        } catch {
+          usedNative = false;
+        }
+        if (usedNative && el.value === applied.text) {
+          docVersionRef.current++;
+          const lc = lineColAtOffset(applied.text, applied.selectionStart);
+          updateActiveTab((t) => ({
+            ...t,
+            text: applied.text,
+            dirty: true,
+            cursorLine: lc.line,
+            cursorCol: lc.col,
+          }));
+          queueMicrotask(() => {
+            el.setSelectionRange(applied.selectionStart, applied.selectionEnd);
+            syncCursor(el);
+          });
+          return;
+        }
+      }
+      // Fallback single-step undo snapshot when native execCommand is unavailable.
+      aiUndoRef.current.push({
+        path: activePath,
+        prevText,
+        afterText: applied.text,
+        selectionStart: start,
+        selectionEnd: end,
+      });
+      if (aiUndoRef.current.length > 50) aiUndoRef.current.shift();
+      applyEditResult(applied);
+    },
+    [
+      activePath,
+      applyEditResult,
+      foldedByPath,
+      syncCursor,
+      text,
+      updateActiveTab,
+    ],
+  );
+
+  const scheduleGhostPrediction = useCallback(
+    (docText: string, cursorOffset: number, version: number) => {
+      if (ghostTimerRef.current !== null) {
+        clearTimeout(ghostTimerRef.current);
+        ghostTimerRef.current = null;
+      }
+      if (activeGhostReqRef.current !== null) {
+        const prevReq = activeGhostReqRef.current;
+        activeGhostReqRef.current = null;
+        void backend.editorAiCancel?.(prevReq).catch(() => {});
+      }
+      const hasFolds = (foldedByPath[activePath]?.length ?? 0) > 0;
+      if (
+        mode !== "code" ||
+        binary ||
+        aiSensitive ||
+        hasFolds ||
+        editorAiSettings.provider === "off" ||
+        !editorAiSettings.predictionEnabled ||
+        inlineEdit.kind !== "idle" ||
+        !backend.editorAiPredict ||
+        docText.length === 0
+      ) {
+        setGhostState((prev) =>
+          prev.kind === "idle"
+            ? prev
+            : reduceGhostPrediction(prev, { type: "dismiss" })
+        );
+        return;
+      }
+      setGhostState((prev) =>
+        reduceGhostPrediction(prev, {
+          type: "schedule",
+          cursorOffset,
+          version,
+        })
+      );
+      ghostTimerRef.current = setTimeout(() => {
+        ghostTimerRef.current = null;
+        const el = textareaRef.current;
+        if (
+          docVersionRef.current !== version ||
+          !el ||
+          el.selectionStart !== cursorOffset ||
+          el.selectionEnd !== cursorOffset
+        ) {
+          setGhostState((prev) =>
+            reduceGhostPrediction(prev, {
+              type: "cursorOrDocChanged",
+              cursorOffset: el?.selectionStart ?? -1,
+              version: docVersionRef.current,
+            })
+          );
+          return;
+        }
+        const reqId = ++aiReqSeqRef.current;
+        activeGhostReqRef.current = reqId;
+        setGhostState((prev) =>
+          reduceGhostPrediction(prev, {
+            type: "startFetch",
+            cursorOffset,
+            version,
+            requestId: reqId,
+          })
+        );
+        const fim = buildFimContext(docText, cursorOffset, 3000, 1000);
+        void backend.editorAiPredict!({
+          requestId: reqId,
+          path: activePath || "untitled",
+          language: currentLang,
+          prefix: fim.prefix,
+          suffix: fim.suffix,
+          provider: editorAiSettings.provider,
+          ...(editorAiSettings.provider === "ollama" &&
+              editorAiSettings.ollamaModel
+            ? { model: editorAiSettings.ollamaModel }
+            : {}),
+        }).then(
+          (res) => {
+            if (activeGhostReqRef.current === reqId) {
+              activeGhostReqRef.current = null;
+            }
+            if (res.cancelled) return;
+            setGhostState((prev) =>
+              reduceGhostPrediction(prev, {
+                type: "receive",
+                requestId: reqId,
+                cursorOffset,
+                version,
+                text: res.text,
+              })
+            );
+          },
+          () => {
+            if (activeGhostReqRef.current === reqId) {
+              activeGhostReqRef.current = null;
+            }
+            setGhostState((prev) =>
+              prev.kind === "fetching" && prev.requestId === reqId
+                ? reduceGhostPrediction(prev, { type: "dismiss" })
+                : prev
+            );
+          },
+        );
+      }, editorAiSettings.debounceMs);
+    },
+    [
+      activePath,
+      aiSensitive,
+      backend,
+      binary,
+      currentLang,
+      editorAiSettings,
+      foldedByPath,
+      inlineEdit.kind,
+      mode,
+    ],
+  );
+
+  const openInlineAiEdit = useCallback(() => {
+    if (mode !== "code" || binary) return;
+    if (aiSensitive) {
+      setNotice(AI_PAUSED_SENSITIVE_NOTICE);
+      return;
+    }
+    if (
+      editorAiSettings.provider === "off" ||
+      !editorAiSettings.inlineEditEnabled
+    ) {
+      setNotice("Editor AI is off — enable it in Settings → Editor");
+      return;
+    }
+    if (!backend.editorAiInlineEdit) {
+      setError("Editor AI backend is unavailable");
+      return;
+    }
+    dismissGhostPrediction();
+    if (foldedByPath[activePath]?.length) {
+      setFoldedByPath((prev) => {
+        const copy = { ...prev };
+        delete copy[activePath];
+        return copy;
+      });
+    }
+    const el = textareaRef.current;
+    const start = el ? Math.min(el.selectionStart, text.length) : 0;
+    const end = el ? Math.min(el.selectionEnd, text.length) : 0;
+    const originalText = text.slice(start, end);
+    setInlineAnchorLine(lineColAtOffset(text, start).line);
+    setInlineEdit((prev) =>
+      reduceInlineEdit(prev, {
+        type: "open",
+        selection: { start, end },
+        originalText,
+      })
+    );
+    queueMicrotask(() => inlinePromptInputRef.current?.focus());
+  }, [
+    activePath,
+    aiSensitive,
+    backend,
+    binary,
+    dismissGhostPrediction,
+    editorAiSettings.inlineEditEnabled,
+    editorAiSettings.provider,
+    foldedByPath,
+    mode,
+    text,
+  ]);
+
+  const submitInlineAiEdit = useCallback(() => {
+    if (inlineEdit.kind !== "prompting" && inlineEdit.kind !== "error") return;
+    const prompt = inlinePrompt.trim();
+    if (!prompt || !backend.editorAiInlineEdit) return;
+    if (aiSensitive) {
+      cancelInlineAiEdit();
+      setNotice(AI_PAUSED_SENSITIVE_NOTICE);
+      return;
+    }
+    const reqId = ++aiReqSeqRef.current;
+    activeInlineReqRef.current = reqId;
+    const sel = inlineEdit.selection;
+    const originalText = inlineEdit.originalText;
+    setInlineEdit((prev) =>
+      reduceInlineEdit(prev, { type: "submit", prompt, requestId: reqId })
+    );
+    const before = text.slice(0, sel.start);
+    const after = text.slice(sel.end);
+    void backend.editorAiInlineEdit({
+      requestId: reqId,
+      path: activePath || "untitled",
+      language: currentLang,
+      before,
+      selection: originalText,
+      after,
+      instruction: prompt,
+      provider: editorAiSettings.provider,
+      ...(editorAiSettings.provider === "ollama" && editorAiSettings.ollamaModel
+        ? { model: editorAiSettings.ollamaModel }
+        : {}),
+    }).then(
+      (res) => {
+        if (activeInlineReqRef.current === reqId) {
+          activeInlineReqRef.current = null;
+        }
+        if (res.cancelled) return;
+        setInlineEdit((prev) =>
+          reduceInlineEdit(prev, {
+            type: "complete",
+            requestId: reqId,
+            fullText: res.rawText || res.text,
+          })
+        );
+      },
+      (err) => {
+        if (activeInlineReqRef.current === reqId) {
+          activeInlineReqRef.current = null;
+        }
+        setInlineEdit((prev) =>
+          reduceInlineEdit(prev, {
+            type: "fail",
+            requestId: reqId,
+            message: err instanceof Error ? err.message : String(err),
+          })
+        );
+      },
+    );
+  }, [
+    activePath,
+    aiSensitive,
+    backend,
+    cancelInlineAiEdit,
+    currentLang,
+    editorAiSettings.ollamaModel,
+    editorAiSettings.provider,
+    inlineEdit,
+    inlinePrompt,
+    text,
+  ]);
+
+  const acceptInlineAiEdit = useCallback(() => {
+    if (inlineEdit.kind !== "reviewing") return;
+    applyUndoableRangeReplace(
+      inlineEdit.selection.start,
+      inlineEdit.selection.end,
+      inlineEdit.proposedText,
+    );
+    setInlineEdit((prev) => reduceInlineEdit(prev, { type: "accept" }));
+    setInlinePrompt("");
+    setNotice("Applied AI edit (⌘Z to undo)");
+  }, [applyUndoableRangeReplace, inlineEdit]);
+
+  const retryInlineAiEdit = useCallback(() => {
+    if (inlineEdit.kind === "reviewing") {
+      setInlinePrompt(inlineEdit.prompt);
+    }
+    setInlineEdit((prev) => reduceInlineEdit(prev, { type: "retry" }));
+    queueMicrotask(() => inlinePromptInputRef.current?.focus());
+  }, [inlineEdit]);
+
+  const inlinePreviewDiff = useMemo(() => {
+    if (inlineEdit.kind === "reviewing") return inlineEdit.diffLines;
+    if (inlineEdit.kind === "streaming" && inlineEdit.proposedText) {
+      return computeInlineDiff(
+        inlineEdit.originalText,
+        extractEditedCode(inlineEdit.proposedText),
+      );
+    }
+    return [];
+  }, [inlineEdit]);
+
   // Global keyboard shortcuts inside the Editor tile
   const onKeyDown = (e: {
     key: string;
@@ -1533,7 +2004,13 @@ export function EditorTileBody(props: EditorTileProps) {
     const mod = e.metaKey || e.ctrlKey;
     const lower = e.key.toLowerCase();
     if (e.key === "Escape") {
-      if (lspCompletions) {
+      if (inlineEdit.kind !== "idle") {
+        e.preventDefault();
+        cancelInlineAiEdit();
+      } else if (ghostState.kind !== "idle") {
+        e.preventDefault();
+        dismissGhostPrediction();
+      } else if (lspCompletions) {
         e.preventDefault();
         setLspCompletions(null);
       } else if (lspHover) {
@@ -1551,15 +2028,27 @@ export function EditorTileBody(props: EditorTileProps) {
       }
       return;
     }
+    if (mod && e.key === "Enter" && inlineEdit.kind === "reviewing") {
+      e.preventDefault();
+      acceptInlineAiEdit();
+      return;
+    }
     if (e.ctrlKey && e.key === " ") {
       e.preventDefault();
       void triggerLspComplete();
       return;
     }
-    if (mod && !e.shiftKey && lower === "k") {
+    if (mod && e.shiftKey && lower === "k") {
       e.preventDefault();
       void triggerLspHover();
       return;
+    }
+    if (mod && !e.shiftKey && lower === "k") {
+      if (mode === "code" && !binary) {
+        e.preventDefault();
+        openInlineAiEdit();
+        return;
+      }
     }
     if (mod && !e.shiftKey && lower === "s") {
       e.preventDefault();
@@ -1623,8 +2112,73 @@ export function EditorTileBody(props: EditorTileProps) {
     const end = el.selectionEnd;
     const mod = e.metaKey || e.ctrlKey;
 
+    if (
+      e.key === "Tab" &&
+      !e.shiftKey &&
+      !mod &&
+      !e.altKey &&
+      ghostState.kind === "showing" &&
+      start === end &&
+      start === ghostState.cursorOffset
+    ) {
+      e.preventDefault();
+      const accepted = acceptFullPrediction(
+        val,
+        ghostState.cursorOffset,
+        ghostState.text,
+      );
+      applyUndoableRangeReplace(
+        ghostState.cursorOffset,
+        ghostState.cursorOffset,
+        ghostState.text,
+      );
+      setGhostState(accepted.nextState);
+      return;
+    }
+    if (
+      mod &&
+      !e.shiftKey &&
+      !e.altKey &&
+      e.key === "ArrowRight" &&
+      ghostState.kind === "showing" &&
+      start === end &&
+      start === ghostState.cursorOffset
+    ) {
+      e.preventDefault();
+      const nextVersion = docVersionRef.current + 1;
+      const stepped = acceptNextWordPrediction(
+        val,
+        ghostState.cursorOffset,
+        ghostState.text,
+        nextVersion,
+      );
+      if (stepped.accepted) {
+        applyUndoableRangeReplace(
+          ghostState.cursorOffset,
+          ghostState.cursorOffset,
+          stepped.accepted,
+        );
+        docVersionRef.current = nextVersion;
+        setGhostState(stepped.nextState);
+      }
+      return;
+    }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+      const top = aiUndoRef.current.at(-1);
+      if (top && top.path === activePath && top.afterText === text) {
+        e.preventDefault();
+        aiUndoRef.current.pop();
+        applyEditResult({
+          text: top.prevText,
+          selectionStart: top.selectionStart,
+          selectionEnd: top.selectionEnd,
+        });
+        return;
+      }
+    }
     if (e.key === "Tab") {
       e.preventDefault();
+      dismissGhostPrediction();
       applyProjectedEditResult(
         indentSelection(
           val,
@@ -2108,9 +2662,23 @@ export function EditorTileBody(props: EditorTileProps) {
               </button>
               <button
                 type="button"
+                class={`editor-btn${
+                  inlineEdit.kind !== "idle" ? " is-active" : ""
+                }`}
+                onClick={openInlineAiEdit}
+                disabled={aiSensitive}
+                title={aiSensitive
+                  ? AI_PAUSED_SENSITIVE_NOTICE
+                  : "Inline AI Edit selection (Cmd/Ctrl+K)"}
+                data-testid="editor-ai-edit-btn"
+              >
+                AI ⌘K
+              </button>
+              <button
+                type="button"
                 class={`editor-btn${lspHover ? " is-active" : ""}`}
                 onClick={() => void triggerLspHover()}
-                title="LSP Hover type & docs (Cmd/Ctrl+K)"
+                title="LSP Hover type & docs (Cmd/Ctrl+Shift+K)"
                 data-testid="editor-lsp-hover-btn"
               >
                 Hover
@@ -3098,21 +3666,255 @@ export function EditorTileBody(props: EditorTileProps) {
                       // highlightCodeHtml strictly escapes all raw source text.
                       dangerouslySetInnerHTML={{ __html: highlightedHtml }}
                     />
+                    {ghostState.kind === "showing" &&
+                      activeFoldedSet.size === 0 && (
+                      <pre
+                        ref={ghostRef}
+                        class="editor-ghost-layer"
+                        aria-hidden="true"
+                      >
+                        <span class="editor-ghost-prefix">
+                          {foldProjection.projectedText.slice(
+                            0,
+                            ghostState.cursorOffset,
+                          )}
+                        </span>
+                        <span
+                          class="editor-ghost-text"
+                          data-testid="editor-ghost-text"
+                        >
+                          {ghostState.text}
+                        </span>
+                      </pre>
+                    )}
                     <textarea
                       ref={textareaRef}
                       class="editor-textarea is-highlighted"
                       value={foldProjection.projectedText}
                       spellcheck={false}
                       onInput={(e) => {
-                        onProjectedEdit(e.currentTarget.value);
-                        syncCursor(e.currentTarget);
+                        const el = e.currentTarget;
+                        const nextVal = el.value;
+                        const caret = el.selectionStart;
+                        const hasSel = el.selectionStart !== el.selectionEnd;
+                        onProjectedEdit(nextVal);
+                        syncCursor(el);
+                        if (hasSel) {
+                          dismissGhostPrediction();
+                        } else {
+                          scheduleGhostPrediction(
+                            nextVal,
+                            caret,
+                            docVersionRef.current,
+                          );
+                        }
                       }}
                       onScroll={(e) => syncScroll(e.currentTarget)}
-                      onClick={(e) => syncCursor(e.currentTarget)}
-                      onKeyUp={(e) => syncCursor(e.currentTarget)}
+                      onClick={(e) => {
+                        syncCursor(e.currentTarget);
+                        if (
+                          ghostState.kind !== "idle" &&
+                          (e.currentTarget.selectionStart !==
+                              ghostState.cursorOffset ||
+                            e.currentTarget.selectionEnd !==
+                              e.currentTarget.selectionStart)
+                        ) {
+                          dismissGhostPrediction();
+                        }
+                      }}
+                      onKeyUp={(e) => {
+                        syncCursor(e.currentTarget);
+                        if (
+                          ghostState.kind !== "idle" &&
+                          (e.currentTarget.selectionStart !==
+                              ghostState.cursorOffset ||
+                            e.currentTarget.selectionEnd !==
+                              e.currentTarget.selectionStart)
+                        ) {
+                          dismissGhostPrediction();
+                        }
+                      }}
+                      onBlur={() => {
+                        if (ghostState.kind !== "idle") {
+                          dismissGhostPrediction();
+                        }
+                      }}
                       onKeyDown={onCodeKeyDown}
                       aria-label="Code editor"
                     />
+                    {inlineEdit.kind !== "idle" && (
+                      <div
+                        class="editor-ai-inline"
+                        role="dialog"
+                        aria-label="Inline AI Edit"
+                        data-testid="editor-ai-inline"
+                        style={{
+                          top: `${
+                            Math.max(
+                              8,
+                              Math.min(
+                                280,
+                                inlineAnchorLine * 19 -
+                                  (textareaRef.current?.scrollTop ?? 0) + 12,
+                              ),
+                            )
+                          }px`,
+                        }}
+                      >
+                        <div class="editor-ai-inline-head">
+                          <span class="editor-ai-inline-title">
+                            AI Edit · {aiStatus.label.replace(/^AI:\s*/, "")}
+                            {inlineEdit.originalText
+                              ? ` · ${
+                                inlineEdit.originalText.split("\n").length
+                              }L selected`
+                              : ` · Insert at Ln ${inlineAnchorLine}`}
+                          </span>
+                          <button
+                            type="button"
+                            class="editor-btn"
+                            onClick={cancelInlineAiEdit}
+                            title="Cancel (Esc)"
+                            data-testid="editor-ai-close"
+                          >
+                            ×
+                          </button>
+                        </div>
+
+                        {(inlineEdit.kind === "prompting" ||
+                          inlineEdit.kind === "error") && (
+                          <form
+                            class="editor-ai-inline-form"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              submitInlineAiEdit();
+                            }}
+                          >
+                            <input
+                              ref={inlinePromptInputRef}
+                              type="text"
+                              class="editor-find-input editor-ai-prompt-input"
+                              data-testid="editor-ai-prompt-input"
+                              placeholder="Describe the edit… (Enter to run, Esc to cancel)"
+                              value={inlinePrompt}
+                              onInput={(e) =>
+                                setInlinePrompt(e.currentTarget.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  cancelInlineAiEdit();
+                                }
+                              }}
+                            />
+                            <button
+                              type="submit"
+                              class="editor-btn editor-save-btn"
+                              disabled={!inlinePrompt.trim()}
+                              data-testid="editor-ai-submit"
+                            >
+                              Run ↵
+                            </button>
+                          </form>
+                        )}
+
+                        {inlineEdit.kind === "error" && (
+                          <div
+                            class="editor-ai-inline-error"
+                            data-testid="editor-ai-error"
+                          >
+                            <span>{inlineEdit.message}</span>
+                            <button
+                              type="button"
+                              class="editor-btn"
+                              onClick={retryInlineAiEdit}
+                              data-testid="editor-ai-retry"
+                            >
+                              Retry
+                            </button>
+                          </div>
+                        )}
+
+                        {inlineEdit.kind === "streaming" && (
+                          <div class="editor-ai-inline-status">
+                            <span class="editor-ai-streaming-dot" />
+                            <span>
+                              Streaming edit for “{inlineEdit.prompt}”…
+                            </span>
+                            <button
+                              type="button"
+                              class="editor-btn"
+                              onClick={cancelInlineAiEdit}
+                              data-testid="editor-ai-stop"
+                            >
+                              Stop (Esc)
+                            </button>
+                          </div>
+                        )}
+
+                        {inlinePreviewDiff.length > 0 && (
+                          <div
+                            class="editor-ai-diff"
+                            data-testid="editor-ai-diff"
+                          >
+                            {inlinePreviewDiff.map((dl, idx) => (
+                              <div
+                                key={idx}
+                                class={`editor-ai-diff-line is-${dl.kind}`}
+                              >
+                                <span class="editor-ai-diff-sign">
+                                  {dl.kind === "added"
+                                    ? "+"
+                                    : dl.kind === "removed"
+                                    ? "−"
+                                    : " "}
+                                </span>
+                                <span class="editor-ai-diff-text">
+                                  {dl.text || " "}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {inlineEdit.kind === "reviewing" && (
+                          <div class="editor-ai-inline-actions">
+                            <span class="editor-ai-diff-stats">
+                              +{inlineEdit.diffLines.filter((l) =>
+                                l.kind === "added"
+                              ).length} / −{inlineEdit.diffLines.filter((l) =>
+                                l.kind === "removed"
+                              ).length}
+                            </span>
+                            <button
+                              type="button"
+                              class="editor-btn editor-save-btn"
+                              onClick={acceptInlineAiEdit}
+                              title="Accept edit (Cmd/Ctrl+Enter)"
+                              data-testid="editor-ai-accept"
+                            >
+                              Accept ⌘↵
+                            </button>
+                            <button
+                              type="button"
+                              class="editor-btn"
+                              onClick={retryInlineAiEdit}
+                              data-testid="editor-ai-retry"
+                            >
+                              Retry
+                            </button>
+                            <button
+                              type="button"
+                              class="editor-btn"
+                              onClick={cancelInlineAiEdit}
+                              title="Reject edit (Esc)"
+                              data-testid="editor-ai-reject"
+                            >
+                              Reject Esc
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {lspHover && (
                       <div
                         class="editor-lsp-hover"
@@ -3762,6 +4564,21 @@ export function EditorTileBody(props: EditorTileProps) {
             >
               {lspServer ? `${lspServer} · ` : ""}✕ {errorCount} ⚠{" "}
               {warningCount}
+            </button>
+            <button
+              type="button"
+              class={`editor-status-btn editor-ai-pill is-${aiStatus.kind}`}
+              onClick={() => {
+                if (aiSensitive) {
+                  setNotice(AI_PAUSED_SENSITIVE_NOTICE);
+                } else if (props.onOpenAiSettings) {
+                  props.onOpenAiSettings();
+                }
+              }}
+              title={aiStatus.detail}
+              data-testid="editor-ai-status"
+            >
+              {aiStatus.label}
             </button>
             <button
               type="button"
