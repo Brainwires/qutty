@@ -35,8 +35,10 @@ import {
   sanitizeNotifySettings,
   tileOfTag,
   type WaitDetail,
+  waitKind,
   WaitNotifications,
 } from "../lib/hub/notify.ts";
+import type { AgentPushAlert } from "../lib/remote/push-alerts.ts";
 
 /** What the notifier needs from the app (desktop/hub.ts; fakes in tests). */
 export interface AgentNotifierDeps {
@@ -69,11 +71,21 @@ export class AgentNotifier {
   #shown = new Map<string, Promise<{ close(): void } | undefined>>();
   /** The badge the backend set last (`undefined`: a page has it). */
   #badge: number | undefined;
+  /** Mobile push alert listeners for `blocked` / `done` agent transitions. */
+  #pushListeners = new Set<(alert: AgentPushAlert) => void | Promise<void>>();
 
   /** `system`: the app's shared notifier (a private one in tests). */
   constructor(system: SystemNotifier = new SystemNotifier()) {
     this.#system = system;
     system.onClick(WAIT_TAG_PREFIX, (click) => this.clicked(click));
+  }
+
+  /** Subscribe a mobile push alert dispatcher to `blocked` / `done` agent transitions. */
+  onPushAlert(
+    listener: (alert: AgentPushAlert) => void | Promise<void>,
+  ): () => void {
+    this.#pushListeners.add(listener);
+    return () => this.#pushListeners.delete(listener);
   }
 
   /** Start posting through `deps` (the hub started). */
@@ -168,6 +180,27 @@ export class AgentNotifier {
         try {
           deps.bounce?.();
         } catch { /* no Dock */ }
+      }
+      if (this.#pushListeners.size > 0) {
+        const tile = this.#tiles.find((t) => t.id === p.tileId);
+        const kind = tile ? waitKind(tile) : null;
+        const transition = p.permission || kind === "waiting"
+          ? "blocked"
+          : "done";
+        const alert: AgentPushAlert = {
+          id: `push-${Date.now().toString(36)}-${p.tileId}`,
+          tileId: p.tileId,
+          title: p.title,
+          body: p.body,
+          transition,
+          permission: p.permission,
+          at: Date.now(),
+        };
+        for (const listener of [...this.#pushListeners]) {
+          try {
+            void Promise.resolve(listener(alert)).catch(() => {});
+          } catch { /* isolate push errors */ }
+        }
       }
     }
   }
