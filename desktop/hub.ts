@@ -2361,6 +2361,14 @@ export function parseHookLine(
 let service: HubService | undefined;
 
 /**
+ * In-process Anthropic API key reader for sibling desktop extensions (e.g. `desktop/editor.ts`)
+ * so they reuse the hub's single OS keychain entry with zero duplicate credential storage.
+ */
+export function hubAnthropicKey(): Promise<string | null> {
+  return service ? service.keys.get("anthropic") : Promise.resolve(null);
+}
+
+/**
  * The workspace windows set Always on Top now (each says so, `companionPinned`; a closed one is
  * forgotten): the companion's windows float one level higher while any is (lib/workspace/pin.ts
  * `companionLevel`), told by the `companionPin` event.

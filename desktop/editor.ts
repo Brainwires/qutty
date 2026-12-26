@@ -6,11 +6,20 @@
 // search.
 
 import { defineDesktopExtension } from "denext/desktop";
-import { objectSchema, str } from "./schema.ts";
+import { objectSchema, optInt, str } from "./schema.ts";
 import { ensureDir, renamePath, writeFileAtomic } from "./libc.ts";
 import { removeTree } from "./os/remove.ts";
 import { resolveProgram } from "./pty.ts";
 import { isAbsolutePath, joinLike } from "../lib/os-path.ts";
+import {
+  EDITOR_AI_PROVIDERS,
+  type EditorAiInlineEditRequest,
+  type EditorAiInlineEditResult,
+  type EditorAiPredictRequest,
+  type EditorAiPredictResult,
+  type EditorAiProvider,
+} from "../lib/editor/ai-edit.ts";
+import { EditorAiService } from "./editor-ai.ts";
 import {
   type EditorDirEntry,
   type EditorFileData,
@@ -831,6 +840,61 @@ function sortReferences(refs: EditorReference[]): EditorReference[] {
 }
 
 const service = new EditorService();
+const editorAi = new EditorAiService();
+
+function parseAiProvider(v: Record<string, unknown>): EditorAiProvider {
+  return EDITOR_AI_PROVIDERS.includes(v.provider as EditorAiProvider)
+    ? (v.provider as EditorAiProvider)
+    : "off";
+}
+
+const aiInlineEditInput = objectSchema<EditorAiInlineEditRequest>(
+  (v, issues) => {
+    const requestId = optInt(v, "requestId", issues, 1, 2_000_000_000);
+    const language = typeof v.language === "string"
+      ? v.language.slice(0, 64)
+      : undefined;
+    const model = typeof v.model === "string" && v.model.trim()
+      ? v.model.trim().slice(0, 160)
+      : undefined;
+    return {
+      ...(requestId !== undefined ? { requestId } : {}),
+      path: typeof v.path === "string" ? v.path.slice(0, 4096) : "",
+      ...(language ? { language } : {}),
+      before: typeof v.before === "string" ? v.before.slice(-32_000) : "",
+      selection: typeof v.selection === "string"
+        ? v.selection.slice(0, 64_000)
+        : "",
+      after: typeof v.after === "string" ? v.after.slice(0, 32_000) : "",
+      instruction: str(v, "instruction", issues, 4096),
+      provider: parseAiProvider(v),
+      ...(model ? { model } : {}),
+    };
+  },
+);
+
+const aiPredictInput = objectSchema<EditorAiPredictRequest>((v, issues) => {
+  const requestId = optInt(v, "requestId", issues, 1, 2_000_000_000);
+  const language = typeof v.language === "string"
+    ? v.language.slice(0, 64)
+    : undefined;
+  const model = typeof v.model === "string" && v.model.trim()
+    ? v.model.trim().slice(0, 160)
+    : undefined;
+  return {
+    ...(requestId !== undefined ? { requestId } : {}),
+    path: typeof v.path === "string" ? v.path.slice(0, 4096) : "",
+    ...(language ? { language } : {}),
+    prefix: typeof v.prefix === "string" ? v.prefix.slice(-16_000) : "",
+    suffix: typeof v.suffix === "string" ? v.suffix.slice(0, 8_000) : "",
+    provider: parseAiProvider(v),
+    ...(model ? { model } : {}),
+  };
+});
+
+const aiCancelInput = objectSchema<{ requestId: number }>((v, issues) => ({
+  requestId: optInt(v, "requestId", issues, 1, 2_000_000_000) ?? 0,
+}));
 
 const pathInput = objectSchema<{ path: string }>((v, issues) => ({
   path: str(v, "path", issues, 4096),
@@ -948,6 +1012,10 @@ const symbolsInput = objectSchema<{ root: string; query: string }>(
 
 export default defineDesktopExtension({
   name: "editor",
+  events: ["editorAiChunk"],
+  setup: (host) => {
+    editorAi.setEmit((ev) => host.emit("editorAiChunk", ev));
+  },
   methods: {
     editorRead: {
       input: pathInput,
@@ -1086,6 +1154,23 @@ export default defineDesktopExtension({
         const a = args as { root: string; query: string };
         return service.workspaceSymbols(a.root, a.query);
       },
+    },
+    editorAiInlineEdit: {
+      input: aiInlineEditInput,
+      handler: (args: unknown): Promise<EditorAiInlineEditResult> =>
+        editorAi.inlineEdit(args as EditorAiInlineEditRequest),
+    },
+    editorAiPredict: {
+      input: aiPredictInput,
+      handler: (args: unknown): Promise<EditorAiPredictResult> =>
+        editorAi.predict(args as EditorAiPredictRequest),
+    },
+    editorAiCancel: {
+      input: aiCancelInput,
+      handler: (args: unknown): Promise<{ cancelled: boolean }> =>
+        Promise.resolve(
+          editorAi.cancel((args as { requestId: number }).requestId),
+        ),
     },
   },
 });
