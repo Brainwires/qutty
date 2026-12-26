@@ -413,6 +413,10 @@ import {
   type TriggerEvalState,
   type TriggerMatchEvent,
 } from "../lib/terminal-triggers.ts";
+import {
+  applicableTransforms,
+  applyTextTransform,
+} from "../lib/text-transforms.ts";
 import type { EditorBackend } from "../lib/editor/demo.ts";
 import { formatBlockForAgent } from "../lib/terminal-find.ts";
 import { ForwardsDialog } from "./forwards-panel.tsx";
@@ -4023,6 +4027,43 @@ function WorkspaceView() {
                 4_000,
               );
             },
+          },
+          {
+            action: "term-transform",
+            label: "Transform Selection (Copy)",
+            testId: "terminal-menu-item",
+            submenu: applicableTransforms(selection).map((tr) => ({
+              action: `term-transform-${tr.id}`,
+              label: tr.label,
+              testId: "terminal-menu-item",
+              run: () => {
+                const res = applyTextTransform(tr.id, selection);
+                if (res.ok) {
+                  void globalThis.navigator?.clipboard?.writeText(res.output)
+                    .catch(() => {});
+                  const preview = res.output.replace(/\s+/g, " ").trim();
+                  setTermToast({
+                    tileId: id,
+                    title: `Copied (${tr.label})`,
+                    body: preview.length > 72
+                      ? `${preview.slice(0, 71)}…`
+                      : preview,
+                  });
+                } else {
+                  setTermToast({
+                    tileId: id,
+                    title: `${tr.label} failed`,
+                    body: res.error,
+                  });
+                }
+                clearTimeout(termToastTimerRef.current);
+                termToastTimerRef.current = setTimeout(
+                  () => setTermToast(null),
+                  4_000,
+                );
+              },
+            })),
+            run: () => {},
           },
         );
       }

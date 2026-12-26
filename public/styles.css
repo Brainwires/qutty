@@ -28058,3 +28058,12 @@ td.ctr-ops {
   gap: calc(4px * var(--ui-scale, 1));
   flex: none;
 }
+
+.link-menu-sub {
+  margin: calc(2px * var(--ui-scale, 1)) 0 calc(4px * var(--ui-scale, 1))
+    calc(12px * var(--ui-scale, 1));
+  padding-left: calc(6px * var(--ui-scale, 1));
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
