@@ -3210,10 +3210,8 @@ function WorkspaceView() {
       const defaultFrameStyle = defaultFrameStyleForPlatform(plat);
       if (defaultFrameStyle !== DEFAULT_SKIN.frameStyle) {
         dispatch({
-          type: "hydrateSettings",
-          settings: {
-            skin: { ...DEFAULT_SKIN, frameStyle: defaultFrameStyle },
-          },
+          type: "setSkin",
+          patch: { frameStyle: defaultFrameStyle },
         });
       }
     }
