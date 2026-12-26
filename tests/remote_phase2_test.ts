@@ -239,6 +239,16 @@ async function pairSignedDevice(
   };
 }
 
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 Deno.test("Phase 2 E2EE Relay RPC & Live Event Streaming: zero-trust relay sees only opaque ciphertext", async () => {
   const mock = createPhase2MockBridge();
   const spyRelay = createSpyRelay();
@@ -270,7 +280,16 @@ Deno.test("Phase 2 E2EE Relay RPC & Live Event Streaming: zero-trust relay sees 
         "coding-1",
       );
       assertEquals(subRes.ok, true);
-      await new Promise((r) => setTimeout(r, 40));
+      await waitFor(() =>
+        receivedEvents.some((e) =>
+          e.event === "tile_snapshot" &&
+          e.snapshot?.diffs?.[0]?.includes("SECRET_DIFF_MARKER")
+        ) &&
+        receivedEvents.some((e) =>
+          e.event === "permission_pending" &&
+          e.snapshot?.pendingApprovals?.[0]?.requestId === "perm-bash-42"
+        )
+      );
 
       assert(
         receivedEvents.some((e) =>
@@ -310,7 +329,14 @@ Deno.test("Phase 2 E2EE Relay RPC & Live Event Streaming: zero-trust relay sees 
         body: { tileId: "coding-1", text: "TOP_SECRET_DEPLOY_CMD_999" },
       });
       assertEquals(promptRes.status, 200);
-      await new Promise((r) => setTimeout(r, 40));
+      await waitFor(() =>
+        receivedEvents.some((e) =>
+          e.event === "tile_snapshot" &&
+          e.snapshot?.diffs?.some((d) =>
+            d.includes("TOP_SECRET_DEPLOY_CMD_999")
+          )
+        )
+      );
 
       assert(
         receivedEvents.some((e) =>
@@ -461,7 +487,7 @@ Deno.test("Phase 2 Revocation Finality & Ed25519 Verification over Relay", async
         "coding-1",
       );
       assertEquals(okBefore.ok, true);
-      await new Promise((r) => setTimeout(r, 30));
+      await waitFor(() => events.length >= 1);
       const eventsBefore = events.length;
       assert(eventsBefore >= 1);
 
@@ -670,7 +696,13 @@ Deno.test("Phase 2 WebRTC DataChannel Signaling & Clean Fallback to E2EE Relay T
     try {
       const startedOffer = await client.upgradeToWebRtc(paired.sessionToken);
       assertEquals(startedOffer, true);
-      await new Promise((r) => setTimeout(r, 60));
+      await waitFor(() =>
+        client.transport === "webrtc-p2p" &&
+        client.webrtcState === "connected" &&
+        createdPcs.length >= 2 &&
+        createdPcs[0].receivedIce.length >= 1 &&
+        createdPcs[1].receivedIce.length >= 1
+      );
 
       assertEquals(client.transport, "webrtc-p2p");
       assertEquals(client.webrtcState, "connected");
@@ -691,7 +723,10 @@ Deno.test("Phase 2 WebRTC DataChannel Signaling & Clean Fallback to E2EE Relay T
 
       // Part B: Simulate ICE failure mid-session -> MUST transparently fall back to E2EE relay tunnel!
       createdPcs[0].failIce();
-      await new Promise((r) => setTimeout(r, 20));
+      await waitFor(() =>
+        client.webrtcState === "fallback-relay" &&
+        client.transport === "relay-tunnel"
+      );
       assertEquals(client.webrtcState, "fallback-relay");
       assertEquals(client.transport, "relay-tunnel");
       assertEquals(

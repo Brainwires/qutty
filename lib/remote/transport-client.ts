@@ -226,7 +226,8 @@ export class RelayRpcClient {
     if (!this.#roomId || !this.#relaySecret) {
       throw new Error("relay roomId and relaySecret are required.");
     }
-    const key = await deriveRemoteSessionKey(this.#relaySecret, this.#roomId);
+    const key = this.#key ??
+      await deriveRemoteSessionKey(this.#relaySecret, this.#roomId);
     if (this.#connectEpoch !== epoch) {
       throw new Error("Relay client closed.");
     }

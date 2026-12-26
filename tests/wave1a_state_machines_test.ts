@@ -1272,9 +1272,16 @@ Deno.test("Bug 9 (remote-client): RelayRpcClient deduplicates connect(), closes 
       timeoutMs: 2_000,
     });
 
+    const waitFor = async (predicate: () => boolean, timeoutMs = 2_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
     // Open ws1, then close client (simulating reconnect) while keeping ws1's onclose callback.
     const c1 = client.connect();
-    await new Promise((r) => setTimeout(r, 15));
+    await waitFor(() => created.length >= 1);
     const ws1 = created[0];
     const ws1OnClose = ws1.onclose;
     ws1.readyState = 1;
@@ -1285,7 +1292,7 @@ Deno.test("Bug 9 (remote-client): RelayRpcClient deduplicates connect(), closes 
 
     // Open fresh ws2.
     const c2 = client.connect();
-    await new Promise((r) => setTimeout(r, 15));
+    await waitFor(() => created.length >= 2);
     const ws2 = created[1];
     ws2.readyState = 1;
     ws2.onopen?.();
@@ -1297,7 +1304,7 @@ Deno.test("Bug 9 (remote-client): RelayRpcClient deduplicates connect(), closes 
       path: "/health",
       bearerToken: "",
     });
-    await new Promise((r) => setTimeout(r, 15));
+    await waitFor(() => ws2.sent.length >= 1);
     assertEquals(ws2.sent.length, 1);
 
     // Fire stale ws1.onclose — MUST NOT reject ws2's pending RPC!
