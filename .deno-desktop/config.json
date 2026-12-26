@@ -132,6 +132,7 @@
       "secureStore": true,
       "notifications": true,
       "dialogs": true,
+      "clipboard": true,
       "updates": true
     },
     "update": {
