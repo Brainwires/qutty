@@ -23,6 +23,10 @@ const KERNEL32 = {
   CreateDirectoryW: { parameters: ["buffer", "pointer"], result: "i32" },
   DeleteFileW: { parameters: ["buffer"], result: "i32" },
   RemoveDirectoryW: { parameters: ["buffer"], result: "i32" },
+  CreateSymbolicLinkW: {
+    parameters: ["buffer", "buffer", "u32"],
+    result: "u8",
+  },
   OpenProcess: { parameters: ["u32", "i32", "u32"], result: "pointer" },
   GetExitCodeProcess: { parameters: ["pointer", "buffer"], result: "i32" },
   GetLastError: { parameters: [], result: "u32" },
@@ -172,6 +176,42 @@ export function renamePath(from: string, to: string): void {
   const code = moveReplacing(from, to);
   if (code !== 0) {
     throw new Error(`cannot move ${from} to ${to} (error ${code})`);
+  }
+}
+
+const SYMBOLIC_LINK_FLAG_DIRECTORY = 0x1;
+const SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE = 0x2;
+
+/** `CreateSymbolicLinkW(linkPath, target, flags)` without requiring `--allow-write`. */
+export function symlinkPath(
+  target: string,
+  linkPath: string,
+  isDir = false,
+): void {
+  const flags = (isDir ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) |
+    SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+  if (
+    kernel32().CreateSymbolicLinkW(
+      wideString(linkPath),
+      wideString(target),
+      flags,
+    ) === 0
+  ) {
+    throw new Error(
+      `cannot symlink ${linkPath} -> ${target} (error ${kernel32().GetLastError()})`,
+    );
+  }
+}
+
+/** Remove a file or symlink at `path` (directory symlinks need `RemoveDirectoryW` on Windows). */
+export function unlinkPath(path: string): void {
+  const w = wideString(path);
+  if (
+    kernel32().DeleteFileW(w) === 0 && kernel32().RemoveDirectoryW(w) === 0
+  ) {
+    throw new Error(
+      `cannot unlink ${path} (error ${kernel32().GetLastError()})`,
+    );
   }
 }
 

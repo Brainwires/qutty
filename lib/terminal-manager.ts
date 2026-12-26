@@ -1464,6 +1464,11 @@ export class TerminalManager {
       ollamaModel?: string;
       sandbox?: boolean;
       cwd?: string;
+      taskSpaceEnv?: {
+        QUTTY_PORT_OFFSET: string;
+        QUTTY_WORKTREE_ID: string;
+        PORT: string;
+      };
       loginBrowser?: boolean;
     }
   > {
@@ -1473,9 +1478,12 @@ export class TerminalManager {
     switch (profile.kind) {
       case "shell": {
         const cwd = profile.cwd && !profile.sandbox ? { cwd: profile.cwd } : {};
+        const taskSpaceEnv = profile.taskSpaceEnv && !profile.sandbox
+          ? { taskSpaceEnv: profile.taskSpaceEnv }
+          : {};
         return profile.shell
-          ? { shell: profile.shell, ...sandbox, ...cwd }
-          : { ...sandbox, ...cwd };
+          ? { shell: profile.shell, ...sandbox, ...cwd, ...taskSpaceEnv }
+          : { ...sandbox, ...cwd, ...taskSpaceEnv };
       }
       case "agent":
         // `agent` lets the hub add the flags that connect it (desktop/hub.ts).

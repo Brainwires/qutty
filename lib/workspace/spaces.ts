@@ -37,6 +37,18 @@ export interface WorkspaceSpace {
   color: string;
   tileIds: string[];
   pinned?: boolean;
+  /** Linked git worktree checkout directory (when backed by a Task Space). */
+  worktreePath?: string;
+  /** Main repository root that owns the linked worktree. */
+  repoRoot?: string;
+  /** Git branch checked out in the worktree. */
+  branch?: string;
+  /** Deterministic port offset (`QUTTY_PORT_OFFSET`) assigned to this Task Space. */
+  portOffset?: number;
+  /** Stable worktree identifier (`QUTTY_WORKTREE_ID`). */
+  worktreeId?: string;
+  /** Interpolated local dev preview URL for the Task Space's browser tile. */
+  previewUrl?: string;
 }
 
 export interface SpacesState {
@@ -57,6 +69,12 @@ export function createSpace(
     icon?: string;
     color?: string;
     tileIds?: readonly string[];
+    worktreePath?: string;
+    repoRoot?: string;
+    branch?: string;
+    portOffset?: number;
+    worktreeId?: string;
+    previewUrl?: string;
   },
 ): { state: SpacesState; space: WorkspaceSpace } {
   const cleanName = opts.name.trim().slice(0, 40) || "Space";
@@ -67,6 +85,15 @@ export function createSpace(
     icon: opts.icon || SPACE_ICONS[idx % SPACE_ICONS.length],
     color: opts.color || SPACE_COLORS[idx % SPACE_COLORS.length],
     tileIds: [...new Set(opts.tileIds ?? [])],
+    ...(opts.worktreePath ? { worktreePath: opts.worktreePath } : {}),
+    ...(opts.repoRoot ? { repoRoot: opts.repoRoot } : {}),
+    ...(opts.branch ? { branch: opts.branch } : {}),
+    ...(typeof opts.portOffset === "number" &&
+        Number.isInteger(opts.portOffset) && opts.portOffset >= 0
+      ? { portOffset: opts.portOffset }
+      : {}),
+    ...(opts.worktreeId ? { worktreeId: opts.worktreeId } : {}),
+    ...(opts.previewUrl ? { previewUrl: opts.previewUrl } : {}),
   };
   return {
     space,
@@ -188,6 +215,24 @@ export function parseSpacesState(raw: string | null | undefined): SpacesState {
       const tileIds = Array.isArray(s.tileIds)
         ? s.tileIds.filter((x): x is string => typeof x === "string")
         : [];
+      const safeStr = (v: unknown, max: number): string | undefined =>
+        typeof v === "string" && v.trim().length > 0 && v.length <= max &&
+          !v.includes("\0")
+          ? v.trim()
+          : undefined;
+      const worktreePath = safeStr(s.worktreePath, 4096);
+      const repoRoot = safeStr(s.repoRoot, 4096);
+      const branch = safeStr(s.branch, 255);
+      const worktreeId = safeStr(s.worktreeId, 64);
+      const rawPreview = safeStr(s.previewUrl, 1024);
+      const previewUrl = rawPreview && /^https?:\/\//i.test(rawPreview)
+        ? rawPreview
+        : undefined;
+      const portOffset = typeof s.portOffset === "number" &&
+          Number.isInteger(s.portOffset) && s.portOffset >= 0 &&
+          s.portOffset <= 65535
+        ? s.portOffset
+        : undefined;
       spaces.push({
         id: s.id.slice(0, 64),
         name: s.name.trim().slice(0, 40) || "Space",
@@ -200,6 +245,12 @@ export function parseSpacesState(raw: string | null | undefined): SpacesState {
             : SPACE_COLORS[0],
         tileIds: [...new Set(tileIds)],
         ...(s.pinned === true ? { pinned: true } : {}),
+        ...(worktreePath ? { worktreePath } : {}),
+        ...(repoRoot ? { repoRoot } : {}),
+        ...(branch ? { branch } : {}),
+        ...(portOffset !== undefined ? { portOffset } : {}),
+        ...(worktreeId ? { worktreeId } : {}),
+        ...(previewUrl ? { previewUrl } : {}),
       });
     }
     const activeSpaceId = typeof parsed.activeSpaceId === "string" &&

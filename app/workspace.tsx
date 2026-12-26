@@ -132,6 +132,11 @@ import {
   WorktreeLifecycleBar,
 } from "./agent-worktree-bar.tsx";
 import { SpacesBar } from "./spaces-bar.tsx";
+import {
+  type TaskSpaceCreatedPayload,
+  TaskSpaceDialog,
+  TaskSpaceTeardownDialog,
+} from "./task-space-dialog.tsx";
 import { AgentEnvModal } from "./agent-env-panel.tsx";
 import { EscalationInboxModal } from "./agent-inbox.tsx";
 import { WorkflowsModal } from "./workflows-modal.tsx";
@@ -195,6 +200,7 @@ import {
   setActiveSpace,
   type SpacesState,
 } from "../lib/workspace/spaces.ts";
+import { isTaskSpace } from "../lib/workspace/task-space.ts";
 import { artifactToPlaygroundPatch } from "../lib/agent/artifacts.ts";
 import {
   type EnvironmentRegistry,
@@ -2269,6 +2275,8 @@ function WorkspaceView() {
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
   const [issueLauncherOpen, setIssueLauncherOpen] = useState(false);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+  const [taskSpaceDialogOpen, setTaskSpaceDialogOpen] = useState(false);
+  const [teardownSpaceId, setTeardownSpaceId] = useState<string | null>(null);
   const modalOpen = hasAnyModalOpen({
     sshDialog: ssh.dialog !== null,
     sshBrowseFor: ssh.browseFor !== null,
@@ -2301,6 +2309,7 @@ function WorkspaceView() {
     issueLauncherOpen,
     remoteModalOpen,
     agentLaunchDialog: Boolean(agentTiles.dialog),
+    taskSpaceDialogOpen: taskSpaceDialogOpen || teardownSpaceId !== null,
   });
   const [remoteConfig, setRemoteConfig] = useState<RemoteHostConfig>(() =>
     loadRemoteHostConfig()
@@ -5263,6 +5272,14 @@ function WorkspaceView() {
         run: () => toggleKeepAwake(),
       },
       {
+        id: "spaces-new-task-space",
+        title: "Spaces: New Task Space (Git Worktree)",
+        category: "Tiles",
+        keywords:
+          "worktree task space qutty.yaml branch isolated port offset parallel",
+        run: () => setTaskSpaceDialogOpen(true),
+      },
+      {
         id: "spaces-create",
         title: "Spaces: Create New Workspace Space",
         category: "Tiles",
@@ -5860,7 +5877,15 @@ function WorkspaceView() {
               ...(focusedId ? { tileIds: [focusedId] } : {}),
             }).state
           )}
-        onDelete={(spaceId) => updateSpaces((s) => deleteSpace(s, spaceId))}
+        onNewTaskSpace={() => setTaskSpaceDialogOpen(true)}
+        onDelete={(spaceId) => {
+          const sp = spacesState.spaces.find((x) => x.id === spaceId);
+          if (sp && isTaskSpace(sp)) {
+            setTeardownSpaceId(spaceId);
+          } else {
+            updateSpaces((s) => deleteSpace(s, spaceId));
+          }
+        }}
         onAssignFocused={(spaceId) => {
           if (!focusedId) return;
           updateSpaces((s) => assignTileToSpace(s, focusedId, spaceId));
@@ -6688,6 +6713,108 @@ function WorkspaceView() {
           onClose={() => setIssueLauncherOpen(false)}
         />
       )}
+      {taskSpaceDialogOpen && (
+        <TaskSpaceDialog
+          defaultCwd={(focusedId ? tileCwds[focusedId]?.cwd : undefined) ??
+            state.worktree?.path ?? ""}
+          worktreeFolder={state.settings.scm.worktreeFolder}
+          existingSpaces={spacesState.spaces}
+          scm={manager?.backend.scm}
+          pickFolder={manager?.backend
+            ? () => manager.backend.pickFolder()
+            : undefined}
+          onCreated={(payload: TaskSpaceCreatedPayload) => {
+            const tileIds: string[] = [];
+            if (payload.tiles.includes("coding")) {
+              const id = `t${++seqRef.current}`;
+              const picked = resolveLastCodingHarness({
+                apiKey: agentsRef.current?.apiKey,
+                acpProviders: state.settings.acpProviders,
+              });
+              rememberLastCodingHarness(picked.agent, picked.acp);
+              run({
+                type: "add",
+                id,
+                now: Date.now(),
+                chat: {
+                  ...(picked.agent ? { agent: picked.agent } : {}),
+                  ...(picked.acp ? { acp: picked.acp } : {}),
+                  cwd: payload.worktreePath,
+                },
+                title: payload.name,
+              });
+              tileIds.push(id);
+            }
+            if (payload.tiles.includes("terminal")) {
+              const tid = openTile({
+                kind: "shell",
+                cwd: payload.worktreePath,
+                sandbox: false,
+                taskSpaceEnv: { ...payload.env },
+              });
+              if (tid) {
+                tileIds.push(tid);
+                const cmds = [
+                  ...payload.setupCommands,
+                  ...(payload.devCommand ? [payload.devCommand] : []),
+                ];
+                if (cmds.length > 0) {
+                  setTimeout(
+                    () => manager?.writeText(tid, `${cmds.join(" && ")}\n`),
+                    350,
+                  );
+                }
+              }
+            }
+            if (payload.tiles.includes("scm")) {
+              const scmId = `t${++seqRef.current}`;
+              run({
+                type: "add",
+                id: scmId,
+                now: Date.now(),
+                scm: { root: payload.worktreePath },
+              });
+              tileIds.push(scmId);
+            }
+            if (payload.tiles.includes("web") && payload.previewUrl) {
+              const webId = openWebTile(payload.previewUrl);
+              if (webId) tileIds.push(webId);
+            }
+            updateSpaces((s) =>
+              createSpace(s, {
+                name: payload.name,
+                icon: "⑂",
+                tileIds,
+                worktreePath: payload.worktreePath,
+                repoRoot: payload.repoRoot,
+                branch: payload.branch,
+                portOffset: payload.portOffset,
+                worktreeId: payload.worktreeId,
+                ...(payload.previewUrl
+                  ? { previewUrl: payload.previewUrl }
+                  : {}),
+              }).state
+            );
+            setTaskSpaceDialogOpen(false);
+          }}
+          onClose={() => setTaskSpaceDialogOpen(false)}
+        />
+      )}
+      {teardownSpaceId && (() => {
+        const sp = spacesState.spaces.find((x) => x.id === teardownSpaceId);
+        if (!sp) return null;
+        return (
+          <TaskSpaceTeardownDialog
+            space={sp}
+            scm={manager?.backend.scm}
+            onRemoved={(id) => {
+              updateSpaces((s) => deleteSpace(s, id));
+              setTeardownSpaceId(null);
+            }}
+            onClose={() => setTeardownSpaceId(null)}
+          />
+        );
+      })()}
       {remoteModalOpen && (
         <RemoteModal
           config={remoteConfig}
@@ -7478,6 +7605,7 @@ export interface ModalOpenState {
   issueLauncherOpen: boolean;
   remoteModalOpen: boolean;
   agentLaunchDialog: boolean;
+  taskSpaceDialogOpen?: boolean;
 }
 
 /** Whether any modal dialog or drawer currently owns keyboard focus in the workspace. */
@@ -7491,6 +7619,6 @@ export function hasAnyModalOpen(s: ModalOpenState): boolean {
     s.taskManagerOpen || s.arenaOpen || s.backupOpen || s.remoteDialogOpen ||
     s.annotatorOpen || s.dictatePromptOpen || s.envModalOpen || s.inboxOpen ||
     s.workflowsOpen || s.voiceModeOpen || s.issueLauncherOpen ||
-    s.remoteModalOpen || s.agentLaunchDialog
+    s.remoteModalOpen || s.agentLaunchDialog || Boolean(s.taskSpaceDialogOpen)
   );
 }

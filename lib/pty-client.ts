@@ -323,6 +323,12 @@ export interface PtySpawnOptions {
   loginBrowser?: boolean;
   /** Whether to auto-inject zero-config OSC 133/7 shell hooks for login shells (default `true`). */
   shellAutoInject?: boolean;
+  /** Strictly allowlisted Task Space port/worktree environment. */
+  taskSpaceEnv?: {
+    QUTTY_PORT_OFFSET: string;
+    QUTTY_WORKTREE_ID: string;
+    PORT: string;
+  };
 }
 
 /** What `spawn` returns. */

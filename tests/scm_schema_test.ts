@@ -45,6 +45,9 @@ Deno.test("scm schema: declared events and methods", () => {
       "stashes",
       "status",
       "tags",
+      "taskSpaceInspect",
+      "taskSpaceProvision",
+      "taskSpaceTeardown",
       "unstage",
       "unwatch",
       "watch",
@@ -87,5 +90,38 @@ Deno.test("scm schema: roots are absolute, kinds and actions are known, stash re
     ok("worktreeRemove", { root: "/r", path: "/w", force: true }),
     { root: "/r", path: "/w", force: true },
   );
+  assertEquals(ok("taskSpaceInspect", { repoRoot: "/r" }), { repoRoot: "/r" });
+  bad("taskSpaceInspect", { repoRoot: "rel" }, ["repoRoot"]);
+  assertEquals(
+    ok("taskSpaceProvision", {
+      repoRoot: "/r",
+      branch: "task/a",
+      portOffset: 10,
+      worktreeId: "task-a-1",
+    }),
+    {
+      repoRoot: "/r",
+      branch: "task/a",
+      portOffset: 10,
+      worktreeId: "task-a-1",
+    },
+  );
+  bad("taskSpaceProvision", {
+    repoRoot: "rel",
+    branch: "task/a",
+    portOffset: 0,
+    worktreeId: "task-a-0",
+  }, ["repoRoot"]);
+  assertEquals(
+    ok("taskSpaceTeardown", {
+      repoRoot: "/r",
+      worktreePath: "/w",
+      force: true,
+    }),
+    { repoRoot: "/r", worktreePath: "/w", force: true },
+  );
+  bad("taskSpaceTeardown", { repoRoot: "/r", worktreePath: "rel" }, [
+    "worktreePath",
+  ]);
   bad("stage", { root: "/r", paths: [""] }, ["paths"]);
 });

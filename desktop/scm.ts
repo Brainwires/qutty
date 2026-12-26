@@ -41,9 +41,19 @@ import {
   objectSchema,
   optBool,
   optInt,
+  optStr,
   str,
   strList,
 } from "./schema.ts";
+import {
+  inspectRepoTaskConfig,
+  provisionTaskSpace,
+  teardownTaskSpace,
+} from "./task-space.ts";
+import type {
+  ProvisionTaskSpaceRequest,
+  TeardownTaskSpaceRequest,
+} from "../lib/workspace/task-space.ts";
 import { type PtyDataEvent, type PtyExitEvent, PtyHost } from "./pty.ts";
 import {
   AUTH_HINT,
@@ -1505,6 +1515,105 @@ const watchIdInput = objectSchema<{ id: string }>((v, issues) => ({
   id: str(v, "id", issues, 32),
 }));
 
+const taskSpaceInspectInput = objectSchema<{
+  repoRoot: string;
+  trustedHashes?: Record<string, string>;
+}>((v, issues) => {
+  const repoRoot = str(v, "repoRoot", issues, MAX_PATH);
+  if (repoRoot && !isAbsolutePath(repoRoot)) {
+    issues.push({ message: "repoRoot must be absolute", path: ["repoRoot"] });
+  }
+  let trustedHashes: Record<string, string> | undefined;
+  if (v.trustedHashes !== undefined) {
+    if (
+      typeof v.trustedHashes !== "object" || v.trustedHashes === null ||
+      Array.isArray(v.trustedHashes)
+    ) {
+      issues.push({
+        message: "trustedHashes must be a map of repoRoot -> sha256",
+        path: ["trustedHashes"],
+      });
+    } else {
+      trustedHashes = {};
+      for (
+        const [k, val] of Object.entries(
+          v.trustedHashes as Record<string, unknown>,
+        ).slice(0, 200)
+      ) {
+        if (typeof val === "string" && /^[0-9a-f]{64}$/.test(val)) {
+          trustedHashes[k.slice(0, MAX_PATH)] = val;
+        }
+      }
+    }
+  }
+  return {
+    repoRoot,
+    ...(trustedHashes ? { trustedHashes } : {}),
+  };
+});
+
+const taskSpaceProvisionInput = objectSchema<ProvisionTaskSpaceRequest>(
+  (v, issues) => {
+    const repoRoot = str(v, "repoRoot", issues, MAX_PATH);
+    if (repoRoot && !isAbsolutePath(repoRoot)) {
+      issues.push({ message: "repoRoot must be absolute", path: ["repoRoot"] });
+    }
+    const branch = str(v, "branch", issues, 255);
+    const createBranch = optBool(v, "createBranch", issues);
+    const worktreePath = optStr(v, "worktreePath", issues, MAX_PATH);
+    if (worktreePath && !isAbsolutePath(worktreePath)) {
+      issues.push({
+        message: "worktreePath must be absolute",
+        path: ["worktreePath"],
+      });
+    }
+    const worktreeFolder = v.worktreeFolder === ""
+      ? ""
+      : optStr(v, "worktreeFolder", issues, MAX_PATH);
+    const portOffset = optInt(v, "portOffset", issues, 0, 65535) ?? 0;
+    const worktreeId = str(v, "worktreeId", issues, 64);
+    const approveCommands = optBool(v, "approveCommands", issues);
+    const expectedTrustHash = optStr(v, "expectedTrustHash", issues, 64);
+    return {
+      repoRoot,
+      branch,
+      ...(createBranch !== undefined ? { createBranch } : {}),
+      ...(worktreePath ? { worktreePath } : {}),
+      ...(worktreeFolder !== undefined ? { worktreeFolder } : {}),
+      portOffset,
+      worktreeId,
+      ...(approveCommands ? { approveCommands } : {}),
+      ...(expectedTrustHash ? { expectedTrustHash } : {}),
+    };
+  },
+);
+
+const taskSpaceTeardownInput = objectSchema<TeardownTaskSpaceRequest>(
+  (v, issues) => {
+    const repoRoot = str(v, "repoRoot", issues, MAX_PATH);
+    if (repoRoot && !isAbsolutePath(repoRoot)) {
+      issues.push({ message: "repoRoot must be absolute", path: ["repoRoot"] });
+    }
+    const worktreePath = str(v, "worktreePath", issues, MAX_PATH);
+    if (worktreePath && !isAbsolutePath(worktreePath)) {
+      issues.push({
+        message: "worktreePath must be absolute",
+        path: ["worktreePath"],
+      });
+    }
+    const branch = optStr(v, "branch", issues, 255);
+    const force = optBool(v, "force", issues);
+    const deleteBranch = optBool(v, "deleteBranch", issues);
+    return {
+      repoRoot,
+      worktreePath,
+      ...(branch ? { branch } : {}),
+      ...(force ? { force } : {}),
+      ...(deleteBranch ? { deleteBranch } : {}),
+    };
+  },
+);
+
 const resolveConflictInput = objectSchema<
   { root: string; path: string; side: ConflictSide }
 >((v, issues) => ({
@@ -1756,6 +1865,27 @@ export default defineDesktopExtension({
         s,
         a: { root: string; path: string; force?: boolean },
       ) => s.worktreeRemove(a)),
+    },
+    taskSpaceInspect: {
+      input: taskSpaceInspectInput,
+      handler: call((
+        _s,
+        a: { repoRoot: string; trustedHashes?: Record<string, string> },
+      ) => inspectRepoTaskConfig(a.repoRoot, a.trustedHashes)),
+    },
+    taskSpaceProvision: {
+      input: taskSpaceProvisionInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: ProvisionTaskSpaceRequest) =>
+        provisionTaskSpace(s, a)
+      ),
+    },
+    taskSpaceTeardown: {
+      input: taskSpaceTeardownInput,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      handler: call((s, a: TeardownTaskSpaceRequest) =>
+        teardownTaskSpace(s, a)
+      ),
     },
     resolveConflict: {
       input: resolveConflictInput,

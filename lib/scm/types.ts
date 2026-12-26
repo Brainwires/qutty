@@ -11,6 +11,13 @@
  */
 
 import type { BlameLine, ForgePr } from "./blame.ts";
+import type {
+  ProvisionTaskSpaceRequest,
+  ProvisionTaskSpaceResult,
+  TaskSpaceRepoInspection,
+  TeardownTaskSpaceRequest,
+  TeardownTaskSpaceResult,
+} from "../workspace/task-space.ts";
 
 /** The four change groups, in the order the tile lists them (VS Code's). */
 export type ScmGroup = "merge" | "staged" | "changes" | "untracked";
@@ -278,6 +285,19 @@ export interface ScmClient {
   worktreeRemove(
     request: { root: string; path: string; force?: boolean },
   ): Promise<WorktreeRemoveResult>;
+  /** Inspect `<repoRoot>/qutty.yaml`, returning parsed config, trust hash, and approval flag. */
+  taskSpaceInspect(request: {
+    repoRoot: string;
+    trustedHashes?: Record<string, string>;
+  }): Promise<TaskSpaceRepoInspection>;
+  /** Provision a worktree-backed Task Space (git worktree + safe symlinks/copies + env/preview). */
+  taskSpaceProvision(
+    request: ProvisionTaskSpaceRequest,
+  ): Promise<ProvisionTaskSpaceResult>;
+  /** Safely tear down a worktree-backed Task Space (checks dirty state unless `force: true`). */
+  taskSpaceTeardown(
+    request: TeardownTaskSpaceRequest,
+  ): Promise<TeardownTaskSpaceResult>;
   /** Resolve a merge conflict by keeping ours, theirs, or both, then stage the file. */
   resolveConflict(
     request: { root: string; path: string; side: ConflictSide },
