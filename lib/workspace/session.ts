@@ -457,8 +457,12 @@ export function snapshotOf(
     v: 1,
     seq,
     // Activity is a "since you looked" hint: it starts clear when the workspace is shown again,
-    // and a program's title comes back only if its replay sets it again.
-    terminals: state.terminals.map(clearSignals),
+    // and a program's title comes back only if its replay sets it again. Ephemeral startup-defer
+    // flags are never persisted either.
+    terminals: state.terminals.map((t) => {
+      const { webDeferred: _wd, ...clean } = clearSignals(t);
+      return clean;
+    }),
     mru: [...state.mru],
     order: [...state.order],
     layout: { ...state.settings.layout },

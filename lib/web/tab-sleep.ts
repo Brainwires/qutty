@@ -43,6 +43,8 @@ export interface SleepingTabSnapshot {
   favicon?: string;
   sleptAt: number;
   savedRssBytes?: number;
+  /** `"restored"` when deferred at startup/session restore (never mounted yet); `"idle"` for Memory Saver. */
+  reason?: "idle" | "restored";
 }
 
 /** Tab inputs evaluated by {@linkcode shouldSleepTab}. */
@@ -260,6 +262,40 @@ export function shouldSleepTab(
     return false;
   }
   return now - tab.lastActiveAt >= config.idleMinutes * 60_000;
+}
+
+/**
+ * Whether a web tile restored from a saved session should stay deferred (unmounted) until
+ * the user activates it, preventing background tabs from autoplaying media or burning RAM at
+ * startup.
+ */
+export function shouldDeferRestoredWebTab(opts: {
+  hasWeb: boolean;
+  focused: boolean;
+  url: string | undefined;
+}): boolean {
+  if (!opts.hasWeb || opts.focused) return false;
+  const url = opts.url?.trim() ?? "";
+  return url.length > 0 && !isLocalPage(url);
+}
+
+/**
+ * Whether a web tile's engine view should be mounted right now.
+ *
+ * - While awake (`!sleeping`), mount whenever the URL is embeddable.
+ * - While sleeping (`sleeping`), only remain mounted when the engine supports native OS
+ *   suspension AND a view is already mounted (`alreadyMounted`). A tab deferred at startup has
+ *   never been mounted and must not create a web view until woken.
+ */
+export function shouldMountWebView(opts: {
+  embeddable: boolean;
+  sleeping: boolean;
+  nativeSuspend: boolean;
+  alreadyMounted: boolean;
+}): boolean {
+  if (!opts.embeddable) return false;
+  if (!opts.sleeping) return true;
+  return opts.nativeSuspend && opts.alreadyMounted;
 }
 
 /**

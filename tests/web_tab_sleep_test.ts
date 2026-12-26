@@ -11,6 +11,8 @@ import {
   registerWebTabRuntime,
   sanitizeTabSleepConfig,
   saveTabSleepConfig,
+  shouldDeferRestoredWebTab,
+  shouldMountWebView,
   shouldSleepTab,
   summarizeTabMemory,
   type TabGroupMeta,
@@ -300,4 +302,119 @@ Deno.test("web tab runtime registry: registers, notifies listeners, and unregist
     unregisterWebTabRuntime("test-sleep-tab");
     off();
   }
+});
+
+Deno.test("shouldDeferRestoredWebTab: defers only unfocused non-local web tiles on restore", () => {
+  // Unfocused external web tabs (e.g. YouTube) must defer so they never autoplay at startup.
+  assertEquals(
+    shouldDeferRestoredWebTab({
+      hasWeb: true,
+      focused: false,
+      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    }),
+    true,
+  );
+  // Focused web tile loads normally.
+  assertEquals(
+    shouldDeferRestoredWebTab({
+      hasWeb: true,
+      focused: true,
+      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    }),
+    false,
+  );
+  // Non-web tiles and local internal pages are never deferred.
+  assertEquals(
+    shouldDeferRestoredWebTab({
+      hasWeb: false,
+      focused: false,
+      url: "https://example.com",
+    }),
+    false,
+  );
+  assertEquals(
+    shouldDeferRestoredWebTab({
+      hasWeb: true,
+      focused: false,
+      url: "app://start",
+    }),
+    false,
+  );
+  assertEquals(
+    shouldDeferRestoredWebTab({
+      hasWeb: true,
+      focused: false,
+      url: "app://history",
+    }),
+    false,
+  );
+  assertEquals(
+    shouldDeferRestoredWebTab({
+      hasWeb: true,
+      focused: false,
+      url: "about:blank",
+    }),
+    false,
+  );
+  assertEquals(
+    shouldDeferRestoredWebTab({
+      hasWeb: true,
+      focused: false,
+      url: "   ",
+    }),
+    false,
+  );
+});
+
+Deno.test("shouldMountWebView: never mounts a sleeping/deferred tab that has not been mounted yet", () => {
+  // Deferred restored tab on macOS (nativeSuspend=true, alreadyMounted=false): MUST NOT mount!
+  assertEquals(
+    shouldMountWebView({
+      embeddable: true,
+      sleeping: true,
+      nativeSuspend: true,
+      alreadyMounted: false,
+    }),
+    false,
+  );
+  // Live tab suspended via Memory Saver on macOS (alreadyMounted=true): stays mounted & suspended.
+  assertEquals(
+    shouldMountWebView({
+      embeddable: true,
+      sleeping: true,
+      nativeSuspend: true,
+      alreadyMounted: true,
+    }),
+    true,
+  );
+  // Live tab put to sleep without nativeSuspend: unmounts to free RAM.
+  assertEquals(
+    shouldMountWebView({
+      embeddable: true,
+      sleeping: true,
+      nativeSuspend: false,
+      alreadyMounted: true,
+    }),
+    false,
+  );
+  // Awake embeddable tab mounts normally.
+  assertEquals(
+    shouldMountWebView({
+      embeddable: true,
+      sleeping: false,
+      nativeSuspend: true,
+      alreadyMounted: false,
+    }),
+    true,
+  );
+  // Non-embeddable page never mounts.
+  assertEquals(
+    shouldMountWebView({
+      embeddable: false,
+      sleeping: false,
+      nativeSuspend: true,
+      alreadyMounted: false,
+    }),
+    false,
+  );
 });

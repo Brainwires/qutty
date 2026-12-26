@@ -73,6 +73,7 @@ import {
   sanitizeAcpProviders,
 } from "../agent/acp-registry.ts";
 import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
+import { shouldDeferRestoredWebTab } from "../web/tab-sleep.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
 import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
@@ -305,6 +306,11 @@ export interface TerminalEntry extends TileSignals {
   sandbox?: boolean;
   /** Set for a web tile: the page it shows (lib/web/). Its title is the page's, else the host. */
   web?: WebPage;
+  /**
+   * Ephemeral runtime flag: this web tile was restored unfocused at startup/reopen and stays
+   * unmounted (no media autoplay or renderer RAM) until the user activates it. Never persisted.
+   */
+  webDeferred?: boolean;
   /**
    * Set for an agent tile (app/agent-tile.tsx): a coding agent's chat, no PTY. Its title is the
    * agent's hub name.
@@ -1151,22 +1157,33 @@ function withFocus(
     cycle: keepCycle ? state.cycle : null,
     terminals: state.terminals.map((t) =>
       t.id === id
-        ? (t.lastUsedAt === now && !hasLatched(t) ? t : seen(t, now))
+        ? (t.lastUsedAt === now && !hasLatched(t, keepCycle)
+          ? t
+          : seen(t, now, keepCycle))
         : t
     ),
   };
 }
 
 /** Whether `t` carries a signal focusing it clears. */
-function hasLatched(t: TerminalEntry): boolean {
+function hasLatched(t: TerminalEntry, keepCycle = false): boolean {
   return t.activity || t.bell === true || t.failed === true ||
-    t.doneAt !== undefined;
+    t.doneAt !== undefined || (!keepCycle && t.webDeferred === true);
 }
 
 /** `t` looked at, at `now`: used then, its latched signals clear (a running command stays). */
-function seen(t: TerminalEntry, now: number): TerminalEntry {
-  const { bell: _b, failed: _f, doneAt: _d, ...rest } = t;
-  return { ...rest, lastUsedAt: now, activity: false };
+function seen(
+  t: TerminalEntry,
+  now: number,
+  keepCycle = false,
+): TerminalEntry {
+  const { bell: _b, failed: _f, doneAt: _d, webDeferred, ...rest } = t;
+  return {
+    ...rest,
+    ...(keepCycle && webDeferred ? { webDeferred: true } : {}),
+    lastUsedAt: now,
+    activity: false,
+  };
 }
 
 /** A command in tile `id` ended with `exitCode`: failed or done when it was not looked at. */
@@ -1838,8 +1855,18 @@ function reduceCore(
       const next = withFocus(state, id, action.now, true);
       return { ...next, cycle: { order: cycle.order, index } };
     }
-    case "endCycle":
-      return state.cycle === null ? state : { ...state, cycle: null };
+    case "endCycle": {
+      if (state.cycle === null) return state;
+      const focused = state.focusedId;
+      const terminals = focused
+        ? state.terminals.map((t) => {
+          if (t.id !== focused || !t.webDeferred) return t;
+          const { webDeferred: _wd, ...rest } = t;
+          return rest;
+        })
+        : state.terminals;
+      return { ...state, cycle: null, terminals };
+    }
     case "exited":
       return updateTerminal(state, action.id, {
         running: undefined,
@@ -1944,9 +1971,11 @@ function reduceCore(
       }
       return {
         ...state,
-        terminals: state.terminals.map((t) =>
-          t.id === action.id ? { ...t, web: page, title: webTitle(page) } : t
-        ),
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id) return t;
+          const { webDeferred: _wd, ...rest } = t;
+          return { ...rest, web: page, title: webTitle(page) };
+        }),
       };
     }
     case "chatMeta": {
@@ -2294,24 +2323,36 @@ function reduceCore(
       // Its groups, checked against its tiles (a tile naming an unknown group leaves it).
       const grouped = sanitizeGroups(
         action.groups,
-        action.terminals.map(({ minimized, ...t }) =>
+        action.terminals.map(({ minimized, webDeferred: _wd, ...t }) =>
           minimized === true ? { ...t, minimized: true } : t
         ),
       );
-      const terminals = grouped.terminals;
+      const baseTerminals = grouped.terminals;
       // The shown tiles first, then the minimized ones (each in its own MRU order).
-      const min = minimizedIds(terminals);
+      const min = minimizedIds(baseTerminals);
       const known = action.mru.filter((id) => ids.has(id));
       const mru = [
         ...known.filter((id) => !min.has(id)),
         ...known.filter((id) => min.has(id)),
       ];
+      const focusedId = shownFocus(baseTerminals, mru);
+      // Defer unfocused non-local web tiles so reopening a session never spawns background
+      // web views or autoplays multiple videos on top of each other at startup.
+      const terminals = baseTerminals.map((t) =>
+        shouldDeferRestoredWebTab({
+            hasWeb: t.web !== undefined,
+            focused: t.id === focusedId,
+            url: t.web?.url,
+          })
+          ? { ...t, webDeferred: true }
+          : t
+      );
       return {
         ...state,
         terminals,
         mru,
         order: sanitizeOrder(action.order, mru),
-        focusedId: shownFocus(terminals, mru),
+        focusedId,
         groups: grouped.groups,
         cycle: null,
         view: action.view ?? state.view,

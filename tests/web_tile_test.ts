@@ -420,3 +420,103 @@ Deno.test("addressToUrl: with search on, words that are not an address become a 
   assertEquals(addressToUrl("deno"), null);
   assertEquals(addressToUrl("   ", { search: true }), null);
 });
+
+Deno.test("web: session restore defers unfocused web tiles until focused, never persists webDeferred", () => {
+  const now = 1_700_000_000_000;
+  // Build a workspace with 3 YouTube tabs + 1 local app://start tab + 1 focused terminal.
+  let s = initialState();
+  s = reduce(s, {
+    type: "add",
+    id: "t1",
+    web: { url: "https://www.youtube.com/watch?v=aaa", title: "Video A" },
+    now,
+  });
+  s = reduce(s, {
+    type: "add",
+    id: "t2",
+    web: { url: "https://www.youtube.com/watch?v=bbb", title: "Video B" },
+    now: now + 1,
+  });
+  s = reduce(s, {
+    type: "add",
+    id: "t3",
+    web: { url: "app://start", title: "New Tab" },
+    now: now + 2,
+  });
+  s = reduce(s, { type: "add", id: "t4", title: "zsh", now: now + 3 });
+
+  const snap = snapshotOf(s, 4, () => ({
+    ptyId: "p4",
+    profile: { kind: "shell" },
+  }));
+  const plan = planRestore(snap, [])!;
+  const restored = reduce(initialState(), {
+    type: "restore",
+    terminals: plan.terminals,
+    mru: plan.mru,
+    previousPattern: null,
+  });
+
+  // t4 (terminal) is focused; both external YouTube tabs are deferred, local app://start is not.
+  assertEquals(restored.focusedId, "t4");
+  assertEquals(
+    restored.terminals.map((t) => [t.id, Boolean(t.webDeferred)]),
+    [
+      ["t1", true],
+      ["t2", true],
+      ["t3", false],
+      ["t4", false],
+    ],
+  );
+
+  // Saving a snapshot while tiles are still deferred must NEVER persist webDeferred.
+  const resaved = snapshotOf(restored, 4, () => ({
+    ptyId: null,
+    profile: { kind: "shell" },
+  }));
+  assertEquals(
+    resaved.terminals.some((t) => "webDeferred" in t),
+    false,
+  );
+
+  // Cycling past a deferred tab (Ctrl+Tab preview) keeps webDeferred intact until endCycle.
+  const cycling = reduce(restored, { type: "cycle", dir: 1, now: now + 10 });
+  assertEquals(
+    cycling.terminals.find((t) => t.id === "t2")?.webDeferred,
+    true,
+  );
+  const committed = reduce(cycling, { type: "endCycle" });
+  assertEquals(
+    committed.terminals.find((t) => t.id === committed.focusedId)?.webDeferred,
+    undefined,
+  );
+
+  // Focusing a deferred web tile directly clears its webDeferred flag.
+  const focused = reduce(restored, { type: "focus", id: "t1", now: now + 20 });
+  assertEquals(
+    focused.terminals.find((t) => t.id === "t1")?.webDeferred,
+    undefined,
+  );
+  assertEquals(
+    focused.terminals.find((t) => t.id === "t2")?.webDeferred,
+    true,
+  );
+
+  // When a web tile IS the focused tile on restore, only unfocused web tiles are deferred.
+  const restoredWebFocused = reduce(initialState(), {
+    type: "restore",
+    terminals: plan.terminals,
+    mru: ["t2", "t1", "t3", "t4"],
+    previousPattern: null,
+  });
+  assertEquals(restoredWebFocused.focusedId, "t2");
+  assertEquals(
+    restoredWebFocused.terminals.map((t) => [t.id, Boolean(t.webDeferred)]),
+    [
+      ["t1", true],
+      ["t2", false],
+      ["t3", false],
+      ["t4", false],
+    ],
+  );
+});
