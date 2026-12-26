@@ -6984,7 +6984,7 @@ html[data-floating-menu] .menu,
   z-index: 905;
   min-width: calc(200px * var(--ui-scale));
   max-width: calc(340px * var(--ui-scale));
-  max-height: min(calc(100vh - 12px), calc(560px * var(--ui-scale)));
+  max-height: calc(100vh - 16px);
   overflow-y: auto;
 }
 .web-menu-item {
