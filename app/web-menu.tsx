@@ -50,6 +50,8 @@ export type MenuEntry =
     icon?: ReactNode;
     /** Right-aligned, quieter text (a shortcut, a host). */
     hint?: string;
+    /** Toggle checkmark state (`true`: checked, `false`: unchecked toggle). */
+    checked?: boolean;
     disabled?: boolean;
     danger?: boolean;
     title?: string;
@@ -82,7 +84,7 @@ export interface PopupMenuProps {
   onItemPointerDown?(id: string, e: PointerEvent): void;
 }
 
-const ITEM = "[role=menuitem]";
+const ITEM = "[role=menuitem], [role=menuitemcheckbox]";
 
 /** Monotonic menu open sequence id (prevents stale close/dismiss races). */
 let nextPopupOpenId = 0;
@@ -456,18 +458,22 @@ function MenuLevel(props: {
           return <div class="menu-heading" key={`h${i}`}>{entry.label}</div>;
         }
         const sub = entry.kind === "submenu";
+        const isCheck = !sub && typeof entry.checked === "boolean";
         return (
           <button
             type="button"
-            role="menuitem"
+            role={isCheck ? "menuitemcheckbox" : "menuitem"}
             key={entry.id}
             data-id={entry.id}
             data-testid="web-menu-item"
+            aria-checked={isCheck ? entry.checked : undefined}
             aria-haspopup={sub ? "menu" : undefined}
             aria-expanded={sub ? props.openId === entry.id : undefined}
             class={`menu-item web-menu-item${
               sub && props.openId === entry.id ? " is-open" : ""
-            }${!sub && entry.danger ? " is-danger" : ""}`}
+            }${!sub && entry.danger ? " is-danger" : ""}${
+              isCheck && entry.checked ? " is-checked" : ""
+            }`}
             disabled={!sub && entry.disabled}
             title={!sub ? entry.title : undefined}
             onPointerEnter={(e) => {
@@ -503,6 +509,14 @@ function MenuLevel(props: {
           >
             {entry.icon && <span class="web-menu-icon">{entry.icon}</span>}
             <span class="menu-label">{entry.label}</span>
+            {isCheck && (
+              <span
+                class={`web-menu-check${entry.checked ? " is-on" : ""}`}
+                aria-hidden="true"
+              >
+                {entry.checked ? <WebIcon name="check" size={12} /> : null}
+              </span>
+            )}
             {!sub && entry.hint && (
               <span class="web-menu-hint">{entry.hint}</span>
             )}

@@ -106,6 +106,11 @@ import {
   usesPageFirstContextMenuShim,
 } from "./context-menu-shim.ts";
 import {
+  buildVideoHitTestScript,
+  parseVideoHitTestResult,
+  type WebContextMenuVideo,
+} from "./video-context.ts";
+import {
   usesWkWebViewCompatShim,
   WKWEBVIEW_COMPAT_INSTALL_SCRIPT,
 } from "./wkwebview-compat.ts";
@@ -691,7 +696,7 @@ class NativeView implements WebViewHandle {
           activeMatch: e.activeMatch,
         })),
       raw.on("context-menu", (e) => {
-        const payload = {
+        const payload: WebViewEventMap["context-menu"] = {
           x: e.x,
           y: e.y,
           isEditable: e.isEditable === true,
@@ -701,6 +706,10 @@ class NativeView implements WebViewHandle {
         };
         if (usesPageFirstContextMenuShim(this.#shared.caps)) {
           void this.#onPageFirstContextMenu(payload);
+          return;
+        }
+        if (this.#shared.caps.evaluate) {
+          void this.#onContextMenuWithVideoHitTest(payload);
           return;
         }
         this.#emit("context-menu", payload);
@@ -1376,10 +1385,39 @@ class NativeView implements WebViewHandle {
     void this.#raw.evaluate(WKWEBVIEW_COMPAT_INSTALL_SCRIPT).catch(() => {});
   }
 
+  /** Probe whether a `<video>` element sits under `(x, y)` in CSS viewport coordinates. */
+  async #hitTestVideoAt(
+    x: number,
+    y: number,
+    seq: number,
+  ): Promise<WebContextMenuVideo | undefined> {
+    if (this.#isClosed || !this.#shared.caps.evaluate) return undefined;
+    try {
+      const raw = await this.#raw.evaluate(
+        buildVideoHitTestScript(x, y, `v${seq}`),
+      );
+      if (this.#isClosed || seq !== this.#ctxSeq) return undefined;
+      return parseVideoHitTestResult(raw);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** On non-WKWebView engines with `evaluate`, enrich `context-menu` with `<video>` metadata. */
+  async #onContextMenuWithVideoHitTest(
+    payload: WebViewEventMap["context-menu"],
+  ): Promise<void> {
+    const seq = ++this.#ctxSeq;
+    const video = await this.#hitTestVideoAt(payload.x, payload.y, seq);
+    if (this.#isClosed || seq !== this.#ctxSeq) return;
+    this.#emit("context-menu", video ? { ...payload, video } : payload);
+  }
+
   /**
    * On macOS WKWebView (`contextMenu: "native"` + isolated-world bubble shim), check whether the
    * page itself handled `contextmenu` (e.g. YouTube 1st right-click, Google Docs, Figma) before
-   * opening Qutty's browser context menu.
+   * opening Qutty's browser context menu, and enrich with `<video>` metadata when right-clicking a
+   * video.
    */
   async #onPageFirstContextMenu(
     payload: WebViewEventMap["context-menu"],
@@ -1395,7 +1433,11 @@ class NativeView implements WebViewHandle {
         this.#ensureContextMenuShim();
       }
       if (verdict.handled) return;
-      this.#emit("context-menu", payload);
+      const hitX = verdict.clientX ?? payload.x;
+      const hitY = verdict.clientY ?? payload.y;
+      const video = await this.#hitTestVideoAt(hitX, hitY, seq);
+      if (this.#isClosed || seq !== this.#ctxSeq) return;
+      this.#emit("context-menu", video ? { ...payload, video } : payload);
     } catch {
       if (this.#isClosed || seq !== this.#ctxSeq) return;
       this.#emit("context-menu", payload);

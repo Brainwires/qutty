@@ -1164,6 +1164,8 @@ Deno.test("native: the browser features pass through when the runtime has them",
     isEditable: false,
     mediaType: "image",
   });
+  await Promise.resolve();
+  await Promise.resolve();
   assertEquals(found, [{ matches: 3, activeMatch: 1 }]);
   assertEquals(menus, [{
     x: 4,

@@ -270,6 +270,10 @@ export default {
       // a Coding tile's "Export conversation…" (`saveFile` from denext/mobile, lib/pty-client.ts
       // `saveText`): the runtime writes the file the user picked.
       dialogs: true,
+      // Native OS clipboard (text, HTML, and PNG images via `writeClipboard` from `denext/mobile`)
+      // so "Copy Video Frame" and other menu-triggered image copies work cleanly without WebView
+      // user-gesture restrictions. Bakes zero extra Deno permissions.
+      clipboard: true,
       // Signed in-app updates & Desktop UI OTA overlays (`denext/updates` + `desktop.update`).
       updates: true,
     },
