@@ -285,7 +285,7 @@ Deno.test("sanitizeLinks and editorChoice", () => {
     editor: "zed",
     command: "xy",
     web: "tile",
-    home: "qutty:start",
+    home: "app://start",
     bookmarksBar: true,
     notifyDownloads: true,
     search: "google",

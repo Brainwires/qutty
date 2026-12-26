@@ -405,7 +405,7 @@ Deno.test("settings: links default to auto, sanitise, reduce and persist", () =>
     editor: "auto",
     command: "",
     web: "tile",
-    home: "qutty:start",
+    home: "app://start",
     bookmarksBar: true,
     notifyDownloads: true,
     search: "google",

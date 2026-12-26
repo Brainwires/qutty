@@ -619,6 +619,94 @@ suite("web browser", (test) => {
     });
   });
 
+  test("closing a web tile saves its full tab history in History dialog and restoring restores Back/Forward + app://history", async (app) => {
+    await withPages(async (pages) => {
+      const { web, a, b } = await openAThenB(app, pages);
+      // Close the web tile after visiting A -> B
+      await app.click(`${tileSel(web)} [data-testid=tile-close]`);
+      await waitFor(
+        async () => !(await app.exists(tileSel(web))),
+        2000,
+        "closed web tile gone",
+      );
+
+      // Open a fresh web tile and pull up the History dialog -> Recently closed tabs
+      const { web: fresh } = await openPageA(app, pages);
+      await app.click(`${webBarSel(fresh)} [data-testid=web-tools]`);
+      await waitFor(
+        () => app.exists("[data-testid=web-tools-menu]"),
+        2000,
+        "browser menu",
+      );
+      await app.click(
+        '[data-testid=web-tools-menu] [data-testid=web-menu-item][data-id="history"]',
+      );
+      await waitFor(
+        () => app.exists("[data-testid=history-closed-tab]"),
+        2000,
+        "recently closed tab listed in History dialog",
+      );
+      assertStringIncludes(
+        await textOf(app, "[data-testid=history-closed-count]"),
+        "2 pages",
+      );
+      // Expand the closed tab to inspect its saved history list
+      await app.click("[data-testid=history-closed-expand]");
+      await waitFor(
+        () => app.exists("[data-testid=history-closed-trail]"),
+        2000,
+        "closed tab trail expanded",
+      );
+      const trailUrls = await app.eval(() =>
+        [...document.querySelectorAll<HTMLElement>(
+          "[data-testid=history-closed-trail-entry]",
+        )].map((el) => el.dataset.url)
+      );
+      assertEquals(trailUrls, [a, b]);
+
+      // Restore the closed tab -> opens at B with Back enabled to go back to A!
+      const beforeIds = (await app.tiles()).map((t) => t.id);
+      await app.click("[data-testid=history-closed-tab] .history-closed-row");
+      const restored = await waitFor(
+        async () =>
+          (await app.tiles()).map((t) => t.id).find((id) =>
+            !beforeIds.includes(id)
+          ) ?? null,
+        3000,
+        "restored web tile opened",
+      );
+      await shows(app, pages, restored, b);
+      // Click Back -> goes back to A from restored tab history!
+      await app.click(`${webBarSel(restored)} [data-testid=web-back]`);
+      await shows(app, pages, restored, a);
+      // Click Forward -> returns to B!
+      await app.click(`${webBarSel(restored)} [data-testid=web-forward]`);
+      await shows(app, pages, restored, b);
+
+      // Navigate to `app://history` in the address bar -> renders full chronological History page
+      await goTo(app, restored, "app://history");
+      await waitFor(
+        () => app.exists(`${tileSel(restored)} [data-testid=app-history-page]`),
+        2000,
+        "app://history page rendered",
+      );
+      assertEquals(
+        await app.attr(
+          `${webBarSel(restored)} [data-testid=web-security]`,
+          "data-security-state",
+        ),
+        "app",
+      );
+      // Switch to By group view
+      await app.click("[data-testid=ah-tab-group]");
+      await waitFor(
+        () => app.exists("[data-testid=ah-group-card]"),
+        2000,
+        "By group view rendered",
+      );
+    });
+  });
+
   test("a private window records no history", async (app) => {
     await withPages(async (pages) => {
       const peer = await app.openPeer("private=ws-e2e01");

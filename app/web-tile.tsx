@@ -107,16 +107,24 @@ import {
   sitePopupPolicy,
 } from "../lib/web/site-permissions.ts";
 import {
+  canGoBack as trailCanGoBack,
+  canGoForward as trailCanGoForward,
   followUrl,
+  historyTitleAt,
+  jumpToIndex,
+  pushUrl,
+  setEntryTitle,
   startHistory,
   type WebHistory,
 } from "../lib/web/history.ts";
+import type { ClosedWebTab } from "../lib/web/closed-tabs.ts";
 import { recordVisit, titleVisit } from "../lib/web/visits.ts";
 import { ownSiteZoom, setSiteZoom, stepZoom } from "../lib/web/zoom.ts";
 import { pageZoom, stepTileZoom } from "../lib/workspace/tile-zoom.ts";
 import type { WebKeyCommand } from "../lib/workspace/keys.ts";
 import {
   faviconStore,
+  openWebDialog,
   recording,
   sitePermissionsStore,
   visitsStore,
@@ -127,6 +135,7 @@ import type { BlockingMode } from "../lib/blocking/lists.ts";
 import { type BlockingState, useTileBlocking } from "./content-blocking.ts";
 import type { SearchOffer } from "../lib/web/visits.ts";
 import { StartPage } from "./start-page.tsx";
+import { AppHistoryPage } from "./app-history-page.tsx";
 import { ReaderView } from "./reader-view.tsx";
 import { SourceView } from "./source-view.tsx";
 import {
@@ -150,11 +159,17 @@ import {
 } from "../lib/web/overlays.ts";
 import {
   addressToUrl,
+  BLANK_PAGE,
+  HISTORY_PAGE,
   hostLabel,
+  isHistoryPage,
   isLocalPage,
   isStartPage,
+  normalizeAppUrl,
+  parseAppDialogUrl,
   START_PAGE,
   type WebPage,
+  webTitle,
 } from "../lib/web/url.ts";
 import {
   httpsOnlyHostKey,
@@ -296,6 +311,10 @@ export interface WebTileHooks {
   designModeTargets?: readonly DesignModeTarget[];
   /** Workspace MRU tile order used to default Design Mode to the most recent Coding tile. */
   designModeMru?: readonly string[];
+  /** Storage partition for this window's web tiles (used by `app://history` clear browsing data). */
+  partition?: string;
+  /** Restore a recently closed web tile with its entire saved back/forward history stack. */
+  restoreClosedTab?(tab: ClosedWebTab, jumpIndex?: number): void;
   /** Deliver a Design Mode prompt (and optional cropped element PNG data URL) to `targetId`. */
   sendDesignModeToTile?(
     targetId: string,
@@ -330,6 +349,12 @@ export interface WebTileView {
   blank: boolean;
   /** The tile shows the Qutty start page (`START_PAGE`): drawn here (app/start-page.tsx). */
   startPage: boolean;
+  /** The tile shows the full chronological History page (`app://history`). */
+  historyPage: boolean;
+  /** Storage partition for this window's web tiles. */
+  partition?: string;
+  /** Restore a recently closed web tile with its full saved back/forward history stack. */
+  restoreClosedTab?(tab: ClosedWebTab, jumpIndex?: number): void;
   /** The default search engine, for the address field's first suggestion and the start page. */
   search: SearchOffer;
   /** Open a private window (absent: none can be opened here). */
@@ -515,6 +540,9 @@ export interface WebTileView {
   /** The pages Back and Forward go to, nearest first. */
   backList: string[];
   forwardList: string[];
+  /** Rich Back/Forward menu entries (URL + saved title), nearest first. */
+  backEntries: { url: string; title: string }[];
+  forwardEntries: { url: string; title: string }[];
   /** Go `n` steps through the history (negative: back). */
   goBy(n: number): void;
   /** Copy text to the clipboard. */
@@ -1184,11 +1212,23 @@ export function useWebTile(
   const promptsRef = useRef(prompts);
   promptsRef.current = prompts;
   // The tile's own copy of the view's back/forward list (the native view keeps its own and
-  // tells only whether it can go back): what the Back and Forward menus list.
+  // tells only whether it can go back): what the Back and Forward menus list, and what gets
+  // saved on close & restored on reopen so Back/Forward work across the full restored stack.
   const [trail, setTrail] = useState<WebHistory>(() =>
-    startHistory(page?.url ?? "")
+    page?.history ?? startHistory(page?.url ?? "", page?.title)
   );
+  const trailRef = useRef(trail);
+  trailRef.current = trail;
   const stepRef = useRef(0);
+  // Pending jump into restored/non-native history (`goBy`): preserves forward entries on `url`.
+  const trailJumpRef = useRef<number | null>(null);
+  // On first mount of a restored tab, absorb redirect URL updates without dropping forward stack.
+  const initialRestoredMountRef = useRef(
+    Boolean(page?.history && page.history.entries.length > 1),
+  );
+  // How many back/forward steps the currently mounted web view itself has natively.
+  const nativeBackRef = useRef(0);
+  const nativeFwdRef = useRef(0);
   const urlRef = useRef(page?.url ?? "");
   const sharedZoom = hooks?.sharedZoom ?? null;
   const sharedRef = useRef(sharedZoom);
@@ -1228,13 +1268,20 @@ export function useWebTile(
       if (!live) return void v.close();
       viewRef.current = v;
       setMountedView(v);
+      nativeBackRef.current = 0;
+      nativeFwdRef.current = 0;
       hooksRef.current?.onView?.(id, v);
-      const report = (patch: Partial<WebPage>) => {
+      const report = (
+        patch: Partial<WebPage>,
+        historyOverride?: WebHistory,
+      ) => {
+        const hist = historyOverride ?? trailRef.current;
         void v.state().then((s) =>
           hooksRef.current?.onPage(id, {
             url: s.url,
             ...(s.title ? { title: s.title } : {}),
             ...patch,
+            history: hist,
           })
         );
       };
@@ -1246,13 +1293,57 @@ export function useWebTile(
             canGoBack: e.canGoBack,
             canGoForward: e.canGoForward,
           }));
-          report({ url: e.url });
           urlRef.current = e.url;
           closeReader();
           if (designModeRef.current.kind !== "off") cancelDesignMode();
-          const step = stepRef.current;
-          stepRef.current = step === 0 ? 0 : step - Math.sign(step);
-          setTrail((t) => followUrl(t, e.url, Math.sign(step)));
+          let nextTrail = trailRef.current;
+          if (trailJumpRef.current !== null) {
+            const idx = trailJumpRef.current;
+            trailJumpRef.current = null;
+            const jumped = jumpToIndex(nextTrail, idx);
+            const entries = [...jumped.entries];
+            if (idx >= 0 && idx < entries.length) entries[idx] = e.url;
+            nextTrail = {
+              entries,
+              index: jumped.index,
+              ...(jumped.titles ? { titles: jumped.titles } : {}),
+            };
+            nativeBackRef.current = 0;
+            nativeFwdRef.current = 0;
+          } else if (initialRestoredMountRef.current) {
+            initialRestoredMountRef.current = false;
+            const entries = [...nextTrail.entries];
+            if (nextTrail.index >= 0 && nextTrail.index < entries.length) {
+              entries[nextTrail.index] = e.url;
+            }
+            nextTrail = {
+              entries,
+              index: nextTrail.index,
+              ...(nextTrail.titles ? { titles: nextTrail.titles } : {}),
+            };
+          } else if (stepRef.current !== 0) {
+            const step = stepRef.current;
+            const dir = Math.sign(step);
+            stepRef.current = step - dir;
+            if (dir < 0) {
+              nativeBackRef.current = Math.max(0, nativeBackRef.current - 1);
+              nativeFwdRef.current += 1;
+            } else {
+              nativeFwdRef.current = Math.max(0, nativeFwdRef.current - 1);
+              nativeBackRef.current += 1;
+            }
+            nextTrail = followUrl(nextTrail, e.url, dir);
+          } else {
+            const prevUrl = nextTrail.entries[nextTrail.index];
+            nextTrail = pushUrl(nextTrail, e.url);
+            if (prevUrl && prevUrl !== e.url) {
+              nativeBackRef.current += 1;
+              nativeFwdRef.current = 0;
+            }
+          }
+          trailRef.current = nextTrail;
+          setTrail(nextTrail);
+          report({ url: e.url }, nextTrail);
           // A site's zoom comes back with it.
           applyZoom(zoomOf(e.url), false);
         }),
@@ -1382,13 +1473,20 @@ export function useWebTile(
           if (live) setExtOverlay((cur) => applyExtensionEvent(cur, ev));
         }),
         v.on("title", (e) => {
-          report({});
           if (e.title) {
+            const nextTrail = setEntryTitle(trailRef.current, e.title);
+            if (nextTrail !== trailRef.current) {
+              trailRef.current = nextTrail;
+              setTrail(nextTrail);
+            }
+            report({ title: e.title }, nextTrail);
             recordIf(
               recording.history,
               visitsStore,
               (h) => titleVisit(h, urlRef.current, e.title),
             );
+          } else {
+            report({});
           }
         }),
         v.on("find-result", (e) =>
@@ -1667,18 +1765,39 @@ export function useWebTile(
     setUnresponsive(false);
     pendingUpgradeRef.current = null;
     const text = input.trim();
-    if (isLocalPage(text)) {
-      // The start page or the blank page (Home, the address field): drawn here, so a mounted
-      // view closes (the mount effect follows `embeddable`).
+    const dialogKind = parseAppDialogUrl(text);
+    if (dialogKind) {
+      openWebDialog({ kind: dialogKind });
+      return true;
+    }
+    const normalizedLocal = normalizeAppUrl(text) ??
+      (isLocalPage(text) ? text : null);
+    if (normalizedLocal) {
+      // Built-in local page (`app://start`, `app://history`, `about:blank`): drawn here, so a
+      // mounted view closes (the mount effect follows `embeddable`).
+      initialRestoredMountRef.current = false;
+      nativeBackRef.current = 0;
+      nativeFwdRef.current = 0;
+      const nextTrail = pushUrl(
+        trailRef.current,
+        normalizedLocal,
+        webTitle({ url: normalizedLocal }),
+      );
+      trailRef.current = nextTrail;
+      setTrail(nextTrail);
+      urlRef.current = normalizedLocal;
       setFailed("");
-      setTarget(text);
+      setTarget(normalizedLocal);
       setView({
-        url: text,
+        url: normalizedLocal,
         load: "complete",
         canGoBack: false,
         canGoForward: false,
       });
-      hooksRef.current?.onPage(id, { url: text });
+      hooksRef.current?.onPage(id, {
+        url: normalizedLocal,
+        history: nextTrail,
+      });
       return true;
     }
     // Words that are not an address search with the default engine (Settings → Browser). With
@@ -1708,6 +1827,7 @@ export function useWebTile(
         httpUrl: upgraded.upgradedFrom,
       };
     }
+    initialRestoredMountRef.current = false;
     const v = viewRef.current;
     if (v && engine?.canEmbed(url)) {
       // It refuses only a URL that is not http(s), which `addressToUrl` never returns.
@@ -1717,10 +1837,14 @@ export function useWebTile(
     } else {
       // A page the engine cannot show (or the first one it can after one it could not): the
       // view is (re)mounted, or the card offers the default browser.
+      const nextTrail = pushUrl(trailRef.current, url);
+      trailRef.current = nextTrail;
+      setTrail(nextTrail);
+      urlRef.current = url;
       setFailed("");
       setTarget(url);
       setView({ url, load: "loading", canGoBack: false, canGoForward: false });
-      hooksRef.current?.onPage(id, { url });
+      hooksRef.current?.onPage(id, { url, history: nextTrail });
     }
     return true;
   }, [engine, id]);
@@ -1738,16 +1862,88 @@ export function useWebTile(
   }, [engine, applyZoom, sharedZoom]);
 
   const goBy = useCallback((n: number) => {
-    const v = viewRef.current;
-    if (!v || n === 0) return;
+    if (n === 0) return;
     closeReader();
-    stepRef.current = n;
-    void (async () => {
-      for (let i = 0; i < Math.abs(n); i++) {
-        await (n < 0 ? v.back() : v.forward()).catch(() => {});
-      }
-    })();
-  }, []);
+    const curTrail = trailRef.current;
+    const targetIdx = Math.max(
+      0,
+      Math.min(curTrail.entries.length - 1, curTrail.index + n),
+    );
+    const v = viewRef.current;
+    if (targetIdx === curTrail.index) {
+      // Fallback to native view history if the view has steps beyond our tracked trail.
+      if (!v) return;
+      stepRef.current = n;
+      void (async () => {
+        for (let i = 0; i < Math.abs(n); i++) {
+          await (n < 0 ? v.back() : v.forward()).catch(() => {});
+        }
+      })();
+      return;
+    }
+    const targetUrl = curTrail.entries[targetIdx];
+    const canStepNatively = Boolean(
+      v && !isLocalPage(targetUrl) &&
+        (n < 0
+          ? Math.abs(n) <= nativeBackRef.current
+          : n <= nativeFwdRef.current),
+    );
+    if (canStepNatively && v) {
+      stepRef.current = n;
+      void (async () => {
+        for (let i = 0; i < Math.abs(n); i++) {
+          await (n < 0 ? v.back() : v.forward()).catch(() => {});
+        }
+      })();
+      return;
+    }
+    // Restored tab history or stepping to/from an `app://` page: jump `trail` directly without
+    // truncating forward entries and load the destination page.
+    const nextTrail = jumpToIndex(curTrail, targetIdx);
+    trailRef.current = nextTrail;
+    setTrail(nextTrail);
+    nativeBackRef.current = 0;
+    nativeFwdRef.current = 0;
+    initialRestoredMountRef.current = false;
+    urlRef.current = targetUrl;
+    const savedTitle = historyTitleAt(nextTrail, targetIdx);
+    if (isLocalPage(targetUrl)) {
+      setFailed("");
+      setTarget(targetUrl);
+      setView({
+        url: targetUrl,
+        load: "complete",
+        canGoBack: false,
+        canGoForward: false,
+      });
+      hooksRef.current?.onPage(id, {
+        url: targetUrl,
+        ...(savedTitle ? { title: savedTitle } : {}),
+        history: nextTrail,
+      });
+      return;
+    }
+    trailJumpRef.current = targetIdx;
+    if (v && engine?.canEmbed(targetUrl)) {
+      void v.navigate(targetUrl).catch((err) =>
+        console.warn("web tile: history restore navigation refused", err)
+      );
+    } else {
+      setFailed("");
+      setTarget(targetUrl);
+      setView({
+        url: targetUrl,
+        load: "loading",
+        canGoBack: false,
+        canGoForward: false,
+      });
+      hooksRef.current?.onPage(id, {
+        url: targetUrl,
+        ...(savedTitle ? { title: savedTitle } : {}),
+        history: nextTrail,
+      });
+    }
+  }, [engine, id]);
   // Tiles zooming together: a page without a zoom of its own steps the shared level; one with
   // its own steps that, and Actual Size forgets it (the page joins the shared level again).
   const together = () =>
@@ -2253,15 +2449,39 @@ export function useWebTile(
   }, [id, isWeb]);
 
   if (!page) return null;
-  // A local page's address field is empty, ready for one.
-  const url = local ? "" : embeddable ? view.url || target : target;
+  // Start Page & Blank keep the address field empty and ready to type; explicit `app://` pages
+  // like `app://history` display their canonical `app://` URL in the address bar.
+  const historyPage = isHistoryPage(target);
+  const url = historyPage
+    ? HISTORY_PAGE
+    : local
+    ? ""
+    : embeddable
+    ? view.url || target
+    : target;
   const home = hooks?.home;
   const copy = (text: string) => {
     if (hooksRef.current?.copy) return hooksRef.current.copy(text);
     void globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
   };
-  const backList = trail.entries.slice(0, trail.index).reverse();
-  const forwardList = trail.entries.slice(trail.index + 1);
+  const backIndices = Array.from(
+    { length: trail.index },
+    (_, k) => trail.index - 1 - k,
+  );
+  const forwardIndices = Array.from(
+    { length: Math.max(0, trail.entries.length - 1 - trail.index) },
+    (_, k) => trail.index + 1 + k,
+  );
+  const backList = backIndices.map((idx) => trail.entries[idx]);
+  const forwardList = forwardIndices.map((idx) => trail.entries[idx]);
+  const backEntries = backIndices.map((idx) => ({
+    url: trail.entries[idx],
+    title: historyTitleAt(trail, idx),
+  }));
+  const forwardEntries = forwardIndices.map((idx) => ({
+    url: trail.entries[idx],
+    title: historyTitleAt(trail, idx),
+  }));
   const readPageHtml = async (targetUrl: string): Promise<string> => {
     const v = viewRef.current;
     if (v?.evaluate && engine?.capabilities.evaluate) {
@@ -2275,11 +2495,17 @@ export function useWebTile(
     hostRef,
     url,
     load: activeEmbeddable ? view.load : "complete",
-    canGoBack: activeEmbeddable && view.canGoBack,
-    canGoForward: activeEmbeddable && view.canGoForward,
+    canGoBack: (activeEmbeddable && view.canGoBack) || trailCanGoBack(trail),
+    canGoForward: (activeEmbeddable && view.canGoForward) ||
+      trailCanGoForward(trail),
     embeddable,
-    blank: local && !isStartPage(target),
+    blank: target === BLANK_PAGE,
     startPage: isStartPage(target),
+    historyPage,
+    ...(hooks?.partition ? { partition: hooks.partition } : {}),
+    ...(hooks?.restoreClosedTab
+      ? { restoreClosedTab: hooks.restoreClosedTab }
+      : {}),
     search: hooks?.search ?? DEFAULT_SEARCH_OFFER,
     newPrivateWindow: hooks?.newPrivateWindow,
     privateWindow: hooks?.privateWindow === true,
@@ -2472,8 +2698,10 @@ export function useWebTile(
     setStarOpen,
     pageMenu,
     closePageMenu: () => setPageMenu(null),
-    backList: embeddable ? backList : [],
-    forwardList: embeddable ? forwardList : [],
+    backList,
+    forwardList,
+    backEntries,
+    forwardEntries,
     goBy,
     copy,
     insertText: (text) => void viewRef.current?.insertText(text),
@@ -2649,6 +2877,7 @@ export function WebBody(props: { view: WebTileView }) {
           />
         )}
         {view.startPage && <StartPage view={view} />}
+        {view.historyPage && <AppHistoryPage view={view} />}
         {view.reader.status !== "off" && <ReaderView view={view} />}
         {view.source.status !== "off" && <SourceView view={view} />}
         {view.safeBrowsingWarning && (() => {
@@ -2786,8 +3015,8 @@ export function WebBody(props: { view: WebTileView }) {
         {view.sleeping && (
           <SleepingTabCard snapshot={view.sleeping} onWake={view.wakeTab} />
         )}
-        {!view.embeddable && !view.blank && !view.startPage && !view.pending &&
-          !view.sleeping && (
+        {!view.embeddable && !view.blank && !view.startPage &&
+          !view.historyPage && !view.pending && !view.sleeping && (
           <div class="web-notice" data-testid="web-notice">
             {view.native
               ? (

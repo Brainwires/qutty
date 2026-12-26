@@ -21,7 +21,7 @@ import {
   mostVisited,
   recentVisits,
 } from "../lib/web/start-page.ts";
-import { hostLabel } from "../lib/web/url.ts";
+import { HISTORY_PAGE, hostLabel } from "../lib/web/url.ts";
 import type { OpenWhere } from "./bookmarks-bar.tsx";
 import { WebIcon } from "./web-icons.tsx";
 import {
@@ -208,15 +208,29 @@ export function StartPage(props: { view: WebTileView }) {
                 </a>
               ))}
             </div>
-            <button
-              type="button"
-              class="btn-quiet start-all-history"
-              data-testid="start-all-history"
-              onClick={() =>
-                openWebDialog({ kind: "history" })}
-            >
-              Show all history…
-            </button>
+            <div class="start-history-actions">
+              <button
+                type="button"
+                class="btn-quiet start-all-history"
+                data-testid="start-all-history"
+                onClick={(e) =>
+                  view.openUrl(
+                    HISTORY_PAGE,
+                    e.metaKey || e.ctrlKey ? "tile" : "here",
+                  )}
+              >
+                Full history (app://history)
+              </button>
+              <button
+                type="button"
+                class="btn-quiet start-all-history"
+                data-testid="start-closed-history"
+                onClick={() =>
+                  openWebDialog({ kind: "history" })}
+              >
+                Recently closed…
+              </button>
+            </div>
           </section>
         )}
 

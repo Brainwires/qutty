@@ -8,7 +8,7 @@
  */
 
 import { isLocalHtmlFileUrl, localHtmlFilePath } from "./file-url.ts";
-import { parseWebUrl } from "./url.ts";
+import { isAppPage, parseAppPage, parseWebUrl } from "./url.ts";
 
 /** Parsed X.509 certificate metadata (mirrors Denext `WebViewCertificateInfo`). */
 export interface WebCertificateInfo {
@@ -47,7 +47,7 @@ export interface WebCertError {
 
 /** Address-bar security badge presentation. */
 export interface SecurityBadge {
-  kind: "secure" | "insecure" | "mixed" | "local-file" | "unknown";
+  kind: "secure" | "insecure" | "mixed" | "local-file" | "app" | "unknown";
   icon: "lock" | "warn" | "page";
   /** Short pill label next to the icon (`undefined` for clean HTTPS lock). */
   shortLabel?: string;
@@ -204,6 +204,18 @@ export function securityBadgeOf(
   url: string,
   info?: WebSecurityInfo | null,
 ): SecurityBadge | null {
+  if (isAppPage(url)) {
+    const kind = parseAppPage(url);
+    return {
+      kind: "app",
+      icon: "page",
+      shortLabel: "App",
+      title: "Qutty internal page",
+      detail: kind === "history"
+        ? "Built-in Qutty History page rendered locally."
+        : "Built-in Qutty page rendered locally.",
+    };
+  }
   if (isLocalHtmlFileUrl(url)) {
     const path = localHtmlFilePath(url) ?? url;
     return {

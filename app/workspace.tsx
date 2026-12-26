@@ -465,6 +465,15 @@ import {
   type WebTileHooks,
 } from "./web-tile.tsx";
 import {
+  buildClosedTabFromPage,
+  closedTabToWebPage,
+  type ClosedWebTab,
+  recordClosedTab,
+  removeClosedTab,
+} from "../lib/web/closed-tabs.ts";
+import { HISTORY_PAGE, START_PAGE, type WebPage } from "../lib/web/url.ts";
+import {
+  closedTabsStore,
   faviconStore,
   openWebDialog,
   privateWindow,
@@ -1082,7 +1091,7 @@ function WorkspaceView() {
    * `background` (a ⌘- or middle-clicked link) leaves the focus where it is.
    */
   const openWebTile = useCallback((
-    url: string,
+    urlOrPage: string | WebPage,
     beside?: string,
     background?: boolean,
   ) => {
@@ -1090,17 +1099,35 @@ function WorkspaceView() {
     const from = beside === undefined
       ? undefined
       : stateRef.current.terminals.find((t) => t.id === beside);
+    const web: WebPage = typeof urlOrPage === "string"
+      ? { url: urlOrPage }
+      : urlOrPage;
     run({
       type: "add",
       id,
       now: Date.now(),
-      web: { url },
+      web,
       ...(from ? { after: from.id } : {}),
       ...(from?.group ? { group: from.group } : {}),
       ...(background ? { background: true } : {}),
     });
     return id;
   }, [run]);
+
+  /** Restore a recently closed web tile with its complete saved back/forward history stack. */
+  const restoreClosedTab = useCallback(
+    (tab: ClosedWebTab, jumpIndex?: number) => {
+      closedTabsStore.set(removeClosedTab(closedTabsStore.get(), tab.id));
+      const focused = stateRef.current.focusedId;
+      const focusedWeb = focused !== null &&
+        isWebTile(stateRef.current.terminals, focused);
+      openWebTile(
+        closedTabToWebPage(tab, jumpIndex),
+        focusedWeb ? focused : undefined,
+      );
+    },
+    [openWebTile],
+  );
 
   /** A new tile running `profile` (the login shell by default); returns its id. */
   const openTile = useCallback((asked: TerminalProfile = SHELL_PROFILE) => {
@@ -1260,12 +1287,21 @@ function WorkspaceView() {
     const closingEntry = stateRef.current.terminals.find((t) => t.id === id);
     if (closingEntry) {
       const cwd = managerRef.current?.lastCwd(id);
+      const closedAt = Date.now();
       undoCloseRef.current.push({
-        closedAt: Date.now(),
+        closedAt,
         title: closingEntry.title,
         entry: closingEntry,
         ...(cwd ? { cwd } : {}),
       });
+      if (closingEntry.web && recording.history) {
+        const closedTab = buildClosedTabFromPage(closingEntry.web, closedAt);
+        if (closedTab) {
+          closedTabsStore.set(
+            recordClosedTab(closedTabsStore.get(), closedTab),
+          );
+        }
+      }
     }
     setTileProgress((prev) => {
       if (!prev.has(id)) return prev;
@@ -1307,10 +1343,26 @@ function WorkspaceView() {
 
   const reopenClosedTile = useCallback(() => {
     const rec = undoCloseRef.current.pop();
-    if (!rec) return false;
+    if (!rec) {
+      // If the in-memory stack is empty (e.g. after restart), reopen the latest saved closed web
+      // tile with its full back/forward history intact.
+      const latest = closedTabsStore.get().tabs[0];
+      if (latest) {
+        restoreClosedTab(latest);
+        return true;
+      }
+      return false;
+    }
     const e = rec.entry;
     if (e.web) {
-      void openWebTile(e.web.url);
+      const top = closedTabsStore.get().tabs[0];
+      if (
+        top && top.url === e.web.url &&
+        Math.abs(top.closedAt - rec.closedAt) < 5000
+      ) {
+        closedTabsStore.set(removeClosedTab(closedTabsStore.get(), top.id));
+      }
+      void openWebTile(e.web);
     } else if (e.editor) {
       openEditorTile(e.editor);
     } else if (e.denext) {
@@ -1343,6 +1395,7 @@ function WorkspaceView() {
     return true;
   }, [
     openWebTile,
+    restoreClosedTab,
     openEditorTile,
     openDenextTile,
     openTestsTile,
@@ -1675,6 +1728,11 @@ function WorkspaceView() {
     },
     [],
   );
+  // The window's browser profile (lib/web/profiles.ts): its query's, else the one its workspace
+  // snapshot or layout names (set as it is joined, app/use-session.ts). Its web tiles browse in
+  // its partition, a private window's in an in-memory one (lib/web/private.ts).
+  const windowProfile = useWindowProfile();
+  const webPartition = webPartitionOf(windowProfile);
   const webHooks = useMemo<WebTileHooks>(() => ({
     engine: webEngine,
     onPage: (id, page) => dispatch({ type: "webPage", id, page }),
@@ -1730,12 +1788,16 @@ function WorkspaceView() {
     designModeTargets,
     designModeMru: state.mru,
     sendDesignModeToTile,
+    partition: webPartition,
+    restoreClosedTab,
     platform,
   }), [
     webEngine,
     cycling,
     platform,
+    webPartition,
     openWebTile,
+    restoreClosedTab,
     openEditorTile,
     openScreenshotAnnotator,
     designModeTargets,
@@ -1807,11 +1869,6 @@ function WorkspaceView() {
     },
   });
 
-  // The window's browser profile (lib/web/profiles.ts): its query's, else the one its workspace
-  // snapshot or layout names (set as it is joined, app/use-session.ts). Its web tiles browse in
-  // its partition, a private window's in an in-memory one (lib/web/private.ts).
-  const windowProfile = useWindowProfile();
-  const webPartition = webPartitionOf(windowProfile);
   const profiles = useProfiles();
   const barProfile = privateWindow || isDefaultProfile(windowProfile)
     ? undefined
@@ -3307,7 +3364,7 @@ function WorkspaceView() {
             runCommand({ kind: "newTerminal" });
             break;
           case "new_web_tile":
-            openWebTile(stateRef.current.settings.links.home || "qutty:start");
+            openWebTile(stateRef.current.settings.links.home || START_PAGE);
             break;
           case "close_tile":
             runCommand({ kind: "closeFocused" });
@@ -5053,9 +5110,17 @@ function WorkspaceView() {
       },
       {
         id: "browser-history",
-        title: "History…",
+        title: "History & Recently Closed…",
         category: "Browser",
+        keywords: "recently closed tabs reopen history",
         run: () => openWebDialog({ kind: "history" }),
+      },
+      {
+        id: "browser-full-history",
+        title: "Full History (app://history)",
+        category: "Browser",
+        keywords: "app://history history log visits browsing",
+        run: () => openFromDialog(HISTORY_PAGE, "tile"),
       },
       {
         id: "browser-clear",
@@ -7466,6 +7531,7 @@ function WorkspaceView() {
       {webDialog?.kind === "history" && (
         <HistoryDialog
           open={openFromDialog}
+          restoreClosedTab={restoreClosedTab}
           clear={webDialog.clear === true}
           partition={webPartition}
           native={webEngine?.capabilities.engine === "native"}
