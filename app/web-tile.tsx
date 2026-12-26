@@ -50,6 +50,10 @@
 import { useCallback, useEffect, useRef, useState } from "denext";
 import { getPointer, getWindowState } from "denext/desktop/window";
 import { deferNativeTileFocus } from "../lib/workspace/defer-focus.ts";
+import {
+  isFocusInTileOrToolbar,
+  isFocusInTileToolbar,
+} from "../lib/workspace/tile-toolbar.ts";
 import type {
   WebCdpSession,
   WebCookie,
@@ -697,8 +701,9 @@ function focusAddressOf(id: string): void {
  */
 export function focusWebTile(id: string): void {
   const body = document.querySelector<HTMLElement>(bodyOf(id));
-  if (body?.closest("[data-testid=tile]")?.contains(document.activeElement)) {
-    // The body has it (not the address field): the page may still want the keyboard.
+  const root = body?.closest("[data-testid=tile]");
+  if (isFocusInTileOrToolbar(id, document.activeElement, root)) {
+    // The body has it (not the address field or workspace toolbar): the page may still want it.
     if (document.activeElement === body) pageFocus.get(id)?.();
     return;
   }
@@ -1706,7 +1711,9 @@ export function useWebTile(
         const header = host.closest("[data-testid=tile]")
           ?.querySelector("header");
         if (
-          wantsPageRef.current && !header?.contains(document.activeElement)
+          wantsPageRef.current &&
+          !header?.contains(document.activeElement) &&
+          !isFocusInTileToolbar(id, document.activeElement)
         ) void v.focus();
       }
     }, (err) => {
@@ -1743,21 +1750,28 @@ export function useWebTile(
   }, [engine, activeEmbeddable, id, mountGen]);
 
   // Focused from the workspace (the bar, a shortcut, the cycle): the keyboard goes to the body,
-  // and with the native engine on to the page. A tile that loses the focus gives the keyboard up.
+  // and with the native engine on to the page. Never steal focus from the tile's own toolbar
+  // (e.g. the URL bar in `.workspace-toolbar`) or re-trigger when an overlay flips `wantsPage`.
   useEffect(() => {
     if (!isWeb || !focused || !shown) return;
     const root = hostRef.current?.closest("[data-testid=tile]");
-    if (root && !root.contains(document.activeElement)) focusWebTile(id);
-    else if (
-      wantsPage &&
+    if (root && !isFocusInTileOrToolbar(id, document.activeElement, root)) {
+      focusWebTile(id);
+    }
+  }, [focused, shown, isWeb, id]);
+
+  // Hand keyboard focus to the native web view whenever the page wants it, and release it as
+  // soon as an overlay (URL suggestions, popover, modal) or focus change takes over.
+  useEffect(() => {
+    if (!isWeb || !native || !wantsPage) return;
+    if (
       document.activeElement ===
         hostRef.current?.closest("[data-testid=web-body]")
     ) {
       void viewRef.current?.focus();
     }
-    if (!native) return;
     return () => void viewRef.current?.blur();
-  }, [focused, shown, isWeb, id, native, wantsPage]);
+  }, [isWeb, native, wantsPage]);
 
   // Covered by HTML that must show over it: the view hears of it, and again once it is mounted.
   useEffect(() => {

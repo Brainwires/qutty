@@ -25,6 +25,10 @@ import {
 } from "../lib/web/history.ts";
 import { onOverlays, openOverlay, openOverlays } from "../lib/web/overlays.ts";
 import {
+  isFocusInTileOrToolbar,
+  isFocusInTileToolbar,
+} from "../lib/workspace/tile-toolbar.ts";
+import {
   FRAME_SANDBOX,
   IframeEngine,
   insertIntoDocument,
@@ -519,4 +523,31 @@ Deno.test("web: session restore defers unfocused web tiles until focused, never 
       ["t4", false],
     ],
   );
+});
+
+Deno.test("tile-toolbar focus guard: recognizes URL bar inside workspace-toolbar as belonging to its tile", () => {
+  const toolbarFor = (tileId: string | undefined) => ({
+    closest: (sel: string) =>
+      sel === "[data-testid=workspace-toolbar]"
+        ? { dataset: { tileId } }
+        : null,
+  });
+  const emptyRoot = { contains: () => false };
+  const matchingRoot = { contains: () => true };
+
+  // Focus inside the shared `.workspace-toolbar` for tile t1 belongs to t1 (never stolen on 1st keypress).
+  const urlInput = toolbarFor("t1");
+  assertEquals(isFocusInTileToolbar("t1", urlInput), true);
+  assertEquals(isFocusInTileOrToolbar("t1", urlInput, emptyRoot), true);
+
+  // Focus in t1's toolbar does NOT belong to t2.
+  assertEquals(isFocusInTileToolbar("t2", urlInput), false);
+  assertEquals(isFocusInTileOrToolbar("t2", urlInput, emptyRoot), false);
+
+  // Focus inside the tile DOM itself is recognized even outside the toolbar.
+  assertEquals(
+    isFocusInTileOrToolbar("t2", toolbarFor(undefined), matchingRoot),
+    true,
+  );
+  assertEquals(isFocusInTileOrToolbar("t1", null, matchingRoot), false);
 });
