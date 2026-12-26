@@ -63,6 +63,13 @@ export const DEFAULT_SKIN: SkinSettings = {
   frameStyle: "default",
 };
 
+/** Default tile window-header style for the host OS (`"macos"` on macOS, `"default"` elsewhere). */
+export function defaultFrameStyleForPlatform(
+  platform: "mac" | "other" | "win",
+): FrameStyleSetting {
+  return platform === "mac" ? "macos" : "default";
+}
+
 /** `raw` (from storage or a patch) onto `base`, each field checked. */
 export function sanitizeSkinSettings(
   raw: unknown,

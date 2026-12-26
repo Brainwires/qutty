@@ -286,10 +286,14 @@ function chipTooltip(
   const extras: string[] = [];
   if (locked) extras.push("🔒 Locked (read-only)");
   if (rt?.sleeping) {
-    const saved = formatRssMb(rt.sleeping.savedRssBytes);
-    extras.push(
-      saved ? `💤 Sleeping (${saved} RAM saved)` : "💤 Sleeping",
-    );
+    if (rt.sleeping.reason === "restored") {
+      extras.push("↺ Restored (click to load)");
+    } else {
+      const saved = formatRssMb(rt.sleeping.savedRssBytes);
+      extras.push(
+        saved ? `💤 Sleeping (${saved} RAM saved)` : "💤 Sleeping",
+      );
+    }
   } else {
     if (rt?.playingAudio) extras.push("🔊 Playing audio");
     const ram = formatRssMb(rt?.rssBytes);
@@ -818,7 +822,9 @@ export function SwitcherBar(props: SwitcherBarProps) {
           <span
             class="chip-badge chip-badge-sleep"
             data-testid="chip-sleeping"
-            title={savedRamLabel
+            title={rt?.sleeping?.reason === "restored"
+              ? "Restored tab (not loaded yet) - click to load"
+              : savedRamLabel
               ? `Tab sleeping (~${savedRamLabel} RAM saved) — click to wake`
               : "Tab sleeping — click to wake"}
           >

@@ -162,14 +162,16 @@ export interface SessionBackend {
   /** Replace them (a profile left out is deleted with its files); what was kept (sanitized). */
   setProfiles(store: ProfileStore): Promise<ProfileStore>;
   /** This window's frame (`null`: no window of its own, or the runtime cannot say). */
-  windowFrame(): Promise<WindowGeometry | null>;
+  windowFrame(): Promise<(WindowGeometry & { expanded?: boolean }) | null>;
   /**
    * Maximize this window, not full screen: macOS zooms it to the screen's visible frame, Windows
    * and Linux maximize it. Where the runtime cannot, it fills the screen's work area.
    */
   maximize(): Promise<void>;
-  /** This window was maximized or restored (`cb(maximized)`). */
-  onWindowState(cb: (maximized: boolean) => void): () => void;
+  /** This window was maximized, fullscreened, or restored (`expanded` includes fullscreen). */
+  onWindowState(
+    cb: (maximized: boolean, expanded?: boolean) => void,
+  ): () => void;
   /** End workspace `id` for real: its terminals are killed (and its sandbox stopped). */
   end(id: string): Promise<void>;
   /**
@@ -274,26 +276,74 @@ export interface SessionWindowDeps {
   ): Promise<void>;
   /** `denext/desktop/window`'s `onWindowStateChange`. */
   onWindowStateChange?(
-    handler: (state: { maximized: boolean }) => void,
+    handler: (
+      state: {
+        maximized: boolean;
+        fullscreen?: boolean;
+        fullScreen?: boolean;
+        bounds?: { width: number; height: number } | null;
+        screen?: {
+          bounds?: { width: number; height: number };
+          workArea?: { width: number; height: number };
+        } | null;
+      },
+    ) => void,
   ): () => void;
 }
 
 /** What the session reads of `getWindowState`. */
 interface DeskWindowState {
   maximized: boolean;
+  fullscreen?: boolean;
+  fullScreen?: boolean;
   bounds: { width: number; height: number } | null;
   normalBounds: { width: number; height: number } | null;
   screen: {
+    bounds?: { width: number; height: number };
     workArea: { x: number; y: number; width: number; height: number };
   } | null;
 }
 
+/** Whether a desktop window state is maximized or fullscreen. */
+function isWindowExpandedState(
+  s:
+    | {
+      maximized?: boolean;
+      fullscreen?: boolean;
+      fullScreen?: boolean;
+      bounds?: { width: number; height: number } | null;
+      screen?: {
+        bounds?: { width: number; height: number };
+        workArea?: { width: number; height: number };
+      } | null;
+    }
+    | null
+    | undefined,
+): boolean {
+  if (!s) return false;
+  if (s.maximized === true || s.fullscreen === true || s.fullScreen === true) {
+    return true;
+  }
+  const b = s.bounds;
+  const sb = s.screen?.bounds;
+  if (
+    b && sb && sb.width > 0 && sb.height > 0 &&
+    b.width >= sb.width && b.height >= sb.height
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** A window's frame from its state (`null` when it has no size). */
-function frameOf(s: DeskWindowState | null | undefined): WindowGeometry | null {
+function frameOf(
+  s: DeskWindowState | null | undefined,
+): (WindowGeometry & { expanded?: boolean }) | null {
   const b = s?.normalBounds ?? s?.bounds;
   if (!s || !b) return null;
   return {
     maximized: s.maximized,
+    expanded: isWindowExpandedState(s),
     width: Math.round(b.width),
     height: Math.round(b.height),
   };
@@ -409,7 +459,9 @@ export function createDesktopSession(deps: {
       if (area && win.setWindowBounds) await win.setWindowBounds(area);
     },
     onWindowState: (cb) =>
-      win.onWindowStateChange?.((s) => cb(s.maximized === true)) ??
+      win.onWindowStateChange?.((s) =>
+        cb(s.maximized === true, isWindowExpandedState(s))
+      ) ??
         (() => {}),
     async end(id) {
       await ext.end({ id });

@@ -31,9 +31,11 @@ import {
 } from "./themes.ts";
 import {
   DEFAULT_SKIN,
+  defaultFrameStyleForPlatform,
   sanitizeSkinSettings,
   type SkinSettings,
 } from "../skins/settings.ts";
+import { detectPlatform, type KeyPlatform } from "./keys.ts";
 import type { SshProfile } from "../ssh-ui.ts";
 import { isEntryId, type PlusOpens, sanitizePlusOpens } from "../launcher.ts";
 import {
@@ -73,6 +75,7 @@ import {
   sanitizeAcpProviders,
 } from "../agent/acp-registry.ts";
 import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
+import { shouldDeferRestoredWebTab } from "../web/tab-sleep.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
 import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
@@ -306,6 +309,11 @@ export interface TerminalEntry extends TileSignals {
   /** Set for a web tile: the page it shows (lib/web/). Its title is the page's, else the host. */
   web?: WebPage;
   /**
+   * Ephemeral runtime flag: this web tile was restored unfocused at startup/reopen and stays
+   * unmounted (no media autoplay or renderer RAM) until the user activates it. Never persisted.
+   */
+  webDeferred?: boolean;
+  /**
    * Set for an agent tile (app/agent-tile.tsx): a coding agent's chat, no PTY. Its title is the
    * agent's hub name.
    */
@@ -508,6 +516,8 @@ export interface WorkspaceState {
    * "⑂ branch", and new agent tiles start in its folder. Absent for an ordinary workspace.
    */
   worktree?: WorktreeMark;
+  /** Ephemeral host-window state: true while the OS window is maximized or fullscreen. */
+  windowExpanded?: boolean;
 }
 
 /** Everything the UI can do to the workspace. */
@@ -706,6 +716,7 @@ export type WorkspaceAction =
   /** This workspace was opened for a worktree (`null`: it is an ordinary one). */
   | { type: "setWorktree"; mark: WorktreeMark | null }
   | { type: "setWindowClose"; windowClose: WindowClose }
+  | { type: "setWindowExpanded"; expanded: boolean }
   | { type: "launched"; entryId: string }
   | { type: "setSettingsTab"; tab: SettingsTab }
   | { type: "setFont"; patch: Partial<FontSettings> }
@@ -1157,22 +1168,33 @@ function withFocus(
     cycle: keepCycle ? state.cycle : null,
     terminals: state.terminals.map((t) =>
       t.id === id
-        ? (t.lastUsedAt === now && !hasLatched(t) ? t : seen(t, now))
+        ? (t.lastUsedAt === now && !hasLatched(t, keepCycle)
+          ? t
+          : seen(t, now, keepCycle))
         : t
     ),
   };
 }
 
 /** Whether `t` carries a signal focusing it clears. */
-function hasLatched(t: TerminalEntry): boolean {
+function hasLatched(t: TerminalEntry, keepCycle = false): boolean {
   return t.activity || t.bell === true || t.failed === true ||
-    t.doneAt !== undefined;
+    t.doneAt !== undefined || (!keepCycle && t.webDeferred === true);
 }
 
 /** `t` looked at, at `now`: used then, its latched signals clear (a running command stays). */
-function seen(t: TerminalEntry, now: number): TerminalEntry {
-  const { bell: _b, failed: _f, doneAt: _d, ...rest } = t;
-  return { ...rest, lastUsedAt: now, activity: false };
+function seen(
+  t: TerminalEntry,
+  now: number,
+  keepCycle = false,
+): TerminalEntry {
+  const { bell: _b, failed: _f, doneAt: _d, webDeferred, ...rest } = t;
+  return {
+    ...rest,
+    ...(keepCycle && webDeferred ? { webDeferred: true } : {}),
+    lastUsedAt: now,
+    activity: false,
+  };
 }
 
 /** A command in tile `id` ended with `exitCode`: failed or done when it was not looked at. */
@@ -1453,6 +1475,19 @@ function withSettings(
   return { ...state, settings, ...(seed ? { order: [...state.mru] } : {}) };
 }
 
+/** Whether a new Free-form tile should open maximized (host window expanded or active tile maximized). */
+function shouldMaximizeNewFreeformTile(
+  state: Pick<
+    WorkspaceState,
+    "view" | "focusedId" | "freeform" | "windowExpanded"
+  >,
+): boolean {
+  if (state.view !== "freeform") return false;
+  if (state.windowExpanded === true) return true;
+  return state.focusedId !== null &&
+    state.freeform.maximized.includes(state.focusedId);
+}
+
 /**
  * The pure state transition. Unknown ids and no-op changes return the same state object. The
  * focused tile always ends on top of the free-form z-order.
@@ -1614,6 +1649,9 @@ function reduceCore(
           action.id,
           ...state.order.slice(atO + 1),
         ];
+      const nextFreeform = shouldMaximizeNewFreeformTile(state)
+        ? setMaximized(state.freeform, action.id, true)
+        : state.freeform;
       const added: WorkspaceState = {
         ...state,
         terminals: nextTerminals,
@@ -1623,6 +1661,7 @@ function reduceCore(
         order: nextOrder,
         focusedId: keep ?? action.id,
         cycle: null,
+        freeform: nextFreeform,
       };
       const group = state.groups.find((g) => g.id === action.group);
       return group ? joinOrCreate(added, action.id, group) : added;
@@ -1861,8 +1900,18 @@ function reduceCore(
       const next = withFocus(state, id, action.now, true);
       return { ...next, cycle: { order: cycle.order, index } };
     }
-    case "endCycle":
-      return state.cycle === null ? state : { ...state, cycle: null };
+    case "endCycle": {
+      if (state.cycle === null) return state;
+      const focused = state.focusedId;
+      const terminals = focused
+        ? state.terminals.map((t) => {
+          if (t.id !== focused || !t.webDeferred) return t;
+          const { webDeferred: _wd, ...rest } = t;
+          return rest;
+        })
+        : state.terminals;
+      return { ...state, cycle: null, terminals };
+    }
     case "exited":
       return updateTerminal(state, action.id, {
         running: undefined,
@@ -1974,9 +2023,11 @@ function reduceCore(
       }
       return {
         ...state,
-        terminals: state.terminals.map((t) =>
-          t.id === action.id ? { ...t, web: page, title: webTitle(page) } : t
-        ),
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id) return t;
+          const { webDeferred: _wd, ...rest } = t;
+          return { ...rest, web: page, title: webTitle(page) };
+        }),
       };
     }
     case "chatMeta": {
@@ -2314,6 +2365,10 @@ function reduceCore(
     case "setSharedZoom":
     case "setZoomTogether":
       return reduceZoom(state, action);
+    case "setWindowExpanded":
+      return (state.windowExpanded === true) === action.expanded
+        ? state
+        : { ...state, windowExpanded: action.expanded };
     case "hydrateSettings":
       return withSettings(
         state,
@@ -2324,26 +2379,40 @@ function reduceCore(
       // Its groups, checked against its tiles (a tile naming an unknown group leaves it).
       const grouped = sanitizeGroups(
         action.groups,
-        action.terminals.map(({ minimized, locked, ...t }) => ({
-          ...t,
-          ...(minimized === true ? { minimized: true } : {}),
-          ...(locked === true && isShellTile(t) ? { locked: true } : {}),
-        })),
+        action.terminals.map(
+          ({ minimized, locked, webDeferred: _wd, ...t }) => ({
+            ...t,
+            ...(minimized === true ? { minimized: true } : {}),
+            ...(locked === true && isShellTile(t) ? { locked: true } : {}),
+          }),
+        ),
       );
-      const terminals = grouped.terminals;
+      const baseTerminals = grouped.terminals;
       // The shown tiles first, then the minimized ones (each in its own MRU order).
-      const min = minimizedIds(terminals);
+      const min = minimizedIds(baseTerminals);
       const known = action.mru.filter((id) => ids.has(id));
       const mru = [
         ...known.filter((id) => !min.has(id)),
         ...known.filter((id) => min.has(id)),
       ];
+      const focusedId = shownFocus(baseTerminals, mru);
+      // Defer unfocused non-local web tiles so reopening a session never spawns background
+      // web views or autoplays multiple videos on top of each other at startup.
+      const terminals = baseTerminals.map((t) =>
+        shouldDeferRestoredWebTab({
+            hasWeb: t.web !== undefined,
+            focused: t.id === focusedId,
+            url: t.web?.url,
+          })
+          ? { ...t, webDeferred: true }
+          : t
+      );
       return {
         ...state,
         terminals,
         mru,
         order: sanitizeOrder(action.order, mru),
-        focusedId: shownFocus(terminals, mru),
+        focusedId,
         groups: grouped.groups,
         cycle: null,
         view: action.view ?? state.view,
@@ -2381,6 +2450,13 @@ export const SETTINGS_STORAGE_KEY = "qutty.settings.v1";
  * marker and is preserved across restarts.
  */
 const BAR_ORDER_MIGRATED_FIELD = "_barOrderV2";
+/**
+ * Persisted JSON marker (not part of {@linkcode Settings}): pre-beta.17 builds defaulted
+ * `skin.frameStyle` to `"default"` on macOS. Any stored blob on macOS without this marker upgrades
+ * `"default"` → `"macos"` once; an explicit opt-out saved afterwards carries the marker and stays
+ * `"default"` across restarts.
+ */
+const MAC_FRAME_MIGRATED_FIELD = "_macFrameV1";
 
 /** A minimal storage interface (localStorage, or a stub in tests). */
 export interface SettingsStorage {
@@ -2402,6 +2478,7 @@ function defaultStorage(): SettingsStorage | undefined {
  */
 export function loadSettings(
   storage: SettingsStorage | null | undefined = defaultStorage(),
+  platform: KeyPlatform = detectPlatform(),
 ): Partial<Settings> | null {
   try {
     const raw = storage?.getItem(SETTINGS_STORAGE_KEY);
@@ -2413,6 +2490,25 @@ export function loadSettings(
     delete rec[BAR_ORDER_MIGRATED_FIELD];
     if (rec.barOrder === "mru" && !migrated) {
       rec.barOrder = "created";
+    }
+    const macFrameMigrated = rec[MAC_FRAME_MIGRATED_FIELD] === true;
+    delete rec[MAC_FRAME_MIGRATED_FIELD];
+    if (platform === "mac" && !macFrameMigrated) {
+      const skin = rec.skin;
+      if (skin && typeof skin === "object" && !Array.isArray(skin)) {
+        const skinRec = { ...(skin as Record<string, unknown>) };
+        if (
+          skinRec.frameStyle === undefined || skinRec.frameStyle === "default"
+        ) {
+          skinRec.frameStyle = defaultFrameStyleForPlatform(platform);
+          rec.skin = skinRec;
+        }
+      } else if (skin === undefined) {
+        rec.skin = {
+          ...DEFAULT_SKIN,
+          frameStyle: defaultFrameStyleForPlatform(platform),
+        };
+      }
     }
     return rec as Partial<Settings>;
   } catch {
@@ -2429,7 +2525,11 @@ export function saveSettings(
     if (!storage) return false;
     storage.setItem(
       SETTINGS_STORAGE_KEY,
-      JSON.stringify({ ...settings, [BAR_ORDER_MIGRATED_FIELD]: true }),
+      JSON.stringify({
+        ...settings,
+        [BAR_ORDER_MIGRATED_FIELD]: true,
+        [MAC_FRAME_MIGRATED_FIELD]: true,
+      }),
     );
     return true;
   } catch {

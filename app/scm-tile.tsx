@@ -21,6 +21,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "denext";
 import { TileToolbarPortal } from "./tile-toolbar.tsx";
+import { isFocusInTileOrToolbar } from "../lib/workspace/tile-toolbar.ts";
 import type { TerminalEntry } from "../lib/workspace/store.ts";
 import type { KeyPlatform } from "../lib/workspace/keys.ts";
 import { trashName } from "../lib/os-labels.ts";
@@ -124,7 +125,7 @@ export interface ScmTileHooks {
 /** Give Source Control tile `id` the keyboard: its commit box (unless it has it already). */
 export function focusScmTile(id: string): void {
   const tile = document.querySelector(`[data-testid=tile][data-id="${id}"]`);
-  if (!tile || tile.contains(document.activeElement)) return;
+  if (!tile || isFocusInTileOrToolbar(id, document.activeElement, tile)) return;
   tile.querySelector<HTMLElement>("[data-commit-box], [data-scm-focus]")?.focus(
     {
       preventScroll: true,

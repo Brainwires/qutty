@@ -96,3 +96,41 @@ export function selectFocusedToolbarTile(
   if (!entry || entry.minimized) return null;
   return { id: entry.id, kind: workspaceTileKindOf(entry) };
 }
+
+/** Minimal DOM-like element surface for checking tile/toolbar focus containment. */
+export interface FocusElementLike {
+  closest?(selector: string): { dataset?: { tileId?: string } } | null;
+}
+
+/** Minimal DOM-like container surface for checking descendant focus containment. */
+export interface FocusContainerLike {
+  contains(node: unknown): boolean;
+}
+
+/**
+ * Whether `activeEl` is inside the workspace-level contextual toolbar
+ * (`[data-testid=workspace-toolbar]`) currently serving tile `id` (e.g. a web tile's URL bar).
+ */
+export function isFocusInTileToolbar(
+  id: string,
+  activeEl: FocusElementLike | null | undefined,
+): boolean {
+  if (!activeEl || typeof activeEl.closest !== "function") return false;
+  const bar = activeEl.closest("[data-testid=workspace-toolbar]");
+  return bar?.dataset?.tileId === id;
+}
+
+/**
+ * Whether `activeEl` is already inside tile `id` itself (`root`) or its active contextual
+ * workspace toolbar strip, so focus-restoration effects never steal focus from the URL bar or
+ * toolbar controls.
+ */
+export function isFocusInTileOrToolbar(
+  id: string,
+  activeEl: FocusElementLike | null | undefined,
+  root?: FocusContainerLike | null,
+): boolean {
+  if (!activeEl) return false;
+  if (root?.contains(activeEl)) return true;
+  return isFocusInTileToolbar(id, activeEl);
+}

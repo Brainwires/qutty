@@ -69,6 +69,7 @@ import {
   useRef,
   useState,
 } from "denext";
+import { isFocusInTileOrToolbar } from "../lib/workspace/tile-toolbar.ts";
 import {
   CLEAR_CONFIRM_ROWS,
   commandText,
@@ -313,7 +314,7 @@ const promptOf = (id: string) =>
 export function focusAgentTile(id: string): void {
   const input = document.querySelector<HTMLTextAreaElement>(promptOf(id));
   const tile = input?.closest("[data-testid=tile]");
-  if (tile?.contains(document.activeElement)) return;
+  if (isFocusInTileOrToolbar(id, document.activeElement, tile)) return;
   input?.focus({ preventScroll: true });
 }
 
@@ -1125,7 +1126,9 @@ export function AgentBody(
   useEffect(() => {
     if (!props.focused) return;
     const root = rootRef.current;
-    if (root && !root.contains(document.activeElement)) focusAgentTile(id);
+    if (root && !isFocusInTileOrToolbar(id, document.activeElement, root)) {
+      focusAgentTile(id);
+    }
   }, [props.focused, id, !!state?.snap]);
 
   const backend = backendLook(

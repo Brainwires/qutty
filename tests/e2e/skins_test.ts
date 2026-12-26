@@ -87,10 +87,11 @@ async function storeSkin(
 
 suite("skins", (test) => {
   test("skins: Qutty by default; the picker lists the built-ins and the user's skins", async (app) => {
+    const isMac = Deno.build.os === "darwin";
     assertEquals(await docSkin(app), {
       skin: "qutty",
-      buttons: "right",
-      title: "left",
+      buttons: isMac ? "left" : "right",
+      title: isMac ? "center" : "left",
       theme: "sea-glass",
       panel: "#151b23",
     });
@@ -121,11 +122,18 @@ suite("skins", (test) => {
     );
     assertStringIncludes(problem, "@import is not allowed");
     assert(!(await app.exists("[data-testid=skin-error]")));
-    // The window buttons are where they always were: minimize, maximize, close, after the title.
+    // On macOS, window buttons default to left traffic lights (close, minimize, maximize);
+    // elsewhere they default to right (minimize, maximize, close) after the title.
     const f = await focusedFrame(app);
-    assert(f.titleX < f.minimize && f.minimize < f.maximize);
-    assert(f.maximize < f.close);
-    assertEquals(f.titleAlign, "start");
+    if (isMac) {
+      assert(f.close < f.minimize && f.minimize < f.maximize);
+      assert(f.maximize < f.titleX);
+      assertEquals(f.titleAlign, "center");
+    } else {
+      assert(f.titleX < f.minimize && f.minimize < f.maximize);
+      assert(f.maximize < f.close);
+      assertEquals(f.titleAlign, "start");
+    }
   });
 
   test("skins: Classic sets data-skin and redraws a tile's header, with its own colours", async (app) => {
@@ -373,9 +381,32 @@ suite("skins", (test) => {
   });
 
   test("frame: macOS-style window headers put traffic-light circles on the left", async (app) => {
+    const isMac = Deno.build.os === "darwin";
     await app.ensureTerminals(2);
     await app.openSettings("appearance");
-    await app.click("[data-testid=setting-frame-macos]");
+    if (isMac) {
+      // On macOS, macOS-style traffic lights are on by default; toggling off & back on works.
+      await waitFor(
+        async () =>
+          await app.eval(() =>
+            document.documentElement.getAttribute("data-frame-style")
+          ) === "macos",
+        2000,
+        "macos frame style on by default on macOS",
+      );
+      await app.click("[data-testid=setting-frame-macos]");
+      await waitFor(
+        async () =>
+          await app.eval(() =>
+            document.documentElement.getAttribute("data-frame-style")
+          ) === "default",
+        2000,
+        "macos frame style disabled",
+      );
+      await app.click("[data-testid=setting-frame-macos]");
+    } else {
+      await app.click("[data-testid=setting-frame-macos]");
+    }
     await waitFor(
       async () =>
         await app.eval(() =>

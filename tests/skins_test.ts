@@ -30,6 +30,7 @@ import {
 import {
   applySkin,
   DEFAULT_SKIN,
+  defaultFrameStyleForPlatform,
   resolveFrame,
   sanitizeSkinSettings,
 } from "../lib/skins/settings.ts";
@@ -44,8 +45,11 @@ import { SKIN_PARTS } from "../lib/skins/parts.ts";
 import {
   DEFAULT_SETTINGS,
   initialState,
+  loadSettings,
   reduce,
   sanitizeSettings,
+  saveSettings,
+  SETTINGS_STORAGE_KEY,
 } from "../lib/workspace/store.ts";
 import { CHROME_TOKENS, themeById } from "../lib/workspace/themes.ts";
 
@@ -527,6 +531,32 @@ Deno.test("skin settings: in the workspace store", () => {
     settings: { skin: { ...DEFAULT_SKIN, id: "blueprint" } },
   });
   assertEquals(state.settings.skin.id, "blueprint");
+
+  // Platform default: macOS uses traffic-light circles on the left; Linux/Windows keep default.
+  assertEquals(defaultFrameStyleForPlatform("mac"), "macos");
+  assertEquals(defaultFrameStyleForPlatform("other"), "default");
+  assertEquals(defaultFrameStyleForPlatform("win"), "default");
+
+  // Pre-beta.17 persisted settings on macOS migrate default -> macos once, while explicit opt-outs stick.
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+  };
+  storage.setItem(
+    SETTINGS_STORAGE_KEY,
+    JSON.stringify({ skin: { ...DEFAULT_SKIN, frameStyle: "default" } }),
+  );
+  assertEquals(loadSettings(storage, "mac")?.skin?.frameStyle, "macos");
+  assertEquals(loadSettings(storage, "other")?.skin?.frameStyle, "default");
+  assertEquals(loadSettings(storage, "win")?.skin?.frameStyle, "default");
+
+  // Explicit opt-out saved via saveSettings carries the migration marker and is preserved on macOS.
+  saveSettings(
+    { ...DEFAULT_SETTINGS, skin: { ...DEFAULT_SKIN, frameStyle: "default" } },
+    storage,
+  );
+  assertEquals(loadSettings(storage, "mac")?.skin?.frameStyle, "default");
 });
 
 Deno.test("frame: the user's choice over the skin's default over Qutty's", () => {

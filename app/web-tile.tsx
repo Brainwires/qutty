@@ -50,6 +50,10 @@
 import { useCallback, useEffect, useRef, useState } from "denext";
 import { getPointer, getWindowState } from "denext/desktop/window";
 import { deferNativeTileFocus } from "../lib/workspace/defer-focus.ts";
+import {
+  isFocusInTileOrToolbar,
+  isFocusInTileToolbar,
+} from "../lib/workspace/tile-toolbar.ts";
 import type {
   WebCdpSession,
   WebCookie,
@@ -194,6 +198,7 @@ import {
   loadTabSleepConfig,
   onTabSleepConfig,
   registerWebTabRuntime,
+  shouldMountWebView,
   shouldSleepTab,
   type SleepingTabSnapshot,
   type TabSleepConfig,
@@ -696,8 +701,9 @@ function focusAddressOf(id: string): void {
  */
 export function focusWebTile(id: string): void {
   const body = document.querySelector<HTMLElement>(bodyOf(id));
-  if (body?.closest("[data-testid=tile]")?.contains(document.activeElement)) {
-    // The body has it (not the address field): the page may still want the keyboard.
+  const root = body?.closest("[data-testid=tile]");
+  if (isFocusInTileOrToolbar(id, document.activeElement, root)) {
+    // The body has it (not the address field or workspace toolbar): the page may still want it.
     if (document.activeElement === body) pageFocus.get(id)?.();
     return;
   }
@@ -780,7 +786,9 @@ function useWebTabSleep(opts: {
   id: string;
   isWeb: boolean;
   focused: boolean;
+  cycling: boolean;
   local: boolean;
+  initialDeferred: boolean;
   url: string;
   title: string;
   engine: WebEngine | null;
@@ -788,14 +796,29 @@ function useWebTabSleep(opts: {
   processInfo: WebProcessInfo | null;
   setProcessInfo(info: WebProcessInfo): void;
   onBeforeSleep(savedUrl: string): void;
-  onWake(savedUrl: string): void;
+  onWake(savedUrl?: string): void;
 }): {
   sleeping: SleepingTabSnapshot | null;
   playingAudio: boolean;
   sleepTab(): void;
   wakeTab(): void;
+  clearSleep(): void;
 } {
-  const [sleeping, setSleeping] = useState<SleepingTabSnapshot | null>(null);
+  const [sleeping, setSleeping] = useState<SleepingTabSnapshot | null>(() => {
+    if (!opts.initialDeferred || !opts.isWeb || opts.local || !opts.url) {
+      return null;
+    }
+    const origin = faviconOrigin(opts.url);
+    const favicon = origin ? faviconStore.get()[origin] : undefined;
+    return {
+      tileId: opts.id,
+      url: opts.url,
+      title: opts.title || hostLabel(opts.url) || "Web Tab",
+      ...(favicon ? { favicon } : {}),
+      sleptAt: Date.now(),
+      reason: "restored",
+    };
+  });
   const [playingAudio, setPlayingAudio] = useState(false);
   const [config, setConfig] = useState<TabSleepConfig>(() =>
     loadTabSleepConfig()
@@ -808,8 +831,41 @@ function useWebTabSleep(opts: {
   audioRef.current = playingAudio;
   const lastActiveRef = useRef(Date.now());
   const prevFocusedRef = useRef(opts.focused);
+  const prevDeferredRef = useRef(opts.initialDeferred);
 
   useEffect(() => onTabSleepConfig(setConfig), []);
+
+  // If an existing tile id is replaced by a deferred restored web tile (e.g. reopening a saved
+  // workspace), defer it immediately instead of keeping the old web view active.
+  useEffect(() => {
+    const wasDeferred = prevDeferredRef.current;
+    prevDeferredRef.current = opts.initialDeferred;
+    if (
+      !wasDeferred && opts.initialDeferred && !opts.focused && opts.isWeb &&
+      !opts.local && opts.url && sleepingRef.current === null
+    ) {
+      const origin = faviconOrigin(opts.url);
+      const favicon = origin ? faviconStore.get()[origin] : undefined;
+      optsRef.current.onBeforeSleep(opts.url);
+      setPlayingAudio(false);
+      setSleeping({
+        tileId: opts.id,
+        url: opts.url,
+        title: opts.title || hostLabel(opts.url) || "Web Tab",
+        ...(favicon ? { favicon } : {}),
+        sleptAt: Date.now(),
+        reason: "restored",
+      });
+    }
+  }, [
+    opts.initialDeferred,
+    opts.focused,
+    opts.isWeb,
+    opts.local,
+    opts.url,
+    opts.id,
+    opts.title,
+  ]);
 
   const sleepTab = useCallback(() => {
     const cur = optsRef.current;
@@ -832,6 +888,7 @@ function useWebTabSleep(opts: {
       ...(favicon ? { favicon } : {}),
       sleptAt: Date.now(),
       ...(rss && rss > 0 ? { savedRssBytes: rss } : {}),
+      reason: "idle",
     };
     cur.onBeforeSleep(cur.url);
     setPlayingAudio(false);
@@ -846,17 +903,25 @@ function useWebTabSleep(opts: {
     setSleeping(null);
   }, []);
 
-  // Track activity timestamps and auto-wake when a background sleeping tab becomes focused.
+  const clearSleep = useCallback(() => {
+    if (!sleepingRef.current) return;
+    lastActiveRef.current = Date.now();
+    optsRef.current.onWake(undefined);
+    setSleeping(null);
+  }, []);
+
+  // Track activity timestamps and auto-wake when a background sleeping/deferred tab becomes
+  // focused (skipping transient focus previews during Ctrl+Tab cycling).
   useEffect(() => {
     const wasFocused = prevFocusedRef.current;
     prevFocusedRef.current = opts.focused;
     if (opts.focused) {
       lastActiveRef.current = Date.now();
-      if (!wasFocused && sleepingRef.current) wakeTab();
+      if (!opts.cycling && sleepingRef.current) wakeTab();
     } else if (wasFocused) {
       lastActiveRef.current = Date.now();
     }
-  }, [opts.focused, wakeTab]);
+  }, [opts.focused, opts.cycling, wakeTab]);
 
   // Poll renderer RAM and active audio playback while awake.
   useEffect(() => {
@@ -949,7 +1014,7 @@ function useWebTabSleep(opts: {
     wakeTab,
   ]);
 
-  return { sleeping, playingAudio, sleepTab, wakeTab };
+  return { sleeping, playingAudio, sleepTab, wakeTab, clearSleep };
 }
 
 /**
@@ -1047,9 +1112,14 @@ export function useWebTile(
   const lastTerminatedRef = useRef<WebProcessTerminated | null>(null);
   // Bumped to cleanly recreate the isolated native webview after a renderer crash.
   const [mountGen, setMountGen] = useState(0);
+  const initialLocal = isLocalPage(initialUpgrade.url);
+  const initialDeferred = Boolean(
+    entry.webDeferred && !focused && !initialLocal && initialUpgrade.url &&
+      !initialSafeHit,
+  );
   const [view, setView] = useState<ViewState>({
     url: initialUpgrade.url,
-    load: "loading",
+    load: initialDeferred || initialLocal ? "complete" : "loading",
     canGoBack: false,
     canGoForward: false,
   });
@@ -1070,32 +1140,43 @@ export function useWebTile(
   const embeddable = !!engine && !!target && !local && !failed &&
     engine.canEmbed(target);
   const isWeb = page !== undefined;
-  const { sleeping, playingAudio, sleepTab, wakeTab } = useWebTabSleep({
-    id,
-    isWeb,
-    focused,
-    local,
-    url: view.url || target,
-    title: page?.title ?? "",
-    engine,
-    mountedView,
-    processInfo,
-    setProcessInfo,
-    onBeforeSleep: (savedUrl) => {
-      if (savedUrl) setTarget(savedUrl);
-      if (engine?.capabilities.suspend && viewRef.current?.setSuspended) {
-        void viewRef.current.setSuspended(true).catch(() => {});
-      }
-    },
-    onWake: (savedUrl) => {
-      if (savedUrl) setTarget(savedUrl);
-      if (engine?.capabilities.suspend && viewRef.current?.setSuspended) {
-        void viewRef.current.setSuspended(false).catch(() => {});
-      }
-    },
-  });
+  const { sleeping, playingAudio, sleepTab, wakeTab, clearSleep } =
+    useWebTabSleep({
+      id,
+      isWeb,
+      focused,
+      cycling: hooks?.cycling === true,
+      local,
+      initialDeferred,
+      url: view.url || target,
+      title: page?.title ?? "",
+      engine,
+      mountedView,
+      processInfo,
+      setProcessInfo,
+      onBeforeSleep: (savedUrl) => {
+        if (savedUrl) setTarget(savedUrl);
+        if (engine?.capabilities.suspend && viewRef.current?.setSuspended) {
+          void viewRef.current.setSuspended(true).catch(() => {});
+        }
+      },
+      onWake: (savedUrl) => {
+        if (savedUrl) setTarget(savedUrl);
+        if (!viewRef.current) {
+          setView((s) => ({ ...s, load: "loading" }));
+        }
+        if (engine?.capabilities.suspend && viewRef.current?.setSuspended) {
+          void viewRef.current.setSuspended(false).catch(() => {});
+        }
+      },
+    });
   const nativeSuspend = engine?.capabilities.suspend === true;
-  const activeEmbeddable = embeddable && (sleeping === null || nativeSuspend);
+  const activeEmbeddable = shouldMountWebView({
+    embeddable,
+    sleeping: sleeping !== null,
+    nativeSuspend,
+    alreadyMounted: mountedView !== null,
+  });
 
   // What must show over a native view: the open overlays (anywhere), and the area overlays over
   // this tile's body. The iframe hears only of the tiles on top of it, which it ignores.
@@ -1630,7 +1711,9 @@ export function useWebTile(
         const header = host.closest("[data-testid=tile]")
           ?.querySelector("header");
         if (
-          wantsPageRef.current && !header?.contains(document.activeElement)
+          wantsPageRef.current &&
+          !header?.contains(document.activeElement) &&
+          !isFocusInTileToolbar(id, document.activeElement)
         ) void v.focus();
       }
     }, (err) => {
@@ -1667,21 +1750,28 @@ export function useWebTile(
   }, [engine, activeEmbeddable, id, mountGen]);
 
   // Focused from the workspace (the bar, a shortcut, the cycle): the keyboard goes to the body,
-  // and with the native engine on to the page. A tile that loses the focus gives the keyboard up.
+  // and with the native engine on to the page. Never steal focus from the tile's own toolbar
+  // (e.g. the URL bar in `.workspace-toolbar`) or re-trigger when an overlay flips `wantsPage`.
   useEffect(() => {
     if (!isWeb || !focused || !shown) return;
     const root = hostRef.current?.closest("[data-testid=tile]");
-    if (root && !root.contains(document.activeElement)) focusWebTile(id);
-    else if (
-      wantsPage &&
+    if (root && !isFocusInTileOrToolbar(id, document.activeElement, root)) {
+      focusWebTile(id);
+    }
+  }, [focused, shown, isWeb, id]);
+
+  // Hand keyboard focus to the native web view whenever the page wants it, and release it as
+  // soon as an overlay (URL suggestions, popover, modal) or focus change takes over.
+  useEffect(() => {
+    if (!isWeb || !native || !wantsPage) return;
+    if (
       document.activeElement ===
         hostRef.current?.closest("[data-testid=web-body]")
     ) {
       void viewRef.current?.focus();
     }
-    if (!native) return;
     return () => void viewRef.current?.blur();
-  }, [focused, shown, isWeb, id, native, wantsPage]);
+  }, [isWeb, native, wantsPage]);
 
   // Covered by HTML that must show over it: the view hears of it, and again once it is mounted.
   useEffect(() => {
@@ -1750,7 +1840,7 @@ export function useWebTile(
   };
 
   const navigate = useCallback((input: string): boolean => {
-    wakeTab();
+    clearSleep();
     closeReader();
     if (designModeRef.current.kind !== "off") cancelDesignMode();
     if (restartTimerRef.current !== null) {
@@ -1863,6 +1953,7 @@ export function useWebTile(
 
   const goBy = useCallback((n: number) => {
     if (n === 0) return;
+    clearSleep();
     closeReader();
     const curTrail = trailRef.current;
     const targetIdx = Math.max(
@@ -2362,7 +2453,13 @@ export function useWebTile(
     }
   }, [designMode.kind, mountedView, sleeping, crashed, cancelDesignMode]);
 
-  const reloadHard = () => void viewRef.current?.reload({ ignoreCache: true });
+  const reloadHard = () => {
+    if (sleeping) {
+      wakeTab();
+      return;
+    }
+    void viewRef.current?.reload({ ignoreCache: true });
+  };
   const runCommand = (cmd: WebKeyCommand) => {
     const v = viewRef.current;
     // A native page that has the keyboard hands it back first: a field of the tile's (the
@@ -3141,14 +3238,19 @@ function SleepingTabCard(props: {
   onWake(): void;
 }) {
   const { snapshot, onWake } = props;
+  const isRestored = snapshot.reason === "restored";
   const freed = formatRssMb(snapshot.savedRssBytes);
+  const headline = isRestored
+    ? "Restored tab - click to load"
+    : "Tab sleeping to save RAM — Click to wake";
   return (
     <div
       class="web-sleeping"
       data-testid="web-sleeping"
+      data-reason={snapshot.reason ?? "idle"}
       role="button"
       tabIndex={0}
-      aria-label="Tab sleeping to save RAM — Click to wake"
+      aria-label={headline}
       onClick={onWake}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -3158,9 +3260,11 @@ function SleepingTabCard(props: {
       }}
     >
       <div class="web-sleeping-card">
-        <div class="web-sleeping-icon" aria-hidden="true">💤</div>
+        <div class="web-sleeping-icon" aria-hidden="true">
+          {isRestored ? "↺" : "💤"}
+        </div>
         <h2 class="web-sleeping-title">
-          Tab sleeping to save RAM — Click to wake
+          {headline}
         </h2>
         <p class="web-sleeping-meta">
           <strong>{snapshot.title}</strong>
@@ -3183,7 +3287,7 @@ function SleepingTabCard(props: {
               onWake();
             }}
           >
-            Wake Tab
+            {isRestored ? "Load Tab" : "Wake Tab"}
           </button>
         </div>
       </div>

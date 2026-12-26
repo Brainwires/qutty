@@ -855,6 +855,19 @@ suite("web browser", (test) => {
           3000,
           "the web tile back",
         );
+        // Unfocused restored web tiles stay deferred at startup until activated.
+        await waitFor(
+          () =>
+            peer.exists(
+              `${
+                tileSel(web)
+              } [data-testid=web-sleeping][data-reason=restored]`,
+            ),
+          3000,
+          "unfocused web tile deferred after relaunch",
+        );
+        assertEquals(await frameSrc(peer, web), null);
+        await peer.focusChip(web);
         await waitFor(
           async () => (await frameSrc(peer, web)) === url,
           5000,

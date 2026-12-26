@@ -65,6 +65,8 @@ export interface SessionView {
   /** Every workspace (the Workspaces menu), freshest first. */
   workspaces: WorkspaceInfo[];
   multiWindow: boolean;
+  /** Whether the host window is currently maximized or fullscreen. */
+  windowExpanded: boolean;
   reopen(id: string): void;
   newWindow(): void;
   /** End workspace `id` for real (this window's: the window closes, then it is ended). */
@@ -186,6 +188,7 @@ export function useSession(opts: {
   const unsavedMovesRef = useRef(new Map<string, string>());
   /** Whether this window is maximized (saved with the snapshot, given back at a relaunch). */
   const maximizedRef = useRef<boolean | undefined>(undefined);
+  const [windowExpanded, setWindowExpanded] = useState(false);
   const [frameTick, setFrameTick] = useState(0);
   const cwdAskedRef = useRef(0);
   const lastSavedStrategyRef = useRef<string | null>(null);
@@ -318,20 +321,54 @@ export function useSession(opts: {
     });
     const onFocus = () => void session.focus().catch(() => {});
     globalThis.addEventListener("focus", onFocus);
-    // The window's maximized state, saved with the snapshot.
-    const frame = (maximized: boolean) => {
-      if (!live || maximizedRef.current === maximized) return;
+    // The window's maximized & fullscreen state (saved with the snapshot, and used in Free-form
+    // mode so newly opened tiles automatically start maximized when the window is expanded).
+    const domFullscreen = (): boolean => {
+      if (typeof document !== "undefined" && document.fullscreenElement) {
+        return true;
+      }
+      if (!session.multiWindow) return false;
+      try {
+        const scr = globalThis.screen;
+        return Boolean(
+          scr && scr.width > 0 && scr.height > 0 &&
+            globalThis.outerWidth >= scr.width &&
+            globalThis.outerHeight >= scr.height,
+        );
+      } catch {
+        return false;
+      }
+    };
+    const frame = (maximized: boolean, expanded?: boolean) => {
+      if (!live) return;
+      setWindowExpanded(Boolean(expanded ?? maximized) || domFullscreen());
+      if (maximizedRef.current === maximized) return;
       maximizedRef.current = maximized;
       setFrameTick((n) => n + 1);
     };
-    void session.windowFrame().then((f) => f && frame(f.maximized), () => {});
+    void session.windowFrame().then(
+      (f) => f && frame(f.maximized, f.expanded),
+      () => {},
+    );
     const offFrame = session.onWindowState(frame);
+    const syncDomExpanded = () => {
+      if (!live) return;
+      setWindowExpanded(Boolean(maximizedRef.current) || domFullscreen());
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("fullscreenchange", syncDomExpanded);
+    }
+    globalThis.addEventListener("resize", syncDomExpanded);
     return () => {
       live = false;
       offChanged();
       offArrived();
       offFrame();
       globalThis.removeEventListener("focus", onFocus);
+      globalThis.removeEventListener("resize", syncDomExpanded);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("fullscreenchange", syncDomExpanded);
+      }
     };
   }, [manager, apply, startView]);
 
@@ -435,6 +472,7 @@ export function useSession(opts: {
     workspace,
     workspaces,
     multiWindow: session?.multiWindow === true,
+    windowExpanded,
     reopen: (id) => void session?.reopen(id).catch(() => {}),
     newWindow: () => void session?.newWindow().catch(() => {}),
     // This window's own workspace is ended once its window has closed (so the close does not

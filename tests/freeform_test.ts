@@ -570,6 +570,45 @@ Deno.test("snapshot: the view and the free-form geometry round-trip; an old one 
   assertEquals(oldPlan.freeform, EMPTY_FREEFORM);
 });
 
+Deno.test("free-form add: new tiles open maximized when the window is expanded or the active tile is maximized", () => {
+  // Normal floating window + floating tiles: a new tile stays floating (cascaded).
+  let s = freeThree();
+  s = reduce(s, { type: "add", id: "d", now: 10 });
+  assertEquals(s.freeform.maximized, []);
+
+  // When the focused free-form tile is maximized, a new tile opens maximized too.
+  s = reduce(s, { type: "maximize", id: "d", now: 11 });
+  assertEquals(s.freeform.maximized, ["d"]);
+  s = reduce(s, { type: "add", id: "e", now: 12 });
+  assertEquals(s.freeform.maximized, ["d", "e"]);
+  assertEquals(maximizedId(s), "e");
+
+  // When the OS window is maximized/fullscreen, even if no tile is maximized yet, new free-form tiles open maximized.
+  let expanded = freeThree();
+  expanded = reduce(expanded, { type: "setWindowExpanded", expanded: true });
+  expanded = reduce(expanded, { type: "add", id: "x", now: 20 });
+  assertEquals(expanded.freeform.maximized, ["x"]);
+  assertEquals(maximizedId(expanded), "x");
+
+  // Background tiles added while expanded also get maximized so switching to them fills the area.
+  expanded = reduce(expanded, {
+    type: "add",
+    id: "y",
+    now: 21,
+    background: true,
+  });
+  assertEquals(expanded.freeform.maximized, ["x", "y"]);
+  assertEquals(expanded.focusedId, "x");
+
+  // Tiled view ignores windowExpanded.
+  let tiled = reduce(initialState(), {
+    type: "setWindowExpanded",
+    expanded: true,
+  });
+  tiled = reduce(tiled, { type: "add", id: "t1", now: 30 });
+  assertEquals(tiled.freeform.maximized, []);
+});
+
 // ---------------------------------------------------------------------------------------------
 // The menu model
 // ---------------------------------------------------------------------------------------------

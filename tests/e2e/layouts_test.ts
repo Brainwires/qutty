@@ -249,14 +249,28 @@ suite("layouts", (test) => {
           3000,
           "the web tile back",
         );
+        // Unfocused restored web tiles stay deferred at startup (no eager load/autoplay).
+        await waitFor(
+          () =>
+            app.exists(
+              `${
+                tileSel(web)
+              } [data-testid=web-sleeping][data-reason=restored]`,
+            ),
+          3000,
+          "unfocused web tile deferred after relaunch",
+        );
+        assertEquals(await frameSrc(app, web), null);
+        // The terminal starts afresh in its tile.
+        assertEquals(await app.focusedId(), term);
+        await app.waitForPrompt(term);
+        // Focusing the deferred web tile wakes it and loads its restored page.
+        await app.focusChip(web);
         await waitFor(
           async () => (await frameSrc(app, web)) === url,
           5000,
           url,
         );
-        // The terminal starts afresh in its tile.
-        assertEquals(await app.focusedId(), term);
-        await app.waitForPrompt(term);
       });
     },
     { query: "relaunch=1" },
