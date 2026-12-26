@@ -155,8 +155,16 @@ import {
   saveMultibufferAtomic,
 } from "../lib/editor/multibuffer.ts";
 import { MultibufferView } from "./multibuffer-view.tsx";
+import {
+  isDisconnectError,
+  parseRemoteSshUri,
+  remoteJoinUri,
+  remoteParentUri,
+  remoteRelPath,
+} from "../lib/ssh/workspace-host.ts";
 
 function parentDir(path: string): string {
+  if (parseRemoteSshUri(path)) return remoteParentUri(path);
   const clean = path.replace(/[\\/]+$/, "");
   const sep = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
   if (sep < 0) return "";
@@ -168,6 +176,10 @@ function baseName(path: string): string {
   if (path.startsWith("untitled:")) {
     return `Untitled-${path.slice("untitled:".length)}`;
   }
+  const remote = parseRemoteSshUri(path);
+  if (remote) {
+    return remote.remotePath.split("/").pop() || remote.remotePath;
+  }
   const sep = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return sep >= 0 ? path.slice(sep + 1) || path : path;
 }
@@ -177,6 +189,8 @@ function isUntitledPath(path: string): boolean {
 }
 
 function relPath(full: string, root: string): string {
+  const remoteRel = remoteRelPath(full, root);
+  if (remoteRel !== null) return remoteRel;
   const cleanRoot = root.replace(/[\\/]+$/, "");
   if (cleanRoot && full.startsWith(`${cleanRoot}/`)) {
     return full.slice(cleanRoot.length + 1);
@@ -185,6 +199,7 @@ function relPath(full: string, root: string): string {
 }
 
 function joinPath(dir: string, name: string): string {
+  if (parseRemoteSshUri(dir)) return remoteJoinUri(dir, name);
   const clean = dir.replace(/[\\/]+$/, "");
   return clean ? `${clean}/${name}` : `/${name}`;
 }
@@ -213,6 +228,8 @@ export interface EditorTileProps {
   onUpdateEditorAi?(patch: Partial<EditorAiSettings>): void;
   /** Open Settings → Editor so the user can configure AI provider & options. */
   onOpenAiSettings?(): void;
+  /** Reconnect a disconnected Remote SSH Workspace host (#267). */
+  onReconnectRemoteHost?(host: string): Promise<void>;
   /** Shared workspace contextual toolbar container. */
   toolbarHost?: HTMLElement | null;
   /** Whether this tile is currently driving the workspace contextual toolbar. */
@@ -274,6 +291,10 @@ export function EditorTileBody(props: EditorTileProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [staleConflict, setStaleConflict] = useState<string | null>(null);
   const [closingDirty, setClosingDirty] = useState<string | null>(null);
+  const [remoteDisconnected, setRemoteDisconnected] = useState<
+    { host: string; message: string } | null
+  >(null);
+  const [reconnectingRemote, setReconnectingRemote] = useState(false);
   const [wordWrap, setWordWrap] = useState(false);
   const [minimapOn, setMinimapOn] = useState(true);
   const [formatOnSave, setFormatOnSave] = useState(() => {
@@ -474,8 +495,17 @@ export function EditorTileBody(props: EditorTileProps) {
       const list = await backend.editorListDir(dir);
       setDirPath(dir);
       setEntries(list);
+      const parsed = parseRemoteSshUri(dir);
+      if (parsed) {
+        setRemoteDisconnected((cur) => cur?.host === parsed.host ? null : cur);
+      }
     } catch (e) {
-      setDirError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setDirError(msg);
+      const parsed = parseRemoteSshUri(dir);
+      if (parsed && isDisconnectError(msg)) {
+        setRemoteDisconnected({ host: parsed.host, message: msg });
+      }
     }
   }, [backend]);
 
@@ -591,7 +621,12 @@ export function EditorTileBody(props: EditorTileProps) {
         }
       } catch (e) {
         if (seq !== openSeqRef.current) return;
-        setError(e instanceof Error ? e.message : String(e));
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(msg);
+        const parsed = parseRemoteSshUri(trimmed);
+        if (parsed && isDisconnectError(msg)) {
+          setRemoteDisconnected({ host: parsed.host, message: msg });
+        }
       } finally {
         if (seq === openSeqRef.current) setLoading(false);
       }
@@ -1147,6 +1182,12 @@ export function EditorTileBody(props: EditorTileProps) {
           bytesToBase64(payload),
         );
         setStaleConflict(null);
+        const savedRemote = parseRemoteSshUri(activeTab.path);
+        if (savedRemote) {
+          setRemoteDisconnected((cur) =>
+            cur?.host === savedRemote.host ? null : cur
+          );
+        }
         updateActiveTab((t) => ({
           ...t,
           ...(textToSave !== t.text ? { text: textToSave } : {}),
@@ -1160,7 +1201,14 @@ export function EditorTileBody(props: EditorTileProps) {
             : `Saved ${formatSize(res.size)}`,
         );
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        const msg = e instanceof Error ? e.message : String(e);
+        const remote = parseRemoteSshUri(activeTab.path);
+        if (remote && isDisconnectError(msg)) {
+          setRemoteDisconnected({ host: remote.host, message: msg });
+          setError(null);
+        } else {
+          setError(msg);
+        }
       } finally {
         setSaving(false);
       }
@@ -3688,6 +3736,67 @@ export function EditorTileBody(props: EditorTileProps) {
           >
             ×
           </button>
+        </div>
+      )}
+
+      {remoteDisconnected && (
+        <div
+          class="editor-banner is-error rhw-editor-banner"
+          role="alert"
+          data-testid="editor-remote-disconnected-banner"
+        >
+          <span>
+            Remote host <strong>{remoteDisconnected.host}</strong>{" "}
+            disconnected — local edits preserved.
+          </span>
+          <button
+            type="button"
+            class="editor-btn"
+            disabled={reconnectingRemote}
+            onClick={async () => {
+              const host = remoteDisconnected.host;
+              setReconnectingRemote(true);
+              try {
+                await props.onReconnectRemoteHost?.(host);
+                setRemoteDisconnected(null);
+                if (dirPath) void loadDir(dirPath);
+              } catch (e) {
+                setRemoteDisconnected({
+                  host,
+                  message: e instanceof Error ? e.message : String(e),
+                });
+              } finally {
+                setReconnectingRemote(false);
+              }
+            }}
+          >
+            {reconnectingRemote ? "Reconnecting…" : "Reconnect"}
+          </button>
+          {dirty && (
+            <button
+              type="button"
+              class="editor-btn"
+              disabled={reconnectingRemote || saving}
+              onClick={async () => {
+                const host = remoteDisconnected.host;
+                setReconnectingRemote(true);
+                try {
+                  await props.onReconnectRemoteHost?.(host);
+                  setRemoteDisconnected(null);
+                  await saveFile(false);
+                } catch (e) {
+                  setRemoteDisconnected({
+                    host,
+                    message: e instanceof Error ? e.message : String(e),
+                  });
+                } finally {
+                  setReconnectingRemote(false);
+                }
+              }}
+            >
+              Reconnect &amp; Save
+            </button>
+          )}
         </div>
       )}
 

@@ -147,6 +147,11 @@ import {
   type RemoteTakeoverHostItem,
   RemoteTakeoverModal,
 } from "./remote-takeover-modal.tsx";
+import { RemoteHostsModal } from "./remote-hosts-panel.tsx";
+import {
+  isRemoteSshUri,
+  type RemoteHostPhase,
+} from "../lib/ssh/workspace-host.ts";
 import type { PtydAttachMode } from "../lib/ptyd/protocol.ts";
 import {
   formatRemoteTileTitle,
@@ -2036,6 +2041,10 @@ function WorkspaceView() {
   }, [ollamaMissing, installer.request]);
 
   const [remoteTakeoverOpen, setRemoteTakeoverOpen] = useState(false);
+  const [remoteHostsOpen, setRemoteHostsOpen] = useState(false);
+  const [remoteHostPhases, setRemoteHostPhases] = useState<
+    Record<string, RemoteHostPhase>
+  >({});
   const [remoteTakeoverInitialHost, setRemoteTakeoverInitialHost] = useState<
     SshTarget | undefined
   >(undefined);
@@ -2310,6 +2319,7 @@ function WorkspaceView() {
     firstRunOpen,
     companionStudioOpen,
     remoteTakeoverOpen,
+    remoteWorkspaceOpen: remoteHostsOpen,
     sessionSwitcherOpen: sessionSwitcherMode !== false,
     settingsOpen,
     paletteOpen,
@@ -3947,10 +3957,55 @@ function WorkspaceView() {
   }, []);
 
   useEffect(() => {
-    if (remoteTakeoverOpen || remoteModalOpen) {
+    if (remoteTakeoverOpen || remoteModalOpen || remoteHostsOpen) {
       void refreshDiscoveredHosts();
     }
-  }, [remoteTakeoverOpen, remoteModalOpen, refreshDiscoveredHosts]);
+    if (remoteHostsOpen) {
+      void managerRef.current?.backend.sshWorkspaceHosts?.().then((phases) => {
+        if (phases) setRemoteHostPhases((prev) => ({ ...prev, ...phases }));
+      }).catch(() => {});
+    }
+  }, [
+    remoteTakeoverOpen,
+    remoteModalOpen,
+    remoteHostsOpen,
+    refreshDiscoveredHosts,
+  ]);
+
+  const connectRemoteHost = useCallback(
+    async (host: string): Promise<RemoteHostPhase> => {
+      const api = managerRef.current?.backend.sshWorkspaceConnect;
+      setRemoteHostPhases((prev) => ({
+        ...prev,
+        [host]: { kind: "connecting", host, attempt: 1 },
+      }));
+      if (!api) {
+        const err: RemoteHostPhase = {
+          kind: "error",
+          host,
+          message: "Remote SSH workspace requires the Qutty desktop backend.",
+        };
+        setRemoteHostPhases((prev) => ({ ...prev, [host]: err }));
+        return err;
+      }
+      const next = await api(host);
+      setRemoteHostPhases((prev) => ({ ...prev, [host]: next }));
+      return next;
+    },
+    [],
+  );
+
+  const disconnectRemoteHost = useCallback(
+    async (host: string): Promise<RemoteHostPhase> => {
+      const api = managerRef.current?.backend.sshWorkspaceDisconnect;
+      const next: RemoteHostPhase = api
+        ? await api(host)
+        : { kind: "disconnected" };
+      setRemoteHostPhases((prev) => ({ ...prev, [host]: next }));
+      return next;
+    },
+    [],
+  );
 
   const takeoverHosts = useMemo(
     (): RemoteTakeoverHostItem[] =>
@@ -5392,6 +5447,14 @@ function WorkspaceView() {
         run: () => openSettings("appearance"),
       },
       {
+        id: "remote-ssh-workspace",
+        title: "Remote SSH: Open Remote Workspace…",
+        category: "Tiles",
+        keywords:
+          "remote ssh workspace host file tree ripgrep lsp git tailscale connect editor",
+        run: () => setRemoteHostsOpen(true),
+      },
+      {
         id: "qutty-remote-takeover",
         title:
           "Remote Process Takeover (Attach / Watch Live Sessions on Another Computer)",
@@ -6026,6 +6089,10 @@ function WorkspaceView() {
                   },
                   onSaveText: (content, suggestedName, type) =>
                     manager.backend.saveText(content, suggestedName, type),
+                  onReconnectRemoteHost: async (host) => {
+                    const phase = await connectRemoteHost(host);
+                    if (phase.kind === "error") throw new Error(phase.message);
+                  },
                 }
                 : undefined}
               denext={manager
@@ -6910,6 +6977,29 @@ function WorkspaceView() {
           onClose={() => setRemoteModalOpen(false)}
         />
       )}
+      {remoteHostsOpen && (
+        <RemoteHostsModal
+          localFolders={state.terminals
+            .map((t) => t.editor?.root ?? t.scm?.root)
+            .filter((p): p is string => Boolean(p) && !isRemoteSshUri(p!))}
+          sshHosts={sshHosts}
+          discoveredHosts={discoveredHosts}
+          phases={remoteHostPhases}
+          openRemoteFolders={state.terminals
+            .map((t) => t.editor?.root ?? t.editor?.path ?? t.scm?.root)
+            .filter((p): p is string => Boolean(p) && isRemoteSshUri(p!))}
+          discovering={discoveringHosts}
+          onRefresh={() => void refreshDiscoveredHosts()}
+          onConnectHost={connectRemoteHost}
+          onDisconnectHost={disconnectRemoteHost}
+          onOpenEditor={(rootPath) =>
+            openEditorTile({ root: rootPath, mode: "code" })}
+          onOpenGit={(rootPath) => scmTiles.openScm(rootPath)}
+          onOpenSshTerminal={(target) =>
+            openTile({ kind: "ssh", target, label: targetLabel(target) })}
+          onClose={() => setRemoteHostsOpen(false)}
+        />
+      )}
       {remoteTakeoverOpen && (
         <RemoteTakeoverModal
           client={manager?.backend.remoteTakeover}
@@ -7608,6 +7698,7 @@ export interface ModalOpenState {
   firstRunOpen: boolean;
   companionStudioOpen: boolean;
   remoteTakeoverOpen: boolean;
+  remoteWorkspaceOpen?: boolean;
   sessionSwitcherOpen: boolean;
   settingsOpen: boolean;
   paletteOpen: boolean;
@@ -7635,7 +7726,8 @@ export function hasAnyModalOpen(s: ModalOpenState): boolean {
     s.sshDialog || s.sshBrowseFor || s.ollamaOpen || s.forwardsFor ||
     s.windowCloseAsking || s.webDialog || s.installerDialog ||
     s.savingLayout || s.groupDialog || s.helpOpen || s.firstRunOpen ||
-    s.companionStudioOpen || s.remoteTakeoverOpen || s.sessionSwitcherOpen ||
+    s.companionStudioOpen || s.remoteTakeoverOpen ||
+    Boolean(s.remoteWorkspaceOpen) || s.sessionSwitcherOpen ||
     s.settingsOpen || s.paletteOpen || s.globalSearchOpen || s.rmdOpen ||
     s.taskManagerOpen || s.arenaOpen || s.backupOpen || s.remoteDialogOpen ||
     s.annotatorOpen || s.dictatePromptOpen || s.envModalOpen || s.inboxOpen ||

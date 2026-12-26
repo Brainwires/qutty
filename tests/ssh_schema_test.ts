@@ -36,6 +36,10 @@ Deno.test("ssh schema: declared events and methods", () => {
       "sshSaveHost",
       "sshSerialPorts",
       "sshUpload",
+      "sshWorkspaceConnect",
+      "sshWorkspaceDisconnect",
+      "sshWorkspaceHosts",
+      "sshWorkspaceProbe",
     ],
   });
 });
@@ -270,4 +274,24 @@ Deno.test("ssh schema: port forwards (strict, no option injection)", () => {
     "forwards",
   ]);
   bad("sshSaveForwards", { alias: "-x", forwards: [] }, ["alias"]);
+});
+
+Deno.test("ssh schema: Remote SSH Workspace host RPCs validate host alias", () => {
+  for (
+    const name of [
+      "sshWorkspaceConnect",
+      "sshWorkspaceDisconnect",
+      "sshWorkspaceProbe",
+    ] as const
+  ) {
+    assertEquals(ok(name, { host: "devbox" }), { host: "devbox" });
+    assertEquals(ok(name, { host: "alice@10.0.0.5:2222" }), {
+      host: "alice@10.0.0.5:2222",
+    });
+    bad(name, {}, ["host"]);
+    bad(name, { host: "-oProxyCommand=id" }, ["host"]);
+    bad(name, { host: "devbox; rm -rf /" }, ["host"]);
+    bad(name, { host: "dev\0box" }, ["host"]);
+  }
+  assertEquals(ok("sshWorkspaceHosts", {}), {});
 });

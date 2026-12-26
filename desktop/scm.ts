@@ -81,6 +81,17 @@ import {
   parentDir,
   toSlashes,
 } from "../lib/os-path.ts";
+import {
+  defaultHostTransports,
+  type HostTransportRegistry,
+} from "./host-transport.ts";
+import {
+  formatRemoteSshUri,
+  isAbsoluteOrRemotePath,
+  parseRemoteSshUri,
+  remoteJoinUri,
+  remoteParentUri,
+} from "../lib/ssh/workspace-host.ts";
 import { ensureDir, writeFileAtomic } from "./libc.ts";
 import {
   matchWorktreeInclude,
@@ -382,6 +393,8 @@ export interface ScmServiceOptions {
   os?: string;
   /** Windows: move absolute paths to the Recycle Bin (default: desktop/os/win32.ts). */
   recycle?: (paths: string[]) => void;
+  /** Optional host transport registry for `ssh://<host>/<path>` repositories. */
+  transports?: HostTransportRegistry;
 }
 
 interface Watch {
@@ -396,6 +409,7 @@ export class ScmService {
   #emit: NonNullable<ScmServiceOptions["emit"]>;
   #os: string;
   #recycle: (paths: string[]) => void;
+  #transports: HostTransportRegistry;
   #git: Promise<string | undefined> | undefined;
   #queues = new Map<string, Promise<unknown>>();
   #watches = new Map<string, Watch>();
@@ -407,6 +421,7 @@ export class ScmService {
     this.#emit = opts.emit ?? (() => {});
     this.#os = opts.os ?? Deno.build.os;
     this.#recycle = opts.recycle ?? moveToRecycleBin;
+    this.#transports = opts.transports ?? defaultHostTransports;
   }
 
   /** {@linkcode safeRel} by this OS's rules. */
@@ -425,7 +440,7 @@ export class ScmService {
     return found;
   }
 
-  /** Run git in `root`. */
+  /** Run git in `root` (local path or `ssh://<host>/<remoteRepo>`). */
   async git(
     root: string,
     args: readonly string[],
@@ -433,6 +448,13 @@ export class ScmService {
   ): Promise<GitRun> {
     if (opts.stdin && opts.stdin.length > MAX_TEXT) {
       throw new Error("the change is too big to apply from here");
+    }
+    const remote = parseRemoteSshUri(root);
+    if (remote) {
+      return await this.#transports.ssh(remote.host).runGit(root, args, {
+        ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
+        timeoutMs: opts.timeoutMs ?? READ_TIMEOUT_MS,
+      });
     }
     return await this.#runner.run(root, await this.#gitPath(), args, {
       timeoutMs: READ_TIMEOUT_MS,
@@ -474,6 +496,20 @@ export class ScmService {
   }
 
   async repoRoot(path: string): Promise<string | null> {
+    const remote = parseRemoteSshUri(path);
+    if (remote) {
+      let dir = path;
+      try {
+        const st = await this.#transports.ssh(remote.host).stat(path);
+        if (!st.exists) return null;
+        if (!st.isDir) dir = remoteParentUri(path);
+      } catch {
+        return null;
+      }
+      const r = await this.git(dir, ["rev-parse", "--show-toplevel"]);
+      const top = r.code === 0 ? r.stdout.trim() : "";
+      return top ? formatRemoteSshUri(remote.host, top) : null;
+    }
     let dir = path;
     try {
       const s = await Deno.stat(path);
@@ -563,6 +599,9 @@ export class ScmService {
         "--",
         ...req.paths,
       ]);
+    }
+    if (parseRemoteSshUri(req.root)) {
+      return { ok: false, needsConfirm: true };
     }
     const abs = req.paths.map((p) => `${req.root}/${p}`);
     if (this.#os === "windows") {
@@ -821,15 +860,23 @@ export class ScmService {
   }
 
   async worktrees(root: string): Promise<ScmWorktree[]> {
-    return parseWorktrees(
+    const parsed = parseWorktrees(
       await this.#read(root, ["worktree", "list", "--porcelain"]),
     );
+    const remote = parseRemoteSshUri(root);
+    if (!remote) return parsed;
+    return parsed.map((wt) => ({
+      ...wt,
+      path: wt.path.startsWith("/")
+        ? formatRemoteSshUri(remote.host, wt.path)
+        : wt.path,
+    }));
   }
 
   async worktreeAdd(
     req: { root: string; path: string; branch: string; create?: boolean },
   ): Promise<WorktreeAddResult> {
-    if (!isAbsolutePath(req.path)) {
+    if (!isAbsoluteOrRemotePath(req.path)) {
       return {
         ok: false,
         error: "The folder must be an absolute path.",
@@ -838,13 +885,21 @@ export class ScmService {
     if (req.branch.startsWith("-")) {
       return { ok: false, error: "Not a branch name." };
     }
+    const remoteRoot = parseRemoteSshUri(req.root);
+    const remoteTarget = parseRemoteSshUri(req.path);
+    const targetPath = remoteRoot
+      ? (remoteTarget && remoteTarget.host === remoteRoot.host
+        ? remoteTarget.remotePath
+        : req.path)
+      : req.path;
     const added = await this.#write(
       req.root,
       req.create
-        ? ["worktree", "add", "-b", req.branch, req.path]
-        : ["worktree", "add", req.path, req.branch],
+        ? ["worktree", "add", "-b", req.branch, targetPath]
+        : ["worktree", "add", targetPath, req.branch],
     );
     if (!added.ok) return added;
+    if (remoteRoot) return { ok: true };
 
     const copiedFiles: string[] = [];
     let setupCommands: string[] | undefined;
@@ -924,11 +979,21 @@ export class ScmService {
   async worktreeRemove(
     req: { root: string; path: string; force?: boolean },
   ): Promise<WorktreeRemoveResult> {
-    if (!isAbsolutePath(req.path)) {
+    if (!isAbsoluteOrRemotePath(req.path)) {
       return { ok: false, error: "The folder must be an absolute path." };
     }
+    const remoteRoot = parseRemoteSshUri(req.root);
+    const remoteTarget = parseRemoteSshUri(req.path);
+    const statusTarget = remoteRoot && !remoteTarget && req.path.startsWith("/")
+      ? formatRemoteSshUri(remoteRoot.host, req.path)
+      : req.path;
+    const removePath = remoteRoot
+      ? (remoteTarget && remoteTarget.host === remoteRoot.host
+        ? remoteTarget.remotePath
+        : req.path)
+      : req.path;
     if (!req.force) {
-      const st = await this.git(req.path, ["status", "--porcelain"]);
+      const st = await this.git(statusTarget, ["status", "--porcelain"]);
       if (st.code === 0 && st.stdout.trim() !== "") {
         return {
           ok: false,
@@ -941,7 +1006,7 @@ export class ScmService {
       "worktree",
       "remove",
       ...(req.force ? ["--force"] : []),
-      req.path,
+      removePath,
     ]);
   }
 
@@ -963,10 +1028,22 @@ export class ScmService {
         );
         if (co.code !== 0) return result(co);
       } else {
-        const full = joinLike(req.root, req.path);
-        const raw = await Deno.readTextFile(full);
-        const { resolved } = resolveConflictText(raw, "both");
-        writeFileAtomic(full, new TextEncoder().encode(resolved), 0o644);
+        const remote = parseRemoteSshUri(req.root);
+        if (remote) {
+          const fullUri = remoteJoinUri(req.root, req.path);
+          const transport = this.#transports.ssh(remote.host);
+          const data = await transport.readFile(fullUri);
+          const { resolved } = resolveConflictText(data.text ?? "", "both");
+          await transport.writeFileAtomic(
+            fullUri,
+            new TextEncoder().encode(resolved),
+          );
+        } else {
+          const full = joinLike(req.root, req.path);
+          const raw = await Deno.readTextFile(full);
+          const { resolved } = resolveConflictText(raw, "both");
+          writeFileAtomic(full, new TextEncoder().encode(resolved), 0o644);
+        }
       }
       return result(
         await this.git(req.root, ["add", "--", req.path], {
@@ -1231,6 +1308,11 @@ export class ScmService {
 
   /** Watch `root` and its git folder for `owner`; resolves to the watch's id. */
   async watch(root: string, owner: string): Promise<string> {
+    if (parseRemoteSshUri(root)) {
+      const id = `w${++this.#nextWatch}`;
+      this.#watches.set(id, { owner, close: () => {} });
+      return id;
+    }
     const gitDir = (await this.git(root, ["rev-parse", "--absolute-git-dir"]))
       .stdout.trim();
     const commonDir = (await this.git(root, [
@@ -1350,8 +1432,11 @@ function getService(ctx: { emit: Emit }): ScmService {
 
 const rootOf = (v: Record<string, unknown>, issues: Issue[]) => {
   const root = str(v, "root", issues, MAX_PATH);
-  if (root && !isAbsolutePath(root)) {
-    issues.push({ message: "root must be absolute", path: ["root"] });
+  if (root && !isAbsoluteOrRemotePath(root)) {
+    issues.push({
+      message: "root must be an absolute path or ssh://<host>/<path> URI",
+      path: ["root"],
+    });
   }
   return root;
 };

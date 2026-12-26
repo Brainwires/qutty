@@ -12,6 +12,16 @@ import { removeTree } from "./os/remove.ts";
 import { resolveProgram } from "./pty.ts";
 import { isAbsolutePath, joinLike } from "../lib/os-path.ts";
 import {
+  defaultHostTransports,
+  type HostTransportRegistry,
+} from "./host-transport.ts";
+import {
+  isRemoteSshUri,
+  parseRemoteSshUri,
+  remoteJoinUri,
+  remoteParentUri,
+} from "../lib/ssh/workspace-host.ts";
+import {
   EDITOR_AI_PROVIDERS,
   type EditorAiInlineEditRequest,
   type EditorAiInlineEditResult,
@@ -176,7 +186,22 @@ async function readBoundedBytes(
 }
 
 export class EditorService {
+  readonly #transports: HostTransportRegistry;
+
+  constructor(opts?: { transports?: HostTransportRegistry }) {
+    this.#transports = opts?.transports ?? defaultHostTransports;
+  }
+
+  #remoteTransport(uri: string) {
+    const parsed = parseRemoteSshUri(uri);
+    if (!parsed) throw new Error(`Invalid remote SSH URI: ${uri}`);
+    return { parsed, transport: this.#transports.ssh(parsed.host) };
+  }
+
   async read(path: string): Promise<EditorFileData> {
+    if (isRemoteSshUri(path)) {
+      return await this.#remoteTransport(path).transport.readFile(path);
+    }
     if (!isAbsolutePath(path)) throw new Error("Path must be absolute");
     const st = await Deno.stat(path);
     if (!st.isFile) throw new Error(`${path} is not a file`);
@@ -202,6 +227,14 @@ export class EditorService {
   async stat(
     path: string,
   ): Promise<{ exists: boolean; size?: number; mtimeMs?: number }> {
+    if (isRemoteSshUri(path)) {
+      const st = await this.#remoteTransport(path).transport.stat(path);
+      return {
+        exists: st.exists,
+        ...(st.size !== undefined ? { size: st.size } : {}),
+        ...(st.mtimeMs !== undefined ? { mtimeMs: st.mtimeMs } : {}),
+      };
+    }
     if (!isAbsolutePath(path)) throw new Error("Path must be absolute");
     try {
       const st = await Deno.stat(path);
@@ -219,6 +252,13 @@ export class EditorService {
     path: string,
     base64: string,
   ): Promise<{ size: number; mtimeMs?: number }> {
+    if (isRemoteSshUri(path)) {
+      const bytes = base64ToBytes(base64);
+      return await this.#remoteTransport(path).transport.writeFileAtomic(
+        path,
+        bytes,
+      );
+    }
     if (!isAbsolutePath(path)) throw new Error("Path must be absolute");
     const bytes = base64ToBytes(base64);
     if (bytes.length > MAX_FILE_BYTES) {
@@ -238,6 +278,9 @@ export class EditorService {
   }
 
   async createFile(path: string): Promise<{ path: string }> {
+    if (isRemoteSshUri(path)) {
+      return await this.#remoteTransport(path).transport.createFile(path);
+    }
     assertSafePath(path);
     const exists = await Deno.stat(path).then(() => true, () => false);
     if (exists) throw new Error(`Already exists: ${path}`);
@@ -246,6 +289,9 @@ export class EditorService {
   }
 
   async createDir(path: string): Promise<{ path: string }> {
+    if (isRemoteSshUri(path)) {
+      return await this.#remoteTransport(path).transport.mkdir(path);
+    }
     assertSafePath(path);
     ensureDir(path, 0o755);
     const st = await Deno.stat(path);
@@ -254,6 +300,14 @@ export class EditorService {
   }
 
   rename(from: string, to: string): Promise<{ path: string }> {
+    if (isRemoteSshUri(from) || isRemoteSshUri(to)) {
+      const f = this.#remoteTransport(from);
+      const t = this.#remoteTransport(to);
+      if (f.parsed.host !== t.parsed.host) {
+        throw new Error("Cannot rename across different SSH hosts");
+      }
+      return f.transport.rename(from, to);
+    }
     assertSafePath(from);
     assertSafePath(to);
     renamePath(from, to);
@@ -261,12 +315,18 @@ export class EditorService {
   }
 
   async remove(path: string): Promise<{ ok: true }> {
+    if (isRemoteSshUri(path)) {
+      return await this.#remoteTransport(path).transport.remove(path);
+    }
     assertSafePath(path);
     await removeTree(path);
     return { ok: true };
   }
 
   async listDir(path: string): Promise<EditorDirEntry[]> {
+    if (isRemoteSshUri(path)) {
+      return await this.#remoteTransport(path).transport.listDir(path);
+    }
     if (!isAbsolutePath(path)) throw new Error("Path must be absolute");
     const entries: EditorDirEntry[] = [];
     for await (const e of Deno.readDir(path)) {
@@ -287,6 +347,9 @@ export class EditorService {
 
   /** List workspace files (relative paths) for Quick Open (`Cmd+P`) and fallback search. */
   async listFiles(root: string): Promise<string[]> {
+    if (isRemoteSshUri(root)) {
+      return await this.#remoteTransport(root).transport.listFiles(root);
+    }
     if (!isAbsolutePath(root)) throw new Error("Root must be absolute");
     const git = await resolveProgram("git");
     if (git) {
@@ -349,6 +412,13 @@ export class EditorService {
     query: string,
     opts: ProjectSearchOptions = {},
   ): Promise<ProjectSearchHit[]> {
+    if (isRemoteSshUri(root)) {
+      return await this.#remoteTransport(root).transport.search(
+        root,
+        query,
+        opts,
+      );
+    }
     if (!isAbsolutePath(root)) throw new Error("Root must be absolute");
     if (!query.trim()) return [];
     const rg = await resolveProgram("rg");
@@ -458,6 +528,14 @@ export class EditorService {
     replacement: string,
     opts: ProjectSearchOptions = {},
   ): Promise<ProjectReplacePreview> {
+    if (isRemoteSshUri(root)) {
+      return await this.#remoteTransport(root).transport.replacePreview(
+        root,
+        query,
+        replacement,
+        opts,
+      );
+    }
     if (!isAbsolutePath(root)) throw new Error("Root must be absolute");
     if (!query) return { files: [], totalMatches: 0, truncated: false };
     const rels = await this.listFiles(root);
@@ -503,6 +581,15 @@ export class EditorService {
     paths: string[],
     opts: ProjectSearchOptions = {},
   ): Promise<ProjectReplaceApplyResult> {
+    if (isRemoteSshUri(root)) {
+      return await this.#remoteTransport(root).transport.replaceApply(
+        root,
+        query,
+        replacement,
+        paths,
+        opts,
+      );
+    }
     if (!isAbsolutePath(root)) throw new Error("Root must be absolute");
     if (!query || paths.length === 0) {
       return {
@@ -556,6 +643,33 @@ export class EditorService {
    * filesystem root) and resolve effective indentation/EOL rules for that buffer.
    */
   async readEditorConfig(filePath: string): Promise<EditorConfigRules> {
+    if (isRemoteSshUri(filePath)) {
+      const parsed = parseRemoteSshUri(filePath);
+      if (!parsed) return { matchedFiles: [] };
+      const transport = this.#transports.ssh(parsed.host);
+      const configs: EditorConfigFileInput[] = [];
+      let dirUri = remoteParentUri(filePath);
+      for (let depth = 0; depth < 12; depth++) {
+        const cfgUri = remoteJoinUri(dirUri, ".editorconfig");
+        try {
+          const st = await transport.stat(cfgUri);
+          if (st.exists && st.isFile && (st.size ?? 0) <= 64 * 1024) {
+            const data = await transport.readFile(cfgUri);
+            if (!data.binary && data.text !== undefined) {
+              const dirPath = parseRemoteSshUri(dirUri)?.remotePath ?? "/";
+              const cfgPath = parseRemoteSshUri(cfgUri)?.remotePath ??
+                "/.editorconfig";
+              configs.push({ dir: dirPath, path: cfgPath, content: data.text });
+              if (/^\s*root\s*=\s*true\b/im.test(data.text)) break;
+            }
+          }
+        } catch { /* no .editorconfig at this level */ }
+        const parent = remoteParentUri(dirUri);
+        if (parent === dirUri) break;
+        dirUri = parent;
+      }
+      return resolveEditorConfig(configs, parsed.remotePath);
+    }
     if (!isAbsolutePath(filePath)) return { matchedFiles: [] };
     const configs: EditorConfigFileInput[] = [];
     let dir = filePath.slice(
@@ -645,6 +759,14 @@ export class EditorService {
     if (!path || path.trimStart().startsWith("-") || path.includes("\0")) {
       throw new Error("Invalid file path for formatting");
     }
+    if (isRemoteSshUri(path)) {
+      const parsed = parseRemoteSshUri(path);
+      if (!parsed) throw new Error("Invalid remote SSH URI for formatting");
+      const editorConfig = await this.readEditorConfig(path).catch(() => ({
+        matchedFiles: [],
+      }));
+      return formatFallback(text, parsed.remotePath, editorConfig);
+    }
     const [editorConfig, prefs] = await Promise.all([
       this.readEditorConfig(path).catch(() => ({ matchedFiles: [] })),
       this.#detectFormatterPrefs(path).catch(() => ({
@@ -710,6 +832,12 @@ export class EditorService {
     root: string,
     symbol: string,
   ): Promise<EditorReference[]> {
+    if (isRemoteSshUri(root)) {
+      return await this.#remoteTransport(root).transport.findReferences(
+        root,
+        symbol,
+      );
+    }
     if (!isAbsolutePath(root)) throw new Error("Root must be absolute");
     const sym = symbol.trim();
     if (!sym || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(sym)) return [];
@@ -804,6 +932,12 @@ export class EditorService {
     root: string,
     query: string,
   ): Promise<EditorSymbol[]> {
+    if (isRemoteSshUri(root)) {
+      return await this.#remoteTransport(root).transport.workspaceSymbols(
+        root,
+        query,
+      );
+    }
     if (!isAbsolutePath(root)) throw new Error("Root must be absolute");
     const rels = await this.listFiles(root);
     const scored: { sym: EditorSymbol; score: number }[] = [];

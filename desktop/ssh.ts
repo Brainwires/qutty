@@ -135,6 +135,15 @@ import {
   parseRemoteProbeOutput,
   type RemoteMachineProbe,
 } from "../lib/remote-machines.ts";
+import {
+  defaultHostTransports,
+  type HostTransportRegistry,
+} from "./host-transport.ts";
+import {
+  isValidRemoteHostAlias,
+  type RemoteHostCapabilities,
+  type RemoteHostPhase,
+} from "../lib/ssh/workspace-host.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Windows: the system's OpenSSH, and the ssh-agent hint
@@ -612,6 +621,8 @@ export interface SshServiceOptions {
     PtyHost,
     "spawn" | "write" | "kill" | "killOwnedBy" | "killAllNow" | "dispose"
   >;
+  /** Optional host transport registry for Remote SSH Workspace RPCs (#267). */
+  transports?: HostTransportRegistry;
 }
 
 /** The system OpenSSH program, else the one on `PATH`, else the bare name. */
@@ -688,6 +699,7 @@ export class SshService {
   readonly #windows: boolean;
   readonly #program: (name: "ssh" | "scp" | "sftp") => Promise<string>;
   readonly #agentRunning: () => Promise<boolean>;
+  readonly #transports: HostTransportRegistry;
   #nextId = 0;
 
   constructor(opts: SshServiceOptions) {
@@ -703,6 +715,7 @@ export class SshService {
     this.#program = opts.program ??
       (this.#windows ? defaultWindowsProgram : (name) => Promise.resolve(name));
     this.#agentRunning = opts.agentRunning ?? windowsAgentRunning;
+    this.#transports = opts.transports ?? defaultHostTransports;
     this.#pty = opts.ptyFactory
       ? opts.ptyFactory((event, data) => this.#onPty(event, data))
       : new PtyHost((event, data) => this.#onPty(event, data));
@@ -1672,6 +1685,50 @@ export class SshService {
     return { path: target, entries };
   }
 
+  // --- Remote SSH Workspace Host RPCs (#267) -------------------------------------------------
+
+  /** Establish ControlMaster + probe remote capabilities for `host`. */
+  workspaceConnect(host: string): Promise<RemoteHostPhase> {
+    if (!isValidRemoteHostAlias(host)) {
+      throw new DesktopCapError(
+        "validation",
+        `Invalid SSH host alias: ${host}`,
+      );
+    }
+    return this.#transports.connect(host);
+  }
+
+  /** Close ControlMaster socket and reset phase to `disconnected` for `host`. */
+  workspaceDisconnect(host: string): Promise<RemoteHostPhase> {
+    if (!isValidRemoteHostAlias(host)) {
+      throw new DesktopCapError(
+        "validation",
+        `Invalid SSH host alias: ${host}`,
+      );
+    }
+    return this.#transports.disconnect(host);
+  }
+
+  /** Probe `host` capabilities (`rg`, `git`, `python3`, `node`, `deno`, `lspServers`). */
+  workspaceProbe(host: string): Promise<{
+    phase: RemoteHostPhase;
+    remoteHome: string;
+    capabilities: RemoteHostCapabilities;
+  }> {
+    if (!isValidRemoteHostAlias(host)) {
+      throw new DesktopCapError(
+        "validation",
+        `Invalid SSH host alias: ${host}`,
+      );
+    }
+    return this.#transports.probe(host);
+  }
+
+  /** Current connection phase for every tracked remote workspace host. */
+  workspaceHosts(): Record<string, RemoteHostPhase> {
+    return this.#transports.listPhases();
+  }
+
   async #listAgentKeys() {
     try {
       const out = await new Deno.Command("ssh-add", {
@@ -1933,6 +1990,17 @@ const localListInput = objectSchema<{ path?: string }>((v, issues) => ({
   path: optStr(v, "path", issues, MAX_PATH),
 }));
 
+const workspaceHostInput = objectSchema<{ host: string }>((v, issues) => {
+  const host = str(v, "host", issues, 320);
+  if (host && !isValidRemoteHostAlias(host)) {
+    issues.push({
+      message: "host must be a valid SSH host alias or user@host[:port]",
+      path: ["host"],
+    });
+  }
+  return { host };
+});
+
 export default defineDesktopExtension({
   name: "ssh",
   events: ["transfer"],
@@ -2077,6 +2145,38 @@ export default defineDesktopExtension({
       input: localListInput,
       handler: (args: unknown, ctx): Promise<SshListing> =>
         getService(ctx).localList((args as { path?: string }).path),
+    },
+    sshWorkspaceConnect: {
+      input: workspaceHostInput,
+      timeoutMs: CONTROL_TIMEOUT_MS + 5_000,
+      handler: (args: unknown, ctx): Promise<RemoteHostPhase> =>
+        getService(ctx).workspaceConnect((args as { host: string }).host),
+    },
+    sshWorkspaceDisconnect: {
+      input: workspaceHostInput,
+      timeoutMs: CONTROL_TIMEOUT_MS,
+      handler: (args: unknown, ctx): Promise<RemoteHostPhase> =>
+        getService(ctx).workspaceDisconnect((args as { host: string }).host),
+    },
+    sshWorkspaceProbe: {
+      input: workspaceHostInput,
+      timeoutMs: CONTROL_TIMEOUT_MS + 5_000,
+      handler: (
+        args: unknown,
+        ctx,
+      ): Promise<{
+        phase: RemoteHostPhase;
+        remoteHome: string;
+        capabilities: RemoteHostCapabilities;
+      }> => getService(ctx).workspaceProbe((args as { host: string }).host),
+    },
+    sshWorkspaceHosts: {
+      input: emptyInput,
+      handler: (
+        _args: unknown,
+        ctx,
+      ): Promise<Record<string, RemoteHostPhase>> =>
+        Promise.resolve(getService(ctx).workspaceHosts()),
     },
   },
 });
