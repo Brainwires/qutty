@@ -672,6 +672,24 @@ const webDownloadControls = new Map<
   string,
   (id: number, action: "pause" | "resume" | "cancel") => void
 >();
+/** How each mounted web tile toggles and reports mute state (for the tab context menu). */
+const webMuteControls = new Map<
+  string,
+  { toggle(): void; isMuted(): boolean }
+>();
+
+/** Toggle audio mute on mounted web tile `id`; `false` when not mounted or unsupported. */
+export function toggleWebTileMute(id: string): boolean {
+  const ctl = webMuteControls.get(id);
+  if (!ctl) return false;
+  ctl.toggle();
+  return true;
+}
+
+/** Whether mounted web tile `id` is currently muted. */
+export function isWebTileMuted(id: string): boolean {
+  return webMuteControls.get(id)?.isMuted() === true;
+}
 
 /**
  * Pause, resume or cancel download `download` of web tile `id` (the Download Manager, through the
@@ -2702,6 +2720,10 @@ export function useWebTile(
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   downloadActionRef.current = downloadAction;
+  const toggleMuteRef = useRef(toggleMute);
+  toggleMuteRef.current = toggleMute;
+  const mediaMutedRef = useRef(mediaState?.muted === true);
+  mediaMutedRef.current = mediaState?.muted === true;
   useEffect(() => {
     if (!isWeb) return;
     webCommands.set(id, (cmd) => runRef.current(cmd));
@@ -2710,10 +2732,15 @@ export function useWebTile(
       id,
       (download, action) => downloadActionRef.current(download, action),
     );
+    webMuteControls.set(id, {
+      toggle: () => toggleMuteRef.current(),
+      isMuted: () => mediaMutedRef.current,
+    });
     return () => {
       webCommands.delete(id);
       webNavigators.delete(id);
       webDownloadControls.delete(id);
+      webMuteControls.delete(id);
     };
   }, [id, isWeb]);
 

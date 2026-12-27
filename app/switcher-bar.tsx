@@ -740,6 +740,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
     if (focused) cls.push("is-focused");
     if (t.exited) cls.push("is-exited");
     if (t.locked) cls.push("is-locked");
+    if (t.pinned) cls.push("is-pinned");
     if (grouped) cls.push("is-grouped");
     if (isSleeping) cls.push("is-sleeping");
     if (isAudible) cls.push("is-audible");
@@ -764,6 +765,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
         data-focused={focused ? "true" : "false"}
         data-exited={t.exited ? "true" : "false"}
         data-locked={t.locked ? "true" : undefined}
+        data-pinned={t.pinned ? "true" : undefined}
         data-sleeping={isSleeping ? "true" : undefined}
         data-audio={isAudible ? "true" : undefined}
         data-activity={activityOf(id)}
@@ -809,6 +811,16 @@ export function SwitcherBar(props: SwitcherBarProps) {
         }}
       >
         {ordinal <= 9 && <span class="chip-ordinal">{ordinal}</span>}
+        {t.pinned && (
+          <span
+            class="chip-badge chip-badge-pin"
+            data-testid="chip-pinned"
+            title="Pinned tab"
+            aria-label="Pinned"
+          >
+            <WebIcon name="pin" size={11} />
+          </span>
+        )}
         <span class="chip-dot" aria-hidden="true" />
         {t.web && (
           <span class="chip-icon" data-testid="chip-icon" aria-hidden="true">
@@ -868,19 +880,21 @@ export function SwitcherBar(props: SwitcherBarProps) {
           />
         )}
         {t.exited && <span class="chip-exit">exited</span>}
-        <button
-          type="button"
-          class="chip-close"
-          data-testid="chip-close"
-          aria-label={`Close ${title}`}
-          tabIndex={-1}
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onClose(id);
-          }}
-        >
-          ×
-        </button>
+        {!t.pinned && (
+          <button
+            type="button"
+            class="chip-close"
+            data-testid="chip-close"
+            aria-label={`Close ${title}`}
+            tabIndex={-1}
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onClose(id);
+            }}
+          >
+            ×
+          </button>
+        )}
         {(() => {
           const prog = props.progress?.get(id);
           if (!prog || prog.state === "clear") return null;

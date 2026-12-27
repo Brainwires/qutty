@@ -1279,7 +1279,7 @@ button.ws-tile-bar-pill:hover {
   position: fixed;
   z-index: 900;
   max-width: calc(340px * var(--ui-scale));
-  max-height: min(85vh, calc(640px * var(--ui-scale)));
+  max-height: calc(100vh - 16px);
   overflow-y: auto;
 }
 .link-menu-entry {
@@ -21226,6 +21226,9 @@ td.ctr-ops {
   font-family: var(--mono);
   font-size: calc(9.5px * var(--ui-scale));
   letter-spacing: -0.02em;
+}
+.chip-badge-pin {
+  color: var(--accent);
 }
 
 /* Sleeping tab placeholder inside a web tile body */
