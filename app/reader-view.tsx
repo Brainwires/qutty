@@ -29,9 +29,12 @@ export function ReaderView(props: { view: WebTileView }) {
 
   const openLink = (
     url: string,
-    ev: { metaKey: boolean; ctrlKey: boolean },
+    ev: { metaKey: boolean; ctrlKey: boolean; shiftKey?: boolean },
   ) => {
-    view.openUrl(url, ev.metaKey || ev.ctrlKey ? "tile" : "here");
+    view.openUrl(
+      url,
+      ev.metaKey || ev.ctrlKey ? (ev.shiftKey ? "tile" : "background") : "here",
+    );
   };
 
   return (

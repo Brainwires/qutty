@@ -125,13 +125,14 @@ export function AppHistoryPage(props: { view: WebTileView }) {
     e: {
       metaKey: boolean;
       ctrlKey: boolean;
+      shiftKey?: boolean;
       button: number;
       preventDefault(): void;
     },
   ) => {
     e.preventDefault();
     const where: OpenWhere = e.metaKey || e.ctrlKey || e.button === 1
-      ? "tile"
+      ? (e.shiftKey ? "tile" : "background")
       : "here";
     view.openUrl(url, where);
   };
@@ -191,9 +192,16 @@ export function AppHistoryPage(props: { view: WebTileView }) {
     {
       kind: "item",
       id: "open-tile",
-      label: "Open in new tile",
+      label: "Open in new tab",
       icon: <WebIcon name="external" size={12} />,
-      run: () => view.openUrl(entry.url, "tile"),
+      run: () => view.openUrl(entry.url, "background"),
+    },
+    {
+      kind: "item",
+      id: "open-window",
+      label: "Open in new window",
+      icon: <WebIcon name="external" size={12} />,
+      run: () => view.openUrl(entry.url, "window"),
     },
     {
       kind: "item",

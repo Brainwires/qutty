@@ -41,8 +41,8 @@ import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { bookmarksStore, openWebDialog, useSynced } from "./web-stores.ts";
 import { liveUiMetrics } from "./use-ui-scale.ts";
 
-/** Where a bookmark opens. */
-export type OpenWhere = "here" | "tile" | "browser";
+/** Where a bookmark or link opens. */
+export type OpenWhere = "here" | "tile" | "background" | "window" | "browser";
 
 export interface BookmarksBarProps {
   open(url: string, where: OpenWhere): void;
@@ -93,7 +93,7 @@ function folderEntries(
         label: n.title,
         icon: <BookmarkGlyph node={n} />,
         title: n.url,
-        run: (how) => open(n.url!, how.newTile ? "tile" : "here"),
+        run: (how) => open(n.url!, how.newTile ? "background" : "here"),
       }
   );
 }
@@ -243,8 +243,14 @@ export function BookmarksBar(props: BookmarksBarProps) {
         {
           kind: "item",
           id: "tile",
-          label: "Open in new tile",
-          run: () => open(node.url!, "tile"),
+          label: "Open in new tab",
+          run: () => open(node.url!, "background"),
+        },
+        {
+          kind: "item",
+          id: "window",
+          label: "Open in new window",
+          run: () => open(node.url!, "window"),
         },
         ...(isDefaultBrowser ? [] : [{
           kind: "item" as const,
@@ -360,7 +366,7 @@ export function BookmarksBar(props: BookmarksBarProps) {
             label: n.title,
             title: n.url,
             icon: <BookmarkGlyph node={n} />,
-            run: (how) => open(n.url!, how.newTile ? "tile" : "here"),
+            run: (how) => open(n.url!, how.newTile ? "background" : "here"),
           }
       ),
       { kind: "sep" },
@@ -452,7 +458,7 @@ export function BookmarksBar(props: BookmarksBarProps) {
           onMouseUp={(e) => {
             if (e.button !== 1 || n.kind !== "bookmark") return;
             e.preventDefault();
-            open(n.url!, "tile");
+            open(n.url!, e.shiftKey ? "tile" : "background");
           }}
           onClick={(e) => {
             if (draggedRef.current) {
@@ -468,7 +474,12 @@ export function BookmarksBar(props: BookmarksBarProps) {
                   : { kind: "folder", id: n.id, anchor: rectOf(el) }
               );
             } else {
-              open(n.url!, e.metaKey || e.ctrlKey ? "tile" : "here");
+              open(
+                n.url!,
+                e.metaKey || e.ctrlKey
+                  ? (e.shiftKey ? "tile" : "background")
+                  : "here",
+              );
             }
           }}
           onContextMenu={(e) => {

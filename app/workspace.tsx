@@ -538,7 +538,7 @@ import {
 } from "./web-stores.ts";
 import { useWindowBlocking } from "./content-blocking.ts";
 import { useProfiles } from "./use-profiles.ts";
-import { isDefaultProfile } from "../lib/web/profiles.ts";
+import { isDefaultProfile, withProfileQuery } from "../lib/web/profiles.ts";
 import { type GroupDialog, useTileGroups } from "./use-tile-groups.tsx";
 import { newWebTileUrl } from "../lib/web/start-page.ts";
 import {
@@ -559,6 +559,7 @@ import {
 } from "../lib/file-associations.ts";
 import { onOpenFile as onOsOpenFile } from "denext/mobile";
 import { privateQuery } from "../lib/web/private.ts";
+import { openUrlFromQuery, openUrlQuery } from "../lib/web/new-window.ts";
 import { searchEngineLabel, searchTemplate } from "../lib/web/search.ts";
 import { denextWebViews } from "../lib/web/native-engine.ts";
 import { newWorkspaceId } from "../lib/workspace/windows.ts";
@@ -1921,6 +1922,16 @@ function WorkspaceView() {
   // its partition, a private window's in an in-memory one (lib/web/private.ts).
   const windowProfile = useWindowProfile();
   const webPartition = webPartitionOf(windowProfile);
+  const openWebWindow = useCallback((url: string) => {
+    const q = openUrlQuery(url);
+    if (!q) return;
+    const query = privateWindow !== undefined
+      ? `${privateQuery(newWorkspaceId())}&${q.slice(1)}`
+      : withProfileQuery(q, windowProfile);
+    void managerRef.current?.backend.session.newWindow(query).catch((e) =>
+      console.warn("could not open link in new window", e)
+    );
+  }, [privateWindow, windowProfile]);
   const [installedPwas, setInstalledPwas] = useState<InstalledPwa[]>([]);
   const [pwaInstallCandidate, setPwaInstallCandidate] = useState<
     PwaManifestCandidate | null
@@ -1982,6 +1993,7 @@ function WorkspaceView() {
     },
     openTile: (url, from, background) =>
       void openWebTile(url, from, background),
+    ...(desktop ? { openWindow: openWebWindow } : {}),
     login: (id) => agentsRef.current?.loginOfWeb(id),
     cycling,
     home: state.settings.links.home,
@@ -2087,6 +2099,7 @@ function WorkspaceView() {
     state.settings.links.contentBlocking,
     desktop,
     openPrivateWindow,
+    openWebWindow,
     webControl,
     tileZoom.web,
   ]);
@@ -2095,13 +2108,18 @@ function WorkspaceView() {
   /** Open `url` from the bookmarks bar or a browser dialog: focused web tile, new tile, or browser. */
   const openFromDialog = useCallback((url: string, where: OpenWhere) => {
     if (where === "browser") return linksRef.current.openInBrowser(url);
+    if (where === "window") {
+      if (desktop) return openWebWindow(url);
+      openWebTile(url);
+      return;
+    }
     const id = stateRef.current.focusedId;
     const focusedWeb = id !== null && isWebTile(stateRef.current.terminals, id);
     if (where === "here" && focusedWeb && navigateWebTile(id, url)) {
       return focusWebTile(id);
     }
-    openWebTile(url, focusedWeb ? id : undefined);
-  }, [openWebTile]);
+    openWebTile(url, focusedWeb ? id : undefined, where === "background");
+  }, [desktop, openWebTile, openWebWindow]);
   // The keys a native web view hands back while its page has the keyboard: the workspace's
   // shortcuts and the talk keys.
   const pttKey = resolvePttKey(state.settings.voice.pttKey, platform);
@@ -2132,6 +2150,21 @@ function WorkspaceView() {
     // A window opened for a worktree (Source Control → Open as Workspace) starts in its folder.
     fresh: () => {
       if (stateRef.current.terminals.length > 0) return;
+      const initialUrl = openUrlFromQuery(globalThis.location?.search ?? "");
+      if (initialUrl) {
+        openWebTile(initialUrl);
+        try {
+          const params = new URLSearchParams(globalThis.location.search);
+          params.delete("openUrl");
+          const qs = params.toString();
+          globalThis.history?.replaceState?.(
+            null,
+            "",
+            `${globalThis.location.pathname}${qs ? `?${qs}` : ""}`,
+          );
+        } catch { /* ignore */ }
+        return;
+      }
       const mark = scmTilesRef.current?.openedFor;
       if (mark) dispatch({ type: "setWorktree", mark });
       openTile({

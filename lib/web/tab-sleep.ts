@@ -43,8 +43,12 @@ export interface SleepingTabSnapshot {
   favicon?: string;
   sleptAt: number;
   savedRssBytes?: number;
-  /** `"restored"` when deferred at startup/session restore (never mounted yet); `"idle"` for Memory Saver. */
-  reason?: "idle" | "restored";
+  /**
+   * `"restored"` when deferred at startup/session restore (never mounted yet);
+   * `"background"` when opened as a background tab (stays unmounted until focused so media never autoplays);
+   * `"idle"` for Memory Saver.
+   */
+  reason?: "idle" | "restored" | "background";
 }
 
 /** Tab inputs evaluated by {@linkcode shouldSleepTab}. */
@@ -277,6 +281,21 @@ export function shouldDeferRestoredWebTab(opts: {
   if (!opts.hasWeb || opts.focused) return false;
   const url = opts.url?.trim() ?? "";
   return url.length > 0 && !isLocalPage(url);
+}
+
+/**
+ * Whether a newly opened background web tab (right-click "Open Link in New Tab", ⌘/Ctrl-click,
+ * or middle-click) should stay deferred (unmounted) until the user activates it, preventing
+ * background videos/audio from autoplaying while the user stays on the current page.
+ */
+export function shouldDeferBackgroundWebTab(opts: {
+  hasWeb: boolean;
+  background: boolean;
+  focused: boolean;
+  url: string | undefined;
+}): boolean {
+  if (!opts.background) return false;
+  return shouldDeferRestoredWebTab(opts);
 }
 
 /**

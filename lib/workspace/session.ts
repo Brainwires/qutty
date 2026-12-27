@@ -460,7 +460,11 @@ export function snapshotOf(
     // and a program's title comes back only if its replay sets it again. Ephemeral startup-defer
     // flags are never persisted either.
     terminals: state.terminals.map((t) => {
-      const { webDeferred: _wd, ...clean } = clearSignals(t);
+      const {
+        webDeferred: _wd,
+        webDeferredReason: _wdr,
+        ...clean
+      } = clearSignals(t);
       return clean;
     }),
     mru: [...state.mru],

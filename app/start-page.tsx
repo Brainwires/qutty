@@ -39,14 +39,17 @@ const BOOKMARKS_SHOWN = 12;
 const TOP_SHOWN = 8;
 const RECENT_SHOWN = 8;
 
-/** Where a click opens a page: here, or (⌘ / Ctrl, the middle button) in a new tile. */
+/** Where a click opens a page: here, or (⌘ / Ctrl, the middle button) in a background tab (Shift for foreground). */
 const whereOf = (e: ClickLike): OpenWhere =>
-  e.metaKey || e.ctrlKey || e.button === 1 ? "tile" : "here";
+  e.metaKey || e.ctrlKey || e.button === 1
+    ? (e.shiftKey ? "tile" : "background")
+    : "here";
 
 /** What a click handler reads of its event. */
 interface ClickLike {
   metaKey: boolean;
   ctrlKey: boolean;
+  shiftKey?: boolean;
   button: number;
   preventDefault(): void;
 }
