@@ -64,6 +64,12 @@ import {
 } from "../lib/workspace/pin.ts";
 import type { PtyBackend } from "../lib/pty-client.ts";
 import { CompanionMiniAvatar } from "./companion/companion-overlay.tsx";
+import type { WindowDrag } from "./use-tile-move.ts";
+import {
+  findTabDropTarget,
+  isPulledOutOfBar,
+  type TabChipBox,
+} from "../lib/workspace/tab-drag.ts";
 
 export interface SwitcherBarCompanion {
   /** Companion is currently being dragged: highlight the bar as a drop target. */
@@ -189,6 +195,10 @@ export interface SwitcherBarProps {
     /** A chip dropped on a group (its label or members), or elsewhere in the bar (`null`). */
     onDrop(id: string, group: string | null): void;
   };
+  /** Reorder tab `id` before or after `targetId` within this window's tab bar. */
+  onReorder?(id: string, targetId: string, place: "before" | "after"): void;
+  /** Cross-window tab drag (pull out to new window, or drop into another existing window). */
+  windowDrag?: WindowDrag;
   /** A web tile's favicon (a `data:` URL), when its site's is known. */
   faviconOf?(entry: TerminalEntry): string | undefined;
   /** Exposes the bar DOM node to the workspace (for OS window edge-snap dragging). */
@@ -364,46 +374,179 @@ export function SwitcherBar(props: SwitcherBarProps) {
   });
   const buckets = groupTabsForBar(barTabs, groupMetas);
 
-  // A chip dragged onto a group joins it; dropped elsewhere in the bar, it leaves its group.
+  // Chrome-style tab drag:
+  // 1. Reorder tabs live within the tab bar (horizontal or vertical) + drag into/out of groups.
+  // 2. Pull a tab perpendicularly out of the bar (>54 px) to tear it off into a new window
+  //    (even when maximized/fullscreen).
+  // 3. Drag a tab outside the window to drop it into another existing window or onto open desktop
+  //    to create a new window.
   const [drag, setDrag] = useState<
-    { id: string; over: string | null } | null
+    {
+      id: string;
+      over: string | null;
+      detaching: boolean;
+      outside: boolean;
+      x: number;
+      y: number;
+      title: string;
+    } | null
   >(null);
   const groupsRef = useRef(props.groups);
   groupsRef.current = props.groups;
+  const reorderRef = useRef(props.onReorder);
+  reorderRef.current = props.onReorder;
+  const windowDragRef = useRef(props.windowDrag);
+  windowDragRef.current = props.windowDrag;
+  const chipsRef = useRef(chips);
+  chipsRef.current = chips;
+  const dragVerticalRef = useRef(vertical);
+  dragVerticalRef.current = vertical;
+
   /** The group under (`x`, `y`): its id, `null` for elsewhere in the bar, `undefined` outside. */
   const groupAt = (x: number, y: number): string | null | undefined => {
     const el = document.elementFromPoint(x, y);
     if (!el || !barRef.current?.contains(el)) return undefined;
     return el.closest<HTMLElement>("[data-group-id]")?.dataset.groupId ?? null;
   };
+
+  /** Measure visible chips in bar order for live reorder hit-testing. */
+  const measureChipBoxes = (): TabChipBox[] => {
+    const out: TabChipBox[] = [];
+    for (const c of chipsRef.current) {
+      const el = chipEls.current.get(c.id);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      out.push({
+        id: c.id,
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        pinned: c.entry.pinned === true,
+      });
+    }
+    return out;
+  };
+
   const startDrag = (pe: PointerEvent, id: string) => {
-    if (!groupsRef.current) return;
+    if (!groupsRef.current && !reorderRef.current && !windowDragRef.current) {
+      return;
+    }
     const x0 = pe.clientX;
     const y0 = pe.clientY;
     let active = false;
+    let reordered = false;
+    let lastReorderKey = "";
+    const chipEntry = chipsRef.current.find((c) => c.id === id);
+    const chipTitle = chipEntry ? titleOf(chipEntry.entry) : "";
+
     const move = (e: PointerEvent) => {
       if (
         !active && Math.hypot(e.clientX - x0, e.clientY - y0) < DRAG_START_PX
       ) return;
       active = true;
-      const over = groupAt(e.clientX, e.clientY) ?? null;
-      setDrag((d) => d?.id === id && d.over === over ? d : { id, over });
+      const wd = windowDragRef.current;
+      const outside = wd ? wd.move(e, id) : false;
+      const barRect = barRef.current?.getBoundingClientRect();
+      const canTearOff = Boolean(
+        wd?.tearOff && chipsRef.current.length > 1 && barRect,
+      );
+      const pulledOut = !outside && canTearOff && barRect !== undefined &&
+        isPulledOutOfBar(
+          { x: e.clientX, y: e.clientY },
+          barRect,
+          dragVerticalRef.current,
+        );
+
+      let over: string | null = null;
+      if (!outside && !pulledOut) {
+        const hitGroup = groupAt(e.clientX, e.clientY);
+        over = hitGroup ?? null;
+        // Live Chrome-style tab reordering while dragging across sibling chips in the bar.
+        if (reorderRef.current && hitGroup !== undefined) {
+          const drop = findTabDropTarget(
+            { x: e.clientX, y: e.clientY },
+            measureChipBoxes(),
+            id,
+            dragVerticalRef.current,
+          );
+          if (drop) {
+            const key = `${drop.targetId}:${drop.place}`;
+            if (key !== lastReorderKey) {
+              lastReorderKey = key;
+              reordered = true;
+              reorderRef.current(id, drop.targetId, drop.place);
+            }
+          } else {
+            lastReorderKey = "";
+          }
+        }
+      }
+
+      setDrag({
+        id,
+        over,
+        detaching: pulledOut,
+        outside,
+        x: e.clientX,
+        y: e.clientY,
+        title: chipTitle,
+      });
     };
-    const done = () => {
+
+    const cleanup = () => {
       removeEventListener("pointermove", move, true);
       removeEventListener("pointerup", up, true);
-      removeEventListener("pointercancel", done, true);
+      removeEventListener("pointercancel", cancel, true);
+      removeEventListener("keydown", onKey, true);
       setDrag(null);
     };
-    const up = (e: PointerEvent) => {
-      done();
-      if (!active) return;
-      const target = groupAt(e.clientX, e.clientY);
-      if (target !== undefined) groupsRef.current?.onDrop(id, target);
+
+    const cancel = () => {
+      cleanup();
+      windowDragRef.current?.cancel();
     };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    };
+
+    const up = (e: PointerEvent) => {
+      cleanup();
+      if (!active) return;
+      const wd = windowDragRef.current;
+      // 1. Released outside the window: move into hovered Qutty window or tear off to new window.
+      if (wd?.drop(e, id)) return;
+      // 2. Pulled perpendicularly out of the tab bar inside the window: tear off into new window.
+      const barRect = barRef.current?.getBoundingClientRect();
+      if (
+        wd?.tearOff && chipsRef.current.length > 1 && barRect &&
+        isPulledOutOfBar(
+          { x: e.clientX, y: e.clientY },
+          barRect,
+          verticalRef.current,
+        )
+      ) {
+        if (wd.tearOff(e, id)) return;
+      }
+      // 3. Dropped inside the bar (group label or empty bar space to leave a group).
+      const target = groupAt(e.clientX, e.clientY);
+      if (target !== undefined) {
+        // Only invoke group drop if we landed on a group label or empty space (or didn't already
+        // reorder onto a chip in the target group).
+        if (!reordered || target === null) {
+          groupsRef.current?.onDrop(id, target);
+        }
+      }
+    };
+
     addEventListener("pointermove", move, true);
     addEventListener("pointerup", up, true);
-    addEventListener("pointercancel", done, true);
+    addEventListener("pointercancel", cancel, true);
+    addEventListener("keydown", onKey, true);
   };
 
   // The bar background is the window's drag region on desktop (chips and buttons opt out).
@@ -744,7 +887,10 @@ export function SwitcherBar(props: SwitcherBarProps) {
     if (grouped) cls.push("is-grouped");
     if (isSleeping) cls.push("is-sleeping");
     if (isAudible) cls.push("is-audible");
-    if (drag?.id === id) cls.push("is-dragging");
+    if (drag?.id === id) {
+      cls.push("is-dragging");
+      if (drag.detaching || drag.outside) cls.push("is-tearing-off");
+    }
     const title = titleOf(t);
     const icon = t.web ? props.faviconOf?.(t) : undefined;
     return (
@@ -1606,6 +1752,19 @@ export function SwitcherBar(props: SwitcherBarProps) {
           </svg>
         </button>
       </div>
+      {drag?.detaching && (
+        <div
+          class="tab-tearoff-ghost"
+          data-testid="tab-tearoff-ghost"
+          style={{ left: `${drag.x}px`, top: `${drag.y}px` }}
+          aria-hidden="true"
+        >
+          <span class="tab-tearoff-ghost-title">
+            {drag.title || "Tab"}
+          </span>
+          <span class="tab-tearoff-ghost-hint">New Window</span>
+        </div>
+      )}
     </nav>
   );
 }
