@@ -239,6 +239,7 @@ export function withBackendSpy(
     },
     scm: backend.scm,
     downloads: backend.downloads,
+    pwa: backend.pwa,
     passkeys: backend.passkeys,
     passwords: backend.passwords,
     sysSample: () => backend.sysSample(),

@@ -62,7 +62,11 @@ import { securityBadgeOf } from "../lib/web/security.ts";
 Deno.test("app:// protocol: canonical pages, legacy aliases, and strict security isolation", () => {
   assertEquals(START_PAGE, "app://start");
   assertEquals(HISTORY_PAGE, "app://history");
-  assertEquals(APP_PAGES.map((p) => p.url), ["app://history", "app://start"]);
+  assertEquals(APP_PAGES.map((p) => p.url), [
+    "app://apps",
+    "app://history",
+    "app://start",
+  ]);
 
   // Canonical parsing & legacy normalization (never displays chrome:// or qutty:)
   assertEquals(parseAppPage("app://history"), "history");

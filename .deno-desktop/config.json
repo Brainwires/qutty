@@ -99,6 +99,7 @@
         "./desktop/ollama.ts",
         "./desktop/links.ts",
         "./desktop/downloads.ts",
+        "./desktop/pwa.ts",
         "./desktop/skins.ts",
         "./desktop/companion-looks.ts",
         "./desktop/scm.ts",

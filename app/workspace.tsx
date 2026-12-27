@@ -373,6 +373,7 @@ import type { TileArrival } from "../lib/session-client.ts";
 import { useWindowClose } from "./use-window-close.ts";
 import { useWindowPin } from "./use-window-pin.ts";
 import { CloseWindowDialog } from "./close-window-dialog.tsx";
+import { PwaInstallDialog } from "./pwa-install-dialog.tsx";
 import { Modal } from "./modal.tsx";
 import type { WindowClose } from "../lib/workspace/windows.ts";
 import { useFreeformView } from "./use-freeform-view.ts";
@@ -510,12 +511,18 @@ import {
   removeClosedTab,
 } from "../lib/web/closed-tabs.ts";
 import {
+  APPS_PAGE,
   fillSearchTemplate,
   HISTORY_PAGE,
   hostLabel,
   START_PAGE,
   type WebPage,
 } from "../lib/web/url.ts";
+import type {
+  InstalledPwa,
+  PwaInstallRequest,
+  PwaManifestCandidate,
+} from "../lib/web/pwa.ts";
 import {
   bookmarksStore,
   closedTabsStore,
@@ -1914,6 +1921,56 @@ function WorkspaceView() {
   // its partition, a private window's in an in-memory one (lib/web/private.ts).
   const windowProfile = useWindowProfile();
   const webPartition = webPartitionOf(windowProfile);
+  const [installedPwas, setInstalledPwas] = useState<InstalledPwa[]>([]);
+  const [pwaInstallCandidate, setPwaInstallCandidate] = useState<
+    PwaManifestCandidate | null
+  >(null);
+
+  useEffect(() => {
+    const pwa = ready ? managerRef.current?.backend.pwa : undefined;
+    if (!pwa) return;
+    let live = true;
+    void pwa.list().then((apps) => {
+      if (live) setInstalledPwas(apps);
+    }, () => {});
+    const off = pwa.onChanged((apps) => {
+      if (live) setInstalledPwas(apps);
+    });
+    return () => {
+      live = false;
+      off();
+    };
+  }, [ready]);
+
+  const launchPwa = useCallback((id: string) => {
+    const pwa = managerRef.current?.backend.pwa;
+    if (!pwa) return;
+    void pwa.launch(id).catch((err) => console.warn("pwa: launch failed", err));
+  }, []);
+
+  const uninstallPwa = useCallback((id: string) => {
+    const pwa = managerRef.current?.backend.pwa;
+    if (!pwa) return;
+    void pwa.uninstall(id).catch((err) =>
+      console.warn("pwa: uninstall failed", err)
+    );
+  }, []);
+
+  const revealPwaAppsFolder = useCallback(() => {
+    const pwa = managerRef.current?.backend.pwa;
+    if (!pwa) return;
+    void pwa.revealAppsFolder().catch((err) =>
+      console.warn("pwa: reveal apps folder failed", err)
+    );
+  }, []);
+
+  const handleInstallPwa = useCallback(async (req: PwaInstallRequest) => {
+    const pwa = managerRef.current?.backend.pwa;
+    if (!pwa) return;
+    await pwa.install(req);
+    setPwaInstallCandidate(null);
+  }, []);
+
   const webHooks = useMemo<WebTileHooks>(() => ({
     engine: webEngine,
     onPage: (id, page) => dispatch({ type: "webPage", id, page }),
@@ -1999,6 +2056,11 @@ function WorkspaceView() {
     sendDesignModeToTile,
     partition: webPartition,
     restoreClosedTab,
+    installedPwas,
+    openPwaInstall: (candidate) => setPwaInstallCandidate(candidate),
+    launchPwa,
+    uninstallPwa,
+    ...(desktop ? { revealPwaAppsFolder } : {}),
     confirmLeaveSite: enqueueLeaveSite,
     platform,
   }), [
@@ -2008,6 +2070,10 @@ function WorkspaceView() {
     webPartition,
     openWebTile,
     restoreClosedTab,
+    installedPwas,
+    launchPwa,
+    uninstallPwa,
+    revealPwaAppsFolder,
     enqueueLeaveSite,
     openEditorTile,
     openScreenshotAnnotator,
@@ -2651,6 +2717,7 @@ function WorkspaceView() {
     remoteModalOpen,
     agentLaunchDialog: Boolean(agentTiles.dialog),
     taskSpaceDialogOpen: taskSpaceDialogOpen || teardownSpaceId !== null,
+    pwaInstallOpen: pwaInstallCandidate !== null,
     leaveSiteOpen: activeLeaveSite !== null,
   });
   const [remoteConfig, setRemoteConfig] = useState<RemoteHostConfig>(() =>
@@ -5877,6 +5944,20 @@ function WorkspaceView() {
         run: () => openFromDialog(HISTORY_PAGE, "tile"),
       },
       {
+        id: "browser-installed-apps",
+        title: "Installed Apps (app://apps)",
+        category: "Browser",
+        keywords: "app://apps pwa web apps shortcuts installed",
+        run: () => openFromDialog(APPS_PAGE, "tile"),
+      },
+      ...installedPwas.map((app) => ({
+        id: `pwa-launch-${app.id}`,
+        title: `Open App: ${app.name}`,
+        category: "Browser" as const,
+        keywords: `pwa web app ${app.name} ${app.host}`,
+        run: () => launchPwa(app.id),
+      })),
+      {
         id: "browser-clear",
         title: "Clear Browsing Data…",
         category: "Browser",
@@ -8338,6 +8419,19 @@ function WorkspaceView() {
           onAnswer={windowClose.answer}
         />
       )}
+      {pwaInstallCandidate && (
+        <PwaInstallDialog
+          candidate={pwaInstallCandidate}
+          desktop={desktop}
+          platform={platform}
+          profile={windowProfile}
+          onCancel={() => {
+            setPwaInstallCandidate(null);
+            refocus();
+          }}
+          onInstall={handleInstallPwa}
+        />
+      )}
       {activeLeaveSite && (
         <Modal
           label={activeLeaveSite.kind === "reload"
@@ -8746,6 +8840,7 @@ export interface ModalOpenState {
   remoteModalOpen: boolean;
   agentLaunchDialog: boolean;
   taskSpaceDialogOpen?: boolean;
+  pwaInstallOpen?: boolean;
   leaveSiteOpen?: boolean;
 }
 
@@ -8762,7 +8857,7 @@ export function hasAnyModalOpen(s: ModalOpenState): boolean {
     s.annotatorOpen || s.dictatePromptOpen || s.envModalOpen || s.inboxOpen ||
     s.workflowsOpen || s.voiceModeOpen || s.issueLauncherOpen ||
     s.remoteModalOpen || s.agentLaunchDialog ||
-    Boolean(s.taskSpaceDialogOpen) ||
+    Boolean(s.taskSpaceDialogOpen) || Boolean(s.pwaInstallOpen) ||
     Boolean(s.leaveSiteOpen)
   );
 }

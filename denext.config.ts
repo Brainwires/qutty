@@ -163,6 +163,10 @@ export default {
         // (through libc); Open and Show in Finder go through the links' hidden PTYs; the
         // "Download finished / failed" notifications go through the shared notifier.
         "./desktop/downloads.ts",
+        // Installed PWAs / Web Apps (`desktop/pwa.ts`): persists installed apps in `pwas.json`,
+        // builds native OS app shortcuts (`~/Applications/Qutty Apps/*.app`, `.desktop`, `.lnk`),
+        // and launches standalone PWA windows (`/pwa?id=<id>`).
+        "./desktop/pwa.ts",
         // User skins (`desktop/skins.ts`): the skins folder in the app-support folder, each
         // skin checked and its stylesheet sanitized with its assets inlined before the page
         // gets it (docs/skins.md). Reads only, plus the template copy through libc; the folder

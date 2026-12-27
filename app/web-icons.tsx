@@ -49,6 +49,11 @@ const PATHS = {
   /** Browser Design Mode element picker (frame with pointer arrow). */
   design:
     "M3 6V3.5A.5.5 0 0 1 3.5 3H6M10 3h2.5a.5.5 0 0 1 .5.5V6M3 10v2.5a.5.5 0 0 0 .5.5H6M8.5 8.5l4.5 1.8-1.9.7-.7 1.9z",
+  /** Install web app / PWA (monitor screen with downward install arrow). */
+  installApp:
+    "M6.5 3H3.5a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8M5.5 13.5h5M8 11.5v2M11 2.5v5M9 5.5l2 2 2-2",
+  /** Installed apps grid (2x2 rounded squares). */
+  apps: "M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z",
 } as const;
 
 export type WebIconName = keyof typeof PATHS;
