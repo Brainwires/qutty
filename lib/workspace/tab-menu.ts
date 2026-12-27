@@ -11,11 +11,7 @@
  */
 
 import { isLocalPage, parseWebUrl } from "../web/url.ts";
-import {
-  barOrderIds,
-  type BarPosition,
-  type WorkspaceState,
-} from "./store.ts";
+import { barOrderIds, type BarPosition, type WorkspaceState } from "./store.ts";
 
 /**
  * Tab ids eligible for "Close Other Tabs": every tab in bar order except `id` and pinned tabs.

@@ -1225,7 +1225,10 @@ function WorkspaceView() {
             agent: {
               // An Ollama tile says which model: "claude · qwen3.8:27b-mlx — ~/proj".
               name: profile.ollamaModel
-                ? pairTitle({ harness: profile.name, model: profile.ollamaModel })
+                ? pairTitle({
+                  harness: profile.name,
+                  model: profile.ollamaModel,
+                })
                 : profile.name,
               label: profile.label,
             },
@@ -4581,7 +4584,7 @@ function WorkspaceView() {
         }
       },
       reloadWebTab: (id: string) => {
-        runWebCommand(id, { kind: "reload" });
+        runWebCommand(id, { kind: "reload", ignoreCache: false });
       },
       isWebTabMuted: (id: string) => isWebTileMuted(id),
       toggleWebTabMute: (id: string) => {

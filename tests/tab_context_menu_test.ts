@@ -69,6 +69,7 @@ Deno.test("setPinned moves pinned tabs to front of barOrderIds, persists across 
     mru: s.mru,
     order: s.order,
     groups: s.groups,
+    previousPattern: null,
   });
   assertEquals(
     restored.terminals.find((t) => t.id === "t3")?.pinned,
