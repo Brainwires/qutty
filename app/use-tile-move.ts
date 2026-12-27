@@ -51,6 +51,11 @@ export interface WindowDrag {
    * window (or a new one, or back where it was): the in-window drop must not happen.
    */
   drop(ev: PointerEvent, id: string): boolean;
+  /**
+   * Tear tile `id` off into a brand-new window at the pointer (even while inside a maximized
+   * window when pulled out of the tab bar, Chrome-style). Returns `true` if tear-off started.
+   */
+  tearOff?(ev: PointerEvent, id: string): boolean;
   /** The drag ended without a release (Escape, a lost capture, the hook went away). */
   cancel(): void;
 }
@@ -408,6 +413,12 @@ export function useTileMove(opts: {
         frame = 0;
         // The app process tells the hovered window it was left, and moves the tile (or not).
         void send(id, pointOf(ev));
+        return true;
+      },
+      tearOff(ev, id) {
+        back();
+        if (optsRef.current.state.terminals.length <= 1) return false;
+        void send(id, { newWindow: true, ...pointOf(ev) });
         return true;
       },
       cancel: back,

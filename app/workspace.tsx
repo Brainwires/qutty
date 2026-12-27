@@ -6799,6 +6799,9 @@ function WorkspaceView() {
           onChipMenu: tileGroups.openChipMenu,
           onDrop: tileGroups.drop,
         }}
+        onReorder={(id, targetId, place) =>
+          run({ type: "reorderTab", id, targetId, place })}
+        windowDrag={tileMove.drag}
         faviconOf={(t) => faviconFor(favicons, t.web?.url)}
         onToggleSettings={() =>
           settingsOpen ? closeSettings() : setSettingsOpen(true)}

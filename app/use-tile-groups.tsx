@@ -221,7 +221,7 @@ export function useTileGroups(host: TileGroupsHost): TileGroupsApi {
         action: "tab-move-new-window",
         label: "Move Tab to New Window",
         disabled: !canMoveNewWindow,
-        run: () => hostRef.current.moves?.moveTile?.(id, "__new__"),
+        run: () => hostRef.current.moves?.moveTile?.(id, "new"),
       });
     }
 

@@ -185,6 +185,7 @@ import {
   sanitizeOrder,
   swapIds,
 } from "./tile-order.ts";
+import { reorderById, reorderIds } from "./tab-drag.ts";
 import {
   clampTileZoom,
   isActualSize,
@@ -698,6 +699,13 @@ export type WorkspaceAction =
   | { type: "setFocusToMain"; on: boolean }
   /** Tiles `a` and `b` trade places in the tile order (a header dragged onto another tile). */
   | { type: "swapTiles"; a: string; b: string }
+  /** Reorder tab `id` before or after `targetId` in the tab bar (Chrome-style tab dragging). */
+  | {
+    type: "reorderTab";
+    id: string;
+    targetId: string;
+    place: "before" | "after";
+  }
   /** Move the focused tile to the next or previous slot in tile order (turns focusToMain off if needed). */
   | { type: "moveFocusedSlot"; dir: "next" | "prev" }
   | { type: "setTheme"; theme: ThemeId }
@@ -2182,6 +2190,48 @@ function reduceCore(
     case "swapTiles": {
       const order = swapIds(state.order, action.a, action.b);
       return order === state.order ? state : { ...state, order: [...order] };
+    }
+    case "reorderTab": {
+      if (action.id === action.targetId) return state;
+      const moving = state.terminals.find((t) => t.id === action.id);
+      const target = state.terminals.find((t) => t.id === action.targetId);
+      if (!moving || !target) return state;
+      if (Boolean(moving.pinned) !== Boolean(target.pinned)) return state;
+      const nextTerminals = reorderById(
+        state.terminals,
+        action.id,
+        action.targetId,
+        action.place,
+      );
+      const nextMru = reorderIds(
+        state.mru,
+        action.id,
+        action.targetId,
+        action.place,
+      );
+      const targetGroup = target.group;
+      const groupChanged = moving.group !== targetGroup;
+      if (
+        !groupChanged &&
+        nextTerminals === state.terminals &&
+        nextMru === state.mru
+      ) {
+        return state;
+      }
+      const syncedTerminals = groupChanged
+        ? nextTerminals.map((t) => {
+          if (t.id !== action.id) return t;
+          if (targetGroup) return { ...t, group: targetGroup };
+          const { group: _drop, ...rest } = t;
+          return rest;
+        })
+        : [...nextTerminals];
+      const nextState: WorkspaceState = {
+        ...state,
+        terminals: syncedTerminals,
+        mru: [...nextMru],
+      };
+      return groupChanged ? dropEmptyGroups(nextState) : nextState;
     }
     case "moveFocusedSlot": {
       const id = state.focusedId;
