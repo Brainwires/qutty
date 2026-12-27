@@ -525,6 +525,99 @@ Deno.test("web: session restore defers unfocused web tiles until focused, never 
   );
 });
 
+Deno.test("web: background tabs stay unfocused and deferred (no autoplay) until activated", () => {
+  const now = 1_700_000_000_000;
+  // User is on YouTube home page and opens 3 videos in background tabs.
+  let s = initialState();
+  s = reduce(s, {
+    type: "add",
+    id: "home",
+    web: { url: "https://www.youtube.com/", title: "YouTube" },
+    now,
+  });
+  assertEquals(s.focusedId, "home");
+  assertEquals(s.terminals[0].webDeferred, undefined);
+
+  for (const [i, id] of ["v1", "v2", "v3"].entries()) {
+    s = reduce(s, {
+      type: "add",
+      id,
+      after: "home",
+      web: { url: `https://www.youtube.com/watch?v=${id}` },
+      background: true,
+      now: now + i + 1,
+    });
+  }
+
+  // Focus stays on YouTube home; all 3 background video tabs are deferred so none autoplay.
+  assertEquals(s.focusedId, "home");
+  assertEquals(
+    s.terminals.map((t) => [t.id, Boolean(t.webDeferred), t.webDeferredReason]),
+    [
+      ["home", false, undefined],
+      ["v3", true, "background"],
+      ["v2", true, "background"],
+      ["v1", true, "background"],
+    ],
+  );
+
+  // Local pages opened in background are not deferred; foreground tabs are not deferred.
+  s = reduce(s, {
+    type: "add",
+    id: "local",
+    after: "home",
+    web: { url: "app://start" },
+    background: true,
+    now: now + 10,
+  });
+  assertEquals(s.focusedId, "home");
+  assertEquals(
+    s.terminals.find((t) => t.id === "local")?.webDeferred,
+    undefined,
+  );
+
+  // Focusing v1 wakes ONLY v1; v2 and v3 stay deferred (silent) until clicked.
+  const focusedV1 = reduce(s, { type: "focus", id: "v1", now: now + 20 });
+  assertEquals(focusedV1.focusedId, "v1");
+  assertEquals(
+    focusedV1.terminals.find((t) => t.id === "v1")?.webDeferred,
+    undefined,
+  );
+  assertEquals(
+    focusedV1.terminals.find((t) => t.id === "v1")?.webDeferredReason,
+    undefined,
+  );
+  assertEquals(
+    focusedV1.terminals.find((t) => t.id === "v2")?.webDeferred,
+    true,
+  );
+  assertEquals(
+    focusedV1.terminals.find((t) => t.id === "v3")?.webDeferred,
+    true,
+  );
+
+  // Snapshot never persists webDeferred or webDeferredReason.
+  const snap = snapshotOf(s, 5, () => ({
+    ptyId: null,
+    profile: { kind: "shell" },
+  }));
+  assertEquals(
+    snap.terminals.some((t) => "webDeferred" in t || "webDeferredReason" in t),
+    false,
+  );
+
+  // Arriving in another window clears webDeferred so the moved tab loads immediately.
+  const v2 = s.terminals.find((t) => t.id === "v2")!;
+  const arrived = reduce(initialState(), {
+    type: "arrive",
+    entry: v2,
+    now: now + 30,
+  });
+  assertEquals(arrived.focusedId, "v2");
+  assertEquals(arrived.terminals[0].webDeferred, undefined);
+  assertEquals(arrived.terminals[0].webDeferredReason, undefined);
+});
+
 Deno.test("tile-toolbar focus guard: recognizes URL bar inside workspace-toolbar as belonging to its tile", () => {
   const toolbarFor = (tileId: string | undefined) => ({
     closest: (sel: string) =>

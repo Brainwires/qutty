@@ -5,6 +5,8 @@ import { assert, assertEquals } from "@std/assert";
 import {
   answerNewWindow,
   isUserTab,
+  openUrlFromQuery,
+  openUrlQuery,
   POPUP_GAP_MS,
 } from "../lib/web/new-window.ts";
 
@@ -76,4 +78,30 @@ Deno.test("new window: only http(s) opens", () => {
       { tile: null, popupAt: 0 },
     );
   }
+});
+
+Deno.test("new window: openUrlQuery / openUrlFromQuery round-trips http(s) URLs and rejects unsafe schemes", () => {
+  const yt = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s";
+  const q = openUrlQuery(yt);
+  assert(q.startsWith("?openUrl="));
+  assertEquals(openUrlFromQuery(q), yt);
+  assertEquals(openUrlFromQuery(`${q}&profile=work`), yt);
+  assertEquals(openUrlFromQuery("?private=ws-12345678&" + q.slice(1)), yt);
+
+  for (
+    const bad of [
+      "",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "about:blank",
+      "app://history",
+    ]
+  ) {
+    assertEquals(openUrlQuery(bad), "");
+    assertEquals(
+      openUrlFromQuery(`?openUrl=${encodeURIComponent(bad)}`),
+      undefined,
+    );
+  }
+  assertEquals(openUrlFromQuery(""), undefined);
 });

@@ -37,6 +37,7 @@ import { SHELL_PROFILE } from "../lib/ssh-ui.ts";
 import type { Row } from "../lib/agent/transcript.ts";
 import { type Arrangement, findLayout } from "../lib/workspace/arrangement.ts";
 import { layoutFromQuery, layoutQuery } from "../lib/workspace/startup.ts";
+import { openUrlFromQuery } from "../lib/web/new-window.ts";
 
 /** How long the snapshot waits for a burst of changes to settle before it is saved. */
 const SAVE_DEBOUNCE_MS = 250;
@@ -47,6 +48,15 @@ const CWD_REFRESH_MS = 5_000;
 function openedForLayout(): string | undefined {
   try {
     return layoutFromQuery(globalThis.location?.search ?? "");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The web URL this window was opened for (`?openUrl=`, "Open Link in New Window"), if any. */
+function openedForUrl(): string | undefined {
+  try {
+    return openUrlFromQuery(globalThis.location?.search ?? "");
   } catch {
     return undefined;
   }
@@ -246,7 +256,8 @@ export function useSession(opts: {
       return;
     }
     // Start Hub startup mode: open the window cleanly with zero tabs so the user picks what to open.
-    if (joined.startup?.startEmpty) {
+    // Skip Start Hub when this window was explicitly opened for a web URL ("Open Link in New Window").
+    if (joined.startup?.startEmpty && !openedForUrl()) {
       startView();
       return;
     }

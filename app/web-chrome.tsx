@@ -1584,8 +1584,8 @@ function PageContextMenu(props: { view: WebTileView }) {
     sep();
     item(
       "video-open-tile",
-      "Open Video in New Tile",
-      () => videoUrl && view.openUrl(videoUrl, "tile"),
+      "Open Video in New Tab",
+      () => videoUrl && view.openUrl(videoUrl, "background"),
       !videoUrl,
     );
     item(
@@ -1625,27 +1625,32 @@ function PageContextMenu(props: { view: WebTileView }) {
   if (link) {
     item(
       "link-tile",
-      "Open link in new tile",
-      () => view.openUrl(link, "tile"),
+      "Open Link in New Tab",
+      () => view.openUrl(link, "background"),
+    );
+    item(
+      "link-window",
+      "Open Link in New Window",
+      () => view.openUrl(link, "window"),
     );
     if (!isDefaultBrowser) {
       item(
         "link-browser",
-        "Open link in default browser",
+        "Open Link in Default Browser",
         () => view.openUrl(link, "browser"),
       );
     }
-    item("link-copy", "Copy link address", () => view.copy(link));
+    item("link-copy", "Copy Link Address", () => view.copy(link));
     sep();
   }
   const image = m.imageUrl && parseWebUrl(m.imageUrl) ? m.imageUrl : undefined;
   if (image) {
     item(
       "image-tile",
-      "Open image in new tile",
-      () => view.openUrl(image, "tile"),
+      "Open Image in New Tab",
+      () => view.openUrl(image, "background"),
     );
-    item("image-copy", "Copy image address", () => view.copy(image));
+    item("image-copy", "Copy Image Address", () => view.copy(image));
     sep();
   }
   if (m.selectionText) {

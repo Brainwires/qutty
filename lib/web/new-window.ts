@@ -57,3 +57,30 @@ export function answerNewWindow(
   }
   return { tile: { url: event.url, background: false }, popupAt: now };
 }
+
+/** The query parameter used to open a new workspace window directly on a web URL. */
+const OPEN_URL_PARAM = "openUrl";
+
+/**
+ * The query string (`?openUrl=…`) for a new Qutty window opened via "Open Link in New Window".
+ * Returns `""` for anything other than a valid http(s) URL.
+ */
+export function openUrlQuery(url: string): string {
+  const parsed = parseWebUrl(url);
+  return parsed ? `?${OPEN_URL_PARAM}=${encodeURIComponent(parsed.href)}` : "";
+}
+
+/**
+ * The validated http(s) URL a new window's query string (`location.search`) asked to open, or
+ * `undefined` when absent or invalid.
+ */
+export function openUrlFromQuery(search: string): string | undefined {
+  let raw: string | null;
+  try {
+    raw = new URLSearchParams(search).get(OPEN_URL_PARAM);
+  } catch {
+    return undefined;
+  }
+  if (!raw) return undefined;
+  return parseWebUrl(raw)?.href;
+}

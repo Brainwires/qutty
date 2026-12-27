@@ -302,6 +302,8 @@ export interface WebTileHooks {
    * the focus.
    */
   openTile?(url: string, from?: string, background?: boolean): void;
+  /** Open `url` in a brand-new Qutty window and bring that window forward as normal. */
+  openWindow?(url: string): void;
   /**
    * Tile `id` shows a Coding tile login's sign-in page (app/use-agent-tiles.tsx): its bar names
    * the login and offers the system browser instead.
@@ -905,6 +907,7 @@ function useWebTabSleep(opts: {
   cycling: boolean;
   local: boolean;
   initialDeferred: boolean;
+  deferredReason?: "restored" | "background";
   url: string;
   title: string;
   engine: WebEngine | null;
@@ -932,7 +935,7 @@ function useWebTabSleep(opts: {
       title: opts.title || hostLabel(opts.url) || "Web Tab",
       ...(favicon ? { favicon } : {}),
       sleptAt: Date.now(),
-      reason: "restored",
+      reason: opts.deferredReason ?? "restored",
     };
   });
   const [playingAudio, setPlayingAudio] = useState(false);
@@ -970,11 +973,12 @@ function useWebTabSleep(opts: {
         title: opts.title || hostLabel(opts.url) || "Web Tab",
         ...(favicon ? { favicon } : {}),
         sleptAt: Date.now(),
-        reason: "restored",
+        reason: opts.deferredReason ?? "restored",
       });
     }
   }, [
     opts.initialDeferred,
+    opts.deferredReason,
     opts.focused,
     opts.isWeb,
     opts.local,
@@ -1265,6 +1269,7 @@ export function useWebTile(
       cycling: hooks?.cycling === true,
       local,
       initialDeferred,
+      deferredReason: entry.webDeferredReason,
       url: view.url || target,
       title: page?.title ?? "",
       engine,
@@ -3204,8 +3209,19 @@ export function useWebTile(
     login: hooks?.login?.(id),
     openUrl: (to, where) => {
       if (where === "browser") return hooksRef.current?.openExternal(to);
+      if (where === "window") {
+        if (hooksRef.current?.openWindow) {
+          return hooksRef.current.openWindow(to);
+        }
+        if (hooksRef.current?.openTile) {
+          return hooksRef.current.openTile(to, id, false);
+        }
+      }
+      if (where === "background" && hooksRef.current?.openTile) {
+        return hooksRef.current.openTile(to, id, true);
+      }
       if (where === "tile" && hooksRef.current?.openTile) {
-        return hooksRef.current.openTile(to, id);
+        return hooksRef.current.openTile(to, id, false);
       }
       navigate(to);
       if (!focusRef.current.focused) focusRef.current.onFocus(id);
@@ -3814,10 +3830,14 @@ function SleepingTabCard(props: {
 }) {
   const { snapshot, onWake } = props;
   const isRestored = snapshot.reason === "restored";
+  const isBackground = snapshot.reason === "background";
+  const isDeferred = isRestored || isBackground;
   const freed = formatRssMb(snapshot.savedRssBytes);
-  const headline = isRestored
+  const headline = isBackground
+    ? "Background tab - click to load"
+    : isRestored
     ? "Restored tab - click to load"
-    : "Tab sleeping to save RAM — Click to wake";
+    : "Tab sleeping to save RAM - Click to wake";
   return (
     <div
       class="web-sleeping"
@@ -3836,7 +3856,7 @@ function SleepingTabCard(props: {
     >
       <div class="web-sleeping-card">
         <div class="web-sleeping-icon" aria-hidden="true">
-          {isRestored ? "↺" : "💤"}
+          {isBackground ? "↗" : isRestored ? "↺" : "💤"}
         </div>
         <h2 class="web-sleeping-title">
           {headline}
@@ -3862,7 +3882,7 @@ function SleepingTabCard(props: {
               onWake();
             }}
           >
-            {isRestored ? "Load Tab" : "Wake Tab"}
+            {isDeferred ? "Load Tab" : "Wake Tab"}
           </button>
         </div>
       </div>

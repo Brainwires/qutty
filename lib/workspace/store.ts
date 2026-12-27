@@ -75,7 +75,10 @@ import {
   sanitizeAcpProviders,
 } from "../agent/acp-registry.ts";
 import { sanitizeWebPage, type WebPage, webTitle } from "../web/url.ts";
-import { shouldDeferRestoredWebTab } from "../web/tab-sleep.ts";
+import {
+  shouldDeferBackgroundWebTab,
+  shouldDeferRestoredWebTab,
+} from "../web/tab-sleep.ts";
 import { type AgentChat, sanitizeChat } from "../agent/tile.ts";
 import { sanitizeScmTile, type ScmTile, scmTitle } from "../scm/tile.ts";
 import { type RmdTile, rmdTitle, sanitizeRmdTile } from "../rmd/client.ts";
@@ -309,10 +312,13 @@ export interface TerminalEntry extends TileSignals {
   /** Set for a web tile: the page it shows (lib/web/). Its title is the page's, else the host. */
   web?: WebPage;
   /**
-   * Ephemeral runtime flag: this web tile was restored unfocused at startup/reopen and stays
-   * unmounted (no media autoplay or renderer RAM) until the user activates it. Never persisted.
+   * Ephemeral runtime flag: this web tile was restored unfocused at startup/reopen or opened in
+   * the background and stays unmounted (no media autoplay or renderer RAM) until the user
+   * activates it. Never persisted.
    */
   webDeferred?: boolean;
+  /** Ephemeral reason paired with {@linkcode webDeferred}. Never persisted. */
+  webDeferredReason?: "restored" | "background";
   /**
    * Set for an agent tile (app/agent-tile.tsx): a coding agent's chat, no PTY. Its title is the
    * agent's hub name.
@@ -1199,10 +1205,22 @@ function seen(
   now: number,
   keepCycle = false,
 ): TerminalEntry {
-  const { bell: _b, failed: _f, doneAt: _d, webDeferred, ...rest } = t;
+  const {
+    bell: _b,
+    failed: _f,
+    doneAt: _d,
+    webDeferred,
+    webDeferredReason,
+    ...rest
+  } = t;
   return {
     ...rest,
-    ...(keepCycle && webDeferred ? { webDeferred: true } : {}),
+    ...(keepCycle && webDeferred
+      ? {
+        webDeferred: true,
+        ...(webDeferredReason ? { webDeferredReason } : {}),
+      }
+      : {}),
     lastUsedAt: now,
     activity: false,
   };
@@ -1642,13 +1660,22 @@ function reduceCore(
         : state.terminals.findIndex((t) => t.id === anchorId);
       const atO = anchorId === undefined ? -1 : state.order.indexOf(anchorId);
       const keep = action.background === true ? state.focusedId : null;
+      const deferBackground = shouldDeferBackgroundWebTab({
+        hasWeb: web !== undefined,
+        background: action.background === true,
+        focused: keep === null,
+        url: web?.url,
+      });
+      const addedEntry: TerminalEntry = deferBackground
+        ? { ...entry, webDeferred: true, webDeferredReason: "background" }
+        : entry;
       const nextTerminals = insertLeft
-        ? [entry, ...state.terminals]
+        ? [addedEntry, ...state.terminals]
         : atT < 0
-        ? [...state.terminals, entry]
+        ? [...state.terminals, addedEntry]
         : [
           ...state.terminals.slice(0, atT + 1),
-          entry,
+          addedEntry,
           ...state.terminals.slice(atT + 1),
         ];
       const nextOrder = insertLeft
@@ -1681,7 +1708,13 @@ function reduceCore(
       const id = action.entry.id;
       if (state.terminals.some((t) => t.id === id)) return state;
       // Its group here is the one `action.group` names (an entry's own is another window's).
-      const { minimized: _m, group: _g, ...rest } = action.entry;
+      const {
+        minimized: _m,
+        group: _g,
+        webDeferred: _wd,
+        webDeferredReason: _wdr,
+        ...rest
+      } = action.entry;
       const entry: TerminalEntry = {
         ...clearSignals(rest),
         lastUsedAt: action.now,
@@ -1917,7 +1950,11 @@ function reduceCore(
       const terminals = focused
         ? state.terminals.map((t) => {
           if (t.id !== focused || !t.webDeferred) return t;
-          const { webDeferred: _wd, ...rest } = t;
+          const {
+            webDeferred: _wd,
+            webDeferredReason: _wdr,
+            ...rest
+          } = t;
           return rest;
         })
         : state.terminals;
@@ -2036,7 +2073,11 @@ function reduceCore(
         ...state,
         terminals: state.terminals.map((t) => {
           if (t.id !== action.id) return t;
-          const { webDeferred: _wd, ...rest } = t;
+          const {
+            webDeferred: _wd,
+            webDeferredReason: _wdr,
+            ...rest
+          } = t;
           return { ...rest, web: page, title: webTitle(page) };
         }),
       };
@@ -2406,7 +2447,14 @@ function reduceCore(
       const grouped = sanitizeGroups(
         action.groups,
         action.terminals.map(
-          ({ minimized, locked, pinned, webDeferred: _wd, ...t }) => ({
+          ({
+            minimized,
+            locked,
+            pinned,
+            webDeferred: _wd,
+            webDeferredReason: _wdr,
+            ...t
+          }) => ({
             ...t,
             ...(minimized === true ? { minimized: true } : {}),
             ...(locked === true && isShellTile(t) ? { locked: true } : {}),
@@ -2431,7 +2479,7 @@ function reduceCore(
             focused: t.id === focusedId,
             url: t.web?.url,
           })
-          ? { ...t, webDeferred: true }
+          ? { ...t, webDeferred: true, webDeferredReason: "restored" as const }
           : t
       );
       return {
