@@ -168,6 +168,7 @@ Deno.test("desktop: kind, extension name, and no bridge traffic at creation", ()
     "session",
     "scm",
     "downloads",
+    "pwa",
     "passwords",
   ]);
   assertEquals(bridge.calls, []);

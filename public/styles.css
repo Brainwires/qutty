@@ -28161,7 +28161,7 @@ td.ctr-ops {
 }
 
 .pwa-install-icon-monogram {
-  font-size: 24px;
+  font-size: calc(24px * var(--ui-scale, 1));
   font-weight: 700;
   color: var(--accent, #38bdf8);
 }
@@ -28336,7 +28336,7 @@ td.ctr-ops {
   border: 1px solid var(--border);
   flex: none;
   font-weight: 700;
-  font-size: 20px;
+  font-size: calc(20px * var(--ui-scale, 1));
   color: var(--accent, #38bdf8);
 }
 
@@ -28440,7 +28440,7 @@ td.ctr-ops {
 }
 
 .pwa-win-name {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale, 1));
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -28448,7 +28448,7 @@ td.ctr-ops {
 }
 
 .pwa-win-host {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale, 1));
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
