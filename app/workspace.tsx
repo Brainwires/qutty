@@ -374,6 +374,7 @@ import { useWindowClose } from "./use-window-close.ts";
 import { useWindowPin } from "./use-window-pin.ts";
 import { CloseWindowDialog } from "./close-window-dialog.tsx";
 import { PwaInstallDialog } from "./pwa-install-dialog.tsx";
+import { Modal } from "./modal.tsx";
 import type { WindowClose } from "../lib/workspace/windows.ts";
 import { useFreeformView } from "./use-freeform-view.ts";
 import { useNativeMenus } from "./use-native-menus.ts";
@@ -491,7 +492,9 @@ import {
   focusWebTile,
   isWebTileMuted,
   navigateWebTile,
+  probeWebTileBeforeUnload,
   runWebCommand,
+  silenceWebTileMedia,
   toggleWebTileMute,
   type WebTileHooks,
 } from "./web-tile.tsx";
@@ -511,6 +514,7 @@ import {
   APPS_PAGE,
   fillSearchTemplate,
   HISTORY_PAGE,
+  hostLabel,
   START_PAGE,
   type WebPage,
 } from "../lib/web/url.ts";
@@ -1376,8 +1380,65 @@ function WorkspaceView() {
     notify: state.settings.links.notifyDownloads,
   });
 
+  type LeaveSitePrompt = {
+    tileId: string;
+    host: string;
+    title: string;
+    kind: "close" | "navigate" | "reload";
+    proceed: () => void;
+  };
+  const [leaveSiteQueue, setLeaveSiteQueue] = useState<LeaveSitePrompt[]>([]);
+  const pendingCloseIdsRef = useRef(new Set<string>());
+  const leaveSiteBtnRef = useRef<HTMLButtonElement | null>(null);
+  const activeLeaveSite = leaveSiteQueue[0] ?? null;
+  const activeLeaveSiteTileId = activeLeaveSite?.tileId ?? null;
+
+  useEffect(() => {
+    if (!activeLeaveSiteTileId) return;
+    leaveSiteBtnRef.current?.focus();
+    if (stateRef.current.focusedId !== activeLeaveSiteTileId) {
+      run({ type: "focus", id: activeLeaveSiteTileId, now: Date.now() });
+    }
+  }, [activeLeaveSiteTileId, run]);
+
+  const enqueueLeaveSite = useCallback((prompt: LeaveSitePrompt) => {
+    setLeaveSiteQueue((cur) => {
+      if (
+        cur.some(
+          (p) => p.tileId === prompt.tileId && p.kind === prompt.kind,
+        )
+      ) {
+        return cur;
+      }
+      return [...cur, prompt];
+    });
+  }, []);
+
+  const resolveActiveLeaveSite = useCallback((leave: boolean) => {
+    const cur = leaveSiteQueue[0];
+    if (!cur) return;
+    setLeaveSiteQueue((q) => q.slice(1));
+    pendingCloseIdsRef.current.delete(cur.tileId);
+    if (leave) {
+      cur.proceed();
+    } else {
+      focusKeyboard(cur.tileId);
+    }
+  }, [leaveSiteQueue]);
+
   const closeTerminal = useCallback((id: string) => {
     const closingEntry = stateRef.current.terminals.find((t) => t.id === id);
+    if (closingEntry?.web) {
+      // Silence audio/video elements and the native webview mixer before unmount so WebKit
+      // never drains a buffered CoreAudio stream after the tab disappears.
+      silenceWebTileMedia(id);
+    }
+    pendingCloseIdsRef.current.delete(id);
+    setLeaveSiteQueue((cur) =>
+      cur.some((p) => p.tileId === id)
+        ? cur.filter((p) => p.tileId !== id)
+        : cur
+    );
     if (closingEntry) {
       const cwd = managerRef.current?.lastCwd(id);
       const closedAt = Date.now();
@@ -1433,6 +1494,40 @@ function WorkspaceView() {
   }, [run]);
   const closeRef = useRef(closeTerminal);
   closeRef.current = closeTerminal;
+
+  const requestCloseTile = useCallback((id: string) => {
+    const entry = stateRef.current.terminals.find((t) => t.id === id);
+    if (!entry) return;
+    if (!entry.web) {
+      closeTerminal(id);
+      return;
+    }
+    if (pendingCloseIdsRef.current.has(id)) return;
+    pendingCloseIdsRef.current.add(id);
+    void probeWebTileBeforeUnload(id).then((blocked) => {
+      if (!stateRef.current.terminals.some((t) => t.id === id)) {
+        pendingCloseIdsRef.current.delete(id);
+        return;
+      }
+      if (!blocked) {
+        pendingCloseIdsRef.current.delete(id);
+        closeTerminal(id);
+        return;
+      }
+      const cur = stateRef.current.terminals.find((t) => t.id === id);
+      const url = cur?.web?.url ?? "";
+      enqueueLeaveSite({
+        tileId: id,
+        host: hostLabel(url) || url,
+        title: cur?.web?.title || cur?.title || hostLabel(url) || "This page",
+        kind: "close",
+        proceed: () => closeTerminal(id),
+      });
+    }, () => {
+      pendingCloseIdsRef.current.delete(id);
+      closeTerminal(id);
+    });
+  }, [closeTerminal, enqueueLeaveSite]);
 
   const reopenClosedTile = useCallback(() => {
     const rec = undoCloseRef.current.pop();
@@ -1966,6 +2061,7 @@ function WorkspaceView() {
     launchPwa,
     uninstallPwa,
     ...(desktop ? { revealPwaAppsFolder } : {}),
+    confirmLeaveSite: enqueueLeaveSite,
     platform,
   }), [
     webEngine,
@@ -1978,6 +2074,7 @@ function WorkspaceView() {
     launchPwa,
     uninstallPwa,
     revealPwaAppsFolder,
+    enqueueLeaveSite,
     openEditorTile,
     openScreenshotAnnotator,
     designModeTargets,
@@ -2621,6 +2718,7 @@ function WorkspaceView() {
     agentLaunchDialog: Boolean(agentTiles.dialog),
     taskSpaceDialogOpen: taskSpaceDialogOpen || teardownSpaceId !== null,
     pwaInstallOpen: pwaInstallCandidate !== null,
+    leaveSiteOpen: activeLeaveSite !== null,
   });
   const [remoteConfig, setRemoteConfig] = useState<RemoteHostConfig>(() =>
     loadRemoteHostConfig()
@@ -3275,7 +3373,7 @@ function WorkspaceView() {
         return openPlusTile();
       case "closeFocused": {
         const id = stateRef.current.focusedId;
-        if (id) closeTerminal(id);
+        if (id) requestCloseTile(id);
         return;
       }
       case "focusOrdinal":
@@ -3305,7 +3403,7 @@ function WorkspaceView() {
         setSessionSwitcherMode((v) => v ? false : "switch");
         return;
     }
-  }, [openPlusTile, closeTerminal, run, tileZoom.runZoom]);
+  }, [openPlusTile, requestCloseTile, run, tileZoom.runZoom]);
 
   // Boot: environment, persisted settings, the terminal manager, the first terminal.
   useEffect(() => {
@@ -4606,7 +4704,7 @@ function WorkspaceView() {
   const tileGroups = useTileGroups({
     state,
     run,
-    closeTile: closeTerminal,
+    closeTile: requestCloseTile,
     ...(sessionMoves
       ? {
         moves: {
@@ -5656,7 +5754,7 @@ function WorkspaceView() {
           id: "close-focused",
           title: "Close Focused Tile",
           category: "Tiles",
-          run: () => closeTerminal(fid),
+          run: () => requestCloseTile(fid),
         },
         {
           id: "toggle-maximize",
@@ -6604,7 +6702,7 @@ function WorkspaceView() {
         desktop={desktop}
         settingsOpen={settingsOpen}
         onFocus={focusTerminal}
-        onClose={closeTerminal}
+        onClose={requestCloseTile}
         onNew={openPlusTile}
         launch={{
           sections: launcher.sections,
@@ -6916,7 +7014,7 @@ function WorkspaceView() {
               onGutterResize={handleGutterResize}
               onGutterReset={handleGutterReset}
               onFocus={focusTerminal}
-              onClose={closeTerminal}
+              onClose={requestCloseTile}
               maximizedIds={maximizedIds(state)}
               onMinimize={(id) => tileControl("minimize", id)}
               onMaximize={(id) => tileControl("maximize", id)}
@@ -8334,6 +8432,64 @@ function WorkspaceView() {
           onInstall={handleInstallPwa}
         />
       )}
+      {activeLeaveSite && (
+        <Modal
+          label={activeLeaveSite.kind === "reload"
+            ? "Reload site?"
+            : "Leave site?"}
+          testid="leave-site"
+          class="close-window"
+          onClose={() => resolveActiveLeaveSite(false)}
+        >
+          <div
+            class="close-window-body"
+            onKeyDown={(e) => {
+              if (
+                e.key !== "Enter" ||
+                (e.target as HTMLElement).tagName === "BUTTON"
+              ) {
+                return;
+              }
+              e.preventDefault();
+              resolveActiveLeaveSite(true);
+            }}
+          >
+            <div class="modal-head">
+              <h2>
+                {activeLeaveSite.kind === "reload"
+                  ? "Reload site?"
+                  : "Leave site?"}
+              </h2>
+            </div>
+            <div class="close-window-text">
+              <p>Changes you made may not be saved.</p>
+              {activeLeaveSite.host && (
+                <p class="field-hint">{activeLeaveSite.host}</p>
+              )}
+            </div>
+            <div class="close-window-actions">
+              <span class="close-window-gap" />
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="leave-site-cancel"
+                onClick={() => resolveActiveLeaveSite(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="btn-primary"
+                data-testid="leave-site-confirm"
+                ref={leaveSiteBtnRef}
+                onClick={() => resolveActiveLeaveSite(true)}
+              >
+                {activeLeaveSite.kind === "reload" ? "Reload" : "Leave"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {manager && companionPlaced === "off" && (
         <AskDialog backend={manager.backend} onDone={refocus} />
       )}
@@ -8685,6 +8841,7 @@ export interface ModalOpenState {
   agentLaunchDialog: boolean;
   taskSpaceDialogOpen?: boolean;
   pwaInstallOpen?: boolean;
+  leaveSiteOpen?: boolean;
 }
 
 /** Whether any modal dialog or drawer currently owns keyboard focus in the workspace. */
@@ -8700,6 +8857,7 @@ export function hasAnyModalOpen(s: ModalOpenState): boolean {
     s.annotatorOpen || s.dictatePromptOpen || s.envModalOpen || s.inboxOpen ||
     s.workflowsOpen || s.voiceModeOpen || s.issueLauncherOpen ||
     s.remoteModalOpen || s.agentLaunchDialog ||
-    Boolean(s.taskSpaceDialogOpen) || Boolean(s.pwaInstallOpen)
+    Boolean(s.taskSpaceDialogOpen) || Boolean(s.pwaInstallOpen) ||
+    Boolean(s.leaveSiteOpen)
   );
 }

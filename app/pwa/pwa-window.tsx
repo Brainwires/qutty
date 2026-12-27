@@ -17,6 +17,7 @@ import {
   setWindowTitle,
 } from "denext/desktop/window";
 import { isDesktop } from "../../lib/pty-client.ts";
+import { SILENCE_MEDIA_ON_CLOSE_SCRIPT } from "../../lib/web/beforeunload.ts";
 import {
   blankShieldTimeoutMs,
   createBlankShield,
@@ -42,13 +43,6 @@ import { hostLabel } from "../../lib/web/url.ts";
 import { detectKeyPlatform } from "../../lib/workspace/keys.ts";
 import { WebIcon } from "../web-icons.tsx";
 import { type Anchor, type MenuEntry, PopupMenu } from "../web-menu.tsx";
-
-const SILENCE_SCRIPT = `(() => {
-  const els = document.querySelectorAll("audio, video");
-  for (let i = 0; i < els.length; i++) {
-    try { els[i].muted = true; els[i].pause(); els[i].removeAttribute("src"); els[i].load(); } catch (_) {}
-  }
-})()`;
 
 function readPwaIdFromLocation(): string {
   try {
@@ -205,7 +199,7 @@ export function PwaWindow() {
       void v.setMuted?.(true).catch(() => {});
       void v.setNowPlaying?.(null).catch(() => {});
       if (engine.capabilities.evaluate && v.evaluate) {
-        void v.evaluate(SILENCE_SCRIPT).catch(() => {});
+        void v.evaluate(SILENCE_MEDIA_ON_CLOSE_SCRIPT).catch(() => {});
       }
     };
     globalThis.addEventListener("beforeunload", silenceBeforeUnload);
@@ -222,7 +216,7 @@ export function PwaWindow() {
         void closing.setNowPlaying?.(null).catch(() => {});
         if (engine.capabilities.evaluate && closing.evaluate) {
           void Promise.race([
-            closing.evaluate(SILENCE_SCRIPT).catch(() => {}),
+            closing.evaluate(SILENCE_MEDIA_ON_CLOSE_SCRIPT).catch(() => {}),
             new Promise<void>((r) => setTimeout(r, 80)),
           ]).finally(() => void closing.close());
         } else {
