@@ -83,8 +83,13 @@ import {
   blankShieldTimeoutMs,
   createBlankShield,
   isBlankShieldActive,
+  isSameDocumentUrl,
   reduceBlankShield,
 } from "../lib/web/blank-shield.ts";
+import {
+  probeBeforeUnload,
+  SILENCE_MEDIA_ON_CLOSE_SCRIPT,
+} from "../lib/web/beforeunload.ts";
 import {
   buildVideoCaptureFrameScript,
   buildVideoTogglePipScript,
@@ -348,6 +353,14 @@ export interface WebTileHooks {
     prompt: string,
     croppedDataUrl?: string,
   ): boolean;
+  /** Present a "Leave site?" prompt when a page's `beforeunload` handler blocks navigation. */
+  confirmLeaveSite?(req: {
+    tileId: string;
+    host: string;
+    title: string;
+    kind: "close" | "navigate" | "reload";
+    proceed(): void;
+  }): void;
 }
 
 /** Where a web tile is, as its frame knows it (app/tile-cluster.tsx). */
@@ -684,6 +697,24 @@ const webMuteControls = new Map<
   string,
   { toggle(): void; isMuted(): boolean }
 >();
+/** How each mounted web tile checks `beforeunload` before closing. */
+const webBeforeUnloadProbes = new Map<string, () => Promise<boolean>>();
+/** How each mounted web tile immediately silences all playing media before close. */
+const webMediaSilencers = new Map<string, () => void>();
+
+/**
+ * Probe whether mounted web tile `id` has a `beforeunload` handler that wants to warn the user
+ * before closing ("Leave site?"). Returns `false` when not mounted, sleeping, or local.
+ */
+export function probeWebTileBeforeUnload(id: string): Promise<boolean> {
+  const probe = webBeforeUnloadProbes.get(id);
+  return probe ? probe() : Promise.resolve(false);
+}
+
+/** Immediately mute and pause all playing media inside web tile `id` before closing it. */
+export function silenceWebTileMedia(id: string): void {
+  webMediaSilencers.get(id)?.();
+}
 
 /** Toggle audio mute on mounted web tile `id`; `false` when not mounted or unsupported. */
 export function toggleWebTileMute(id: string): boolean {
@@ -1868,9 +1899,23 @@ export function useWebTile(
       if (ended.length) {
         setDownloads((list) => ended.reduce(applyDownload, list));
       }
-      if (viewRef.current) hooksRef.current?.onView?.(id, null);
-      void viewRef.current?.close();
-      viewRef.current = null;
+      if (viewRef.current) {
+        const closing = viewRef.current;
+        hooksRef.current?.onView?.(id, null);
+        viewRef.current = null;
+        // Immediately silence native audio mixer & detach HTMLMediaElements so WebKit's
+        // WebContent process never continues playing buffered audio after the tab closes.
+        void closing.setMuted?.(true).catch(() => {});
+        void closing.setNowPlaying?.(null).catch(() => {});
+        if (engine.capabilities.evaluate && closing.evaluate) {
+          void Promise.race([
+            closing.evaluate(SILENCE_MEDIA_ON_CLOSE_SCRIPT).catch(() => {}),
+            new Promise<void>((resolve) => setTimeout(resolve, 80)),
+          ]).finally(() => void closing.close());
+        } else {
+          void closing.close();
+        }
+      }
       setMountedView(null);
       setSecurityInfo(null);
       setCertError(null);
@@ -2000,29 +2045,31 @@ export function useWebTile(
     if (normalizedLocal) {
       // Built-in local page (`app://start`, `app://history`, `about:blank`): drawn here, so a
       // mounted view closes (the mount effect follows `embeddable`).
-      initialRestoredMountRef.current = false;
-      nativeBackRef.current = 0;
-      nativeFwdRef.current = 0;
-      const nextTrail = pushUrl(
-        trailRef.current,
-        normalizedLocal,
-        webTitle({ url: normalizedLocal }),
-      );
-      trailRef.current = nextTrail;
-      setTrail(nextTrail);
-      urlRef.current = normalizedLocal;
-      setFailed("");
-      setTarget(normalizedLocal);
-      setView({
-        url: normalizedLocal,
-        load: "complete",
-        canGoBack: false,
-        canGoForward: false,
-      });
-      hooksRef.current?.onPage(id, {
-        url: normalizedLocal,
-        history: nextTrail,
-      });
+      guardNavigationRef.current(() => {
+        initialRestoredMountRef.current = false;
+        nativeBackRef.current = 0;
+        nativeFwdRef.current = 0;
+        const nextTrail = pushUrl(
+          trailRef.current,
+          normalizedLocal,
+          webTitle({ url: normalizedLocal }),
+        );
+        trailRef.current = nextTrail;
+        setTrail(nextTrail);
+        urlRef.current = normalizedLocal;
+        setFailed("");
+        setTarget(normalizedLocal);
+        setView({
+          url: normalizedLocal,
+          load: "complete",
+          canGoBack: false,
+          canGoForward: false,
+        });
+        hooksRef.current?.onPage(id, {
+          url: normalizedLocal,
+          history: nextTrail,
+        });
+      }, "navigate");
       return true;
     }
     // Words that are not an address search with the default engine (Settings → Browser). With
@@ -2046,34 +2093,46 @@ export function useWebTile(
       return true;
     }
     setSafeBrowsingWarning(null);
-    if (upgraded.upgradedFrom) {
-      pendingUpgradeRef.current = {
-        httpsUrl: url,
-        httpUrl: upgraded.upgradedFrom,
-      };
-    }
-    initialRestoredMountRef.current = false;
-    const v = viewRef.current;
-    if (v && engine?.canEmbed(url)) {
-      blankShieldRef.current?.({ type: "navigate", targetUrl: url });
-      // It refuses only a URL that is not http(s), which `addressToUrl` never returns.
-      void v.navigate(url).catch((err) =>
-        console.warn("web tile: navigation refused", err)
-      );
+    const performNavigate = () => {
+      if (upgraded.upgradedFrom) {
+        pendingUpgradeRef.current = {
+          httpsUrl: url,
+          httpUrl: upgraded.upgradedFrom,
+        };
+      }
+      initialRestoredMountRef.current = false;
+      const v = viewRef.current;
+      if (v && engine?.canEmbed(url)) {
+        blankShieldRef.current?.({ type: "navigate", targetUrl: url });
+        // It refuses only a URL that is not http(s), which `addressToUrl` never returns.
+        void v.navigate(url).catch((err) =>
+          console.warn("web tile: navigation refused", err)
+        );
+      } else {
+        // A page the engine cannot show (or the first one it can after one it could not): the
+        // view is (re)mounted, or the card offers the default browser.
+        const nextTrail = pushUrl(trailRef.current, url);
+        trailRef.current = nextTrail;
+        setTrail(nextTrail);
+        urlRef.current = url;
+        setFailed("");
+        setTarget(url);
+        setView({
+          url,
+          load: "loading",
+          canGoBack: false,
+          canGoForward: false,
+        });
+        hooksRef.current?.onPage(id, { url, history: nextTrail });
+      }
+    };
+    if (isSameDocumentUrl(urlRef.current || target, url)) {
+      performNavigate();
     } else {
-      // A page the engine cannot show (or the first one it can after one it could not): the
-      // view is (re)mounted, or the card offers the default browser.
-      const nextTrail = pushUrl(trailRef.current, url);
-      trailRef.current = nextTrail;
-      setTrail(nextTrail);
-      urlRef.current = url;
-      setFailed("");
-      setTarget(url);
-      setView({ url, load: "loading", canGoBack: false, canGoForward: false });
-      hooksRef.current?.onPage(id, { url, history: nextTrail });
+      guardNavigationRef.current(performNavigate, "navigate");
     }
     return true;
-  }, [engine, id]);
+  }, [engine, id, target]);
 
   // Another tile (or window) zoomed this site: follow.
   useEffect(() => {
@@ -2089,91 +2148,105 @@ export function useWebTile(
 
   const goBy = useCallback((n: number) => {
     if (n === 0) return;
-    clearSleep();
-    closeReader();
     const curTrail = trailRef.current;
     const targetIdx = Math.max(
       0,
       Math.min(curTrail.entries.length - 1, curTrail.index + n),
     );
-    const v = viewRef.current;
-    if (targetIdx === curTrail.index) {
-      // Fallback to native view history if the view has steps beyond our tracked trail.
-      if (!v) return;
-      blankShieldRef.current?.({ type: "navigate" });
-      stepRef.current = n;
-      void (async () => {
-        for (let i = 0; i < Math.abs(n); i++) {
-          await (n < 0 ? v.back() : v.forward()).catch(() => {});
-        }
-      })();
-      return;
-    }
-    const targetUrl = curTrail.entries[targetIdx];
-    const canStepNatively = Boolean(
-      v && !isLocalPage(targetUrl) &&
-        (n < 0
-          ? Math.abs(n) <= nativeBackRef.current
-          : n <= nativeFwdRef.current),
-    );
-    if (canStepNatively && v) {
-      blankShieldRef.current?.({ type: "navigate", targetUrl });
-      stepRef.current = n;
-      void (async () => {
-        for (let i = 0; i < Math.abs(n); i++) {
-          await (n < 0 ? v.back() : v.forward()).catch(() => {});
-        }
-      })();
-      return;
-    }
-    // Restored tab history or stepping to/from an `app://` page: jump `trail` directly without
-    // truncating forward entries and load the destination page.
-    const nextTrail = jumpToIndex(curTrail, targetIdx);
-    trailRef.current = nextTrail;
-    setTrail(nextTrail);
-    nativeBackRef.current = 0;
-    nativeFwdRef.current = 0;
-    initialRestoredMountRef.current = false;
-    urlRef.current = targetUrl;
-    const savedTitle = historyTitleAt(nextTrail, targetIdx);
-    if (isLocalPage(targetUrl)) {
-      setFailed("");
-      setTarget(targetUrl);
-      setView({
-        url: targetUrl,
-        load: "complete",
-        canGoBack: false,
-        canGoForward: false,
-      });
-      hooksRef.current?.onPage(id, {
-        url: targetUrl,
-        ...(savedTitle ? { title: savedTitle } : {}),
-        history: nextTrail,
-      });
-      return;
-    }
-    trailJumpRef.current = targetIdx;
-    if (v && engine?.canEmbed(targetUrl)) {
-      blankShieldRef.current?.({ type: "navigate", targetUrl });
-      void v.navigate(targetUrl).catch((err) =>
-        console.warn("web tile: history restore navigation refused", err)
+    const sameDoc = targetIdx !== curTrail.index &&
+      isSameDocumentUrl(urlRef.current || target, curTrail.entries[targetIdx]);
+    const performGo = () => {
+      clearSleep();
+      closeReader();
+      const latestTrail = trailRef.current;
+      const latestIdx = Math.max(
+        0,
+        Math.min(latestTrail.entries.length - 1, latestTrail.index + n),
       );
+      const v = viewRef.current;
+      if (latestIdx === latestTrail.index) {
+        // Fallback to native view history if the view has steps beyond our tracked trail.
+        if (!v) return;
+        blankShieldRef.current?.({ type: "navigate" });
+        stepRef.current = n;
+        void (async () => {
+          for (let i = 0; i < Math.abs(n); i++) {
+            await (n < 0 ? v.back() : v.forward()).catch(() => {});
+          }
+        })();
+        return;
+      }
+      const targetUrl = latestTrail.entries[latestIdx];
+      const canStepNatively = Boolean(
+        v && !isLocalPage(targetUrl) &&
+          (n < 0
+            ? Math.abs(n) <= nativeBackRef.current
+            : n <= nativeFwdRef.current),
+      );
+      if (canStepNatively && v) {
+        blankShieldRef.current?.({ type: "navigate", targetUrl });
+        stepRef.current = n;
+        void (async () => {
+          for (let i = 0; i < Math.abs(n); i++) {
+            await (n < 0 ? v.back() : v.forward()).catch(() => {});
+          }
+        })();
+        return;
+      }
+      // Restored tab history or stepping to/from an `app://` page: jump `trail` directly without
+      // truncating forward entries and load the destination page.
+      const nextTrail = jumpToIndex(latestTrail, latestIdx);
+      trailRef.current = nextTrail;
+      setTrail(nextTrail);
+      nativeBackRef.current = 0;
+      nativeFwdRef.current = 0;
+      initialRestoredMountRef.current = false;
+      urlRef.current = targetUrl;
+      const savedTitle = historyTitleAt(nextTrail, latestIdx);
+      if (isLocalPage(targetUrl)) {
+        setFailed("");
+        setTarget(targetUrl);
+        setView({
+          url: targetUrl,
+          load: "complete",
+          canGoBack: false,
+          canGoForward: false,
+        });
+        hooksRef.current?.onPage(id, {
+          url: targetUrl,
+          ...(savedTitle ? { title: savedTitle } : {}),
+          history: nextTrail,
+        });
+        return;
+      }
+      trailJumpRef.current = latestIdx;
+      if (v && engine?.canEmbed(targetUrl)) {
+        blankShieldRef.current?.({ type: "navigate", targetUrl });
+        void v.navigate(targetUrl).catch((err) =>
+          console.warn("web tile: history restore navigation refused", err)
+        );
+      } else {
+        setFailed("");
+        setTarget(targetUrl);
+        setView({
+          url: targetUrl,
+          load: "loading",
+          canGoBack: false,
+          canGoForward: false,
+        });
+        hooksRef.current?.onPage(id, {
+          url: targetUrl,
+          ...(savedTitle ? { title: savedTitle } : {}),
+          history: nextTrail,
+        });
+      }
+    };
+    if (sameDoc) {
+      performGo();
     } else {
-      setFailed("");
-      setTarget(targetUrl);
-      setView({
-        url: targetUrl,
-        load: "loading",
-        canGoBack: false,
-        canGoForward: false,
-      });
-      hooksRef.current?.onPage(id, {
-        url: targetUrl,
-        ...(savedTitle ? { title: savedTitle } : {}),
-        history: nextTrail,
-      });
+      guardNavigationRef.current(performGo, "navigate");
     }
-  }, [engine, id]);
+  }, [engine, id, target]);
   // Tiles zooming together: a page without a zoom of its own steps the shared level; one with
   // its own steps that, and Actual Size forgets it (the page joins the shared level again).
   const together = () =>
@@ -2747,8 +2820,10 @@ export function useWebTile(
       wakeTab();
       return;
     }
-    blankShieldRef.current?.({ type: "navigate", reload: true });
-    void viewRef.current?.reload({ ignoreCache: true });
+    guardNavigationRef.current(() => {
+      blankShieldRef.current?.({ type: "navigate", reload: true });
+      void viewRef.current?.reload({ ignoreCache: true });
+    }, "reload");
   };
   const runCommand = (cmd: WebKeyCommand) => {
     const v = viewRef.current;
@@ -2760,10 +2835,12 @@ export function useWebTile(
         toChrome();
         return focusAddressOf(id);
       case "reload":
-        blankShieldRef.current?.({ type: "navigate", reload: true });
-        return void v?.reload(
-          cmd.ignoreCache ? { ignoreCache: true } : undefined,
-        );
+        return guardNavigationRef.current(() => {
+          blankShieldRef.current?.({ type: "navigate", reload: true });
+          void v?.reload(
+            cmd.ignoreCache ? { ignoreCache: true } : undefined,
+          );
+        }, "reload");
       case "stop":
         blankShieldRef.current?.({ type: "timeout" });
         return void v?.stop();
@@ -2822,10 +2899,80 @@ export function useWebTile(
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   downloadActionRef.current = downloadAction;
+  const checkBeforeUnload = useCallback((): Promise<boolean> => {
+    const v = viewRef.current;
+    const curUrl = urlRef.current || target;
+    if (
+      !v?.evaluate || !engine?.capabilities.evaluate || sleeping !== null ||
+      !curUrl || isLocalPage(curUrl)
+    ) {
+      return Promise.resolve(false);
+    }
+    return probeBeforeUnload((script) => v.evaluate!(script));
+  }, [engine, sleeping, target]);
+
+  const silenceMediaNow = useCallback((muteView = true) => {
+    const v = viewRef.current;
+    if (!v) return;
+    if (muteView) void v.setMuted?.(true).catch(() => {});
+    void v.setNowPlaying?.(null).catch(() => {});
+    if (engine?.capabilities.evaluate && v.evaluate) {
+      void v.evaluate(SILENCE_MEDIA_ON_CLOSE_SCRIPT).catch(() => {});
+    }
+  }, [engine]);
+
+  const guardNavigation = useCallback(
+    (proceed: () => void, kind: "navigate" | "reload" = "navigate") => {
+      const confirm = hooksRef.current?.confirmLeaveSite;
+      const v = viewRef.current;
+      const curUrl = urlRef.current || target;
+      if (
+        !confirm || !v?.evaluate || !engine?.capabilities.evaluate ||
+        sleeping !== null || !curUrl || isLocalPage(curUrl)
+      ) {
+        proceed();
+        return;
+      }
+      void checkBeforeUnload().then((blocked) => {
+        if (!blocked) {
+          proceed();
+          return;
+        }
+        confirm({
+          tileId: id,
+          host: hostLabel(curUrl) || curUrl,
+          title: page?.title || hostLabel(curUrl) || "This page",
+          kind,
+          proceed: () => {
+            silenceMediaNow(false);
+            proceed();
+          },
+        });
+      });
+    },
+    [
+      checkBeforeUnload,
+      engine,
+      id,
+      page?.title,
+      silenceMediaNow,
+      sleeping,
+      target,
+    ],
+  );
+  const guardNavigationRef = useRef<
+    (proceed: () => void, kind?: "navigate" | "reload") => void
+  >((proceed) => proceed());
+  guardNavigationRef.current = guardNavigation;
+
   const toggleMuteRef = useRef(toggleMute);
   toggleMuteRef.current = toggleMute;
   const mediaMutedRef = useRef(mediaState?.muted === true);
   mediaMutedRef.current = mediaState?.muted === true;
+  const checkBeforeUnloadRef = useRef(checkBeforeUnload);
+  checkBeforeUnloadRef.current = checkBeforeUnload;
+  const silenceMediaNowRef = useRef(silenceMediaNow);
+  silenceMediaNowRef.current = silenceMediaNow;
   useEffect(() => {
     if (!isWeb) return;
     webCommands.set(id, (cmd) => runRef.current(cmd));
@@ -2838,11 +2985,15 @@ export function useWebTile(
       toggle: () => toggleMuteRef.current(),
       isMuted: () => mediaMutedRef.current,
     });
+    webBeforeUnloadProbes.set(id, () => checkBeforeUnloadRef.current());
+    webMediaSilencers.set(id, () => silenceMediaNowRef.current(true));
     return () => {
       webCommands.delete(id);
       webNavigators.delete(id);
       webDownloadControls.delete(id);
       webMuteControls.delete(id);
+      webBeforeUnloadProbes.delete(id);
+      webMediaSilencers.delete(id);
     };
   }, [id, isWeb]);
 

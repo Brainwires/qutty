@@ -1478,6 +1478,14 @@ class NativeView implements WebViewHandle {
   close(): Promise<void> {
     if (this.#lifecycle.kind === "closed") return Promise.resolve();
     if (this.#lifecycle.kind === "closing") return this.#lifecycle.promise;
+    // Immediately silence native audio mixer & clear OS Now Playing so closing a media tab
+    // (e.g. YouTube Music on WKWebView) never leaves audio playing while the view tears down.
+    if (this.#shared.caps.mediaControls && this.#raw.setMuted) {
+      void this.#raw.setMuted(true).catch(() => {});
+    }
+    if (this.#shared.caps.mediaSession && this.#raw.setNowPlaying) {
+      void this.#raw.setNowPlaying(null).catch(() => {});
+    }
     const promise = this.#chain
       .catch(() => {})
       .then(async () => {
