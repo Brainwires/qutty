@@ -79,6 +79,13 @@ import { registerTabMedia, unregisterTabMedia } from "../lib/web/media.ts";
 import { isLocalHtmlFileUrl, localHtmlFilePath } from "../lib/web/file-url.ts";
 import { suggestedPdfFilename } from "../lib/web/pdf.ts";
 import {
+  type BlankShieldEvent,
+  blankShieldTimeoutMs,
+  createBlankShield,
+  isBlankShieldActive,
+  reduceBlankShield,
+} from "../lib/web/blank-shield.ts";
+import {
   buildVideoCaptureFrameScript,
   buildVideoTogglePipScript,
   buildVideoTogglePropScript,
@@ -672,6 +679,24 @@ const webDownloadControls = new Map<
   string,
   (id: number, action: "pause" | "resume" | "cancel") => void
 >();
+/** How each mounted web tile toggles and reports mute state (for the tab context menu). */
+const webMuteControls = new Map<
+  string,
+  { toggle(): void; isMuted(): boolean }
+>();
+
+/** Toggle audio mute on mounted web tile `id`; `false` when not mounted or unsupported. */
+export function toggleWebTileMute(id: string): boolean {
+  const ctl = webMuteControls.get(id);
+  if (!ctl) return false;
+  ctl.toggle();
+  return true;
+}
+
+/** Whether mounted web tile `id` is currently muted. */
+export function isWebTileMuted(id: string): boolean {
+  return webMuteControls.get(id)?.isMuted() === true;
+}
 
 /**
  * Pause, resume or cancel download `download` of web tile `id` (the Download Manager, through the
@@ -1056,6 +1081,7 @@ export function useWebTile(
   const id = entry.id;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<WebViewHandle | null>(null);
+  const blankShieldRef = useRef<((ev: BlankShieldEvent) => void) | null>(null);
   const hooksRef = useRef(hooks);
   hooksRef.current = hooks;
   const focusRef = useRef({ focused, onFocus });
@@ -1367,380 +1393,467 @@ export function useWebTile(
       cancelDeferredFocus?.();
       cancelDeferredFocus = null;
     });
-    void engine.mount(host, target).then((v) => {
-      if (!live) return void v.close();
-      viewRef.current = v;
-      setMountedView(v);
-      nativeBackRef.current = 0;
-      nativeFwdRef.current = 0;
-      hooksRef.current?.onView?.(id, v);
-      const report = (
-        patch: Partial<WebPage>,
-        historyOverride?: WebHistory,
-      ) => {
-        const hist = historyOverride ?? trailRef.current;
-        void v.state().then((s) =>
-          hooksRef.current?.onPage(id, {
-            url: s.url,
-            ...(s.title ? { title: s.title } : {}),
-            ...patch,
-            history: hist,
-          })
-        );
-      };
-      offs.push(
-        v.on("url", (e) => {
-          setView((s) => ({
-            ...s,
-            url: e.url,
-            canGoBack: e.canGoBack,
-            canGoForward: e.canGoForward,
-          }));
-          urlRef.current = e.url;
-          closeReader();
-          if (designModeRef.current.kind !== "off") cancelDesignMode();
-          let nextTrail = trailRef.current;
-          if (trailJumpRef.current !== null) {
-            const idx = trailJumpRef.current;
-            trailJumpRef.current = null;
-            const jumped = jumpToIndex(nextTrail, idx);
-            const entries = [...jumped.entries];
-            if (idx >= 0 && idx < entries.length) entries[idx] = e.url;
-            nextTrail = {
-              entries,
-              index: jumped.index,
-              ...(jumped.titles ? { titles: jumped.titles } : {}),
-            };
-            nativeBackRef.current = 0;
-            nativeFwdRef.current = 0;
-          } else if (initialRestoredMountRef.current) {
-            initialRestoredMountRef.current = false;
-            const entries = [...nextTrail.entries];
-            if (nextTrail.index >= 0 && nextTrail.index < entries.length) {
-              entries[nextTrail.index] = e.url;
+    void engine.mount(host, target, native ? { visible: false } : undefined)
+      .then((v) => {
+        if (!live) return void v.close();
+        viewRef.current = v;
+        setMountedView(v);
+        nativeBackRef.current = 0;
+        nativeFwdRef.current = 0;
+        hooksRef.current?.onView?.(id, v);
+        if (native) {
+          let shield = createBlankShield(target);
+          let shieldTimer: ReturnType<typeof setTimeout> | null = null;
+          let revealRaf: number | null = null;
+          let lastShielded = true;
+          const clearShieldTimers = () => {
+            if (shieldTimer !== null) {
+              clearTimeout(shieldTimer);
+              shieldTimer = null;
             }
-            nextTrail = {
-              entries,
-              index: nextTrail.index,
-              ...(nextTrail.titles ? { titles: nextTrail.titles } : {}),
-            };
-          } else if (stepRef.current !== 0) {
-            const step = stepRef.current;
-            const dir = Math.sign(step);
-            stepRef.current = step - dir;
-            if (dir < 0) {
-              nativeBackRef.current = Math.max(0, nativeBackRef.current - 1);
-              nativeFwdRef.current += 1;
+            if (revealRaf !== null) {
+              globalThis.cancelAnimationFrame?.(revealRaf);
+              revealRaf = null;
+            }
+          };
+          const armShieldTimer = (st: typeof shield) => {
+            if (shieldTimer !== null) {
+              clearTimeout(shieldTimer);
+              shieldTimer = null;
+            }
+            const ms = blankShieldTimeoutMs(st);
+            if (ms !== null) {
+              shieldTimer = setTimeout(() => {
+                shieldTimer = null;
+                dispatchShield({ type: "timeout" });
+              }, ms);
+            }
+          };
+          const dispatchShield = (ev: BlankShieldEvent) => {
+            if (!live) return;
+            const next = reduceBlankShield(shield, ev);
+            if (next === shield) return;
+            shield = next;
+            const active = isBlankShieldActive(next);
+            if (active) {
+              if (revealRaf !== null) {
+                globalThis.cancelAnimationFrame?.(revealRaf);
+                revealRaf = null;
+              }
+              if (!lastShielded) {
+                lastShielded = true;
+                void v.setVisible(false);
+              }
+              armShieldTimer(next);
             } else {
-              nativeFwdRef.current = Math.max(0, nativeFwdRef.current - 1);
-              nativeBackRef.current += 1;
+              if (shieldTimer !== null) {
+                clearTimeout(shieldTimer);
+                shieldTimer = null;
+              }
+              if (lastShielded) {
+                lastShielded = false;
+                const reveal = () => {
+                  revealRaf = null;
+                  if (!live || isBlankShieldActive(shield)) return;
+                  void v.setVisible(true);
+                };
+                if (typeof globalThis.requestAnimationFrame === "function") {
+                  revealRaf = globalThis.requestAnimationFrame(reveal);
+                } else {
+                  reveal();
+                }
+              }
             }
-            nextTrail = followUrl(nextTrail, e.url, dir);
-          } else {
-            const prevUrl = nextTrail.entries[nextTrail.index];
-            nextTrail = pushUrl(nextTrail, e.url);
-            if (prevUrl && prevUrl !== e.url) {
-              nativeBackRef.current += 1;
+          };
+          armShieldTimer(shield);
+          blankShieldRef.current = dispatchShield;
+          offs.push(() => {
+            clearShieldTimers();
+            if (blankShieldRef.current === dispatchShield) {
+              blankShieldRef.current = null;
+            }
+          });
+        }
+        const report = (
+          patch: Partial<WebPage>,
+          historyOverride?: WebHistory,
+        ) => {
+          const hist = historyOverride ?? trailRef.current;
+          void v.state().then((s) =>
+            hooksRef.current?.onPage(id, {
+              url: s.url,
+              ...(s.title ? { title: s.title } : {}),
+              ...patch,
+              history: hist,
+            })
+          );
+        };
+        offs.push(
+          v.on("url", (e) => {
+            blankShieldRef.current?.({ type: "url", url: e.url });
+            setView((s) => ({
+              ...s,
+              url: e.url,
+              canGoBack: e.canGoBack,
+              canGoForward: e.canGoForward,
+            }));
+            urlRef.current = e.url;
+            closeReader();
+            if (designModeRef.current.kind !== "off") cancelDesignMode();
+            let nextTrail = trailRef.current;
+            if (trailJumpRef.current !== null) {
+              const idx = trailJumpRef.current;
+              trailJumpRef.current = null;
+              const jumped = jumpToIndex(nextTrail, idx);
+              const entries = [...jumped.entries];
+              if (idx >= 0 && idx < entries.length) entries[idx] = e.url;
+              nextTrail = {
+                entries,
+                index: jumped.index,
+                ...(jumped.titles ? { titles: jumped.titles } : {}),
+              };
+              nativeBackRef.current = 0;
               nativeFwdRef.current = 0;
+            } else if (initialRestoredMountRef.current) {
+              initialRestoredMountRef.current = false;
+              const entries = [...nextTrail.entries];
+              if (nextTrail.index >= 0 && nextTrail.index < entries.length) {
+                entries[nextTrail.index] = e.url;
+              }
+              nextTrail = {
+                entries,
+                index: nextTrail.index,
+                ...(nextTrail.titles ? { titles: nextTrail.titles } : {}),
+              };
+            } else if (stepRef.current !== 0) {
+              const step = stepRef.current;
+              const dir = Math.sign(step);
+              stepRef.current = step - dir;
+              if (dir < 0) {
+                nativeBackRef.current = Math.max(0, nativeBackRef.current - 1);
+                nativeFwdRef.current += 1;
+              } else {
+                nativeFwdRef.current = Math.max(0, nativeFwdRef.current - 1);
+                nativeBackRef.current += 1;
+              }
+              nextTrail = followUrl(nextTrail, e.url, dir);
+            } else {
+              const prevUrl = nextTrail.entries[nextTrail.index];
+              nextTrail = pushUrl(nextTrail, e.url);
+              if (prevUrl && prevUrl !== e.url) {
+                nativeBackRef.current += 1;
+                nativeFwdRef.current = 0;
+              }
             }
-          }
-          trailRef.current = nextTrail;
-          setTrail(nextTrail);
-          report({ url: e.url }, nextTrail);
-          // A site's zoom comes back with it.
-          applyZoom(zoomOf(e.url), false);
-        }),
-        v.on("load", (e) => {
-          setView((s) => ({ ...s, load: e.state }));
-          // A new page: what the old one asked for is refused (the runtime does so too).
-          if (e.state === "loading") dropPrompts(v);
-          if (e.state === "failed" && pendingUpgradeRef.current) {
-            const pending = pendingUpgradeRef.current;
-            pendingUpgradeRef.current = null;
-            setHttpsWarning({
-              httpUrl: pending.httpUrl,
-              httpsUrl: pending.httpsUrl,
-              host: hostLabel(pending.httpUrl),
-              ...(e.error?.message ? { error: e.error.message } : {}),
+            trailRef.current = nextTrail;
+            setTrail(nextTrail);
+            report({ url: e.url }, nextTrail);
+            // A site's zoom comes back with it.
+            applyZoom(zoomOf(e.url), false);
+          }),
+          v.on("load", (e) => {
+            blankShieldRef.current?.({
+              type: "load",
+              state: e.state,
+              ...(e.url ? { url: e.url } : {}),
             });
-          }
-          if (e.state === "complete" && e.url) {
-            pendingUpgradeRef.current = null;
-            // A private window records no visit (lib/web/private.ts).
-            recordIf(
-              recording.history,
-              visitsStore,
-              (h) => recordVisit(h, { url: e.url! }, Date.now()),
-            );
-            // Its chip's favicon, read from the page once per origin.
-            if (engine.capabilities.evaluate) readFavicon(v, e.url);
-            // Refresh live TLS / certificate info on load completion.
-            if (engine.capabilities.tlsInfo && v.securityInfo) {
-              void v.securityInfo().then(
-                (info) => live && setSecurityInfo(info),
-                () => {},
-              );
+            setView((s) => ({ ...s, load: e.state }));
+            // A new page: what the old one asked for is refused (the runtime does so too).
+            if (e.state === "loading") dropPrompts(v);
+            if (e.state === "failed" && pendingUpgradeRef.current) {
+              const pending = pendingUpgradeRef.current;
+              pendingUpgradeRef.current = null;
+              setHttpsWarning({
+                httpUrl: pending.httpUrl,
+                httpsUrl: pending.httpsUrl,
+                host: hostLabel(pending.httpUrl),
+                ...(e.error?.message ? { error: e.error.message } : {}),
+              });
             }
-            // Refresh isolated process PID/memory for Task Manager & schedule crash-guard reset.
-            if (engine.capabilities.processInfo && v.processInfo) {
-              void v.processInfo().then(
-                (info) => live && setProcessInfo(info),
-                () => {},
+            if (e.state === "complete" && e.url) {
+              pendingUpgradeRef.current = null;
+              // A private window records no visit (lib/web/private.ts).
+              recordIf(
+                recording.history,
+                visitsStore,
+                (h) => recordVisit(h, { url: e.url! }, Date.now()),
               );
+              // Its chip's favicon, read from the page once per origin.
+              if (engine.capabilities.evaluate) readFavicon(v, e.url);
+              // Refresh live TLS / certificate info on load completion.
+              if (engine.capabilities.tlsInfo && v.securityInfo) {
+                void v.securityInfo().then(
+                  (info) => live && setSecurityInfo(info),
+                  () => {},
+                );
+              }
+              // Refresh isolated process PID/memory for Task Manager & schedule crash-guard reset.
+              if (engine.capabilities.processInfo && v.processInfo) {
+                void v.processInfo().then(
+                  (info) => live && setProcessInfo(info),
+                  () => {},
+                );
+              }
+              if (stableTimerRef.current !== null) {
+                clearTimeout(stableTimerRef.current);
+              }
+              stableTimerRef.current = setTimeout(() => {
+                stableTimerRef.current = null;
+                crashGuardRef.current.markHealthy();
+              }, crashGuardRef.current.config.stableResetMs);
             }
+          }),
+          v.on("security-changed", (info) => {
+            if (live) setSecurityInfo(info);
+          }),
+          v.on("certificate-error", (ev) => {
+            if (!live) return;
+            if (ev.state === "requested") setCertError(ev);
+            else {
+              setCertError((cur) => (cur && cur.id === ev.id ? null : cur));
+            }
+          }),
+          v.on("process-terminated", (ev) => {
+            if (!live) return;
+            setUnresponsive(false);
+            setCertError(null);
+            lastTerminatedRef.current = ev;
             if (stableTimerRef.current !== null) {
               clearTimeout(stableTimerRef.current);
-            }
-            stableTimerRef.current = setTimeout(() => {
               stableTimerRef.current = null;
-              crashGuardRef.current.markHealthy();
-            }, crashGuardRef.current.config.stableResetMs);
-          }
-        }),
-        v.on("security-changed", (info) => {
-          if (live) setSecurityInfo(info);
-        }),
-        v.on("certificate-error", (ev) => {
-          if (!live) return;
-          if (ev.state === "requested") setCertError(ev);
-          else {
-            setCertError((cur) => (cur && cur.id === ev.id ? null : cur));
-          }
-        }),
-        v.on("process-terminated", (ev) => {
-          if (!live) return;
-          setUnresponsive(false);
-          setCertError(null);
-          lastTerminatedRef.current = ev;
-          if (stableTimerRef.current !== null) {
-            clearTimeout(stableTimerRef.current);
-            stableTimerRef.current = null;
-          }
-          const manualKill = manualKillRef.current;
-          manualKillRef.current = false;
-          const destUrl = urlRef.current || target;
-          const decision = crashGuardRef.current.recordTermination(
-            ev,
-            destUrl,
-            Date.now(),
-            { manualKill },
-          );
-          if (decision.action === "auto-restart") {
-            setCrashed(null);
-            setCrashLoop(null);
-            setRestarting({
-              attempt: decision.attempt,
-              maxAttempts: decision.maxAttempts,
-              reason: ev.reason,
-            });
-            if (restartTimerRef.current !== null) {
-              clearTimeout(restartTimerRef.current);
             }
-            restartTimerRef.current = setTimeout(() => {
-              restartTimerRef.current = null;
-              setRestarting(null);
-              if (destUrl) setTarget(destUrl);
-              setMountGen((n) => n + 1);
-              setRecoveredNotice(
-                `Tab process restarted automatically (${decision.attempt}/${decision.maxAttempts})`,
-              );
-              if (noticeTimerRef.current !== null) {
-                clearTimeout(noticeTimerRef.current);
-              }
-              noticeTimerRef.current = setTimeout(() => {
-                noticeTimerRef.current = null;
-                setRecoveredNotice(null);
-              }, 6_000);
-            }, decision.delayMs);
-          } else if (decision.action === "halt-crash-loop") {
-            setRestarting(null);
-            setCrashLoop({
-              recentCrashes: decision.recentCrashes,
-              windowMs: decision.windowMs,
-              history: decision.history,
-            });
-            setCrashed(ev);
-          } else {
-            setRestarting(null);
-            setCrashLoop(null);
-            setCrashed(ev);
-          }
-        }),
-        v.on("responsive", (ev) => {
-          if (live) setUnresponsive(!ev.responsive);
-        }),
-        v.on("media-state", (st) => {
-          if (live) setMediaState(st);
-        }),
-        v.on("extension-event", (ev) => {
-          if (live) setExtOverlay((cur) => applyExtensionEvent(cur, ev));
-        }),
-        v.on("title", (e) => {
-          if (e.title) {
-            const nextTrail = setEntryTitle(trailRef.current, e.title);
-            if (nextTrail !== trailRef.current) {
-              trailRef.current = nextTrail;
-              setTrail(nextTrail);
-            }
-            report({ title: e.title }, nextTrail);
-            recordIf(
-              recording.history,
-              visitsStore,
-              (h) => titleVisit(h, urlRef.current, e.title),
+            const manualKill = manualKillRef.current;
+            manualKillRef.current = false;
+            const destUrl = urlRef.current || target;
+            const decision = crashGuardRef.current.recordTermination(
+              ev,
+              destUrl,
+              Date.now(),
+              { manualKill },
             );
-          } else {
-            report({});
-          }
-        }),
-        v.on("find-result", (e) =>
-          setFindState((f) => ({
-            ...f,
-            matches: e.matches,
-            active: e.activeMatch,
-          }))),
-        v.on("context-menu", (e) => {
-          const r = host.getBoundingClientRect();
-          setPageMenu({ ...e, x: r.left + e.x, y: r.top + e.y });
-        }),
-        v.on("focus-change", (e) => {
-          const f = focusRef.current;
-          if (!e.focused || f.focused) {
-            cancelDeferredFocus?.();
-            cancelDeferredFocus = null;
-            return;
-          }
-          // Defer focus transfer while the primary mouse button is still held down so dragging
-          // links, images, or text out of an inactive native web tile into the active tile does
-          // not flip the tiles mid-drag.
-          cancelDeferredFocus?.();
-          cancelDeferredFocus = deferNativeTileFocus({
-            getPointer: () =>
-              native ? getPointer().catch(() => null) : Promise.resolve(null),
-            getWindowRect: () =>
-              native
-                ? getWindowState().catch(() => null)
-                : Promise.resolve(null),
-            getTileRect: () => host.getBoundingClientRect(),
-            getViewport: () => ({
-              width: globalThis.innerWidth || 0,
-              height: globalThis.innerHeight || 0,
-            }),
-            onCommit: () => {
-              cancelDeferredFocus = null;
-              if (!live) return;
-              const cur = focusRef.current;
-              if (!cur.focused) cur.onFocus(id);
-            },
-            onCancel: () => {
-              cancelDeferredFocus = null;
-              if (!live) return;
-              // The user dragged out of this inactive web tile onto another tile: give keyboard
-              // focus back so the inactive web view does not hold it.
-              if (!focusRef.current.focused) {
-                void viewRef.current?.blur?.().catch(() => {});
+            if (decision.action === "auto-restart") {
+              setCrashed(null);
+              setCrashLoop(null);
+              setRestarting({
+                attempt: decision.attempt,
+                maxAttempts: decision.maxAttempts,
+                reason: ev.reason,
+              });
+              if (restartTimerRef.current !== null) {
+                clearTimeout(restartTimerRef.current);
               }
-            },
-          });
-        }),
-        v.on("keydown", (e) => {
-          if (e.forwarded) {
-            replayForwardedKey(e, "keydown", engine.capabilities.keyUp);
-          }
-        }),
-        v.on("keyup", (e) => replayForwardedKey(e, "keyup", true)),
-        v.on("download", (d) => {
-          setDownloads((list) => applyDownload(list, d));
-          hooksRef.current?.reportDownload?.(id, d);
-        }),
-        v.on("permission-request", (req) => {
-          const said = decideRequest(
-            sitePermissionsStore.get(),
-            req.origin,
-            req.permissions,
-          );
-          if (said !== "ask") v.answerPermission?.(req.id, said === "allow");
-          else setPrompts((list) => [...list, req]);
-        }),
-        v.on(
-          "permission-cancelled",
-          (e) => setPrompts((list) => list.filter((r) => r.id !== e.id)),
-        ),
-        v.on("new-window", (e) => {
-          // Honor per-site Pop-ups Block in Site Settings (background ⌘/middle-clicks still open).
-          if (
-            e.disposition !== "background-tab" &&
-            sitePopupPolicy(
-                sitePermissionsStore.get(),
-                urlRef.current,
-              ) === "deny"
-          ) {
-            return;
-          }
-          // A popup or a ⌘- / middle-clicked link opens beside the tile, in a tile of its own
-          // (a ⌘-click's in the background); a page that asks for many gets one a second
-          // (lib/web/new-window.ts).
-          const { tile, popupAt: at } = answerNewWindow(
-            e,
-            Date.now(),
-            popupAt.current,
-          );
-          popupAt.current = at;
-          if (tile) {
-            hooksRef.current?.openTile?.(tile.url, id, tile.background);
-          }
-        }),
-      );
-      void v.state().then((s) => {
-        if (!live) return;
-        setView({ ...s });
-        urlRef.current = s.url;
-        applyZoom(zoomOf(s.url), false);
-      });
-      if (engine.capabilities.tlsInfo && v.securityInfo) {
-        void v.securityInfo().then(
-          (info) => live && setSecurityInfo(info),
-          () => {},
-        );
-      }
-      if (
-        (engine.capabilities.mediaSession ||
-          engine.capabilities.mediaControls ||
-          engine.capabilities.pictureInPicture) && v.mediaState
-      ) {
-        void v.mediaState().then(
-          (st) => live && setMediaState(st),
-          () => {},
-        );
-      }
-      if (
-        (engine.capabilities.mediaSession ||
-          engine.capabilities.mediaControls) &&
-        engine.capabilities.evaluate && v.evaluate
-      ) {
-        offs.push(
-          v.on("media-command", (cmd) => {
-            void v.evaluate?.(mediaCommandScript(cmd)).catch(() => {});
+              restartTimerRef.current = setTimeout(() => {
+                restartTimerRef.current = null;
+                setRestarting(null);
+                if (destUrl) setTarget(destUrl);
+                setMountGen((n) => n + 1);
+                setRecoveredNotice(
+                  `Tab process restarted automatically (${decision.attempt}/${decision.maxAttempts})`,
+                );
+                if (noticeTimerRef.current !== null) {
+                  clearTimeout(noticeTimerRef.current);
+                }
+                noticeTimerRef.current = setTimeout(() => {
+                  noticeTimerRef.current = null;
+                  setRecoveredNotice(null);
+                }, 6_000);
+              }, decision.delayMs);
+            } else if (decision.action === "halt-crash-loop") {
+              setRestarting(null);
+              setCrashLoop({
+                recentCrashes: decision.recentCrashes,
+                windowMs: decision.windowMs,
+                history: decision.history,
+              });
+              setCrashed(ev);
+            } else {
+              setRestarting(null);
+              setCrashLoop(null);
+              setCrashed(ev);
+            }
+          }),
+          v.on("responsive", (ev) => {
+            if (live) setUnresponsive(!ev.responsive);
+          }),
+          v.on("media-state", (st) => {
+            if (live) setMediaState(st);
+          }),
+          v.on("extension-event", (ev) => {
+            if (live) setExtOverlay((cur) => applyExtensionEvent(cur, ev));
+          }),
+          v.on("title", (e) => {
+            if (e.title) {
+              const nextTrail = setEntryTitle(trailRef.current, e.title);
+              if (nextTrail !== trailRef.current) {
+                trailRef.current = nextTrail;
+                setTrail(nextTrail);
+              }
+              report({ title: e.title }, nextTrail);
+              recordIf(
+                recording.history,
+                visitsStore,
+                (h) => titleVisit(h, urlRef.current, e.title),
+              );
+            } else {
+              report({});
+            }
+          }),
+          v.on("find-result", (e) =>
+            setFindState((f) => ({
+              ...f,
+              matches: e.matches,
+              active: e.activeMatch,
+            }))),
+          v.on("context-menu", (e) => {
+            const r = host.getBoundingClientRect();
+            setPageMenu({ ...e, x: r.left + e.x, y: r.top + e.y });
+          }),
+          v.on("focus-change", (e) => {
+            const f = focusRef.current;
+            if (!e.focused || f.focused) {
+              cancelDeferredFocus?.();
+              cancelDeferredFocus = null;
+              return;
+            }
+            // Defer focus transfer while the primary mouse button is still held down so dragging
+            // links, images, or text out of an inactive native web tile into the active tile does
+            // not flip the tiles mid-drag.
+            cancelDeferredFocus?.();
+            cancelDeferredFocus = deferNativeTileFocus({
+              getPointer: () =>
+                native ? getPointer().catch(() => null) : Promise.resolve(null),
+              getWindowRect: () =>
+                native
+                  ? getWindowState().catch(() => null)
+                  : Promise.resolve(null),
+              getTileRect: () => host.getBoundingClientRect(),
+              getViewport: () => ({
+                width: globalThis.innerWidth || 0,
+                height: globalThis.innerHeight || 0,
+              }),
+              onCommit: () => {
+                cancelDeferredFocus = null;
+                if (!live) return;
+                const cur = focusRef.current;
+                if (!cur.focused) cur.onFocus(id);
+              },
+              onCancel: () => {
+                cancelDeferredFocus = null;
+                if (!live) return;
+                // The user dragged out of this inactive web tile onto another tile: give keyboard
+                // focus back so the inactive web view does not hold it.
+                if (!focusRef.current.focused) {
+                  void viewRef.current?.blur?.().catch(() => {});
+                }
+              },
+            });
+          }),
+          v.on("keydown", (e) => {
+            if (e.forwarded) {
+              replayForwardedKey(e, "keydown", engine.capabilities.keyUp);
+            }
+          }),
+          v.on("keyup", (e) => replayForwardedKey(e, "keyup", true)),
+          v.on("download", (d) => {
+            setDownloads((list) => applyDownload(list, d));
+            hooksRef.current?.reportDownload?.(id, d);
+          }),
+          v.on("permission-request", (req) => {
+            const said = decideRequest(
+              sitePermissionsStore.get(),
+              req.origin,
+              req.permissions,
+            );
+            if (said !== "ask") v.answerPermission?.(req.id, said === "allow");
+            else setPrompts((list) => [...list, req]);
+          }),
+          v.on(
+            "permission-cancelled",
+            (e) => setPrompts((list) => list.filter((r) => r.id !== e.id)),
+          ),
+          v.on("new-window", (e) => {
+            // Honor per-site Pop-ups Block in Site Settings (background ⌘/middle-clicks still open).
+            if (
+              e.disposition !== "background-tab" &&
+              sitePopupPolicy(
+                  sitePermissionsStore.get(),
+                  urlRef.current,
+                ) === "deny"
+            ) {
+              return;
+            }
+            // A popup or a ⌘- / middle-clicked link opens beside the tile, in a tile of its own
+            // (a ⌘-click's in the background); a page that asks for many gets one a second
+            // (lib/web/new-window.ts).
+            const { tile, popupAt: at } = answerNewWindow(
+              e,
+              Date.now(),
+              popupAt.current,
+            );
+            popupAt.current = at;
+            if (tile) {
+              hooksRef.current?.openTile?.(tile.url, id, tile.background);
+            }
           }),
         );
-      }
-      void v.setZOrder(zRef.current);
-      if (coveredRef.current) void v.setOccluded(true);
-      if (engine.capabilities.drawsAboveHtml) {
-        pageFocus.set(id, () => {
-          if (wantsPageRef.current) void v.focus();
+        void v.state().then((s) => {
+          if (!live) return;
+          setView({ ...s });
+          urlRef.current = s.url;
+          applyZoom(zoomOf(s.url), false);
+          if (s.load !== "loading") {
+            blankShieldRef.current?.({
+              type: "load",
+              state: s.load,
+              url: s.url,
+            });
+          }
         });
-        offs.push(() => void pageFocus.delete(id));
-        const header = host.closest("[data-testid=tile]")
-          ?.querySelector("header");
+        if (engine.capabilities.tlsInfo && v.securityInfo) {
+          void v.securityInfo().then(
+            (info) => live && setSecurityInfo(info),
+            () => {},
+          );
+        }
         if (
-          wantsPageRef.current &&
-          !header?.contains(document.activeElement) &&
-          !isFocusInTileToolbar(id, document.activeElement)
-        ) void v.focus();
-      }
-    }, (err) => {
-      if (live) setFailed(failureText(err));
-    });
+          (engine.capabilities.mediaSession ||
+            engine.capabilities.mediaControls ||
+            engine.capabilities.pictureInPicture) && v.mediaState
+        ) {
+          void v.mediaState().then(
+            (st) => live && setMediaState(st),
+            () => {},
+          );
+        }
+        if (
+          (engine.capabilities.mediaSession ||
+            engine.capabilities.mediaControls) &&
+          engine.capabilities.evaluate && v.evaluate
+        ) {
+          offs.push(
+            v.on("media-command", (cmd) => {
+              void v.evaluate?.(mediaCommandScript(cmd)).catch(() => {});
+            }),
+          );
+        }
+        void v.setZOrder(zRef.current);
+        if (coveredRef.current) void v.setOccluded(true);
+        if (engine.capabilities.drawsAboveHtml) {
+          pageFocus.set(id, () => {
+            if (wantsPageRef.current) void v.focus();
+          });
+          offs.push(() => void pageFocus.delete(id));
+          const header = host.closest("[data-testid=tile]")
+            ?.querySelector("header");
+          if (
+            wantsPageRef.current &&
+            !header?.contains(document.activeElement) &&
+            !isFocusInTileToolbar(id, document.activeElement)
+          ) void v.focus();
+        }
+      }, (err) => {
+        if (live) setFailed(failureText(err));
+      });
     return () => {
       live = false;
       for (const off of offs) off();
@@ -1942,6 +2055,7 @@ export function useWebTile(
     initialRestoredMountRef.current = false;
     const v = viewRef.current;
     if (v && engine?.canEmbed(url)) {
+      blankShieldRef.current?.({ type: "navigate", targetUrl: url });
       // It refuses only a URL that is not http(s), which `addressToUrl` never returns.
       void v.navigate(url).catch((err) =>
         console.warn("web tile: navigation refused", err)
@@ -1986,6 +2100,7 @@ export function useWebTile(
     if (targetIdx === curTrail.index) {
       // Fallback to native view history if the view has steps beyond our tracked trail.
       if (!v) return;
+      blankShieldRef.current?.({ type: "navigate" });
       stepRef.current = n;
       void (async () => {
         for (let i = 0; i < Math.abs(n); i++) {
@@ -2002,6 +2117,7 @@ export function useWebTile(
           : n <= nativeFwdRef.current),
     );
     if (canStepNatively && v) {
+      blankShieldRef.current?.({ type: "navigate", targetUrl });
       stepRef.current = n;
       void (async () => {
         for (let i = 0; i < Math.abs(n); i++) {
@@ -2038,6 +2154,7 @@ export function useWebTile(
     }
     trailJumpRef.current = targetIdx;
     if (v && engine?.canEmbed(targetUrl)) {
+      blankShieldRef.current?.({ type: "navigate", targetUrl });
       void v.navigate(targetUrl).catch((err) =>
         console.warn("web tile: history restore navigation refused", err)
       );
@@ -2630,6 +2747,7 @@ export function useWebTile(
       wakeTab();
       return;
     }
+    blankShieldRef.current?.({ type: "navigate", reload: true });
     void viewRef.current?.reload({ ignoreCache: true });
   };
   const runCommand = (cmd: WebKeyCommand) => {
@@ -2642,10 +2760,12 @@ export function useWebTile(
         toChrome();
         return focusAddressOf(id);
       case "reload":
+        blankShieldRef.current?.({ type: "navigate", reload: true });
         return void v?.reload(
           cmd.ignoreCache ? { ignoreCache: true } : undefined,
         );
       case "stop":
+        blankShieldRef.current?.({ type: "timeout" });
         return void v?.stop();
       case "back":
         return goBy(-1);
@@ -2702,6 +2822,10 @@ export function useWebTile(
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   downloadActionRef.current = downloadAction;
+  const toggleMuteRef = useRef(toggleMute);
+  toggleMuteRef.current = toggleMute;
+  const mediaMutedRef = useRef(mediaState?.muted === true);
+  mediaMutedRef.current = mediaState?.muted === true;
   useEffect(() => {
     if (!isWeb) return;
     webCommands.set(id, (cmd) => runRef.current(cmd));
@@ -2710,10 +2834,15 @@ export function useWebTile(
       id,
       (download, action) => downloadActionRef.current(download, action),
     );
+    webMuteControls.set(id, {
+      toggle: () => toggleMuteRef.current(),
+      isMuted: () => mediaMutedRef.current,
+    });
     return () => {
       webCommands.delete(id);
       webNavigators.delete(id);
       webDownloadControls.delete(id);
+      webMuteControls.delete(id);
     };
   }, [id, isWeb]);
 
@@ -2798,9 +2927,13 @@ export function useWebTile(
       }
       closeReader();
       if (designModeRef.current.kind !== "off") cancelDesignMode();
+      blankShieldRef.current?.({ type: "navigate", reload: true });
       void viewRef.current?.reload();
     },
-    stop: () => void viewRef.current?.stop(),
+    stop: () => {
+      blankShieldRef.current?.({ type: "timeout" });
+      void viewRef.current?.stop();
+    },
     openExternal: () => {
       if (url) hooksRef.current?.openExternal(url);
     },

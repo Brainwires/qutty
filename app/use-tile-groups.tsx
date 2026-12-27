@@ -40,6 +40,12 @@ import { LinkMenu, type LinkMenuItem } from "./link-menu.tsx";
 import { Modal } from "./modal.tsx";
 import { getWebTabRuntime } from "../lib/web/tab-sleep.ts";
 import { isLocalPage } from "../lib/web/url.ts";
+import {
+  isCopyableWebUrl,
+  nextBarOrientation,
+  otherClosableTabIds,
+  rightClosableTabIds,
+} from "../lib/workspace/tab-menu.ts";
 
 /** Which group dialog is open. */
 export type GroupDialog =
@@ -77,6 +83,21 @@ export interface TileGroupsHost {
     targets(): Promise<readonly { window: string; name: string }[]>;
     newWindow: boolean;
     moveGroup(group: string, to: string): Promise<number>;
+    moveTile?(id: string, to: string): void;
+  };
+  /** Chromium-parity tab actions shown in the tab chip context menu. */
+  tabActions?: {
+    newTabToRight(id: string): void;
+    focusTab(id: string): void;
+    duplicateTab(id: string): void;
+    reloadWebTab(id: string): void;
+    isWebTabMuted(id: string): boolean;
+    toggleWebTabMute(id: string): void;
+    isWebUrlBookmarked(url: string): boolean;
+    toggleWebBookmark(url: string, title: string): void;
+    copyText(text: string): void;
+    canReopenClosedTab(): boolean;
+    reopenClosedTab(): void;
   };
   /** "Save Group as Layout…" (absent: no saved layouts here). */
   saveLayout?(group: string): void;
@@ -98,7 +119,7 @@ export function useTileGroups(host: TileGroupsHost): TileGroupsApi {
   const hostRef = useRef(host);
   hostRef.current = host;
   const [menu, setMenu] = useState<
-    { x: number; y: number; title: string; items: LinkMenuItem[] } | null
+    { x: number; y: number; title?: string; items: LinkMenuItem[] } | null
   >(null);
 
   const tileItems = useCallback((id: string): LinkMenuItem[] => {
@@ -146,9 +167,205 @@ export function useTileGroups(host: TileGroupsHost): TileGroupsApi {
   }, []);
 
   const openChipMenu = useCallback((id: string, x: number, y: number) => {
-    const items = tileItems(id);
-    if (items.length > 0) setMenu({ x, y, title: "Tile", items });
-  }, [tileItems]);
+    const h = hostRef.current;
+    const entry = h.state.terminals.find((t) => t.id === id);
+    if (!entry) return;
+    const act = h.tabActions;
+    const items: LinkMenuItem[] = [];
+
+    // Section 1: Create, Focus, Group, Move
+    if (act) {
+      items.push(
+        {
+          action: "tab-new-right",
+          label: "New Tab to the Right",
+          run: () => hostRef.current.tabActions?.newTabToRight(id),
+        },
+        {
+          action: "tab-focus",
+          label: "Focus on Tab",
+          disabled: h.state.focusedId === id && entry.minimized !== true,
+          run: () => hostRef.current.tabActions?.focusTab(id),
+        },
+      );
+    }
+
+    // Group items (preserving `group-new`, `group-add:*`, `group-remove` action ids).
+    items.push({
+      action: "group-new",
+      label: "Add to New Group…",
+      run: () => hostRef.current.setDialog({ kind: "new", ids: [id] }),
+    });
+    for (const g of h.state.groups) {
+      if (g.id === entry.group) continue;
+      items.push({
+        action: `group-add:${g.id}`,
+        label: `Add to Group: ${g.name}`,
+        run: () =>
+          hostRef.current.run({ type: "groupAdd", group: g.id, ids: [id] }),
+      });
+    }
+    if (entry.group) {
+      items.push({
+        action: "group-remove",
+        label: "Remove from Group",
+        run: () => hostRef.current.run({ type: "groupRemove", ids: [id] }),
+      });
+    }
+
+    const canMoveNewWindow = Boolean(
+      h.moves?.newWindow && h.moves.moveTile && h.state.terminals.length > 1,
+    );
+    if (h.moves?.moveTile) {
+      items.push({
+        action: "tab-move-new-window",
+        label: "Move Tab to New Window",
+        disabled: !canMoveNewWindow,
+        run: () => hostRef.current.moves?.moveTile?.(id, "__new__"),
+      });
+    }
+
+    // Section 2: Tab Actions (Reload, Duplicate, Pin, Mute, Sleep/Wake)
+    const isWeb = Boolean(entry.web);
+    const rt = isWeb ? getWebTabRuntime(id) : undefined;
+    const liveUrl = rt?.url || entry.web?.url || "";
+    const isSleeping = Boolean(rt?.sleeping);
+    const copyableUrl = isWeb && isCopyableWebUrl(liveUrl);
+
+    let firstSec2 = true;
+    const pushSec2 = (item: LinkMenuItem) => {
+      items.push(firstSec2 ? { ...item, separatorBefore: true } : item);
+      firstSec2 = false;
+    };
+
+    if (isWeb && act) {
+      pushSec2({
+        action: "web-reload",
+        label: "Reload",
+        disabled: !copyableUrl || isSleeping,
+        run: () => hostRef.current.tabActions?.reloadWebTab(id),
+      });
+    }
+    if (act) {
+      pushSec2({
+        action: "tab-duplicate",
+        label: "Duplicate",
+        run: () => hostRef.current.tabActions?.duplicateTab(id),
+      });
+    }
+    pushSec2({
+      action: "tab-pin",
+      label: entry.pinned ? "Unpin" : "Pin",
+      run: () =>
+        hostRef.current.run({
+          type: "setPinned",
+          id,
+          pinned: !entry.pinned,
+        }),
+    });
+    if (isWeb && act) {
+      const muted = act.isWebTabMuted(id);
+      pushSec2({
+        action: "web-mute",
+        label: muted ? "Unmute Tab" : "Mute Tab",
+        disabled: !copyableUrl || isSleeping,
+        run: () => hostRef.current.tabActions?.toggleWebTabMute(id),
+      });
+    }
+    if (isWeb) {
+      if (isSleeping && rt) {
+        pushSec2({
+          action: "web-wake",
+          label: "Wake Tab",
+          run: () => rt.wake(),
+        });
+      } else if (rt && rt.url && !isLocalPage(rt.url)) {
+        pushSec2({
+          action: "web-sleep",
+          label: "Sleep Tab (Save RAM)",
+          run: () => rt.sleep(),
+        });
+      }
+    }
+
+    // Section 3: Bookmarks & Link (web tabs)
+    if (isWeb && act) {
+      const bookmarked = copyableUrl && act.isWebUrlBookmarked(liveUrl);
+      items.push(
+        {
+          action: "web-bookmark",
+          label: bookmarked ? "Remove Bookmark" : "Bookmark Tab",
+          disabled: !copyableUrl,
+          separatorBefore: true,
+          run: () =>
+            copyableUrl &&
+            hostRef.current.tabActions?.toggleWebBookmark(
+              liveUrl,
+              entry.web?.title || entry.title || liveUrl,
+            ),
+        },
+        {
+          action: "web-copy-link",
+          label: "Copy Link",
+          disabled: !copyableUrl,
+          run: () =>
+            copyableUrl && hostRef.current.tabActions?.copyText(liveUrl),
+        },
+      );
+    }
+
+    // Section 4: Tab Bar Orientation
+    const orient = nextBarOrientation(h.state.settings.barPosition);
+    items.push({
+      action: "bar-toggle-orientation",
+      label: orient.label,
+      separatorBefore: true,
+      run: () =>
+        hostRef.current.run({ type: "setBarPosition", position: orient.next }),
+    });
+
+    // Section 5: Close Actions & Reopen
+    const otherIds = otherClosableTabIds(h.state, id);
+    const rightIds = rightClosableTabIds(h.state, id);
+    items.push(
+      {
+        action: "tab-close",
+        label: "Close",
+        separatorBefore: true,
+        run: () => hostRef.current.closeTile(id),
+      },
+      {
+        action: "tab-close-others",
+        label: "Close Other Tabs",
+        disabled: otherIds.length === 0,
+        run: () => {
+          for (const oid of otherClosableTabIds(hostRef.current.state, id)) {
+            hostRef.current.closeTile(oid);
+          }
+        },
+      },
+      {
+        action: "tab-close-right",
+        label: "Close Tabs to the Right",
+        disabled: rightIds.length === 0,
+        run: () => {
+          for (const rid of rightClosableTabIds(hostRef.current.state, id)) {
+            hostRef.current.closeTile(rid);
+          }
+        },
+      },
+    );
+    if (act) {
+      items.push({
+        action: "tab-reopen-closed",
+        label: "Reopen Closed Tab",
+        disabled: !act.canReopenClosedTab(),
+        run: () => hostRef.current.tabActions?.reopenClosedTab(),
+      });
+    }
+
+    if (items.length > 0) setMenu({ x, y, items });
+  }, []);
 
   const toggle = useCallback((group: string) => {
     const h = hostRef.current;

@@ -488,10 +488,17 @@ import { useOllama } from "./use-ollama.ts";
 import { OllamaDialog } from "./ollama-dialog.tsx";
 import {
   focusWebTile,
+  isWebTileMuted,
   navigateWebTile,
   runWebCommand,
+  toggleWebTileMute,
   type WebTileHooks,
 } from "./web-tile.tsx";
+import {
+  addBookmark,
+  bookmarksFor,
+  removeNodes,
+} from "../lib/web/bookmarks.ts";
 import {
   buildClosedTabFromPage,
   closedTabToWebPage,
@@ -506,6 +513,7 @@ import {
   type WebPage,
 } from "../lib/web/url.ts";
 import {
+  bookmarksStore,
   closedTabsStore,
   faviconStore,
   openWebDialog,
@@ -1186,46 +1194,57 @@ function WorkspaceView() {
   );
 
   /** A new tile running `profile` (the login shell by default); returns its id. */
-  const openTile = useCallback((asked: TerminalProfile = SHELL_PROFILE) => {
-    const manager = managerRef.current;
-    if (!manager) return null;
-    const id = `t${++seqRef.current}`;
-    // A shell or agent opens in the sandbox per the picker's choice, else the default.
-    // Agent Mode windows force terminals and agents into the shared Docker sandbox until Take Over.
-    const sandboxSettings = effectiveSandboxForMode(
-      windowMode,
-      agentModeRef.current.status,
-      stateRef.current.settings.sandbox,
-    );
-    const profile: TerminalProfile = asked.kind === "ssh" ? asked : {
-      ...asked,
-      sandbox: opensInSandbox(sandboxSettings, asked.sandbox),
-    };
-    manager.setSandbox(sandboxSettings);
-    manager.create(id, profile);
-    run({
-      type: "add",
-      id,
-      now: Date.now(),
-      ...(profile.kind === "ssh" ? { ssh: profile } : {}),
-      ...(profile.kind === "agent"
-        ? {
-          agent: {
-            // An Ollama tile says which model: "claude · qwen3.8:27b-mlx — ~/proj".
-            name: profile.ollamaModel
-              ? pairTitle({ harness: profile.name, model: profile.ollamaModel })
-              : profile.name,
-            label: profile.label,
-          },
-        }
-        : {}),
-      ...(profile.kind === "shell" && profile.shell
-        ? { title: baseName(profile.shell) }
-        : {}),
-      ...(profile.kind !== "ssh" && profile.sandbox ? { sandbox: true } : {}),
-    });
-    return id;
-  }, [run]);
+  const openTile = useCallback(
+    (asked: TerminalProfile = SHELL_PROFILE, after?: string) => {
+      const manager = managerRef.current;
+      if (!manager) return null;
+      const id = `t${++seqRef.current}`;
+      // A shell or agent opens in the sandbox per the picker's choice, else the default.
+      // Agent Mode windows force terminals and agents into the shared Docker sandbox until Take Over.
+      const sandboxSettings = effectiveSandboxForMode(
+        windowMode,
+        agentModeRef.current.status,
+        stateRef.current.settings.sandbox,
+      );
+      const profile: TerminalProfile = asked.kind === "ssh" ? asked : {
+        ...asked,
+        sandbox: opensInSandbox(sandboxSettings, asked.sandbox),
+      };
+      manager.setSandbox(sandboxSettings);
+      manager.create(id, profile);
+      const from = after === undefined
+        ? undefined
+        : stateRef.current.terminals.find((t) => t.id === after);
+      run({
+        type: "add",
+        id,
+        now: Date.now(),
+        ...(profile.kind === "ssh" ? { ssh: profile } : {}),
+        ...(profile.kind === "agent"
+          ? {
+            agent: {
+              // An Ollama tile says which model: "claude · qwen3.8:27b-mlx — ~/proj".
+              name: profile.ollamaModel
+                ? pairTitle({
+                  harness: profile.name,
+                  model: profile.ollamaModel,
+                })
+                : profile.name,
+              label: profile.label,
+            },
+          }
+          : {}),
+        ...(profile.kind === "shell" && profile.shell
+          ? { title: baseName(profile.shell) }
+          : {}),
+        ...(profile.kind !== "ssh" && profile.sandbox ? { sandbox: true } : {}),
+        ...(from ? { after: from.id } : {}),
+        ...(from?.group ? { group: from.group } : {}),
+      });
+      return id;
+    },
+    [run],
+  );
 
   const ssh = useSsh({
     manager: managerRef.current,
@@ -4527,9 +4546,75 @@ function WorkspaceView() {
           targets: tileMove.targets,
           newWindow: sessionMoves.newWindow,
           moveGroup: tileMove.moveGroup,
+          moveTile: (id: string, to: string) => void tileMove.moveTo(id, to),
         },
       }
       : {}),
+    tabActions: {
+      newTabToRight: (id: string) => {
+        const cur = stateRef.current.terminals.find((t) => t.id === id);
+        if (!cur) return;
+        if (cur.web) {
+          openWebTile(newWebTileUrl(stateRef.current.settings.links), id);
+        } else if (cur.ssh) {
+          openTile(cur.ssh, id);
+        } else {
+          openTile(SHELL_PROFILE, id);
+        }
+      },
+      focusTab: (id: string) => {
+        run({ type: "focus", id, now: Date.now() });
+        focusKeyboard(id);
+      },
+      duplicateTab: (id: string) => {
+        const cur = stateRef.current.terminals.find((t) => t.id === id);
+        if (!cur) return;
+        if (cur.web) {
+          openWebTile(
+            {
+              url: cur.web.url,
+              ...(cur.web.title ? { title: cur.web.title } : {}),
+            },
+            id,
+          );
+        } else if (cur.ssh) {
+          openTile(cur.ssh, id);
+        } else {
+          openTile(SHELL_PROFILE, id);
+        }
+      },
+      reloadWebTab: (id: string) => {
+        runWebCommand(id, { kind: "reload", ignoreCache: false });
+      },
+      isWebTabMuted: (id: string) => isWebTileMuted(id),
+      toggleWebTabMute: (id: string) => {
+        toggleWebTileMute(id);
+      },
+      isWebUrlBookmarked: (url: string) =>
+        bookmarksFor(bookmarksStore.get(), url).length > 0,
+      toggleWebBookmark: (url: string, title: string) => {
+        const cur = bookmarksStore.get();
+        const existing = bookmarksFor(cur, url);
+        if (existing.length > 0) {
+          bookmarksStore.set(
+            removeNodes(cur, existing.map((n) => n.id)).bookmarks,
+          );
+        } else {
+          bookmarksStore.set(
+            addBookmark(cur, { title: title || url, url, parentId: "bar" })
+              .bookmarks,
+          );
+        }
+      },
+      copyText: (text: string) => {
+        void globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
+      },
+      canReopenClosedTab: () => closedTabsStore.get().tabs.length > 0,
+      reopenClosedTab: () => {
+        const latest = closedTabsStore.get().tabs[0];
+        if (latest) restoreClosedTab(latest);
+      },
+    },
     ...(ready && managerRef.current?.backend.session
       ? { saveLayout: (group: string) => layouts.askSave(group) }
       : {}),
