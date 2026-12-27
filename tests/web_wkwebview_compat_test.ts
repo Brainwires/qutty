@@ -36,7 +36,7 @@ Deno.test("usesWkWebViewCompatShim enables only on wkwebview with evaluate", () 
   assertEquals(usesWkWebViewCompatShim({ evaluate: true }), false);
 });
 
-Deno.test("WKWEBVIEW_COMPAT_CSS covers YouTube search textarea and dark color-scheme", () => {
+Deno.test("WKWEBVIEW_COMPAT_CSS covers YouTube search textarea, popup/chip scrollbars, and YouTube Music dark color-scheme", () => {
   assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "yt-searchbox textarea");
   assertStringIncludes(
     WKWEBVIEW_COMPAT_CSS,
@@ -44,7 +44,11 @@ Deno.test("WKWEBVIEW_COMPAT_CSS covers YouTube search textarea and dark color-sc
   );
   assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "scrollbar-width: none");
   assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "::-webkit-scrollbar");
+  assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "ytmusic-menu-popup-renderer");
+  assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "ytmusic-chip-cloud-renderer");
+  assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "ytd-popup-container");
   assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "html[dark][darker-dark-theme]");
+  assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "html:has(ytmusic-app)");
   assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "color-scheme: dark;");
 });
 

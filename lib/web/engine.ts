@@ -569,7 +569,11 @@ export interface WebEngine {
   /** Whether this engine can show `url` (else it goes to the default browser). */
   canEmbed(url: string): boolean;
   /** Open `url` in a view that follows `host` (its bounds and visibility). */
-  mount(host: HTMLElement, url: string): Promise<WebViewHandle>;
+  mount(
+    host: HTMLElement,
+    url: string,
+    opts?: { visible?: boolean },
+  ): Promise<WebViewHandle>;
 }
 
 /** The iframe's sandbox: scripts, forms, popups, dialogs and downloads, no top navigation. */

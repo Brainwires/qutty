@@ -622,10 +622,16 @@ class NativeView implements WebViewHandle {
     return typeof id === "string" ? id : undefined;
   }
 
-  constructor(raw: RawWebView, host: HTMLElement, shared: Shared) {
+  constructor(
+    raw: RawWebView,
+    host: HTMLElement,
+    shared: Shared,
+    initialVisible = true,
+  ) {
     this.#raw = raw;
     this.#host = host;
     this.#shared = shared;
+    this.#presentation.visible = initialVisible;
     this.#offs.push(
       raw.on("title", (e) => this.#emit("title", { title: e.title })),
       raw.on("url", (e) => {
@@ -1628,7 +1634,7 @@ export function createNativeEngine(
       shared.privacyPolicy = { ...policy };
       await applyPrivacyPolicy(shared.privacyPolicy);
     },
-    async mount(host, url) {
+    async mount(host, url, opts) {
       const keys = shared.forwardKeys;
       const ua = await viewUserAgent();
       const fileUrl = caps.fileUrl === true ? parseLocalHtmlFileUrl(url) : null;
@@ -1678,7 +1684,7 @@ export function createNativeEngine(
         // Strict per-tab OS process isolation (Denext 4.32.0: unrelated tabs never coalesce).
         ...(caps.isolatedProcess ? { isolatedProcess: true } : {}),
       });
-      const view = new NativeView(raw, host, shared);
+      const view = new NativeView(raw, host, shared, opts?.visible !== false);
       live.add(view);
       const unregisterLive = registerNativeWebView();
       // The keys were set while the view was being created (the first tiles of a restored
