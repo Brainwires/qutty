@@ -208,8 +208,14 @@ export const LEGACY_START_PAGE = "qutty:start";
  */
 export const HISTORY_PAGE = "app://history";
 
+/**
+ * The Installed Web Apps (PWAs) manager page (app/pwa-apps-page.tsx): rendered locally inside
+ * a web tile at `app://apps`.
+ */
+export const APPS_PAGE = "app://apps";
+
 /** Built-in in-tile `app://` page kinds. */
-export type AppPageKind = "start" | "history";
+export type AppPageKind = "start" | "history" | "apps";
 
 /** Built-in `app://` dialog shortcuts supported from the address field. */
 export type AppDialogKind = "bookmarks" | "downloads" | "extensions";
@@ -220,13 +226,16 @@ export const APP_PAGES: readonly {
   readonly url: string;
   readonly title: string;
 }[] = [
+  { kind: "apps", url: APPS_PAGE, title: "Installed Apps" },
   { kind: "history", url: HISTORY_PAGE, title: "History" },
   { kind: "start", url: START_PAGE, title: "Start Page" },
 ];
 
 /** Canonical `app://` URL for `kind`. */
 function appPageUrl(kind: AppPageKind): string {
-  return kind === "history" ? HISTORY_PAGE : START_PAGE;
+  if (kind === "history") return HISTORY_PAGE;
+  if (kind === "apps") return APPS_PAGE;
+  return START_PAGE;
 }
 
 /**
@@ -253,6 +262,14 @@ export function parseAppPage(url: string | undefined): AppPageKind | null {
     trimmed === "chrome://history"
   ) {
     return "history";
+  }
+  if (
+    trimmed === "app://apps" ||
+    trimmed === "qutty:apps" ||
+    trimmed === "qutty://apps" ||
+    trimmed === "chrome://apps"
+  ) {
+    return "apps";
   }
   return null;
 }
@@ -293,6 +310,11 @@ export function isHistoryPage(url: string | undefined): boolean {
   return parseAppPage(url) === "history";
 }
 
+/** Whether `url` is {@linkcode APPS_PAGE} (`app://apps`). */
+export function isAppsPage(url: string | undefined): boolean {
+  return parseAppPage(url) === "apps";
+}
+
 /** Whether `url` is one of the pages a tile draws itself (blank, `app://start`, `app://history`). */
 export function isLocalPage(url: string | undefined): boolean {
   return isBlankPage(url) || isAppPage(url);
@@ -304,6 +326,8 @@ const BLANK_TITLE = "New Tab";
 const START_TITLE = "Start Page";
 /** What the history page's tile and chip are called. */
 const HISTORY_TITLE = "History";
+/** What the installed apps page's tile and chip are called. */
+const APPS_TITLE = "Installed Apps";
 
 /** Validate & normalize any URL a web tile or its back/forward history may hold. */
 export function sanitizeWebTileUrl(raw: string): string | null {
@@ -348,5 +372,6 @@ export function webTitle(page: WebPage): string {
   const appKind = parseAppPage(page.url);
   if (appKind === "start") return START_TITLE;
   if (appKind === "history") return HISTORY_TITLE;
+  if (appKind === "apps") return APPS_TITLE;
   return page.title || hostLabel(page.url);
 }

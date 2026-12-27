@@ -158,6 +158,7 @@ import { type BlockingState, useTileBlocking } from "./content-blocking.ts";
 import type { SearchOffer } from "../lib/web/visits.ts";
 import { StartPage } from "./start-page.tsx";
 import { AppHistoryPage } from "./app-history-page.tsx";
+import { PwaAppsPage } from "./pwa-apps-page.tsx";
 import { ReaderView } from "./reader-view.tsx";
 import { SourceView } from "./source-view.tsx";
 import {
@@ -181,9 +182,11 @@ import {
 } from "../lib/web/overlays.ts";
 import {
   addressToUrl,
+  APPS_PAGE,
   BLANK_PAGE,
   HISTORY_PAGE,
   hostLabel,
+  isAppsPage,
   isHistoryPage,
   isLocalPage,
   isStartPage,
@@ -193,6 +196,14 @@ import {
   type WebPage,
   webTitle,
 } from "../lib/web/url.ts";
+import {
+  buildFallbackPwaCandidate,
+  findInstalledPwaForUrl,
+  type InstalledPwa,
+  parsePwaProbeResult,
+  PWA_MANIFEST_PROBE_SCRIPT,
+  type PwaManifestCandidate,
+} from "../lib/web/pwa.ts";
 import {
   httpsOnlyHostKey,
   type HttpsUpgradeWarning,
@@ -227,6 +238,7 @@ import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { answerNewWindow } from "../lib/web/new-window.ts";
 import {
   FAVICON_SCRIPT,
+  faviconFor,
   faviconOrigin,
   sanitizeFaviconUrl,
   withFavicon,
@@ -348,6 +360,16 @@ export interface WebTileHooks {
     prompt: string,
     croppedDataUrl?: string,
   ): boolean;
+  /** Currently installed PWAs / Web Apps across Qutty. */
+  installedPwas?: readonly InstalledPwa[];
+  /** Open the "Install app" modal for a discovered manifest or current page fallback. */
+  openPwaInstall?(candidate: PwaManifestCandidate): void;
+  /** Launch (or focus) an installed PWA standalone window. */
+  launchPwa?(id: string): void;
+  /** Uninstall an installed PWA and remove its OS shortcut. */
+  uninstallPwa?(id: string): void;
+  /** Reveal the Qutty Apps folder in Finder / Explorer / file manager. */
+  revealPwaAppsFolder?(): void;
 }
 
 /** Where a web tile is, as its frame knows it (app/tile-cluster.tsx). */
@@ -378,6 +400,22 @@ export interface WebTileView {
   startPage: boolean;
   /** The tile shows the full chronological History page (`app://history`). */
   historyPage: boolean;
+  /** The tile shows the Installed Apps page (`app://apps`). */
+  appsPage: boolean;
+  /** Discovered Web App Manifest candidate for the current page, if any. */
+  pwaCandidate: PwaManifestCandidate | null;
+  /** Installed PWA whose scope matches the current page, if any. */
+  installedPwa: InstalledPwa | null;
+  /** All installed PWAs (rendered by `app://apps`). */
+  installedPwas: readonly InstalledPwa[];
+  /** Open the "Install app" dialog for the current web page (manifest or generic shortcut). */
+  installCurrentPageAsApp(): void;
+  /** Launch an installed PWA standalone window. */
+  launchPwa(id: string): void;
+  /** Uninstall an installed PWA. */
+  uninstallPwa(id: string): void;
+  /** Reveal the Qutty Apps folder in the OS file manager. */
+  revealPwaAppsFolder?: () => void;
   /** Storage partition for this window's web tiles. */
   partition?: string;
   /** Restore a recently closed web tile with its full saved back/forward history stack. */
@@ -2846,17 +2884,81 @@ export function useWebTile(
     };
   }, [id, isWeb]);
 
+  const [pwaCandidate, setPwaCandidate] = useState<
+    PwaManifestCandidate | null
+  >(null);
+  const pwaProbedUrlRef = useRef<string>("");
+
+  // Probe the page's `<link rel="manifest">` and icons after load completes so the URL bar
+  // shows the Install App icon for installable PWAs (and has cached icon bytes ready).
+  useEffect(() => {
+    const curUrl = view.url || target;
+    if (
+      !isWeb || !embeddable || sleeping !== null || !curUrl ||
+      isLocalPage(curUrl)
+    ) {
+      pwaProbedUrlRef.current = "";
+      setPwaCandidate(null);
+      return;
+    }
+    if (view.load !== "complete") return;
+    const v = mountedView;
+    if (!v?.evaluate || !engine?.capabilities.evaluate) {
+      setPwaCandidate(buildFallbackPwaCandidate(curUrl, page?.title));
+      return;
+    }
+    if (pwaProbedUrlRef.current === curUrl) return;
+    pwaProbedUrlRef.current = curUrl;
+    let alive = true;
+    void v.evaluate(PWA_MANIFEST_PROBE_SCRIPT).then((raw) => {
+      if (!alive) return;
+      setPwaCandidate(parsePwaProbeResult(raw, curUrl, page?.title));
+    }, () => {
+      if (!alive) return;
+      setPwaCandidate(buildFallbackPwaCandidate(curUrl, page?.title));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [
+    isWeb,
+    embeddable,
+    sleeping,
+    view.url,
+    view.load,
+    target,
+    mountedView,
+    engine,
+    page?.title,
+  ]);
+
   if (!page) return null;
   // Start Page & Blank keep the address field empty and ready to type; explicit `app://` pages
-  // like `app://history` display their canonical `app://` URL in the address bar.
+  // like `app://history` and `app://apps` display their canonical `app://` URL in the address bar.
   const historyPage = isHistoryPage(target);
+  const appsPage = isAppsPage(target);
   const url = historyPage
     ? HISTORY_PAGE
+    : appsPage
+    ? APPS_PAGE
     : local
     ? ""
     : embeddable
     ? view.url || target
     : target;
+  const installedPwas = hooks?.installedPwas ?? [];
+  const installedPwa = findInstalledPwaForUrl(installedPwas, url);
+  const installCurrentPageAsApp = () => {
+    const open = hooksRef.current?.openPwaInstall;
+    if (!open || !url || isLocalPage(url)) return;
+    const candidate = pwaCandidate ??
+      buildFallbackPwaCandidate(
+        url,
+        page.title,
+        faviconFor(faviconStore.get(), url),
+      );
+    if (candidate) open(candidate);
+  };
   const home = hooks?.home;
   const copy = (text: string) => {
     if (hooksRef.current?.copy) return hooksRef.current.copy(text);
@@ -2900,6 +3002,16 @@ export function useWebTile(
     blank: target === BLANK_PAGE,
     startPage: isStartPage(target),
     historyPage,
+    appsPage,
+    pwaCandidate,
+    installedPwa,
+    installedPwas,
+    installCurrentPageAsApp,
+    launchPwa: (pwaId) => hooksRef.current?.launchPwa?.(pwaId),
+    uninstallPwa: (pwaId) => hooksRef.current?.uninstallPwa?.(pwaId),
+    ...(hooks?.revealPwaAppsFolder
+      ? { revealPwaAppsFolder: hooks.revealPwaAppsFolder }
+      : {}),
     ...(hooks?.partition ? { partition: hooks.partition } : {}),
     ...(hooks?.restoreClosedTab
       ? { restoreClosedTab: hooks.restoreClosedTab }
@@ -3286,6 +3398,7 @@ export function WebBody(props: { view: WebTileView }) {
         )}
         {view.startPage && <StartPage view={view} />}
         {view.historyPage && <AppHistoryPage view={view} />}
+        {view.appsPage && <PwaAppsPage view={view} />}
         {view.reader.status !== "off" && <ReaderView view={view} />}
         {view.source.status !== "off" && <SourceView view={view} />}
         {view.safeBrowsingWarning && (() => {

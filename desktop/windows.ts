@@ -6,6 +6,7 @@
 import type { DesktopOpenWindowOptions, DesktopWindows } from "denext/desktop";
 import type { WorkspaceRegistry } from "./workspace-host.ts";
 import { newWorkspaceId, workspaceWindow } from "../lib/workspace/windows.ts";
+import { pwaWindowKey, pwaWindowUrl } from "../lib/web/pwa.ts";
 import { isCompanionWindow } from "./companion-window.ts";
 import { type FocusCandidate, focusKeeper } from "./focus-after-close.ts";
 
@@ -78,7 +79,7 @@ export function forgetEndedWorkspaces(
 const WINDOWS_KEY = Symbol.for("qutty.runtimeWindows");
 type RuntimeWindows =
   & Pick<DesktopWindows, "get">
-  & Partial<Pick<DesktopWindows, "order" | "list">>;
+  & Partial<Pick<DesktopWindows, "order" | "list" | "byKey" | "open">>;
 const shared = globalThis as Record<symbol, RuntimeWindows | undefined>;
 
 /**
@@ -110,10 +111,34 @@ export function closeAppWindow(id: string, focus?: string): void {
 }
 
 /**
- * Bring window `id` to the front with the keyboard (`DesktopWindowRef.focus`): the floating
- * companion hands the keyboard back to the workspace window used last. Nothing happens when it is
- * gone, or before desktop.ts shared the runtime's windows.
+ * Open (or focus if already open) the standalone PWA window for `id`.
+ * Returns `true` when the window was focused or opened.
  */
+export function openOrFocusPwaWindow(id: string, title: string): boolean {
+  try {
+    const wins = shared[WINDOWS_KEY];
+    if (!wins) return false;
+    const key = pwaWindowKey(id);
+    const existing = wins.byKey?.(key);
+    if (existing) {
+      existing.show();
+      existing.focus();
+      return true;
+    }
+    if (!wins.open) return false;
+    wins.open({
+      url: pwaWindowUrl(id),
+      key,
+      title: title || "Web App",
+      width: 1200,
+      height: 820,
+    });
+    return true;
+  } catch (err) {
+    console.error(`pwa ${id}: could not open standalone window`, err);
+    return false;
+  }
+}
 export function focusAppWindow(id: string): void {
   try {
     shared[WINDOWS_KEY]?.get(id)?.focus();

@@ -81,6 +81,11 @@ import {
 } from "./desktop/scheduler.ts";
 import { emitWakeTrigger } from "./desktop/voice.ts";
 import { sharedTileApiServer } from "./desktop/tile-api.ts";
+import {
+  launchInstalledPwaById,
+  startPwaLaunchWatcher,
+} from "./desktop/pwa.ts";
+import { extractPwaLaunchId } from "./lib/web/pwa.ts";
 
 // Headless singleton OS wake-word daemon mode (`qutty --qutty-wake-daemon`).
 // Runs with zero GUI window and exits cleanly if another singleton listener is already active.
@@ -143,6 +148,8 @@ if (!app.sidecarChild) {
   startInProcessWakeListener(handleWakeTrigger);
   // Local per-user Tile API socket so `qutty tile list / inspect / call` can inspect & drive live tiles.
   void sharedTileApiServer().start().catch(() => {});
+  // Watch for macOS installed PWA `.app` bundle launches while Qutty is already running.
+  startPwaLaunchWatcher((id) => void launchInstalledPwaById(id));
   // Qutty as the web browser (`desktop.app.webBrowser`) and default document opener: an http(s)
   // link opens in a web tile; a local `file://` URL or CLI/second-instance file path opens in a
   // built-in editor tile of the window used last, or a new window (desktop/open-url.ts,
@@ -168,14 +175,23 @@ if (!app.sidecarChild) {
     (Deno as unknown as { desktop?: DesktopOpenFileEventTarget }).desktop,
     (path) => void openLocalFile(path, openDeps),
   );
-  // Files passed to a second launch (Linux / Windows "Open With → Qutty" or CLI `qutty file.md`).
+  // Files (and `--qutty-pwa=<id>` launches) passed to a second launch.
   app.onSecondInstance(({ args, cwd }) => {
+    const pwaId = extractPwaLaunchId(args);
+    if (pwaId) {
+      void launchInstalledPwaById(pwaId);
+      return;
+    }
     for (const p of extractLaunchFilePaths(args, cwd)) {
       void openLocalFile(p, openDeps);
     }
   });
-  // Files passed on the initial launch (excluding self-test launches).
+  // Files (and `--qutty-pwa=<id>` launches) passed on the initial launch.
   if (!Deno.env.get("QUTTY_PTY_SELFTEST") && Deno.args.length > 0) {
+    const pwaId = extractPwaLaunchId(Deno.args);
+    if (pwaId) {
+      void launchInstalledPwaById(pwaId);
+    }
     let cwd: string | undefined;
     try {
       cwd = Deno.cwd();

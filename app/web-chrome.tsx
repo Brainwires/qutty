@@ -34,11 +34,13 @@ import { isLocalHtmlFileUrl } from "../lib/web/file-url.ts";
 import { securityBadgeOf } from "../lib/web/security.ts";
 import {
   APP_SCHEME,
+  APPS_PAGE,
   HISTORY_PAGE,
   hostLabel,
   isAppPage,
   parseWebUrl,
 } from "../lib/web/url.ts";
+import { isInstallablePwaManifest } from "../lib/web/pwa.ts";
 import {
   addressSuggestions,
   inlineCompletion,
@@ -205,9 +207,34 @@ function browserMenuEntries(
       "extension",
       () => openWebDialog({ kind: "extensions" }),
     ),
+    item(
+      "installed-apps",
+      "Installed Apps (app://apps)",
+      "apps",
+      () => view.openUrl(APPS_PAGE, "tile"),
+    ),
     ...(view.url && view.embeddable
       ? [
         { kind: "sep" as const },
+        ...(view.installedPwa
+          ? [
+            item(
+              "pwa-open",
+              `Open in ${view.installedPwa.name}`,
+              "external",
+              () => view.launchPwa(view.installedPwa!.id),
+            ),
+          ]
+          : [
+            item(
+              "pwa-install",
+              isInstallablePwaManifest(view.pwaCandidate)
+                ? `Install ${view.pwaCandidate!.name}…`
+                : "Install Page as App…",
+              "installApp",
+              view.installCurrentPageAsApp,
+            ),
+          ]),
         ...(view.can.mediaControls && hasActiveMedia(view.mediaState)
           ? [
             item(
@@ -875,6 +902,37 @@ function AddressField(props: { view: WebTileView }) {
           }}
         >
           <WebIcon name="reader" size={13} />
+        </button>
+      )}
+      {parsed && view.embeddable && view.installedPwa && (
+        <button
+          type="button"
+          class="web-pwa-btn is-installed"
+          data-testid="web-pwa-open"
+          aria-label={`Open in ${view.installedPwa.name}`}
+          title={`Open in ${view.installedPwa.name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            view.launchPwa(view.installedPwa!.id);
+          }}
+        >
+          <WebIcon name="external" size={13} />
+        </button>
+      )}
+      {parsed && view.embeddable && !view.installedPwa &&
+        isInstallablePwaManifest(view.pwaCandidate) && (
+        <button
+          type="button"
+          class="web-pwa-btn"
+          data-testid="web-pwa-install"
+          aria-label={`Install ${view.pwaCandidate!.name}`}
+          title={`Install ${view.pwaCandidate!.name}…`}
+          onClick={(e) => {
+            e.stopPropagation();
+            view.installCurrentPageAsApp();
+          }}
+        >
+          <WebIcon name="installApp" size={13} />
         </button>
       )}
       {parsed && (

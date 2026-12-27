@@ -51,6 +51,11 @@ import {
   type DownloadsClient,
 } from "./web/downloads-client.ts";
 import { createDemoDownloads } from "./web/downloads-demo.ts";
+import {
+  createDesktopPwa,
+  demoPwaClient,
+  type PwaClient,
+} from "./web/pwa-client.ts";
 import type passkeysExtension from "../desktop/passkeys.ts";
 import { createDemoPasskeys, type PasskeysClient } from "./passkeys/client.ts";
 import {
@@ -484,6 +489,11 @@ export interface PtyBackend {
 
   /** Every web tile's downloads, app-wide: the Download Manager's list and its actions. */
   downloads: DownloadsClient;
+
+  // --- Installed Web Apps / PWAs (desktop/pwa.ts) --------------------------------------------
+
+  /** Installed PWAs: list, install with native OS shims, launch standalone windows, uninstall. */
+  pwa: PwaClient;
 
   // --- Passkeys (desktop/passkeys.ts) --------------------------------------------------------
 
@@ -1442,6 +1452,7 @@ export function createDesktopBackend(
     osA11y: async () => sanitizeOsA11y(await a11y.read({})),
     scm: createDesktopScm(desktopExtension, onDesktopEvent),
     downloads: createDesktopDownloads(desktopExtension, onDesktopEvent),
+    pwa: createDesktopPwa(desktopExtension, onDesktopEvent),
     passkeys: {
       list: (profile) =>
         passkeys.list(profile === undefined ? {} : { profile }),
@@ -3389,6 +3400,7 @@ export function createDemoBackend(): PtyBackend {
     osA11y: () => Promise.resolve({ ...UNKNOWN_A11Y }),
     scm: createDemoScm(),
     downloads: createDemoDownloads(),
+    pwa: demoPwaClient(),
     passkeys: createDemoPasskeys(),
     passwords: createDemoPasswords(),
     sysSample: () => Promise.resolve(demoSample()),
