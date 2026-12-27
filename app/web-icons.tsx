@@ -40,6 +40,8 @@ const PATHS = {
   mute: "M3 6.5h2.5L9 3.5v9L5.5 9.5H3zM11 6l3 4m0-4-3 4",
   /** Picture-in-Picture video window. */
   pip: "M2.5 4h11v8h-11zM8 8h4.5v3H8z",
+  /** Pinned tab thumbtack. */
+  pin: "M9.5 2.5 13.5 6.5 10.5 9.5 10 12 7 9 3 13 6 7 3.5 4.5 6.5 5z",
   /** Browser extensions (puzzle/plugin block). */
   extension: "M4 5.5h2.5a1.5 1.5 0 1 1 3 0H12v2.5a1.5 1.5 0 1 1 0 3V13H4V5.5z",
   /** Chrome DevTools / CDP inspector. */

@@ -348,6 +348,8 @@ export interface TerminalEntry extends TileSignals {
   debug?: DebugTile;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
+  /** Pinned in the tab bar: kept at the front and protected from bulk close actions. */
+  pinned?: boolean;
   /**
    * Minimized to the switcher bar: left out of the layout and of focus cycling, its shell (or
    * page) still running. Restoring it (its chip, `focus`, `restoreTile`) tiles it again.
@@ -631,6 +633,7 @@ export type WorkspaceAction =
   | { type: "toggleLock"; id: string }
   /** Explicitly lock or unlock terminal tile `id`. */
   | { type: "setLocked"; id: string; locked: boolean }
+  | { type: "setPinned"; id: string; pinned: boolean }
   /** The `info` poll's title. */
   | { type: "title"; id: string; title: string }
   /** Settings → Agents: the app icon's badge of waiting agents on or off. */
@@ -1146,7 +1149,15 @@ export function barOrderIds(state: WorkspaceState): string[] {
   const ids = state.settings.barOrder === "mru"
     ? state.mru
     : state.terminals.map((t) => t.id);
-  return groupedOrder(ids, state.terminals, state.groups);
+  const grouped = groupedOrder(ids, state.terminals, state.groups);
+  const pinnedIds = new Set(
+    state.terminals.filter((t) => t.pinned === true).map((t) => t.id),
+  );
+  if (pinnedIds.size === 0) return grouped;
+  return [
+    ...grouped.filter((id) => pinnedIds.has(id)),
+    ...grouped.filter((id) => !pinnedIds.has(id)),
+  ];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2369,6 +2380,21 @@ function reduceCore(
       return (state.windowExpanded === true) === action.expanded
         ? state
         : { ...state, windowExpanded: action.expanded };
+    case "setPinned": {
+      const target = state.terminals.find((t) => t.id === action.id);
+      if (!target) return state;
+      const pinned = action.pinned === true;
+      if ((target.pinned === true) === pinned) return state;
+      return {
+        ...state,
+        terminals: state.terminals.map((t) => {
+          if (t.id !== action.id) return t;
+          if (pinned) return { ...t, pinned: true };
+          const { pinned: _p, ...rest } = t;
+          return rest;
+        }),
+      };
+    }
     case "hydrateSettings":
       return withSettings(
         state,
@@ -2380,10 +2406,11 @@ function reduceCore(
       const grouped = sanitizeGroups(
         action.groups,
         action.terminals.map(
-          ({ minimized, locked, webDeferred: _wd, ...t }) => ({
+          ({ minimized, locked, pinned, webDeferred: _wd, ...t }) => ({
             ...t,
             ...(minimized === true ? { minimized: true } : {}),
             ...(locked === true && isShellTile(t) ? { locked: true } : {}),
+            ...(pinned === true ? { pinned: true } : {}),
           }),
         ),
       );
