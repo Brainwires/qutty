@@ -531,12 +531,18 @@ suite("companion drag", (test) => {
           const g = document.querySelector<HTMLElement>(
             `${o} [data-testid=companion-glass]`,
           );
+          const svg = document.querySelector<SVGSVGElement>(
+            `${o} svg.companion-avatar`,
+          );
           const bead = document.querySelector<SVGGElement>(
             `${o} .companion-puppy`,
           );
-          if (!g || !bead) return NaN;
-          return bead.getBoundingClientRect().left -
-            g.getBoundingClientRect().left;
+          if (!g || !svg || !bead) return NaN;
+          const sr = svg.getBoundingClientRect();
+          const vb = svg.viewBox.baseVal;
+          const bb = bead.getBBox();
+          const beadLeft = sr.left + ((bb.x - vb.x) / vb.width) * sr.width;
+          return beadLeft - g.getBoundingClientRect().left;
         }, OVERLAY);
         const settled = Number.isFinite(lp) && Number.isFinite(prevLeftPad) &&
           Math.abs(lp - prevLeftPad) < 0.25;
@@ -550,15 +556,21 @@ suite("companion drag", (test) => {
       const g = document.querySelector<HTMLElement>(
         `${o} [data-testid=companion-glass]`,
       )!;
+      const svg = document.querySelector<SVGSVGElement>(
+        `${o} svg.companion-avatar`,
+      )!;
       const bead = document.querySelector<SVGGElement>(
         `${o} .companion-puppy`,
       )!;
       const gr = g.getBoundingClientRect();
-      const br = bead.getBoundingClientRect();
+      const sr = svg.getBoundingClientRect();
+      const vb = svg.viewBox.baseVal;
+      const bb = bead.getBBox();
+      const beadLeft = sr.left + ((bb.x - vb.x) / vb.width) * sr.width;
       return {
         width: gr.width,
         height: gr.height,
-        leftPad: br.left - gr.left,
+        leftPad: beadLeft - gr.left,
       };
     }, OVERLAY);
 
@@ -603,13 +615,17 @@ suite("companion drag", (test) => {
       const g = root.querySelector<HTMLElement>(
         "[data-testid=companion-glass]",
       )!;
+      const svg = root.querySelector<SVGSVGElement>("svg.companion-avatar")!;
       const bead = root.querySelector<SVGGElement>(".companion-puppy")!;
       const gr = g.getBoundingClientRect();
-      const br = bead.getBoundingClientRect();
+      const sr = svg.getBoundingClientRect();
+      const vb = svg.viewBox.baseVal;
+      const bb = bead.getBBox();
+      const beadLeft = sr.left + ((bb.x - vb.x) / vb.width) * sr.width;
       return {
         width: gr.width,
         height: gr.height,
-        leftPad: br.left - gr.left,
+        leftPad: beadLeft - gr.left,
         dx: parseFloat(root.style.getPropertyValue("--dock-dx")) || 0,
         bleed: parseFloat(root.style.getPropertyValue("--dock-bleed")) || 0,
       };
