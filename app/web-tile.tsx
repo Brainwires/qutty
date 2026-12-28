@@ -1696,15 +1696,19 @@ export function useWebTile(
                 ...(e.error?.message ? { error: e.error.message } : {}),
               });
             }
-            // Defense-in-depth for preloading background tabs on engines without native suspend:
-            // keep any HTMLMediaElements paused until first activation.
+            // Defense-in-depth for preloading background tabs: re-apply mute after WebView2's
+            // async init and keep any HTMLMediaElements paused on engines without native suspend.
             if (
               backgroundPendingRef.current &&
-              (e.state === "interactive" || e.state === "complete") &&
-              !engine.capabilities.suspend && engine.capabilities.evaluate &&
-              v.evaluate
+              (e.state === "interactive" || e.state === "complete")
             ) {
-              void v.evaluate(BACKGROUND_PAUSE_MEDIA_SCRIPT).catch(() => {});
+              void v.setMuted?.(true).catch(() => {});
+              if (
+                !engine.capabilities.suspend && engine.capabilities.evaluate &&
+                v.evaluate
+              ) {
+                void v.evaluate(BACKGROUND_PAUSE_MEDIA_SCRIPT).catch(() => {});
+              }
             }
             if (e.state === "complete" && e.url) {
               pendingUpgradeRef.current = null;
