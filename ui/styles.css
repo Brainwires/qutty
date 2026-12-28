@@ -21249,6 +21249,10 @@ td.ctr-ops {
   background: var(--bg, #111318);
   cursor: pointer;
 }
+.web-sleeping.is-deferred {
+  padding: 0;
+  cursor: default;
+}
 .web-sleeping:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
