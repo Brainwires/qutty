@@ -590,7 +590,8 @@ Deno.test("free-form add: new tiles open maximized when the window is expanded o
   assertEquals(expanded.freeform.maximized, ["x"]);
   assertEquals(maximizedId(expanded), "x");
 
-  // Background tiles added while expanded also get maximized so switching to them fills the area.
+  // Background tiles added while expanded also get maximized so switching to them fills the area,
+  // AND stay behind the focused tile in z-order so they never cover or occlude the active tab.
   expanded = reduce(expanded, {
     type: "add",
     id: "y",
@@ -599,6 +600,31 @@ Deno.test("free-form add: new tiles open maximized when the window is expanded o
   });
   assertEquals(expanded.freeform.maximized, ["x", "y"]);
   assertEquals(expanded.focusedId, "x");
+  const placedExpanded = placeFreeform(
+    expanded.freeform,
+    expanded.terminals.map((t) => t.id),
+    { x: 0, y: 0, w: 1200, h: 800 },
+    { w: 200, h: 120 },
+    6,
+  );
+  assertEquals(
+    placedExpanded.order.at(-1),
+    "x",
+    "focused tile must stay on top when a background tab is opened",
+  );
+  assert(
+    placedExpanded.order.indexOf("y") < placedExpanded.order.indexOf("x"),
+    "new background tile must sit behind the focused tile in free-form z-order",
+  );
+  assert(
+    !occludedIds(
+      placedExpanded.order.map((id) => ({
+        id,
+        rect: placedExpanded.rects[id],
+      })),
+    ).has("x"),
+    "focused tile must not be occluded by a background tab opened from it",
+  );
 
   // Tiled view ignores windowExpanded.
   let tiled = reduce(initialState(), {

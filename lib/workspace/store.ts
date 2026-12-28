@@ -1695,9 +1695,26 @@ function reduceCore(
           action.id,
           ...state.order.slice(atO + 1),
         ];
-      const nextFreeform = shouldMaximizeNewFreeformTile(state)
+      const baseFreeform = shouldMaximizeNewFreeformTile(state)
         ? setMaximized(state.freeform, action.id, true)
         : state.freeform;
+      let nextFreeform = baseFreeform;
+      if (keep !== null) {
+        // Keep the focused tile on top in Free-form z-order and place the new background
+        // tile behind it so opening a background tab never covers the active window.
+        const existingZ = baseFreeform.z.filter((id) =>
+          id !== action.id && id !== keep
+        );
+        const missingExisting = state.terminals
+          .map((t) => t.id)
+          .filter((id) =>
+            id !== action.id && id !== keep && !existingZ.includes(id)
+          );
+        nextFreeform = {
+          ...baseFreeform,
+          z: [...existingZ, ...missingExisting, action.id, keep],
+        };
+      }
       const added: WorkspaceState = {
         ...state,
         terminals: nextTerminals,
@@ -2532,6 +2549,23 @@ function reduceCore(
           ? { ...t, webDeferred: true, webDeferredReason: "restored" as const }
           : t
       );
+      const restoredFreeformBase = action.freeform === undefined
+        ? state.freeform
+        : sanitizeFreeform(action.freeform, ids);
+      const restoredFreeform = focusedId !== null
+        ? {
+          ...restoredFreeformBase,
+          z: [
+            ...restoredFreeformBase.z.filter((id) => id !== focusedId),
+            ...terminals
+              .map((t) => t.id)
+              .filter((id) =>
+                id !== focusedId && !restoredFreeformBase.z.includes(id)
+              ),
+            focusedId,
+          ],
+        }
+        : restoredFreeformBase;
       return {
         ...state,
         terminals,
@@ -2541,9 +2575,7 @@ function reduceCore(
         groups: grouped.groups,
         cycle: null,
         view: action.view ?? state.view,
-        freeform: action.freeform === undefined
-          ? state.freeform
-          : sanitizeFreeform(action.freeform, ids),
+        freeform: restoredFreeform,
         previousPattern: action.previousPattern,
         ...(sanitizeWorktreeMark(action.worktree)
           ? { worktree: sanitizeWorktreeMark(action.worktree) }

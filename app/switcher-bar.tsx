@@ -870,7 +870,10 @@ export function SwitcherBar(props: SwitcherBarProps) {
   const renderChip = (c: BarChip, grouped = false) => {
     const { id, entry: t, ordinal, rank, tiled, minimized, focused } = c;
     const rt = t.web ? webRuntimes.get(id) : undefined;
-    const isSleeping = Boolean(rt?.sleeping);
+    const isSleeping = Boolean(
+      rt?.sleeping && rt.sleeping.reason !== "background" &&
+        rt.sleeping.reason !== "restored",
+    );
     const isAudible = Boolean(rt?.playingAudio && !isSleeping);
     const ramLabel = !isSleeping ? formatRssMb(rt?.rssBytes) : null;
     const savedRamLabel = isSleeping
@@ -980,9 +983,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
           <span
             class="chip-badge chip-badge-sleep"
             data-testid="chip-sleeping"
-            title={rt?.sleeping?.reason === "restored"
-              ? "Restored tab (not loaded yet) - click to load"
-              : savedRamLabel
+            title={savedRamLabel
               ? `Tab sleeping (~${savedRamLabel} RAM saved) — click to wake`
               : "Tab sleeping — click to wake"}
           >
