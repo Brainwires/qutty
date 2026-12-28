@@ -89,6 +89,7 @@
       "dependencies": [
         "jsr:@denext/avif",
         "jsr:@denext/docs-corpus",
+        "jsr:@denext/drive",
         "jsr:@denext/lightningcss",
         "jsr:@denext/og",
         "jsr:@denext/photon",
