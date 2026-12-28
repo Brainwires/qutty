@@ -1,1 +1,0 @@
-var a=new WeakMap;function i(f){let n=e=>{if(typeof e.then=="function"){let t=f(e);return t!==null&&typeof t=="object"&&!Array.isArray(t)&&t.type===void 0?n(t):t}let o=e[Symbol.iterator];if(typeof o!="function")return e;let r=a.get(e);if(!r){let t=o.call(e);r=Array.from({[Symbol.iterator]:()=>t}),t===e&&a.set(e,r)}return r};return n}export{i as childUnwrap};
