@@ -25,6 +25,7 @@ import {
   type WebViewHandle,
 } from "denext/desktop";
 import { insertTextScript, WEB_PARTITION } from "../lib/web/native-engine.ts";
+import { shouldSuspendBackgroundPreload } from "../lib/web/background-tab.ts";
 import {
   localPathToFileUrl,
   readAccessUrlForFile,
@@ -96,6 +97,49 @@ function startFixtureServer(): Promise<{
       return html(
         `<!doctype html><html><head><title>Storage Check</title></head><body>` +
           `<p>Partition isolation fixture</p></body></html>`,
+      );
+    }
+    if (path === "/bg-media") {
+      // Minimal valid 1-second silent PCM WAV (8kHz, 8-bit mono, 0x80 = silence) so autoplay can
+      // be tested universally against a real HTMLMediaElement without making any noise.
+      const samples = 8000;
+      const wav = new Uint8Array(44 + samples);
+      const dv = new DataView(wav.buffer);
+      const str = (off: number, s: string) => {
+        for (let i = 0; i < s.length; i++) wav[off + i] = s.charCodeAt(i);
+      };
+      str(0, "RIFF");
+      dv.setUint32(4, 36 + samples, true);
+      str(8, "WAVE");
+      str(12, "fmt ");
+      dv.setUint32(16, 16, true);
+      dv.setUint16(20, 1, true);
+      dv.setUint16(22, 1, true);
+      dv.setUint32(24, 8000, true);
+      dv.setUint32(28, 8000, true);
+      dv.setUint16(32, 1, true);
+      dv.setUint16(34, 8, true);
+      str(36, "data");
+      dv.setUint32(40, samples, true);
+      wav.fill(0x80, 44);
+      let bin = "";
+      for (let i = 0; i < wav.length; i++) bin += String.fromCharCode(wav[i]);
+      const dataUrl = `data:audio/wav;base64,${btoa(bin)}`;
+      return html(
+        `<!doctype html><html><head><title>Background Loaded Title</title></head><body>` +
+          `<audio id="bg-audio" autoplay loop src="${dataUrl}"></audio>` +
+          `<script>
+            window.__bgEvents = [];
+            window.__bgInitVis = document.visibilityState;
+            window.__bgInitHidden = document.hidden;
+            window.__bgInitFocus = document.hasFocus();
+            window.addEventListener("focus", () => window.__bgEvents.push("focus"));
+            document.addEventListener("visibilitychange", () => window.__bgEvents.push("vis:" + document.visibilityState));
+            const a = document.getElementById("bg-audio");
+            a.addEventListener("play", () => window.__bgEvents.push("play"));
+            a.addEventListener("playing", () => window.__bgEvents.push("playing"));
+            a.play().catch(() => {});
+          </script></body></html>`,
       );
     }
     if (path === "/compat") {
@@ -793,6 +837,120 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
         throw new Error("primary view was affected by sibling terminate()");
       }
       log(`process isolation + terminate recovery: OK (reason=${term.reason})`);
+    }
+
+    // Universal background tab preload check: hidden + media-suspended loads title/DOM without
+    // firing window activation or playing media until activated.
+    {
+      const bgUrl = `${fixture.origin}/bg-media`;
+      const bgView = await within(
+        "background preload view",
+        win.createWebView({
+          url: bgUrl,
+          bounds: { x: 0, y: 0, width: 640, height: 480 },
+          visible: false,
+          partition: "ephemeral:selftest-bg",
+          allowPopups: "deny",
+          downloads: "deny",
+          permissions: "deny",
+        }),
+      );
+      viewsToClose.push(bgView);
+      if (caps?.mediaControls) {
+        await within("bg setMuted(true)", bgView.setMuted(true));
+      }
+      if (caps && shouldSuspendBackgroundPreload(caps)) {
+        await within("bg setSuspended(true)", bgView.setSuspended(true));
+      }
+      await waitInitialLoad(
+        bgView,
+        "bg view load",
+        (u) => u === bgUrl,
+        log,
+      );
+      await new Promise((r) => setTimeout(r, 500));
+      const bgBefore = JSON.parse(
+        await within(
+          "bg probe before activation",
+          bgView.evaluate<string>(
+            `JSON.stringify({
+              title: document.title,
+              vis: document.visibilityState,
+              hidden: document.hidden,
+              hasFocus: document.hasFocus(),
+              paused: document.getElementById("bg-audio")?.paused,
+              currentTime: document.getElementById("bg-audio")?.currentTime,
+            })`,
+          ),
+        ),
+      ) as {
+        title: string;
+        vis: string;
+        hidden: boolean;
+        hasFocus: boolean;
+        paused: boolean;
+        currentTime: number;
+      };
+      if (bgBefore.title !== "Background Loaded Title") {
+        throw new Error(
+          `background tab failed to preload title: ${JSON.stringify(bgBefore)}`,
+        );
+      }
+      if (bgBefore.hasFocus !== false) {
+        throw new Error(
+          `background tab must not have focus before activation: ${
+            JSON.stringify(bgBefore)
+          }`,
+        );
+      }
+      if (caps && shouldSuspendBackgroundPreload(caps)) {
+        if (bgBefore.vis !== "hidden" || bgBefore.hidden !== true) {
+          throw new Error(
+            `background tab visibilityState must be hidden before activation: ${
+              JSON.stringify(bgBefore)
+            }`,
+          );
+        }
+        if (bgBefore.paused !== true || bgBefore.currentTime !== 0) {
+          throw new Error(
+            `background tab media must not play before activation: ${
+              JSON.stringify(bgBefore)
+            }`,
+          );
+        }
+      }
+      // Now simulate activating the tab (user clicks the tab):
+      if (caps && shouldSuspendBackgroundPreload(caps)) {
+        await within("bg setSuspended(false)", bgView.setSuspended(false));
+      }
+      if (caps?.mediaControls) {
+        await within("bg setMuted(false)", bgView.setMuted(false));
+      }
+      await within("bg setVisible(true)", bgView.setVisible(true));
+      await new Promise((r) => setTimeout(r, 400));
+      const bgAfter = JSON.parse(
+        await within(
+          "bg probe after activation",
+          bgView.evaluate<string>(
+            `JSON.stringify({
+              vis: document.visibilityState,
+              hidden: document.hidden,
+            })`,
+          ),
+        ),
+      ) as { vis: string; hidden: boolean };
+      if (bgAfter.vis !== "visible" || bgAfter.hidden !== false) {
+        throw new Error(
+          `background tab visibilityState must become visible on activation: ${
+            JSON.stringify(bgAfter)
+          }`,
+        );
+      }
+      log(
+        `background tab preload + visibility + no-autoplay: OK (engines=${
+          JSON.stringify(caps?.engines)
+        } suspend=${caps?.suspend} before=${bgBefore.vis}/paused=${bgBefore.paused}/t=${bgBefore.currentTime} -> after=${bgAfter.vis})`,
+      );
     }
 
     log(`OK ${state.title}`);

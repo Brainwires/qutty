@@ -114,6 +114,7 @@ import {
   usesWkWebViewCompatShim,
   WKWEBVIEW_COMPAT_INSTALL_SCRIPT,
 } from "./wkwebview-compat.ts";
+import { shouldSuspendBackgroundPreload } from "./background-tab.ts";
 import type {
   WebCaptureOptions,
   WebCdpSession,
@@ -1692,7 +1693,23 @@ export function createNativeEngine(
         // Strict per-tab OS process isolation (Denext 4.32.0: unrelated tabs never coalesce).
         ...(caps.isolatedProcess ? { isolatedProcess: true } : {}),
       });
-      const view = new NativeView(raw, host, shared, opts?.visible !== false);
+      // Universal background tab preloading: mute & suspend media natively right away so the page
+      // loads its title, favicon, and DOM in the background without playing audio or firing
+      // visible/focus activation until the user switches to the tab.
+      if (opts?.background === true) {
+        if (caps.mediaControls && raw.setMuted) {
+          await raw.setMuted(true).catch(() => {});
+        }
+        if (shouldSuspendBackgroundPreload(caps) && raw.setSuspended) {
+          await raw.setSuspended(true).catch(() => {});
+        }
+      }
+      const view = new NativeView(
+        raw,
+        host,
+        shared,
+        opts?.background === true ? false : opts?.visible !== false,
+      );
       live.add(view);
       const unregisterLive = registerNativeWebView();
       // The keys were set while the view was being created (the first tiles of a restored

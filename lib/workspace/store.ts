@@ -313,13 +313,19 @@ export interface TerminalEntry extends TileSignals {
   /** Set for a web tile: the page it shows (lib/web/). Its title is the page's, else the host. */
   web?: WebPage;
   /**
-   * Ephemeral runtime flag: this web tile was restored unfocused at startup/reopen or opened in
-   * the background and stays unmounted (no media autoplay or renderer RAM) until the user
-   * activates it. Never persisted.
+   * Ephemeral runtime flag: this web tile was restored unfocused at startup/reopen and stays
+   * unmounted (no media autoplay or renderer RAM) until the user activates it. Never persisted.
    */
   webDeferred?: boolean;
   /** Ephemeral reason paired with {@linkcode webDeferred}. Never persisted. */
   webDeferredReason?: "restored" | "background";
+  /**
+   * Ephemeral runtime flag: this web tile was opened as a background tab (right-click "Open Link
+   * in New Tab", Cmd/Ctrl-click, middle-click) and has not been activated yet. Native desktop
+   * engines preload its DOM/title/favicon hidden with media suspended until first activation.
+   * Never persisted.
+   */
+  webBackgroundPending?: boolean;
   /**
    * Set for an agent tile (app/agent-tile.tsx): a coding agent's chat, no PTY. Its title is the
    * agent's hub name.
@@ -1204,7 +1210,9 @@ function withFocus(
 /** Whether `t` carries a signal focusing it clears. */
 function hasLatched(t: TerminalEntry, keepCycle = false): boolean {
   return t.activity || t.bell === true || t.failed === true ||
-    t.doneAt !== undefined || (!keepCycle && t.webDeferred === true);
+    t.doneAt !== undefined ||
+    (!keepCycle &&
+      (t.webDeferred === true || t.webBackgroundPending === true));
 }
 
 /** `t` looked at, at `now`: used then, its latched signals clear (a running command stays). */
@@ -1219,6 +1227,7 @@ function seen(
     doneAt: _d,
     webDeferred,
     webDeferredReason,
+    webBackgroundPending,
     ...rest
   } = t;
   return {
@@ -1228,6 +1237,9 @@ function seen(
         webDeferred: true,
         ...(webDeferredReason ? { webDeferredReason } : {}),
       }
+      : {}),
+    ...(keepCycle && webBackgroundPending
+      ? { webBackgroundPending: true }
       : {}),
     lastUsedAt: now,
     activity: false,
@@ -1668,14 +1680,14 @@ function reduceCore(
         : state.terminals.findIndex((t) => t.id === anchorId);
       const atO = anchorId === undefined ? -1 : state.order.indexOf(anchorId);
       const keep = action.background === true ? state.focusedId : null;
-      const deferBackground = shouldDeferBackgroundWebTab({
+      const backgroundPending = shouldDeferBackgroundWebTab({
         hasWeb: web !== undefined,
         background: action.background === true,
         focused: keep === null,
         url: web?.url,
       });
-      const addedEntry: TerminalEntry = deferBackground
-        ? { ...entry, webDeferred: true, webDeferredReason: "background" }
+      const addedEntry: TerminalEntry = backgroundPending
+        ? { ...entry, webBackgroundPending: true }
         : entry;
       const nextTerminals = insertLeft
         ? [addedEntry, ...state.terminals]
@@ -1738,6 +1750,7 @@ function reduceCore(
         group: _g,
         webDeferred: _wd,
         webDeferredReason: _wdr,
+        webBackgroundPending: _wbp,
         ...rest
       } = action.entry;
       const entry: TerminalEntry = {
@@ -1974,10 +1987,13 @@ function reduceCore(
       const focused = state.focusedId;
       const terminals = focused
         ? state.terminals.map((t) => {
-          if (t.id !== focused || !t.webDeferred) return t;
+          if (t.id !== focused || (!t.webDeferred && !t.webBackgroundPending)) {
+            return t;
+          }
           const {
             webDeferred: _wd,
             webDeferredReason: _wdr,
+            webBackgroundPending: _wbp,
             ...rest
           } = t;
           return rest;
@@ -2520,6 +2536,7 @@ function reduceCore(
             pinned,
             webDeferred: _wd,
             webDeferredReason: _wdr,
+            webBackgroundPending: _wbp,
             ...t
           }) => ({
             ...t,
