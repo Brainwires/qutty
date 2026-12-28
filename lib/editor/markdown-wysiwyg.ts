@@ -73,6 +73,73 @@ function renderInline(line: string): string {
   }).join("");
 }
 
+/** View mode inside Editor's Markdown Preview tab. */
+export type MarkdownPreviewLayout = "source" | "split" | "preview";
+
+export const DEFAULT_MARKDOWN_SPLIT_RATIO = 0.5;
+const MARKDOWN_SPLIT_MIN = 0.15;
+const MARKDOWN_SPLIT_MAX = 0.85;
+
+/** Sanitize a persisted Markdown preview layout into one of the three valid states. */
+export function sanitizeMarkdownPreviewLayout(
+  raw: unknown,
+): MarkdownPreviewLayout {
+  return raw === "source" || raw === "split" || raw === "preview"
+    ? raw
+    : "split";
+}
+
+/** Clamp a Markdown split ratio to `[0.15, 0.85]`, falling back to `0.5` for invalid numbers. */
+export function clampMarkdownSplitRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) return DEFAULT_MARKDOWN_SPLIT_RATIO;
+  return Math.min(MARKDOWN_SPLIT_MAX, Math.max(MARKDOWN_SPLIT_MIN, ratio));
+}
+
+/** CSS `grid-template-columns` value for the Markdown preview container. */
+export function markdownSplitGridColumns(
+  layout: MarkdownPreviewLayout,
+  ratio: number,
+): string {
+  if (layout !== "split") return "minmax(0, 1fr)";
+  const pct = (clampMarkdownSplitRatio(ratio) * 100).toFixed(2);
+  return `minmax(0, ${pct}%) 6px minmax(0, 1fr)`;
+}
+
+function splitTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === "\\" && trimmed[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (trimmed[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += trimmed[i];
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isTableDelimiterLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|") && !trimmed.includes("-")) return false;
+  const cells = splitTableRow(trimmed);
+  return cells.length > 0 &&
+    cells.every((c) => /^:?-{3,}:?$/.test(c));
+}
+
+function tableCellAlign(delim: string): "left" | "center" | "right" | null {
+  const t = delim.trim();
+  if (t.startsWith(":") && t.endsWith(":")) return "center";
+  if (t.endsWith(":")) return "right";
+  if (t.startsWith(":")) return "left";
+  return null;
+}
+
 /** Convert Markdown text into clean, XSS-safe semantic HTML for Preview and WYSIWYG editing. */
 export function markdownToSafeHtml(md: string): string {
   const lines = md.replace(/\r\n/g, "\n").split("\n");
@@ -196,6 +263,48 @@ export function markdownToSafeHtml(md: string): string {
       continue;
     }
 
+    // GFM pipe table (header row + delimiter row + 0+ body rows)
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      isTableDelimiterLine(lines[i + 1])
+    ) {
+      const headers = splitTableRow(line);
+      const delims = splitTableRow(lines[i + 1]);
+      const aligns = headers.map((_, idx) =>
+        idx < delims.length ? tableCellAlign(delims[idx]) : null
+      );
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() !== "" &&
+        lines[i].includes("|")
+      ) {
+        bodyRows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      const alignAttr = (idx: number) =>
+        aligns[idx] ? ` style="text-align:${aligns[idx]}"` : "";
+      const thead = `<thead><tr>${
+        headers.map((h, idx) => `<th${alignAttr(idx)}>${renderInline(h)}</th>`)
+          .join("")
+      }</tr></thead>`;
+      const tbody = bodyRows.length > 0
+        ? `<tbody>${
+          bodyRows.map((row) =>
+            `<tr>${
+              headers.map((_, idx) =>
+                `<td${alignAttr(idx)}>${renderInline(row[idx] ?? "")}</td>`
+              ).join("")
+            }</tr>`
+          ).join("")
+        }</tbody>`
+        : "";
+      blocks.push(`<table>${thead}${tbody}</table>`);
+      continue;
+    }
+
     // Paragraph (coalesce contiguous plain lines)
     const pLines: string[] = [];
     while (
@@ -203,6 +312,11 @@ export function markdownToSafeHtml(md: string): string {
       lines[i].trim() !== "" &&
       !/^(?:```|#{1,6}\s|>\s?|[-*+]\s|\d+\.\s|(?:---+|\*\*\*+|___+)\s*$)/.test(
         lines[i],
+      ) &&
+      !(
+        lines[i].includes("|") &&
+        i + 1 < lines.length &&
+        isTableDelimiterLine(lines[i + 1])
       )
     ) {
       pLines.push(lines[i]);
@@ -277,6 +391,35 @@ export function wysiwygHtmlToMarkdown(html: string): string {
       return "";
     });
     return `\n${items.join("\n")}\n`;
+  });
+  s = s.replace(/<table[^>]*>([\s\S]*?)<\/table>/gi, (_m, body: string) => {
+    const rows: string[][] = [];
+    body.replace(/<tr[^>]*>([\s\S]*?)<\/tr>/gi, (_tr, rowHtml: string) => {
+      const cells: string[] = [];
+      rowHtml.replace(
+        /<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi,
+        (_cell, cellHtml: string) => {
+          cells.push(
+            serializeInlineHtml(cellHtml).trim().replaceAll("|", "\\|"),
+          );
+          return "";
+        },
+      );
+      if (cells.length > 0) rows.push(cells);
+      return "";
+    });
+    if (rows.length === 0) return "";
+    const colCount = Math.max(...rows.map((r) => r.length));
+    const padRow = (r: string[]) =>
+      `| ${
+        Array.from({ length: colCount }, (_, idx) => r[idx] ?? "").join(" | ")
+      } |`;
+    const sep = `| ${
+      Array.from({ length: colCount }, () => "---").join(" | ")
+    } |`;
+    return `\n${padRow(rows[0])}\n${sep}\n${
+      rows.slice(1).map(padRow).join("\n")
+    }\n`;
   });
   s = s.replace(
     /<(?:p|div)[^>]*>([\s\S]*?)<\/(?:p|div)>/gi,

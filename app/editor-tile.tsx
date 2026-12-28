@@ -19,7 +19,12 @@ import {
   shouldLoadEditorTilePath,
 } from "../lib/editor/types.ts";
 import {
+  clampMarkdownSplitRatio,
+  DEFAULT_MARKDOWN_SPLIT_RATIO,
+  type MarkdownPreviewLayout,
+  markdownSplitGridColumns,
   markdownToSafeHtml,
+  sanitizeMarkdownPreviewLayout,
   sanitizeWysiwygClipboard,
   wysiwygHtmlToMarkdown,
 } from "../lib/editor/markdown-wysiwyg.ts";
@@ -335,6 +340,45 @@ export function EditorTileBody(props: EditorTileProps) {
     {},
   );
   const [splitPath, setSplitPath] = useState<string | null>(null);
+  const [mdPreviewLayout, setMdPreviewLayout] = useState<MarkdownPreviewLayout>(
+    () => {
+      try {
+        return sanitizeMarkdownPreviewLayout(
+          globalThis.localStorage?.getItem("qutty.editor.mdPreviewLayout"),
+        );
+      } catch {
+        return "split";
+      }
+    },
+  );
+  const [mdSplitRatio, setMdSplitRatio] = useState<number>(() => {
+    try {
+      const raw = globalThis.localStorage?.getItem("qutty.editor.mdSplitRatio");
+      return raw
+        ? clampMarkdownSplitRatio(Number(raw))
+        : DEFAULT_MARKDOWN_SPLIT_RATIO;
+    } catch {
+      return DEFAULT_MARKDOWN_SPLIT_RATIO;
+    }
+  });
+  const [mdResizing, setMdResizing] = useState(false);
+  const mdSplitRef = useRef<HTMLDivElement | null>(null);
+  const setPersistedMdLayout = useCallback((next: MarkdownPreviewLayout) => {
+    setMdPreviewLayout(next);
+    try {
+      globalThis.localStorage?.setItem("qutty.editor.mdPreviewLayout", next);
+    } catch { /* ignore */ }
+  }, []);
+  const setPersistedMdSplitRatio = useCallback((next: number) => {
+    const clamped = clampMarkdownSplitRatio(next);
+    setMdSplitRatio(clamped);
+    try {
+      globalThis.localStorage?.setItem(
+        "qutty.editor.mdSplitRatio",
+        clamped.toFixed(4),
+      );
+    } catch { /* ignore */ }
+  }, []);
   const [minimapViewport, setMinimapViewport] = useState({
     top: 0,
     height: 25,
@@ -5377,23 +5421,152 @@ export function EditorTileBody(props: EditorTileProps) {
             )
             : mode === "markdown-preview"
             ? (
-              <div class="editor-md-split">
-                <textarea
-                  ref={mdSourceRef}
-                  class="editor-textarea editor-md-source"
-                  value={text}
-                  spellcheck={false}
-                  onInput={(e) => onTextEdit(e.currentTarget.value)}
-                  onContextMenu={(e) =>
-                    openEditorContextMenu(e, "markdown-preview")}
-                  onKeyDown={onCodeKeyDown}
-                  aria-label="Markdown source"
-                />
-                <article
-                  class="editor-md-preview"
-                  // markdownToSafeHtml strictly escapes all raw text and allowlists link protocols.
-                  dangerouslySetInnerHTML={{ __html: previewHtml }}
-                />
+              <div class="editor-md-wrap">
+                <div class="editor-md-bar">
+                  <div
+                    class="editor-md-views"
+                    role="tablist"
+                    aria-label="Markdown view"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mdPreviewLayout === "source"}
+                      class={`editor-md-view-btn${
+                        mdPreviewLayout === "source" ? " is-active" : ""
+                      }`}
+                      onClick={() => setPersistedMdLayout("source")}
+                      title="Source / Markdown only"
+                      data-testid="editor-md-view-source"
+                    >
+                      Source
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mdPreviewLayout === "split"}
+                      class={`editor-md-view-btn${
+                        mdPreviewLayout === "split" ? " is-active" : ""
+                      }`}
+                      onClick={() => setPersistedMdLayout("split")}
+                      title="Split view (source + preview)"
+                      data-testid="editor-md-view-split"
+                    >
+                      Split
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mdPreviewLayout === "preview"}
+                      class={`editor-md-view-btn${
+                        mdPreviewLayout === "preview" ? " is-active" : ""
+                      }`}
+                      onClick={() => setPersistedMdLayout("preview")}
+                      title="Preview only"
+                      data-testid="editor-md-view-preview"
+                    >
+                      Preview
+                    </button>
+                  </div>
+                  {mdPreviewLayout === "split" && (
+                    <button
+                      type="button"
+                      class="editor-md-ratio"
+                      onClick={() =>
+                        setPersistedMdSplitRatio(DEFAULT_MARKDOWN_SPLIT_RATIO)}
+                      title="Click to reset split to 50% / 50%"
+                      data-testid="editor-md-split-ratio"
+                    >
+                      {Math.round(mdSplitRatio * 100)}% /{" "}
+                      {Math.round((1 - mdSplitRatio) * 100)}%
+                    </button>
+                  )}
+                </div>
+                <div
+                  ref={mdSplitRef}
+                  class={`editor-md-split is-${mdPreviewLayout}${
+                    mdResizing ? " is-resizing" : ""
+                  }`}
+                  style={{
+                    gridTemplateColumns: markdownSplitGridColumns(
+                      mdPreviewLayout,
+                      mdSplitRatio,
+                    ),
+                  }}
+                >
+                  {mdPreviewLayout !== "preview" && (
+                    <textarea
+                      ref={mdSourceRef}
+                      class="editor-textarea editor-md-source"
+                      value={text}
+                      spellcheck={false}
+                      onInput={(e) => onTextEdit(e.currentTarget.value)}
+                      onContextMenu={(e) =>
+                        openEditorContextMenu(e, "markdown-preview")}
+                      onKeyDown={onCodeKeyDown}
+                      aria-label="Markdown source"
+                    />
+                  )}
+                  {mdPreviewLayout === "split" && (
+                    <div
+                      class="editor-md-resizer"
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="Resize Markdown source and preview panes"
+                      aria-valuemin={15}
+                      aria-valuemax={85}
+                      aria-valuenow={Math.round(mdSplitRatio * 100)}
+                      tabIndex={0}
+                      title="Drag to resize panes (double-click to reset 50/50)"
+                      data-testid="editor-md-resizer"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        e.currentTarget.setPointerCapture?.(e.pointerId);
+                        setMdResizing(true);
+                      }}
+                      onPointerMove={(e) => {
+                        if (!mdResizing) return;
+                        const box = mdSplitRef.current?.getBoundingClientRect();
+                        if (!box || box.width <= 0) return;
+                        setPersistedMdSplitRatio(
+                          (e.clientX - box.left) / box.width,
+                        );
+                      }}
+                      onPointerUp={(e) => {
+                        if (!mdResizing) return;
+                        e.currentTarget.releasePointerCapture?.(e.pointerId);
+                        setMdResizing(false);
+                      }}
+                      onPointerCancel={() => setMdResizing(false)}
+                      onDblClick={() =>
+                        setPersistedMdSplitRatio(DEFAULT_MARKDOWN_SPLIT_RATIO)}
+                      onKeyDown={(e) => {
+                        const step = e.shiftKey ? 0.01 : 0.05;
+                        if (e.key === "ArrowLeft") {
+                          e.preventDefault();
+                          setPersistedMdSplitRatio(mdSplitRatio - step);
+                        } else if (e.key === "ArrowRight") {
+                          e.preventDefault();
+                          setPersistedMdSplitRatio(mdSplitRatio + step);
+                        } else if (
+                          e.key === "0" || e.key === "Enter" || e.key === " "
+                        ) {
+                          e.preventDefault();
+                          setPersistedMdSplitRatio(
+                            DEFAULT_MARKDOWN_SPLIT_RATIO,
+                          );
+                        }
+                      }}
+                    />
+                  )}
+                  {mdPreviewLayout !== "source" && (
+                    <article
+                      class="editor-md-preview"
+                      // markdownToSafeHtml strictly escapes all raw text and allowlists link protocols.
+                      dangerouslySetInnerHTML={{ __html: previewHtml }}
+                    />
+                  )}
+                </div>
               </div>
             )
             : mode === "markdown-wysiwyg"
