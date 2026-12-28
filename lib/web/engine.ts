@@ -572,7 +572,7 @@ export interface WebEngine {
   mount(
     host: HTMLElement,
     url: string,
-    opts?: { visible?: boolean },
+    opts?: { visible?: boolean; background?: boolean },
   ): Promise<WebViewHandle>;
 }
 

@@ -463,6 +463,7 @@ export function snapshotOf(
       const {
         webDeferred: _wd,
         webDeferredReason: _wdr,
+        webBackgroundPending: _wbp,
         ...clean
       } = clearSignals(t);
       return clean;

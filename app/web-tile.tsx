@@ -248,6 +248,10 @@ import { WebIcon } from "./web-icons.tsx";
 import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { answerNewWindow } from "../lib/web/new-window.ts";
 import {
+  BACKGROUND_PAUSE_MEDIA_SCRIPT,
+  shouldPreloadBackgroundTab,
+} from "../lib/web/background-tab.ts";
+import {
   FAVICON_SCRIPT,
   faviconFor,
   faviconOrigin,
@@ -1247,10 +1251,19 @@ export function useWebTile(
   const lastTerminatedRef = useRef<WebProcessTerminated | null>(null);
   // Bumped to cleanly recreate the isolated native webview after a renderer crash.
   const [mountGen, setMountGen] = useState(0);
+  const engine = hooks?.engine ?? null;
+  const native = engine?.capabilities.drawsAboveHtml === true;
   const initialLocal = isLocalPage(initialUpgrade.url);
+  // On native desktop engines, background-opened tabs preload hidden with media suspended so
+  // their real title, favicon, and DOM are ready immediately on tab switch (Chrome behavior).
+  // On non-native iframe engines without native mute/suspend, stay unmounted until focused.
+  const canPreloadBackground = Boolean(
+    engine && shouldPreloadBackgroundTab(engine.capabilities),
+  );
   const initialDeferred = Boolean(
-    entry.webDeferred && !focused && !initialLocal && initialUpgrade.url &&
-      !initialSafeHit,
+    !focused && !initialLocal && initialUpgrade.url && !initialSafeHit &&
+      (entry.webDeferred ||
+        (entry.webBackgroundPending && !canPreloadBackground)),
   );
   const [view, setView] = useState<ViewState>({
     url: initialUpgrade.url,
@@ -1259,8 +1272,6 @@ export function useWebTile(
     canGoForward: false,
   });
   const [failed, setFailed] = useState("");
-  const engine = hooks?.engine ?? null;
-  const native = engine?.capabilities.drawsAboveHtml === true;
   // The mounted view (state, so content blocking follows it; `viewRef` is what the calls use).
   const [mountedView, setMountedView] = useState<WebViewHandle | null>(null);
   const blocking = useTileBlocking(
@@ -1275,6 +1286,15 @@ export function useWebTile(
   const embeddable = !!engine && !!target && !local && !failed &&
     engine.canEmbed(target);
   const isWeb = page !== undefined;
+  const backgroundPending = Boolean(
+    entry.webBackgroundPending && !focused && !local && target &&
+      canPreloadBackground,
+  );
+  const backgroundPendingRef = useRef(backgroundPending);
+  backgroundPendingRef.current = backgroundPending;
+  const prevBackgroundPendingRef = useRef(backgroundPending);
+  const blankShieldActiveRef = useRef(false);
+  const userMutedRef = useRef(false);
   const { sleeping, playingAudio, sleepTab, wakeTab, clearSleep } =
     useWebTabSleep({
       id,
@@ -1283,7 +1303,8 @@ export function useWebTile(
       cycling: hooks?.cycling === true,
       local,
       initialDeferred,
-      deferredReason: entry.webDeferredReason,
+      deferredReason: entry.webDeferredReason ??
+        (entry.webBackgroundPending ? "background" : undefined),
       url: view.url || target,
       title: page?.title ?? "",
       engine,
@@ -1390,10 +1411,10 @@ export function useWebTile(
     setDesignMode((cur) => reduceDesignMode(cur, { type: "repick" }));
   }, [engine]);
   const readerOpen = reader.status !== "off" || source.status !== "off";
-  const covered = layout.occluded || readerOpen || httpsWarning !== null ||
-    safeBrowsingWarning !== null || certError !== null || crashed !== null ||
-    restarting !== null || sleeping !== null ||
-    (native && (overlaysOpen || areaCovered));
+  const covered = layout.occluded || backgroundPending || readerOpen ||
+    httpsWarning !== null || safeBrowsingWarning !== null ||
+    certError !== null || crashed !== null || restarting !== null ||
+    sleeping !== null || (native && (overlaysOpen || areaCovered));
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const zRef = useRef(layout.z);
@@ -1481,7 +1502,12 @@ export function useWebTile(
       cancelDeferredFocus?.();
       cancelDeferredFocus = null;
     });
-    void engine.mount(host, target, native ? { visible: false } : undefined)
+    const mountedInBackground = backgroundPendingRef.current;
+    void engine.mount(
+      host,
+      target,
+      native ? { visible: false, background: mountedInBackground } : undefined,
+    )
       .then((v) => {
         if (!live) return void v.close();
         viewRef.current = v;
@@ -1489,11 +1515,18 @@ export function useWebTile(
         nativeBackRef.current = 0;
         nativeFwdRef.current = 0;
         hooksRef.current?.onView?.(id, v);
+        // If the user already switched to this tab while the background mount was in flight,
+        // release the engine-level mute & media suspension immediately.
+        if (mountedInBackground && !backgroundPendingRef.current) {
+          void v.setSuspended?.(false).catch(() => {});
+          void v.setMuted?.(userMutedRef.current).catch(() => {});
+        }
         if (native) {
           let shield = createBlankShield(target);
           let shieldTimer: ReturnType<typeof setTimeout> | null = null;
           let revealRaf: number | null = null;
           let lastShielded = true;
+          blankShieldActiveRef.current = isBlankShieldActive(shield);
           const clearShieldTimers = () => {
             if (shieldTimer !== null) {
               clearTimeout(shieldTimer);
@@ -1523,6 +1556,7 @@ export function useWebTile(
             if (next === shield) return;
             shield = next;
             const active = isBlankShieldActive(next);
+            blankShieldActiveRef.current = active;
             if (active) {
               if (revealRaf !== null) {
                 globalThis.cancelAnimationFrame?.(revealRaf);
@@ -1538,11 +1572,15 @@ export function useWebTile(
                 clearTimeout(shieldTimer);
                 shieldTimer = null;
               }
-              if (lastShielded) {
+              // Never reveal a preloading background tab before its first activation.
+              if (lastShielded && !backgroundPendingRef.current) {
                 lastShielded = false;
                 const reveal = () => {
                   revealRaf = null;
-                  if (!live || isBlankShieldActive(shield)) return;
+                  if (
+                    !live || isBlankShieldActive(shield) ||
+                    backgroundPendingRef.current
+                  ) return;
                   void v.setVisible(true);
                 };
                 if (typeof globalThis.requestAnimationFrame === "function") {
@@ -1658,6 +1696,20 @@ export function useWebTile(
                 ...(e.error?.message ? { error: e.error.message } : {}),
               });
             }
+            // Defense-in-depth for preloading background tabs: re-apply mute after WebView2's
+            // async init and keep any HTMLMediaElements paused on engines without native suspend.
+            if (
+              backgroundPendingRef.current &&
+              (e.state === "interactive" || e.state === "complete")
+            ) {
+              void v.setMuted?.(true).catch(() => {});
+              if (
+                !engine.capabilities.suspend && engine.capabilities.evaluate &&
+                v.evaluate
+              ) {
+                void v.evaluate(BACKGROUND_PAUSE_MEDIA_SCRIPT).catch(() => {});
+              }
+            }
             if (e.state === "complete" && e.url) {
               pendingUpgradeRef.current = null;
               // A private window records no visit (lib/web/private.ts).
@@ -1764,7 +1816,21 @@ export function useWebTile(
             if (live) setUnresponsive(!ev.responsive);
           }),
           v.on("media-state", (st) => {
-            if (live) setMediaState(st);
+            if (!live) return;
+            // While a background-preloading tab has never been activated, suppress audio/Now
+            // Playing and keep any attempted media playback suspended/paused universally.
+            if (backgroundPendingRef.current) {
+              if (st.playing || st.audible) {
+                void v.setMuted?.(true).catch(() => {});
+                if (engine.capabilities.evaluate && v.evaluate) {
+                  void v.evaluate(BACKGROUND_PAUSE_MEDIA_SCRIPT).catch(
+                    () => {},
+                  );
+                }
+              }
+              return;
+            }
+            setMediaState(st);
           }),
           v.on("extension-event", (ev) => {
             if (live) setExtOverlay((cur) => applyExtensionEvent(cur, ev));
@@ -2009,6 +2075,23 @@ export function useWebTile(
     }
     return () => void viewRef.current?.blur();
   }, [isWeb, native, wantsPage]);
+
+  // When a background-preloading tab is activated for the first time, release native media
+  // suspension & background mute and reveal the already-loaded view immediately before paint.
+  useLayoutEffect(() => {
+    const wasBg = prevBackgroundPendingRef.current;
+    prevBackgroundPendingRef.current = backgroundPending;
+    if (wasBg && !backgroundPending) {
+      const v = viewRef.current;
+      if (v) {
+        void v.setSuspended?.(false).catch(() => {});
+        void v.setMuted?.(userMutedRef.current).catch(() => {});
+        if (!blankShieldActiveRef.current) {
+          void v.setVisible(true).catch(() => {});
+        }
+      }
+    }
+  }, [backgroundPending]);
 
   // Covered by HTML that must show over it: the view hears of it, and again once it is mounted.
   useEffect(() => {
@@ -2359,6 +2442,7 @@ export function useWebTile(
     const v = viewRef.current;
     if (!v?.setMuted) return;
     const nextMuted = !(mediaState?.muted === true);
+    userMutedRef.current = nextMuted;
     setMediaState((cur) =>
       cur
         ? { ...cur, muted: nextMuted }
@@ -2591,7 +2675,7 @@ export function useWebTile(
   useEffect(() => {
     if (!isWeb) return;
     const v = viewRef.current;
-    if (!mediaState) {
+    if (!mediaState || backgroundPending) {
       unregisterTabMedia(id);
       if (v?.setNowPlaying) void v.setNowPlaying(null).catch(() => {});
       return;
@@ -2632,6 +2716,7 @@ export function useWebTile(
     view.url,
     target,
     mediaState,
+    backgroundPending,
     toggleMute,
     togglePip,
     toggleVideoLoop,
