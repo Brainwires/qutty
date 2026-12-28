@@ -264,12 +264,11 @@ export type NativeCapabilities =
       | "captureClip"
       | "cookies"
       | "isolatedProcess"
+      | "backgroundColor"
+      | "autoplayPolicy"
+      | "mediaPlaybackSuspension"
     >
-  >
-  & {
-    /** Denext API 73: native initial background color on `createWebView` (dark = black, light = white). */
-    backgroundColor?: boolean;
-  };
+  >;
 
 /** A page snapshot standing in for its view. */
 export interface Snapshot {

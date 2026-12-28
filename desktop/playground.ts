@@ -105,7 +105,7 @@ export class PlaygroundService {
               start: "denext start .",
             },
             imports: {
-              denext: "jsr:@denext/denext@^4.32.1",
+              denext: "jsr:@denext/denext@^5.3.0",
             },
           },
           null,
