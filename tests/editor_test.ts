@@ -8,7 +8,11 @@ import {
   shouldLoadEditorTilePath,
 } from "../lib/editor/types.ts";
 import {
+  clampMarkdownSplitRatio,
+  DEFAULT_MARKDOWN_SPLIT_RATIO,
+  markdownSplitGridColumns,
   markdownToSafeHtml,
+  sanitizeMarkdownPreviewLayout,
   wysiwygHtmlToMarkdown,
 } from "../lib/editor/markdown-wysiwyg.ts";
 import {
@@ -312,4 +316,41 @@ Deno.test("editor: shouldLoadEditorTilePath loads on initial mount and skips alr
   assertEquals(shouldLoadEditorTilePath("/work/NOTES.md", md, [md]), true);
   // No path -> nothing to load.
   assertEquals(shouldLoadEditorTilePath(undefined, "", []), false);
+});
+
+Deno.test("markdown preview: 3-state layout, split ratio clamping, and GFM table rendering", () => {
+  assertEquals(sanitizeMarkdownPreviewLayout("source"), "source");
+  assertEquals(sanitizeMarkdownPreviewLayout("split"), "split");
+  assertEquals(sanitizeMarkdownPreviewLayout("preview"), "preview");
+  assertEquals(sanitizeMarkdownPreviewLayout("weird"), "split");
+  assertEquals(sanitizeMarkdownPreviewLayout(null), "split");
+
+  assertEquals(clampMarkdownSplitRatio(0.02), 0.15);
+  assertEquals(clampMarkdownSplitRatio(0.98), 0.85);
+  assertEquals(clampMarkdownSplitRatio(0.35), 0.35);
+  assertEquals(clampMarkdownSplitRatio(NaN), DEFAULT_MARKDOWN_SPLIT_RATIO);
+
+  assertEquals(markdownSplitGridColumns("source", 0.3), "minmax(0, 1fr)");
+  assertEquals(markdownSplitGridColumns("preview", 0.3), "minmax(0, 1fr)");
+  assertEquals(
+    markdownSplitGridColumns("split", 0.4),
+    "minmax(0, 40.00%) 6px minmax(0, 1fr)",
+  );
+
+  const md = [
+    "# Blueprint",
+    "",
+    "| Col A | Col B | Col C |",
+    "| :--- | :---: | ---: |",
+    "| **one** | `two` | three |",
+    "| four | five | six |",
+  ].join("\n");
+  const html = markdownToSafeHtml(md);
+  assert(html.includes("<table><thead><tr>"), html);
+  assert(html.includes('<th style="text-align:center">Col B</th>'), html);
+  assert(html.includes("<strong>one</strong>"), html);
+  assert(html.includes("<code>two</code>"), html);
+  const back = wysiwygHtmlToMarkdown(html);
+  assert(back.includes("| Col A | Col B | Col C |"), back);
+  assert(back.includes("| **one** | `two` | three |"), back);
 });

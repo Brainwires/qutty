@@ -69,10 +69,11 @@
       }
     },
     "window": {
-      "width": 1600,
-      "height": 1000,
+      "defaultWidth": 1600,
+      "defaultHeight": 1000,
       "title": "Qutty",
-      "key": "main"
+      "key": "main",
+      "show": false
     },
     "menu": {
       "window": {
@@ -191,7 +192,7 @@
         "*"
       ],
       "netConnect": [
-        "127.0.0.1:11434",
+        "127.0.0.1",
         "api.deepgram.com",
         "api.elevenlabs.io",
         "api.anthropic.com"

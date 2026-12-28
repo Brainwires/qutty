@@ -30,6 +30,37 @@ export function dockReopenWindow(
   return last ? workspaceWindow(last) : workspaceWindow(newWorkspaceId(), true);
 }
 
+/** Minimal window handle accepted by {@linkcode revealStartupWindow}. */
+export interface StartupWindowRef {
+  window?: { maximize?(): void } | null;
+  show(): void;
+  focus(): void;
+}
+
+/**
+ * Reveal a hidden startup window at its final size: when `maximize` is requested, maximize the
+ * native window BEFORE calling `show()` so it never flashes at the normal default size first.
+ */
+export function revealStartupWindow(
+  win: StartupWindowRef | undefined,
+  opts: { maximize?: boolean; focus?: boolean } = {},
+): void {
+  if (!win) return;
+  if (opts.maximize) {
+    try {
+      win.window?.maximize?.();
+    } catch { /* ignore if runtime lacks maximize */ }
+  }
+  try {
+    win.show();
+  } catch { /* ignore */ }
+  if (opts.focus !== false) {
+    try {
+      win.focus();
+    } catch { /* ignore */ }
+  }
+}
+
 /**
  * Settings → Startup → "Restore last session": reopen the keyed windows open at the last quit
  * (`windows.lastSession()`, at their saved frames, plus any additional saved open workspaces in
@@ -38,16 +69,29 @@ export function dockReopenWindow(
  */
 export function reopenLastSession(
   windows: Pick<DesktopWindows, "lastSession" | "byKey" | "open">,
-  extra: readonly { key: string; url: string }[] = [],
+  extra: readonly { key: string; url: string; maximized?: boolean }[] = [],
 ): number {
   let n = 0;
   const seen = new Set<string>();
+  const maximizedByKey = new Map<string, boolean>();
+  for (const e of extra) {
+    if (e.maximized) maximizedByKey.set(e.key, true);
+  }
   const targets = [...windows.lastSession(), ...extra];
   for (const { key, url } of targets) {
     if (seen.has(key) || windows.byKey(key)) continue;
     seen.add(key);
+    const shouldMax = maximizedByKey.get(key) === true;
     try {
-      windows.open({ url, key, title: "Qutty" });
+      if (shouldMax) {
+        const ref = windows.open({ url, key, title: "Qutty", show: false });
+        revealStartupWindow(ref as StartupWindowRef | undefined, {
+          maximize: true,
+          focus: false,
+        });
+      } else {
+        windows.open({ url, key, title: "Qutty" });
+      }
       n++;
     } catch (err) {
       console.error(`window ${key}: could not reopen it`, err);

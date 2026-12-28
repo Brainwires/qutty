@@ -759,9 +759,9 @@ function TerminalTile(props: TerminalTileProps) {
   const debug = entry.debug && props.debug
     ? { tile: entry.debug, hooks: props.debug }
     : undefined;
-  // The tile's zoom: a terminal's font (the terminal manager), or an agent / scm / editor
+  // The tile's zoom: a terminal's font (the terminal manager), or an agent / scm / editor / fleet
   // tile's content (`--tile-zoom`, styles.css). A web tile's page zooms itself.
-  const zoom = web || rmd || vnc || rdp || fleet || denext || tests ||
+  const zoom = web || rmd || vnc || rdp || denext || tests ||
       api || db || containers || jupyter || playground || debug
     ? 1
     : props.zoomOf?.(entry) ?? 1;
@@ -1260,6 +1260,7 @@ function TerminalTile(props: TerminalTileProps) {
               <FleetBody
                 tile={fleet.tile}
                 hooks={fleet.hooks}
+                zoom={zoom}
                 toolbarHost={toolbarHost}
                 toolbarActive={toolbarActive}
               />

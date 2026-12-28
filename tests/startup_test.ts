@@ -40,7 +40,7 @@ import {
   StartupKeeper,
 } from "../desktop/layouts.ts";
 import { WorkspaceRegistry } from "../desktop/workspace-host.ts";
-import { reopenLastSession } from "../desktop/windows.ts";
+import { reopenLastSession, revealStartupWindow } from "../desktop/windows.ts";
 
 const MINE: Arrangement = {
   id: "user:a1",
@@ -686,4 +686,72 @@ Deno.test("workspace-host & reopenLastSession: closing last non-shell window pre
   );
   assertEquals(count, 1);
   assertEquals(opened, [{ key: "ws-2", url: "/?profile=p%3Awork" }]);
+});
+
+Deno.test("startup window: maximized state is applied while hidden before show(); denext.config uses defaultWidth/defaultHeight + show:false", async () => {
+  const events: string[] = [];
+  revealStartupWindow(
+    {
+      window: { maximize: () => events.push("maximize") },
+      show: () => events.push("show"),
+      focus: () => events.push("focus"),
+    },
+    { maximize: true },
+  );
+  assertEquals(events, ["maximize", "show", "focus"]);
+
+  // Secondary restored maximized windows also open hidden -> maximize -> show.
+  const secEvents: string[] = [];
+  const secOpenOpts: Array<{ key?: string; show?: boolean }> = [];
+  reopenLastSession(
+    {
+      lastSession:
+        () => [{ key: "main", url: "/" }, { key: "ws-max", url: "/" }],
+      byKey: (k) => (k === "main" ? ({} as never) : undefined),
+      open: (opts) => {
+        secOpenOpts.push({ key: opts.key, show: opts.show });
+        return {
+          window: { maximize: () => secEvents.push("maximize") },
+          show: () => secEvents.push("show"),
+          focus: () => secEvents.push("focus"),
+        } as never;
+      },
+    },
+    [{ key: "ws-max", url: "/", maximized: true }],
+  );
+  assertEquals(secOpenOpts, [{ key: "ws-max", show: false }]);
+  assertEquals(secEvents, ["maximize", "show"]);
+
+  // StartupKeeper.peekMaximized reads maximized state without consuming takeRelaunch().
+  const k = new StartupKeeper();
+  const fMax = fakeIo({
+    [LAYOUTS_FILE]: JSON.stringify({
+      startup: { mode: "restore" },
+      layouts: [],
+    }),
+    [SESSION_FILE]: JSON.stringify({
+      v: 1,
+      workspaces: [{
+        id: "main",
+        name: "Main",
+        open: true,
+        snapshot: { v: 1, maximized: true, terminals: [] },
+      }],
+    }),
+  });
+  await k.start(fMax.io, { later: fMax.later });
+  await k.decide(["main"]);
+  assertEquals(k.peekMaximized("main"), true);
+  assertEquals(k.takeRelaunch("main")?.id, "main");
+
+  // denext.config.ts must use defaultWidth/defaultHeight + show:false (never explicit width/height).
+  const cfg = await Deno.readTextFile(
+    new URL("../denext.config.ts", import.meta.url),
+  );
+  const winBlock = cfg.match(/window:\s*\{[^}]*\}/)?.[0] ?? "";
+  assert(winBlock.includes("defaultWidth:"), winBlock);
+  assert(winBlock.includes("defaultHeight:"), winBlock);
+  assert(winBlock.includes("show: false"), winBlock);
+  assert(!/\bwidth:/.test(winBlock), "explicit width overrides saved bounds");
+  assert(!/\bheight:/.test(winBlock), "explicit height overrides saved bounds");
 });
