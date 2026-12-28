@@ -7917,10 +7917,18 @@ html[data-floating-menu] .menu,
    without overlapping a native webview). */
 .tile-body.web-body {
   padding: 0;
-  background: var(--ink);
+  background: #000000;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+:root[data-scheme="light"] .tile-body.web-body {
+  background: #ffffff;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-scheme="dark"]) .tile-body.web-body {
+    background: #ffffff;
+  }
 }
 .tile-body.web-body.is-inspector-right {
   flex-direction: row;
@@ -7958,10 +7966,13 @@ html[data-floating-menu] .menu,
   height: 100%;
   border: 0;
   color-scheme: light dark;
-  background: var(--ink);
+  background: #000000;
+}
+:root[data-scheme="light"] .web-frame {
+  background: #ffffff;
 }
 @media (prefers-color-scheme: light) {
-  .web-frame {
+  :root:not([data-scheme="dark"]) .web-frame {
     background: #ffffff;
   }
 }

@@ -2,8 +2,11 @@ import { assert, assertEquals } from "@std/assert";
 import {
   BLANK_SHIELD_INITIAL_TIMEOUT_MS,
   BLANK_SHIELD_NAV_TIMEOUT_MS,
+  BLANK_SHIELD_POST_INTERACTIVE_MS,
   blankShieldTimeoutMs,
   createBlankShield,
+  initialWebViewBackgroundColor,
+  isBlankDocumentUrl,
   isBlankShieldActive,
   isSameDocumentUrl,
   reduceBlankShield,
@@ -40,23 +43,50 @@ Deno.test("isSameDocumentUrl ignores #hash fragments and distinguishes different
   assertEquals(isSameDocumentUrl("", "https://example.com/a"), false);
 });
 
-Deno.test("blank-shield hides initial load until interactive/complete/failed or timeout", () => {
+Deno.test("blank-shield hides initial load past blank pre-commit frames and interactive until complete/failed or timeout", () => {
+  assertEquals(initialWebViewBackgroundColor(true), "#000000");
+  assertEquals(initialWebViewBackgroundColor(false), "#ffffff");
+  assertEquals(isBlankDocumentUrl(""), true);
+  assertEquals(isBlankDocumentUrl("about:blank"), true);
+  assertEquals(isBlankDocumentUrl("https://youtube.com/"), false);
+
   let st = createBlankShield("https://youtube.com/watch?v=1");
   assertEquals(isBlankShieldActive(st), true);
   assertEquals(blankShieldTimeoutMs(st), BLANK_SHIELD_INITIAL_TIMEOUT_MS);
 
+  // Transient pre-commit `about:blank` / empty-URL complete event right after createWebView must
+  // NEVER drop the initial shield (otherwise WKWebView flashes white before the real page loads).
+  st = reduceBlankShield(st, {
+    type: "load",
+    state: "complete",
+    url: "about:blank",
+  });
+  assertEquals(isBlankShieldActive(st), true);
+  st = reduceBlankShield(st, { type: "load", state: "complete", url: "" });
+  assertEquals(isBlankShieldActive(st), true);
+
   st = reduceBlankShield(st, { type: "load", state: "loading" });
   assertEquals(isBlankShieldActive(st), true);
 
+  // "interactive" (DOMContentLoaded) keeps shield active for a short CSS/paint grace window.
   st = reduceBlankShield(st, {
     type: "load",
     state: "interactive",
     url: "https://youtube.com/watch?v=1",
   });
+  assertEquals(isBlankShieldActive(st), true);
+  assertEquals(blankShieldTimeoutMs(st), BLANK_SHIELD_POST_INTERACTIVE_MS);
+
+  // "complete" drops the shield cleanly after CSS & first paint commit.
+  st = reduceBlankShield(st, {
+    type: "load",
+    state: "complete",
+    url: "https://youtube.com/watch?v=1",
+  });
   assertEquals(isBlankShieldActive(st), false);
   assertEquals(blankShieldTimeoutMs(st), null);
 
-  // Timeout also releases initial shield so slow/streaming pages never stall.
+  // Timeout also releases initial or post-interactive shield so slow/streaming pages never stall.
   let slow = createBlankShield("https://slow.example.com/");
   slow = reduceBlankShield(slow, { type: "timeout" });
   assertEquals(isBlankShieldActive(slow), false);
@@ -213,7 +243,13 @@ Deno.test("app/layout.tsx and public/styles.css match system dark/light blank ca
   );
   const frameBlock = /\.web-frame\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert(
-    !frameBlock.includes("#fff") && frameBlock.includes("var(--ink)"),
-    ".web-frame must not hardcode bright-white #fff background in dark mode",
+    !frameBlock.includes("#fff") && frameBlock.includes("#000000"),
+    ".web-frame must default to dark #000000 in dark mode (and #ffffff in light mode)",
+  );
+  const bodyBlock = /\.tile-body\.web-body\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert(
+    bodyBlock.includes("#000000") &&
+      css.includes(':root[data-scheme="light"] .tile-body.web-body'),
+    ".tile-body.web-body must match dark=#000000 and light=#ffffff",
   );
 });

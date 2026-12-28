@@ -115,6 +115,7 @@ import {
   WKWEBVIEW_COMPAT_INSTALL_SCRIPT,
 } from "./wkwebview-compat.ts";
 import { shouldSuspendBackgroundPreload } from "./background-tab.ts";
+import { initialWebViewBackgroundColor } from "./blank-shield.ts";
 import type {
   WebCaptureOptions,
   WebCdpSession,
@@ -264,7 +265,11 @@ export type NativeCapabilities =
       | "cookies"
       | "isolatedProcess"
     >
-  >;
+  >
+  & {
+    /** Denext API 73: native initial background color on `createWebView` (dark = black, light = white). */
+    backgroundColor?: boolean;
+  };
 
 /** A page snapshot standing in for its view. */
 export interface Snapshot {
@@ -1655,12 +1660,25 @@ export function createNativeEngine(
         ? { fileUrl: fileUrl.href, readAccessUrl }
         : { url };
       const policy = shared.privacyPolicy;
+      const isDarkScheme = (() => {
+        const scheme = globalThis.document?.documentElement?.dataset?.scheme;
+        if (scheme === "light") return false;
+        if (scheme === "dark") return true;
+        return globalThis.matchMedia?.("(prefers-color-scheme: dark)")
+          ?.matches ?? true;
+      })();
+      const initialBg = initialWebViewBackgroundColor(isDarkScheme);
       const raw = await views.create({
         ...targetOpts,
         // The attachment puts it on the element; hidden until then.
         bounds: { x: 0, y: 0, width: 0, height: 0 },
         visible: false,
         partition,
+        // Denext API 73: match the native webview's initial unrendered canvas to dark/light mode
+        // (`#000000` in dark mode, `#ffffff` in light mode) so new webviews never flash white.
+        ...(caps.backgroundColor === true
+          ? { backgroundColor: initialBg }
+          : {}),
         // A page's popup in a window of its own, as in a browser (an OAuth popup keeps its
         // `window.opener`); elsewhere it is reported and the tile opens it in a new tile.
         allowPopups: caps.popupWindows ? "window" : "deny",

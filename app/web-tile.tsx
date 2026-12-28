@@ -88,6 +88,7 @@ import {
   type BlankShieldEvent,
   blankShieldTimeoutMs,
   createBlankShield,
+  isBlankDocumentUrl,
   isBlankShieldActive,
   isSameDocumentUrl,
   reduceBlankShield,
@@ -1584,7 +1585,9 @@ export function useWebTile(
                   void v.setVisible(true);
                 };
                 if (typeof globalThis.requestAnimationFrame === "function") {
-                  revealRaf = globalThis.requestAnimationFrame(reveal);
+                  revealRaf = globalThis.requestAnimationFrame(() => {
+                    revealRaf = globalThis.requestAnimationFrame(reveal);
+                  });
                 } else {
                   reveal();
                 }
@@ -1955,7 +1958,10 @@ export function useWebTile(
           setView({ ...s });
           urlRef.current = s.url;
           applyZoom(zoomOf(s.url), false);
-          if (s.load !== "loading") {
+          if (
+            (s.load === "complete" || s.load === "failed") &&
+            !isBlankDocumentUrl(s.url)
+          ) {
             blankShieldRef.current?.({
               type: "load",
               state: s.load,

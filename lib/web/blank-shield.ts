@@ -25,13 +25,20 @@
 import type { WebLoadState } from "./engine.ts";
 
 /** Maximum time (ms) to keep a native view hidden during its initial load before showing progressively. */
-export const BLANK_SHIELD_INITIAL_TIMEOUT_MS = 1500;
+export const BLANK_SHIELD_INITIAL_TIMEOUT_MS = 2000;
+
+/** Short grace window (ms) after `"interactive"` (DOMContentLoaded) so stylesheets & first paint commit before reveal. */
+export const BLANK_SHIELD_POST_INTERACTIVE_MS = 450;
 
 /** Maximum time (ms) to keep a native view hidden during a cross-document navigation transition. */
-export const BLANK_SHIELD_NAV_TIMEOUT_MS = 650;
+export const BLANK_SHIELD_NAV_TIMEOUT_MS = 750;
 
 /** Current blank-canvas shield phase. */
-export type BlankShieldPhase = "initial" | "navigating" | "shown";
+export type BlankShieldPhase =
+  | "initial"
+  | "interactive"
+  | "navigating"
+  | "shown";
 
 /** Pure state of one native web tile's blank-canvas shield. */
 export interface BlankShieldState {
@@ -46,6 +53,22 @@ export type BlankShieldEvent =
   | { type: "url"; url: string }
   | { type: "navigate"; targetUrl?: string; reload?: boolean }
   | { type: "timeout" };
+
+/**
+ * Default initial background color for a newly instanced web view:
+ * pure black in dark mode, pure white in light mode.
+ */
+export function initialWebViewBackgroundColor(
+  isDark: boolean,
+): "#000000" | "#ffffff" {
+  return isDark ? "#000000" : "#ffffff";
+}
+
+/** Whether `url` is empty or the transient pre-commit `about:blank` placeholder document. */
+export function isBlankDocumentUrl(url: string | undefined): boolean {
+  const trimmed = url?.trim().toLowerCase() ?? "";
+  return trimmed === "" || trimmed === "about:blank";
+}
 
 /** Strip the `#hash` fragment from a URL for same-document comparison. */
 function stripHash(raw: string): string {
@@ -76,6 +99,7 @@ export function isBlankShieldActive(state: BlankShieldState): boolean {
 /** Safety timeout (ms) for the current shield phase, or `null` when shown. */
 export function blankShieldTimeoutMs(state: BlankShieldState): number | null {
   if (state.phase === "initial") return BLANK_SHIELD_INITIAL_TIMEOUT_MS;
+  if (state.phase === "interactive") return BLANK_SHIELD_POST_INTERACTIVE_MS;
   if (state.phase === "navigating") return BLANK_SHIELD_NAV_TIMEOUT_MS;
   return null;
 }
@@ -87,12 +111,32 @@ export function reduceBlankShield(
 ): BlankShieldState {
   switch (event.type) {
     case "load": {
-      const nextUrl = event.url || state.url;
+      const nextUrl = event.url && !isBlankDocumentUrl(event.url)
+        ? event.url
+        : state.url;
       if (event.state === "loading") {
         if (state.loading && nextUrl === state.url) return state;
         return { ...state, loading: true, url: nextUrl };
       }
-      // "interactive" | "complete" | "failed": the document is ready (or failed) — reveal it.
+      // Never drop the initial shield for a transient empty / `about:blank` pre-commit frame
+      // reported right after `createWebView()` before the real URL commits.
+      if (
+        state.phase === "initial" &&
+        event.state !== "failed" &&
+        event.url !== undefined &&
+        isBlankDocumentUrl(event.url)
+      ) {
+        return state;
+      }
+      // On `"interactive"` (DOMContentLoaded), keep the shield briefly while CSS & first paint
+      // commit (`BLANK_SHIELD_POST_INTERACTIVE_MS`), unless already shown.
+      if (event.state === "interactive") {
+        if (state.phase === "shown") {
+          return nextUrl === state.url ? state : { ...state, url: nextUrl };
+        }
+        return { phase: "interactive", loading: true, url: nextUrl };
+      }
+      // `"complete"` or `"failed"`: the document has finished painting (or failed) — reveal it.
       if (
         state.phase === "shown" && !state.loading && nextUrl === state.url
       ) {
@@ -111,6 +155,7 @@ export function reduceBlankShield(
       return { phase: "navigating", loading: true, url: target };
     }
     case "url": {
+      if (isBlankDocumentUrl(event.url)) return state;
       if (
         state.loading &&
         state.phase === "shown" &&
