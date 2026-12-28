@@ -191,11 +191,22 @@ suite("layouts", (test) => {
       "the window maximized",
     );
     const kinds = await tileKinds(app);
-    const rects = await app.tileRects();
     const bounds = await app.clusterBounds();
     const gap = (await app.settings()).layout.gap;
     const [webAt, termAt, codeAt] = CODE_BROWSE_TERMINAL.tiles.map((t) =>
       fracToRect(t.rect, bounds, gap)
+    );
+    // Wait for the newly spawned tiles' CSS enter-scale animation to settle before reading rects.
+    let rects = await app.tileRects();
+    await waitFor(
+      async () => {
+        rects = await app.tileRects();
+        return near(rects[kinds.web[0]], webAt) &&
+          near(rects[kinds.terminal[0]], termAt) &&
+          near(rects[kinds.coding[0]], codeAt);
+      },
+      2000,
+      "layout tiles settled into final rects",
     );
     assertNear(rects[kinds.web[0]], webAt, "the web tile (top left)");
     assertNear(rects[kinds.terminal[0]], termAt, "the terminal (top right)");

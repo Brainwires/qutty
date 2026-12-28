@@ -61,14 +61,14 @@ jobs:
 
           if [ "$RESIGN_ONLY" = "1" ]; then
             if [ -f "$PAGES/app-update.json" ]; then
-              deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli desktop publish-update \
+              deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli desktop publish-update \
                 --resign --expires-in 90 --out "$PAGES"
             fi
             if [ -f "$PAGES/ui/_denext/ota.json" ]; then
               PREV_SEQ="$(deno eval 'try { const j = JSON.parse(Deno.readTextFileSync(Deno.args[0])); console.log(Number(j.sequence) || 0); } catch { console.log(0); }' "$PAGES/ui/_denext/ota.json")"
               NOW_SEQ="$(date +%s)"
               NEXT_SEQ=$(( NOW_SEQ > PREV_SEQ ? NOW_SEQ : PREV_SEQ + 1 ))
-              deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota manifest "$PAGES/ui" \
+              deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli ota manifest "$PAGES/ui" \
                 --app-id org.qutty.Qutty \
                 --sequence "$NEXT_SEQ" \
                 --expires-in 90
@@ -85,7 +85,7 @@ jobs:
             EXTRA=()
             if [ -n "$NOTES" ]; then EXTRA+=(--notes "$NOTES"); fi
             if [ "$REQUIRED" = "1" ]; then EXTRA+=(--required); fi
-            deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota manifest out \
+            deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli ota manifest out \
               --app-id org.qutty.Qutty \
               --sequence "$NEXT_SEQ" \
               --expires-in 90 \

@@ -212,7 +212,7 @@ jobs:
           # Packaging with desktop.update.ui requires a sequenced out/_denext/ota.json floor.
           # CI builds are unsigned dry runs, so generate a throwaway P-256 key for the export.
           $otaKey = Join-Path $env:RUNNER_TEMP "ci-ota.key"
-          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@4.32.1/cli ota keygen "$otaKey" --force | Out-Null
+          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli ota keygen "$otaKey" --force | Out-Null
           $env:DENEXT_OTA_SIGNING_KEY = Get-Content -Raw "$otaKey"
           Remove-Item -Force "$otaKey","$otaKey.pub" -ErrorAction SilentlyContinue
           deno task desktop:package:windows --no-sign --format zip
@@ -427,7 +427,11 @@ jobs:
             if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a -s "-screen 0 1280x900x24" deno task desktop; else deno task desktop; fi
           }
           # A throwaway HOME: no saved windows or app folder of anyone's.
-          ( HOME="$(mktemp -d)" QUTTY_PTY_SELFTEST=webtrap run > "$LOG" 2>&1 ) &
+          # Pre-install the pinned Denext runtime into the throwaway cache first so cold-cache
+          # channel refresh (rank 6) cannot race with the toolchain download (rank 3).
+          TMPHOME="$(mktemp -d)"
+          HOME="$TMPHOME" deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli runtime path >/dev/null
+          ( HOME="$TMPHOME" QUTTY_PTY_SELFTEST=webtrap run > "$LOG" 2>&1 ) &
           pid=$!
           for _ in $(seq 900); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
           kill "$pid" 2>/dev/null || true
@@ -592,7 +596,9 @@ jobs:
           run() {
             if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a -s "-screen 0 1280x900x24" deno task desktop; else deno task desktop; fi
           }
-          ( HOME="$(mktemp -d)" QUTTY_PTY_SELFTEST=webview run > "$LOG" 2>&1 ) &
+          TMPHOME="$(mktemp -d)"
+          HOME="$TMPHOME" deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli runtime path >/dev/null
+          ( HOME="$TMPHOME" QUTTY_PTY_SELFTEST=webview run > "$LOG" 2>&1 ) &
           pid=$!
           for _ in $(seq 300); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
           kill "$pid" 2>/dev/null || true

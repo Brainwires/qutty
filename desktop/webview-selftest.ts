@@ -297,6 +297,9 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
         "gpcHeader",
         "inspectable",
         "printToPdf",
+        "backgroundColor",
+        "autoplayPolicy",
+        "mediaPlaybackSuspension",
       ].map((k) => `${k}=${caps?.[k] === true}`).join(" ")
     } autofill=${autofillCapabilities().isolatedWorld} fedcm=${fedcmCapabilities().isolatedWorld}`,
   );
@@ -850,6 +853,9 @@ export async function webviewSelfTest(app: DesktopRuntime): Promise<void> {
           bounds: { x: 0, y: 0, width: 640, height: 480 },
           visible: false,
           partition: "ephemeral:selftest-bg",
+          ...(caps?.backgroundColor === true
+            ? { backgroundColor: "#000000" }
+            : {}),
           allowPopups: "deny",
           downloads: "deny",
           permissions: "deny",
