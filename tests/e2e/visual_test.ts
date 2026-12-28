@@ -103,6 +103,8 @@ suite("visual", (test) => {
   }, { width: W, height: H });
 
   test("screenshot: bar overflow menu", async (app) => {
+    await app.setBarOverflow("scroll");
+    await app.closeSettings();
     for (let i = 1; i < 14; i++) await app.newTerminal("shortcut");
     await waitFor(() => app.exists("[data-testid=bar-more]"), 3000, "+N");
     await app.click("[data-testid=bar-more]");

@@ -156,11 +156,69 @@ async function assertChipStacking(app: App, vertical: boolean): Promise<void> {
 }
 
 suite("bar", (test) => {
-  // ---- The bar's own overflow ---------------------------------------------------------------
+  // ---- The bar's tab sizing (shrink default vs optional scroll + "+N") ----------------------
 
   test(
-    "bar overflow: +N appears with the clipped count and its menu focuses",
+    "tab sizing: shrink is the default and narrows tabs to fit without scrolling",
     async (app) => {
+      assertEquals((await app.settings()).barOverflow, "shrink");
+      assertEquals(
+        await app.attr("[data-testid=bar]", "data-bar-overflow"),
+        "shrink",
+      );
+      await app.ensureTerminals(3);
+      await app.waitForChipTitles();
+      await waitChipsStill(app);
+      const wideAvg = await app.eval(() => {
+        const ws = [...document.querySelectorAll<HTMLElement>(
+          "[data-testid=chip]",
+        )].map((el) => el.getBoundingClientRect().width);
+        return ws.reduce((a, b) => a + b, 0) / ws.length;
+      });
+      for (let i = 3; i < 12; i++) await app.newTerminal("shortcut");
+      assertEquals((await app.chips()).length, 12);
+      await app.waitForChipTitles();
+      await waitChipsStill(app);
+      assertEquals(await clippedChipIds(app), []);
+      assert(!(await app.exists("[data-testid=bar-more]")));
+      const shrunkAvg = await app.eval(() => {
+        const ws = [...document.querySelectorAll<HTMLElement>(
+          "[data-testid=chip]",
+        )].map((el) => el.getBoundingClientRect().width);
+        return ws.reduce((a, b) => a + b, 0) / ws.length;
+      });
+      assert(
+        shrunkAvg < wideAvg - 10,
+        `expected 12 tabs (${shrunkAvg.toFixed(1)}px) to shrink below 3 tabs (${
+          wideAvg.toFixed(1)
+        }px)`,
+      );
+      // Switching to scroll mode shows fixed-width tabs with +N overflow; switching back shrinks again.
+      await app.setBarOverflow("scroll");
+      await app.closeSettings();
+      await waitFor(
+        () => app.exists("[data-testid=bar-more]"),
+        3000,
+        "+N appears in scroll mode",
+      );
+      await app.setBarOverflow("shrink");
+      await app.closeSettings();
+      await waitFor(
+        async () =>
+          (await clippedChipIds(app)).length === 0 &&
+          !(await app.exists("[data-testid=bar-more]")),
+        3000,
+        "tabs shrink back into view without +N",
+      );
+    },
+    { width: 900, height: 700 },
+  );
+
+  test(
+    "bar overflow: +N appears with the clipped count and its menu focuses (scroll mode)",
+    async (app) => {
+      await app.setBarOverflow("scroll");
+      await app.closeSettings();
       for (let i = 1; i < 16; i++) await app.newTerminal("shortcut");
       assertEquals((await app.chips()).length, 16);
       await app.waitForChipTitles();
@@ -230,26 +288,32 @@ suite("bar", (test) => {
     assert(!(await app.exists("[data-testid=bar-more]")));
   });
 
-  test("bar overflow: the overflow menu closes on Escape", async (app) => {
-    for (let i = 1; i < 12; i++) await app.newTerminal("shortcut");
-    await waitFor(
-      () => app.exists("[data-testid=bar-more]"),
-      3000,
-      "the +N button",
-    );
-    await app.click("[data-testid=bar-more]");
-    await waitFor(
-      () => app.exists("[data-testid=overflow-menu]"),
-      2000,
-      "the menu",
-    );
-    await app.press("Escape");
-    await waitFor(
-      async () => !(await app.exists("[data-testid=overflow-menu]")),
-      2000,
-      "closed",
-    );
-  }, { width: 700, height: 600 });
+  test(
+    "bar overflow: the overflow menu closes on Escape (scroll mode)",
+    async (app) => {
+      await app.setBarOverflow("scroll");
+      await app.closeSettings();
+      for (let i = 1; i < 12; i++) await app.newTerminal("shortcut");
+      await waitFor(
+        () => app.exists("[data-testid=bar-more]"),
+        3000,
+        "the +N button",
+      );
+      await app.click("[data-testid=bar-more]");
+      await waitFor(
+        () => app.exists("[data-testid=overflow-menu]"),
+        2000,
+        "the menu",
+      );
+      await app.press("Escape");
+      await waitFor(
+        async () => !(await app.exists("[data-testid=overflow-menu]")),
+        2000,
+        "closed",
+      );
+    },
+    { width: 700, height: 600 },
+  );
 
   // ---- Position -----------------------------------------------------------------------------
 

@@ -1385,6 +1385,21 @@ export class App {
     );
   }
 
+  async setBarOverflow(overflow: "shrink" | "scroll"): Promise<void> {
+    await this.openSettings("general");
+    await this.click(
+      `[data-testid=setting-bar-overflow][data-value="${overflow}"]`,
+    );
+    await waitFor(
+      async () =>
+        (await this.settings()).barOverflow === overflow &&
+        (await this.attr("[data-testid=bar]", "data-bar-overflow")) ===
+          overflow,
+      2000,
+      `bar overflow ${overflow}`,
+    );
+  }
+
   async setInactiveTiles(mode: "resize" | "scale"): Promise<void> {
     await this.openSettings("appearance");
     await this.click(

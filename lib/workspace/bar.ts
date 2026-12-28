@@ -92,3 +92,70 @@ export function chipScrollTarget(
   const max = Math.max(0, strip.content - strip.size);
   return Math.min(max, Math.max(0, Math.round(want)));
 }
+
+/** Progressive Chrome/Edge-style density tier as horizontal tabs shrink. */
+export type TabShrinkDensity = "normal" | "compact" | "icon";
+
+/** Inputs for {@linkcode computeTabShrinkLayout}. */
+export interface TabShrinkLayoutInput {
+  /** Available horizontal width of the `.chips` container (CSS px). */
+  stripWidth: number;
+  /** Number of visible unpinned tabs in the horizontal strip. */
+  unpinnedCount: number;
+  /** Width already consumed by fixed items (pinned tabs, group labels, group padding). */
+  fixedWidth?: number;
+  /** Total flex gap width across the strip and expanded groups (CSS px). */
+  totalGapWidth?: number;
+  /** Active `--ui-scale` factor (default 1). */
+  uiScale?: number;
+}
+
+/** Computed target width and density tier for Chrome/Edge-style tab shrinking. */
+export interface TabShrinkLayout {
+  /** Target width (CSS px) per unpinned tab, clamped to `[minWidth, maxWidth]`. */
+  tabWidth: number;
+  /** True when tabs have narrowed below their natural `maxWidth`. */
+  shrinking: boolean;
+  /** Density tier controlling padding, ordinal visibility, and unfocused close buttons. */
+  density: TabShrinkDensity;
+}
+
+const TAB_MAX_WIDTH_PX = 220;
+const TAB_MIN_WIDTH_PX = 32;
+const TAB_COMPACT_THRESHOLD_PX = 104;
+const TAB_ICON_THRESHOLD_PX = 56;
+
+/**
+ * Compute target tab width and progressive density tier for Chrome/Edge-style tab shrinking.
+ *
+ * Pure and deterministic: callers can drive `.chips[data-tab-density]` from the returned tier
+ * while CSS flexbox (`flex: 0 1 auto; min-width: calc(32px * var(--ui-scale))`) handles exact
+ * pixel distribution across both short and long tab titles without wasting space.
+ */
+export function computeTabShrinkLayout(
+  input: TabShrinkLayoutInput,
+): TabShrinkLayout {
+  const scale = Number.isFinite(input.uiScale) && (input.uiScale ?? 0) > 0
+    ? input.uiScale!
+    : 1;
+  const maxWidth = TAB_MAX_WIDTH_PX * scale;
+  const minWidth = TAB_MIN_WIDTH_PX * scale;
+  const count = Math.max(0, Math.floor(input.unpinnedCount));
+  const stripWidth = Math.max(0, input.stripWidth);
+  if (count === 0 || stripWidth <= 0) {
+    return { tabWidth: maxWidth, shrinking: false, density: "normal" };
+  }
+  const fixed = Math.max(0, input.fixedWidth ?? 0);
+  const gaps = Math.max(0, input.totalGapWidth ?? 0);
+  const available = Math.max(0, stripWidth - fixed - gaps);
+  const raw = available / count;
+  const floored = Math.floor(raw * 10) / 10;
+  const tabWidth = Math.max(minWidth, Math.min(maxWidth, floored));
+  const shrinking = raw < maxWidth - 0.5;
+  const density: TabShrinkDensity = tabWidth < TAB_ICON_THRESHOLD_PX * scale
+    ? "icon"
+    : tabWidth < TAB_COMPACT_THRESHOLD_PX * scale
+    ? "compact"
+    : "normal";
+  return { tabWidth, shrinking, density };
+}
