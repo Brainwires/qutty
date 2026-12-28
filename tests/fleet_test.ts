@@ -4,8 +4,10 @@ import {
   parseFleetEvents,
   parseFleetMachines,
   parseFleetSnapshot,
+  parseFleetStreamState,
   sanitizeFleetTile,
 } from "../lib/fleet/types.ts";
+import { FleetHostService } from "../desktop/fleet.ts";
 
 Deno.test("parseFleetSnapshot parses Fleet snapshot.json structure accurately", () => {
   const raw = {
@@ -115,4 +117,86 @@ Deno.test("sanitizeFleetTile & fleetTitle validate tabs and filterRepo", () => {
     fleetTitle({ filterRepo: "Brainwires/qutty" }),
     "Fleet — Brainwires/qutty",
   );
+});
+
+Deno.test("parseFleetStreamState validates loopback port and optional pid", () => {
+  assertEquals(parseFleetStreamState({ port: 8790, pid: 1234 }), {
+    port: 8790,
+    pid: 1234,
+  });
+  assertEquals(parseFleetStreamState({ port: 0 }), null);
+  assertEquals(parseFleetStreamState({ port: 70000 }), null);
+  assertEquals(parseFleetStreamState({ port: "nope" }), null);
+  assertEquals(parseFleetStreamState(null), null);
+});
+
+Deno.test("FleetHostService.embedInfo discovers running tile UI and handles older/stopped daemons", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "qutty-fleet-embed-" });
+  try {
+    await Deno.writeTextFile(
+      `${dir}/fleet-stream.json`,
+      JSON.stringify({ port: 8790, pid: 42 }),
+    );
+    await Deno.writeTextFile(
+      `${dir}/fleet-stream-token`,
+      "token_0123456789abcdefghijklmnopqrstuvwxyz\n",
+    );
+
+    const runner = {
+      run: () => Promise.resolve({ code: 0, out: "" }),
+    };
+
+    // Case 1: Live Fleet daemon with `/ui/health` ready
+    let seenAuth = "";
+    const svcLive = new FleetHostService({
+      os: "darwin",
+      runner,
+      dataDirs: [dir],
+      fetch: (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        assertEquals(url, "http://127.0.0.1:8790/ui/health");
+        seenAuth = new Headers(init?.headers).get("authorization") ?? "";
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ ok: true, mode: "tile", version: "0.2.4" }),
+            { status: 200 },
+          ),
+        );
+      },
+    });
+    const live = await svcLive.embedInfo();
+    assertEquals(
+      seenAuth,
+      "Bearer token_0123456789abcdefghijklmnopqrstuvwxyz",
+    );
+    assertEquals(live.ready, true);
+    assertEquals(live.origin, "http://127.0.0.1:8790");
+    assertEquals(live.url, "http://127.0.0.1:8790/?mode=tile");
+    assertEquals(live.version, "0.2.4");
+    assertEquals(live.daemonRunning, true);
+
+    // Case 2: Older Fleet daemon running without `/ui/` (404)
+    const svcOlder = new FleetHostService({
+      os: "darwin",
+      runner,
+      dataDirs: [dir],
+      fetch: () => Promise.resolve(new Response("not found", { status: 404 })),
+    });
+    const older = await svcOlder.embedInfo();
+    assertEquals(older.ready, false);
+    assertEquals(older.daemonRunning, true);
+
+    // Case 3: Daemon stopped (connection refused)
+    const svcDown = new FleetHostService({
+      os: "darwin",
+      runner,
+      dataDirs: [dir],
+      fetch: () => Promise.reject(new TypeError("Connection refused")),
+    });
+    const down = await svcDown.embedInfo();
+    assertEquals(down.ready, false);
+    assertEquals(down.daemonRunning, false);
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+  }
 });

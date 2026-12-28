@@ -7081,8 +7081,10 @@ function WorkspaceView() {
               fleet={manager
                 ? {
                   fleet: manager.backend.fleet,
-                  onOpenWebUrl: (url) => openWebTile(url),
+                  onOpenWebUrl: (url, opts) =>
+                    openWebTile(url, undefined, opts?.background),
                   onInstallFleet: () => void runUpdateAction("install-fleet"),
+                  themeScheme: themeById(activeThemeId).scheme,
                 }
                 : undefined}
               editor={manager && editorBackend

@@ -1819,6 +1819,8 @@ export function createDesktopBackend(
       fleetRerunFailed: (args) => fleet.fleetRerunFailed(args),
       fleetCancelRun: (args) => fleet.fleetCancelRun(args),
       fleetOpenApp: () => fleet.fleetOpenApp({}),
+      fleetEmbedInfo: () => fleet.fleetEmbedInfo({}),
+      fleetStartBackground: () => fleet.fleetStartBackground({}),
     },
     editor: {
       editorRead: (path) => editor.editorRead({ path }),

@@ -362,7 +362,7 @@ export default {
       run: ["*"],
       ffi: ["*"],
       netConnect: [
-        "127.0.0.1:11434",
+        "127.0.0.1",
         "api.deepgram.com",
         "api.elevenlabs.io",
         "api.anthropic.com",

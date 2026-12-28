@@ -81,6 +81,40 @@ export interface FleetSnapshotView {
   fleetAppInstalled: boolean;
 }
 
+export interface FleetEmbedInfo {
+  /** Whether a live local Fleet daemon serving the embedded tile UI (`/ui/health`) is reachable. */
+  ready: boolean;
+  /** Loopback origin (e.g. `http://127.0.0.1:8790`) for strict `postMessage` origin checks. */
+  origin?: string;
+  /** Embedded Fleet tile URL (`http://127.0.0.1:8790/?mode=tile`). */
+  url?: string;
+  /** Per-install 0600 stream token (sent only over `postMessage`, never in URLs). */
+  token?: string;
+  /** Fleet version reported by `/ui/health`. */
+  version?: string;
+  /** Whether Fleet is installed locally (can be started in background). */
+  fleetAppInstalled: boolean;
+  /** Whether Fleet's loopback daemon responded on `fleet-stream.json` (even if older without `/ui/`). */
+  daemonRunning: boolean;
+}
+
+export interface FleetStreamState {
+  port: number;
+  pid?: number;
+}
+
+/** Parse Fleet's `fleet-stream.json` into a validated loopback port (1..65535). */
+export function parseFleetStreamState(raw: unknown): FleetStreamState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const port = Number(r.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const pid = typeof r.pid === "number" && Number.isInteger(r.pid) && r.pid > 0
+    ? r.pid
+    : undefined;
+  return { port, ...(pid !== undefined ? { pid } : {}) };
+}
+
 export type FleetTileTab = "overview" | "runs" | "machines" | "events";
 
 export interface FleetTile {
