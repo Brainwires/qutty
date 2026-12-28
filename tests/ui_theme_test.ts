@@ -203,7 +203,10 @@ Deno.test("themes: contrast (WCAG) holds for every theme", () => {
     }
     const c = t.chrome;
     assertContrast(t, "--text", c["--text"], c["--ink"], 7);
-    assertContrast(t, "--text-2", c["--text-2"], c["--ink"], 4.5);
+    assertContrast(t, "--text-2", c["--text-2"], c["--ink"], 6.5);
+    assertContrast(t, "--text-2 on --panel", c["--text-2"], c["--panel"], 6.5);
+    assertContrast(t, "--text-3 on --ink", c["--text-3"], c["--ink"], 4.5);
+    assertContrast(t, "--text-3 on --panel", c["--text-3"], c["--panel"], 4.5);
     assertContrast(t, "--accent-ink", c["--accent-ink"], c["--accent"], 4.5);
   }
 });
@@ -355,4 +358,27 @@ Deno.test("themes: a tile's header text stays legible on every activity tint", a
       }
     }
   }
+});
+
+Deno.test("help drawer & field-hint: widened modal frame and readable secondary text color", async () => {
+  const css = await Deno.readTextFile(
+    join(import.meta.dirname!, "../public/styles.css"),
+  );
+  const hintBlock = css.match(/\.field-hint\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert(
+    hintBlock.includes("color: var(--text-2)"),
+    ".field-hint must use --text-2 for readable descriptive text",
+  );
+  const drawerBlock = css.match(/\.modal\.help-drawer\s*\{([^}]*)\}/)?.[1] ??
+    "";
+  const widthMatch = drawerBlock.match(/width:\s*min\(calc\((\d+)px/);
+  assert(
+    widthMatch && Number(widthMatch[1]) >= 760,
+    `.modal.help-drawer width should be >= 760px (got: ${drawerBlock})`,
+  );
+  const metaBlock = css.match(/\.help-tour-meta\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert(
+    metaBlock.includes("color: var(--text-2)"),
+    ".help-tour-meta must use --text-2 for readable tour metadata",
+  );
 });

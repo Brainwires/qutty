@@ -37,8 +37,8 @@
   --line-2: #2d3744;
   --panel: #151b23; /* menus and the settings popover */
   --text: #d9e0e8;
-  --text-2: #8e99a8;
-  --text-3: #5f6a78;
+  --text-2: #9ca6b4;
+  --text-3: #7b8592;
   --accent: #7fd8c2; /* sea glass: focus */
   --accent-ink: #0b1513;
   --accent-glow: rgba(127, 216, 194, 0.22);
@@ -51,7 +51,7 @@
   --accent-rgb: 127, 216, 194;
   --red-rgb: 224, 122, 116;
   --hi-rgb: 255, 255, 255;
-  --text-2-rgb: 142, 153, 168;
+  --text-2-rgb: 156, 166, 180;
   --panel-rgb: 21, 27, 35;
   --shadow-rgb: 0, 0, 0;
   --mono: "JetBrains Mono", "SF Mono", "Fira Code", Menlo, Monaco, "Cascadia Code", Consolas, monospace;
@@ -1553,8 +1553,9 @@ button.ws-tile-bar-pill:hover {
 }
 .field-hint {
   display: block;
-  color: var(--text-3);
-  font-size: calc(11px * var(--ui-scale));
+  color: var(--text-2);
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: 1.45;
   margin-top: calc(2px * var(--ui-scale));
 }
 .field input[type="range"] {
@@ -15408,14 +15409,19 @@ textarea.agent-input::placeholder {
   border-radius: 50%;
   background: var(--accent);
 }
-.help-drawer {
-  width: min(560px, 92vw);
-  max-height: 82vh;
+.modal.help-drawer {
+  width: min(calc(800px * var(--ui-scale)), 92vw);
+  max-height: min(calc(760px * var(--ui-scale)), 86vh);
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
+  gap: calc(14px * var(--ui-scale));
+  padding: calc(18px * var(--ui-scale)) calc(20px * var(--ui-scale));
   overflow-y: auto;
+}
+.help-drawer .field-hint {
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text-2);
+  line-height: 1.45;
 }
 .help-drawer-head {
   display: flex;
@@ -15436,16 +15442,21 @@ textarea.agent-input::placeholder {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
+  gap: 14px;
+  padding: 12px 14px;
   border: 1px solid var(--accent);
   border-radius: 8px;
   background: rgba(var(--hi-rgb), 0.04);
 }
+.help-contextual-card > button,
+.help-tour-row > button {
+  flex: none;
+  white-space: nowrap;
+}
 .help-contextual-meta {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 .help-badge {
@@ -15470,14 +15481,14 @@ textarea.agent-input::placeholder {
 .help-tour-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .help-tour-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
+  gap: 14px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: rgba(var(--hi-rgb), 0.02);
@@ -15485,19 +15496,19 @@ textarea.agent-input::placeholder {
 .help-tour-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 .help-tour-title-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   font-size: calc(13px * var(--ui-scale));
 }
 .help-tour-meta {
-  font-size: calc(11px * var(--ui-scale));
-  color: var(--text-3);
+  font-size: calc(11.5px * var(--ui-scale));
+  color: var(--text-2);
 }
 .help-tour-status {
   font-size: calc(10.5px * var(--ui-scale));
@@ -15519,11 +15530,11 @@ textarea.agent-input::placeholder {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 8px;
+  padding: 6px 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  font-size: calc(11.5px * var(--ui-scale));
-  color: var(--text-2);
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text);
 }
 .help-shortcut-row kbd {
   font-family: var(--mono);
