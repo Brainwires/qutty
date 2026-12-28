@@ -47,7 +47,13 @@
 // and the Back / Forward lists live in app/web-chrome.tsx; the browser keys (⌘L, ⌘R, ⌘[ …) come
 // from the workspace's one key router (lib/workspace/keys.ts `routeKey`) to `runWebCommand`.
 
-import { useCallback, useEffect, useRef, useState } from "denext";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "denext";
 import { getPointer, getWindowState } from "denext/desktop/window";
 import { deferNativeTileFocus } from "../lib/workspace/defer-focus.ts";
 import {
@@ -1030,9 +1036,9 @@ function useWebTabSleep(opts: {
     setSleeping(null);
   }, []);
 
-  // Track activity timestamps and auto-wake when a background sleeping/deferred tab becomes
-  // focused (skipping transient focus previews during Ctrl+Tab cycling).
-  useEffect(() => {
+  // Track activity timestamps and auto-wake before paint when a background sleeping/deferred tab
+  // becomes focused (skipping transient focus previews during Ctrl+Tab cycling).
+  useLayoutEffect(() => {
     const wasFocused = prevFocusedRef.current;
     prevFocusedRef.current = opts.focused;
     if (opts.focused) {
@@ -1134,7 +1140,15 @@ function useWebTabSleep(opts: {
     wakeTab,
   ]);
 
-  return { sleeping, playingAudio, sleepTab, wakeTab, clearSleep };
+  const effectiveSleeping = opts.focused && !opts.cycling ? null : sleeping;
+
+  return {
+    sleeping: effectiveSleeping,
+    playingAudio,
+    sleepTab,
+    wakeTab,
+    clearSleep,
+  };
 }
 
 /**
@@ -3829,15 +3843,22 @@ function SleepingTabCard(props: {
   onWake(): void;
 }) {
   const { snapshot, onWake } = props;
-  const isRestored = snapshot.reason === "restored";
-  const isBackground = snapshot.reason === "background";
-  const isDeferred = isRestored || isBackground;
+  const isDeferred = snapshot.reason === "restored" ||
+    snapshot.reason === "background";
+  // Deferred tabs (startup-restored or opened in background) stay quietly unloaded until first
+  // activated — never show a modal card or "Load Tab" button.
+  if (isDeferred) {
+    return (
+      <div
+        class="web-sleeping is-deferred"
+        data-testid="web-sleeping"
+        data-reason={snapshot.reason}
+        onClick={onWake}
+      />
+    );
+  }
   const freed = formatRssMb(snapshot.savedRssBytes);
-  const headline = isBackground
-    ? "Background tab - click to load"
-    : isRestored
-    ? "Restored tab - click to load"
-    : "Tab sleeping to save RAM - Click to wake";
+  const headline = "Tab sleeping to save RAM - Click to wake";
   return (
     <div
       class="web-sleeping"
@@ -3856,7 +3877,7 @@ function SleepingTabCard(props: {
     >
       <div class="web-sleeping-card">
         <div class="web-sleeping-icon" aria-hidden="true">
-          {isBackground ? "↗" : isRestored ? "↺" : "💤"}
+          💤
         </div>
         <h2 class="web-sleeping-title">
           {headline}
@@ -3882,7 +3903,7 @@ function SleepingTabCard(props: {
               onWake();
             }}
           >
-            {isDeferred ? "Load Tab" : "Wake Tab"}
+            Wake Tab
           </button>
         </div>
       </div>
