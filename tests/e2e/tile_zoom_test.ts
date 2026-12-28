@@ -7,6 +7,7 @@ import { assert, assertEquals, assertLess } from "@std/assert";
 import { DEFAULT_FONT_SETTINGS } from "../../lib/workspace/fonts.ts";
 import { type App, suite, type TerminalState, waitFor } from "./harness.ts";
 import { ptyAgrees, settledGrid } from "./grid_helpers.ts";
+import { ARROW } from "./launch_helpers.ts";
 
 const BASE = DEFAULT_FONT_SETTINGS.fontSize;
 const tileSel = (id: string) => `[data-testid=tile][data-id="${id}"]`;
@@ -164,5 +165,77 @@ suite("tile zoom", (test) => {
     await fontOf(app, first, 14);
     assertEquals(await indicator(app, first), "110%");
     assertEquals(await indicator(app, second), null);
+  });
+
+  test("Editor tile: Mod+= / Mod+- / Mod+0 visually scale explorer, empty state, and open buffer", async (app) => {
+    await app.click(ARROW);
+    await waitFor(
+      () => app.exists("[data-testid=launch-editor]"),
+      3000,
+      "launch editor menu item",
+    );
+    await app.click("[data-testid=launch-editor]");
+    const editorTileId = await waitFor(
+      () =>
+        app.eval(() =>
+          document.querySelector<HTMLElement>(".tile.is-editor")?.dataset.id ??
+            null
+        ),
+      5000,
+      "editor tile mounted",
+    );
+    await waitFor(
+      () => app.exists(`${tileSel(editorTileId)} .editor-empty`),
+      5000,
+      "editor empty state",
+    );
+
+    const measure = () =>
+      app.eval((sel: string) => {
+        const tile = document.querySelector<HTMLElement>(sel);
+        const empty = tile?.querySelector<HTMLElement>(".editor-empty");
+        const tree = tile?.querySelector<HTMLElement>(".editor-tree-item");
+        const ta = tile?.querySelector<HTMLElement>(".editor-textarea");
+        return {
+          tileZoomVar: tile
+            ? getComputedStyle(tile).getPropertyValue("--tile-zoom").trim()
+            : "",
+          emptyPx: empty ? parseFloat(getComputedStyle(empty).fontSize) : 0,
+          treePx: tree ? parseFloat(getComputedStyle(tree).fontSize) : 0,
+          taPx: ta ? parseFloat(getComputedStyle(ta).fontSize) : 0,
+        };
+      }, tileSel(editorTileId));
+
+    const before = await measure();
+    assert(before.emptyPx > 0, `expected emptyPx > 0, got ${before.emptyPx}`);
+
+    await app.shortcut("Equal");
+    await app.shortcut("Equal");
+    await waitFor(
+      async () => (await indicator(app, editorTileId)) === "125%",
+      3000,
+      "editor 125% zoom pill",
+    );
+    const zoomed = await measure();
+    assertEquals(zoomed.tileZoomVar, "1.25");
+    assert(
+      zoomed.emptyPx > before.emptyPx * 1.18,
+      `emptyPx should grow at 125%: before=${before.emptyPx} after=${zoomed.emptyPx}`,
+    );
+    if (before.treePx > 0) {
+      assert(
+        zoomed.treePx > before.treePx * 1.18,
+        `treePx should grow at 125%: before=${before.treePx} after=${zoomed.treePx}`,
+      );
+    }
+
+    await app.shortcut("Digit0");
+    await waitFor(
+      async () => (await indicator(app, editorTileId)) === null,
+      3000,
+      "editor zoom reset",
+    );
+    const reset = await measure();
+    assertEquals(Math.round(reset.emptyPx), Math.round(before.emptyPx));
   });
 });

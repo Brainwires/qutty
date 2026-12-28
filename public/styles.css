@@ -14065,7 +14065,7 @@ textarea.agent-input::placeholder {
   min-height: 0;
   background: var(--tile);
   color: var(--text);
-  font-size: calc(12px * var(--ui-scale));
+  font-size: calc(12px * var(--ui-scale) * var(--tile-zoom, 1));
 }
 .editor-toolbar {
   display: flex;
@@ -14164,7 +14164,7 @@ textarea.agent-input::placeholder {
   display: flex;
 }
 .editor-sidebar {
-  width: min(calc(210px * var(--ui-scale)), 36%);
+  width: min(calc(210px * var(--ui-scale) * var(--tile-zoom, 1)), 42%);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -14185,13 +14185,13 @@ textarea.agent-input::placeholder {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: calc(11px * var(--ui-scale))/1.3 var(--mono);
+  font: calc(11px * var(--ui-scale) * var(--tile-zoom, 1))/1.3 var(--mono);
   color: var(--text-2);
 }
 .editor-sidebar-err {
   padding: 6px 8px;
   color: var(--red);
-  font-size: calc(11px * var(--ui-scale));
+  font-size: calc(11px * var(--ui-scale) * var(--tile-zoom, 1));
 }
 .editor-tree {
   flex: 1;
@@ -14211,7 +14211,7 @@ textarea.agent-input::placeholder {
   border: 0;
   background: transparent;
   color: var(--text-2);
-  font: calc(11.5px * var(--ui-scale))/1.4 var(--mono);
+  font: calc(11.5px * var(--ui-scale) * var(--tile-zoom, 1))/1.4 var(--mono);
   text-align: left;
   cursor: pointer;
 }
@@ -14235,12 +14235,13 @@ textarea.agent-input::placeholder {
 .editor-empty {
   padding: 32px 24px;
   color: var(--text-2);
-  max-width: 520px;
+  font-size: calc(12.5px * var(--ui-scale) * var(--tile-zoom, 1));
+  max-width: calc(520px * var(--tile-zoom, 1));
 }
 .editor-empty-sub {
   margin-top: 8px;
   color: var(--text-3);
-  font-size: calc(11.5px * var(--ui-scale));
+  font-size: calc(11.5px * var(--ui-scale) * var(--tile-zoom, 1));
 }
 .editor-code-wrap {
   flex: 1;
@@ -14519,7 +14520,7 @@ textarea.agent-input::placeholder {
   padding: 3px 10px;
   border-top: 1px solid var(--line);
   color: var(--text-3);
-  font: calc(11px * var(--ui-scale))/1.4 var(--mono);
+  font: calc(11px * var(--ui-scale) * var(--tile-zoom, 1))/1.4 var(--mono);
 }
 .editor-status-btn {
   appearance: none;
@@ -14554,7 +14555,7 @@ textarea.agent-input::placeholder {
   border-radius: 5px 5px 0 0;
   background: transparent;
   color: var(--text-2);
-  font: calc(11.5px * var(--ui-scale))/1.4 var(--sans);
+  font: calc(11.5px * var(--ui-scale) * var(--tile-zoom, 1))/1.4 var(--sans);
 }
 .editor-tab.is-active {
   border-color: var(--line);
@@ -14582,7 +14583,7 @@ textarea.agent-input::placeholder {
   color: var(--text-3);
   padding: 2px 6px 2px 2px;
   cursor: pointer;
-  font-size: calc(13px * var(--ui-scale));
+  font-size: calc(13px * var(--ui-scale) * var(--tile-zoom, 1));
 }
 .editor-tab-close:hover {
   color: var(--text);
