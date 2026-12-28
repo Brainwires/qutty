@@ -14234,7 +14234,7 @@ textarea.agent-input::placeholder {
   text-align: right;
   color: var(--text-3);
   border-right: 1px solid var(--line);
-  font: calc(12.5px * var(--ui-scale))/1.5 var(--mono);
+  font: calc(12.5px * var(--ui-scale) * var(--tile-zoom, 1))/1.5 var(--mono);
   user-select: none;
 }
 .editor-textarea {
@@ -14247,7 +14247,7 @@ textarea.agent-input::placeholder {
   resize: none;
   background: transparent;
   color: var(--text);
-  font: calc(12.5px * var(--ui-scale))/1.5 var(--mono);
+  font: calc(12.5px * var(--ui-scale) * var(--tile-zoom, 1))/1.5 var(--mono);
   tab-size: 2;
   white-space: pre;
 }
@@ -14265,7 +14265,7 @@ textarea.agent-input::placeholder {
   overflow: auto;
   padding: 14px 18px;
   line-height: 1.6;
-  font-size: calc(13.5px * var(--ui-scale));
+  font-size: calc(13.5px * var(--ui-scale) * var(--tile-zoom, 1));
   color: var(--text);
 }
 .editor-md-preview h1,
@@ -14280,7 +14280,7 @@ textarea.agent-input::placeholder {
   background: var(--ink);
   overflow-x: auto;
   font-family: var(--mono);
-  font-size: calc(12px * var(--ui-scale));
+  font-size: calc(12px * var(--ui-scale) * var(--tile-zoom, 1));
 }
 .editor-md-preview code {
   font-family: var(--mono);
@@ -14342,7 +14342,7 @@ textarea.agent-input::placeholder {
   min-height: 0;
   overflow: auto;
   padding: 8px 10px;
-  font: calc(12px * var(--ui-scale))/1.6 var(--mono);
+  font: calc(12px * var(--ui-scale) * var(--tile-zoom, 1))/1.6 var(--mono);
 }
 .editor-hex-row {
   display: flex;
@@ -14476,7 +14476,7 @@ textarea.agent-input::placeholder {
   height: 100%;
   margin: 0;
   padding: 10px 12px;
-  font: calc(12.5px * var(--ui-scale))/1.5 var(--mono);
+  font: calc(12.5px * var(--ui-scale) * var(--tile-zoom, 1))/1.5 var(--mono);
   tab-size: 2;
   white-space: pre;
   overflow: auto;
@@ -14612,7 +14612,7 @@ textarea.agent-input::placeholder {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--bg);
-  font: calc(11.5px * var(--ui-scale))/1.45 var(--mono);
+  font: calc(11.5px * var(--ui-scale) * var(--tile-zoom, 1))/1.45 var(--mono);
 }
 .editor-ai-diff-line {
   display: flex;
@@ -14815,7 +14815,7 @@ textarea.agent-input::placeholder {
   min-width: 42px;
   padding: 10px 8px 10px 6px;
   text-align: right;
-  font: calc(12.5px * var(--ui-scale, 1))/1.5 var(--mono);
+  font: calc(12.5px * var(--ui-scale, 1) * var(--tile-zoom, 1))/1.5 var(--mono);
   color: var(--text-3);
   background: var(--bg-2, var(--bg));
   border-right: 1px solid var(--line);

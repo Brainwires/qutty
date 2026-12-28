@@ -324,3 +324,70 @@ Deno.test("keys: ⌘= / ⌘- / ⌘0 zoom the focused tile; a web tile's page by 
     { scope: "workspace", cmd: { kind: "zoomReset" } },
   );
 });
+
+Deno.test("editor tile: zoom state, TileCluster --tile-zoom wiring, and CSS content scaling", async () => {
+  let s = workspace();
+  s = {
+    ...s,
+    terminals: [
+      ...s.terminals,
+      {
+        id: "e1",
+        title: "Editor",
+        createdAt: 4,
+        lastUsedAt: 0,
+        exited: false,
+        exitCode: null,
+        activity: false,
+        editor: { path: "/tmp/demo.ts" },
+      },
+    ],
+  };
+  s = reduce(s, { type: "zoomTile", id: "e1", dir: 1 });
+  s = reduce(s, { type: "zoomTile", id: "e1", dir: 1 });
+  assertEquals(zoomOf(s, "e1"), 1.25);
+  assertEquals(
+    effectiveTileZoom(s.terminals.find((t) => t.id === "e1")!, s.settings),
+    1.25,
+  );
+  s = reduce(s, { type: "zoomTile", id: "e1", dir: -1 });
+  assertEquals(zoomOf(s, "e1"), 1.1);
+  s = reduce(s, { type: "resetTileZoom", id: "e1" });
+  assertEquals(zoomOf(s, "e1"), undefined);
+
+  // TileCluster must not clamp editor tile zoom to 1.
+  const cluster = await Deno.readTextFile(
+    new URL("../app/tile-cluster.tsx", import.meta.url),
+  );
+  const zoomDecl = cluster.match(
+    /const zoom =[\s\S]*?props\.zoomOf\?\.\(entry\)/,
+  );
+  assert(zoomDecl, "expected zoom declaration in app/tile-cluster.tsx");
+  assert(
+    !/\beditor\b/.test(zoomDecl[0]),
+    "editor tiles must inherit props.zoomOf(entry) instead of being pinned to 1",
+  );
+
+  // Editor content font rules must scale with --tile-zoom so Cmd+=/Cmd+-/Cmd+0 take effect.
+  const css = await Deno.readTextFile(
+    new URL("../public/styles.css", import.meta.url),
+  );
+  for (
+    const selector of [
+      ".editor-gutter",
+      ".editor-textarea",
+      ".editor-md-preview",
+      ".editor-hex-grid",
+      ".editor-textarea.is-highlighted",
+      ".editor-mb-gutter",
+    ]
+  ) {
+    const idx = css.indexOf(`${selector} {`);
+    assert(idx !== -1, `expected CSS rule for ${selector}`);
+    const block = css.slice(idx, css.indexOf("}", idx) + 1);
+    assert(
+      block.includes("var(--tile-zoom, 1)"),
+      `${selector} must multiply its font size by var(--tile-zoom, 1)`,
+    );
+  }
+});
