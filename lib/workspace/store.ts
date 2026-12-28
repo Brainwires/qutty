@@ -218,6 +218,15 @@ export type BarPosition = "top" | "bottom" | "left" | "right";
 /** How the bar orders its chips. */
 export type BarOrder = "mru" | "created";
 /**
+ * How a horizontal switcher bar handles many tabs:
+ * - `shrink` (default, Chrome / Edge): tabs narrow proportionally to keep all tabs visible without
+ *   scrolling (falling back to scroll + `+N` only past the minimum icon-width floor).
+ * - `scroll`: tabs keep their natural width in a horizontally scrollable strip with a `+N` menu.
+ */
+export type BarOverflow = "shrink" | "scroll";
+/** Every bar overflow mode, in the order the settings panel lists them. */
+export const BAR_OVERFLOWS: readonly BarOverflow[] = ["shrink", "scroll"];
+/**
  * What happens to the terminals in non-focused tiles: `resize` fits each one to its own tile
  * (its PTY is resized with it); `scale` keeps every terminal at the focused tile's size and shows
  * the inactive ones scaled down, so a focus change never resizes a PTY.
@@ -403,6 +412,7 @@ export interface Settings extends FontSettings {
   layout: LayoutOptions;
   barPosition: BarPosition;
   barOrder: BarOrder;
+  barOverflow: BarOverflow;
   /** Resize or scale the terminals in non-focused tiles. */
   inactiveTiles: InactiveTiles;
   /**
@@ -706,6 +716,7 @@ export type WorkspaceAction =
   | { type: "setBarPosition"; position: BarPosition }
   | { type: "cycleBarPosition" }
   | { type: "setBarOrder"; order: BarOrder }
+  | { type: "setBarOverflow"; overflow: BarOverflow }
   | { type: "setInactiveTiles"; mode: InactiveTiles }
   /** Settings → Layout: whether the focused tile moves to the main slot. */
   | { type: "setFocusToMain"; on: boolean }
@@ -768,6 +779,7 @@ export const DEFAULT_SETTINGS: Settings = {
   layout: { ...DEFAULT_LAYOUT_OPTIONS },
   barPosition: "top",
   barOrder: "created",
+  barOverflow: "shrink",
   inactiveTiles: "resize",
   focusToMain: true,
   theme: DEFAULT_THEME_ID,
@@ -945,6 +957,9 @@ export function sanitizeSettings(
   }
   if (r.barOrder === "mru" || r.barOrder === "created") {
     out.barOrder = r.barOrder;
+  }
+  if (r.barOverflow === "shrink" || r.barOverflow === "scroll") {
+    out.barOverflow = r.barOverflow;
   }
   if (INACTIVE_TILE_MODES.includes(r.inactiveTiles as InactiveTiles)) {
     out.inactiveTiles = r.inactiveTiles as InactiveTiles;
@@ -2245,6 +2260,15 @@ function reduceCore(
       return {
         ...state,
         settings: { ...state.settings, barOrder: action.order },
+      };
+    case "setBarOverflow":
+      if (
+        state.settings.barOverflow === action.overflow ||
+        !BAR_OVERFLOWS.includes(action.overflow)
+      ) return state;
+      return {
+        ...state,
+        settings: { ...state.settings, barOverflow: action.overflow },
       };
     case "setInactiveTiles":
       if (

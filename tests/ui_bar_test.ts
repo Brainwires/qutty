@@ -3,6 +3,7 @@ import { computeLayout, DEFAULT_LAYOUT_OPTIONS } from "../lib/layout/mod.ts";
 import {
   barChips,
   chipScrollTarget,
+  computeTabShrinkLayout,
   splitChips,
   visibleIdSet,
 } from "../lib/workspace/bar.ts";
@@ -132,4 +133,55 @@ Deno.test("chip strip: where to scroll to show the focused chip, as an absolute 
   // A chip wider than the strip shows its start; targets stay inside the strip's range.
   assertEquals(chipScrollTarget({ start: 900, end: 1500 }, strip), 900);
   assertEquals(chipScrollTarget({ start: 1500, end: 1700 }, strip), 1200);
+});
+
+Deno.test("computeTabShrinkLayout: Chrome/Edge progressive shrink and density tiers", () => {
+  assertEquals(
+    computeTabShrinkLayout({ stripWidth: 1000, unpinnedCount: 3 }),
+    { tabWidth: 220, shrinking: false, density: "normal" },
+  );
+
+  const compact = computeTabShrinkLayout({
+    stripWidth: 900,
+    unpinnedCount: 10,
+    totalGapWidth: 36,
+  });
+  assertEquals(compact.shrinking, true);
+  assertEquals(compact.density, "compact");
+  assertEquals(compact.tabWidth, 86.4);
+
+  const icon = computeTabShrinkLayout({
+    stripWidth: 900,
+    unpinnedCount: 18,
+    fixedWidth: 40,
+    totalGapWidth: 68,
+  });
+  assertEquals(icon.shrinking, true);
+  assertEquals(icon.density, "icon");
+  assertEquals(icon.tabWidth, 44);
+
+  const clamped = computeTabShrinkLayout({
+    stripWidth: 600,
+    unpinnedCount: 40,
+    totalGapWidth: 156,
+  });
+  assertEquals(clamped, { tabWidth: 32, shrinking: true, density: "icon" });
+
+  const scaled = computeTabShrinkLayout({
+    stripWidth: 1200,
+    unpinnedCount: 10,
+    uiScale: 1.25,
+  });
+  assertEquals(scaled.tabWidth, 120);
+  assertEquals(scaled.density, "compact");
+  assertEquals(scaled.shrinking, true);
+
+  assertEquals(
+    computeTabShrinkLayout({ stripWidth: 0, unpinnedCount: 5 }),
+    { tabWidth: 220, shrinking: false, density: "normal" },
+  );
+  assertEquals(
+    computeTabShrinkLayout({ stripWidth: 900, unpinnedCount: 0 }),
+    { tabWidth: 220, shrinking: false, density: "normal" },
+  );
 });

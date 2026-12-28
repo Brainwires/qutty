@@ -29,6 +29,8 @@ import {
   type BarChip,
   barChips,
   chipScrollTarget,
+  computeTabShrinkLayout,
+  type TabShrinkDensity,
 } from "../lib/workspace/bar.ts";
 import {
   formatRssMb,
@@ -333,12 +335,15 @@ export function SwitcherBar(props: SwitcherBarProps) {
   /** Where each chip was laid out at the last render (see the FLIP effect). */
   const prevRects = useRef(new Map<string, ChipPos>());
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+  const [tabDensity, setTabDensity] = useState<TabShrinkDensity>("normal");
   const [menu, setMenu] = useState<"none" | "more" | "pattern" | "launch">(
     "none",
   );
   // The bar's own menus (the launch menu registers itself) drop over the tiles.
   useHtmlOverlay(menu === "more" || menu === "pattern");
   const vertical = props.position === "left" || props.position === "right";
+  const barOverflow = props.state.settings.barOverflow;
+  const shrinkTabs = !vertical && barOverflow === "shrink";
   const chips = barChips(props.state, props.visibleIds);
   const ids = chips.map((c) => c.id);
   const byId = new Map<string, TerminalEntry>(
@@ -734,6 +739,41 @@ export function SwitcherBar(props: SwitcherBarProps) {
     const measure = () => {
       frame = 0;
       revealFocused();
+      if (shrinkTabs) {
+        const rawScale = parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue(
+            "--ui-scale",
+          ),
+        );
+        const uiScale = Number.isFinite(rawScale) && rawScale > 0
+          ? rawScale
+          : 1;
+        let unpinnedCount = 0;
+        let fixedWidth = 0;
+        for (const el of chipEls.current.values()) {
+          if (el.getAttribute("data-pinned") === "true") {
+            fixedWidth += el.offsetWidth;
+          } else {
+            unpinnedCount++;
+          }
+        }
+        const labels = list.querySelectorAll<HTMLElement>(
+          "[data-testid=chip-group-label]",
+        );
+        for (const label of labels) fixedWidth += label.offsetWidth + 8;
+        const totalItems = chipEls.current.size + labels.length;
+        const totalGapWidth = Math.max(0, totalItems - 1) * 4 * uiScale;
+        const nextDensity = computeTabShrinkLayout({
+          stripWidth: list.clientWidth,
+          unpinnedCount,
+          fixedWidth,
+          totalGapWidth,
+          uiScale,
+        }).density;
+        setTabDensity((cur) => (cur === nextDensity ? cur : nextDensity));
+      } else {
+        setTabDensity((cur) => (cur === "normal" ? cur : "normal"));
+      }
       const box = list.getBoundingClientRect();
       const hidden: string[] = [];
       for (const id of ids) {
@@ -813,7 +853,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
       list.removeEventListener("pointerdown", userScroll);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [orderKey, vertical]);
+  }, [orderKey, vertical, shrinkTabs]);
 
   // Close menus on Escape or an outside click.
   useEffect(() => {
@@ -1078,6 +1118,7 @@ export function SwitcherBar(props: SwitcherBarProps) {
         : undefined}
       aria-label="Terminals"
       data-testid="bar"
+      data-bar-overflow={barOverflow}
       data-part="bar"
       data-position={props.position}
       data-private={props.privateWindow ? "true" : undefined}
@@ -1369,9 +1410,10 @@ export function SwitcherBar(props: SwitcherBarProps) {
         </button>
       </div>
       <div
-        class="chips"
+        class={`chips${shrinkTabs ? " is-shrink" : ""}`}
         data-testid="chips"
         data-part="chips"
+        data-tab-density={shrinkTabs ? tabDensity : undefined}
         ref={listRef}
         onWheel={(e) => {
           const list = listRef.current;

@@ -32,8 +32,10 @@ import {
 import { type KeyPlatform, shortcutDocs } from "../lib/workspace/keys.ts";
 import { appIconPlace } from "../lib/os-labels.ts";
 import {
+  BAR_OVERFLOWS,
   BAR_POSITIONS,
   type BarOrder,
+  type BarOverflow,
   type BarPosition,
   CHAT_TEXT_SIZES,
   type ChatTextSize,
@@ -141,6 +143,7 @@ export interface SettingsPanelProps {
   onDefaultView(view: ViewMode): void;
   onBarPosition(position: BarPosition): void;
   onBarOrder(order: BarOrder): void;
+  onBarOverflow(overflow: BarOverflow): void;
   onInactiveTiles(mode: InactiveTiles): void;
   /** Settings → Layout: whether the focused tile moves to the main spot. */
   onFocusToMain(on: boolean): void;
@@ -574,6 +577,30 @@ export function SettingsPanel(props: SettingsPanelProps) {
                 </button>
               ))}
             </div>
+          </div>
+          <div class="field">
+            <span class="field-label">Tab sizing</span>
+            <div class="segmented" role="radiogroup" aria-label="Tab sizing">
+              {BAR_OVERFLOWS.map((o) => (
+                <button
+                  type="button"
+                  key={o}
+                  role="radio"
+                  aria-checked={o === settings.barOverflow}
+                  class={o === settings.barOverflow ? "is-active" : ""}
+                  data-testid="setting-bar-overflow"
+                  data-value={o}
+                  onClick={() => props.onBarOverflow(o)}
+                >
+                  {o === "shrink" ? "shrink (Chrome)" : "scroll"}
+                </button>
+              ))}
+            </div>
+            <span class="field-hint">
+              Shrink narrows tabs to fit the bar without scrolling (like Chrome
+              &amp; Edge); Scroll keeps full-width tabs in a scrollable strip
+              with a +N menu.
+            </span>
           </div>
         </SettingsGroup>
         <SettingsGroup title="Keyboard shortcuts" testid="shortcuts-section">

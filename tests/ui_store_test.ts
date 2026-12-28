@@ -212,7 +212,27 @@ Deno.test("settings sanitise untrusted input and round-trip through storage", ()
   assertEquals(junk.layout.pattern, "grid");
   assertEquals(junk.barPosition, "top");
   assertEquals(junk.barOrder, "mru");
+  assertEquals(junk.barOverflow, "shrink");
+  assertEquals(
+    sanitizeSettings({ barOverflow: "scroll" }).barOverflow,
+    "scroll",
+  );
+  assertEquals(
+    sanitizeSettings({ barOverflow: "bogus" }).barOverflow,
+    "shrink",
+  );
   assertEquals(sanitizeSettings(null), DEFAULT_SETTINGS);
+
+  let barState = initialState();
+  assertEquals(barState.settings.barOverflow, "shrink");
+  barState = reduce(barState, { type: "setBarOverflow", overflow: "scroll" });
+  assertEquals(barState.settings.barOverflow, "scroll");
+  assertStrictEquals(
+    reduce(barState, { type: "setBarOverflow", overflow: "scroll" }),
+    barState,
+  );
+  barState = reduce(barState, { type: "setBarOverflow", overflow: "shrink" });
+  assertEquals(barState.settings.barOverflow, "shrink");
 
   const { mem, storage } = memoryStorage();
   assertEquals(loadSettings(storage), null);

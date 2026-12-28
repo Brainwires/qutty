@@ -8243,6 +8243,8 @@ function WorkspaceView() {
           onBarPosition={(position) =>
             run({ type: "setBarPosition", position })}
           onBarOrder={(order) => run({ type: "setBarOrder", order })}
+          onBarOverflow={(overflow) =>
+            run({ type: "setBarOverflow", overflow })}
           onInactiveTiles={(mode) => run({ type: "setInactiveTiles", mode })}
           onFocusToMain={(on) => run({ type: "setFocusToMain", on })}
           onActivity={(patch) => run({ type: "setActivity", patch })}
