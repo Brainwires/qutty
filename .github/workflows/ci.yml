@@ -430,7 +430,7 @@ jobs:
           # Pre-install the pinned Denext runtime into the throwaway cache first so cold-cache
           # channel refresh (rank 6) cannot race with the toolchain download (rank 3).
           TMPHOME="$(mktemp -d)"
-          HOME="$TMPHOME" deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli runtime install
+          HOME="$TMPHOME" deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli runtime path >/dev/null
           ( HOME="$TMPHOME" QUTTY_PTY_SELFTEST=webtrap run > "$LOG" 2>&1 ) &
           pid=$!
           for _ in $(seq 900); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
@@ -597,7 +597,7 @@ jobs:
             if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a -s "-screen 0 1280x900x24" deno task desktop; else deno task desktop; fi
           }
           TMPHOME="$(mktemp -d)"
-          HOME="$TMPHOME" deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli runtime install
+          HOME="$TMPHOME" deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli runtime path >/dev/null
           ( HOME="$TMPHOME" QUTTY_PTY_SELFTEST=webview run > "$LOG" 2>&1 ) &
           pid=$!
           for _ in $(seq 300); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
