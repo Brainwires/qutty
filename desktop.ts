@@ -37,7 +37,9 @@ import {
   dockReopenWindow,
   forgetEndedWorkspaces,
   reopenLastSession,
+  revealStartupWindow,
   shareRuntimeWindows,
+  type StartupWindowRef,
 } from "./desktop/windows.ts";
 import { startupKeeper } from "./desktop/layouts.ts";
 import { trayIcons, trayMenu, trayMode } from "./desktop/tray.ts";
@@ -121,12 +123,25 @@ const app = await runDesktop({
 if (!app.sidecarChild) {
   // Settings → Startup (desktop/layouts.ts): restore the windows open at the last quit (each with
   // all of its saved tabs), or open a saved layout / one empty window in the first window instead.
+  // The main window starts hidden (`show: false` in denext.config.ts) with fallback defaultWidth /
+  // defaultHeight so Denext restores its saved bounds and we apply any restored maximized state
+  // BEFORE showing it — eliminating the visible normal-size -> maximize jump at launch.
+  const mainWin = (app.windows.byKey("main") ?? app.windows.list()[0]) as
+    | StartupWindowRef
+    | undefined;
   void startupKeeper().decide(app.windows.lastSession().map((w) => w.key))
     .then((action) => {
+      const shouldMax = (action.kind === "layout" &&
+        action.layout.window.maximized === true) ||
+        (action.kind === "restore" && startupKeeper().peekMaximized("main"));
+      revealStartupWindow(mainWin, { maximize: shouldMax });
       if (action.kind === "restore") {
         reopenLastSession(app.windows, startupKeeper().reopenTargets());
       }
-    }, (err) => console.error("startup: could not restore the session", err));
+    }, (err) => {
+      console.error("startup: could not restore the session", err);
+      revealStartupWindow(mainWin);
+    });
   forgetEndedWorkspaces(workspaces, app.windows);
 
   shareRuntimeWindows(app.windows);

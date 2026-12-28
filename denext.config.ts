@@ -90,10 +90,17 @@ export default {
       // WebKitGTK 4.1 and GTK 3, and nothing else Qutty loads on Linux comes from the host but
       // libc (the libc FFI; the voice library is not built for Linux).
     },
-    // The first window. There is no window background-colour option in the config schema; the
-    // page's own CSS paints the dark background.
-    // Its key is the first workspace's id, so its frame comes back too.
-    window: { width: 1600, height: 1000, title: "Qutty", key: "main" },
+    // The first window starts hidden (`show: false`) with fallback `defaultWidth`/`defaultHeight`
+    // (NOT explicit `width`/`height`, which would override Denext's saved bounds & maximized state
+    // in `windows.json`). `desktop.ts` applies any restored maximized state while still hidden and
+    // then calls `show()`, so maximized launches appear at their final size with zero flash.
+    window: {
+      defaultWidth: 1600,
+      defaultHeight: 1000,
+      title: "Qutty",
+      key: "main",
+      show: false,
+    },
     // The Window menu: Reopen Closed Window (a submenu of the closed workspace windows by title,
     // most recent first; the first keeps Cmd+Shift+T) and the open windows. Denext serves these
     // items with no window open. An ended workspace's key is forgotten (desktop/windows.ts), so it

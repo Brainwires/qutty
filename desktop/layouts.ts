@@ -203,17 +203,32 @@ export class StartupKeeper {
   }
 
   /**
-   * Saved open workspace windows to reopen on startup under `"restore"` (beyond whatever Denext's
-   * `windows.lastSession()` already lists). Each carries its saved browser profile query if any.
+   * Whether the saved relaunch snapshot for workspace `id` was maximized (non-destructive peek,
+   * used by `desktop.ts` to maximize the hidden startup window before calling `show()`).
    */
-  reopenTargets(): { key: string; url: string }[] {
+  peekMaximized(id: string): boolean {
+    if (this.#action.kind !== "restore") return false;
+    const snap = this.#pending.get(id)?.snapshot;
+    return typeof snap === "object" && snap !== null &&
+      (snap as { maximized?: unknown }).maximized === true;
+  }
+
+  /**
+   * Saved open workspace windows to reopen on startup under `"restore"` (beyond whatever Denext's
+   * `windows.lastSession()` already lists). Each carries its saved browser profile query and
+   * maximized flag if any.
+   */
+  reopenTargets(): { key: string; url: string; maximized?: boolean }[] {
     if (this.#action.kind !== "restore") return [];
-    const out: { key: string; url: string }[] = [];
+    const out: { key: string; url: string; maximized?: boolean }[] = [];
     for (const w of this.#pending.values()) {
       const profile = snapshotBrowserProfile(w.snapshot);
+      const maximized = typeof w.snapshot === "object" && w.snapshot !== null &&
+        (w.snapshot as { maximized?: unknown }).maximized === true;
       out.push({
         key: w.id,
         url: `/${withProfileQuery("", profile)}`,
+        ...(maximized ? { maximized: true } : {}),
       });
     }
     return out;
