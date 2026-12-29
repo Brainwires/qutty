@@ -58,8 +58,30 @@ import {
 } from "../lib/companion/swarm.ts";
 import { instantiateSwarmTemplate } from "../lib/companion/swarm-templates.ts";
 import { buildSwarmSystemPrompt } from "../lib/companion/swarm-prompt.ts";
+import {
+  acquireResourceLease,
+  DEFAULT_RESOURCE_POOLS,
+  endorseHeadcountRequest,
+  evaluateOrgPolicy,
+  type HeadcountRequest,
+  pruneExpiredLeases,
+  releaseResourceLease,
+  resolveHeadcountRequest,
+  type ResourceLease,
+  submitHeadcountRequest,
+  type SwarmActionCheckInput,
+} from "../lib/companion/swarm-governance.ts";
+import {
+  buildSwarmJevContext,
+  evaluateSwarmBoundaryWithJev,
+  HttpJevDecisionModel,
+  type JevDecisionModel,
+  type SwarmJevMember,
+} from "../lib/companion/jev-gate.ts";
+import { checkApiKey } from "../lib/secrets/api-keys.ts";
 import type {
   HubCore,
+  SwarmActionCheckResult,
   SwarmHubBridge,
   SwarmPeerInfo,
 } from "../lib/hub/core.ts";
@@ -70,6 +92,8 @@ const encoder = new TextEncoder();
 
 export const SWARM_CONFIG_FILE = "swarm-config.json";
 export const SWARM_AUDIT_FILE = "swarm-audit.jsonl";
+export const SWARM_HEADCOUNT_FILE = "swarm-headcount.json";
+export const TYPESAFE_API_KEY_SECRET = "typesafe-api-key";
 const MAX_MESSAGES = 200;
 const MAX_AUDIT = 200;
 
@@ -170,6 +194,14 @@ export interface SwarmHostOptions {
   toolsForMember?: (memberId: string) => CompanionTools;
   /** Anthropic API key reader from the Hub keychain. */
   anthropicKey?: () => Promise<string | null>;
+  /** OS keychain secret store (e.g. `ctx.secureStore`) for `typesafe-api-key`. */
+  secrets?: {
+    get(k: string): Promise<string | null | undefined>;
+    set(k: string, v: string): Promise<void>;
+    delete(k: string): Promise<void>;
+  };
+  /** Optional injected Jev System One decision model (for deterministic tests). */
+  jevModel?: JevDecisionModel;
   /** Custom brain factory (for unit tests). */
   createBrain?: (cfg: SwarmBrainConfig) => BrainAdapter;
   /**
@@ -205,6 +237,54 @@ function parseSwarmAuditLines(text: string): SwarmAuditEvent[] {
   return out.slice(-MAX_AUDIT);
 }
 
+function parseHeadcountRequests(raw: unknown): HeadcountRequest[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HeadcountRequest[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const r = item as Partial<HeadcountRequest>;
+    if (
+      typeof r.id === "string" &&
+      typeof r.requestedById === "string" &&
+      r.proposal && typeof r.proposal === "object" &&
+      typeof r.status === "string"
+    ) {
+      out.push(r as HeadcountRequest);
+    }
+  }
+  return out.slice(-200);
+}
+
+function readEnvTypesafeKey(): string | null {
+  try {
+    const val = Deno.env.get("TYPESAFE_API_KEY")?.trim();
+    return val ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function toJevMember(m: SwarmMember): SwarmJevMember {
+  return {
+    id: m.id,
+    name: m.name,
+    roleTitle: m.roleTitle,
+    department: m.department,
+    charter: m.charter,
+    reportsTo: m.reportsTo,
+    status: m.status,
+    ...(m.responsibility?.repoScopes
+      ? { repoScopes: m.responsibility.repoScopes }
+      : {}),
+    ...(m.responsibility?.capabilities
+      ? { capabilities: m.responsibility.capabilities }
+      : {}),
+    ...(m.responsibility?.retainedDuties
+      ? { retainedDuties: m.responsibility.retainedDuties }
+      : {}),
+  };
+}
+
 /**
  * Desktop host managing a company of mixed-harness companions, their dedicated Hub endpoints,
  * persistent org-chart configuration, audit trail, message feed, and wake-word sync.
@@ -216,6 +296,8 @@ export class SwarmHost {
   #states = new Map<string, SwarmMemberRuntimeState>();
   #messages: SwarmMessage[] = [];
   #audit: SwarmAuditEvent[] = [];
+  #headcountRequests: HeadcountRequest[] = [];
+  #resourceLeases: ResourceLease[] = [];
   #msgSeq = 0;
   #started = false;
   #bridge: SwarmHubBridge;
@@ -249,6 +331,13 @@ export class SwarmHost {
       if (rawAudit) {
         this.#audit = parseSwarmAuditLines(rawAudit);
       }
+      const hcPath = joinLike(this.#opts.appSupportDir, SWARM_HEADCOUNT_FILE);
+      const rawHc = await Deno.readTextFile(hcPath).catch(() => "");
+      if (rawHc) {
+        try {
+          this.#headcountRequests = parseHeadcountRequests(JSON.parse(rawHc));
+        } catch { /* ignore malformed headcount file */ }
+      }
     }
     this.#reconcileHosts(false);
     this.#syncWakeConfig();
@@ -279,11 +368,14 @@ export class SwarmHost {
         ? { ...cur, unreadCount }
         : { memberId: m.id, status: "offline", unreadCount };
     }
+    this.#resourceLeases = pruneExpiredLeases(this.#resourceLeases);
     return {
       config: structuredClone(this.#config),
       runtime,
       messages: [...this.#messages],
       audit: [...this.#audit],
+      headcountRequests: structuredClone(this.#headcountRequests),
+      resourceLeases: this.#resourceLeases.map((l) => ({ ...l })),
     };
   }
 
@@ -314,7 +406,10 @@ export class SwarmHost {
   ): SwarmSnapshot {
     const next = instantiateSwarmTemplate(templateId, opts);
     this.#config = next;
+    this.#headcountRequests = [];
+    this.#resourceLeases = [];
     this.#persistConfig();
+    this.#persistHeadcount();
     this.#recordAudit({
       id: `audit-${Date.now()}-${++this.#msgSeq}`,
       at: Date.now(),
@@ -547,6 +642,418 @@ export class SwarmHost {
     return snap;
   }
 
+  // --- Phase 2: Headcount workflow, Resource Semaphores, Action Policy & Jev Governance --------
+
+  /** Submit a chain-of-command staffing proposal up `reportsTo` toward the Leader. */
+  requestHeadcount(
+    requesterId: string,
+    proposal: HireSwarmMemberInput,
+    justification: string,
+  ): {
+    ok: boolean;
+    request?: HeadcountRequest;
+    error?: string;
+    snapshot: SwarmSnapshot;
+  } {
+    const res = submitHeadcountRequest(
+      this.#config,
+      this.#headcountRequests,
+      requesterId,
+      proposal,
+      justification,
+    );
+    this.#recordAudit(res.audit);
+    if (!res.ok) {
+      return { ok: false, error: res.error, snapshot: this.snapshot() };
+    }
+    this.#headcountRequests = res.requests;
+    this.#persistHeadcount();
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return { ok: true, request: res.request, snapshot: snap };
+  }
+
+  /**
+   * Review a pending headcount request:
+   * - `"endorse"`: manager on the approval chain endorses and forwards up to the next approver.
+   * - `"approve"`: User or single consented Leader approves and atomically hires with attenuated capabilities.
+   * - `"deny"`: User, Leader, or chain manager denies the proposal.
+   */
+  reviewHeadcount(
+    requestId: string,
+    action: "endorse" | "approve" | "deny",
+    opts?: { actorId?: string; reason?: string },
+  ): {
+    ok: boolean;
+    request?: HeadcountRequest;
+    member?: SwarmMember;
+    error?: string;
+    code?: string;
+    snapshot: SwarmSnapshot;
+  } {
+    if (action === "endorse") {
+      const existing = this.#headcountRequests.find((r) => r.id === requestId);
+      const endorserId = opts?.actorId ?? existing?.currentApproverId ?? "";
+      const res = endorseHeadcountRequest(
+        this.#config,
+        this.#headcountRequests,
+        requestId,
+        endorserId,
+        opts?.reason,
+      );
+      this.#recordAudit(res.audit);
+      if (!res.ok) {
+        return { ok: false, error: res.error, snapshot: this.snapshot() };
+      }
+      this.#headcountRequests = res.requests;
+      this.#persistHeadcount();
+      const snap = this.snapshot();
+      this.#opts.emit({ kind: "snapshot", snapshot: snap });
+      return { ok: true, request: res.request, snapshot: snap };
+    }
+
+    const caller = opts?.actorId && opts.actorId !== "user"
+      ? { kind: "companion" as const, companionId: opts.actorId }
+      : { kind: "user" as const };
+    const res = resolveHeadcountRequest(
+      this.#config,
+      this.#headcountRequests,
+      requestId,
+      caller,
+      action === "approve" ? "approved" : "denied",
+      opts?.reason,
+    );
+    this.#recordAudit(res.audit);
+    if (!res.ok) {
+      return {
+        ok: false,
+        code: res.code,
+        error: res.error,
+        request: res.request,
+        snapshot: this.snapshot(),
+      };
+    }
+    this.#headcountRequests = res.requests;
+    if (action === "approve") {
+      this.#config = res.config;
+      this.#persistConfig();
+      this.#reconcileHosts(true);
+      this.#syncWakeConfig();
+    }
+    this.#persistHeadcount();
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return {
+      ok: true,
+      request: res.request,
+      ...(res.member ? { member: res.member } : {}),
+      snapshot: snap,
+    };
+  }
+
+  /** Acquire a company-wide finite resource pool semaphore lease (enforces maxConcurrent & TTL). */
+  acquireResource(
+    poolId: string,
+    holderId: string,
+    purpose: string,
+  ): {
+    ok: boolean;
+    lease?: ResourceLease;
+    error?: string;
+    activeHolders?: ResourceLease[];
+    snapshot: SwarmSnapshot;
+  } {
+    const member = this.#config.members.find((m) => m.id === holderId) ??
+      resolveSwarmTarget(this.#config, holderId);
+    const holderName = member
+      ? `${member.name} (${member.roleTitle})`
+      : holderId;
+    const pools =
+      this.#config.resourcePools && this.#config.resourcePools.length > 0
+        ? this.#config.resourcePools
+        : DEFAULT_RESOURCE_POOLS;
+    const res = acquireResourceLease(pools, this.#resourceLeases, {
+      poolId,
+      holderId: member?.id ?? holderId,
+      holderName,
+      purpose,
+    });
+    this.#resourceLeases = res.leases;
+    this.#recordAudit({
+      id: `audit-${Date.now()}-${++this.#msgSeq}`,
+      at: Date.now(),
+      actor: member?.id ?? holderId,
+      actorName: holderName,
+      action: "resource-acquire",
+      targetId: res.ok ? res.lease.id : poolId,
+      targetName: res.pool?.label ?? poolId,
+      reason: purpose,
+      allowed: res.ok,
+      ...(res.ok ? {} : { error: res.error }),
+    });
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error,
+        activeHolders: res.activeHolders,
+        snapshot: snap,
+      };
+    }
+    return { ok: true, lease: res.lease, snapshot: snap };
+  }
+
+  /** Release a held finite resource pool semaphore lease by id. */
+  releaseResource(
+    leaseId: string,
+    actorId?: string,
+  ): { ok: boolean; snapshot: SwarmSnapshot } {
+    const res = releaseResourceLease(this.#resourceLeases, leaseId);
+    this.#resourceLeases = pruneExpiredLeases(res.leases);
+    if (res.released.length > 0) {
+      const first = res.released[0];
+      this.#recordAudit({
+        id: `audit-${Date.now()}-${++this.#msgSeq}`,
+        at: Date.now(),
+        actor: actorId ?? first.holderId,
+        actorName: first.holderName,
+        action: "resource-release",
+        targetId: leaseId,
+        targetName: first.poolId,
+        reason: first.purpose,
+        allowed: true,
+      });
+    }
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return { ok: res.released.length > 0, snapshot: snap };
+  }
+
+  /**
+   * 3-layer org-chart boundary check:
+   * - Layer 1: deterministic capability, retained duty, repo scope, and heavy command checks.
+   * - Layer 2: finite resource pool concurrency semaphore check.
+   * - Layer 3: embedded Jev System One semantic judgment when `jevGovernance.enabled` and key/model present.
+   */
+  async checkAction(
+    input: SwarmActionCheckInput & {
+      summary?: string;
+      userRequest?: string;
+      consultJev?: boolean;
+    },
+  ): Promise<SwarmActionCheckResult> {
+    this.#resourceLeases = pruneExpiredLeases(this.#resourceLeases);
+    const evalRes = evaluateOrgPolicy(
+      this.#config,
+      this.#resourceLeases,
+      input,
+    );
+    const actor = this.#config.members.find((m) => m.id === input.actorId) ??
+      resolveSwarmTarget(this.#config, input.actorId);
+
+    if (evalRes.decision === "deny" || evalRes.decision === "queue_resource") {
+      if (evalRes.decision === "deny") {
+        this.#recordAudit({
+          id: `audit-${Date.now()}-${++this.#msgSeq}`,
+          at: Date.now(),
+          actor: actor?.id ?? input.actorId,
+          actorName: actor
+            ? `${actor.name} (${actor.roleTitle})`
+            : input.actorId,
+          action: "policy-deny",
+          targetId: evalRes.owner?.id,
+          targetName: input.command ?? input.tool ?? input.capability,
+          reason: evalRes.reason,
+          allowed: false,
+          error: evalRes.reason,
+        });
+      }
+      return {
+        decision: evalRes.decision,
+        reason: evalRes.reason,
+        ...(evalRes.owner ? { owner: evalRes.owner } : {}),
+        ...(evalRes.poolId ? { poolId: evalRes.poolId } : {}),
+      };
+    }
+
+    const jevCfg = this.#config.jevGovernance;
+    const wantsJev = input.consultJev !== false &&
+      (jevCfg?.enabled === true || input.consultJev === true);
+    if (wantsJev && actor) {
+      let model: JevDecisionModel | undefined = this.#opts.jevModel;
+      if (!model) {
+        const apiKey = await this.#readJevKey();
+        if (apiKey) {
+          model = new HttpJevDecisionModel({
+            apiKey,
+            ...(jevCfg?.baseUrl ? { baseUrl: jevCfg.baseUrl } : {}),
+            ...(jevCfg?.model ? { model: jevCfg.model } : {}),
+          });
+        }
+      }
+      if (model) {
+        const summary = input.summary?.trim() ||
+          [input.tool, input.command, input.repoPath, input.capability]
+            .filter(Boolean)
+            .join(" ") ||
+          "Action check";
+        const ctx = buildSwarmJevContext(
+          {
+            companyName: this.#config.companyName,
+            members: this.#config.members.map(toJevMember),
+          },
+          actor.id,
+          {
+            ...(input.tool ? { tool: input.tool } : {}),
+            ...(input.command ? { command: input.command } : {}),
+            ...(input.repoPath ? { repoPath: input.repoPath } : {}),
+            ...(input.isSubAgent !== undefined
+              ? { isSubAgent: input.isSubAgent }
+              : {}),
+            summary,
+          },
+          input.userRequest,
+        );
+        try {
+          const jevRes = await evaluateSwarmBoundaryWithJev(model, ctx, {
+            forceConsult: evalRes.decision === "needs_jev" ||
+              input.consultJev === true,
+            ...(jevCfg
+              ? {
+                thresholds: {
+                  auto: jevCfg.autoThreshold,
+                  review: jevCfg.reviewThreshold,
+                },
+                model: jevCfg.model,
+              }
+              : {}),
+          });
+          if (jevRes.consulted) {
+            this.#recordAudit({
+              id: `audit-${Date.now()}-${++this.#msgSeq}`,
+              at: Date.now(),
+              actor: actor.id,
+              actorName: `${actor.name} (${actor.roleTitle})`,
+              action: "jev-judgment",
+              targetId: jevRes.redirectToId,
+              targetName: input.command ?? input.tool ?? summary.slice(0, 80),
+              reason: `[${jevRes.decision}] ${jevRes.reasons.join(" ")}`.slice(
+                0,
+                400,
+              ),
+              allowed: jevRes.decision === "allow",
+              ...(jevRes.decision !== "allow"
+                ? { error: jevRes.reasons[0] }
+                : {}),
+            });
+          }
+          const redirectMember = jevRes.redirectToId
+            ? this.#config.members.find((m) => m.id === jevRes.redirectToId)
+            : undefined;
+          const owner = redirectMember
+            ? {
+              id: redirectMember.id,
+              name: redirectMember.name,
+              roleTitle: redirectMember.roleTitle,
+            }
+            : evalRes.owner;
+          return {
+            decision: jevRes.decision,
+            reason: jevRes.reasons.join(" ") || evalRes.reason,
+            ...(owner ? { owner } : {}),
+            ...(evalRes.poolId ? { poolId: evalRes.poolId } : {}),
+            jev: {
+              consulted: jevRes.consulted,
+              decision: jevRes.decision,
+              ...(jevRes.redirectToId !== undefined
+                ? { redirectToId: jevRes.redirectToId }
+                : {}),
+              reasons: jevRes.reasons,
+              ...(jevRes.signals !== undefined
+                ? { signals: jevRes.signals }
+                : {}),
+              latencyMs: jevRes.latencyMs,
+            },
+          };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.#recordAudit({
+            id: `audit-${Date.now()}-${++this.#msgSeq}`,
+            at: Date.now(),
+            actor: actor.id,
+            actorName: `${actor.name} (${actor.roleTitle})`,
+            action: "jev-judgment",
+            targetName: input.command ?? input.tool ?? summary.slice(0, 80),
+            reason: `Jev evaluation failed: ${message}`.slice(0, 400),
+            allowed: false,
+            error: message,
+          });
+          return {
+            decision: "escalate",
+            reason:
+              `Jev semantic check failed (${message}); escalate before proceeding.`,
+            ...(evalRes.poolId ? { poolId: evalRes.poolId } : {}),
+            jev: {
+              consulted: true,
+              decision: "escalate",
+              reasons: [`Jev evaluation error: ${message}`],
+              latencyMs: 0,
+            },
+          };
+        }
+      }
+    }
+
+    return {
+      decision: evalRes.decision,
+      reason: evalRes.reason,
+      ...(evalRes.owner ? { owner: evalRes.owner } : {}),
+      ...(evalRes.poolId ? { poolId: evalRes.poolId } : {}),
+    };
+  }
+
+  /** Store or delete the TypeSafe API key in OS keychain (never returns raw key). */
+  async setJevKey(apiKey: string | null): Promise<{ hasKey: boolean }> {
+    if (apiKey === null || apiKey.trim() === "") {
+      if (this.#opts.secrets) {
+        await this.#opts.secrets.delete(TYPESAFE_API_KEY_SECRET);
+      }
+      const status = await this.hasJevKey();
+      return { hasKey: status.hasKey };
+    }
+    const clean = checkApiKey(apiKey);
+    if (!this.#opts.secrets) {
+      throw new Error("the OS keychain is not available");
+    }
+    await this.#opts.secrets.set(TYPESAFE_API_KEY_SECRET, clean);
+    return { hasKey: true };
+  }
+
+  /** Report whether a TypeSafe API key is available in OS keychain or `TYPESAFE_API_KEY` env var. */
+  async hasJevKey(): Promise<{ hasKey: boolean; fromEnv: boolean }> {
+    const stored = await this.#opts.secrets
+      ?.get(TYPESAFE_API_KEY_SECRET)
+      .catch(() => null);
+    if (stored && stored.trim() !== "") {
+      return { hasKey: true, fromEnv: false };
+    }
+    if (readEnvTypesafeKey() !== null) {
+      return { hasKey: true, fromEnv: true };
+    }
+    return { hasKey: false, fromEnv: false };
+  }
+
+  async #readJevKey(): Promise<string | null> {
+    const stored = await this.#opts.secrets
+      ?.get(TYPESAFE_API_KEY_SECRET)
+      .catch(() => null);
+    if (stored && stored.trim() !== "") {
+      return stored.trim();
+    }
+    return readEnvTypesafeKey();
+  }
+
   // --- HubCore bridge --------------------------------------------------------------------------
 
   #buildHubBridge(): SwarmHubBridge {
@@ -683,6 +1190,81 @@ export class SwarmHost {
         this.#syncWakeConfig();
         this.#opts.emit({ kind: "snapshot", snapshot: this.snapshot() });
         return Promise.resolve({ ok: true, dismissed: res.dismissed });
+      },
+      requestHeadcount: (callerCompanionId, proposal, justification) => {
+        if (!callerCompanionId) {
+          return Promise.resolve({
+            ok: false,
+            error: "Only a swarm companion may submit a headcount request.",
+          });
+        }
+        const res = this.requestHeadcount(
+          callerCompanionId,
+          proposal,
+          justification,
+        );
+        return Promise.resolve({
+          ok: res.ok,
+          ...(res.request ? { request: res.request } : {}),
+          ...(res.error ? { error: res.error } : {}),
+        });
+      },
+      reviewHeadcount: (callerCompanionId, requestId, action, reason) => {
+        if (!callerCompanionId) {
+          return Promise.resolve({
+            ok: false,
+            code: "not-leader",
+            error:
+              "Only a swarm companion may review a headcount request via MCP.",
+          });
+        }
+        const res = this.reviewHeadcount(requestId, action, {
+          actorId: callerCompanionId,
+          ...(reason ? { reason } : {}),
+        });
+        return Promise.resolve({
+          ok: res.ok,
+          ...(res.request ? { request: res.request } : {}),
+          ...(res.member ? { member: res.member } : {}),
+          ...(res.code ? { code: res.code } : {}),
+          ...(res.error ? { error: res.error } : {}),
+        });
+      },
+      checkAction: async (callerCompanionId, input) => {
+        if (!callerCompanionId) {
+          return {
+            decision: "deny",
+            reason:
+              "Only an identified swarm companion may check org policy actions.",
+          };
+        }
+        return await this.checkAction({
+          ...input,
+          actorId: callerCompanionId,
+        });
+      },
+      acquireResource: (callerCompanionId, poolId, purpose) => {
+        if (!callerCompanionId) {
+          return Promise.resolve({
+            ok: false,
+            error:
+              "Only an identified swarm companion may acquire resource pool leases.",
+          });
+        }
+        const res = this.acquireResource(poolId, callerCompanionId, purpose);
+        return Promise.resolve({
+          ok: res.ok,
+          ...(res.lease ? { lease: res.lease } : {}),
+          ...(res.error ? { error: res.error } : {}),
+          ...(res.activeHolders ? { activeHolders: res.activeHolders } : {}),
+        });
+      },
+      releaseResource: (callerCompanionId, leaseId) => {
+        const res = this.releaseResource(leaseId, callerCompanionId);
+        return Promise.resolve({
+          ok: res.ok,
+          ...(res.ok ? {} : { error: `No active lease "${leaseId}" found.` }),
+        });
       },
     };
   }
@@ -1058,6 +1640,21 @@ export class SwarmHost {
       );
     } catch (e) {
       console.error("swarm: failed to persist swarm-config.json", e);
+    }
+  }
+
+  #persistHeadcount(): void {
+    if (!this.#opts.appSupportDir) return;
+    try {
+      ensureDir(this.#opts.appSupportDir, 0o700);
+      const path = joinLike(this.#opts.appSupportDir, SWARM_HEADCOUNT_FILE);
+      writeFileAtomic(
+        path,
+        encoder.encode(JSON.stringify(this.#headcountRequests, null, 2) + "\n"),
+        0o600,
+      );
+    } catch (e) {
+      console.error("swarm: failed to persist swarm-headcount.json", e);
     }
   }
 

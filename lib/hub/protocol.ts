@@ -207,6 +207,12 @@ export const SWARM_TOOLS = [
   "swarm_delegate",
   "swarm_hire",
   "swarm_dismiss",
+  "swarm_request_headcount",
+  "swarm_review_headcount",
+  "swarm_check_action",
+  "swarm_resource_acquire",
+  "swarm_resource_release",
+  "swarm_request_service",
 ] as const;
 
 /** The tools only the companion may call: they act on other tiles (and drive web tiles). */

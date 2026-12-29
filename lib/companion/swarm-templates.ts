@@ -14,6 +14,7 @@
 
 import type { BrainEngine } from "./settings.ts";
 import { sanitizeSwarmConfig, type SwarmConfig } from "./swarm.ts";
+import type { SwarmResponsibilityPolicy } from "./swarm-governance.ts";
 
 /** Blueprint for a single companion inside a {@linkcode SwarmOrgTemplate}. */
 export interface SwarmTemplateMember {
@@ -27,6 +28,7 @@ export interface SwarmTemplateMember {
   readonly engine: BrainEngine;
   readonly model: string;
   readonly wakeAliases: readonly string[];
+  readonly responsibility?: SwarmResponsibilityPolicy;
 }
 
 /** Pre-configured company org-chart template. */
@@ -49,7 +51,7 @@ export interface RolePreset {
   readonly charter: string;
 }
 
-/** Four ready-to-launch company templates with mixed AI harnesses and human looks. */
+/** Five ready-to-launch company templates with mixed AI harnesses and human looks. */
 export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
   {
     id: "startup-exec",
@@ -71,6 +73,13 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "claude",
         model: "",
         wakeAliases: ["Elina", "Chief"],
+        responsibility: {
+          capabilities: ["roster:manage", "delegate:work", "release:cut"],
+          retainedDuties: ["roster:manage"],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["delegate:work"],
+        },
       },
       {
         id: "cto",
@@ -84,6 +93,23 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "codex",
         model: "",
         wakeAliases: ["Mark", "Tech Lead"],
+        responsibility: {
+          capabilities: [
+            "code:edit",
+            "test:targeted",
+            "test:full-suite",
+            "build:heavy",
+            "ci:dispatch",
+            "git:merge",
+            "release:cut",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: ["git:merge", "release:cut"],
+          repoScopes: [],
+          maxSubAgents: 4,
+          allowSubAgentCapabilities: ["code:edit", "test:targeted"],
+        },
       },
       {
         id: "product-director",
@@ -97,6 +123,13 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "gemini",
         model: "",
         wakeAliases: ["Pria", "Product"],
+        responsibility: {
+          capabilities: ["delegate:work", "subagent:spawn"],
+          retainedDuties: [],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["delegate:work"],
+        },
       },
       {
         id: "design-director",
@@ -110,6 +143,18 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "antigravity",
         model: "",
         wakeAliases: ["Ken", "Design"],
+        responsibility: {
+          capabilities: [
+            "code:edit",
+            "test:targeted",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: [],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["code:edit", "test:targeted"],
+        },
       },
     ],
   },
@@ -133,6 +178,19 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "claude",
         model: "",
         wakeAliases: ["Mara", "VP Eng"],
+        responsibility: {
+          capabilities: [
+            "roster:manage",
+            "delegate:work",
+            "git:merge",
+            "release:cut",
+            "ci:dispatch",
+          ],
+          retainedDuties: ["roster:manage", "release:cut"],
+          repoScopes: [],
+          maxSubAgents: 3,
+          allowSubAgentCapabilities: ["delegate:work"],
+        },
       },
       {
         id: "principal-architect",
@@ -146,6 +204,19 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "codex",
         model: "",
         wakeAliases: ["Lee", "Architect"],
+        responsibility: {
+          capabilities: [
+            "code:edit",
+            "test:targeted",
+            "git:merge",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: ["git:merge"],
+          repoScopes: [],
+          maxSubAgents: 3,
+          allowSubAgentCapabilities: ["code:edit", "test:targeted"],
+        },
       },
       {
         id: "security-lead",
@@ -159,6 +230,18 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "opencode",
         model: "",
         wakeAliases: ["Sophia", "Security"],
+        responsibility: {
+          capabilities: [
+            "code:edit",
+            "test:targeted",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: [],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["test:targeted"],
+        },
       },
       {
         id: "qa-director",
@@ -172,6 +255,19 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "gemini",
         model: "",
         wakeAliases: ["Tarik", "QA"],
+        responsibility: {
+          capabilities: [
+            "test:full-suite",
+            "test:targeted",
+            "ci:dispatch",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: ["test:full-suite"],
+          repoScopes: [],
+          maxSubAgents: 3,
+          allowSubAgentCapabilities: ["test:targeted"],
+        },
       },
       {
         id: "devops-lead",
@@ -185,6 +281,21 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "goose",
         model: "",
         wakeAliases: ["May", "DevOps"],
+        responsibility: {
+          capabilities: [
+            "ci:dispatch",
+            "build:heavy",
+            "deploy:prod",
+            "release:cut",
+            "code:edit",
+            "test:targeted",
+            "subagent:spawn",
+          ],
+          retainedDuties: ["ci:dispatch", "build:heavy", "deploy:prod"],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["code:edit", "test:targeted"],
+        },
       },
     ],
   },
@@ -208,6 +319,13 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "claude",
         model: "",
         wakeAliases: ["Vic", "Chief"],
+        responsibility: {
+          capabilities: ["roster:manage", "delegate:work", "release:cut"],
+          retainedDuties: ["roster:manage"],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["delegate:work"],
+        },
       },
       {
         id: "coo",
@@ -221,6 +339,13 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "antigravity",
         model: "",
         wakeAliases: ["Nadiya", "Ops"],
+        responsibility: {
+          capabilities: ["delegate:work", "subagent:spawn"],
+          retainedDuties: [],
+          repoScopes: [],
+          maxSubAgents: 3,
+          allowSubAgentCapabilities: ["delegate:work"],
+        },
       },
       {
         id: "cto",
@@ -234,6 +359,29 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "codex",
         model: "",
         wakeAliases: ["Noa", "Tech"],
+        responsibility: {
+          capabilities: [
+            "code:edit",
+            "test:targeted",
+            "test:full-suite",
+            "build:heavy",
+            "ci:dispatch",
+            "git:merge",
+            "release:cut",
+            "deploy:prod",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: [
+            "ci:dispatch",
+            "test:full-suite",
+            "build:heavy",
+            "deploy:prod",
+          ],
+          repoScopes: [],
+          maxSubAgents: 4,
+          allowSubAgentCapabilities: ["code:edit", "test:targeted"],
+        },
       },
       {
         id: "dir-design",
@@ -247,6 +395,18 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "gemini",
         model: "",
         wakeAliases: ["Sarah", "Design"],
+        responsibility: {
+          capabilities: [
+            "code:edit",
+            "test:targeted",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: [],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["code:edit", "test:targeted"],
+        },
       },
       {
         id: "dir-growth",
@@ -260,6 +420,13 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "opencode",
         model: "",
         wakeAliases: ["Matteo", "Growth"],
+        responsibility: {
+          capabilities: ["delegate:work", "subagent:spawn"],
+          retainedDuties: [],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["delegate:work"],
+        },
       },
     ],
   },
@@ -283,6 +450,13 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "claude",
         model: "",
         wakeAliases: ["Freyja", "Chief"],
+        responsibility: {
+          capabilities: ["roster:manage", "delegate:work", "subagent:spawn"],
+          retainedDuties: ["roster:manage"],
+          repoScopes: [],
+          maxSubAgents: 3,
+          allowSubAgentCapabilities: ["delegate:work"],
+        },
       },
       {
         id: "research-director",
@@ -296,6 +470,13 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "gemini",
         model: "",
         wakeAliases: ["Kwami", "Research"],
+        responsibility: {
+          capabilities: ["delegate:work", "subagent:spawn"],
+          retainedDuties: [],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["delegate:work"],
+        },
       },
       {
         id: "build-engineer",
@@ -309,6 +490,135 @@ export const SWARM_ORG_TEMPLATES: readonly SwarmOrgTemplate[] = [
         engine: "codex",
         model: "",
         wakeAliases: ["Hannah", "Builder"],
+        responsibility: {
+          capabilities: [
+            "code:edit",
+            "test:targeted",
+            "test:full-suite",
+            "build:heavy",
+            "git:merge",
+            "ci:dispatch",
+            "subagent:spawn",
+          ],
+          retainedDuties: ["test:full-suite", "build:heavy"],
+          repoScopes: [],
+          maxSubAgents: 3,
+          allowSubAgentCapabilities: ["code:edit", "test:targeted"],
+        },
+      },
+    ],
+  },
+  {
+    id: "denext-engineering",
+    name: "Denext & Deno Runtime Org",
+    description:
+      "A governed multi-repo engineering org with CEO, Denext PM retaining full-suite/CI/build/release duties across Brainwires/denext and Brainwires/deno, and scoped Framework & Runtime leads.",
+    defaultCompanyName: "Brainwires Denext",
+    leaderId: "ceo",
+    members: [
+      {
+        id: "ceo",
+        name: "Elena",
+        roleTitle: "CEO",
+        department: "Executive",
+        reportsTo: null,
+        charter:
+          "Set company strategy, oversee org-chart staffing through explicit headcount approvals, and sign off on major releases across Denext and the Deno runtime.",
+        lookId: "human-01",
+        engine: "claude",
+        model: "",
+        wakeAliases: ["Elina", "Chief"],
+        responsibility: {
+          capabilities: ["roster:manage", "delegate:work", "release:cut"],
+          retainedDuties: ["roster:manage"],
+          repoScopes: [],
+          maxSubAgents: 2,
+          allowSubAgentCapabilities: ["delegate:work"],
+        },
+      },
+      {
+        id: "denext-pm",
+        name: "Viktor",
+        roleTitle: "Denext Project Manager",
+        department: "Engineering",
+        reportsTo: "ceo",
+        charter:
+          "Coordinate Brainwires/denext and Brainwires/deno delivery, retain exclusive control over full test suites, heavy builds, CI dispatch, and release cuts, and route headcount changes up to the CEO.",
+        lookId: "human-16",
+        engine: "antigravity",
+        model: "",
+        wakeAliases: ["Victor", "Denext PM", "PM"],
+        responsibility: {
+          capabilities: [
+            "ci:dispatch",
+            "test:full-suite",
+            "test:targeted",
+            "build:heavy",
+            "git:merge",
+            "release:cut",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: [
+            "ci:dispatch",
+            "test:full-suite",
+            "build:heavy",
+            "release:cut",
+          ],
+          repoScopes: ["Brainwires/denext", "Brainwires/deno"],
+          maxSubAgents: 4,
+          allowSubAgentCapabilities: ["test:targeted", "delegate:work"],
+        },
+      },
+      {
+        id: "framework-lead",
+        name: "Priya",
+        roleTitle: "Denext Framework Lead",
+        department: "Framework",
+        reportsTo: "denext-pm",
+        charter:
+          "Own Brainwires/denext framework features, routing, islands, and targeted unit tests; escalate full test suites, heavy builds, and CI dispatch to the Denext PM.",
+        lookId: "human-03",
+        engine: "claude",
+        model: "",
+        wakeAliases: ["Pria", "Framework Lead"],
+        responsibility: {
+          capabilities: [
+            "code:edit",
+            "test:targeted",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: [],
+          repoScopes: ["Brainwires/denext"],
+          maxSubAgents: 3,
+          allowSubAgentCapabilities: ["code:edit", "test:targeted"],
+        },
+      },
+      {
+        id: "runtime-lead",
+        name: "Marcus",
+        roleTitle: "Deno Runtime Lead",
+        department: "Runtime",
+        reportsTo: "denext-pm",
+        charter:
+          "Own Brainwires/deno runtime ops, native bindings, and targeted tests; escalate full Cargo/Deno suites, heavy release builds, and CI dispatch to the Denext PM.",
+        lookId: "human-02",
+        engine: "codex",
+        model: "",
+        wakeAliases: ["Mark", "Runtime Lead"],
+        responsibility: {
+          capabilities: [
+            "code:edit",
+            "test:targeted",
+            "delegate:work",
+            "subagent:spawn",
+          ],
+          retainedDuties: [],
+          repoScopes: ["Brainwires/deno"],
+          maxSubAgents: 3,
+          allowSubAgentCapabilities: ["code:edit", "test:targeted"],
+        },
       },
     ],
   },
@@ -503,6 +813,7 @@ export function instantiateSwarmTemplate(
       status: "active" as const,
       createdAt: now,
       createdBy: "user" as const,
+      ...(m.responsibility ? { responsibility: m.responsibility } : {}),
     })),
   });
 }

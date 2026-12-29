@@ -39,13 +39,14 @@ import { buildSwarmSystemPrompt } from "../lib/companion/swarm-prompt.ts";
 // 1. Company org-chart templates & role library
 // ---------------------------------------------------------------------------------------------
 
-Deno.test("swarm templates: all 4 org templates instantiate cleanly with mixed harnesses and consent off", () => {
-  assertEquals(SWARM_ORG_TEMPLATES.length, 4);
+Deno.test("swarm templates: all 5 org templates instantiate cleanly with mixed harnesses and consent off", () => {
+  assertEquals(SWARM_ORG_TEMPLATES.length, 5);
   const expectedIds = [
     "startup-exec",
     "engineering-org",
     "product-studio",
     "solo-chief",
+    "denext-engineering",
   ];
   assertEquals(
     SWARM_ORG_TEMPLATES.map((t) => t.id),
