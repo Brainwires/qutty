@@ -353,6 +353,42 @@ export const COMPANION_TOOL_CATALOG: readonly ToolEntry[] = [
     group: "hub",
     allows: "Dismiss a companion from the swarm (consented Leader only).",
   },
+  {
+    name: "swarm_request_headcount",
+    group: "hub",
+    allows:
+      "Submit a staffing proposal up your chain of command for Leader approval.",
+  },
+  {
+    name: "swarm_review_headcount",
+    group: "hub",
+    allows:
+      "Endorse a headcount request on your chain, or approve/deny it as consented Leader.",
+  },
+  {
+    name: "swarm_check_action",
+    group: "hub",
+    allows:
+      "Pre-check an action or command against org policy, resource pools, and Jev.",
+  },
+  {
+    name: "swarm_resource_acquire",
+    group: "hub",
+    allows:
+      "Acquire a finite company resource pool semaphore lease before heavy work.",
+  },
+  {
+    name: "swarm_resource_release",
+    group: "hub",
+    allows:
+      "Release a held company resource pool semaphore lease when work finishes.",
+  },
+  {
+    name: "swarm_request_service",
+    group: "hub",
+    allows:
+      "Send a structured capability-service request to the rightful owner companion.",
+  },
 ];
 
 /** The names of every tool in the catalog. */

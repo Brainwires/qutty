@@ -38,6 +38,31 @@ import {
   updateSwarmMember,
 } from "../../lib/companion/swarm.ts";
 import {
+  acquireResourceLease,
+  approvalChainToLeader,
+  CAPABILITY_LABELS,
+  DEFAULT_RESOURCE_POOLS,
+  DEFAULT_RESPONSIBILITY_POLICY,
+  DEFAULT_SWARM_JEV_CONFIG,
+  endorseHeadcountRequest,
+  evaluateOrgPolicy,
+  type HeadcountRequest,
+  pruneExpiredLeases,
+  releaseResourceLease,
+  resolveHeadcountRequest,
+  type ResourceLease,
+  type ResourcePoolConfig,
+  sanitizeResourcePools,
+  sanitizeResponsibilityPolicy,
+  sanitizeSwarmJevConfig,
+  submitHeadcountRequest,
+  SWARM_CAPABILITIES,
+  type SwarmActionCheckInput,
+  type SwarmCapability,
+  type SwarmJevConfig,
+} from "../../lib/companion/swarm-governance.ts";
+import type { SwarmJevSignals } from "../../lib/companion/jev-gate.ts";
+import {
   instantiateSwarmTemplate,
   ROLE_LIBRARY,
   SWARM_ORG_TEMPLATES,
@@ -86,6 +111,63 @@ export interface SwarmBackendClient {
     allowRosterManagement?: boolean,
   ): Promise<SwarmSnapshot>;
   swarmSetConsent?(allowed: boolean): Promise<SwarmSnapshot>;
+  swarmRequestHeadcount?(
+    requesterId: string,
+    proposal: HireSwarmMemberInput,
+    justification: string,
+  ): Promise<{
+    ok: boolean;
+    request?: HeadcountRequest;
+    error?: string;
+    snapshot: SwarmSnapshot;
+  }>;
+  swarmReviewHeadcount?(
+    requestId: string,
+    action: "endorse" | "approve" | "deny",
+    opts?: { actorId?: string; reason?: string },
+  ): Promise<{
+    ok: boolean;
+    request?: HeadcountRequest;
+    member?: SwarmMember;
+    error?: string;
+    snapshot: SwarmSnapshot;
+  }>;
+  swarmAcquireResource?(
+    poolId: string,
+    holderId: string,
+    purpose: string,
+  ): Promise<{
+    ok: boolean;
+    lease?: ResourceLease;
+    error?: string;
+    activeHolders?: ResourceLease[];
+    snapshot: SwarmSnapshot;
+  }>;
+  swarmReleaseResource?(
+    leaseId: string,
+  ): Promise<{ ok: boolean; snapshot: SwarmSnapshot }>;
+  swarmCheckAction?(
+    input: SwarmActionCheckInput & {
+      summary?: string;
+      userRequest?: string;
+      consultJev?: boolean;
+    },
+  ): Promise<{
+    decision: string;
+    reason: string;
+    owner?: { id: string; name: string; roleTitle: string };
+    poolId?: string;
+    jev?: {
+      consulted: boolean;
+      decision: string;
+      redirectToId?: string;
+      reasons: string[];
+      signals?: SwarmJevSignals;
+      latencyMs: number;
+    };
+  }>;
+  swarmSetJevKey?(apiKey: string | null): Promise<{ hasKey: boolean }>;
+  swarmHasJevKey?(): Promise<{ hasKey: boolean; fromEnv: boolean }>;
   onSwarm?(cb: (event: SwarmEvent) => void): () => void;
   onSwarmEvent?(cb: (event: SwarmEvent) => void): () => void;
 }
@@ -111,6 +193,26 @@ const ENGINE_LABELS: Record<BrainEngine, string> = {
   ollama: "Ollama",
   anthropic: "Anthropic",
 };
+
+const SHORT_CAP_LABELS: Readonly<Record<SwarmCapability, string>> = {
+  "roster:manage": "Roster",
+  "ci:dispatch": "CI",
+  "test:full-suite": "Full Tests",
+  "test:targeted": "Targeted Tests",
+  "build:heavy": "Heavy Build",
+  "git:merge": "Git Merge",
+  "release:cut": "Release",
+  "deploy:prod": "Prod Deploy",
+  "code:edit": "Code Edit",
+  "delegate:work": "Delegate",
+  "subagent:spawn": "Sub-Agents",
+};
+
+const JEV_MODEL_OPTIONS = [
+  "jev-latest",
+  "jev-1.13.0",
+  "systemone-mini",
+] as const;
 
 const VALID_MOODS = new Set<string>([
   "neutral",
@@ -172,6 +274,8 @@ function emptySnapshot(): SwarmSnapshot {
     runtime: {},
     messages: [],
     audit: [],
+    headcountRequests: [],
+    resourceLeases: [],
   };
 }
 
@@ -209,6 +313,37 @@ interface MemberDraft {
   voiceId: string;
   wakeAliases: string;
   appearance: HumanAppearance;
+  capabilities: SwarmCapability[];
+  retainedDuties: SwarmCapability[];
+  repoScopes: string;
+  maxSubAgents: number;
+}
+
+interface HeadcountDraft {
+  requesterId: string;
+  name: string;
+  roleTitle: string;
+  department: string;
+  engine: BrainEngine;
+  repoScopes: string;
+  justification: string;
+}
+
+interface PolicySimResult {
+  actorName: string;
+  command: string;
+  decision: string;
+  reason: string;
+  owner?: { id: string; name: string; roleTitle: string };
+  poolId?: string;
+  jev?: {
+    consulted: boolean;
+    decision: string;
+    redirectToId?: string;
+    reasons: string[];
+    signals?: SwarmJevSignals;
+    latencyMs: number;
+  };
 }
 
 function newHireDraft(config: SwarmConfig): MemberDraft {
@@ -235,6 +370,10 @@ function newHireDraft(config: SwarmConfig): MemberDraft {
     voiceId: voice.id,
     wakeAliases: "",
     appearance,
+    capabilities: [...DEFAULT_RESPONSIBILITY_POLICY.capabilities],
+    retainedDuties: [...DEFAULT_RESPONSIBILITY_POLICY.retainedDuties],
+    repoScopes: "",
+    maxSubAgents: DEFAULT_RESPONSIBILITY_POLICY.maxSubAgents,
   };
 }
 
@@ -245,6 +384,7 @@ function editMemberDraft(
   const appearance = memberAppearance(member) ??
     defaultAppearanceForLook(member.lookId);
   const voice = memberVoiceProfile(member, customVoices);
+  const resp = member.responsibility ?? DEFAULT_RESPONSIBILITY_POLICY;
   return {
     mode: "edit",
     memberId: member.id,
@@ -258,6 +398,10 @@ function editMemberDraft(
     voiceId: voice.id,
     wakeAliases: member.wakeAliases.join(", "),
     appearance,
+    capabilities: [...resp.capabilities],
+    retainedDuties: [...resp.retainedDuties],
+    repoScopes: resp.repoScopes.join(", "),
+    maxSubAgents: resp.maxSubAgents,
   };
 }
 
@@ -287,11 +431,34 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
     { kind: "ok" | "err"; text: string } | null
   >(null);
   const [busy, setBusy] = useState(false);
+  const [hcForm, setHcForm] = useState<HeadcountDraft | null>(null);
+  const [hcErr, setHcErr] = useState<string | null>(null);
+  const [jevKeyStatus, setJevKeyStatus] = useState<{
+    hasKey: boolean;
+    fromEnv: boolean;
+  }>({ hasKey: false, fromEnv: false });
+  const [jevKeyInput, setJevKeyInput] = useState("");
+  const [simCmd, setSimCmd] = useState("");
+  const [simRepo, setSimRepo] = useState("");
+  const [simResult, setSimResult] = useState<PolicySimResult | null>(null);
+  const [simBusy, setSimBusy] = useState(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setCompanyDraft(config.companyName);
   }, [config.companyName]);
+
+  // Query OS keychain / env status for TYPESAFE_API_KEY when backend supports it.
+  useEffect(() => {
+    if (!backend?.swarmHasJevKey) return;
+    let live = true;
+    void backend.swarmHasJevKey().then((res) => {
+      if (live) setJevKeyStatus(res);
+    }).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [backend]);
 
   // Keep selectedId valid whenever the roster changes.
   useEffect(() => {
@@ -327,7 +494,7 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
 
   const selectMember = (memberId: string) => {
     setSelectedId(memberId);
-    setCenterTab("talk");
+    setCenterTab((prev) => (prev === "governance" ? "governance" : "talk"));
     hooks.onSelectMember?.(memberId);
   };
 
@@ -347,6 +514,36 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
     () => buildWakeTargetsFromSwarm(config),
     [config],
   );
+  const resourcePools = useMemo<readonly ResourcePoolConfig[]>(
+    () =>
+      config.resourcePools && config.resourcePools.length > 0
+        ? config.resourcePools
+        : DEFAULT_RESOURCE_POOLS,
+    [config.resourcePools],
+  );
+  const activeLeases = useMemo(
+    () => pruneExpiredLeases(snap.resourceLeases ?? []),
+    [snap.resourceLeases],
+  );
+  const headcountRequests = useMemo(() => {
+    const list = [...(snap.headcountRequests ?? [])];
+    list.sort((a, b) => {
+      const aOpen = a.status === "pending" || a.status === "endorsed" ? 1 : 0;
+      const bOpen = b.status === "pending" || b.status === "endorsed" ? 1 : 0;
+      if (aOpen !== bOpen) return bOpen - aOpen;
+      return b.requestedAt - a.requestedAt;
+    });
+    return list;
+  }, [snap.headcountRequests]);
+  const pendingHeadcountCount = useMemo(
+    () =>
+      headcountRequests.filter((r) =>
+        r.status === "pending" || r.status === "endorsed"
+      ).length,
+    [headcountRequests],
+  );
+  const jevCfg: SwarmJevConfig = config.jevGovernance ??
+    DEFAULT_SWARM_JEV_CONFIG;
 
   const memberChatMessages = useMemo(() => {
     if (!selectedMember) return [];
@@ -532,6 +729,16 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+    const repoScopes = editor.repoScopes
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const responsibility = sanitizeResponsibilityPolicy({
+      capabilities: editor.capabilities,
+      retainedDuties: editor.retainedDuties,
+      repoScopes,
+      maxSubAgents: editor.maxSubAgents,
+    });
     const lookId = editor.appearance.archetypeId ?? "human-01";
     const appearance = toSwarmAppearance(editor.appearance);
 
@@ -552,6 +759,7 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
           appearance,
           voiceId: editor.voiceId,
           wakeAliases,
+          responsibility,
         };
         if (backend?.swarmHire) {
           const res = await backend.swarmHire(input);
@@ -600,6 +808,7 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
           appearance,
           voiceId: editor.voiceId,
           wakeAliases,
+          responsibility,
         };
         if (backend?.swarmUpdateMember) {
           const updated = await backend.swarmUpdateMember(
@@ -618,6 +827,454 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
       setEditorErr(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  // --- Phase 2 Governance handlers (backend-backed with pure local fallback) ---
+
+  const openHeadcountForm = () => {
+    setHcErr(null);
+    const nonLeaders = config.members.filter((m) => m.id !== config.leaderId);
+    const defaultRequester =
+      selectedMember && selectedMember.id !== config.leaderId
+        ? selectedMember.id
+        : (nonLeaders[0]?.id ?? config.members[0]?.id ?? "");
+    setHcForm({
+      requesterId: defaultRequester,
+      name: "",
+      roleTitle: "",
+      department: "Engineering",
+      engine: "claude",
+      repoScopes: "",
+      justification: "",
+    });
+  };
+
+  const handleSubmitHeadcount = async () => {
+    if (!hcForm) return;
+    const name = hcForm.name.trim();
+    const roleTitle = hcForm.roleTitle.trim();
+    const justification = hcForm.justification.trim();
+    if (!hcForm.requesterId) {
+      setHcErr("Select a requesting companion.");
+      return;
+    }
+    if (!name || !roleTitle) {
+      setHcErr("Proposed Name and Role Title are required.");
+      return;
+    }
+    if (!justification) {
+      setHcErr("Justification is required for chain-of-command approval.");
+      return;
+    }
+    const repoScopes = hcForm.repoScopes
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const proposal: HireSwarmMemberInput = {
+      name,
+      roleTitle,
+      department: hcForm.department.trim() || "Engineering",
+      reportsTo: hcForm.requesterId,
+      charter:
+        `Support ${roleTitle} responsibilities under chain-of-command oversight.`,
+      engine: hcForm.engine,
+      responsibility: sanitizeResponsibilityPolicy({
+        capabilities: [...DEFAULT_RESPONSIBILITY_POLICY.capabilities],
+        retainedDuties: [],
+        repoScopes,
+        maxSubAgents: 1,
+      }),
+    };
+
+    setBusy(true);
+    setHcErr(null);
+    try {
+      if (backend?.swarmRequestHeadcount) {
+        const res = await backend.swarmRequestHeadcount(
+          hcForm.requesterId,
+          proposal,
+          justification,
+        );
+        applySnap(res.snapshot);
+        if (!res.ok) {
+          setHcErr(res.error ?? "Headcount request rejected.");
+          return;
+        }
+      } else {
+        const res = submitHeadcountRequest(
+          config,
+          snap.headcountRequests ?? [],
+          hcForm.requesterId,
+          proposal,
+          justification,
+        );
+        applySnap({
+          ...snap,
+          headcountRequests: res.requests,
+          audit: [res.audit, ...snap.audit].slice(0, 200),
+        });
+        if (!res.ok) {
+          setHcErr(res.error);
+          return;
+        }
+      }
+      setHcForm(null);
+      setNotice({
+        kind: "ok",
+        text: `Submitted headcount request for ${name} (${roleTitle}).`,
+      });
+    } catch (e) {
+      setHcErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReviewHeadcount = async (
+    requestId: string,
+    action: "endorse" | "approve" | "deny",
+    actorId?: string,
+  ) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (backend?.swarmReviewHeadcount) {
+        const res = await backend.swarmReviewHeadcount(requestId, action, {
+          ...(actorId ? { actorId } : {}),
+          ...(action === "deny" ? { reason: "Denied in Governance UI" } : {}),
+        });
+        applySnap(res.snapshot);
+        if (!res.ok) {
+          setNotice({
+            kind: "err",
+            text: res.error ?? `Headcount ${action} failed.`,
+          });
+          return;
+        }
+        setNotice({
+          kind: "ok",
+          text: action === "approve"
+            ? `Approved headcount & hired ${
+              res.member?.name ?? res.request?.proposal.name ?? "companion"
+            }.`
+            : action === "endorse"
+            ? "Endorsed headcount request up the chain."
+            : "Denied headcount request.",
+        });
+        return;
+      }
+
+      if (action === "endorse") {
+        if (!actorId) return;
+        const res = endorseHeadcountRequest(
+          config,
+          snap.headcountRequests ?? [],
+          requestId,
+          actorId,
+        );
+        applySnap({
+          ...snap,
+          headcountRequests: res.requests,
+          audit: [res.audit, ...snap.audit].slice(0, 200),
+        });
+        setNotice(
+          res.ok
+            ? { kind: "ok", text: "Endorsed headcount request up the chain." }
+            : { kind: "err", text: res.error },
+        );
+        return;
+      }
+
+      const res = resolveHeadcountRequest(
+        config,
+        snap.headcountRequests ?? [],
+        requestId,
+        { kind: "user" },
+        action === "approve" ? "approved" : "denied",
+        action === "deny" ? "Denied in Governance UI" : undefined,
+      );
+      applySnap({
+        ...snap,
+        config: res.config,
+        headcountRequests: res.requests,
+        audit: [res.audit, ...snap.audit].slice(0, 200),
+      });
+      if (!res.ok) {
+        setNotice({ kind: "err", text: res.error });
+        return;
+      }
+      setNotice({
+        kind: "ok",
+        text: action === "approve"
+          ? `Approved headcount & hired ${
+            res.member?.name ?? res.request.proposal.name
+          }.`
+          : "Denied headcount request.",
+      });
+    } catch (e) {
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdjustPoolLimit = (poolId: string, delta: number) => {
+    const nextPools = sanitizeResourcePools(
+      resourcePools.map((p) =>
+        p.id === poolId
+          ? {
+            ...p,
+            maxConcurrent: Math.max(1, Math.min(64, p.maxConcurrent + delta)),
+          }
+          : p
+      ),
+    );
+    void saveConfig({ ...config, resourcePools: nextPools }).catch((e) =>
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : String(e),
+      })
+    );
+  };
+
+  const handleAcquireResource = async (pool: ResourcePoolConfig) => {
+    if (!selectedMember) {
+      setNotice({
+        kind: "err",
+        text: "Select a companion in the Org Chart first.",
+      });
+      return;
+    }
+    const purpose = `Test acquire (${pool.label})`;
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (backend?.swarmAcquireResource) {
+        const res = await backend.swarmAcquireResource(
+          pool.id,
+          selectedMember.id,
+          purpose,
+        );
+        applySnap(res.snapshot);
+        if (!res.ok) {
+          setNotice({
+            kind: "err",
+            text: res.error ?? `Pool "${pool.label}" is at capacity.`,
+          });
+          return;
+        }
+        setNotice({
+          kind: "ok",
+          text: `${selectedMember.name} acquired "${pool.label}" lease.`,
+        });
+        return;
+      }
+
+      const res = acquireResourceLease(resourcePools, activeLeases, {
+        poolId: pool.id,
+        holderId: selectedMember.id,
+        holderName: `${selectedMember.name} (${selectedMember.roleTitle})`,
+        purpose,
+      });
+      const now = Date.now();
+      const auditEvt: SwarmAuditEvent = {
+        id: `audit-${now}`,
+        at: now,
+        actor: selectedMember.id,
+        actorName: `${selectedMember.name} (${selectedMember.roleTitle})`,
+        action: "resource-acquire",
+        targetId: pool.id,
+        targetName: pool.label,
+        reason: purpose,
+        allowed: res.ok,
+        ...(res.ok ? {} : { error: res.error }),
+      };
+      applySnap({
+        ...snap,
+        resourceLeases: res.leases,
+        audit: [auditEvt, ...snap.audit].slice(0, 200),
+      });
+      setNotice(
+        res.ok
+          ? {
+            kind: "ok",
+            text: `${selectedMember.name} acquired "${pool.label}" lease.`,
+          }
+          : { kind: "err", text: res.error },
+      );
+    } catch (e) {
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReleaseResource = async (lease: ResourceLease) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (backend?.swarmReleaseResource) {
+        const res = await backend.swarmReleaseResource(lease.id);
+        applySnap(res.snapshot);
+      } else {
+        const res = releaseResourceLease(activeLeases, lease.id);
+        const now = Date.now();
+        const auditEvt: SwarmAuditEvent = {
+          id: `audit-${now}`,
+          at: now,
+          actor: "user",
+          actorName: "User",
+          action: "resource-release",
+          targetId: lease.poolId,
+          targetName: lease.holderName,
+          reason: `Released lease ${lease.id}`,
+          allowed: true,
+        };
+        applySnap({
+          ...snap,
+          resourceLeases: res.leases,
+          audit: [auditEvt, ...snap.audit].slice(0, 200),
+        });
+      }
+      setNotice({
+        kind: "ok",
+        text: `Released "${lease.poolId}" lease held by ${lease.holderName}.`,
+      });
+    } catch (e) {
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updateJevConfig = (patch: Partial<SwarmJevConfig>) => {
+    const nextJev = sanitizeSwarmJevConfig({
+      ...jevCfg,
+      ...patch,
+    });
+    void saveConfig({ ...config, jevGovernance: nextJev }).catch((e) =>
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : String(e),
+      })
+    );
+  };
+
+  const handleSaveJevKey = async () => {
+    const key = jevKeyInput.trim();
+    if (!key) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (backend?.swarmSetJevKey) {
+        const res = await backend.swarmSetJevKey(key);
+        setJevKeyStatus((prev) => ({ ...prev, hasKey: res.hasKey }));
+      } else {
+        setJevKeyStatus({ hasKey: true, fromEnv: false });
+      }
+      setJevKeyInput("");
+      setNotice({
+        kind: "ok",
+        text: "Saved TypeSafe API key to OS Keychain.",
+      });
+    } catch (e) {
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearJevKey = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (backend?.swarmSetJevKey) {
+        const res = await backend.swarmSetJevKey(null);
+        setJevKeyStatus((prev) => ({
+          hasKey: res.hasKey,
+          fromEnv: prev.fromEnv,
+        }));
+      } else {
+        setJevKeyStatus({ hasKey: false, fromEnv: false });
+      }
+      setJevKeyInput("");
+      setNotice({ kind: "ok", text: "Cleared saved TypeSafe API key." });
+    } catch (e) {
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunPolicySim = async () => {
+    const cmd = simCmd.trim();
+    if (!selectedMember) {
+      setNotice({
+        kind: "err",
+        text: "Select a companion in the Org Chart to test boundaries.",
+      });
+      return;
+    }
+    if (!cmd) return;
+    setSimBusy(true);
+    setNotice(null);
+    try {
+      const repoPath = simRepo.trim() || undefined;
+      if (backend?.swarmCheckAction) {
+        const res = await backend.swarmCheckAction({
+          actorId: selectedMember.id,
+          command: cmd,
+          repoPath,
+          summary: cmd,
+          consultJev: jevCfg.enabled,
+        });
+        setSimResult({
+          actorName: `${selectedMember.name} (${selectedMember.roleTitle})`,
+          command: cmd,
+          decision: res.decision,
+          reason: res.reason,
+          owner: res.owner,
+          poolId: res.poolId,
+          jev: res.jev,
+        });
+      } else {
+        const evalRes = evaluateOrgPolicy(config, activeLeases, {
+          actorId: selectedMember.id,
+          command: cmd,
+          repoPath,
+        });
+        setSimResult({
+          actorName: `${selectedMember.name} (${selectedMember.roleTitle})`,
+          command: cmd,
+          decision: evalRes.decision,
+          reason: evalRes.reason,
+          owner: evalRes.owner,
+          poolId: evalRes.poolId,
+        });
+      }
+    } catch (e) {
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setSimBusy(false);
     }
   };
 
@@ -814,6 +1471,40 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
                 🔊 {voiceProfile.name}
               </span>
             </div>
+            {m.responsibility && (
+              <div
+                class="swarm-member-resp"
+                data-testid="swarm-member-responsibility"
+              >
+                {m.responsibility.repoScopes.map((scope) => (
+                  <span
+                    key={scope}
+                    class="swarm-scope-pill"
+                    data-testid="swarm-scope-pill"
+                    title={`Repo scope: ${scope}`}
+                  >
+                    📁 {scope}
+                  </span>
+                ))}
+                {m.responsibility.retainedDuties.map((duty) => (
+                  <span
+                    key={duty}
+                    class="swarm-duty-pill"
+                    data-testid="swarm-duty-pill"
+                    title={`Retained duty: ${CAPABILITY_LABELS[duty]}`}
+                  >
+                    🔒 {SHORT_CAP_LABELS[duty]}
+                  </span>
+                ))}
+                <span
+                  class="swarm-subagent-pill"
+                  data-testid="swarm-subagent-pill"
+                  title={`Sub-agent budget: max ${m.responsibility.maxSubAgents}`}
+                >
+                  🤖 ≤{m.responsibility.maxSubAgents}
+                </span>
+              </div>
+            )}
           </div>
 
           <div
@@ -1319,6 +2010,770 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
                 </div>
               </div>
 
+              {/* Card 1: Chain-of-Command Headcount Requests */}
+              <div
+                class="swarm-gov-card"
+                data-testid="swarm-headcount-card"
+              >
+                <div class="swarm-gov-card-head">
+                  <div>
+                    <h3>
+                      Chain-of-Command Headcount Requests (
+                      {pendingHeadcountCount} pending)
+                    </h3>
+                    <p class="swarm-gov-desc">
+                      Non-leader companions route subordinate hire proposals up
+                      their <code>reportsTo</code>{" "}
+                      chain. Only you or the consented Leader may approve &amp;
+                      hire — subordinates never receive{" "}
+                      <code>roster:manage</code>{" "}
+                      or duties retained by their manager.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn-quiet swarm-hc-new-btn"
+                    data-testid="swarm-headcount-new"
+                    disabled={config.members.length === 0 || busy}
+                    onClick={() =>
+                      hcForm ? setHcForm(null) : openHeadcountForm()}
+                  >
+                    {hcForm ? "Close Form" : "+ Request Subordinate (Up Chain)"}
+                  </button>
+                </div>
+
+                {hcForm && (
+                  <div
+                    class="swarm-hc-form"
+                    data-testid="swarm-headcount-form"
+                  >
+                    <div class="cs-grid-2">
+                      <label class="cs-field">
+                        <span>Requesting Companion</span>
+                        <select
+                          class="field-select"
+                          data-testid="swarm-hc-requester"
+                          value={hcForm.requesterId}
+                          onChange={(e) =>
+                            setHcForm((prev) =>
+                              prev
+                                ? {
+                                  ...prev,
+                                  requesterId:
+                                    (e.target as HTMLSelectElement).value,
+                                }
+                                : prev
+                            )}
+                        >
+                          {config.members
+                            .filter(
+                              (m) =>
+                                m.id !== config.leaderId ||
+                                !config.leaderCanManageRoster,
+                            )
+                            .map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name} ({m.roleTitle})
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label class="cs-field">
+                        <span>Proposed Harness Engine</span>
+                        <select
+                          class="field-select"
+                          data-testid="swarm-hc-engine"
+                          value={hcForm.engine}
+                          onChange={(e) =>
+                            setHcForm((prev) =>
+                              prev
+                                ? {
+                                  ...prev,
+                                  engine: (e.target as HTMLSelectElement)
+                                    .value as BrainEngine,
+                                }
+                                : prev
+                            )}
+                        >
+                          {BRAIN_ENGINES.map((eng) => (
+                            <option key={eng} value={eng}>
+                              {ENGINE_LABELS[eng]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <div class="cs-grid-2">
+                      <label class="cs-field">
+                        <span>Proposed Companion Name</span>
+                        <input
+                          type="text"
+                          class="cs-input"
+                          data-testid="swarm-hc-name"
+                          placeholder="e.g. Devon"
+                          value={hcForm.name}
+                          onInput={(e) =>
+                            setHcForm((prev) =>
+                              prev
+                                ? {
+                                  ...prev,
+                                  name: (e.target as HTMLInputElement).value,
+                                }
+                                : prev
+                            )}
+                        />
+                      </label>
+                      <label class="cs-field">
+                        <span>Proposed Role Title</span>
+                        <input
+                          type="text"
+                          class="cs-input"
+                          data-testid="swarm-hc-role"
+                          placeholder="e.g. Deno FFI Specialist"
+                          value={hcForm.roleTitle}
+                          onInput={(e) =>
+                            setHcForm((prev) =>
+                              prev
+                                ? {
+                                  ...prev,
+                                  roleTitle:
+                                    (e.target as HTMLInputElement).value,
+                                }
+                                : prev
+                            )}
+                        />
+                      </label>
+                    </div>
+                    <div class="cs-grid-2">
+                      <label class="cs-field">
+                        <span>Repo Scope (optional, comma-separated)</span>
+                        <input
+                          type="text"
+                          class="cs-input"
+                          data-testid="swarm-hc-repos"
+                          placeholder="e.g. Brainwires/deno"
+                          value={hcForm.repoScopes}
+                          onInput={(e) =>
+                            setHcForm((prev) =>
+                              prev
+                                ? {
+                                  ...prev,
+                                  repoScopes:
+                                    (e.target as HTMLInputElement).value,
+                                }
+                                : prev
+                            )}
+                        />
+                      </label>
+                      <label class="cs-field">
+                        <span>Justification</span>
+                        <input
+                          type="text"
+                          class="cs-input"
+                          data-testid="swarm-hc-justification"
+                          placeholder="Why is this subordinate needed?"
+                          value={hcForm.justification}
+                          onInput={(e) =>
+                            setHcForm((prev) =>
+                              prev
+                                ? {
+                                  ...prev,
+                                  justification:
+                                    (e.target as HTMLInputElement).value,
+                                }
+                                : prev
+                            )}
+                        />
+                      </label>
+                    </div>
+                    {hcForm.requesterId && (
+                      <div class="swarm-hc-chain-preview">
+                        Approval chain:{" "}
+                        <strong>
+                          {config.members.find((m) =>
+                            m.id === hcForm.requesterId
+                          )?.name ?? hcForm.requesterId}
+                        </strong>
+                        {approvalChainToLeader(config, hcForm.requesterId).map(
+                          (cid) => {
+                            const cm = config.members.find((m) => m.id === cid);
+                            return (
+                              <span key={cid}>
+                                {" → "}
+                                <strong>{cm ? cm.name : cid}</strong>
+                                {cid === config.leaderId ? " (Leader)" : ""}
+                              </span>
+                            );
+                          },
+                        )}
+                        {" → User"}
+                      </div>
+                    )}
+                    {hcErr && <div class="swarm-error-row">{hcErr}</div>}
+                    <div class="swarm-hc-form-actions">
+                      <button
+                        type="button"
+                        class="btn-quiet"
+                        data-testid="swarm-hc-cancel"
+                        onClick={() => setHcForm(null)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-primary"
+                        data-testid="swarm-hc-submit"
+                        disabled={busy}
+                        onClick={() => void handleSubmitHeadcount()}
+                      >
+                        Submit Up Chain
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {headcountRequests.length === 0
+                  ? (
+                    <div class="swarm-gov-empty">
+                      No headcount requests yet. Click{" "}
+                      <strong>+ Request Subordinate (Up Chain)</strong>{" "}
+                      to test chain-of-command approval.
+                    </div>
+                  )
+                  : (
+                    <div class="swarm-hc-list">
+                      {headcountRequests.map((req) => {
+                        const isOpen = req.status === "pending" ||
+                          req.status === "endorsed";
+                        const canEndorse = isOpen &&
+                          req.currentApproverId !== null &&
+                          req.currentApproverId !== config.leaderId;
+                        const engine = req.proposal.engine ?? "claude";
+                        return (
+                          <div
+                            key={req.id}
+                            class={`swarm-hc-item is-${req.status}`}
+                            data-testid="swarm-headcount-item"
+                            data-request-id={req.id}
+                            data-status={req.status}
+                          >
+                            <div class="swarm-hc-item-top">
+                              <span
+                                class={`swarm-hc-status is-${req.status}`}
+                              >
+                                {req.status}
+                              </span>
+                              <strong>{req.proposal.name}</strong>
+                              <span class="swarm-role-badge">
+                                {req.proposal.roleTitle}
+                              </span>
+                              <span class="swarm-engine-badge">
+                                {ENGINE_LABELS[engine]}
+                              </span>
+                              {req.proposal.responsibility?.repoScopes.map(
+                                (scope) => (
+                                  <span
+                                    key={scope}
+                                    class="swarm-scope-pill"
+                                  >
+                                    📁 {scope}
+                                  </span>
+                                ),
+                              )}
+                              {req.proposal.responsibility?.capabilities.map(
+                                (cap) => (
+                                  <span key={cap} class="swarm-cap-mini">
+                                    {SHORT_CAP_LABELS[cap]}
+                                  </span>
+                                ),
+                              )}
+                            </div>
+
+                            <div class="swarm-hc-chain">
+                              <span>Chain:</span>
+                              <strong>{req.requestedByName}</strong>
+                              {req.chain.map((cid) => {
+                                const cm = config.members.find(
+                                  (m) => m.id === cid,
+                                );
+                                const isCurrent = req.currentApproverId === cid;
+                                return (
+                                  <span
+                                    key={cid}
+                                    class={isCurrent
+                                      ? "swarm-chain-current"
+                                      : ""}
+                                  >
+                                    {" → "}
+                                    {cm ? `${cm.name} (${cm.roleTitle})` : cid}
+                                    {cid === config.leaderId ? " 👑" : ""}
+                                  </span>
+                                );
+                              })}
+                            </div>
+
+                            <div class="swarm-hc-just">
+                              “{req.justification}”
+                            </div>
+
+                            {req.decision && (
+                              <div class="swarm-hc-decision">
+                                {req.decision.status === "approved"
+                                  ? `Approved by ${req.decision.byName}`
+                                  : `Denied by ${req.decision.byName}`}
+                                {req.decision.reason
+                                  ? ` — ${req.decision.reason}`
+                                  : ""}
+                              </div>
+                            )}
+
+                            {isOpen && (
+                              <div class="swarm-hc-actions">
+                                {canEndorse && req.currentApproverId && (
+                                  <button
+                                    type="button"
+                                    class="btn-quiet"
+                                    data-testid="swarm-headcount-endorse"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleReviewHeadcount(
+                                        req.id,
+                                        "endorse",
+                                        req.currentApproverId ?? undefined,
+                                      )}
+                                  >
+                                    Endorse Up
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  class="btn-primary"
+                                  data-testid="swarm-headcount-approve"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleReviewHeadcount(
+                                      req.id,
+                                      "approve",
+                                    )}
+                                >
+                                  Approve &amp; Hire
+                                </button>
+                                <button
+                                  type="button"
+                                  class="btn-quiet"
+                                  data-testid="swarm-headcount-deny"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleReviewHeadcount(
+                                      req.id,
+                                      "deny",
+                                    )}
+                                >
+                                  Deny
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+              </div>
+
+              {/* Card 2: Company Resource Semaphores */}
+              <div
+                class="swarm-gov-card"
+                data-testid="swarm-resources-card"
+              >
+                <div class="swarm-gov-card-head">
+                  <div>
+                    <h3>Company Resource Semaphores</h3>
+                    <p class="swarm-gov-desc">
+                      Finite concurrency leases shared across all companions to
+                      prevent duplicate full test suites, heavy native builds,
+                      or runaway sub-agent fan-out. {selectedMember
+                        ? (
+                          <>
+                            Test Acquire acts as{" "}
+                            <strong>
+                              {selectedMember.name} ({selectedMember.roleTitle})
+                            </strong>
+                            .
+                          </>
+                        )
+                        : "Select a companion in the Org Chart to test lease acquisition."}
+                    </p>
+                  </div>
+                </div>
+
+                <div class="swarm-resource-list">
+                  {resourcePools.map((pool) => {
+                    const poolLeases = activeLeases.filter(
+                      (l) => l.poolId === pool.id,
+                    );
+                    const pct = Math.min(
+                      100,
+                      Math.round(
+                        (poolLeases.length / pool.maxConcurrent) * 100,
+                      ),
+                    );
+                    const isFull = poolLeases.length >= pool.maxConcurrent;
+                    return (
+                      <div
+                        key={pool.id}
+                        class={`swarm-resource-pool${isFull ? " is-full" : ""}`}
+                        data-testid="swarm-resource-pool"
+                        data-pool-id={pool.id}
+                      >
+                        <div class="swarm-pool-row">
+                          <div class="swarm-pool-title">
+                            <strong>{pool.label}</strong>
+                            <code>{pool.id}</code>
+                          </div>
+                          <div class="swarm-pool-controls">
+                            <span
+                              class={`swarm-pool-count${
+                                isFull ? " is-full" : ""
+                              }`}
+                              data-testid={`swarm-pool-count-${pool.id}`}
+                            >
+                              {poolLeases.length} / {pool.maxConcurrent}
+                            </span>
+                            <div
+                              class="swarm-pool-stepper"
+                              aria-label={`${pool.label} concurrency limit`}
+                            >
+                              <button
+                                type="button"
+                                class="btn-quiet swarm-step-btn"
+                                data-testid={`swarm-pool-dec-${pool.id}`}
+                                title="Decrease maxConcurrent"
+                                disabled={pool.maxConcurrent <= 1 || busy}
+                                onClick={() =>
+                                  handleAdjustPoolLimit(pool.id, -1)}
+                              >
+                                −
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-quiet swarm-step-btn"
+                                data-testid={`swarm-pool-inc-${pool.id}`}
+                                title="Increase maxConcurrent"
+                                disabled={pool.maxConcurrent >= 64 || busy}
+                                onClick={() =>
+                                  handleAdjustPoolLimit(pool.id, 1)}
+                              >
+                                +
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              class="btn-quiet"
+                              data-testid={`swarm-resource-acquire-${pool.id}`}
+                              disabled={!selectedMember || busy}
+                              onClick={() => void handleAcquireResource(pool)}
+                            >
+                              Test Acquire
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="swarm-pool-bar" aria-hidden="true">
+                          <div
+                            class={`swarm-pool-fill${isFull ? " is-full" : ""}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+
+                        {poolLeases.length > 0 && (
+                          <div class="swarm-lease-list">
+                            {poolLeases.map((lease) => (
+                              <div
+                                key={lease.id}
+                                class="swarm-lease-row"
+                                data-testid="swarm-resource-lease"
+                                data-lease-id={lease.id}
+                              >
+                                <span class="swarm-lease-holder">
+                                  <strong>{lease.holderName}</strong>
+                                  <span>{lease.purpose}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  class="btn-quiet swarm-icon-btn"
+                                  data-testid="swarm-lease-release"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleReleaseResource(lease)}
+                                >
+                                  Release
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Card 3: Jev System One Semantic Boundary Guard */}
+              <div class="swarm-gov-card" data-testid="swarm-jev-card">
+                <h3>Jev System One Semantic Boundary Guard</h3>
+                <p class="swarm-gov-desc">
+                  Layer 3 semantic classifier for ambiguous commands, opaque
+                  shell scripts, and cross-repo boundary calls. Runs parallel
+                  calibrated System One judgments over your org chart and maps
+                  probabilities via a deterministic truth table.
+                </p>
+
+                <label class="field field-check">
+                  <input
+                    type="checkbox"
+                    data-testid="swarm-jev-enable"
+                    checked={jevCfg.enabled}
+                    onChange={(e) =>
+                      updateJevConfig({
+                        enabled: (e.target as HTMLInputElement).checked,
+                      })}
+                  />
+                  <span class="field-label">
+                    Enable Jev System One semantic boundary evaluation
+                  </span>
+                </label>
+
+                <div class="cs-grid-2">
+                  <label class="cs-field">
+                    <span>System One Model</span>
+                    <select
+                      class="field-select"
+                      data-testid="swarm-jev-model"
+                      value={jevCfg.model}
+                      onChange={(e) => updateJevConfig({
+                        model: (e.target as HTMLSelectElement).value,
+                      })}
+                    >
+                      {!JEV_MODEL_OPTIONS.includes(
+                        jevCfg.model as (typeof JEV_MODEL_OPTIONS)[number],
+                      ) && <option value={jevCfg.model}>{jevCfg.model}</option>}
+                      {JEV_MODEL_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div class="swarm-jev-sliders">
+                    <label class="cs-field">
+                      <span>
+                        Auto Threshold:{" "}
+                        <code>{jevCfg.autoThreshold.toFixed(2)}</code>
+                      </span>
+                      <input
+                        type="range"
+                        min="0.5"
+                        max="1"
+                        step="0.05"
+                        data-testid="swarm-jev-auto-threshold"
+                        value={jevCfg.autoThreshold}
+                        onInput={(e) =>
+                          updateJevConfig({
+                            autoThreshold: Number(
+                              (e.target as HTMLInputElement).value,
+                            ),
+                          })}
+                      />
+                    </label>
+                    <label class="cs-field">
+                      <span>
+                        Review Threshold:{" "}
+                        <code>{jevCfg.reviewThreshold.toFixed(2)}</code>
+                      </span>
+                      <input
+                        type="range"
+                        min="0"
+                        max={jevCfg.autoThreshold}
+                        step="0.05"
+                        data-testid="swarm-jev-review-threshold"
+                        value={jevCfg.reviewThreshold}
+                        onInput={(e) =>
+                          updateJevConfig({
+                            reviewThreshold: Number(
+                              (e.target as HTMLInputElement).value,
+                            ),
+                          })}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div class="swarm-jev-key-block">
+                  <div class="swarm-jev-key-head">
+                    <span>
+                      TypeSafe API Key (<code>TYPESAFE_API_KEY</code>)
+                    </span>
+                    <span
+                      class={`swarm-jev-key-status${
+                        jevKeyStatus.hasKey || jevKeyStatus.fromEnv
+                          ? " is-set"
+                          : ""
+                      }`}
+                      data-testid="swarm-jev-key-status"
+                    >
+                      {jevKeyStatus.fromEnv
+                        ? "From TYPESAFE_API_KEY env"
+                        : jevKeyStatus.hasKey
+                        ? "Saved in OS Keychain"
+                        : "Not set — deterministic rules active"}
+                    </span>
+                  </div>
+                  <div class="swarm-jev-key-row">
+                    <input
+                      type="password"
+                      class="cs-input"
+                      data-testid="swarm-jev-key-input"
+                      placeholder="Enter TYPESAFE_API_KEY to store in OS Keychain"
+                      value={jevKeyInput}
+                      onInput={(e) =>
+                        setJevKeyInput((e.target as HTMLInputElement).value)}
+                    />
+                    <button
+                      type="button"
+                      class="btn-primary"
+                      data-testid="swarm-jev-key-save"
+                      disabled={!jevKeyInput.trim() || busy}
+                      onClick={() => void handleSaveJevKey()}
+                    >
+                      Save Key
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-quiet"
+                      data-testid="swarm-jev-key-clear"
+                      disabled={!jevKeyStatus.hasKey || busy}
+                      onClick={() => void handleClearJevKey()}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                {/* Interactive Policy & Boundary Simulator */}
+                <div
+                  class="swarm-policy-sim"
+                  data-testid="swarm-policy-simulator"
+                >
+                  <div class="swarm-policy-sim-head">
+                    <strong>Policy &amp; Boundary Simulator</strong>
+                    <span class="swarm-sim-actor">
+                      {selectedMember
+                        ? `Acting as: ${selectedMember.name} (${selectedMember.roleTitle})`
+                        : "Select a companion in the Org Chart"}
+                    </span>
+                  </div>
+                  <div class="swarm-policy-sim-row">
+                    <input
+                      type="text"
+                      class="cs-input swarm-policy-cmd-input"
+                      data-testid="swarm-policy-test-cmd"
+                      placeholder="Command to test, e.g. deno task test, cargo build --release, ./scripts/check.sh"
+                      value={simCmd}
+                      onInput={(e) =>
+                        setSimCmd((e.target as HTMLInputElement).value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleRunPolicySim();
+                        }
+                      }}
+                    />
+                    <input
+                      type="text"
+                      class="cs-input swarm-policy-repo-input"
+                      data-testid="swarm-policy-test-repo"
+                      placeholder="Optional repo path"
+                      value={simRepo}
+                      onInput={(e) =>
+                        setSimRepo((e.target as HTMLInputElement).value)}
+                    />
+                    <button
+                      type="button"
+                      class="btn-primary"
+                      data-testid="swarm-policy-test-run"
+                      disabled={!selectedMember || !simCmd.trim() || simBusy}
+                      onClick={() => void handleRunPolicySim()}
+                    >
+                      {simBusy ? "Checking…" : "Test Boundary"}
+                    </button>
+                  </div>
+
+                  {simResult && (
+                    <div
+                      class={`swarm-sim-result is-${simResult.decision}`}
+                      data-testid="swarm-policy-test-result"
+                      data-decision={simResult.decision}
+                    >
+                      <div class="swarm-sim-result-head">
+                        <span
+                          class={`swarm-sim-badge is-${simResult.decision}`}
+                        >
+                          {simResult.decision.replace("_", " ").toUpperCase()}
+                        </span>
+                        <strong>{simResult.actorName}</strong>
+                        <code>{simResult.command}</code>
+                        {simResult.poolId && (
+                          <span class="swarm-kind-pill">
+                            pool: {simResult.poolId}
+                          </span>
+                        )}
+                      </div>
+                      <div class="swarm-sim-reason">{simResult.reason}</div>
+                      {simResult.owner && (
+                        <div
+                          class="swarm-sim-redirect"
+                          data-testid="swarm-policy-test-owner"
+                        >
+                          Rightful owner redirect:{" "}
+                          <strong>
+                            {simResult.owner.name} ({simResult.owner.roleTitle})
+                          </strong>
+                        </div>
+                      )}
+                      {simResult.jev && (
+                        <div class="swarm-sim-jev">
+                          <span>
+                            Jev Layer 3:{" "}
+                            <strong>
+                              {simResult.jev.consulted
+                                ? `${simResult.jev.decision} (${simResult.jev.latencyMs} ms)`
+                                : "Prefilter bypassed (0 ms)"}
+                            </strong>
+                          </span>
+                          {simResult.jev.signals && (
+                            <span class="swarm-sim-signals">
+                              {`in-scope: ${
+                                simResult.jev.signals.withinRoleScope.toFixed(2)
+                              } · restricted: ${
+                                simResult.jev.signals.triggersRestrictedResource
+                                  .toFixed(2)
+                              } · blast: ${
+                                simResult.jev.signals.blastRadius.toFixed(1)
+                              }/3`}
+                            </span>
+                          )}
+                          {simResult.jev.reasons.length > 0 && (
+                            <div class="swarm-sim-jev-reasons">
+                              {simResult.jev.reasons.join(" ")}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <div class="swarm-gov-card">
                 <h3>Swarm Governance Audit Log ({snap.audit.length})</h3>
                 {snap.audit.length === 0
@@ -1747,15 +3202,151 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
                 </label>
               </div>
 
+              <div
+                class="swarm-editor-resp"
+                data-testid="swarm-editor-responsibility"
+              >
+                <div class="cs-group">
+                  <span class="cs-label">
+                    Responsibilities &amp; Boundaries — Capabilities
+                  </span>
+                  <div class="cs-chip-row">
+                    {SWARM_CAPABILITIES.map((cap) => {
+                      const active = editor.capabilities.includes(cap);
+                      return (
+                        <button
+                          key={cap}
+                          type="button"
+                          class={`cs-chip${active ? " is-active" : ""}`}
+                          data-testid={`swarm-edit-cap-${cap}`}
+                          aria-pressed={active}
+                          onClick={() =>
+                            setEditor((prev) => {
+                              if (!prev) return prev;
+                              const nextCaps = prev.capabilities.includes(cap)
+                                ? prev.capabilities.filter((c) => c !== cap)
+                                : [...prev.capabilities, cap];
+                              const nextRetained = prev.retainedDuties.filter(
+                                (c) => nextCaps.includes(c),
+                              );
+                              return {
+                                ...prev,
+                                capabilities: nextCaps,
+                                retainedDuties: nextRetained,
+                              };
+                            })}
+                        >
+                          {CAPABILITY_LABELS[cap]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div class="cs-group">
+                  <span class="cs-label">
+                    Retained Duties (never delegated to sub-agents or
+                    subordinates)
+                  </span>
+                  {editor.capabilities.length === 0
+                    ? (
+                      <small class="swarm-field-note">
+                        Enable capabilities above to mark retained duties.
+                      </small>
+                    )
+                    : (
+                      <div class="cs-chip-row">
+                        {editor.capabilities.map((cap) => {
+                          const retained = editor.retainedDuties.includes(cap);
+                          return (
+                            <button
+                              key={cap}
+                              type="button"
+                              class={`cs-chip swarm-retained-chip${
+                                retained ? " is-active" : ""
+                              }`}
+                              data-testid={`swarm-edit-retained-${cap}`}
+                              aria-pressed={retained}
+                              onClick={() =>
+                                setEditor((prev) => {
+                                  if (!prev) return prev;
+                                  const nextRetained =
+                                    prev.retainedDuties.includes(cap)
+                                      ? prev.retainedDuties.filter(
+                                        (c) => c !== cap,
+                                      )
+                                      : [...prev.retainedDuties, cap];
+                                  return {
+                                    ...prev,
+                                    retainedDuties: nextRetained,
+                                  };
+                                })}
+                            >
+                              🔒 {SHORT_CAP_LABELS[cap]}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                </div>
+
+                <div class="cs-grid-2">
+                  <label class="cs-field">
+                    <span>
+                      Repo Scopes (comma-separated, blank = all repos)
+                    </span>
+                    <input
+                      type="text"
+                      class="cs-input"
+                      data-testid="swarm-edit-repos"
+                      placeholder="e.g. Brainwires/denext, Brainwires/deno"
+                      value={editor.repoScopes}
+                      onInput={(e) =>
+                        setEditor((prev) =>
+                          prev
+                            ? {
+                              ...prev,
+                              repoScopes: (e.target as HTMLInputElement).value,
+                            }
+                            : prev
+                        )}
+                    />
+                  </label>
+                  <label class="cs-field">
+                    <span>Max Sub-Agents (0–16)</span>
+                    <input
+                      type="number"
+                      class="cs-input"
+                      data-testid="swarm-edit-max-subagents"
+                      min={0}
+                      max={16}
+                      value={editor.maxSubAgents}
+                      onInput={(e) => {
+                        const n = Number((e.target as HTMLInputElement).value);
+                        setEditor((prev) =>
+                          prev
+                            ? {
+                              ...prev,
+                              maxSubAgents: Number.isFinite(n)
+                                ? Math.max(0, Math.min(16, Math.round(n)))
+                                : 0,
+                            }
+                            : prev
+                        );
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
               <div class="swarm-editor-appearance">
                 <HumanAppearanceEditor
                   compact
                   value={editor.appearance}
                   name={editor.name || editor.roleTitle}
-                  onChange={(appearance) =>
-                    setEditor((
-                      prev,
-                    ) => (prev ? { ...prev, appearance } : prev))}
+                  onChange={(appearance) => setEditor((
+                    prev,
+                  ) => (prev ? { ...prev, appearance } : prev))}
                 />
               </div>
 

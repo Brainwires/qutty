@@ -48,6 +48,12 @@ import {
   type SwarmMessage,
   swarmPeerId,
 } from "../companion/swarm.ts";
+import type {
+  HeadcountRequest,
+  ResourceLease,
+  SwarmActionCheckInput,
+} from "../companion/swarm-governance.ts";
+import type { SwarmJevSignals } from "../companion/jev-gate.ts";
 
 /** The longest message text. */
 const MAX_TEXT = 32 * 1024;
@@ -68,6 +74,22 @@ export interface SwarmPeerInfo {
   status: "active" | "paused";
   online: boolean;
   runtimeStatus?: string;
+}
+
+/** Result of a 3-layer org-chart governance / semaphore / Jev action check. */
+export interface SwarmActionCheckResult {
+  decision: string;
+  reason: string;
+  owner?: { id: string; name: string; roleTitle: string };
+  poolId?: string;
+  jev?: {
+    consulted: boolean;
+    decision: string;
+    redirectToId?: string;
+    reasons: string[];
+    signals?: SwarmJevSignals;
+    latencyMs: number;
+  };
 }
 
 /** Optional Companion Swarm bridge wired into {@linkcode HubEnv} by `desktop/hub.ts` or tests. */
@@ -111,6 +133,50 @@ export interface SwarmHubBridge {
   ): Promise<
     { ok: boolean; dismissed?: SwarmMember; error?: string; code?: string }
   >;
+  /** Submit a chain-of-command staffing proposal up `reportsTo`. */
+  requestHeadcount?(
+    callerCompanionId: string | undefined,
+    proposal: HireSwarmMemberInput,
+    justification: string,
+  ): Promise<{ ok: boolean; request?: HeadcountRequest; error?: string }>;
+  /** Endorse (on approval chain) or approve/deny (consented Leader) a headcount request. */
+  reviewHeadcount?(
+    callerCompanionId: string | undefined,
+    requestId: string,
+    action: "endorse" | "approve" | "deny",
+    reason?: string,
+  ): Promise<{
+    ok: boolean;
+    request?: HeadcountRequest;
+    member?: SwarmMember;
+    error?: string;
+    code?: string;
+  }>;
+  /** Run 3-layer org policy + semaphore + Jev semantic boundary check. */
+  checkAction?(
+    callerCompanionId: string | undefined,
+    input: Omit<SwarmActionCheckInput, "actorId"> & {
+      summary?: string;
+      userRequest?: string;
+      consultJev?: boolean;
+    },
+  ): Promise<SwarmActionCheckResult>;
+  /** Acquire a finite resource pool semaphore lease. */
+  acquireResource?(
+    callerCompanionId: string | undefined,
+    poolId: string,
+    purpose: string,
+  ): Promise<{
+    ok: boolean;
+    lease?: ResourceLease;
+    error?: string;
+    activeHolders?: ResourceLease[];
+  }>;
+  /** Release a held finite resource pool semaphore lease. */
+  releaseResource?(
+    callerCompanionId: string | undefined,
+    leaseId: string,
+  ): Promise<{ ok: boolean; error?: string }>;
 }
 
 /** What the hub needs from its environment (desktop/hub.ts; fakes in tests). */
@@ -927,6 +993,213 @@ export class HubCore {
       );
     }
     return { ok: true, dismissed: res.dismissed };
+  }
+
+  /** `swarm_request_headcount`: non-leader submits a staffing proposal up the `reportsTo` chain. */
+  async swarmRequestHeadcount(
+    who: HubIdentity,
+    proposal: HireSwarmMemberInput,
+    justification: string,
+  ) {
+    const swarm = this.#env.swarm;
+    if (!swarm?.requestHeadcount) {
+      throw new HubError(
+        "companion swarm headcount governance is not available",
+      );
+    }
+    if (who.role !== "companion") {
+      throw new HubError("only swarm companions may submit headcount requests");
+    }
+    const res = await swarm.requestHeadcount(
+      who.companionId,
+      proposal,
+      justification,
+    );
+    if (!res.ok) {
+      throw new HubError(res.error ?? "failed to submit headcount request");
+    }
+    return { ok: true, request: res.request };
+  }
+
+  /** `swarm_review_headcount`: endorse on approval chain, or approve/deny as consented Leader. */
+  async swarmReviewHeadcount(
+    who: HubIdentity,
+    args: {
+      requestId: string;
+      action: "endorse" | "approve" | "deny";
+      reason?: string;
+    },
+  ) {
+    const swarm = this.#env.swarm;
+    if (!swarm?.reviewHeadcount) {
+      throw new HubError(
+        "companion swarm headcount governance is not available",
+      );
+    }
+    if (who.role !== "companion") {
+      throw new HubError("only swarm companions may review headcount requests");
+    }
+    const res = await swarm.reviewHeadcount(
+      who.companionId,
+      args.requestId,
+      args.action,
+      args.reason,
+    );
+    if (!res.ok) {
+      throw new HubError(
+        `${res.code ? `${res.code}: ` : ""}${
+          res.error ?? "failed to review headcount request"
+        }`,
+      );
+    }
+    return {
+      ok: true,
+      request: res.request,
+      ...(res.member ? { member: res.member } : {}),
+    };
+  }
+
+  /** `swarm_check_action`: 3-layer org-chart boundary check (policy + semaphore + Jev). */
+  async swarmCheckAction(
+    who: HubIdentity,
+    input: Omit<SwarmActionCheckInput, "actorId"> & {
+      summary?: string;
+      userRequest?: string;
+      consultJev?: boolean;
+    },
+  ): Promise<SwarmActionCheckResult> {
+    const swarm = this.#env.swarm;
+    if (!swarm?.checkAction) {
+      throw new HubError("companion swarm governance is not available");
+    }
+    if (who.role !== "companion") {
+      throw new HubError("only swarm companions may run swarm_check_action");
+    }
+    return await swarm.checkAction(who.companionId, input);
+  }
+
+  /** `swarm_resource_acquire`: acquire a company-wide finite resource pool semaphore lease. */
+  async swarmAcquireResource(
+    who: HubIdentity,
+    args: { poolId: string; purpose: string },
+  ) {
+    const swarm = this.#env.swarm;
+    if (!swarm?.acquireResource) {
+      throw new HubError("companion swarm resource pools are not available");
+    }
+    if (who.role !== "companion") {
+      throw new HubError(
+        "only swarm companions may acquire resource pool leases",
+      );
+    }
+    const res = await swarm.acquireResource(
+      who.companionId,
+      args.poolId,
+      args.purpose,
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error ?? "resource pool is unavailable",
+        ...(res.activeHolders ? { activeHolders: res.activeHolders } : {}),
+      };
+    }
+    return { ok: true, lease: res.lease };
+  }
+
+  /** `swarm_resource_release`: release a held resource pool semaphore lease. */
+  async swarmReleaseResource(who: HubIdentity, args: { leaseId: string }) {
+    const swarm = this.#env.swarm;
+    if (!swarm?.releaseResource) {
+      throw new HubError("companion swarm resource pools are not available");
+    }
+    if (who.role !== "companion") {
+      throw new HubError(
+        "only swarm companions may release resource pool leases",
+      );
+    }
+    const res = await swarm.releaseResource(who.companionId, args.leaseId);
+    return {
+      ok: res.ok,
+      leaseId: args.leaseId,
+      ...(res.error ? { error: res.error } : {}),
+    };
+  }
+
+  /** `swarm_request_service`: send a structured capability-service request to the rightful owner. */
+  swarmRequestService(
+    who: HubIdentity,
+    args: {
+      to: string;
+      capability: string;
+      summary: string;
+      details?: string;
+    },
+  ) {
+    const swarm = this.#env.swarm;
+    if (!swarm) throw new HubError("companion swarm is not active");
+    const capability = args.capability.trim();
+    if (!capability) throw new HubError("capability is empty");
+    const summary = args.summary.trim();
+    if (!summary) throw new HubError("service request summary is empty");
+    const details = args.details?.trim();
+    const sender = this.#who(who);
+    const target = swarm.resolveTarget(args.to);
+    if (!target) {
+      throw new HubError(
+        `no swarm companion matches "${args.to}" (call swarm_list to inspect members)`,
+      );
+    }
+    if (target.peerId === sender.id || target.id === sender.memberId) {
+      throw new HubError("a companion cannot request a service from itself");
+    }
+    const requestId = `svc-${++this.#nextTask}-${Date.now().toString(36)}`;
+    const body = [
+      `[SERVICE REQUEST id=${requestId} capability=${capability} from ${sender.name} (${sender.roleTitle})]`,
+      summary,
+      ...(details ? [`Details: ${details}`] : []),
+    ].join("\n");
+    if (body.length > MAX_TEXT) {
+      throw new HubError(
+        `a service request has at most ${MAX_TEXT} characters`,
+      );
+    }
+    const msg = this.mailboxes.post({
+      from: sender.id,
+      fromName: sender.name,
+      to: target.peerId,
+      text: body,
+    });
+    this.events.emit({
+      type: "message",
+      id: msg.id,
+      from: msg.from,
+      fromName: msg.fromName,
+      to: msg.to,
+    });
+    const feed = swarm.recordMessage?.({
+      fromId: sender.memberId ?? sender.id,
+      fromName: sender.name,
+      fromRole: sender.roleTitle,
+      fromEngine: sender.engine,
+      toId: target.id,
+      toName: target.name,
+      kind: "delegate",
+      text: details
+        ? `[${capability}] ${summary}\nDetails: ${details}`
+        : `[${capability}] ${summary}`,
+      taskId: requestId,
+    });
+    return {
+      requestId,
+      id: msg.id,
+      to: target.id,
+      toPeerId: target.peerId,
+      toName: target.name,
+      toRole: target.roleTitle,
+      capability,
+      ...(feed ? { feedId: feed.id } : {}),
+    };
   }
 
   /** The tile `target` names, unless it is a web tile (no agent reads messages there). */

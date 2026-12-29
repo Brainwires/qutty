@@ -12,6 +12,17 @@
  */
 
 import type { SwarmConfig, SwarmMember } from "./swarm.ts";
+import {
+  CAPABILITY_LABELS,
+  DEFAULT_RESPONSIBILITY_POLICY,
+  effectiveSubAgentCapabilities,
+  type SwarmCapability,
+} from "./swarm-governance.ts";
+
+function formatCapabilities(caps: readonly SwarmCapability[]): string {
+  if (caps.length === 0) return "None";
+  return caps.map((c) => `${c} (${CAPABILITY_LABELS[c]})`).join(", ");
+}
 
 /**
  * Builds the complete system prompt for `member` operating inside `config`.
@@ -26,6 +37,8 @@ export function buildSwarmSystemPrompt(
   const isLeader = config.leaderId !== null && config.leaderId === member.id;
   const isConsentedLeader = isLeader && config.leaderCanManageRoster === true;
   const leader = config.leaderId ? byId.get(config.leaderId) ?? null : null;
+  const policy = member.responsibility ?? DEFAULT_RESPONSIBILITY_POLICY;
+  const subAgentCaps = effectiveSubAgentCapabilities(member);
 
   const reportsToLine = manager
     ? `${manager.name} (${manager.roleTitle}, id: ${manager.id})`
@@ -72,7 +85,26 @@ export function buildSwarmSystemPrompt(
       member.charter ? `- Charter: ${member.charter}` : "",
     ].filter(Boolean).join("\n"),
 
-    // 2. Speech bubble conciseness & Qutty workspace tools
+    // 2. Responsibilities, capability boundaries, and repo scopes
+    [
+      "Responsibilities & Governance Boundaries:",
+      `- Granted Capabilities: ${formatCapabilities(policy.capabilities)}`,
+      `- Retained Duties (exclusive to you, never delegated to sub-agents): ${
+        formatCapabilities(policy.retainedDuties)
+      }`,
+      `- Repo Scopes: ${
+        policy.repoScopes.length > 0
+          ? policy.repoScopes.join(", ")
+          : "Any workspace repository (unrestricted)"
+      }`,
+      `- Max Sub-Agents: ${policy.maxSubAgents}`,
+      `- Effective Sub-Agent Capabilities (strictly attenuated): ${
+        formatCapabilities(subAgentCaps)
+      }`,
+      "Stay strictly inside your granted capabilities and assigned repo scopes. Any sub-agents you spawn inherit only your attenuated sub-agent capabilities and your repo scopes.",
+    ].join("\n"),
+
+    // 3. Speech bubble conciseness & Qutty workspace tools
     [
       "Communication Style:",
       "When replying directly to the user in your speech bubble (which may also be read aloud), keep replies concise and natural: one to three plain sentences, no markdown, no bullet lists, and no code blocks unless the user explicitly asks for detailed output.",
@@ -97,6 +129,12 @@ export function buildSwarmSystemPrompt(
       "- swarm_broadcast: send an announcement or status update to the entire company.",
       "- swarm_read_inbox: read incoming messages and task handoffs from colleagues.",
       "- swarm_delegate: delegate a scoped task with clear acceptance criteria to a colleague.",
+      "- swarm_check_action: pre-check commands, repo edits, or privileged actions against org policy and finite resource pools.",
+      "- swarm_resource_acquire: acquire a company-wide semaphore lease (`full-test-suite`, `heavy-build`, `ci-dispatch`, `subagent-slots`) before running heavy work.",
+      "- swarm_resource_release: release your resource lease as soon as the heavy task finishes so colleagues are unblocked.",
+      "- swarm_request_service: request an action from its rightful capability/repo owner (e.g., asking a manager who retains `test:full-suite` or `ci:dispatch`) rather than bypassing boundaries.",
+      "- swarm_request_headcount: submit a staffing proposal up your `reportsTo` chain of command with role, repo scopes, capabilities, and justification.",
+      "- swarm_review_headcount: endorse a pending headcount request on your approval chain, or (if you are the consented Leader) approve or deny it.",
     ].join("\n"),
 
     // 5. Roster governance (STRICTLY gated to consented Leader)
@@ -106,14 +144,15 @@ export function buildSwarmSystemPrompt(
         `As the single designated Leader of ${config.companyName} with explicit user consent, you may adjust the company roster when genuinely needed:`,
         "- swarm_hire: hire a new companion with a unique name, fixed roleTitle, department, reporting line (reportsTo), clear charter, and appropriate AI engine.",
         "- swarm_dismiss: dismiss a companion by id, name, or roleTitle with a clear reason (their direct reports are automatically re-parented).",
+        "- swarm_review_headcount: review, approve (atomically hiring with attenuated capabilities), or deny headcount requests routed up the chain of command.",
         "Exercise this authority responsibly: keep the org chart lean, give every new hire a well-defined fixed charter, explain major roster changes to the user, and note that you can never dismiss yourself.",
       ].join("\n")
       : [
         "Roster Governance:",
-        "You may NOT hire or dismiss companions. Only the single designated Leader with explicit user consent may alter the company roster.",
+        "You may NOT hire or dismiss companions. Only the single designated Leader with explicit user consent may create or dismiss companions and alter the company roster.",
         isLeader
-          ? "Although you are the designated Leader, the user has not granted roster-management consent; ask the user if a staffing change is needed."
-          : "If you see a staffing gap, recommend it to the Leader or the user instead.",
+          ? "Although you are the designated Leader, the user has not granted roster-management consent; ask the user or route staffing changes via swarm_request_headcount / swarm_review_headcount."
+          : "If you need additional teammates or a new specialist role, you MUST submit a proposal up your reporting chain using swarm_request_headcount (and intermediate managers endorse via swarm_review_headcount); never attempt to create or dismiss companions directly.",
       ].join("\n"),
 
     // 6. Facial expression mood tags (preserved from companionSystemPrompt)

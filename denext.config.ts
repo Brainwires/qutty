@@ -370,10 +370,11 @@ export default {
       ffi: ["*"],
       netConnect: [
         "127.0.0.1",
+        "api.anthropic.com",
         "api.deepgram.com",
         "api.elevenlabs.io",
-        "api.anthropic.com",
         "api.openai.com:443",
+        "api.typesafe.ai:443",
       ],
       netListen: [
         "0.0.0.0",

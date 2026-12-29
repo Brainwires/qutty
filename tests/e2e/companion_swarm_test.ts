@@ -447,4 +447,219 @@ suite("companion swarms", (test) => {
     await app.click("[data-testid=cs-close]");
     await app.closeSettings();
   });
+
+  test("enforces org-chart responsibilities, chain-of-command headcount approval, resource semaphores, and Jev boundary checks", async (app) => {
+    await openSwarmTile(app);
+    await waitFor(
+      () => app.exists("[data-testid=swarm-empty-org]"),
+      3000,
+      "empty org state",
+    );
+
+    // Load the denext-engineering template (Elena, Viktor, Priya, Marcus).
+    await app.click("[data-testid=swarm-quick-template-denext-engineering]");
+    await waitFor(
+      () =>
+        app.eval(
+          () =>
+            document.querySelectorAll("[data-testid=swarm-member-card]")
+              .length === 4,
+        ),
+      4000,
+      "4 denext-engineering members rendered",
+    );
+
+    const roster = await app.eval(() =>
+      [...document.querySelectorAll<HTMLElement>(
+        "[data-testid=swarm-member-card]",
+      )].map((card) => ({
+        id: card.dataset.memberId,
+        name: card.querySelector(".swarm-member-name")?.textContent?.trim(),
+        scopes: [...card.querySelectorAll("[data-testid=swarm-scope-pill]")]
+          .map((el) => el.textContent?.trim() ?? ""),
+      }))
+    );
+    assertEquals(
+      roster.map((r) => r.name),
+      ["Elena", "Viktor", "Priya", "Marcus"],
+    );
+    const allScopes = roster.flatMap((r) => r.scopes).join(" ");
+    assertStringIncludes(allScopes, "Brainwires/denext");
+    assertStringIncludes(allScopes, "Brainwires/deno");
+
+    // Select Marcus (Deno Runtime Lead) and run Policy & Boundary Simulator with `deno task test`.
+    await app.click(
+      '[data-testid=swarm-member-card][data-member-id="runtime-lead"]',
+    );
+    await app.click("[data-testid=swarm-tab-governance]");
+    await waitFor(
+      () => app.exists("[data-testid=swarm-jev-card]"),
+      3000,
+      "Jev & policy simulator card visible",
+    );
+
+    await setInputValue(
+      app,
+      "[data-testid=swarm-policy-test-cmd]",
+      "deno task test",
+    );
+    await app.click("[data-testid=swarm-policy-test-run]");
+    await waitFor(
+      () => app.exists("[data-testid=swarm-policy-test-result]"),
+      4000,
+      "policy simulator result rendered",
+    );
+
+    const simRes = await app.eval(() => {
+      const el = document.querySelector<HTMLElement>(
+        "[data-testid=swarm-policy-test-result]",
+      );
+      return {
+        decision: el?.dataset.decision ?? "",
+        text: el?.textContent ?? "",
+      };
+    });
+    assertEquals(simRes.decision, "deny");
+    assertStringIncludes(simRes.text, "Viktor");
+    assertStringIncludes(simRes.text, "Denext Project Manager");
+
+    // Company Resource Semaphores: acquire `full-test-suite` lease for Viktor (1 / 1) and release (0 / 1).
+    await app.click(
+      '[data-testid=swarm-member-card][data-member-id="denext-pm"]',
+    );
+    await app.click("[data-testid=swarm-resource-acquire-full-test-suite]");
+    await waitFor(
+      () =>
+        app.eval(() => {
+          const pool = document.querySelector<HTMLElement>(
+            '[data-testid=swarm-resource-pool][data-pool-id="full-test-suite"]',
+          );
+          const count = pool?.querySelector(
+            "[data-testid=swarm-pool-count-full-test-suite]",
+          )?.textContent?.trim();
+          const leases = pool?.querySelectorAll(
+            "[data-testid=swarm-resource-lease]",
+          ).length ?? 0;
+          return count === "1 / 1" && leases === 1;
+        }),
+      4000,
+      "full-test-suite lease acquired (1 / 1)",
+    );
+
+    const leaseText = await app.eval(() =>
+      document.querySelector(
+        '[data-testid=swarm-resource-pool][data-pool-id="full-test-suite"] [data-testid=swarm-resource-lease]',
+      )?.textContent ?? ""
+    );
+    assertStringIncludes(leaseText, "Viktor");
+
+    await app.click(
+      '[data-testid=swarm-resource-pool][data-pool-id="full-test-suite"] [data-testid=swarm-lease-release]',
+    );
+    await waitFor(
+      () =>
+        app.eval(() => {
+          const pool = document.querySelector<HTMLElement>(
+            '[data-testid=swarm-resource-pool][data-pool-id="full-test-suite"]',
+          );
+          const count = pool?.querySelector(
+            "[data-testid=swarm-pool-count-full-test-suite]",
+          )?.textContent?.trim();
+          const leases = pool?.querySelectorAll(
+            "[data-testid=swarm-resource-lease]",
+          ).length ?? 0;
+          return count === "0 / 1" && leases === 0;
+        }),
+      4000,
+      "full-test-suite lease released (0 / 1)",
+    );
+
+    // Chain-of-Command Headcount Request: submit from Viktor -> Approve & Hire -> roster grows 4 -> 5.
+    await app.click("[data-testid=swarm-headcount-new]");
+    await waitFor(
+      () => app.exists("[data-testid=swarm-headcount-form]"),
+      3000,
+      "headcount request form open",
+    );
+    await setSelectValue(app, "[data-testid=swarm-hc-requester]", "denext-pm");
+    await setInputValue(app, "[data-testid=swarm-hc-name]", "Devon");
+    await setInputValue(
+      app,
+      "[data-testid=swarm-hc-role]",
+      "Deno FFI Specialist",
+    );
+    await setInputValue(app, "[data-testid=swarm-hc-repos]", "Brainwires/deno");
+    await setInputValue(
+      app,
+      "[data-testid=swarm-hc-justification]",
+      "Need dedicated FFI binding specialist for Brainwires/deno",
+    );
+    await app.click("[data-testid=swarm-hc-submit]");
+
+    await waitFor(
+      () =>
+        app.exists(
+          '[data-testid=swarm-headcount-item][data-status="pending"]',
+        ),
+      4000,
+      "pending headcount request rendered",
+    );
+
+    await app.click(
+      '[data-testid=swarm-headcount-item][data-status="pending"] [data-testid=swarm-headcount-approve]',
+    );
+    await waitFor(
+      () =>
+        app.eval(
+          () =>
+            document.querySelectorAll("[data-testid=swarm-member-card]")
+              .length === 5,
+        ),
+      4000,
+      "roster grows from 4 to 5 after headcount approval",
+    );
+
+    const auditActions = await app.eval(() =>
+      [...document.querySelectorAll("[data-testid=swarm-audit-row] code")].map(
+        (el) => el.textContent?.trim(),
+      )
+    );
+    assert(
+      auditActions.includes("headcount-approve"),
+      `expected headcount-approve in audit log: ${auditActions}`,
+    );
+
+    // Enable Jev System One Semantic Guard toggle and verify it persists cleanly.
+    const jevBefore = await app.eval(() =>
+      document.querySelector<HTMLInputElement>("[data-testid=swarm-jev-enable]")
+        ?.checked ?? null
+    );
+    assertEquals(jevBefore, false);
+
+    await app.click("[data-testid=swarm-jev-enable]");
+    await waitFor(
+      () =>
+        app.eval(() =>
+          document.querySelector<HTMLInputElement>(
+            "[data-testid=swarm-jev-enable]",
+          )?.checked === true
+        ),
+      3000,
+      "Jev guard enabled",
+    );
+
+    // Switch tabs and return to verify persistence.
+    await app.click("[data-testid=swarm-tab-feed]");
+    await app.click("[data-testid=swarm-tab-governance]");
+    await waitFor(
+      () =>
+        app.eval(() =>
+          document.querySelector<HTMLInputElement>(
+            "[data-testid=swarm-jev-enable]",
+          )?.checked === true
+        ),
+      3000,
+      "Jev guard remains enabled after tab switch",
+    );
+  });
 });

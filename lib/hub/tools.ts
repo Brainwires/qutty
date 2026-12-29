@@ -82,6 +82,12 @@ import {
 } from "../mcp/compute-tools.ts";
 import { BRAIN_ENGINES, type BrainEngine } from "../companion/settings.ts";
 import { type HireSwarmMemberInput, swarmPeerId } from "../companion/swarm.ts";
+import {
+  isSwarmCapability,
+  sanitizeResponsibilityPolicy,
+  SWARM_CAPABILITIES,
+  type SwarmCapability,
+} from "../companion/swarm-governance.ts";
 
 /** The server name agents see (`mcp__qutty__…` in Claude Code). */
 const SERVER_NAME = "qutty";
@@ -210,6 +216,12 @@ export const TOOL_HINTS: Readonly<Record<string, ToolHints>> = {
   swarm_delegate: LOCAL,
   swarm_hire: LOCAL,
   swarm_dismiss: LOCAL,
+  swarm_request_headcount: LOCAL,
+  swarm_review_headcount: LOCAL,
+  swarm_check_action: READS,
+  swarm_resource_acquire: LOCAL,
+  swarm_resource_release: LOCAL,
+  swarm_request_service: LOCAL,
 };
 
 /** Optional external Private RAG host (e.g. disk-backed store shared with the UI). */
@@ -1338,6 +1350,275 @@ export function buildToolRegistry(
         target: str(a, "target", 256),
         ...(optStr(a, "reason", 240)
           ? { reason: optStr(a, "reason", 240) }
+          : {}),
+      }),
+  );
+  add(
+    "swarm_request_headcount",
+    "(Companion only.) Submit a chain-of-command staffing proposal up your reportsTo hierarchy " +
+      "for manager endorsement and consented Leader (or User) approval.",
+    obj({
+      name: {
+        type: "string",
+        description: "Proposed unique companion display and wake-word name",
+      },
+      role_title: {
+        type: "string",
+        description: "Proposed fixed company title (e.g. 'WebView Lead')",
+      },
+      department: {
+        type: "string",
+        description: "Functional department (e.g. 'Engineering', 'Runtime')",
+      },
+      reports_to: {
+        type: ["string", "null"],
+        description:
+          "Reporting manager id, name, or roleTitle (defaults to requester)",
+      },
+      engine: {
+        type: "string",
+        enum: [...BRAIN_ENGINES],
+        description: "Backing AI engine (default claude)",
+      },
+      charter: {
+        type: "string",
+        description: "Proposed role identity and behavioral charter",
+      },
+      capabilities: {
+        type: "array",
+        items: { type: "string", enum: [...SWARM_CAPABILITIES] },
+        description:
+          "Proposed capabilities (attenuated on approval; roster:manage and manager retained duties are stripped)",
+      },
+      repo_scopes: {
+        type: "array",
+        items: { type: "string" },
+        description: "Proposed repository scopes (e.g. ['Brainwires/denext'])",
+      },
+      justification: {
+        type: "string",
+        description: "Clear business/engineering justification for the hire",
+      },
+    }, ["name", "role_title", "justification"]),
+    (a, who) => {
+      const engineRaw = optStr(a, "engine", 32);
+      if (
+        engineRaw !== undefined &&
+        !(BRAIN_ENGINES as readonly string[]).includes(engineRaw)
+      ) {
+        throw new HubError(`"engine" is one of ${BRAIN_ENGINES.join(", ")}`);
+      }
+      const reportsTo = a.reports_to === null
+        ? null
+        : optStr(a, "reports_to", 128);
+      const capabilities = Array.isArray(a.capabilities)
+        ? a.capabilities.filter((x): x is SwarmCapability =>
+          isSwarmCapability(x)
+        )
+        : undefined;
+      const repoScopes = Array.isArray(a.repo_scopes)
+        ? a.repo_scopes.filter((x): x is string => typeof x === "string")
+        : undefined;
+      const responsibility =
+        capabilities !== undefined || repoScopes !== undefined
+          ? sanitizeResponsibilityPolicy({
+            ...(capabilities !== undefined ? { capabilities } : {}),
+            ...(repoScopes !== undefined ? { repoScopes } : {}),
+          })
+          : undefined;
+      const proposal: HireSwarmMemberInput = {
+        name: str(a, "name", 64),
+        roleTitle: str(a, "role_title", 64),
+        charter: optStr(a, "charter", 2000) ?? "",
+        ...(optStr(a, "department", 64)
+          ? { department: optStr(a, "department", 64) }
+          : {}),
+        ...(reportsTo !== undefined ? { reportsTo } : {}),
+        ...(engineRaw ? { engine: engineRaw as BrainEngine } : {}),
+        ...(responsibility ? { responsibility } : {}),
+      };
+      return core.swarmRequestHeadcount(
+        who,
+        proposal,
+        str(a, "justification", 500),
+      );
+    },
+  );
+  add(
+    "swarm_review_headcount",
+    "(Companion only.) Review a pending headcount request: managers on the approval chain use " +
+      "action='endorse'; the single designated consented Leader uses action='approve' or 'deny'.",
+    obj({
+      request_id: {
+        type: "string",
+        description: "Headcount request id to review",
+      },
+      action: {
+        type: "string",
+        enum: ["endorse", "approve", "deny"],
+        description:
+          "Review action: endorse up chain, approve (hires), or deny",
+      },
+      reason: {
+        type: "string",
+        description: "Optional endorsement note or approval/denial reason",
+      },
+    }, ["request_id", "action"]),
+    (a, who) => {
+      const action = str(a, "action", 16);
+      if (action !== "endorse" && action !== "approve" && action !== "deny") {
+        throw new HubError('"action" must be endorse, approve, or deny');
+      }
+      return core.swarmReviewHeadcount(who, {
+        requestId: str(a, "request_id", 128),
+        action,
+        ...(optStr(a, "reason", 300)
+          ? { reason: optStr(a, "reason", 300) }
+          : {}),
+      });
+    },
+  );
+  add(
+    "swarm_check_action",
+    "(Companion only.) Mandatory 3-layer org-chart governance check: evaluates deterministic " +
+      "capability/repo boundaries, finite resource pool semaphores, and optional Jev semantic " +
+      "judgment. Returns decision plus rightful owner to redirect to when denied/redirected.",
+    obj({
+      tool: {
+        type: "string",
+        description: "Optional tool name about to be invoked",
+      },
+      command: {
+        type: "string",
+        description: "Optional shell command about to be executed",
+      },
+      repo_path: {
+        type: "string",
+        description: "Optional repository or file path targeted by the action",
+      },
+      capability: {
+        type: "string",
+        enum: [...SWARM_CAPABILITIES],
+        description: "Optional explicit capability being checked",
+      },
+      summary: {
+        type: "string",
+        description: "Short natural-language summary of the intended action",
+      },
+      user_request: {
+        type: "string",
+        description: "Optional original user request providing context",
+      },
+      is_sub_agent: {
+        type: "boolean",
+        description: "True when checking on behalf of a spawned sub-agent",
+      },
+      sub_agent_count: {
+        type: "integer",
+        minimum: 0,
+        description: "Current active sub-agent count when spawning sub-agents",
+      },
+    }),
+    (a, who) => {
+      const capRaw = optStr(a, "capability", 64);
+      if (capRaw !== undefined && !isSwarmCapability(capRaw)) {
+        throw new HubError(
+          `"capability" must be one of ${SWARM_CAPABILITIES.join(", ")}`,
+        );
+      }
+      return core.swarmCheckAction(who, {
+        ...(optStr(a, "tool", 128) ? { tool: optStr(a, "tool", 128) } : {}),
+        ...(optStr(a, "command", 2000)
+          ? { command: optStr(a, "command", 2000) }
+          : {}),
+        ...(optStr(a, "repo_path", 512)
+          ? { repoPath: optStr(a, "repo_path", 512) }
+          : {}),
+        ...(capRaw ? { capability: capRaw as SwarmCapability } : {}),
+        ...(optStr(a, "summary", 500)
+          ? { summary: optStr(a, "summary", 500) }
+          : {}),
+        ...(optStr(a, "user_request", 1000)
+          ? { userRequest: optStr(a, "user_request", 1000) }
+          : {}),
+        ...(optBool(a, "is_sub_agent") !== undefined
+          ? { isSubAgent: optBool(a, "is_sub_agent") }
+          : {}),
+        ...(optInt(a, "sub_agent_count", 0, 100) !== undefined
+          ? { subAgentCount: optInt(a, "sub_agent_count", 0, 100) }
+          : {}),
+      });
+    },
+  );
+  add(
+    "swarm_resource_acquire",
+    "(Companion only.) Acquire a finite company resource pool semaphore lease (e.g. " +
+      "'full-test-suite', 'heavy-build', 'ci-dispatch', 'subagent-slots') with TTL and concurrency cap.",
+    obj({
+      pool_id: {
+        type: "string",
+        description:
+          "Resource pool id (e.g. 'full-test-suite', 'heavy-build', 'ci-dispatch', 'subagent-slots')",
+      },
+      purpose: {
+        type: "string",
+        description: "Short description of why the resource lease is needed",
+      },
+    }, ["pool_id", "purpose"]),
+    (a, who) =>
+      core.swarmAcquireResource(who, {
+        poolId: str(a, "pool_id", 64),
+        purpose: str(a, "purpose", 200),
+      }),
+  );
+  add(
+    "swarm_resource_release",
+    "(Companion only.) Release a held finite resource pool semaphore lease so waiting colleagues " +
+      "can proceed.",
+    obj({
+      lease_id: {
+        type: "string",
+        description: "Lease id returned by swarm_resource_acquire",
+      },
+    }, ["lease_id"]),
+    (a, who) =>
+      core.swarmReleaseResource(who, {
+        leaseId: str(a, "lease_id", 128),
+      }),
+  );
+  add(
+    "swarm_request_service",
+    "(Companion only.) Send a structured capability-service request to the rightful owner " +
+      "companion (e.g. asking the Denext PM to run the full test suite or dispatch CI). Delivers " +
+      "to their Hub inbox, records on the Swarm Feed, and wakes their harness.",
+    obj({
+      to: {
+        type: "string",
+        description: "Target owner companion id, name, or roleTitle",
+      },
+      capability: {
+        type: "string",
+        description:
+          "Capability being requested (e.g. 'test:full-suite', 'ci:dispatch', 'build:heavy')",
+      },
+      summary: {
+        type: "string",
+        description:
+          "Concise request summary (e.g. 'Please run full test suite on branch X')",
+      },
+      details: {
+        type: "string",
+        description:
+          "Optional extra details, branch name, commit SHA, or constraints",
+      },
+    }, ["to", "capability", "summary"]),
+    (a, who) =>
+      core.swarmRequestService(who, {
+        to: str(a, "to", 256),
+        capability: str(a, "capability", 64),
+        summary: str(a, "summary", 1000),
+        ...(optStr(a, "details", 4000)
+          ? { details: optStr(a, "details", 4000) }
           : {}),
       }),
   );

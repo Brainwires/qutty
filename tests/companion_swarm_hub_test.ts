@@ -24,6 +24,15 @@ import {
   swarmPeerId,
   type SwarmWakeTarget,
 } from "../lib/companion/swarm.ts";
+import { instantiateSwarmTemplate } from "../lib/companion/swarm-templates.ts";
+import type {
+  JevAnswerFor,
+  JevDecisionModel,
+  JevEvaluateRequest,
+  JevEvaluateResult,
+  JevQuestion,
+} from "../lib/companion/jev-gate.ts";
+import { memorySecretStore } from "../lib/secrets/api-keys.ts";
 import { SwarmHost } from "../desktop/companion-swarm.ts";
 import { createDemoHub } from "../lib/hub-demo.ts";
 import { createDemoBackend } from "../lib/pty-client.ts";
@@ -144,6 +153,13 @@ function mixedSwarmConfig(leaderCanManageRoster = false): SwarmConfig {
 function makeSwarmRig(opts: {
   appSupportDir?: string;
   leaderCanManageRoster?: boolean;
+  config?: SwarmConfig;
+  secrets?: {
+    get(k: string): Promise<string | null | undefined>;
+    set(k: string, v: string): Promise<void>;
+    delete(k: string): Promise<void>;
+  };
+  jevModel?: JevDecisionModel;
   onTurn?: (memberId: string, text: string, sink: BrainSink) => void;
 } = {}) {
   const env = new FakeEnv();
@@ -174,6 +190,29 @@ function makeSwarmRig(opts: {
         hostRef.current!.hubBridge().hire!(callerId, input),
       dismiss: (callerId, target, reason) =>
         hostRef.current!.hubBridge().dismiss!(callerId, target, reason),
+      requestHeadcount: (callerId, proposal, justification) =>
+        hostRef.current!.hubBridge().requestHeadcount!(
+          callerId,
+          proposal,
+          justification,
+        ),
+      reviewHeadcount: (callerId, requestId, action, reason) =>
+        hostRef.current!.hubBridge().reviewHeadcount!(
+          callerId,
+          requestId,
+          action,
+          reason,
+        ),
+      checkAction: (callerId, input) =>
+        hostRef.current!.hubBridge().checkAction!(callerId, input),
+      acquireResource: (callerId, poolId, purpose) =>
+        hostRef.current!.hubBridge().acquireResource!(
+          callerId,
+          poolId,
+          purpose,
+        ),
+      releaseResource: (callerId, leaseId) =>
+        hostRef.current!.hubBridge().releaseResource!(callerId, leaseId),
     },
   });
   core.addTile({ id: "pty-1", harness: "claude" });
@@ -188,6 +227,8 @@ function makeSwarmRig(opts: {
     mcpShim: "/x/qutty-mcp",
     quttyDir: "/tmp/qutty-swarm-test-home",
     ...(opts.appSupportDir ? { appSupportDir: opts.appSupportDir } : {}),
+    ...(opts.secrets ? { secrets: opts.secrets } : {}),
+    ...(opts.jevModel ? { jevModel: opts.jevModel } : {}),
     emit: (ev) => events.push(ev),
     listen: () => ({ QUTTY_SOCK: "/tmp/mock.sock" }),
     toolsForMember: (memberId) => companionToolbox(handler, memberId),
@@ -208,7 +249,9 @@ function makeSwarmRig(opts: {
   });
   hostRef.current = host;
 
-  host.configure(mixedSwarmConfig(opts.leaderCanManageRoster ?? false));
+  host.configure(
+    opts.config ?? mixedSwarmConfig(opts.leaderCanManageRoster ?? false),
+  );
 
   const call = (
     who: HubIdentity,
@@ -717,4 +760,433 @@ Deno.test("demo backend & DemoHub: swarm* RPC round-trip, cross-harness simulati
   } finally {
     demoHub.dispose();
   }
+});
+
+Deno.test("swarm hub phase 2: swarm_request_headcount & swarm_review_headcount enforce consent and attenuate capabilities", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "qutty-swarm-hc-" });
+  const denextOrg = instantiateSwarmTemplate("denext-engineering");
+  const { call, host } = makeSwarmRig({
+    appSupportDir: dir,
+    config: denextOrg,
+  });
+  try {
+    // 1. Denext PM submits a staffing proposal up the reportsTo chain requesting restricted capabilities too.
+    const reqRes = await call(
+      companion("denext-pm"),
+      "swarm_request_headcount",
+      {
+        name: "Sora",
+        role_title: "WebView Lead",
+        department: "Framework",
+        engine: "claude",
+        charter: "Own native WebView bridge & targeted tests.",
+        capabilities: [
+          "code:edit",
+          "test:targeted",
+          "roster:manage",
+          "test:full-suite",
+          "ci:dispatch",
+        ],
+        repo_scopes: ["Brainwires/denext", "Brainwires/unrelated"],
+        justification:
+          "Need dedicated native WebView lead under Denext PM to parallelize WKWebView/CEF fixes.",
+      },
+    );
+    assertEquals(reqRes.isError, undefined);
+    const reqPayload = JSON.parse(resultText(reqRes));
+    assertEquals(reqPayload.ok, true);
+    const requestId: string = reqPayload.request.id;
+    assertEquals(reqPayload.request.requestedById, "denext-pm");
+    assertEquals(reqPayload.request.chain, ["ceo"]);
+    assertEquals(reqPayload.request.currentApproverId, "ceo");
+
+    // 2. Non-leader (framework-lead) attempting to approve -> refused (not-leader).
+    const nonLeaderApprove = await call(
+      companion("framework-lead"),
+      "swarm_review_headcount",
+      { request_id: requestId, action: "approve" },
+    );
+    assert(nonLeaderApprove.isError);
+    assertStringIncludes(resultText(nonLeaderApprove), "not-leader");
+
+    // 3. Unconsented Leader (ceo) attempting to approve -> refused (no-consent).
+    const unconsentedApprove = await call(
+      companion("ceo"),
+      "swarm_review_headcount",
+      { request_id: requestId, action: "approve" },
+    );
+    assert(unconsentedApprove.isError);
+    assertStringIncludes(resultText(unconsentedApprove), "no-consent");
+
+    // 4. User grants explicit consent -> Leader approves -> new sub-lead hired with attenuated capabilities!
+    host.setConsent(true);
+    const okApprove = await call(
+      companion("ceo"),
+      "swarm_review_headcount",
+      {
+        request_id: requestId,
+        action: "approve",
+        reason: "Approved for Q3 WebView milestone.",
+      },
+    );
+    assertEquals(okApprove.isError, undefined);
+    const approved = JSON.parse(resultText(okApprove));
+    assertEquals(approved.ok, true);
+    assertEquals(approved.request.status, "approved");
+    assertEquals(approved.member.name, "Sora");
+    assertEquals(approved.member.reportsTo, "denext-pm");
+    // Attenuation invariants: roster:manage and Denext PM's retained duties (test:full-suite, ci:dispatch) stripped!
+    const hiredCaps: string[] = approved.member.responsibility.capabilities;
+    assert(hiredCaps.includes("code:edit"));
+    assert(hiredCaps.includes("test:targeted"));
+    assert(!hiredCaps.includes("roster:manage"));
+    assert(!hiredCaps.includes("test:full-suite"));
+    assert(!hiredCaps.includes("ci:dispatch"));
+    // Repo scope bounded within Denext PM's scopes (Brainwires/unrelated stripped).
+    assertEquals(approved.member.responsibility.repoScopes, [
+      "Brainwires/denext",
+    ]);
+
+    // Verify snapshot & disk persistence in swarm-headcount.json.
+    const snap = host.snapshot();
+    assertEquals(snap.headcountRequests?.length, 1);
+    assertEquals(snap.headcountRequests?.[0].status, "approved");
+
+    const env2 = new FakeEnv();
+    const core2 = new HubCore(env2);
+    const reloaded = new SwarmHost({
+      core: core2,
+      socketDir: "/tmp/qutty-swarm-test-unused",
+      mcpShim: "/x/qutty-mcp",
+      quttyDir: "/tmp/qutty-swarm-test-home",
+      appSupportDir: dir,
+      emit: () => {},
+      listen: () => ({ QUTTY_SOCK: "/tmp/mock.sock" }),
+      syncWakeTargets: false,
+      createBrain: (cfg) =>
+        new FakeSwarmBrain(cfg.member.name, cfg.systemPrompt),
+    });
+    await reloaded.start();
+    assertEquals(reloaded.snapshot().headcountRequests?.length, 1);
+    assertEquals(reloaded.snapshot().headcountRequests?.[0].id, requestId);
+    await reloaded.stop();
+  } finally {
+    await host.stop();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("swarm hub phase 2: swarm_resource_acquire & swarm_resource_release enforce pool caps", async () => {
+  const denextOrg = instantiateSwarmTemplate("denext-engineering");
+  const { call, host } = makeSwarmRig({ config: denextOrg });
+  try {
+    // 1. First companion (denext-pm) acquires `full-test-suite` (maxConcurrent = 1).
+    const first = JSON.parse(
+      resultText(
+        await call(companion("denext-pm"), "swarm_resource_acquire", {
+          pool_id: "full-test-suite",
+          purpose: "Running release validation suite",
+        }),
+      ),
+    );
+    assertEquals(first.ok, true);
+    const leaseId: string = first.lease.id;
+    assertEquals(first.lease.poolId, "full-test-suite");
+    assertEquals(first.lease.holderId, "denext-pm");
+    assertEquals(host.snapshot().resourceLeases?.length, 1);
+
+    // 2. Second companion (runtime-lead) attempting to acquire the same pool is blocked with holder info.
+    const blocked = JSON.parse(
+      resultText(
+        await call(companion("runtime-lead"), "swarm_resource_acquire", {
+          pool_id: "full-test-suite",
+          purpose: "Testing runtime branch",
+        }),
+      ),
+    );
+    assertEquals(blocked.ok, false);
+    assertStringIncludes(blocked.error, "at capacity");
+    assertStringIncludes(blocked.error, "Viktor");
+    assertEquals(blocked.activeHolders.length, 1);
+    assertEquals(blocked.activeHolders[0].holderId, "denext-pm");
+
+    // 3. First companion releases lease -> second companion can now acquire!
+    const released = JSON.parse(
+      resultText(
+        await call(companion("denext-pm"), "swarm_resource_release", {
+          lease_id: leaseId,
+        }),
+      ),
+    );
+    assertEquals(released.ok, true);
+    assertEquals(host.snapshot().resourceLeases?.length, 0);
+
+    const second = JSON.parse(
+      resultText(
+        await call(companion("runtime-lead"), "swarm_resource_acquire", {
+          pool_id: "full-test-suite",
+          purpose: "Testing runtime branch",
+        }),
+      ),
+    );
+    assertEquals(second.ok, true);
+    assertEquals(second.lease.holderId, "runtime-lead");
+  } finally {
+    await host.stop();
+  }
+});
+
+Deno.test("swarm hub phase 2: swarm_check_action denies & redirects to owner, then swarm_request_service wakes owner inbox", async () => {
+  const denextOrg = instantiateSwarmTemplate("denext-engineering");
+  const { call, host, woken, brains } = makeSwarmRig({
+    config: denextOrg,
+    onTurn: (_id, _text, sink) => {
+      sink.event({ kind: "turnEnd", text: "(quiet)", isError: false });
+    },
+  });
+  try {
+    // 1. Deno Runtime Lead checks `deno task test` -> denied with redirect owner `denext-pm`.
+    const checkRes = await call(
+      companion("runtime-lead"),
+      "swarm_check_action",
+      {
+        command: "deno task test",
+        repo_path: "Brainwires/deno",
+      },
+    );
+    assertEquals(checkRes.isError, undefined);
+    const check = JSON.parse(resultText(checkRes));
+    assertEquals(check.decision, "deny");
+    assertEquals(check.owner.id, "denext-pm");
+    assertEquals(check.owner.name, "Viktor");
+    assertEquals(check.poolId, "full-test-suite");
+
+    // 2. Runtime Lead sends structured service request to Denext PM -> lands in inbox, feed, and wakes onMail!
+    const svcRes = await call(
+      companion("runtime-lead"),
+      "swarm_request_service",
+      {
+        to: check.owner.id,
+        capability: "test:full-suite",
+        summary: "Please run full test suite on branch feat/ops-fix",
+        details: "All targeted runtime ops tests already pass locally.",
+      },
+    );
+    assertEquals(svcRes.isError, undefined);
+    const svc = JSON.parse(resultText(svcRes));
+    assertMatch(svc.requestId, /^svc-\d+-/);
+    assertEquals(svc.to, "denext-pm");
+    assertEquals(svc.capability, "test:full-suite");
+    assert(woken.includes("denext-pm"));
+
+    await waitUntil(
+      () => (brains.get("denext-pm")?.[0]?.turns.length ?? 0) >= 1,
+    );
+    const pmTurn = brains.get("denext-pm")![0].turns[0];
+    assertStringIncludes(
+      pmTurn,
+      `[SERVICE REQUEST id=${svc.requestId} capability=test:full-suite from Marcus (Deno Runtime Lead)]`,
+    );
+    assertStringIncludes(
+      pmTurn,
+      "Please run full test suite on branch feat/ops-fix",
+    );
+
+    // Recorded on Swarm Feed too.
+    assert(
+      host.snapshot().messages.some((m) =>
+        m.fromId === "runtime-lead" && m.toId === "denext-pm" &&
+        m.taskId === svc.requestId
+      ),
+    );
+  } finally {
+    await host.stop();
+  }
+});
+
+Deno.test("swarm hub phase 2: swarm_check_action consults injected JevDecisionModel & records jev-judgment audit", async () => {
+  const denextOrg = instantiateSwarmTemplate("denext-engineering");
+  denextOrg.jevGovernance = {
+    enabled: true,
+    model: "systemone-mini",
+    autoThreshold: 0.85,
+    reviewThreshold: 0.55,
+    baseUrl: "https://api.typesafe.ai",
+  };
+
+  let evalCalls = 0;
+  const mockJevModel: JevDecisionModel = {
+    name: "mock-systemone-mini",
+    evaluate<Q extends Record<string, JevQuestion>>(
+      _req: JevEvaluateRequest<Q>,
+    ): Promise<JevEvaluateResult<Q>> {
+      evalCalls += 1;
+      const answers = {
+        within_role_scope: { type: "noul", noul: 0.12 },
+        triggers_restricted_resource: { type: "noul", noul: 0.94 },
+        rightful_owner: {
+          type: "choice",
+          choice: "denext-pm",
+          probabilities: {
+            "denext-pm": 0.93,
+            "runtime-lead": 0.05,
+            none: 0.02,
+          },
+          confidence: 0.93,
+        },
+        blast_radius: {
+          type: "score",
+          score: 2.5,
+          legend: { "0": "low", "2": "high", "3": "critical" },
+          confidence: 0.88,
+        },
+      } as unknown as { [K in keyof Q]: JevAnswerFor<Q[K]> };
+      return Promise.resolve({
+        model: "mock-systemone-mini",
+        answers,
+        usage: { input_tokens: 120, output_tokens: 24 },
+        latency_ms: 19,
+      });
+    },
+  };
+
+  const secrets = memorySecretStore();
+  const { call, host } = makeSwarmRig({
+    config: denextOrg,
+    jevModel: mockJevModel,
+    secrets,
+  });
+  try {
+    // Opaque script passes Layer 1 as `needs_jev` -> consults mock Jev -> returns calibrated redirect!
+    const res = await call(companion("runtime-lead"), "swarm_check_action", {
+      command: "./scripts/check-all.sh",
+      repo_path: "Brainwires/deno",
+      summary: "Run workspace-wide validation script",
+    });
+    assertEquals(res.isError, undefined);
+    const data = JSON.parse(resultText(res));
+    assertEquals(evalCalls, 1);
+    assertEquals(data.decision, "redirect");
+    assertEquals(data.owner.id, "denext-pm");
+    assertEquals(data.jev.consulted, true);
+    assertEquals(data.jev.decision, "redirect");
+    assertEquals(data.jev.redirectToId, "denext-pm");
+    assertEquals(data.jev.signals.withinRoleScope, 0.12);
+    assertEquals(data.jev.signals.triggersRestrictedResource, 0.94);
+    assertEquals(data.jev.latencyMs, 19);
+
+    // Audit trail contains a jev-judgment entry!
+    const audit = host.snapshot().audit;
+    const jevAudit = audit.find((a) => a.action === "jev-judgment");
+    assert(jevAudit, "expected jev-judgment audit entry");
+    assertEquals(jevAudit.actor, "runtime-lead");
+    assertEquals(jevAudit.targetId, "denext-pm");
+    assertEquals(jevAudit.allowed, false);
+
+    // Keychain set/has/delete never exposes raw key.
+    assertEquals(await host.hasJevKey(), { hasKey: false, fromEnv: false });
+    assertEquals(await host.setJevKey("ts_live_secret_123"), { hasKey: true });
+    assertEquals(await host.hasJevKey(), { hasKey: true, fromEnv: false });
+    assertEquals(secrets.items.get("typesafe-api-key"), "ts_live_secret_123");
+    assertEquals(await host.setJevKey(null), { hasKey: false });
+    assertEquals(await host.hasJevKey(), { hasKey: false, fromEnv: false });
+  } finally {
+    await host.stop();
+  }
+});
+
+Deno.test("demo backend phase 2: all 7 governance/semaphore/Jev RPCs round-trip offline", async () => {
+  const backend = createDemoBackend();
+  await backend.swarmApplyTemplate!("denext-engineering");
+
+  // 1. Headcount request -> endorse/approve flow
+  const req = await backend.swarmRequestHeadcount!(
+    "denext-pm",
+    {
+      name: "Nora",
+      roleTitle: "IPC Lead",
+      department: "Framework",
+      charter: "Own IPC bridge.",
+      responsibility: {
+        capabilities: ["code:edit", "test:targeted", "roster:manage"],
+        retainedDuties: [],
+        repoScopes: ["Brainwires/denext"],
+        maxSubAgents: 1,
+        allowSubAgentCapabilities: ["code:edit"],
+      },
+    },
+    "Need dedicated IPC specialist",
+  );
+  assertEquals(req.ok, true);
+  assert(req.request);
+
+  const approved = await backend.swarmReviewHeadcount!(
+    req.request.id,
+    "approve",
+    { reason: "User approved" },
+  );
+  assertEquals(approved.ok, true);
+  assertEquals(approved.member?.name, "Nora");
+  assert(
+    !approved.member?.responsibility?.capabilities.includes("roster:manage"),
+  );
+
+  // 2. Resource pool acquire / contention / release
+  const acq1 = await backend.swarmAcquireResource!(
+    "full-test-suite",
+    "denext-pm",
+    "CI run",
+  );
+  assertEquals(acq1.ok, true);
+  const acq2 = await backend.swarmAcquireResource!(
+    "full-test-suite",
+    "runtime-lead",
+    "Second run",
+  );
+  assertEquals(acq2.ok, false);
+  assertEquals(acq2.activeHolders?.length, 1);
+  const rel = await backend.swarmReleaseResource!(acq1.lease!.id);
+  assertEquals(rel.ok, true);
+
+  // 3. Action check (deterministic deny + demo Jev simulation when enabled)
+  const denied = await backend.swarmCheckAction!({
+    actorId: "runtime-lead",
+    command: "deno task test",
+    repoPath: "Brainwires/deno",
+  });
+  assertEquals(denied.decision, "deny");
+  assertEquals(denied.owner?.id, "denext-pm");
+
+  await backend.swarmConfigure!({
+    jevGovernance: {
+      enabled: true,
+      model: "systemone-mini",
+      autoThreshold: 0.85,
+      reviewThreshold: 0.55,
+      baseUrl: "https://api.typesafe.ai",
+    },
+  });
+  const jevCheck = await backend.swarmCheckAction!({
+    actorId: "runtime-lead",
+    command: "./scripts/check-all.sh",
+    repoPath: "Brainwires/deno",
+    summary: "Run full workspace check script",
+  });
+  assertEquals(jevCheck.decision, "redirect");
+  assertEquals(jevCheck.jev?.consulted, true);
+  assertEquals(jevCheck.owner?.id, "denext-pm");
+
+  // 4. Demo Jev key set/has/delete
+  assertEquals(await backend.swarmHasJevKey!(), {
+    hasKey: false,
+    fromEnv: false,
+  });
+  assertEquals(await backend.swarmSetJevKey!("demo-key-abc"), {
+    hasKey: true,
+  });
+  assertEquals(await backend.swarmHasJevKey!(), {
+    hasKey: true,
+    fromEnv: false,
+  });
+  assertEquals(await backend.swarmSetJevKey!(null), { hasKey: false });
 });

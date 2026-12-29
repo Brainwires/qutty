@@ -147,6 +147,12 @@ import type {
   SwarmMember,
   SwarmSnapshot,
 } from "./companion/swarm.ts";
+import type {
+  HeadcountRequest,
+  ResourceLease,
+  SwarmActionCheckInput,
+} from "./companion/swarm-governance.ts";
+import type { SwarmJevSignals } from "./companion/jev-gate.ts";
 import type { LooksBackend } from "./companion/looks.ts";
 import { createDemoLooks, type DemoLooks } from "./companion/looks-demo.ts";
 import type looksExtension from "../desktop/companion-looks.ts";
@@ -869,6 +875,70 @@ export interface PtyBackend {
   ): Promise<SwarmSnapshot>;
   /** Grant or revoke explicit user consent for Leader-initiated hire/dismiss. */
   swarmSetConsent?(allowed: boolean): Promise<SwarmSnapshot>;
+  /** Submit a chain-of-command headcount staffing request up `reportsTo`. */
+  swarmRequestHeadcount?(
+    requesterId: string,
+    proposal: HireSwarmMemberInput,
+    justification: string,
+  ): Promise<{
+    ok: boolean;
+    request?: HeadcountRequest;
+    error?: string;
+    snapshot: SwarmSnapshot;
+  }>;
+  /** Endorse (chain manager), approve (User/consented Leader), or deny a headcount request. */
+  swarmReviewHeadcount?(
+    requestId: string,
+    action: "endorse" | "approve" | "deny",
+    opts?: { actorId?: string; reason?: string },
+  ): Promise<{
+    ok: boolean;
+    request?: HeadcountRequest;
+    member?: SwarmMember;
+    error?: string;
+    snapshot: SwarmSnapshot;
+  }>;
+  /** Acquire a company-wide finite resource pool semaphore lease. */
+  swarmAcquireResource?(
+    poolId: string,
+    holderId: string,
+    purpose: string,
+  ): Promise<{
+    ok: boolean;
+    lease?: ResourceLease;
+    error?: string;
+    activeHolders?: ResourceLease[];
+    snapshot: SwarmSnapshot;
+  }>;
+  /** Release a held company-wide resource pool semaphore lease. */
+  swarmReleaseResource?(
+    leaseId: string,
+  ): Promise<{ ok: boolean; snapshot: SwarmSnapshot }>;
+  /** Run 3-layer org-chart boundary check (policy + semaphore + Jev). */
+  swarmCheckAction?(
+    input: SwarmActionCheckInput & {
+      summary?: string;
+      userRequest?: string;
+      consultJev?: boolean;
+    },
+  ): Promise<{
+    decision: string;
+    reason: string;
+    owner?: { id: string; name: string; roleTitle: string };
+    poolId?: string;
+    jev?: {
+      consulted: boolean;
+      decision: string;
+      redirectToId?: string;
+      reasons: string[];
+      signals?: SwarmJevSignals;
+      latencyMs: number;
+    };
+  }>;
+  /** Store or delete the TypeSafe API key in OS keychain (never returns raw key). */
+  swarmSetJevKey?(apiKey: string | null): Promise<{ hasKey: boolean }>;
+  /** Report whether a TypeSafe API key is set in OS keychain or environment. */
+  swarmHasJevKey?(): Promise<{ hasKey: boolean; fromEnv: boolean }>;
   /** Incremental live Swarm events (`snapshot`, `member-update`, `message`, `audit`). */
   onSwarm?(cb: (event: SwarmEvent) => void): () => void;
   /**
@@ -1861,6 +1931,36 @@ export function createDesktopBackend(
     },
     async swarmSetConsent(allowed) {
       return await hub.swarmSetConsent({ allowed });
+    },
+    async swarmRequestHeadcount(requesterId, proposal, justification) {
+      return await hub.swarmRequestHeadcount({
+        requesterId,
+        proposal,
+        justification,
+      });
+    },
+    async swarmReviewHeadcount(requestId, action, opts) {
+      return await hub.swarmReviewHeadcount({
+        requestId,
+        action,
+        ...(opts?.actorId ? { actorId: opts.actorId } : {}),
+        ...(opts?.reason ? { reason: opts.reason } : {}),
+      });
+    },
+    async swarmAcquireResource(poolId, holderId, purpose) {
+      return await hub.swarmAcquireResource({ poolId, holderId, purpose });
+    },
+    async swarmReleaseResource(leaseId) {
+      return await hub.swarmReleaseResource({ leaseId });
+    },
+    async swarmCheckAction(input) {
+      return await hub.swarmCheckAction(input);
+    },
+    async swarmSetJevKey(apiKey) {
+      return await hub.swarmSetJevKey({ apiKey });
+    },
+    async swarmHasJevKey() {
+      return await hub.swarmHasJevKey({});
     },
     onSwarm: (cb) => onDesktopEvent<SwarmEvent>("hub", "swarm", cb),
     looks: {
@@ -3637,6 +3737,16 @@ export function createDemoBackend(): PtyBackend {
     swarmSetLeader: (leaderId, allowRosterManagement) =>
       hub.swarm.setLeader(leaderId, allowRosterManagement),
     swarmSetConsent: (allowed) => hub.swarm.setConsent(allowed),
+    swarmRequestHeadcount: (requesterId, proposal, justification) =>
+      hub.swarm.requestHeadcount(requesterId, proposal, justification),
+    swarmReviewHeadcount: (requestId, action, opts) =>
+      hub.swarm.reviewHeadcount(requestId, action, opts),
+    swarmAcquireResource: (poolId, holderId, purpose) =>
+      hub.swarm.acquireResource(poolId, holderId, purpose),
+    swarmReleaseResource: (leaseId) => hub.swarm.releaseResource(leaseId),
+    swarmCheckAction: (input) => hub.swarm.checkAction(input),
+    swarmSetJevKey: (apiKey) => hub.swarm.setJevKey(apiKey),
+    swarmHasJevKey: () => hub.swarm.hasJevKey(),
     onSwarm: (cb) => hubSwarm.on(cb),
     looks: demoLooks,
     rmd: createDemoRmd(),

@@ -152,7 +152,7 @@ import {
   type CompanionPinState,
   PinnedWindows,
 } from "../lib/workspace/pin.ts";
-import { HubCore } from "../lib/hub/core.ts";
+import { HubCore, type SwarmActionCheckResult } from "../lib/hub/core.ts";
 import type { WebTileReport } from "../lib/hub/web-tiles.ts";
 import {
   type BrainConfig,
@@ -167,6 +167,11 @@ import {
   swarmPeerId,
   type SwarmSnapshot,
 } from "../lib/companion/swarm.ts";
+import {
+  isSwarmCapability,
+  type SwarmActionCheckInput,
+  type SwarmCapability,
+} from "../lib/companion/swarm-governance.ts";
 import type { BrainAdapter } from "../lib/companion/brain.ts";
 import {
   BRAIN_ENGINES,
@@ -772,6 +777,29 @@ export class HubService {
           this.swarm.hubBridge().hire!(callerCompanionId, input),
         dismiss: (callerCompanionId, target, reason) =>
           this.swarm.hubBridge().dismiss!(callerCompanionId, target, reason),
+        requestHeadcount: (callerCompanionId, proposal, justification) =>
+          this.swarm.hubBridge().requestHeadcount!(
+            callerCompanionId,
+            proposal,
+            justification,
+          ),
+        reviewHeadcount: (callerCompanionId, requestId, action, reason) =>
+          this.swarm.hubBridge().reviewHeadcount!(
+            callerCompanionId,
+            requestId,
+            action,
+            reason,
+          ),
+        checkAction: (callerCompanionId, input) =>
+          this.swarm.hubBridge().checkAction!(callerCompanionId, input),
+        acquireResource: (callerCompanionId, poolId, purpose) =>
+          this.swarm.hubBridge().acquireResource!(
+            callerCompanionId,
+            poolId,
+            purpose,
+          ),
+        releaseResource: (callerCompanionId, leaseId) =>
+          this.swarm.hubBridge().releaseResource!(callerCompanionId, leaseId),
       },
     });
     this.agents = agentSessions({
@@ -845,6 +873,22 @@ export class HubService {
       ...(opts.appSupportDir ? { appSupportDir: opts.appSupportDir } : {}),
       toolsForMember: (memberId) => companionToolbox(handler, memberId),
       anthropicKey: () => this.keys.get("anthropic"),
+      secrets: {
+        get: async (k) => {
+          const store = opts.secureStore?.();
+          return store ? await store.get(k) : null;
+        },
+        set: async (k, v) => {
+          const store = opts.secureStore?.();
+          if (!store) throw new Error("the OS keychain is not available");
+          await store.set(k, v);
+        },
+        delete: async (k) => {
+          const store = opts.secureStore?.();
+          if (!store) return;
+          await store.delete(k);
+        },
+      },
       emit: (event) => this.#emit("swarm", event),
       listen: (memberId, path) => {
         const identity: HubIdentity = {
@@ -3879,6 +3923,199 @@ export default defineDesktopExtension({
         requireService().swarm.setConsent(
           (args as { allowed: boolean }).allowed,
         ),
+    },
+    /** Submit a chain-of-command headcount staffing request up `reportsTo`. */
+    swarmRequestHeadcount: {
+      input: objectSchema<{
+        requesterId: string;
+        proposal: HireSwarmMemberInput;
+        justification: string;
+      }>((v, issues) => {
+        const raw = v.proposal;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          issues.push({
+            message: "proposal must be an object",
+            path: ["proposal"],
+          });
+          return {
+            requesterId: str(v, "requesterId", issues, 64),
+            proposal: { name: "", roleTitle: "", charter: "" },
+            justification: str(v, "justification", issues, 500),
+          };
+        }
+        return {
+          requesterId: str(v, "requesterId", issues, 64),
+          proposal: raw as HireSwarmMemberInput,
+          justification: str(v, "justification", issues, 500),
+        };
+      }),
+      handler: (args: unknown) => {
+        const { requesterId, proposal, justification } = args as {
+          requesterId: string;
+          proposal: HireSwarmMemberInput;
+          justification: string;
+        };
+        return requireService().swarm.requestHeadcount(
+          requesterId,
+          proposal,
+          justification,
+        );
+      },
+    },
+    /** Endorse (chain manager), approve (User/consented Leader), or deny a headcount request. */
+    swarmReviewHeadcount: {
+      input: objectSchema<{
+        requestId: string;
+        action: "endorse" | "approve" | "deny";
+        actorId?: string;
+        reason?: string;
+      }>((v, issues) => {
+        const rawAction = str(v, "action", issues, 16);
+        if (
+          rawAction !== "endorse" && rawAction !== "approve" &&
+          rawAction !== "deny"
+        ) {
+          issues.push({
+            message: "action must be endorse, approve, or deny",
+            path: ["action"],
+          });
+        }
+        const actorId = optStr(v, "actorId", issues, 64);
+        const reason = optStr(v, "reason", issues, 300);
+        return {
+          requestId: str(v, "requestId", issues, 128),
+          action: rawAction as "endorse" | "approve" | "deny",
+          ...(actorId ? { actorId } : {}),
+          ...(reason ? { reason } : {}),
+        };
+      }),
+      handler: (args: unknown) => {
+        const { requestId, action, actorId, reason } = args as {
+          requestId: string;
+          action: "endorse" | "approve" | "deny";
+          actorId?: string;
+          reason?: string;
+        };
+        return requireService().swarm.reviewHeadcount(requestId, action, {
+          ...(actorId ? { actorId } : {}),
+          ...(reason ? { reason } : {}),
+        });
+      },
+    },
+    /** Acquire a company-wide finite resource pool semaphore lease. */
+    swarmAcquireResource: {
+      input: objectSchema<{
+        poolId: string;
+        holderId: string;
+        purpose: string;
+      }>((v, issues) => ({
+        poolId: str(v, "poolId", issues, 64),
+        holderId: str(v, "holderId", issues, 64),
+        purpose: str(v, "purpose", issues, 200),
+      })),
+      handler: (args: unknown) => {
+        const { poolId, holderId, purpose } = args as {
+          poolId: string;
+          holderId: string;
+          purpose: string;
+        };
+        return requireService().swarm.acquireResource(
+          poolId,
+          holderId,
+          purpose,
+        );
+      },
+    },
+    /** Release a held company-wide resource pool semaphore lease. */
+    swarmReleaseResource: {
+      input: objectSchema<{ leaseId: string }>((v, issues) => ({
+        leaseId: str(v, "leaseId", issues, 128),
+      })),
+      handler: (args: unknown) =>
+        requireService().swarm.releaseResource(
+          (args as { leaseId: string }).leaseId,
+        ),
+    },
+    /** Run 3-layer org-chart boundary check (policy + resource semaphore + Jev). */
+    swarmCheckAction: {
+      input: objectSchema<
+        SwarmActionCheckInput & {
+          summary?: string;
+          userRequest?: string;
+          consultJev?: boolean;
+        }
+      >((v, issues) => {
+        const capRaw = optStr(v, "capability", issues, 64);
+        if (capRaw !== undefined && !isSwarmCapability(capRaw)) {
+          issues.push({
+            message: "unknown capability",
+            path: ["capability"],
+          });
+        }
+        const tool = optStr(v, "tool", issues, 128);
+        const command = optStr(v, "command", issues, 2000);
+        const repoPath = optStr(v, "repoPath", issues, 512);
+        const summary = optStr(v, "summary", issues, 500);
+        const userRequest = optStr(v, "userRequest", issues, 1000);
+        const isSubAgent = optBool(v, "isSubAgent", issues);
+        const consultJev = optBool(v, "consultJev", issues);
+        const subAgentCount = typeof v.subAgentCount === "number" &&
+            Number.isInteger(v.subAgentCount) && v.subAgentCount >= 0
+          ? v.subAgentCount
+          : undefined;
+        return {
+          actorId: str(v, "actorId", issues, 64),
+          ...(tool ? { tool } : {}),
+          ...(command ? { command } : {}),
+          ...(repoPath ? { repoPath } : {}),
+          ...(capRaw ? { capability: capRaw as SwarmCapability } : {}),
+          ...(isSubAgent !== undefined ? { isSubAgent } : {}),
+          ...(subAgentCount !== undefined ? { subAgentCount } : {}),
+          ...(summary ? { summary } : {}),
+          ...(userRequest ? { userRequest } : {}),
+          ...(consultJev !== undefined ? { consultJev } : {}),
+        };
+      }),
+      handler: (args: unknown): Promise<SwarmActionCheckResult> =>
+        requireService().swarm.checkAction(
+          args as SwarmActionCheckInput & {
+            summary?: string;
+            userRequest?: string;
+            consultJev?: boolean;
+          },
+        ),
+    },
+    /** Store or delete the TypeSafe API key in OS keychain (never returns raw key). */
+    swarmSetJevKey: {
+      input: objectSchema<{ apiKey: string | null }>((v, issues) => {
+        const raw = v.apiKey;
+        if (raw !== null && typeof raw !== "string") {
+          issues.push({
+            message: "apiKey must be a string or null",
+            path: ["apiKey"],
+          });
+          return { apiKey: null };
+        }
+        if (typeof raw === "string" && raw.length > API_KEY_MAX) {
+          issues.push({
+            message: `apiKey must be at most ${API_KEY_MAX} characters`,
+            path: ["apiKey"],
+          });
+        }
+        return { apiKey: raw };
+      }),
+      handler: (args: unknown): Promise<{ hasKey: boolean }> =>
+        asValidation(() =>
+          requireService().swarm.setJevKey(
+            (args as { apiKey: string | null }).apiKey,
+          )
+        ),
+    },
+    /** Check whether a TypeSafe API key is configured in OS keychain or environment. */
+    swarmHasJevKey: {
+      input: emptyInput,
+      handler: (): Promise<{ hasKey: boolean; fromEnv: boolean }> =>
+        requireService().swarm.hasJevKey(),
     },
   },
 });

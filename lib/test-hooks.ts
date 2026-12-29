@@ -373,6 +373,39 @@ export function withBackendSpy(
     ...(backend.swarmSetConsent
       ? { swarmSetConsent: (allowed) => backend.swarmSetConsent!(allowed) }
       : {}),
+    ...(backend.swarmRequestHeadcount
+      ? {
+        swarmRequestHeadcount: (requesterId, proposal, justification) =>
+          backend.swarmRequestHeadcount!(requesterId, proposal, justification),
+      }
+      : {}),
+    ...(backend.swarmReviewHeadcount
+      ? {
+        swarmReviewHeadcount: (requestId, action, opts) =>
+          backend.swarmReviewHeadcount!(requestId, action, opts),
+      }
+      : {}),
+    ...(backend.swarmAcquireResource
+      ? {
+        swarmAcquireResource: (poolId, holderId, purpose) =>
+          backend.swarmAcquireResource!(poolId, holderId, purpose),
+      }
+      : {}),
+    ...(backend.swarmReleaseResource
+      ? {
+        swarmReleaseResource: (leaseId) =>
+          backend.swarmReleaseResource!(leaseId),
+      }
+      : {}),
+    ...(backend.swarmCheckAction
+      ? { swarmCheckAction: (input) => backend.swarmCheckAction!(input) }
+      : {}),
+    ...(backend.swarmSetJevKey
+      ? { swarmSetJevKey: (apiKey) => backend.swarmSetJevKey!(apiKey) }
+      : {}),
+    ...(backend.swarmHasJevKey
+      ? { swarmHasJevKey: () => backend.swarmHasJevKey!() }
+      : {}),
     ...(backend.onSwarm ? { onSwarm: (cb) => backend.onSwarm!(cb) } : {}),
     looks: backend.looks,
     rmd: backend.rmd,

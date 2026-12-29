@@ -24,6 +24,18 @@ import {
   COMPANION_NAME_MAX,
   isHarnessModelName,
 } from "./settings.ts";
+import {
+  type HeadcountDecision,
+  type HeadcountEndorsement,
+  type HeadcountRequestStatus,
+  type ResourceLease,
+  type ResourcePoolConfig,
+  sanitizeResourcePools,
+  sanitizeResponsibilityPolicy,
+  sanitizeSwarmJevConfig,
+  type SwarmJevConfig,
+  type SwarmResponsibilityPolicy,
+} from "./swarm-governance-types.ts";
 
 /** Maximum number of companions allowed in a single swarm. */
 export const MAX_SWARM_MEMBERS = 24;
@@ -118,6 +130,8 @@ export interface SwarmMember {
   createdAt: number;
   /** `"user"` or the Leader's member id that hired this companion. */
   createdBy: "user" | string;
+  /** Optional Phase 2 org-chart responsibility boundaries, capabilities, and repo scopes. */
+  responsibility?: SwarmResponsibilityPolicy;
 }
 
 /** Audit action kinds recorded by swarm governance mutations. */
@@ -127,7 +141,15 @@ export type SwarmAuditAction =
   | "set-leader"
   | "consent-change"
   | "apply-template"
-  | "update-member";
+  | "update-member"
+  | "headcount-request"
+  | "headcount-endorse"
+  | "headcount-approve"
+  | "headcount-deny"
+  | "resource-acquire"
+  | "resource-release"
+  | "policy-deny"
+  | "jev-judgment";
 
 /** Immutable audit record of a swarm roster or governance event. */
 export interface SwarmAuditEvent {
@@ -183,6 +205,10 @@ export interface SwarmConfig {
   /** Currently focused / active companion member id, or `null`. */
   activeMemberId: string | null;
   members: SwarmMember[];
+  /** Optional finite resource pool semaphore definitions shared across the swarm. */
+  resourcePools?: ResourcePoolConfig[];
+  /** Optional Layer 3 Jev System One semantic governance configuration. */
+  jevGovernance?: SwarmJevConfig;
 }
 
 /** Caller identity checked by roster governance functions. */
@@ -218,6 +244,7 @@ export interface HireSwarmMemberInput {
   appearance?: SwarmAppearance;
   voiceId?: string;
   wakeAliases?: string[];
+  responsibility?: SwarmResponsibilityPolicy;
 }
 
 /** Result of {@linkcode hireSwarmMember}. */
@@ -249,6 +276,21 @@ export type DismissSwarmMemberResult =
     error: string;
     audit: SwarmAuditEvent;
   };
+
+/** Chain-of-command request submitted by a companion proposing a new hire. */
+export interface HeadcountRequest {
+  id: string;
+  requestedAt: number;
+  requestedById: string;
+  requestedByName: string;
+  chain: string[];
+  currentApproverId: string | null;
+  status: HeadcountRequestStatus;
+  proposal: HireSwarmMemberInput;
+  justification: string;
+  endorsements: HeadcountEndorsement[];
+  decision?: HeadcountDecision;
+}
 
 /** A node in the org-chart tree produced by {@linkcode buildOrgTree}. */
 export interface OrgTreeNode {
@@ -469,6 +511,10 @@ export function sanitizeSwarmMember(
       : now;
   const createdBy = cleanSingleLine(r.createdBy, 64) || "user";
 
+  const responsibility = r.responsibility !== undefined
+    ? sanitizeResponsibilityPolicy(r.responsibility)
+    : undefined;
+
   const member: SwarmMember = {
     id,
     name,
@@ -487,6 +533,7 @@ export function sanitizeSwarmMember(
   };
   if (appearance !== undefined) member.appearance = appearance;
   if (voiceId !== undefined) member.voiceId = voiceId;
+  if (responsibility !== undefined) member.responsibility = responsibility;
   return member;
 }
 
@@ -607,7 +654,7 @@ export function sanitizeSwarmConfig(raw: unknown): SwarmConfig {
     ? rawActiveId
     : (leaderId ?? members[0]?.id ?? null);
 
-  return {
+  const config: SwarmConfig = {
     version: 1,
     enabled,
     companyName,
@@ -617,6 +664,13 @@ export function sanitizeSwarmConfig(raw: unknown): SwarmConfig {
     activeMemberId,
     members,
   };
+  if (r.resourcePools !== undefined) {
+    config.resourcePools = sanitizeResourcePools(r.resourcePools);
+  }
+  if (r.jevGovernance !== undefined) {
+    config.jevGovernance = sanitizeSwarmJevConfig(r.jevGovernance);
+  }
+  return config;
 }
 
 /**
@@ -756,6 +810,9 @@ export function hireSwarmMember(
       status: "active",
       createdAt: now,
       createdBy: actor,
+      ...(input.responsibility !== undefined
+        ? { responsibility: input.responsibility }
+        : {}),
     },
     now,
   );
@@ -1270,6 +1327,8 @@ export interface SwarmSnapshot {
   readonly runtime: Record<string, SwarmMemberRuntimeState>;
   readonly messages: SwarmMessage[];
   readonly audit: SwarmAuditEvent[];
+  readonly headcountRequests?: HeadcountRequest[];
+  readonly resourceLeases?: ResourceLease[];
 }
 
 /** Incremental live event emitted by SwarmHost to subscribed workspace windows. */

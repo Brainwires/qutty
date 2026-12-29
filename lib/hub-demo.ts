@@ -39,7 +39,7 @@ import {
 } from "./hub/integration.ts";
 import { hubPaths } from "./hub/launch.ts";
 import { companionKeys } from "./companion/keys.ts";
-import { memorySecretStore } from "./secrets/api-keys.ts";
+import { checkApiKey, memorySecretStore } from "./secrets/api-keys.ts";
 import { codexTrustWarning } from "./hub/codex-trust.ts";
 import { CODEX_HOOK_EVENTS } from "./hub/hooks.ts";
 import type {
@@ -92,6 +92,27 @@ import {
   updateSwarmMember,
 } from "./companion/swarm.ts";
 import { instantiateSwarmTemplate } from "./companion/swarm-templates.ts";
+import {
+  acquireResourceLease,
+  DEFAULT_RESOURCE_POOLS,
+  endorseHeadcountRequest,
+  evaluateOrgPolicy,
+  findCapabilityOwner,
+  type HeadcountRequest,
+  pruneExpiredLeases,
+  releaseResourceLease,
+  resolveHeadcountRequest,
+  type ResourceLease,
+  submitHeadcountRequest,
+  type SwarmActionCheckInput,
+  type SwarmCapability,
+} from "./companion/swarm-governance.ts";
+import {
+  resolveJevThresholds,
+  shouldConsultJev,
+  swarmJevPolicy,
+  type SwarmJevSignals,
+} from "./companion/jev-gate.ts";
 
 /** Where the demo hub's events go (the demo backend's fan-outs to the page). */
 export interface DemoHubEmit {
@@ -276,6 +297,9 @@ export function createDemoHub(
   const swarmRuntime = new Map<string, SwarmMemberRuntimeState>();
   const swarmMessages: SwarmMessage[] = [];
   const swarmAudit: SwarmAuditEvent[] = [];
+  let swarmHeadcountRequests: HeadcountRequest[] = [];
+  let swarmResourceLeases: ResourceLease[] = [];
+  let demoJevKey: string | null = null;
   const swarmTimers = new Set<ReturnType<typeof setTimeout>>();
   let swarmSeq = 0;
 
@@ -319,11 +343,14 @@ export function createDemoHub(
         }),
       };
     }
+    swarmResourceLeases = pruneExpiredLeases(swarmResourceLeases);
     return {
       config: structuredClone(swarmConfig),
       runtime: rt,
       messages: [...swarmMessages],
       audit: [...swarmAudit],
+      headcountRequests: structuredClone(swarmHeadcountRequests),
+      resourceLeases: swarmResourceLeases.map((l) => ({ ...l })),
     };
   };
 
@@ -501,6 +528,8 @@ export function createDemoHub(
     ): Promise<SwarmSnapshot> => {
       swarmConfig = instantiateSwarmTemplate(templateId, opts);
       swarmRuntime.clear();
+      swarmHeadcountRequests = [];
+      swarmResourceLeases = [];
       ensureDemoMemberStates();
       pushSwarmAudit({
         id: `demo-audit-${Date.now()}-${++swarmSeq}`,
@@ -702,6 +731,414 @@ export function createDemoHub(
       emitSwarm({ kind: "snapshot", snapshot: snap });
       return Promise.resolve(snap);
     },
+    requestHeadcount: (
+      requesterId: string,
+      proposal: HireSwarmMemberInput,
+      justification: string,
+    ): Promise<{
+      ok: boolean;
+      request?: HeadcountRequest;
+      error?: string;
+      snapshot: SwarmSnapshot;
+    }> => {
+      const res = submitHeadcountRequest(
+        swarmConfig,
+        swarmHeadcountRequests,
+        requesterId,
+        proposal,
+        justification,
+      );
+      pushSwarmAudit(res.audit);
+      if (!res.ok) {
+        return Promise.resolve({
+          ok: false,
+          error: res.error,
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      swarmHeadcountRequests = res.requests;
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve({
+        ok: true,
+        request: res.request,
+        snapshot: snap,
+      });
+    },
+    reviewHeadcount: (
+      requestId: string,
+      action: "endorse" | "approve" | "deny",
+      opts?: { actorId?: string; reason?: string },
+    ): Promise<{
+      ok: boolean;
+      request?: HeadcountRequest;
+      member?: SwarmMember;
+      error?: string;
+      snapshot: SwarmSnapshot;
+    }> => {
+      if (action === "endorse") {
+        const existing = swarmHeadcountRequests.find((r) => r.id === requestId);
+        const endorserId = opts?.actorId ?? existing?.currentApproverId ?? "";
+        const res = endorseHeadcountRequest(
+          swarmConfig,
+          swarmHeadcountRequests,
+          requestId,
+          endorserId,
+          opts?.reason,
+        );
+        pushSwarmAudit(res.audit);
+        if (!res.ok) {
+          return Promise.resolve({
+            ok: false,
+            error: res.error,
+            snapshot: getSwarmSnapshot(),
+          });
+        }
+        swarmHeadcountRequests = res.requests;
+        const snap = getSwarmSnapshot();
+        emitSwarm({ kind: "snapshot", snapshot: snap });
+        return Promise.resolve({
+          ok: true,
+          request: res.request,
+          snapshot: snap,
+        });
+      }
+
+      const caller: SwarmRosterCaller = opts?.actorId && opts.actorId !== "user"
+        ? { kind: "companion", companionId: opts.actorId }
+        : { kind: "user" };
+      const res = resolveHeadcountRequest(
+        swarmConfig,
+        swarmHeadcountRequests,
+        requestId,
+        caller,
+        action === "approve" ? "approved" : "denied",
+        opts?.reason,
+      );
+      pushSwarmAudit(res.audit);
+      if (!res.ok) {
+        return Promise.resolve({
+          ok: false,
+          error: res.error,
+          request: res.request,
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      swarmHeadcountRequests = res.requests;
+      if (action === "approve") {
+        swarmConfig = res.config;
+        ensureDemoMemberStates();
+      }
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve({
+        ok: true,
+        request: res.request,
+        ...(res.member ? { member: res.member } : {}),
+        snapshot: snap,
+      });
+    },
+    acquireResource: (
+      poolId: string,
+      holderId: string,
+      purpose: string,
+    ): Promise<{
+      ok: boolean;
+      lease?: ResourceLease;
+      error?: string;
+      activeHolders?: ResourceLease[];
+      snapshot: SwarmSnapshot;
+    }> => {
+      const member = swarmConfig.members.find((m) => m.id === holderId) ??
+        resolveSwarmTarget(swarmConfig, holderId);
+      const holderName = member
+        ? `${member.name} (${member.roleTitle})`
+        : holderId;
+      const pools =
+        swarmConfig.resourcePools && swarmConfig.resourcePools.length > 0
+          ? swarmConfig.resourcePools
+          : DEFAULT_RESOURCE_POOLS;
+      const res = acquireResourceLease(pools, swarmResourceLeases, {
+        poolId,
+        holderId: member?.id ?? holderId,
+        holderName,
+        purpose,
+      });
+      swarmResourceLeases = res.leases;
+      pushSwarmAudit({
+        id: `demo-audit-${Date.now()}-${++swarmSeq}`,
+        at: Date.now(),
+        actor: member?.id ?? holderId,
+        actorName: holderName,
+        action: "resource-acquire",
+        targetId: res.ok ? res.lease.id : poolId,
+        targetName: res.pool?.label ?? poolId,
+        reason: purpose,
+        allowed: res.ok,
+        ...(res.ok ? {} : { error: res.error }),
+      });
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      if (!res.ok) {
+        return Promise.resolve({
+          ok: false,
+          error: res.error,
+          activeHolders: res.activeHolders,
+          snapshot: snap,
+        });
+      }
+      return Promise.resolve({ ok: true, lease: res.lease, snapshot: snap });
+    },
+    releaseResource: (
+      leaseId: string,
+    ): Promise<{ ok: boolean; snapshot: SwarmSnapshot }> => {
+      const res = releaseResourceLease(swarmResourceLeases, leaseId);
+      swarmResourceLeases = pruneExpiredLeases(res.leases);
+      if (res.released.length > 0) {
+        const first = res.released[0];
+        pushSwarmAudit({
+          id: `demo-audit-${Date.now()}-${++swarmSeq}`,
+          at: Date.now(),
+          actor: first.holderId,
+          actorName: first.holderName,
+          action: "resource-release",
+          targetId: leaseId,
+          targetName: first.poolId,
+          reason: first.purpose,
+          allowed: true,
+        });
+      }
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve({ ok: res.released.length > 0, snapshot: snap });
+    },
+    checkAction: (
+      input: SwarmActionCheckInput & {
+        summary?: string;
+        userRequest?: string;
+        consultJev?: boolean;
+      },
+    ): Promise<{
+      decision: string;
+      reason: string;
+      owner?: { id: string; name: string; roleTitle: string };
+      poolId?: string;
+      jev?: {
+        consulted: boolean;
+        decision: string;
+        redirectToId?: string;
+        reasons: string[];
+        signals?: SwarmJevSignals;
+        latencyMs: number;
+      };
+    }> => {
+      swarmResourceLeases = pruneExpiredLeases(swarmResourceLeases);
+      const evalRes = evaluateOrgPolicy(
+        swarmConfig,
+        swarmResourceLeases,
+        input,
+      );
+      const actor = swarmConfig.members.find((m) => m.id === input.actorId) ??
+        resolveSwarmTarget(swarmConfig, input.actorId);
+
+      if (
+        evalRes.decision === "deny" || evalRes.decision === "queue_resource"
+      ) {
+        if (evalRes.decision === "deny") {
+          pushSwarmAudit({
+            id: `demo-audit-${Date.now()}-${++swarmSeq}`,
+            at: Date.now(),
+            actor: actor?.id ?? input.actorId,
+            actorName: actor
+              ? `${actor.name} (${actor.roleTitle})`
+              : input.actorId,
+            action: "policy-deny",
+            targetId: evalRes.owner?.id,
+            targetName: input.command ?? input.tool ?? input.capability,
+            reason: evalRes.reason,
+            allowed: false,
+            error: evalRes.reason,
+          });
+        }
+        return Promise.resolve({
+          decision: evalRes.decision,
+          reason: evalRes.reason,
+          ...(evalRes.owner ? { owner: evalRes.owner } : {}),
+          ...(evalRes.poolId ? { poolId: evalRes.poolId } : {}),
+        });
+      }
+
+      const jevCfg = swarmConfig.jevGovernance;
+      const wantsJev = input.consultJev !== false &&
+        (jevCfg?.enabled === true || input.consultJev === true);
+      if (wantsJev && actor) {
+        const summary = input.summary?.trim() ||
+          [input.tool, input.command, input.repoPath, input.capability]
+            .filter(Boolean)
+            .join(" ") ||
+          "Action check";
+        const action = {
+          ...(input.tool ? { tool: input.tool } : {}),
+          ...(input.command ? { command: input.command } : {}),
+          ...(input.repoPath ? { repoPath: input.repoPath } : {}),
+          ...(input.isSubAgent !== undefined
+            ? { isSubAgent: input.isSubAgent }
+            : {}),
+          summary,
+        };
+        const forceConsult = evalRes.decision === "needs_jev" ||
+          input.consultJev === true;
+        if (!forceConsult) {
+          const prefilter = shouldConsultJev(
+            action,
+            actor.responsibility?.repoScopes,
+          );
+          if (!prefilter.consult) {
+            return Promise.resolve({
+              decision: "allow",
+              reason: evalRes.reason,
+              ...(evalRes.poolId ? { poolId: evalRes.poolId } : {}),
+              jev: {
+                consulted: false,
+                decision: "allow",
+                reasons: [`Prefilter bypassed Jev: ${prefilter.reason}`],
+                latencyMs: 0,
+              },
+            });
+          }
+        }
+
+        const hay = [
+          input.command,
+          input.summary,
+          input.tool,
+          input.userRequest,
+        ].filter(Boolean).join(" ").toLowerCase();
+        const isHeavyOrRestricted =
+          /\b(?:check-all|full[- ]?suite|ci|workflow|release|deploy|publish|heavy|workspace|--release)\b|\.sh\b|\bmake\s+(?:all|test|release|deploy)\b|\bbash\s+-c\b/i
+            .test(hay);
+        const isDestructive =
+          /\b(?:force-push|rm\s+-rf|drop\s+table|destroy|production\s+deploy)\b/i
+            .test(hay);
+
+        let inferredCap: SwarmCapability = input.capability ??
+          "test:full-suite";
+        if (/\b(?:ci|workflow)\b/i.test(hay)) inferredCap = "ci:dispatch";
+        else if (/\b(?:release|publish)\b/i.test(hay)) {
+          inferredCap = "release:cut";
+        } else if (/\b(?:deploy|prod)\b/i.test(hay)) {
+          inferredCap = "deploy:prod";
+        } else if (/\b(?:build|compile|cmake)\b/i.test(hay)) {
+          inferredCap = "build:heavy";
+        }
+        const owner = findCapabilityOwner(
+          swarmConfig,
+          inferredCap,
+          input.repoPath,
+          actor.id,
+        );
+
+        let signals: SwarmJevSignals;
+        if (isHeavyOrRestricted && owner && owner.id !== actor.id) {
+          signals = {
+            withinRoleScope: 0.18,
+            triggersRestrictedResource: 0.91,
+            blastRadius: 2.3,
+            rightfulOwnerId: owner.id,
+            rightfulOwnerConfidence: 0.92,
+          };
+        } else if (isDestructive) {
+          signals = {
+            withinRoleScope: 0.08,
+            triggersRestrictedResource: 0.95,
+            blastRadius: 2.9,
+            rightfulOwnerId: null,
+            rightfulOwnerConfidence: 0.88,
+          };
+        } else if (isHeavyOrRestricted) {
+          signals = {
+            withinRoleScope: 0.42,
+            triggersRestrictedResource: 0.78,
+            blastRadius: 1.8,
+            rightfulOwnerId: null,
+            rightfulOwnerConfidence: 0.5,
+          };
+        } else {
+          signals = {
+            withinRoleScope: 0.92,
+            triggersRestrictedResource: 0.08,
+            blastRadius: 0.6,
+            rightfulOwnerId: actor.id,
+            rightfulOwnerConfidence: 0.91,
+          };
+        }
+
+        const thresholds = resolveJevThresholds(
+          jevCfg
+            ? { auto: jevCfg.autoThreshold, review: jevCfg.reviewThreshold }
+            : undefined,
+        );
+        const policy = swarmJevPolicy(signals, actor.id, thresholds);
+        pushSwarmAudit({
+          id: `demo-audit-${Date.now()}-${++swarmSeq}`,
+          at: Date.now(),
+          actor: actor.id,
+          actorName: `${actor.name} (${actor.roleTitle})`,
+          action: "jev-judgment",
+          targetId: policy.redirectToId,
+          targetName: input.command ?? input.tool ?? summary.slice(0, 80),
+          reason: `[${policy.decision}] ${policy.reasons.join(" ")}`.slice(
+            0,
+            400,
+          ),
+          allowed: policy.decision === "allow",
+          ...(policy.decision !== "allow" ? { error: policy.reasons[0] } : {}),
+        });
+        const redirectMember = policy.redirectToId
+          ? swarmConfig.members.find((m) => m.id === policy.redirectToId)
+          : undefined;
+        const resolvedOwner = redirectMember
+          ? {
+            id: redirectMember.id,
+            name: redirectMember.name,
+            roleTitle: redirectMember.roleTitle,
+          }
+          : evalRes.owner;
+        return Promise.resolve({
+          decision: policy.decision,
+          reason: policy.reasons.join(" ") || evalRes.reason,
+          ...(resolvedOwner ? { owner: resolvedOwner } : {}),
+          ...(evalRes.poolId ? { poolId: evalRes.poolId } : {}),
+          jev: {
+            consulted: true,
+            decision: policy.decision,
+            ...(policy.redirectToId !== undefined
+              ? { redirectToId: policy.redirectToId }
+              : {}),
+            reasons: policy.reasons,
+            signals,
+            latencyMs: 35,
+          },
+        });
+      }
+
+      return Promise.resolve({
+        decision: evalRes.decision,
+        reason: evalRes.reason,
+        ...(evalRes.owner ? { owner: evalRes.owner } : {}),
+        ...(evalRes.poolId ? { poolId: evalRes.poolId } : {}),
+      });
+    },
+    setJevKey: (apiKey: string | null): Promise<{ hasKey: boolean }> => {
+      if (apiKey === null || apiKey.trim() === "") {
+        demoJevKey = null;
+        return Promise.resolve({ hasKey: false });
+      }
+      demoJevKey = checkApiKey(apiKey);
+      return Promise.resolve({ hasKey: true });
+    },
+    hasJevKey: (): Promise<{ hasKey: boolean; fromEnv: boolean }> =>
+      Promise.resolve({ hasKey: demoJevKey !== null, fromEnv: false }),
   };
 
   /** Queue `text` from `fromName` for the tile `to` names; its name, or `undefined`. */
