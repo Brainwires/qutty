@@ -94,6 +94,8 @@ export interface LaunchMenuProps {
   onRemoteDesktop?(tab?: "vnc" | "rdp"): void;
   /** Open built-in Fleet CI & Runner Pool dashboard tile. */
   onFleet?(): void;
+  /** Open built-in Companion Swarm Command Center tile. */
+  onSwarm?(): void;
   /** Open built-in VS Code-style Editor tile. */
   onEditor?(): void;
   /** Open built-in Denext IDE workbench tile. */
@@ -562,11 +564,10 @@ export function LaunchMenu(props: LaunchMenuProps) {
               : groupRow(group)
           )}
           {(props.sandbox || props.onSourceControl || props.onRmd ||
-            props.onRemoteDesktop || props.onFleet || props.onEditor ||
-            props.onDenext || props.onTests || props.onApi || props.onDb ||
-            props.onContainers || props.onJupyter || props.onPlayground) && (
-            <div class="launch-sep" role="separator" />
-          )}
+            props.onRemoteDesktop || props.onFleet || props.onSwarm ||
+            props.onEditor || props.onDenext || props.onTests || props.onApi ||
+            props.onDb || props.onContainers || props.onJupyter ||
+            props.onPlayground) && <div class="launch-sep" role="separator" />}
           {props.sandbox && (
             <button
               type="button"
@@ -657,6 +658,20 @@ export function LaunchMenu(props: LaunchMenuProps) {
             >
               <LaunchIcon kind="scm" />
               <span class="menu-label">Fleet CI Dashboard</span>
+            </button>
+          )}
+          {props.onSwarm && (
+            <button
+              type="button"
+              role="menuitem"
+              class="menu-item launch-item"
+              data-testid="launch-swarm"
+              title="Companion Swarm Command Center: multi-companion org chart, mixed CLI harnesses & voice routing"
+              onPointerEnter={() => hoverRow(null)}
+              onClick={() => props.onSwarm?.()}
+            >
+              <LaunchIcon kind="chat" />
+              <span class="menu-label">Companion Swarm</span>
             </button>
           )}
           {props.onEditor && (

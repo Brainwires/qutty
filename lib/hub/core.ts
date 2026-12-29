@@ -41,11 +41,77 @@ import {
   SharedContextStore,
 } from "../agent/interoperable-context.ts";
 import type { OscAgentStatus } from "../terminal-protocols.ts";
+import {
+  type HireSwarmMemberInput,
+  parseSwarmPeerId,
+  type SwarmMember,
+  type SwarmMessage,
+  swarmPeerId,
+} from "../companion/swarm.ts";
 
 /** The longest message text. */
 const MAX_TEXT = 32 * 1024;
 /** How long a waited-for `ask_user` stays open. */
 const ASK_TIMEOUT_MS = 10 * 60_000;
+
+/** Summary of one companion member exposed on the Hub peer registry & `swarm_list`. */
+export interface SwarmPeerInfo {
+  id: string;
+  peerId: string;
+  name: string;
+  roleTitle: string;
+  department: string;
+  reportsTo: string | null;
+  isLeader: boolean;
+  engine: string;
+  model?: string;
+  status: "active" | "paused";
+  online: boolean;
+  runtimeStatus?: string;
+}
+
+/** Optional Companion Swarm bridge wired into {@linkcode HubEnv} by `desktop/hub.ts` or tests. */
+export interface SwarmHubBridge {
+  /** Company name and leader/consent metadata. */
+  meta?(): {
+    companyName: string;
+    enabled: boolean;
+    leaderId: string | null;
+    leaderCanManageRoster: boolean;
+  };
+  /** List all swarm companions and their live status. */
+  list(): SwarmPeerInfo[];
+  /** Resolve an id, `companion:<id>`, name, wake alias, or unambiguous roleTitle. */
+  resolveTarget(
+    query: string,
+  ): {
+    id: string;
+    name: string;
+    roleTitle: string;
+    peerId: string;
+    engine?: string;
+    status?: "active" | "paused";
+  } | null;
+  /** Wake the target companion's CLI harness runtime immediately when mail arrives. */
+  onMail?(memberId: string): void;
+  /** Record a swarm message on the live Swarm Feed. */
+  recordMessage?(msg: Omit<SwarmMessage, "id" | "at">): SwarmMessage;
+  /** Leader-only consent-gated hire. */
+  hire?(
+    callerCompanionId: string | undefined,
+    input: HireSwarmMemberInput,
+  ): Promise<
+    { ok: boolean; member?: SwarmMember; error?: string; code?: string }
+  >;
+  /** Leader-only consent-gated dismiss. */
+  dismiss?(
+    callerCompanionId: string | undefined,
+    target: string,
+    reason?: string,
+  ): Promise<
+    { ok: boolean; dismissed?: SwarmMember; error?: string; code?: string }
+  >;
+}
 
 /** What the hub needs from its environment (desktop/hub.ts; fakes in tests). */
 export interface HubEnv {
@@ -82,6 +148,8 @@ export interface HubEnv {
   waitDetail?(tileId: string, detail: WaitDetail): void;
   /** Shared workspace context changed (Interoperable Context bridge). */
   contextChanged?(entries: SharedContextEntry[]): void;
+  /** Multi-companion swarm bridge for direct cross-harness messaging & roster governance. */
+  swarm?: SwarmHubBridge;
 }
 
 /**
@@ -186,6 +254,7 @@ export class HubCore {
   #env: HubEnv;
   #asks = new Map<string, OpenAsk>();
   #nextAsk = 0;
+  #nextTask = 0;
   #seenTiles = new Map<string, TileInfo>();
   #oscStatus = new Map<string, OscAgentStatus>();
 
@@ -196,6 +265,13 @@ export class HubCore {
       (cwd) => this.#env.worktreeOf?.(cwd),
     );
     this.mailboxes = new Mailboxes((owner) => {
+      const swarmMemberId = parseSwarmPeerId(owner);
+      if (swarmMemberId !== null) {
+        if (this.mailboxes.unread(owner) > 0) {
+          this.#env.swarm?.onMail?.(swarmMemberId);
+        }
+        return;
+      }
       if (owner !== COMPANION) {
         this.registry.setUnread(owner, this.mailboxes.unread(owner));
       } else if (this.mailboxes.unread(COMPANION) > 0) {
@@ -355,13 +431,76 @@ export class HubCore {
     return tile;
   }
 
-  /** The mailbox owner and display name of an identity. */
-  #who(identity: HubIdentity): { id: string; name: string } {
+  /** Peer/mailbox key for any hub identity (`pty-3`, `companion`, or `companion:<id>`). */
+  peerIdOf(identity: HubIdentity): string {
+    if (identity.role === "tile") return identity.tileId;
+    return identity.companionId ? swarmPeerId(identity.companionId) : COMPANION;
+  }
+
+  /** The mailbox owner, display name, and optional swarm role/engine of an identity. */
+  #who(identity: HubIdentity): {
+    id: string;
+    name: string;
+    memberId?: string;
+    roleTitle: string;
+    engine: string;
+  } {
     if (identity.role === "companion") {
-      return { id: COMPANION, name: COMPANION };
+      if (identity.companionId) {
+        const peerId = swarmPeerId(identity.companionId);
+        const found = this.#env.swarm?.list().find((m) =>
+          m.id === identity.companionId
+        ) ?? this.#env.swarm?.resolveTarget(identity.companionId);
+        return {
+          id: peerId,
+          name: found?.name ?? identity.companionId,
+          memberId: identity.companionId,
+          roleTitle: found?.roleTitle ?? "Companion",
+          engine: found?.engine ?? "companion",
+        };
+      }
+      return {
+        id: COMPANION,
+        name: COMPANION,
+        roleTitle: "Companion",
+        engine: "companion",
+      };
     }
     const tile = this.self(identity);
-    return { id: tile.id, name: tile.name };
+    return {
+      id: tile.id,
+      name: tile.name,
+      roleTitle: tile.harness ?? "Tile",
+      engine: tile.harness ?? "terminal",
+    };
+  }
+
+  /** `list_peers`: every tile, the default companion, and active swarm companions when present. */
+  listPeers(who: HubIdentity) {
+    const swarmMembers = this.#env.swarm?.list() ?? [];
+    const companions = swarmMembers.map((m) => ({
+      id: m.peerId || swarmPeerId(m.id),
+      memberId: m.id,
+      name: m.name,
+      role: "companion" as const,
+      title: m.roleTitle,
+      department: m.department,
+      reportsTo: m.reportsTo,
+      engine: m.engine,
+      isLeader: m.isLeader,
+      status: m.status,
+      online: m.online,
+    }));
+    return {
+      you: this.peerIdOf(who),
+      tiles: this.registry.list(),
+      companion: {
+        name: "companion",
+        note:
+          "the window's companion (its assistant): it talks to the user and can act on any tile",
+      },
+      ...(companions.length > 0 ? { companions } : {}),
+    };
   }
 
   /** The tile `target` names (id or name), or a {@linkcode HubError}. */
@@ -404,7 +543,8 @@ export class HubCore {
   }
 
   /**
-   * Route a message: to a tile (id or name), to `companion`, or to `all` (every other tile).
+   * Route a message: to a tile (id or name), to `companion`, to a swarm companion (id,
+   * `companion:<id>`, name, or roleTitle), or to `all` (every other tile).
    * Returns the queued messages.
    */
   send(
@@ -418,10 +558,53 @@ export class HubCore {
       throw new HubError(`a message has at most ${MAX_TEXT} characters`);
     }
     const sender = this.#who(from);
-    const recipients = to.toLowerCase() === BROADCAST
+    const lower = to.toLowerCase();
+    if (lower !== BROADCAST && lower !== COMPANION) {
+      let swarmTarget = null;
+      if (parseSwarmPeerId(to) !== null) {
+        swarmTarget = this.#env.swarm?.resolveTarget(to) ?? null;
+        if (!swarmTarget) {
+          throw new HubError(`no swarm companion matches "${to}"`);
+        }
+      } else if (!this.registry.resolve(to)) {
+        swarmTarget = this.#env.swarm?.resolveTarget(to) ?? null;
+      }
+      if (swarmTarget) {
+        if (swarmTarget.peerId === sender.id) {
+          throw new HubError("a companion cannot message itself");
+        }
+        const msg = this.mailboxes.post({
+          from: sender.id,
+          fromName: sender.name,
+          to: swarmTarget.peerId,
+          text,
+          ...(replyTo ? { replyTo } : {}),
+        });
+        this.#env.swarm?.recordMessage?.({
+          fromId: sender.memberId ?? sender.id,
+          fromName: sender.name,
+          fromRole: sender.roleTitle,
+          fromEngine: sender.engine,
+          toId: swarmTarget.id,
+          toName: swarmTarget.name,
+          kind: "direct",
+          text,
+          ...(replyTo ? { replyTo } : {}),
+        });
+        this.events.emit({
+          type: "message",
+          id: msg.id,
+          from: msg.from,
+          fromName: msg.fromName,
+          to: msg.to,
+        });
+        return [msg];
+      }
+    }
+    const recipients = lower === BROADCAST
       ? this.registry.list().filter((t) => t.kind !== "web").map((t) => t.id)
         .filter((id) => id !== sender.id)
-      : to.toLowerCase() === COMPANION
+      : lower === COMPANION
       ? [COMPANION]
       : [this.#agentTile(to).id];
     if (recipients.length === 0) {
@@ -447,6 +630,303 @@ export class HubCore {
       });
       return msg;
     });
+  }
+
+  // --- Companion Swarm tools --------------------------------------------------------------------
+
+  /** `swarm_list`: live company org chart, leader & consent status, and caller identity. */
+  swarmList(who: HubIdentity) {
+    const members = this.#env.swarm?.list() ?? [];
+    const meta = this.#env.swarm?.meta?.();
+    const callerPeerId = this.peerIdOf(who);
+    const callerId = who.role === "companion"
+      ? (who.companionId ?? COMPANION)
+      : who.tileId;
+    const callerMember = who.role === "companion" && who.companionId
+      ? members.find((m) => m.id === who.companionId)
+      : undefined;
+    return {
+      enabled: meta?.enabled ?? members.length > 0,
+      companyName: meta?.companyName ?? "Qutty Co.",
+      leaderId: meta?.leaderId ?? members.find((m) => m.isLeader)?.id ?? null,
+      leaderCanManageRoster: meta?.leaderCanManageRoster ?? false,
+      you: {
+        id: callerId,
+        peerId: callerPeerId,
+        ...(callerMember
+          ? {
+            name: callerMember.name,
+            roleTitle: callerMember.roleTitle,
+            department: callerMember.department,
+            engine: callerMember.engine,
+            isLeader: callerMember.isLeader,
+          }
+          : {}),
+      },
+      members,
+    };
+  }
+
+  /** `swarm_message`: direct cross-harness message to another swarm companion. */
+  swarmMessage(
+    who: HubIdentity,
+    args: {
+      to: string;
+      text: string;
+      replyTo?: string;
+      priority?: "normal" | "high";
+    },
+  ) {
+    const swarm = this.#env.swarm;
+    if (!swarm) throw new HubError("companion swarm is not active");
+    const text = args.text.trim();
+    if (!text) throw new HubError("the message is empty");
+    if (text.length > MAX_TEXT) {
+      throw new HubError(`a message has at most ${MAX_TEXT} characters`);
+    }
+    const target = swarm.resolveTarget(args.to);
+    if (!target) {
+      throw new HubError(
+        `no swarm companion matches "${args.to}" (call swarm_list to inspect members)`,
+      );
+    }
+    const sender = this.#who(who);
+    if (target.peerId === sender.id || target.id === sender.memberId) {
+      throw new HubError("a companion cannot message itself");
+    }
+    const deliveredText = args.priority === "high"
+      ? `[HIGH PRIORITY] ${text}`
+      : text;
+    const msg = this.mailboxes.post({
+      from: sender.id,
+      fromName: sender.name,
+      to: target.peerId,
+      text: deliveredText,
+      ...(args.replyTo ? { replyTo: args.replyTo } : {}),
+    });
+    this.events.emit({
+      type: "message",
+      id: msg.id,
+      from: msg.from,
+      fromName: msg.fromName,
+      to: msg.to,
+    });
+    const feed = swarm.recordMessage?.({
+      fromId: sender.memberId ?? sender.id,
+      fromName: sender.name,
+      fromRole: sender.roleTitle,
+      fromEngine: sender.engine,
+      toId: target.id,
+      toName: target.name,
+      kind: "direct",
+      text,
+      ...(args.replyTo ? { replyTo: args.replyTo } : {}),
+    });
+    return {
+      id: msg.id,
+      to: target.id,
+      toPeerId: target.peerId,
+      toName: target.name,
+      toRole: target.roleTitle,
+      priority: args.priority ?? "normal",
+      ...(feed ? { feedId: feed.id } : {}),
+    };
+  }
+
+  /** `swarm_broadcast`: broadcast to all active swarm members (or one department), excluding sender. */
+  swarmBroadcast(
+    who: HubIdentity,
+    args: { text: string; department?: string },
+  ) {
+    const swarm = this.#env.swarm;
+    if (!swarm) throw new HubError("companion swarm is not active");
+    const text = args.text.trim();
+    if (!text) throw new HubError("the broadcast message is empty");
+    if (text.length > MAX_TEXT) {
+      throw new HubError(`a message has at most ${MAX_TEXT} characters`);
+    }
+    const sender = this.#who(who);
+    const dept = args.department?.trim().toLowerCase();
+    const recipients = swarm.list().filter((m) => {
+      if (m.status !== "active") return false;
+      if (m.peerId === sender.id || m.id === sender.memberId) return false;
+      if (dept && m.department.toLowerCase() !== dept) return false;
+      return true;
+    });
+    if (recipients.length === 0) {
+      throw new HubError(
+        dept
+          ? `no other active companions in department "${args.department}"`
+          : "no other active companions to broadcast to",
+      );
+    }
+    const delivered = recipients.map((r) => {
+      const msg = this.mailboxes.post({
+        from: sender.id,
+        fromName: sender.name,
+        to: r.peerId,
+        text,
+      });
+      this.events.emit({
+        type: "message",
+        id: msg.id,
+        from: msg.from,
+        fromName: msg.fromName,
+        to: msg.to,
+      });
+      return {
+        id: r.id,
+        name: r.name,
+        roleTitle: r.roleTitle,
+        peerId: r.peerId,
+        messageId: msg.id,
+      };
+    });
+    const feed = swarm.recordMessage?.({
+      fromId: sender.memberId ?? sender.id,
+      fromName: sender.name,
+      fromRole: sender.roleTitle,
+      fromEngine: sender.engine,
+      toId: "all",
+      toName: args.department?.trim()
+        ? `${args.department.trim()} Department`
+        : "All Companions",
+      kind: "broadcast",
+      text,
+    });
+    return {
+      count: delivered.length,
+      ...(args.department?.trim()
+        ? { department: args.department.trim() }
+        : {}),
+      recipients: delivered,
+      ...(feed ? { feedId: feed.id } : {}),
+    };
+  }
+
+  /** `swarm_read_inbox`: read incoming messages from the caller's companion mailbox. */
+  swarmReadInbox(who: HubIdentity, args: { markRead?: boolean } = {}) {
+    const owner = this.peerIdOf(who);
+    const markRead = args.markRead ?? true;
+    const messages = markRead
+      ? this.mailboxes.take(owner, "read")
+      : this.mailboxes.history(owner).filter((m) => m.state === "queued");
+    return {
+      owner,
+      unread: this.mailboxes.unread(owner),
+      messages,
+    };
+  }
+
+  /** `swarm_delegate`: assign a scoped task to another swarm companion with a unique `taskId`. */
+  swarmDelegate(
+    who: HubIdentity,
+    args: { to: string; task: string; context?: string },
+  ) {
+    const swarm = this.#env.swarm;
+    if (!swarm) throw new HubError("companion swarm is not active");
+    const task = args.task.trim();
+    if (!task) throw new HubError("the delegated task is empty");
+    const context = args.context?.trim();
+    const sender = this.#who(who);
+    const target = swarm.resolveTarget(args.to);
+    if (!target) {
+      throw new HubError(
+        `no swarm companion matches "${args.to}" (call swarm_list to inspect members)`,
+      );
+    }
+    if (target.peerId === sender.id || target.id === sender.memberId) {
+      throw new HubError("a companion cannot delegate a task to itself");
+    }
+    const taskId = `task-${++this.#nextTask}-${Date.now().toString(36)}`;
+    const body = [
+      `[DELEGATION taskId=${taskId} from ${sender.name} (${sender.roleTitle})]`,
+      task,
+      ...(context ? [`Context: ${context}`] : []),
+    ].join("\n");
+    if (body.length > MAX_TEXT) {
+      throw new HubError(`a delegation has at most ${MAX_TEXT} characters`);
+    }
+    const msg = this.mailboxes.post({
+      from: sender.id,
+      fromName: sender.name,
+      to: target.peerId,
+      text: body,
+    });
+    this.events.emit({
+      type: "message",
+      id: msg.id,
+      from: msg.from,
+      fromName: msg.fromName,
+      to: msg.to,
+    });
+    const feed = swarm.recordMessage?.({
+      fromId: sender.memberId ?? sender.id,
+      fromName: sender.name,
+      fromRole: sender.roleTitle,
+      fromEngine: sender.engine,
+      toId: target.id,
+      toName: target.name,
+      kind: "delegate",
+      text: context ? `${task}\nContext: ${context}` : task,
+      taskId,
+    });
+    return {
+      taskId,
+      id: msg.id,
+      to: target.id,
+      toPeerId: target.peerId,
+      toName: target.name,
+      toRole: target.roleTitle,
+      ...(feed ? { feedId: feed.id } : {}),
+    };
+  }
+
+  /** `swarm_hire`: Leader-only consent-gated companion hire. */
+  async swarmHire(who: HubIdentity, input: HireSwarmMemberInput) {
+    const swarm = this.#env.swarm;
+    if (!swarm?.hire) {
+      throw new HubError("companion swarm roster management is not available");
+    }
+    if (who.role !== "companion") {
+      throw new HubError(
+        "not-leader: only the designated swarm Leader companion may hire members",
+      );
+    }
+    const res = await swarm.hire(who.companionId, input);
+    if (!res.ok) {
+      throw new HubError(
+        `${res.code ? `${res.code}: ` : ""}${
+          res.error ?? "failed to hire swarm member"
+        }`,
+      );
+    }
+    return { ok: true, member: res.member };
+  }
+
+  /** `swarm_dismiss`: Leader-only consent-gated companion dismissal (never self). */
+  async swarmDismiss(
+    who: HubIdentity,
+    args: { target: string; reason?: string },
+  ) {
+    const swarm = this.#env.swarm;
+    if (!swarm?.dismiss) {
+      throw new HubError("companion swarm roster management is not available");
+    }
+    if (who.role !== "companion") {
+      throw new HubError(
+        "not-leader: only the designated swarm Leader companion may dismiss members",
+      );
+    }
+    const res = await swarm.dismiss(who.companionId, args.target, args.reason);
+    if (!res.ok) {
+      throw new HubError(
+        `${res.code ? `${res.code}: ` : ""}${
+          res.error ?? "failed to dismiss swarm member"
+        }`,
+      );
+    }
+    return { ok: true, dismissed: res.dismissed };
   }
 
   /** The tile `target` names, unless it is a web tile (no agent reads messages there). */
@@ -569,10 +1049,11 @@ export class HubCore {
       open.resolve(action);
       return true;
     }
-    const owner = open.replyTo.role === "companion"
-      ? COMPANION
-      : open.replyTo.tileId;
-    if (owner === COMPANION || this.registry.get(owner)) {
+    const owner = this.peerIdOf(open.replyTo);
+    if (
+      owner === COMPANION || parseSwarmPeerId(owner) !== null ||
+      this.registry.get(owner)
+    ) {
       this.mailboxes.post({
         from: USER,
         fromName: USER,

@@ -11,6 +11,11 @@
  */
 
 import { DEFAULT_COMPANION_NAME } from "../companion/settings.ts";
+import {
+  matchSwarmWakePhrase,
+  type WakeSensitivity,
+  type WakeTarget,
+} from "./wake.ts";
 
 /** What to do with a transcript. */
 export type VoiceRoute =
@@ -21,7 +26,14 @@ export type VoiceRoute =
   /** Ask the companion for a short spoken summary of every tile. */
   | { kind: "summarize" }
   /** Hand `text` to the companion. */
-  | { kind: "companion"; text: string };
+  | { kind: "companion"; text: string }
+  /** Route `text` directly to a named companion in the active swarm. */
+  | {
+    readonly kind: "swarm";
+    readonly memberId: string;
+    readonly memberName: string;
+    readonly text: string;
+  };
 
 /**
  * What the companion is asked by the Summarize button and the summary phrases. It answers briefly:
@@ -77,19 +89,110 @@ export function dictationText(text: string): string {
   return text.replace(/[\r\n]+/g, " ").replace(/(?<!\.)\.$/, "").trim();
 }
 
+/** Match a direct `@Name message` (or `@role`, `@id`, `@alias`) text/voice prefix. */
+function matchAtMentionTarget(
+  text: string,
+  targets: readonly WakeTarget[],
+): { memberId: string; memberName: string; text: string } | null {
+  if (!text.startsWith("@")) return null;
+  const afterAt = text.slice(1);
+  if (!afterAt) return null;
+
+  const candidates: { handle: string; target: WakeTarget }[] = [];
+  for (const target of targets) {
+    const rawHandles: string[] = [target.name, target.targetId];
+    if (
+      target.roleTitle && target.roleTitle.trim().length >= 2 &&
+      target.roleTitle.trim().length <= 24
+    ) {
+      rawHandles.push(target.roleTitle);
+    }
+    for (const alias of target.aliases ?? []) rawHandles.push(alias);
+
+    const seen = new Set<string>();
+    for (const h of rawHandles) {
+      const trimmed = h.trim();
+      if (!trimmed) continue;
+      const lower = trimmed.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        candidates.push({ handle: lower, target });
+      }
+      // Also allow hyphenated handle for multi-word names/roles (e.g. `@elena-vance`).
+      if (/\s+/.test(lower)) {
+        const hyphenated = lower.replace(/\s+/g, "-");
+        if (!seen.has(hyphenated)) {
+          seen.add(hyphenated);
+          candidates.push({ handle: hyphenated, target });
+        }
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.handle.length - a.handle.length);
+  const lowerAfterAt = afterAt.toLowerCase();
+
+  for (const { handle, target } of candidates) {
+    if (!lowerAfterAt.startsWith(handle)) continue;
+    const rest = afterAt.slice(handle.length);
+    if (rest.length > 0 && !/^[\s,.:;!?—–-]/.test(rest)) continue;
+    const remainder = rest.replace(/^\s*[,.:;!?—–-]+\s*/, "").trim();
+    return {
+      memberId: target.targetId,
+      memberName: target.name,
+      text: remainder || text,
+    };
+  }
+  return null;
+}
+
 /**
- * Route transcript `raw`: dictate mode types it; otherwise a summary request (addressed by
- * `opts.name`, the companion's name, or none) or the companion.
+ * Route transcript `raw`: dictate mode types it; otherwise match any active swarm companion target
+ * (via wake-word addressing or `@Name` prefix), a summary request (addressed by `opts.name`, the
+ * companion's name, or none), or the default companion.
  */
 export function routeTranscript(
   raw: string,
-  opts: { dictate: boolean; name?: string },
+  opts: {
+    dictate: boolean;
+    name?: string;
+    swarmTargets?: readonly WakeTarget[];
+    sensitivity?: WakeSensitivity;
+  },
 ): VoiceRoute {
   const text = cleanTranscript(raw);
   if (!text) return { kind: "empty" };
   if (opts.dictate) {
     const typed = dictationText(text);
     return typed ? { kind: "dictate", text: typed } : { kind: "empty" };
+  }
+  if (opts.swarmTargets && opts.swarmTargets.length > 0) {
+    const atMatch = matchAtMentionTarget(text, opts.swarmTargets);
+    if (atMatch) {
+      return {
+        kind: "swarm",
+        memberId: atMatch.memberId,
+        memberName: atMatch.memberName,
+        text: atMatch.text,
+      };
+    }
+    const swarmMatch = matchSwarmWakePhrase(
+      text,
+      {
+        phrase: "",
+        aliases: [],
+        sensitivity: opts.sensitivity ?? "balanced",
+      },
+      opts.swarmTargets,
+    );
+    if (swarmMatch.matched && swarmMatch.targetId) {
+      return {
+        kind: "swarm",
+        memberId: swarmMatch.targetId,
+        memberName: swarmMatch.targetName ?? swarmMatch.targetId,
+        text: swarmMatch.remainder || text,
+      };
+    }
   }
   if (isSummaryRequest(text, opts.name)) return { kind: "summarize" };
   return { kind: "companion", text };

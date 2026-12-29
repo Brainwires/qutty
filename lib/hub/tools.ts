@@ -80,6 +80,8 @@ import {
   type PlotSeries,
   runComputeEval,
 } from "../mcp/compute-tools.ts";
+import { BRAIN_ENGINES, type BrainEngine } from "../companion/settings.ts";
+import { type HireSwarmMemberInput, swarmPeerId } from "../companion/swarm.ts";
 
 /** The server name agents see (`mcp__qutty__…` in Claude Code). */
 const SERVER_NAME = "qutty";
@@ -201,6 +203,13 @@ export const TOOL_HINTS: Readonly<Record<string, ToolHints>> = {
   rag_add_doc: LOCAL,
   compute_eval: READS,
   plot_svg: READS,
+  swarm_list: READS,
+  swarm_message: LOCAL,
+  swarm_broadcast: LOCAL,
+  swarm_read_inbox: LOCAL,
+  swarm_delegate: LOCAL,
+  swarm_hire: LOCAL,
+  swarm_dismiss: LOCAL,
 };
 
 /** Optional external Private RAG host (e.g. disk-backed store shared with the UI). */
@@ -281,24 +290,39 @@ export function buildToolRegistry(
     "whoami",
     "Which Qutty tile you are in: its id, name, harness, working directory and status.",
     obj({}),
-    (_a, who) =>
-      who.role === "companion" ? { role: "companion" } : core.self(who),
+    (_a, who) => {
+      if (who.role === "companion") {
+        if (who.companionId) {
+          const member = core.swarmList(who).members.find((m) =>
+            m.id === who.companionId
+          );
+          return {
+            role: "companion",
+            companionId: who.companionId,
+            peerId: core.peerIdOf(who),
+            ...(member
+              ? {
+                name: member.name,
+                roleTitle: member.roleTitle,
+                department: member.department,
+                engine: member.engine,
+                isLeader: member.isLeader,
+              }
+              : {}),
+          };
+        }
+        return { role: "companion" };
+      }
+      return core.self(who);
+    },
   );
   add(
     "list_peers",
     "Every tile in this Qutty window (id, name, harness, title, cwd, git worktree and branch, busy/idle/waiting, unread " +
-      'messages), plus the companion. Address them by name or id; "companion" is the window\'s assistant. ' +
+      'messages), plus the companion and any active Companion Swarm members. Address them by name or id; "companion" is the window\'s assistant. ' +
       'A web tile (kind: "web", id web-1) shows a page: its url, and its title as the label.',
     obj({}),
-    (_a, who) => ({
-      you: who.role === "tile" ? who.tileId : "companion",
-      tiles: core.registry.list(),
-      companion: {
-        name: "companion",
-        note:
-          "the window's companion (its assistant): it talks to the user and can act on any tile",
-      },
-    }),
+    (_a, who) => core.listPeers(who),
   );
   add(
     "set_name",
@@ -1107,6 +1131,217 @@ export function buildToolRegistry(
     async (a) => ({ pending: await core.deliver(str(a, "tile", 256)) }),
   );
 
+  // --- Companion Swarm cross-harness collaboration & roster governance --------------------------
+  add(
+    "swarm_list",
+    "(Companion only.) Inspect the live Companion Swarm org chart, member engines/status, " +
+      "designated Leader, user consent status, and your own swarm identity.",
+    obj({}),
+    (_a, who) => core.swarmList(who),
+  );
+  add(
+    "swarm_message",
+    "(Companion only.) Send a direct cross-harness message to another swarm companion by id, " +
+      "companion:<id>, name, wake alias, or unambiguous roleTitle. Wakes their CLI harness immediately.",
+    obj({
+      to: {
+        type: "string",
+        description:
+          "Target companion id, companion:<id>, name (e.g. 'Marcus'), or roleTitle (e.g. 'CTO')",
+      },
+      text: { type: "string", description: "Message text" },
+      replyTo: {
+        type: "string",
+        description: "Optional message id being replied to",
+      },
+      priority: {
+        type: "string",
+        enum: ["normal", "high"],
+        description: "Message priority (default normal)",
+      },
+    }, ["to", "text"]),
+    (a, who) => {
+      const priorityRaw = optStr(a, "priority", 16);
+      const priority = priorityRaw === "high" ? "high" : "normal";
+      return core.swarmMessage(who, {
+        to: str(a, "to", 256),
+        text: str(a, "text"),
+        ...(optStr(a, "replyTo", 128)
+          ? { replyTo: optStr(a, "replyTo", 128) }
+          : {}),
+        priority,
+      });
+    },
+  );
+  add(
+    "swarm_broadcast",
+    "(Companion only.) Broadcast a message to all active companions in the swarm (or to one " +
+      "department), excluding yourself. Wakes each recipient's CLI harness.",
+    obj({
+      text: { type: "string", description: "Announcement or update text" },
+      department: {
+        type: "string",
+        description: "Optional department filter (e.g. 'Engineering')",
+      },
+    }, ["text"]),
+    (a, who) =>
+      core.swarmBroadcast(who, {
+        text: str(a, "text"),
+        ...(optStr(a, "department", 64)
+          ? { department: optStr(a, "department", 64) }
+          : {}),
+      }),
+  );
+  add(
+    "swarm_read_inbox",
+    "(Companion only.) Read incoming direct messages, broadcasts, and task delegations waiting " +
+      "in your companion mailbox.",
+    obj({
+      markRead: {
+        type: "boolean",
+        description: "Mark unread messages as read (default true)",
+      },
+    }),
+    (a, who) =>
+      core.swarmReadInbox(who, {
+        ...(optBool(a, "markRead") !== undefined
+          ? { markRead: optBool(a, "markRead") }
+          : {}),
+      }),
+  );
+  add(
+    "swarm_delegate",
+    "(Companion only.) Delegate a scoped task with optional context to another swarm companion " +
+      "across any AI harness, generating a unique taskId and waking the target companion.",
+    obj({
+      to: {
+        type: "string",
+        description: "Target companion id, name, or roleTitle",
+      },
+      task: {
+        type: "string",
+        description: "Clear task description and expected deliverable",
+      },
+      context: {
+        type: "string",
+        description: "Optional background context, constraints, or links",
+      },
+    }, ["to", "task"]),
+    (a, who) =>
+      core.swarmDelegate(who, {
+        to: str(a, "to", 256),
+        task: str(a, "task"),
+        ...(optStr(a, "context") ? { context: optStr(a, "context") } : {}),
+      }),
+  );
+  add(
+    "swarm_hire",
+    "(Consented Swarm Leader only.) Hire a new companion with a planned fixed company role, " +
+      "charter, reporting line, and AI engine. Strictly requires designated Leader status AND " +
+      "explicit user roster-management consent.",
+    obj({
+      name: {
+        type: "string",
+        description: "Unique companion display and wake-word name",
+      },
+      roleTitle: {
+        type: "string",
+        description:
+          "Fixed company title (e.g. 'Security Lead', 'QA Director')",
+      },
+      department: {
+        type: "string",
+        description: "Functional department (e.g. 'Engineering', 'Security')",
+      },
+      reportsTo: {
+        type: ["string", "null"],
+        description:
+          "Manager's member id, name, or roleTitle (defaults to Leader; null for top-level)",
+      },
+      charter: {
+        type: "string",
+        description: "Fixed role identity and behavioral charter",
+      },
+      engine: {
+        type: "string",
+        enum: [...BRAIN_ENGINES],
+        description: "Backing AI engine (default claude)",
+      },
+      model: {
+        type: "string",
+        description: "Optional model override for the chosen engine",
+      },
+      lookId: {
+        type: "string",
+        description: "Optional face/look id (e.g. 'human-05')",
+      },
+      voiceId: {
+        type: "string",
+        description: "Optional TTS voice id",
+      },
+      wakeAliases: {
+        type: "array",
+        items: { type: "string" },
+        description: "Optional phonetic wake-word aliases",
+      },
+    }, ["name", "roleTitle", "charter"]),
+    (a, who) => {
+      const engineRaw = optStr(a, "engine", 32);
+      if (
+        engineRaw !== undefined &&
+        !(BRAIN_ENGINES as readonly string[]).includes(engineRaw)
+      ) {
+        throw new HubError(`"engine" is one of ${BRAIN_ENGINES.join(", ")}`);
+      }
+      const reportsTo = a.reportsTo === null
+        ? null
+        : optStr(a, "reportsTo", 128);
+      const wakeAliases = Array.isArray(a.wakeAliases)
+        ? a.wakeAliases.filter((x): x is string => typeof x === "string")
+        : undefined;
+      const input: HireSwarmMemberInput = {
+        name: str(a, "name", 64),
+        roleTitle: str(a, "roleTitle", 64),
+        charter: str(a, "charter", 2000),
+        ...(optStr(a, "department", 64)
+          ? { department: optStr(a, "department", 64) }
+          : {}),
+        ...(reportsTo !== undefined ? { reportsTo } : {}),
+        ...(engineRaw ? { engine: engineRaw as BrainEngine } : {}),
+        ...(optStr(a, "model", 128) ? { model: optStr(a, "model", 128) } : {}),
+        ...(optStr(a, "lookId", 64) ? { lookId: optStr(a, "lookId", 64) } : {}),
+        ...(optStr(a, "voiceId", 128)
+          ? { voiceId: optStr(a, "voiceId", 128) }
+          : {}),
+        ...(wakeAliases ? { wakeAliases } : {}),
+      };
+      return core.swarmHire(who, input);
+    },
+  );
+  add(
+    "swarm_dismiss",
+    "(Consented Swarm Leader only.) Dismiss a companion from the swarm by id, name, or " +
+      "roleTitle (direct reports are re-parented). Strictly requires designated Leader status AND " +
+      "explicit user consent; a Leader can never dismiss themselves.",
+    obj({
+      target: {
+        type: "string",
+        description: "Companion id, companion:<id>, name, or roleTitle",
+      },
+      reason: {
+        type: "string",
+        description: "Clear reason for the dismissal (recorded in audit log)",
+      },
+    }, ["target"]),
+    (a, who) =>
+      core.swarmDismiss(who, {
+        target: str(a, "target", 256),
+        ...(optStr(a, "reason", 240)
+          ? { reason: optStr(a, "reason", 240) }
+          : {}),
+      }),
+  );
+
   // --- web tiles (lib/hub/web-tools.ts; read_page is a tile tool too) ---------------------------
   for (const tool of WEB_TOOLS) {
     add(tool.name, tool.description, tool.schema, (a) => tool.run(a, web));
@@ -1236,7 +1471,9 @@ export function createHubHandler(
     try {
       opts.audit({
         tool: name,
-        by: who.role === "companion" ? "companion" : who.tileId,
+        by: who.role === "companion"
+          ? (who.companionId ? swarmPeerId(who.companionId) : "companion")
+          : who.tileId,
         args,
         ok,
         ...(error ? { error } : {}),
@@ -1383,13 +1620,21 @@ export function createHubHandler(
  * companion through `handler`: the same permission check and audit log as a call over the
  * companion socket.
  */
-export function companionToolbox(handler: McpHandler): CompanionTools {
+export function companionToolbox(
+  handler: McpHandler,
+  companionId?: string,
+): CompanionTools {
+  const identity: HubIdentity = companionId
+    ? { role: "companion", companionId }
+    : { role: "companion" };
   const context = () => {
     const ctx = new RequestContext(null);
     ctx.connection = {
-      id: "companion-in-process",
+      id: companionId
+        ? `companion-${companionId}-in-process`
+        : "companion-in-process",
       transport: "in-process",
-      identity: { role: "companion" } satisfies HubIdentity,
+      identity,
     };
     return ctx;
   };

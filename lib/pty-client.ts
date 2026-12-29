@@ -140,6 +140,13 @@ import type {
   PopupMenuWindowState,
 } from "./web/popup-menu-window.ts";
 import type { CompanionKeyService } from "./companion/keys.ts";
+import type {
+  HireSwarmMemberInput,
+  SwarmConfig,
+  SwarmEvent,
+  SwarmMember,
+  SwarmSnapshot,
+} from "./companion/swarm.ts";
 import type { LooksBackend } from "./companion/looks.ts";
 import { createDemoLooks, type DemoLooks } from "./companion/looks-demo.ts";
 import type looksExtension from "../desktop/companion-looks.ts";
@@ -808,6 +815,62 @@ export interface PtyBackend {
   onPopupMenuState(cb: (state: PopupMenuWindowState) => void): () => void;
   /** Selection/dismissal results received by the parent workspace window. */
   onPopupMenuResult(cb: (result: PopupMenuResult) => void): () => void;
+
+  // --- Companion Swarms (desktop/companion-swarm.ts, in the hub) ------------------------------
+
+  /** Current Companion Swarm snapshot (config, member runtime states, messages, audit). */
+  swarmSnapshot?(): Promise<SwarmSnapshot>;
+  /** Update Companion Swarm configuration (sanitized & persisted). */
+  swarmConfigure?(config: Partial<SwarmConfig>): Promise<SwarmSnapshot>;
+  /** Instantiate a built-in company org-chart template (consent always starts OFF). */
+  swarmApplyTemplate?(
+    templateId: string,
+    opts?: { companyName?: string; enableLeader?: boolean },
+  ): Promise<SwarmSnapshot>;
+  /** Send a direct chat or voice message to a swarm companion. */
+  swarmSend?(
+    memberId: string,
+    text: string,
+    via?: "chat" | "voice",
+  ): Promise<{ turn: number; memberId: string }>;
+  /** Broadcast a message to all active companions (or one department). */
+  swarmBroadcast?(
+    text: string,
+    department?: string,
+  ): Promise<{ count: number; memberIds: string[] }>;
+  /** Hire a new companion into the swarm (user action). */
+  swarmHire?(input: HireSwarmMemberInput): Promise<{
+    ok: boolean;
+    member?: SwarmMember;
+    error?: string;
+    code?: string;
+    snapshot: SwarmSnapshot;
+  }>;
+  /** Dismiss a companion from the swarm (user action). */
+  swarmDismiss?(
+    target: string,
+    reason?: string,
+  ): Promise<{
+    ok: boolean;
+    dismissed?: SwarmMember;
+    error?: string;
+    code?: string;
+    snapshot: SwarmSnapshot;
+  }>;
+  /** Update a single member's settings (engine, model, look, voice, charter, status). */
+  swarmUpdateMember?(
+    memberId: string,
+    patch: Partial<Omit<SwarmMember, "id" | "createdAt" | "createdBy">>,
+  ): Promise<SwarmSnapshot>;
+  /** Designate or clear the single Swarm Leader (switching revokes prior consent). */
+  swarmSetLeader?(
+    leaderId: string | null,
+    allowRosterManagement?: boolean,
+  ): Promise<SwarmSnapshot>;
+  /** Grant or revoke explicit user consent for Leader-initiated hire/dismiss. */
+  swarmSetConsent?(allowed: boolean): Promise<SwarmSnapshot>;
+  /** Incremental live Swarm events (`snapshot`, `member-update`, `message`, `audit`). */
+  onSwarm?(cb: (event: SwarmEvent) => void): () => void;
   /**
    * The companion's looks (Settings → Companion → Look): the user's look folders
    * (desktop/companion-looks.ts; the demo's, in memory: lib/companion/looks-demo.ts).
@@ -1752,6 +1815,54 @@ export function createDesktopBackend(
       onDesktopEvent<PopupMenuWindowState>("hub", "popupMenuState", cb),
     onPopupMenuResult: (cb) =>
       onDesktopEvent<PopupMenuResult>("hub", "popupMenuResult", cb),
+    async swarmSnapshot() {
+      return await hub.swarmSnapshot({});
+    },
+    async swarmConfigure(config) {
+      return await hub.swarmConfigure({ config });
+    },
+    async swarmApplyTemplate(templateId, opts) {
+      return await hub.swarmApplyTemplate({
+        templateId,
+        ...(opts?.companyName ? { companyName: opts.companyName } : {}),
+        ...(opts?.enableLeader !== undefined
+          ? { enableLeader: opts.enableLeader }
+          : {}),
+      });
+    },
+    async swarmSend(memberId, text, via = "chat") {
+      return await hub.swarmSend({ memberId, text, via });
+    },
+    async swarmBroadcast(text, department) {
+      return await hub.swarmBroadcast({
+        text,
+        ...(department ? { department } : {}),
+      });
+    },
+    async swarmHire(input) {
+      return await hub.swarmHire({ input });
+    },
+    async swarmDismiss(target, reason) {
+      return await hub.swarmDismiss({
+        target,
+        ...(reason ? { reason } : {}),
+      });
+    },
+    async swarmUpdateMember(memberId, patch) {
+      return await hub.swarmUpdateMember({ memberId, patch });
+    },
+    async swarmSetLeader(leaderId, allowRosterManagement) {
+      return await hub.swarmSetLeader({
+        leaderId,
+        ...(allowRosterManagement !== undefined
+          ? { allowRosterManagement }
+          : {}),
+      });
+    },
+    async swarmSetConsent(allowed) {
+      return await hub.swarmSetConsent({ allowed });
+    },
+    onSwarm: (cb) => onDesktopEvent<SwarmEvent>("hub", "swarm", cb),
     looks: {
       list: () => looks.list({}),
       get: (id) => looks.get({ id }),
@@ -3018,6 +3129,7 @@ export function createDemoBackend(): PtyBackend {
   const hubCompanion = fanout<CompanionUpdate>();
   const hubSays = fanout<SayEvent>();
   const hubControls = fanout<ControlRequest>();
+  const hubSwarm = fanout<SwarmEvent>();
   const hub = createDemoHub({
     tiles: hubTiles.emit,
     ask: hubAsks.emit,
@@ -3025,6 +3137,7 @@ export function createDemoBackend(): PtyBackend {
     companion: hubCompanion.emit,
     say: hubSays.emit,
     control: hubControls.emit,
+    swarm: hubSwarm.emit,
   }, { codexUntrusted: pageParam("codexTrust") === "untrusted" });
   // The e2e suite calls the companion's web tools as its brain would.
   if (pageParam("test") === "1") {
@@ -3511,6 +3624,20 @@ export function createDemoBackend(): PtyBackend {
     popupMenuItemContext: () => Promise.resolve(false),
     onPopupMenuState: () => () => {},
     onPopupMenuResult: () => () => {},
+    swarmSnapshot: () => hub.swarm.snapshot(),
+    swarmConfigure: (config) => hub.swarm.configure(config),
+    swarmApplyTemplate: (templateId, opts) =>
+      hub.swarm.applyTemplate(templateId, opts),
+    swarmSend: (memberId, text, via) => hub.swarm.send(memberId, text, via),
+    swarmBroadcast: (text, department) => hub.swarm.broadcast(text, department),
+    swarmHire: (input) => hub.swarm.hire(input),
+    swarmDismiss: (target, reason) => hub.swarm.dismiss(target, reason),
+    swarmUpdateMember: (memberId, patch) =>
+      hub.swarm.updateMember(memberId, patch),
+    swarmSetLeader: (leaderId, allowRosterManagement) =>
+      hub.swarm.setLeader(leaderId, allowRosterManagement),
+    swarmSetConsent: (allowed) => hub.swarm.setConsent(allowed),
+    onSwarm: (cb) => hubSwarm.on(cb),
     looks: demoLooks,
     rmd: createDemoRmd(),
     remote: createDemoRemote(),

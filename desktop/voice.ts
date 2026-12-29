@@ -79,6 +79,7 @@ import {
   CLOUD_SERVICES,
   type CloudService,
   type KokoroSpeakOptions,
+  type OpenAiSpeakOptions,
   voiceKeys,
   type VoiceStatus,
 } from "../lib/voice/client.ts";
@@ -201,6 +202,7 @@ class VoiceService {
   #capture: { engine: CaptureEngine; key?: string } | undefined;
   #keys: (service: CloudService) => Promise<string | null>;
   #speaking = 0;
+  #fetchAbort: AbortController | undefined;
   #emitLevel: (level: number) => void;
   #meter: ReturnType<typeof setInterval> | undefined;
 
@@ -302,11 +304,14 @@ class VoiceService {
   async #key(service: CloudService): Promise<string> {
     const key = await this.#keys(service);
     if (!key) {
+      const label = service === "deepgram"
+        ? "Deepgram"
+        : service === "elevenlabs"
+        ? "ElevenLabs"
+        : "OpenAI";
       throw new DesktopCapError(
         "validation",
-        `no ${
-          service === "deepgram" ? "Deepgram" : "ElevenLabs"
-        } key (Settings → Voice)`,
+        `no ${label} key (Settings → Voice)`,
       );
     }
     return key;
@@ -502,11 +507,34 @@ class VoiceService {
     }
   }
 
+  /** Write `wavBytes` to a temporary WAV file, play via `lib.playWav`, and clean up. */
+  async #playWavBytes(
+    lib: AudioLib,
+    wavBytes: Uint8Array,
+    turn: number,
+  ): Promise<void> {
+    if (turn !== this.#speaking) return; // stopped while it was fetched
+    const dir = join(this.#appSupportDir, "audio");
+    ensureDir(this.#appSupportDir, 0o755);
+    ensureDir(dir, 0o700);
+    const wav = join(dir, `speech-${Deno.pid}-${turn}.wav`);
+    writeFileAtomic(wav, wavBytes, 0o600);
+    try {
+      lib.playWav(wav);
+      while (lib.playing() && turn === this.#speaking) await sleep(POLL_MS * 2);
+    } finally {
+      unlinkPath(wav);
+    }
+  }
+
   /** Deepgram Aura's speech, played here; resolves once said (or stopped). */
   async speak(text: string, model?: string): Promise<void> {
     const key = await this.#key("deepgram");
     const lib = this.lib();
     const turn = ++this.#speaking;
+    this.#fetchAbort?.abort();
+    this.#fetchAbort = undefined;
+    lib.stopPlayback();
     this.#stopKokoro();
     const wavBytes = await new DeepgramClient(key).speak({
       text,
@@ -514,17 +542,64 @@ class VoiceService {
       encoding: "linear16",
       sample_rate: 24_000,
     });
-    if (turn !== this.#speaking) return; // stopped while it was fetched
-    const dir = join(this.#appSupportDir, "audio");
-    ensureDir(this.#appSupportDir, 0o755);
-    ensureDir(dir, 0o700);
-    const wav = join(dir, `speech-${Deno.pid}.wav`);
-    writeFileAtomic(wav, wavBytes, 0o600);
+    await this.#playWavBytes(lib, wavBytes, turn);
+  }
+
+  /** OpenAI TTS speech, played here; resolves once said (or stopped). */
+  async openaiSpeak(
+    text: string,
+    opts: OpenAiSpeakOptions = {},
+  ): Promise<void> {
+    const key = await this.#key("openai");
+    const lib = this.lib();
+    const turn = ++this.#speaking;
+    this.#fetchAbort?.abort();
+    const abort = new AbortController();
+    this.#fetchAbort = abort;
+    lib.stopPlayback();
+    this.#stopKokoro();
+
+    const model = opts.model || "gpt-4o-mini-tts";
+    const voice = opts.voice || "nova";
+    const body: Record<string, unknown> = {
+      model,
+      input: text,
+      voice,
+      response_format: "wav",
+      ...(opts.speed !== undefined
+        ? { speed: Math.min(4, Math.max(0.25, opts.speed)) }
+        : {}),
+      ...(opts.instructions && model === "gpt-4o-mini-tts"
+        ? { instructions: opts.instructions }
+        : {}),
+    };
+
     try {
-      lib.playWav(wav);
-      while (lib.playing() && turn === this.#speaking) await sleep(POLL_MS * 2);
+      const res = await fetch("https://api.openai.com/v1/audio/speech", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: abort.signal,
+      });
+      if (turn !== this.#speaking || abort.signal.aborted) return;
+      if (!res.ok) {
+        const detail = (await res.text().catch(() => "")).trim().slice(0, 240);
+        throw new Error(
+          `OpenAI TTS failed (HTTP ${res.status}${
+            detail ? `: ${detail}` : ""
+          })`,
+        );
+      }
+      const wavBytes = new Uint8Array(await res.arrayBuffer());
+      await this.#playWavBytes(lib, wavBytes, turn);
+    } catch (e) {
+      if (abort.signal.aborted || turn !== this.#speaking) return;
+      throw e;
     } finally {
-      unlinkPath(wav);
+      if (this.#fetchAbort === abort) this.#fetchAbort = undefined;
     }
   }
 
@@ -536,6 +611,8 @@ class VoiceService {
 
   stopSpeaking(): void {
     this.#speaking++;
+    this.#fetchAbort?.abort();
+    this.#fetchAbort = undefined;
     this.#lib?.stopPlayback();
     this.#stopKokoro();
   }
@@ -652,6 +729,22 @@ const speakInput = objectSchema<{ text: string; model?: string }>(
     return {
       text: str(v, "text", issues, 4000),
       ...(model ? { model } : {}),
+    };
+  },
+);
+
+const openaiSpeakInput = objectSchema<{ text: string } & OpenAiSpeakOptions>(
+  (v, issues) => {
+    const voice = optStr(v, "voice", issues, 64);
+    const model = optStr(v, "model", issues, 64);
+    const speed = optNumber(v, "speed", issues, 0.25, 4);
+    const instructions = optStr(v, "instructions", issues, 500);
+    return {
+      text: str(v, "text", issues, 4000),
+      ...(voice ? { voice } : {}),
+      ...(model ? { model } : {}),
+      ...(speed !== undefined ? { speed } : {}),
+      ...(instructions ? { instructions } : {}),
     };
   },
 );
@@ -803,6 +896,17 @@ export default defineDesktopExtension({
       handler: async (args: unknown): Promise<void> => {
         const { text, model } = args as { text: string; model?: string };
         await requireService().speak(text, model);
+      },
+    },
+    /** Cloud speech (OpenAI TTS) played here (`speakStop` stops it). */
+    openaiSpeak: {
+      input: openaiSpeakInput,
+      timeoutMs: false,
+      handler: async (args: unknown): Promise<void> => {
+        const { text, ...opts } = args as
+          & { text: string }
+          & OpenAiSpeakOptions;
+        await requireService().openaiSpeak(text, opts);
       },
     },
     speakStop: {

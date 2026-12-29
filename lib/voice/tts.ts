@@ -10,16 +10,26 @@
  */
 
 import type { CompanionUpdate } from "../companion/protocol.ts";
-import type { VoiceSettings } from "./settings.ts";
+import type { TtsEngineId, VoiceSettings } from "./settings.ts";
 
 /** How to speak. */
 export interface SpeakOptions {
+  /** Per-item TTS engine override (e.g. a companion with its own voice provider). */
+  engine?: TtsEngineId;
   /** A voice name or id; the engine's default when absent. */
   voice?: string;
   /** A Kokoro voice id for this item (a preview's), over the one in Settings. */
   kokoroVoice?: string;
+  /** An OpenAI TTS voice id (`nova`, `alloy`, etc.) for this item. */
+  openaiVoice?: string;
+  /** An OpenAI TTS model (`gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`) for this item. */
+  openaiModel?: string;
+  /** Expressive speaking instructions for OpenAI `gpt-4o-mini-tts`. */
+  instructions?: string;
   /** 1 is normal. */
   rate?: number;
+  /** Optional pitch multiplier (0.5–2, 1 is normal). */
+  pitch?: number;
   /** 0–1. */
   volume?: number;
 }
@@ -46,6 +56,8 @@ interface QueuedSpeech {
 export interface SpeechQueueOptions {
   /** The engine to use now (Settings may change it between items). */
   engine(): TtsEngine;
+  /** Resolve an engine for a per-item `SpeakOptions.engine` override (falls back to `engine()`). */
+  engineFor?(override?: TtsEngineId): TtsEngine;
   /** The voice, rate and volume now. */
   options(): SpeakOptions;
   /** Whether something is being said changed. */
@@ -134,8 +146,15 @@ export class SpeechQueue {
     if (!next) return;
     const generation = this.#generation;
     let engine: TtsEngine;
+    let merged: SpeakOptions;
     try {
-      engine = this.#opts.engine();
+      merged = {
+        ...this.#opts.options(),
+        ...next.options,
+      };
+      engine = this.#opts.engineFor
+        ? this.#opts.engineFor(merged.engine)
+        : this.#opts.engine();
     } catch (e) {
       this.#opts.onError?.(e);
       return this.#pump();
@@ -145,10 +164,7 @@ export class SpeechQueue {
     this.#opts.onSpeaking?.(true, next.text);
     let done: Promise<void>;
     try {
-      done = engine.speak(next.text, {
-        ...this.#opts.options(),
-        ...next.options,
-      });
+      done = engine.speak(next.text, merged);
     } catch (e) {
       done = Promise.reject(e);
     }

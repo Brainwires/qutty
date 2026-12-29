@@ -226,6 +226,15 @@ export interface SettingsPanelProps {
   onOpenBackup?: () => void;
   /** Settings → Companion → Look → Companion Studio modal. */
   onOpenCompanionStudio?: (editId?: string | null) => void;
+  /** Open the Companion Swarm Command Center tile. */
+  onOpenCompanionSwarm?: () => void;
+  /** Optional live Companion Swarm summary for Settings → Companion. */
+  swarmSummary?: {
+    readonly companyName: string;
+    readonly memberCount: number;
+    readonly leaderName?: string;
+    readonly enabled: boolean;
+  };
   /** Settings → System monitor → Floating Resource Telemetry HUD. */
   hudEnabled?: boolean;
   onToggleHud?: (enabled: boolean) => void;
@@ -1146,6 +1155,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
         {...(props.onOpenCompanionStudio
           ? { onOpenStudio: props.onOpenCompanionStudio }
           : {})}
+        {...(props.onOpenCompanionSwarm
+          ? { onOpenSwarm: props.onOpenCompanionSwarm }
+          : {})}
+        {...(props.swarmSummary ? { swarmSummary: props.swarmSummary } : {})}
         onChange={props.onCompanion}
       />
     ),

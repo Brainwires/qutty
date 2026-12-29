@@ -30,7 +30,8 @@ import type {
 } from "./client.ts";
 import type { SttEngine, SttUnavailable } from "./controller.ts";
 import type { SpeakOptions, TtsEngine } from "./tts.ts";
-import type { SttEngineId } from "./settings.ts";
+import type { SttEngineId, TtsEngineId } from "./settings.ts";
+import type { CompanionVoiceProfile } from "./voice-profiles.ts";
 import { kokoroReady } from "./kokoro.ts";
 import {
   createNativeSpeechSttEngine,
@@ -96,10 +97,15 @@ export function kokoroTts(
       }
       if (ready && turn === stops) {
         try {
-          const picked = o.kokoroVoice ?? kokoroVoice();
+          const picked = (o.kokoroVoice && o.kokoroVoice.length > 0
+            ? o.kokoroVoice
+            : undefined) ?? kokoroVoice();
+          const speed = o.rate !== undefined && Number.isFinite(o.rate)
+            ? Math.min(2, Math.max(0.5, o.rate))
+            : undefined;
           return await voice.kokoroSpeak(text, {
             ...(picked ? { voice: picked } : {}),
-            ...(o.rate !== undefined ? { speed: o.rate } : {}),
+            ...(speed !== undefined ? { speed } : {}),
             ...(o.volume !== undefined ? { volume: o.volume } : {}),
           });
         } catch (e) {
@@ -129,6 +135,90 @@ export function cloudTts(voice: VoiceBackend, keys: KeyStore): TtsEngine {
     },
     stop: () => voice.stopSpeaking(),
   };
+}
+
+/**
+ * OpenAI TTS (cloud), played on this machine; the extension reads the key from the OS keychain.
+ * Honors per-item `openaiVoice`, `openaiModel`, `rate`, and `instructions` (with `opts` defaults).
+ * When `fallback` is given and no key is saved or OpenAI fails before stop, falls back cleanly.
+ */
+export function openaiTts(
+  voice: VoiceBackend,
+  keys: KeyStore,
+  opts?: () => { voice?: string; model?: string },
+  fallback?: TtsEngine,
+): TtsEngine {
+  let stops = 0;
+  return {
+    id: "openai",
+    async speak(text: string, o: SpeakOptions) {
+      const turn = stops;
+      const hasKey = await keys.has("openai");
+      if (!hasKey) {
+        if (fallback && turn === stops) {
+          return await fallback.speak(text, o);
+        }
+        throw new Error("no OpenAI key (Settings → Voice)");
+      }
+      if (turn !== stops) return;
+      const defaults = opts?.() ?? {};
+      const pickedVoice = o.openaiVoice || defaults.voice || "nova";
+      const pickedModel = o.openaiModel || defaults.model || "gpt-4o-mini-tts";
+      try {
+        await voice.openaiSpeak(text, {
+          voice: pickedVoice,
+          model: pickedModel,
+          ...(o.rate !== undefined ? { speed: o.rate } : {}),
+          ...(o.instructions ? { instructions: o.instructions } : {}),
+        });
+      } catch (e) {
+        if (turn !== stops) return;
+        if (fallback) {
+          console.warn("voice: OpenAI TTS failed, using fallback", e);
+          return await fallback.speak(text, o);
+        }
+        throw e;
+      }
+    },
+    async stop() {
+      stops++;
+      if (fallback) {
+        await Promise.allSettled([voice.stopSpeaking(), fallback.stop()]);
+      } else {
+        await voice.stopSpeaking();
+      }
+    },
+  };
+}
+
+/** Registry of all four TTS engines keyed by {@linkcode TtsEngineId}. */
+export interface TtsEngineRegistry {
+  readonly kokoro: TtsEngine;
+  readonly system: TtsEngine;
+  readonly openai: TtsEngine;
+  readonly deepgram: TtsEngine;
+}
+
+/**
+ * Resolve the {@linkcode TtsEngine} to use for a companion voice profile or explicit engine ID,
+ * falling back to `globalEngine` when no override applies.
+ */
+export function resolveTtsEngineForProfile(
+  engines: TtsEngineRegistry,
+  profileOrEngine: CompanionVoiceProfile | TtsEngineId | undefined,
+  globalEngine: TtsEngineId = "kokoro",
+): TtsEngine {
+  let id: TtsEngineId;
+  if (typeof profileOrEngine === "string") {
+    id = profileOrEngine;
+  } else if (profileOrEngine) {
+    id = !profileOrEngine.builtin || profileOrEngine.provider !== "kokoro"
+      ? profileOrEngine.provider
+      : globalEngine;
+  } else {
+    id = globalEngine;
+  }
+  return engines[id] ?? engines[globalEngine];
 }
 
 /** The demo's TTS (e2e): it records what it says and takes a while, so barge-in can be seen. */

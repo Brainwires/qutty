@@ -13,17 +13,26 @@
  * @module
  */
 
+import {
+  type CompanionVoiceProfile,
+  isOpenAiTtsModel,
+  isOpenAiTtsVoice,
+  type OpenAiTtsModel,
+  sanitizeCustomVoiceProfiles,
+} from "./voice-profiles.ts";
+
 /**
  * Who reads answers aloud: Kokoro (a neural voice run on this computer by the native audio
  * library; the OS's voice stands in until its model is downloaded, or where the library has no
- * speech), the OS (`speak()` from denext/mobile), or Deepgram Aura (cloud, your key), played on
- * this Mac through the native audio library.
+ * speech), the OS (`speak()` from denext/mobile), OpenAI TTS (cloud, your key), or Deepgram Aura
+ * (cloud, your key), played on this Mac through the native audio library.
  */
-export type TtsEngineId = "kokoro" | "system" | "deepgram";
+export type TtsEngineId = "kokoro" | "system" | "openai" | "deepgram";
 /** Every TTS engine, as Settings lists them. */
 export const TTS_ENGINES: readonly TtsEngineId[] = [
   "kokoro",
   "system",
+  "openai",
   "deepgram",
 ];
 
@@ -51,6 +60,7 @@ export const STT_ENGINES: readonly SttEngineId[] = [
 const CLOUD_ENGINES: readonly (TtsEngineId | SttEngineId)[] = [
   "elevenlabs",
   "deepgram",
+  "openai",
 ];
 
 /** Whether `engine` is a cloud engine (it needs a key and sends data out). */
@@ -92,6 +102,12 @@ export interface VoiceSettings {
   voice: string;
   /** The Kokoro voice (`af_heart`); `""` is the library's default. Kept apart from `voice`. */
   kokoroVoice: string;
+  /** The OpenAI TTS voice (`nova`, `alloy`, etc.). */
+  openaiVoice: string;
+  /** The OpenAI TTS model (`gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`). */
+  openaiModel: OpenAiTtsModel;
+  /** User-created custom companion voice profiles. */
+  customVoices: CompanionVoiceProfile[];
   /** 0.5–2, 1 is normal. */
   rate: number;
   /** 0–1. */
@@ -125,6 +141,9 @@ export const DEFAULT_VOICE: VoiceSettings = {
   ttsEngine: "kokoro",
   voice: "",
   kokoroVoice: "",
+  openaiVoice: "nova",
+  openaiModel: "gpt-4o-mini-tts",
+  customVoices: [],
   rate: 1,
   volume: 1,
   alertFinished: false,
@@ -160,7 +179,10 @@ export function sanitizeVoice(
   raw: unknown,
   base: VoiceSettings = DEFAULT_VOICE,
 ): VoiceSettings {
-  const out = { ...base };
+  const out: VoiceSettings = {
+    ...base,
+    customVoices: [...base.customVoices],
+  };
   if (!raw || typeof raw !== "object") return out;
   const r = raw as Partial<Record<keyof VoiceSettings, unknown>>;
   for (const k of BOOLEAN_KEYS) {
@@ -192,6 +214,15 @@ export function sanitizeVoice(
   ) {
     out.kokoroVoice = r.kokoroVoice;
   }
+  if (isOpenAiTtsVoice(r.openaiVoice)) {
+    out.openaiVoice = r.openaiVoice;
+  }
+  if (isOpenAiTtsModel(r.openaiModel)) {
+    out.openaiModel = r.openaiModel;
+  }
+  if (Array.isArray(r.customVoices)) {
+    out.customVoices = sanitizeCustomVoiceProfiles(r.customVoices);
+  }
   out.rate = clamped(r.rate, 0.5, 2) ?? out.rate;
   out.volume = clamped(r.volume, 0, 1) ?? out.volume;
   return out;
@@ -212,7 +243,12 @@ export function migrateStoredVoice(raw: unknown): unknown {
 
 /** Whether two settings are the same (the store skips a no-op patch). */
 export function sameVoice(a: VoiceSettings, b: VoiceSettings): boolean {
-  return (Object.keys(a) as (keyof VoiceSettings)[]).every((k) =>
-    a[k] === b[k]
-  );
+  return (Object.keys(a) as (keyof VoiceSettings)[]).every((k) => {
+    if (k === "customVoices") {
+      if (a.customVoices === b.customVoices) return true;
+      if (a.customVoices.length !== b.customVoices.length) return false;
+      return JSON.stringify(a.customVoices) === JSON.stringify(b.customVoices);
+    }
+    return a[k] === b[k];
+  });
 }

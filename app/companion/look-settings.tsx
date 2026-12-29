@@ -13,14 +13,20 @@ import {
   BUILTIN_LOOKS,
   builtinLook,
   type BuiltinLookId,
+  isBuiltinLookId,
   type LookListing,
   type LooksBackend,
 } from "../../lib/companion/looks.ts";
+import {
+  HUMAN_ARCHETYPES,
+  isHumanLookId,
+} from "../../lib/companion/human-faces.ts";
 import {
   bytesToBase64,
   LOOK_PACK_EXT,
 } from "../../lib/companion/studio-zip.ts";
 import { CompanionFace } from "./companion-face.tsx";
+import { HumanFace } from "./human-face.tsx";
 import {
   reloadLooks,
   useCompanionLook,
@@ -94,7 +100,10 @@ export function LookSettings(props: {
       live = false;
     };
   }, [looks, version]);
-  const chosen = useCompanionLook(looks, settings.look);
+  const chosen = useCompanionLook(
+    looks,
+    isBuiltinLookId(settings.look) ? undefined : settings.look,
+  );
   const act = (work: () => Promise<unknown>) => {
     setBusy(true);
     work().then(
@@ -103,7 +112,8 @@ export function LookSettings(props: {
     ).finally(() => setBusy(false));
   };
   const builtin = builtinLook(settings.look);
-  const custom = builtin === null;
+  const humanActive = isHumanLookId(settings.look);
+  const custom = !isBuiltinLookId(settings.look);
   const missing = custom && listing !== null &&
     !listing.looks.some((l) => l.id === settings.look);
   const note = chosen.error
@@ -169,6 +179,60 @@ export function LookSettings(props: {
               </>
             )
             : ""}
+        </span>
+      </div>
+      <div class="field field-stack">
+        <div class="human-faces-head">
+          <span class="field-label">
+            Human Faces ({HUMAN_ARCHETYPES.length})
+          </span>
+          {props.onOpenStudio && (
+            <button
+              type="button"
+              class="btn-quiet"
+              data-testid="companion-human-studio-open"
+              disabled={!looks || busy}
+              onClick={() =>
+                props.onOpenStudio?.(humanActive ? settings.look : "human-01")}
+            >
+              Customize in Human Creator…
+            </button>
+          )}
+        </div>
+        <div
+          class="companion-look-picker companion-human-picker"
+          role="radiogroup"
+          aria-label="Human Faces"
+          data-testid="companion-human-faces-picker"
+        >
+          {HUMAN_ARCHETYPES.map((arch) => (
+            <LookChoice
+              key={arch.id}
+              id={arch.id}
+              name={arch.name}
+              title={`${arch.name}: ${arch.tagline}`}
+              active={settings.look === arch.id}
+              disabled={!props.shown}
+              onPick={() => onChange({ look: arch.id })}
+            >
+              <span
+                class="companion-overlay companion-look-thumb"
+                aria-hidden="true"
+              >
+                <HumanFace
+                  appearance={arch.appearance}
+                  mini
+                  size={44}
+                  label={arch.name}
+                />
+              </span>
+            </LookChoice>
+          ))}
+        </div>
+        <span class="field-hint">
+          Pick any of the 25 parametric human companions, or open Human Creator
+          in Companion Studio to customize glasses, hair, eyes, skin tone, hats,
+          head/nose shape, facial hair, freckles, and earrings.
         </span>
       </div>
       <div class="field field-stack">

@@ -40,12 +40,24 @@ import {
   demoTts,
   type KeyStore,
   kokoroTts,
+  openaiTts,
+  resolveTtsEngineForProfile,
   sttEngine,
   systemTts,
+  type TtsEngineRegistry,
 } from "../lib/voice/engines.ts";
 import { anyAlertOn, tileAlerts } from "../lib/voice/alerts.ts";
-import { SUMMARIZE_PROMPT } from "../lib/voice/routing.ts";
-import type { PttKey, VoiceSettings } from "../lib/voice/settings.ts";
+import { routeTranscript, SUMMARIZE_PROMPT } from "../lib/voice/routing.ts";
+import type {
+  PttKey,
+  TtsEngineId,
+  VoiceSettings,
+} from "../lib/voice/settings.ts";
+import {
+  type CompanionVoiceProfile,
+  speakOptionsForProfile,
+} from "../lib/voice/voice-profiles.ts";
+import type { WakeTarget } from "../lib/voice/wake.ts";
 import { answerToSpeak, SpeechQueue } from "../lib/voice/tts.ts";
 import {
   createSpeechEngine,
@@ -84,6 +96,10 @@ export interface UseVoiceOptions {
   alerts?: boolean;
   /** The companion's name (Settings → Companion → Name): the summary phrase may address it. */
   companionName?: string;
+  /** Active Companion Swarm wake targets so "Hey <Name>" voice commands route to the right companion. */
+  swarmTargets?: readonly WakeTarget[];
+  /** Invoked when a voice transcript or wake trigger addresses a specific swarm companion. */
+  onSwarmVoice?(memberId: string, memberName: string, text: string): void;
   /** Type `text` into the focused tile (its terminal, or a web tile's page, which answers late). */
   deliverToFocused(text: string): DictateOutcome | Promise<DictateOutcome>;
   /** Called instead of recording when the user triggers Hold-to-Dictate before confirming first use. */
@@ -124,6 +140,13 @@ export interface VoiceApi {
    * `replace` cutting off whatever is being said (a new bubble replaced the old one).
    */
   speak(text: string, replace?: boolean): void;
+  /** Speak `text` using a specific companion voice profile (built-in 25 or custom). */
+  speakWithProfile(
+    text: string,
+    profile: CompanionVoiceProfile,
+    key?: string,
+    opts?: { replace?: boolean },
+  ): void;
   /** Bumped whenever the user cuts speech off (barge-in, the stop button): a stream stops there. */
   speechCut(): number;
   /** Active speech recognition backend kind (`native-os`, `web-speech`, or `demo`). */
@@ -213,32 +236,66 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
     [voice],
   );
 
+  // OpenAI TTS (desktop + demo voice backend) with graceful fallback to Kokoro/system.
+  const openai = useMemo(
+    () =>
+      voice && keys
+        ? openaiTts(
+          voice,
+          keys,
+          () => ({
+            voice: optsRef.current.settings.openaiVoice,
+            model: optsRef.current.settings.openaiModel,
+          }),
+          kokoro ?? systemTts(),
+        )
+        : undefined,
+    [voice, keys, kokoro],
+  );
+
+  const deepgram = useMemo(
+    () => voice?.kind === "desktop" && keys ? cloudTts(voice, keys) : undefined,
+    [voice, keys],
+  );
+
+  const sysTts = useMemo(() => systemTts(), []);
+
   // Voice mode's speech, in order: a `replace` waits for the interrupt to settle first.
   const chainRef = useRef<Promise<void>>(Promise.resolve());
   const cutRef = useRef(0);
-  const queue = useMemo(() =>
-    new SpeechQueue({
-      engine: () => {
-        const s = optsRef.current.settings;
-        if (script && isTestMode()) return demoTts(script);
-        if (s.ttsEngine === "deepgram" && voice?.kind === "desktop" && keys) {
-          return cloudTts(voice, keys);
-        }
-        // The on-device voice; the OS's stands in until its model is downloaded.
-        if (s.ttsEngine === "kokoro" && kokoro) return kokoro;
-        return systemTts();
-      },
+  const queue = useMemo(() => {
+    const engines: TtsEngineRegistry = {
+      kokoro: kokoro ?? sysTts,
+      system: sysTts,
+      openai: openai ?? sysTts,
+      deepgram: deepgram ?? sysTts,
+    };
+    const pickEngine = (override?: TtsEngineId) => {
+      if (script && isTestMode()) return demoTts(script);
+      return resolveTtsEngineForProfile(
+        engines,
+        override,
+        optsRef.current.settings.ttsEngine,
+      );
+    };
+    return new SpeechQueue({
+      engine: () => pickEngine(),
+      engineFor: (override) => pickEngine(override),
       options: () => {
         const s = optsRef.current.settings;
         return {
           ...(s.voice ? { voice: s.voice } : {}),
+          ...(s.kokoroVoice ? { kokoroVoice: s.kokoroVoice } : {}),
+          openaiVoice: s.openaiVoice,
+          openaiModel: s.openaiModel,
           rate: s.rate,
           volume: s.volume,
         };
       },
       onSpeaking: (on) => setSpeaking(on),
       onError: (e) => console.warn("voice: speech failed", e),
-    }), [voice, script, keys, kokoro]);
+    });
+  }, [voice, script, keys, kokoro, openai, deepgram, sysTts]);
 
   const controller = useMemo(() => {
     if (!voice || !backend || !keys) return undefined;
@@ -265,8 +322,27 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
         cutRef.current++;
         void queue.interrupt();
       },
-      toCompanion: (text) =>
-        void backend.companionSend(text, "voice").catch(() => {}),
+      toCompanion: (text) => {
+        const targets = optsRef.current.swarmTargets;
+        if (targets && targets.length > 0 && optsRef.current.onSwarmVoice) {
+          const routed = routeTranscript(text, {
+            dictate: false,
+            ...(optsRef.current.companionName !== undefined
+              ? { name: optsRef.current.companionName }
+              : {}),
+            swarmTargets: targets,
+          });
+          if (routed.kind === "swarm") {
+            optsRef.current.onSwarmVoice(
+              routed.memberId,
+              routed.memberName,
+              routed.text,
+            );
+            return;
+          }
+        }
+        void backend.companionSend(text, "voice").catch(() => {});
+      },
       summarize: () =>
         void backend.companionSend(SUMMARIZE_PROMPT, "voice").catch(() => {}),
       dictate: (text) => optsRef.current.deliverToFocused(text),
@@ -294,7 +370,33 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
       const doc = (globalThis as { document?: Document }).document;
       if (doc && typeof doc.hasFocus === "function" && !doc.hasFocus()) return;
       const remainder = ev.remainder.trim();
+      if (ev.targetId && optsRef.current.onSwarmVoice) {
+        optsRef.current.onSwarmVoice(
+          ev.targetId,
+          ev.targetName ?? ev.targetId,
+          remainder || ev.transcript,
+        );
+        return;
+      }
       if (remainder) {
+        const targets = optsRef.current.swarmTargets;
+        if (targets && targets.length > 0 && optsRef.current.onSwarmVoice) {
+          const routed = routeTranscript(ev.transcript || remainder, {
+            dictate: false,
+            ...(optsRef.current.companionName !== undefined
+              ? { name: optsRef.current.companionName }
+              : {}),
+            swarmTargets: targets,
+          });
+          if (routed.kind === "swarm") {
+            optsRef.current.onSwarmVoice(
+              routed.memberId,
+              routed.memberName,
+              routed.text,
+            );
+            return;
+          }
+        }
         controller.send(remainder);
       } else {
         void controller.press();
@@ -391,6 +493,16 @@ export function useVoice(opts: UseVoiceOptions): VoiceApi {
     speak: (text, replace = false) => {
       const ready = replace ? queue.interrupt() : chainRef.current;
       chainRef.current = ready.then(() => queue.say(text, "answer"));
+    },
+    speakWithProfile: (text, profile, key, speakOpts) => {
+      const options = speakOptionsForProfile(profile, optsRef.current.settings);
+      if (speakOpts?.replace) {
+        void queue.interrupt().then(() =>
+          queue.say(text, "alert", key, options)
+        );
+      } else {
+        queue.say(text, "answer", key, options);
+      }
     },
     speechCut: () => cutRef.current,
     speechEngineKind: speechEngine.kind,

@@ -373,6 +373,7 @@ export default {
         "api.deepgram.com",
         "api.elevenlabs.io",
         "api.anthropic.com",
+        "api.openai.com:443",
       ],
       netListen: [
         "0.0.0.0",

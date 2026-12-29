@@ -133,6 +133,7 @@ export interface SwitcherBarProps {
     | "onRmd"
     | "onRemoteDesktop"
     | "onFleet"
+    | "onSwarm"
     | "onEditor"
     | "onDenext"
     | "onTests"
@@ -1257,6 +1258,14 @@ export function SwitcherBar(props: SwitcherBarProps) {
               onFleet: () => {
                 setMenu("none");
                 props.launch.onFleet?.();
+              },
+            }
+            : {})}
+          {...(props.launch.onSwarm
+            ? {
+              onSwarm: () => {
+                setMenu("none");
+                props.launch.onSwarm?.();
               },
             }
             : {})}

@@ -63,12 +63,14 @@ Deno.test("the voice and hub extensions' key names, and what the page may see", 
   const voice = voiceKeys(() => voiceStore);
   await voice.set("deepgram", "dg");
   await voice.set("elevenlabs", "el");
+  await voice.set("openai", "oa");
   assertEquals([...voiceStore.items.keys()].sort(), [
     "voice.deepgram.apiKey",
     "voice.elevenlabs.apiKey",
+    "voice.openai.apiKey",
   ]);
   const presence = await voice.presence();
-  assertEquals(presence, { deepgram: true, elevenlabs: true });
+  assertEquals(presence, { deepgram: true, elevenlabs: true, openai: true });
   assertEquals(JSON.stringify(presence).includes("dg"), false);
 
   const hubStore = memorySecureStore();

@@ -316,6 +316,43 @@ export const COMPANION_TOOL_CATALOG: readonly ToolEntry[] = [
     shared: true,
     allows: "Generate 2D SVG line, scatter, bar, or function plots offline.",
   },
+  // --- Companion Swarm ---
+  {
+    name: "swarm_list",
+    group: "hub",
+    allows: "Inspect the live company org chart, member status, and harnesses.",
+  },
+  {
+    name: "swarm_message",
+    group: "hub",
+    allows: "Send a direct cross-harness message to another swarm companion.",
+  },
+  {
+    name: "swarm_broadcast",
+    group: "hub",
+    allows:
+      "Broadcast an announcement to all active companions or a department.",
+  },
+  {
+    name: "swarm_read_inbox",
+    group: "hub",
+    allows: "Read incoming messages and task handoffs from fellow companions.",
+  },
+  {
+    name: "swarm_delegate",
+    group: "hub",
+    allows: "Delegate a scoped task with context to a colleague in the swarm.",
+  },
+  {
+    name: "swarm_hire",
+    group: "hub",
+    allows: "Hire a new companion into the swarm (consented Leader only).",
+  },
+  {
+    name: "swarm_dismiss",
+    group: "hub",
+    allows: "Dismiss a companion from the swarm (consented Leader only).",
+  },
 ];
 
 /** The names of every tool in the catalog. */

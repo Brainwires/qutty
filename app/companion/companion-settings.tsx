@@ -56,6 +56,13 @@ export interface CompanionSettingsProps {
   voiceMode?: boolean;
   onVoiceMode?(on: boolean): void;
   onOpenStudio?(editId?: string | null): void;
+  onOpenSwarm?(): void;
+  swarmSummary?: {
+    readonly companyName: string;
+    readonly memberCount: number;
+    readonly leaderName?: string;
+    readonly enabled: boolean;
+  };
   onChange(patch: Partial<CompanionSettings>): void;
 }
 
@@ -280,6 +287,36 @@ export function CompanionSettingsSection(props: CompanionSettingsProps) {
             Lively (idle expressions and eyes follow the pointer)
           </span>
         </label>
+      </SettingsGroup>
+      <SettingsGroup title="Companion Swarm" testid="companion-swarm-settings">
+        <div class="field field-stack">
+          <span class="field-label">
+            Multi-Companion Company &amp; Org Chart
+          </span>
+          <span class="field-hint" data-testid="companion-swarm-summary">
+            {props.swarmSummary && props.swarmSummary.memberCount > 0
+              ? `${props.swarmSummary.companyName} · ${props.swarmSummary.memberCount} companion${
+                props.swarmSummary.memberCount === 1 ? "" : "s"
+              }${
+                props.swarmSummary.leaderName
+                  ? ` · Leader: ${props.swarmSummary.leaderName}`
+                  : ""
+              } (${props.swarmSummary.enabled ? "Active" : "Paused"})`
+              : "Run a structured company of AI companions across mixed CLI harnesses (Claude Code, Codex, Gemini, Antigravity, OpenCode, Goose) with 25 human faces, 25 voices, and “Hey <Name>” voice routing."}
+          </span>
+          {props.onOpenSwarm && (
+            <div class="companion-look-actions">
+              <button
+                type="button"
+                class="btn-primary"
+                data-testid="companion-settings-open-swarm"
+                onClick={props.onOpenSwarm}
+              >
+                Open Swarm Command Center
+              </button>
+            </div>
+          )}
+        </div>
       </SettingsGroup>
       <SettingsGroup title="Look" testid="companion-look-settings">
         <LookSettings

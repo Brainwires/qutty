@@ -456,8 +456,18 @@ import { isResumable } from "../lib/agent/resume.ts";
 import { useShellsLost } from "./shells-lost.tsx";
 import { AskDialog } from "./ask-dialog.tsx";
 import { CompanionOverlay } from "./companion/companion-overlay.tsx";
+import type { SwarmBackendClient } from "./companion/swarm-tile.tsx";
 import { applyCompanionGlass, companionGlass } from "../lib/companion/glass.ts";
 import { builtinLook } from "../lib/companion/looks.ts";
+import { getHumanArchetype } from "../lib/companion/human-faces.ts";
+import {
+  buildWakeTargetsFromSwarm,
+  type SwarmSnapshot,
+} from "../lib/companion/swarm.ts";
+import {
+  resolveVoiceProfile,
+  voiceProfileForArchetype,
+} from "../lib/voice/voice-profiles.ts";
 import { useCompanion } from "./use-companion.ts";
 import { useWebControl } from "./use-web-control.ts";
 import { useVoice } from "./use-voice.ts";
@@ -691,6 +701,9 @@ function WorkspaceView() {
   >({});
   const [sshHosts, setSshHosts] = useState<SshHost[]>([]);
   const [fleetSnap, setFleetSnap] = useState<FleetSnapshotView | null>(null);
+  const [swarmSnap, setSwarmSnap] = useState<SwarmSnapshot | null>(null);
+  const swarmSnapRef = useRef<SwarmSnapshot | null>(null);
+  swarmSnapRef.current = swarmSnap;
   const [updatesSnap, setUpdatesSnap] = useState<UpdatesSnapshot | null>(null);
   const [updatesChecking, setUpdatesChecking] = useState(false);
   const appUpdater = useAppUpdater(desktop);
@@ -871,7 +884,8 @@ function WorkspaceView() {
       !isAgentTile(after.terminals, id) && !isScmTile(after.terminals, id) &&
       !isRmdTile(after.terminals, id) && !isVncTile(after.terminals, id) &&
       !isRdpTile(after.terminals, id) &&
-      !isFleetTile(after.terminals, id) && !isEditorTile(after.terminals, id) &&
+      !isFleetTile(after.terminals, id) && !isSwarmTile(after.terminals, id) &&
+      !isEditorTile(after.terminals, id) &&
       !isDenextTile(after.terminals, id) && !isTestsTile(after.terminals, id) &&
       !isApiTile(after.terminals, id) && !isDbTile(after.terminals, id) &&
       !isContainersTile(after.terminals, id) &&
@@ -896,6 +910,7 @@ function WorkspaceView() {
       isVncTile(stateRef.current.terminals, id) ||
       isRdpTile(stateRef.current.terminals, id) ||
       isFleetTile(stateRef.current.terminals, id) ||
+      isSwarmTile(stateRef.current.terminals, id) ||
       isEditorTile(stateRef.current.terminals, id) ||
       isDenextTile(stateRef.current.terminals, id) ||
       isTestsTile(stateRef.current.terminals, id) ||
@@ -925,6 +940,18 @@ function WorkspaceView() {
     }
     const id = `t${++seqRef.current}`;
     run({ type: "add", id, now: Date.now(), fleet: tile });
+    return id;
+  }, [run]);
+
+  /** Open (or focus existing) built-in Companion Swarm Command Center tile. */
+  const openSwarmTile = useCallback(() => {
+    const existing = stateRef.current.terminals.find((t) => t.swarm === true);
+    if (existing) {
+      run({ type: "focus", id: existing.id, now: Date.now() });
+      return existing.id;
+    }
+    const id = `t${++seqRef.current}`;
+    run({ type: "add", id, now: Date.now(), swarm: true });
     return id;
   }, [run]);
 
@@ -1142,6 +1169,88 @@ function WorkspaceView() {
     return () => {
       alive = false;
       clearInterval(t);
+    };
+  }, [ready]);
+
+  // Companion Swarm: subscribe to live snapshot & member events from the backend.
+  const swarmVoiceEnabledRef = useRef(false);
+  useEffect(() => {
+    if (!ready) return;
+    const swarm = managerRef.current?.backend as unknown as
+      | SwarmBackendClient
+      | undefined;
+    if (!swarm?.swarmSnapshot) return;
+    let alive = true;
+    void swarm.swarmSnapshot().then((snap) => {
+      if (alive) setSwarmSnap(snap);
+    }, () => {});
+    const subscribe = swarm.onSwarm ?? swarm.onSwarmEvent;
+    const off = subscribe?.((ev) => {
+      if (!alive) return;
+      if (ev.kind === "snapshot") {
+        setSwarmSnap(ev.snapshot);
+        return;
+      }
+      if (ev.kind === "member-update") {
+        setSwarmSnap((cur) =>
+          cur
+            ? {
+              ...cur,
+              runtime: { ...cur.runtime, [ev.memberId]: ev.state },
+            }
+            : cur
+        );
+        if (ev.done && !ev.isError && ev.text && swarmVoiceEnabledRef.current) {
+          const vSettings = stateRef.current.settings.voice;
+          if (vSettings.speakAnswers || vSettings.voiceMode) {
+            const member = swarmSnapRef.current?.config.members.find((m) =>
+              m.id === ev.memberId
+            );
+            if (member) {
+              const spoken = speakableText(ev.text);
+              if (spoken) {
+                const profile = resolveVoiceProfile(
+                  member.voiceId ?? voiceProfileForArchetype(member.lookId).id,
+                  vSettings.customVoices,
+                );
+                voiceRef.current.speakWithProfile(
+                  spoken,
+                  profile,
+                  `swarm:${ev.memberId}:${ev.text.length}:${
+                    spoken.slice(0, 32)
+                  }`,
+                );
+              }
+            }
+          }
+        }
+        return;
+      }
+      if (ev.kind === "message") {
+        setSwarmSnap((cur) => {
+          if (!cur) return cur;
+          if (cur.messages.some((m) => m.id === ev.message.id)) return cur;
+          return {
+            ...cur,
+            messages: [...cur.messages, ev.message].slice(-200),
+          };
+        });
+        return;
+      }
+      if (ev.kind === "audit") {
+        setSwarmSnap((cur) => {
+          if (!cur) return cur;
+          if (cur.audit.some((a) => a.id === ev.event.id)) return cur;
+          return {
+            ...cur,
+            audit: [ev.event, ...cur.audit].slice(0, 200),
+          };
+        });
+      }
+    });
+    return () => {
+      alive = false;
+      off?.();
     };
   }, [ready]);
 
@@ -1572,6 +1681,8 @@ function WorkspaceView() {
       openDebugTile(e.debug);
     } else if (e.fleet) {
       openFleetTile(e.fleet);
+    } else if (e.swarm) {
+      openSwarmTile();
     } else if (e.ssh) {
       openTile(e.ssh);
     } else {
@@ -1595,6 +1706,7 @@ function WorkspaceView() {
     openPlaygroundTile,
     openDebugTile,
     openFleetTile,
+    openSwarmTile,
     openTile,
   ]);
   const reopenRef = useRef(reopenClosedTile);
@@ -1865,7 +1977,8 @@ function WorkspaceView() {
           kind: "agent",
         });
       } else if (
-        !t.web && !t.scm && !t.rmd && !t.vnc && !t.fleet && !t.editor &&
+        !t.web && !t.scm && !t.rmd && !t.vnc && !t.fleet && !t.swarm &&
+        !t.editor &&
         !t.denext && !t.tests && !t.api && !t.db && !t.containers &&
         !t.jupyter && !t.playground
       ) {
@@ -2517,6 +2630,14 @@ function WorkspaceView() {
   useActivityBeacon(elsewhere);
   // One voice for every window: the floating companion's, else the focused or last-active one's.
   const speaker = useVoiceSpeaker(elsewhere);
+  swarmVoiceEnabledRef.current = !elsewhere && speaker;
+  const swarmWakeTargets = useMemo(
+    () =>
+      swarmSnap?.config.enabled
+        ? buildWakeTargetsFromSwarm(swarmSnap.config)
+        : [],
+    [swarmSnap?.config],
+  );
   const [dictatePromptOpen, setDictatePromptOpen] = useState(false);
   const voice = useVoice({
     backend: managerRef.current?.backend,
@@ -2528,6 +2649,18 @@ function WorkspaceView() {
     review: companionShown && !docked,
     answers: !elsewhere && speaker,
     companionName: state.settings.companion.name,
+    swarmTargets: swarmWakeTargets,
+    onSwarmVoice: (memberId, _memberName, text) => {
+      const swarmClient = managerRef.current?.backend as unknown as
+        | SwarmBackendClient
+        | undefined;
+      setSwarmSnap((cur) =>
+        cur
+          ? { ...cur, config: { ...cur.config, activeMemberId: memberId } }
+          : cur
+      );
+      void swarmClient?.swarmSend?.(memberId, text, "voice")?.catch(() => {});
+    },
     onDictateFirstUse: () => setDictatePromptOpen(true),
     // A dictation goes to the focused tile: its terminal, agent prompt, editor buffer, or a web
     // tile's page (which answers once the page took the text, or did not).
@@ -2684,7 +2817,7 @@ function WorkspaceView() {
       // Prefer any live terminal tile (newest first) that has output in its buffer.
       const terms = [...stateRef.current.terminals].reverse().filter((t) =>
         !t.web && !t.chat && !t.scm && !t.rmd && !t.vnc && !t.fleet &&
-        !t.editor && !t.denext && !t.tests && !t.api && !t.db &&
+        !t.swarm && !t.editor && !t.denext && !t.tests && !t.api && !t.db &&
         !t.containers && !t.jupyter && !t.playground && !t.debug
       );
       for (const term of terms) {
@@ -3702,7 +3835,8 @@ function WorkspaceView() {
   // too). A layout effect, so a hydrated theme is in place before the first paint after it and
   // before the first terminal is created.
   // With a skin that brings its own colours (and Settings → Skin lets it), those are the theme.
-  const lookTint = builtinLook(state.settings.companion.look)?.tint ?? null;
+  const lookTint = builtinLook(state.settings.companion.look)?.tint ??
+    getHumanArchetype(state.settings.companion.look)?.tint ?? null;
   useLayoutEffect(() => {
     applyChromeTheme(document.documentElement, theme);
     applyCompanionGlass(
@@ -3927,9 +4061,10 @@ function WorkspaceView() {
           : undefined;
         if (
           entry && !entry.web && !entry.chat && !entry.scm && !entry.rmd &&
-          !entry.vnc && !entry.fleet && !entry.editor && !entry.denext &&
-          !entry.tests && !entry.api && !entry.db && !entry.containers &&
-          !entry.jupyter && !entry.playground && !entry.debug
+          !entry.vnc && !entry.fleet && !entry.swarm && !entry.editor &&
+          !entry.denext && !entry.tests && !entry.api && !entry.db &&
+          !entry.containers && !entry.jupyter && !entry.playground &&
+          !entry.debug
         ) {
           e.preventDefault();
           e.stopPropagation();
@@ -4997,6 +5132,8 @@ function WorkspaceView() {
         ? "denext"
         : t.fleet
         ? "fleet"
+        : t.swarm
+        ? "agent"
         : t.rmd
         ? "rmd"
         : t.vnc
@@ -6116,6 +6253,14 @@ function WorkspaceView() {
         run: () => openFleetTile({ tab: "overview" }),
       },
       {
+        id: "companion-swarm-open",
+        title: "Open Companion Swarm",
+        category: "Tiles",
+        keywords:
+          "companion swarm company org chart team leader voice ceo cto multi agent",
+        run: () => openSwarmTile(),
+      },
+      {
         id: "denext-open-ide",
         title: "New Denext IDE Tile",
         category: "Terminal",
@@ -6782,6 +6927,7 @@ function WorkspaceView() {
           onRmd: () => setRmdOpen(true),
           onRemoteDesktop: (tab) => setRemoteDialogTab(tab ?? "vnc"),
           onFleet: () => openFleetTile({ tab: "overview" }),
+          onSwarm: () => openSwarmTile(),
           onEditor: () => openEditorTile({ mode: "code" }),
           onDenext: () => openDenextTile({ tab: "routes" }),
           onTests: () => openTestsTile({ tab: "tests" }),
@@ -7087,6 +7233,24 @@ function WorkspaceView() {
                   themeScheme: themeById(activeThemeId).scheme,
                 }
                 : undefined}
+              swarm={manager
+                ? {
+                  backend: manager.backend as unknown as SwarmBackendClient,
+                  snapshot: swarmSnap,
+                  onSnapshot: setSwarmSnap,
+                  voice,
+                  customVoices: settings.voice.customVoices,
+                  onSelectMember: (memberId) =>
+                    setSwarmSnap((cur) =>
+                      cur
+                        ? {
+                          ...cur,
+                          config: { ...cur.config, activeMemberId: memberId },
+                        }
+                        : cur
+                    ),
+                }
+                : undefined}
               editor={manager && editorBackend
                 ? {
                   backend: editorBackend,
@@ -7321,7 +7485,7 @@ function WorkspaceView() {
               renderHeadActions={(entry) => {
                 const dir = !entry.ssh && !entry.web && !entry.chat &&
                     !entry.scm && !entry.rmd && !entry.vnc && !entry.rdp &&
-                    !entry.fleet &&
+                    !entry.fleet && !entry.swarm &&
                     !entry.editor && !entry.denext && !entry.tests &&
                     !entry.api && !entry.db && !entry.containers &&
                     !entry.jupyter && !entry.playground && !entry.debug &&
@@ -7362,6 +7526,7 @@ function WorkspaceView() {
                 <>
                   {broadcast.on && !entry.web && !entry.chat && !entry.scm &&
                     !entry.rmd && !entry.vnc && !entry.rdp && !entry.fleet &&
+                    !entry.swarm &&
                     !entry.editor && !entry.denext && !entry.tests &&
                     !entry.api && !entry.db && !entry.containers &&
                     !entry.jupyter && !entry.playground && !entry.debug && (
@@ -7393,7 +7558,8 @@ function WorkspaceView() {
               broadcastIds={broadcast.on ? broadcast.members : undefined}
               renderOverlay={(entry, focused) => {
                 const isPlainTerm = !entry.web && !entry.chat && !entry.scm &&
-                  !entry.rmd && !entry.vnc && !entry.fleet && !entry.editor &&
+                  !entry.rmd && !entry.vnc && !entry.fleet && !entry.swarm &&
+                  !entry.editor &&
                   !entry.denext && !entry.tests && !entry.api && !entry.db &&
                   !entry.containers && !entry.jupyter && !entry.playground &&
                   !entry.debug;
@@ -7501,6 +7667,35 @@ function WorkspaceView() {
               brain={settings.companion.brain}
               lively={settings.companion.lively}
               look={settings.companion.look}
+              {...(swarmSnap?.config.enabled &&
+                  swarmSnap.config.members.length > 0
+                ? {
+                  swarm: {
+                    companyName: swarmSnap.config.companyName,
+                    members: swarmSnap.config.members.filter((m) =>
+                      m.status === "active"
+                    ),
+                    activeMemberId: swarmSnap.config.activeMemberId,
+                    onSelectMember: (memberId: string) =>
+                      setSwarmSnap((cur) =>
+                        cur
+                          ? {
+                            ...cur,
+                            config: { ...cur.config, activeMemberId: memberId },
+                          }
+                          : cur
+                      ),
+                    onSendMember: (memberId: string, text: string) => {
+                      const swarmClient = manager.backend as unknown as
+                        | SwarmBackendClient
+                        | undefined;
+                      void swarmClient?.swarmSend?.(memberId, text, "chat")
+                        ?.catch(() => {});
+                    },
+                    onOpenSwarm: () => openSwarmTile(),
+                  },
+                }
+                : {})}
               glass={settings.companion.blurOverWeb}
               reducedMotion={reducedMotion}
               docked={docked}
@@ -8312,6 +8507,20 @@ function WorkspaceView() {
             setCompanionStudioEditId(editId ?? null);
             setCompanionStudioOpen(true);
           }}
+          onOpenCompanionSwarm={() => {
+            closeSettings();
+            openSwarmTile();
+          }}
+          swarmSummary={swarmSnap
+            ? {
+              companyName: swarmSnap.config.companyName,
+              memberCount: swarmSnap.config.members.length,
+              leaderName: swarmSnap.config.members.find((m) =>
+                m.id === swarmSnap.config.leaderId
+              )?.name,
+              enabled: swarmSnap.config.enabled,
+            }
+            : undefined}
           hudEnabled={hudEnabled}
           onToggleHud={toggleHud}
           onClose={closeSettings}
@@ -8763,6 +8972,14 @@ function isFleetTile(
   id: string,
 ): boolean {
   return terminals.some((t) => t.id === id && t.fleet !== undefined);
+}
+
+/** Whether tile `id` is a built-in Companion Swarm Command Center tile (no terminal). */
+function isSwarmTile(
+  terminals: readonly { id: string; swarm?: unknown }[],
+  id: string,
+): boolean {
+  return terminals.some((t) => t.id === id && t.swarm === true);
 }
 
 /** Whether tile `id` is a built-in VS Code-style Editor tile (no terminal). */

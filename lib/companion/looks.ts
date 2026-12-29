@@ -23,6 +23,7 @@
 
 import type { FaceMood, FaceState } from "./face-machine.ts";
 import { LEVEL_STEPS } from "./lip-sync.ts";
+import { isHumanLookId } from "./human-faces.ts";
 
 /** A built-in look: the drawn face on its own body, in its own colours. */
 interface BuiltinLook {
@@ -106,6 +107,12 @@ export function builtinLook(
   if (id === undefined) return null;
   const now = migrateLookId(id);
   return BUILTIN_LOOKS.find((l) => l.id === now) ?? null;
+}
+
+/** Whether `id` is any built-in look (either one of the 5 mascots or one of the 25 human faces). */
+export function isBuiltinLookId(id: string | undefined): boolean {
+  if (id === undefined) return false;
+  return builtinLook(id) !== null || isHumanLookId(id);
 }
 
 /** A look's id (and its folder's name): lower-case letters, digits and dashes. */
@@ -309,7 +316,7 @@ export function parseLookManifest(
         'look.json\'s "id" must be lower-case letters, digits and dashes (like "my-look")',
     };
   }
-  if (builtinLook(r.id)) {
+  if (isBuiltinLookId(r.id)) {
     return { ok: false, error: `"${r.id}" is a built-in look's id` };
   }
   const name = text(r.name, 40);

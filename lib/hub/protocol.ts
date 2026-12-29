@@ -168,7 +168,7 @@ export interface AskAnswer {
 /** Who is on the other end of a hub connection (set by the socket it came through). */
 export type HubIdentity =
   | { role: "tile"; tileId: string; sandbox?: boolean }
-  | { role: "companion" };
+  | { readonly role: "companion"; readonly companionId?: string };
 
 /** The tools every tile's agent gets. */
 export const TILE_TOOLS = [
@@ -198,6 +198,17 @@ export const TILE_TOOLS = [
   "plot_svg",
 ] as const;
 
+/** Direct cross-harness inter-companion collaboration and Leader-only roster governance tools. */
+export const SWARM_TOOLS = [
+  "swarm_list",
+  "swarm_message",
+  "swarm_broadcast",
+  "swarm_read_inbox",
+  "swarm_delegate",
+  "swarm_hire",
+  "swarm_dismiss",
+] as const;
+
 /** The tools only the companion may call: they act on other tiles (and drive web tiles). */
 export const COMPANION_TOOLS = [
   "write_tile",
@@ -222,6 +233,8 @@ export const COMPANION_TOOLS = [
   "interrupt_agent",
   "answer_permission",
   "set_agent",
+  // Multi-companion swarm coordination & roster governance (lib/companion/swarm.ts).
+  ...SWARM_TOOLS,
 ] as const;
 
 /**

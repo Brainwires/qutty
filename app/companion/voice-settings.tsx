@@ -64,6 +64,19 @@ import {
   writeOnDeviceOnly,
   writeSpeechLocale,
 } from "../../lib/voice/native-speech.ts";
+import {
+  allVoiceProfiles,
+  BUILTIN_VOICE_PROFILES,
+  type CompanionVoiceProfile,
+  createCustomVoiceProfile,
+  DEEPGRAM_AURA_VOICES,
+  OPENAI_TTS_MODELS,
+  OPENAI_TTS_VOICES,
+  type OpenAiTtsModel,
+  type OpenAiTtsVoice,
+  removeCustomVoiceProfile,
+  type VoiceProvider,
+} from "../../lib/voice/voice-profiles.ts";
 
 export interface VoiceSettingsProps {
   settings: VoiceSettings;
@@ -77,6 +90,7 @@ export interface VoiceSettingsProps {
 const TTS_LABEL: Record<TtsEngineId, string> = {
   kokoro: "Kokoro (natural voice, on this computer)",
   system: "This computer's voice",
+  openai: "OpenAI TTS (cloud, your key)",
   deepgram: "Deepgram Aura (cloud, your key)",
 };
 
@@ -281,9 +295,14 @@ function KeyField(
   const { voice, service } = props;
   const keys = voice.keys;
   if (!keys) return null;
+  const displayName = service === "openai"
+    ? "OpenAI"
+    : service === "deepgram"
+    ? "Deepgram"
+    : "ElevenLabs";
   return (
     <ApiKeyField
-      name={service === "deepgram" ? "Deepgram" : "ElevenLabs"}
+      name={displayName}
       testid={`voice-key-${service}`}
       has={() => keys.has(service)}
       save={(key) => keys.set(service, key)}
@@ -565,6 +584,8 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
     else setFallbackOnDevice(writeOnDeviceOnly(on));
   };
   const cloudTts = isCloudEngine(settings.ttsEngine);
+  const openaiPicked = settings.ttsEngine === "openai";
+  const deepgramPicked = settings.ttsEngine === "deepgram";
   // Kokoro's state, asked for only while it is the engine. One voice list shows, the one that
   // speaks: Kokoro's once its model is there, else the OS's (which speaks until then).
   const kokoroPicked = settings.ttsEngine === "kokoro";
@@ -574,6 +595,94 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
       ? { ...kokoro.status, files: { ...kokoro.files, size: "" } }
       : undefined,
   );
+  const [voiceFilter, setVoiceFilter] = useState("");
+  const [voiceGenderFilter, setVoiceGenderFilter] = useState<
+    "all" | "female" | "male" | "neutral" | "custom"
+  >("all");
+  const [addingCustom, setAddingCustom] = useState(false);
+  const [customName, setCustomName] = useState("");
+  const [customDesc, setCustomDesc] = useState("");
+  const [customProvider, setCustomProvider] = useState<VoiceProvider>("kokoro");
+  const [customKokoro, setCustomKokoro] = useState("af_heart");
+  const [customSystem, setCustomSystem] = useState("");
+  const [customOpenaiVoice, setCustomOpenaiVoice] = useState<OpenAiTtsVoice>(
+    "nova",
+  );
+  const [customOpenaiModel, setCustomOpenaiModel] = useState<OpenAiTtsModel>(
+    "gpt-4o-mini-tts",
+  );
+  const [customDeepgram, setCustomDeepgram] = useState("aura-asteria-en");
+  const [customInstructions, setCustomInstructions] = useState("");
+  const [customRate, setCustomRate] = useState(1.0);
+  const [customErr, setCustomErr] = useState<string | null>(null);
+
+  const allProfiles = allVoiceProfiles(settings.customVoices);
+  const filteredProfiles = allProfiles.filter((p) => {
+    if (voiceGenderFilter === "custom" && p.builtin) return false;
+    if (
+      voiceGenderFilter !== "all" && voiceGenderFilter !== "custom" &&
+      p.gender !== voiceGenderFilter
+    ) {
+      return false;
+    }
+    const q = voiceFilter.trim().toLowerCase();
+    if (!q) return true;
+    return p.name.toLowerCase().includes(q) ||
+      p.description.toLowerCase().includes(q) ||
+      p.accent.toLowerCase().includes(q) ||
+      p.provider.toLowerCase().includes(q) ||
+      p.kokoroVoice.toLowerCase().includes(q);
+  });
+
+  const previewProfile = (profile: CompanionVoiceProfile) => {
+    voice?.speakWithProfile(
+      `Hi, I'm ${profile.name}. Ready to collaborate with you.`,
+      profile,
+      undefined,
+      { replace: true },
+    );
+  };
+
+  const saveCustomVoice = () => {
+    const trimmed = customName.trim();
+    if (!trimmed) {
+      setCustomErr("Please enter a name for the custom voice.");
+      return;
+    }
+    try {
+      const existing = new Set(settings.customVoices.map((v) => v.id));
+      const profile = createCustomVoiceProfile(
+        {
+          name: trimmed,
+          description: customDesc.trim() || undefined,
+          provider: customProvider,
+          kokoroVoice: customKokoro,
+          openaiVoice: customOpenaiVoice,
+          openaiModel: customOpenaiModel,
+          deepgramVoice: customDeepgram,
+          systemVoiceHint: customSystem.trim() || undefined,
+          instructions: customInstructions.trim() || undefined,
+          rate: customRate,
+        },
+        existing,
+      );
+      onChange({ customVoices: [...settings.customVoices, profile] });
+      setCustomName("");
+      setCustomDesc("");
+      setCustomInstructions("");
+      setCustomRate(1.0);
+      setCustomErr(null);
+      setAddingCustom(false);
+    } catch (e) {
+      setCustomErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const deleteCustomVoice = (voiceId: string) => {
+    onChange({
+      customVoices: removeCustomVoiceProfile(settings.customVoices, voiceId),
+    });
+  };
   return (
     <div class="voice-settings" data-testid="voice-settings">
       <SettingsGroup title="Speaking" testid="voice-section">
@@ -613,7 +722,9 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
           </select>
           {cloudTts && (
             <span class="field-hint">
-              Answers are sent to Deepgram to be spoken, and played here.
+              {openaiPicked
+                ? "Answers are sent to OpenAI TTS to be spoken, and played here."
+                : "Answers are sent to Deepgram to be spoken, and played here."}
             </span>
           )}
         </label>
@@ -626,10 +737,74 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
             onPick={(kokoroVoice) => onChange({ kokoroVoice })}
           />
         )}
-        {cloudTts && voice && (
+        {openaiPicked && (
+          <>
+            {voice && (
+              <KeyField voice={voice} service="openai" platform={platform} />
+            )}
+            <label class="field">
+              <span class="field-label">OpenAI TTS model</span>
+              <select
+                class="field-select"
+                data-testid="setting-voice-openai-model"
+                value={settings.openaiModel}
+                onChange={(e) =>
+                  onChange({
+                    openaiModel: (e.target as HTMLSelectElement)
+                      .value as OpenAiTtsModel,
+                  })}
+              >
+                {OPENAI_TTS_MODELS.map((m) => (
+                  <option value={m.id} key={m.id}>
+                    {m.label} — {m.description}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div class="field" data-part="voice-picker">
+              <span class="field-label" id="setting-voice-openai-voice-label">
+                OpenAI voice
+              </span>
+              <span class="voice-picker-control">
+                <select
+                  class="field-select"
+                  data-testid="setting-voice-openai-voice"
+                  aria-labelledby="setting-voice-openai-voice-label"
+                  value={settings.openaiVoice}
+                  onChange={(e) =>
+                    onChange({
+                      openaiVoice: (e.target as HTMLSelectElement)
+                        .value as OpenAiTtsVoice,
+                    })}
+                >
+                  {OPENAI_TTS_VOICES.map((v) => (
+                    <option value={v.id} key={v.id}>
+                      {v.label} — {v.tone}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  class="btn-quiet voice-preview"
+                  data-testid="setting-voice-openai-preview"
+                  title="Preview OpenAI voice"
+                  aria-label="Preview OpenAI voice"
+                  disabled={!voice}
+                  onClick={() =>
+                    voice?.test(`Hi, I'm ${props.name}. This is how I sound.`)}
+                >
+                  ▶
+                </button>
+              </span>
+            </div>
+          </>
+        )}
+        {deepgramPicked && voice && (
           <KeyField voice={voice} service="deepgram" platform={platform} />
         )}
-        {kokoroSpeaks ? null : !cloudTts && voices.length > 0
+        {kokoroSpeaks || openaiPicked
+          ? null
+          : !cloudTts && voices.length > 0
           ? (
             <SystemVoicePicker
               voices={voices}
@@ -694,6 +869,363 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
           >
             Test voice
           </button>
+        </div>
+      </SettingsGroup>
+      <SettingsGroup
+        title={`Companion Voices (${BUILTIN_VOICE_PROFILES.length} built-in + ${settings.customVoices.length} custom)`}
+        testid="voice-studio-section"
+      >
+        <div class="voice-studio" data-testid="voice-studio">
+          <div class="voice-studio-bar">
+            <input
+              type="search"
+              class="font-custom voice-studio-search"
+              data-testid="voice-studio-search"
+              placeholder="Search 25 built-in & custom voices…"
+              value={voiceFilter}
+              onInput={(e) =>
+                setVoiceFilter((e.target as HTMLInputElement).value)}
+            />
+            <button
+              type="button"
+              class="btn-primary"
+              data-testid="voice-add-custom-btn"
+              onClick={() => {
+                setAddingCustom((v) => !v);
+                setCustomErr(null);
+              }}
+            >
+              {addingCustom ? "Close Form" : "+ Add Custom Voice"}
+            </button>
+          </div>
+          <div
+            class="voice-studio-filters"
+            role="group"
+            aria-label="Filter voices"
+          >
+            {(
+              [
+                ["all", `All (${allProfiles.length})`],
+                ["female", "Female"],
+                ["male", "Male"],
+                ["neutral", "Neutral"],
+                ["custom", `Custom (${settings.customVoices.length})`],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                class={`cs-chip${voiceGenderFilter === id ? " is-active" : ""}`}
+                data-testid={`voice-filter-${id}`}
+                onClick={() => setVoiceGenderFilter(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {addingCustom && (
+            <div class="voice-custom-form" data-testid="voice-custom-form">
+              <div class="voice-custom-grid">
+                <label class="field">
+                  <span class="field-label">Voice name</span>
+                  <input
+                    type="text"
+                    class="font-custom"
+                    data-testid="custom-voice-name"
+                    maxLength={64}
+                    placeholder="e.g. Studio Narrator"
+                    value={customName}
+                    onInput={(e) =>
+                      setCustomName((e.target as HTMLInputElement).value)}
+                  />
+                </label>
+                <label class="field">
+                  <span class="field-label">Provider</span>
+                  <select
+                    class="field-select"
+                    data-testid="custom-voice-provider"
+                    value={customProvider}
+                    onChange={(e) =>
+                      setCustomProvider(
+                        (e.target as HTMLSelectElement).value as VoiceProvider,
+                      )}
+                  >
+                    <option value="kokoro">Kokoro (Local Neural)</option>
+                    <option value="system">OS Voice (System)</option>
+                    <option value="openai">OpenAI TTS (Cloud)</option>
+                    <option value="deepgram">Deepgram Aura (Cloud)</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span class="field-label">Description</span>
+                <input
+                  type="text"
+                  class="font-custom"
+                  data-testid="custom-voice-desc"
+                  maxLength={200}
+                  placeholder="Short note about tone or role"
+                  value={customDesc}
+                  onInput={(e) =>
+                    setCustomDesc((e.target as HTMLInputElement).value)}
+                />
+              </label>
+
+              {customProvider === "kokoro" && (
+                <label class="field">
+                  <span class="field-label">Kokoro neural voice</span>
+                  <select
+                    class="field-select"
+                    data-testid="custom-voice-kokoro"
+                    value={customKokoro}
+                    onChange={(e) =>
+                      setCustomKokoro((e.target as HTMLSelectElement).value)}
+                  >
+                    {BUILTIN_VOICE_PROFILES.map((p) => (
+                      <option key={p.kokoroVoice} value={p.kokoroVoice}>
+                        {p.kokoroVoice} — {p.name} ({p.accent})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {customProvider === "system" && (
+                <label class="field">
+                  <span class="field-label">OS voice</span>
+                  {voices.length > 0
+                    ? (
+                      <select
+                        class="field-select"
+                        data-testid="custom-voice-system"
+                        value={customSystem}
+                        onChange={(e) =>
+                          setCustomSystem(
+                            (e.target as HTMLSelectElement).value,
+                          )}
+                      >
+                        <option value="">System Default</option>
+                        {voices.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label} ({v.lang})
+                          </option>
+                        ))}
+                      </select>
+                    )
+                    : (
+                      <input
+                        type="text"
+                        class="font-custom"
+                        data-testid="custom-voice-system"
+                        placeholder="e.g. Samantha, Daniel, Ava"
+                        value={customSystem}
+                        onInput={(e) =>
+                          setCustomSystem(
+                            (e.target as HTMLInputElement).value,
+                          )}
+                      />
+                    )}
+                </label>
+              )}
+
+              {customProvider === "openai" && (
+                <>
+                  <div class="voice-custom-grid">
+                    <label class="field">
+                      <span class="field-label">OpenAI voice</span>
+                      <select
+                        class="field-select"
+                        data-testid="custom-voice-openai"
+                        value={customOpenaiVoice}
+                        onChange={(e) =>
+                          setCustomOpenaiVoice(
+                            (e.target as HTMLSelectElement)
+                              .value as OpenAiTtsVoice,
+                          )}
+                      >
+                        {OPENAI_TTS_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label} — {v.tone}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">OpenAI model</span>
+                      <select
+                        class="field-select"
+                        data-testid="custom-voice-openai-model"
+                        value={customOpenaiModel}
+                        onChange={(e) =>
+                          setCustomOpenaiModel(
+                            (e.target as HTMLSelectElement)
+                              .value as OpenAiTtsModel,
+                          )}
+                      >
+                        {OPENAI_TTS_MODELS.map((m) => (
+                          <option key={m.id} value={m.id}>{m.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span class="field-label">
+                      Style instructions (gpt-4o-mini-tts)
+                    </span>
+                    <textarea
+                      class="font-custom voice-custom-textarea"
+                      data-testid="custom-voice-instructions"
+                      rows={2}
+                      maxLength={500}
+                      placeholder="e.g. Speak calmly with crisp engineering clarity."
+                      value={customInstructions}
+                      onInput={(e) =>
+                        setCustomInstructions(
+                          (e.target as HTMLTextAreaElement).value,
+                        )}
+                    />
+                  </label>
+                </>
+              )}
+
+              {customProvider === "deepgram" && (
+                <label class="field">
+                  <span class="field-label">Deepgram Aura voice</span>
+                  <select
+                    class="field-select"
+                    data-testid="custom-voice-deepgram"
+                    value={customDeepgram}
+                    onChange={(e) =>
+                      setCustomDeepgram((e.target as HTMLSelectElement).value)}
+                  >
+                    {DEEPGRAM_AURA_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label} ({v.accent})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label class="field">
+                <span class="field-label">
+                  Speed <output>{customRate.toFixed(2)}×</output>
+                </span>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.35}
+                  step={0.05}
+                  value={customRate}
+                  data-testid="custom-voice-rate"
+                  onInput={(e) =>
+                    setCustomRate(Number(e.currentTarget.value))}
+                />
+              </label>
+
+              {customErr && (
+                <span class="field-hint voice-error">{customErr}</span>
+              )}
+
+              <div class="voice-custom-actions">
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  disabled={!voice}
+                  onClick={() => {
+                    const draft = createCustomVoiceProfile({
+                      name: customName.trim() || "Preview",
+                      provider: customProvider,
+                      kokoroVoice: customKokoro,
+                      openaiVoice: customOpenaiVoice,
+                      openaiModel: customOpenaiModel,
+                      deepgramVoice: customDeepgram,
+                      systemVoiceHint: customSystem.trim() || undefined,
+                      instructions: customInstructions.trim() || undefined,
+                      rate: customRate,
+                    });
+                    previewProfile(draft);
+                  }}
+                >
+                  ▶ Preview
+                </button>
+                <button
+                  type="button"
+                  class="btn-primary"
+                  data-testid="custom-voice-save"
+                  onClick={saveCustomVoice}
+                >
+                  Save Custom Voice
+                </button>
+                <button
+                  type="button"
+                  class="btn-quiet"
+                  onClick={() => {
+                    setAddingCustom(false);
+                    setCustomErr(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div class="voice-profile-grid" data-testid="voice-profile-grid">
+            {filteredProfiles.map((profile) => (
+              <div
+                key={profile.id}
+                class="voice-profile-card"
+                data-testid="voice-profile-card"
+                data-voice-id={profile.id}
+                data-builtin={profile.builtin ? "true" : "false"}
+              >
+                <div class="voice-profile-head">
+                  <strong class="voice-profile-name">{profile.name}</strong>
+                  <span class="voice-profile-pill">
+                    {profile.builtin ? profile.accent : profile.provider}
+                  </span>
+                </div>
+                <p class="voice-profile-desc">{profile.description}</p>
+                <div class="voice-profile-foot">
+                  <span class="voice-profile-meta">
+                    {profile.provider === "kokoro"
+                      ? profile.kokoroVoice
+                      : profile.provider === "openai"
+                      ? `openai:${profile.openaiVoice}`
+                      : profile.provider === "deepgram"
+                      ? profile.deepgramVoice
+                      : profile.systemVoiceHint || "OS default"} ·{" "}
+                    {profile.rate.toFixed(2)}×
+                  </span>
+                  <div class="voice-profile-btns">
+                    <button
+                      type="button"
+                      class="btn-quiet voice-preview"
+                      data-testid="voice-profile-preview"
+                      title={`Preview ${profile.name}`}
+                      disabled={!voice}
+                      onClick={() => previewProfile(profile)}
+                    >
+                      ▶
+                    </button>
+                    {!profile.builtin && (
+                      <button
+                        type="button"
+                        class="btn-quiet"
+                        data-testid="voice-profile-delete"
+                        title={`Delete ${profile.name}`}
+                        onClick={() => deleteCustomVoice(profile.id)}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </SettingsGroup>
       <SettingsGroup title="Spoken alerts">
@@ -793,7 +1325,7 @@ export function VoiceSettingsSection(props: VoiceSettingsProps) {
         {voice &&
           (settings.sttEngine === "deepgram" ||
             settings.sttEngine === "elevenlabs") &&
-          (settings.sttEngine !== "deepgram" || !cloudTts) && (
+          (settings.sttEngine !== "deepgram" || !deepgramPicked) && (
           <KeyField
             voice={voice}
             service={settings.sttEngine}

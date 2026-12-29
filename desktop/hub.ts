@@ -159,6 +159,14 @@ import {
   CompanionHost,
   removeCompanionDir,
 } from "./companion.ts";
+import { SwarmHost } from "./companion-swarm.ts";
+import {
+  type HireSwarmMemberInput,
+  type SwarmConfig,
+  type SwarmMember,
+  swarmPeerId,
+  type SwarmSnapshot,
+} from "../lib/companion/swarm.ts";
 import type { BrainAdapter } from "../lib/companion/brain.ts";
 import {
   BRAIN_ENGINES,
@@ -548,7 +556,8 @@ export type HubEvent =
   | "agent"
   | "companionWindow"
   | "open"
-  | "context";
+  | "context"
+  | "swarm";
 
 /**
  * The `open` event: `qutty-hook open <url>` from terminal `tileId` (a login tile's `$BROWSER`,
@@ -630,6 +639,8 @@ export class HubService {
   readonly files: IntegrationFiles;
   readonly socketDir: string;
   readonly companion: CompanionHost;
+  /** Multi-companion mixed-harness Swarm host (desktop/companion-swarm.ts). */
+  readonly swarm: SwarmHost;
   /** The companion's API keys (the Anthropic key), in the extension's secure store. */
   readonly keys: ApiKeys<CompanionKeyService>;
   #emit: HubEmit;
@@ -637,6 +648,7 @@ export class HubService {
   #reactor = new FdReactor();
   #server: McpServer;
   #listeners = new Map<string, FdUnixListener>();
+  #swarmListeners = new Map<string, FdUnixListener>();
   #conns = new Map<string, Set<HubConnection>>();
   #mirrors = new Map<string, ScreenMirror>();
   /** Per-tile streaming parser for Universal `OSC 7501` agent status and `OSC 133;D` marks. */
@@ -743,6 +755,24 @@ export class HubService {
         this.#saveSharedContext(entries);
         this.#emit("context", { entries });
       },
+      swarm: {
+        meta: () =>
+          this.swarm?.hubBridge().meta?.() ?? {
+            companyName: "Qutty Co.",
+            enabled: false,
+            leaderId: null,
+            leaderCanManageRoster: false,
+          },
+        list: () => this.swarm?.hubBridge().list() ?? [],
+        resolveTarget: (query) =>
+          this.swarm?.hubBridge().resolveTarget(query) ?? null,
+        onMail: (memberId) => this.swarm?.hubBridge().onMail?.(memberId),
+        recordMessage: (msg) => this.swarm.hubBridge().recordMessage!(msg),
+        hire: (callerCompanionId, input) =>
+          this.swarm.hubBridge().hire!(callerCompanionId, input),
+        dismiss: (callerCompanionId, target, reason) =>
+          this.swarm.hubBridge().dismiss!(callerCompanionId, target, reason),
+      },
     });
     this.agents = agentSessions({
       emit: (update: AgentUpdate) => this.#emit("agent", update),
@@ -805,6 +835,43 @@ export class HubService {
           this.#reactor,
           (conn) => void this.#serve(conn, { role: "companion" }),
         );
+      },
+    });
+    this.swarm = new SwarmHost({
+      core: this.core,
+      socketDir: this.socketDir,
+      mcpShim: this.paths.mcp,
+      quttyDir: this.paths.dir,
+      ...(opts.appSupportDir ? { appSupportDir: opts.appSupportDir } : {}),
+      toolsForMember: (memberId) => companionToolbox(handler, memberId),
+      anthropicKey: () => this.keys.get("anthropic"),
+      emit: (event) => this.#emit("swarm", event),
+      listen: (memberId, path) => {
+        const identity: HubIdentity = {
+          role: "companion",
+          companionId: memberId,
+        };
+        if (this.#localTcp) return this.#tokenEnv(identity);
+        this.#swarmListeners.set(
+          memberId,
+          FdUnixListener.listen(
+            path,
+            this.#reactor,
+            (conn) => void this.#serve(conn, identity),
+          ),
+        );
+      },
+      unlisten: (memberId) => {
+        this.#swarmListeners.get(memberId)?.close();
+        this.#swarmListeners.delete(memberId);
+        for (const [token, who] of this.#tokens) {
+          if (who.role === "companion" && who.companionId === memberId) {
+            this.#tokens.delete(token);
+          }
+        }
+        const peerId = swarmPeerId(memberId);
+        for (const c of this.#conns.get(peerId) ?? []) void c.close();
+        this.#conns.delete(peerId);
       },
     });
     this.#server = new McpServer(handler);
@@ -1616,6 +1683,9 @@ export class HubService {
   /** Close every socket, stop the companion and remove this process's socket folder. */
   async stop(): Promise<void> {
     this.agents.stopAll();
+    await this.swarm.stop();
+    for (const l of this.#swarmListeners.values()) l.close();
+    this.#swarmListeners.clear();
     const tiles = new Set(this.#listeners.keys());
     for (const who of this.#tokens.values()) {
       if (who.role === "tile") tiles.add(who.tileId);
@@ -1650,7 +1720,11 @@ export class HubService {
     identity: HubIdentity,
     kind: "unix" | "tcp",
   ): Promise<void> {
-    const tileId = identity.role === "tile" ? identity.tileId : "companion";
+    const tileId = identity.role === "tile"
+      ? identity.tileId
+      : identity.companionId
+      ? swarmPeerId(identity.companionId)
+      : "companion";
     let set = this.#conns.get(tileId);
     if (!set) this.#conns.set(tileId, set = new Set());
     set.add(conn);
@@ -2436,6 +2510,10 @@ async function start(host: DesktopExtensionHost): Promise<void> {
     // floating companion's window (desktop/companion-window.ts) among them.
     // A docked window's go to its dock (lib/companion/dock.ts `dockTargets`).
     emit: (event, data) => {
+      if (event === "swarm") {
+        host.emit(event, data);
+        return;
+      }
       const to = hubEventTarget(
         workspaces,
         event,
@@ -2502,6 +2580,9 @@ async function start(host: DesktopExtensionHost): Promise<void> {
   // The companion is optional too: without its socket the hub still serves the tiles.
   await hub.companion.start().catch((e) =>
     console.error("hub: the companion did not start", e)
+  );
+  await hub.swarm.start().catch((e) =>
+    console.error("hub: companion swarm did not start", e)
   );
   // A workspace ended for real (End Shells, End workspace) takes its agent tiles' sessions; a
   // Coding tile moved to another window hands its session over first (desktop/tile-move.ts).
@@ -2922,6 +3003,7 @@ export default defineDesktopExtension({
     "popupMenuState",
     "popupMenuResult",
     "open",
+    "swarm",
   ],
   setup: (host) => {
     // Never throw into the app's startup: a hub that cannot start leaves the terminals as they were.
@@ -3597,6 +3679,206 @@ export default defineDesktopExtension({
         requireService().agentWebControl = enabled;
         return enabled;
       },
+    },
+    // --- Companion Swarms (desktop/companion-swarm.ts; updates are `swarm` events) -------------
+    /** Full Companion Swarm snapshot (config, member runtime states, messages, audit). */
+    swarmSnapshot: {
+      input: emptyInput,
+      handler: (): SwarmSnapshot => requireService().swarm.snapshot(),
+    },
+    /** Patch or replace Companion Swarm configuration (sanitized & persisted). */
+    swarmConfigure: {
+      input: objectSchema<{ config: Partial<SwarmConfig> }>((v, issues) => {
+        const raw = v.config;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          issues.push({
+            message: "config must be an object",
+            path: ["config"],
+          });
+          return { config: {} };
+        }
+        return { config: raw as Partial<SwarmConfig> };
+      }),
+      handler: (args: unknown): SwarmSnapshot =>
+        requireService().swarm.configure(
+          (args as { config: Partial<SwarmConfig> }).config,
+        ),
+    },
+    /** Instantiate a built-in company org-chart template (consent always starts OFF). */
+    swarmApplyTemplate: {
+      input: objectSchema<
+        { templateId: string; companyName?: string; enableLeader?: boolean }
+      >((v, issues) => ({
+        templateId: str(v, "templateId", issues, 64),
+        ...(optStr(v, "companyName", issues, 64)
+          ? { companyName: optStr(v, "companyName", issues, 64) }
+          : {}),
+        ...(optBool(v, "enableLeader", issues) !== undefined
+          ? { enableLeader: optBool(v, "enableLeader", issues) }
+          : {}),
+      })),
+      handler: (args: unknown): Promise<SwarmSnapshot> =>
+        asValidation(() => {
+          const { templateId, companyName, enableLeader } = args as {
+            templateId: string;
+            companyName?: string;
+            enableLeader?: boolean;
+          };
+          return Promise.resolve(
+            requireService().swarm.applyTemplate(templateId, {
+              ...(companyName ? { companyName } : {}),
+              ...(enableLeader !== undefined ? { enableLeader } : {}),
+            }),
+          );
+        }),
+    },
+    /** Send a direct chat or voice message to a specific swarm companion. */
+    swarmSend: {
+      input: objectSchema<
+        { memberId: string; text: string; via: "chat" | "voice" }
+      >((v, issues) => ({
+        memberId: str(v, "memberId", issues, 128),
+        text: str(v, "text", issues, 8000),
+        via: v.via === "voice" ? "voice" : "chat",
+      })),
+      handler: (
+        args: unknown,
+      ): Promise<{ turn: number; memberId: string }> =>
+        asValidation(() => {
+          const { memberId, text, via } = args as {
+            memberId: string;
+            text: string;
+            via: "chat" | "voice";
+          };
+          return Promise.resolve(
+            requireService().swarm.send(memberId, text, via),
+          );
+        }),
+    },
+    /** Broadcast a user message to all active companions (or one department). */
+    swarmBroadcast: {
+      input: objectSchema<{ text: string; department?: string }>(
+        (v, issues) => ({
+          text: str(v, "text", issues, 8000),
+          ...(optStr(v, "department", issues, 64)
+            ? { department: optStr(v, "department", issues, 64) }
+            : {}),
+        }),
+      ),
+      handler: (
+        args: unknown,
+      ): Promise<{ count: number; memberIds: string[] }> =>
+        asValidation(() => {
+          const { text, department } = args as {
+            text: string;
+            department?: string;
+          };
+          return Promise.resolve(
+            requireService().swarm.broadcast(text, department),
+          );
+        }),
+    },
+    /** Hire a new companion into the swarm (user action). */
+    swarmHire: {
+      input: objectSchema<{ input: HireSwarmMemberInput }>((v, issues) => {
+        const raw = v.input;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          issues.push({ message: "input must be an object", path: ["input"] });
+          return {
+            input: { name: "", roleTitle: "", charter: "" },
+          };
+        }
+        return { input: raw as HireSwarmMemberInput };
+      }),
+      handler: (args: unknown) =>
+        requireService().swarm.hireByUser(
+          (args as { input: HireSwarmMemberInput }).input,
+        ),
+    },
+    /** Dismiss a companion from the swarm (user action). */
+    swarmDismiss: {
+      input: objectSchema<{ target: string; reason?: string }>((v, issues) => ({
+        target: str(v, "target", issues, 128),
+        ...(optStr(v, "reason", issues, 240)
+          ? { reason: optStr(v, "reason", issues, 240) }
+          : {}),
+      })),
+      handler: (args: unknown) => {
+        const { target, reason } = args as { target: string; reason?: string };
+        return requireService().swarm.dismissByUser(target, reason);
+      },
+    },
+    /** Update one swarm member's engine, model, look, voice, charter, or status. */
+    swarmUpdateMember: {
+      input: objectSchema<{
+        memberId: string;
+        patch: Partial<Omit<SwarmMember, "id" | "createdAt" | "createdBy">>;
+      }>((v, issues) => {
+        const raw = v.patch;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          issues.push({ message: "patch must be an object", path: ["patch"] });
+          return { memberId: str(v, "memberId", issues, 64), patch: {} };
+        }
+        return {
+          memberId: str(v, "memberId", issues, 64),
+          patch: raw as Partial<
+            Omit<SwarmMember, "id" | "createdAt" | "createdBy">
+          >,
+        };
+      }),
+      handler: (args: unknown): SwarmSnapshot => {
+        const { memberId, patch } = args as {
+          memberId: string;
+          patch: Partial<Omit<SwarmMember, "id" | "createdAt" | "createdBy">>;
+        };
+        return requireService().swarm.updateMember(memberId, patch);
+      },
+    },
+    /** Designate or clear the single Swarm Leader (switching leaders revokes prior consent). */
+    swarmSetLeader: {
+      input: objectSchema<
+        { leaderId: string | null; allowRosterManagement?: boolean }
+      >((v, issues) => {
+        const raw = v.leaderId;
+        if (raw !== null && typeof raw !== "string") {
+          issues.push({
+            message: "leaderId must be a string or null",
+            path: ["leaderId"],
+          });
+        }
+        return {
+          leaderId: typeof raw === "string" ? raw.slice(0, 64) : null,
+          ...(optBool(v, "allowRosterManagement", issues) !== undefined
+            ? {
+              allowRosterManagement: optBool(
+                v,
+                "allowRosterManagement",
+                issues,
+              ),
+            }
+            : {}),
+        };
+      }),
+      handler: (args: unknown): SwarmSnapshot => {
+        const { leaderId, allowRosterManagement } = args as {
+          leaderId: string | null;
+          allowRosterManagement?: boolean;
+        };
+        return requireService().swarm.setLeader(
+          leaderId,
+          allowRosterManagement ?? false,
+        );
+      },
+    },
+    /** Grant or revoke explicit user consent for the designated Leader to hire/dismiss companions. */
+    swarmSetConsent: {
+      input: objectSchema<{ allowed: boolean }>((v, issues) => ({
+        allowed: bool(v, "allowed", issues),
+      })),
+      handler: (args: unknown): SwarmSnapshot =>
+        requireService().swarm.setConsent(
+          (args as { allowed: boolean }).allowed,
+        ),
     },
   },
 });

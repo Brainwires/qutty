@@ -88,6 +88,8 @@ export interface ClaudeCodeBrainOptions {
   model?: string;
   /** The companion's name, for its system prompt (default "Companion"). */
   name?: string;
+  /** Optional full system prompt override (e.g. for a Companion Swarm member). */
+  systemPrompt?: string;
   /** Every raw output chunk (fixture recording, diagnostics). */
   onRaw?(chunk: string): void;
 }
@@ -156,6 +158,9 @@ export class ClaudeCodeBrain implements BrainAdapter {
       mcpConfig: this.#opts.mcpConfig,
       ...(this.#opts.model ? { model: this.#opts.model } : {}),
       ...(this.#opts.name ? { name: this.#opts.name } : {}),
+      ...(this.#opts.systemPrompt
+        ? { systemPrompt: this.#opts.systemPrompt }
+        : {}),
     });
     const spawned = await host.spawn(
       { cols: 400, rows: 50, program, args, cwd: this.#opts.cwd },
@@ -185,7 +190,8 @@ export class ClaudeCodeBrain implements BrainAdapter {
     );
     // npm's claude.cmd: cmd.exe cannot carry the multi-line system prompt in an argument (the
     // runtime refuses to start it), so it goes in a file, as a Coding tile's does.
-    const prompt = companionSystemPrompt(this.#opts.name);
+    const prompt = this.#opts.systemPrompt ??
+      companionSystemPrompt(this.#opts.name);
     if (needsPromptFile("windows", claude, prompt)) {
       this.#promptFile ??= joinLike(
         tempDir(),
@@ -203,6 +209,9 @@ export class ClaudeCodeBrain implements BrainAdapter {
         mcpConfig: this.#opts.mcpConfig,
         ...(this.#opts.model ? { model: this.#opts.model } : {}),
         ...(this.#opts.name ? { name: this.#opts.name } : {}),
+        ...(this.#opts.systemPrompt && !this.#promptFile
+          ? { systemPrompt: this.#opts.systemPrompt }
+          : {}),
         ...(this.#promptFile ? { systemPromptFile: this.#promptFile } : {}),
       }),
       cwd: this.#opts.cwd,
@@ -319,6 +328,7 @@ export function anthropicCompanionBrain(
   fetchFn?: typeof fetch,
   historyChars = ANTHROPIC_HISTORY_CHARS,
   name?: string,
+  systemPrompt?: string,
 ): BrainAdapter {
   const alias: BrainModel = COMPANION_MODELS.includes(model as BrainModel)
     ? model as BrainModel
@@ -332,7 +342,7 @@ export function anthropicCompanionBrain(
       ...(fetchFn ? { fetch: fetchFn } : {}),
     }),
     tools,
-    systemPrompt: companionSystemPrompt(name),
+    systemPrompt: systemPrompt ?? companionSystemPrompt(name),
     history: { fresh: historyChars },
     async check() {
       if (!await key()) {
@@ -348,12 +358,13 @@ export function ollamaCompanionBrain(
   tools: CompanionTools,
   baseUrl = OLLAMA_URL,
   name?: string,
+  systemPrompt?: string,
 ): BrainAdapter {
   return new InferenceBrain({
     label: `Ollama (${model})`,
     provider: new OllamaChatProvider(model, baseUrl),
     tools,
-    systemPrompt: companionSystemPrompt(name),
+    systemPrompt: systemPrompt ?? companionSystemPrompt(name),
     temperature: 0.2,
     async check() {
       const models = await detectOllama(baseUrl);
@@ -389,6 +400,8 @@ export interface HarnessCompanionBrainOptions {
   model?: string;
   /** The companion's name for its system prompt. */
   name?: string;
+  /** Optional full system prompt override (e.g. for a Companion Swarm member). */
+  systemPrompt?: string;
 }
 
 /**
@@ -399,7 +412,7 @@ export interface HarnessCompanionBrainOptions {
 export function harnessCompanionBrain(
   opts: HarnessCompanionBrainOptions,
 ): BrainAdapter {
-  const { engine, cwd, mcpShim, env, model, name } = opts;
+  const { engine, cwd, mcpShim, env, model, name, systemPrompt } = opts;
   if (engine === "codex") {
     const adapter = new CodexAgentAdapter({
       env,
@@ -410,6 +423,7 @@ export function harnessCompanionBrain(
       label: model ? `Codex (${model})` : "Codex",
       spec: { agent: "codex", cwd, ...(model ? { model } : {}) },
       ...(name ? { name } : {}),
+      ...(systemPrompt ? { systemPrompt } : {}),
     });
   }
   const profile = COMPANION_ACP_PROFILES[engine];
@@ -424,5 +438,6 @@ export function harnessCompanionBrain(
     label: model ? `${profile.label} (${model})` : profile.label,
     spec: { agent: engine, cwd, ...(model ? { model } : {}) },
     ...(name ? { name } : {}),
+    ...(systemPrompt ? { systemPrompt } : {}),
   });
 }
