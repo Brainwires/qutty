@@ -72,7 +72,18 @@ import type { Dispatch } from "denext";
 import { CompanionFace, type CompanionFaceProps } from "./companion-face.tsx";
 import { LookFace } from "./look-face.tsx";
 import { useCompanionLook } from "./use-companion-look.ts";
-import { builtinLook, type Look } from "../../lib/companion/looks.ts";
+import {
+  builtinLook,
+  isBuiltinLookId,
+  type Look,
+} from "../../lib/companion/looks.ts";
+import {
+  defaultAppearanceForLook,
+  type HumanAppearance,
+  isHumanLookId,
+  sanitizeHumanAppearance,
+} from "../../lib/companion/human-faces.ts";
+import type { SwarmMember } from "../../lib/companion/swarm.ts";
 import { DEFAULT_COMPANION_NAME } from "../../lib/companion/settings.ts";
 import { SpeechBubble } from "./speech-bubble.tsx";
 import { boxOf, useAreaOverlays, useHtmlOverlay } from "../use-html-overlay.ts";
@@ -233,11 +244,20 @@ export interface CompanionOverlayProps {
   /** Voice mode's speaker button beside the mic (absent: no button). */
   voiceMode?: VoiceModeToggle;
   /**
-   * Settings → Companion → Look: a built-in look (`cutie` or absent, `bubbles`, `mooey`) or a
-   * look's id from the looks folder (lib/companion/looks.ts), drawn instead once fetched; one that
-   * cannot be had leaves Cutie.
+   * Settings → Companion → Look: a built-in look (`cutie` or absent, `bubbles`, `mooey`,
+   * `human-01`..`human-25`) or a look's id from the looks folder (lib/companion/looks.ts), drawn
+   * instead once fetched; one that cannot be had leaves Cutie.
    */
   look?: string;
+  /** Optional active Companion Swarm roster for corner avatar switching & direct chat. */
+  swarm?: {
+    readonly companyName: string;
+    readonly members: readonly SwarmMember[];
+    readonly activeMemberId: string | null;
+    onSelectMember(memberId: string): void;
+    onSendMember(memberId: string, text: string): void;
+    onOpenSwarm?(): void;
+  };
   /** Minimize the companion into a square restore button on the tab bar. */
   onMinimize?(): void;
   /** Fires while dragging the companion so the tab bar highlights as a drop target. */
@@ -589,11 +609,34 @@ function useTalkStep(speaking: boolean, reducedMotion: boolean): number {
 
 /** The companion as drawn: a user look's picture once one is chosen and fetched, else the face. */
 function Avatar(
-  { look, ...props }: CompanionFaceProps & { look: Look | null },
+  {
+    look,
+    lookId,
+    ...props
+  }: Omit<CompanionFaceProps, "look"> & {
+    look: Look | null;
+    lookId?: string;
+  },
 ) {
   return look
     ? <LookFace look={look} {...props} />
-    : <CompanionFace {...props} />;
+    : <CompanionFace {...props} look={lookId} />;
+}
+
+function swarmMemberAppearance(
+  member: SwarmMember | undefined,
+): HumanAppearance | undefined {
+  if (!member) return undefined;
+  if (member.appearance) {
+    const base = defaultAppearanceForLook(
+      member.appearance.archetypeId ?? member.lookId,
+    );
+    return sanitizeHumanAppearance({ ...base, ...member.appearance });
+  }
+  if (isHumanLookId(member.lookId)) {
+    return defaultAppearanceForLook(member.lookId);
+  }
+  return undefined;
 }
 
 /** Miniature companion avatar rendered inside the tab bar's square restore button and wizard look picker. */
@@ -602,11 +645,15 @@ export function CompanionMiniAvatar(props: {
   look?: string;
   name: string;
 }) {
-  const { look } = useCompanionLook(props.backend?.looks, props.look);
+  const { look } = useCompanionLook(
+    props.backend?.looks,
+    isBuiltinLookId(props.look) ? undefined : props.look,
+  );
   return (
     <span class="companion-overlay bar-companion-mini" aria-hidden="true">
       <Avatar
         look={look}
+        lookId={props.look}
         label={props.name}
         state="idle"
         lively={false}
@@ -724,7 +771,15 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
     props.onRefocus();
   };
 
-  const name = props.name ?? DEFAULT_COMPANION_NAME;
+  const activeSwarmMember = props.swarm && props.swarm.members.length > 0
+    ? (props.swarm.members.find((m) => m.id === props.swarm?.activeMemberId) ??
+      props.swarm.members[0])
+    : undefined;
+  const activeSwarmAppearance = swarmMemberAppearance(activeSwarmMember);
+  const effectiveLookId = activeSwarmMember?.lookId ?? props.look;
+  const name = activeSwarmMember
+    ? activeSwarmMember.name
+    : (props.name ?? DEFAULT_COMPANION_NAME);
   const voicePhase = voice?.state.phase ?? "idle";
   const faceVoiceTurn = faceVoice(voicePhase, voice?.speaking === true);
   const talk = useTalkStep(
@@ -848,7 +903,10 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
   );
   useHtmlOverlay(drag.dragging);
 
-  const look = useCompanionLook(backend.looks, props.look).look;
+  const look = useCompanionLook(
+    backend.looks,
+    isBuiltinLookId(effectiveLookId) ? undefined : effectiveLookId,
+  ).look;
   const showHot = face.hot;
   const onHotShown = useRef(props.onHotShown);
   onHotShown.current = props.onHotShown;
@@ -920,8 +978,10 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
         )
         : chatOpen && (
           <ChatBox
-            name={name}
-            brain={props.brain}
+            name={activeSwarmMember
+              ? `${activeSwarmMember.name} (${activeSwarmMember.roleTitle})`
+              : name}
+            brain={activeSwarmMember ? true : props.brain}
             {...(props.onOpenSettings
               ? { onSettings: props.onOpenSettings }
               : {})}
@@ -930,7 +990,11 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
               : {})}
             onSend={(text) => {
               voice?.stopSpeaking();
-              void backend.companionSend(text).catch(() => {});
+              if (activeSwarmMember && props.swarm) {
+                props.swarm.onSendMember(activeSwarmMember.id, text);
+              } else {
+                void backend.companionSend(text).catch(() => {});
+              }
             }}
             onClose={closeChat}
           />
@@ -971,6 +1035,8 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
         <div class="squash" ref={squashRef} data-companion-hit="">
           <Avatar
             look={look}
+            lookId={effectiveLookId}
+            appearance={activeSwarmAppearance}
             label={name}
             state={face.think &&
                 (model.avatar.state === "idle" ||
@@ -987,7 +1053,7 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
             hot={showHot}
             asleep={face.layer === "sleepy"}
             stretching={sleep.stretching}
-            builtin={builtinLook(props.look)?.id}
+            builtin={builtinLook(effectiveLookId)?.id}
           />
           <button
             ref={pokeRef}
@@ -1063,6 +1129,60 @@ export function CompanionOverlay(props: CompanionOverlayProps) {
           </div>
         )}
       </div>
+      {props.swarm && props.swarm.members.length > 0 && (
+        <div
+          class="companion-swarm-strip"
+          data-testid="companion-swarm-strip"
+          data-companion-hit=""
+          role="toolbar"
+          aria-label={`${props.swarm.companyName} companions`}
+        >
+          {props.swarm.members.slice(0, 6).map((member) => {
+            const active = activeSwarmMember?.id === member.id;
+            return (
+              <button
+                key={member.id}
+                type="button"
+                class={`companion-swarm-avatar${active ? " is-active" : ""}`}
+                data-testid="companion-swarm-avatar"
+                data-member-id={member.id}
+                title={`Switch to ${member.name} (${member.roleTitle}) — Say "Hey ${member.name}"`}
+                aria-pressed={active}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.swarm?.onSelectMember(member.id);
+                }}
+              >
+                <CompanionFace
+                  look={member.lookId}
+                  appearance={swarmMemberAppearance(member)}
+                  state="idle"
+                  mini
+                  size={24}
+                  label={member.name}
+                />
+                <span class="companion-swarm-avatar-name">{member.name}</span>
+              </button>
+            );
+          })}
+          {props.swarm.onOpenSwarm && (
+            <button
+              type="button"
+              class="companion-swarm-open"
+              data-testid="companion-swarm-open"
+              title="Open Companion Swarm Command Center"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.swarm?.onOpenSwarm?.();
+              }}
+            >
+              Swarm ↗
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

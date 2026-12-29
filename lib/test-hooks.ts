@@ -326,6 +326,54 @@ export function withBackendSpy(
       backend.popupMenuItemContext(openId, id, at),
     onPopupMenuState: (cb) => backend.onPopupMenuState(cb),
     onPopupMenuResult: (cb) => backend.onPopupMenuResult(cb),
+    ...(backend.swarmSnapshot
+      ? { swarmSnapshot: () => backend.swarmSnapshot!() }
+      : {}),
+    ...(backend.swarmConfigure
+      ? { swarmConfigure: (config) => backend.swarmConfigure!(config) }
+      : {}),
+    ...(backend.swarmApplyTemplate
+      ? {
+        swarmApplyTemplate: (templateId, opts) =>
+          backend.swarmApplyTemplate!(templateId, opts),
+      }
+      : {}),
+    ...(backend.swarmSend
+      ? {
+        swarmSend: (memberId, text, via) =>
+          backend.swarmSend!(memberId, text, via),
+      }
+      : {}),
+    ...(backend.swarmBroadcast
+      ? {
+        swarmBroadcast: (text, department) =>
+          backend.swarmBroadcast!(text, department),
+      }
+      : {}),
+    ...(backend.swarmHire
+      ? { swarmHire: (input) => backend.swarmHire!(input) }
+      : {}),
+    ...(backend.swarmDismiss
+      ? {
+        swarmDismiss: (target, reason) => backend.swarmDismiss!(target, reason),
+      }
+      : {}),
+    ...(backend.swarmUpdateMember
+      ? {
+        swarmUpdateMember: (memberId, patch) =>
+          backend.swarmUpdateMember!(memberId, patch),
+      }
+      : {}),
+    ...(backend.swarmSetLeader
+      ? {
+        swarmSetLeader: (leaderId, allowRosterManagement) =>
+          backend.swarmSetLeader!(leaderId, allowRosterManagement),
+      }
+      : {}),
+    ...(backend.swarmSetConsent
+      ? { swarmSetConsent: (allowed) => backend.swarmSetConsent!(allowed) }
+      : {}),
+    ...(backend.onSwarm ? { onSwarm: (cb) => backend.onSwarm!(cb) } : {}),
     looks: backend.looks,
     rmd: backend.rmd,
     remote: backend.remote,

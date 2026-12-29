@@ -20,6 +20,16 @@ async function runOrExit(args: string[]): Promise<void> {
   if (!status.success) Deno.exit(status.code || 1);
 }
 
+// Pre-warm the pinned Denext runtime cache before `denext export` so cold-cache CI runners
+// (especially Windows) do not hit Denext 5.3.0's rank-6 channel refresh vs rank-3 toolchain
+// download lock-order violation.
+await new Deno.Command(Deno.execPath(), {
+  args: ["run", "-A", DENEXT_CLI, "runtime", "path"],
+  stdin: "null",
+  stdout: "null",
+  stderr: "inherit",
+}).spawn().status;
+
 await runOrExit(["run", "-A", DENEXT_CLI, "export", ".", ...Deno.args]);
 
 if (Deno.env.get("DENEXT_OTA_SIGNING_KEY")?.trim()) {

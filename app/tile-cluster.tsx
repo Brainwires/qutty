@@ -99,6 +99,7 @@ import { RmdBody, type RmdTileHooks } from "./rmd-tile.tsx";
 import { VncBody, type VncTileHooks } from "./vnc-tile.tsx";
 import { RdpBody, type RdpTileHooks } from "./rdp-tile.tsx";
 import { FleetBody, type FleetTileHooks } from "./fleet-tile.tsx";
+import { SwarmTileBody, type SwarmTileHooks } from "./companion/swarm-tile.tsx";
 import { DenextBody, type DenextTileHooks } from "./denext-tile.tsx";
 import {
   TestRunnerBody,
@@ -162,6 +163,8 @@ interface TileExtras {
   rdp?: RdpTileHooks;
   /** What built-in Fleet tiles (an entry with `fleet`) are drawn with (app/fleet-tile.tsx). */
   fleet?: FleetTileHooks;
+  /** What built-in Companion Swarm tiles (an entry with `swarm`) are drawn with (app/companion/swarm-tile.tsx). */
+  swarm?: SwarmTileHooks;
   /** What built-in Editor tiles (an entry with `editor`) are drawn with (app/editor-tile.tsx). */
   editor?: {
     backend: EditorBackend;
@@ -475,6 +478,7 @@ export function TileCluster(props: TileClusterProps) {
           vnc={props.vnc}
           rdp={props.rdp}
           fleet={props.fleet}
+          swarm={props.swarm}
           editor={props.editor}
           denext={props.denext}
           tests={props.tests}
@@ -721,6 +725,8 @@ function TerminalTile(props: TerminalTileProps) {
   const fleet = entry.fleet && props.fleet
     ? { tile: entry.fleet, hooks: props.fleet }
     : undefined;
+  // A built-in Companion Swarm Command Center tile (no terminal either).
+  const swarm = entry.swarm && props.swarm ? { hooks: props.swarm } : undefined;
   // A built-in VS Code-style editor tile (no terminal either).
   const editor = entry.editor && props.editor
     ? { tile: entry.editor, hooks: props.editor }
@@ -762,7 +768,7 @@ function TerminalTile(props: TerminalTileProps) {
   // The tile's zoom: a terminal's font (the terminal manager), or an agent / scm / editor / fleet
   // tile's content (`--tile-zoom`, styles.css). A web tile's page zooms itself.
   const zoom = web || rmd || vnc || rdp || denext || tests ||
-      api || db || containers || jupyter || playground || debug
+      api || db || containers || jupyter || playground || debug || swarm
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -772,9 +778,10 @@ function TerminalTile(props: TerminalTileProps) {
     ...(agent ? { "--harness": HARNESS_COLORS[agentHarness(entry.chat)] } : {}),
     ...(zoomed ? { "--tile-zoom": String(zoom) } : {}),
   };
-  // A web, agent, scm, rmd, vnc, fleet, editor, denext, tests, api, containers, jupyter, playground, or debug tile's body is never scaled: it has no terminal to keep at one size.
-  const full = web || agent || scm || rmd || vnc || fleet || editor || denext ||
-      tests || api || db || containers || jupyter || playground || debug
+  // A web, agent, scm, rmd, vnc, fleet, swarm, editor, denext, tests, api, containers, jupyter, playground, or debug tile's body is never scaled: it has no terminal to keep at one size.
+  const full = web || agent || scm || rmd || vnc || fleet || swarm || editor ||
+      denext || tests || api || db || containers || jupyter || playground ||
+      debug
     ? null
     : props.full;
   const classes = ["tile", `is-${phase}`];
@@ -783,6 +790,7 @@ function TerminalTile(props: TerminalTileProps) {
   if (rmd) classes.push("is-rmd");
   if (vnc) classes.push("is-vnc");
   if (fleet) classes.push("is-fleet");
+  if (swarm) classes.push("is-swarm");
   if (editor) classes.push("is-editor");
   if (denext) classes.push("is-denext");
   if (tests) classes.push("is-tests");
@@ -970,6 +978,14 @@ function TerminalTile(props: TerminalTileProps) {
               data-testid="tile-fleet-badge"
             >
               FLEET
+            </span>
+          )}
+          {entry.swarm && (
+            <span
+              class="tile-badge tile-badge-swarm"
+              data-testid="tile-swarm-badge"
+            >
+              SWARM
             </span>
           )}
           {entry.editor && (
@@ -1265,6 +1281,9 @@ function TerminalTile(props: TerminalTileProps) {
                 toolbarActive={toolbarActive}
               />
             );
+          }
+          if (swarm) {
+            return <SwarmTileBody hooks={swarm.hooks} />;
           }
           if (editor) {
             return (

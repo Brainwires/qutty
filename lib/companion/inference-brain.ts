@@ -39,7 +39,7 @@ import {
 import { CommunicationHub, FileLockManager } from "@rullama/agent";
 import { type AgentRuntime, runAgentLoop } from "@rullama/inference/runtime";
 import type { BrainAdapter, BrainSink } from "./brain.ts";
-import { COMPANION_SYSTEM_PROMPT } from "./brain.ts";
+import { COMPANION_SYSTEM_PROMPT, companionSystemPrompt } from "./brain.ts";
 
 /** A hub tool as `tools/list` describes it. */
 export interface CompanionToolDef {
@@ -65,6 +65,8 @@ export interface InferenceBrainOptions {
   tools: CompanionTools;
   /** Checked on start (the server answers, the model exists); throws a reason a user can act on. */
   check?(): Promise<void>;
+  /** Companion name used when `systemPrompt` is omitted. */
+  name?: string;
   /** The system prompt ({@linkcode COMPANION_SYSTEM_PROMPT}). */
   systemPrompt?: string;
   /** Model calls per turn (default 12). */
@@ -275,7 +277,10 @@ export class InferenceBrain implements BrainAdapter {
     const options = new ChatOptions({
       ...(t === undefined ? {} : { temperature: t }),
       max_tokens: this.#opts.maxTokens ?? 1024,
-      system: this.#opts.systemPrompt ?? COMPANION_SYSTEM_PROMPT,
+      system: this.#opts.systemPrompt ??
+        (this.#opts.name
+          ? companionSystemPrompt(this.#opts.name)
+          : COMPANION_SYSTEM_PROMPT),
       signal,
     });
     const add = (m: Message) => {

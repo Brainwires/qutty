@@ -27,7 +27,13 @@ import {
   BUILTIN_LOOK_ID,
   type BuiltinLookId,
 } from "../../lib/companion/looks.ts";
+import {
+  defaultAppearanceForLook,
+  type HumanAppearance,
+  isHumanLookId,
+} from "../../lib/companion/human-faces.ts";
 import { LookBody, LookDefs } from "./look-bodies.tsx";
+import { HumanFace } from "./human-face.tsx";
 
 /** One face: the brows, the eyes' shape and pupils, the mouth, and any extras. */
 export interface Face {
@@ -463,6 +469,22 @@ export interface CompanionFaceProps {
    * (app/companion/look-bodies.tsx). The face itself is the same on every look.
    */
   readonly builtin?: BuiltinLookId;
+  /** Optional look id (`"human-01"`..`"human-25"`, mascot id, or custom look id). */
+  readonly look?: string | { readonly id: string };
+  /** Alias for string `look` id (e.g. `"human-01"`..`"human-25"`). */
+  readonly lookId?: string;
+  /** Optional parametric human appearance; when set (or when `look` is a human id), renders HumanFace. */
+  readonly appearance?: HumanAppearance;
+  /** Alias for `level` (lip-sync step while speaking or mic level while listening). */
+  readonly talkLevel?: number;
+  /** Alias for `expression` (idle micro-expression). */
+  readonly expr?: MicroExpression | "delighted";
+  /** Optional explicit width in px (used for HumanFace thumbnails & avatars). */
+  readonly size?: number;
+  /** Compact thumbnail mode (forwarded to HumanFace). */
+  readonly mini?: boolean;
+  /** Optional extra CSS class names (forwarded to HumanFace). */
+  readonly className?: string;
 }
 
 /** The mouth to draw: the lip-sync shape while speaking, else the mood's. */
@@ -500,27 +522,61 @@ export function CompanionFace(
     mood,
     voice,
     level = 0,
+    talkLevel,
     lively,
     expression,
+    expr,
     hot,
     asleep,
     stretching,
     builtin = BUILTIN_LOOK_ID,
+    look,
+    lookId,
+    appearance,
+    size,
+    mini,
+    className,
   }: CompanionFaceProps,
 ) {
+  const resolvedLookId = typeof look === "string" ? look : (lookId ?? look?.id);
+  if (
+    appearance !== undefined ||
+    (resolvedLookId !== undefined && isHumanLookId(resolvedLookId))
+  ) {
+    return (
+      <HumanFace
+        appearance={appearance ?? defaultAppearanceForLook(resolvedLookId)}
+        mood={mood}
+        state={state}
+        voice={voice}
+        talkLevel={talkLevel ?? level}
+        expr={expr ?? expression}
+        lively={lively}
+        hot={hot}
+        asleep={asleep}
+        stretching={stretching}
+        size={size}
+        mini={mini}
+        label={label}
+        className={className}
+      />
+    );
+  }
   const current = mood ?? "neutral";
   const isHot = hot === true && current === "neutral";
   const face = isHot ? HOT_FACE : FACES[current];
-  const mouth = mouthFor(face, voice, level);
-  const listen = voice === "listening" ? Math.min(1, level / LEVEL_STEPS) : 0;
+  const mouth = mouthFor(face, voice, talkLevel ?? level);
+  const listen = voice === "listening"
+    ? Math.min(1, (talkLevel ?? level) / LEVEL_STEPS)
+    : 0;
   return (
     <svg
-      class="companion-avatar"
+      class={className ? `companion-avatar ${className}` : "companion-avatar"}
       data-state={state}
       data-mood={isHot ? "hot" : current}
       data-voice={voice}
       data-lively={lively ? "" : undefined}
-      data-expr={expression}
+      data-expr={expr ?? expression}
       data-asleep={asleep && current === "sleepy" ? "" : undefined}
       data-stretch={stretching ? "" : undefined}
       data-look-id={builtin}

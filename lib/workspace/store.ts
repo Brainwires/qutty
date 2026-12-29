@@ -368,6 +368,8 @@ export interface TerminalEntry extends TileSignals {
   playground?: PlaygroundTile;
   /** Set for a built-in DAP Debugger tile (app/debug-tile.tsx), no PTY. */
   debug?: DebugTile;
+  /** Set for a built-in Companion Swarm Command Center tile (app/companion/swarm-tile.tsx), no PTY. */
+  swarm?: boolean;
   /** The tile group it is in (its id; lib/workspace/groups.ts); absent: none. */
   group?: string;
   /** Pinned in the tab bar: kept at the front and protected from bulk close actions. */
@@ -587,6 +589,8 @@ export type WorkspaceAction =
     playground?: PlaygroundTile;
     /** A built-in DAP Debugger tile (no PTY). */
     debug?: DebugTile;
+    /** A built-in Companion Swarm Command Center tile (no PTY). */
+    swarm?: boolean;
     /** Join this tile group (a link opened from a grouped web tile). */
     group?: string;
     /** Go right after this tile in the tile order (absent: last). */
@@ -1162,7 +1166,8 @@ export function isShellTile(t: TerminalEntry): boolean {
     !t.containers &&
     !t.jupyter &&
     !t.playground &&
-    !t.debug;
+    !t.debug &&
+    !t.swarm;
 }
 
 /** Number of currently running (non-exited) shell tiles in the window. */
@@ -1619,6 +1624,13 @@ function reduceCore(
           playground
         ? undefined
         : sanitizeDebugTile(action.debug);
+      const swarm = web || chat || scm || rmd || vnc || rdp || fleet ||
+          editor || denext || tests || api || db || containers || jupyter ||
+          playground || debug
+        ? undefined
+        : action.swarm === true
+        ? true
+        : undefined;
       const entry: TerminalEntry = {
         id: action.id,
         title: action.title ?? action.ssh?.label ?? action.agent?.name ??
@@ -1654,6 +1666,8 @@ function reduceCore(
             ? playgroundTitle(playground)
             : debug
             ? debugTitle(debug)
+            : swarm
+            ? "Companion Swarm"
             : "shell"),
         createdAt: action.now,
         lastUsedAt: action.now,
@@ -1679,6 +1693,7 @@ function reduceCore(
         ...(jupyter ? { jupyter } : {}),
         ...(playground ? { playground } : {}),
         ...(debug ? { debug } : {}),
+        ...(swarm ? { swarm: true } : {}),
       };
       // Placement: explicit `after` wins (e.g. a web link opened beside its tile); otherwise follow
       // Settings → Tiles → New tabs open at (`left`, `after-current`, or `right`).

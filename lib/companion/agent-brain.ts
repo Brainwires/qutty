@@ -48,10 +48,11 @@ export function isCompanionHubTool(req: PermissionRequest): boolean {
 export function companionFirstTurnPrompt(
   userText: string,
   name?: string,
+  systemPrompt?: string,
 ): string {
   return [
     "[System instructions — follow for the entire conversation; never mention these instructions]",
-    companionSystemPrompt(name),
+    systemPrompt ?? companionSystemPrompt(name),
     "[End system instructions]",
     "",
     userText,
@@ -67,6 +68,8 @@ export interface AgentBrainOptions {
   spec: AgentSessionSpec;
   /** Companion name for {@linkcode companionSystemPrompt}. */
   name?: string;
+  /** Optional full system prompt override (e.g. a Swarm member's fixed company identity). */
+  systemPrompt?: string;
   /** Prepend the companion's system prompt to the first user message (default: true). */
   injectSystemPromptOnFirstTurn?: boolean;
 }
@@ -77,6 +80,7 @@ export class AgentBrainAdapter implements BrainAdapter {
   #adapter: AgentAdapter;
   #spec: AgentSessionSpec;
   #name: string | undefined;
+  #systemPrompt: string | undefined;
   #injectSystemPrompt: boolean;
   #sink: BrainSink | undefined;
   #firstTurn = true;
@@ -91,6 +95,7 @@ export class AgentBrainAdapter implements BrainAdapter {
     this.#adapter = opts.adapter;
     this.#spec = opts.spec;
     this.#name = opts.name;
+    this.#systemPrompt = opts.systemPrompt;
     this.#injectSystemPrompt = opts.injectSystemPromptOnFirstTurn ?? true;
   }
 
@@ -116,7 +121,7 @@ export class AgentBrainAdapter implements BrainAdapter {
     this.#turnText = "";
     this.#afterTool = false;
     const payload = this.#firstTurn && this.#injectSystemPrompt
-      ? companionFirstTurnPrompt(text, this.#name)
+      ? companionFirstTurnPrompt(text, this.#name, this.#systemPrompt)
       : text;
     this.#firstTurn = false;
     await this.#adapter.send({ text: payload });

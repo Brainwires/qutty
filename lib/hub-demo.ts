@@ -72,6 +72,26 @@ import { AuditLog } from "./companion/audit.ts";
 import { parseSayRequest } from "./companion/messages.ts";
 import { parseSayArgs } from "./companion/say-args.ts";
 import type { CompanionUpdate, SayEvent } from "./companion/protocol.ts";
+import {
+  DEFAULT_SWARM_CONFIG,
+  dismissSwarmMember,
+  hireSwarmMember,
+  type HireSwarmMemberInput,
+  resolveSwarmTarget,
+  sanitizeSwarmConfig,
+  setLeaderRosterConsent,
+  setSwarmLeader,
+  type SwarmAuditEvent,
+  type SwarmConfig,
+  type SwarmEvent,
+  type SwarmMember,
+  type SwarmMemberRuntimeState,
+  type SwarmMessage,
+  type SwarmRosterCaller,
+  type SwarmSnapshot,
+  updateSwarmMember,
+} from "./companion/swarm.ts";
+import { instantiateSwarmTemplate } from "./companion/swarm-templates.ts";
 
 /** Where the demo hub's events go (the demo backend's fan-outs to the page). */
 export interface DemoHubEmit {
@@ -82,6 +102,7 @@ export interface DemoHubEmit {
   companion(update: CompanionUpdate): void;
   say(say: SayEvent): void;
   control(request: { requestId: string; command: ControlCommand }): void;
+  swarm?(event: SwarmEvent): void;
 }
 
 /** A message one demo tile queued for another. */
@@ -249,6 +270,439 @@ export function createDemoHub(
       }),
   });
   const says = new Map<string, (action: string | null) => void>();
+
+  // --- Demo Companion Swarm engine (mixed harnesses + real Leader/consent enforcement) ---------
+  let swarmConfig: SwarmConfig = { ...DEFAULT_SWARM_CONFIG, members: [] };
+  const swarmRuntime = new Map<string, SwarmMemberRuntimeState>();
+  const swarmMessages: SwarmMessage[] = [];
+  const swarmAudit: SwarmAuditEvent[] = [];
+  const swarmTimers = new Set<ReturnType<typeof setTimeout>>();
+  let swarmSeq = 0;
+
+  const scheduleSwarm = (fn: () => void, ms: number): void => {
+    const t = setTimeout(() => {
+      swarmTimers.delete(t);
+      fn();
+    }, ms);
+    swarmTimers.add(t);
+  };
+
+  const emitSwarm = (ev: SwarmEvent) => emit.swarm?.(ev);
+
+  const ensureDemoMemberStates = () => {
+    const live = new Set(swarmConfig.members.map((m) => m.id));
+    for (const id of [...swarmRuntime.keys()]) {
+      if (!live.has(id)) swarmRuntime.delete(id);
+    }
+    for (const m of swarmConfig.members) {
+      if (!swarmRuntime.has(m.id)) {
+        swarmRuntime.set(m.id, {
+          memberId: m.id,
+          status: swarmConfig.enabled && m.status === "active"
+            ? "idle"
+            : "offline",
+          unreadCount: 0,
+        });
+      }
+    }
+  };
+
+  const getSwarmSnapshot = (): SwarmSnapshot => {
+    ensureDemoMemberStates();
+    const rt: Record<string, SwarmMemberRuntimeState> = {};
+    for (const m of swarmConfig.members) {
+      rt[m.id] = {
+        ...(swarmRuntime.get(m.id) ?? {
+          memberId: m.id,
+          status: "offline",
+          unreadCount: 0,
+        }),
+      };
+    }
+    return {
+      config: structuredClone(swarmConfig),
+      runtime: rt,
+      messages: [...swarmMessages],
+      audit: [...swarmAudit],
+    };
+  };
+
+  const pushSwarmMessage = (
+    msg: Omit<SwarmMessage, "id" | "at">,
+  ): SwarmMessage => {
+    const full: SwarmMessage = {
+      ...msg,
+      id: `demo-smsg-${Date.now()}-${++swarmSeq}`,
+      at: Date.now(),
+    };
+    swarmMessages.push(full);
+    if (swarmMessages.length > 200) {
+      swarmMessages.splice(0, swarmMessages.length - 200);
+    }
+    emitSwarm({ kind: "message", message: full });
+    return full;
+  };
+
+  const pushSwarmAudit = (ev: SwarmAuditEvent): void => {
+    swarmAudit.push(ev);
+    if (swarmAudit.length > 200) {
+      swarmAudit.splice(0, swarmAudit.length - 200);
+    }
+    emitSwarm({ kind: "audit", event: ev });
+  };
+
+  const setDemoMemberState = (
+    memberId: string,
+    patch: Partial<Omit<SwarmMemberRuntimeState, "memberId">>,
+    extra?: {
+      text?: string;
+      done?: boolean;
+      isError?: boolean;
+      mood?: string;
+    },
+  ) => {
+    const prev = swarmRuntime.get(memberId) ?? {
+      memberId,
+      status: "idle" as const,
+      unreadCount: 0,
+    };
+    const next: SwarmMemberRuntimeState = { ...prev, ...patch, memberId };
+    swarmRuntime.set(memberId, next);
+    emitSwarm({
+      kind: "member-update",
+      memberId,
+      state: next,
+      ...(extra ?? {}),
+    });
+  };
+
+  /** Find another active colleague mentioned in `text` so the demo simulates cross-harness sync. */
+  const findMentionedColleague = (
+    sender: SwarmMember,
+    text: string,
+  ): SwarmMember | undefined => {
+    const lower = text.toLowerCase();
+    return swarmConfig.members.find((m) =>
+      m.id !== sender.id &&
+      m.status === "active" &&
+      (lower.includes(m.name.toLowerCase()) ||
+        (m.roleTitle.length >= 3 &&
+          lower.includes(m.roleTitle.toLowerCase())))
+    );
+  };
+
+  const simulateDemoTurn = (member: SwarmMember, text: string): number => {
+    const turn = ++swarmSeq;
+    setDemoMemberState(member.id, { status: "thinking" }, { done: false });
+    const colleague = findMentionedColleague(member, text);
+    if (colleague) {
+      // Simulate direct cross-harness inter-companion coordination on the live Swarm Feed.
+      pushSwarmMessage({
+        fromId: member.id,
+        fromName: member.name,
+        fromRole: member.roleTitle,
+        fromEngine: member.engine,
+        toId: colleague.id,
+        toName: colleague.name,
+        kind: "direct",
+        text:
+          `Checking in from ${member.roleTitle} (${member.engine}): ${text}`,
+      });
+      setDemoMemberState(colleague.id, { status: "thinking" }, { done: false });
+      scheduleSwarm(() => {
+        const peerReply =
+          `Confirmed from ${colleague.name} (${colleague.roleTitle} on ${colleague.engine}) — aligned and ready.`;
+        pushSwarmMessage({
+          fromId: colleague.id,
+          fromName: colleague.name,
+          fromRole: colleague.roleTitle,
+          fromEngine: colleague.engine,
+          toId: member.id,
+          toName: member.name,
+          kind: "direct",
+          text: peerReply,
+        });
+        setDemoMemberState(
+          colleague.id,
+          { status: "idle", lastText: peerReply, mood: "success" },
+          { text: peerReply, done: true, mood: "success" },
+        );
+        const reply =
+          `As ${member.roleTitle} (${member.engine}), I checked directly with ${colleague.name} (${colleague.roleTitle}, ${colleague.engine}) and we're aligned on "${text}".`;
+        pushSwarmMessage({
+          fromId: member.id,
+          fromName: member.name,
+          fromRole: member.roleTitle,
+          fromEngine: member.engine,
+          toId: "user",
+          toName: "User",
+          kind: "chat",
+          text: reply,
+        });
+        setDemoMemberState(
+          member.id,
+          { status: "idle", lastText: reply, mood: "success" },
+          { text: reply, done: true, mood: "success" },
+        );
+      }, 20);
+      return turn;
+    }
+
+    scheduleSwarm(() => {
+      const reply =
+        `${member.name} (${member.roleTitle} · ${member.engine}) at ${swarmConfig.companyName}: on it — "${text}".`;
+      pushSwarmMessage({
+        fromId: member.id,
+        fromName: member.name,
+        fromRole: member.roleTitle,
+        fromEngine: member.engine,
+        toId: "user",
+        toName: "User",
+        kind: "chat",
+        text: reply,
+      });
+      setDemoMemberState(
+        member.id,
+        { status: "idle", lastText: reply },
+        { text: reply, done: true },
+      );
+    }, 15);
+    return turn;
+  };
+
+  const swarm = {
+    snapshot: (): Promise<SwarmSnapshot> => Promise.resolve(getSwarmSnapshot()),
+    configure: (raw: Partial<SwarmConfig>): Promise<SwarmSnapshot> => {
+      swarmConfig = sanitizeSwarmConfig({
+        ...swarmConfig,
+        ...raw,
+        version: 1,
+      });
+      ensureDemoMemberStates();
+      for (const m of swarmConfig.members) {
+        swarmRuntime.set(m.id, {
+          ...(swarmRuntime.get(m.id) ?? {
+            memberId: m.id,
+            status: "offline",
+            unreadCount: 0,
+          }),
+          status: swarmConfig.enabled && m.status === "active"
+            ? "idle"
+            : "offline",
+        });
+      }
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve(snap);
+    },
+    applyTemplate: (
+      templateId: string,
+      opts?: { companyName?: string; enableLeader?: boolean },
+    ): Promise<SwarmSnapshot> => {
+      swarmConfig = instantiateSwarmTemplate(templateId, opts);
+      swarmRuntime.clear();
+      ensureDemoMemberStates();
+      pushSwarmAudit({
+        id: `demo-audit-${Date.now()}-${++swarmSeq}`,
+        at: Date.now(),
+        actor: "user",
+        actorName: "User",
+        action: "apply-template",
+        reason: `Applied template "${templateId}" (${swarmConfig.companyName})`,
+        allowed: true,
+      });
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve(snap);
+    },
+    send: (
+      memberIdOrQuery: string,
+      text: string,
+      _via: "chat" | "voice" = "chat",
+    ): Promise<{ turn: number; memberId: string }> => {
+      const clean = text.trim();
+      if (!clean) return Promise.reject(new Error("message text is empty"));
+      const member = resolveSwarmTarget(swarmConfig, memberIdOrQuery);
+      if (!member) {
+        return Promise.reject(
+          new Error(`No swarm companion matching "${memberIdOrQuery}".`),
+        );
+      }
+      if (!swarmConfig.enabled) {
+        swarmConfig = sanitizeSwarmConfig({ ...swarmConfig, enabled: true });
+      }
+      if (member.status === "paused") {
+        return Promise.reject(
+          new Error(`${member.name} (${member.roleTitle}) is paused.`),
+        );
+      }
+      pushSwarmMessage({
+        fromId: "user",
+        fromName: "User",
+        fromRole: "User",
+        fromEngine: "user",
+        toId: member.id,
+        toName: member.name,
+        kind: "chat",
+        text: clean,
+      });
+      const turn = simulateDemoTurn(member, clean);
+      return Promise.resolve({ turn, memberId: member.id });
+    },
+    broadcast: (
+      text: string,
+      department?: string,
+    ): Promise<{ count: number; memberIds: string[] }> => {
+      const clean = text.trim();
+      if (!clean) return Promise.reject(new Error("broadcast text is empty"));
+      if (!swarmConfig.enabled) {
+        swarmConfig = sanitizeSwarmConfig({ ...swarmConfig, enabled: true });
+      }
+      const dept = department?.trim().toLowerCase();
+      const targets = swarmConfig.members.filter((m) =>
+        m.status === "active" &&
+        (!dept || m.department.toLowerCase() === dept)
+      );
+      if (targets.length === 0) {
+        return Promise.reject(
+          new Error(
+            dept
+              ? `No active companions in department "${department}".`
+              : "No active companions in the swarm.",
+          ),
+        );
+      }
+      pushSwarmMessage({
+        fromId: "user",
+        fromName: "User",
+        fromRole: "User",
+        fromEngine: "user",
+        toId: "all",
+        toName: department?.trim()
+          ? `${department.trim()} Department`
+          : "All Companions",
+        kind: "broadcast",
+        text: clean,
+      });
+      for (const m of targets) simulateDemoTurn(m, clean);
+      return Promise.resolve({
+        count: targets.length,
+        memberIds: targets.map((m) => m.id),
+      });
+    },
+    hire: (
+      input: HireSwarmMemberInput,
+      caller: SwarmRosterCaller = { kind: "user" },
+    ): Promise<{
+      ok: boolean;
+      member?: SwarmMember;
+      error?: string;
+      code?: string;
+      snapshot: SwarmSnapshot;
+    }> => {
+      const res = hireSwarmMember(swarmConfig, input, caller);
+      pushSwarmAudit(res.audit);
+      if (!res.ok) {
+        return Promise.resolve({
+          ok: false,
+          code: res.code,
+          error: res.error,
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      swarmConfig = res.config;
+      ensureDemoMemberStates();
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve({ ok: true, member: res.member, snapshot: snap });
+    },
+    dismiss: (
+      target: string,
+      reason?: string,
+      caller: SwarmRosterCaller = { kind: "user" },
+    ): Promise<{
+      ok: boolean;
+      dismissed?: SwarmMember;
+      error?: string;
+      code?: string;
+      snapshot: SwarmSnapshot;
+    }> => {
+      const res = dismissSwarmMember(swarmConfig, target, caller, reason);
+      pushSwarmAudit(res.audit);
+      if (!res.ok) {
+        return Promise.resolve({
+          ok: false,
+          code: res.code,
+          error: res.error,
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      swarmConfig = res.config;
+      ensureDemoMemberStates();
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve({
+        ok: true,
+        dismissed: res.dismissed,
+        snapshot: snap,
+      });
+    },
+    updateMember: (
+      memberId: string,
+      patch: Partial<Omit<SwarmMember, "id" | "createdAt" | "createdBy">>,
+    ): Promise<SwarmSnapshot> => {
+      swarmConfig = updateSwarmMember(swarmConfig, memberId, patch);
+      ensureDemoMemberStates();
+      const m = swarmConfig.members.find((x) => x.id === memberId);
+      if (m) {
+        pushSwarmAudit({
+          id: `demo-audit-${Date.now()}-${++swarmSeq}`,
+          at: Date.now(),
+          actor: "user",
+          actorName: "User",
+          action: "update-member",
+          targetId: m.id,
+          targetName: m.name,
+          roleTitle: m.roleTitle,
+          allowed: true,
+        });
+        setDemoMemberState(m.id, {
+          status: swarmConfig.enabled && m.status === "active"
+            ? "idle"
+            : "offline",
+        });
+      }
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve(snap);
+    },
+    setLeader: (
+      leaderId: string | null,
+      allowRosterManagement = false,
+    ): Promise<SwarmSnapshot> => {
+      const { config, audit: ev } = setSwarmLeader(
+        swarmConfig,
+        leaderId,
+        allowRosterManagement,
+      );
+      pushSwarmAudit(ev);
+      if (ev.allowed) swarmConfig = config;
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve(snap);
+    },
+    setConsent: (allowed: boolean): Promise<SwarmSnapshot> => {
+      const { config, audit: ev } = setLeaderRosterConsent(
+        swarmConfig,
+        allowed,
+      );
+      pushSwarmAudit(ev);
+      swarmConfig = config;
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve(snap);
+    },
+  };
 
   /** Queue `text` from `fromName` for the tile `to` names; its name, or `undefined`. */
   const deliverTo = (
@@ -507,6 +961,8 @@ export function createDemoHub(
         return Promise.resolve(done !== undefined);
       },
     },
+    /** Companion Swarm page half (matching `desktop/hub.ts` `swarm*` methods). */
+    swarm,
     /** Hand tile `id` its queued messages (its unread count drops to 0). */
     take(id: string): DemoMessage[] {
       const inbox = inboxes.get(id) ?? [];
@@ -518,6 +974,8 @@ export function createDemoHub(
     dispose(): void {
       clearTimeout(pendingTiles);
       pendingTiles = undefined;
+      for (const t of swarmTimers) clearTimeout(t);
+      swarmTimers.clear();
       runtime.stop();
     },
   };

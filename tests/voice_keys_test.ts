@@ -19,6 +19,7 @@ Deno.test("voice extension: keys go to its own store; the page learns only wheth
   assertEquals(await m.keyStatus.handler(), {
     deepgram: false,
     elevenlabs: false,
+    openai: false,
   });
   // Without a key, a cloud engine is refused before the library or the microphone is reached.
   await assertRejects(
@@ -37,6 +38,7 @@ Deno.test("voice extension: keys go to its own store; the page learns only wheth
   assertEquals(await m.keyStatus.handler(), {
     deepgram: true,
     elevenlabs: false,
+    openai: false,
   });
   // A malformed key is refused with a message the page can show; the saved one stays.
   await assertRejects(
@@ -51,12 +53,14 @@ Deno.test("voice extension: keys go to its own store; the page learns only wheth
   assertEquals(await m.keyStatus.handler(), {
     deepgram: false,
     elevenlabs: false,
+    openai: false,
   });
 });
 
 Deno.test("voice extension: the key methods take only a known service; a capture takes no key", () => {
   const { ok, bad } = schemaTesters(voice);
-  bad("keySet", { service: "openai", key: "k" }, ["service"]);
+  bad("keySet", { service: "unknown", key: "k" }, ["service"]);
+  ok("keySet", { service: "openai", key: "k" });
   bad("keySet", { service: "deepgram" }, ["key"]);
   ok("keySet", { service: "elevenlabs", key: "k" });
   bad("keyClear", {}, ["service"]);

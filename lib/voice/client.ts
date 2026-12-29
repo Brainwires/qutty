@@ -44,11 +44,12 @@ export const KOKORO_BYTES = KOKORO_FILES.reduce((n, f) => n + f.sizeBytes, 0);
 export type CaptureEngine = "local" | "deepgram" | "elevenlabs";
 
 /** The cloud services an API key can be kept for. */
-export type CloudService = "deepgram" | "elevenlabs";
+export type CloudService = "deepgram" | "elevenlabs" | "openai";
 /** Every cloud service. */
 export const CLOUD_SERVICES: readonly CloudService[] = [
   "deepgram",
   "elevenlabs",
+  "openai",
 ];
 
 /** The secure-store key of a service's API key (in the voice extension's own namespace). */
@@ -87,6 +88,8 @@ export interface VoiceBackend {
   sttCancel(): Promise<void>;
   /** Cloud speech (Deepgram Aura) played here; settles when it has been said or stopped. */
   speak(text: string, opts: { model?: string }): Promise<void>;
+  /** Cloud speech (OpenAI TTS) played here; settles when it has been said or stopped. */
+  openaiSpeak(text: string, opts?: OpenAiSpeakOptions): Promise<void>;
   /** Stop whatever this backend is saying (cloud speech and Kokoro). */
   stopSpeaking(): Promise<void>;
   /** Whether Kokoro can speak: the library's speech support and its files. */
@@ -127,6 +130,18 @@ export interface KokoroSpeakOptions {
   volume?: number;
 }
 
+/** How OpenAI TTS says something. */
+export interface OpenAiSpeakOptions {
+  /** Voice id (`nova`, `alloy`, `ash`, `ballad`, `coral`, `echo`, `fable`, `onyx`, `sage`, `shimmer`, `verse`). */
+  voice?: string;
+  /** Model (`gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`). */
+  model?: string;
+  /** 0.25–4.0, 1 is normal. */
+  speed?: number;
+  /** Expressive speaking instructions (supported by `gpt-4o-mini-tts`). */
+  instructions?: string;
+}
+
 /** Subscribers to one of the extension's events, which is listened to once, on first use. */
 function eventFanOut<T>(event: string): (cb: (value: T) => void) => () => void {
   const subs = new Set<(value: T) => void>();
@@ -164,6 +179,14 @@ export function createDesktopVoice(): VoiceBackend {
       voice.speak({
         text,
         ...(opts.model ? { model: opts.model } : {}),
+      }, { timeoutMs: false }),
+    openaiSpeak: (text, opts = {}) =>
+      voice.openaiSpeak({
+        text,
+        ...(opts.voice ? { voice: opts.voice } : {}),
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.speed !== undefined ? { speed: opts.speed } : {}),
+        ...(opts.instructions ? { instructions: opts.instructions } : {}),
       }, { timeoutMs: false }),
     stopSpeaking: () => voice.speakStop({}),
     kokoroStatus: () => voice.kokoroStatus({}),
@@ -298,6 +321,8 @@ export function createDemoVoice(
       return Promise.resolve();
     },
     speak: () => Promise.reject(new Error("cloud voices need the desktop app")),
+    openaiSpeak: () =>
+      Promise.reject(new Error("cloud voices need the desktop app")),
     stopSpeaking: () => Promise.resolve(),
     // The demo has no native library: Kokoro is never there, and the OS voice speaks.
     kokoroStatus: () =>

@@ -1,0 +1,1080 @@
+// Multi-companion Swarm runtime host (desktop/hub.ts mounts one).
+//
+// Each active SwarmMember runs as an independent, lazily-started CompanionRuntime backed by its
+// own chosen AI harness (`claude`, `codex`, `antigravity`, `gemini`, `opencode`, `goose`,
+// `ollama`, or `anthropic`) using the user's own CLI logins / credentials, bound to a dedicated
+// Hub socket/token whose identity is `{ role: "companion", companionId: member.id }`.
+//
+// Because identity is bound by socket/token on the Hub server, cross-harness MCP calls
+// (`swarm_list`, `swarm_message`, `swarm_broadcast`, `swarm_read_inbox`, `swarm_delegate`,
+// `swarm_hire`, `swarm_dismiss`) cannot spoof sender identity, and Leader-only roster mutations
+// strictly enforce the single-Leader + explicit-user-consent invariants from lib/companion/swarm.ts.
+
+import { ensureDir, writeFileAtomic } from "./libc.ts";
+import { chmodPath, unlinkPath } from "./hub-socket.ts";
+import { joinLike } from "../lib/os-path.ts";
+import { appendAudit, companionSocketDir } from "./companion.ts";
+import {
+  anthropicCompanionBrain,
+  ClaudeCodeBrain,
+  harnessCompanionBrain,
+  ollamaCompanionBrain,
+} from "./companion-brain.ts";
+import { ANTHROPIC_MODELS } from "../lib/companion/anthropic-provider.ts";
+import {
+  type BrainAdapter,
+  companionMcpConfig,
+} from "../lib/companion/brain.ts";
+import {
+  type CompanionMailbox,
+  CompanionRuntime,
+} from "../lib/companion/runtime.ts";
+import type { CompanionTools } from "../lib/companion/inference-brain.ts";
+import {
+  type BrainEngine,
+  isHarnessBrainEngine,
+} from "../lib/companion/settings.ts";
+import type { CompanionUpdate } from "../lib/companion/protocol.ts";
+import {
+  buildWakeTargetsFromSwarm,
+  DEFAULT_SWARM_CONFIG,
+  dismissSwarmMember,
+  hireSwarmMember,
+  type HireSwarmMemberInput,
+  resolveSwarmTarget,
+  sanitizeSwarmConfig,
+  setLeaderRosterConsent,
+  setSwarmLeader,
+  type SwarmAuditEvent,
+  type SwarmConfig,
+  type SwarmEvent,
+  type SwarmMember,
+  type SwarmMemberRuntimeState,
+  type SwarmMessage,
+  swarmPeerId,
+  type SwarmSnapshot,
+  type SwarmWakeTarget,
+  updateSwarmMember,
+} from "../lib/companion/swarm.ts";
+import { instantiateSwarmTemplate } from "../lib/companion/swarm-templates.ts";
+import { buildSwarmSystemPrompt } from "../lib/companion/swarm-prompt.ts";
+import type {
+  HubCore,
+  SwarmHubBridge,
+  SwarmPeerInfo,
+} from "../lib/hub/core.ts";
+import type { Mailboxes } from "../lib/hub/mailbox.ts";
+import { readWakeConfig, writeWakeConfig } from "./wake-daemon.ts";
+
+const encoder = new TextEncoder();
+
+export const SWARM_CONFIG_FILE = "swarm-config.json";
+export const SWARM_AUDIT_FILE = "swarm-audit.jsonl";
+const MAX_MESSAGES = 200;
+const MAX_AUDIT = 200;
+
+function randomToken(bytes = 12): string {
+  return [...crypto.getRandomValues(new Uint8Array(bytes))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function safeFileSlug(memberId: string): string {
+  return memberId.replace(/[^a-z0-9-]/gi, "").slice(0, 24) || "member";
+}
+
+function adapterLabel(engine: BrainEngine, model: string | undefined): string {
+  switch (engine) {
+    case "ollama":
+      return `Ollama (${model || "no model"})`;
+    case "anthropic": {
+      const id =
+        ANTHROPIC_MODELS[(model ?? "") as keyof typeof ANTHROPIC_MODELS];
+      return `Anthropic API (${id ?? ANTHROPIC_MODELS[""]})`;
+    }
+    case "antigravity":
+      return model ? `Antigravity (${model})` : "Antigravity";
+    case "gemini":
+      return model ? `Gemini CLI (${model})` : "Gemini CLI";
+    case "codex":
+      return model ? `Codex (${model})` : "Codex";
+    case "opencode":
+      return model ? `OpenCode (${model})` : "OpenCode";
+    case "goose":
+      return model ? `Goose (${model})` : "Goose";
+    default:
+      return model ? `Claude Code (${model})` : "Claude Code";
+  }
+}
+
+/** Scope a member's CompanionRuntime exclusively to `companion:<memberId>` in `mailboxes`. */
+function scopedMailbox(
+  mailboxes: Mailboxes,
+  peerId: string,
+): CompanionMailbox {
+  return {
+    unread: () => mailboxes.unread(peerId),
+    take: (_owner, state) => mailboxes.take(peerId, state),
+    requeue: (_owner, ids) => mailboxes.requeue(peerId, ids),
+  };
+}
+
+/** Map CompanionRuntime's BrainState into SwarmMemberRuntimeState["status"]. */
+function mapBrainState(
+  state: "stopped" | "starting" | "ready" | "thinking" | "error",
+): SwarmMemberRuntimeState["status"] {
+  switch (state) {
+    case "starting":
+      return "starting";
+    case "ready":
+      return "idle";
+    case "thinking":
+      return "thinking";
+    case "error":
+      return "error";
+    default:
+      return "offline";
+  }
+}
+
+/** Configuration passed to a custom `createBrain` factory (used by tests or overrides). */
+export interface SwarmBrainConfig {
+  member: SwarmMember;
+  config: SwarmConfig;
+  systemPrompt: string;
+  mcpConfig: string;
+  mcpEnv: Record<string, string>;
+}
+
+export interface SwarmHostOptions {
+  core: HubCore;
+  /** Per-process socket folder (`<socketDir>/companion/swarm-*.sock`). */
+  socketDir: string;
+  /** Path to the `qutty-mcp` shim executable. */
+  mcpShim: string;
+  /** `~/.qutty` folder (brains work in `~/.qutty/companion`). */
+  quttyDir: string;
+  /** Persistence directory (`swarm-config.json`, `swarm-audit.jsonl`); omit for memory-only. */
+  appSupportDir?: string;
+  /** Emit incremental `SwarmEvent`s to all subscribed workspace windows. */
+  emit: (event: SwarmEvent) => void;
+  /**
+   * Bind a dedicated listener (Unix) or TCP token (Windows) for `memberId` with Hub identity
+   * `{ role: "companion", companionId: memberId }`. Return custom MCP env (TCP/token) or void
+   * to use `{ QUTTY_SOCK: path }`.
+   */
+  listen(memberId: string, path: string): Record<string, string> | void;
+  /** Release the listener/token created for `memberId`. */
+  unlisten?(memberId: string): void;
+  /** Per-member in-process hub toolbox (for Ollama / Anthropic API brains). */
+  toolsForMember?: (memberId: string) => CompanionTools;
+  /** Anthropic API key reader from the Hub keychain. */
+  anthropicKey?: () => Promise<string | null>;
+  /** Custom brain factory (for unit tests). */
+  createBrain?: (cfg: SwarmBrainConfig) => BrainAdapter;
+  /**
+   * Wake-word config sync hook (defaults to updating `~/.config/qutty/wake-config.json`).
+   * Pass `false` in tests to skip touching the user's real wake-config file.
+   */
+  syncWakeTargets?: ((targets: SwarmWakeTarget[]) => void) | false;
+}
+
+interface MemberHost {
+  memberId: string;
+  peerId: string;
+  socket: string;
+  mcpConfig: string;
+  mcpEnv: Record<string, string>;
+  runtime: CompanionRuntime;
+  /** Fingerprint of member/org settings baked into the current runtime session. */
+  fingerprint: string;
+}
+
+function parseSwarmAuditLines(text: string): SwarmAuditEvent[] {
+  const out: SwarmAuditEvent[] = [];
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    try {
+      const v = JSON.parse(line) as SwarmAuditEvent;
+      if (v && typeof v.id === "string" && typeof v.action === "string") {
+        out.push(v);
+      }
+    } catch { /* ignore malformed lines */ }
+  }
+  return out.slice(-MAX_AUDIT);
+}
+
+/**
+ * Desktop host managing a company of mixed-harness companions, their dedicated Hub endpoints,
+ * persistent org-chart configuration, audit trail, message feed, and wake-word sync.
+ */
+export class SwarmHost {
+  #opts: SwarmHostOptions;
+  #config: SwarmConfig = { ...DEFAULT_SWARM_CONFIG, members: [] };
+  #hosts = new Map<string, MemberHost>();
+  #states = new Map<string, SwarmMemberRuntimeState>();
+  #messages: SwarmMessage[] = [];
+  #audit: SwarmAuditEvent[] = [];
+  #msgSeq = 0;
+  #started = false;
+  #bridge: SwarmHubBridge;
+
+  constructor(opts: SwarmHostOptions) {
+    this.#opts = opts;
+    this.#bridge = this.#buildHubBridge();
+  }
+
+  /** HubCore bridge enabling direct cross-harness MCP tools & Leader-only roster mutations. */
+  hubBridge(): SwarmHubBridge {
+    return this.#bridge;
+  }
+
+  /** Load persisted config & audit log, initialize active member hosts, and sync wake targets. */
+  async start(): Promise<void> {
+    this.#started = true;
+    ensureDir(this.#opts.quttyDir, 0o755);
+    ensureDir(joinLike(this.#opts.quttyDir, "companion"), 0o700);
+    if (this.#opts.appSupportDir) {
+      ensureDir(this.#opts.appSupportDir, 0o700);
+      const cfgPath = joinLike(this.#opts.appSupportDir, SWARM_CONFIG_FILE);
+      const rawCfg = await Deno.readTextFile(cfgPath).catch(() => "");
+      if (rawCfg) {
+        try {
+          this.#config = sanitizeSwarmConfig(JSON.parse(rawCfg));
+        } catch { /* keep default */ }
+      }
+      const auditPath = joinLike(this.#opts.appSupportDir, SWARM_AUDIT_FILE);
+      const rawAudit = await Deno.readTextFile(auditPath).catch(() => "");
+      if (rawAudit) {
+        this.#audit = parseSwarmAuditLines(rawAudit);
+      }
+    }
+    this.#reconcileHosts(false);
+    this.#syncWakeConfig();
+  }
+
+  /** Stop all member runtimes, unlisten sockets/tokens, and remove temporary MCP configs. */
+  stop(): Promise<void> {
+    this.#started = false;
+    for (const id of [...this.#hosts.keys()]) {
+      this.#teardownMemberHost(id, false);
+    }
+    return Promise.resolve();
+  }
+
+  /** Current sanitized config. */
+  config(): SwarmConfig {
+    return structuredClone(this.#config);
+  }
+
+  /** Full state snapshot for UI hydration & incremental synchronization. */
+  snapshot(): SwarmSnapshot {
+    const runtime: Record<string, SwarmMemberRuntimeState> = {};
+    for (const m of this.#config.members) {
+      const peerId = swarmPeerId(m.id);
+      const unreadCount = this.#opts.core.mailboxes.unread(peerId);
+      const cur = this.#states.get(m.id);
+      runtime[m.id] = cur
+        ? { ...cur, unreadCount }
+        : { memberId: m.id, status: "offline", unreadCount };
+    }
+    return {
+      config: structuredClone(this.#config),
+      runtime,
+      messages: [...this.#messages],
+      audit: [...this.#audit],
+    };
+  }
+
+  // --- User-triggered configuration & governance actions ---------------------------------------
+
+  /** Replace or patch the swarm configuration (sanitized, persisted, runtimes synced). */
+  configure(raw: Partial<SwarmConfig> | SwarmConfig): SwarmSnapshot {
+    const prev = this.#config;
+    const merged = sanitizeSwarmConfig({
+      ...this.#config,
+      ...raw,
+      version: 1,
+    });
+    this.#config = merged;
+    this.#persistConfig();
+    const orgChanged = this.#orgMetadataChanged(prev, merged);
+    this.#reconcileHosts(orgChanged);
+    this.#syncWakeConfig();
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return snap;
+  }
+
+  /** Instantiate one of the built-in company org-chart templates (consent starts OFF). */
+  applyTemplate(
+    templateId: string,
+    opts?: { companyName?: string; enableLeader?: boolean },
+  ): SwarmSnapshot {
+    const next = instantiateSwarmTemplate(templateId, opts);
+    this.#config = next;
+    this.#persistConfig();
+    this.#recordAudit({
+      id: `audit-${Date.now()}-${++this.#msgSeq}`,
+      at: Date.now(),
+      actor: "user",
+      actorName: "User",
+      action: "apply-template",
+      reason: `Applied template "${templateId}" (${next.companyName})`,
+      allowed: true,
+    });
+    this.#reconcileHosts(true);
+    this.#syncWakeConfig();
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return snap;
+  }
+
+  /** Send a direct chat or voice message from the user to a specific companion. */
+  send(
+    memberIdOrQuery: string,
+    text: string,
+    via: "chat" | "voice" = "chat",
+  ): { turn: number; memberId: string } {
+    const clean = text.trim();
+    if (!clean) throw new Error("message text is empty");
+    const member = resolveSwarmTarget(this.#config, memberIdOrQuery);
+    if (!member) {
+      throw new Error(`No swarm companion matching "${memberIdOrQuery}".`);
+    }
+    if (!this.#config.enabled) {
+      this.#config = sanitizeSwarmConfig({ ...this.#config, enabled: true });
+      this.#persistConfig();
+      this.#reconcileHosts(false);
+    }
+    if (member.status === "paused") {
+      throw new Error(`${member.name} (${member.roleTitle}) is paused.`);
+    }
+    const host = this.#ensureMemberHost(member);
+    this.#recordMessage({
+      fromId: "user",
+      fromName: "User",
+      fromRole: "User",
+      fromEngine: "user",
+      toId: member.id,
+      toName: member.name,
+      kind: "chat",
+      text: clean,
+    });
+    const turn = host.runtime.userSays(clean, via);
+    return { turn, memberId: member.id };
+  }
+
+  /** Broadcast a message from the user to all active companions (or one department). */
+  broadcast(
+    text: string,
+    department?: string,
+  ): { count: number; memberIds: string[] } {
+    const clean = text.trim();
+    if (!clean) throw new Error("broadcast text is empty");
+    if (!this.#config.enabled) {
+      this.#config = sanitizeSwarmConfig({ ...this.#config, enabled: true });
+      this.#persistConfig();
+      this.#reconcileHosts(false);
+    }
+    const dept = department?.trim().toLowerCase();
+    const targets = this.#config.members.filter((m) =>
+      m.status === "active" &&
+      (!dept || m.department.toLowerCase() === dept)
+    );
+    if (targets.length === 0) {
+      throw new Error(
+        dept
+          ? `No active companions in department "${department}".`
+          : "No active companions in the swarm.",
+      );
+    }
+    this.#recordMessage({
+      fromId: "user",
+      fromName: "User",
+      fromRole: "User",
+      fromEngine: "user",
+      toId: "all",
+      toName: department?.trim()
+        ? `${department.trim()} Department`
+        : "All Companions",
+      kind: "broadcast",
+      text: clean,
+    });
+    for (const member of targets) {
+      const host = this.#ensureMemberHost(member);
+      host.runtime.userSays(clean, "chat");
+    }
+    return { count: targets.length, memberIds: targets.map((m) => m.id) };
+  }
+
+  /** User hires a new companion directly. */
+  hireByUser(
+    input: HireSwarmMemberInput,
+  ): {
+    ok: boolean;
+    member?: SwarmMember;
+    error?: string;
+    code?: string;
+    snapshot: SwarmSnapshot;
+  } {
+    const res = hireSwarmMember(this.#config, input, { kind: "user" });
+    this.#recordAudit(res.audit);
+    if (!res.ok) {
+      return {
+        ok: false,
+        code: res.code,
+        error: res.error,
+        snapshot: this.snapshot(),
+      };
+    }
+    this.#config = res.config;
+    this.#persistConfig();
+    this.#reconcileHosts(true);
+    this.#syncWakeConfig();
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return { ok: true, member: res.member, snapshot: snap };
+  }
+
+  /** User dismisses a companion directly. */
+  dismissByUser(
+    target: string,
+    reason?: string,
+  ): {
+    ok: boolean;
+    dismissed?: SwarmMember;
+    error?: string;
+    code?: string;
+    snapshot: SwarmSnapshot;
+  } {
+    const res = dismissSwarmMember(
+      this.#config,
+      target,
+      { kind: "user" },
+      reason,
+    );
+    this.#recordAudit(res.audit);
+    if (!res.ok) {
+      return {
+        ok: false,
+        code: res.code,
+        error: res.error,
+        snapshot: this.snapshot(),
+      };
+    }
+    this.#teardownMemberHost(res.dismissed.id, true);
+    this.#config = res.config;
+    this.#persistConfig();
+    this.#reconcileHosts(true);
+    this.#syncWakeConfig();
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return { ok: true, dismissed: res.dismissed, snapshot: snap };
+  }
+
+  /** Update a single member's configuration (engine, model, charter, look, voice, status, etc.). */
+  updateMember(
+    memberId: string,
+    patch: Partial<Omit<SwarmMember, "id" | "createdAt" | "createdBy">>,
+  ): SwarmSnapshot {
+    const prev = this.#config;
+    const prevMember = prev.members.find((m) => m.id === memberId);
+    const next = updateSwarmMember(this.#config, memberId, patch);
+    if (next === prev) return this.snapshot();
+    this.#config = next;
+    this.#persistConfig();
+    const nextMember = next.members.find((m) => m.id === memberId);
+    this.#recordAudit({
+      id: `audit-${Date.now()}-${++this.#msgSeq}`,
+      at: Date.now(),
+      actor: "user",
+      actorName: "User",
+      action: "update-member",
+      targetId: memberId,
+      targetName: nextMember?.name ?? prevMember?.name,
+      roleTitle: nextMember?.roleTitle ?? prevMember?.roleTitle,
+      allowed: true,
+    });
+    const orgWide = Boolean(
+      prevMember && nextMember && (
+        prevMember.name !== nextMember.name ||
+        prevMember.roleTitle !== nextMember.roleTitle ||
+        prevMember.department !== nextMember.department ||
+        prevMember.reportsTo !== nextMember.reportsTo ||
+        prevMember.status !== nextMember.status
+      ),
+    );
+    this.#reconcileHosts(orgWide);
+    this.#syncWakeConfig();
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return snap;
+  }
+
+  /** Designate or clear the single Swarm Leader (switching revokes consent unless explicitly passed). */
+  setLeader(
+    leaderId: string | null,
+    allowRosterManagement = false,
+  ): SwarmSnapshot {
+    const { config, audit } = setSwarmLeader(
+      this.#config,
+      leaderId,
+      allowRosterManagement,
+    );
+    this.#recordAudit(audit);
+    if (audit.allowed) {
+      this.#config = config;
+      this.#persistConfig();
+      this.#reconcileHosts(true);
+      this.#syncWakeConfig();
+    }
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return snap;
+  }
+
+  /** Grant or revoke explicit user consent for the designated Leader to hire/dismiss companions. */
+  setConsent(allowed: boolean): SwarmSnapshot {
+    const { config, audit } = setLeaderRosterConsent(this.#config, allowed);
+    this.#recordAudit(audit);
+    this.#config = config;
+    this.#persistConfig();
+    this.#reconcileHosts(true);
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return snap;
+  }
+
+  // --- HubCore bridge --------------------------------------------------------------------------
+
+  #buildHubBridge(): SwarmHubBridge {
+    return {
+      meta: () => ({
+        companyName: this.#config.companyName,
+        enabled: this.#config.enabled,
+        leaderId: this.#config.leaderId,
+        leaderCanManageRoster: this.#config.leaderCanManageRoster,
+      }),
+      list: (): SwarmPeerInfo[] =>
+        this.#config.members.map((m) => {
+          const st = this.#states.get(m.id);
+          const runtimeStatus = st?.status ?? "offline";
+          return {
+            id: m.id,
+            peerId: swarmPeerId(m.id),
+            name: m.name,
+            roleTitle: m.roleTitle,
+            department: m.department,
+            reportsTo: m.reportsTo,
+            isLeader: this.#config.leaderId === m.id,
+            engine: m.engine,
+            ...(m.model ? { model: m.model } : {}),
+            status: m.status,
+            online: this.#config.enabled && m.status === "active" &&
+              runtimeStatus !== "error",
+            runtimeStatus,
+          };
+        }),
+      resolveTarget: (query: string) => {
+        const m = resolveSwarmTarget(this.#config, query);
+        if (!m) return null;
+        return {
+          id: m.id,
+          name: m.name,
+          roleTitle: m.roleTitle,
+          peerId: swarmPeerId(m.id),
+          engine: m.engine,
+          status: m.status,
+        };
+      },
+      onMail: (memberId: string) => {
+        const member = this.#config.members.find((m) => m.id === memberId);
+        if (!member) return;
+        const unreadCount = this.#opts.core.mailboxes.unread(
+          swarmPeerId(member.id),
+        );
+        this.#updateState(member.id, { unreadCount });
+        if (!this.#config.enabled || member.status !== "active") return;
+        const host = this.#ensureMemberHost(member);
+        host.runtime.mailArrived();
+      },
+      recordMessage: (msg) => this.#recordMessage(msg),
+      hire: (callerCompanionId, input) => {
+        if (!callerCompanionId) {
+          const audit: SwarmAuditEvent = {
+            id: `audit-${Date.now()}-${++this.#msgSeq}`,
+            at: Date.now(),
+            actor: "companion",
+            actorName: "Default Companion",
+            action: "hire",
+            targetName: input.name,
+            roleTitle: input.roleTitle,
+            allowed: false,
+            error:
+              "Only the single designated swarm Leader may alter the company roster.",
+          };
+          this.#recordAudit(audit);
+          return Promise.resolve({
+            ok: false,
+            code: "not-leader",
+            error: audit.error,
+          });
+        }
+        const res = hireSwarmMember(this.#config, input, {
+          kind: "companion",
+          companionId: callerCompanionId,
+        });
+        this.#recordAudit(res.audit);
+        if (!res.ok) {
+          return Promise.resolve({
+            ok: false,
+            code: res.code,
+            error: res.error,
+          });
+        }
+        this.#config = res.config;
+        this.#persistConfig();
+        this.#reconcileHosts(true);
+        this.#syncWakeConfig();
+        this.#opts.emit({ kind: "snapshot", snapshot: this.snapshot() });
+        return Promise.resolve({ ok: true, member: res.member });
+      },
+      dismiss: (callerCompanionId, target, reason) => {
+        if (!callerCompanionId) {
+          const audit: SwarmAuditEvent = {
+            id: `audit-${Date.now()}-${++this.#msgSeq}`,
+            at: Date.now(),
+            actor: "companion",
+            actorName: "Default Companion",
+            action: "dismiss",
+            targetName: target,
+            reason,
+            allowed: false,
+            error:
+              "Only the single designated swarm Leader may alter the company roster.",
+          };
+          this.#recordAudit(audit);
+          return Promise.resolve({
+            ok: false,
+            code: "not-leader",
+            error: audit.error,
+          });
+        }
+        const res = dismissSwarmMember(
+          this.#config,
+          target,
+          { kind: "companion", companionId: callerCompanionId },
+          reason,
+        );
+        this.#recordAudit(res.audit);
+        if (!res.ok) {
+          return Promise.resolve({
+            ok: false,
+            code: res.code,
+            error: res.error,
+          });
+        }
+        this.#teardownMemberHost(res.dismissed.id, true);
+        this.#config = res.config;
+        this.#persistConfig();
+        this.#reconcileHosts(true);
+        this.#syncWakeConfig();
+        this.#opts.emit({ kind: "snapshot", snapshot: this.snapshot() });
+        return Promise.resolve({ ok: true, dismissed: res.dismissed });
+      },
+    };
+  }
+
+  // --- Member host lifecycle -------------------------------------------------------------------
+
+  #orgMetadataChanged(a: SwarmConfig, b: SwarmConfig): boolean {
+    if (
+      a.companyName !== b.companyName ||
+      a.leaderId !== b.leaderId ||
+      a.leaderCanManageRoster !== b.leaderCanManageRoster ||
+      a.members.length !== b.members.length
+    ) {
+      return true;
+    }
+    const prevById = new Map(a.members.map((m) => [m.id, m]));
+    for (const m of b.members) {
+      const p = prevById.get(m.id);
+      if (
+        !p ||
+        p.name !== m.name ||
+        p.roleTitle !== m.roleTitle ||
+        p.department !== m.department ||
+        p.reportsTo !== m.reportsTo ||
+        p.status !== m.status
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #memberFingerprint(member: SwarmMember): string {
+    return JSON.stringify({
+      name: member.name,
+      roleTitle: member.roleTitle,
+      department: member.department,
+      reportsTo: member.reportsTo,
+      charter: member.charter,
+      engine: member.engine,
+      model: member.model,
+      companyName: this.#config.companyName,
+      leaderId: this.#config.leaderId,
+      leaderCanManageRoster: this.#config.leaderCanManageRoster,
+    });
+  }
+
+  #reconcileHosts(restartAll: boolean): void {
+    const liveIds = new Set(this.#config.members.map((m) => m.id));
+    for (const existingId of [...this.#hosts.keys()]) {
+      if (!liveIds.has(existingId)) {
+        this.#teardownMemberHost(existingId, true);
+      }
+    }
+    for (const stateId of [...this.#states.keys()]) {
+      if (!liveIds.has(stateId)) this.#states.delete(stateId);
+    }
+    for (const member of this.#config.members) {
+      const active = this.#config.enabled && member.status === "active";
+      const existing = this.#hosts.get(member.id);
+      if (!active) {
+        if (existing) {
+          existing.runtime.setEnabled(false);
+        }
+        this.#ensureState(member.id, "offline");
+        continue;
+      }
+      if (existing) {
+        const nextFp = this.#memberFingerprint(member);
+        if (restartAll || existing.fingerprint !== nextFp) {
+          existing.fingerprint = nextFp;
+          existing.runtime.setAdapter(
+            adapterLabel(member.engine, member.model || undefined),
+          );
+          existing.runtime.restart();
+        }
+        existing.runtime.setEnabled(true);
+      } else if (this.#started) {
+        this.#ensureMemberHost(member);
+      } else {
+        this.#ensureState(member.id, "offline");
+      }
+    }
+  }
+
+  #ensureMemberHost(member: SwarmMember): MemberHost {
+    const existing = this.#hosts.get(member.id);
+    if (existing) {
+      existing.runtime.setEnabled(
+        this.#config.enabled && member.status === "active",
+      );
+      return existing;
+    }
+
+    const peerId = swarmPeerId(member.id);
+    const dir = companionSocketDir(this.#opts.socketDir);
+    const safeId = safeFileSlug(member.id);
+    const tok = randomToken();
+    const socket = joinLike(dir, `swarm-${safeId}-${tok}.sock`);
+    const mcpConfig = joinLike(dir, `mcp-swarm-${safeId}-${tok}.json`);
+    let mcpEnv: Record<string, string> = { QUTTY_SOCK: socket };
+
+    // Bind dedicated Hub socket/token & write isolated MCP config inside the 0300 companion/ folder.
+    try {
+      ensureDir(dir, 0o700);
+      chmodPath(dir, 0o700);
+      const env = this.#opts.listen(member.id, socket);
+      mcpEnv = env ?? { QUTTY_SOCK: socket };
+      writeFileAtomic(
+        mcpConfig,
+        encoder.encode(
+          companionMcpConfig(this.#opts.mcpShim, env ?? socket),
+        ),
+        0o600,
+      );
+      chmodPath(dir, 0o300);
+    } catch (e) {
+      // Tests without a writable socketDir still allow custom createBrain injection.
+      if (!this.#opts.createBrain) throw e;
+    }
+
+    const memberId = member.id;
+    const runtime = new CompanionRuntime({
+      mailbox: scopedMailbox(this.#opts.core.mailboxes, peerId),
+      adapter: adapterLabel(member.engine, member.model || undefined),
+      enabled: this.#config.enabled && member.status === "active",
+      createBrain: () => this.#createMemberBrain(memberId, mcpConfig, mcpEnv),
+      emit: (update) => this.#onRuntimeUpdate(memberId, update),
+      log: (line) => console.error(`swarm[${memberId}]: ${line}`),
+    });
+
+    const host: MemberHost = {
+      memberId,
+      peerId,
+      socket,
+      mcpConfig,
+      mcpEnv,
+      runtime,
+      fingerprint: this.#memberFingerprint(member),
+    };
+    this.#hosts.set(memberId, host);
+    this.#ensureState(memberId, "idle");
+    return host;
+  }
+
+  #createMemberBrain(
+    memberId: string,
+    mcpConfig: string,
+    mcpEnv: Record<string, string>,
+  ): BrainAdapter {
+    const member = this.#config.members.find((m) => m.id === memberId);
+    if (!member) {
+      throw new Error(`Swarm member "${memberId}" is no longer in the roster.`);
+    }
+    const systemPrompt = buildSwarmSystemPrompt(member, this.#config);
+    if (this.#opts.createBrain) {
+      return this.#opts.createBrain({
+        member,
+        config: this.#config,
+        systemPrompt,
+        mcpConfig,
+        mcpEnv,
+      });
+    }
+    const cwd = joinLike(this.#opts.quttyDir, "companion");
+    if (member.engine === "ollama") {
+      if (!this.#opts.toolsForMember) {
+        throw new Error("the hub's tools are not available");
+      }
+      if (!member.model) {
+        throw new Error(
+          `No Ollama model is chosen for ${member.name} (${member.roleTitle}).`,
+        );
+      }
+      return ollamaCompanionBrain(
+        member.model,
+        this.#opts.toolsForMember(member.id),
+        undefined,
+        member.name,
+        systemPrompt,
+      );
+    }
+    if (member.engine === "anthropic") {
+      if (!this.#opts.toolsForMember) {
+        throw new Error("the hub's tools are not available");
+      }
+      if (!this.#opts.anthropicKey) {
+        throw new Error("the OS keychain is not available");
+      }
+      return anthropicCompanionBrain(
+        member.model,
+        this.#opts.anthropicKey,
+        this.#opts.toolsForMember(member.id),
+        undefined,
+        undefined,
+        member.name,
+        systemPrompt,
+      );
+    }
+    if (isHarnessBrainEngine(member.engine)) {
+      return harnessCompanionBrain({
+        engine: member.engine,
+        cwd,
+        mcpShim: this.#opts.mcpShim,
+        env: mcpEnv,
+        ...(member.model ? { model: member.model } : {}),
+        name: member.name,
+        systemPrompt,
+      });
+    }
+    return new ClaudeCodeBrain({
+      mcpConfig,
+      cwd,
+      ...(member.model ? { model: member.model } : {}),
+      name: member.name,
+      systemPrompt,
+    });
+  }
+
+  #teardownMemberHost(memberId: string, dropMailbox: boolean): void {
+    const host = this.#hosts.get(memberId);
+    if (host) {
+      host.runtime.stop();
+      this.#opts.unlisten?.(memberId);
+      const dir = companionSocketDir(this.#opts.socketDir);
+      try {
+        chmodPath(dir, 0o700);
+        unlinkPath(host.socket);
+        unlinkPath(host.mcpConfig);
+        chmodPath(dir, 0o300);
+      } catch { /* already gone */ }
+      this.#hosts.delete(memberId);
+    }
+    if (dropMailbox) {
+      this.#opts.core.mailboxes.drop(swarmPeerId(memberId));
+    }
+    this.#states.delete(memberId);
+  }
+
+  // --- Runtime event handling & state tracking -------------------------------------------------
+
+  #ensureState(
+    memberId: string,
+    defaultStatus: SwarmMemberRuntimeState["status"],
+  ): SwarmMemberRuntimeState {
+    const cur = this.#states.get(memberId);
+    if (cur) return cur;
+    const initial: SwarmMemberRuntimeState = {
+      memberId,
+      status: defaultStatus,
+      unreadCount: this.#opts.core.mailboxes.unread(swarmPeerId(memberId)),
+    };
+    this.#states.set(memberId, initial);
+    return initial;
+  }
+
+  #updateState(
+    memberId: string,
+    patch: Partial<Omit<SwarmMemberRuntimeState, "memberId">>,
+    extra?: {
+      delta?: string;
+      text?: string;
+      done?: boolean;
+      isError?: boolean;
+      mood?: string;
+    },
+  ): void {
+    const cur = this.#ensureState(memberId, "offline");
+    const next: SwarmMemberRuntimeState = {
+      ...cur,
+      ...patch,
+      memberId,
+      unreadCount: this.#opts.core.mailboxes.unread(swarmPeerId(memberId)),
+    };
+    this.#states.set(memberId, next);
+    this.#opts.emit({
+      kind: "member-update",
+      memberId,
+      state: next,
+      ...(extra ?? {}),
+    });
+  }
+
+  #onRuntimeUpdate(memberId: string, update: CompanionUpdate): void {
+    const member = this.#config.members.find((m) => m.id === memberId);
+    if (!member) return;
+    if (update.kind === "status") {
+      this.#updateState(memberId, {
+        status: mapBrainState(update.status.state),
+        ...(update.status.state === "error" && update.status.detail
+          ? { lastError: update.status.detail }
+          : update.status.state !== "error"
+          ? { lastError: undefined }
+          : {}),
+      });
+      return;
+    }
+    if (update.kind === "turn") {
+      const nextStatus: SwarmMemberRuntimeState["status"] = update.done
+        ? (update.isError ? "error" : "idle")
+        : (update.text ? "talking" : "thinking");
+      this.#updateState(
+        memberId,
+        {
+          status: nextStatus,
+          ...(update.mood ? { mood: update.mood } : {}),
+          ...(update.text ? { lastText: update.text } : {}),
+          ...(update.isError && update.text
+            ? { lastError: update.text }
+            : !update.isError
+            ? { lastError: undefined }
+            : {}),
+        },
+        {
+          text: update.text,
+          done: update.done,
+          ...(update.isError ? { isError: true } : {}),
+          ...(update.mood ? { mood: update.mood } : {}),
+        },
+      );
+      if (update.done && !update.quiet && update.text.trim()) {
+        this.#recordMessage({
+          fromId: member.id,
+          fromName: member.name,
+          fromRole: member.roleTitle,
+          fromEngine: member.engine,
+          toId: "user",
+          toName: "User",
+          kind: "chat",
+          text: update.text.trim(),
+        });
+      }
+    }
+  }
+
+  // --- Persistence, ring buffers, and wake-word sync -------------------------------------------
+
+  #recordMessage(msg: Omit<SwarmMessage, "id" | "at">): SwarmMessage {
+    const full: SwarmMessage = {
+      ...msg,
+      id: `smsg-${Date.now()}-${++this.#msgSeq}`,
+      at: Date.now(),
+    };
+    this.#messages.push(full);
+    if (this.#messages.length > MAX_MESSAGES) {
+      this.#messages.splice(0, this.#messages.length - MAX_MESSAGES);
+    }
+    this.#opts.emit({ kind: "message", message: full });
+    return full;
+  }
+
+  #recordAudit(event: SwarmAuditEvent): void {
+    this.#audit.push(event);
+    if (this.#audit.length > MAX_AUDIT) {
+      this.#audit.splice(0, this.#audit.length - MAX_AUDIT);
+    }
+    if (this.#opts.appSupportDir) {
+      const path = joinLike(this.#opts.appSupportDir, SWARM_AUDIT_FILE);
+      void appendAudit(path, `${JSON.stringify(event)}\n`).catch(() => {});
+    }
+    this.#opts.emit({ kind: "audit", event });
+  }
+
+  #persistConfig(): void {
+    if (!this.#opts.appSupportDir) return;
+    try {
+      ensureDir(this.#opts.appSupportDir, 0o700);
+      const path = joinLike(this.#opts.appSupportDir, SWARM_CONFIG_FILE);
+      writeFileAtomic(
+        path,
+        encoder.encode(JSON.stringify(this.#config, null, 2) + "\n"),
+        0o600,
+      );
+    } catch (e) {
+      console.error("swarm: failed to persist swarm-config.json", e);
+    }
+  }
+
+  #syncWakeConfig(): void {
+    if (this.#opts.syncWakeTargets === false) return;
+    const targets = this.#config.enabled
+      ? buildWakeTargetsFromSwarm(this.#config)
+      : [];
+    try {
+      if (this.#opts.syncWakeTargets) {
+        this.#opts.syncWakeTargets(targets);
+        return;
+      }
+      const existing = readWakeConfig();
+      writeWakeConfig({ ...existing, swarmTargets: targets });
+    } catch (e) {
+      console.error("swarm: failed to sync wake targets", e);
+    }
+  }
+}

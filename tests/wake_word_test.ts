@@ -1,11 +1,15 @@
 import { assert, assertEquals } from "@std/assert";
 import {
   buildPhoneticVariants,
+  buildTargetWakeVariants,
   buildWakeTrainingPrompts,
   DEFAULT_WAKE_CONFIG,
   DEFAULT_WAKE_PHRASE,
+  matchSwarmWakePhrase,
   matchWakePhrase,
   sanitizeWakeConfig,
+  sanitizeWakeWordConfig,
+  type WakeTarget,
 } from "../lib/voice/wake.ts";
 import {
   acquireWakeSingletonLock,
@@ -313,6 +317,245 @@ Deno.test("wake daemon: discovers org.qutty.Qutty Whisper model paths and checks
     assertEquals(isPidAlive(0), false);
     assertEquals(isPidAlive(-5), false);
     assertEquals(isPidAlive(999_999_999), false);
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
+
+const SWARM_TARGETS: readonly WakeTarget[] = [
+  {
+    targetId: "ceo",
+    name: "Elena",
+    roleTitle: "CEO",
+    aliases: ["alina"],
+    phrases: ["Chief Executive"],
+  },
+  {
+    targetId: "cto",
+    name: "Marcus",
+    roleTitle: "CTO",
+  },
+  {
+    targetId: "pm",
+    name: "Priya",
+    roleTitle: "VP of Product & Strategic Operations Worldwide",
+  },
+];
+
+Deno.test("swarm wake matcher: multi-companion addressing, role titles, aliases, and fallback", () => {
+  const cfg = sanitizeWakeConfig({
+    ...DEFAULT_WAKE_CONFIG,
+    enabled: true,
+    swarmTargets: [...SWARM_TARGETS],
+  });
+
+  // buildTargetWakeVariants generates conversational prefixes, roleTitle prefixes, aliases, phrases, and bare name.
+  const elenaVariants = buildTargetWakeVariants(SWARM_TARGETS[0]);
+  for (
+    const expected of [
+      "hey elena",
+      "ok elena",
+      "okay elena",
+      "hi elena",
+      "yo elena",
+      "ay elena",
+      "elena",
+      "hey alina",
+      "alina",
+      "hey ceo",
+      "okay ceo",
+      "chief executive",
+    ]
+  ) {
+    assert(
+      elenaVariants.includes(expected),
+      `expected variant "${expected}" in ${JSON.stringify(elenaVariants)}`,
+    );
+  }
+  // Over-long roleTitle (>24 chars) is not expanded into conversational wake variants.
+  const priyaVariants = buildTargetWakeVariants(SWARM_TARGETS[2]);
+  assert(!priyaVariants.some((v) => v.includes("worldwide")));
+
+  // Multi-companion prefixed addressing
+  const mElena = matchSwarmWakePhrase("Hey Elena, check CI", cfg);
+  assert(mElena.matched);
+  assertEquals(mElena.targetId, "ceo");
+  assertEquals(mElena.targetName, "Elena");
+  assertEquals(mElena.remainder, "check CI");
+
+  const mMarcus = matchSwarmWakePhrase("Okay Marcus, review PR 295", cfg);
+  assert(mMarcus.matched);
+  assertEquals(mMarcus.targetId, "cto");
+  assertEquals(mMarcus.targetName, "Marcus");
+  assertEquals(mMarcus.remainder, "review PR 295");
+
+  // Direct start-of-utterance bare name addressing vs mid-sentence non-match
+  const mPriya = matchSwarmWakePhrase("Priya, update the roadmap", cfg);
+  assert(mPriya.matched);
+  assertEquals(mPriya.targetId, "pm");
+  assertEquals(mPriya.targetName, "Priya");
+  assertEquals(mPriya.remainder, "update the roadmap");
+
+  const mCasual = matchSwarmWakePhrase("I talked to Priya yesterday", cfg);
+  assertEquals(mCasual.matched, false);
+  // Prepositions before names ("to", "by", "on", "is") must never fuzzy-match short prefixes ("yo", "ay", "ok", "hi")
+  for (
+    const casual of [
+      "Send the update to Elena",
+      "Written by Marcus yesterday",
+      "Check on Elena later",
+      "Is Priya online right now?",
+    ]
+  ) {
+    assertEquals(
+      matchSwarmWakePhrase(casual, cfg).matched,
+      false,
+      `unexpected false positive for "${casual}"`,
+    );
+  }
+  // Short role titles like CTO (3 chars) must not fuzzy-match other 3-char roles like CEO
+  assertEquals(
+    matchSwarmWakePhrase("Hey CEO, status?", DEFAULT_WAKE_CONFIG, [
+      { targetId: "cto", name: "Marcus", roleTitle: "CTO" },
+    ]).matched,
+    false,
+  );
+
+  // Bare fuzzy match allowed for >=6-char name with trailing command under balanced, rejected under strict
+  const mBareFuzzy = matchSwarmWakePhrase(
+    "Markus, check the auth diff",
+    cfg,
+  );
+  assert(mBareFuzzy.matched);
+  assertEquals(mBareFuzzy.targetId, "cto");
+  assertEquals(mBareFuzzy.remainder, "check the auth diff");
+
+  const mBareStrict = matchSwarmWakePhrase(
+    "Markus, check the auth diff",
+    { ...cfg, sensitivity: "strict" },
+  );
+  assertEquals(mBareStrict.matched, false);
+
+  // Role-title addressing
+  const mRole = matchSwarmWakePhrase("Hey CTO, how is the build?", cfg);
+  assert(mRole.matched);
+  assertEquals(mRole.targetId, "cto");
+  assertEquals(mRole.targetName, "Marcus");
+  assertEquals(mRole.remainder, "how is the build?");
+
+  // Phonetic alias matching
+  const mAlias = matchSwarmWakePhrase(
+    "Hey Alina, what's the release status?",
+    cfg,
+  );
+  assert(mAlias.matched);
+  assertEquals(mAlias.targetId, "ceo");
+  assertEquals(mAlias.targetName, "Elena");
+  assertEquals(mAlias.remainder, "what's the release status?");
+
+  // Explicit target phrase
+  const mPhrase = matchSwarmWakePhrase(
+    "Chief Executive: send the board update",
+    cfg,
+  );
+  assert(mPhrase.matched);
+  assertEquals(mPhrase.targetId, "ceo");
+  assertEquals(mPhrase.remainder, "send the board update");
+
+  // Longer variant beats shorter partial hit
+  const longerMatch = matchSwarmWakePhrase(
+    "Hey Elena Vance, check CI",
+    DEFAULT_WAKE_CONFIG,
+    [
+      { targetId: "short", name: "Elena" },
+      { targetId: "full", name: "Elena Vance" },
+    ],
+  );
+  assert(longerMatch.matched);
+  assertEquals(longerMatch.targetId, "full");
+  assertEquals(longerMatch.remainder, "check CI");
+
+  // Fallback to default "Hey, Qutty" when no swarm companion matches
+  const mDefault = matchSwarmWakePhrase(
+    "Hey, Qutty, summarize the window",
+    cfg,
+  );
+  assert(mDefault.matched);
+  assertEquals(mDefault.targetId, undefined);
+  assertEquals(mDefault.targetName, undefined);
+  assertEquals(mDefault.remainder, "summarize the window");
+
+  // When no swarm targets are configured, identical to matchWakePhrase
+  const singleSample = "Hey cuttie, open a new terminal";
+  assertEquals(
+    matchSwarmWakePhrase(singleSample, DEFAULT_WAKE_CONFIG),
+    matchWakePhrase(singleSample, DEFAULT_WAKE_CONFIG),
+  );
+});
+
+Deno.test("swarm wake config sanitization, 32-target cap, and trigger event round-trip", async () => {
+  assertEquals(sanitizeWakeWordConfig, sanitizeWakeConfig);
+
+  // Backwards-compatible default without swarmTargets
+  const base = sanitizeWakeConfig({ enabled: true, phrase: "Hey, Qutty" });
+  assertEquals("swarmTargets" in base, false);
+
+  // Clean round-trip with valid + invalid + duplicate entries, capped at 32
+  const manyTargets = Array.from({ length: 40 }, (_, i) => ({
+    targetId: `agent-${i}`,
+    name: `Agent ${i}`,
+    roleTitle: i === 0 ? "CTO" : undefined,
+    aliases: i === 0 ? ["  chief  ", ""] : undefined,
+    phrases: i === 0 ? ["Yo Chief"] : undefined,
+  }));
+  const sanitized = sanitizeWakeWordConfig({
+    enabled: true,
+    phrase: "Hey, Qutty",
+    swarmTargets: [
+      null,
+      { targetId: "", name: "EmptyId" },
+      { targetId: "no-name", name: "   " },
+      ...manyTargets,
+      { targetId: "agent-0", name: "Duplicate" },
+    ],
+  });
+  assert(sanitized.swarmTargets !== undefined);
+  assertEquals(sanitized.swarmTargets.length, 32);
+  assertEquals(sanitized.swarmTargets[0], {
+    targetId: "agent-0",
+    name: "Agent 0",
+    roleTitle: "CTO",
+    phrases: ["Yo Chief"],
+    aliases: ["chief"],
+  });
+  // JSON round-trip preserves structure identically
+  assertEquals(
+    sanitizeWakeConfig(JSON.parse(JSON.stringify(sanitized))),
+    sanitized,
+  );
+
+  // WakeTriggerEvent persists targetId and targetName through wake-trigger.json
+  const tmp = await Deno.makeTempDir({ prefix: "qutty-swarm-trigger-" });
+  try {
+    const now = Date.now();
+    writeWakeTrigger(
+      {
+        id: "wake-swarm-1",
+        triggeredAt: now,
+        phrase: "Hey, Qutty",
+        matchedVariant: "hey elena",
+        transcript: "Hey Elena, check CI",
+        remainder: "check CI",
+        targetId: "ceo",
+        targetName: "Elena",
+      },
+      tmp,
+    );
+    const ev = readFreshWakeTrigger(tmp, now + 500);
+    assert(ev !== null);
+    assertEquals(ev.targetId, "ceo");
+    assertEquals(ev.targetName, "Elena");
+    assertEquals(ev.remainder, "check CI");
   } finally {
     await Deno.remove(tmp, { recursive: true });
   }

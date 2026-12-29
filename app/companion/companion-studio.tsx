@@ -4,15 +4,26 @@
 // never touching the app bundle), and export/import shareable `.quttylook` ZIP packages.
 
 import { useEffect, useMemo, useRef, useState } from "denext";
+import type { FaceMood } from "../../lib/companion/face-machine.ts";
 import {
-  builtinLook,
+  isBuiltinLookId,
   isLookId,
+  LOOK_DEFAULT_SIZE,
   LOOK_IMAGE_TYPES,
   LOOK_LIMITS,
   type LookFilePayload,
   type LookListing,
   type LooksBackend,
 } from "../../lib/companion/looks.ts";
+import {
+  defaultAppearanceForLook,
+  getHumanArchetype,
+  type HumanAppearance,
+  isHumanLookId,
+  renderHumanSvgString,
+} from "../../lib/companion/human-faces.ts";
+import { HumanAppearanceEditor } from "./human-appearance-editor.tsx";
+import { HumanFace } from "./human-face.tsx";
 import {
   buildStudioLookFiles,
   type CompanionStudioPalette,
@@ -43,11 +54,73 @@ export interface CompanionStudioProps {
   looks: LooksBackend | undefined;
   activeLookId: string;
   initialEditId?: string | null;
+  initialHumanAppearance?: HumanAppearance;
+  onApplyAppearance?(appearance: HumanAppearance): void;
   onActivate(lookId: string): void;
   onClose(): void;
 }
 
-type StudioTab = "rebrand" | "moods" | "library" | "share";
+type StudioTab = "human" | "rebrand" | "moods" | "library" | "share";
+
+const HUMAN_LOOK_MOOD_MAP: Readonly<Record<string, string>> = {
+  idle: "neutral",
+  happy: "excited",
+  blink: "sleepy",
+  listening: "neutral",
+  speaking: "excited",
+  "speak-0": "neutral",
+  "speak-1": "attention",
+  "speak-2": "surprised",
+  "speak-3": "excited",
+};
+
+const STUDIO_FACE_MOODS = new Set<FaceMood>([
+  "neutral",
+  "thinking",
+  "attention",
+  "success",
+  "confused",
+  "mad",
+  "sad",
+  "excited",
+  "sleepy",
+  "love",
+  "surprised",
+  "shocked",
+  "wow",
+  "blush",
+]);
+
+function studioMoodToFaceMood(mood: StudioMoodName): FaceMood {
+  if (mood === "happy") return "excited";
+  if (mood === "blink" || mood === "sleeping") return "sleepy";
+  if (STUDIO_FACE_MOODS.has(mood as FaceMood)) return mood as FaceMood;
+  return "neutral";
+}
+
+function buildHumanLookFiles(
+  appearance: HumanAppearance,
+  meta: { id: string; name: string; author: string; description: string },
+): Map<string, Uint8Array> {
+  const enc = new TextEncoder();
+  const files = new Map<string, Uint8Array>();
+  const manifest = {
+    id: meta.id,
+    name: meta.name.trim() || "Custom Human",
+    author: meta.author.trim(),
+    version: "1.0",
+    description: meta.description.trim() || "Custom human companion face",
+    size: { w: LOOK_DEFAULT_SIZE.w, h: LOOK_DEFAULT_SIZE.h },
+  };
+  files.set("look.json", enc.encode(JSON.stringify(manifest, null, 2)));
+  files.set("human.json", enc.encode(JSON.stringify(appearance, null, 2)));
+  for (const mood of STUDIO_GENERATED_MOODS) {
+    const mapped = HUMAN_LOOK_MOOD_MAP[mood] ?? mood;
+    const svg = renderHumanSvgString(appearance, mapped);
+    files.set(`${mood}.svg`, enc.encode(svg));
+  }
+  return files;
+}
 
 const PREVIEW_MOODS: readonly StudioMoodName[] = [
   "idle",
@@ -107,7 +180,30 @@ function triggerBinaryDownload(
 export function CompanionStudio(props: CompanionStudioProps) {
   useHtmlOverlay();
   const { looks, onActivate, onClose } = props;
-  const [tab, setTab] = useState<StudioTab>("rebrand");
+  const startsHuman = Boolean(props.initialHumanAppearance) ||
+    (typeof props.initialEditId === "string" &&
+      isHumanLookId(props.initialEditId));
+  const [tab, setTab] = useState<StudioTab>(startsHuman ? "human" : "rebrand");
+  const [humanAppearance, setHumanAppearance] = useState<HumanAppearance>(() =>
+    props.initialHumanAppearance ??
+      defaultAppearanceForLook(
+        props.initialEditId && isHumanLookId(props.initialEditId)
+          ? props.initialEditId
+          : isHumanLookId(props.activeLookId)
+          ? props.activeLookId
+          : "human-01",
+      )
+  );
+  const [humanName, setHumanName] = useState(() => {
+    const archId = props.initialHumanAppearance?.archetypeId ??
+      (props.initialEditId && isHumanLookId(props.initialEditId)
+        ? props.initialEditId
+        : undefined);
+    const arch = archId ? getHumanArchetype(archId) : undefined;
+    return arch ? `${arch.name} Custom` : "My Human Companion";
+  });
+  const [humanId, setHumanId] = useState(() => slugifyLookId(humanName));
+  const [humanIdEdited, setHumanIdEdited] = useState(false);
   const [recipe, setRecipe] = useState<CompanionStudioRecipe>(() =>
     defaultStudioRecipe()
   );
@@ -209,7 +305,19 @@ export function CompanionStudio(props: CompanionStudioProps) {
   };
 
   useEffect(() => {
-    if (props.initialEditId && !builtinLook(props.initialEditId)) {
+    if (props.initialEditId && isHumanLookId(props.initialEditId)) {
+      const arch = getHumanArchetype(props.initialEditId);
+      setHumanAppearance(defaultAppearanceForLook(props.initialEditId));
+      if (arch) {
+        const nextName = `${arch.name} Custom`;
+        setHumanName(nextName);
+        setHumanId(slugifyLookId(nextName));
+        setHumanIdEdited(false);
+      }
+      setTab("human");
+      return;
+    }
+    if (props.initialEditId && !isBuiltinLookId(props.initialEditId)) {
       void loadExistingForEdit(props.initialEditId);
     }
   }, [props.initialEditId]);
@@ -228,10 +336,11 @@ export function CompanionStudio(props: CompanionStudioProps) {
     return svgDataUrl(renderStudioMoodSvg(recipe, effectiveMood));
   }, [recipe, overrides, effectiveMood]);
 
-  const idError = !isLookId(recipe.id)
+  const activeId = tab === "human" ? humanId : recipe.id;
+  const idError = !isLookId(activeId)
     ? "ID must use lower-case letters, digits, and dashes (min 2 chars)."
-    : builtinLook(recipe.id)
-    ? `"${recipe.id}" is reserved for a built-in look.`
+    : isBuiltinLookId(activeId)
+    ? `"${activeId}" is reserved for a built-in look.`
     : "";
 
   const setField = <K extends keyof CompanionStudioRecipe>(
@@ -297,11 +406,19 @@ export function CompanionStudio(props: CompanionStudioProps) {
     setBusy(true);
     setNotice(null);
     try {
-      const fileMap = buildStudioLookFiles(recipe, overrides);
+      const fileMap = tab === "human"
+        ? buildHumanLookFiles(humanAppearance, {
+          id: humanId,
+          name: humanName,
+          author: recipe.author,
+          description: "Custom human companion created in Companion Studio",
+        })
+        : buildStudioLookFiles(recipe, overrides);
+      const saveId = tab === "human" ? humanId : recipe.id;
       const payloads: LookFilePayload[] = [...fileMap.entries()].map((
         [name, bytes],
       ) => ({ name, base64: bytesToBase64(bytes) }));
-      const res = await looks.save({ id: recipe.id, files: payloads });
+      const res = await looks.save({ id: saveId, files: payloads });
       if ("error" in res) {
         setNotice({ kind: "err", text: res.error });
         return;
@@ -332,9 +449,16 @@ export function CompanionStudio(props: CompanionStudioProps) {
     setBusy(true);
     setNotice(null);
     try {
-      const fileMap = buildStudioLookFiles(recipe, overrides);
+      const fileMap = tab === "human"
+        ? buildHumanLookFiles(humanAppearance, {
+          id: humanId,
+          name: humanName,
+          author: recipe.author,
+          description: "Custom human companion created in Companion Studio",
+        })
+        : buildStudioLookFiles(recipe, overrides);
       const zip = await packLookZip(fileMap);
-      const filename = `${recipe.id}${LOOK_PACK_EXT}`;
+      const filename = `${activeId}${LOOK_PACK_EXT}`;
       triggerBinaryDownload(filename, zip);
       setNotice({
         kind: "ok",
@@ -482,23 +606,52 @@ export function CompanionStudio(props: CompanionStudioProps) {
             <div
               class="cs-stage-card"
               style={{
-                borderColor: recipe.palette.glassTint,
-                boxShadow: `0 12px 36px ${recipe.palette.glassTint}26`,
+                borderColor: tab === "human"
+                  ? (getHumanArchetype(humanAppearance.archetypeId ?? "")
+                    ?.tint ?? "var(--accent)")
+                  : recipe.palette.glassTint,
+                boxShadow: `0 12px 36px ${
+                  tab === "human"
+                    ? (getHumanArchetype(humanAppearance.archetypeId ?? "")
+                      ?.tint ?? "#4fa89b")
+                    : recipe.palette.glassTint
+                }26`,
               }}
             >
-              <img
-                class="cs-stage-img"
-                src={previewSrc}
-                alt={recipe.name}
-                style={{
-                  width: `${Math.min(180, recipe.size.w * 1.4)}px`,
-                  height: `${Math.min(200, recipe.size.h * 1.4)}px`,
-                }}
-              />
+              {tab === "human"
+                ? (
+                  <div class="cs-stage-human">
+                    <HumanFace
+                      appearance={humanAppearance}
+                      mood={studioMoodToFaceMood(previewMood)}
+                      hot={previewMood === "hot"}
+                      voice={talking ? "speaking" : undefined}
+                      talkLevel={talking ? talkFrame + 1 : 0}
+                      lively
+                      size={130}
+                      label={humanName}
+                    />
+                  </div>
+                )
+                : (
+                  <img
+                    class="cs-stage-img"
+                    src={previewSrc}
+                    alt={recipe.name}
+                    style={{
+                      width: `${Math.min(180, recipe.size.w * 1.4)}px`,
+                      height: `${Math.min(200, recipe.size.h * 1.4)}px`,
+                    }}
+                  />
+                )}
               <div class="cs-stage-meta">
-                <strong>{recipe.name || "Untitled Companion"}</strong>
+                <strong>
+                  {tab === "human"
+                    ? (humanName || "Custom Human")
+                    : (recipe.name || "Untitled Companion")}
+                </strong>
                 <span>
-                  <code>{recipe.id}</code> · {recipe.size.w}×{recipe.size.h}px
+                  <code>{activeId}</code> · {recipe.size.w}×{recipe.size.h}px
                 </span>
               </div>
               <div class="cs-stage-controls">
@@ -534,7 +687,7 @@ export function CompanionStudio(props: CompanionStudioProps) {
             <p class="cs-local-badge">
               Saved to{" "}
               <code>
-                {listing?.dir || "App Support / companions"}/{recipe.id}
+                {listing?.dir || "App Support / companions"}/{activeId}
               </code>
             </p>
           </aside>
@@ -544,6 +697,7 @@ export function CompanionStudio(props: CompanionStudioProps) {
             <nav class="cs-tabs" aria-label="Studio sections">
               {(
                 [
+                  ["human", "Human Face (25)"],
                   ["rebrand", "Rebrand"],
                   ["moods", `Moods (${Object.keys(overrides).length} custom)`],
                   ["library", `Local Looks (${listing?.looks.length ?? 0})`],
@@ -563,6 +717,77 @@ export function CompanionStudio(props: CompanionStudioProps) {
             </nav>
 
             <div class="cs-tab-body">
+              {tab === "human" && (
+                <div class="cs-pane" data-testid="cs-pane-human">
+                  <div class="cs-grid-2">
+                    <label class="cs-field">
+                      <span>Look Name</span>
+                      <input
+                        type="text"
+                        class="cs-input"
+                        data-testid="cs-human-name"
+                        maxLength={40}
+                        value={humanName}
+                        onInput={(e) => {
+                          const v = (e.target as HTMLInputElement).value;
+                          setHumanName(v);
+                          if (!humanIdEdited) {
+                            setHumanId(slugifyLookId(v));
+                          }
+                        }}
+                      />
+                    </label>
+                    <label class="cs-field">
+                      <span>Local Look ID</span>
+                      <input
+                        type="text"
+                        class="cs-input"
+                        data-testid="cs-human-id"
+                        maxLength={48}
+                        value={humanId}
+                        onInput={(e) => {
+                          setHumanIdEdited(true);
+                          setHumanId((e.target as HTMLInputElement).value);
+                        }}
+                      />
+                      {idError && <small class="cs-err">{idError}</small>}
+                    </label>
+                  </div>
+                  {props.onApplyAppearance && (
+                    <div class="cs-human-apply-row">
+                      <button
+                        type="button"
+                        class="btn-primary"
+                        data-testid="cs-human-apply"
+                        onClick={() => {
+                          props.onApplyAppearance?.(humanAppearance);
+                          setNotice({
+                            kind: "ok",
+                            text: "Applied custom human appearance!",
+                          });
+                        }}
+                      >
+                        Apply Appearance Directly
+                      </button>
+                    </div>
+                  )}
+                  <HumanAppearanceEditor
+                    value={humanAppearance}
+                    onChange={(next) => {
+                      setHumanAppearance(next);
+                      const arch = next.archetypeId
+                        ? getHumanArchetype(next.archetypeId)
+                        : undefined;
+                      if (arch && !humanIdEdited) {
+                        const label = `${arch.name} Custom`;
+                        setHumanName(label);
+                        setHumanId(slugifyLookId(label));
+                      }
+                    }}
+                    name={humanName}
+                  />
+                </div>
+              )}
               {tab === "rebrand" && (
                 <div class="cs-pane" data-testid="cs-pane-rebrand">
                   <div class="cs-group">

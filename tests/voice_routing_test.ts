@@ -8,6 +8,7 @@ import {
   isSummaryRequest,
   routeTranscript,
 } from "../lib/voice/routing.ts";
+import type { WakeTarget } from "../lib/voice/wake.ts";
 import {
   anyAlertOn,
   isFailureNote,
@@ -221,4 +222,185 @@ Deno.test("alerts: no news is no alert", () => {
   assertEquals(isFailureNote(undefined), false);
   assertEquals(spokenName({ name: "codex_2" }), "codex 2");
   assertEquals(anyAlertOn({ ...ALL, alertFinished: false }), true);
+});
+
+const ROUTING_SWARM_TARGETS: readonly WakeTarget[] = [
+  { targetId: "ceo", name: "Elena", roleTitle: "CEO", aliases: ["alina"] },
+  { targetId: "cto", name: "Marcus", roleTitle: "CTO" },
+  { targetId: "pm", name: "Priya", roleTitle: "PM" },
+];
+
+Deno.test("routing: multi-companion swarm addressing, @mentions, and dictate/summarize precedence", () => {
+  // Prefixed swarm addressing
+  assertEquals(
+    routeTranscript("Hey Elena, what's the release status?", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "swarm",
+      memberId: "ceo",
+      memberName: "Elena",
+      text: "what's the release status?",
+    },
+  );
+
+  assertEquals(
+    routeTranscript("Okay Marcus, review the auth diff", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "swarm",
+      memberId: "cto",
+      memberName: "Marcus",
+      text: "review the auth diff",
+    },
+  );
+
+  // Direct start-of-utterance bare name addressing
+  assertEquals(
+    routeTranscript("Priya, draft the roadmap", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "swarm",
+      memberId: "pm",
+      memberName: "Priya",
+      text: "draft the roadmap",
+    },
+  );
+
+  // Role title & phonetic alias addressing
+  assertEquals(
+    routeTranscript("Hey CTO, check the CI queue", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "swarm",
+      memberId: "cto",
+      memberName: "Marcus",
+      text: "check the CI queue",
+    },
+  );
+
+  assertEquals(
+    routeTranscript("Hey Alina, check the launch checklist", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "swarm",
+      memberId: "ceo",
+      memberName: "Elena",
+      text: "check the launch checklist",
+    },
+  );
+
+  // Direct @Name / @role text-style prefix
+  assertEquals(
+    routeTranscript("@Elena check CI", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "swarm",
+      memberId: "ceo",
+      memberName: "Elena",
+      text: "check CI",
+    },
+  );
+
+  assertEquals(
+    routeTranscript("@cto: review PR 295", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "swarm",
+      memberId: "cto",
+      memberName: "Marcus",
+      text: "review PR 295",
+    },
+  );
+
+  // Mid-sentence mention does not hijack into swarm; falls through to default companion
+  assertEquals(
+    routeTranscript("I talked to Priya yesterday", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "companion",
+      text: "I talked to Priya yesterday",
+    },
+  );
+
+  // Dictate mode NEVER hijacks into swarm or LLM
+  assertEquals(
+    routeTranscript("Hey Elena, check CI.", {
+      dictate: true,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "dictate",
+      text: "Hey Elena, check CI",
+    },
+  );
+
+  assertEquals(
+    routeTranscript("@Marcus review PR 295.", {
+      dictate: true,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    {
+      kind: "dictate",
+      text: "@Marcus review PR 295",
+    },
+  );
+
+  // Summarize requests without a swarm companion target still route to summarize
+  assertEquals(
+    routeTranscript("What's going on?", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    { kind: "summarize" },
+  );
+
+  assertEquals(
+    routeTranscript("Hey Qutty, summarize the window", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+    }),
+    { kind: "summarize" },
+  );
+
+  // Sensitivity option is respected
+  assertEquals(
+    routeTranscript("Markus, review the auth diff", {
+      dictate: false,
+      name: "Qutty",
+      swarmTargets: ROUTING_SWARM_TARGETS,
+      sensitivity: "strict",
+    }),
+    {
+      kind: "companion",
+      text: "Markus, review the auth diff",
+    },
+  );
 });

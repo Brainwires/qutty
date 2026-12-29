@@ -20,7 +20,7 @@ import { processAlive } from "./hub-socket.ts";
 import { removeFile } from "./os/remove.ts";
 import {
   DEFAULT_WAKE_CONFIG,
-  matchWakePhrase,
+  matchSwarmWakePhrase,
   sanitizeWakeConfig,
   type WakeDaemonStatus,
   type WakeTriggerEvent,
@@ -534,6 +534,12 @@ export function readFreshWakeTrigger(
         : "",
       transcript: typeof raw.transcript === "string" ? raw.transcript : "",
       remainder: typeof raw.remainder === "string" ? raw.remainder : "",
+      ...(typeof raw.targetId === "string" && raw.targetId.trim()
+        ? { targetId: raw.targetId.trim() }
+        : {}),
+      ...(typeof raw.targetName === "string" && raw.targetName.trim()
+        ? { targetName: raw.targetName.trim() }
+        : {}),
     };
   } catch {
     return null;
@@ -771,7 +777,7 @@ export function startInProcessWakeListener(
             continue;
           }
           const transcript = lib.take();
-          const match = matchWakePhrase(transcript, cfg);
+          const match = matchSwarmWakePhrase(transcript, cfg);
           if (match.matched && Date.now() - lastTriggerAt > 2_500) {
             lastTriggerAt = Date.now();
             onTrigger({
@@ -783,6 +789,12 @@ export function startInProcessWakeListener(
               matchedVariant: match.matchedVariant,
               transcript: transcript.trim(),
               remainder: cfg.autoSubmitCommand ? match.remainder : "",
+              ...(match.targetId !== undefined
+                ? { targetId: match.targetId }
+                : {}),
+              ...(match.targetName !== undefined
+                ? { targetName: match.targetName }
+                : {}),
             });
           }
         } catch {
@@ -880,7 +892,7 @@ export async function runStandaloneWakeDaemon(
           continue;
         }
         const transcript = lib.take();
-        const match = matchWakePhrase(transcript, cfg);
+        const match = matchSwarmWakePhrase(transcript, cfg);
         if (match.matched && Date.now() - lastTriggerAt > 2_500) {
           lastTriggerAt = Date.now();
           writeWakeTrigger({
@@ -890,6 +902,12 @@ export async function runStandaloneWakeDaemon(
             matchedVariant: match.matchedVariant,
             transcript: transcript.trim(),
             remainder: cfg.autoSubmitCommand ? match.remainder : "",
+            ...(match.targetId !== undefined
+              ? { targetId: match.targetId }
+              : {}),
+            ...(match.targetName !== undefined
+              ? { targetName: match.targetName }
+              : {}),
           }, configDir);
           if (cfg.launchAppOnWake) {
             await launchOrActivateQutty();

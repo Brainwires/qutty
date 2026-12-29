@@ -119,13 +119,21 @@ Deno.test("cloud keys: the demo backend sets, clears and reports keys, never ret
   const store = memorySecureStore();
   const voice = createDemoVoice(demoVoiceScript(), store);
   const page = backendKeys(voice);
-  assertEquals(await voice.keyStatus(), { deepgram: false, elevenlabs: false });
+  assertEquals(await voice.keyStatus(), {
+    deepgram: false,
+    elevenlabs: false,
+    openai: false,
+  });
   await page.set("deepgram", "  dg-secret  ");
   assertEquals(store.items.get("voice.deepgram.apiKey"), "dg-secret");
   assertEquals(await page.has("deepgram"), true);
   assertEquals(await page.has("elevenlabs"), false);
   // What the page can learn is a yes or no per service.
-  assertEquals(await voice.keyStatus(), { deepgram: true, elevenlabs: false });
+  assertEquals(await voice.keyStatus(), {
+    deepgram: true,
+    elevenlabs: false,
+    openai: false,
+  });
   assert(!JSON.stringify(await voice.keyStatus()).includes("dg-secret"));
   await assertRejects(
     () => page.set("elevenlabs", "two words"),
