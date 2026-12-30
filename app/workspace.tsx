@@ -670,17 +670,22 @@ function WorkspaceView() {
       ),
     [],
   );
-  const [firstRunOpen, setFirstRunOpen] = useState(() => {
+  const [firstRunOpen, setFirstRunOpen] = useState(false);
+  useEffect(() => {
     const search = typeof globalThis.location === "object"
       ? globalThis.location.search
       : "";
     const params = new URLSearchParams(search);
-    return shouldAutoOpenFirstRun({
-      testMode: isTestMode(),
-      windowKind: windowMode.kind,
-      isPrivate: params.has("private"),
-    });
-  });
+    if (
+      shouldAutoOpenFirstRun({
+        testMode: isTestMode(),
+        windowKind: windowMode.kind,
+        isPrivate: params.has("private"),
+      })
+    ) {
+      setFirstRunOpen(true);
+    }
+  }, [windowMode.kind]);
   const [agentMode, setAgentMode] = useState(initialAgentModeState);
   const agentModeRef = useRef(agentMode);
   agentModeRef.current = agentMode;

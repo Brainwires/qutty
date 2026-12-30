@@ -53,6 +53,12 @@ Deno.test("first-run wizard: persistence and auto-open gating", () => {
     false,
   );
 
+  // Never auto-opens during SSR / static export (no `document`, no injected storage)
+  assertEquals(
+    shouldAutoOpenFirstRun({ testMode: false, windowKind: "user" }),
+    false,
+  );
+
   // Once completed/skipped, never auto-opens again
   markFirstRunCompleted(storage);
   assertEquals(hasCompletedFirstRun(storage), true);
