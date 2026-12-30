@@ -30208,3 +30208,289 @@ td.ctr-ops {
 .swarm-sim-jev-reasons {
   color: var(--text);
 }
+
+/* ==========================================================================
+   Enjoy Parity Features: Keep-Awake, Stream Privacy, Workflows Up Next &
+   Chaining, Remote Device Permission Tiers, Multi-Account Quota, Shared Docs,
+   and Inline Reply Interactions
+   ========================================================================== */
+
+/* Switcher bar Awake & Stream Privacy pills */
+.bar-btn.bar-keep-awake {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-color: color-mix(in srgb, var(--amber, #f3c37a) 55%, var(--line));
+  background: color-mix(in srgb, var(--amber, #f3c37a) 14%, transparent);
+  color: var(--amber, #f3c37a);
+  font-size: calc(11px * var(--ui-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bar-btn.bar-stream-privacy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-color: color-mix(in srgb, var(--accent, #7fd8c2) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent, #7fd8c2) 15%, transparent);
+  color: var(--accent, #7fd8c2);
+  font-size: calc(11px * var(--ui-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.app[data-stream-privacy="true"] [data-privacy-mask="true"] {
+  filter: blur(5px);
+  transition: filter 120ms ease;
+}
+
+.app[data-stream-privacy="true"] [data-privacy-mask="true"]:hover {
+  filter: none;
+}
+
+.settings-privacy-subs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 22px;
+  margin-top: 4px;
+  border-left: 2px solid var(--line);
+}
+
+/* Workflows Up Next Queue, Presets & @workflow: Chaining */
+.wf-up-next {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent, #7fd8c2) 38%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent, #7fd8c2) 6%, var(--panel));
+  font-size: calc(12px * var(--ui-scale, 1));
+}
+
+.wf-up-next-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wf-up-next-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wf-up-next-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: calc(11.5px * var(--ui-scale, 1));
+}
+
+.wf-up-next-time {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #7fd8c2) 18%, transparent);
+  color: var(--accent, #7fd8c2);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--ui-scale, 1));
+  font-weight: 600;
+}
+
+.wf-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 80%, transparent);
+}
+
+.wf-card > .agent-env-row {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.wf-slug-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--hi-rgb, 255, 255, 255) 4%, transparent);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--ui-scale, 1));
+}
+
+.wf-badge.is-agent {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent, #7fd8c2) 50%, var(--line));
+  background: color-mix(in srgb, var(--accent, #7fd8c2) 15%, transparent);
+  color: var(--accent, #7fd8c2);
+  font-size: calc(10.5px * var(--ui-scale, 1));
+  font-weight: 600;
+}
+
+.wf-chain-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent, #7fd8c2) 35%, var(--line));
+  background: color-mix(in srgb, var(--accent, #7fd8c2) 7%, transparent);
+  font-size: calc(11.5px * var(--ui-scale, 1));
+}
+
+.wf-chain-label {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.wf-chain-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wf-chain-arrow {
+  color: var(--text-3);
+}
+
+.wf-chain-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  color: var(--text);
+  font-size: calc(11px * var(--ui-scale, 1));
+}
+
+.wf-chain-warn {
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--red, #e07a74) 55%, var(--line));
+  background: color-mix(in srgb, var(--red, #e07a74) 12%, transparent);
+  color: var(--red, #e07a74);
+  font-size: calc(11.5px * var(--ui-scale, 1));
+}
+
+/* Remote Device Permission Tiers & Kill-Switch */
+.remote-tiers-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-epoch-badge {
+  font-family: var(--mono);
+  font-size: calc(11px * var(--ui-scale, 1));
+}
+
+.remote-kill-btn {
+  border-color: color-mix(in srgb, var(--red, #e07a74) 60%, var(--line));
+  color: var(--red, #e07a74);
+  font-weight: 600;
+}
+
+.remote-kill-btn:hover {
+  background: color-mix(in srgb, var(--red, #e07a74) 16%, transparent);
+}
+
+.remote-device-row.is-revoked {
+  opacity: 0.65;
+}
+
+.remote-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: calc(10.5px * var(--ui-scale, 1));
+  font-weight: 600;
+  border: 1px solid var(--line);
+}
+
+.remote-tier-badge.is-full {
+  border-color: color-mix(in srgb, var(--accent, #7fd8c2) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent, #7fd8c2) 14%, transparent);
+  color: var(--accent, #7fd8c2);
+}
+
+.remote-tier-badge.is-limited {
+  border-color: color-mix(in srgb, var(--amber, #f3c37a) 55%, var(--line));
+  background: color-mix(in srgb, var(--amber, #f3c37a) 14%, transparent);
+  color: var(--amber, #f3c37a);
+}
+
+.remote-tier-badge.is-revoked {
+  border-color: color-mix(in srgb, var(--red, #e07a74) 55%, var(--line));
+  background: color-mix(in srgb, var(--red, #e07a74) 14%, transparent);
+  color: var(--red, #e07a74);
+}
+
+.remote-tier-select {
+  font-size: calc(11.5px * var(--ui-scale, 1));
+}
+
+/* Multi-Account Quota Manager & Shared Project Docs modal polish */
+[data-testid="agent-accounts-modal"] .agent-env-body,
+[data-testid="shared-docs-modal"] .agent-env-body {
+  font-size: calc(12.5px * var(--ui-scale, 1));
+}
+
+[data-testid="account-card"] {
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+[data-testid="shared-docs-item"]:hover {
+  border-color: color-mix(in srgb, var(--accent, #7fd8c2) 65%, var(--line));
+}
+
+/* Reply Sticky Review Notes, Suggested Next Steps, Handoff Bar & Play Buttons */
+[data-testid="reply-sticky-tray"] {
+  font-size: calc(12px * var(--ui-scale, 1));
+}
+
+[data-testid="reply-next-steps"] {
+  font-size: calc(11.5px * var(--ui-scale, 1));
+}
+
+[data-testid="reply-shell-blocks"] {
+  font-size: calc(11.5px * var(--ui-scale, 1));
+}
+
+[data-testid="reply-run-cmd"] {
+  font-family: var(--mono);
+  font-size: calc(11px * var(--ui-scale, 1));
+}
+
+[data-testid="reply-actions"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(11px * var(--ui-scale, 1));
+}
+
+[data-testid="agent-handoff-popover"] {
+  z-index: 60;
+  min-width: 210px;
+}

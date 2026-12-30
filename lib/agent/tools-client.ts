@@ -41,7 +41,17 @@ import type {
   McpSecurityPolicy,
 } from "../mcp/security-policy.ts";
 import type { RagDocument, RagSearchHit } from "../rag/private-rag.ts";
-import type { ScheduleRunRecord, SchedulesState } from "./schedules.ts";
+import {
+  type AgentWorkflowSpec,
+  computeUpcomingRuns,
+  type CreateAgentWorkflowResult,
+  createWorkflowFromAgentSpec,
+  EMPTY_SCHEDULES_STATE,
+  parseCronExpr,
+  type ScheduleRunRecord,
+  type SchedulesState,
+  type UpcomingWorkflowRun,
+} from "./schedules.ts";
 import {
   QUTTY_SKILL_VERSION,
   type QuttySkillInstallReport,
@@ -67,7 +77,6 @@ import {
   searchRagIndex,
 } from "../rag/private-rag.ts";
 import { defaultMcpSecurityPolicy } from "../mcp/security-policy.ts";
-import { EMPTY_SCHEDULES_STATE } from "./schedules.ts";
 import {
   createDemoSharedContextEntries,
   type ImportContextResult,
@@ -297,6 +306,10 @@ export interface AgentToolsClient {
   schedulerRunNow?(taskId: string): Promise<ScheduleRunRecord | null>;
   schedulerInstallDaemon?(): Promise<OsDaemonStatus>;
   schedulerUninstallDaemon?(): Promise<OsDaemonStatus>;
+  upcomingWorkflows?(limit?: number): Promise<UpcomingWorkflowRun[]>;
+  createAgentWorkflow?(
+    spec: AgentWorkflowSpec,
+  ): Promise<CreateAgentWorkflowResult>;
   tileApiPublish?(
     windowId: string,
     tiles: readonly LiveTileSnapshot[],
@@ -666,10 +679,15 @@ export function createDemoAgentTools(): AgentToolsClient {
       return Promise.resolve({ ...demoHubPolicy });
     },
     schedulerStatus() {
+      const enabledWorkflows =
+        demoSchedules.workflows.filter((w) =>
+          Boolean(w.cron && parseCronExpr(w.cron) && w.enabled !== false)
+        ).length;
+      const enabledTasks = demoSchedules.tasks.filter((t) => t.enabled).length;
       return Promise.resolve({
-        running: demoSchedules.tasks.some((t) => t.enabled),
+        running: enabledTasks + enabledWorkflows > 0,
         taskCount: demoSchedules.tasks.length,
-        enabledCount: demoSchedules.tasks.filter((t) => t.enabled).length,
+        enabledCount: enabledTasks + enabledWorkflows,
         schedulesPath: "~/.config/qutty/schedules.json",
         daemon: {
           platform: "macos",
@@ -682,10 +700,15 @@ export function createDemoAgentTools(): AgentToolsClient {
     },
     schedulerSave(state) {
       demoSchedules = state;
+      const enabledWorkflows =
+        demoSchedules.workflows.filter((w) =>
+          Boolean(w.cron && parseCronExpr(w.cron) && w.enabled !== false)
+        ).length;
+      const enabledTasks = demoSchedules.tasks.filter((t) => t.enabled).length;
       return Promise.resolve({
-        running: demoSchedules.tasks.some((t) => t.enabled),
+        running: enabledTasks + enabledWorkflows > 0,
         taskCount: demoSchedules.tasks.length,
-        enabledCount: demoSchedules.tasks.filter((t) => t.enabled).length,
+        enabledCount: enabledTasks + enabledWorkflows,
         schedulesPath: "~/.config/qutty/schedules.json",
         daemon: {
           platform: "macos",
@@ -726,6 +749,27 @@ export function createDemoAgentTools(): AgentToolsClient {
         installed: false,
         unitPaths: ["~/Library/LaunchAgents/org.qutty.scheduler.plist"],
       });
+    },
+    upcomingWorkflows(limit = 10) {
+      return Promise.resolve(
+        computeUpcomingRuns(
+          [...demoSchedules.tasks, ...demoSchedules.workflows],
+          Date.now(),
+          limit,
+        ),
+      );
+    },
+    createAgentWorkflow(spec) {
+      const created = createWorkflowFromAgentSpec(
+        spec,
+        [...demoSchedules.workflows, ...demoSchedules.tasks],
+      );
+      if (!created.ok) return Promise.resolve(created);
+      demoSchedules = {
+        ...demoSchedules,
+        workflows: [...demoSchedules.workflows, created.workflow],
+      };
+      return Promise.resolve(created);
     },
     tileApiPublish() {
       return Promise.resolve({ ok: true });

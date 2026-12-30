@@ -68,6 +68,11 @@ import {
   DEFAULT_AGENT_NOTIFY_PREFS,
   sanitizeAgentNotifyPrefs,
 } from "../hub/notify-prefs.ts";
+import {
+  DEFAULT_STREAM_PRIVACY,
+  sanitizeStreamPrivacy,
+  type StreamPrivacyConfig,
+} from "../privacy/stream-privacy.ts";
 import { DEFAULT_LINKS, type LinkSettings, sanitizeLinks } from "../links.ts";
 import { type AgentPreset, sanitizePresets } from "../agent/presets.ts";
 import {
@@ -499,6 +504,10 @@ export interface Settings extends FontSettings {
   uiSize: UiSize;
   /** Settings → Appearance → "Follow system text size": the OS's text size scales the chrome too. */
   followSystemTextSize: boolean;
+  /** Settings → General → Power: keep OS awake while agents/swarms/workflows work. */
+  keepAwake: boolean;
+  /** Settings → General → Privacy: screen-recording / stream privacy redaction config. */
+  streamPrivacy: StreamPrivacyConfig;
   /** The app tours the user has seen (lib/tour/seen.ts): the welcome tour starts once at most. */
   toursSeen: TourId[];
 }
@@ -674,6 +683,10 @@ export type WorkspaceAction =
   | { type: "setBounceForPermission"; on: boolean }
   /** Settings → Agents: delivery choice and per-agent notification sounds. */
   | { type: "setAgentNotifyPrefs"; patch: Partial<AgentNotifyPrefs> }
+  /** Settings → General → Power: keep OS awake while agents work. */
+  | { type: "setKeepAwake"; enabled: boolean }
+  /** Settings → General → Privacy: screen-recording privacy mode & masking options. */
+  | { type: "setStreamPrivacy"; patch: Partial<StreamPrivacyConfig> }
   /** Settings → Appearance → Chat text: the agent chat's type scale. */
   | { type: "setChatTextSize"; size: ChatTextSize }
   /** Settings → Appearance → Interface size. */
@@ -818,6 +831,8 @@ export const DEFAULT_SETTINGS: Settings = {
   chatTextSize: "medium",
   uiSize: "default",
   followSystemTextSize: true,
+  keepAwake: true,
+  streamPrivacy: { ...DEFAULT_STREAM_PRIVACY },
   toursSeen: [],
   ...DEFAULT_FONT_SETTINGS,
 };
@@ -853,6 +868,7 @@ function cloneSettings(s: Settings): Settings {
     scm: { ...s.scm },
     editorAi: { ...s.editorAi },
     activity: { ...s.activity },
+    streamPrivacy: { ...s.streamPrivacy },
     toursSeen: [...s.toursSeen],
     agentPresets: s.agentPresets.map((p) => ({
       ...p,
@@ -1051,6 +1067,20 @@ export function sanitizeSettings(
   }
   if (r.toursSeen !== undefined) {
     out.toursSeen = sanitizeToursSeen(r.toursSeen);
+  }
+  if (typeof r.keepAwake === "boolean") {
+    out.keepAwake = r.keepAwake;
+  }
+  if (r.streamPrivacy !== undefined) {
+    out.streamPrivacy = sanitizeStreamPrivacy(
+      r.streamPrivacy && typeof r.streamPrivacy === "object" &&
+        !Array.isArray(r.streamPrivacy)
+        ? {
+          ...out.streamPrivacy,
+          ...(r.streamPrivacy as Record<string, unknown>),
+        }
+        : r.streamPrivacy,
+    );
   }
   if (SETTINGS_TABS.includes(r.settingsTab as SettingsTab)) {
     out.settingsTab = r.settingsTab as SettingsTab;
@@ -2133,6 +2163,28 @@ function reduceCore(
         ...state.settings,
         followSystemTextSize: action.on === true,
       });
+    case "setKeepAwake": {
+      const keepAwake = action.enabled === true;
+      if (state.settings.keepAwake === keepAwake) return state;
+      return withSettings(state, { ...state.settings, keepAwake });
+    }
+    case "setStreamPrivacy": {
+      const streamPrivacy = sanitizeStreamPrivacy({
+        ...state.settings.streamPrivacy,
+        ...action.patch,
+      });
+      const before = state.settings.streamPrivacy;
+      if (
+        streamPrivacy.enabled === before.enabled &&
+        streamPrivacy.maskEmails === before.maskEmails &&
+        streamPrivacy.maskHostnames === before.maskHostnames &&
+        streamPrivacy.maskTokens === before.maskTokens &&
+        streamPrivacy.maskPaths === before.maskPaths
+      ) {
+        return state;
+      }
+      return withSettings(state, { ...state.settings, streamPrivacy });
+    }
     case "webPage": {
       const entry = state.terminals.find((t) => t.id === action.id);
       const page = sanitizeWebPage(action.page);

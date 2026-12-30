@@ -121,6 +121,7 @@ import { SettingsGroup, SettingsNav } from "./settings-ui.tsx";
 import type { ActivitySettings, TileTitle } from "../lib/workspace/activity.ts";
 import type { WindowClose } from "../lib/workspace/windows.ts";
 import type { MonitorSettings } from "../lib/sysstats.ts";
+import type { StreamPrivacyConfig } from "../lib/privacy/stream-privacy.ts";
 
 export interface SettingsPanelProps {
   settings: Settings;
@@ -238,6 +239,12 @@ export interface SettingsPanelProps {
   /** Settings → System monitor → Floating Resource Telemetry HUD. */
   hudEnabled?: boolean;
   onToggleHud?: (enabled: boolean) => void;
+  /** Settings → General → Power: keep OS awake while agents work. */
+  onKeepAwake?(enabled: boolean): void;
+  /** Settings → General → Privacy: screen-recording privacy mode & masking options. */
+  onStreamPrivacy?(patch: Partial<StreamPrivacyConfig>): void;
+  /** Settings → Agents → Multi-Account Quota Manager modal. */
+  onOpenAccounts?(): void;
   onClose(): void;
 }
 
@@ -540,6 +547,97 @@ export function SettingsPanel(props: SettingsPanelProps) {
         )}
         <SettingsGroup title="Startup" testid="startup-section">
           <StartupSettingsSection />
+        </SettingsGroup>
+        <SettingsGroup
+          title="Power & Screen-Recording Privacy"
+          testid="power-privacy-section"
+        >
+          <label class="field field-check">
+            <input
+              type="checkbox"
+              data-testid="setting-keep-awake"
+              checked={settings.keepAwake}
+              onChange={(e) =>
+                props.onKeepAwake?.(
+                  (e.currentTarget as HTMLInputElement).checked,
+                )}
+            />
+            <span class="field-label">Keep awake while agents work</span>
+          </label>
+          <span class="field-hint">
+            Automatically inhibits OS idle sleep while coding agents, companion
+            swarms, or scheduled workflows are actively running, and releases as
+            soon as work finishes.
+          </span>
+          <label class="field field-check">
+            <input
+              type="checkbox"
+              data-testid="setting-stream-privacy"
+              checked={settings.streamPrivacy.enabled}
+              onChange={(e) =>
+                props.onStreamPrivacy?.({
+                  enabled: (e.currentTarget as HTMLInputElement).checked,
+                })}
+            />
+            <span class="field-label">Screen-recording privacy mode</span>
+          </label>
+          <span class="field-hint">
+            Masks sensitive paths, emails, hostnames, IPs, and API tokens in
+            banners and UI chrome while streaming or recording your screen.
+          </span>
+          {settings.streamPrivacy.enabled && (
+            <div class="settings-privacy-subs">
+              <label class="field field-check">
+                <input
+                  type="checkbox"
+                  checked={settings.streamPrivacy.maskEmails}
+                  onChange={(e) =>
+                    props.onStreamPrivacy?.({
+                      maskEmails: (e.currentTarget as HTMLInputElement).checked,
+                    })}
+                />
+                <span class="field-label">Pseudonymize email addresses</span>
+              </label>
+              <label class="field field-check">
+                <input
+                  type="checkbox"
+                  checked={settings.streamPrivacy.maskHostnames}
+                  onChange={(e) =>
+                    props.onStreamPrivacy?.({
+                      maskHostnames:
+                        (e.currentTarget as HTMLInputElement).checked,
+                    })}
+                />
+                <span class="field-label">
+                  Pseudonymize hostnames &amp; IPv4 addresses
+                </span>
+              </label>
+              <label class="field field-check">
+                <input
+                  type="checkbox"
+                  checked={settings.streamPrivacy.maskTokens}
+                  onChange={(e) =>
+                    props.onStreamPrivacy?.({
+                      maskTokens: (e.currentTarget as HTMLInputElement).checked,
+                    })}
+                />
+                <span class="field-label">Redact API keys &amp; tokens</span>
+              </label>
+              <label class="field field-check">
+                <input
+                  type="checkbox"
+                  checked={settings.streamPrivacy.maskPaths}
+                  onChange={(e) =>
+                    props.onStreamPrivacy?.({
+                      maskPaths: (e.currentTarget as HTMLInputElement).checked,
+                    })}
+                />
+                <span class="field-label">
+                  Pseudonymize home directory usernames
+                </span>
+              </label>
+            </div>
+          )}
         </SettingsGroup>
         <SettingsGroup title="New tiles">
           <PlusOpensField
@@ -1071,6 +1169,28 @@ export function SettingsPanel(props: SettingsPanelProps) {
     ),
     agents: props.backend && (
       <>
+        {props.onOpenAccounts && (
+          <SettingsGroup
+            title="Multi-Account Quota & Failover"
+            testid="accounts-section"
+          >
+            <div class="field">
+              <button
+                type="button"
+                class="btn-quiet"
+                data-testid="setting-open-accounts"
+                onClick={props.onOpenAccounts}
+              >
+                Open Multi-Account Quota Manager…
+              </button>
+              <span class="field-hint">
+                Configure pooled CLI accounts per harness, bind accounts to
+                Spaces, enable automatic rate-limit failover, and configure
+                wait-and-resume cooldowns.
+              </span>
+            </div>
+          </SettingsGroup>
+        )}
         <SettingsGroup title="Agent integration" testid="integration-section">
           <AgentIntegration backend={props.backend} />
         </SettingsGroup>

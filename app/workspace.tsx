@@ -138,6 +138,8 @@ import {
   TaskSpaceTeardownDialog,
 } from "./task-space-dialog.tsx";
 import { AgentEnvModal } from "./agent-env-panel.tsx";
+import { AgentAccountsModal } from "./agent-accounts-modal.tsx";
+import { SharedDocsModal } from "./shared-docs-modal.tsx";
 import { EscalationInboxModal } from "./agent-inbox.tsx";
 import { WorkflowsModal } from "./workflows-modal.tsx";
 import { VoiceModeModal } from "./voice-mode-modal.tsx";
@@ -187,12 +189,16 @@ import {
   appendScheduleHistory,
   type DeclarativeWorkflow,
   dueScheduledTasks,
+  expandWorkflowPrompt,
   loadSchedulesState,
   saveSchedulesState,
   type ScheduledAgentTask,
   type SchedulesState,
   upsertScheduledTask,
 } from "../lib/agent/schedules.ts";
+import type { HandoffReason } from "../lib/agent/handoff.ts";
+import type { KeepAwakeStatus } from "../lib/power/keep-awake.ts";
+import { createDemoSharedDocsBackend } from "../lib/workspace/shared-docs.ts";
 import {
   loadVoiceConversation,
   saveVoiceConversation,
@@ -2842,6 +2848,9 @@ function WorkspaceView() {
     pruneExpiredSnoozes(loadTriagePrefs())
   );
   const [envModalOpen, setEnvModalOpen] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [sharedDocsOpen, setSharedDocsOpen] = useState(false);
+  const demoSharedDocs = useMemo(() => createDemoSharedDocsBackend(), []);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [voiceModeOpen, setVoiceModeOpen] = useState(false);
@@ -2876,6 +2885,8 @@ function WorkspaceView() {
     annotatorOpen: annotator !== null,
     dictatePromptOpen,
     envModalOpen,
+    accountsOpen,
+    sharedDocsOpen,
     inboxOpen,
     workflowsOpen,
     voiceModeOpen,
@@ -2958,7 +2969,7 @@ function WorkspaceView() {
   }, [run, updateSchedules]);
 
   const runDeclarativeWorkflow = useCallback((wf: DeclarativeWorkflow) => {
-    if (wf.steps.length === 0) return;
+    if (wf.steps.length === 0 && !wf.prompt?.trim()) return;
     const startedAt = Date.now();
     const id = `t${++seqRef.current}`;
     run({
@@ -2969,16 +2980,25 @@ function WorkspaceView() {
         agent: wf.harness,
         cwd: wf.cwd,
         ...(wf.model ? { model: wf.model } : {}),
+        ...(wf.effort ? { effort: wf.effort } : {}),
       },
       title: `⚡ ${wf.name}`,
     });
-    const combinedSteps = wf.steps.map((st, idx) =>
-      `Step ${idx + 1} (${st.title}): ${st.prompt}${
-        st.verifyCommand
-          ? `\nAfter completing this step, verify with: \`${st.verifyCommand}\``
-          : ""
-      }`
-    ).join("\n\n");
+    let combinedSteps: string;
+    try {
+      combinedSteps = expandWorkflowPrompt(wf, [
+        ...schedulesRef.current.workflows,
+        ...schedulesRef.current.tasks,
+      ]);
+    } catch {
+      combinedSteps = wf.steps.map((st, idx) =>
+        `Step ${idx + 1} (${st.title}): ${st.prompt}${
+          st.verifyCommand
+            ? `\nAfter completing this step, verify with: \`${st.verifyCommand}\``
+            : ""
+        }`
+      ).join("\n\n");
+    }
     setTimeout(() => {
       agentsRef.current?.store?.send(id, { text: combinedSteps });
     }, 350);
@@ -3206,55 +3226,193 @@ function WorkspaceView() {
     });
   }, [openBackend]);
 
-  // Broadcast / Privacy mode (blurs sensitive paths, hosts, tokens) & Keep-Awake while agents run.
-  const [privacyMode, setPrivacyMode] = useState(() => {
-    try {
-      return globalThis.localStorage?.getItem("qutty.privacyMode") === "1";
-    } catch {
-      return false;
-    }
-  });
+  // Screen-Recording Privacy Mode (pseudonymizes paths/hosts/emails/tokens) & Keep-Awake while agents work.
+  const privacyMode = state.settings.streamPrivacy.enabled;
   const togglePrivacyMode = useCallback(() => {
-    setPrivacyMode((prev) => {
-      const next = !prev;
-      try {
-        globalThis.localStorage?.setItem("qutty.privacyMode", next ? "1" : "0");
-      } catch { /* ignore */ }
-      return next;
+    run({
+      type: "setStreamPrivacy",
+      patch: { enabled: !stateRef.current.settings.streamPrivacy.enabled },
     });
-  }, []);
-  const [keepAwake, setKeepAwake] = useState(() => {
-    try {
-      const v = globalThis.localStorage?.getItem("qutty.keepAwake");
-      return v === null ? true : v === "1";
-    } catch {
-      return true;
-    }
-  });
+  }, [run]);
+  const keepAwake = state.settings.keepAwake;
   const toggleKeepAwake = useCallback(() => {
-    setKeepAwake((prev) => {
-      const next = !prev;
-      try {
-        globalThis.localStorage?.setItem("qutty.keepAwake", next ? "1" : "0");
-      } catch { /* ignore */ }
-      return next;
+    run({
+      type: "setKeepAwake",
+      enabled: !stateRef.current.settings.keepAwake,
     });
-  }, []);
+  }, [run]);
+  const [keepAwakeStatus, setKeepAwakeStatus] = useState<
+    KeepAwakeStatus | null
+  >(null);
 
-  // Automatically prevent system idle sleep while any Coding tile is actively working.
-  const anyAgentWorking = agentTiles.summaries.some((s) =>
-    s.group === "working"
+  // Automatically prevent system idle sleep while any Coding tile or Companion Swarm member is actively working.
+  const workingAgentCount =
+    agentTiles.summaries.filter((s) => s.group === "working").length;
+  const swarmWorking = Boolean(
+    swarmSnap &&
+      Object.values(swarmSnap.runtime).some((rt) =>
+        rt.status === "thinking" || rt.status === "talking" ||
+        rt.status === "starting"
+      ),
   );
+  const anyAgentWorking = workingAgentCount > 0 || swarmWorking;
+
   useEffect(() => {
     if (!ready) return;
-    const setAwake = managerRef.current?.backend.agentTools.setKeepAwake;
-    if (!setAwake) return;
+    const ka = managerRef.current?.backend.keepAwake;
+    if (!ka) return;
+    let alive = true;
+    void ka.setEnabled(keepAwake).then(
+      (st) => {
+        if (alive) setKeepAwakeStatus(st);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [ready, keepAwake]);
+
+  useEffect(() => {
+    if (!ready) return;
+    const backend = managerRef.current?.backend;
+    if (!backend) return;
     const active = keepAwake && anyAgentWorking;
+    const leaseId = "workspace-active-agents";
+    if (backend.keepAwake) {
+      let alive = true;
+      const op = anyAgentWorking
+        ? backend.keepAwake.acquire({
+          id: leaseId,
+          kind: swarmWorking && workingAgentCount === 0 ? "swarm" : "agent",
+          label: workingAgentCount > 0
+            ? `${workingAgentCount} coding ${
+              workingAgentCount === 1 ? "agent" : "agents"
+            } working`
+            : "Companion swarm working",
+        })
+        : backend.keepAwake.release(leaseId);
+      void op.then(
+        (st) => {
+          if (alive) setKeepAwakeStatus(st);
+        },
+        () => {},
+      );
+      return () => {
+        alive = false;
+        if (anyAgentWorking) {
+          void backend.keepAwake?.release(leaseId).catch(() => {});
+        }
+      };
+    }
+    const setAwake = backend.agentTools.setKeepAwake;
+    if (!setAwake) return;
     void setAwake(active).catch(() => {});
     return () => {
       if (active) void setAwake(false).catch(() => {});
     };
-  }, [ready, keepAwake, anyAgentWorking]);
+  }, [ready, keepAwake, anyAgentWorking, workingAgentCount, swarmWorking]);
+
+  const keepAwakeActive = keepAwakeStatus
+    ? keepAwakeStatus.active
+    : (keepAwake && anyAgentWorking);
+
+  const agentHooks = useMemo(() => {
+    if (!agentTiles.hooks) return undefined;
+    const fallbackCwd = () => {
+      const fid = stateRef.current.focusedId;
+      const focusedTile = fid
+        ? stateRef.current.terminals.find((t) => t.id === fid)
+        : undefined;
+      return (fid ? tileCwds[fid]?.cwd : undefined) ??
+        focusedTile?.chat?.cwd ??
+        stateRef.current.worktree?.path ?? ".";
+    };
+    const spawnSeededCoding = (opts: {
+      sourceTileId?: string;
+      agent?: AgentKind;
+      model?: string;
+      cwd?: string;
+      title?: string;
+      brief?: string;
+    }) => {
+      const src = opts.sourceTileId
+        ? stateRef.current.terminals.find((t) => t.id === opts.sourceTileId)
+        : undefined;
+      const newId = `t${++seqRef.current}`;
+      const targetAgent = opts.agent ?? src?.chat?.agent;
+      const targetCwd = opts.cwd ?? src?.chat?.cwd ?? fallbackCwd();
+      const targetModel = opts.model ?? src?.chat?.model;
+      run({
+        type: "add",
+        id: newId,
+        now: Date.now(),
+        chat: {
+          ...(targetAgent ? { agent: targetAgent } : {}),
+          ...(targetModel ? { model: targetModel } : {}),
+          cwd: targetCwd,
+        },
+        ...(src ? { after: src.id } : {}),
+        title: opts.title ??
+          (src ? `${src.title} (fork)` : agentDefaultName(targetAgent)),
+      });
+      if (opts.brief && opts.brief.trim()) {
+        const text = opts.brief.trim();
+        setTimeout(() => {
+          agentsRef.current?.store?.insert(newId, text);
+        }, 250);
+      }
+    };
+    return {
+      ...agentTiles.hooks,
+      onForkConversation: (
+        sourceTileId: string,
+        opts: { title: string; brief: string; cwd?: string },
+      ) => {
+        spawnSeededCoding({
+          sourceTileId,
+          title: opts.title,
+          brief: opts.brief,
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        });
+      },
+      onHandoffAgent: (
+        sourceTileId: string,
+        opts: {
+          targetAgent: AgentKind;
+          brief: string;
+          cwd?: string;
+          reason: HandoffReason;
+        },
+      ) => {
+        const src = stateRef.current.terminals.find((t) =>
+          t.id === sourceTileId
+        );
+        spawnSeededCoding({
+          sourceTileId,
+          agent: opts.targetAgent,
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+          title: `${src?.title ?? "Agent"} → ${
+            agentDefaultName(opts.targetAgent)
+          }`,
+          brief: opts.brief,
+        });
+      },
+      onRunShellBlock: (command: string, cwd?: string) => {
+        if (!command.trim()) return;
+        const targetCwd = cwd?.trim() || fallbackCwd();
+        const tid = openTile({ kind: "shell", cwd: targetCwd, sandbox: false });
+        if (tid) {
+          setTimeout(
+            () => managerRef.current?.writeText(tid, `${command}\n`),
+            300,
+          );
+        }
+      },
+      onOpenSharedDocs: () => setSharedDocsOpen(true),
+      onOpenAccounts: () => setAccountsOpen(true),
+    };
+  }, [agentTiles.hooks, openTile, run, tileCwds]);
 
   const quoteToAgent = useCallback((quote: string) => {
     const store = agentsRef.current?.store;
@@ -6484,21 +6642,36 @@ function WorkspaceView() {
         run: () => openSettings("links"),
       },
       {
-        id: "toggle-privacy-mode",
-        title: privacyMode
-          ? "Privacy Mode: Disable Broadcast / Privacy Mode"
-          : "Privacy Mode: Enable Broadcast / Privacy Mode",
+        id: "agents-accounts-open",
+        title: "Agents: Multi-Account Quota & Failover",
         category: "Settings",
-        keywords: "privacy broadcast screen share blur redact secrets hide",
+        keywords:
+          "accounts quota failover rate limit pool multi account space binding wait resume",
+        run: () => setAccountsOpen(true),
+      },
+      {
+        id: "shared-docs-open",
+        title: "Docs: Shared Project Docs (Branch-Independent)",
+        category: "Tiles",
+        keywords:
+          "shared docs project markdown branch independent mention @doc notes plan",
+        run: () => setSharedDocsOpen(true),
+      },
+      {
+        id: "toggle-stream-privacy",
+        title: "Privacy: Toggle Screen-Recording Privacy Mode",
+        category: "Settings",
+        keywords:
+          "privacy broadcast screen recording share blur redact secrets hide stream mask",
+        hint: privacyMode ? "on" : "off",
         run: () => togglePrivacyMode(),
       },
       {
         id: "toggle-keep-awake",
-        title: keepAwake
-          ? "Agents: Disable Keep Awake While Agents Run"
-          : "Agents: Enable Keep Awake While Agents Run",
+        title: "Power: Toggle Keep-Awake While Agents Work",
         category: "Settings",
-        keywords: "caffeinate sleep awake prevent idle coding agents",
+        keywords: "caffeinate sleep awake prevent idle coding agents power",
+        hint: keepAwake ? "on" : "off",
         run: () => toggleKeepAwake(),
       },
       {
@@ -6811,6 +6984,7 @@ function WorkspaceView() {
       data-vibrancy={uxCfg.nativeVibrancy ? "on" : undefined}
       data-bg-translucent={uxCfg.bgOpacity < 1 ? "on" : undefined}
       data-privacy-mode={privacyMode ? "true" : undefined}
+      data-stream-privacy={settings.streamPrivacy.enabled ? "true" : undefined}
       style={{
         ...(terminalFilter ? { "--terminal-filter": terminalFilter } : {}),
         ...(uxCfg.unfocusedDimOpacity < 1
@@ -7002,6 +7176,28 @@ function WorkspaceView() {
         {...(monitor.meter ? { stats: sys.stats } : {})}
         workspaces={
           <>
+            {keepAwakeActive && (
+              <button
+                type="button"
+                class="bar-btn bar-keep-awake"
+                data-testid="bar-keep-awake"
+                onClick={() => openSettings("general")}
+                title="Keep-Awake is active while agents are working — click to configure"
+              >
+                ☕ Awake
+              </button>
+            )}
+            {settings.streamPrivacy.enabled && (
+              <button
+                type="button"
+                class="bar-btn bar-stream-privacy"
+                data-testid="bar-stream-privacy"
+                onClick={() => togglePrivacyMode()}
+                title="Screen-Recording Privacy Mode is active — click to disable"
+              >
+                🔒 Privacy
+              </button>
+            )}
             {fleetSnap?.available && (
               <button
                 type="button"
@@ -7214,7 +7410,7 @@ function WorkspaceView() {
               activeToolbarTileId={activeToolbarTile?.id ?? null}
               terminalToolbar={terminalToolbarHooks}
               agentToolbar={agentToolbarHooks}
-              agent={agentTiles.hooks}
+              agent={agentHooks}
               scm={scmTiles.hooks}
               rmd={manager
                 ? {
@@ -7959,6 +8155,41 @@ function WorkspaceView() {
         onFocus={(id) => run({ type: "focus", id, now: Date.now() })}
         onOpenInbox={() => setInboxOpen(true)}
       />
+      {accountsOpen && (
+        <AgentAccountsModal
+          backend={manager?.backend.accounts}
+          activeSpaceId={spacesState.activeSpaceId ?? undefined}
+          spaces={spacesState.spaces.map((s) => ({ id: s.id, name: s.name }))}
+          privacy={settings.streamPrivacy}
+          onClose={() => {
+            setAccountsOpen(false);
+            refocus();
+          }}
+        />
+      )}
+      {sharedDocsOpen && (
+        <SharedDocsModal
+          backend={manager?.backend.sharedDocs ?? demoSharedDocs}
+          projectCwd={(focusedId ? tileCwds[focusedId]?.cwd : undefined) ??
+            state.terminals.find((t) => t.id === focusedId)?.chat?.cwd ??
+            state.worktree?.path ?? "."}
+          onInsertMention={(mention) => {
+            const store = agentsRef.current?.store;
+            const fid = stateRef.current.focusedId;
+            const target = stateRef.current.terminals.find((t) =>
+              t.id === fid && t.chat
+            ) ??
+              [...stateRef.current.terminals].reverse().find((t) => t.chat);
+            if (store && target) {
+              store.insert(target.id, `${mention} `);
+            }
+          }}
+          onClose={() => {
+            setSharedDocsOpen(false);
+            refocus();
+          }}
+        />
+      )}
       {envModalOpen && (
         <AgentEnvModal
           registry={envRegistry}
@@ -8157,6 +8388,7 @@ function WorkspaceView() {
           peers={machinePeers}
           agentTools={manager?.backend.agentTools}
           remoteTakeover={manager?.backend.remoteTakeover}
+          remotePolicy={manager?.backend.remotePolicy}
           takeoverHosts={takeoverHosts}
           discoveredHosts={discoveredHosts}
           discoveringHosts={discoveringHosts}
@@ -8523,6 +8755,12 @@ function WorkspaceView() {
             : undefined}
           hudEnabled={hudEnabled}
           onToggleHud={toggleHud}
+          onKeepAwake={(enabled) => run({ type: "setKeepAwake", enabled })}
+          onStreamPrivacy={(patch) => run({ type: "setStreamPrivacy", patch })}
+          onOpenAccounts={() => {
+            closeSettings();
+            setAccountsOpen(true);
+          }}
           onClose={closeSettings}
         />
       )}
@@ -9090,6 +9328,8 @@ export interface ModalOpenState {
   annotatorOpen: boolean;
   dictatePromptOpen: boolean;
   envModalOpen: boolean;
+  accountsOpen?: boolean;
+  sharedDocsOpen?: boolean;
   inboxOpen: boolean;
   workflowsOpen: boolean;
   voiceModeOpen: boolean;
@@ -9111,7 +9351,8 @@ export function hasAnyModalOpen(s: ModalOpenState): boolean {
     Boolean(s.remoteWorkspaceOpen) || s.sessionSwitcherOpen ||
     s.settingsOpen || s.paletteOpen || s.globalSearchOpen || s.rmdOpen ||
     s.taskManagerOpen || s.arenaOpen || s.backupOpen || s.remoteDialogOpen ||
-    s.annotatorOpen || s.dictatePromptOpen || s.envModalOpen || s.inboxOpen ||
+    s.annotatorOpen || s.dictatePromptOpen || s.envModalOpen ||
+    Boolean(s.accountsOpen) || Boolean(s.sharedDocsOpen) || s.inboxOpen ||
     s.workflowsOpen || s.voiceModeOpen || s.issueLauncherOpen ||
     s.remoteModalOpen || s.agentLaunchDialog ||
     Boolean(s.taskSpaceDialogOpen) || Boolean(s.pwaInstallOpen) ||

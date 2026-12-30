@@ -89,8 +89,11 @@ import type {
 } from "../lib/mcp/security-policy.ts";
 import type { RagDocument, RagSearchHit } from "../lib/rag/private-rag.ts";
 import type {
+  AgentWorkflowSpec,
+  CreateAgentWorkflowResult,
   ScheduleRunRecord,
   SchedulesState,
+  UpcomingWorkflowRun,
 } from "../lib/agent/schedules.ts";
 import type {
   CheckpointCaptureRequest,
@@ -691,6 +694,11 @@ export class AgentToolsService {
 
 const service = new AgentToolsService();
 
+/** Shared singleton background scheduler used by both `agentTools` RPCs and Hub MCP tools. */
+export function sharedBackgroundScheduler(): QuttyBackgroundScheduler {
+  return service.scheduler;
+}
+
 const discoverInput = objectSchema<{ cwd: string }>((v, issues) => ({
   cwd: str(v, "cwd", issues, 4096),
 }));
@@ -1120,6 +1128,21 @@ const schedulerRunNowInput = objectSchema<{ taskId: string }>((v, issues) => ({
   taskId: str(v, "taskId", issues, 128),
 }));
 
+const upcomingWorkflowsInput = objectSchema<{ limit?: number }>((v, issues) => {
+  const limit = optInt(v, "limit", issues, 1, 100);
+  return limit !== undefined ? { limit } : {};
+});
+
+const createAgentWorkflowInput = objectSchema<{ spec: AgentWorkflowSpec }>(
+  (v, issues) => {
+    if (!v.spec || typeof v.spec !== "object" || Array.isArray(v.spec)) {
+      issues.push({ path: ["spec"], message: "spec must be an object" });
+      return { spec: { title: "", prompt: "" } };
+    }
+    return { spec: v.spec as AgentWorkflowSpec };
+  },
+);
+
 const tileApiPublishInput = objectSchema<{
   windowId: string;
   tiles: LiveTileSnapshot[];
@@ -1472,6 +1495,18 @@ export default defineDesktopExtension({
     schedulerUninstallDaemon: {
       input: remoteEmptyInput,
       handler: (): Promise<OsDaemonStatus> => uninstallOsSchedulerDaemon(),
+    },
+    upcomingWorkflows: {
+      input: upcomingWorkflowsInput,
+      handler: (args: unknown): UpcomingWorkflowRun[] =>
+        service.scheduler.upcoming((args as { limit?: number }).limit),
+    },
+    createAgentWorkflow: {
+      input: createAgentWorkflowInput,
+      handler: (args: unknown): CreateAgentWorkflowResult =>
+        service.scheduler.createFromAgent(
+          (args as { spec: AgentWorkflowSpec }).spec,
+        ),
     },
     tileApiPublish: {
       input: tileApiPublishInput,

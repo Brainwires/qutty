@@ -238,6 +238,25 @@ import {
   SkillsCatalogPanel,
   VerifyGatesPanel,
 } from "./agent-skills-drawer.tsx";
+import {
+  buildHandoffBrief,
+  createHandoffRecord,
+  type HandoffMessage,
+  type HandoffReason,
+  pickRetryAgent,
+} from "../lib/agent/handoff.ts";
+import {
+  addStickyNote,
+  deriveSuggestedNextSteps,
+  extractRunnableShellBlocks,
+  type ForkableMessage,
+  forkConversationAt,
+  formatStickyNotesPrompt,
+  removeStickyNote,
+  type ReplyStickyNote,
+  type RunnableShellBlock,
+  updateStickyNote,
+} from "../lib/agent/reply-interactions.ts";
 import { AgentUsageBar } from "./agent-usage-bar.tsx";
 import {
   type Capture,
@@ -302,6 +321,103 @@ export interface AgentTileHooks {
   runScript?: (cwd: string, command: string) => void;
   /** Open an inline Coding-tile artifact directly in a Qutty Playground tile. */
   openArtifactInPlayground?: (artifact: AgentArtifact) => void;
+  /** Fork a conversation from any message into a sibling Coding tile. */
+  onForkConversation?(
+    sourceTileId: string,
+    opts: { title: string; brief: string; cwd?: string },
+  ): void;
+  /** Hand off an in-progress conversation to another coding harness. */
+  onHandoffAgent?(
+    sourceTileId: string,
+    opts: {
+      targetAgent: AgentKind;
+      brief: string;
+      cwd?: string;
+      reason: HandoffReason;
+    },
+  ): void;
+  /** Run an extracted runnable shell block from an assistant reply in a terminal tile. */
+  onRunShellBlock?(command: string, cwd?: string): void;
+  /** Open the branch-independent Shared Project Docs modal. */
+  onOpenSharedDocs?(): void;
+  /** Open the Agent Accounts & Quota Manager modal. */
+  onOpenAccounts?(): void;
+}
+
+/** Coding harnesses offered in the mid-conversation handoff picker & retry fallback. */
+const HANDOFF_HARNESSES: readonly AgentKind[] = [
+  "claude",
+  "codex",
+  "antigravity",
+  "gemini",
+  "opencode",
+  "goose",
+  "aider",
+];
+
+function transcriptToHandoffMessages(
+  rows: readonly Row[],
+  assistantLabel: string,
+  model?: string,
+): HandoffMessage[] {
+  const out: HandoffMessage[] = [];
+  for (const r of rows) {
+    if (r.type === "user" && r.text.trim()) {
+      out.push({ role: "user", text: r.text, at: r.at });
+    } else if (r.type === "text" && r.text.trim()) {
+      out.push({
+        role: "assistant",
+        text: r.text,
+        at: r.at,
+        agentLabel: assistantLabel,
+        ...(model ? { model } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+function transcriptToForkableMessages(rows: readonly Row[]): ForkableMessage[] {
+  const out: ForkableMessage[] = [];
+  for (const r of rows) {
+    if (r.type === "user") {
+      out.push({ id: r.id, role: "user", text: r.text, at: r.at });
+    } else if (r.type === "text") {
+      out.push({ id: r.id, role: "assistant", text: r.text, at: r.at });
+    }
+  }
+  return out;
+}
+
+function latestPlanText(t: Transcript | undefined): string | undefined {
+  if (!t) return undefined;
+  for (let i = t.rows.length - 1; i >= 0; i--) {
+    const r = t.rows[i];
+    if (r.type === "plan" && r.text.trim()) return r.text.trim();
+  }
+  if (t.todos && t.todos.items.length > 0) {
+    return t.todos.items
+      .map((item) =>
+        `- [${item.status === "completed" ? "x" : " "}] ${item.text}`
+      )
+      .join("\n");
+  }
+  return undefined;
+}
+
+function hasTurnErrorState(
+  state: AgentTileState | undefined,
+  t: Transcript | undefined,
+): boolean {
+  if (state?.failed || t?.error) return true;
+  if (!t || t.rows.length === 0) return false;
+  for (let i = t.rows.length - 1; i >= 0; i--) {
+    const r = t.rows[i];
+    if (r.type === "footer") return r.outcome === "failed";
+    if (r.type === "error") return true;
+    if (r.type === "user") return false;
+  }
+  return false;
 }
 
 /** The selector of agent tile `id`'s prompt box. */
@@ -1401,6 +1517,136 @@ export function AgentBody(
   const agent = agentOf(entry, state);
   const banner = t ? bannerText(t, Date.now()) : undefined;
 
+  // Mid-conversation handoff popover & retry-with-another-agent state (Feature #2).
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffNotice, setHandoffNotice] = useState<string | null>(null);
+  const handoffAnchorRef = useRef<HTMLDivElement | null>(null);
+  useDismiss(handoffOpen, handoffAnchorRef, () => setHandoffOpen(false));
+
+  // Inline sticky review notes tray state (Feature #4).
+  const [stickyNotes, setStickyNotes] = useState<ReplyStickyNote[]>([]);
+  const [editingStickyId, setEditingStickyId] = useState<string | null>(null);
+  const [editingStickyText, setEditingStickyText] = useState("");
+
+  const hasTurnError = hasTurnErrorState(state, t);
+  const retryAgent = useMemo(
+    () =>
+      hasTurnError
+        ? pickRetryAgent(agent ?? "claude", HANDOFF_HARNESSES)
+        : null,
+    [hasTurnError, agent],
+  );
+
+  const triggerHandoff = useCallback((
+    targetAgent: AgentKind,
+    reason: HandoffReason,
+  ) => {
+    const messages = transcriptToHandoffMessages(
+      t?.rows ?? [],
+      backend.label,
+      t?.model,
+    );
+    const activeFiles = t
+      ? sessionChanges(t.rows, cwd).map((f) => shortPath(f.path, cwd))
+      : [];
+    const currentPlan = latestPlanText(t);
+    const brief = buildHandoffBrief({
+      messages,
+      targetAgent,
+      ...(cwd ? { cwd } : {}),
+      ...(activeFiles.length > 0 ? { activeFiles } : {}),
+      ...(currentPlan ? { currentPlan } : {}),
+    });
+    const record = createHandoffRecord({
+      fromAgent: agent ?? "claude",
+      ...(t?.model ? { fromModel: t.model } : {}),
+      toAgent: targetAgent,
+      reason,
+      summaryChars: brief.length,
+    });
+    setHandoffOpen(false);
+    setHandoffNotice(
+      `Handed off to ${agentLabel(record.toAgent as AgentKind)}`,
+    );
+    if (hooks.onHandoffAgent) {
+      hooks.onHandoffAgent(id, {
+        targetAgent,
+        brief,
+        ...(cwd ? { cwd } : {}),
+        reason,
+      });
+    } else if (hooks.handoffFresh) {
+      hooks.handoffFresh(id, brief);
+    } else {
+      hooks.store.insert(id, brief);
+      setTab("log");
+      focusAgentTile(id);
+    }
+  }, [agent, backend.label, cwd, hooks, id, t]);
+
+  const handleForkAtMessage = useCallback((messageId: string) => {
+    const forkable = transcriptToForkableMessages(t?.rows ?? []);
+    const result = forkConversationAt(forkable, messageId);
+    if (!result.ok) return;
+    const brief = buildHandoffBrief({
+      messages: result.forkedMessages.map((m) => ({
+        role: m.role,
+        text: m.text,
+        ...(m.at !== undefined ? { at: m.at } : {}),
+      })),
+      targetAgent: agent ?? "claude",
+      ...(cwd ? { cwd } : {}),
+    });
+    const forkTitle = `${entry.title} · Fork`;
+    if (hooks.onForkConversation) {
+      hooks.onForkConversation(id, {
+        title: forkTitle,
+        brief,
+        ...(cwd ? { cwd } : {}),
+      });
+    } else if (hooks.handoffFresh) {
+      hooks.handoffFresh(id, brief);
+    } else {
+      hooks.store.insert(id, brief);
+      setTab("log");
+      focusAgentTile(id);
+    }
+  }, [agent, cwd, entry.title, hooks, id, t?.rows]);
+
+  const handleAddStickyNote = useCallback(
+    (messageId: string, quote: string, note: string) => {
+      setStickyNotes((prev) => addStickyNote(prev, { messageId, quote, note }));
+    },
+    [],
+  );
+
+  const handleAttachStickyNotes = useCallback(() => {
+    const promptText = formatStickyNotesPrompt(stickyNotes);
+    if (!promptText) return;
+    hooks.store.insert(id, promptText);
+    setStickyNotes([]);
+    setEditingStickyId(null);
+    setEditingStickyText("");
+    focusAgentTile(id);
+  }, [hooks.store, id, stickyNotes]);
+
+  const handleRunShellBlock = useCallback((command: string) => {
+    if (hooks.onRunShellBlock) {
+      hooks.onRunShellBlock(command, cwd);
+    } else if (hooks.runScript && cwd) {
+      hooks.runScript(cwd, command);
+    }
+  }, [cwd, hooks]);
+
+  const suggestedSteps = useMemo(() => {
+    if (!t || t.running || !reply.trim()) return [];
+    return deriveSuggestedNextSteps(reply, {
+      hasFailedTests: hasTurnError || failedGateCount > 0,
+      hasFileEdits: changedAny,
+      hasPlan: Boolean(latestPlanText(t)),
+    });
+  }, [t, reply, hasTurnError, failedGateCount, changedAny]);
+
   return (
     <div
       class="tile-body agent-body"
@@ -1572,6 +1818,106 @@ export function AgentBody(
           }
         }}
       />
+      <div
+        class="agent-workspace-strip"
+        data-testid="agent-quick-toolbar"
+        ref={handoffAnchorRef}
+        style={{ position: "relative" }}
+      >
+        <span class="agent-ws-group">
+          <button
+            type="button"
+            class="agent-ws-chip"
+            data-testid="agent-handoff-btn"
+            aria-haspopup="menu"
+            aria-expanded={handoffOpen}
+            title="Hand off this conversation to another coding agent harness"
+            onClick={() => setHandoffOpen((v) => !v)}
+          >
+            ⇄ Handoff
+          </button>
+          {retryAgent && (
+            <button
+              type="button"
+              class="agent-ws-chip"
+              data-testid="agent-retry-other-agent"
+              title={`Retry this failed turn with ${agentLabel(retryAgent)}`}
+              style={{
+                borderColor: "rgba(243, 195, 122, 0.55)",
+                color: "var(--amber, #f3c37a)",
+              }}
+              onClick={() => triggerHandoff(retryAgent, "retry-other-agent")}
+            >
+              ↻ Retry with {agentLabel(retryAgent)}
+            </button>
+          )}
+          {handoffNotice && (
+            <span
+              class="agent-dim"
+              data-testid="agent-handoff-notice"
+              style={{ fontSize: "11px" }}
+            >
+              {handoffNotice}
+            </span>
+          )}
+        </span>
+        <span
+          class="agent-ws-group"
+          style={{ marginLeft: "auto" }}
+        >
+          <button
+            type="button"
+            class="agent-ws-chip"
+            data-testid="agent-shared-docs-btn"
+            title="Open branch-independent Shared Project Docs (@doc:<slug>)"
+            onClick={() => hooks.onOpenSharedDocs?.()}
+          >
+            ▤ Shared Docs
+          </button>
+          <button
+            type="button"
+            class="agent-ws-chip"
+            data-testid="agent-accounts-btn"
+            title="Manage Agent Accounts, Quotas & Auto-Failover"
+            onClick={() => hooks.onOpenAccounts?.()}
+          >
+            ◎ Accounts
+          </button>
+        </span>
+        {handoffOpen && (
+          <div
+            class="menu agent-menu"
+            role="menu"
+            data-testid="agent-handoff-popover"
+            style={{
+              position: "absolute",
+              top: "100%",
+              left: "8px",
+              zIndex: 30,
+              marginTop: "4px",
+              minWidth: "210px",
+            }}
+          >
+            <div class="menu-heading">Hand off conversation to…</div>
+            {HANDOFF_HARNESSES.map((target) => {
+              const isCurrent = (agent ?? "claude") === target;
+              return (
+                <button
+                  key={target}
+                  type="button"
+                  role="menuitem"
+                  class={`menu-item${isCurrent ? " is-active" : ""}`}
+                  data-testid={`agent-handoff-target-${target}`}
+                  onClick={() => triggerHandoff(target, "user-switch")}
+                >
+                  <span class="menu-label">{agentLabel(target)}</span>
+                  {isCurrent && <span class="menu-hint">current</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
       {(cwd &&
         (extraRepos.length > 0 || (projectTools?.scripts?.length ?? 0) > 0 ||
           hooks.pickFolder)) && (
@@ -1830,6 +2176,9 @@ export function AgentBody(
                 agent={agent}
                 turns={turns}
                 onRewindTurn={rewindTurn}
+                onAddStickyNote={handleAddStickyNote}
+                onForkAtMessage={handleForkAtMessage}
+                onRunShellBlock={handleRunShellBlock}
               />
             )}
             {windowed && (
@@ -1893,6 +2242,203 @@ export function AgentBody(
           >
             ↓ Jump to latest
           </button>
+        </div>
+      )}
+      {!showChanges && !showTimeline && !showVerify && !showSkills &&
+        !showContext && suggestedSteps.length > 0 && (
+        <div
+          data-testid="reply-next-steps"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            flexWrap: "wrap",
+            padding: "4px 12px 2px",
+          }}
+        >
+          <span
+            class="agent-dim"
+            style={{ fontSize: "11px" }}
+          >
+            Next:
+          </span>
+          {suggestedSteps.map((step) => (
+            <button
+              key={step.id}
+              type="button"
+              class="agent-ws-chip"
+              data-testid="reply-next-step"
+              data-step-id={step.id}
+              title={step.prompt}
+              onClick={() => {
+                hooks.store.insert(id, step.prompt);
+                focusAgentTile(id);
+              }}
+            >
+              {step.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {stickyNotes.length > 0 && (
+        <div
+          data-testid="reply-sticky-tray"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px",
+            margin: "4px 12px",
+            padding: "8px 10px",
+            border: "1px solid rgba(243, 195, 122, 0.45)",
+            borderRadius: "8px",
+            background: "rgba(243, 195, 122, 0.08)",
+            fontSize: "12px",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              flexWrap: "wrap",
+            }}
+          >
+            <strong>Sticky Review Notes ({stickyNotes.length})</strong>
+            <span style={{ marginLeft: "auto" }} />
+            <button
+              type="button"
+              class="btn-primary agent-btn"
+              data-testid="reply-attach-notes"
+              onClick={handleAttachStickyNotes}
+            >
+              Attach Notes to Prompt
+            </button>
+            <button
+              type="button"
+              class="btn-quiet agent-btn"
+              data-testid="reply-clear-notes"
+              onClick={() => {
+                setStickyNotes([]);
+                setEditingStickyId(null);
+              }}
+            >
+              Clear
+            </button>
+          </div>
+          {stickyNotes.map((item) => (
+            <div
+              key={item.id}
+              data-testid="reply-sticky-item"
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+                padding: "6px 8px",
+                borderRadius: "6px",
+                border: "1px solid var(--line)",
+                background: "var(--panel)",
+              }}
+            >
+              {item.quote && (
+                <div
+                  class="agent-dim"
+                  style={{
+                    fontSize: "11px",
+                    borderLeft: "2px solid var(--amber, #f3c37a)",
+                    paddingLeft: "6px",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {item.quote}
+                </div>
+              )}
+              {editingStickyId === item.id
+                ? (
+                  <div style={{ display: "flex", gap: "6px" }}>
+                    <input
+                      type="text"
+                      data-testid="reply-sticky-edit-input"
+                      value={editingStickyText}
+                      style={{
+                        flex: 1,
+                        border: "1px solid var(--line)",
+                        borderRadius: "4px",
+                        background: "var(--ink)",
+                        color: "var(--text)",
+                        padding: "3px 6px",
+                        font: "inherit",
+                      }}
+                      onInput={(e) =>
+                        setEditingStickyText(
+                          (e.currentTarget as HTMLInputElement).value,
+                        )}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          setStickyNotes((prev) =>
+                            updateStickyNote(prev, item.id, editingStickyText)
+                          );
+                          setEditingStickyId(null);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setEditingStickyId(null);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      class="agent-link-btn"
+                      data-testid="reply-sticky-edit-save"
+                      onClick={() => {
+                        setStickyNotes((prev) =>
+                          updateStickyNote(prev, item.id, editingStickyText)
+                        );
+                        setEditingStickyId(null);
+                      }}
+                    >
+                      Save
+                    </button>
+                  </div>
+                )
+                : (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                    }}
+                  >
+                    <span style={{ flex: 1 }}>{item.note}</span>
+                    <button
+                      type="button"
+                      class="agent-link-btn"
+                      data-testid="reply-sticky-edit"
+                      onClick={() => {
+                        setEditingStickyId(item.id);
+                        setEditingStickyText(item.note);
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      class="agent-link-btn"
+                      data-testid="reply-sticky-delete"
+                      aria-label="Delete sticky note"
+                      onClick={() =>
+                        setStickyNotes((prev) =>
+                          removeStickyNote(prev, item.id)
+                        )}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+            </div>
+          ))}
         </div>
       )}
       <Prompt
@@ -2024,6 +2570,10 @@ function Items(
     agent: AgentKind | undefined;
     turns?: readonly TurnCheckpoint[];
     onRewindTurn?: (turn: TurnCheckpoint) => Promise<string | null>;
+    nested?: boolean;
+    onAddStickyNote?: (messageId: string, quote: string, note: string) => void;
+    onForkAtMessage?: (messageId: string) => void;
+    onRunShellBlock?: (command: string) => void;
   },
 ) {
   const { t } = props;
@@ -2051,6 +2601,16 @@ function Items(
               {...(props.turns ? { turns: props.turns } : {})}
               {...(props.onRewindTurn
                 ? { onRewindTurn: props.onRewindTurn }
+                : {})}
+              {...(props.nested ? { nested: true } : {})}
+              {...(props.onAddStickyNote
+                ? { onAddStickyNote: props.onAddStickyNote }
+                : {})}
+              {...(props.onForkAtMessage
+                ? { onForkAtMessage: props.onForkAtMessage }
+                : {})}
+              {...(props.onRunShellBlock
+                ? { onRunShellBlock: props.onRunShellBlock }
                 : {})}
               {...(item.permission ? { question: item.permission } : {})}
               {...(item.children ? { children: item.children } : {})}
@@ -2135,6 +2695,7 @@ function SubagentRow(
             hooks={props.hooks}
             tileId={props.tileId}
             agent={props.agent}
+            nested
           />
           {row.status === "done" && row.result?.trim() && (
             <div class="agent-row agent-text agent-subagent-result">
@@ -2148,6 +2709,325 @@ function SubagentRow(
   );
 }
 
+function RunnableShellBlocksStrip(props: {
+  blocks: readonly RunnableShellBlock[];
+  onRun: (command: string) => void;
+}) {
+  const [confirmIdx, setConfirmIdx] = useState<number | null>(null);
+  const [ranIdx, setRanIdx] = useState<number | null>(null);
+
+  const executeBlock = (block: RunnableShellBlock) => {
+    props.onRun(block.command);
+    setConfirmIdx(null);
+    setRanIdx(block.index);
+    globalThis.setTimeout(() => {
+      setRanIdx((cur) => (cur === block.index ? null : cur));
+    }, 1800);
+  };
+
+  return (
+    <div
+      data-testid="reply-shell-blocks"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "4px",
+        marginTop: "4px",
+      }}
+    >
+      {props.blocks.map((block) => {
+        const preview = block.command.split("\n")[0];
+        const confirming = confirmIdx === block.index;
+        return (
+          <div
+            key={block.index}
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "4px",
+              padding: "4px 8px",
+              borderRadius: "6px",
+              border: block.isDestructive
+                ? "1px solid rgba(var(--red-rgb, 224, 122, 116), 0.5)"
+                : "1px solid var(--line)",
+              background: "rgba(var(--hi-rgb, 255, 255, 255), 0.02)",
+              fontSize: "11.5px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+              }}
+            >
+              <span
+                class="agent-env-badge"
+                style={{ fontFamily: "var(--mono)", fontSize: "10px" }}
+              >
+                {block.lang}
+              </span>
+              <code
+                style={{
+                  flex: 1,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  color: "var(--text-2)",
+                  fontFamily: "var(--mono)",
+                }}
+                title={block.command}
+              >
+                {preview}
+              </code>
+              {block.isDestructive && (
+                <span
+                  style={{
+                    fontSize: "10.5px",
+                    color: "var(--red, #e07a74)",
+                    fontWeight: 600,
+                  }}
+                >
+                  Destructive
+                </span>
+              )}
+              <button
+                type="button"
+                class="agent-ws-chip is-script"
+                data-testid="reply-run-cmd"
+                data-destructive={block.isDestructive ? "true" : undefined}
+                title={block.isDestructive
+                  ? "Run destructive command (requires confirmation)"
+                  : `Run in terminal: ${preview}`}
+                onClick={() => {
+                  if (block.isDestructive) {
+                    setConfirmIdx(confirming ? null : block.index);
+                  } else {
+                    executeBlock(block);
+                  }
+                }}
+              >
+                {ranIdx === block.index ? "✓ Sent" : "▶ Run"}
+              </button>
+            </div>
+            {confirming && (
+              <div
+                data-testid="reply-run-confirm"
+                role="alert"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  flexWrap: "wrap",
+                  paddingTop: "4px",
+                  borderTop: "1px solid var(--line)",
+                  color: "var(--red, #e07a74)",
+                }}
+              >
+                <span>Destructive command detected — run anyway?</span>
+                <button
+                  type="button"
+                  class="btn-primary agent-btn"
+                  data-testid="reply-run-confirm-yes"
+                  onClick={() => executeBlock(block)}
+                >
+                  Run Anyway
+                </button>
+                <button
+                  type="button"
+                  class="btn-quiet agent-btn"
+                  data-testid="reply-run-confirm-no"
+                  onClick={() => setConfirmIdx(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function AssistantTextRow(props: {
+  row: Extract<Row, { type: "text" }>;
+  hooks: AgentTileHooks;
+  nested?: boolean;
+  onAddStickyNote?: (messageId: string, quote: string, note: string) => void;
+  onForkAtMessage?: (messageId: string) => void;
+  onRunShellBlock?: (command: string) => void;
+}) {
+  const { row, hooks, nested } = props;
+  const artifacts = parseAgentArtifacts(row.text);
+  const shellBlocks = useMemo(
+    () => (nested ? [] : extractRunnableShellBlocks(row.text)),
+    [nested, row.text],
+  );
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteQuote, setNoteQuote] = useState("");
+  const [noteDraft, setNoteDraft] = useState("");
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openNoteComposer = () => {
+    const selected = globalThis.getSelection?.()?.toString().trim() ?? "";
+    const fallbackQuote = row.text
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) ?? "";
+    setNoteQuote((selected || fallbackQuote).slice(0, 180));
+    setNoteDraft("");
+    setNoteOpen(true);
+    globalThis.setTimeout(() => noteInputRef.current?.focus(), 0);
+  };
+
+  const commitNote = () => {
+    const trimmed = noteDraft.trim();
+    if (!trimmed || !props.onAddStickyNote) return;
+    props.onAddStickyNote(row.id, noteQuote, trimmed);
+    setNoteDraft("");
+    setNoteOpen(false);
+  };
+
+  return (
+    <div
+      class="agent-row agent-text"
+      data-testid="agent-row"
+      data-type="text"
+      data-part="agent-message"
+      data-row-id={row.id}
+    >
+      <CopyButton text={() => rowText(row)} label="Copy message" />
+      <span class="agent-mark agent-bullet">●</span>
+      <div class="agent-text-body">
+        <Markdown text={row.text} openUrl={hooks.openUrl} />
+        {artifacts.length > 0 && (
+          <AgentArtifactStrip
+            artifacts={artifacts}
+            onOpenInPlayground={hooks.openArtifactInPlayground}
+          />
+        )}
+        {!nested && shellBlocks.length > 0 && props.onRunShellBlock && (
+          <RunnableShellBlocksStrip
+            blocks={shellBlocks}
+            onRun={props.onRunShellBlock}
+          />
+        )}
+        {!nested && (props.onAddStickyNote || props.onForkAtMessage) && (
+          <div
+            data-testid="reply-actions"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              marginTop: "2px",
+            }}
+          >
+            {props.onAddStickyNote && (
+              <button
+                type="button"
+                class="agent-link-btn"
+                data-testid="reply-add-note"
+                title="Attach a sticky review note to this reply"
+                onClick={openNoteComposer}
+              >
+                + Note
+              </button>
+            )}
+            {props.onForkAtMessage && (
+              <button
+                type="button"
+                class="agent-link-btn"
+                data-testid="reply-fork-btn"
+                title="Fork conversation from this reply"
+                onClick={() => props.onForkAtMessage!(row.id)}
+              >
+                ⑂ Fork
+              </button>
+            )}
+          </div>
+        )}
+        {!nested && noteOpen && (
+          <div
+            data-testid="reply-note-composer"
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "6px",
+              padding: "8px",
+              borderRadius: "6px",
+              border: "1px solid rgba(243, 195, 122, 0.45)",
+              background: "rgba(243, 195, 122, 0.08)",
+              fontSize: "12px",
+            }}
+          >
+            {noteQuote && (
+              <div
+                class="agent-dim"
+                style={{
+                  fontSize: "11px",
+                  borderLeft: "2px solid var(--amber, #f3c37a)",
+                  paddingLeft: "6px",
+                }}
+              >
+                “{noteQuote}”
+              </div>
+            )}
+            <div style={{ display: "flex", gap: "6px" }}>
+              <input
+                ref={noteInputRef}
+                type="text"
+                placeholder="Write review feedback on this reply…"
+                data-testid="reply-note-input"
+                value={noteDraft}
+                style={{
+                  flex: 1,
+                  border: "1px solid var(--line)",
+                  borderRadius: "5px",
+                  background: "var(--panel)",
+                  color: "var(--text)",
+                  padding: "4px 8px",
+                  font: "inherit",
+                }}
+                onInput={(e) =>
+                  setNoteDraft((e.currentTarget as HTMLInputElement).value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitNote();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setNoteOpen(false);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                class="btn-primary agent-btn"
+                data-testid="reply-note-save"
+                disabled={!noteDraft.trim()}
+                onClick={commitNote}
+              >
+                Save Note
+              </button>
+              <button
+                type="button"
+                class="btn-quiet agent-btn"
+                data-testid="reply-note-cancel"
+                onClick={() => setNoteOpen(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function RowView(
   props: {
     row: Row;
@@ -2157,6 +3037,10 @@ function RowView(
     agent: AgentKind | undefined;
     turns?: readonly TurnCheckpoint[];
     onRewindTurn?: (turn: TurnCheckpoint) => Promise<string | null>;
+    nested?: boolean;
+    onAddStickyNote?: (messageId: string, quote: string, note: string) => void;
+    onForkAtMessage?: (messageId: string) => void;
+    onRunShellBlock?: (command: string) => void;
     /** The tool call's permission question, drawn under its head. */
     question?: Extract<Row, { type: "permission" }>;
     /** A subagent's tool call: what it did. */
@@ -2194,32 +3078,37 @@ function RowView(
               </span>
             ))}
           </div>
+          {!props.nested && props.onForkAtMessage && (
+            <button
+              type="button"
+              class="agent-link-btn"
+              data-testid="reply-fork-btn"
+              title="Fork conversation from this message"
+              style={{ marginLeft: "6px", flexShrink: 0 }}
+              onClick={() => props.onForkAtMessage!(row.id)}
+            >
+              ⑂
+            </button>
+          )}
         </div>
       );
-    case "text": {
-      const artifacts = parseAgentArtifacts(row.text);
+    case "text":
       return (
-        <div
-          class="agent-row agent-text"
-          data-testid="agent-row"
-          data-type="text"
-          data-part="agent-message"
-          data-row-id={row.id}
-        >
-          <CopyButton text={() => rowText(row)} label="Copy message" />
-          <span class="agent-mark agent-bullet">●</span>
-          <div class="agent-text-body">
-            <Markdown text={row.text} openUrl={hooks.openUrl} />
-            {artifacts.length > 0 && (
-              <AgentArtifactStrip
-                artifacts={artifacts}
-                onOpenInPlayground={hooks.openArtifactInPlayground}
-              />
-            )}
-          </div>
-        </div>
+        <AssistantTextRow
+          row={row}
+          hooks={hooks}
+          {...(props.nested ? { nested: true } : {})}
+          {...(props.onAddStickyNote
+            ? { onAddStickyNote: props.onAddStickyNote }
+            : {})}
+          {...(props.onForkAtMessage
+            ? { onForkAtMessage: props.onForkAtMessage }
+            : {})}
+          {...(props.onRunShellBlock
+            ? { onRunShellBlock: props.onRunShellBlock }
+            : {})}
+        />
       );
-    }
     case "thinking":
       return <Thinking row={row} />;
     case "tool": {

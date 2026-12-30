@@ -316,6 +316,34 @@ export const COMPANION_TOOL_CATALOG: readonly ToolEntry[] = [
     shared: true,
     allows: "Generate 2D SVG line, scatter, bar, or function plots offline.",
   },
+  {
+    name: "shared_doc_list",
+    group: "hub",
+    shared: true,
+    allows:
+      "List branch-independent shared project docs for a workspace folder.",
+  },
+  {
+    name: "shared_doc_read",
+    group: "hub",
+    shared: true,
+    allows:
+      "Read a branch-independent shared project doc by slug and project path.",
+  },
+  {
+    name: "shared_doc_write",
+    group: "hub",
+    shared: true,
+    allows:
+      "Create or update a branch-independent shared project doc with revision checks.",
+  },
+  {
+    name: "workflow_save_routine",
+    group: "hub",
+    shared: true,
+    allows:
+      "Save a reusable or scheduled agent workflow routine for Qutty's scheduler.",
+  },
   // --- Companion Swarm ---
   {
     name: "swarm_list",
