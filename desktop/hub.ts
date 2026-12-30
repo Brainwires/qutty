@@ -208,6 +208,38 @@ import { sharedRagStore } from "./rag.ts";
 import { sharedMcpAuditStore } from "./mcp-sync.ts";
 import { setRemoteHubBridge } from "./qutty-remote.ts";
 import { sharedTileApiServer } from "./tile-api.ts";
+import { DiskSharedDocsStore } from "./shared-docs.ts";
+import { KeepAwakeController } from "./keep-awake.ts";
+import { sharedBackgroundScheduler } from "./agent-tools.ts";
+import {
+  type AccountPoolConfig,
+  DEFAULT_ACCOUNT_POOL_CONFIG,
+  sanitizeAccountPoolConfig,
+} from "../lib/agent/accounts.ts";
+import type {
+  KeepAwakeReasonKind,
+  KeepAwakeStatus,
+} from "../lib/power/keep-awake.ts";
+import {
+  DEFAULT_REMOTE_ACCESS_POLICY,
+  type RemoteAccessPolicy,
+  type RemoteDeviceTier,
+  resetAllRemoteAccess,
+  revokeRemoteDevice,
+  sanitizeRemoteAccessPolicy,
+  setRemoteDeviceTier,
+} from "../lib/remote/device-permissions.ts";
+import type {
+  SharedDoc,
+  SharedDocListOptions,
+  SharedDocMeta,
+  SharedDocSaveInput,
+  SharedDocSaveResult,
+} from "../lib/workspace/shared-docs.ts";
+import type {
+  AgentWorkflowSpec,
+  CreateAgentWorkflowResult,
+} from "../lib/agent/schedules.ts";
 import type {
   RemotePeerTileSummary,
   RemotePendingApproval,
@@ -630,6 +662,10 @@ export interface HubServiceOptions {
     args: Record<string, unknown>,
     mutating: boolean,
   ) => { allowed: boolean; reason?: string };
+  /** Optional workflow-routine saver override (tests). Default: `sharedBackgroundScheduler().createFromAgent`. */
+  saveWorkflowRoutine?: (
+    spec: AgentWorkflowSpec,
+  ) => Promise<CreateAgentWorkflowResult> | CreateAgentWorkflowResult;
 }
 
 /** The hub: sockets, MCP sessions, mirrors and the {@linkcode HubCore}. */
@@ -646,8 +682,21 @@ export class HubService {
   readonly companion: CompanionHost;
   /** Multi-companion mixed-harness Swarm host (desktop/companion-swarm.ts). */
   readonly swarm: SwarmHost;
+  /** Branch-independent shared project docs store under `<dataDir>/shared-docs`. */
+  readonly sharedDocs: DiskSharedDocsStore;
+  /** Reference-counted OS sleep inhibitor controller (`caffeinate` / `systemd-inhibit` / PowerShell). */
+  readonly keepAwake: KeepAwakeController;
   /** The companion's API keys (the Anthropic key), in the extension's secure store. */
   readonly keys: ApiKeys<CompanionKeyService>;
+  #accounts: AccountPoolConfig = {
+    ...DEFAULT_ACCOUNT_POOL_CONFIG,
+    accounts: [],
+    spaceBindings: {},
+  };
+  #remotePolicy: RemoteAccessPolicy = {
+    ...DEFAULT_REMOTE_ACCESS_POLICY,
+    devices: [],
+  };
   #emit: HubEmit;
   #fs: ConfigFs;
   #reactor = new FdReactor();
@@ -729,6 +778,10 @@ export class HubService {
       }
       return Promise.resolve();
     };
+    this.sharedDocs = new DiskSharedDocsStore(
+      opts.appSupportDir ?? opts.socketDir,
+    );
+    this.keepAwake = new KeepAwakeController();
     this.core = new HubCore({
       // Each tile's git checkout (its folder's nearest `.git`), for list_peers.
       worktreeOf: (cwd) => worktreeOf(cwd, denoWorktreeFs),
@@ -760,6 +813,9 @@ export class HubService {
         this.#saveSharedContext(entries);
         this.#emit("context", { entries });
       },
+      sharedDocs: this.sharedDocs,
+      saveWorkflowRoutine: opts.saveWorkflowRoutine ??
+        ((spec) => sharedBackgroundScheduler().createFromAgent(spec)),
       swarm: {
         meta: () =>
           this.swarm?.hubBridge().meta?.() ?? {
@@ -921,6 +977,8 @@ export class HubService {
     this.#server = new McpServer(handler);
     this.#appSupportDir = opts.appSupportDir;
     this.#loadSharedContext();
+    this.#loadAccounts();
+    this.#loadRemotePolicy();
     setRemoteHubBridge({
       listTiles: () => this.#remoteListTiles(),
       sendPrompt: async (tileId, text) => {
@@ -1413,6 +1471,109 @@ export class HubService {
     }
   }
 
+  #accountsPath(): string | undefined {
+    return this.#appSupportDir
+      ? joinLike(this.#appSupportDir, "agent-accounts.json")
+      : undefined;
+  }
+
+  #loadAccounts(): void {
+    const path = this.#accountsPath();
+    if (!path) return;
+    try {
+      const raw = Deno.readTextFileSync(path);
+      this.#accounts = sanitizeAccountPoolConfig(JSON.parse(raw));
+    } catch {
+      // Absent or unreadable on first launch.
+    }
+  }
+
+  #saveAccountsDisk(): void {
+    const path = this.#accountsPath();
+    if (!path || !this.#appSupportDir) return;
+    try {
+      ensureDir(this.#appSupportDir, 0o700);
+      writeFileAtomic(
+        path,
+        encoder.encode(JSON.stringify(this.#accounts, null, 2) + "\n"),
+        0o600,
+      );
+    } catch {
+      // Best-effort persistence.
+    }
+  }
+
+  loadAccounts(): AccountPoolConfig {
+    return structuredClone(this.#accounts);
+  }
+
+  saveAccounts(pool: AccountPoolConfig): AccountPoolConfig {
+    this.#accounts = sanitizeAccountPoolConfig(pool);
+    this.#saveAccountsDisk();
+    return structuredClone(this.#accounts);
+  }
+
+  #remotePolicyPath(): string | undefined {
+    return this.#appSupportDir
+      ? joinLike(this.#appSupportDir, "remote-device-policy.json")
+      : undefined;
+  }
+
+  #loadRemotePolicy(): void {
+    const path = this.#remotePolicyPath();
+    if (!path) return;
+    try {
+      const raw = Deno.readTextFileSync(path);
+      this.#remotePolicy = sanitizeRemoteAccessPolicy(JSON.parse(raw));
+    } catch {
+      // Absent or unreadable on first launch.
+    }
+  }
+
+  #saveRemotePolicyDisk(): void {
+    const path = this.#remotePolicyPath();
+    if (!path || !this.#appSupportDir) return;
+    try {
+      ensureDir(this.#appSupportDir, 0o700);
+      writeFileAtomic(
+        path,
+        encoder.encode(JSON.stringify(this.#remotePolicy, null, 2) + "\n"),
+        0o600,
+      );
+    } catch {
+      // Best-effort persistence.
+    }
+  }
+
+  loadRemotePolicy(): RemoteAccessPolicy {
+    return structuredClone(this.#remotePolicy);
+  }
+
+  setRemotePolicyTier(
+    deviceId: string,
+    tier: RemoteDeviceTier,
+  ): RemoteAccessPolicy {
+    this.#remotePolicy = setRemoteDeviceTier(
+      this.#remotePolicy,
+      deviceId,
+      tier,
+    );
+    this.#saveRemotePolicyDisk();
+    return structuredClone(this.#remotePolicy);
+  }
+
+  revokeRemotePolicyDevice(deviceId: string): RemoteAccessPolicy {
+    this.#remotePolicy = revokeRemoteDevice(this.#remotePolicy, deviceId);
+    this.#saveRemotePolicyDisk();
+    return structuredClone(this.#remotePolicy);
+  }
+
+  resetAllRemotePolicy(): RemoteAccessPolicy {
+    this.#remotePolicy = resetAllRemoteAccess(this.#remotePolicy);
+    this.#saveRemotePolicyDisk();
+    return structuredClone(this.#remotePolicy);
+  }
+
   /**
    * Read the user's detection manifests again (`<appSupportDir>/agent-detection/`): the bundled
    * ones under them. The files that were refused, with why.
@@ -1726,6 +1887,7 @@ export class HubService {
 
   /** Close every socket, stop the companion and remove this process's socket folder. */
   async stop(): Promise<void> {
+    this.keepAwake.dispose();
     this.agents.stopAll();
     await this.swarm.stop();
     for (const l of this.#swarmListeners.values()) l.close();
@@ -4116,6 +4278,273 @@ export default defineDesktopExtension({
       input: emptyInput,
       handler: (): Promise<{ hasKey: boolean; fromEnv: boolean }> =>
         requireService().swarm.hasJevKey(),
+    },
+    // --- Branch-Independent Shared Project Docs (desktop/shared-docs.ts) ----------------------
+    sharedDocsList: {
+      input: objectSchema<
+        { projectKey: string; opts?: SharedDocListOptions }
+      >((v, issues) => {
+        const projectKey = str(v, "projectKey", issues, 128);
+        const rawOpts = v.opts;
+        let opts: SharedDocListOptions | undefined;
+        if (rawOpts && typeof rawOpts === "object" && !Array.isArray(rawOpts)) {
+          const o = rawOpts as Record<string, unknown>;
+          opts = {
+            ...(typeof o.includeArchived === "boolean"
+              ? { includeArchived: o.includeArchived }
+              : {}),
+            ...(typeof o.tag === "string" && o.tag.trim()
+              ? { tag: o.tag.trim().slice(0, 48) }
+              : {}),
+          };
+        }
+        return { projectKey, ...(opts ? { opts } : {}) };
+      }),
+      handler: (args: unknown): Promise<SharedDocMeta[]> => {
+        const { projectKey, opts } = args as {
+          projectKey: string;
+          opts?: SharedDocListOptions;
+        };
+        return requireService().sharedDocs.list(projectKey, opts);
+      },
+    },
+    sharedDocsRead: {
+      input: objectSchema<{ projectKey: string; slug: string }>((
+        v,
+        issues,
+      ) => ({
+        projectKey: str(v, "projectKey", issues, 128),
+        slug: str(v, "slug", issues, 128),
+      })),
+      handler: (args: unknown): Promise<SharedDoc | null> => {
+        const { projectKey, slug } = args as {
+          projectKey: string;
+          slug: string;
+        };
+        return requireService().sharedDocs.read(projectKey, slug);
+      },
+    },
+    sharedDocsSave: {
+      input: objectSchema<{ projectKey: string; input: SharedDocSaveInput }>(
+        (v, issues) => {
+          const projectKey = str(v, "projectKey", issues, 128);
+          const raw = v.input;
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+            issues.push({
+              message: "input must be an object",
+              path: ["input"],
+            });
+            return { projectKey, input: { title: "", content: "" } };
+          }
+          const r = raw as Record<string, unknown>;
+          const title = typeof r.title === "string"
+            ? r.title.slice(0, 200)
+            : "";
+          const content = typeof r.content === "string"
+            ? r.content.slice(0, 2 * 1024 * 1024)
+            : "";
+          if (typeof r.content !== "string") {
+            issues.push({
+              message: "content must be a string",
+              path: ["input", "content"],
+            });
+          }
+          const slug = typeof r.slug === "string"
+            ? r.slug.slice(0, 128)
+            : undefined;
+          const baseRevision = typeof r.baseRevision === "number" &&
+              Number.isInteger(r.baseRevision) && r.baseRevision >= 0
+            ? r.baseRevision
+            : undefined;
+          const updatedBy = typeof r.updatedBy === "string"
+            ? r.updatedBy.slice(0, 128)
+            : undefined;
+          const tags = Array.isArray(r.tags)
+            ? r.tags.filter((t): t is string => typeof t === "string")
+            : undefined;
+          return {
+            projectKey,
+            input: {
+              title,
+              content,
+              ...(slug !== undefined ? { slug } : {}),
+              ...(baseRevision !== undefined ? { baseRevision } : {}),
+              ...(updatedBy !== undefined ? { updatedBy } : {}),
+              ...(tags !== undefined ? { tags } : {}),
+            },
+          };
+        },
+      ),
+      handler: (args: unknown): Promise<SharedDocSaveResult> => {
+        const { projectKey, input } = args as {
+          projectKey: string;
+          input: SharedDocSaveInput;
+        };
+        return requireService().sharedDocs.save(projectKey, input);
+      },
+    },
+    sharedDocsArchive: {
+      input: objectSchema<
+        { projectKey: string; slug: string; archived: boolean }
+      >((v, issues) => ({
+        projectKey: str(v, "projectKey", issues, 128),
+        slug: str(v, "slug", issues, 128),
+        archived: bool(v, "archived", issues),
+      })),
+      handler: (args: unknown): Promise<SharedDoc | null> => {
+        const { projectKey, slug, archived } = args as {
+          projectKey: string;
+          slug: string;
+          archived: boolean;
+        };
+        return requireService().sharedDocs.archive(projectKey, slug, archived);
+      },
+    },
+    sharedDocsRemove: {
+      input: objectSchema<{ projectKey: string; slug: string }>((
+        v,
+        issues,
+      ) => ({
+        projectKey: str(v, "projectKey", issues, 128),
+        slug: str(v, "slug", issues, 128),
+      })),
+      handler: (args: unknown): Promise<boolean> => {
+        const { projectKey, slug } = args as {
+          projectKey: string;
+          slug: string;
+        };
+        return requireService().sharedDocs.remove(projectKey, slug);
+      },
+    },
+    sharedDocsSearch: {
+      input: objectSchema<{ projectKey: string; query: string }>(
+        (v, issues) => ({
+          projectKey: str(v, "projectKey", issues, 128),
+          query: typeof v.query === "string" ? v.query.slice(0, 512) : "",
+        }),
+      ),
+      handler: (args: unknown): Promise<SharedDocMeta[]> => {
+        const { projectKey, query } = args as {
+          projectKey: string;
+          query: string;
+        };
+        return requireService().sharedDocs.search(projectKey, query);
+      },
+    },
+    // --- Reference-Counted Keep-Awake Controller (desktop/keep-awake.ts) ----------------------
+    keepAwakeStatus: {
+      input: emptyInput,
+      handler: (): KeepAwakeStatus => requireService().keepAwake.status(),
+    },
+    keepAwakeSetEnabled: {
+      input: objectSchema<{ enabled: boolean }>((v, issues) => ({
+        enabled: bool(v, "enabled", issues),
+      })),
+      handler: (args: unknown): KeepAwakeStatus => {
+        const svc = requireService();
+        svc.keepAwake.setEnabled((args as { enabled: boolean }).enabled);
+        return svc.keepAwake.status();
+      },
+    },
+    keepAwakeAcquire: {
+      input: objectSchema<
+        { id: string; kind: KeepAwakeReasonKind; label: string }
+      >((v, issues) => {
+        const rawKind = str(v, "kind", issues, 32);
+        const kind: KeepAwakeReasonKind =
+          rawKind === "agent" || rawKind === "swarm" ||
+            rawKind === "workflow" || rawKind === "manual"
+            ? rawKind
+            : (issues.push({
+              message: "kind must be agent, swarm, workflow, or manual",
+              path: ["kind"],
+            }),
+              "manual");
+        return {
+          id: str(v, "id", issues, 128),
+          kind,
+          label: str(v, "label", issues, 200),
+        };
+      }),
+      handler: (args: unknown): KeepAwakeStatus => {
+        const svc = requireService();
+        const reason = args as {
+          id: string;
+          kind: KeepAwakeReasonKind;
+          label: string;
+        };
+        svc.keepAwake.acquire(reason);
+        return svc.keepAwake.status();
+      },
+    },
+    keepAwakeRelease: {
+      input: objectSchema<{ id: string }>((v, issues) => ({
+        id: str(v, "id", issues, 128),
+      })),
+      handler: (args: unknown): KeepAwakeStatus => {
+        const svc = requireService();
+        svc.keepAwake.release((args as { id: string }).id);
+        return svc.keepAwake.status();
+      },
+    },
+    // --- Multi-Account Pool & Quota Persistence (lib/agent/accounts.ts) -----------------------
+    accountsLoad: {
+      input: emptyInput,
+      handler: (): AccountPoolConfig => requireService().loadAccounts(),
+    },
+    accountsSave: {
+      input: objectSchema<{ pool: AccountPoolConfig }>((v) => ({
+        pool: sanitizeAccountPoolConfig(v.pool),
+      })),
+      handler: (args: unknown): AccountPoolConfig =>
+        requireService().saveAccounts(
+          (args as { pool: AccountPoolConfig }).pool,
+        ),
+    },
+    // --- Remote Device Permission Tiers & Kill-Switch (lib/remote/device-permissions.ts) ------
+    remotePolicyLoad: {
+      input: emptyInput,
+      handler: (): RemoteAccessPolicy => requireService().loadRemotePolicy(),
+    },
+    remotePolicySetTier: {
+      input: objectSchema<{ deviceId: string; tier: RemoteDeviceTier }>(
+        (v, issues) => {
+          const rawTier = str(v, "tier", issues, 16);
+          const tier: RemoteDeviceTier =
+            rawTier === "full" || rawTier === "limited"
+              ? rawTier
+              : (issues.push({
+                message: "tier must be full or limited",
+                path: ["tier"],
+              }),
+                "limited");
+          return {
+            deviceId: str(v, "deviceId", issues, 128),
+            tier,
+          };
+        },
+      ),
+      handler: (args: unknown): RemoteAccessPolicy => {
+        const { deviceId, tier } = args as {
+          deviceId: string;
+          tier: RemoteDeviceTier;
+        };
+        return requireService().setRemotePolicyTier(deviceId, tier);
+      },
+    },
+    remotePolicyRevoke: {
+      input: objectSchema<{ deviceId: string }>((v, issues) => ({
+        deviceId: str(v, "deviceId", issues, 128),
+      })),
+      handler: (args: unknown): RemoteAccessPolicy =>
+        requireService().revokeRemotePolicyDevice(
+          (args as { deviceId: string }).deviceId,
+        ),
+    },
+    remotePolicyResetAll: {
+      input: emptyInput,
+      handler: (): RemoteAccessPolicy =>
+        requireService().resetAllRemotePolicy(),
     },
   },
 });

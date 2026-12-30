@@ -54,6 +54,21 @@ import type {
   SwarmActionCheckInput,
 } from "../companion/swarm-governance.ts";
 import type { SwarmJevSignals } from "../companion/jev-gate.ts";
+import {
+  createDemoSharedDocsBackend,
+  projectKeyForPath,
+  type SharedDoc,
+  type SharedDocListOptions,
+  type SharedDocMeta,
+  type SharedDocSaveInput,
+  type SharedDocsBackend,
+} from "../workspace/shared-docs.ts";
+import {
+  type AgentWorkflowSpec,
+  type CreateAgentWorkflowResult,
+  createWorkflowFromAgentSpec,
+  type DeclarativeWorkflow,
+} from "../agent/schedules.ts";
 
 /** The longest message text. */
 const MAX_TEXT = 32 * 1024;
@@ -216,6 +231,12 @@ export interface HubEnv {
   contextChanged?(entries: SharedContextEntry[]): void;
   /** Multi-companion swarm bridge for direct cross-harness messaging & roster governance. */
   swarm?: SwarmHubBridge;
+  /** Branch-independent shared project docs backend (desktop/hub.ts: DiskSharedDocsStore). */
+  sharedDocs?: SharedDocsBackend;
+  /** Save an agent-authored workflow routine into Qutty's scheduler (desktop/hub.ts). */
+  saveWorkflowRoutine?(
+    spec: AgentWorkflowSpec,
+  ): Promise<CreateAgentWorkflowResult> | CreateAgentWorkflowResult;
 }
 
 /**
@@ -323,6 +344,8 @@ export class HubCore {
   #nextTask = 0;
   #seenTiles = new Map<string, TileInfo>();
   #oscStatus = new Map<string, OscAgentStatus>();
+  #fallbackSharedDocs: SharedDocsBackend | undefined;
+  #fallbackWorkflows: DeclarativeWorkflow[] = [];
 
   constructor(env: HubEnv) {
     this.#env = env;
@@ -1211,6 +1234,126 @@ export class HubCore {
       );
     }
     return tile;
+  }
+
+  // --- Branch-independent Shared Project Docs & Agent-Authored Workflows ---------------------
+
+  #sharedDocsBackend(): SharedDocsBackend {
+    if (this.#env.sharedDocs) return this.#env.sharedDocs;
+    return (this.#fallbackSharedDocs ??= createDemoSharedDocsBackend());
+  }
+
+  /** `shared_doc_list`: list branch-independent shared docs for `projectPath`. */
+  async sharedDocList(
+    projectPath: string,
+    opts?: SharedDocListOptions,
+  ): Promise<{ projectKey: string; docs: SharedDocMeta[] }> {
+    const trimmed = projectPath.trim();
+    if (!trimmed) throw new HubError("project_path is required");
+    const projectKey = projectKeyForPath(trimmed);
+    const docs = await this.#sharedDocsBackend().list(projectKey, opts);
+    return { projectKey, docs };
+  }
+
+  /** `shared_doc_read`: read a branch-independent shared doc by `slug`. */
+  async sharedDocRead(projectPath: string, slug: string): Promise<SharedDoc> {
+    const trimmedPath = projectPath.trim();
+    if (!trimmedPath) throw new HubError("project_path is required");
+    const trimmedSlug = slug.trim();
+    if (!trimmedSlug) throw new HubError("slug is required");
+    const projectKey = projectKeyForPath(trimmedPath);
+    const doc = await this.#sharedDocsBackend().read(projectKey, trimmedSlug);
+    if (!doc) {
+      throw new HubError(
+        `no shared doc "${trimmedSlug}" in project (${projectKey})`,
+      );
+    }
+    return doc;
+  }
+
+  /**
+   * `shared_doc_write`: create or update a branch-independent shared doc with optimistic
+   * `baseRevision` conflict preservation.
+   */
+  async sharedDocWrite(
+    who: HubIdentity,
+    projectPath: string,
+    input: Omit<SharedDocSaveInput, "updatedBy"> & { updatedBy?: string },
+  ): Promise<
+    | { ok: true; projectKey: string; doc: SharedDoc }
+    | {
+      ok: false;
+      conflict: true;
+      projectKey: string;
+      current: SharedDoc;
+      error: string;
+    }
+  > {
+    const trimmedPath = projectPath.trim();
+    if (!trimmedPath) throw new HubError("project_path is required");
+    const projectKey = projectKeyForPath(trimmedPath);
+    let updatedBy = input.updatedBy?.trim();
+    if (!updatedBy) {
+      if (who.role === "tile") {
+        const self = this.registry.get(who.tileId);
+        updatedBy = self?.harness || self?.name || who.tileId;
+      } else {
+        updatedBy = this.#who(who).name;
+      }
+    }
+    const res = await this.#sharedDocsBackend().save(projectKey, {
+      ...(input.slug !== undefined ? { slug: input.slug } : {}),
+      title: input.title,
+      content: input.content,
+      ...(input.baseRevision !== undefined
+        ? { baseRevision: input.baseRevision }
+        : {}),
+      ...(input.tags !== undefined ? { tags: input.tags } : {}),
+      updatedBy,
+    });
+    if (!res.ok) {
+      if (res.conflict) {
+        return {
+          ok: false,
+          conflict: true,
+          projectKey,
+          current: res.current,
+          error: res.error,
+        };
+      }
+      throw new HubError(res.error);
+    }
+    return { ok: true, projectKey, doc: res.doc };
+  }
+
+  /** `workflow_save_routine`: validate and persist an agent-authored workflow routine. */
+  async saveWorkflowRoutine(
+    who: HubIdentity,
+    spec: AgentWorkflowSpec,
+  ): Promise<{ ok: true; workflow: DeclarativeWorkflow }> {
+    const cwd = spec.cwd?.trim() ||
+      (who.role === "tile" ? this.registry.get(who.tileId)?.cwd : undefined);
+    const fullSpec: AgentWorkflowSpec = {
+      ...spec,
+      ...(cwd ? { cwd } : {}),
+    };
+    const res = this.#env.saveWorkflowRoutine
+      ? await this.#env.saveWorkflowRoutine(fullSpec)
+      : (() => {
+        const created = createWorkflowFromAgentSpec(
+          fullSpec,
+          this.#fallbackWorkflows,
+        );
+        if (created.ok) {
+          this.#fallbackWorkflows = [
+            ...this.#fallbackWorkflows,
+            created.workflow,
+          ];
+        }
+        return created;
+      })();
+    if (!res.ok) throw new HubError(res.error);
+    return { ok: true, workflow: res.workflow };
   }
 
   /** `read_messages`: the pending messages (marked read), or with `all` the recent history. */

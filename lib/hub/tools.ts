@@ -209,6 +209,10 @@ export const TOOL_HINTS: Readonly<Record<string, ToolHints>> = {
   rag_add_doc: LOCAL,
   compute_eval: READS,
   plot_svg: READS,
+  shared_doc_list: READS,
+  shared_doc_read: READS,
+  shared_doc_write: LOCAL,
+  workflow_save_routine: LOCAL,
   swarm_list: READS,
   swarm_message: LOCAL,
   swarm_broadcast: LOCAL,
@@ -994,6 +998,173 @@ export function buildToolRegistry(
       } catch (err) {
         throw new HubError(err instanceof Error ? err.message : String(err));
       }
+    },
+  );
+
+  // --- Branch-independent Shared Project Docs & Scheduled Workflow Routines ---------------------
+  add(
+    "shared_doc_list",
+    "List branch-independent shared project docs for a workspace folder (stored outside Git " +
+      "branches so plans, specs, and notes survive branch and worktree switches).",
+    obj({
+      project_path: {
+        type: "string",
+        description: "Workspace or repository folder path",
+      },
+      include_archived: {
+        type: "boolean",
+        description: "Include archived docs (default false)",
+      },
+      tag: {
+        type: "string",
+        description: "Optional lowercase tag filter",
+      },
+    }, ["project_path"]),
+    (a) => {
+      const projectPath = str(a, "project_path", 4096);
+      const includeArchived = optBool(a, "include_archived");
+      const tag = optStr(a, "tag", 48);
+      return core.sharedDocList(projectPath, {
+        ...(includeArchived !== undefined ? { includeArchived } : {}),
+        ...(tag ? { tag } : {}),
+      });
+    },
+  );
+  add(
+    "shared_doc_read",
+    "Read the full markdown content and revision metadata of a branch-independent shared project " +
+      "doc by slug.",
+    obj({
+      project_path: {
+        type: "string",
+        description: "Workspace or repository folder path",
+      },
+      slug: {
+        type: "string",
+        description: "Document slug from shared_doc_list",
+      },
+    }, ["project_path", "slug"]),
+    (a) =>
+      core.sharedDocRead(
+        str(a, "project_path", 4096),
+        str(a, "slug", 128),
+      ),
+  );
+  add(
+    "shared_doc_write",
+    "Create or update a branch-independent shared project doc. Pass base_revision from " +
+      "shared_doc_read when updating an existing doc to detect concurrent edits without clobbering.",
+    obj({
+      project_path: {
+        type: "string",
+        description: "Workspace or repository folder path",
+      },
+      title: {
+        type: "string",
+        description: "Human-readable document title (max 200 chars)",
+      },
+      content: {
+        type: "string",
+        description: "Markdown content of the document",
+      },
+      slug: {
+        type: "string",
+        description: "Optional safe slug (defaults to slugified title)",
+      },
+      base_revision: {
+        type: "integer",
+        minimum: 0,
+        description:
+          "Optional expected current revision for optimistic concurrency conflict detection",
+      },
+      tags: {
+        type: "array",
+        items: { type: "string" },
+        description: "Optional list of tags",
+      },
+    }, ["project_path", "title", "content"]),
+    (a, who) => {
+      const projectPath = str(a, "project_path", 4096);
+      const title = str(a, "title", 200);
+      if (typeof a.content !== "string") {
+        throw new HubError('"content" must be a string');
+      }
+      if (a.content.length > 1_000_000) {
+        throw new HubError('"content" is too long');
+      }
+      const slug = optStr(a, "slug", 128);
+      const baseRevision = optInt(
+        a,
+        "base_revision",
+        0,
+        Number.MAX_SAFE_INTEGER,
+      );
+      const tags = Array.isArray(a.tags)
+        ? a.tags.filter((t): t is string => typeof t === "string")
+        : undefined;
+      return core.sharedDocWrite(who, projectPath, {
+        title,
+        content: a.content,
+        ...(slug !== undefined ? { slug } : {}),
+        ...(baseRevision !== undefined ? { baseRevision } : {}),
+        ...(tags !== undefined ? { tags } : {}),
+      });
+    },
+  );
+  add(
+    "workflow_save_routine",
+    "Save a reusable or scheduled agent workflow routine into Qutty's scheduler with optional " +
+      "cron schedule, working directory, agent harness, model, and effort level.",
+    obj({
+      title: {
+        type: "string",
+        description: "Short workflow routine title (max 80 chars)",
+      },
+      prompt: {
+        type: "string",
+        description: "Prompt instructions executed when the routine runs",
+      },
+      cron: {
+        type: "string",
+        description:
+          "Optional 5-field cron expression or @hourly/@daily/@weekdays/@weekly",
+      },
+      cwd: {
+        type: "string",
+        description: "Optional workspace directory path",
+      },
+      agent_kind: {
+        type: "string",
+        description:
+          "Optional harness/agent kind preset (e.g. claude, codex, gemini)",
+      },
+      model: {
+        type: "string",
+        description: "Optional model identifier",
+      },
+      effort: {
+        type: "string",
+        enum: ["low", "medium", "high"],
+        description: "Optional reasoning effort level",
+      },
+    }, ["title", "prompt"]),
+    (a, who) => {
+      const title = str(a, "title", 80);
+      const prompt = str(a, "prompt", 16_000);
+      const cron = optStr(a, "cron", 128);
+      const cwd = optStr(a, "cwd", 4096);
+      const agentKind = optStr(a, "agent_kind", 64);
+      const model = optStr(a, "model", 128);
+      const effort = optStr(a, "effort", 16);
+      return core.saveWorkflowRoutine(who, {
+        title,
+        prompt,
+        ...(cron ? { cron } : {}),
+        ...(cwd ? { cwd } : {}),
+        ...(agentKind ? { agentKind } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+      });
     },
   );
 

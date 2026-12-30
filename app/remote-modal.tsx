@@ -11,6 +11,16 @@ import {
   type RemoteHostStatus,
   type RemotePermissionScope,
 } from "../lib/remote/protocol.ts";
+import {
+  DEFAULT_REMOTE_ACCESS_POLICY,
+  registerRemoteDevice,
+  type RemoteAccessPolicy,
+  type RemoteDeviceTier,
+  resetAllRemoteAccess,
+  revokeRemoteDevice,
+  sanitizeRemoteAccessPolicy,
+  setRemoteDeviceTier,
+} from "../lib/remote/device-permissions.ts";
 import { isValidRelayUrl } from "../lib/remote/webrtc-signaling.ts";
 import {
   type PeerTransportKind,
@@ -45,6 +55,15 @@ export function RemoteModal(props: {
   peers: readonly RemoteMachinePeer[];
   agentTools?: AgentToolsClient;
   remoteTakeover?: RemoteTakeoverClient;
+  remotePolicy?: {
+    load(): Promise<RemoteAccessPolicy>;
+    setTier(
+      deviceId: string,
+      tier: RemoteDeviceTier,
+    ): Promise<RemoteAccessPolicy>;
+    revoke(deviceId: string): Promise<RemoteAccessPolicy>;
+    resetAll(): Promise<RemoteAccessPolicy>;
+  };
   takeoverHosts?: readonly RemoteTakeoverHostItem[];
   discoveredHosts?: readonly DiscoveredHost[];
   discoveringHosts?: boolean;
@@ -102,10 +121,111 @@ export function RemoteModal(props: {
   const [peerRelayUrl, setPeerRelayUrl] = useState("");
   const [peerRelayRoom, setPeerRelayRoom] = useState("");
   const [peerRelaySecret, setPeerRelaySecret] = useState("");
+  const [policy, setPolicy] = useState<RemoteAccessPolicy>(() => ({
+    ...DEFAULT_REMOTE_ACCESS_POLICY,
+    devices: [],
+  }));
+  const [newDeviceName, setNewDeviceName] = useState("");
+  const [newDevicePlatform, setNewDevicePlatform] = useState("iOS");
+  const [newDeviceTier, setNewDeviceTier] = useState<RemoteDeviceTier>("full");
 
   useEffect(() => {
     void props.agentTools?.remoteHostStatus?.().then(setStatus, () => {});
   }, [props.agentTools]);
+
+  useEffect(() => {
+    if (!props.remotePolicy) return;
+    let alive = true;
+    void props.remotePolicy.load().then((loaded) => {
+      if (alive) setPolicy(sanitizeRemoteAccessPolicy(loaded));
+    }, () => {});
+    return () => {
+      alive = false;
+    };
+  }, [props.remotePolicy]);
+
+  const handleSetDeviceTier = async (
+    deviceId: string,
+    tier: RemoteDeviceTier,
+  ) => {
+    if (props.remotePolicy) {
+      try {
+        const next = sanitizeRemoteAccessPolicy(
+          await props.remotePolicy.setTier(deviceId, tier),
+        );
+        if (next.devices.some((d) => d.id === deviceId)) {
+          setPolicy(next);
+          setNotice(
+            `Updated device tier to ${
+              tier === "full"
+                ? "Full (Can Approve)"
+                : "Limited (Monitor & Chat)"
+            } ✓`,
+          );
+          return;
+        }
+      } catch { /* fall through to local update */ }
+    }
+    setPolicy((cur) => setRemoteDeviceTier(cur, deviceId, tier));
+    setNotice(
+      `Updated device tier to ${
+        tier === "full" ? "Full (Can Approve)" : "Limited (Monitor & Chat)"
+      } ✓`,
+    );
+  };
+
+  const handleRevokePolicyDevice = async (deviceId: string) => {
+    if (props.remotePolicy) {
+      try {
+        const next = sanitizeRemoteAccessPolicy(
+          await props.remotePolicy.revoke(deviceId),
+        );
+        if (next.devices.some((d) => d.id === deviceId)) {
+          setPolicy(next);
+          setNotice("Revoked paired device ✓");
+          return;
+        }
+      } catch { /* fall through to local update */ }
+    }
+    setPolicy((cur) => revokeRemoteDevice(cur, deviceId));
+    setNotice("Revoked paired device ✓");
+  };
+
+  const handleResetAllRemoteAccess = async () => {
+    if (props.remotePolicy) {
+      try {
+        const next = sanitizeRemoteAccessPolicy(
+          await props.remotePolicy.resetAll(),
+        );
+        setPolicy(next);
+        setNotice(
+          `Reset all remote access — Epoch #${next.accessEpoch} ✓`,
+        );
+        return;
+      } catch { /* fall through to local reset */ }
+    }
+    setPolicy((cur) => {
+      const next = resetAllRemoteAccess(cur);
+      setNotice(`Reset all remote access — Epoch #${next.accessEpoch} ✓`);
+      return next;
+    });
+  };
+
+  const handleAddPolicyDevice = () => {
+    const cleanName = newDeviceName.trim();
+    if (!cleanName) return;
+    const id = `dev-${Date.now().toString(36)}-${policy.devices.length + 1}`;
+    setPolicy((cur) =>
+      registerRemoteDevice(cur, {
+        id,
+        name: cleanName,
+        platform: newDevicePlatform,
+        tier: newDeviceTier,
+      })
+    );
+    setNewDeviceName("");
+    setNotice(`Registered ${cleanName} (${newDeviceTier}) ✓`);
+  };
 
   // Poll host status while waiting for mobile SAS pairing confirmations.
   useEffect(() => {
@@ -473,6 +593,7 @@ export function RemoteModal(props: {
               <button
                 type="button"
                 role="tab"
+                data-testid="remote-tab-takeover"
                 class={`btn-quiet agent-btn${
                   tab === "takeover" ? " is-active" : ""
                 }`}
@@ -484,6 +605,7 @@ export function RemoteModal(props: {
             <button
               type="button"
               role="tab"
+              data-testid="remote-tab-host"
               class={`btn-quiet agent-btn${tab === "host" ? " is-active" : ""}`}
               onClick={() => setTab("host")}
             >
@@ -492,6 +614,7 @@ export function RemoteModal(props: {
             <button
               type="button"
               role="tab"
+              data-testid="remote-tab-relay"
               class={`btn-quiet agent-btn${
                 tab === "relay" ? " is-active" : ""
               }`}
@@ -502,6 +625,7 @@ export function RemoteModal(props: {
             <button
               type="button"
               role="tab"
+              data-testid="remote-tab-fleet"
               class={`btn-quiet agent-btn${
                 tab === "fleet" ? " is-active" : ""
               }`}
@@ -753,6 +877,160 @@ export function RemoteModal(props: {
                 ))}
               </div>
             )}
+
+            <section
+              class="agent-inbox-card remote-tiers-card"
+              data-testid="remote-device-tiers"
+            >
+              <div class="agent-inbox-card-top">
+                <strong>
+                  Paired Devices &amp; Permission Tiers ({policy.devices
+                    .length})
+                </strong>
+                <span
+                  class="agent-env-badge remote-epoch-badge"
+                  data-testid="remote-access-epoch"
+                >
+                  Epoch #{policy.accessEpoch}
+                </span>
+                {policy.lastResetAt !== null && (
+                  <span class="agent-dim">
+                    Reset {new Date(policy.lastResetAt).toLocaleTimeString()}
+                  </span>
+                )}
+                <span class="agent-changes-spacer" />
+                <button
+                  type="button"
+                  class="btn-quiet agent-btn is-danger remote-kill-btn"
+                  data-testid="remote-reset-all"
+                  onClick={() => void handleResetAllRemoteAccess()}
+                >
+                  Reset All Remote Access
+                </button>
+              </div>
+              <div class="agent-dim">
+                Full devices can approve tool calls, run commands, and update
+                Qutty. Limited devices can monitor tiles and chat only.
+                Resetting access increments the access epoch and invalidates all
+                paired sessions immediately.
+              </div>
+              <div class="agent-env-form">
+                <input
+                  type="text"
+                  data-testid="remote-device-name-input"
+                  placeholder="Pair device name (e.g. iPhone 16 Pro)"
+                  value={newDeviceName}
+                  onInput={(e) =>
+                    setNewDeviceName(
+                      (e.currentTarget as HTMLInputElement).value,
+                    )}
+                />
+                <select
+                  aria-label="New device platform"
+                  value={newDevicePlatform}
+                  onChange={(e) =>
+                    setNewDevicePlatform(
+                      (e.currentTarget as HTMLSelectElement).value,
+                    )}
+                >
+                  <option value="iOS">iOS</option>
+                  <option value="Android">Android</option>
+                  <option value="macOS">macOS</option>
+                  <option value="Web">Web PWA</option>
+                </select>
+                <select
+                  aria-label="New device tier"
+                  value={newDeviceTier}
+                  onChange={(e) =>
+                    setNewDeviceTier(
+                      (e.currentTarget as HTMLSelectElement)
+                        .value as RemoteDeviceTier,
+                    )}
+                >
+                  <option value="full">Full (Can Approve)</option>
+                  <option value="limited">Limited (Monitor &amp; Chat)</option>
+                </select>
+                <button
+                  type="button"
+                  class="btn-quiet agent-btn"
+                  data-testid="remote-device-add-btn"
+                  disabled={!newDeviceName.trim()}
+                  onClick={handleAddPolicyDevice}
+                >
+                  + Add Device
+                </button>
+              </div>
+              {policy.devices.length === 0
+                ? (
+                  <div class="agent-dim" data-testid="remote-devices-empty">
+                    No paired devices in policy. Pair a phone or register a
+                    device above.
+                  </div>
+                )
+                : (
+                  <div class="agent-env-list">
+                    {policy.devices.map((d) => (
+                      <div
+                        class={`agent-env-row remote-device-row${
+                          d.revoked ? " is-revoked" : ""
+                        }`}
+                        key={d.id}
+                        data-testid="remote-device-row"
+                        data-device-id={d.id}
+                        data-tier={d.tier}
+                        data-revoked={d.revoked ? "true" : "false"}
+                      >
+                        <strong>{d.name}</strong>
+                        <span class="agent-env-badge">{d.platform}</span>
+                        {d.revoked
+                          ? (
+                            <span
+                              class="remote-tier-badge is-revoked"
+                              data-testid="remote-device-revoked-badge"
+                            >
+                              Revoked
+                            </span>
+                          )
+                          : (
+                            <span
+                              class={`remote-tier-badge is-${d.tier}`}
+                            >
+                              {d.tier === "full" ? "Full" : "Limited"}
+                            </span>
+                          )}
+                        <span class="agent-changes-spacer" />
+                        <select
+                          class="remote-tier-select"
+                          data-testid="remote-device-tier-select"
+                          aria-label={`Permission tier for ${d.name}`}
+                          value={d.tier}
+                          disabled={d.revoked === true}
+                          onChange={(e) =>
+                            void handleSetDeviceTier(
+                              d.id,
+                              (e.currentTarget as HTMLSelectElement)
+                                .value as RemoteDeviceTier,
+                            )}
+                        >
+                          <option value="full">Full (Can Approve)</option>
+                          <option value="limited">
+                            Limited (Monitor &amp; Chat Only)
+                          </option>
+                        </select>
+                        <button
+                          type="button"
+                          class="agent-link-btn is-danger"
+                          data-testid="remote-device-revoke"
+                          disabled={d.revoked === true}
+                          onClick={() => void handleRevokePolicyDevice(d.id)}
+                        >
+                          {d.revoked ? "Revoked" : "Revoke"}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+            </section>
 
             {notice && <div class="agent-dim">{notice}</div>}
           </div>
@@ -1504,6 +1782,160 @@ export function RemoteModal(props: {
                 Apply Sync Bundle
               </button>
             </div>
+            <section
+              class="agent-inbox-card remote-tiers-card"
+              data-testid="remote-device-tiers"
+            >
+              <div class="agent-inbox-card-top">
+                <strong>
+                  Paired Devices &amp; Permission Tiers ({policy.devices
+                    .length})
+                </strong>
+                <span
+                  class="agent-env-badge remote-epoch-badge"
+                  data-testid="remote-access-epoch"
+                >
+                  Epoch #{policy.accessEpoch}
+                </span>
+                {policy.lastResetAt !== null && (
+                  <span class="agent-dim">
+                    Reset {new Date(policy.lastResetAt).toLocaleTimeString()}
+                  </span>
+                )}
+                <span class="agent-changes-spacer" />
+                <button
+                  type="button"
+                  class="btn-quiet agent-btn is-danger remote-kill-btn"
+                  data-testid="remote-reset-all"
+                  onClick={() => void handleResetAllRemoteAccess()}
+                >
+                  Reset All Remote Access
+                </button>
+              </div>
+              <div class="agent-dim">
+                Full devices can approve tool calls, run commands, and update
+                Qutty. Limited devices can monitor tiles and chat only.
+                Resetting access increments the access epoch and invalidates all
+                paired sessions immediately.
+              </div>
+              <div class="agent-env-form">
+                <input
+                  type="text"
+                  data-testid="remote-device-name-input"
+                  placeholder="Pair device name (e.g. iPhone 16 Pro)"
+                  value={newDeviceName}
+                  onInput={(e) =>
+                    setNewDeviceName(
+                      (e.currentTarget as HTMLInputElement).value,
+                    )}
+                />
+                <select
+                  aria-label="New device platform"
+                  value={newDevicePlatform}
+                  onChange={(e) =>
+                    setNewDevicePlatform(
+                      (e.currentTarget as HTMLSelectElement).value,
+                    )}
+                >
+                  <option value="iOS">iOS</option>
+                  <option value="Android">Android</option>
+                  <option value="macOS">macOS</option>
+                  <option value="Web">Web PWA</option>
+                </select>
+                <select
+                  aria-label="New device tier"
+                  value={newDeviceTier}
+                  onChange={(e) =>
+                    setNewDeviceTier(
+                      (e.currentTarget as HTMLSelectElement)
+                        .value as RemoteDeviceTier,
+                    )}
+                >
+                  <option value="full">Full (Can Approve)</option>
+                  <option value="limited">Limited (Monitor &amp; Chat)</option>
+                </select>
+                <button
+                  type="button"
+                  class="btn-quiet agent-btn"
+                  data-testid="remote-device-add-btn"
+                  disabled={!newDeviceName.trim()}
+                  onClick={handleAddPolicyDevice}
+                >
+                  + Add Device
+                </button>
+              </div>
+              {policy.devices.length === 0
+                ? (
+                  <div class="agent-dim" data-testid="remote-devices-empty">
+                    No paired devices in policy. Pair a phone or register a
+                    device above.
+                  </div>
+                )
+                : (
+                  <div class="agent-env-list">
+                    {policy.devices.map((d) => (
+                      <div
+                        class={`agent-env-row remote-device-row${
+                          d.revoked ? " is-revoked" : ""
+                        }`}
+                        key={d.id}
+                        data-testid="remote-device-row"
+                        data-device-id={d.id}
+                        data-tier={d.tier}
+                        data-revoked={d.revoked ? "true" : "false"}
+                      >
+                        <strong>{d.name}</strong>
+                        <span class="agent-env-badge">{d.platform}</span>
+                        {d.revoked
+                          ? (
+                            <span
+                              class="remote-tier-badge is-revoked"
+                              data-testid="remote-device-revoked-badge"
+                            >
+                              Revoked
+                            </span>
+                          )
+                          : (
+                            <span
+                              class={`remote-tier-badge is-${d.tier}`}
+                            >
+                              {d.tier === "full" ? "Full" : "Limited"}
+                            </span>
+                          )}
+                        <span class="agent-changes-spacer" />
+                        <select
+                          class="remote-tier-select"
+                          data-testid="remote-device-tier-select"
+                          aria-label={`Permission tier for ${d.name}`}
+                          value={d.tier}
+                          disabled={d.revoked === true}
+                          onChange={(e) =>
+                            void handleSetDeviceTier(
+                              d.id,
+                              (e.currentTarget as HTMLSelectElement)
+                                .value as RemoteDeviceTier,
+                            )}
+                        >
+                          <option value="full">Full (Can Approve)</option>
+                          <option value="limited">
+                            Limited (Monitor &amp; Chat Only)
+                          </option>
+                        </select>
+                        <button
+                          type="button"
+                          class="agent-link-btn is-danger"
+                          data-testid="remote-device-revoke"
+                          disabled={d.revoked === true}
+                          onClick={() => void handleRevokePolicyDevice(d.id)}
+                        >
+                          {d.revoked ? "Revoked" : "Revoke"}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+            </section>
+
             {notice && <div class="agent-dim">{notice}</div>}
           </div>
         )}

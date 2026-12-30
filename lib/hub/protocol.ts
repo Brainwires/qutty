@@ -196,6 +196,10 @@ export const TILE_TOOLS = [
   "rag_add_doc",
   "compute_eval",
   "plot_svg",
+  "shared_doc_list",
+  "shared_doc_read",
+  "shared_doc_write",
+  "workflow_save_routine",
 ] as const;
 
 /** Direct cross-harness inter-companion collaboration and Leader-only roster governance tools. */

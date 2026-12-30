@@ -4,15 +4,22 @@ import { useEffect, useState } from "denext";
 import type { AgentKind } from "../lib/agent/adapter.ts";
 import { resolveLastCodingHarness } from "../lib/agent/tile.ts";
 import {
+  computeUpcomingRuns,
   type DeclarativeWorkflow,
   nextCronRun,
   parseCronExpr,
+  parseWorkflowMentions,
   removeScheduledTask,
   removeWorkflow,
+  resolveWorkflowChain,
   type ScheduledAgentTask,
   type SchedulesState,
+  slugifyWorkflowTitle,
   upsertScheduledTask,
   upsertWorkflow,
+  WORKFLOW_EFFORTS,
+  type WorkflowEffort,
+  type WorkflowRecord,
 } from "../lib/agent/schedules.ts";
 import type {
   AgentToolsClient,
@@ -28,6 +35,22 @@ const HARNESS_CHOICES: { id: AgentKind; label: string }[] = [
   { id: "opencode", label: "OpenCode" },
   { id: "ollama", label: "Ollama" },
 ];
+
+function formatRelativeCountdown(targetMs: number, nowMs: number): string {
+  const diff = targetMs - nowMs;
+  if (diff <= 0) return "due now";
+  const mins = Math.round(diff / 60_000);
+  if (mins < 1) return "in <1m";
+  if (mins < 60) return `in ${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) {
+    return remMins > 0 ? `in ${hours}h ${remMins}m` : `in ${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `in ${days}d ${remHours}h` : `in ${days}d`;
+}
 
 export function WorkflowsModal(props: {
   state: SchedulesState;
@@ -109,14 +132,59 @@ export function WorkflowsModal(props: {
   const [effort, setEffort] = useState("");
   const [prompt, setPrompt] = useState("");
 
+  const [wfEditId, setWfEditId] = useState<string | null>(null);
   const [wfName, setWfName] = useState("");
   const [wfDesc, setWfDesc] = useState("");
+  const [wfCron, setWfCron] = useState("");
+  const [wfHarness, setWfHarness] = useState<AgentKind>(() => {
+    const last = resolveLastCodingHarness().agent;
+    return last && HARNESS_CHOICES.some((c) => c.id === last) ? last : "claude";
+  });
+  const [wfModel, setWfModel] = useState("");
+  const [wfEffort, setWfEffort] = useState<"" | WorkflowEffort>("");
   const [wfStepsRaw, setWfStepsRaw] = useState(
     "Audit recent changes for bugs | deno task check\nAdd missing regression tests | deno task test",
   );
 
+  const nowMs = Date.now();
+  const allRecords: WorkflowRecord[] = [
+    ...props.state.workflows,
+    ...props.state.tasks,
+  ];
+  const upcomingRuns = computeUpcomingRuns(allRecords, nowMs, 8);
+
   const cronValid = parseCronExpr(cron) !== null;
-  const nextPreview = cronValid ? nextCronRun(cron, Date.now()) : null;
+  const nextPreview = cronValid ? nextCronRun(cron, nowMs) : null;
+  const wfCronTrimmed = wfCron.trim();
+  const wfCronValid = !wfCronTrimmed || parseCronExpr(wfCronTrimmed) !== null;
+
+  const composerMentions = parseWorkflowMentions(wfStepsRaw);
+  const composerChainPreview = composerMentions.length > 0
+    ? (() => {
+      const draftId = wfEditId ?? "__draft_workflow__";
+      const draftSlug = wfName.trim()
+        ? slugifyWorkflowTitle(wfName)
+        : "draft-workflow";
+      const draftWf: DeclarativeWorkflow = {
+        id: draftId,
+        name: wfName.trim() || "Draft Workflow",
+        description: wfDesc,
+        cwd,
+        harness: wfHarness,
+        agentKind: wfHarness,
+        ...(wfModel.trim() ? { model: wfModel.trim() } : {}),
+        ...(wfEffort ? { effort: wfEffort } : {}),
+        slug: draftSlug,
+        prompt: wfStepsRaw,
+        steps: [],
+      };
+      const pool = [
+        draftWf,
+        ...allRecords.filter((r) => r.id !== draftId),
+      ];
+      return resolveWorkflowChain(draftId, pool);
+    })()
+    : null;
 
   const saveTask = () => {
     if (!cronValid || !prompt.trim()) return;
@@ -125,17 +193,49 @@ export function WorkflowsModal(props: {
       cron,
       cwd,
       harness,
+      agentKind: harness,
       ...(model.trim() ? { model: model.trim() } : {}),
       ...(effort.trim() ? { effort: effort.trim() } : {}),
       prompt,
+      slug: slugifyWorkflowTitle(name || "recurring-agent-task"),
+      createdBy: "user",
       enabled: true,
     }));
     setName("");
     setPrompt("");
   };
 
+  const resetWorkflowForm = () => {
+    setWfEditId(null);
+    setWfName("");
+    setWfDesc("");
+    setWfCron("");
+    setWfModel("");
+    setWfEffort("");
+    setWfStepsRaw(
+      "Audit recent changes for bugs | deno task check\nAdd missing regression tests | deno task test",
+    );
+  };
+
+  const loadWorkflowForEdit = (wf: DeclarativeWorkflow) => {
+    setWfEditId(wf.id);
+    setWfName(wf.name);
+    setWfDesc(wf.description);
+    setWfCron(wf.cron ?? "");
+    setWfHarness(wf.harness);
+    setWfModel(wf.model ?? "");
+    setWfEffort(wf.effort ?? "");
+    setWfStepsRaw(
+      wf.steps.length > 0
+        ? wf.steps.map((st) =>
+          st.verifyCommand ? `${st.prompt} | ${st.verifyCommand}` : st.prompt
+        ).join("\n")
+        : wf.prompt ?? "",
+    );
+  };
+
   const saveWorkflow = () => {
-    if (!wfName.trim() || !wfStepsRaw.trim()) return;
+    if (!wfName.trim() || !wfStepsRaw.trim() || !wfCronValid) return;
     const steps = wfStepsRaw
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -151,16 +251,25 @@ export function WorkflowsModal(props: {
         };
       });
     if (steps.length === 0) return;
+    const existing = wfEditId
+      ? props.state.workflows.find((w) => w.id === wfEditId)
+      : undefined;
     props.onChange(upsertWorkflow(props.state, {
+      ...(wfEditId ? { id: wfEditId } : {}),
       name: wfName,
       description: wfDesc,
       cwd,
-      harness,
-      ...(model.trim() ? { model: model.trim() } : {}),
+      harness: wfHarness,
+      agentKind: wfHarness,
+      ...(wfModel.trim() ? { model: wfModel.trim() } : {}),
+      ...(wfEffort ? { effort: wfEffort } : {}),
+      slug: existing?.slug || slugifyWorkflowTitle(wfName),
+      createdBy: existing?.createdBy ?? "user",
+      ...(wfCronTrimmed ? { cron: wfCronTrimmed, enabled: true } : {}),
+      prompt: wfStepsRaw,
       steps,
     }));
-    setWfName("");
-    setWfDesc("");
+    resetWorkflowForm();
   };
 
   return (
@@ -177,6 +286,7 @@ export function WorkflowsModal(props: {
             <button
               type="button"
               role="tab"
+              data-testid="workflows-tab-schedules"
               class={`btn-quiet agent-btn${
                 tab === "schedules" ? " is-active" : ""
               }`}
@@ -187,6 +297,7 @@ export function WorkflowsModal(props: {
             <button
               type="button"
               role="tab"
+              data-testid="workflows-tab-workflows"
               class={`btn-quiet agent-btn${
                 tab === "workflows" ? " is-active" : ""
               }`}
@@ -197,6 +308,7 @@ export function WorkflowsModal(props: {
             <button
               type="button"
               role="tab"
+              data-testid="workflows-tab-history"
               class={`btn-quiet agent-btn${
                 tab === "history" ? " is-active" : ""
               }`}
@@ -213,6 +325,48 @@ export function WorkflowsModal(props: {
             Close
           </button>
         </div>
+
+        {tab !== "history" && (
+          <section class="wf-up-next" data-testid="workflows-up-next">
+            <div class="wf-up-next-head">
+              <strong>Up Next Queue</strong>
+              <span class="agent-dim">
+                {upcomingRuns.length > 0
+                  ? `${upcomingRuns.length} upcoming scheduled ${
+                    upcomingRuns.length === 1 ? "run" : "runs"
+                  }`
+                  : "No enabled scheduled runs"}
+              </span>
+            </div>
+            {upcomingRuns.length > 0 && (
+              <div class="wf-up-next-list">
+                {upcomingRuns.map((item) => (
+                  <div
+                    class="wf-up-next-row"
+                    key={item.workflowId}
+                    data-testid="workflows-up-next-item"
+                  >
+                    <span class="wf-up-next-time">
+                      {formatRelativeCountdown(item.nextRunAt, nowMs)}
+                    </span>
+                    <strong>{item.title}</strong>
+                    <code class="agent-dim">{item.cronExpr}</code>
+                    {item.agentKind && (
+                      <span class="agent-env-badge">
+                        {item.agentKind}
+                        {item.model ? ` · ${item.model}` : ""}
+                      </span>
+                    )}
+                    <span class="agent-changes-spacer" />
+                    <span class="agent-dim">
+                      {new Date(item.nextRunAt).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
         {tab === "schedules" && (
           <div class="agent-env-section" data-testid="workflows-schedules">
@@ -255,6 +409,7 @@ export function WorkflowsModal(props: {
               <div class="agent-env-form">
                 <input
                   type="text"
+                  data-testid="schedule-name-input"
                   placeholder="Task name (e.g. Morning CI Triage)"
                   value={name}
                   onInput={(e) =>
@@ -262,6 +417,7 @@ export function WorkflowsModal(props: {
                 />
                 <input
                   type="text"
+                  data-testid="schedule-cron-input"
                   placeholder="Cron (e.g. 0 9 * * 1-5 or @daily)"
                   value={cron}
                   onInput={(e) =>
@@ -304,6 +460,7 @@ export function WorkflowsModal(props: {
               </div>
               <textarea
                 rows={2}
+                data-testid="schedule-prompt-input"
                 placeholder="Prompt to send automatically on schedule…"
                 value={prompt}
                 onInput={(e) =>
@@ -319,6 +476,7 @@ export function WorkflowsModal(props: {
                 <button
                   type="button"
                   class="btn-primary agent-btn"
+                  data-testid="schedule-add-btn"
                   disabled={!cronValid || !prompt.trim()}
                   onClick={saveTask}
                 >
@@ -328,51 +486,91 @@ export function WorkflowsModal(props: {
             </div>
 
             <div class="agent-env-list">
-              {props.state.tasks.map((t) => (
-                <div class="agent-env-row" key={t.id}>
-                  <input
-                    type="checkbox"
-                    checked={t.enabled}
-                    onChange={() =>
-                      props.onChange(upsertScheduledTask(props.state, {
-                        ...t,
-                        enabled: !t.enabled,
-                      }))}
-                  />
-                  <strong>{t.name}</strong>
-                  <code class="agent-dim">{t.cron}</code>
-                  <span class="agent-env-badge">
-                    {t.harness}
-                    {t.model ? ` · ${t.model}` : ""}
-                  </span>
-                  <span class="agent-changes-spacer" />
-                  <button
-                    type="button"
-                    class="agent-link-btn"
-                    onClick={() =>
-                      props.onRunTask(t)}
-                  >
-                    Run now
-                  </button>
-                  {props.agentTools?.schedulerRunNow && (
-                    <button
-                      type="button"
-                      class="agent-link-btn"
-                      onClick={() => void runHeadlessNow(t.id)}
-                    >
-                      Headless
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    class="agent-link-btn is-danger"
-                    onClick={() =>
-                      props.onChange(removeScheduledTask(props.state, t.id))}
-                  >
-                    Delete
-                  </button>
-                </div>
-              ))}
+              {props.state.tasks.map((t) => {
+                const hasMentions = parseWorkflowMentions(t.prompt).length > 0;
+                const chainRes = hasMentions
+                  ? resolveWorkflowChain(t.id, allRecords)
+                  : null;
+                return (
+                  <div class="wf-card" key={t.id}>
+                    <div class="agent-env-row">
+                      <input
+                        type="checkbox"
+                        checked={t.enabled}
+                        onChange={() =>
+                          props.onChange(upsertScheduledTask(props.state, {
+                            ...t,
+                            enabled: !t.enabled,
+                          }))}
+                      />
+                      <strong>{t.name}</strong>
+                      {t.createdBy === "agent" && (
+                        <span
+                          class="wf-badge is-agent"
+                          data-testid="workflow-created-by-agent"
+                        >
+                          Created by Agent
+                        </span>
+                      )}
+                      <code class="agent-dim">{t.cron}</code>
+                      <span class="agent-env-badge">
+                        {t.agentKind || t.harness}
+                        {t.model ? ` · ${t.model}` : ""}
+                        {t.effort ? ` · ${t.effort}` : ""}
+                      </span>
+                      <span class="agent-changes-spacer" />
+                      <button
+                        type="button"
+                        class="agent-link-btn"
+                        onClick={() => props.onRunTask(t)}
+                      >
+                        Run now
+                      </button>
+                      {props.agentTools?.schedulerRunNow && (
+                        <button
+                          type="button"
+                          class="agent-link-btn"
+                          onClick={() => void runHeadlessNow(t.id)}
+                        >
+                          Headless
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        class="agent-link-btn is-danger"
+                        onClick={() =>
+                          props.onChange(
+                            removeScheduledTask(props.state, t.id),
+                          )}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                    {chainRes && !chainRes.ok && (
+                      <div
+                        class="wf-chain-warn"
+                        data-testid="workflow-chain-warning"
+                      >
+                        ⚠ {chainRes.error}
+                      </div>
+                    )}
+                    {chainRes && chainRes.ok && chainRes.chain.length > 1 && (
+                      <div
+                        class="wf-chain-preview"
+                        data-testid="workflow-chain-preview"
+                      >
+                        <span class="wf-chain-label">Chain:</span>
+                        {chainRes.chain.map((stepWf, idx) => (
+                          <span class="wf-chain-step" key={stepWf.id}>
+                            {idx > 0 && <span class="wf-chain-arrow">→</span>}
+                            <span class="wf-chain-pill">{stepWf.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -383,6 +581,7 @@ export function WorkflowsModal(props: {
               <div class="agent-env-form">
                 <input
                   type="text"
+                  data-testid="workflow-name-input"
                   placeholder="Workflow name (e.g. Ship Feature Safely)"
                   value={wfName}
                   onInput={(e) =>
@@ -390,56 +589,198 @@ export function WorkflowsModal(props: {
                 />
                 <input
                   type="text"
+                  data-testid="workflow-desc-input"
                   placeholder="Description"
                   value={wfDesc}
                   onInput={(e) =>
                     setWfDesc((e.currentTarget as HTMLInputElement).value)}
                 />
+                <input
+                  type="text"
+                  data-testid="workflow-cron-input"
+                  placeholder="Optional cron (e.g. @daily)"
+                  value={wfCron}
+                  onInput={(e) =>
+                    setWfCron((e.currentTarget as HTMLInputElement).value)}
+                />
+              </div>
+              <div class="agent-env-form">
+                <select
+                  data-testid="workflow-preset-agent"
+                  aria-label="Workflow agent preset"
+                  value={wfHarness}
+                  onChange={(e) =>
+                    setWfHarness(
+                      (e.currentTarget as HTMLSelectElement).value as AgentKind,
+                    )}
+                >
+                  {HARNESS_CHOICES.map((h) => (
+                    <option key={h.id} value={h.id}>{h.label}</option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  data-testid="workflow-preset-model"
+                  placeholder="Model preset (e.g. claude-sonnet-4-5)"
+                  value={wfModel}
+                  onInput={(e) =>
+                    setWfModel((e.currentTarget as HTMLInputElement).value)}
+                />
+                <select
+                  data-testid="workflow-preset-effort"
+                  aria-label="Workflow effort preset"
+                  value={wfEffort}
+                  onChange={(e) =>
+                    setWfEffort(
+                      (e.currentTarget as HTMLSelectElement).value as
+                        | ""
+                        | WorkflowEffort,
+                    )}
+                >
+                  <option value="">Effort: Default</option>
+                  {WORKFLOW_EFFORTS.map((eff) => (
+                    <option key={eff} value={eff}>Effort: {eff}</option>
+                  ))}
+                </select>
                 <button
                   type="button"
                   class="btn-primary agent-btn"
-                  disabled={!wfName.trim()}
+                  data-testid="workflow-save-btn"
+                  disabled={!wfName.trim() || !wfStepsRaw.trim() ||
+                    !wfCronValid}
                   onClick={saveWorkflow}
                 >
-                  Save Workflow
+                  {wfEditId ? "Update Workflow" : "Save Workflow"}
                 </button>
+                {wfEditId && (
+                  <button
+                    type="button"
+                    class="btn-quiet agent-btn"
+                    onClick={resetWorkflowForm}
+                  >
+                    Cancel
+                  </button>
+                )}
               </div>
+              {!wfCronValid && (
+                <div class="wf-chain-warn">
+                  Invalid cron schedule expression.
+                </div>
+              )}
               <textarea
                 rows={4}
-                placeholder="One step per line: Prompt | optional verify gate command"
+                data-testid="workflow-steps-input"
+                placeholder="One step per line: Prompt | optional verify gate command (supports @workflow:<slug> chaining)"
                 value={wfStepsRaw}
                 onInput={(e) =>
                   setWfStepsRaw((e.currentTarget as HTMLTextAreaElement).value)}
               />
+              {composerChainPreview && (
+                composerChainPreview.ok
+                  ? (
+                    <div
+                      class="wf-chain-preview"
+                      data-testid="workflow-composer-chain"
+                    >
+                      <span class="wf-chain-label">Chain preview:</span>
+                      {composerChainPreview.chain.map((stepWf, idx) => (
+                        <span class="wf-chain-step" key={stepWf.id}>
+                          {idx > 0 && <span class="wf-chain-arrow">→</span>}
+                          <span class="wf-chain-pill">{stepWf.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )
+                  : (
+                    <div
+                      class="wf-chain-warn"
+                      data-testid="workflow-composer-chain-warning"
+                    >
+                      ⚠ {composerChainPreview.error}
+                    </div>
+                  )
+              )}
             </div>
             <div class="agent-env-list">
-              {props.state.workflows.map((wf) => (
-                <div class="agent-env-row" key={wf.id}>
-                  <strong>{wf.name}</strong>
-                  <span class="agent-dim">
-                    {wf.steps.length} {wf.steps.length === 1 ? "step" : "steps"}
-                  </span>
-                  <span class="agent-changes-spacer" />
-                  <button
-                    type="button"
-                    class="btn-primary agent-btn"
-                    onClick={() => {
-                      props.onRunWorkflow(wf);
-                      props.onClose();
-                    }}
-                  >
-                    Run Workflow
-                  </button>
-                  <button
-                    type="button"
-                    class="agent-link-btn is-danger"
-                    onClick={() =>
-                      props.onChange(removeWorkflow(props.state, wf.id))}
-                  >
-                    Delete
-                  </button>
-                </div>
-              ))}
+              {props.state.workflows.map((wf) => {
+                const chainRes = resolveWorkflowChain(wf.id, allRecords);
+                const slug = wf.slug || slugifyWorkflowTitle(wf.name);
+                return (
+                  <div class="wf-card" key={wf.id} data-testid="workflow-row">
+                    <div class="agent-env-row">
+                      <strong>{wf.name}</strong>
+                      <code class="wf-slug-pill">@workflow:{slug}</code>
+                      {wf.createdBy === "agent" && (
+                        <span
+                          class="wf-badge is-agent"
+                          data-testid="workflow-created-by-agent"
+                        >
+                          Created by Agent
+                        </span>
+                      )}
+                      <span class="agent-env-badge">
+                        {wf.agentKind || wf.harness}
+                        {wf.model ? ` · ${wf.model}` : ""}
+                        {wf.effort ? ` · ${wf.effort}` : ""}
+                      </span>
+                      {wf.cron && <code class="agent-dim">{wf.cron}</code>}
+                      <span class="agent-dim">
+                        {wf.steps.length}{" "}
+                        {wf.steps.length === 1 ? "step" : "steps"}
+                      </span>
+                      <span class="agent-changes-spacer" />
+                      <button
+                        type="button"
+                        class="agent-link-btn"
+                        onClick={() =>
+                          loadWorkflowForEdit(wf)}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-primary agent-btn"
+                        onClick={() => {
+                          props.onRunWorkflow(wf);
+                          props.onClose();
+                        }}
+                      >
+                        Run Workflow
+                      </button>
+                      <button
+                        type="button"
+                        class="agent-link-btn is-danger"
+                        onClick={() =>
+                          props.onChange(removeWorkflow(props.state, wf.id))}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                    {!chainRes.ok && (
+                      <div
+                        class="wf-chain-warn"
+                        data-testid="workflow-chain-warning"
+                      >
+                        ⚠ {chainRes.error}
+                      </div>
+                    )}
+                    {chainRes.ok && chainRes.chain.length > 1 && (
+                      <div
+                        class="wf-chain-preview"
+                        data-testid="workflow-chain-preview"
+                      >
+                        <span class="wf-chain-label">Chain:</span>
+                        {chainRes.chain.map((stepWf, idx) => (
+                          <span class="wf-chain-step" key={stepWf.id}>
+                            {idx > 0 && <span class="wf-chain-arrow">→</span>}
+                            <span class="wf-chain-pill">{stepWf.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

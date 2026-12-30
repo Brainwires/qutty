@@ -12,14 +12,25 @@
 import { isAbsolutePath, joinLike, parentDir } from "../lib/os-path.ts";
 import { isModelName } from "../lib/agent/claude-stream.ts";
 import {
+  type AgentWorkflowSpec,
   appendScheduleHistory,
+  computeUpcomingRuns,
+  type CreateAgentWorkflowResult,
+  createWorkflowFromAgentSpec,
+  type DeclarativeWorkflow,
   dueScheduledTasks,
   EMPTY_SCHEDULES_STATE,
+  expandWorkflowPrompt,
+  matchesCron,
   parseCronExpr,
   parseSchedulesState,
+  parseWorkflowMentions,
   type ScheduledAgentTask,
   type ScheduleRunRecord,
   type SchedulesState,
+  type UpcomingWorkflowRun,
+  WORKFLOW_EFFORTS,
+  type WorkflowEffort,
 } from "../lib/agent/schedules.ts";
 import { resolveProgram } from "./pty.ts";
 import { defaultQuttyConfigDir, writeJsonAtomicSync } from "./rag.ts";
@@ -106,9 +117,10 @@ function sanitizeSchedulesState(state: SchedulesState): SchedulesState {
       enabled: Boolean(t.enabled),
     }));
 
+  const effortSet = new Set<string>(WORKFLOW_EFFORTS);
   const workflows = (Array.isArray(state.workflows) ? state.workflows : [])
     .slice(0, 32)
-    .filter((w) => {
+    .filter((w): w is DeclarativeWorkflow => {
       if (!w || typeof w !== "object") return false;
       if (typeof w.id !== "string" || !w.id.trim()) return false;
       if (typeof w.cwd !== "string" || !isSafeScheduleCwd(w.cwd)) return false;
@@ -123,7 +135,59 @@ function sanitizeSchedulesState(state: SchedulesState): SchedulesState {
         const m = w.model.trim();
         if (m && !isModelName(m)) return false;
       }
+      if (w.cron !== undefined) {
+        if (typeof w.cron !== "string") return false;
+        const c = w.cron.trim();
+        if (c && !parseCronExpr(c)) return false;
+      }
+      if (w.prompt !== undefined) {
+        if (typeof w.prompt !== "string" || w.prompt.includes("\0")) {
+          return false;
+        }
+      }
       return Array.isArray(w.steps);
+    })
+    .map((w): DeclarativeWorkflow => {
+      const cron = w.cron?.trim();
+      const model = w.model?.trim();
+      const slug = typeof w.slug === "string" ? w.slug.trim() : undefined;
+      const agentKind = typeof w.agentKind === "string"
+        ? w.agentKind.trim()
+        : undefined;
+      const effort =
+        typeof w.effort === "string" && effortSet.has(w.effort.trim())
+          ? (w.effort.trim() as WorkflowEffort)
+          : undefined;
+      const permissionMode = typeof w.permissionMode === "string"
+        ? w.permissionMode.trim()
+        : undefined;
+      const accountId = typeof w.accountId === "string"
+        ? w.accountId.trim()
+        : undefined;
+      const createdBy = w.createdBy === "agent" || w.createdBy === "user"
+        ? w.createdBy
+        : undefined;
+      const prompt = typeof w.prompt === "string"
+        ? w.prompt.trim().slice(0, 16_000)
+        : undefined;
+      return {
+        ...w,
+        name: (typeof w.name === "string" ? w.name.trim().slice(0, 80) : "") ||
+          "Workflow",
+        description: typeof w.description === "string"
+          ? w.description.trim().slice(0, 240)
+          : "",
+        cwd: w.cwd.trim(),
+        ...(model ? { model } : { model: undefined }),
+        ...(slug ? { slug } : {}),
+        ...(agentKind ? { agentKind } : {}),
+        ...(effort ? { effort } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(createdBy ? { createdBy } : {}),
+        ...(cron ? { cron, enabled: w.enabled !== false } : {}),
+        ...(prompt ? { prompt } : {}),
+      };
     });
 
   const history = (Array.isArray(state.history) ? state.history : []).slice(
@@ -329,6 +393,13 @@ export class QuttyBackgroundScheduler {
     return this.#state;
   }
 
+  #hasEnabledSchedules(): boolean {
+    return this.#state.tasks.some((t) => t.enabled) ||
+      this.#state.workflows.some((w) =>
+        Boolean(w.cron && parseCronExpr(w.cron) && w.enabled !== false)
+      );
+  }
+
   saveState(next: SchedulesState): SchedulesState {
     const validated = sanitizeSchedulesState(next);
     // Merge history by id so background runs recorded while the modal was open are never lost.
@@ -346,10 +417,74 @@ export class QuttyBackgroundScheduler {
       history: mergedHistory.slice(0, 100),
     };
     this.store.save(this.#state);
-    if (this.#state.tasks.some((t) => t.enabled) && !this.#timer) {
+    if (this.#hasEnabledSchedules() && !this.#timer) {
       this.start();
     }
     return this.#state;
+  }
+
+  /**
+   * Compute the chronologically sorted "Up Next" queue across all enabled
+   * scheduled tasks and workflows for live UI display.
+   */
+  upcoming(limit = 10, nowMs = Date.now()): UpcomingWorkflowRun[] {
+    return computeUpcomingRuns(
+      [...this.#state.tasks, ...this.#state.workflows],
+      nowMs,
+      limit,
+    );
+  }
+
+  /**
+   * Validate, sanitize, and persist an agent-created workflow routine (with
+   * optional cron schedule and per-workflow presets) into this scheduler.
+   */
+  createFromAgent(
+    spec: AgentWorkflowSpec,
+    nowMs = Date.now(),
+  ): CreateAgentWorkflowResult {
+    if (spec && typeof spec === "object" && spec.cwd !== undefined) {
+      if (typeof spec.cwd !== "string") {
+        return { ok: false, error: "Invalid working directory." };
+      }
+      const trimmedCwd = spec.cwd.trim();
+      if (trimmedCwd && !isSafeScheduleCwd(trimmedCwd)) {
+        return {
+          ok: false,
+          error: `Invalid working directory "${trimmedCwd}".`,
+        };
+      }
+    }
+
+    const created = createWorkflowFromAgentSpec(
+      spec,
+      [...this.#state.workflows, ...this.#state.tasks],
+      nowMs,
+    );
+    if (!created.ok) return created;
+
+    if (!ALLOWED_SCHEDULER_HARNESSES.has(created.workflow.harness)) {
+      return {
+        ok: false,
+        error: `Unsupported scheduler harness: "${created.workflow.harness}".`,
+      };
+    }
+
+    if (this.#state.workflows.length >= 32) {
+      return {
+        ok: false,
+        error: "Maximum number of workflows (32) reached.",
+      };
+    }
+
+    const nextState = this.saveState({
+      ...this.#state,
+      workflows: [...this.#state.workflows, created.workflow],
+    });
+    const persisted =
+      nextState.workflows.find((w) => w.id === created.workflow.id) ??
+        created.workflow;
+    return { ok: true, workflow: persisted };
   }
 
   start(intervalMs = 30_000): void {
@@ -364,7 +499,7 @@ export class QuttyBackgroundScheduler {
 
   /** Start the in-process ticker immediately if at least one persisted schedule is enabled. */
   startIfEnabled(intervalMs = 30_000): boolean {
-    if (!this.#state.tasks.some((t) => t.enabled)) return false;
+    if (!this.#hasEnabledSchedules()) return false;
     this.start(intervalMs);
     return true;
   }
@@ -382,7 +517,46 @@ export class QuttyBackgroundScheduler {
     this.#runningTasks.add(task.id);
     const startedAt = nowMs;
     try {
-      const res = await this.#runner(task);
+      let execTask = task;
+      if (parseWorkflowMentions(task.prompt).length > 0) {
+        try {
+          const expandedPrompt = expandWorkflowPrompt(
+            task,
+            [...this.#state.tasks, ...this.#state.workflows],
+          );
+          execTask = { ...task, prompt: expandedPrompt };
+        } catch (err) {
+          const finishedAt = Date.now();
+          const record: ScheduleRunRecord = {
+            id: `run-${startedAt.toString(36)}-${
+              crypto.randomUUID().slice(0, 6)
+            }`,
+            taskId: task.id,
+            taskName: task.name,
+            startedAt,
+            finishedAt,
+            status: "failed",
+            summary: (err instanceof Error ? err.message : String(err)).slice(
+              0,
+              300,
+            ),
+          };
+          this.#state = appendScheduleHistory(
+            {
+              ...this.#state,
+              tasks: this.#state.tasks.map((t) =>
+                t.id === task.id
+                  ? { ...t, lastRunAt: startedAt, lastStatus: "failed" }
+                  : t
+              ),
+            },
+            record,
+          );
+          this.store.save(this.#state);
+          return record;
+        }
+      }
+      const res = await this.#runner(execTask);
       const finishedAt = Date.now();
       const record: ScheduleRunRecord = {
         id: `run-${startedAt.toString(36)}-${crypto.randomUUID().slice(0, 6)}`,
@@ -415,6 +589,99 @@ export class QuttyBackgroundScheduler {
     }
   }
 
+  async #executeWorkflow(
+    wf: DeclarativeWorkflow,
+    nowMs: number,
+  ): Promise<ScheduleRunRecord> {
+    this.#runningTasks.add(wf.id);
+    const startedAt = nowMs;
+    try {
+      let expandedPrompt: string;
+      try {
+        expandedPrompt = expandWorkflowPrompt(
+          wf,
+          [...this.#state.tasks, ...this.#state.workflows],
+        );
+      } catch (err) {
+        const finishedAt = Date.now();
+        const record: ScheduleRunRecord = {
+          id: `run-${startedAt.toString(36)}-${
+            crypto.randomUUID().slice(0, 6)
+          }`,
+          taskId: wf.id,
+          taskName: wf.name,
+          startedAt,
+          finishedAt,
+          status: "failed",
+          summary: (err instanceof Error ? err.message : String(err)).slice(
+            0,
+            300,
+          ),
+        };
+        this.#state = appendScheduleHistory(
+          {
+            ...this.#state,
+            workflows: this.#state.workflows.map((w) =>
+              w.id === wf.id
+                ? { ...w, lastRunAt: startedAt, lastStatus: "failed" }
+                : w
+            ),
+          },
+          record,
+        );
+        this.store.save(this.#state);
+        return record;
+      }
+
+      const taskAdapter: ScheduledAgentTask = {
+        id: wf.id,
+        name: wf.name,
+        cron: wf.cron ?? "* * * * *",
+        cwd: wf.cwd,
+        prompt: expandedPrompt,
+        harness: wf.harness,
+        ...(wf.agentKind ? { agentKind: wf.agentKind } : {}),
+        ...(wf.model ? { model: wf.model } : {}),
+        ...(wf.effort ? { effort: wf.effort } : {}),
+        ...(wf.permissionMode ? { permissionMode: wf.permissionMode } : {}),
+        ...(wf.accountId ? { accountId: wf.accountId } : {}),
+        ...(wf.slug ? { slug: wf.slug } : {}),
+        ...(wf.createdBy ? { createdBy: wf.createdBy } : {}),
+        enabled: wf.enabled !== false,
+      };
+      const res = await this.#runner(taskAdapter);
+      const finishedAt = Date.now();
+      const record: ScheduleRunRecord = {
+        id: `run-${startedAt.toString(36)}-${crypto.randomUUID().slice(0, 6)}`,
+        taskId: wf.id,
+        taskName: wf.name,
+        startedAt,
+        finishedAt,
+        status: res.ok ? "ok" : "failed",
+        summary: res.summary.slice(0, 300),
+      };
+      this.#state = appendScheduleHistory(
+        {
+          ...this.#state,
+          workflows: this.#state.workflows.map((w) =>
+            w.id === wf.id
+              ? {
+                ...w,
+                lastRunAt: startedAt,
+                lastStatus: res.ok ? "ok" : "failed",
+              }
+              : w
+          ),
+        },
+        record,
+      );
+      this.store.save(this.#state);
+      return record;
+    } finally {
+      this.#runningTasks.delete(wf.id);
+    }
+  }
+
   async tick(nowMs = Date.now()): Promise<ScheduleRunRecord[]> {
     if (this.#ticking) return [];
     this.#ticking = true;
@@ -422,9 +689,22 @@ export class QuttyBackgroundScheduler {
     try {
       const due = dueScheduledTasks(this.#state.tasks, nowMs)
         .filter((t) => !this.#runningTasks.has(t.id));
+      const nowDate = new Date(nowMs);
+      const minuteFloor = Math.floor(nowMs / 60_000) * 60_000;
+      const dueWorkflows = this.#state.workflows.filter((w) => {
+        if (!w.cron || w.enabled === false) return false;
+        if (this.#runningTasks.has(w.id)) return false;
+        if (w.lastRunAt !== undefined && w.lastRunAt >= minuteFloor) {
+          return false;
+        }
+        return matchesCron(w.cron, nowDate);
+      });
       const records: ScheduleRunRecord[] = [];
       for (const task of due) {
         records.push(await this.#executeTask(task, nowMs));
+      }
+      for (const wf of dueWorkflows) {
+        records.push(await this.#executeWorkflow(wf, nowMs));
       }
       return records;
     } finally {
@@ -434,15 +714,26 @@ export class QuttyBackgroundScheduler {
 
   async runTaskNow(taskId: string): Promise<ScheduleRunRecord | null> {
     const task = this.#state.tasks.find((t) => t.id === taskId);
-    if (!task || this.#runningTasks.has(task.id)) return null;
-    return await this.#executeTask(task, Date.now());
+    if (task && !this.#runningTasks.has(task.id)) {
+      return await this.#executeTask(task, Date.now());
+    }
+    const wf = this.#state.workflows.find((w) => w.id === taskId);
+    if (wf && !this.#runningTasks.has(wf.id)) {
+      return await this.#executeWorkflow(wf, Date.now());
+    }
+    return null;
   }
 
   status(daemonOpts?: { homeDir?: string }): BackgroundSchedulerStatus {
+    const enabledWorkflows =
+      this.#state.workflows.filter((w) =>
+        Boolean(w.cron && parseCronExpr(w.cron) && w.enabled !== false)
+      ).length;
     return {
       running: this.#timer !== null,
       taskCount: this.#state.tasks.length,
-      enabledCount: this.#state.tasks.filter((t) => t.enabled).length,
+      enabledCount: this.#state.tasks.filter((t) => t.enabled).length +
+        enabledWorkflows,
       ...(this.#lastTickAt !== undefined
         ? { lastTickAt: this.#lastTickAt }
         : {}),

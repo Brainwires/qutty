@@ -305,6 +305,27 @@ import { isWindowsPage } from "./workspace/keys.ts";
 import type { ConfigFileSnapshot } from "./qutty-config.ts";
 import type { RemoteHostProbeResult } from "./ptyd/remote-takeover.ts";
 import type { PtydAttachMode } from "./ptyd/protocol.ts";
+import {
+  createDemoSharedDocsBackend,
+  type SharedDocsBackend,
+} from "./workspace/shared-docs.ts";
+import {
+  type KeepAwakeReasonKind,
+  type KeepAwakeStatus,
+  KeepAwakeTracker,
+} from "./power/keep-awake.ts";
+import {
+  type AccountPoolConfig,
+  sanitizeAccountPoolConfig,
+} from "./agent/accounts.ts";
+import {
+  type RemoteAccessPolicy,
+  type RemoteDeviceTier,
+  resetAllRemoteAccess,
+  revokeRemoteDevice,
+  sanitizeRemoteAccessPolicy,
+  setRemoteDeviceTier,
+} from "./remote/device-permissions.ts";
 
 export type {
   SshCommand,
@@ -959,6 +980,34 @@ export interface PtyBackend {
   readonly agentTools: AgentToolsClient;
   /** Workspace Shared Context Bridge (Hub MCP + interoperable-context.org bundles). */
   readonly sharedContext: SharedContextClient;
+  /** Branch-independent Shared Project Docs backend (desktop/shared-docs.ts; demo: in-memory). */
+  readonly sharedDocs: SharedDocsBackend;
+  /** Reference-counted Keep-Awake inhibitor controller (desktop/keep-awake.ts; demo: tracker). */
+  readonly keepAwake?: {
+    status(): Promise<KeepAwakeStatus>;
+    setEnabled(enabled: boolean): Promise<KeepAwakeStatus>;
+    acquire(reason: {
+      id: string;
+      kind: KeepAwakeReasonKind;
+      label: string;
+    }): Promise<KeepAwakeStatus>;
+    release(id: string): Promise<KeepAwakeStatus>;
+  };
+  /** Multi-account quota pool & Space bindings persistence (lib/agent/accounts.ts). */
+  readonly accounts?: {
+    load(): Promise<AccountPoolConfig>;
+    save(pool: AccountPoolConfig): Promise<AccountPoolConfig>;
+  };
+  /** Remote device permission tiers & instant kill-switch policy (lib/remote/device-permissions.ts). */
+  readonly remotePolicy?: {
+    load(): Promise<RemoteAccessPolicy>;
+    setTier(
+      deviceId: string,
+      tier: RemoteDeviceTier,
+    ): Promise<RemoteAccessPolicy>;
+    revoke(deviceId: string): Promise<RemoteAccessPolicy>;
+    resetAll(): Promise<RemoteAccessPolicy>;
+  };
   /** Built-in Denext IDE workbench backend (desktop/denext.ts; demo: lib/denext/demo.ts). */
   readonly denext: DenextBackend;
   /** Built-in Integrated Test Runner & Visual Coverage backend (desktop/test-runner.ts; demo: lib/testing/demo.ts). */
@@ -2171,6 +2220,9 @@ export function createDesktopBackend(
       schedulerRunNow: (taskId) => agentTools.schedulerRunNow({ taskId }),
       schedulerInstallDaemon: () => agentTools.schedulerInstallDaemon({}),
       schedulerUninstallDaemon: () => agentTools.schedulerUninstallDaemon({}),
+      upcomingWorkflows: (limit) =>
+        agentTools.upcomingWorkflows(limit !== undefined ? { limit } : {}),
+      createAgentWorkflow: (spec) => agentTools.createAgentWorkflow({ spec }),
       tileApiPublish: (windowId, tiles) =>
         agentTools.tileApiPublish({ windowId, tiles: [...tiles] }),
       tileApiRespond: (result) => agentTools.tileApiRespond(result),
@@ -2207,6 +2259,33 @@ export function createDesktopBackend(
             if (Array.isArray(ev?.entries)) cb(ev.entries);
           },
         ),
+    },
+    sharedDocs: {
+      list: (projectKey, opts) =>
+        hub.sharedDocsList(opts ? { projectKey, opts } : { projectKey }),
+      read: (projectKey, slug) => hub.sharedDocsRead({ projectKey, slug }),
+      save: (projectKey, input) => hub.sharedDocsSave({ projectKey, input }),
+      archive: (projectKey, slug, archived) =>
+        hub.sharedDocsArchive({ projectKey, slug, archived }),
+      remove: (projectKey, slug) => hub.sharedDocsRemove({ projectKey, slug }),
+      search: (projectKey, query) =>
+        hub.sharedDocsSearch({ projectKey, query }),
+    },
+    keepAwake: {
+      status: () => hub.keepAwakeStatus({}),
+      setEnabled: (enabled) => hub.keepAwakeSetEnabled({ enabled }),
+      acquire: (reason) => hub.keepAwakeAcquire(reason),
+      release: (id) => hub.keepAwakeRelease({ id }),
+    },
+    accounts: {
+      load: () => hub.accountsLoad({}),
+      save: (pool) => hub.accountsSave({ pool }),
+    },
+    remotePolicy: {
+      load: () => hub.remotePolicyLoad({}),
+      setTier: (deviceId, tier) => hub.remotePolicySetTier({ deviceId, tier }),
+      revoke: (deviceId) => hub.remotePolicyRevoke({ deviceId }),
+      resetAll: () => hub.remotePolicyResetAll({}),
     },
     denext: {
       denextInspectProject: (cwd) => denext.denextInspectProject({ cwd }),
@@ -3483,6 +3562,66 @@ export function createDemoBackend(): PtyBackend {
       );
     }) as unknown as (typeof localAgent)[K];
 
+  const demoSharedDocs = createDemoSharedDocsBackend();
+  const demoKeepAwake = new KeepAwakeTracker({ enabled: true });
+  const demoNow = Date.now();
+  let demoAccounts: AccountPoolConfig = sanitizeAccountPoolConfig({
+    accounts: [
+      {
+        id: "acc-claude-work",
+        harness: "claude",
+        label: "Work Pro",
+        email: "dev@brainwires.studio",
+        usagePct: 42,
+        tokensUsed: 420_000,
+        tokenLimit: 1_000_000,
+        resetAt: demoNow + 3 * 60 * 60 * 1000,
+        rateLimitedUntil: null,
+        isDefault: true,
+        lastUsedAt: demoNow - 5 * 60 * 1000,
+      },
+      {
+        id: "acc-codex-personal",
+        harness: "codex",
+        label: "Personal Plus",
+        email: "alex@example.com",
+        usagePct: 84,
+        tokensUsed: 840_000,
+        tokenLimit: 1_000_000,
+        resetAt: demoNow + 90 * 60 * 1000,
+        rateLimitedUntil: null,
+        isDefault: true,
+        lastUsedAt: demoNow - 15 * 60 * 1000,
+      },
+    ],
+    spaceBindings: {},
+    autoFailover: true,
+    autoWaitAndResume: true,
+    maxWaitMs: 30 * 60 * 1000,
+  });
+  let demoRemotePolicy: RemoteAccessPolicy = sanitizeRemoteAccessPolicy({
+    devices: [
+      {
+        id: "dev-iphone-pro",
+        name: "Alex's iPhone 16 Pro",
+        platform: "ios",
+        tier: "full",
+        pairedAt: demoNow - 2 * 24 * 60 * 60 * 1000,
+        lastSeenAt: demoNow - 4 * 60 * 1000,
+      },
+      {
+        id: "dev-ipad-viewer",
+        name: "Studio iPad",
+        platform: "ipados",
+        tier: "limited",
+        pairedAt: demoNow - 6 * 60 * 60 * 1000,
+        lastSeenAt: demoNow - 22 * 60 * 1000,
+      },
+    ],
+    accessEpoch: 1,
+    lastResetAt: null,
+  });
+
   return {
     kind: "demo",
     session,
@@ -3756,6 +3895,48 @@ export function createDemoBackend(): PtyBackend {
     updates: createDemoUpdates(),
     agentTools: createDemoAgentTools(),
     sharedContext: createDemoSharedContext(),
+    sharedDocs: demoSharedDocs,
+    keepAwake: {
+      status: () => Promise.resolve(demoKeepAwake.status("demo", true)),
+      setEnabled: (enabled) => {
+        demoKeepAwake.setEnabled(enabled);
+        return Promise.resolve(demoKeepAwake.status("demo", true));
+      },
+      acquire: (reason) => {
+        demoKeepAwake.acquire(reason);
+        return Promise.resolve(demoKeepAwake.status("demo", true));
+      },
+      release: (id) => {
+        demoKeepAwake.release(id);
+        return Promise.resolve(demoKeepAwake.status("demo", true));
+      },
+    },
+    accounts: {
+      load: () => Promise.resolve(structuredClone(demoAccounts)),
+      save: (pool) => {
+        demoAccounts = sanitizeAccountPoolConfig(pool);
+        return Promise.resolve(structuredClone(demoAccounts));
+      },
+    },
+    remotePolicy: {
+      load: () => Promise.resolve(structuredClone(demoRemotePolicy)),
+      setTier: (deviceId, tier) => {
+        demoRemotePolicy = setRemoteDeviceTier(
+          demoRemotePolicy,
+          deviceId,
+          tier,
+        );
+        return Promise.resolve(structuredClone(demoRemotePolicy));
+      },
+      revoke: (deviceId) => {
+        demoRemotePolicy = revokeRemoteDevice(demoRemotePolicy, deviceId);
+        return Promise.resolve(structuredClone(demoRemotePolicy));
+      },
+      resetAll: () => {
+        demoRemotePolicy = resetAllRemoteAccess(demoRemotePolicy);
+        return Promise.resolve(structuredClone(demoRemotePolicy));
+      },
+    },
     denext: createDemoDenext(),
     testRunner: createDemoTestRunner(),
     apiClient: createDemoApiClient(),
