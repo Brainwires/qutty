@@ -164,6 +164,14 @@ export function shouldAutoOpenFirstRun(opts: {
   if (opts.testMode) return false;
   if (opts.windowKind !== "user") return false;
   if (opts.isPrivate) return false;
+  // Never auto-open during SSR / static export (`denext export`): `localStorage` is unavailable
+  // server-side, so returning true here would bake the wizard into `out/index.html` and flash it
+  // briefly on every startup before client hydration reads real user completion state.
+  if (
+    opts.storage === undefined && typeof globalThis.document === "undefined"
+  ) {
+    return false;
+  }
   return !hasCompletedFirstRun(opts.storage);
 }
 
