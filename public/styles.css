@@ -28947,12 +28947,21 @@ td.ctr-ops {
 
 /* --- Companion Swarm Command Center Tile --- */
 
+.tile.is-swarm .tile-body {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .swarm-tile {
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
+  min-width: 0;
   min-height: 0;
+  box-sizing: border-box;
   background: var(--bg);
   color: var(--text);
   font-size: calc(13px * var(--ui-scale, 1));
@@ -28970,6 +28979,8 @@ td.ctr-ops {
   border-bottom: 1px solid var(--line);
   background: var(--panel);
   flex-shrink: 0;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .swarm-header-brand {
@@ -29013,16 +29024,21 @@ td.ctr-ops {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .swarm-template-group {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .swarm-template-select {
   max-width: 210px;
+  min-width: 0;
 }
 
 .swarm-notice {
@@ -29048,7 +29064,7 @@ td.ctr-ops {
 
 .swarm-layout {
   display: grid;
-  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
@@ -29139,20 +29155,33 @@ td.ctr-ops {
   background: color-mix(in srgb, var(--accent, #7fd8c2) 10%, var(--bg));
 }
 
-.swarm-member-avatar {
+.swarm-member-avatar,
+.swarm-member-avatar.companion-overlay {
   position: relative;
+  z-index: auto;
   flex-shrink: 0;
-  width: 46px;
-  height: 52px;
+  width: 48px;
+  height: 56px;
+  max-width: none;
   display: flex;
   align-items: center;
   justify-content: center;
+  transform: none;
+  transition: none;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.swarm-member-avatar.companion-overlay .companion-avatar {
+  width: 44px;
+  height: 52px;
 }
 
 .swarm-status-dot {
   position: absolute;
-  right: 0;
-  bottom: 0;
+  right: 1px;
+  bottom: 1px;
+  z-index: 2;
   width: 9px;
   height: 9px;
   border-radius: 999px;
@@ -29386,8 +29415,26 @@ td.ctr-ops {
   flex-shrink: 0;
 }
 
-.swarm-talk-avatar {
+.swarm-talk-avatar,
+.swarm-talk-avatar.companion-overlay {
+  position: relative;
+  z-index: auto;
   flex-shrink: 0;
+  width: 64px;
+  height: 76px;
+  max-width: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: none;
+  transition: none;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.swarm-talk-avatar.companion-overlay .companion-avatar {
+  width: 60px;
+  height: 72px;
 }
 
 .swarm-talk-meta {

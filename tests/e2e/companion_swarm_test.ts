@@ -124,6 +124,46 @@ suite("companion swarms", (test) => {
       "every companion renders an animated SVG face",
     );
 
+    // Regression guard: member card avatars & talk banner avatar must stay inside their boxes
+    // (never inheriting `.companion-overlay` absolute 260px / 93x111px floating geometry) and
+    // header controls must remain within the tile width.
+    const layout = await app.eval(() => {
+      const tile = document.querySelector("[data-testid=swarm-tile]")!
+        .getBoundingClientRect();
+      const firstCard = document.querySelector(
+        "[data-testid=swarm-member-card]",
+      )!;
+      const cardAv = firstCard.querySelector(".swarm-member-avatar")!
+        .getBoundingClientRect();
+      const cardSvg = firstCard.querySelector(
+        ".swarm-member-avatar svg.companion-avatar",
+      )!.getBoundingClientRect();
+      const cardInfo = firstCard.querySelector(".swarm-member-info")!
+        .getBoundingClientRect();
+      const talkAv = document.querySelector(".swarm-talk-avatar")!
+        .getBoundingClientRect();
+      const talkSvg = document.querySelector(
+        ".swarm-talk-avatar svg.companion-avatar",
+      )!.getBoundingClientRect();
+      const talkMeta = document.querySelector(".swarm-talk-meta")!
+        .getBoundingClientRect();
+      const govBtn = document.querySelector(
+        "[data-testid=swarm-governance-btn]",
+      )!.getBoundingClientRect();
+      return {
+        cardAvatarFits: cardSvg.width <= 52 &&
+          cardAv.right <= cardInfo.left + 2,
+        talkAvatarFits: talkSvg.width <= 70 &&
+          talkAv.right <= talkMeta.left + 2,
+        headerFits: govBtn.right <= tile.right + 2,
+      };
+    });
+    assertEquals(layout, {
+      cardAvatarFits: true,
+      talkAvatarFits: true,
+      headerFits: true,
+    });
+
     // Send a "Hey Marcus, ..." message from the bar: auto-routes to Marcus (CTO)
     // and triggers a cross-harness reply in the Company Feed.
     await setInputValue(
