@@ -19,7 +19,7 @@
     "@capacitor/haptics": "8.0.2",
     "@capacitor/keyboard": "8.0.5",
     "@capacitor/network": "8.0.1",
-    "@capacitor/share": "8.0.2",
+    "@capacitor/share": "9.0.3",
     "@capacitor/splash-screen": "8.0.2",
     "@capgo/capacitor-printer": "8.1.4"
   },
