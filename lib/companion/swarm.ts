@@ -142,6 +142,10 @@ export type SwarmAuditAction =
   | "consent-change"
   | "apply-template"
   | "update-member"
+  | "profile-create"
+  | "profile-switch"
+  | "profile-rename"
+  | "profile-delete"
   | "headcount-request"
   | "headcount-endorse"
   | "headcount-approve"
@@ -357,6 +361,21 @@ function toSlug(raw: string): string {
     .slice(0, 36)
     .replace(/-+$/g, "");
   return slug;
+}
+
+/** Generate a unique, URL/filename-safe slug identifier for a saved Companion Swarm profile. */
+export function slugifyProfileId(
+  name: string,
+  existingIds: readonly string[],
+): string {
+  const taken = new Set(existingIds.map((id) => id.toLowerCase()));
+  const base = toSlug(name) || "profile";
+  if (!taken.has(base)) return base;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${base}-${i}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${base}-${Date.now().toString(36)}`;
 }
 
 function sanitizeAppearance(raw: unknown): SwarmAppearance | undefined {
@@ -1321,6 +1340,17 @@ export interface SwarmMemberRuntimeState {
   readonly unreadCount: number;
 }
 
+/** Lightweight metadata for one saved Companion Swarm profile. */
+export interface SwarmProfileSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly companyName: string;
+  readonly memberCount: number;
+  readonly templateId?: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 /** Full state snapshot synchronized between SwarmHost (backend) and Qutty UI. */
 export interface SwarmSnapshot {
   readonly config: SwarmConfig;
@@ -1329,6 +1359,10 @@ export interface SwarmSnapshot {
   readonly audit: SwarmAuditEvent[];
   readonly headcountRequests?: HeadcountRequest[];
   readonly resourceLeases?: ResourceLease[];
+  /** Currently active profile id (present when multi-profile storage is enabled). */
+  readonly activeProfileId?: string;
+  /** All saved swarm profiles the user can switch between without losing setups. */
+  readonly profiles?: SwarmProfileSummary[];
 }
 
 /** Incremental live event emitted by SwarmHost to subscribed workspace windows. */

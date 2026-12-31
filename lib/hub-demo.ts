@@ -81,12 +81,14 @@ import {
   sanitizeSwarmConfig,
   setLeaderRosterConsent,
   setSwarmLeader,
+  slugifyProfileId,
   type SwarmAuditEvent,
   type SwarmConfig,
   type SwarmEvent,
   type SwarmMember,
   type SwarmMemberRuntimeState,
   type SwarmMessage,
+  type SwarmProfileSummary,
   type SwarmRosterCaller,
   type SwarmSnapshot,
   updateSwarmMember,
@@ -293,15 +295,70 @@ export function createDemoHub(
   const says = new Map<string, (action: string | null) => void>();
 
   // --- Demo Companion Swarm engine (mixed harnesses + real Leader/consent enforcement) ---------
+  interface DemoSwarmProfile {
+    id: string;
+    name: string;
+    templateId?: string;
+    createdAt: number;
+    updatedAt: number;
+    config: SwarmConfig;
+    messages: SwarmMessage[];
+    audit: SwarmAuditEvent[];
+    headcountRequests: HeadcountRequest[];
+  }
   let swarmConfig: SwarmConfig = { ...DEFAULT_SWARM_CONFIG, members: [] };
   const swarmRuntime = new Map<string, SwarmMemberRuntimeState>();
-  const swarmMessages: SwarmMessage[] = [];
-  const swarmAudit: SwarmAuditEvent[] = [];
+  let swarmMessages: SwarmMessage[] = [];
+  let swarmAudit: SwarmAuditEvent[] = [];
   let swarmHeadcountRequests: HeadcountRequest[] = [];
   let swarmResourceLeases: ResourceLease[] = [];
   let demoJevKey: string | null = null;
   const swarmTimers = new Set<ReturnType<typeof setTimeout>>();
   let swarmSeq = 0;
+  let swarmActiveProfileId = "default";
+  const swarmProfiles: DemoSwarmProfile[] = [{
+    id: "default",
+    name: "Default Swarm",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    config: structuredClone(swarmConfig),
+    messages: [],
+    audit: [],
+    headcountRequests: [],
+  }];
+
+  const syncDemoActiveProfile = (touch = false) => {
+    const active = swarmProfiles.find((p) => p.id === swarmActiveProfileId) ??
+      swarmProfiles[0];
+    if (!active) return;
+    active.config = structuredClone(swarmConfig);
+    active.messages = [...swarmMessages];
+    active.audit = [...swarmAudit];
+    active.headcountRequests = structuredClone(swarmHeadcountRequests);
+    if (touch) active.updatedAt = Date.now();
+  };
+
+  const demoProfileSummaries = (): SwarmProfileSummary[] =>
+    swarmProfiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      companyName: p.config.companyName,
+      memberCount: p.config.members.length,
+      ...(p.templateId ? { templateId: p.templateId } : {}),
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+    }));
+
+  const activateDemoProfile = (target: DemoSwarmProfile) => {
+    swarmActiveProfileId = target.id;
+    swarmConfig = structuredClone(target.config);
+    swarmMessages = [...target.messages];
+    swarmAudit = [...target.audit];
+    swarmHeadcountRequests = structuredClone(target.headcountRequests);
+    swarmResourceLeases = [];
+    swarmRuntime.clear();
+    ensureDemoMemberStates();
+  };
 
   const scheduleSwarm = (fn: () => void, ms: number): void => {
     const t = setTimeout(() => {
@@ -344,6 +401,7 @@ export function createDemoHub(
       };
     }
     swarmResourceLeases = pruneExpiredLeases(swarmResourceLeases);
+    syncDemoActiveProfile(false);
     return {
       config: structuredClone(swarmConfig),
       runtime: rt,
@@ -351,6 +409,8 @@ export function createDemoHub(
       audit: [...swarmAudit],
       headcountRequests: structuredClone(swarmHeadcountRequests),
       resourceLeases: swarmResourceLeases.map((l) => ({ ...l })),
+      activeProfileId: swarmActiveProfileId,
+      profiles: demoProfileSummaries(),
     };
   };
 
@@ -1139,6 +1199,174 @@ export function createDemoHub(
     },
     hasJevKey: (): Promise<{ hasKey: boolean; fromEnv: boolean }> =>
       Promise.resolve({ hasKey: demoJevKey !== null, fromEnv: false }),
+    createProfile: (opts: {
+      name: string;
+      templateId?: string;
+      duplicateFromId?: string;
+      companyName?: string;
+    }): Promise<{
+      ok: boolean;
+      profile?: SwarmProfileSummary;
+      error?: string;
+      snapshot: SwarmSnapshot;
+    }> => {
+      const cleanName = opts.name.trim().slice(0, 64);
+      if (!cleanName) {
+        return Promise.resolve({
+          ok: false,
+          error: "Profile name is required.",
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      syncDemoActiveProfile(true);
+      const now = Date.now();
+      const id = slugifyProfileId(cleanName, swarmProfiles.map((p) => p.id));
+      let config: SwarmConfig;
+      let templateId: string | undefined;
+      if (opts.duplicateFromId) {
+        const src = swarmProfiles.find((p) => p.id === opts.duplicateFromId);
+        if (!src) {
+          return Promise.resolve({
+            ok: false,
+            error: `Profile "${opts.duplicateFromId}" not found.`,
+            snapshot: getSwarmSnapshot(),
+          });
+        }
+        config = sanitizeSwarmConfig({
+          ...structuredClone(src.config),
+          ...(opts.companyName?.trim()
+            ? { companyName: opts.companyName.trim() }
+            : {}),
+          leaderCanManageRoster: false,
+          leaderConsentGrantedAt: null,
+        });
+        templateId = src.templateId;
+      } else if (opts.templateId && opts.templateId.trim()) {
+        templateId = opts.templateId.trim();
+        config = instantiateSwarmTemplate(templateId, {
+          ...(opts.companyName?.trim()
+            ? { companyName: opts.companyName.trim() }
+            : {}),
+        });
+      } else {
+        config = sanitizeSwarmConfig({
+          ...DEFAULT_SWARM_CONFIG,
+          enabled: true,
+          companyName: opts.companyName?.trim() || cleanName,
+          members: [],
+        });
+      }
+      const created: DemoSwarmProfile = {
+        id,
+        name: cleanName,
+        ...(templateId ? { templateId } : {}),
+        createdAt: now,
+        updatedAt: now,
+        config,
+        messages: [],
+        headcountRequests: [],
+        audit: [{
+          id: `demo-audit-${now}-${++swarmSeq}`,
+          at: now,
+          actor: "user",
+          actorName: "User",
+          action: "profile-create",
+          targetId: id,
+          targetName: cleanName,
+          allowed: true,
+        }],
+      };
+      swarmProfiles.push(created);
+      activateDemoProfile(created);
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve({
+        ok: true,
+        profile: snap.profiles?.find((p) => p.id === id),
+        snapshot: snap,
+      });
+    },
+    switchProfile: (
+      profileId: string,
+    ): Promise<{ ok: boolean; error?: string; snapshot: SwarmSnapshot }> => {
+      const target = swarmProfiles.find((p) => p.id === profileId);
+      if (!target) {
+        return Promise.resolve({
+          ok: false,
+          error: `Profile "${profileId}" not found.`,
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      if (target.id !== swarmActiveProfileId) {
+        syncDemoActiveProfile(true);
+        activateDemoProfile(target);
+        pushSwarmAudit({
+          id: `demo-audit-${Date.now()}-${++swarmSeq}`,
+          at: Date.now(),
+          actor: "user",
+          actorName: "User",
+          action: "profile-switch",
+          targetId: target.id,
+          targetName: target.name,
+          allowed: true,
+        });
+      }
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve({ ok: true, snapshot: snap });
+    },
+    renameProfile: (
+      profileId: string,
+      name: string,
+    ): Promise<{ ok: boolean; error?: string; snapshot: SwarmSnapshot }> => {
+      const clean = name.trim().slice(0, 64);
+      if (!clean) {
+        return Promise.resolve({
+          ok: false,
+          error: "Profile name is required.",
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      const target = swarmProfiles.find((p) => p.id === profileId);
+      if (!target) {
+        return Promise.resolve({
+          ok: false,
+          error: `Profile "${profileId}" not found.`,
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      target.name = clean;
+      target.updatedAt = Date.now();
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve({ ok: true, snapshot: snap });
+    },
+    deleteProfile: (
+      profileId: string,
+    ): Promise<{ ok: boolean; error?: string; snapshot: SwarmSnapshot }> => {
+      if (swarmProfiles.length <= 1) {
+        return Promise.resolve({
+          ok: false,
+          error: "Cannot delete the last remaining swarm profile.",
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      const idx = swarmProfiles.findIndex((p) => p.id === profileId);
+      if (idx < 0) {
+        return Promise.resolve({
+          ok: false,
+          error: `Profile "${profileId}" not found.`,
+          snapshot: getSwarmSnapshot(),
+        });
+      }
+      const [removed] = swarmProfiles.splice(idx, 1);
+      if (removed.id === swarmActiveProfileId) {
+        activateDemoProfile(swarmProfiles[0]);
+      }
+      const snap = getSwarmSnapshot();
+      emitSwarm({ kind: "snapshot", snapshot: snap });
+      return Promise.resolve({ ok: true, snapshot: snap });
+    },
   };
 
   /** Queue `text` from `fromName` for the tile `to` names; its name, or `undefined`. */

@@ -45,6 +45,7 @@ import {
   sanitizeSwarmConfig,
   setLeaderRosterConsent,
   setSwarmLeader,
+  slugifyProfileId,
   type SwarmAuditEvent,
   type SwarmConfig,
   type SwarmEvent,
@@ -52,6 +53,7 @@ import {
   type SwarmMemberRuntimeState,
   type SwarmMessage,
   swarmPeerId,
+  type SwarmProfileSummary,
   type SwarmSnapshot,
   type SwarmWakeTarget,
   updateSwarmMember,
@@ -94,6 +96,7 @@ export const SWARM_CONFIG_FILE = "swarm-config.json";
 export const SWARM_AUDIT_FILE = "swarm-audit.jsonl";
 export const SWARM_HEADCOUNT_FILE = "swarm-headcount.json";
 export const SWARM_MESSAGES_FILE = "swarm-messages.json";
+export const SWARM_PROFILES_FILE = "swarm-profiles.json";
 export const TYPESAFE_API_KEY_SECRET = "typesafe-api-key";
 const MAX_MESSAGES = 200;
 const MAX_AUDIT = 200;
@@ -280,6 +283,75 @@ function parseSwarmMessages(raw: unknown): SwarmMessage[] {
   return out.slice(-MAX_MESSAGES);
 }
 
+interface PersistedSwarmProfile {
+  id: string;
+  name: string;
+  templateId?: string;
+  createdAt: number;
+  updatedAt: number;
+  config: SwarmConfig;
+  messages: SwarmMessage[];
+  headcountRequests: HeadcountRequest[];
+  audit: SwarmAuditEvent[];
+}
+
+interface PersistedSwarmProfilesStore {
+  version: 1;
+  activeProfileId: string;
+  profiles: PersistedSwarmProfile[];
+}
+
+function parseSwarmProfilesStore(
+  raw: unknown,
+): PersistedSwarmProfilesStore | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Partial<PersistedSwarmProfilesStore>;
+  if (!Array.isArray(obj.profiles) || obj.profiles.length === 0) return null;
+  const profiles: PersistedSwarmProfile[] = [];
+  const seen = new Set<string>();
+  for (const item of obj.profiles) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const p = item as Partial<PersistedSwarmProfile>;
+    const id = typeof p.id === "string" ? p.id.trim() : "";
+    const name = typeof p.name === "string" ? p.name.trim() : "";
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    const now = Date.now();
+    const audit = Array.isArray(p.audit)
+      ? p.audit.filter(
+        (a): a is SwarmAuditEvent =>
+          Boolean(
+            a && typeof a === "object" && typeof a.id === "string" &&
+              typeof a.action === "string",
+          ),
+      ).slice(-MAX_AUDIT)
+      : [];
+    profiles.push({
+      id,
+      name: name.slice(0, 64),
+      ...(typeof p.templateId === "string" && p.templateId.trim()
+        ? { templateId: p.templateId.trim() }
+        : {}),
+      createdAt: typeof p.createdAt === "number" && Number.isFinite(p.createdAt)
+        ? p.createdAt
+        : now,
+      updatedAt: typeof p.updatedAt === "number" && Number.isFinite(p.updatedAt)
+        ? p.updatedAt
+        : now,
+      config: sanitizeSwarmConfig(p.config),
+      messages: parseSwarmMessages(p.messages),
+      headcountRequests: parseHeadcountRequests(p.headcountRequests),
+      audit,
+    });
+  }
+  if (profiles.length === 0) return null;
+  const activeProfileId = typeof obj.activeProfileId === "string" &&
+      profiles.some((p) => p.id === obj.activeProfileId)
+    ? obj.activeProfileId
+    : profiles[0].id;
+  return { version: 1, activeProfileId, profiles };
+}
+
 function readEnvTypesafeKey(): string | null {
   try {
     const val = Deno.env.get("TYPESAFE_API_KEY")?.trim();
@@ -323,6 +395,10 @@ export class SwarmHost {
   #audit: SwarmAuditEvent[] = [];
   #headcountRequests: HeadcountRequest[] = [];
   #resourceLeases: ResourceLease[] = [];
+  #profiles: PersistedSwarmProfile[] = [];
+  #activeProfileId = "default";
+  /** True once `start()` has hydrated persisted profiles from disk (prevents pre-start calls from clobbering disk). */
+  #profilesLoaded = false;
   /** Message ID currently being dispatched to a brain, excluded from prior-context handoff injection. */
   #inFlightMessageId: string | null = null;
   #msgSeq = 0;
@@ -332,6 +408,17 @@ export class SwarmHost {
   constructor(opts: SwarmHostOptions) {
     this.#opts = opts;
     this.#bridge = this.#buildHubBridge();
+    const now = Date.now();
+    this.#profiles = [{
+      id: "default",
+      name: "Default Swarm",
+      createdAt: now,
+      updatedAt: now,
+      config: structuredClone(this.#config),
+      messages: [],
+      headcountRequests: [],
+      audit: [],
+    }];
   }
 
   /** HubCore bridge enabling direct cross-harness MCP tools & Leader-only roster mutations. */
@@ -346,33 +433,75 @@ export class SwarmHost {
     ensureDir(joinLike(this.#opts.quttyDir, "companion"), 0o700);
     if (this.#opts.appSupportDir) {
       ensureDir(this.#opts.appSupportDir, 0o700);
-      const cfgPath = joinLike(this.#opts.appSupportDir, SWARM_CONFIG_FILE);
-      const rawCfg = await Deno.readTextFile(cfgPath).catch(() => "");
-      if (rawCfg) {
+      const profilesPath = joinLike(
+        this.#opts.appSupportDir,
+        SWARM_PROFILES_FILE,
+      );
+      const rawProfiles = await Deno.readTextFile(profilesPath).catch(() => "");
+      let loadedFromProfiles = false;
+      if (rawProfiles) {
         try {
-          this.#config = sanitizeSwarmConfig(JSON.parse(rawCfg));
-        } catch { /* keep default */ }
+          const parsed = parseSwarmProfilesStore(JSON.parse(rawProfiles));
+          if (parsed) {
+            this.#profiles = parsed.profiles;
+            this.#activeProfileId = parsed.activeProfileId;
+            const active = this.#activeProfile();
+            this.#config = structuredClone(active.config);
+            this.#messages = [...active.messages];
+            this.#headcountRequests = structuredClone(active.headcountRequests);
+            this.#audit = [...active.audit];
+            loadedFromProfiles = true;
+          }
+        } catch { /* fall back to legacy files */ }
       }
-      const auditPath = joinLike(this.#opts.appSupportDir, SWARM_AUDIT_FILE);
-      const rawAudit = await Deno.readTextFile(auditPath).catch(() => "");
-      if (rawAudit) {
-        this.#audit = parseSwarmAuditLines(rawAudit);
-      }
-      const hcPath = joinLike(this.#opts.appSupportDir, SWARM_HEADCOUNT_FILE);
-      const rawHc = await Deno.readTextFile(hcPath).catch(() => "");
-      if (rawHc) {
-        try {
-          this.#headcountRequests = parseHeadcountRequests(JSON.parse(rawHc));
-        } catch { /* ignore malformed headcount file */ }
-      }
-      const msgsPath = joinLike(this.#opts.appSupportDir, SWARM_MESSAGES_FILE);
-      const rawMsgs = await Deno.readTextFile(msgsPath).catch(() => "");
-      if (rawMsgs) {
-        try {
-          this.#messages = parseSwarmMessages(JSON.parse(rawMsgs));
-        } catch { /* ignore malformed messages file */ }
+      if (!loadedFromProfiles) {
+        const cfgPath = joinLike(this.#opts.appSupportDir, SWARM_CONFIG_FILE);
+        const rawCfg = await Deno.readTextFile(cfgPath).catch(() => "");
+        if (rawCfg) {
+          try {
+            this.#config = sanitizeSwarmConfig(JSON.parse(rawCfg));
+          } catch { /* keep default */ }
+        }
+        const auditPath = joinLike(this.#opts.appSupportDir, SWARM_AUDIT_FILE);
+        const rawAudit = await Deno.readTextFile(auditPath).catch(() => "");
+        if (rawAudit) {
+          this.#audit = parseSwarmAuditLines(rawAudit);
+        }
+        const hcPath = joinLike(this.#opts.appSupportDir, SWARM_HEADCOUNT_FILE);
+        const rawHc = await Deno.readTextFile(hcPath).catch(() => "");
+        if (rawHc) {
+          try {
+            this.#headcountRequests = parseHeadcountRequests(JSON.parse(rawHc));
+          } catch { /* ignore malformed headcount file */ }
+        }
+        const msgsPath = joinLike(
+          this.#opts.appSupportDir,
+          SWARM_MESSAGES_FILE,
+        );
+        const rawMsgs = await Deno.readTextFile(msgsPath).catch(() => "");
+        if (rawMsgs) {
+          try {
+            this.#messages = parseSwarmMessages(JSON.parse(rawMsgs));
+          } catch { /* ignore malformed messages file */ }
+        }
+        const now = Date.now();
+        this.#activeProfileId = "default";
+        this.#profiles = [{
+          id: "default",
+          name: this.#config.companyName &&
+              this.#config.companyName !== DEFAULT_SWARM_CONFIG.companyName
+            ? this.#config.companyName
+            : "Default Swarm",
+          createdAt: now,
+          updatedAt: now,
+          config: structuredClone(this.#config),
+          messages: [...this.#messages],
+          headcountRequests: structuredClone(this.#headcountRequests),
+          audit: [...this.#audit],
+        }];
       }
     }
+    this.#profilesLoaded = true;
     this.#reconcileHosts(false);
     this.#syncWakeConfig();
   }
@@ -403,6 +532,7 @@ export class SwarmHost {
         : { memberId: m.id, status: "offline", unreadCount };
     }
     this.#resourceLeases = pruneExpiredLeases(this.#resourceLeases);
+    this.#syncActiveProfileEntry(false);
     return {
       config: structuredClone(this.#config),
       runtime,
@@ -410,7 +540,286 @@ export class SwarmHost {
       audit: [...this.#audit],
       headcountRequests: structuredClone(this.#headcountRequests),
       resourceLeases: this.#resourceLeases.map((l) => ({ ...l })),
+      activeProfileId: this.#activeProfileId,
+      profiles: this.#profileSummaries(),
     };
+  }
+
+  // --- Multi-profile management ----------------------------------------------------------------
+
+  #activeProfile(): PersistedSwarmProfile {
+    const found = this.#profiles.find((p) => p.id === this.#activeProfileId);
+    if (found) return found;
+    if (this.#profiles.length > 0) {
+      this.#activeProfileId = this.#profiles[0].id;
+      return this.#profiles[0];
+    }
+    const now = Date.now();
+    const fallback: PersistedSwarmProfile = {
+      id: "default",
+      name: "Default Swarm",
+      createdAt: now,
+      updatedAt: now,
+      config: structuredClone(this.#config),
+      messages: [...this.#messages],
+      headcountRequests: structuredClone(this.#headcountRequests),
+      audit: [...this.#audit],
+    };
+    this.#profiles = [fallback];
+    this.#activeProfileId = fallback.id;
+    return fallback;
+  }
+
+  #syncActiveProfileEntry(touchUpdatedAt = true): void {
+    const active = this.#activeProfile();
+    active.config = structuredClone(this.#config);
+    active.messages = [...this.#messages];
+    active.headcountRequests = structuredClone(this.#headcountRequests);
+    active.audit = [...this.#audit];
+    if (touchUpdatedAt) active.updatedAt = Date.now();
+  }
+
+  #profileSummaries(): SwarmProfileSummary[] {
+    return this.#profiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      companyName: p.config.companyName,
+      memberCount: p.config.members.length,
+      ...(p.templateId ? { templateId: p.templateId } : {}),
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+    }));
+  }
+
+  #activateProfile(target: PersistedSwarmProfile): void {
+    for (const id of [...this.#hosts.keys()]) {
+      this.#teardownMemberHost(id, true);
+    }
+    this.#resourceLeases = [];
+    this.#activeProfileId = target.id;
+    this.#config = structuredClone(target.config);
+    this.#messages = [...target.messages];
+    this.#headcountRequests = structuredClone(target.headcountRequests);
+    this.#audit = [...target.audit];
+    this.#persistConfig();
+    this.#persistMessages();
+    this.#persistHeadcount();
+    this.#persistProfiles();
+    this.#reconcileHosts(true);
+    this.#syncWakeConfig();
+  }
+
+  /**
+   * Create a new isolated Swarm profile (from a read-only template, a clone of an existing
+   * profile, or a blank slate) and switch to it without touching other saved profiles.
+   */
+  createProfile(opts: {
+    name: string;
+    templateId?: string;
+    duplicateFromId?: string;
+    companyName?: string;
+  }): {
+    ok: boolean;
+    profile?: SwarmProfileSummary;
+    error?: string;
+    snapshot: SwarmSnapshot;
+  } {
+    const cleanName = opts.name.trim().slice(0, 64);
+    if (!cleanName) {
+      return {
+        ok: false,
+        error: "Profile name is required.",
+        snapshot: this.snapshot(),
+      };
+    }
+    this.#syncActiveProfileEntry(true);
+    const now = Date.now();
+    const id = slugifyProfileId(cleanName, this.#profiles.map((p) => p.id));
+    let config: SwarmConfig;
+    let templateId: string | undefined;
+    if (opts.duplicateFromId) {
+      const source = this.#profiles.find((p) => p.id === opts.duplicateFromId);
+      if (!source) {
+        return {
+          ok: false,
+          error: `Profile "${opts.duplicateFromId}" not found.`,
+          snapshot: this.snapshot(),
+        };
+      }
+      config = sanitizeSwarmConfig({
+        ...structuredClone(source.config),
+        ...(opts.companyName?.trim()
+          ? { companyName: opts.companyName.trim() }
+          : {}),
+        // Fresh clone starts with roster consent OFF for safety.
+        leaderCanManageRoster: false,
+        leaderConsentGrantedAt: null,
+      });
+      templateId = source.templateId;
+    } else if (opts.templateId && opts.templateId.trim()) {
+      templateId = opts.templateId.trim();
+      config = instantiateSwarmTemplate(templateId, {
+        ...(opts.companyName?.trim()
+          ? { companyName: opts.companyName.trim() }
+          : {}),
+      });
+    } else {
+      config = sanitizeSwarmConfig({
+        ...DEFAULT_SWARM_CONFIG,
+        enabled: true,
+        companyName: opts.companyName?.trim() || cleanName,
+        members: [],
+      });
+    }
+
+    const created: PersistedSwarmProfile = {
+      id,
+      name: cleanName,
+      ...(templateId ? { templateId } : {}),
+      createdAt: now,
+      updatedAt: now,
+      config,
+      messages: [],
+      headcountRequests: [],
+      audit: [{
+        id: `audit-${now}-${++this.#msgSeq}`,
+        at: now,
+        actor: "user",
+        actorName: "User",
+        action: "profile-create",
+        targetId: id,
+        targetName: cleanName,
+        reason: opts.duplicateFromId
+          ? `Duplicated from profile "${opts.duplicateFromId}"`
+          : templateId
+          ? `Created from template "${templateId}"`
+          : "Created blank profile",
+        allowed: true,
+      }],
+    };
+    this.#profiles.push(created);
+    this.#activateProfile(created);
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    const summary = snap.profiles?.find((p) => p.id === id);
+    return { ok: true, profile: summary, snapshot: snap };
+  }
+
+  /** Switch to another saved profile (cleanly pausing the outgoing profile without data loss). */
+  switchProfile(
+    profileId: string,
+  ): { ok: boolean; error?: string; snapshot: SwarmSnapshot } {
+    const target = this.#profiles.find((p) => p.id === profileId);
+    if (!target) {
+      return {
+        ok: false,
+        error: `Profile "${profileId}" not found.`,
+        snapshot: this.snapshot(),
+      };
+    }
+    if (target.id === this.#activeProfileId) {
+      return { ok: true, snapshot: this.snapshot() };
+    }
+    this.#syncActiveProfileEntry(true);
+    this.#activateProfile(target);
+    this.#recordAudit({
+      id: `audit-${Date.now()}-${++this.#msgSeq}`,
+      at: Date.now(),
+      actor: "user",
+      actorName: "User",
+      action: "profile-switch",
+      targetId: target.id,
+      targetName: target.name,
+      reason: `Switched active swarm profile to "${target.name}"`,
+      allowed: true,
+    });
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return { ok: true, snapshot: snap };
+  }
+
+  /** Rename a saved profile. */
+  renameProfile(
+    profileId: string,
+    name: string,
+  ): { ok: boolean; error?: string; snapshot: SwarmSnapshot } {
+    const clean = name.trim().slice(0, 64);
+    if (!clean) {
+      return {
+        ok: false,
+        error: "Profile name is required.",
+        snapshot: this.snapshot(),
+      };
+    }
+    const target = this.#profiles.find((p) => p.id === profileId);
+    if (!target) {
+      return {
+        ok: false,
+        error: `Profile "${profileId}" not found.`,
+        snapshot: this.snapshot(),
+      };
+    }
+    const prevName = target.name;
+    target.name = clean;
+    target.updatedAt = Date.now();
+    this.#persistProfiles();
+    if (target.id === this.#activeProfileId) {
+      this.#recordAudit({
+        id: `audit-${Date.now()}-${++this.#msgSeq}`,
+        at: Date.now(),
+        actor: "user",
+        actorName: "User",
+        action: "profile-rename",
+        targetId: target.id,
+        targetName: clean,
+        reason: `Renamed profile "${prevName}" -> "${clean}"`,
+        allowed: true,
+      });
+    }
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return { ok: true, snapshot: snap };
+  }
+
+  /** Delete a saved profile (refuses deleting the last remaining profile). */
+  deleteProfile(
+    profileId: string,
+  ): { ok: boolean; error?: string; snapshot: SwarmSnapshot } {
+    if (this.#profiles.length <= 1) {
+      return {
+        ok: false,
+        error: "Cannot delete the last remaining swarm profile.",
+        snapshot: this.snapshot(),
+      };
+    }
+    const idx = this.#profiles.findIndex((p) => p.id === profileId);
+    if (idx < 0) {
+      return {
+        ok: false,
+        error: `Profile "${profileId}" not found.`,
+        snapshot: this.snapshot(),
+      };
+    }
+    const [removed] = this.#profiles.splice(idx, 1);
+    if (removed.id === this.#activeProfileId) {
+      const next = this.#profiles[0];
+      this.#activateProfile(next);
+    }
+    this.#persistProfiles();
+    this.#recordAudit({
+      id: `audit-${Date.now()}-${++this.#msgSeq}`,
+      at: Date.now(),
+      actor: "user",
+      actorName: "User",
+      action: "profile-delete",
+      targetId: removed.id,
+      targetName: removed.name,
+      reason: `Deleted swarm profile "${removed.name}"`,
+      allowed: true,
+    });
+    const snap = this.snapshot();
+    this.#opts.emit({ kind: "snapshot", snapshot: snap });
+    return { ok: true, snapshot: snap };
   }
 
   // --- User-triggered configuration & governance actions ---------------------------------------
@@ -1704,10 +2113,12 @@ export class SwarmHost {
       const path = joinLike(this.#opts.appSupportDir, SWARM_AUDIT_FILE);
       void appendAudit(path, `${JSON.stringify(event)}\n`).catch(() => {});
     }
+    this.#persistProfiles();
     this.#opts.emit({ kind: "audit", event });
   }
 
   #persistConfig(): void {
+    this.#syncActiveProfileEntry(true);
     if (!this.#opts.appSupportDir) return;
     try {
       ensureDir(this.#opts.appSupportDir, 0o700);
@@ -1717,12 +2128,14 @@ export class SwarmHost {
         encoder.encode(JSON.stringify(this.#config, null, 2) + "\n"),
         0o600,
       );
+      this.#persistProfiles();
     } catch (e) {
       console.error("swarm: failed to persist swarm-config.json", e);
     }
   }
 
   #persistHeadcount(): void {
+    this.#syncActiveProfileEntry(true);
     if (!this.#opts.appSupportDir) return;
     try {
       ensureDir(this.#opts.appSupportDir, 0o700);
@@ -1732,12 +2145,14 @@ export class SwarmHost {
         encoder.encode(JSON.stringify(this.#headcountRequests, null, 2) + "\n"),
         0o600,
       );
+      this.#persistProfiles();
     } catch (e) {
       console.error("swarm: failed to persist swarm-headcount.json", e);
     }
   }
 
   #persistMessages(): void {
+    this.#syncActiveProfileEntry(true);
     if (!this.#opts.appSupportDir) return;
     try {
       ensureDir(this.#opts.appSupportDir, 0o700);
@@ -1747,8 +2162,30 @@ export class SwarmHost {
         encoder.encode(JSON.stringify(this.#messages, null, 2) + "\n"),
         0o600,
       );
+      this.#persistProfiles();
     } catch (e) {
       console.error("swarm: failed to persist swarm-messages.json", e);
+    }
+  }
+
+  #persistProfiles(): void {
+    this.#syncActiveProfileEntry(false);
+    if (!this.#opts.appSupportDir || !this.#profilesLoaded) return;
+    try {
+      ensureDir(this.#opts.appSupportDir, 0o700);
+      const path = joinLike(this.#opts.appSupportDir, SWARM_PROFILES_FILE);
+      const store: PersistedSwarmProfilesStore = {
+        version: 1,
+        activeProfileId: this.#activeProfileId,
+        profiles: this.#profiles,
+      };
+      writeFileAtomic(
+        path,
+        encoder.encode(JSON.stringify(store, null, 2) + "\n"),
+        0o600,
+      );
+    } catch (e) {
+      console.error("swarm: failed to persist swarm-profiles.json", e);
     }
   }
 

@@ -29006,6 +29006,105 @@ td.ctr-ops {
   flex-wrap: wrap;
 }
 
+.swarm-profile-group {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--swarm-scale, 1));
+  min-width: 0;
+}
+
+.swarm-profile-select {
+  width: auto;
+  max-width: min(calc(200px * var(--swarm-scale, 1)), 100%);
+  min-width: calc(110px * var(--swarm-scale, 1));
+}
+
+.swarm-profiles-btn {
+  white-space: nowrap;
+}
+
+.swarm-profiles-modal {
+  width: min(calc(680px * var(--swarm-scale, 1)), 100%);
+}
+
+.swarm-profiles-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--swarm-scale, 1));
+}
+
+.swarm-profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(10px * var(--swarm-scale, 1));
+  flex-wrap: wrap;
+  padding: calc(9px * var(--swarm-scale, 1)) calc(11px * var(--swarm-scale, 1));
+  border-radius: calc(9px * var(--swarm-scale, 1));
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.swarm-profile-row.is-active {
+  border-color: var(--accent, #7fd8c2);
+  background: color-mix(in srgb, var(--accent, #7fd8c2) 8%, var(--bg));
+}
+
+.swarm-profile-meta {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.swarm-profile-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--swarm-scale, 1));
+  font-size: calc(13px * var(--swarm-scale, 1));
+}
+
+.swarm-profile-rename-row {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--swarm-scale, 1));
+}
+
+.swarm-profile-actions {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--swarm-scale, 1));
+  flex-wrap: wrap;
+}
+
+.swarm-profile-create {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--swarm-scale, 1));
+  padding-top: calc(10px * var(--swarm-scale, 1));
+  border-top: 1px solid var(--line);
+}
+
+.swarm-profile-create h4 {
+  margin: 0;
+  font-size: calc(13px * var(--swarm-scale, 1));
+}
+
+.swarm-profile-create-row {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--swarm-scale, 1));
+  flex-wrap: wrap;
+}
+
+.swarm-profile-name-input {
+  flex: 1 1 calc(180px * var(--swarm-scale, 1));
+}
+
+.swarm-profile-source-select {
+  flex: 1 1 calc(200px * var(--swarm-scale, 1));
+  width: auto;
+}
+
 .swarm-company-input {
   font: inherit;
   font-weight: 700;

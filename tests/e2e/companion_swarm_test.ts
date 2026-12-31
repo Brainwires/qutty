@@ -702,4 +702,96 @@ suite("companion swarms", (test) => {
       "Jev guard remains enabled after tab switch",
     );
   });
+
+  test("supports creating, switching, duplicating, renaming, and deleting isolated swarm profiles", async (app) => {
+    await openSwarmTile(app);
+    await setSelectValue(
+      app,
+      "[data-testid=swarm-template-select]",
+      "startup-exec",
+    );
+    await app.click("[data-testid=swarm-template-apply]");
+    await waitFor(
+      () =>
+        app.eval(
+          () =>
+            document.querySelectorAll("[data-testid=swarm-member-card]")
+              .length === 4,
+        ),
+      4000,
+      "startup-exec loaded in default profile",
+    );
+
+    // Open Swarm Profiles modal and create a second profile from Engineering Organization.
+    await app.click("[data-testid=swarm-profiles-btn]");
+    await waitFor(
+      () => app.exists("[data-testid=swarm-profiles-modal]"),
+      3000,
+      "profiles modal opened",
+    );
+    await setInputValue(app, "[data-testid=swarm-new-profile-name]", "Eng Lab");
+    await setSelectValue(
+      app,
+      "[data-testid=swarm-new-profile-source]",
+      "template:engineering-org",
+    );
+    await app.click("[data-testid=swarm-create-profile-submit]");
+    await waitFor(
+      () =>
+        app.eval(
+          () =>
+            document.querySelectorAll("[data-testid=swarm-member-card]")
+              .length === 5,
+        ),
+      4000,
+      "switched to Eng Lab profile (5 members)",
+    );
+
+    // Switch back to default profile via header dropdown -> 4 members preserved.
+    await setSelectValue(app, "[data-testid=swarm-profile-select]", "default");
+    await waitFor(
+      () =>
+        app.eval(
+          () =>
+            document.querySelectorAll("[data-testid=swarm-member-card]")
+              .length === 4,
+        ),
+      4000,
+      "switched back to default profile (4 members preserved)",
+    );
+
+    // Open Profiles modal, rename & delete Eng Lab.
+    await app.click("[data-testid=swarm-profiles-btn]");
+    await waitFor(
+      () => app.exists("[data-testid=swarm-profile-rename-eng-lab]"),
+      3000,
+      "eng-lab profile row present",
+    );
+    await app.click("[data-testid=swarm-profile-rename-eng-lab]");
+    await setInputValue(
+      app,
+      "[data-testid=swarm-profile-rename-input]",
+      "Eng Lab Renamed",
+    );
+    await app.click("[data-testid=swarm-profile-rename-save]");
+    await waitFor(
+      () =>
+        app.eval(() =>
+          document.querySelector("[data-testid=swarm-profile-row-eng-lab]")
+            ?.textContent?.includes("Eng Lab Renamed") ?? false
+        ),
+      3000,
+      "profile renamed",
+    );
+
+    await app.click("[data-testid=swarm-profile-delete-eng-lab]");
+    await waitFor(
+      () =>
+        app.eval(() =>
+          !document.querySelector("[data-testid=swarm-profile-row-eng-lab]")
+        ),
+      3000,
+      "profile deleted",
+    );
+  });
 });

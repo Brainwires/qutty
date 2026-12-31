@@ -406,6 +406,29 @@ export function withBackendSpy(
     ...(backend.swarmHasJevKey
       ? { swarmHasJevKey: () => backend.swarmHasJevKey!() }
       : {}),
+    ...(backend.swarmCreateProfile
+      ? {
+        swarmCreateProfile: (opts) => backend.swarmCreateProfile!(opts),
+      }
+      : {}),
+    ...(backend.swarmSwitchProfile
+      ? {
+        swarmSwitchProfile: (profileId) =>
+          backend.swarmSwitchProfile!(profileId),
+      }
+      : {}),
+    ...(backend.swarmRenameProfile
+      ? {
+        swarmRenameProfile: (profileId, name) =>
+          backend.swarmRenameProfile!(profileId, name),
+      }
+      : {}),
+    ...(backend.swarmDeleteProfile
+      ? {
+        swarmDeleteProfile: (profileId) =>
+          backend.swarmDeleteProfile!(profileId),
+      }
+      : {}),
     ...(backend.onSwarm ? { onSwarm: (cb) => backend.onSwarm!(cb) } : {}),
     looks: backend.looks,
     rmd: backend.rmd,
