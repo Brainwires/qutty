@@ -437,7 +437,8 @@ export class ShellKeeper implements QuitKeeper {
     // No daemon yet (the sidecar is starting one): look for it now, so the first tiles' shells
     // find it (a spawn meanwhile waits for this, not for a fresh wait of its own).
     if (!client && this.#keep) void this.#daemon();
-    await this.#offerToEndOthers(d, dir);
+    // Checking for older protocol-version daemons does not need to block `session.join()` / cold start.
+    void this.#offerToEndOthers(d, dir).catch(() => {});
   }
 
   /**

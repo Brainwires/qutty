@@ -81,6 +81,15 @@ import {
   type ExtensionPermissionPrompt,
   resolveExtensionPrompt,
 } from "../lib/web/extensions.ts";
+import {
+  buildRestorePageStateScript,
+  CAPTURE_PAGE_STATE_SCRIPT,
+  loadPagePreview,
+  loadSavedPageState,
+  parseCapturedPageState,
+  savePagePreview,
+  savePageState,
+} from "../lib/web/page-state.ts";
 import { registerTabMedia, unregisterTabMedia } from "../lib/web/media.ts";
 import { isLocalHtmlFileUrl, localHtmlFilePath } from "../lib/web/file-url.ts";
 import { suggestedPdfFilename } from "../lib/web/pdf.ts";
@@ -280,6 +289,28 @@ const allowedHttpHosts = new Set<string>();
 /** Hosts the user explicitly bypassed past a Safe Browsing warning for this window session. */
 const allowedUnsafeHosts = new Set<string>();
 
+function pageStateStorage(): Storage | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = () =>
+        resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 /**
  * Read page `url`'s favicon in view `v` into the favicon store, unless its origin has one (or
  * the window is private: it caches none).
@@ -462,6 +493,8 @@ export interface WebTileView {
   failed: string;
   /** The room the view leaves for what stays over the tile (`null`: none). */
   inset: Insets | null;
+  /** Cached cold-start preview frame shown behind the native webview until first paint. */
+  startupPreview: string | null;
   navigate(input: string): boolean;
   /** Go to the home page (Settings → Links). */
   home(): void;
@@ -1298,6 +1331,22 @@ export function useWebTile(
   const prevBackgroundPendingRef = useRef(backgroundPending);
   const blankShieldActiveRef = useRef(false);
   const userMutedRef = useRef(false);
+  const [startupPreview, setStartupPreview] = useState<string | null>(() => {
+    if (
+      !recording.history || !initialUpgrade.url || initialLocal ||
+      initialSafeHit || entry.webBackgroundPending
+    ) {
+      return null;
+    }
+    return loadPagePreview(initialUpgrade.url, pageStateStorage());
+  });
+  const pendingStateRestoreUrlRef = useRef<string | null>(
+    recording.history && initialUpgrade.url && !initialLocal && !initialSafeHit
+      ? initialUpgrade.url
+      : null,
+  );
+  const lastPreviewCaptureAtRef = useRef(0);
+  const prevPlayingForSaveRef = useRef(false);
   const { sleeping, playingAudio, sleepTab, wakeTab, clearSleep } =
     useWebTabSleep({
       id,
@@ -1525,7 +1574,8 @@ export function useWebTile(
           void v.setMuted?.(userMutedRef.current).catch(() => {});
         }
         if (native) {
-          let shield = createBlankShield(target);
+          const nativeBg = engine.capabilities.backgroundColor === true;
+          let shield = createBlankShield(target, nativeBg);
           let shieldTimer: ReturnType<typeof setTimeout> | null = null;
           let revealRaf: number | null = null;
           let lastShielded = true;
@@ -1585,8 +1635,12 @@ export function useWebTile(
                     backgroundPendingRef.current
                   ) return;
                   void v.setVisible(true);
+                  setStartupPreview(null);
                 };
-                if (typeof globalThis.requestAnimationFrame === "function") {
+                if (
+                  !nativeBg &&
+                  typeof globalThis.requestAnimationFrame === "function"
+                ) {
                   revealRaf = globalThis.requestAnimationFrame(() => {
                     revealRaf = globalThis.requestAnimationFrame(reveal);
                   });
@@ -1713,6 +1767,33 @@ export function useWebTile(
                 v.evaluate
               ) {
                 void v.evaluate(BACKGROUND_PAUSE_MEDIA_SCRIPT).catch(() => {});
+              }
+            }
+            // Restore saved playback time-index & scroll position on startup/reopen once DOM is
+            // interactive, universally via W3C HTMLMediaElement / Window APIs.
+            if (
+              pendingStateRestoreUrlRef.current &&
+              !backgroundPendingRef.current &&
+              (e.state === "interactive" || e.state === "complete") &&
+              engine.capabilities.evaluate && v.evaluate
+            ) {
+              const restoreUrl = e.url || urlRef.current ||
+                pendingStateRestoreUrlRef.current;
+              pendingStateRestoreUrlRef.current = null;
+              const saved = loadSavedPageState(restoreUrl, pageStateStorage());
+              if (saved) {
+                const script = buildRestorePageStateScript({
+                  ...(saved.mediaTime !== undefined
+                    ? { mediaTime: saved.mediaTime }
+                    : {}),
+                  ...(saved.scrollY !== undefined
+                    ? { scrollY: saved.scrollY }
+                    : {}),
+                  keepPaused: saved.paused !== false,
+                });
+                if (script !== "false") {
+                  void v.evaluate(script).catch(() => {});
+                }
               }
             }
             if (e.state === "complete" && e.url) {
@@ -2099,6 +2180,7 @@ export function useWebTile(
         void v.setMuted?.(userMutedRef.current).catch(() => {});
         if (!blankShieldActiveRef.current) {
           void v.setVisible(true).catch(() => {});
+          setStartupPreview(null);
         }
         if (v.evaluate && engine?.capabilities.evaluate) {
           void resumeP.then(() => {
@@ -2187,6 +2269,8 @@ export function useWebTile(
   const navigate = useCallback((input: string): boolean => {
     clearSleep();
     closeReader();
+    setStartupPreview(null);
+    pendingStateRestoreUrlRef.current = null;
     if (designModeRef.current.kind !== "off") cancelDesignMode();
     if (restartTimerRef.current !== null) {
       clearTimeout(restartTimerRef.current);
@@ -3223,6 +3307,65 @@ export function useWebTile(
     page?.title,
   ]);
 
+  const capturePageStateNow = useCallback((includePreview: boolean) => {
+    if (!recording.history || !isWeb || backgroundPendingRef.current) return;
+    const v = viewRef.current;
+    const activeUrl = urlRef.current || target;
+    if (!v || !activeUrl || isLocalPage(activeUrl)) return;
+    const storage = pageStateStorage();
+    if (!storage) return;
+    if (engine?.capabilities.evaluate && v.evaluate) {
+      void v.evaluate(CAPTURE_PAGE_STATE_SCRIPT).then((raw) => {
+        const parsed = parseCapturedPageState(raw);
+        if (parsed) savePageState(activeUrl, parsed, storage);
+      }).catch(() => {});
+    }
+    if (
+      includePreview && focused && shown && !coveredRef.current &&
+      !blankShieldActiveRef.current && engine?.capabilities.capture &&
+      v.capture
+    ) {
+      const now = Date.now();
+      if (now - lastPreviewCaptureAtRef.current < 10_000) return;
+      lastPreviewCaptureAtRef.current = now;
+      void v.capture({ format: "jpeg", quality: 0.65, scale: 0.5 })
+        .then((blob) => blobToDataUrl(blob))
+        .then((dataUrl) => {
+          if (dataUrl) savePagePreview(activeUrl, dataUrl, storage);
+        })
+        .catch(() => {});
+    }
+  }, [engine, focused, isWeb, shown, target]);
+
+  // Save playback time-index immediately whenever media pauses (e.g. pausing a video before quit).
+  useEffect(() => {
+    const isPlaying = mediaState?.playing === true;
+    const wasPlaying = prevPlayingForSaveRef.current;
+    prevPlayingForSaveRef.current = isPlaying;
+    if (wasPlaying && !isPlaying) {
+      capturePageStateNow(true);
+    }
+  }, [mediaState?.playing, capturePageStateNow]);
+
+  // Periodically snapshot playback time-index, scroll position, and a compact preview while active,
+  // and capture once on tab blur / window hide so cold restarts resume instantaneously.
+  useEffect(() => {
+    if (!isWeb || !mountedView || !recording.history) return;
+    if (!focused) return;
+    const interval = setInterval(() => {
+      capturePageStateNow(true);
+    }, 15_000);
+    const onHide = () => capturePageStateNow(false);
+    globalThis.addEventListener?.("pagehide", onHide);
+    globalThis.addEventListener?.("beforeunload", onHide);
+    return () => {
+      clearInterval(interval);
+      globalThis.removeEventListener?.("pagehide", onHide);
+      globalThis.removeEventListener?.("beforeunload", onHide);
+      capturePageStateNow(true);
+    };
+  }, [isWeb, mountedView, focused, capturePageStateNow]);
+
   if (!page) return null;
   // Start Page & Blank keep the address field empty and ready to type; explicit `app://` pages
   // like `app://history` and `app://apps` display their canonical `app://` URL in the address bar.
@@ -3314,6 +3457,7 @@ export function useWebTile(
     native,
     failed,
     inset,
+    startupPreview,
     navigate,
     home: () => {
       const to = hooksRef.current?.home;
@@ -3691,6 +3835,15 @@ export function WebBody(props: { view: WebTileView }) {
             }
             : undefined}
         />
+        {view.startupPreview && (
+          <img
+            class="web-startup-preview"
+            data-testid="web-startup-preview"
+            src={view.startupPreview}
+            alt=""
+            aria-hidden="true"
+          />
+        )}
         {view.blank && (
           <div
             class="web-blank"

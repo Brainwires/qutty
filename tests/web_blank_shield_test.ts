@@ -1,6 +1,7 @@
 import { assert, assertEquals } from "@std/assert";
 import {
   BLANK_SHIELD_INITIAL_TIMEOUT_MS,
+  BLANK_SHIELD_NATIVE_BG_INITIAL_TIMEOUT_MS,
   BLANK_SHIELD_NAV_TIMEOUT_MS,
   BLANK_SHIELD_POST_INTERACTIVE_MS,
   blankShieldTimeoutMs,
@@ -91,6 +92,46 @@ Deno.test("blank-shield hides initial load past blank pre-commit frames and inte
   slow = reduceBlankShield(slow, { type: "timeout" });
   assertEquals(isBlankShieldActive(slow), false);
   assertEquals(slow.loading, true);
+});
+
+Deno.test("blank-shield fast-reveals on interactive when native dark/light backgroundColor is supported", () => {
+  let st = createBlankShield("https://youtube.com/watch?v=fast", true);
+  assertEquals(isBlankShieldActive(st), true);
+  assertEquals(
+    blankShieldTimeoutMs(st),
+    BLANK_SHIELD_NATIVE_BG_INITIAL_TIMEOUT_MS,
+  );
+  assert(
+    BLANK_SHIELD_NATIVE_BG_INITIAL_TIMEOUT_MS <
+      BLANK_SHIELD_INITIAL_TIMEOUT_MS,
+  );
+
+  // Pre-commit about:blank still stays shielded so there is no blank transition.
+  st = reduceBlankShield(st, {
+    type: "load",
+    state: "complete",
+    url: "about:blank",
+  });
+  assertEquals(isBlankShieldActive(st), true);
+
+  // With native dark/light backgroundColor, "interactive" reveals immediately (zero 450ms stall).
+  st = reduceBlankShield(st, {
+    type: "load",
+    state: "interactive",
+    url: "https://youtube.com/watch?v=fast",
+  });
+  assertEquals(isBlankShieldActive(st), false);
+  assertEquals(blankShieldTimeoutMs(st), null);
+
+  // Cross-document navigation also fast-reveals on interactive.
+  st = reduceBlankShield(st, { type: "navigate", reload: true });
+  assertEquals(isBlankShieldActive(st), true);
+  st = reduceBlankShield(st, {
+    type: "load",
+    state: "interactive",
+    url: "https://youtube.com/watch?v=fast",
+  });
+  assertEquals(isBlankShieldActive(st), false);
 });
 
 Deno.test("blank-shield shields cross-document navigations and reloads, never SPA or #hash jumps", () => {

@@ -27,6 +27,9 @@ import type { WebLoadState } from "./engine.ts";
 /** Maximum time (ms) to keep a native view hidden during its initial load before showing progressively. */
 export const BLANK_SHIELD_INITIAL_TIMEOUT_MS = 2000;
 
+/** Fast initial timeout (ms) when the engine sets a native dark/light `backgroundColor` directly on the webview. */
+export const BLANK_SHIELD_NATIVE_BG_INITIAL_TIMEOUT_MS = 550;
+
 /** Short grace window (ms) after `"interactive"` (DOMContentLoaded) so stylesheets & first paint commit before reveal. */
 export const BLANK_SHIELD_POST_INTERACTIVE_MS = 450;
 
@@ -45,6 +48,8 @@ export interface BlankShieldState {
   phase: BlankShieldPhase;
   loading: boolean;
   url: string;
+  /** True when the native runtime initializes the webview with matching dark/light `backgroundColor`. */
+  nativeBackground?: boolean;
 }
 
 /** Input events driving {@linkcode reduceBlankShield}. */
@@ -83,11 +88,15 @@ export function isSameDocumentUrl(a: string, b: string): boolean {
 }
 
 /** Create the initial shield state for a newly mounted native web view. */
-export function createBlankShield(initialUrl: string): BlankShieldState {
+export function createBlankShield(
+  initialUrl: string,
+  nativeBackground = false,
+): BlankShieldState {
   return {
     phase: "initial",
     loading: true,
     url: initialUrl,
+    ...(nativeBackground ? { nativeBackground: true } : {}),
   };
 }
 
@@ -98,7 +107,11 @@ export function isBlankShieldActive(state: BlankShieldState): boolean {
 
 /** Safety timeout (ms) for the current shield phase, or `null` when shown. */
 export function blankShieldTimeoutMs(state: BlankShieldState): number | null {
-  if (state.phase === "initial") return BLANK_SHIELD_INITIAL_TIMEOUT_MS;
+  if (state.phase === "initial") {
+    return state.nativeBackground
+      ? BLANK_SHIELD_NATIVE_BG_INITIAL_TIMEOUT_MS
+      : BLANK_SHIELD_INITIAL_TIMEOUT_MS;
+  }
   if (state.phase === "interactive") return BLANK_SHIELD_POST_INTERACTIVE_MS;
   if (state.phase === "navigating") return BLANK_SHIELD_NAV_TIMEOUT_MS;
   return null;
@@ -109,6 +122,7 @@ export function reduceBlankShield(
   state: BlankShieldState,
   event: BlankShieldEvent,
 ): BlankShieldState {
+  const nativeBg = state.nativeBackground === true;
   switch (event.type) {
     case "load": {
       const nextUrl = event.url && !isBlankDocumentUrl(event.url)
@@ -128,13 +142,17 @@ export function reduceBlankShield(
       ) {
         return state;
       }
-      // On `"interactive"` (DOMContentLoaded), keep the shield briefly while CSS & first paint
-      // commit (`BLANK_SHIELD_POST_INTERACTIVE_MS`), unless already shown.
+      // On `"interactive"` (DOMContentLoaded): when the native webview already matches the OS
+      // dark/light canvas via `backgroundColor`, reveal immediately for Chrome-speed progressive
+      // paint; otherwise hold briefly while CSS & first paint commit.
       if (event.state === "interactive") {
         if (state.phase === "shown") {
           return nextUrl === state.url ? state : { ...state, url: nextUrl };
         }
-        return { phase: "interactive", loading: true, url: nextUrl };
+        if (nativeBg) {
+          return { ...state, phase: "shown", loading: true, url: nextUrl };
+        }
+        return { ...state, phase: "interactive", loading: true, url: nextUrl };
       }
       // `"complete"` or `"failed"`: the document has finished painting (or failed) — reveal it.
       if (
@@ -142,7 +160,7 @@ export function reduceBlankShield(
       ) {
         return state;
       }
-      return { phase: "shown", loading: false, url: nextUrl };
+      return { ...state, phase: "shown", loading: false, url: nextUrl };
     }
     case "navigate": {
       const target = event.targetUrl ?? state.url;
@@ -150,9 +168,9 @@ export function reduceBlankShield(
         !isSameDocumentUrl(state.url, event.targetUrl);
       if (!crossDoc) return state;
       if (state.phase === "initial") {
-        return { phase: "initial", loading: true, url: target };
+        return { ...state, phase: "initial", loading: true, url: target };
       }
-      return { phase: "navigating", loading: true, url: target };
+      return { ...state, phase: "navigating", loading: true, url: target };
     }
     case "url": {
       if (isBlankDocumentUrl(event.url)) return state;
