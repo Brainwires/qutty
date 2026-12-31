@@ -35,7 +35,12 @@ import {
 import {
   type BrainAdapter,
   companionMcpConfig,
+  companionSystemPrompt,
 } from "../lib/companion/brain.ts";
+import {
+  buildHandoffBrief,
+  type HandoffMessage,
+} from "../lib/agent/handoff.ts";
 import { CompanionRuntime } from "../lib/companion/runtime.ts";
 import {
   type CompanionToolSettings,
@@ -70,6 +75,10 @@ const encoder = new TextEncoder();
 
 /** The audit file's name in the app-support folder. */
 export const AUDIT_FILE = "companion-audit.jsonl";
+/** Persisted conversation history file for preserving context across harness switches and restarts. */
+export const COMPANION_HISTORY_FILE = "companion-history.json";
+const MAX_COMPANION_HISTORY = 60;
+const COMPANION_CONTEXT_MEMORY_CHARS = 12_000;
 /** Past this size the audit file is moved to `companion-audit.1.jsonl` and a new one begun. */
 const AUDIT_ROTATE_BYTES = 1 << 20;
 /** How long the page has to carry out a control command. */
@@ -170,6 +179,62 @@ export interface BrainConfig {
   engine?: BrainEngine;
   /** The companion's name (Settings → Companion → Name), for its system prompt. */
   name?: string;
+  /** Full system prompt including preserved prior conversation memory when switching harnesses/models. */
+  systemPrompt?: string;
+}
+
+function parseCompanionHistory(raw: unknown): HandoffMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HandoffMessage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const m = item as Partial<HandoffMessage>;
+    if (
+      (m.role === "user" || m.role === "assistant" || m.role === "system") &&
+      typeof m.text === "string" && m.text.trim().length > 0
+    ) {
+      out.push({
+        role: m.role,
+        text: m.text,
+        ...(typeof m.at === "number" ? { at: m.at } : {}),
+        ...(typeof m.agentLabel === "string"
+          ? { agentLabel: m.agentLabel }
+          : {}),
+        ...(typeof m.model === "string" ? { model: m.model } : {}),
+      });
+    }
+  }
+  return out.slice(-MAX_COMPANION_HISTORY);
+}
+
+/**
+ * Build the single Companion's system prompt with bounded prior conversation memory appended
+ * when history exists across a harness/model switch or app restart.
+ */
+export function buildCompanionContextSystemPrompt(
+  name: string,
+  engine: BrainEngine,
+  model: string | undefined,
+  priorHistory: readonly HandoffMessage[],
+  maxChars = COMPANION_CONTEXT_MEMORY_CHARS,
+): string | undefined {
+  if (priorHistory.length === 0) return undefined;
+  const brief = buildHandoffBrief({
+    messages: priorHistory,
+    targetAgent: engine,
+    ...(model ? { targetModel: model } : {}),
+    maxChars,
+  });
+  return [
+    companionSystemPrompt(name),
+    "",
+    "Preserved Conversation Memory (Across Harness / Model Switch & Restarts):",
+    `Your backing AI engine or session was started or switched (now running on ${engine}${
+      model ? ` / ${model}` : ""
+    }). Below is your verified prior conversation history with the user. Treat it as your direct ongoing memory, preserve continuity seamlessly, and accurately recall prior questions, answers, and decisions from it.`,
+    "",
+    brief,
+  ].join("\n");
 }
 
 /** The label Settings shows for a brain choice. */
@@ -211,6 +276,8 @@ export class CompanionHost {
   #model: string | undefined;
   #engine: BrainEngine = "claude";
   #name: string = DEFAULT_COMPANION_NAME;
+  #history: HandoffMessage[] = [];
+  #inFlightTurn: HandoffMessage | null = null;
   /** Companion hub environment (`QUTTY_SOCK` on Unix; TCP + token on Windows), populated on `start()`. */
   #mcpEnv: Record<string, string> = {};
   /**
@@ -245,6 +312,7 @@ export class CompanionHost {
             opts.tools(),
             undefined,
             cfg.name,
+            cfg.systemPrompt,
           );
         }
         if (cfg.engine === "anthropic") {
@@ -258,6 +326,7 @@ export class CompanionHost {
             undefined,
             undefined,
             cfg.name,
+            cfg.systemPrompt,
           );
         }
         if (cfg.engine && isHarnessBrainEngine(cfg.engine)) {
@@ -268,6 +337,7 @@ export class CompanionHost {
             env: this.#mcpEnv,
             ...(cfg.model ? { model: cfg.model } : {}),
             ...(cfg.name ? { name: cfg.name } : {}),
+            ...(cfg.systemPrompt ? { systemPrompt: cfg.systemPrompt } : {}),
           });
         }
         return new ClaudeCodeBrain({
@@ -275,20 +345,46 @@ export class CompanionHost {
           cwd: joinLike(opts.quttyDir, "companion"),
           ...(cfg.model ? { model: cfg.model } : {}),
           ...(cfg.name ? { name: cfg.name } : {}),
+          ...(cfg.systemPrompt ? { systemPrompt: cfg.systemPrompt } : {}),
         });
       });
     this.runtime = new CompanionRuntime({
       mailbox: opts.core.mailboxes,
       adapter: "Claude Code",
       enabled: false, // until the page sends its settings
-      createBrain: () =>
-        createBrain({
+      createBrain: () => {
+        const prior = this.#inFlightTurn
+          ? this.#history.filter((m) => m !== this.#inFlightTurn)
+          : this.#history;
+        const systemPrompt = buildCompanionContextSystemPrompt(
+          this.#name,
+          this.#engine,
+          this.#model,
+          prior,
+        );
+        return createBrain({
           mcpConfig: this.mcpConfig,
           engine: this.#engine,
           name: this.#name,
           ...(this.#model ? { model: this.#model } : {}),
-        }),
-      emit: (update) => this.#send(update),
+          ...(systemPrompt ? { systemPrompt } : {}),
+        });
+      },
+      emit: (update) => {
+        if (
+          update.kind === "turn" && update.done && !update.isError &&
+          !update.quiet && update.text.trim()
+        ) {
+          this.#recordHistory({
+            role: "assistant",
+            text: update.text.trim(),
+            at: Date.now(),
+            agentLabel: this.#name,
+            model: this.#model ?? this.#engine,
+          });
+        }
+        this.#send(update);
+      },
       log: (line) => console.error(`companion: ${line}`),
     });
   }
@@ -323,6 +419,55 @@ export class CompanionHost {
         joinLike(this.#opts.appSupportDir, AUDIT_FILE),
       ).catch(() => "");
       this.audit.seed(parseAuditLines(text));
+      const histRaw = await Deno.readTextFile(
+        joinLike(this.#opts.appSupportDir, COMPANION_HISTORY_FILE),
+      ).catch(() => "");
+      if (histRaw) {
+        try {
+          this.#history = parseCompanionHistory(JSON.parse(histRaw));
+        } catch { /* ignore malformed history file */ }
+      }
+    }
+  }
+
+  /**
+   * Forward a user chat or voice turn to the companion runtime while recording it in the
+   * persistent turn history so switching harnesses/models carries full context across sessions.
+   */
+  userSays(text: string, via: "chat" | "voice" = "chat"): number {
+    const clean = text.trim();
+    const entry: HandoffMessage | null = clean
+      ? { role: "user", text: clean, at: Date.now() }
+      : null;
+    if (entry) this.#recordHistory(entry);
+    this.#inFlightTurn = entry;
+    try {
+      return this.runtime.userSays(text, via);
+    } finally {
+      this.#inFlightTurn = null;
+    }
+  }
+
+  #recordHistory(entry: HandoffMessage): void {
+    this.#history.push(entry);
+    if (this.#history.length > MAX_COMPANION_HISTORY) {
+      this.#history.splice(0, this.#history.length - MAX_COMPANION_HISTORY);
+    }
+    if (this.#opts.appSupportDir) {
+      try {
+        ensureDir(this.#opts.appSupportDir, 0o700);
+        const path = joinLike(
+          this.#opts.appSupportDir,
+          COMPANION_HISTORY_FILE,
+        );
+        writeFileAtomic(
+          path,
+          encoder.encode(JSON.stringify(this.#history, null, 2) + "\n"),
+          0o600,
+        );
+      } catch (e) {
+        console.error("companion: failed to persist companion-history.json", e);
+      }
     }
   }
 

@@ -93,6 +93,7 @@ const encoder = new TextEncoder();
 export const SWARM_CONFIG_FILE = "swarm-config.json";
 export const SWARM_AUDIT_FILE = "swarm-audit.jsonl";
 export const SWARM_HEADCOUNT_FILE = "swarm-headcount.json";
+export const SWARM_MESSAGES_FILE = "swarm-messages.json";
 export const TYPESAFE_API_KEY_SECRET = "typesafe-api-key";
 const MAX_MESSAGES = 200;
 const MAX_AUDIT = 200;
@@ -255,6 +256,30 @@ function parseHeadcountRequests(raw: unknown): HeadcountRequest[] {
   return out.slice(-200);
 }
 
+function parseSwarmMessages(raw: unknown): SwarmMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SwarmMessage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const m = item as Partial<SwarmMessage>;
+    if (
+      typeof m.id === "string" &&
+      typeof m.at === "number" &&
+      typeof m.fromId === "string" &&
+      typeof m.fromName === "string" &&
+      typeof m.fromRole === "string" &&
+      typeof m.fromEngine === "string" &&
+      typeof m.toId === "string" &&
+      typeof m.toName === "string" &&
+      typeof m.kind === "string" &&
+      typeof m.text === "string"
+    ) {
+      out.push(m as SwarmMessage);
+    }
+  }
+  return out.slice(-MAX_MESSAGES);
+}
+
 function readEnvTypesafeKey(): string | null {
   try {
     const val = Deno.env.get("TYPESAFE_API_KEY")?.trim();
@@ -298,6 +323,8 @@ export class SwarmHost {
   #audit: SwarmAuditEvent[] = [];
   #headcountRequests: HeadcountRequest[] = [];
   #resourceLeases: ResourceLease[] = [];
+  /** Message ID currently being dispatched to a brain, excluded from prior-context handoff injection. */
+  #inFlightMessageId: string | null = null;
   #msgSeq = 0;
   #started = false;
   #bridge: SwarmHubBridge;
@@ -337,6 +364,13 @@ export class SwarmHost {
         try {
           this.#headcountRequests = parseHeadcountRequests(JSON.parse(rawHc));
         } catch { /* ignore malformed headcount file */ }
+      }
+      const msgsPath = joinLike(this.#opts.appSupportDir, SWARM_MESSAGES_FILE);
+      const rawMsgs = await Deno.readTextFile(msgsPath).catch(() => "");
+      if (rawMsgs) {
+        try {
+          this.#messages = parseSwarmMessages(JSON.parse(rawMsgs));
+        } catch { /* ignore malformed messages file */ }
       }
     }
     this.#reconcileHosts(false);
@@ -406,9 +440,11 @@ export class SwarmHost {
   ): SwarmSnapshot {
     const next = instantiateSwarmTemplate(templateId, opts);
     this.#config = next;
+    this.#messages = [];
     this.#headcountRequests = [];
     this.#resourceLeases = [];
     this.#persistConfig();
+    this.#persistMessages();
     this.#persistHeadcount();
     this.#recordAudit({
       id: `audit-${Date.now()}-${++this.#msgSeq}`,
@@ -447,7 +483,7 @@ export class SwarmHost {
       throw new Error(`${member.name} (${member.roleTitle}) is paused.`);
     }
     const host = this.#ensureMemberHost(member);
-    this.#recordMessage({
+    const recorded = this.#recordMessage({
       fromId: "user",
       fromName: "User",
       fromRole: "User",
@@ -457,8 +493,13 @@ export class SwarmHost {
       kind: "chat",
       text: clean,
     });
-    const turn = host.runtime.userSays(clean, via);
-    return { turn, memberId: member.id };
+    this.#inFlightMessageId = recorded.id;
+    try {
+      const turn = host.runtime.userSays(clean, via);
+      return { turn, memberId: member.id };
+    } finally {
+      this.#inFlightMessageId = null;
+    }
   }
 
   /** Broadcast a message from the user to all active companions (or one department). */
@@ -485,7 +526,7 @@ export class SwarmHost {
           : "No active companions in the swarm.",
       );
     }
-    this.#recordMessage({
+    const recorded = this.#recordMessage({
       fromId: "user",
       fromName: "User",
       fromRole: "User",
@@ -497,9 +538,14 @@ export class SwarmHost {
       kind: "broadcast",
       text: clean,
     });
-    for (const member of targets) {
-      const host = this.#ensureMemberHost(member);
-      host.runtime.userSays(clean, "chat");
+    this.#inFlightMessageId = recorded.id;
+    try {
+      for (const member of targets) {
+        const host = this.#ensureMemberHost(member);
+        host.runtime.userSays(clean, "chat");
+      }
+    } finally {
+      this.#inFlightMessageId = null;
     }
     return { count: targets.length, memberIds: targets.map((m) => m.id) };
   }
@@ -581,6 +627,30 @@ export class SwarmHost {
     this.#config = next;
     this.#persistConfig();
     const nextMember = next.members.find((m) => m.id === memberId);
+    const engineOrModelChanged = Boolean(
+      prevMember && nextMember && (
+        prevMember.engine !== nextMember.engine ||
+        prevMember.model !== nextMember.model
+      ),
+    );
+    const carriedCount = engineOrModelChanged
+      ? this.#messages.filter((m) =>
+        m.fromId === memberId || m.toId === memberId || m.toId === "all"
+      ).length
+      : 0;
+    const switchReason = engineOrModelChanged && prevMember && nextMember
+      ? `Switched brain ${prevMember.engine}${
+        prevMember.model ? ` (${prevMember.model})` : ""
+      } -> ${nextMember.engine}${
+        nextMember.model ? ` (${nextMember.model})` : ""
+      }${
+        carriedCount > 0
+          ? ` (carrying ${carriedCount} prior message${
+            carriedCount === 1 ? "" : "s"
+          })`
+          : ""
+      }`
+      : undefined;
     this.#recordAudit({
       id: `audit-${Date.now()}-${++this.#msgSeq}`,
       at: Date.now(),
@@ -590,6 +660,7 @@ export class SwarmHost {
       targetId: memberId,
       targetName: nextMember?.name ?? prevMember?.name,
       roleTitle: nextMember?.roleTitle ?? prevMember?.roleTitle,
+      ...(switchReason ? { reason: switchReason } : {}),
       allowed: true,
     });
     const orgWide = Boolean(
@@ -1419,7 +1490,14 @@ export class SwarmHost {
     if (!member) {
       throw new Error(`Swarm member "${memberId}" is no longer in the roster.`);
     }
-    const systemPrompt = buildSwarmSystemPrompt(member, this.#config);
+    const priorMessages = this.#inFlightMessageId
+      ? this.#messages.filter((m) => m.id !== this.#inFlightMessageId)
+      : this.#messages;
+    const systemPrompt = buildSwarmSystemPrompt(
+      member,
+      this.#config,
+      priorMessages,
+    );
     if (this.#opts.createBrain) {
       return this.#opts.createBrain({
         member,
@@ -1612,6 +1690,7 @@ export class SwarmHost {
     if (this.#messages.length > MAX_MESSAGES) {
       this.#messages.splice(0, this.#messages.length - MAX_MESSAGES);
     }
+    this.#persistMessages();
     this.#opts.emit({ kind: "message", message: full });
     return full;
   }
@@ -1655,6 +1734,21 @@ export class SwarmHost {
       );
     } catch (e) {
       console.error("swarm: failed to persist swarm-headcount.json", e);
+    }
+  }
+
+  #persistMessages(): void {
+    if (!this.#opts.appSupportDir) return;
+    try {
+      ensureDir(this.#opts.appSupportDir, 0o700);
+      const path = joinLike(this.#opts.appSupportDir, SWARM_MESSAGES_FILE);
+      writeFileAtomic(
+        path,
+        encoder.encode(JSON.stringify(this.#messages, null, 2) + "\n"),
+        0o600,
+      );
+    } catch (e) {
+      console.error("swarm: failed to persist swarm-messages.json", e);
     }
   }
 

@@ -22,8 +22,10 @@ import {
 import {
   appendAudit,
   AUDIT_FILE,
+  type BrainConfig,
   CompanionHost,
 } from "../desktop/companion.ts";
+import type { BrainAdapter, BrainSink } from "../lib/companion/brain.ts";
 import { parseSayLine } from "../desktop/hub.ts";
 import { SayError } from "../lib/companion/messages.ts";
 import { UsageError } from "../lib/companion/say-args.ts";
@@ -318,3 +320,105 @@ Deno.test(
     }
   },
 );
+
+Deno.test("companion host: preserves conversation context across harness switches and restarts", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "qutty-companion-ctx-" });
+  const sockDir = await Deno.makeTempDir({ prefix: "qutty-companion-sock-" });
+  const quttyDir = await Deno.makeTempDir({ prefix: "qutty-companion-home-" });
+  try {
+    const created: { cfg: BrainConfig; turns: string[] }[] = [];
+    const makeFakeBrain = (cfg: BrainConfig): BrainAdapter => {
+      const record = { cfg, turns: [] as string[] };
+      created.push(record);
+      let sink: BrainSink | undefined;
+      return {
+        label: cfg.engine ?? "claude",
+        start(s) {
+          sink = s;
+          s.event({ kind: "ready" });
+          return Promise.resolve();
+        },
+        send(text) {
+          record.turns.push(text);
+          sink!.event({
+            kind: "turnEnd",
+            text: "Got it, I will remember ORBIT-42.",
+            isError: false,
+          });
+          return Promise.resolve();
+        },
+        stop() {
+          sink = undefined;
+        },
+      };
+    };
+
+    const { core } = hubWithTiles();
+    const h = new CompanionHost({
+      core,
+      socketDir: sockDir,
+      mcpShim: "/x/qutty-mcp",
+      quttyDir,
+      appSupportDir: dir,
+      emit: () => {},
+      listen: () => {},
+      createBrain: makeFakeBrain,
+    });
+    await h.start();
+    h.configure(true, "", "claude", "Nova");
+
+    const q1 = "Remember the secret code: ORBIT-42";
+    h.userSays(q1);
+    await waitUntil(() =>
+      created.length === 1 && created[0].turns.length === 1
+    );
+    assertEquals(created[0].cfg.systemPrompt, undefined);
+
+    // Switch harness from claude -> antigravity and ask follow-up.
+    h.configure(true, "", "antigravity", "Nova");
+    const q2 = "What was the secret code?";
+    h.userSays(q2);
+    await waitUntil(() =>
+      created.length === 2 && created[1].turns.length === 1
+    );
+
+    const switchedPrompt = created[1].cfg.systemPrompt ?? "";
+    assertStringIncludes(switchedPrompt, "Preserved Conversation Memory");
+    assertStringIncludes(switchedPrompt, q1);
+    assertStringIncludes(switchedPrompt, "Got it, I will remember ORBIT-42.");
+    assert(
+      !switchedPrompt.includes(q2),
+      "in-flight turn must not be duplicated in prior memory",
+    );
+    assertEquals(created[1].turns, [q2]);
+    await h.stop();
+
+    // Restart CompanionHost with same appSupportDir -> prior history reloads.
+    const { core: core2 } = hubWithTiles();
+    const h2 = new CompanionHost({
+      core: core2,
+      socketDir: sockDir,
+      mcpShim: "/x/qutty-mcp",
+      quttyDir,
+      appSupportDir: dir,
+      emit: () => {},
+      listen: () => {},
+      createBrain: makeFakeBrain,
+    });
+    await h2.start();
+    h2.configure(true, "", "codex", "Nova");
+    h2.userSays("Still know the code?");
+    await waitUntil(() =>
+      created.length === 3 && created[2].turns.length === 1
+    );
+    const restartedPrompt = created[2].cfg.systemPrompt ?? "";
+    assertStringIncludes(restartedPrompt, q1);
+    assertStringIncludes(restartedPrompt, q2);
+    assert(!restartedPrompt.includes("Still know the code?"));
+    await h2.stop();
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+    await Deno.remove(sockDir, { recursive: true }).catch(() => {});
+    await Deno.remove(quttyDir, { recursive: true }).catch(() => {});
+  }
+});

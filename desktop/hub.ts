@@ -3338,7 +3338,7 @@ export default defineDesktopExtension({
       input: sendInput,
       handler: (args: unknown): { turn: number } => {
         const { text, via } = args as { text: string; via: "chat" | "voice" };
-        return { turn: requireService().companion.runtime.userSays(text, via) };
+        return { turn: requireService().companion.userSays(text, via) };
       },
     },
     /** Settings → Companion: whether the brain may run, which one, its model, and the name. */
