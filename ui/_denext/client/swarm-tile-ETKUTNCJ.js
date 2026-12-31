@@ -1,1 +1,0 @@
-"use client";import{a}from"./chunk-HFIFCQOO.js";import"./chunk-CYYWDVFH.js";import"./chunk-BAA6UAHL.js";import"./chunk-2V34IZDD.js";import"./chunk-435MWG4S.js";import"./chunk-TFAAX76O.js";import"./chunk-V5DSAKB3.js";import"./chunk-QJ4VRYUR.js";import"./chunk-TTFVSBST.js";import"./chunk-EHWJOZHH.js";import"./chunk-4C666HHU.js";export{a as SwarmTileBody};
