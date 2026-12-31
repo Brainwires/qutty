@@ -4,6 +4,7 @@
 import { assertEquals } from "@std/assert";
 import {
   BACKGROUND_PAUSE_MEDIA_SCRIPT,
+  BACKGROUND_RESUME_DEFERRED_MEDIA_SCRIPT,
   shouldPreloadBackgroundTab,
   shouldSuspendBackgroundPreload,
 } from "../lib/web/background-tab.ts";
@@ -111,7 +112,104 @@ Deno.test("background-tab: engine preload and suspend capability decisions are u
     shouldSuspendBackgroundPreload({ suspend: false, engines: ["wkwebview"] }),
     false,
   );
-  assertEquals(BACKGROUND_PAUSE_MEDIA_SCRIPT.includes("audio, video"), true);
+  assertEquals(
+    BACKGROUND_PAUSE_MEDIA_SCRIPT.includes("quttyBgDeferredPlay"),
+    true,
+  );
+  assertEquals(
+    BACKGROUND_RESUME_DEFERRED_MEDIA_SCRIPT.includes("quttyBgDeferredPlay"),
+    true,
+  );
+});
+
+Deno.test("background-tab: pause script tags deferred media and resume script plays it on first activation", () => {
+  let playCalls = 0;
+  const video = {
+    tagName: "VIDEO",
+    paused: false,
+    ended: false,
+    autoplay: false,
+    currentSrc: "blob:https://www.youtube.com/1",
+    readyState: 4,
+    currentTime: 0,
+    dataset: {} as Record<string, string>,
+    pause() {
+      this.paused = true;
+    },
+    play() {
+      playCalls++;
+      this.paused = false;
+      return Promise.resolve();
+    },
+    getBoundingClientRect() {
+      return { width: 800, height: 450 };
+    },
+  };
+  const doc = {
+    querySelectorAll() {
+      return [video];
+    },
+  };
+  const paused = new Function(
+    "document",
+    `return ${BACKGROUND_PAUSE_MEDIA_SCRIPT}`,
+  )(doc);
+  assertEquals(paused, 1);
+  assertEquals(video.paused, true);
+  assertEquals(video.dataset.quttyBgDeferredPlay, "1");
+
+  const resumed = new Function(
+    "document",
+    `return ${BACKGROUND_RESUME_DEFERRED_MEDIA_SCRIPT}`,
+  )(doc);
+  assertEquals(resumed, 1);
+  assertEquals(playCalls, 1);
+  assertEquals(video.paused, false);
+  assertEquals(video.dataset.quttyBgDeferredPlay, undefined);
+
+  // Calling resume a second time when already playing is a no-op.
+  assertEquals(
+    new Function(
+      "document",
+      `return ${BACKGROUND_RESUME_DEFERRED_MEDIA_SCRIPT}`,
+    )(doc),
+    0,
+  );
+  assertEquals(playCalls, 1);
+});
+
+Deno.test("background-tab: resume script starts natively-suspended primary visible video at t=0 on first activation", () => {
+  let playCalls = 0;
+  const video = {
+    tagName: "VIDEO",
+    paused: true,
+    ended: false,
+    autoplay: false,
+    currentSrc: "blob:https://www.youtube.com/2",
+    readyState: 3,
+    currentTime: 0,
+    dataset: {} as Record<string, string>,
+    play() {
+      playCalls++;
+      this.paused = false;
+      return Promise.resolve();
+    },
+    getBoundingClientRect() {
+      return { width: 640, height: 360 };
+    },
+  };
+  const doc = {
+    querySelectorAll() {
+      return [video];
+    },
+  };
+  const resumed = new Function(
+    "document",
+    `return ${BACKGROUND_RESUME_DEFERRED_MEDIA_SCRIPT}`,
+  )(doc);
+  assertEquals(resumed, 1);
+  assertEquals(playCalls, 1);
+  assertEquals(video.paused, false);
 });
 
 Deno.test("background-tab: native mount with background:true mutes and suspends WKWebView before returning", async () => {

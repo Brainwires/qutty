@@ -62,18 +62,106 @@ export function shouldSuspendBackgroundPreload(
 
 /**
  * Universal W3C HTMLMediaElement defense-in-depth script: pauses any `<audio>` or `<video>` element
- * that managed to start playing while a tab is still pre-activation in the background.
- * Zero site-specific selectors or heuristics.
+ * that managed to start playing while a tab is still pre-activation in the background, tagging it
+ * so first activation can seamlessly resume the deferred playback (matching Chromium's built-in
+ * background-tab autoplay deferral). Zero site-specific selectors or heuristics.
  */
 export const BACKGROUND_PAUSE_MEDIA_SCRIPT: string = `(() => {
   try {
     let paused = 0;
-    for (const el of document.querySelectorAll("audio, video")) {
-      if (!el.paused && !el.ended) {
-        try { el.pause(); paused++; } catch (_) {}
+    const walk = (root, depth) => {
+      if (!root || depth > 4 || typeof root.querySelectorAll !== "function") return;
+      const list = root.querySelectorAll("*");
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        if (el.tagName === "AUDIO" || el.tagName === "VIDEO") {
+          if (!el.paused && !el.ended) {
+            try {
+              if (el.dataset) el.dataset.quttyBgDeferredPlay = "1";
+              el.pause();
+              paused++;
+            } catch (_) {}
+          }
+        }
+        if (el.shadowRoot) walk(el.shadowRoot, depth + 1);
+        if (el.tagName === "IFRAME") {
+          try {
+            if (el.contentDocument) walk(el.contentDocument, depth + 1);
+          } catch (_) {}
+        }
+      }
+    };
+    walk(document, 0);
+    return paused;
+  } catch (_) {
+    return 0;
+  }
+})()`;
+
+/**
+ * Universal W3C HTMLMediaElement resume script evaluated once when a background-opened tab is
+ * activated for the very first time (never for startup-restored tabs).
+ *
+ * Mirrors Chromium's built-in autoplay deferral: resumes any media element whose playback was
+ * deferred while the tab preloaded hidden (either tagged by {@linkcode BACKGROUND_PAUSE_MEDIA_SCRIPT}
+ * or held back natively by `WKWebView`'s `setAllMediaPlaybackSuspended`), without touching
+ * already-playing or ended media. Zero site-specific selectors or hacks.
+ */
+export const BACKGROUND_RESUME_DEFERRED_MEDIA_SCRIPT: string = `(() => {
+  try {
+    const media = [];
+    const walk = (root, depth) => {
+      if (!root || depth > 4 || typeof root.querySelectorAll !== "function") return;
+      const list = root.querySelectorAll("*");
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        if (el.tagName === "AUDIO" || el.tagName === "VIDEO") {
+          media.push(el);
+        }
+        if (el.shadowRoot) walk(el.shadowRoot, depth + 1);
+        if (el.tagName === "IFRAME") {
+          try {
+            if (el.contentDocument) walk(el.contentDocument, depth + 1);
+          } catch (_) {}
+        }
+      }
+    };
+    walk(document, 0);
+    let resumed = 0;
+    for (let i = 0; i < media.length; i++) {
+      const el = media[i];
+      if (el.dataset && el.dataset.quttyBgDeferredPlay === "1") {
+        try { delete el.dataset.quttyBgDeferredPlay; } catch (_) {}
+        if (el.paused && !el.ended && typeof el.play === "function") {
+          try { void el.play().catch(() => {}); resumed++; } catch (_) {}
+        }
       }
     }
-    return paused;
+    if (resumed > 0) return resumed;
+    // On engines with native media suspension (e.g. WKWebView setAllMediaPlaybackSuspended),
+    // the browser suspended initial playback before JS paused it. Resume the primary visible
+    // video/audio whose initial playback was deferred (at start, ready, not ended).
+    for (let i = 0; i < media.length; i++) {
+      const el = media[i];
+      if (!el.paused || el.ended) continue;
+      if (typeof el.play !== "function") continue;
+      const hasSrc = Boolean(el.currentSrc || el.src);
+      const ready = typeof el.readyState === "number" ? el.readyState : 0;
+      if (!hasSrc && ready < 1) continue;
+      const wantsAutoplay = el.autoplay === true ||
+        (el.tagName === "VIDEO" && ready >= 1 && (el.currentTime || 0) < 0.5);
+      if (!wantsAutoplay) continue;
+      if (el.tagName === "VIDEO" && typeof el.getBoundingClientRect === "function") {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+      }
+      try {
+        void el.play().catch(() => {});
+        resumed++;
+        break;
+      } catch (_) {}
+    }
+    return resumed;
   } catch (_) {
     return 0;
   }

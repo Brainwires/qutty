@@ -6,6 +6,7 @@ import {
   BEFOREUNLOAD_PROBE_SCRIPT,
   parseBeforeUnloadResult,
   probeBeforeUnload,
+  shouldProbeBeforeUnloadForHistoryStep,
   SILENCE_MEDIA_ON_CLOSE_SCRIPT,
 } from "../lib/web/beforeunload.ts";
 import {
@@ -65,13 +66,77 @@ Deno.test("beforeunload: e.preventDefault() blocks closing", () => {
   assertEquals(parseBeforeUnloadResult(res), true);
 });
 
-Deno.test("beforeunload: e.returnValue = '' (YouTube Music / Chrome idiom) blocks closing", () => {
-  const res = runProbe(
-    makeFakeWindow((ev) => {
-      ev.returnValue = "";
-    }),
+Deno.test("beforeunload: empty e.returnValue = '' alone does not block; e.preventDefault() + e.returnValue = '' (YouTube Music) blocks", () => {
+  assertEquals(
+    runProbe(
+      makeFakeWindow((ev) => {
+        ev.returnValue = "";
+      }),
+    ),
+    { blocked: false },
   );
-  assertEquals(res, { blocked: true });
+  assertEquals(
+    runProbe(
+      makeFakeWindow((ev) => {
+        ev.preventDefault();
+        ev.returnValue = "";
+      }),
+    ),
+    { blocked: true },
+  );
+});
+
+Deno.test("beforeunload: untouched frame without sticky user activation never blocks", () => {
+  const win = {
+    ...makeFakeWindow((ev) => {
+      ev.preventDefault();
+    }),
+    navigator: { userActivation: { hasBeenActive: false } },
+  };
+  assertEquals(runProbe(win), { blocked: false });
+
+  const activeWin = {
+    ...makeFakeWindow((ev) => {
+      ev.preventDefault();
+    }),
+    navigator: { userActivation: { hasBeenActive: true } },
+  };
+  assertEquals(runProbe(activeWin), { blocked: true });
+});
+
+Deno.test("beforeunload: same-origin native Back/Forward (e.g. YouTube SPA) skips synthetic probe; cross-origin & app:// still probe", () => {
+  assertEquals(
+    shouldProbeBeforeUnloadForHistoryStep(
+      "https://www.youtube.com/watch?v=abc",
+      "https://www.youtube.com/",
+      true,
+    ),
+    false,
+  );
+  assertEquals(
+    shouldProbeBeforeUnloadForHistoryStep(
+      "https://www.youtube.com/watch?v=abc",
+      "https://www.youtube.com/watch?v=abc#t=10",
+      false,
+    ),
+    false,
+  );
+  assertEquals(
+    shouldProbeBeforeUnloadForHistoryStep(
+      "https://music.youtube.com/watch?v=abc",
+      "https://example.com/",
+      true,
+    ),
+    true,
+  );
+  assertEquals(
+    shouldProbeBeforeUnloadForHistoryStep(
+      "https://music.youtube.com/watch?v=abc",
+      "app://start",
+      false,
+    ),
+    true,
+  );
 });
 
 Deno.test("beforeunload: legacy non-empty string returnValue blocks closing", () => {

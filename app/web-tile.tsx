@@ -95,6 +95,7 @@ import {
 } from "../lib/web/blank-shield.ts";
 import {
   probeBeforeUnload,
+  shouldProbeBeforeUnloadForHistoryStep,
   SILENCE_MEDIA_ON_CLOSE_SCRIPT,
 } from "../lib/web/beforeunload.ts";
 import {
@@ -250,6 +251,7 @@ import { useIsDefaultBrowser } from "./use-default-browser.ts";
 import { answerNewWindow } from "../lib/web/new-window.ts";
 import {
   BACKGROUND_PAUSE_MEDIA_SCRIPT,
+  BACKGROUND_RESUME_DEFERRED_MEDIA_SCRIPT,
   shouldPreloadBackgroundTab,
 } from "../lib/web/background-tab.ts";
 import {
@@ -2083,21 +2085,38 @@ export function useWebTile(
   }, [isWeb, native, wantsPage]);
 
   // When a background-preloading tab is activated for the first time, release native media
-  // suspension & background mute and reveal the already-loaded view immediately before paint.
+  // suspension & background mute, reveal the already-loaded view before paint, and resume any
+  // deferred autoplay media (matching Chrome's background-tab autoplay deferral).
   useLayoutEffect(() => {
     const wasBg = prevBackgroundPendingRef.current;
     prevBackgroundPendingRef.current = backgroundPending;
     if (wasBg && !backgroundPending) {
       const v = viewRef.current;
       if (v) {
-        void v.setSuspended?.(false).catch(() => {});
+        const resumeP = v.setSuspended
+          ? v.setSuspended(false).catch(() => {})
+          : Promise.resolve();
         void v.setMuted?.(userMutedRef.current).catch(() => {});
         if (!blankShieldActiveRef.current) {
           void v.setVisible(true).catch(() => {});
         }
+        if (v.evaluate && engine?.capabilities.evaluate) {
+          void resumeP.then(() => {
+            if (viewRef.current !== v || backgroundPendingRef.current) return;
+            void v.evaluate!(BACKGROUND_RESUME_DEFERRED_MEDIA_SCRIPT).catch(
+              () => {},
+            );
+            setTimeout(() => {
+              if (viewRef.current !== v || backgroundPendingRef.current) return;
+              void v.evaluate!(BACKGROUND_RESUME_DEFERRED_MEDIA_SCRIPT).catch(
+                () => {},
+              );
+            }, 150);
+          });
+        }
       }
     }
-  }, [backgroundPending]);
+  }, [backgroundPending, engine]);
 
   // Covered by HTML that must show over it: the view hears of it, and again once it is mounted.
   useEffect(() => {
@@ -2299,8 +2318,19 @@ export function useWebTile(
       0,
       Math.min(curTrail.entries.length - 1, curTrail.index + n),
     );
-    const sameDoc = targetIdx !== curTrail.index &&
-      isSameDocumentUrl(urlRef.current || target, curTrail.entries[targetIdx]);
+    const curUrl = urlRef.current || target;
+    const destUrl = targetIdx !== curTrail.index
+      ? curTrail.entries[targetIdx]
+      : "";
+    const canStepNativeNow = Boolean(
+      viewRef.current && destUrl && !isLocalPage(destUrl) &&
+        (n < 0
+          ? Math.abs(n) <= nativeBackRef.current
+          : n <= nativeFwdRef.current),
+    );
+    const needsProbe = destUrl
+      ? shouldProbeBeforeUnloadForHistoryStep(curUrl, destUrl, canStepNativeNow)
+      : false;
     const performGo = () => {
       clearSleep();
       closeReader();
@@ -2387,7 +2417,7 @@ export function useWebTile(
         });
       }
     };
-    if (sameDoc) {
+    if (!needsProbe) {
       performGo();
     } else {
       guardNavigationRef.current(performGo, "navigate");

@@ -25,29 +25,69 @@
  * @module
  */
 
+import { isSameDocumentUrl } from "./blank-shield.ts";
+import { parseWebUrl } from "./url.ts";
+
 /** Maximum time (ms) to wait for a page's `beforeunload` handler before proceeding anyway. */
 const BEFOREUNLOAD_PROBE_TIMEOUT_MS = 250;
 
 /**
+ * Whether stepping through tab history (`Back` / `Forward`) should run Qutty's synthetic
+ * `beforeunload` probe before invoking the navigation.
+ *
+ * - Hash-only steps (`isSameDocumentUrl`) never unload the document.
+ * - Same-origin native history steps (`v.back()` / `v.forward()`, e.g. YouTube SPA `pushState` /
+ *   `popstate`) never fire `beforeunload` in Chrome; skipping the synthetic probe prevents false
+ *   "Leave site?" prompts on SPAs while genuine cross-origin or `app://` unmounts still probe.
+ */
+export function shouldProbeBeforeUnloadForHistoryStep(
+  currentUrl: string,
+  targetUrl: string,
+  canStepNatively: boolean,
+): boolean {
+  if (!currentUrl || !targetUrl) return false;
+  if (isSameDocumentUrl(currentUrl, targetUrl)) return false;
+  if (canStepNatively) {
+    const cur = parseWebUrl(currentUrl);
+    const next = parseWebUrl(targetUrl);
+    if (cur && next && cur.origin === next.origin) return false;
+  }
+  return true;
+}
+
+/**
  * Synchronous script that dispatches a cancelable `beforeunload` event on the top window and any
  * same-origin child iframes, returning `{ blocked: true }` if any handler cancels it.
+ *
+ * Matches the HTML Living Standard & Chromium:
+ * - Honors sticky user activation (`navigator.userActivation.hasBeenActive`): an untouched frame
+ *   never blocks closing or navigation.
+ * - Triggers on `e.preventDefault()`, `e.returnValue = false`, or a non-empty string
+ *   `e.returnValue = "..."`. Assigning an empty string `e.returnValue = ""` WITHOUT calling
+ *   `e.preventDefault()` does not trigger a false-positive prompt (matching the initial default
+ *   `BeforeUnloadEvent.prototype.returnValue === ""`).
  */
 export const BEFOREUNLOAD_PROBE_SCRIPT: string = `(() => {
   const probeWindow = (win) => {
     try {
+      if (
+        win.navigator &&
+        win.navigator.userActivation &&
+        win.navigator.userActivation.hasBeenActive === false
+      ) {
+        return false;
+      }
       const ev = new win.Event("beforeunload", { cancelable: true });
-      let customReturnValue;
+      let customReturnValue = "";
       try {
         win.Object.defineProperty(ev, "returnValue", {
           configurable: true,
           get() {
-            return customReturnValue !== undefined
-              ? customReturnValue
-              : !ev.defaultPrevented;
+            return customReturnValue;
           },
           set(v) {
-            customReturnValue = v;
-            if (v === false || typeof v === "string") {
+            customReturnValue = v === undefined || v === null ? "" : String(v);
+            if (v === false || (typeof v === "string" && v.length > 0)) {
               ev.preventDefault();
             }
           },
