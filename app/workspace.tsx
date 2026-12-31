@@ -7441,6 +7441,9 @@ function WorkspaceView() {
                   onSnapshot: setSwarmSnap,
                   voice,
                   customVoices: settings.voice.customVoices,
+                  onZoomIn: (id) => run({ type: "zoomTile", id, dir: 1 }),
+                  onZoomOut: (id) => run({ type: "zoomTile", id, dir: -1 }),
+                  onZoomReset: (id) => tileZoom.resetZoom(id),
                   onSelectMember: (memberId) =>
                     setSwarmSnap((cur) =>
                       cur

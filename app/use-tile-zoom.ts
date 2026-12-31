@@ -31,9 +31,9 @@ interface SharedZoomHooks {
   setSharedZoom(zoom: number): void;
 }
 
-/** A terminal tile (not a web, agent, Source Control, editor, or Fleet tile): one the terminal manager draws. */
+/** A terminal tile (not a web, agent, Source Control, editor, Fleet, or Swarm tile): one the terminal manager draws. */
 const isTerminal = (t: TerminalEntry) =>
-  !t.web && !t.chat && !t.scm && !t.editor && !t.fleet;
+  !t.web && !t.chat && !t.scm && !t.editor && !t.fleet && !t.swarm;
 
 export function useTileZoom(opts: TileZoomOptions) {
   const { ready, state, manager, run } = opts;

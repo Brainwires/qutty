@@ -74,6 +74,11 @@ import {
   resolveVoiceProfile,
   voiceProfileForArchetype,
 } from "../../lib/voice/voice-profiles.ts";
+import {
+  isActualSize,
+  TILE_ZOOM_RANGE,
+} from "../../lib/workspace/tile-zoom.ts";
+import { zoomLabel } from "../../lib/web/zoom.ts";
 import type { VoiceApi } from "../use-voice.ts";
 import { CompanionFace } from "./companion-face.tsx";
 import { HumanAppearanceEditor } from "./human-appearance-editor.tsx";
@@ -179,6 +184,9 @@ export interface SwarmTileHooks {
   voice?: VoiceApi | null;
   customVoices?: readonly CompanionVoiceProfile[];
   onSelectMember?(memberId: string): void;
+  onZoomIn?(tileId: string): void;
+  onZoomOut?(tileId: string): void;
+  onZoomReset?(tileId: string): void;
 }
 
 type CenterTab = "talk" | "feed" | "governance";
@@ -406,8 +414,12 @@ function editMemberDraft(
 }
 
 /** Companion Swarm Command Center tile body. */
-export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
-  const { hooks } = props;
+export function SwarmTileBody(props: {
+  tileId?: string;
+  zoom?: number;
+  hooks: SwarmTileHooks;
+}) {
+  const { tileId, zoom = 1, hooks } = props;
   const backend = hooks.backend;
   const customVoices = hooks.customVoices ?? [];
   const [localSnap, setLocalSnap] = useState<SwarmSnapshot>(
@@ -1627,6 +1639,50 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
           >
             👑 Leader &amp; Governance
           </button>
+          {tileId && (hooks.onZoomIn || hooks.onZoomOut || hooks.onZoomReset) &&
+            (
+              <div
+                class="swarm-zoom-controls"
+                role="group"
+                aria-label="Zoom Companion Swarm view"
+                data-testid="swarm-zoom-controls"
+              >
+                <button
+                  type="button"
+                  class="btn-quiet swarm-zoom-btn"
+                  data-testid="swarm-zoom-out"
+                  aria-label="Zoom out"
+                  title="Zoom out (⌘-)"
+                  disabled={zoom <= TILE_ZOOM_RANGE.min + 1e-3}
+                  onClick={() => hooks.onZoomOut?.(tileId)}
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  class={`btn-quiet swarm-zoom-val${
+                    !isActualSize(zoom) ? " is-active" : ""
+                  }`}
+                  data-testid="swarm-zoom-reset"
+                  aria-label={`Zoom ${zoomLabel(zoom)}, click to reset to 100%`}
+                  title="Reset zoom to 100% (⌘0)"
+                  onClick={() => hooks.onZoomReset?.(tileId)}
+                >
+                  {zoomLabel(zoom)}
+                </button>
+                <button
+                  type="button"
+                  class="btn-quiet swarm-zoom-btn"
+                  data-testid="swarm-zoom-in"
+                  aria-label="Zoom in"
+                  title="Zoom in (⌘+)"
+                  disabled={zoom >= TILE_ZOOM_RANGE.max - 1e-3}
+                  onClick={() => hooks.onZoomIn?.(tileId)}
+                >
+                  +
+                </button>
+              </div>
+            )}
         </div>
       </header>
 
