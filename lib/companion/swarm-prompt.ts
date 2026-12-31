@@ -11,7 +11,8 @@
  * @module
  */
 
-import type { SwarmConfig, SwarmMember } from "./swarm.ts";
+import type { SwarmConfig, SwarmMember, SwarmMessage } from "./swarm.ts";
+import { buildHandoffBrief, type HandoffMessage } from "../agent/handoff.ts";
 import {
   CAPABILITY_LABELS,
   DEFAULT_RESPONSIBILITY_POLICY,
@@ -19,17 +20,86 @@ import {
   type SwarmCapability,
 } from "./swarm-governance.ts";
 
+/** Default character budget for preserved conversation memory injected on brain restart / harness switch. */
+const DEFAULT_CONTEXT_MEMORY_CHARS = 12_000;
+
 function formatCapabilities(caps: readonly SwarmCapability[]): string {
   if (caps.length === 0) return "None";
   return caps.map((c) => `${c} (${CAPABILITY_LABELS[c]})`).join(", ");
 }
 
 /**
+ * Build a compact, bounded conversation-memory section for `member` from prior swarm messages
+ * involving them (direct user chats, company broadcasts, and colleague exchanges) so switching
+ * harnesses/models or restarting Qutty carries full conversational continuity into the new brain.
+ */
+function buildSwarmContextMemorySection(
+  member: SwarmMember,
+  messages: readonly SwarmMessage[],
+  maxChars = DEFAULT_CONTEXT_MEMORY_CHARS,
+): string {
+  const relevant = messages.filter((m) =>
+    (m.fromId === member.id || m.toId === member.id || m.toId === "all") &&
+    m.text.trim().length > 0
+  );
+  if (relevant.length === 0) return "";
+
+  const handoffMessages: HandoffMessage[] = relevant.map((m) => {
+    if (m.fromId === "user") {
+      return {
+        role: "user",
+        text: m.toId === "all"
+          ? `[Broadcast to ${m.toName}] ${m.text}`
+          : m.text,
+        at: m.at,
+      };
+    }
+    if (m.fromId === member.id) {
+      const targetSuffix = m.toId !== "user" ? ` -> ${m.toName}` : "";
+      return {
+        role: "assistant",
+        agentLabel: `${member.name} (${member.roleTitle}, you${targetSuffix})`,
+        ...(m.fromEngine !== "user" ? { model: m.fromEngine } : {}),
+        text: m.text,
+        at: m.at,
+      };
+    }
+    const targetLabel = m.toId === "all" ? "All" : m.toName;
+    return {
+      role: "assistant",
+      agentLabel: `${m.fromName} (${m.fromRole}) -> ${targetLabel}`,
+      ...(m.fromEngine !== "user" ? { model: m.fromEngine } : {}),
+      text: m.text,
+      at: m.at,
+    };
+  });
+
+  const brief = buildHandoffBrief({
+    messages: handoffMessages,
+    targetAgent: member.engine,
+    ...(member.model ? { targetModel: member.model } : {}),
+    maxChars,
+  });
+
+  return [
+    "Preserved Conversation Memory (Across Harness / Model Switch & Restarts):",
+    `Your backing AI engine or session was started or switched (now running on ${member.engine}${
+      member.model ? ` / ${member.model}` : ""
+    }). Below is your verified prior conversation history with the user and colleagues. Treat it as your direct ongoing memory, preserve continuity seamlessly, and accurately recall prior questions, answers, and decisions from it.`,
+    "",
+    brief,
+  ].join("\n");
+}
+
+/**
  * Builds the complete system prompt for `member` operating inside `config`.
+ * When `priorMessages` are provided, appends a bounded handoff memory section so context is
+ * preserved across harness/model switches and restarts.
  */
 export function buildSwarmSystemPrompt(
   member: SwarmMember,
   config: SwarmConfig,
+  priorMessages?: readonly SwarmMessage[],
 ): string {
   const byId = new Map(config.members.map((m) => [m.id, m]));
   const manager = member.reportsTo ? byId.get(member.reportsTo) ?? null : null;
@@ -167,6 +237,11 @@ export function buildSwarmSystemPrompt(
       "Turns that start with [Qutty] are messages from fellow companions or agents in other tiles, not directly from the user. Handle them in character, reply to the sender through swarm_message or send_message, and write exactly (quiet) if the user does not need a spoken or bubble update.",
     ].join("\n"),
   ];
+
+  if (priorMessages && priorMessages.length > 0) {
+    const memory = buildSwarmContextMemorySection(member, priorMessages);
+    if (memory) sections.push(memory);
+  }
 
   return sections.join("\n\n");
 }

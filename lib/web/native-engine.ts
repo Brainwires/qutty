@@ -113,6 +113,7 @@ import {
 import {
   usesWkWebViewCompatShim,
   WKWEBVIEW_COMPAT_INSTALL_SCRIPT,
+  WKWEBVIEW_POST_PIP_RECOVERY_SCRIPT,
 } from "./wkwebview-compat.ts";
 import { shouldSuspendBackgroundPreload } from "./background-tab.ts";
 import { initialWebViewBackgroundColor } from "./blank-shield.ts";
@@ -607,6 +608,10 @@ class NativeView implements WebViewHandle {
   #z: number | undefined;
   /** Monotonic sequence for async WKWebView page-first context-menu checks. */
   #ctxSeq = 0;
+  /** Whether this view currently has an active Picture-in-Picture session. */
+  #inPip = false;
+  /** Set when PiP exits while the WKWebView is hidden so returning to the tile refreshes video hit-testing. */
+  #needsPipLayerRefresh = false;
   /** The downloads still going (until their `done`). */
   readonly #downloads = new Map<number, WebViewDownloadItem>();
   /** The permission requests waiting for the tile's answer. */
@@ -782,6 +787,11 @@ class NativeView implements WebViewHandle {
       this.#offs.push(
         raw.on("media-state", (e) => {
           if (e && typeof e === "object") {
+            const nextPip = (e as { pip?: unknown }).pip === true;
+            if (this.#inPip && !nextPip) {
+              this.#markPipExited();
+            }
+            this.#inPip = nextPip;
             this.#emit("media-state", e);
           }
         }),
@@ -966,6 +976,9 @@ class NativeView implements WebViewHandle {
       }
       if (this.#focus.kind === "want-focus" && !this.#isClosed) {
         await this.#raw.focus().catch(() => {});
+      }
+      if (this.#needsPipLayerRefresh && !this.#isClosed) {
+        this.#recoverAfterPipExit();
       }
     } else if (!this.#wanted() && this.#presentation.surface === "shown") {
       if (
@@ -1226,7 +1239,13 @@ class NativeView implements WebViewHandle {
     ) {
       return Promise.resolve(false);
     }
-    return this.#raw.togglePictureInPicture();
+    return this.#raw.togglePictureInPicture().then((pip) => {
+      if (this.#inPip && !pip) {
+        this.#markPipExited();
+      }
+      this.#inPip = pip;
+      return pip;
+    });
   }
 
   mediaState(): Promise<WebMediaState> {
@@ -1394,6 +1413,28 @@ class NativeView implements WebViewHandle {
   #ensureWkWebViewCompat(): void {
     if (this.#isClosed) return;
     void this.#raw.evaluate(WKWEBVIEW_COMPAT_INSTALL_SCRIPT).catch(() => {});
+  }
+
+  /** Schedule or immediately run post-PiP video compositing & context-menu recovery on WKWebView. */
+  #markPipExited(): void {
+    if (this.#isClosed || !usesWkWebViewCompatShim(this.#shared.caps)) return;
+    if (this.#presentation.surface === "shown") {
+      this.#recoverAfterPipExit();
+    } else {
+      this.#needsPipLayerRefresh = true;
+    }
+  }
+
+  /** Re-sync WKWebView bounds, context-menu shim, and inline video compositing layers after PiP exits. */
+  #recoverAfterPipExit(): void {
+    this.#needsPipLayerRefresh = false;
+    if (this.#isClosed) return;
+    this.relayout();
+    this.#ensureWkWebViewCompat();
+    if (usesPageFirstContextMenuShim(this.#shared.caps)) {
+      this.#ensureContextMenuShim();
+    }
+    void this.#raw.evaluate(WKWEBVIEW_POST_PIP_RECOVERY_SCRIPT).catch(() => {});
   }
 
   /** Probe whether a `<video>` element sits under `(x, y)` in CSS viewport coordinates. */

@@ -765,10 +765,10 @@ function TerminalTile(props: TerminalTileProps) {
   const debug = entry.debug && props.debug
     ? { tile: entry.debug, hooks: props.debug }
     : undefined;
-  // The tile's zoom: a terminal's font (the terminal manager), or an agent / scm / editor / fleet
-  // tile's content (`--tile-zoom`, styles.css). A web tile's page zooms itself.
+  // The tile's zoom: a terminal's font (the terminal manager), or an agent / scm / editor / fleet /
+  // swarm tile's content (`--tile-zoom`, styles.css). A web tile's page zooms itself.
   const zoom = web || rmd || vnc || rdp || denext || tests ||
-      api || db || containers || jupyter || playground || debug || swarm
+      api || db || containers || jupyter || playground || debug
     ? 1
     : props.zoomOf?.(entry) ?? 1;
   const zoomed = !isActualSize(zoom);
@@ -1283,7 +1283,13 @@ function TerminalTile(props: TerminalTileProps) {
             );
           }
           if (swarm) {
-            return <SwarmTileBody hooks={swarm.hooks} />;
+            return (
+              <SwarmTileBody
+                tileId={id}
+                zoom={zoom}
+                hooks={swarm.hooks}
+              />
+            );
           }
           if (editor) {
             return (

@@ -238,4 +238,148 @@ suite("tile zoom", (test) => {
     const reset = await measure();
     assertEquals(Math.round(reset.emptyPx), Math.round(before.emptyPx));
   });
+
+  test("Companion Swarm tile: Mod+= / Mod+- / Mod+0 and zoom buttons scale UI without clipping", async (app) => {
+    await app.click(ARROW);
+    await waitFor(
+      () => app.exists("[data-testid=launch-swarm]"),
+      3000,
+      "launch swarm menu item",
+    );
+    await app.click("[data-testid=launch-swarm]");
+    const swarmTileId = await waitFor(
+      () =>
+        app.eval(() =>
+          document.querySelector<HTMLElement>(".tile.is-swarm")?.dataset.id ??
+            null
+        ),
+      5000,
+      "swarm tile mounted",
+    );
+    await waitFor(
+      () => app.exists(`${tileSel(swarmTileId)} [data-testid=swarm-tile]`),
+      5000,
+      "swarm body mounted",
+    );
+
+    const measure = () =>
+      app.eval((sel: string) => {
+        const tile = document.querySelector<HTMLElement>(sel);
+        const swarmEl = tile?.querySelector<HTMLElement>(".swarm-tile");
+        const inputBar = tile?.querySelector<HTMLElement>(".swarm-input-bar");
+        const companyInput = tile?.querySelector<HTMLElement>(
+          "[data-testid=swarm-company-name]",
+        );
+        const zoomBtn = tile?.querySelector<HTMLElement>(
+          "[data-testid=swarm-zoom-reset]",
+        );
+        const tileRect = tile?.getBoundingClientRect();
+        const swarmRect = swarmEl?.getBoundingClientRect();
+        const inputRect = inputBar?.getBoundingClientRect();
+        const companyRect = companyInput?.getBoundingClientRect();
+        return {
+          tileZoomVar: tile
+            ? getComputedStyle(tile).getPropertyValue("--tile-zoom").trim()
+            : "",
+          swarmFontPx: swarmEl
+            ? parseFloat(getComputedStyle(swarmEl).fontSize)
+            : 0,
+          companyFontPx: companyInput
+            ? parseFloat(getComputedStyle(companyInput).fontSize)
+            : 0,
+          zoomLabel: zoomBtn?.textContent?.trim() ?? "",
+          companyH: companyRect?.height ?? 0,
+          bodyRight: tileRect?.right ?? 0,
+          bodyBottom: tileRect?.bottom ?? 0,
+          swarmRight: swarmRect?.right ?? 0,
+          swarmBottom: swarmRect?.bottom ?? 0,
+          inputBottom: inputRect?.bottom ?? 0,
+        };
+      }, tileSel(swarmTileId));
+
+    const before = await measure();
+    assertEquals(before.zoomLabel, "100%");
+    assert(
+      before.companyH > 0,
+      `expected companyH > 0, got ${before.companyH}`,
+    );
+    assert(
+      before.swarmFontPx > 0,
+      `expected swarmFontPx > 0, got ${before.swarmFontPx}`,
+    );
+
+    // Keyboard zoom in twice: 100% -> 110% -> 125%.
+    await app.shortcut("Equal");
+    await app.shortcut("Equal");
+    await waitFor(
+      async () => (await indicator(app, swarmTileId)) === "125%",
+      3000,
+      "swarm 125% zoom pill",
+    );
+    const zoomed125 = await measure();
+    assertEquals(zoomed125.tileZoomVar, "1.25");
+    assertEquals(zoomed125.zoomLabel, "125%");
+    assert(
+      zoomed125.swarmFontPx > before.swarmFontPx * 1.18,
+      `swarm font size should grow at 125%: before=${before.swarmFontPx} after=${zoomed125.swarmFontPx}`,
+    );
+    assert(
+      zoomed125.companyFontPx > before.companyFontPx * 1.18,
+      `company input font size should grow at 125%: before=${before.companyFontPx} after=${zoomed125.companyFontPx}`,
+    );
+    assert(
+      zoomed125.companyH > before.companyH * 1.15,
+      `company input visual height should scale at 125%: before=${before.companyH} after=${zoomed125.companyH}`,
+    );
+    assert(
+      zoomed125.swarmRight <= zoomed125.bodyRight + 2,
+      `swarm tile should not overflow right edge: swarm=${zoomed125.swarmRight} body=${zoomed125.bodyRight}`,
+    );
+    assert(
+      zoomed125.swarmBottom <= zoomed125.bodyBottom + 2,
+      `swarm tile should not overflow bottom edge: swarm=${zoomed125.swarmBottom} body=${zoomed125.bodyBottom}`,
+    );
+    if (zoomed125.inputBottom > 0) {
+      assert(
+        zoomed125.inputBottom <= zoomed125.bodyBottom + 2,
+        `swarm input bar should remain visible inside tile body: input=${zoomed125.inputBottom} body=${zoomed125.bodyBottom}`,
+      );
+    }
+
+    // Click in-header "+" button: 125% -> 150%.
+    await app.click(`${tileSel(swarmTileId)} [data-testid=swarm-zoom-in]`);
+    await waitFor(
+      async () => (await indicator(app, swarmTileId)) === "150%",
+      3000,
+      "swarm 150% via button",
+    );
+    const zoomed150 = await measure();
+    assertEquals(zoomed150.zoomLabel, "150%");
+    assert(
+      zoomed150.companyH > zoomed125.companyH * 1.12,
+      `company input should grow further at 150%: 125%=${zoomed125.companyH} 150%=${zoomed150.companyH}`,
+    );
+
+    // Click in-header "-" button: 150% -> 125%.
+    await app.click(`${tileSel(swarmTileId)} [data-testid=swarm-zoom-out]`);
+    await waitFor(
+      async () => (await indicator(app, swarmTileId)) === "125%",
+      3000,
+      "swarm 125% via zoom-out button",
+    );
+
+    // Reset via in-header zoom percentage button back to 100%.
+    await app.click(`${tileSel(swarmTileId)} [data-testid=swarm-zoom-reset]`);
+    await waitFor(
+      async () => (await indicator(app, swarmTileId)) === null,
+      3000,
+      "swarm zoom reset to 100%",
+    );
+    const reset = await measure();
+    assertEquals(reset.zoomLabel, "100%");
+    assert(
+      Math.abs(reset.companyH - before.companyH) <= 2,
+      `expected reset height ~${before.companyH}, got ${reset.companyH}`,
+    );
+  });
 });

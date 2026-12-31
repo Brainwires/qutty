@@ -631,7 +631,7 @@ Deno.test("SwarmHost: persists swarm-config.json & swarm-audit.jsonl and syncs w
     assertEquals(snap.config.leaderCanManageRoster, false);
     await rig2.stop();
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
   }
 });
 
@@ -1189,4 +1189,223 @@ Deno.test("demo backend phase 2: all 7 governance/semaphore/Jev RPCs round-trip 
     fromEnv: false,
   });
   assertEquals(await backend.swarmSetJevKey!(null), { hasKey: false });
+});
+
+Deno.test("SwarmHost: preserves conversation context across harness switches, broadcasts, and restarts", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "qutty-swarm-ctx-" });
+  try {
+    const rig = makeSwarmRig({
+      appSupportDir: dir,
+      onTurn: (memberId, _text, sink) => {
+        if (memberId === "ceo") {
+          sink.event({
+            kind: "turnEnd",
+            text: "Going well, and yes, I'm ready to lead.",
+            isError: false,
+          });
+          return;
+        }
+        sink.event({
+          kind: "turnEnd",
+          text: `Ack from ${memberId}`,
+          isError: false,
+        });
+      },
+    });
+    await rig.host.start();
+    rig.host.configure(mixedSwarmConfig(false));
+
+    // 1. User talks to Elena (CEO) on Claude Code.
+    const firstQuestion =
+      "How's it going today? Are you ready to lead a swarm?";
+    rig.host.send("ceo", firstQuestion);
+    await waitUntil(() =>
+      rig.host.snapshot().messages.some((m) =>
+        m.fromId === "ceo" && m.text.includes("ready to lead")
+      )
+    );
+
+    const claudeBrain = rig.brains.get("ceo")![0];
+    assertEquals(claudeBrain.turns, [firstQuestion]);
+    assert(
+      !claudeBrain.systemPrompt.includes("Preserved Conversation Memory"),
+      "initial fresh session should not have preserved memory header",
+    );
+
+    // 2. Switch Elena from Claude Code -> Antigravity.
+    const afterSwitch = rig.host.updateMember("ceo", { engine: "antigravity" });
+    const switchAudit = afterSwitch.audit.at(-1);
+    assertEquals(switchAudit?.action, "update-member");
+    assertStringIncludes(
+      switchAudit?.reason ?? "",
+      "claude -> antigravity (carrying 2 prior messages)",
+    );
+
+    // 3. Send follow-up question to Elena on Antigravity.
+    const followUp =
+      "Checking context preservation after switching harness's... What was my first question?";
+    rig.host.send("ceo", followUp);
+    await waitUntil(() => (rig.brains.get("ceo")?.length ?? 0) === 2);
+    await waitUntil(() => rig.brains.get("ceo")![1].turns.includes(followUp));
+
+    const agyBrain = rig.brains.get("ceo")![1];
+    assertStringIncludes(
+      agyBrain.systemPrompt,
+      "Preserved Conversation Memory",
+    );
+    assertStringIncludes(agyBrain.systemPrompt, firstQuestion);
+    assertStringIncludes(
+      agyBrain.systemPrompt,
+      "Going well, and yes, I'm ready to lead.",
+    );
+    assert(
+      !agyBrain.systemPrompt.includes(followUp),
+      "in-flight follow-up must not be duplicated inside prior memory block",
+    );
+    assertEquals(agyBrain.turns, [followUp]);
+
+    // 4. Broadcast is shared with Marcus, while Elena's 1:1 stays isolated from Marcus.
+    rig.host.broadcast("Company all-hands at 3pm.");
+    await waitUntil(() =>
+      rig.host.snapshot().messages.some((m) =>
+        m.fromId === "cto" && m.text === "Ack from cto"
+      )
+    );
+    rig.host.updateMember("cto", { engine: "gemini" });
+    rig.host.send("cto", "When is all-hands?");
+    await waitUntil(() => (rig.brains.get("cto")?.length ?? 0) === 2);
+    const marcusGemini = rig.brains.get("cto")![1];
+    assertStringIncludes(
+      marcusGemini.systemPrompt,
+      "Company all-hands at 3pm.",
+    );
+    assert(
+      !marcusGemini.systemPrompt.includes(firstQuestion),
+      "Marcus should not receive Elena's private 1:1 conversation",
+    );
+
+    await rig.host.stop();
+
+    // 5. Restart SwarmHost from the same appSupportDir -> messages & context survive restart.
+    const rig2 = makeSwarmRig({ appSupportDir: dir });
+    await rig2.host.start();
+    assert(
+      rig2.host.snapshot().messages.some((m) => m.text === firstQuestion),
+      "persisted swarm messages should reload on start()",
+    );
+    rig2.host.send("ceo", "Still remember after restart?");
+    await waitUntil(() => (rig2.brains.get("ceo")?.length ?? 0) === 1);
+    const restartedBrain = rig2.brains.get("ceo")![0];
+    assertStringIncludes(restartedBrain.systemPrompt, firstQuestion);
+    assertStringIncludes(restartedBrain.systemPrompt, followUp);
+    assert(
+      !restartedBrain.systemPrompt.includes("Still remember after restart?"),
+    );
+    await rig2.host.stop();
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("SwarmHost: multiple profiles keep setups, rosters, and messages isolated across switches and restarts", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "qutty-swarm-profiles-" });
+  try {
+    const rig = makeSwarmRig({ appSupportDir: dir });
+    await rig.host.start();
+
+    // Setup Profile 1 ("default") with startup-exec + a message to Elena.
+    rig.host.applyTemplate("startup-exec", { companyName: "Brainwires HQ" });
+    rig.host.send("ceo", "Profile 1 secret memo");
+    await waitUntil(() =>
+      rig.host.snapshot().messages.some((m) => m.fromId === "ceo")
+    );
+    const snap1 = rig.host.snapshot();
+    assertEquals(snap1.activeProfileId, "default");
+    assertEquals(snap1.profiles?.length, 1);
+
+    // Create Profile 2 from engineering-org template -> Profile 1 stays intact.
+    const created = rig.host.createProfile({
+      name: "Eng Experiment",
+      templateId: "engineering-org",
+    });
+    assertEquals(created.ok, true);
+    assertEquals(created.profile?.id, "eng-experiment");
+    assertEquals(created.snapshot.activeProfileId, "eng-experiment");
+    assertEquals(created.snapshot.config.companyName, "Forge Engineering");
+    assertEquals(created.snapshot.messages.length, 0);
+    assertEquals(created.snapshot.profiles?.length, 2);
+
+    // Send a message inside Profile 2.
+    rig.host.send("vp-eng", "Profile 2 engineering note");
+    await waitUntil(() =>
+      rig.host.snapshot().messages.some((m) => m.fromId === "vp-eng")
+    );
+
+    // Switch back to Profile 1 -> Brainwires HQ + Elena's chat are untouched.
+    const back1 = rig.host.switchProfile("default");
+    assertEquals(back1.ok, true);
+    assertEquals(back1.snapshot.config.companyName, "Brainwires HQ");
+    assert(
+      back1.snapshot.messages.some((m) => m.text === "Profile 1 secret memo"),
+      "Profile 1 messages must remain intact",
+    );
+    assert(
+      !back1.snapshot.messages.some((m) =>
+        m.text === "Profile 2 engineering note"
+      ),
+      "Profile 2 messages must not leak into Profile 1",
+    );
+
+    // Duplicate Profile 1 into Profile 3 -> clones roster cleanly with consent OFF.
+    const dup = rig.host.createProfile({
+      name: "Brainwires Sandbox",
+      duplicateFromId: "default",
+    });
+    assertEquals(dup.ok, true);
+    assertEquals(dup.snapshot.config.companyName, "Brainwires HQ");
+    assertEquals(dup.snapshot.config.members.length, 4);
+    assertEquals(dup.snapshot.config.leaderCanManageRoster, false);
+    assertEquals(dup.snapshot.profiles?.length, 3);
+
+    // Rename Profile 3.
+    const renamed = rig.host.renameProfile(
+      dup.profile!.id,
+      "Brainwires Staging",
+    );
+    assertEquals(renamed.ok, true);
+    assertEquals(
+      renamed.snapshot.profiles?.find((p) => p.id === dup.profile!.id)?.name,
+      "Brainwires Staging",
+    );
+
+    // Delete Profile 3 -> falls back cleanly to another remaining profile.
+    const del = rig.host.deleteProfile(dup.profile!.id);
+    assertEquals(del.ok, true);
+    assertEquals(del.snapshot.profiles?.length, 2);
+
+    await rig.host.stop();
+
+    // Restart SwarmHost from same appSupportDir -> both profiles & active selection reload!
+    const rig2 = makeSwarmRig({ appSupportDir: dir });
+    await rig2.host.start();
+    const reloaded = rig2.host.snapshot();
+    assertEquals(reloaded.profiles?.length, 2);
+    const sw2 = rig2.host.switchProfile("eng-experiment");
+    assertEquals(sw2.ok, true);
+    assertEquals(sw2.snapshot.config.companyName, "Forge Engineering");
+    assert(
+      sw2.snapshot.messages.some((m) =>
+        m.text === "Profile 2 engineering note"
+      ),
+      "Profile 2 persisted messages should reload after restart",
+    );
+
+    // Refuses deleting the last remaining profile.
+    assertEquals(rig2.host.deleteProfile("default").ok, true);
+    const lastDel = rig2.host.deleteProfile("eng-experiment");
+    assertEquals(lastDel.ok, false);
+    await rig2.host.stop();
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+  }
 });

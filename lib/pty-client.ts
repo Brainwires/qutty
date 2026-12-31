@@ -145,6 +145,7 @@ import type {
   SwarmConfig,
   SwarmEvent,
   SwarmMember,
+  SwarmProfileSummary,
   SwarmSnapshot,
 } from "./companion/swarm.ts";
 import type {
@@ -960,6 +961,31 @@ export interface PtyBackend {
   swarmSetJevKey?(apiKey: string | null): Promise<{ hasKey: boolean }>;
   /** Report whether a TypeSafe API key is set in OS keychain or environment. */
   swarmHasJevKey?(): Promise<{ hasKey: boolean; fromEnv: boolean }>;
+  /** Create a new isolated Swarm profile (blank, from template, or cloned) and activate it. */
+  swarmCreateProfile?(opts: {
+    name: string;
+    templateId?: string;
+    duplicateFromId?: string;
+    companyName?: string;
+  }): Promise<{
+    ok: boolean;
+    profile?: SwarmProfileSummary;
+    error?: string;
+    snapshot: SwarmSnapshot;
+  }>;
+  /** Switch the active Companion Swarm to another saved profile. */
+  swarmSwitchProfile?(
+    profileId: string,
+  ): Promise<{ ok: boolean; error?: string; snapshot: SwarmSnapshot }>;
+  /** Rename a saved Companion Swarm profile. */
+  swarmRenameProfile?(
+    profileId: string,
+    name: string,
+  ): Promise<{ ok: boolean; error?: string; snapshot: SwarmSnapshot }>;
+  /** Delete a saved Companion Swarm profile (refuses deleting the last profile). */
+  swarmDeleteProfile?(
+    profileId: string,
+  ): Promise<{ ok: boolean; error?: string; snapshot: SwarmSnapshot }>;
   /** Incremental live Swarm events (`snapshot`, `member-update`, `message`, `audit`). */
   onSwarm?(cb: (event: SwarmEvent) => void): () => void;
   /**
@@ -2010,6 +2036,25 @@ export function createDesktopBackend(
     },
     async swarmHasJevKey() {
       return await hub.swarmHasJevKey({});
+    },
+    async swarmCreateProfile(opts) {
+      return await hub.swarmCreateProfile({
+        name: opts.name,
+        ...(opts.templateId ? { templateId: opts.templateId } : {}),
+        ...(opts.duplicateFromId
+          ? { duplicateFromId: opts.duplicateFromId }
+          : {}),
+        ...(opts.companyName ? { companyName: opts.companyName } : {}),
+      });
+    },
+    async swarmSwitchProfile(profileId) {
+      return await hub.swarmSwitchProfile({ profileId });
+    },
+    async swarmRenameProfile(profileId, name) {
+      return await hub.swarmRenameProfile({ profileId, name });
+    },
+    async swarmDeleteProfile(profileId) {
+      return await hub.swarmDeleteProfile({ profileId });
     },
     onSwarm: (cb) => onDesktopEvent<SwarmEvent>("hub", "swarm", cb),
     looks: {
@@ -3886,6 +3931,11 @@ export function createDemoBackend(): PtyBackend {
     swarmCheckAction: (input) => hub.swarm.checkAction(input),
     swarmSetJevKey: (apiKey) => hub.swarm.setJevKey(apiKey),
     swarmHasJevKey: () => hub.swarm.hasJevKey(),
+    swarmCreateProfile: (opts) => hub.swarm.createProfile(opts),
+    swarmSwitchProfile: (profileId) => hub.swarm.switchProfile(profileId),
+    swarmRenameProfile: (profileId, name) =>
+      hub.swarm.renameProfile(profileId, name),
+    swarmDeleteProfile: (profileId) => hub.swarm.deleteProfile(profileId),
     onSwarm: (cb) => hubSwarm.on(cb),
     looks: demoLooks,
     rmd: createDemoRmd(),

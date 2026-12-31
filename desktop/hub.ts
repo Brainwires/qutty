@@ -3338,7 +3338,7 @@ export default defineDesktopExtension({
       input: sendInput,
       handler: (args: unknown): { turn: number } => {
         const { text, via } = args as { text: string; via: "chat" | "voice" };
-        return { turn: requireService().companion.runtime.userSays(text, via) };
+        return { turn: requireService().companion.userSays(text, via) };
       },
     },
     /** Settings → Companion: whether the brain may run, which one, its model, and the name. */
@@ -4278,6 +4278,84 @@ export default defineDesktopExtension({
       input: emptyInput,
       handler: (): Promise<{ hasKey: boolean; fromEnv: boolean }> =>
         requireService().swarm.hasJevKey(),
+    },
+    /** Create a new isolated Swarm profile (blank, from template, or cloned) and activate it. */
+    swarmCreateProfile: {
+      input: objectSchema<{
+        name: string;
+        templateId?: string;
+        duplicateFromId?: string;
+        companyName?: string;
+      }>((v, issues) => ({
+        name: str(v, "name", issues, 64),
+        ...(optStr(v, "templateId", issues, 64)
+          ? { templateId: optStr(v, "templateId", issues, 64) }
+          : {}),
+        ...(optStr(v, "duplicateFromId", issues, 64)
+          ? { duplicateFromId: optStr(v, "duplicateFromId", issues, 64) }
+          : {}),
+        ...(optStr(v, "companyName", issues, 64)
+          ? { companyName: optStr(v, "companyName", issues, 64) }
+          : {}),
+      })),
+      handler: (args: unknown) =>
+        asValidation(() =>
+          Promise.resolve(
+            requireService().swarm.createProfile(
+              args as {
+                name: string;
+                templateId?: string;
+                duplicateFromId?: string;
+                companyName?: string;
+              },
+            ),
+          )
+        ),
+    },
+    /** Switch the running Companion Swarm to another saved profile. */
+    swarmSwitchProfile: {
+      input: objectSchema<{ profileId: string }>((v, issues) => ({
+        profileId: str(v, "profileId", issues, 64),
+      })),
+      handler: (args: unknown) =>
+        asValidation(() =>
+          Promise.resolve(
+            requireService().swarm.switchProfile(
+              (args as { profileId: string }).profileId,
+            ),
+          )
+        ),
+    },
+    /** Rename a saved Companion Swarm profile. */
+    swarmRenameProfile: {
+      input: objectSchema<{ profileId: string; name: string }>((v, issues) => ({
+        profileId: str(v, "profileId", issues, 64),
+        name: str(v, "name", issues, 64),
+      })),
+      handler: (args: unknown) =>
+        asValidation(() => {
+          const { profileId, name } = args as {
+            profileId: string;
+            name: string;
+          };
+          return Promise.resolve(
+            requireService().swarm.renameProfile(profileId, name),
+          );
+        }),
+    },
+    /** Delete a saved Companion Swarm profile (refuses deleting the last remaining profile). */
+    swarmDeleteProfile: {
+      input: objectSchema<{ profileId: string }>((v, issues) => ({
+        profileId: str(v, "profileId", issues, 64),
+      })),
+      handler: (args: unknown) =>
+        asValidation(() =>
+          Promise.resolve(
+            requireService().swarm.deleteProfile(
+              (args as { profileId: string }).profileId,
+            ),
+          )
+        ),
     },
     // --- Branch-Independent Shared Project Docs (desktop/shared-docs.ts) ----------------------
     sharedDocsList: {

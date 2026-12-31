@@ -34,6 +34,7 @@ import {
   type SwarmMember,
   type SwarmMemberRuntimeState,
   type SwarmMessage,
+  type SwarmProfileSummary,
   type SwarmSnapshot,
   updateSwarmMember,
 } from "../../lib/companion/swarm.ts";
@@ -74,6 +75,11 @@ import {
   resolveVoiceProfile,
   voiceProfileForArchetype,
 } from "../../lib/voice/voice-profiles.ts";
+import {
+  isActualSize,
+  TILE_ZOOM_RANGE,
+} from "../../lib/workspace/tile-zoom.ts";
+import { zoomLabel } from "../../lib/web/zoom.ts";
 import type { VoiceApi } from "../use-voice.ts";
 import { CompanionFace } from "./companion-face.tsx";
 import { HumanAppearanceEditor } from "./human-appearance-editor.tsx";
@@ -168,6 +174,27 @@ export interface SwarmBackendClient {
   }>;
   swarmSetJevKey?(apiKey: string | null): Promise<{ hasKey: boolean }>;
   swarmHasJevKey?(): Promise<{ hasKey: boolean; fromEnv: boolean }>;
+  swarmCreateProfile?(opts: {
+    name: string;
+    templateId?: string;
+    duplicateFromId?: string;
+    companyName?: string;
+  }): Promise<{
+    ok: boolean;
+    profile?: SwarmProfileSummary;
+    error?: string;
+    snapshot: SwarmSnapshot;
+  }>;
+  swarmSwitchProfile?(
+    profileId: string,
+  ): Promise<{ ok: boolean; error?: string; snapshot: SwarmSnapshot }>;
+  swarmRenameProfile?(
+    profileId: string,
+    name: string,
+  ): Promise<{ ok: boolean; error?: string; snapshot: SwarmSnapshot }>;
+  swarmDeleteProfile?(
+    profileId: string,
+  ): Promise<{ ok: boolean; error?: string; snapshot: SwarmSnapshot }>;
   onSwarm?(cb: (event: SwarmEvent) => void): () => void;
   onSwarmEvent?(cb: (event: SwarmEvent) => void): () => void;
 }
@@ -179,6 +206,9 @@ export interface SwarmTileHooks {
   voice?: VoiceApi | null;
   customVoices?: readonly CompanionVoiceProfile[];
   onSelectMember?(memberId: string): void;
+  onZoomIn?(tileId: string): void;
+  onZoomOut?(tileId: string): void;
+  onZoomReset?(tileId: string): void;
 }
 
 type CenterTab = "talk" | "feed" | "governance";
@@ -406,8 +436,12 @@ function editMemberDraft(
 }
 
 /** Companion Swarm Command Center tile body. */
-export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
-  const { hooks } = props;
+export function SwarmTileBody(props: {
+  tileId?: string;
+  zoom?: number;
+  hooks: SwarmTileHooks;
+}) {
+  const { tileId, zoom = 1, hooks } = props;
   const backend = hooks.backend;
   const customVoices = hooks.customVoices ?? [];
   const [localSnap, setLocalSnap] = useState<SwarmSnapshot>(
@@ -442,7 +476,30 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
   const [simRepo, setSimRepo] = useState("");
   const [simResult, setSimResult] = useState<PolicySimResult | null>(null);
   const [simBusy, setSimBusy] = useState(false);
+  const [profilesOpen, setProfilesOpen] = useState(false);
+  const [newProfileName, setNewProfileName] = useState("");
+  const [newProfileSource, setNewProfileSource] = useState(
+    `template:${SWARM_ORG_TEMPLATES[0].id}`,
+  );
+  const [renamingProfileId, setRenamingProfileId] = useState<string | null>(
+    null,
+  );
+  const [renameDraft, setRenameDraft] = useState("");
+  const [profileErr, setProfileErr] = useState<string | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+
+  const profiles: SwarmProfileSummary[] = snap.profiles &&
+      snap.profiles.length > 0
+    ? snap.profiles
+    : [{
+      id: snap.activeProfileId ?? "default",
+      name: config.companyName || "Default Swarm",
+      companyName: config.companyName,
+      memberCount: config.members.length,
+      createdAt: 0,
+      updatedAt: 0,
+    }];
+  const activeProfileId = snap.activeProfileId ?? profiles[0].id;
 
   useEffect(() => {
     setCompanyDraft(config.companyName);
@@ -626,6 +683,144 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
         kind: "err",
         text: e instanceof Error ? e.message : String(e),
       });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitchProfile = async (profileId: string) => {
+    if (!profileId || profileId === activeProfileId) return;
+    if (!backend?.swarmSwitchProfile) return;
+    setBusy(true);
+    setNotice(null);
+    setProfileErr(null);
+    try {
+      const res = await backend.swarmSwitchProfile(profileId);
+      applySnap(res.snapshot);
+      if (!res.ok) {
+        const msg = res.error ?? "Failed to switch profile.";
+        setProfileErr(msg);
+        setNotice({ kind: "err", text: msg });
+        return;
+      }
+      const switched = res.snapshot.profiles?.find((p) => p.id === profileId);
+      setSelectedId(
+        res.snapshot.config.activeMemberId ??
+          res.snapshot.config.leaderId ??
+          res.snapshot.config.members[0]?.id ??
+          null,
+      );
+      setNotice({
+        kind: "ok",
+        text: `Switched to swarm profile "${switched?.name ?? profileId}".`,
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setProfileErr(msg);
+      setNotice({ kind: "err", text: msg });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateProfile = async (opts?: {
+    name?: string;
+    source?: string;
+  }) => {
+    if (!backend?.swarmCreateProfile) return;
+    const rawName = (opts?.name ?? newProfileName).trim();
+    if (!rawName) {
+      setProfileErr("Enter a name for the new swarm profile.");
+      return;
+    }
+    const source = opts?.source ?? newProfileSource;
+    setBusy(true);
+    setProfileErr(null);
+    setNotice(null);
+    try {
+      const payload: {
+        name: string;
+        templateId?: string;
+        duplicateFromId?: string;
+      } = { name: rawName };
+      if (source.startsWith("template:")) {
+        payload.templateId = source.slice("template:".length);
+      } else if (source.startsWith("clone:")) {
+        payload.duplicateFromId = source.slice("clone:".length);
+      }
+      const res = await backend.swarmCreateProfile(payload);
+      applySnap(res.snapshot);
+      if (!res.ok) {
+        setProfileErr(res.error ?? "Could not create profile.");
+        return;
+      }
+      setNewProfileName("");
+      setSelectedId(
+        res.snapshot.config.activeMemberId ??
+          res.snapshot.config.leaderId ??
+          res.snapshot.config.members[0]?.id ??
+          null,
+      );
+      setProfilesOpen(false);
+      setNotice({
+        kind: "ok",
+        text: `Created and switched to profile "${
+          res.profile?.name ?? rawName
+        }".`,
+      });
+    } catch (e) {
+      setProfileErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRenameProfile = async (profileId: string) => {
+    if (!backend?.swarmRenameProfile) return;
+    const clean = renameDraft.trim();
+    if (!clean) {
+      setProfileErr("Profile name cannot be empty.");
+      return;
+    }
+    setBusy(true);
+    setProfileErr(null);
+    try {
+      const res = await backend.swarmRenameProfile(profileId, clean);
+      applySnap(res.snapshot);
+      if (!res.ok) {
+        setProfileErr(res.error ?? "Could not rename profile.");
+        return;
+      }
+      setRenamingProfileId(null);
+      setRenameDraft("");
+      setNotice({ kind: "ok", text: `Renamed profile to "${clean}".` });
+    } catch (e) {
+      setProfileErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteProfile = async (profile: SwarmProfileSummary) => {
+    if (!backend?.swarmDeleteProfile) return;
+    setBusy(true);
+    setProfileErr(null);
+    try {
+      const res = await backend.swarmDeleteProfile(profile.id);
+      applySnap(res.snapshot);
+      if (!res.ok) {
+        setProfileErr(res.error ?? "Could not delete profile.");
+        return;
+      }
+      setSelectedId(
+        res.snapshot.config.activeMemberId ??
+          res.snapshot.config.leaderId ??
+          res.snapshot.config.members[0]?.id ??
+          null,
+      );
+      setNotice({ kind: "ok", text: `Deleted profile "${profile.name}".` });
+    } catch (e) {
+      setProfileErr(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -1553,6 +1748,41 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
       {/* Header bar */}
       <header class="swarm-header">
         <div class="swarm-header-brand">
+          {backend?.swarmSwitchProfile && (
+            <div class="swarm-profile-group">
+              <select
+                class="field-select swarm-profile-select"
+                data-testid="swarm-profile-select"
+                aria-label="Active swarm profile"
+                title="Switch between saved Companion Swarm profiles"
+                value={activeProfileId}
+                disabled={busy}
+                onChange={(e) =>
+                  void handleSwitchProfile(
+                    (e.target as HTMLSelectElement).value,
+                  )}
+              >
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.memberCount})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                class="btn-quiet swarm-profiles-btn"
+                data-testid="swarm-profiles-btn"
+                title="Create, duplicate, rename, or delete saved swarm profiles"
+                onClick={() => {
+                  setProfileErr(null);
+                  setRenamingProfileId(null);
+                  setProfilesOpen(true);
+                }}
+              >
+                Profiles
+              </button>
+            </div>
+          )}
           <input
             type="text"
             class="swarm-company-input"
@@ -1602,6 +1832,7 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
               type="button"
               class="btn-quiet"
               data-testid="swarm-template-apply"
+              title="Reset the active profile from this read-only starter template (other profiles are untouched)"
               disabled={busy}
               onClick={() => void applyTemplate(templateId)}
             >
@@ -1627,6 +1858,50 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
           >
             👑 Leader &amp; Governance
           </button>
+          {tileId && (hooks.onZoomIn || hooks.onZoomOut || hooks.onZoomReset) &&
+            (
+              <div
+                class="swarm-zoom-controls"
+                role="group"
+                aria-label="Zoom Companion Swarm view"
+                data-testid="swarm-zoom-controls"
+              >
+                <button
+                  type="button"
+                  class="btn-quiet swarm-zoom-btn"
+                  data-testid="swarm-zoom-out"
+                  aria-label="Zoom out"
+                  title="Zoom out (⌘-)"
+                  disabled={zoom <= TILE_ZOOM_RANGE.min + 1e-3}
+                  onClick={() => hooks.onZoomOut?.(tileId)}
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  class={`btn-quiet swarm-zoom-val${
+                    !isActualSize(zoom) ? " is-active" : ""
+                  }`}
+                  data-testid="swarm-zoom-reset"
+                  aria-label={`Zoom ${zoomLabel(zoom)}, click to reset to 100%`}
+                  title="Reset zoom to 100% (⌘0)"
+                  onClick={() => hooks.onZoomReset?.(tileId)}
+                >
+                  {zoomLabel(zoom)}
+                </button>
+                <button
+                  type="button"
+                  class="btn-quiet swarm-zoom-btn"
+                  data-testid="swarm-zoom-in"
+                  aria-label="Zoom in"
+                  title="Zoom in (⌘+)"
+                  disabled={zoom >= TILE_ZOOM_RANGE.max - 1e-3}
+                  onClick={() => hooks.onZoomIn?.(tileId)}
+                >
+                  +
+                </button>
+              </div>
+            )}
         </div>
       </header>
 
@@ -3373,6 +3648,243 @@ export function SwarmTileBody(props: { hooks: SwarmTileHooks }) {
                 onClick={() => void handleSaveEditor()}
               >
                 {editor.mode === "hire" ? "Hire Companion" : "Save Changes"}
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {/* Swarm Profiles Manager Modal */}
+      {profilesOpen && (
+        <div
+          class="swarm-editor-backdrop"
+          data-testid="swarm-profiles-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setProfilesOpen(false);
+          }}
+        >
+          <div class="swarm-editor-modal swarm-profiles-modal">
+            <header class="swarm-editor-head">
+              <div>
+                <h3>Swarm Profiles</h3>
+                <div class="swarm-field-note">
+                  Starter templates stay read-only. Create or duplicate profiles
+                  to switch setups without losing your other swarms.
+                </div>
+              </div>
+              <button
+                type="button"
+                class="btn-quiet"
+                aria-label="Close profiles dialog"
+                onClick={() => setProfilesOpen(false)}
+              >
+                ×
+              </button>
+            </header>
+
+            <div class="swarm-editor-body">
+              <div
+                class="swarm-profiles-list"
+                data-testid="swarm-profiles-list"
+              >
+                {profiles.map((p) => {
+                  const isActive = p.id === activeProfileId;
+                  const isRenaming = renamingProfileId === p.id;
+                  return (
+                    <div
+                      key={p.id}
+                      class={`swarm-profile-row${isActive ? " is-active" : ""}`}
+                      data-testid={`swarm-profile-row-${p.id}`}
+                    >
+                      <div class="swarm-profile-meta">
+                        {isRenaming
+                          ? (
+                            <div class="swarm-profile-rename-row">
+                              <input
+                                type="text"
+                                class="cs-input"
+                                data-testid="swarm-profile-rename-input"
+                                maxLength={64}
+                                value={renameDraft}
+                                onInput={(e) =>
+                                  setRenameDraft(
+                                    (e.target as HTMLInputElement).value,
+                                  )}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    void handleRenameProfile(p.id);
+                                  } else if (e.key === "Escape") {
+                                    setRenamingProfileId(null);
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                class="btn-primary swarm-icon-btn"
+                                data-testid="swarm-profile-rename-save"
+                                disabled={busy}
+                                onClick={() => void handleRenameProfile(p.id)}
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-quiet swarm-icon-btn"
+                                onClick={() => setRenamingProfileId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )
+                          : (
+                            <div class="swarm-profile-title">
+                              <strong>{p.name}</strong>
+                              {isActive && (
+                                <span class="swarm-role-badge">Active</span>
+                              )}
+                              <span class="swarm-dept-badge">
+                                {p.companyName}
+                              </span>
+                              <span class="swarm-dept-badge">
+                                {p.memberCount} companion
+                                {p.memberCount === 1 ? "" : "s"}
+                              </span>
+                            </div>
+                          )}
+                      </div>
+
+                      {!isRenaming && (
+                        <div class="swarm-profile-actions">
+                          {!isActive && (
+                            <button
+                              type="button"
+                              class="btn-primary swarm-icon-btn"
+                              data-testid={`swarm-profile-switch-${p.id}`}
+                              disabled={busy}
+                              onClick={() => {
+                                void handleSwitchProfile(p.id);
+                                setProfilesOpen(false);
+                              }}
+                            >
+                              Switch
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            class="btn-quiet swarm-icon-btn"
+                            data-testid={`swarm-profile-duplicate-${p.id}`}
+                            disabled={busy}
+                            onClick={() =>
+                              void handleCreateProfile({
+                                name: `${p.name} Copy`,
+                                source: `clone:${p.id}`,
+                              })}
+                          >
+                            Duplicate
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-quiet swarm-icon-btn"
+                            data-testid={`swarm-profile-rename-${p.id}`}
+                            disabled={busy}
+                            onClick={() => {
+                              setRenamingProfileId(p.id);
+                              setRenameDraft(p.name);
+                              setProfileErr(null);
+                            }}
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-quiet swarm-icon-btn"
+                            data-testid={`swarm-profile-delete-${p.id}`}
+                            disabled={busy || profiles.length <= 1}
+                            title={profiles.length <= 1
+                              ? "Cannot delete the last remaining profile"
+                              : `Delete ${p.name}`}
+                            onClick={() => void handleDeleteProfile(p)}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div class="swarm-profile-create">
+                <h4>Create New Profile</h4>
+                <div class="swarm-profile-create-row">
+                  <input
+                    type="text"
+                    class="cs-input swarm-profile-name-input"
+                    data-testid="swarm-new-profile-name"
+                    placeholder="Profile name (e.g. Denext Experiment)"
+                    maxLength={64}
+                    value={newProfileName}
+                    onInput={(e) =>
+                      setNewProfileName((e.target as HTMLInputElement).value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleCreateProfile();
+                    }}
+                  />
+                  <select
+                    class="field-select swarm-profile-source-select"
+                    data-testid="swarm-new-profile-source"
+                    aria-label="Start new profile from"
+                    value={newProfileSource}
+                    onChange={(e) =>
+                      setNewProfileSource(
+                        (e.target as HTMLSelectElement).value,
+                      )}
+                  >
+                    <optgroup label="Starter Templates (Read-Only)">
+                      {SWARM_ORG_TEMPLATES.map((t) => (
+                        <option key={t.id} value={`template:${t.id}`}>
+                          Template: {t.name} ({t.members.length})
+                        </option>
+                      ))}
+                      <option value="blank">Blank Swarm (0 companions)</option>
+                    </optgroup>
+                    <optgroup label="Clone Existing Profile">
+                      {profiles.map((p) => (
+                        <option key={p.id} value={`clone:${p.id}`}>
+                          Clone: {p.name} ({p.memberCount})
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <button
+                    type="button"
+                    class="btn-primary"
+                    data-testid="swarm-create-profile-submit"
+                    disabled={busy || !newProfileName.trim()}
+                    onClick={() => void handleCreateProfile()}
+                  >
+                    Create &amp; Switch
+                  </button>
+                </div>
+              </div>
+
+              {profileErr && (
+                <div
+                  class="swarm-notice is-err"
+                  data-testid="swarm-profile-error"
+                >
+                  {profileErr}
+                </div>
+              )}
+            </div>
+
+            <footer class="swarm-editor-foot">
+              <button
+                type="button"
+                class="btn-quiet"
+                onClick={() => setProfilesOpen(false)}
+              >
+                Done
               </button>
             </footer>
           </div>

@@ -4,6 +4,7 @@ import {
   WKWEBVIEW_COMPAT_CSS,
   WKWEBVIEW_COMPAT_INSTALL_SCRIPT,
   WKWEBVIEW_COMPAT_STYLE_ID,
+  WKWEBVIEW_POST_PIP_RECOVERY_SCRIPT,
 } from "../lib/web/wkwebview-compat.ts";
 import {
   createNativeEngine,
@@ -50,6 +51,8 @@ Deno.test("WKWEBVIEW_COMPAT_CSS covers YouTube search textarea, popup/chip scrol
   assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "html[dark][darker-dark-theme]");
   assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "html:has(ytmusic-app)");
   assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "color-scheme: dark;");
+  assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "-webkit-user-select: none");
+  assertStringIncludes(WKWEBVIEW_COMPAT_CSS, "-webkit-touch-callout: none");
 });
 
 Deno.test("WKWEBVIEW_COMPAT_INSTALL_SCRIPT injects style once and is idempotent", () => {
@@ -247,4 +250,163 @@ Deno.test("NativeEngine installs WKWebView compat shim on mount/url/load only on
 
   const cefEvals = await runFor(["cef"]);
   assertEquals(cefEvals.length, 0);
+});
+
+Deno.test("WKWEBVIEW_POST_PIP_RECOVERY_SCRIPT resets stuck PiP presentation mode, refreshes video layer, and clears selection", () => {
+  let presentationMode = "picture-in-picture";
+  let removedSelection = false;
+  const videoEl = {
+    tagName: "VIDEO",
+    get webkitPresentationMode() {
+      return presentationMode;
+    },
+    webkitSetPresentationMode(mode: string) {
+      presentationMode = mode;
+    },
+    style: { transform: "scale(1)", willChange: "" },
+    offsetHeight: 360,
+  };
+  const doc = {
+    querySelectorAll() {
+      return [videoEl];
+    },
+  };
+  const win = {
+    getSelection() {
+      return {
+        rangeCount: 1,
+        anchorNode: { nodeType: 1, closest: () => videoEl },
+        removeAllRanges() {
+          removedSelection = true;
+        },
+      };
+    },
+  };
+  const count = new Function(
+    "window",
+    "document",
+    `return ${WKWEBVIEW_POST_PIP_RECOVERY_SCRIPT}`,
+  )(win, doc);
+  assertEquals(count, 1);
+  assertEquals(presentationMode, "inline");
+  assertEquals(videoEl.style.transform, "scale(1)");
+  assertEquals(videoEl.style.willChange, "");
+  assertEquals(removedSelection, true);
+});
+
+Deno.test("NativeEngine runs post-PiP recovery when returning to a hidden WKWebView tile after PiP closes", async () => {
+  const evals: string[] = [];
+  let relayouts = 0;
+  let setPlaced: ((v: boolean) => Promise<void>) | undefined;
+  const handlers = new Map<string, Set<(ev: unknown) => void>>();
+  const caps: NativeCapabilities = {
+    supported: true,
+    capture: true,
+    evaluate: true,
+    zOrder: true,
+    forwardKeys: true,
+    contextMenu: true,
+    pictureInPicture: true,
+    mediaControls: true,
+    engines: ["wkwebview"],
+  };
+  const views: NativeWebViews = {
+    capabilities: () => Promise.resolve(caps),
+    create: () =>
+      Promise.resolve(
+        {
+          setBounds: () => Promise.resolve(),
+          setVisible: () => Promise.resolve(),
+          navigate: () => Promise.resolve(),
+          back: () => Promise.resolve(),
+          forward: () => Promise.resolve(),
+          reload: () => Promise.resolve(),
+          stop: () => Promise.resolve(),
+          focus: () => Promise.resolve(),
+          blur: () => Promise.resolve(),
+          state: () =>
+            Promise.resolve({
+              url: "https://youtube.com/watch?v=1",
+              title: "YouTube",
+              load: "complete" as const,
+              canGoBack: false,
+              canGoForward: false,
+            }),
+          capture: () => Promise.resolve(new Blob()),
+          evaluate: <T>(script: string) => {
+            evals.push(script);
+            return Promise.resolve(true as T);
+          },
+          setZOrder: () => Promise.resolve(),
+          setForwardKeys: () => Promise.resolve(),
+          setZoom: () => Promise.resolve(),
+          getZoom: () => Promise.resolve(1),
+          find: () => Promise.resolve(),
+          stopFind: () => Promise.resolve(),
+          print: () => Promise.resolve(),
+          openDevTools: () => Promise.resolve(),
+          togglePictureInPicture: () => Promise.resolve(true),
+          setPermissionRequestHandler: () => {},
+          on: (event: string, fn: (ev: unknown) => void) => {
+            let set = handlers.get(event);
+            if (!set) {
+              set = new Set();
+              handlers.set(event, set);
+            }
+            set.add(fn);
+            return () => set?.delete(fn);
+          },
+          close: () => Promise.resolve(),
+        } as unknown as RawWebView,
+      ),
+    attach: (v) => {
+      setPlaced = v.setVisible;
+      return {
+        detach() {},
+        relayout() {
+          relayouts++;
+        },
+      };
+    },
+    focusPage: () => Promise.resolve(),
+    onWindowActive: () => () => {},
+    frame: () => Promise.resolve(),
+    scale: () => 1,
+    snapshot: () => ({
+      element: {} as Node,
+      ready: Promise.resolve(),
+      dispose() {},
+    }),
+  };
+  const engine = createNativeEngine(views, caps);
+  const view = await engine.mount(
+    {} as HTMLElement,
+    "https://youtube.com/watch?v=1",
+  );
+  await setPlaced!(true);
+
+  // Enter PiP while on the video tile.
+  for (const fn of handlers.get("media-state") ?? []) {
+    fn({ playing: true, audible: true, muted: false, pip: true });
+  }
+  // Switch away to another tile (hides the WKWebView).
+  await view.setVisible(false);
+  // Close PiP while the tile is hidden -> queued for return, not run while hidden.
+  for (const fn of handlers.get("media-state") ?? []) {
+    fn({ playing: false, audible: false, muted: false, pip: false });
+  }
+  assertEquals(
+    evals.filter((s) => s === WKWEBVIEW_POST_PIP_RECOVERY_SCRIPT).length,
+    0,
+  );
+
+  // Return to the video tile -> immediately runs post-PiP recovery & relayout!
+  await view.setVisible(true);
+  assertEquals(
+    evals.filter((s) => s === WKWEBVIEW_POST_PIP_RECOVERY_SCRIPT).length,
+    1,
+  );
+  assertEquals(relayouts, 1);
+
+  await view.close();
 });
