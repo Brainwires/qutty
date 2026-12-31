@@ -181,17 +181,28 @@ suite("bar", (test) => {
       await waitChipsStill(app);
       assertEquals(await clippedChipIds(app), []);
       assert(!(await app.exists("[data-testid=bar-more]")));
-      const shrunkAvg = await app.eval(() => {
+      const shrunkStats = await app.eval(() => {
         const ws = [...document.querySelectorAll<HTMLElement>(
           "[data-testid=chip]",
         )].map((el) => el.getBoundingClientRect().width);
-        return ws.reduce((a, b) => a + b, 0) / ws.length;
+        return {
+          avg: ws.reduce((a, b) => a + b, 0) / ws.length,
+          min: Math.min(...ws),
+          max: Math.max(...ws),
+        };
       });
       assert(
-        shrunkAvg < wideAvg - 10,
-        `expected 12 tabs (${shrunkAvg.toFixed(1)}px) to shrink below 3 tabs (${
-          wideAvg.toFixed(1)
-        }px)`,
+        shrunkStats.avg < wideAvg - 10,
+        `expected 12 tabs (${
+          shrunkStats.avg.toFixed(1)
+        }px) to shrink below 3 tabs (${wideAvg.toFixed(1)}px)`,
+      );
+      // Every unpinned tab shrinks equally regardless of title length or 1..9 index badge.
+      assert(
+        shrunkStats.max - shrunkStats.min <= 2,
+        `expected uniform unpinned tab widths in shrink mode, got min=${
+          shrunkStats.min.toFixed(1)
+        }px max=${shrunkStats.max.toFixed(1)}px`,
       );
       // Switching to scroll mode shows fixed-width tabs with +N overflow; switching back shrinks again.
       await app.setBarOverflow("scroll");

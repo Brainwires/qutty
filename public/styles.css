@@ -937,8 +937,9 @@ button.ws-tile-bar-pill:hover {
 }
 /* Chrome/Edge-style tab shrinking (default horizontal bar mode; opt into scroll in Settings). */
 .chips.is-shrink .chip:not(.is-pinned) {
-  flex: 0 1 auto;
+  flex: 1 1 calc(220px * var(--ui-scale));
   min-width: calc(32px * var(--ui-scale));
+  max-width: calc(220px * var(--ui-scale));
   overflow: hidden;
 }
 .chips.is-shrink .chip.is-pinned {
@@ -950,7 +951,7 @@ button.ws-tile-bar-pill:hover {
   overflow: hidden;
 }
 .chips.is-shrink .chip:not(.is-pinned) .chip-title {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
 }
 .chips.is-shrink[data-tab-density="compact"] .chip:not(.is-pinned),
 .chips.is-shrink[data-tab-density="icon"] .chip:not(.is-pinned) {
