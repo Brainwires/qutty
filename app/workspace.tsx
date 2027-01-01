@@ -596,6 +596,7 @@ import { useUiScale } from "./use-ui-scale.ts";
 import { type AgentTilesView, useAgentTiles } from "./use-agent-tiles.tsx";
 import { AgentsMenu } from "./agents-panel.tsx";
 import { saveFile, writeClipboard } from "denext/mobile";
+import { readClipboardText, writeClipboardText } from "../lib/clipboard.ts";
 import { localPathToFileUrl } from "../lib/web/file-url.ts";
 import { bytesToBase64 } from "../lib/web/pdf.ts";
 import {
@@ -2130,9 +2131,9 @@ function WorkspaceView() {
     contentBlocking: state.settings.links.contentBlocking,
     setSharedZoom: tileZoom.web.setSharedZoom,
     copy: (text) =>
-      void globalThis.navigator?.clipboard?.writeText(text).catch((err) =>
-        console.warn("web tile: the clipboard refused", err)
-      ),
+      void writeClipboardText(text).then((ok) => {
+        if (!ok) console.warn("web tile: the clipboard refused");
+      }),
     revealFile: (path) =>
       void managerRef.current?.backend.linkOpen({ kind: "reveal", path })
         .catch((err) => console.warn("web tile: reveal failed", err)),
@@ -4141,9 +4142,7 @@ function WorkspaceView() {
             if (fid) {
               const out = managerRef.current?.selectCommandOutput(fid);
               if (out) {
-                void globalThis.navigator?.clipboard?.writeText(out).catch(
-                  () => {},
-                );
+                void writeClipboardText(out);
               }
             }
             break;
@@ -4537,9 +4536,7 @@ function WorkspaceView() {
             testId: "terminal-menu-item",
             ...(items.length > 0 ? { separatorBefore: true } : {}),
             run: () => {
-              void globalThis.navigator?.clipboard?.writeText(selection).catch(
-                () => {},
-              );
+              void writeClipboardText(selection);
             },
           },
           {
@@ -4610,8 +4607,7 @@ function WorkspaceView() {
               run: () => {
                 const res = applyTextTransform(tr.id, selection);
                 if (res.ok) {
-                  void globalThis.navigator?.clipboard?.writeText(res.output)
-                    .catch(() => {});
+                  void writeClipboardText(res.output);
                   const preview = res.output.replace(/\s+/g, " ").trim();
                   setTermToast({
                     tileId: id,
@@ -4648,9 +4644,9 @@ function WorkspaceView() {
           ...(items.length > 0 ? { separatorBefore: true } : {}),
           run: () => {
             if (isLocked) return;
-            void globalThis.navigator?.clipboard?.readText().then((text) => {
+            void readClipboardText().then((text) => {
               if (text) mgr.paste(id, text);
-            }).catch(() => {});
+            });
           },
         },
         {
@@ -5113,7 +5109,7 @@ function WorkspaceView() {
         }
       },
       copyText: (text: string) => {
-        void globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
+        void writeClipboardText(text);
       },
       canReopenClosedTab: () => closedTabsStore.get().tabs.length > 0,
       reopenClosedTab: () => {
@@ -5444,7 +5440,7 @@ function WorkspaceView() {
   }, [run, closeTerminal]);
 
   const launchConfigMigrationAgent = useCallback((prompt: string) => {
-    void globalThis.navigator?.clipboard?.writeText(prompt).catch(() => {});
+    void writeClipboardText(prompt);
     openChat();
   }, [openChat]);
 
@@ -6136,9 +6132,7 @@ function WorkspaceView() {
             run: () => {
               const out = managerRef.current?.selectCommandOutput(fid);
               if (out) {
-                void globalThis.navigator?.clipboard?.writeText(out).catch(
-                  () => {},
-                );
+                void writeClipboardText(out);
               }
             },
           },
@@ -6189,9 +6183,7 @@ function WorkspaceView() {
                 run({ type: "focus", id: target.id, now: Date.now() });
                 agentsRef.current.store.insert(target.id, prompt);
               } else {
-                void globalThis.navigator?.clipboard?.writeText(prompt).catch(
-                  () => {},
-                );
+                void writeClipboardText(prompt);
               }
             },
           },
@@ -6549,9 +6541,7 @@ function WorkspaceView() {
             stateRef.current.terminals,
             stateRef.current.settings.layout.pattern,
           );
-          void globalThis.navigator?.clipboard?.writeText(
-            serializeProjectTemplate(tpl),
-          ).catch(() => {});
+          void writeClipboardText(serializeProjectTemplate(tpl));
         },
       },
       {
@@ -7612,15 +7602,11 @@ function WorkspaceView() {
                             text: prompt,
                           }).catch(() => {});
                         } else {
-                          void globalThis.navigator?.clipboard?.writeText(
-                            prompt,
-                          )
-                            .catch(() => {});
+                          void writeClipboardText(prompt);
                         }
                       },
                     ).catch(() => {
-                      void globalThis.navigator?.clipboard?.writeText(prompt)
-                        .catch(() => {});
+                      void writeClipboardText(prompt);
                     });
                   },
                   onChange: (id, patch) =>
@@ -7664,15 +7650,11 @@ function WorkspaceView() {
                             text: prompt,
                           }).catch(() => {});
                         } else {
-                          void globalThis.navigator?.clipboard?.writeText(
-                            prompt,
-                          )
-                            .catch(() => {});
+                          void writeClipboardText(prompt);
                         }
                       },
                     ).catch(() => {
-                      void globalThis.navigator?.clipboard?.writeText(prompt)
-                        .catch(() => {});
+                      void writeClipboardText(prompt);
                     });
                   },
                   onChange: (id, patch) =>
@@ -7785,10 +7767,7 @@ function WorkspaceView() {
                     run({ type: "focus", id: target.id, now: Date.now() });
                     agentsRef.current.store.insert(target.id, prompt);
                   } else {
-                    void globalThis.navigator?.clipboard?.writeText(prompt)
-                      .catch(
-                        () => {},
-                      );
+                    void writeClipboardText(prompt);
                   }
                 };
                 return (

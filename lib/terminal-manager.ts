@@ -41,6 +41,7 @@
 // xterm.css is linked from app/layout.tsx as public/xterm.css (a copy of
 // @xterm/xterm/css/xterm.css): denext's CSS pipeline does not accept an `npm:` stylesheet import.
 
+import { readClipboardText, writeClipboardText } from "./clipboard.ts";
 import {
   FitAddon,
   ImageAddon,
@@ -723,18 +724,16 @@ export class TerminalManager {
       const action = parseOsc52(data);
       if (!action) return false;
       if (action.kind === "write") {
-        void globalThis.navigator?.clipboard?.writeText(action.text).catch(
-          () => {},
-        );
+        void writeClipboardText(action.text);
       } else if (action.kind === "read" && policy === "allow") {
-        void globalThis.navigator?.clipboard?.readText().then((txt) => {
-          if (!m.disposed && m.ptyId && !m.exited) {
+        void readClipboardText().then((txt) => {
+          if (!m.disposed && m.ptyId && !m.exited && txt !== null) {
             void this.#backend.write(
               m.ptyId,
-              formatOsc52Reply(action.selection, txt ?? ""),
+              formatOsc52Reply(action.selection, txt),
             ).catch(() => {});
           }
-        }, () => {});
+        });
       }
       return true;
     });
@@ -743,7 +742,7 @@ export class TerminalManager {
       if (m.disposed || !terminalUxStore.get().copyOnSelect) return;
       const sel = term.getSelection();
       if (sel) {
-        void globalThis.navigator?.clipboard?.writeText(sel).catch(() => {});
+        void writeClipboardText(sel);
       }
     });
     // OSC 7 (`ESC ] 7 ; file://host/path BEL`): where the shell is. An SSH tile's is remote (where
@@ -810,7 +809,7 @@ export class TerminalManager {
       if (clip === "copy") {
         const text = e.type === "keydown" ? term.getSelection() : "";
         if (text) {
-          void globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
+          void writeClipboardText(text);
         }
         e.preventDefault();
         return false;
@@ -872,12 +871,12 @@ export class TerminalManager {
    */
   #pasteClipboard(m: Managed): void {
     if (this.#locked.has(m.id)) return;
-    void globalThis.navigator?.clipboard?.readText().then((text) => {
+    void readClipboardText().then((text) => {
       if (!text || m.disposed || this.#locked.has(m.id)) return;
       m.origin = "paste";
       m.term.paste(text);
       m.origin = null;
-    }, () => {});
+    });
   }
 
   /** Lock or unlock terminal `id` (read-only mode: blocks keyboard, paste, and broadcast writes). */
