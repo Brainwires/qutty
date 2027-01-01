@@ -6,6 +6,8 @@
     "jsr:@denext/denext@5.4.0": "5.4.0",
     "jsr:@denext/denext@^5.4.0": "5.4.0",
     "jsr:@denext/desktop@0.1": "0.1.0",
+    "jsr:@denext/docs-corpus@5.4.0": "5.4.0",
+    "jsr:@denext/drive@0.1": "0.1.0",
     "jsr:@denext/lightningcss@^1.0.0-rc.72": "1.0.0-rc.72.1",
     "jsr:@denext/mobile@0.1": "0.1.0",
     "jsr:@denext/og@~0.1.2": "0.1.2",
@@ -87,6 +89,8 @@
       "dependencies": [
         "jsr:@denext/avif",
         "jsr:@denext/desktop",
+        "jsr:@denext/docs-corpus",
+        "jsr:@denext/drive",
         "jsr:@denext/lightningcss",
         "jsr:@denext/mobile",
         "jsr:@denext/og",
@@ -115,6 +119,12 @@
         "jsr:@std/media-types",
         "jsr:@std/path@1"
       ]
+    },
+    "@denext/docs-corpus@5.4.0": {
+      "integrity": "423189a97a548c4efb7014253007a797c86901edc6d5387dbccc940bb5784224"
+    },
+    "@denext/drive@0.1.0": {
+      "integrity": "0d765b8a1840d05c0fd5b1154f1097e25623dd3074350260baef2467fd3a1663"
     },
     "@denext/lightningcss@1.0.0-rc.72.1": {
       "integrity": "3c719d7987f85f8c35e129cddbc715ad5ca159c209ea9f2e739dea9a33beafb8"
