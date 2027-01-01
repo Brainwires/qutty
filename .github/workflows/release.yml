@@ -204,7 +204,7 @@ jobs:
             exit 0
           fi
           mkdir -p update-part
-          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli desktop publish-update \
+          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.4.0/cli desktop publish-update \
             --artifact "dist/Qutty.app" \
             --url-base "https://github.com/Brainwires/qutty/releases/download/v${VERSION}" \
             --app-version "${VERSION}" \
@@ -486,7 +486,7 @@ jobs:
           # Tag builds sign with DENEXT_OTA_SIGNING_KEY; dry-run PR builds without secrets use an ephemeral key.
           if [ -z "${DENEXT_OTA_SIGNING_KEY}" ]; then
             DRY_KEY="$RUNNER_TEMP/dryrun-ota.key"
-            deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli ota keygen "$DRY_KEY" --force >/dev/null
+            deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.4.0/cli ota keygen "$DRY_KEY" --force >/dev/null
             export DENEXT_OTA_SIGNING_KEY="$(cat "$DRY_KEY")"
             rm -f "$DRY_KEY" "$DRY_KEY.pub"
           fi
@@ -595,7 +595,7 @@ jobs:
             exit 0
           fi
           mkdir -p update-part
-          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli desktop publish-update \
+          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.4.0/cli desktop publish-update \
             --artifact "dist/Qutty-${LABEL}.AppImage" \
             --url-base "https://github.com/Brainwires/qutty/releases/download/v${VERSION}" \
             --app-version "${VERSION}" \
@@ -631,7 +631,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     env:
-      DENEXT_CLI: deno run -A --node-modules-dir=none --config ../deno.json --lock ../deno.lock --frozen jsr:@denext/denext@5.3.0/cli
+      DENEXT_CLI: deno run -A --node-modules-dir=none --config ../deno.json --lock ../deno.lock --frozen jsr:@denext/denext@5.4.0/cli
       DENEXT_APP_DIR: ..
       FASTLANE_SKIP_UPDATE_CHECK: "1"
       FASTLANE_HIDE_CHANGELOG: "1"
@@ -713,7 +713,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.runners.outputs.plan || '{}').mobile_android || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
-      DENEXT_CLI: deno run -A --node-modules-dir=none --config ../deno.json --lock ../deno.lock --frozen jsr:@denext/denext@5.3.0/cli
+      DENEXT_CLI: deno run -A --node-modules-dir=none --config ../deno.json --lock ../deno.lock --frozen jsr:@denext/denext@5.4.0/cli
       DENEXT_APP_DIR: ..
       FASTLANE_SKIP_UPDATE_CHECK: "1"
       FASTLANE_HIDE_CHANGELOG: "1"
@@ -921,7 +921,7 @@ jobs:
           fi
           NOW_SEQ="$(date +%s)"
           NEXT_SEQ=$(( NOW_SEQ > PREV_UI_SEQ ? NOW_SEQ : PREV_UI_SEQ + 1 ))
-          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.3.0/cli ota manifest out \
+          deno run -A --node-modules-dir=none --lock deno.lock --frozen jsr:@denext/denext@5.4.0/cli ota manifest out \
             --app-id org.qutty.Qutty \
             --sequence "$NEXT_SEQ" \
             --expires-in 90 \

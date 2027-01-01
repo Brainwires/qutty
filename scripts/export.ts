@@ -8,7 +8,7 @@
  * carry the UI OTA downgrade floor required by `desktop.update.ui`.
  */
 
-const DENEXT_CLI = "jsr:@denext/denext@^5.3.0/cli";
+const DENEXT_CLI = "jsr:@denext/denext@^5.4.0/cli";
 
 async function runOrExit(args: string[]): Promise<void> {
   const status = await new Deno.Command(Deno.execPath(), {

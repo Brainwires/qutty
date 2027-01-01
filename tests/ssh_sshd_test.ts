@@ -98,6 +98,7 @@ Deno.test({
   fn: async () => {
     // Short paths: the ControlPath (socket) has a 104-byte limit, and macOS's $TMPDIR is long.
     const tmp = await Deno.makeTempDir({ dir: "/tmp", prefix: "qutty-sshd-" });
+    const realTmp = await Deno.realPath(tmp);
     const home = `${tmp}/home`;
     await Deno.mkdir(`${home}/.ssh`, { recursive: true, mode: 0o700 });
     await Deno.mkdir(`${home}/Downloads`);
@@ -248,7 +249,7 @@ Deno.test({
           remotePath: "~/in dir/greet.txt",
           localDir: `${tmp}/dl`,
         });
-        assertEquals(d1.localPath, `${tmp}/dl/greet.txt`);
+        assertEquals(d1.localPath, `${realTmp}/dl/greet.txt`);
         assertEquals((await waitDone(d1.transferId, rec)).error, undefined);
         assertEquals(await Deno.readTextFile(d1.localPath!), "hello");
         const d2 = await service!.download({
@@ -256,7 +257,7 @@ Deno.test({
           remotePath: `/home/${USER}/in dir/greet.txt`,
           localDir: `${tmp}/dl`,
         });
-        assertEquals(d2.localPath, `${tmp}/dl/greet (1).txt`);
+        assertEquals(d2.localPath, `${realTmp}/dl/greet (1).txt`);
         assertEquals((await waitDone(d2.transferId, rec)).error, undefined);
         assertEquals(
           await Deno.readTextFile(`${tmp}/dl/greet.txt`),
@@ -282,7 +283,7 @@ Deno.test({
           target,
           remotePath: "~/in dir/a.txt",
         });
-        assertEquals(d4.localPath, `${home}/Downloads/a.txt`);
+        assertEquals(d4.localPath, `${realTmp}/home/Downloads/a.txt`);
         assertEquals((await waitDone(d4.transferId, rec)).error, undefined);
         assertEquals((await Deno.stat(d4.localPath!)).size, 1000);
         // A missing remote file is an error with scp's message.
